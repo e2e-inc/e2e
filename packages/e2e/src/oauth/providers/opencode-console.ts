@@ -1,6 +1,6 @@
-import { z } from 'zod';
+import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { rfc8628Flow } from '../device-code.ts';
-import { OAuthError, describeResponse, readJsonBody } from '../errors.ts';
+import { OAuthError, describeResponse, optNumber, optString, readJsonBody } from '../errors.ts';
 import { expiryFrom, requestTokens, type TokenResponse } from '../token-endpoint.ts';
 import type { FetchFunction, OAuthCredentials, OAuthProvider, SubscriptionModel } from '../types.ts';
 
@@ -82,31 +82,74 @@ async function sendOpencodeConsoleRequest(request: Request, credentials: Opencod
   return upstream(new Request(request.url, { method: request.method, headers, signal: request.signal, ...(body === undefined ? {} : { body }) }));
 }
 
-const ConfigRouteSchema = z.object({
-  npm: z.string().optional().catch(undefined),
-  api: z.string().optional().catch(undefined),
-});
+interface ConfigRoute {
+  readonly npm?: string | undefined;
+  readonly api?: string | undefined;
+}
 
-const ConfigModelSchema = z.object({
-  id: z.string().optional().catch(undefined),
-  name: z.string().optional().catch(undefined),
-  disabled: z.unknown().optional(),
-  cost: z.object({ input: z.number().optional().catch(undefined), output: z.number().optional().catch(undefined) }).optional().catch(undefined),
-  modalities: z.object({ input: z.array(z.unknown()).optional().catch(undefined) }).optional().catch(undefined),
-  provider: ConfigRouteSchema.optional().catch(undefined),
-});
+interface ConfigModel {
+  readonly id?: string | undefined;
+  readonly name?: string | undefined;
+  readonly disabled?: unknown;
+  readonly cost?: { readonly input?: number | undefined; readonly output?: number | undefined } | undefined;
+  readonly modalities?: { readonly input?: readonly unknown[] | undefined } | undefined;
+  readonly provider?: ConfigRoute | undefined;
+}
 
-type ConfigModel = z.infer<typeof ConfigModelSchema>;
+interface ConfigProvider extends ConfigRoute {
+  readonly models?: Record<string, ConfigModel | undefined> | undefined;
+}
 
-const ConfigProviderSchema = ConfigRouteSchema.extend({
-  models: z.record(z.string(), ConfigModelSchema.optional().catch(undefined)).optional().catch(undefined),
-});
+type ConfigProviders = Record<string, ConfigProvider | undefined>;
 
-const ConfigSchema = z
-  .object({ config: z.object({ provider: z.record(z.string(), ConfigProviderSchema.optional().catch(undefined)).nullish() }).nullish() })
-  .transform(({ config }) => config?.provider ?? {});
+function parseRoute(value: unknown): ConfigRoute | undefined {
+  if (!isPlainObject(value)) return undefined;
+  return { npm: optString(value['npm']), api: optString(value['api']) };
+}
 
-type ConfigProviders = z.infer<typeof ConfigSchema>;
+function parseConfigModel(value: unknown): ConfigModel | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const rawCost = value['cost'];
+  const rawModalities = value['modalities'];
+  return {
+    id: optString(value['id']),
+    name: optString(value['name']),
+    disabled: value['disabled'],
+    cost: isPlainObject(rawCost) ? { input: optNumber(rawCost['input']), output: optNumber(rawCost['output']) } : undefined,
+    modalities: isPlainObject(rawModalities) && Array.isArray(rawModalities['input']) ? { input: rawModalities['input'] } : undefined,
+    provider: parseRoute(value['provider']),
+  };
+}
+
+function parseConfigProvider(value: unknown): ConfigProvider | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const rawModels = value['models'];
+  let models: Record<string, ConfigModel | undefined> | undefined;
+  if (isPlainObject(rawModels)) {
+    models = {};
+    for (const [key, entry] of Object.entries(rawModels)) {
+      if (key === '__proto__') continue;
+      models[key] = parseConfigModel(entry);
+    }
+  }
+  return { npm: optString(value['npm']), api: optString(value['api']), models };
+}
+
+function parseConfigBody(value: unknown): ConfigProviders | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const config = value['config'];
+  if (config === undefined || config === null) return {};
+  if (!isPlainObject(config)) return undefined;
+  const provider = config['provider'];
+  if (provider === undefined || provider === null) return {};
+  if (!isPlainObject(provider)) return undefined;
+  const out: ConfigProviders = {};
+  for (const [key, entry] of Object.entries(provider)) {
+    if (key === '__proto__') continue;
+    out[key] = parseConfigProvider(entry);
+  }
+  return out;
+}
 
 async function readConfig(fetch: FetchFunction, consoleUrl: string): Promise<ConfigProviders> {
   return parseConfig(await fetch(new Request(`${consoleUrl}/api/config`)));
@@ -114,7 +157,7 @@ async function readConfig(fetch: FetchFunction, consoleUrl: string): Promise<Con
 
 async function parseConfig(response: Response): Promise<ConfigProviders> {
   if (!response.ok) throw new OAuthError('FLOW_FAILED', `OpenCode Console did not return the workspace config: ${await describeResponse(response)}`);
-  return readJsonBody(response, ConfigSchema, 'the OpenCode Console workspace config');
+  return readJsonBody(response, parseConfigBody, 'the OpenCode Console workspace config');
 }
 
 async function listOpencodeConsoleModels(fetch: FetchFunction, consoleUrl: string): Promise<SubscriptionModel[]> {

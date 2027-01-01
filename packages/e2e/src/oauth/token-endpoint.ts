@@ -1,15 +1,29 @@
-import { z } from 'zod';
 import { USER_AGENT } from '@e2e-dev/core/lib/internal/client-identity';
-import { OAuthError, describeResponse, readJsonBody, type OAuthErrorCode } from './errors.ts';
+import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
+import { OAuthError, describeResponse, looseRecord, optString, readJsonBody, type OAuthErrorCode } from './errors.ts';
 
-const TokenResponseSchema = z.looseObject({
-  access_token: z.string().min(1),
-  refresh_token: z.string().optional().catch(undefined),
-  id_token: z.string().optional().catch(undefined),
-  expires_in: z.unknown().optional(),
-});
+export interface TokenResponse {
+  readonly access_token: string;
+  readonly refresh_token?: string | undefined;
+  readonly id_token?: string | undefined;
+  readonly expires_in?: unknown;
+  readonly [key: string]: unknown;
+}
 
-export type TokenResponse = z.infer<typeof TokenResponseSchema>;
+export function parseTokens(body: unknown): TokenResponse | undefined {
+  if (!isPlainObject(body)) return undefined;
+  const accessToken = body['access_token'];
+  if (typeof accessToken !== 'string' || accessToken.length === 0) return undefined;
+  const out = looseRecord(body);
+  const refreshToken = optString(body['refresh_token']);
+  const idToken = optString(body['id_token']);
+  if (refreshToken === undefined) delete out['refresh_token'];
+  else out['refresh_token'] = refreshToken;
+  if (idToken === undefined) delete out['id_token'];
+  else out['id_token'] = idToken;
+  out['access_token'] = accessToken;
+  return out as TokenResponse;
+}
 
 export async function postCredential(url: string, contentType: string, body: string, signal?: AbortSignal): Promise<Response> {
   const response = await fetch(url, {
@@ -42,12 +56,7 @@ export async function requestTokens(
     const code = response.status === 400 || response.status === 401 ? rejected : 'FLOW_FAILED';
     throw new OAuthError(code, `${vendor} token request failed (${await describeResponse(response)})`);
   }
-  return readJsonBody(response, TokenResponseSchema, `the ${vendor} token response`, 'is missing access_token');
-}
-
-export function parseTokens(body: unknown): TokenResponse | undefined {
-  const result = TokenResponseSchema.safeParse(body);
-  return result.success ? result.data : undefined;
+  return readJsonBody(response, parseTokens, `the ${vendor} token response`, 'is missing access_token');
 }
 
 export function positiveSeconds(value: unknown, fallback: number): number {

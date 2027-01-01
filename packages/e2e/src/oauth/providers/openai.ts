@@ -1,7 +1,7 @@
-import { z } from 'zod';
+import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { startCallbackServer, type CallbackAnswer, type CallbackServer } from '../callback-server.ts';
 import { runDeviceFlow } from '../device-code.ts';
-import { OAuthError, describeResponse, readJsonBody, vendorText } from '../errors.ts';
+import { OAuthError, describeResponse, looseRecord, optNumber, optString, readJsonBody, vendorText } from '../errors.ts';
 import { decodeJwtPayload } from '../jwt.ts';
 import { generatePkce, randomState } from '../pkce.ts';
 import { foldResponsesStream } from '../sse.ts';
@@ -208,16 +208,21 @@ async function pasteCode(callbacks: OAuthLoginCallbacks, state: string): Promise
   return pasted.code;
 }
 
-const UserCodeSchema = z.object({
-  device_auth_id: z.string(),
-  user_code: z.string(),
-  interval: z.unknown().optional(),
-});
+function parseUserCode(value: unknown): { readonly device_auth_id: string; readonly user_code: string; readonly interval?: unknown } | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const deviceAuthId = value['device_auth_id'];
+  const userCode = value['user_code'];
+  if (typeof deviceAuthId !== 'string' || typeof userCode !== 'string') return undefined;
+  return { device_auth_id: deviceAuthId, user_code: userCode, interval: value['interval'] };
+}
 
-const DeviceGrantSchema = z.object({
-  authorization_code: z.string(),
-  code_verifier: z.string(),
-});
+function parseDeviceGrant(value: unknown): { readonly authorization_code: string; readonly code_verifier: string } | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const authCode = value['authorization_code'];
+  const codeVerifier = value['code_verifier'];
+  if (typeof authCode !== 'string' || typeof codeVerifier !== 'string') return undefined;
+  return { authorization_code: authCode, code_verifier: codeVerifier };
+}
 
 function deviceLogin(callbacks: OAuthLoginCallbacks, issuer: string, timeoutMs: number): Promise<TokenResponse> {
   const json = (url: string, body: unknown, signal?: AbortSignal) => postCredential(url, 'application/json', JSON.stringify(body), signal);
@@ -226,7 +231,7 @@ function deviceLogin(callbacks: OAuthLoginCallbacks, issuer: string, timeoutMs: 
     async start(signal) {
       const response = await json(`${issuer}/api/accounts/deviceauth/usercode`, { client_id: CLIENT_ID }, signal);
       if (!response.ok) throw new OAuthError('FLOW_FAILED', `ChatGPT device login could not start: ${await describeResponse(response)}`);
-      const device = await readJsonBody(response, UserCodeSchema, 'the ChatGPT device code response', 'is missing fields');
+      const device = await readJsonBody(response, parseUserCode, 'the ChatGPT device code response', 'is missing fields');
       return {
         deviceCode: device.device_auth_id,
         userCode: device.user_code,
@@ -238,7 +243,7 @@ function deviceLogin(callbacks: OAuthLoginCallbacks, issuer: string, timeoutMs: 
     async poll(authorization, signal) {
       const response = await json(`${issuer}/api/accounts/deviceauth/token`, { device_auth_id: authorization.deviceCode, user_code: authorization.userCode }, signal);
       if (response.ok) {
-        const grant = await readJsonBody(response, DeviceGrantSchema, 'the ChatGPT device grant', 'is missing fields');
+        const grant = await readJsonBody(response, parseDeviceGrant, 'the ChatGPT device grant', 'is missing fields');
         return { status: 'granted', value: await exchangeCode(issuer, grant.authorization_code, `${issuer}/deviceauth/callback`, grant.code_verifier, signal) };
       }
       if (response.status === 403 || response.status === 404) {
@@ -250,13 +255,21 @@ function deviceLogin(callbacks: OAuthLoginCallbacks, issuer: string, timeoutMs: 
   });
 }
 
-const CodexBodySchema = z.looseObject({
-  stream: z.unknown().optional(),
-  store: z.unknown().optional(),
-  instructions: z.unknown().optional(),
-  include: z.array(z.unknown()).nullish(),
-  max_output_tokens: z.unknown().optional(),
-});
+interface CodexBody {
+  stream?: unknown;
+  store?: unknown;
+  instructions?: unknown;
+  include?: unknown[] | null | undefined;
+  max_output_tokens?: unknown;
+  [key: string]: unknown;
+}
+
+function parseCodexBody(value: unknown): CodexBody | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const include = value['include'];
+  if (include !== undefined && include !== null && !Array.isArray(include)) return undefined;
+  return looseRecord(value);
+}
 
 export async function sendCodexRequest(
   request: Request,
@@ -270,7 +283,7 @@ export async function sendCodexRequest(
   if (!new URL(request.url).pathname.endsWith('/responses')) return upstream(new Request(request, { headers }));
 
   if (credentials.residency !== undefined) headers.set('x-openai-internal-codex-residency', credentials.residency);
-  const body = await readJsonBody(request, CodexBodySchema, 'the Responses request body');
+  const body = await readJsonBody(request, parseCodexBody, 'the Responses request body');
   const wantedStream = body.stream === true;
   body.stream = true;
   body.store = false;
@@ -282,23 +295,48 @@ export async function sendCodexRequest(
   return wantedStream ? response : foldResponsesStream(response);
 }
 
-const ReasoningLevelSchema = z
-  .union([z.string(), z.object({ effort: z.string() }).transform(({ effort }) => effort)])
-  .optional()
-  .catch(undefined);
+interface CodexModel {
+  readonly slug: string;
+  readonly display_name?: string | undefined;
+  readonly visibility?: unknown;
+  readonly default_reasoning_level?: string | undefined;
+  readonly supported_reasoning_levels?: readonly (string | undefined)[] | undefined;
+  readonly priority?: number | undefined;
+}
 
-const CodexModelSchema = z.object({
-  slug: z.string().min(1),
-  display_name: z.string().optional().catch(undefined),
-  visibility: z.unknown().optional(),
-  default_reasoning_level: z.string().optional().catch(undefined),
-  supported_reasoning_levels: z.array(ReasoningLevelSchema).optional().catch(undefined),
-  priority: z.number().optional().catch(undefined),
-});
+function parseReasoningLevel(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (isPlainObject(value) && typeof value['effort'] === 'string') return value['effort'];
+  return undefined;
+}
 
-const CodexModelListSchema = z
-  .object({ models: z.array(CodexModelSchema.optional().catch(undefined)).nullish() })
-  .transform(({ models }) => (models ?? []).filter((model) => model !== undefined));
+function parseCodexModel(value: unknown): CodexModel | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const slug = value['slug'];
+  if (typeof slug !== 'string' || slug.length === 0) return undefined;
+  const rawLevels = value['supported_reasoning_levels'];
+  return {
+    slug,
+    display_name: optString(value['display_name']),
+    visibility: value['visibility'],
+    default_reasoning_level: optString(value['default_reasoning_level']),
+    supported_reasoning_levels: Array.isArray(rawLevels) ? rawLevels.map(parseReasoningLevel) : undefined,
+    priority: optNumber(value['priority']),
+  };
+}
+
+function parseCodexModelList(value: unknown): CodexModel[] | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const raw = value['models'];
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) return undefined;
+  const models: CodexModel[] = [];
+  for (const entry of raw) {
+    const parsed = parseCodexModel(entry);
+    if (parsed !== undefined) models.push(parsed);
+  }
+  return models;
+}
 
 async function listCodexModels(fetch: FetchFunction, apiUrl: string): Promise<SubscriptionModel[]> {
   if (!apiUrl.endsWith('/responses')) throw new OAuthError('MISCONFIGURED', `the Codex API URL must end in /responses to list models next to it; got ${apiUrl}`);
@@ -306,7 +344,7 @@ async function listCodexModels(fetch: FetchFunction, apiUrl: string): Promise<Su
   url.searchParams.set('client_version', CODEX_CLIENT_VERSION);
   const response = await fetch(url);
   if (!response.ok) throw new OAuthError('FLOW_FAILED', `ChatGPT did not list its models: ${await describeResponse(response)}`);
-  const models = await readJsonBody(response, CodexModelListSchema, 'the ChatGPT model list');
+  const models = await readJsonBody(response, parseCodexModelList, 'the ChatGPT model list');
   return models
     .toSorted((a, b) => (a.priority ?? 0) - (b.priority ?? 0))
     .map((model) => {

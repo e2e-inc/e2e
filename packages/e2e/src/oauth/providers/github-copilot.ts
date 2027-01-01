@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { z } from 'zod';
+import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { rfc8628Flow } from '../device-code.ts';
-import { OAuthError, describeResponse, readJsonBody } from '../errors.ts';
+import { OAuthError, describeResponse, optString, readJsonBody } from '../errors.ts';
 import type { FetchFunction, OAuthCredentials, OAuthProvider, SubscriptionModel } from '../types.ts';
 
 const execFileAsync = promisify(execFile);
@@ -110,17 +110,23 @@ export async function sendCopilotRequest(request: Request, credentials: CopilotC
   return upstream(new Request(url, { method: request.method, headers, signal: request.signal, ...(text === undefined ? {} : { body: text }) }));
 }
 
-const CopilotTurnSchema = z.object({ role: z.unknown().optional(), content: z.unknown().optional() }).catch({});
+interface CopilotTurnItem {
+  readonly role?: unknown;
+  readonly content?: unknown;
+}
 
-const CopilotBodySchema = z.object({
-  messages: z.array(CopilotTurnSchema).optional().catch(undefined),
-  input: z.array(CopilotTurnSchema).optional().catch(undefined),
-});
+function parseTurnList(value: unknown): CopilotTurnItem[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.map((item) => (isPlainObject(item) ? { role: item['role'], content: item['content'] } : {}));
+}
 
 function copilotTurn(text: string | undefined): { initiator: 'user' | 'agent'; vision: boolean } {
   if (text === undefined) return { initiator: 'user', vision: false };
   try {
-    const { messages, input } = CopilotBodySchema.parse(JSON.parse(text));
+    const raw: unknown = JSON.parse(text);
+    if (!isPlainObject(raw)) return { initiator: 'user', vision: false };
+    const messages = parseTurnList(raw['messages']);
+    const input = parseTurnList(raw['input']);
     if (messages === undefined && input !== undefined) {
       return { initiator: input.at(-1)?.role === 'user' ? 'user' : 'agent', vision: input.some((item) => hasPart(item.content, 'input_image')) };
     }
@@ -135,32 +141,61 @@ function hasPart(content: unknown, type: string): boolean {
   return Array.isArray(content) && content.some((part: { type?: string }) => part?.type === type);
 }
 
-const CopilotModelSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().optional().catch(undefined),
-  vendor: z.string().optional().catch(undefined),
-  preview: z.unknown().optional(),
-  policy: z.object({ state: z.string().optional().catch(undefined) }).optional().catch(undefined),
-  supported_endpoints: z.array(z.unknown()).optional().catch(undefined),
-  capabilities: z
-    .object({
-      type: z.unknown().optional(),
-      supports: z.object({ tool_calls: z.unknown().optional(), vision: z.unknown().optional() }).optional().catch(undefined),
-    })
-    .optional()
-    .catch(undefined),
-});
+interface CopilotModel {
+  readonly id: string;
+  readonly name?: string | undefined;
+  readonly vendor?: string | undefined;
+  readonly preview?: unknown;
+  readonly policy?: { readonly state?: string | undefined } | undefined;
+  readonly supported_endpoints?: readonly unknown[] | undefined;
+  readonly capabilities?: {
+    readonly type?: unknown;
+    readonly supports?: { readonly tool_calls?: unknown; readonly vision?: unknown } | undefined;
+  } | undefined;
+}
 
-type CopilotModel = z.infer<typeof CopilotModelSchema>;
+function parseCopilotModel(value: unknown): CopilotModel | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const id = value['id'];
+  if (typeof id !== 'string' || id.length === 0) return undefined;
+  const rawPolicy = value['policy'];
+  const rawCaps = value['capabilities'];
+  const rawSupports = isPlainObject(rawCaps) ? rawCaps['supports'] : undefined;
+  return {
+    id,
+    name: optString(value['name']),
+    vendor: optString(value['vendor']),
+    preview: value['preview'],
+    policy: isPlainObject(rawPolicy) ? { state: optString(rawPolicy['state']) } : undefined,
+    supported_endpoints: Array.isArray(value['supported_endpoints']) ? value['supported_endpoints'] : undefined,
+    capabilities: isPlainObject(rawCaps)
+      ? {
+          type: rawCaps['type'],
+          supports: isPlainObject(rawSupports)
+            ? { tool_calls: rawSupports['tool_calls'], vision: rawSupports['vision'] }
+            : undefined,
+        }
+      : undefined,
+  };
+}
 
-const CopilotModelListSchema = z
-  .object({ data: z.array(CopilotModelSchema.optional().catch(undefined)).nullish() })
-  .transform(({ data }) => data?.filter((model) => model !== undefined));
+function parseCopilotModelList(value: unknown): { readonly models: CopilotModel[] | undefined } | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const data = value['data'];
+  if (data === undefined || data === null) return { models: undefined };
+  if (!Array.isArray(data)) return undefined;
+  const models: CopilotModel[] = [];
+  for (const entry of data) {
+    const parsed = parseCopilotModel(entry);
+    if (parsed !== undefined) models.push(parsed);
+  }
+  return { models };
+}
 
 async function listCopilotModels(fetch: FetchFunction): Promise<SubscriptionModel[]> {
   const response = await fetch(`${COPILOT_API_URL}/models`);
   if (!response.ok) throw new OAuthError('FLOW_FAILED', `GitHub Copilot did not list its models: ${await describeResponse(response)}`);
-  const models = (await readJsonBody(response, CopilotModelListSchema, 'the GitHub Copilot model list')) ?? [];
+  const models = (await readJsonBody(response, parseCopilotModelList, 'the GitHub Copilot model list')).models ?? [];
   return models
     .filter((model) => model.capabilities?.type === undefined || model.capabilities.type === 'chat')
     .map((model) => {
@@ -187,9 +222,10 @@ export async function copilotProtocolFor(modelId: string, fetch: FetchFunction, 
   try {
     const response = await fetch(new Request(`${COPILOT_API_URL}/models`, { signal }));
     if (!response.ok) return undefined;
-    const listing = CopilotModelListSchema.safeParse(await response.json());
-    if (!listing.success || listing.data === undefined) return undefined;
-    return copilotProtocol(listing.data.find((model) => model.id === modelId)) ?? 'chat';
+    const raw: unknown = await response.json();
+    const listing = parseCopilotModelList(raw);
+    if (listing?.models === undefined) return undefined;
+    return copilotProtocol(listing.models.find((model) => model.id === modelId)) ?? 'chat';
   } catch (error) {
     if (error instanceof OAuthError) throw error;
     return undefined;

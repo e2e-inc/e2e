@@ -1,5 +1,5 @@
-import { z } from 'zod';
-import { OAuthError, describeResponse, readJsonBody, vendorText } from './errors.ts';
+import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
+import { OAuthError, describeResponse, optNumber, optString, readJsonBody, vendorText } from './errors.ts';
 import { parseTokens, positiveSeconds, postForm, type TokenResponse } from './token-endpoint.ts';
 import type { OAuthLoginCallbacks } from './types.ts';
 
@@ -90,22 +90,44 @@ function throwIfCancelled(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new OAuthError('CANCELLED', 'the login was cancelled');
 }
 
-const DeviceCodeSchema = z.object({
-  device_code: z.string(),
-  user_code: z.string(),
-  verification_uri: z.string(),
-  verification_uri_complete: z.string().optional().catch(undefined),
-  expires_in: z.unknown().optional(),
-  interval: z.unknown().optional(),
-});
+interface DeviceCodeBody {
+  readonly device_code: string;
+  readonly user_code: string;
+  readonly verification_uri: string;
+  readonly verification_uri_complete?: string | undefined;
+  readonly expires_in?: unknown;
+  readonly interval?: unknown;
+}
 
-const DevicePollErrorSchema = z
-  .object({
-    error: z.string().optional().catch(undefined),
-    error_description: z.string().optional().catch(undefined),
-    interval: z.number().optional().catch(undefined),
-  })
-  .catch({});
+function parseDeviceCode(value: unknown): DeviceCodeBody | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const deviceCode = value['device_code'];
+  const userCode = value['user_code'];
+  const verificationUri = value['verification_uri'];
+  if (typeof deviceCode !== 'string' || typeof userCode !== 'string' || typeof verificationUri !== 'string') return undefined;
+  const complete = optString(value['verification_uri_complete']);
+  return {
+    device_code: deviceCode,
+    user_code: userCode,
+    verification_uri: verificationUri,
+    ...(complete === undefined ? {} : { verification_uri_complete: complete }),
+    expires_in: value['expires_in'],
+    interval: value['interval'],
+  };
+}
+
+function parseDevicePollError(value: unknown): {
+  readonly error?: string | undefined;
+  readonly error_description?: string | undefined;
+  readonly interval?: number | undefined;
+} {
+  if (!isPlainObject(value)) return {};
+  return {
+    error: optString(value['error']),
+    error_description: optString(value['error_description']),
+    interval: optNumber(value['interval']),
+  };
+}
 
 export interface Rfc8628Options {
   readonly vendor: string;
@@ -123,7 +145,7 @@ export function rfc8628Flow(options: Rfc8628Options): Promise<TokenResponse> {
     async start(signal) {
       const response = await postForm(options.deviceCodeUrl, { client_id: clientId, ...options.request }, signal);
       if (!response.ok) throw new OAuthError('FLOW_FAILED', `${vendor} device login could not start: ${await describeResponse(response)}`);
-      const device = await readJsonBody(response, DeviceCodeSchema, `the ${vendor} device code response`, 'is missing fields');
+      const device = await readJsonBody(response, parseDeviceCode, `the ${vendor} device code response`, 'is missing fields');
       return {
         deviceCode: device.device_code,
         userCode: device.user_code,
@@ -142,7 +164,7 @@ export function rfc8628Flow(options: Rfc8628Options): Promise<TokenResponse> {
       const body: unknown = await response.json().catch(() => undefined);
       const tokens = parseTokens(body);
       if (tokens !== undefined) return { status: 'granted', value: tokens };
-      const { error, error_description, interval } = DevicePollErrorSchema.parse(body);
+      const { error, error_description, interval } = parseDevicePollError(body);
       switch (error) {
         case 'authorization_pending':
           return { status: 'pending' };

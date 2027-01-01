@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { z } from 'zod';
 import { registerProviderKey } from '@e2e-dev/core/lib/run/secrecy';
 import { describeResponse, readJsonBody } from '../../../src/oauth/errors.ts';
 
@@ -33,13 +32,17 @@ describe('describeResponse', () => {
 });
 
 describe('readJsonBody', () => {
-  const schema = z.object({ id: z.string() });
+  const parseId = (value: unknown): { id: string } | undefined => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+    const id = (value as Record<string, unknown>)['id'];
+    return typeof id === 'string' ? { id } : undefined;
+  };
 
   it('returns the checked body, and fails the flow on one that is not JSON or not the shape', async () => {
-    expect(await readJsonBody(new Response('{"id":"a","extra":1}'), schema, 'the Acme answer')).toEqual({ id: 'a' });
-    await expect(readJsonBody(new Response('<html>'), schema, 'the Acme answer')).rejects.toMatchObject({ code: 'FLOW_FAILED', message: 'the Acme answer is not JSON' });
-    await expect(readJsonBody(new Response('null'), schema, 'the Acme answer')).rejects.toMatchObject({ code: 'FLOW_FAILED', message: 'the Acme answer is malformed' });
-    await expect(readJsonBody(new Response('{}'), schema, 'the Acme answer', 'is missing id')).rejects.toMatchObject({ code: 'FLOW_FAILED', message: 'the Acme answer is missing id' });
+    expect(await readJsonBody(new Response('{"id":"a","extra":1}'), parseId, 'the Acme answer')).toEqual({ id: 'a' });
+    await expect(readJsonBody(new Response('<html>'), parseId, 'the Acme answer')).rejects.toMatchObject({ code: 'FLOW_FAILED', message: 'the Acme answer is not JSON' });
+    await expect(readJsonBody(new Response('null'), parseId, 'the Acme answer')).rejects.toMatchObject({ code: 'FLOW_FAILED', message: 'the Acme answer is malformed' });
+    await expect(readJsonBody(new Response('{}'), parseId, 'the Acme answer', 'is missing id')).rejects.toMatchObject({ code: 'FLOW_FAILED', message: 'the Acme answer is missing id' });
   });
 });
 

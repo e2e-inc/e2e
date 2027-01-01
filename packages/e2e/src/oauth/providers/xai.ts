@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { rfc8628Flow } from '../device-code.ts';
 import { OAuthError, describeResponse, readJsonBody } from '../errors.ts';
 import { decodeJwtPayload } from '../jwt.ts';
@@ -49,22 +49,42 @@ export function createXaiProvider(options: XaiProviderOptions = {}): OAuthProvid
   };
 }
 
-const XaiModelSchema = z.object({
-  id: z.string().min(1),
-  aliases: z.array(z.unknown()).optional().catch(undefined),
-  input_modalities: z.array(z.unknown()).optional().catch(undefined),
-});
+interface XaiModel {
+  readonly id: string;
+  readonly aliases?: readonly unknown[] | undefined;
+  readonly input_modalities?: readonly unknown[] | undefined;
+}
 
-const XaiModelsSchema = z.array(XaiModelSchema.optional().catch(undefined)).nullish();
+function parseXaiModel(value: unknown): XaiModel | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const id = value['id'];
+  if (typeof id !== 'string' || id.length === 0) return undefined;
+  return {
+    id,
+    aliases: Array.isArray(value['aliases']) ? value['aliases'] : undefined,
+    input_modalities: Array.isArray(value['input_modalities']) ? value['input_modalities'] : undefined,
+  };
+}
 
-const XaiModelListSchema = z
-  .object({ models: XaiModelsSchema, data: XaiModelsSchema })
-  .transform(({ models, data }) => (models ?? data ?? []).filter((model) => model !== undefined));
+function parseXaiModelList(value: unknown): XaiModel[] | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const rawModels = value['models'];
+  const rawData = value['data'];
+  if (rawModels !== undefined && rawModels !== null && !Array.isArray(rawModels)) return undefined;
+  if (rawData !== undefined && rawData !== null && !Array.isArray(rawData)) return undefined;
+  const raw = rawModels ?? rawData ?? [];
+  const models: XaiModel[] = [];
+  for (const entry of raw) {
+    const parsed = parseXaiModel(entry);
+    if (parsed !== undefined) models.push(parsed);
+  }
+  return models;
+}
 
 async function listXaiModels(fetch: FetchFunction, url: string): Promise<SubscriptionModel[]> {
   const response = await fetch(url);
   if (!response.ok) throw new OAuthError('FLOW_FAILED', `SpaceXSI did not list its models: ${await describeResponse(response)}`);
-  const models = await readJsonBody(response, XaiModelListSchema, 'the SpaceXSI model list');
+  const models = await readJsonBody(response, parseXaiModelList, 'the SpaceXSI model list');
   return models.map((model) => {
     const aliases = (model.aliases ?? []).filter((alias) => typeof alias === 'string');
     const detail = [
