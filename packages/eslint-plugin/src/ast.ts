@@ -5,8 +5,19 @@ export type Call = ESTree.CallExpression;
 export type Callback = ESTree.Function | ESTree.ArrowFunctionExpression;
 
 const modules = new Set([
-  'e2e', '@e2e-dev/web', '@e2e-dev/mobile', '@e2e-dev/mobile-experimental',
-  '@e2e-dev/desktop', '@e2e-dev/electron', '@e2e-dev/core',
+  'e2e',
+  '@e2e-dev/core',
+  '@e2e-dev/core/engine',
+  '@e2e-dev/web',
+  '@e2e-dev/web/engine',
+  '@e2e-dev/mobile',
+  '@e2e-dev/mobile/engine',
+  '@e2e-dev/mobile-experimental',
+  '@e2e-dev/mobile-experimental/engine',
+  '@e2e-dev/desktop',
+  '@e2e-dev/desktop/engine',
+  '@e2e-dev/electron',
+  '@e2e-dev/electron/engine',
 ]);
 
 export function unwrap(node: Node | null | undefined): Node | undefined {
@@ -112,14 +123,16 @@ const factories = new Set(['test.each', 'test.for', 'test.runIf', 'test.skipIf']
 const fixtureTypes = new Map([
   ['Agent', 'agent'],
   ['App', 'app'],
-  ['Request', 'request'],
-  ['ApiRequest', 'request'],
-  ['HttpRequest', 'request'],
-  ['Session', 'session'],
-  ['SessionStore', 'session'],
+  ['WebApp', 'app'],
+  ['MobileApp', 'app'],
+  ['DesktopApp', 'app'],
+  ['ElectronApp', 'app'],
+  ['APIRequest', 'request'],
+  ['SetupSession', 'session'],
   ['Screen', 'screen'],
   ['WindowScreen', 'screen'],
   ['WebScreen', 'screen'],
+  ['FrameScreen', 'screen'],
   ['MobileScreen', 'screen'],
   ['DesktopScreen', 'screen'],
   ['ElectronScreen', 'screen'],
