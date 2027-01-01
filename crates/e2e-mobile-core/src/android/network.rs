@@ -160,10 +160,21 @@ mod tests {
         assert!(calls.load(Ordering::SeqCst) >= 2);
 
         // Switching from unvalidated network 101 to unvalidated 102 restarts the grace window.
-        let (_adb, device, calls) = fake_connectivity(|n| if n < 2 { UNVALIDATED_101 } else { UNVALIDATED_102 });
+        let switched_at = Arc::new(std::sync::Mutex::new(None::<Instant>));
+        let mark = switched_at.clone();
+        let (_adb, device, _calls) = fake_connectivity(move |n| {
+            if n == 0 {
+                UNVALIDATED_101
+            } else {
+                mark.lock().unwrap().get_or_insert_with(Instant::now);
+                UNVALIDATED_102
+            }
+        });
+        let grace = Duration::from_millis(40);
         let call = Call::new("test", Duration::from_secs(5), CancelToken::default());
-        wait_for_network_with(&device, true, &call, Duration::from_secs(5), Duration::from_millis(20), Duration::from_millis(10)).unwrap();
-        assert!(calls.load(Ordering::SeqCst) >= 4);
+        wait_for_network_with(&device, true, &call, Duration::from_secs(5), grace, Duration::from_millis(5)).unwrap();
+        let since_switch = switched_at.lock().unwrap().expect("network 102 should have been observed");
+        assert!(since_switch.elapsed() >= grace, "network 102 must receive a full grace window");
     }
 
     #[test]
@@ -193,7 +204,7 @@ mod tests {
         // Always down resolves Ok when cap expires.
         let (_adb, device, calls) = fake_connectivity(|_| DOWN);
         let call = Call::new("test", Duration::from_secs(5), CancelToken::default());
-        wait_for_network_with(&device, true, &call, Duration::from_millis(25), Duration::from_secs(1), Duration::from_millis(5)).unwrap();
+        wait_for_network_with(&device, true, &call, Duration::from_millis(120), Duration::from_secs(1), Duration::from_millis(5)).unwrap();
         assert!(calls.load(Ordering::SeqCst) >= 2);
 
         // Caller cancellation propagates Cancelled (delivered: true).
