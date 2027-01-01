@@ -606,4 +606,34 @@ mod tests {
         assert_eq!(both(&[frame(66.0, 499.0)]), (Some(0), Some(0)));
         assert_eq!(both(&[]), (None, None));
     }
+
+    mod props {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn arb_rect() -> impl Strategy<Value = Rect> {
+            (0.0f64..=400.0, 0.0f64..=800.0, CLEAR_PART..=200.0, CLEAR_PART..=200.0).prop_map(|(x, y, width, height)| Rect { x, y, width, height })
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 128, failure_persistence: None, ..ProptestConfig::default() })]
+
+            #[test]
+            fn clear_part_returns_uncovered_in_bounds_subrect_above_minimum_size(
+                rect in arb_rect(),
+                taken in prop::collection::vec(arb_rect(), 0..=6),
+            ) {
+                if let Some(part) = clear_part(rect, &taken, CLEAR_PART) {
+                    prop_assert!(part.width >= CLEAR_PART && part.height >= CLEAR_PART);
+                    prop_assert!(part.x >= rect.x - 1e-9 && part.y >= rect.y - 1e-9);
+                    prop_assert!(part.x + part.width <= rect.x + rect.width + 1e-9);
+                    prop_assert!(part.y + part.height <= rect.y + rect.height + 1e-9);
+                    let mid = part.center();
+                    for other in &taken {
+                        prop_assert!(!other.contains(mid), "center {mid:?} covered by {other:?}");
+                    }
+                }
+            }
+        }
+    }
 }

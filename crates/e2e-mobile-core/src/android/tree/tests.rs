@@ -547,3 +547,178 @@ fn a_compose_control_takes_the_class_of_its_role() {
         assert_eq!(folded(nodes).iter().map(|node| node.role.clone()).collect::<Vec<_>>(), classes, "{why}");
     }
 }
+
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn config() -> ProptestConfig {
+        ProptestConfig { cases: 128, failure_persistence: None, ..ProptestConfig::default() }
+    }
+
+    fn valid_bounds() -> impl Strategy<Value = Bounds> {
+        (-50i32..=900, -50i32..=1800, 30i32..=500, 30i32..=500).prop_map(|(left, top, w, h)| Bounds { left, top, right: left + w, bottom: top + h })
+    }
+
+    fn node_class() -> impl Strategy<Value = String> {
+        prop_oneof![
+            4 => Just("android.view.View".to_owned()),
+            1 => Just("android.widget.Button".to_owned()),
+            1 => Just("android.widget.CheckBox".to_owned()),
+            1 => Just("com.horcrux.svg.SvgView".to_owned()),
+        ]
+    }
+
+    fn dfs_nodes(max_nodes: usize) -> impl Strategy<Value = Vec<Node>> {
+        prop::collection::vec((0u32..=5, valid_bounds(), 0u16..=6, any::<u8>(), node_class()), 2..=max_nodes).prop_map(|specs| {
+            let mut prev_depth = 0u32;
+            specs
+                .into_iter()
+                .enumerate()
+                .map(|(idx, (raw_depth, bounds, drawing_order, flags, class))| {
+                    let depth = if idx == 0 { 0 } else { raw_depth.min(prev_depth + 1) };
+                    prev_depth = depth;
+                    let mut b = 0u32;
+                    if flags & 0b11 != 0 {
+                        b |= bits::VISIBLE;
+                    }
+                    if flags & 0b1100 != 0 {
+                        b |= bits::ENABLED;
+                    }
+                    if flags & 16 != 0 {
+                        b |= bits::CLICKABLE;
+                    }
+                    if flags & 32 != 0 {
+                        b |= bits::FOCUSABLE;
+                    }
+                    if flags & 64 != 0 {
+                        b |= bits::SCROLLABLE;
+                    }
+                    if flags & 128 != 0 {
+                        b |= bits::CHECKABLE;
+                    }
+                    Node { depth, bits: b, view: idx as u32 + 1, bounds, drawing_order, class: Some(class), package: Some("dev.app".into()), ..Node::default() }
+                })
+                .collect()
+        })
+    }
+
+    fn arb_tree() -> impl Strategy<Value = Tree> {
+        (
+            400i32..=1200,
+            600i32..=2400,
+            120i32..=640,
+            0i32..=3,
+            0i32..=120,
+            prop::collection::vec((1i32..=3, any::<bool>(), valid_bounds(), dfs_nodes(14)), 1..=3),
+        )
+            .prop_map(|(width, height, density_dpi, rotation, gesture_strip, win_specs)| {
+                let full = Bounds { left: 0, top: 0, right: width, bottom: height };
+                let windows = win_specs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (layer, full_touchable, partial, nodes))| Window {
+                        id: i as i32 + 1,
+                        kind: APPLICATION,
+                        active: i == 0,
+                        layer,
+                        bounds: full,
+                        touchable: if full_touchable { full } else { partial },
+                        title: None,
+                        nodes,
+                    })
+                    .collect();
+                Tree {
+                    display: Display { width, height, density_dpi, rotation, gesture_strip },
+                    quiet_ms: None,
+                    unseen_ms: None,
+                    content_hidden: false,
+                    windows,
+                }
+            })
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn drawing_order_is_irreflexive_asymmetric_and_ignores_ancestry(nodes in dfs_nodes(20)) {
+            let p = parents(&nodes);
+            for a in 0..nodes.len() {
+                prop_assert!(!is_drawn_over(a, a, &nodes, &p));
+                for b in (a + 1)..nodes.len() {
+                    prop_assert!(!(is_drawn_over(a, b, &nodes, &p) && is_drawn_over(b, a, &nodes, &p)));
+                }
+                let mut cur = p[a];
+                while let Some(anc) = cur {
+                    prop_assert!(!is_drawn_over(a, anc, &nodes, &p));
+                    prop_assert!(!is_drawn_over(anc, a, &nodes, &p));
+                    cur = p[anc];
+                }
+            }
+        }
+
+        #[test]
+        fn hittable_tap_points_are_uncovered_in_bounds_and_above_gestures(tree in arb_tree()) {
+            let geometry = Geometry::new(tree.display, AndroidCoordinates::Dp);
+            let (raw_nodes, beside) = shown_beside(&tree, &geometry);
+            let screen = Bounds { left: 0, top: 0, right: tree.display.width, bottom: tree.display.height };
+            let gestures = tree.display.gestures();
+            let ordered = back_to_front(&tree);
+            let all_nodes: Vec<(&Window, usize, &Node)> =
+                ordered.iter().flat_map(|w| w.nodes.iter().enumerate().map(move |(local, n)| (*w, local, n))).collect();
+            for (raw, alt) in raw_nodes.iter().zip(beside.iter()) {
+                if !raw.hittable {
+                    continue;
+                }
+                let (win, local, src) = all_nodes[raw.index as usize];
+                let pt = alt.unwrap_or_else(|| center(&src.bounds));
+                prop_assert!(contains(&screen, pt), "tap {pt:?} outside screen {screen:?}");
+                prop_assert!(contains(&win.touchable, pt), "tap {pt:?} outside window touchable {:?}", win.touchable);
+                if let Some(strip) = gestures {
+                    prop_assert!(!contains(&strip, pt), "tap {pt:?} landed in gesture strip {strip:?}");
+                }
+                for above in ordered.iter().filter(|other| other.layer > win.layer) {
+                    prop_assert!(!contains(&above.touchable, pt), "tap {pt:?} covered by higher window {}", above.id);
+                }
+                let p = parents(&win.nodes);
+                for (other_idx, other) in win.nodes.iter().enumerate() {
+                    if other.has(bits::VISIBLE) && blocks_touches(other) && is_drawn_over(other_idx, local, &win.nodes, &p) {
+                        prop_assert!(!contains(&other.bounds, pt), "tap {pt:?} covered by node {other_idx}");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn geometry_coordinate_and_rotation_round_trips(
+            width in 200i32..=2560,
+            height in 200i32..=2560,
+            density_dpi in 120i32..=640,
+            rotation in -8i32..=8,
+            x in -1000.0f64..=3000.0,
+            y in -1000.0f64..=3000.0,
+        ) {
+            let geo = Geometry::new(Display { width, height, density_dpi, rotation, gesture_strip: 0 }, AndroidCoordinates::Dp);
+            let p = Point { x, y };
+            let back = geo.units(geo.pixels(p));
+            prop_assert!((back.x - p.x).abs() < 1e-9 && (back.y - p.y).abs() < 1e-9);
+            prop_assert_eq!(geo.rotation_for(geo.orientation()), rotation.rem_euclid(4) as usize);
+        }
+
+        #[test]
+        fn interpret_is_idempotent_and_preserves_dfs_depths(tree in arb_tree()) {
+            let once = interpret(tree);
+            for window in &once.windows {
+                if let Some(first) = window.nodes.first() {
+                    prop_assert_eq!(first.depth, 0);
+                }
+                for pair in window.nodes.windows(2) {
+                    prop_assert!(pair[1].depth <= pair[0].depth + 1);
+                }
+            }
+            let twice = interpret(once.clone());
+            prop_assert_eq!(once, twice);
+        }
+    }
+}

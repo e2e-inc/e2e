@@ -28,4 +28,5 @@ png = "0.18"
 sha2 = "0.11"
 
 [dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 ts-rs = "12"
