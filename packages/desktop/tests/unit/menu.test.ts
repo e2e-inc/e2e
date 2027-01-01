@@ -648,11 +648,11 @@ describe('app.menu.click()', () => {
         menuClick: [{ ok: true, data: {} }],
       },
     });
-    const pendingClose = closing.menu.click(['File', 'Autosave']);
+    const pendingClose = expect(closing.menu.click(['File', 'Autosave'])).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await inCloseRead;
     await closing.handle.closeApp!({ signal: new AbortController().signal, timeoutMs: 2_000, origin: 'test' });
     releaseClose();
-    await expect(pendingClose).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await pendingClose;
     expect(closing.fake.of('menuClick')).toHaveLength(0);
 
     const firstPid = standIn();
@@ -688,11 +688,11 @@ describe('app.menu.click()', () => {
         menuClick: [{ ok: true, data: {} }],
       },
     });
-    const pendingAttach = attached.menu.click(['File', 'Autosave']);
+    const pendingAttach = expect(attached.menu.click(['File', 'Autosave'])).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await inAttachRead;
     await attached.handle.openApp!({ restart: true }, { signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test' });
     releaseAttach();
-    await expect(pendingAttach).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await pendingAttach;
     expect(attached.fake.of('menuClick')).toHaveLength(0);
   });
 
@@ -787,5 +787,73 @@ describe('app.menu.click()', () => {
     await menu.click(['File', 'Save']);
     expect(fake.of('menuClick')).toHaveLength(1);
     expect(fake.of('menuClick')[0]?.args[0]).toMatchObject({ path: ['File', 'Save'] });
+  });
+
+  it('cancels and drains an in-flight menu click during close() on an attached app and during closeApp()', async () => {
+    const attachedPid = standIn();
+    let releaseAttached!: () => void;
+    const heldAttached = new Promise<void>((resolve) => {
+      releaseAttached = resolve;
+    });
+    const attached = await openDesktop({
+      attach: true,
+      scenario: {
+        runningCopies: [{ ok: true, data: [{ pid: attachedPid, app: 'Calculator', bundle_id: 'com.apple.calculator', active: true }] }],
+        listWindows: [{ ok: true, data: [{ id: 'w1', title: 'Calculator', is_focused: true, visible: true, accessible: true }] }],
+        menuLevel: [menuLevels([BAR])],
+        menuClick: [{ ok: true, data: {}, until: heldAttached }],
+      },
+    });
+    const pendingAttached = expect(attached.menu.click(['File', 'Autosave'])).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await vi.waitFor(() => expect(attached.fake.of('menuClick')).toHaveLength(1));
+    const attachedInputId = (attached.fake.of('menuClick')[0]?.args[0] as { inputId: number } | undefined)?.inputId;
+    expect(attachedInputId).toBeTypeOf('number');
+
+    let closedAttached = false;
+    const closingAttached = attached.handle.dispose({ signal: new AbortController().signal }).then(() => {
+      closedAttached = true;
+    });
+    await vi.waitFor(() => expect(attached.fake.of('cancelInput').map((call) => call.args[0])).toContain(attachedInputId));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(closedAttached).toBe(false);
+
+    releaseAttached();
+    await closingAttached;
+    expect(closedAttached).toBe(true);
+    await pendingAttached;
+    expect(attached.fake.of('menuClick')).toHaveLength(1);
+
+    let releaseLaunched!: () => void;
+    const heldLaunched = new Promise<void>((resolve) => {
+      releaseLaunched = resolve;
+    });
+    const launched = await openDesktop({
+      scenario: {
+        menuLevel: [menuLevels([BAR])],
+        menuClick: [{ ok: true, data: {}, until: heldLaunched }],
+      },
+    });
+    const pendingLaunched = expect(launched.menu.click(['File', 'Autosave'])).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await vi.waitFor(() => expect(launched.fake.of('menuClick')).toHaveLength(1));
+    const launchedInputId = (launched.fake.of('menuClick')[0]?.args[0] as { inputId: number } | undefined)?.inputId;
+    expect(launchedInputId).toBeTypeOf('number');
+
+    let closedApp = false;
+    const closingApp = launched.handle
+      .closeApp!({ signal: new AbortController().signal, timeoutMs: 2_000, origin: 'test' })
+      .then(() => {
+        closedApp = true;
+      });
+    await vi.waitFor(() => expect(launched.fake.of('cancelInput').map((call) => call.args[0])).toContain(launchedInputId));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(closedApp).toBe(false);
+
+    releaseLaunched();
+    await closingApp;
+    expect(closedApp).toBe(true);
+    await pendingLaunched;
+    expect(launched.fake.of('menuClick')).toHaveLength(1);
   });
 });
