@@ -97,11 +97,20 @@ export function firstScreenLine(
 const CATALOG_SENTENCE_MAX = 160;
 
 export function toolJsonSchema(tool: ToolSet[string]): JSONSchema7 {
-  const sdk = loadedAiSdk();
-  const raw = sdk === undefined ? standardJsonSchema(tool.inputSchema) : sdk.asSchema(tool.inputSchema).jsonSchema;
+  const raw = standardJsonSchema(tool.inputSchema) ?? loadedAiSdk()?.asSchema(tool.inputSchema).jsonSchema;
   if (raw === undefined || isPromiseLike(raw)) return { type: 'object' };
   const { $schema: _draft, ...schema } = raw as JSONSchema7;
   return schema;
+}
+
+export async function ensureToolSchemasLoaded(tools: ToolSet): Promise<void> {
+  if (loadedAiSdk() !== undefined) return;
+  for (const tool of Object.values(tools)) {
+    if (standardJsonSchema(tool.inputSchema) === undefined) {
+      await loadAiSdkIfInstalled();
+      return;
+    }
+  }
 }
 
 interface StandardToolSchema extends StandardSchemaV1 {
@@ -116,7 +125,13 @@ function standardSchemaOf(schema: unknown): StandardToolSchema | undefined {
 }
 
 function standardJsonSchema(schema: unknown): unknown {
-  return standardSchemaOf(schema)?.['~standard'].jsonSchema?.input({ target: 'draft-07' });
+  const input = standardSchemaOf(schema)?.['~standard'].jsonSchema?.input;
+  if (input === undefined) return undefined;
+  try {
+    return input({ target: 'draft-07' });
+  } catch {
+    return undefined;
+  }
 }
 
 export function catalogLine(
@@ -224,14 +239,13 @@ export async function invokeTool(
 }
 
 async function validateArgs(name: string, tool: ToolSet[string], args: Record<string, unknown>, gateway: SessionGateway): Promise<unknown> {
-  const sdk = await loadAiSdkIfInstalled();
   const standard = standardSchemaOf(tool.inputSchema);
-  if (sdk === undefined && standard !== undefined) {
+  if (standard !== undefined) {
     const result = await standard['~standard'].validate(args);
     if (result.issues === undefined) return result.value;
     throw invalidArgs(name, result.issues.map(describeIssue).join('; '), gateway);
   }
-  const { asSchema } = sdk ?? (await loadAiSdk());
+  const { asSchema } = (await loadAiSdkIfInstalled()) ?? (await loadAiSdk());
   const schema = asSchema(tool.inputSchema);
   if (schema.validate === undefined) return args;
   const result = await schema.validate(args);
