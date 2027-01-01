@@ -537,6 +537,9 @@ fn locks(serial: &str, look: impl Fn(usize, usize) -> [bool; 3] + Send + Sync + 
         stream.write_all(answer.as_bytes()).is_ok()
     };
     let (adb, session) = device(serial, service, move |operation, _| {
+        if operation == Operation::Tree as u8 {
+            return screen(420, &[]);
+        }
         if operation != Operation::LockState as u8 {
             return Vec::new();
         }
@@ -582,6 +585,106 @@ fn a_fold_ends_only_after_the_lock_screen_that_comes_late() {
     let (_, _, _adb, mut session) = locks(&foldable(), |_, _| [true, true, true]);
     let failure = session.fold(FoldPose::Closed, &call(60_000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::EngineFailure, true), "a lock screen that stays: {}", failure.message);
+}
+
+fn screen_with_systemui_overlay(display_size: [i32; 2], root_bounds: [i32; 4], touchable: [i32; 4], empty_shade: bool) -> Vec<u8> {
+    use protocol::bits;
+    let ints = |wire: Wire, values: [i32; 4]| values.into_iter().fold(wire, Wire::int);
+    let (null, whole) = (0xffff, [0, 0, display_size[0], display_size[1]]);
+    let node = |wire: Wire, view: u16, bounds, package: &str| {
+        ints(wire.int((bits::VISIBLE | bits::ENABLED) as i32).int(view.into()), bounds).short(view).text("android.widget.FrameLayout").text(package)
+    };
+    let mut wire = ints(Wire::default(), [display_size[0], display_size[1], 420, 0]).int(0).int(1000).int(-1).byte(0).short(2);
+    wire = ints(ints(wire.int(1).byte(1).byte(1).int(1), whole), whole).text("App").byte(1);
+    wire = node(wire, 0, whole, "dev.app").short(null).short(null).short(null).short(null).short(0);
+    wire = ints(ints(wire.int(2).byte(3).byte(0).int(2), whole), touchable).text("NotificationShade").byte(u8::from(!empty_shade));
+    if empty_shade { wire.0 } else { node(wire, 1, root_bounds, "com.android.systemui").short(null).short(null).short(null).short(null).short(0).0 }
+}
+
+#[test]
+fn unlock_waits_for_the_keyguard_overlay_to_leave_and_skips_reading_when_already_open() {
+    let trees = Arc::new(AtomicUsize::new(0));
+    let reads = trees.clone();
+    let dismissed = Arc::new(AtomicUsize::new(0));
+    let sent = dismissed.clone();
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        if words(asked).as_deref() == Some("window dismiss-keyguard") {
+            sent.fetch_add(1, Ordering::SeqCst);
+            return stream.write_all(b"").is_ok();
+        }
+        false
+    };
+    let (_adb, mut session) = device("R58M123", service, move |operation, _| {
+        if operation == Operation::LockState as u8 {
+            let locked = dismissed.load(Ordering::SeqCst) == 0;
+            return [locked, !locked, false].into_iter().fold(Wire::default(), |wire, flag| wire.byte(flag.into())).0;
+        }
+        if operation == Operation::Tree as u8 {
+            return match reads.fetch_add(1, Ordering::SeqCst) {
+                // Full-screen scrim, then an unresponsive full-screen shade, then portrait scrim over landscape display.
+                0 => screen_with_systemui_overlay([1080, 2400], [0, 0, 1080, 2400], [0, 0, 1080, 2400], false),
+                1 => screen_with_systemui_overlay([1080, 2400], [0, 0, 1080, 2400], [0, 0, 1080, 2400], true),
+                2 => screen_with_systemui_overlay([2400, 1080], [0, 0, 1080, 2400], [0, 0, 1080, 2400], false),
+                // Full-screen NotificationShade root with a small heads-up touchable strip counts as clear.
+                _ => screen_with_systemui_overlay([1080, 2400], [0, 0, 1080, 2400], [40, 120, 1040, 420], false),
+            };
+        }
+        Vec::new()
+    });
+    session.unlock(&call(5000)).unwrap();
+    assert_eq!(trees.load(Ordering::SeqCst), 4, "waits until the full-screen System UI overlay leaves");
+
+    // Already awake and unlocked: unlock() returns immediately with no tree reads.
+    session.unlock(&call(5000)).unwrap();
+    assert_eq!(trees.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn unlock_returns_ok_on_short_budget_when_overlay_stays_and_fails_on_cancel_or_driver_error() {
+    let make = |tree_reply: Arc<dyn Fn() -> Vec<u8> + Send + Sync>| {
+        let dismissed = Arc::new(AtomicUsize::new(0));
+        let sent = dismissed.clone();
+        let service = move |asked: &str, stream: &mut TcpStream| {
+            if words(asked).as_deref() == Some("window dismiss-keyguard") {
+                sent.fetch_add(1, Ordering::SeqCst);
+                return stream.write_all(b"").is_ok();
+            }
+            false
+        };
+        device("R58M123", service, move |operation, _| {
+            if operation == Operation::LockState as u8 {
+                let locked = dismissed.load(Ordering::SeqCst) == 0;
+                return [locked, !locked, false].into_iter().fold(Wire::default(), |wire, flag| wire.byte(flag.into())).0;
+            }
+            if operation == Operation::Tree as u8 {
+                return tree_reply();
+            }
+            Vec::new()
+        })
+    };
+
+    // Short budget where the overlay never leaves: still succeeds because the screen is unlocked.
+    let persistent = Arc::new(|| screen_with_systemui_overlay([1080, 2400], [0, 0, 1080, 2400], [0, 0, 1080, 2400], false));
+    let (_adb, mut session) = make(persistent.clone());
+    session.unlock(&call(200)).unwrap();
+
+    // Caller cancellation during the post-unlock wait fails with Cancelled (delivered).
+    let (_adb, mut session) = make(persistent);
+    let token = crate::call::CancelToken::default();
+    let cancel = token.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        cancel.cancel();
+    });
+    let cancelled = session.unlock(&Call::new("test", Duration::from_secs(5), token)).unwrap_err();
+    assert_eq!((cancelled.code, cancelled.delivered), (DriverErrorCode::Cancelled, true));
+
+    // A non-timeout tree error (malformed/broken server reply) fails promptly instead of stalling for 3s.
+    let (_adb, mut session) = make(Arc::new(Vec::new));
+    let began = Instant::now();
+    let failure = session.unlock(&call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::EngineFailure, true));
+    assert!(began.elapsed() < Duration::from_secs(1), "should fail promptly, took {:?}", began.elapsed());
 }
 
 /// A tree of one window with no node, which is what comes when the app does not answer.

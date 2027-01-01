@@ -3,7 +3,7 @@
 use super::adb::{Device, Shell, quote, said};
 use super::console::{Console, Posture, port_of};
 use super::input::{Screen, keycode};
-use super::protocol::{Arguments, KeyGoal, LockState, Operation, Reader};
+use super::protocol::{Arguments, KeyGoal, LockState, Operation, Reader, Tree};
 use super::tree::PROMPTS;
 use super::{AndroidSession, CLEANUP, confirm};
 use crate::call::Call;
@@ -32,7 +32,10 @@ const CLEAR_LOOK_GAP: Duration = Duration::from_millis(250);
 
 /// What became of a lock screen that was asked to make way.
 enum Lock {
-    Open,
+    Open {
+        /// True when this call actually woke or dismissed a lock screen rather than finding it already open.
+        dismissed: bool,
+    },
     /// It wants a PIN, a pattern, or a password.
     Asks,
     Stays,
@@ -793,18 +796,18 @@ impl AndroidSession {
             return Ok(Lock::Asks);
         }
         if state.awake && !state.locked {
-            return Ok(Lock::Open);
+            return Ok(Lock::Open { dismissed: false });
         }
         self.wake(call)?;
         let left = call.until(SHOWS, POLL, || Ok(self.dismiss_lock(call)?.then_some(()))).map_err(DriverFailure::delivered)?;
-        Ok(if left.is_some() { Lock::Open } else { Lock::Stays })
+        Ok(if left.is_some() { Lock::Open { dismissed: true } } else { Lock::Stays })
     }
 
     /// Makes way for an app, which Android opens neither over a lock screen nor on a display that is off. The lock screen a
     /// phone comes up with after its system started again is the one this leaves.
     fn leave_lock_screen(&mut self, call: &Call) -> Outcome<()> {
         match self.open_lock(call)? {
-            Lock::Open => Ok(()),
+            Lock::Open { .. } => Ok(()),
             Lock::Asks | Lock::Stays => Err(DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: the Android screen is locked", call.label()))
                 .with_hint("unlock the device before opening the app")),
         }
@@ -813,10 +816,30 @@ impl AndroidSession {
     pub(super) fn unlock_screen(&mut self, call: &Call) -> Outcome<()> {
         self.refuse_tv_lock(call)?;
         match self.open_lock(call)? {
-            Lock::Open => Ok(()),
+            Lock::Open { dismissed } => {
+                if dismissed {
+                    self.wait_keyguard_gone(call)?;
+                }
+                Ok(())
+            }
             Lock::Asks => Err(DriverFailure::unsupported(format!("{}: the screen lock asks for a PIN, a pattern, or a password", call.label()))
                 .with_hint("unlock the device by hand, or set its screen lock to Swipe")),
             Lock::Stays => Err(DriverFailure::engine(format!("{}: Android still reports the screen locked", call.label())).delivered()),
+        }
+    }
+
+    /// Waits briefly for System UI's dismissing keyguard scrim to leave the accessibility window stack after an unlock.
+    /// Since the device is already unlocked, running out of time still succeeds; only cancellation or a driver failure errors.
+    fn wait_keyguard_gone(&mut self, call: &Call) -> Outcome<()> {
+        let capped = call.capped(TAKES_EFFECT);
+        let cleared = capped.until(TAKES_EFFECT, POLL, || {
+            let tree = self.read_tree(&capped)?;
+            Ok((!has_keyguard_overlay(&tree)).then_some(()))
+        });
+        match cleared {
+            Ok(_) => Ok(()),
+            Err(failure) if failure.code == DriverErrorCode::Timeout => Ok(()),
+            Err(failure) => Err(failure.delivered()),
         }
     }
 
@@ -1017,6 +1040,37 @@ fn started_package(answer: &str) -> Result<Option<&str>, String> {
     }
     let activity = lines().find_map(|line| line.strip_prefix("Activity:"));
     Ok(activity.and_then(|activity| activity.trim().split('/').next()).filter(|package| !package.is_empty()))
+}
+
+/// `AccessibilityWindowInfo.TYPE_SYSTEM`.
+const SYSTEM_WINDOW: u8 = 3;
+
+/// Whether the accessibility tree is still missing windows or covered by a full-screen System UI overlay
+/// (such as the dismissing keyguard scrim). Status bars, heads-up notifications, and small System UI dialogs
+/// cover a small touchable region and do not hold up unlock completion.
+fn has_keyguard_overlay(tree: &Tree) -> bool {
+    let display_w = i64::from(tree.display.width);
+    let display_h = i64::from(tree.display.height);
+    let display_area = display_w.saturating_mul(display_h);
+    if tree.windows.is_empty() || display_area <= 0 {
+        return true;
+    }
+    let covers_screen = |left: i32, top: i32, right: i32, bottom: i32| {
+        let w = (i64::from(right).min(display_w) - i64::from(left).max(0)).max(0);
+        let h = (i64::from(bottom).min(display_h) - i64::from(top).max(0)).max(0);
+        w.saturating_mul(h).saturating_mul(4) >= display_area
+    };
+    tree.windows.iter().any(|window| match window.nodes.first() {
+        Some(root) if root.package.as_deref() == Some("com.android.systemui") => {
+            let left = window.touchable.left.max(root.bounds.left);
+            let top = window.touchable.top.max(root.bounds.top);
+            let right = window.touchable.right.min(root.bounds.right);
+            let bottom = window.touchable.bottom.min(root.bounds.bottom);
+            covers_screen(left, top, right, bottom)
+        }
+        None if window.kind == SYSTEM_WINDOW => covers_screen(window.touchable.left, window.touchable.top, window.touchable.right, window.touchable.bottom),
+        _ => false,
+    })
 }
 
 /// The id of a named posture, out of `device_state print-states`.
