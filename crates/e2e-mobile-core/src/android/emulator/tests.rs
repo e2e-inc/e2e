@@ -122,8 +122,10 @@ fn wait_until_booted_survives_a_transient_adb_disconnect_while_child_is_alive() 
             let _ = stream.write_all(&[packet(1, b"1\n"), packet(3, &[0])].concat());
         } else if asked.ends_with("package\0path\0android") {
             let _ = stream.write_all(b"package:/system/framework/framework-res.apk\n");
-        } else if asked.contains("ro.build.version.release") {
-            let _ = stream.write_all(&[packet(1, b"=16\n=default\n=e2e_api36\n=1\n"), packet(3, &[0])].concat());
+        } else if asked == "shell,v2,raw:getprop" {
+            let properties =
+                b"[ro.build.version.release]: [16]\n[ro.build.characteristics]: [default]\n[ro.boot.qemu.avd_name]: [e2e_api36]\n[ro.boot.qemu]: [1]\n";
+            let _ = stream.write_all(&[packet(1, properties), packet(3, &[0])].concat());
         }
     });
     let mut child = Command::new("/bin/cat").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
