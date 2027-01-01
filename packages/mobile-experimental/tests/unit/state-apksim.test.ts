@@ -95,9 +95,13 @@ describe.skipIf(process.platform === 'win32')('apksim saved app state', () => {
     expect(h.fake.calls.some((call) => call.method === 'clearAppData')).toBe(true);
   });
 
-  it.each(['pkg-symlink', 'data-symlink', 'group-writable'] as const)(
+  it.each([
+    ['pkg-symlink', /not a real directory/],
+    ['data-symlink', /symbolic link/],
+    ['group-writable', /written by other users/],
+  ] as const)(
     'refuses %s before calling the driver and leaves outside files untouched',
-    async (kind) => {
+    async (kind, messagePattern) => {
       const { root, instanceDir, dataDir } = createApksimRoot();
       vi.stubEnv('DROIDSIM_ROOT', root);
       const outside = makeTempDir('e2e-apksim-guard-');
@@ -124,9 +128,8 @@ describe.skipIf(process.platform === 'win32')('apksim saved app state', () => {
       const before = fake.calls.length;
       const emptyBlob = await packMobileStateBlob({ platform: 'android', appId: APP_ID }, []);
 
-      const expectedMessage = kind === 'data-symlink' ? expect.stringContaining('symbolic link') : expect.any(String);
-      await expect(handle.storage!.get(stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE', message: expectedMessage });
-      await expect(handle.storage!.set(emptyBlob, stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE', message: expectedMessage });
+      await expect(handle.storage!.get(stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(messagePattern) });
+      await expect(handle.storage!.set(emptyBlob, stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(messagePattern) });
       expect(fake.calls.slice(before)).toEqual([]);
       expect(readFileSync(path.join(outside, 'keep.txt'), 'utf8')).toBe('safe');
     },
