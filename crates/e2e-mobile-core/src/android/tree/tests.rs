@@ -80,6 +80,22 @@ fn a_tap_goes_beside_what_lies_over_the_middle_of_a_view() {
     let beside = |tree: &Tree| shown_beside(tree, &Geometry::new(tree.display, AndroidCoordinates::Dp)).1;
     assert_eq!(beside(&drawer), [None, Some((994, 1200)), None]);
     assert_eq!(beside(&sheet), [None, None, None], "a view that nothing lies over takes the tap at its center, and one under a sheet takes none");
+
+    let mut with_button = drawer.clone();
+    with_button.windows[0].nodes.push(drawn(3, bits::CLICKABLE, [908, 1000, 1080, 1500]));
+    assert_eq!(beside(&with_button)[1], Some((994, 500)), "a button that is not over the middle still takes its part");
+    let mut with_row = drawer.clone();
+    with_row.windows[0].nodes[1].bounds.bottom = 2000;
+    with_row.windows[0].nodes.push(drawn(3, bits::CLICKABLE, [0, 2000, 1080, 2400]));
+    assert_eq!(beside(&with_row)[1], Some((994, 1000)), "a row that ends where the view starts takes none of it");
+    for bit in [bits::ENABLED, bits::VISIBLE] {
+        let mut without = drawer.clone();
+        without.windows[0].nodes[1].bits &= !bit;
+        let (nodes, beside) = shown_beside(&without, &Geometry::new(without.display, AndroidCoordinates::Dp));
+        let tapped: Vec<_> = nodes.iter().zip(beside).filter(|(node, _)| node.view_id == Some(7)).map(|(node, beside)| (node.hittable, beside)).collect();
+        let listed = if bit == bits::ENABLED { vec![(false, None)] } else { Vec::new() };
+        assert_eq!(tapped, listed, "a view that is disabled or hidden takes no tap beside the drawer either");
+    }
 }
 
 #[test]

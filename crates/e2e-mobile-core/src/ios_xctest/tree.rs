@@ -546,15 +546,19 @@ fn mark_hittable(nodes: &mut [RawNode], ends: &[usize], viewport: ViewportSize, 
         let under = is_under(node, at, !around.is_empty(), tap, keyboard, &bars);
         let behind_alert = alert.as_ref().is_some_and(|alert| !alert.contains(&at));
         let hittable = node.enabled && shown.is_some() && !under && !behind_alert && !behind_popover.contains(&at);
-        if node.scrollable && !node.rect.is_empty() {
-            around.push((node.depth, above_pinned_bar(nodes, at, viewport), !node.overflows));
-        }
+        around.extend(scroller_at(nodes, at, viewport));
         nodes[at].hittable = hittable;
     }
 }
 
 /// A scroller around a node: its depth, its frame down to a bar pinned over it, and whether it clips to its bounds.
 type Scroller = (u32, Rect, bool);
+
+/// The node at `at` as what it is to the nodes in it, when it scrolls.
+fn scroller_at(nodes: &[RawNode], at: usize, viewport: ViewportSize) -> Option<Scroller> {
+    let node = &nodes[at];
+    (node.scrollable && !node.rect.is_empty()).then(|| (node.depth, above_pinned_bar(nodes, at, viewport), !node.overflows))
+}
 
 /// The frame of the scroller at `at`, down to the bar that SwiftUI pins over its bottom with `safeAreaInset`. An iPhone
 /// lists that bar as a view without a name, right after the scroller and only as large as what is in it. What it draws is
@@ -611,9 +615,7 @@ fn scrollers_around(nodes: &[RawNode], at: usize, viewport: ViewportSize) -> Vec
         while around.last().is_some_and(|(outer, ..)| *outer >= node.depth) {
             around.pop();
         }
-        if node.scrollable && !node.rect.is_empty() {
-            around.push((node.depth, above_pinned_bar(nodes, place, viewport), !node.overflows));
-        }
+        around.extend(scroller_at(nodes, place, viewport));
     }
     around.retain(|(outer, ..)| *outer < nodes[at].depth);
     around
@@ -627,9 +629,13 @@ pub fn shown_rect(nodes: &[RawNode], at: usize, viewport: ViewportSize) -> Rect 
 
 /// Where a tap on the node at `at` goes, which is where `mark_hittable` found that one reaches it.
 pub fn tap_point(nodes: &[RawNode], at: usize, viewport: ViewportSize) -> Point {
-    let around = scrollers_around(nodes, at, viewport);
-    let pill = pill_of(&ios_tree::date_pills(nodes), at, viewport, &around);
-    pill.unwrap_or_else(|| shown_part(nodes[at].rect, viewport, &around).unwrap_or(nodes[at].rect).center())
+    aim(nodes, at, viewport, &scrollers_around(nodes, at, viewport), &ios_tree::date_pills(nodes))
+}
+
+/// The same, for a node whose scrollers and the date pickers of the tree are known.
+fn aim(nodes: &[RawNode], at: usize, viewport: ViewportSize, around: &[Scroller], pills: &[(usize, Point)]) -> Point {
+    let rect = nodes[at].rect;
+    pill_of(pills, at, viewport, around).unwrap_or_else(|| shown_part(rect, viewport, around).unwrap_or(rect).center())
 }
 
 /// Whether the app is asked where a tap is for the node at `at`, which is on the control of a form's row and may be nowhere
@@ -966,8 +972,12 @@ pub fn under_banner(nodes: &mut Vec<RawNode>, viewport: ViewportSize, mut banner
 /// asked of the point that a tap goes to, which is not the middle of a node that an edge cuts off: its middle can lie
 /// outside the screen and what shows of it under the cover.
 fn leave_under(nodes: &mut [RawNode], viewport: ViewportSize, covers: impl Fn(Point) -> bool) {
+    let pills = ios_tree::date_pills(nodes);
+    let mut around: Vec<Scroller> = Vec::new();
     for at in 0..nodes.len() {
-        nodes[at].hittable = nodes[at].hittable && !covers(tap_point(nodes, at, viewport));
+        while around.pop_if(|(outer, ..)| *outer >= nodes[at].depth).is_some() {}
+        nodes[at].hittable = nodes[at].hittable && !covers(aim(nodes, at, viewport, &around, &pills));
+        around.extend(scroller_at(nodes, at, viewport));
     }
 }
 
@@ -1551,6 +1561,32 @@ mod tests {
         assert_eq!(taps(&screen(800, 600, json!([3, 1, 0, 16, 300, 270, 34]))), [true; 3], "a view above the end of the track");
         assert_eq!(taps(&screen(800, 700, text)), [true; 3], "a track as long as its scroller");
         assert_eq!(taps(&screen(780, 680, json!([3, 1, 0, 0, 780, 400, 20]))), [true; 3], "a panel below the scroller");
+    }
+
+    /// A date picker takes its tap on the date at its end, and a row that its list cuts off takes it on the part that shows.
+    #[test]
+    fn a_banner_takes_the_taps_that_go_to_where_it_is() {
+        let read = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800],
+                [1, 4, 0, 0, 0, 400, 800],
+                [2, 51, 0, 20, 60, 360, 34, "", "Starts"],
+                [3, 9, 0, 20, 60, 360, 34, "", "Date Picker", "Jan 1, 2027"],
+                [2, 46, 0, 0, 100, 400, 700],
+                [3, 9, 0, 0, 40, 400, 100, "", "Cut off by its list"],
+                [2, 9, 0, 0, 40, 400, 100, "", "After the list"]
+            ]),
+        );
+        let under = |x: f64, width: f64| {
+            let (mut nodes, mut platter) = (read.nodes.clone(), RawNode::new(0, 1, "Other"));
+            platter.rect = Rect { x, y: 50.0, width, height: 60.0 };
+            under_banner(&mut nodes, read.viewport, vec![platter]);
+            [2, 3, 5, 6].map(|at| nodes[at].hittable)
+        };
+        assert_eq!([2, 3, 5, 6].map(|at| read.nodes[at].hittable), [true; 4]);
+        assert_eq!(under(100.0, 200.0), [true, true, true, false], "over the middle of each, and beside the date");
+        assert_eq!(under(300.0, 100.0), [false, false, true, true], "over the date alone");
     }
 
     #[test]
