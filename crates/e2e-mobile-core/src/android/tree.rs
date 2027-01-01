@@ -126,7 +126,13 @@ fn package(window: &Window) -> Option<&str> {
 /// What the engine takes a tree of the server to say. Every way of reaching the server reads its trees through this, so
 /// that a screen reads the same on a device and in apksim.
 pub fn interpret(tree: Tree) -> Tree {
-    disable_contents(hide_faded_drawings(fold_roles(tree)))
+    let mut tree = fold_roles(tree);
+    for window in &mut tree.windows {
+        let parents = parents(&window.nodes);
+        hide_faded_drawings_in(&mut window.nodes, &parents);
+        disable_contents_in(&mut window.nodes, &parents);
+    }
+    tree
 }
 
 /// Gives each control of Jetpack Compose its role. Compose leaves the control an `android.view.View`, and names the role on a
@@ -135,9 +141,17 @@ pub fn fold_roles(mut tree: Tree) -> Tree {
     for window in &mut tree.windows {
         let nodes = &mut window.nodes;
         let parents = parents(nodes);
-        let named: Vec<(usize, usize)> =
-            (0..nodes.len()).filter_map(|at| Some((at, parents[at]?))).filter(|(at, parent)| names_role(nodes, *at, *parent)).collect();
-        let named: Vec<(usize, usize)> = named.iter().filter(|(_, parent)| named.iter().filter(|(_, other)| other == parent).count() == 1).copied().collect();
+        let mut counts = vec![0u32; nodes.len()];
+        let mut candidates = Vec::new();
+        for (at, parent) in parents.iter().enumerate() {
+            if let Some(parent) = *parent
+                && names_role(nodes, at, parent)
+            {
+                counts[parent] += 1;
+                candidates.push((at, parent));
+            }
+        }
+        let named: Vec<(usize, usize)> = candidates.into_iter().filter(|&(_, parent)| counts[parent] == 1).collect();
         for (at, parent) in &named {
             nodes[*parent].class = nodes[*at].class.take();
             nodes[*parent].role_description = nodes[*at].role_description.take();
@@ -150,23 +164,19 @@ pub fn fold_roles(mut tree: Tree) -> Tree {
 
 /// Hides the drawings of react-native-svg that are in a faded view. They call themselves visible for where they are, whatever
 /// the opacity of the views around them, unlike every view that leaves this to Android.
-fn hide_faded_drawings(mut tree: Tree) -> Tree {
-    for window in &mut tree.windows {
-        let mut faded: Vec<bool> = Vec::with_capacity(window.nodes.len());
-        let parents = parents(&window.nodes);
-        for (node, parent) in window.nodes.iter_mut().zip(parents) {
-            let Bounds { left, top, right, bottom } = node.bounds;
-            let in_faded = parent.is_some_and(|parent| faded[parent]);
-            let is_drawing = node.class.as_deref().is_some_and(|class| class.starts_with("com.horcrux.svg."));
-            // One without a size, as the group of a drawing has none, says nothing of what is in it.
-            let says_nothing = is_drawing || !node.has(bits::VISIBLE) && (left >= right || top >= bottom);
-            faded.push(if says_nothing { in_faded } else { !node.has(bits::VISIBLE) });
-            if is_drawing && in_faded {
-                node.bits &= !bits::VISIBLE;
-            }
+fn hide_faded_drawings_in(nodes: &mut [Node], parents: &[Option<usize>]) {
+    let mut faded: Vec<bool> = Vec::with_capacity(nodes.len());
+    for (node, &parent) in nodes.iter_mut().zip(parents) {
+        let Bounds { left, top, right, bottom } = node.bounds;
+        let in_faded = parent.is_some_and(|parent| faded[parent]);
+        let is_drawing = node.class.as_deref().is_some_and(|class| class.starts_with("com.horcrux.svg."));
+        // One without a size, as the group of a drawing has none, says nothing of what is in it.
+        let says_nothing = is_drawing || !node.has(bits::VISIBLE) && (left >= right || top >= bottom);
+        faded.push(if says_nothing { in_faded } else { !node.has(bits::VISIBLE) });
+        if is_drawing && in_faded {
+            node.bits &= !bits::VISIBLE;
         }
     }
-    tree
 }
 
 /// Marks what a disabled control holds as disabled with it. Android disables one view at a time: the row of a menu is disabled
@@ -175,18 +185,32 @@ fn hide_faded_drawings(mut tree: Tree) -> Tree {
 /// Only a control hands its state down: a view that takes touches or can be checked, as a disabled menu row and a disabled
 /// `Pressable` of React Native both still say they do. A layout that is disabled and takes none has turned off a gesture of
 /// its own, as a `SwipeRefreshLayout` does to stop a pull to refresh, and what it holds is as live as before.
+fn disable_contents_in(nodes: &mut [Node], parents: &[Option<usize>]) {
+    let mut handed_down: Vec<bool> = Vec::with_capacity(nodes.len());
+    for (node, &parent) in nodes.iter_mut().zip(parents) {
+        let is_control = takes_touches(node) || node.has(bits::CHECKABLE);
+        let inherits = !is_control && !node.has(bits::SCROLLABLE) && parent.is_some_and(|parent| handed_down[parent]);
+        if inherits {
+            node.bits &= !bits::ENABLED;
+        }
+        handed_down.push(inherits || is_control && !node.has(bits::ENABLED));
+    }
+}
+
+#[cfg(test)]
+fn hide_faded_drawings(mut tree: Tree) -> Tree {
+    for window in &mut tree.windows {
+        let parents = parents(&window.nodes);
+        hide_faded_drawings_in(&mut window.nodes, &parents);
+    }
+    tree
+}
+
+#[cfg(test)]
 fn disable_contents(mut tree: Tree) -> Tree {
     for window in &mut tree.windows {
         let parents = parents(&window.nodes);
-        let mut handed_down: Vec<bool> = Vec::with_capacity(window.nodes.len());
-        for (node, parent) in window.nodes.iter_mut().zip(parents) {
-            let is_control = takes_touches(node) || node.has(bits::CHECKABLE);
-            let inherits = !is_control && !node.has(bits::SCROLLABLE) && parent.is_some_and(|parent| handed_down[parent]);
-            if inherits {
-                node.bits &= !bits::ENABLED;
-            }
-            handed_down.push(inherits || is_control && !node.has(bits::ENABLED));
-        }
+        disable_contents_in(&mut window.nodes, &parents);
     }
     tree
 }
@@ -247,8 +271,8 @@ pub fn shown_beside(tree: &Tree, geometry: &Geometry) -> (Vec<RawNode>, Vec<Opti
 
 /// The nodes the user sees something of, each with what the server said of it and where a tap reaches it.
 fn shown<'a>(tree: &'a Tree, geometry: &Geometry) -> impl Iterator<Item = (RawNode, &'a Node, Option<(i32, i32)>)> {
-    let taps = taps(tree);
-    let nodes = nodes(tree, geometry, &taps);
+    let (taps, under_gestures) = taps_and_gestures(tree);
+    let nodes = nodes(tree, geometry, &taps, &under_gestures);
     let seen = seen(&nodes, &keyboard(tree, geometry));
     let sources = back_to_front(tree).into_iter().flat_map(|window| &window.nodes);
     nodes.into_iter().zip(sources).zip(taps).zip(seen).filter_map(|(((node, source), tap), seen)| seen.then_some((node, source, tap)))
@@ -256,7 +280,7 @@ fn shown<'a>(tree: &'a Tree, geometry: &Geometry) -> impl Iterator<Item = (RawNo
 
 /// The nodes of every window, the app's first and the ones in front of it after it. A tap reaches the ones that have a
 /// place in `taps`.
-fn nodes(tree: &Tree, geometry: &Geometry, taps: &[Option<(i32, i32)>]) -> Vec<RawNode> {
+fn nodes(tree: &Tree, geometry: &Geometry, taps: &[Option<(i32, i32)>], under_gestures: &[bool]) -> Vec<RawNode> {
     let app = app_of(&tree.windows);
     let mut nodes = Vec::with_capacity(tree.windows.iter().map(|window| window.nodes.len()).sum());
     for window in back_to_front(tree) {
@@ -264,7 +288,7 @@ fn nodes(tree: &Tree, geometry: &Geometry, taps: &[Option<(i32, i32)>]) -> Vec<R
             nodes.push(raw(node, window, app, nodes.len() as u32, geometry));
         }
     }
-    for ((node, tap), under_gestures) in nodes.iter_mut().zip(taps).zip(under_gestures(tree, taps)) {
+    for ((node, tap), &under_gestures) in nodes.iter_mut().zip(taps).zip(under_gestures) {
         node.hittable = tap.is_some();
         node.under_gestures = under_gestures;
     }
@@ -514,33 +538,28 @@ fn keyboard(tree: &Tree, geometry: &Geometry) -> KeyboardInfo {
     }
 }
 
-/// Where a tap reaches each node, at its center or on a part of it that nothing lies over, in the pixels of the screen and
+/// Where a tap reaches each node and whether Android's gesture strip is all that blocks it, in the pixels of the screen and
 /// in the order of `nodes`. Nowhere for one that takes none. A window takes a touch only where it says it does, and a toast
 /// does nowhere: a tap on its text goes through to the app under it. No tap goes to where Android's own gestures start: it
 /// starts Recents under the finger, and a busy device may never come back from that.
-fn taps(tree: &Tree) -> Vec<Option<(i32, i32)>> {
+fn taps_and_gestures(tree: &Tree) -> (Vec<Option<(i32, i32)>>, Vec<bool>) {
     let screen = Bounds { left: 0, top: 0, right: tree.display.width, bottom: tree.display.height };
-    let mut answers = Vec::new();
+    let total: usize = tree.windows.iter().map(|window| window.nodes.len()).sum();
+    let mut taps = Vec::with_capacity(total);
+    let mut gestures = Vec::with_capacity(total);
     for window in back_to_front(tree) {
-        let front = Front::of_touches(tree, window);
-        answers.extend((0..window.nodes.len()).map(|at| front.tap(at, &screen).filter(|&point| contains(&window.touchable, point))));
+        let front = Front::of_touches(tree, window, true);
+        let strip = front.gestures;
+        for (at, node) in window.nodes.iter().enumerate() {
+            let tap = front.tap(at, &screen).filter(|&point| contains(&window.touchable, point));
+            let under_gesture = tap.is_none()
+                && strip.is_some_and(|strip| node.bounds.bottom > strip.top)
+                && front.tap_without_gestures(at, &screen).is_some_and(|point| contains(&window.touchable, point));
+            taps.push(tap);
+            gestures.push(under_gesture);
+        }
     }
-    answers
-}
-
-/// Whether the strip where Android's gestures start is all that keeps a tap from each node, in the order of `nodes`.
-fn under_gestures(tree: &Tree, taps: &[Option<(i32, i32)>]) -> Vec<bool> {
-    let screen = Bounds { left: 0, top: 0, right: tree.display.width, bottom: tree.display.height };
-    let Some(strip) = tree.display.gestures() else { return vec![false; taps.len()] };
-    let mut taps = taps.iter();
-    let mut answers = Vec::with_capacity(taps.len());
-    for window in back_to_front(tree) {
-        let front = Front::of(tree, window, |_| true);
-        answers.extend(window.nodes.iter().enumerate().zip(taps.by_ref()).map(|((at, node), tap)| {
-            tap.is_none() && node.bounds.bottom > strip.top && front.tap(at, &screen).is_some_and(|point| contains(&window.touchable, point))
-        }));
-    }
-    answers
+    (taps, gestures)
 }
 
 /// The notifications that show: the view of each, and its box.
@@ -556,7 +575,7 @@ pub fn clear_of_app(tree: &Tree, view: u32) -> Option<(i32, i32)> {
     let screen = Bounds { left: 0, top: 0, right: tree.display.width, bottom: tree.display.height };
     let place = |window: &Window| window.nodes.iter().position(|node| node.view == view);
     let (window, at) = tree.windows.iter().find_map(|window| Some((window, place(window)?)))?;
-    Front::of(tree, window, holds_content).clear(at, &screen)
+    Front::of(tree, window, holds_content, false).clear(at, &screen)
 }
 
 /// Whether something takes a touch at `point`, in pixels, that is meant for the node a snapshot lists as `index`: what a
@@ -566,11 +585,20 @@ pub fn is_covered_at(tree: &Tree, index: u32, point: (i32, i32)) -> bool {
     let mut at = index as usize;
     for window in back_to_front(tree) {
         if at < window.nodes.len() {
-            return Front::of_touches(tree, window).covers_at(at, point);
+            return Front::of_touches(tree, window, false).covers_at(at, point);
         }
         at -= window.nodes.len();
     }
     false
+}
+
+fn encloses(outer: &Bounds, inner: &Bounds) -> bool {
+    inner.left < inner.right
+        && inner.top < inner.bottom
+        && outer.left <= inner.left
+        && outer.right >= inner.right
+        && outer.top <= inner.top
+        && outer.bottom >= inner.bottom
 }
 
 fn contains(bounds: &Bounds, (x, y): (i32, i32)) -> bool {
@@ -616,60 +644,163 @@ fn clear_part(mut bounds: Bounds, taken: &[&Bounds]) -> Option<Bounds> {
     Some(bounds)
 }
 
+/// Horizontal strips that narrow `Front` occlusion checks on large windows.
+const Y_BANDS: usize = 32;
+
+/// Minimum blocking views in a window before building a `Y_BANDS` strip index.
+const Y_BAND_MIN_TOUCHED: usize = 16;
+
+fn band_of(y: i32, height: i32) -> usize {
+    if y <= 0 {
+        return 0;
+    }
+    let y = i64::from(y);
+    let h = i64::from(height);
+    if y >= h {
+        return Y_BANDS - 1;
+    }
+    ((y * Y_BANDS as i64) / h) as usize
+}
+
 /// What takes the touches meant for the views of a window: other windows, views of its own, and the gestures of Android.
 struct Front<'a> {
     nodes: &'a [Node],
     parents: Vec<Option<usize>>,
-    /// The views that block touches, each with its box: every node is compared with all of these.
+    /// The non-empty views that block touches, each with its box, in DFS order.
     touched: Vec<(usize, Bounds)>,
+    /// Optional Y-strip index of `touched` indices in strictly increasing DFS order per strip.
+    bands: Option<(i32, [Vec<usize>; Y_BANDS])>,
     above: Vec<&'a Window>,
     gestures: Option<Bounds>,
 }
 
 impl<'a> Front<'a> {
-    fn of(tree: &'a Tree, window: &'a Window, counts: fn(&Window) -> bool) -> Self {
+    fn of(tree: &'a Tree, window: &'a Window, counts: fn(&Window) -> bool, indexed: bool) -> Self {
         let nodes = &window.nodes;
+        let touched: Vec<(usize, Bounds)> = (0..)
+            .zip(nodes)
+            .filter(|(_, node)| blocks_touches(node) && node.has(bits::VISIBLE) && node.bounds.left < node.bounds.right && node.bounds.top < node.bounds.bottom)
+            .map(|(at, node)| (at, node.bounds))
+            .collect();
+        let height = tree.display.height;
+        let bands = (indexed && touched.len() >= Y_BAND_MIN_TOUCHED && height > 0).then(|| {
+            let mut strips: [Vec<usize>; Y_BANDS] = std::array::from_fn(|_| Vec::new());
+            for (idx, (_, bounds)) in touched.iter().enumerate() {
+                let lo = band_of(bounds.top, height);
+                let hi = band_of(bounds.bottom - 1, height);
+                for strip in &mut strips[lo..=hi] {
+                    strip.push(idx);
+                }
+            }
+            (height, strips)
+        });
         Self {
             nodes,
             parents: parents(nodes),
-            touched: (0..).zip(nodes).filter(|(_, node)| blocks_touches(node) && node.has(bits::VISIBLE)).map(|(at, node)| (at, node.bounds)).collect(),
+            touched,
+            bands,
             above: tree.windows.iter().filter(|other| other.layer > window.layer && counts(other)).collect(),
             gestures: None,
         }
     }
 
     /// Everything that a touch may go to in place of the view it is meant for.
-    fn of_touches(tree: &'a Tree, window: &'a Window) -> Self {
-        Self { gestures: tree.display.gestures(), ..Self::of(tree, window, |_| true) }
+    fn of_touches(tree: &'a Tree, window: &'a Window, indexed: bool) -> Self {
+        Self { gestures: tree.display.gestures(), ..Self::of(tree, window, |_| true, indexed) }
     }
 
     /// Where a tap reaches the node at `at`: its center, or the middle of a part of it that no view lies over, as the
     /// dimmed area beside an open drawer has.
     fn tap(&self, at: usize, screen: &Bounds) -> Option<(i32, i32)> {
+        self.tap_with(at, screen, true)
+    }
+
+    fn tap_without_gestures(&self, at: usize, screen: &Bounds) -> Option<(i32, i32)> {
+        self.tap_with(at, screen, false)
+    }
+
+    fn tap_with(&self, at: usize, screen: &Bounds, with_gestures: bool) -> Option<(i32, i32)> {
         let node = &self.nodes[at];
         let middle = center(&node.bounds);
         let is_shown = node.has(bits::VISIBLE) && node.has(bits::ENABLED) && contains(&node.bounds, middle) && contains(screen, middle);
-        if is_shown { self.clear(at, screen) } else { None }
+        if is_shown { self.clear_with(at, screen, with_gestures) } else { None }
     }
 
     /// The center of the node at `at`, or the middle of a part of it on the screen, that nothing takes the touches of.
     fn clear(&self, at: usize, screen: &Bounds) -> Option<(i32, i32)> {
-        let Self { nodes, parents, touched, above, gestures } = self;
+        self.clear_with(at, screen, true)
+    }
+
+    fn clear_with<'b>(&'b self, at: usize, screen: &Bounds, with_gestures: bool) -> Option<(i32, i32)> {
+        let Self { nodes, parents, touched, bands, above, gestures } = self;
+        let gestures = with_gestures.then_some(gestures.as_ref()).flatten();
         let node = &nodes[at];
         let middle = center(&node.bounds);
-        if !self.covers_at(at, middle) {
-            return Some(middle);
-        }
-        let under_window = |point: (i32, i32)| above.iter().any(|other| contains(&other.touchable, point));
-        if under_window(middle) {
-            return None;
-        }
         let Bounds { left, top, right, bottom } = node.bounds;
         let shown = Bounds { left: left.max(0), top: top.max(0), right: right.min(screen.right), bottom: bottom.min(screen.bottom) };
+        match self.cover_at_with(at, middle, with_gestures) {
+            None => return Some(middle),
+            Some(Cover::Window) => return None,
+            Some(Cover::Bounds(cover)) if encloses(cover, &shown) => return None,
+            Some(Cover::Bounds(_)) => {}
+        }
+        let under_window = |point: (i32, i32)| above.iter().any(|other| contains(&other.touchable, point));
+        if gestures.is_some_and(|strip| encloses(strip, &shown)) {
+            return None;
+        }
+        let shown_center = center(&shown);
         // A part that is off the screen has no area to overlap, and a view can still hold its center.
-        let is_near = |bounds: &Bounds| overlaps(bounds, &shown) || contains(bounds, center(&shown));
-        let views = touched.iter().filter(|(other, bounds)| is_near(bounds) && is_drawn_over(*other, at, nodes, parents));
-        let over: Vec<&Bounds> = views.map(|(_, bounds)| bounds).chain(gestures).collect();
+        let is_near = |bounds: &Bounds| overlaps(bounds, &shown) || contains(bounds, shown_center);
+        let mut over: Vec<&'b Bounds> = Vec::new();
+        let mut add = |(other, bounds): &'b (usize, Bounds)| -> bool {
+            if is_near(bounds) && is_drawn_over(*other, at, nodes, parents) {
+                if encloses(bounds, &shown) {
+                    return false;
+                }
+                over.push(bounds);
+            }
+            true
+        };
+        let mut scan_all = false;
+        match bands {
+            Some((height, strips)) => {
+                let (lo, hi) = if shown.top < shown.bottom {
+                    (band_of(shown.top, *height), band_of(shown.bottom - 1, *height))
+                } else {
+                    let b = band_of(shown_center.1, *height);
+                    (b, b)
+                };
+                if lo == hi {
+                    for &idx in &strips[lo] {
+                        if !add(&touched[idx]) {
+                            return None;
+                        }
+                    }
+                } else if strips[lo..=hi].iter().map(Vec::len).sum::<usize>() >= touched.len() {
+                    scan_all = true;
+                } else {
+                    let mut indices: Vec<usize> = strips[lo..=hi].iter().flat_map(|strip| strip.iter().copied()).collect();
+                    indices.sort_unstable();
+                    indices.dedup();
+                    for idx in indices {
+                        if !add(&touched[idx]) {
+                            return None;
+                        }
+                    }
+                }
+            }
+            None => scan_all = true,
+        }
+        if scan_all {
+            for entry in touched {
+                if !add(entry) {
+                    return None;
+                }
+            }
+        }
+        if let Some(strip) = gestures {
+            over.push(strip);
+        }
         Some(center(&clear_part(shown, &over)?)).filter(|beside| !under_window(*beside))
     }
 }
@@ -710,13 +841,34 @@ fn is_drawn_over(a: usize, b: usize, nodes: &[Node], parents: &[Option<usize>]) 
     nodes[a].drawing_order > nodes[b].drawing_order
 }
 
+enum Cover<'a> {
+    Window,
+    Bounds(&'a Bounds),
+}
+
 impl Front<'_> {
     /// Whether another window, a view drawn over the node at `at`, or a gesture of Android takes a touch at `point`.
     fn covers_at(&self, at: usize, point: (i32, i32)) -> bool {
-        let Self { nodes, parents, touched, above, gestures } = self;
-        above.iter().any(|other| contains(&other.touchable, point))
-            || gestures.is_some_and(|strip| contains(&strip, point))
-            || touched.iter().any(|(other, bounds)| contains(bounds, point) && is_drawn_over(*other, at, nodes, parents))
+        self.cover_at_with(at, point, true).is_some()
+    }
+
+    fn cover_at_with(&self, at: usize, point: (i32, i32), with_gestures: bool) -> Option<Cover<'_>> {
+        let Self { nodes, parents, touched, bands, above, gestures } = self;
+        if above.iter().any(|other| contains(&other.touchable, point)) {
+            return Some(Cover::Window);
+        }
+        if with_gestures && let Some(strip) = gestures.as_ref().filter(|strip| contains(strip, point)) {
+            return Some(Cover::Bounds(strip));
+        }
+        match bands {
+            Some((height, strips)) => strips[band_of(point.1, *height)].iter().find_map(|&idx| {
+                let (other, bounds) = &touched[idx];
+                (contains(bounds, point) && is_drawn_over(*other, at, nodes, parents)).then_some(Cover::Bounds(bounds))
+            }),
+            None => touched
+                .iter()
+                .find_map(|(other, bounds)| (contains(bounds, point) && is_drawn_over(*other, at, nodes, parents)).then_some(Cover::Bounds(bounds))),
+        }
     }
 }
 

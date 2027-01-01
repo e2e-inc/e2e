@@ -547,3 +547,56 @@ fn a_compose_control_takes_the_class_of_its_role() {
         assert_eq!(folded(nodes).iter().map(|node| node.role.clone()).collect::<Vec<_>>(), classes, "{why}");
     }
 }
+
+#[test]
+fn banded_front_matches_linear_scan_with_overlaps_sheets_and_gestures() {
+    let mut nodes = vec![node(0, 0, [0, 0, 1080, 2400])];
+    // Tall view spanning multiple bands whose center is covered by two partial blockers in different bands.
+    let mut tall = node(1, bits::CLICKABLE, [100, 100, 980, 700]);
+    tall.drawing_order = 1;
+    let tall_at = nodes.len();
+    nodes.push(tall);
+    // Blocker A (drawn earlier in DFS than B) covers tall's center (540, 400) and upper-middle bands.
+    let mut cover_a = node(1, bits::CLICKABLE, [300, 200, 800, 500]);
+    cover_a.drawing_order = 50;
+    nodes.push(cover_a);
+    // Blocker B (drawn later in DFS) covers the right side of the remaining bottom sliver so DFS cut order matters.
+    let mut cover_b = node(1, bits::CLICKABLE, [100, 350, 560, 700]);
+    cover_b.drawing_order = 51;
+    nodes.push(cover_b);
+    // Row blocked solely by the bottom gesture strip (top >= 2316).
+    let mut gesture_row = node(1, bits::CLICKABLE, [100, 2320, 980, 2390]);
+    gesture_row.drawing_order = 52;
+    let gesture_at = nodes.len();
+    nodes.push(gesture_row);
+    // Off-screen/empty bounds node.
+    let mut offscreen = node(1, bits::CLICKABLE, [100, -100, 300, -20]);
+    offscreen.drawing_order = 53;
+    nodes.push(offscreen);
+    // Pad past Y_BAND_MIN_TOUCHED so the strip index is active.
+    for row in 0..20i32 {
+        let top = 800 + row * 70;
+        let mut item = node(1, bits::CLICKABLE | bits::FOCUSABLE, [20, top, 1060, top + 60]);
+        item.drawing_order = (row + 2) as u16;
+        nodes.push(item);
+    }
+    let mut sheet = node(1, bits::CLICKABLE, [0, 1600, 1080, 2300]);
+    sheet.drawing_order = 100;
+    nodes.push(sheet);
+    let mut tree = tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, nodes)]);
+    tree.display.gesture_strip = 84;
+    let indexed = Front::of_touches(&tree, &tree.windows[0], true);
+    assert!(indexed.bands.is_some());
+    let linear = Front::of_touches(&tree, &tree.windows[0], false);
+    // Tall view gets a specific clear_part point beside both multi-band blockers (not its covered center).
+    let tall_tap = indexed.tap(tall_at, &WHOLE).expect("tall view has a clear sliver beside both blockers");
+    assert_ne!(tall_tap, center(&tree.windows[0].nodes[tall_at].bounds));
+    assert_eq!(tall_tap, linear.tap(tall_at, &WHOLE).unwrap());
+    // Gesture-strip row is blocked only when gestures are on.
+    assert_eq!(indexed.tap(gesture_at, &WHOLE), None);
+    assert_eq!(indexed.tap_without_gestures(gesture_at, &WHOLE), Some((540, 2355)));
+    for at in 0..tree.windows[0].nodes.len() {
+        assert_eq!(indexed.tap(at, &WHOLE), linear.tap(at, &WHOLE), "tap at {at}");
+        assert_eq!(indexed.tap_without_gestures(at, &WHOLE), linear.tap_without_gestures(at, &WHOLE), "no-gesture tap at {at}");
+    }
+}
