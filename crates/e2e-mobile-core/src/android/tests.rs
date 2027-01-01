@@ -3569,3 +3569,74 @@ fn a_dismissed_keyboard_is_not_asked_about_again_until_something_can_have_called
         assert_eq!(log.keys.load(Ordering::SeqCst), 1, "typed {typed}");
     }
 }
+
+#[test]
+fn airplane_mode_and_wifi_on_wait_for_default_network_state_while_wifi_off_does_not() {
+    let conn_polls = Arc::new(AtomicUsize::new(0));
+    let polls = conn_polls.clone();
+    let airplane = Arc::new(AtomicBool::new(false));
+    let is_air = airplane.clone();
+    let wifi_off = Arc::new(AtomicBool::new(false));
+    let is_wifi_off = wifi_off.clone();
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        if asked.contains("dumpsys connectivity") {
+            let n = polls.fetch_add(1, Ordering::SeqCst);
+            let dump = if is_air.load(Ordering::SeqCst) {
+                if n == 0 { "Active default network: 101\n" } else { "Active default network: none\n" }
+            } else {
+                "Active default network: 101\n  NetworkAgentInfo{network{101} nc{[ INTERNET&VALIDATED ]}}\n"
+            };
+            return stream.write_all(&[packet(1, dump.as_bytes()), packet(3, &[0])].concat()).is_ok();
+        }
+        let Some(command) = words(asked) else { return false };
+        let answer = match command.as_str() {
+            "connectivity airplane-mode enable" => {
+                is_air.store(true, Ordering::SeqCst);
+                ""
+            }
+            "connectivity airplane-mode disable" => {
+                is_air.store(false, Ordering::SeqCst);
+                ""
+            }
+            "settings get global airplane_mode_on" => {
+                if is_air.load(Ordering::SeqCst) {
+                    "1\n"
+                } else {
+                    "0\n"
+                }
+            }
+            "wifi status" => {
+                if is_air.load(Ordering::SeqCst) || is_wifi_off.load(Ordering::SeqCst) {
+                    "Wifi is disabled\n"
+                } else {
+                    "Wifi is enabled\n"
+                }
+            }
+            "wifi set-wifi-enabled disabled" => {
+                is_wifi_off.store(true, Ordering::SeqCst);
+                ""
+            }
+            "wifi set-wifi-enabled enabled" => {
+                is_wifi_off.store(false, Ordering::SeqCst);
+                ""
+            }
+            _ => return false,
+        };
+        stream.write_all(answer.as_bytes()).is_ok()
+    };
+    let (_adb, mut session) = phone(service, |_, _| Vec::new());
+
+    session.set_airplane_mode(true, &call(5000)).unwrap();
+    assert_eq!(conn_polls.load(Ordering::SeqCst), 2, "airplane on waits until default network is none");
+
+    let before_off = conn_polls.load(Ordering::SeqCst);
+    session.set_airplane_mode(false, &call(5000)).unwrap();
+    assert_eq!(conn_polls.load(Ordering::SeqCst), before_off + 1, "airplane off checks for validated default network");
+
+    let before_wifi_off = conn_polls.load(Ordering::SeqCst);
+    session.set_wifi(false, &call(5000)).unwrap();
+    assert_eq!(conn_polls.load(Ordering::SeqCst), before_wifi_off, "wifi off does not poll connectivity");
+
+    session.set_wifi(true, &call(5000)).unwrap();
+    assert_eq!(conn_polls.load(Ordering::SeqCst), before_wifi_off + 1, "wifi on checks for validated default network");
+}
