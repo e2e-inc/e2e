@@ -205,3 +205,57 @@ fn gesture_strip_bounds_clamp_and_ignore_non_positive_displays() {
     assert_eq!(display(0, 2400, 84).gestures(), None);
     assert_eq!(display(1080, 100, i32::MAX).gestures(), Some(Bounds { left: 0, top: 0, right: 1080, bottom: 100 }));
 }
+
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn config() -> ProptestConfig {
+        ProptestConfig { cases: 128, failure_persistence: None, ..ProptestConfig::default() }
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn reply_framing_is_invariant_to_chunk_boundaries(
+            frames in prop::collection::vec((any::<u32>(), 0u8..=6, any::<bool>(), prop::collection::vec(any::<u8>(), 0..=64)), 1..=8),
+            splits in prop::collection::vec(1usize..=32, 1..=16),
+        ) {
+            let mut wire = Vec::new();
+            for (id, status, delivered, body) in &frames {
+                let len = (body.len() + 6) as u32;
+                wire.extend_from_slice(&len.to_be_bytes());
+                wire.extend_from_slice(&id.to_be_bytes());
+                wire.push(*status);
+                wire.push(u8::from(*delivered));
+                wire.extend_from_slice(body);
+            }
+            let mut buf = Vec::new();
+            let mut decoded = Vec::new();
+            let mut cursor = 0;
+            let mut split_idx = 0;
+            while cursor < wire.len() {
+                let step = splits[split_idx % splits.len()];
+                split_idx += 1;
+                let next = (cursor + step).min(wire.len());
+                buf.extend_from_slice(&wire[cursor..next]);
+                cursor = next;
+                while let Some((item, taken)) = reply(&buf).unwrap() {
+                    decoded.push(item);
+                    buf.drain(..taken);
+                }
+            }
+            prop_assert!(buf.is_empty());
+            prop_assert_eq!(decoded.len(), frames.len());
+            for (got, (id, status, delivered, body)) in decoded.iter().zip(&frames) {
+                prop_assert_eq!((got.id, got.delivered), (*id, *delivered));
+                if *status == 0 {
+                    prop_assert_eq!(got.outcome.as_ref().unwrap(), body);
+                } else {
+                    prop_assert_eq!(got.outcome.as_ref().unwrap_err().0, Refusal::from_status(*status));
+                }
+            }
+        }
+    }
+}

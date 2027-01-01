@@ -278,3 +278,80 @@ fn what_goes_on_does_so_only_through_looks_that_come_close_together_and_find_the
     draws.hold(false, at(11_300), gap);
     assert!(!draws.lasted(Duration::ZERO, at(11_300)), "a look that found it over ends it");
 }
+
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn config() -> ProptestConfig {
+        ProptestConfig { cases: 128, failure_persistence: None, ..ProptestConfig::default() }
+    }
+
+    fn arb_reach() -> impl Strategy<Value = Reach> {
+        prop_oneof![Just(Reach::Open), Just(Reach::Disabled), Just(Reach::Covered), Just(Reach::Dropped)]
+    }
+
+    fn arb_rect() -> impl Strategy<Value = Rect> {
+        (-200.0f64..=600.0, -200.0f64..=1000.0, -10.0f64..=300.0, -10.0f64..=300.0).prop_map(|(x, y, width, height)| Rect { x, y, width, height })
+    }
+
+    fn arb_step() -> impl Strategy<Value = (Option<(Rect, Reach)>, u64, u64, bool)> {
+        (prop::option::of((arb_rect(), arb_reach())), 0u64..=120, 0u64..=40, any::<bool>())
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn bounds_tracker_only_returns_still_for_open_reachable_rects(
+            steps in prop::collection::vec(arb_step(), 1..=40),
+        ) {
+            let start = Instant::now();
+            let mut tracker = BoundsTracker::new(VIEWPORT);
+            let mut now = start;
+            for (obs, gap_ms, read_ms, screen_still) in steps {
+                let began = now + Duration::from_millis(gap_ms);
+                let ended = began + Duration::from_millis(read_ms);
+                now = ended;
+                let seen = obs.map(|(rect, reach)| Seen { rect, reach, at: None });
+                if let Placement::Still(r) = tracker.observe(seen, began, ended, screen_still) {
+                    let Some((rect, reach)) = obs else { prop_assert!(false, "Still on None"); unreachable!() };
+                    prop_assert_eq!(reach, Reach::Open);
+                    prop_assert_eq!(r, rect);
+                    prop_assert!(!r.is_empty());
+                    prop_assert!(r.overlaps(&VIEWPORT.rect()));
+                }
+            }
+        }
+
+        #[test]
+        fn steady_motion_triggers_passing_only_for_single_touch_after_coasting(
+            start_x in 20.0f64..=80.0,
+            vx_per_step in 1.5f64..=6.0,
+            width in 60.0f64..=140.0,
+            touches in 1u32..=3,
+            coasting_ms in prop::option::of(1500u64..=2500),
+        ) {
+            let start = Instant::now();
+            let mut tracker = match coasting_ms {
+                Some(ms) => BoundsTracker::after_fling(VIEWPORT, start + Duration::from_millis(ms)),
+                None => BoundsTracker::new(VIEWPORT),
+            }
+            .for_touches(touches);
+            let mut saw_passing = false;
+            for step in 0u64..26 {
+                let began = start + Duration::from_millis(step * 50);
+                let ended = began + Duration::from_millis(10);
+                let rect = Rect { x: start_x + vx_per_step * step as f64, y: 300.0, width, height: 44.0 };
+                if let Placement::Passing(there) = tracker.observe(open(rect), began, ended, false) {
+                    saw_passing = true;
+                    prop_assert_eq!(touches, 1, "Passing must not fire for multi-touch");
+                    prop_assert!(coasting_ms.is_none(), "Passing must not fire while coasting");
+                    let lands = there.center();
+                    prop_assert!(rect.contains(lands) && VIEWPORT.contains(lands));
+                }
+            }
+            prop_assert_eq!(saw_passing, touches == 1 && coasting_ms.is_none());
+        }
+    }
+}
