@@ -64,9 +64,14 @@ impl Geometry {
 
     /// Android clips the box of a view to its parents, and one that is scrolled out of them ends before it starts.
     fn rect(&self, bounds: Bounds) -> Rect {
-        let units = |pixels: i32| f64::from(pixels) / self.scale();
-        let size = |start: i32, end: i32| units((end - start).max(0));
-        Rect { x: units(bounds.left), y: units(bounds.top), width: size(bounds.left, bounds.right), height: size(bounds.top, bounds.bottom) }
+        let units = |pixels: f64| pixels / self.scale();
+        let size = |start: i32, end: i32| units((i64::from(end) - i64::from(start)).max(0) as f64);
+        Rect {
+            x: units(f64::from(bounds.left)),
+            y: units(f64::from(bounds.top)),
+            width: size(bounds.left, bounds.right),
+            height: size(bounds.top, bounds.bottom),
+        }
     }
 
     pub fn pixels(&self, point: Point) -> Point {
@@ -573,7 +578,8 @@ fn contains(bounds: &Bounds, (x, y): (i32, i32)) -> bool {
 }
 
 fn center(Bounds { left, top, right, bottom }: &Bounds) -> (i32, i32) {
-    (left + (right - left) / 2, top + (bottom - top) / 2)
+    let mid = |start: i32, end: i32| (i64::from(start) + (i64::from(end) - i64::from(start)) / 2) as i32;
+    (mid(*left, *right), mid(*top, *bottom))
 }
 
 /// Whether a view acts on a tap or holds text of its own.
@@ -592,6 +598,8 @@ const CLEAR_PART: i32 = 24;
 
 /// The largest part of `bounds` beside everything `taken`, found by cutting off what is in its middle.
 fn clear_part(mut bounds: Bounds, taken: &[&Bounds]) -> Option<Bounds> {
+    let span = |start: i32, end: i32| i64::from(end) - i64::from(start);
+    let is_large = |part: &Bounds| span(part.left, part.right) >= i64::from(CLEAR_PART) && span(part.top, part.bottom) >= i64::from(CLEAR_PART);
     while let Some(other) = taken.iter().find(|other| contains(other, center(&bounds))) {
         let parts = [
             Bounds { bottom: other.top, ..bounds },
@@ -599,8 +607,7 @@ fn clear_part(mut bounds: Bounds, taken: &[&Bounds]) -> Option<Bounds> {
             Bounds { right: other.left, ..bounds },
             Bounds { left: other.right, ..bounds },
         ];
-        let is_large = |part: &Bounds| part.right - part.left >= CLEAR_PART && part.bottom - part.top >= CLEAR_PART;
-        bounds = parts.into_iter().filter(is_large).max_by_key(|part| i64::from(part.right - part.left) * i64::from(part.bottom - part.top))?;
+        bounds = parts.into_iter().filter(is_large).max_by_key(|part| span(part.left, part.right) as u64 * span(part.top, part.bottom) as u64)?;
     }
     Some(bounds)
 }

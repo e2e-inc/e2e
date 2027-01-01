@@ -41,6 +41,28 @@ fn a_row_that_is_scrolled_out_of_its_list_has_no_height_on_either_side() {
 }
 
 #[test]
+fn extreme_i32_bounds_do_not_overflow_geometry_or_hit_testing() {
+    let px = Geometry::new(PHONE, AndroidCoordinates::Px);
+    let huge = Bounds { left: -10, top: 0, right: i32::MAX, bottom: 100 };
+    assert_eq!(px.rect(huge), Rect { x: -10.0, y: 0.0, width: f64::from(i32::MAX) + 10.0, height: 100.0 });
+    assert_eq!(center(&huge), (1_073_741_818, 50));
+    assert_eq!(center(&Bounds { left: i32::MIN, top: i32::MIN, right: i32::MAX, bottom: i32::MAX }), (-1, -1));
+
+    let cover = Bounds { left: 1_073_741_000, top: 0, right: 1_073_742_000, bottom: 100 };
+    let clear = clear_part(huge, &[&cover]).expect("half of the wide box remains clear");
+    assert!(clear.left >= huge.left && clear.right <= huge.right && !contains(&cover, center(&clear)));
+
+    let wide_cover = Bounds { left: -100, top: -100, right: 100, bottom: 100 };
+    let full = Bounds { left: i32::MIN, top: i32::MIN, right: i32::MAX, bottom: i32::MAX };
+    assert!(clear_part(full, &[&wide_cover]).is_some());
+
+    let nodes = vec![node(0, 0, [0, 0, 1080, 2400]), node(1, bits::CLICKABLE, [-10, 0, i32::MAX, 100])];
+    let snap = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, nodes)]), false);
+    assert_eq!(snap.nodes.len(), 2);
+    assert!(snap.nodes[1].rect.width.is_finite() && snap.nodes[1].rect.width > 0.0);
+}
+
+#[test]
 fn a_rotation_and_its_orientation_undo_each_other_on_phones_and_tablets() {
     for (width, height) in [(1080, 2400), (2560, 1600)] {
         for rotation in 0..4 {
