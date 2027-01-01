@@ -723,7 +723,7 @@ impl Front<'_> {
 /// Whether the engine names a node by what is in it, which are the roles in its `NAMED_BY_CONTENT`.
 fn is_named_by_content(node: &RawNode) -> bool {
     const CONTROLS: [&str; 8] = ["Button", "CheckBox", "Switch", "SwitchCompat", "SwitchMaterial", "Spinner", "TabView", "BottomNavigationItemView"];
-    const IN_WORDS: [&str; 7] = ["checkbox", "combo box", "link", "menu item", "radio button", "switch", "tab"];
+    const IN_WORDS: [&str; 8] = ["checkbox", "combo box", "link", "link visited", "menu item", "radio button", "switch", "tab"];
     let is_empty = |text: &Option<String>| text.as_deref().unwrap_or_default().is_empty();
     let words = node.role_description.as_deref().unwrap_or_default();
     is_empty(&node.label)

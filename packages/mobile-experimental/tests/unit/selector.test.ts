@@ -168,11 +168,18 @@ describe('the selector grammar', () => {
   });
 
   it('puts what the app says of a node before its class', () => {
-    const nodes = [node('Other', undefined, { roleDescription: 'Radio  Button' }), node('StaticText', undefined, { heading: true }), node('Other', undefined, { editable: true }), node('TextView', undefined, { editable: false })];
+    const nodes = [
+      node('Other', undefined, { roleDescription: 'Radio  Button' }),
+      node('StaticText', undefined, { heading: true }),
+      node('Other', undefined, { editable: true }),
+      node('TextView', undefined, { editable: false }),
+      node('android.view.View', 'Unix-like', { roleDescription: 'link visited' }),
+    ];
     expect(found('role=radio', nodes)).toEqual([0]);
     expect(found('role=heading', nodes)).toEqual([1]);
     expect(found('role=text-field', nodes)).toEqual([2]);
     expect(found('editable', nodes)).toEqual([2]);
+    expect(found('role=link', nodes)).toEqual([4]);
   });
 
   it.each(["profile's-save", 'save "all"', 'a||b', 'back\\slash', 'com.example:id/save'])('finds the node with the identifier %s by the selector projected for it', (identifier) => {

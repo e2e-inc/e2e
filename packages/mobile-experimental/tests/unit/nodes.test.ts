@@ -296,6 +296,7 @@ describe('snapshot projection', () => {
     const projected = project([
       { depth: 0, role: 'android.widget.FrameLayout' },
       { depth: 1, role: 'android.view.View', label: 'Add note', roleDescription: 'Link' },
+      { depth: 1, role: 'android.view.View', label: 'Unix-like', roleDescription: 'link visited' },
       { depth: 1, role: 'android.view.View', label: 'Go to home screen', roleDescription: 'Link' },
       { depth: 2, role: 'android.widget.Button', label: 'Go to home screen', roleDescription: 'Link' },
       { depth: 1, role: 'android.widget.TextView', label: 'Read the terms' },
@@ -322,6 +323,7 @@ describe('snapshot projection', () => {
     const nodes = projected.index.slice(1).map((entry) => `${entry.node.role} ${entry.node.name ?? ''}`.trim());
     expect(nodes).toEqual([
       'link Add note',
+      'link Unix-like',
       'group Go to home screen',
       'link Go to home screen',
       'text Read the terms',

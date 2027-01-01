@@ -412,6 +412,11 @@ fn a_control_named_by_its_content_keeps_it_among_the_interactive_nodes() {
         [8, 10, 12].map(|at| full[at].clone()),
         "no hidden part of a control, a control with a name, and a view with no role that its content names"
     );
+
+    let visited = Node { role_description: Some("link visited".into()), ..view(1, bits::CLICKABLE) };
+    let visited_read = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![view(0, bits::SCROLLABLE), visited, text(2, "Unix-like")])]), true);
+    let visited_labels: Vec<_> = visited_read.nodes.iter().filter_map(|node| node.label.as_deref()).collect();
+    assert_eq!(visited_labels, ["Unix-like"]);
 }
 
 #[test]

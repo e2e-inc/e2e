@@ -255,7 +255,8 @@ function describedRole(source: RawNode, echoesLink: boolean): string | undefined
 }
 
 function describesLink(node: RawNode): boolean {
-  return node.roleDescription?.toLowerCase() === 'link';
+  const described = node.roleDescription?.toLowerCase();
+  return described === 'link' || described === 'link visited';
 }
 
 function echoedLinks(raw: readonly RawNode[], parents: readonly (number | undefined)[]): ReadonlyMap<number, number> {
