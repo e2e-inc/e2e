@@ -1531,6 +1531,38 @@ fn a_finger_that_cannot_finish_is_lifted_off() {
     assert_eq!(engine.changes(), ["input down 10 900", "input move 10 100", "input cancel 10 900"]);
 }
 
+#[test]
+fn hover_goes_through_the_server_in_pixels_and_refuses_external_apps() {
+    let empty_home = Home::new();
+    let mut empty = ApksimSession::open(empty_home.create("idle"), AndroidCoordinates::Dp, &call(5000)).unwrap();
+    let no_app = empty.hover(Point { x: 100.0, y: 200.0 }, &call(5000)).unwrap_err();
+    assert_eq!((no_app.code, no_app.delivered), (DriverErrorCode::AppNotOpen, false));
+
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => WEB.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        _ => ok("ok\n"),
+    });
+    let mut session = ApksimSession::open(engine.home.create("demo"), AndroidCoordinates::Dp, &call(5000)).unwrap();
+    assert_eq!(session.hover(Point { x: 100.0, y: 200.0 }, &call(5000)).unwrap_err().code, DriverErrorCode::UnsupportedCapability);
+
+    let socket = engine.home.create("demo").server_socket();
+    let hovered = Arc::new(Mutex::new(Vec::new()));
+    let logged = hovered.clone();
+    serve(&socket, move |operation, arguments| {
+        if operation == Operation::Hover as u8 {
+            logged.lock().unwrap().push(arguments.to_vec());
+        }
+        Vec::new()
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+    session.hover(Point { x: 100.0, y: 200.0 }, &call(5000)).unwrap();
+    let logged = hovered.lock().unwrap();
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0], [262.5_f32.to_be_bytes(), 525.0_f32.to_be_bytes()].concat());
+}
+
 /// The engine numbers no view, so each node has the number of the root. A button lies over the middle of another, and
 /// leaves a strip of it clear.
 #[test]

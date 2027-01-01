@@ -392,6 +392,10 @@ impl MobileSession for ApksimSession {
         self.changing(|session| session.press_at(params, call))
     }
 
+    fn hover(&mut self, point: Point, call: &Call) -> Outcome<()> {
+        self.changing(|session| session.hover_at(point, call))
+    }
+
     fn swipe(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
         self.changing(|session| session.swipe_between(params, call))
     }

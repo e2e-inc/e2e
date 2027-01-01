@@ -199,6 +199,15 @@ impl ApksimSession {
         }
     }
 
+    pub(super) fn hover_at(&mut self, point: Point, call: &Call) -> Outcome<()> {
+        let at = self.geometry.pixels(point);
+        if self.server.is_none() && self.control.listens() {
+            return Err(DriverFailure::unsupported(format!("{}: hover requires an app opened by this session", call.label()))
+                .with_hint("relaunch the app with `app.open({ restart: true })`"));
+        }
+        self.ask(Operation::Hover, &Arguments::default().float(at.x).float(at.y), call)?.map_err(|(_, failure)| failure).map(drop)
+    }
+
     /// Fills as on a device: the server in the app gives the field the focus and then its text. Nothing of that goes to the
     /// engine's socket, so none of it is in the engine's log, and a secret can go this way.
     fn fill_in_app(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
