@@ -53,20 +53,11 @@ export function firstScreenLine(
 const CATALOG_SENTENCE_MAX = 160;
 
 export function toolJsonSchema(tool: ToolSet[string]): JSONSchema7 {
-  const raw = standardJsonSchema(tool.inputSchema) ?? loadedAiSdk()?.asSchema(tool.inputSchema).jsonSchema;
+  const sdk = loadedAiSdk();
+  const raw = sdk === undefined ? standardJsonSchema(tool.inputSchema) : sdk.asSchema(tool.inputSchema).jsonSchema;
   if (raw === undefined || isPromiseLike(raw)) return { type: 'object' };
   const { $schema: _draft, ...schema } = raw as JSONSchema7;
   return schema;
-}
-
-export async function ensureToolSchemasLoaded(tools: ToolSet): Promise<void> {
-  if (loadedAiSdk() !== undefined) return;
-  for (const tool of Object.values(tools)) {
-    if (standardJsonSchema(tool.inputSchema) === undefined) {
-      await loadAiSdkIfInstalled();
-      return;
-    }
-  }
 }
 
 interface StandardToolSchema extends StandardSchemaV1 {
@@ -81,13 +72,7 @@ function standardSchemaOf(schema: unknown): StandardToolSchema | undefined {
 }
 
 function standardJsonSchema(schema: unknown): unknown {
-  const converter = standardSchemaOf(schema)?.['~standard'].jsonSchema;
-  if (typeof converter?.input !== 'function') return undefined;
-  try {
-    return converter.input({ target: 'draft-07' });
-  } catch {
-    return undefined;
-  }
+  return standardSchemaOf(schema)?.['~standard'].jsonSchema?.input({ target: 'draft-07' });
 }
 
 export function catalogLine(
@@ -194,34 +179,15 @@ export async function invokeTool(
   return resultFromOutput(tool, await resolveOutput(await tool.execute(input, options)), input, options.toolCallId);
 }
 
-interface AsyncSafeParseSchema {
-  safeParseAsync(value: unknown): Promise<
-    | { readonly success: true; readonly data: unknown }
-    | { readonly success: false; readonly error: Error }
-  >;
-}
-
-function asyncSafeParseSchemaOf(schema: unknown): AsyncSafeParseSchema | undefined {
-  if (typeof schema !== 'object' || schema === null) return undefined;
-  return typeof (schema as Partial<AsyncSafeParseSchema>).safeParseAsync === 'function'
-    ? (schema as AsyncSafeParseSchema)
-    : undefined;
-}
-
 async function validateArgs(name: string, tool: ToolSet[string], args: Record<string, unknown>, gateway: SessionGateway): Promise<unknown> {
-  const asyncZod = asyncSafeParseSchemaOf(tool.inputSchema);
-  if (asyncZod !== undefined) {
-    const result = await asyncZod.safeParseAsync(args);
-    if (result.success) return result.data;
-    throw invalidArgs(name, describeValidationError(result.error), gateway);
-  }
+  const sdk = await loadAiSdkIfInstalled();
   const standard = standardSchemaOf(tool.inputSchema);
-  if (standard !== undefined) {
+  if (sdk === undefined && standard !== undefined) {
     const result = await standard['~standard'].validate(args);
     if (result.issues === undefined) return result.value;
     throw invalidArgs(name, result.issues.map(describeIssue).join('; '), gateway);
   }
-  const { asSchema } = (await loadAiSdkIfInstalled()) ?? (await loadAiSdk());
+  const { asSchema } = sdk ?? (await loadAiSdk());
   const schema = asSchema(tool.inputSchema);
   if (schema.validate === undefined) return args;
   const result = await schema.validate(args);

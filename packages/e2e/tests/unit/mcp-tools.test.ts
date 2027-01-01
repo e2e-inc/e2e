@@ -7,7 +7,7 @@ import { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { createSessionCatalog } from '../../src/session-tools/catalog.ts';
-import { catalogLine, catalogTool, describeToolDetail, ensureToolSchemasLoaded, errorResult, firstScreenLine, invokeTool, resultFromOutput, toolJsonSchema } from '../../src/session-tools/tools.ts';
+import { catalogLine, catalogTool, describeToolDetail, errorResult, firstScreenLine, invokeTool, resultFromOutput, toolJsonSchema } from '../../src/session-tools/tools.ts';
 import { fakeExecutorContext } from '../helpers/fake-executor-context.ts';
 
 const extra = { signal: new AbortController().signal };
@@ -74,16 +74,6 @@ describe('describeToolDetail and toolJsonSchema', () => {
   it('renders a schema that resolves later as a bare object, since the catalog is built synchronously', () => {
     const lazy = { ...tap, inputSchema: jsonSchema(Promise.resolve({ type: 'object', required: ['target'] } as const)) };
     expect(toolJsonSchema(lazy)).toEqual({ type: 'object' });
-  });
-
-  it('renders a non-Standard jsonSchema tool through the ai fallback', async () => {
-    const raw = { ...tap, inputSchema: jsonSchema({ type: 'object', required: ['id'], properties: { id: { type: 'string' } } }) };
-    await ensureToolSchemasLoaded({ raw });
-    expect(toolJsonSchema(raw)).toMatchObject({
-      type: 'object',
-      required: ['id'],
-      properties: { id: { type: 'string' } },
-    });
   });
 });
 
