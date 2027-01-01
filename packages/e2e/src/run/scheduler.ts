@@ -363,6 +363,7 @@ class Scheduler {
   private heldMs = 0;
 
   private readonly hasLocks: boolean;
+  private lastReportedActive = 0;
 
   constructor(private readonly options: RunUnitsOptions) {
     const locked = (unit: WorkUnit): boolean => unit.locks !== undefined;
@@ -449,6 +450,7 @@ class Scheduler {
           continue;
         }
         this.dispatch();
+        this.reportActiveWorkers();
         if (this.isDone()) break;
         this.retireIdleWorkers();
         await new Promise<void>((resolve) => {
@@ -456,6 +458,7 @@ class Scheduler {
         });
       }
     } finally {
+      this.reportActiveWorkers();
       unsubscribe?.();
       clearTimeout(this.timeLimitTimer);
       this.timeLimitDue = 0;
@@ -670,7 +673,6 @@ class Scheduler {
       const queued = worker.queued;
       worker.queued = undefined;
       worker.dispatch(queued, this.answersFailures);
-      this.reportActiveWorkers();
       this.updateHeldTime();
     }
     for (;;) {
@@ -684,14 +686,16 @@ class Scheduler {
       }
       if (worker.state === 'idle') {
         worker.dispatch(unit, this.answersFailures);
-        this.reportActiveWorkers();
         this.updateHeldTime();
       } else {worker.queued = unit;}
     }
   }
 
   private reportActiveWorkers(): void {
-    this.options.events.onActiveWorkers?.(this.workers.filter((candidate) => candidate.unit !== undefined).length);
+    const active = this.workers.filter((candidate) => candidate.unit !== undefined).length;
+    if (active === this.lastReportedActive) return;
+    this.lastReportedActive = active;
+    this.options.events.onActiveWorkers?.(active);
   }
 
   private takeNext(): { state: TargetState; unit: WorkUnit } | undefined {
@@ -961,7 +965,6 @@ class Scheduler {
         worker.unit = undefined;
         worker.inFlightPair = undefined;
         worker.endUnitGrace();
-        this.reportActiveWorkers();
         this.updateHeldTime();
         if (unit !== undefined && unit.id !== message.unitId) {
           this.options.events.onRunError({
@@ -1056,7 +1059,7 @@ class Scheduler {
     const state = this.targetState(worker);
     const unit = worker.unit;
     worker.unit = undefined;
-    if (unit !== undefined) this.reportActiveWorkers();
+    this.reportActiveWorkers();
 
     if (worker.queued !== undefined) {
       this.returnUnit(state, worker.queued);
