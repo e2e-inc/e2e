@@ -1740,7 +1740,7 @@ describe('deterministic actions', () => {
     await sleep(150);
     h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { state: 'visible' as const, frame: { x: 0, y: 580, width: 390, height: 264 } } }));
     await observed(h, 'Search');
-    await h.surface.dismissKeyboard(test(), h.surface.inputBudget('keyboard dismiss', test()));
+    await h.surface.actions.dismissKeyboard(test(), h.surface.inputBudget('keyboard dismiss', test()));
     h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { state: 'absent' } }));
     const stale = await observed(h, 'About');
     h.fake.respond('snapshot', () => ({

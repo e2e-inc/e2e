@@ -286,10 +286,8 @@ async function runWorkerSuite(root: string, suite: SuiteName): Promise<TrialMetr
 
   if (suite === 'screenshot') {
     const shotsMod = await loadModule(root, 'surface-screenshots.js');
-    const SurfaceScreenshots = shotsMod['SurfaceScreenshots'] as new (opts: unknown, link: unknown) => {
-      pixels: (screen: unknown, comparable: boolean, op: unknown, budget: unknown) => Promise<{ data: Uint8Array }>;
-      image: (op: unknown, budget: unknown) => Promise<Blob>;
-    };
+    const screenshotPixels = shotsMod['screenshotPixels'] as (link: unknown, platform: string, screen: unknown, comparable: boolean, op: unknown, budget: unknown) => Promise<{ data: Uint8Array }>;
+    const screenshotImage = shotsMod['screenshotImage'] as (link: unknown, op: unknown, budget: unknown) => Promise<Blob>;
     const payload = Buffer.alloc(3 * 1024 * 1024, 0x5a);
     const fakeLink = {
       where: 'ios',
@@ -297,19 +295,18 @@ async function runWorkerSuite(root: string, suite: SuiteName): Promise<TrialMetr
         screenshot: () => Promise.resolve({ ok: true, value: { data: payload, width: 1206, height: 2622, scale: 3 } }),
       }),
     };
-    const shots = new SurfaceScreenshots({ platform: 'ios' }, fakeLink);
     const op = { signal: new AbortController().signal };
     const budget = { read: async (fn: (call: unknown) => Promise<{ value: unknown }>) => (await fn({ timeoutMs: 5000 })).value };
     const screen = { capture: { raw: { scale: 3 } } };
-    await shots.pixels(screen, false, op, budget);
+    await screenshotPixels(fakeLink, 'ios', screen, false, op, budget);
     runGc();
     const cpu0 = process.cpuUsage();
     const t0 = performance.now();
     let total = 0;
     for (let i = 0; i < 60; i += 1) {
-      const px = await shots.pixels(screen, false, op, budget);
+      const px = await screenshotPixels(fakeLink, 'ios', screen, false, op, budget);
       total += px.data.byteLength;
-      const blob = await shots.image(op, budget);
+      const blob = await screenshotImage(fakeLink, op, budget);
       total += blob.size;
     }
     const wallMs = performance.now() - t0;

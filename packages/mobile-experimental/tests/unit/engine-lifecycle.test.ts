@@ -555,7 +555,7 @@ describe('lifecycle', () => {
     await h.open();
     expect(h.fake.methods()).toEqual(['openSession']);
 
-    expect(await h.surface.installApp(undefined, {}, operation())).toEqual({ app: 'com.example.app', bundleId: 'com.example.app' });
+    expect(await h.surface.apps.installApp(undefined, {}, operation())).toEqual({ app: 'com.example.app', bundleId: 'com.example.app' });
     expect(h.fake.lastArgs('installApp')).toEqual({ path: '/project/build/App.app', reinstall: false });
     await h.handle.openApp!({ restart: true }, operation());
     expect(h.fake.lastArgs('openApp')).toEqual(start('com.example.app'));
@@ -563,22 +563,22 @@ describe('lifecycle', () => {
     expect(h.fake.lastArgs('clearAppData')).toBe('com.example.app');
     expect(h.fake.of('installApp')).toHaveLength(1);
 
-    await h.surface.installApp('build/App.app', {}, operation());
+    await h.surface.apps.installApp('build/App.app', {}, operation());
     expect(h.fake.lastArgs('installApp')).toEqual({ path: '/project/build/App.app', reinstall: false });
-    await h.surface.installApp('other/Other.app', {}, operation());
+    await h.surface.apps.installApp('other/Other.app', {}, operation());
     expect(h.fake.lastArgs('installApp')).toEqual({ path: '/project/other/Other.app', reinstall: false });
-    expect(h.surface.pinnedApp).toBe('com.example.app');
+    expect(h.surface.apps.pinnedApp).toBe('com.example.app');
   });
 
   it('unpins the build installApp pinned once uninstallApp removes it', async () => {
     const h = harness({ appPath: './build/App.app' }, false);
     await h.start();
     await h.open();
-    await h.surface.installApp(undefined, {}, operation());
-    expect(h.surface.pinnedApp).toBe('com.example.app');
-    expect(await h.surface.uninstallApp(undefined, operation())).toBe(true);
+    await h.surface.apps.installApp(undefined, {}, operation());
+    expect(h.surface.apps.pinnedApp).toBe('com.example.app');
+    expect(await h.surface.apps.uninstallApp(undefined, operation())).toBe(true);
     expect(h.fake.lastArgs('uninstallApp')).toBe('com.example.app');
-    expect(h.surface.pinnedApp).toBeUndefined();
+    expect(h.surface.apps.pinnedApp).toBeUndefined();
     await expect(h.handle.openApp!({ restart: true }, operation())).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
       message: expect.stringContaining('app.install()'),
@@ -591,9 +591,9 @@ describe('lifecycle', () => {
     h.fake.respond('listApps', () => [{ bundleId: 'com.example.app', name: 'Example' }]);
     await h.start();
     await h.open();
-    await h.surface.installApp(undefined, {}, operation());
-    expect(await h.surface.uninstallApp('Example', operation())).toBe(true);
-    expect(h.surface.pinnedApp).toBeUndefined();
+    await h.surface.apps.installApp(undefined, {}, operation());
+    expect(await h.surface.apps.uninstallApp('Example', operation())).toBe(true);
+    expect(h.surface.apps.pinnedApp).toBeUndefined();
   });
 
   it('drops a handle located before uninstallApp', async () => {
@@ -602,7 +602,7 @@ describe('lifecycle', () => {
     h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, appBundleId: 'com.example.app' }));
     h.fake.respond('listApps', () => [{ bundleId: 'com.example.app', name: 'Example' }]);
     const about = await observed(h, 'About');
-    await h.surface.uninstallApp('Example', operation());
+    await h.surface.apps.uninstallApp('Example', operation());
     await expect(h.handle.perform!(about.ref, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
   });
 
@@ -611,19 +611,19 @@ describe('lifecycle', () => {
     h.fake.respond('installApp', ({ bundleId = 'dev.example.app' }) => ({ bundleId }));
     await h.start();
     await h.open();
-    expect(await h.surface.installApp(undefined, {}, operation())).toEqual({ app: 'dev.example.app', bundleId: 'dev.example.app' });
+    expect(await h.surface.apps.installApp(undefined, {}, operation())).toEqual({ app: 'dev.example.app', bundleId: 'dev.example.app' });
     await h.handle.openApp!({ restart: true }, operation());
     expect(h.fake.lastArgs('openApp')).toEqual(start('dev.example.app'));
-    await h.surface.installApp(undefined, { app: 'dev.example.named' }, operation());
+    await h.surface.apps.installApp(undefined, { app: 'dev.example.named' }, operation());
     expect(h.fake.lastArgs('installApp')).toEqual({ path: '/project/build/app.apk', reinstall: false, bundleId: 'dev.example.named' });
-    expect(h.surface.pinnedApp).toBe('dev.example.named');
+    expect(h.surface.apps.pinnedApp).toBe('dev.example.named');
   });
 
   it('installs the engine build under the pinned app, and keeps opening the pinned app', async () => {
     const h = harness({ bundleId: 'com.example.app', appPath: '/builds/app.apk', platform: 'android' });
     await openHandle(h);
     expect(h.fake.methods()).toEqual(['openSession', 'openApp', 'snapshot']);
-    await h.surface.installApp(undefined, {}, operation());
+    await h.surface.apps.installApp(undefined, {}, operation());
     expect(h.fake.lastArgs('installApp')).toEqual({ path: '/builds/app.apk', reinstall: false, bundleId: 'com.example.app' });
     expect(h.fake.lastArgs('openApp')).toEqual(start('com.example.app'));
   });
@@ -631,13 +631,13 @@ describe('lifecycle', () => {
   it('refuses installApp() without a build, and reports a build that does not install as the install step', async () => {
     const none = harness();
     await openHandle(none);
-    await expect(none.surface.installApp(undefined, {}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await expect(none.surface.apps.installApp(undefined, {}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     const h = harness({ appPath: './missing.app' }, false);
     h.fake.respond('installApp', () => {
       throw new Error('no such file: missing.app');
     });
     await h.start();
-    await expect(h.surface.installApp(undefined, {}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(h.surface.apps.installApp(undefined, {}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     expect(h.fake.methods()).toEqual(['openSession', 'installApp']);
   });
 
