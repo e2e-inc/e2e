@@ -519,9 +519,17 @@ impl ApksimSession {
         }
     }
 
+    /// Captures the visible texts of every other editable field on screen before a short commit, so `continue_boxes` can tell
+    /// whether a paste-aware OTP widget already distributed the commit across subsequent boxes (even when focus ends on an empty
+    /// trailing box).
+    fn other_field_texts(&mut self, first: &Field, call: &Call) -> Outcome<Vec<String>> {
+        let views = self.look(call)?;
+        Ok(field_texts_except(&views, first))
+    }
+
     /// Follows auto-advancing code boxes (such as 6x1 OTP inputs) when an initially empty field keeps only a prefix of a
     /// short alphanumeric commit. Each remaining chunk waits for focus and the IME InputConnection to advance to an empty box.
-    fn continue_boxes(&mut self, first: &Focused, mut last_starts: u64, text: &str, call: &Call) -> Outcome<()> {
+    fn continue_boxes(&mut self, first: &Focused, mut last_starts: u64, others_before: &[String], text: &str, call: &Call) -> Outcome<()> {
         let initial = call.capped(LASTS);
         let kept = match initial.until(LASTS, POLL, || match self.look(&initial) {
             Ok(views) => {
@@ -532,8 +540,9 @@ impl ApksimSession {
                     .map(|field| &views.tree.windows[field.window].nodes[field.node])
                     .filter(|node| !node.has(bits::HINT_SHOWING))
                     .and_then(|node| node.text.as_deref())
-                    .unwrap_or_default();
-                Ok((!shown.is_empty()).then(|| shown.to_owned()))
+                    .unwrap_or_default()
+                    .to_owned();
+                Ok((!shown.is_empty()).then_some((shown, views)))
             }
             // The text went out, and an app that closed on it is not an error.
             Err(failure) if failure.code == DriverErrorCode::AppNotOpen => Ok(None),
@@ -544,7 +553,12 @@ impl ApksimSession {
             Err(failure) if failure.code == DriverErrorCode::Timeout => return call.check(),
             Err(failure) => return Err(failure),
         };
-        if !kept.is_ascii() || kept.len() >= text.len() || !text.as_bytes()[..kept.len()].eq_ignore_ascii_case(kept.as_bytes()) {
+        let (kept, first_views) = kept;
+        if !kept.is_ascii()
+            || kept.len() >= text.len()
+            || !text.as_bytes()[..kept.len()].eq_ignore_ascii_case(kept.as_bytes())
+            || field_texts_except(&first_views, &first.field) != others_before
+        {
             return Ok(());
         }
         let stride = kept.len();
@@ -567,15 +581,16 @@ impl ApksimSession {
                     return Ok(None);
                 }
                 let is_password = views.tree.windows[now.field.window].nodes[now.field.node].has(bits::PASSWORD);
-                Ok(Some((ime, now, is_password)))
+                let others_changed = offset == stride && field_texts_except(&views, &first.field) != others_before;
+                Ok(Some((ime, now, is_password, others_changed)))
             }) {
                 Ok(Some(found)) => found,
                 Ok(None) => return Ok(()),
                 Err(failure) if failure.code == DriverErrorCode::Timeout => return call.check(),
                 Err(failure) => return Err(failure),
             };
-            let (ime, now, node_password) = next;
-            if ime.kind == 0 {
+            let (ime, now, node_password, others_changed) = next;
+            if ime.kind == 0 || others_changed {
                 return Ok(());
             }
             let next_is_secret = node_password || is_secret(ime.kind) || self.secrets.is_password(&now.field);
@@ -608,12 +623,12 @@ impl ApksimSession {
             return self.keys_in_app(&params.text, KeyGoal::Focus, params.key_delay_ms, call);
         }
         refuse_secret(!is_plain, call)?;
-        let starts = if self.server.is_some()
+        let tracking = if self.server.is_some()
             && params.key_delay_ms.is_none()
-            && before.as_ref().is_some_and(|before| before.text.is_empty())
             && is_code(&params.text)
+            && let Some(first) = before.as_ref().filter(|before| before.text.is_empty())
         {
-            Some(self.ime(call)?.starts)
+            Some((self.ime(call)?.starts, self.other_field_texts(&first.field, call)?))
         } else {
             None
         };
@@ -621,8 +636,8 @@ impl ApksimSession {
         let kind = self.send_text(&params.text, params.key_delay_ms, goal, call)?;
         // With the in-app server, accessibility marks passwords directly on every read, so learning from readback is unused.
         if self.server.is_some() {
-            if let (Some(before), Some(starts)) = (before.as_ref(), starts) {
-                self.continue_boxes(before, starts, &params.text, call).map_err(DriverFailure::delivered)?;
+            if let (Some(before), Some((starts, others_before))) = (before.as_ref(), tracking) {
+                self.continue_boxes(before, starts, &others_before, &params.text, call).map_err(DriverFailure::delivered)?;
             }
             return Ok(());
         }
@@ -710,6 +725,18 @@ fn refuse_secret(sensitive: bool, call: &Call) -> Outcome<()> {
         "fill the field in an app that this session opened, which leaves the text out of every log; in an app that something else started, a field \
          that is no password can count as one until it had the focus, so tap it and try again",
     ))
+}
+
+fn field_texts_except(views: &Views, skip: &Field) -> Vec<String> {
+    views
+        .fields
+        .iter()
+        .filter(|field| !field.is_same(skip))
+        .map(|field| {
+            let node = &views.tree.windows[field.window].nodes[field.node];
+            if node.has(bits::HINT_SHOWING) { String::new() } else { node.text.clone().unwrap_or_default() }
+        })
+        .collect()
 }
 
 fn is_code(text: &str) -> bool {

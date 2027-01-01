@@ -1644,12 +1644,12 @@ fn typing_continues_across_auto_advancing_code_boxes_and_protects_passwords() {
             let piece: String = serde_json::from_str(&command["input text ".len()..]).unwrap();
             let piece = if up_eng.load(Ordering::SeqCst) { piece.to_ascii_uppercase() } else { piece };
             let idx = a_eng.load(Ordering::SeqCst);
-            if dist_eng.load(Ordering::SeqCst) && piece.len() == 3 && idx == 0 {
+            if dist_eng.load(Ordering::SeqCst) && piece.len() >= 2 && idx == 0 {
                 let mut vals = b_eng.lock().unwrap();
-                for (i, ch) in piece.chars().enumerate() {
+                for (i, ch) in piece.chars().take(3).enumerate() {
                     vals[i] = ch.to_string();
                 }
-                a_eng.store(2, Ordering::SeqCst);
+                a_eng.store(piece.len().min(2), Ordering::SeqCst);
                 s_eng.fetch_add(1, Ordering::SeqCst);
             } else if let Some(ch) = piece.chars().next() {
                 b_eng.lock().unwrap()[idx].push(ch);
@@ -1698,12 +1698,14 @@ fn typing_continues_across_auto_advancing_code_boxes_and_protects_passwords() {
     assert_eq!(*boxes.lock().unwrap(), ["A", "B", "1"]);
     uppercase.store(false, Ordering::SeqCst);
 
-    // A paste-aware OTP widget that already distributed "428" across all 3 boxes is NOT double-typed.
-    *boxes.lock().unwrap() = [String::new(), String::new(), String::new()];
-    active.store(0, Ordering::SeqCst);
+    // A paste-aware OTP widget that distributes the whole commit (full or shorter than the row, leaving focus on an empty box) is NOT double-typed.
     distribute_self.store(true, Ordering::SeqCst);
-    session.type_text(&TypeParams { text: "428".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
-    assert_eq!(*boxes.lock().unwrap(), ["4", "2", "8"]);
+    for (code, expected) in [("428", ["4", "2", "8"]), ("42", ["4", "2", ""])] {
+        *boxes.lock().unwrap() = [String::new(), String::new(), String::new()];
+        active.store(0, Ordering::SeqCst);
+        session.type_text(&TypeParams { text: code.into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+        assert_eq!(*boxes.lock().unwrap(), expected, "code={code}");
+    }
     distribute_self.store(false, Ordering::SeqCst);
 
     // A single non-advancing maxLength=1 field returns promptly (NEXT_BOX = 300ms, well under 1s) without failing.
