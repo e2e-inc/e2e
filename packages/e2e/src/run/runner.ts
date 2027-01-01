@@ -3,7 +3,7 @@ import path from 'node:path';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
 import { validateOutput, type CliOverrides, type ResolvedTarget } from '../config/project.ts';
 import { resolveConfig, type ResolvedRunConfig, type RunCliOverrides } from '../config/resolve-run.ts';
-import { collect, collectInMemory, collectSetups, type Collection } from '../collect/collect.ts';
+import { collect, collectInMemory, collectSetups, type Collection, type DiscoveredFiles } from '../collect/collect.ts';
 import type { FileSelection } from '../collect/selection.ts';
 import type { ModuleRegistration } from '../collect/registry.ts';
 import { emptyTargetNotices } from '../collect/no-tests.ts';
@@ -876,8 +876,11 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     }
 
     const workerConfigPath = options.rawConfig === undefined && options.tests === undefined ? config.configPath : undefined;
-    const standbyCount = options.files?.length === 1 ? 1 : config.workers;
-    if (workerConfigPath !== undefined) standby = StandbyWorker.start(config.projectRoot, env, standbyCount);
+    const startStandby = (discovered: DiscoveredFiles): void => {
+      if (workerConfigPath === undefined || interrupted.aborted) return;
+      const standbyCount = standbyWorkerCount(options, config, discovered);
+      if (standbyCount > 0) standby = StandbyWorker.start(config.projectRoot, env, standbyCount);
+    };
 
     const setupStep = async <T>(step: SetupStep, work: () => Promise<T>, outcomeOf: (result: T) => SetupOutcome | undefined = () => undefined): Promise<T> => {
       emit({ type: 'setup', step, state: 'started' });
@@ -894,7 +897,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         debug.time('collect', async () => {
           const collection =
             options.tests === undefined
-              ? await collect(config, options.files, graph, options.selection, interrupted)
+              ? await collect(config, options.files, graph, options.selection, interrupted, startStandby)
               : collectInMemory(
                   config.projectRoot,
                   options.tests.file,
@@ -1276,6 +1279,19 @@ function skippedFileReason(file: string, tests: InMemoryTests | undefined, inclu
   if (tests !== undefined) return 'collected only for its setup tests';
   if (includedFiles?.has(file) === false) return 'which selection.include left out';
   return 'which no positional selected';
+}
+
+function hasNarrowingFilter(options: RunOptions): boolean {
+  if (options.lastFailed === true || options.sinceLastRun === true || options.changedSince !== undefined) return true;
+  if ((options.grep?.length ?? 0) > 0 || (options.grepInvert?.length ?? 0) > 0) return true;
+  return (options.tags?.length ?? 0) > 0 || (options.excludeTags?.length ?? 0) > 0;
+}
+
+function standbyWorkerCount(options: RunOptions, config: ResolvedRunConfig, discovered: DiscoveredFiles): number {
+  if (discovered.selectedFileCount <= 0) return 0;
+  if (hasNarrowingFilter(options) || discovered.hasLineFilter) return 1;
+  if (config.targets.some((target) => target.fullyParallel)) return config.workers;
+  return Math.min(config.workers, discovered.selectedFileCount * config.targets.length);
 }
 
 function plannedWorkers(plans: readonly TargetWorkPlan[], runWorkers: number): number {

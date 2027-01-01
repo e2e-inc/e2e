@@ -517,18 +517,26 @@ export async function collectSetups(config: ResolvedConfig, signal?: AbortSignal
   return { files, tests: files.flatMap((entry) => entry.tests), nearMisses: [], unmatchedPositionals: [], uncollected };
 }
 
+export interface DiscoveredFiles {
+  readonly selectedFileCount: number;
+  readonly hasLineFilter: boolean;
+}
+
 export async function collect(
   config: ResolvedConfig,
   positionals: readonly string[] = [],
   graph?: string,
   selection?: FileSelection,
   signal?: AbortSignal,
+  onDiscovered?: (discovered: DiscoveredFiles) => void,
 ): Promise<Collection> {
   const { files: discovered, targetsOf } = discoverForTargets(config.projectRoot, config.targets);
   const included = selection === undefined ? undefined : await includedFiles(selection, config.projectRoot, discovered);
   const { files: selectedFiles, unmatched, lines } = selectPositionals(config.projectRoot, discovered, positionals);
   const selected = new Set(selectedFiles);
   const isSelected = (file: string): boolean => selected.has(file) && (included === undefined || included.has(file));
+  const selectedFileCount = selectedFiles.filter((file) => included === undefined || included.has(file)).length;
+  onDiscovered?.({ selectedFileCount, hasLineFilter: lines.size > 0 });
   const narrowed = positionals.length > 0 || included !== undefined;
   const skippable = (file: string): boolean => narrowed && !isSelected(file);
   const { files, uncollected } = await collectFiles(config, discovered, targetsOf, isSelected, skippable, lines, graph, signal);

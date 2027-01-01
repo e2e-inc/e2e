@@ -360,4 +360,32 @@ describe('near-miss and unmatched positional diagnostics', () => {
       project.cleanup();
     }
   });
+
+  it('reports discovered selected file counts and line filters before importing files', async () => {
+    const project = createProject({
+      'tests/a.e2e.ts': '',
+      'tests/b.e2e.ts': '',
+    });
+    try {
+      const resolved = resolveConfig({ targets: [{ name: 'web', engine: stubEngine('web') }] }, { projectRoot: project.dir });
+      const seen: { selectedFileCount: number; hasLineFilter: boolean }[] = [];
+      const record = (info: { selectedFileCount: number; hasLineFilter: boolean }): void => {
+        seen.push(info);
+      };
+
+      await collect(resolved, [], undefined, undefined, undefined, record);
+      await collect(resolved, ['tests/a.e2e.ts'], undefined, undefined, undefined, record);
+      await collect(resolved, ['tests/a.e2e.ts:1'], undefined, undefined, undefined, record);
+      await collect(resolved, ['tests/missing.e2e.ts'], undefined, undefined, undefined, record);
+
+      expect(seen).toEqual([
+        { selectedFileCount: 2, hasLineFilter: false },
+        { selectedFileCount: 1, hasLineFilter: false },
+        { selectedFileCount: 1, hasLineFilter: true },
+        { selectedFileCount: 0, hasLineFilter: false },
+      ]);
+    } finally {
+      project.cleanup();
+    }
+  });
 });
