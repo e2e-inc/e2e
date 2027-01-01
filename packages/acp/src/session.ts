@@ -89,9 +89,11 @@ export async function startSession(
   const env = agentEnvironment(process.env, launch.env);
   let server: ToolServer | undefined;
   const serverName = `e2e${randomBytes(8).toString('hex')}`;
-  const serving = serveTools(tools, serverName, launch.toolMeta);
-  serving.catch(() => undefined);
-  const toolServerFailed = serving.then(started => started.failed);
+  const serving = tools.length === 0 ? undefined : serveTools(tools, serverName, launch.toolMeta);
+  serving?.catch(() => undefined);
+  const toolServerFailed: Promise<never> = serving === undefined
+    ? new Promise<never>(() => undefined)
+    : serving.then((started) => started.failed);
   toolServerFailed.catch(() => undefined);
   registerAgentProviderKeys(env);
   const child = spawn(launch.command, launch.args, {
@@ -151,7 +153,7 @@ export async function startSession(
     setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     }, 3_000).unref();
-    void serving.then((started) => started.close(), () => undefined);
+    if (serving !== undefined) void serving.then((started) => started.close(), () => undefined);
     void rm(directory, { recursive: true, force: true }).catch(() =>
       exited
         .catch(() => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
@@ -163,7 +165,7 @@ export async function startSession(
   let sessionId: string;
   let modelId: string | undefined;
   try {
-    server = await startup(serving);
+    if (serving !== undefined) server = await startup(serving);
     initialize = await startup(
       agent.request(methods.agent.initialize, {
         protocolVersion: PROTOCOL_VERSION,
@@ -174,9 +176,11 @@ export async function startSession(
     const session = await startup(
       agent.request(methods.agent.session.new, {
         cwd: directory,
-        mcpServers: [initialize.agentCapabilities?.mcpCapabilities?.http === true
-          ? { type: 'http', name: serverName, url: server.url, headers: [] }
-          : server.stdioConfig()],
+        mcpServers: server === undefined
+          ? []
+          : [initialize.agentCapabilities?.mcpCapabilities?.http === true
+              ? { type: 'http', name: serverName, url: server.url, headers: [] }
+              : server.stdioConfig()],
         ...(launch.sessionMeta === undefined ? {} : { _meta: { ...launch.sessionMeta } }),
       }),
     );
@@ -393,11 +397,16 @@ function titleOf(call: Partial<ToolCallUpdate>): string {
   return call.title ?? call.kind ?? 'tool';
 }
 
+const RETAINED_CALL_FIELDS: ReadonlySet<string> = new Set(
+  ['toolCallId', 'name', 'title', 'kind', 'status', 'rawInput', '_meta'] as const satisfies readonly (keyof ToolCallUpdate)[],
+);
+
 function mergeCall(
   previous: Partial<ToolCallUpdate> | undefined,
   update: Partial<ToolCallUpdate>,
 ): Partial<ToolCallUpdate> {
-  const call = { ...previous, ...Object.fromEntries(Object.entries(update).filter(([, field]) => field != null)) };
+  const retained = Object.entries(update).filter(([key, field]) => RETAINED_CALL_FIELDS.has(key) && field != null);
+  const call: Partial<ToolCallUpdate> = { ...previous, ...Object.fromEntries(retained) };
   if (previous?.['_meta'] != null) call['_meta'] = { ...previous['_meta'], ...call['_meta'] };
   return call;
 }
