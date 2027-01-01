@@ -5,7 +5,7 @@ export const noFocusedTests = rule('Disallow focused tests and groups.', (contex
   CallExpression(node) {
     const entry = registration(node, bindings);
     if (!entry) return;
-    const only = option(entry.options, 'only');
+    const only = option(entry.options, 'only', bindings);
     if (only?.type === 'Literal' && only.value === true) {
       context.report({ node: only, message: 'Remove only: true to run the full suite.' });
     }
@@ -28,8 +28,8 @@ export const noSkippedTests = rule('Disallow skipped tests and groups.', (contex
     CallExpression(node) {
       const name = bindings.path(node.callee);
       const entry = registration(node, bindings);
-      if (entry && (entry.skipped || (allowConditional && skippedByCondition(entry)))) {
-        context.report({ node: option(entry.options, 'skip') ?? node.callee, message: 'Remove the skip or fixme so this test or group runs.' });
+      if (entry && (entry.skipped || (allowConditional && skippedByCondition(entry, bindings)))) {
+        context.report({ node: option(entry.options, 'skip', bindings) ?? node.callee, message: 'Remove the skip or fixme so this test or group runs.' });
         return;
       }
       const runtime = name === 'test.skip' || name === 'test.fixme';
@@ -57,9 +57,9 @@ interface Scope {
   targets: string[] | undefined;
 }
 
-function filter(entries: Registration[], field: string): string[] | undefined {
+function filter(entries: Registration[], field: string, bindings: Bindings): string[] | undefined {
   for (const entry of entries) {
-    const list = option(entry.options, field);
+    const list = option(entry.options, field, bindings);
     if (!list) continue;
     if (list.type !== 'ArrayExpression' || !list.elements.length) return undefined;
     const values = list.elements.map(literal);
@@ -80,13 +80,14 @@ export const noDuplicateTitles = rule('Keep test title paths unique within overl
       const entry = registration(node, bindings);
       if (!entry?.title) return;
       const table = entry.name === 'test.each()' || entry.name === 'test.for()';
-      if (table && /%[sdifjo#$%]|\$[\p{ID_Start}_$]/u.test(literal(entry.title) ?? '')) return;
+      const formatted = (literal(entry.title) ?? '').replaceAll('%%', '');
+      if (table && /%[sdifjo#$]|\$[\p{ID_Start}_$]/u.test(formatted)) return;
       const entries = [entry, ...enclosing(node, bindings)];
       const path = entries.map((layer) => literal(layer.title)?.normalize('NFC'));
       if (path.includes(undefined)) return;
       const id = JSON.stringify([entry.group, ...path]);
       const previous = titles.get(id) ?? [];
-      const scope = { platforms: filter(entries, 'platforms'), targets: filter(entries, 'targets') };
+      const scope = { platforms: filter(entries, 'platforms', bindings), targets: filter(entries, 'targets', bindings) };
       const rows = table ? tableRows(node, bindings) : undefined;
       const repeated = rows?.type === 'ArrayExpression' && rows.elements.length > 1;
       if (repeated || previous.some((other) => overlaps(other.platforms, scope.platforms) && overlaps(other.targets, scope.targets))) {
@@ -107,8 +108,8 @@ function restrictedBody(node: Call, bindings: Bindings): boolean {
   return false;
 }
 
-function serialGroup(entry: Registration): boolean {
-  const flag = option(entry.options, 'serial');
+function serialGroup(entry: Registration, bindings: Bindings): boolean {
+  const flag = option(entry.options, 'serial', bindings);
   return entry.group && flag?.type === 'Literal' && flag.value === true;
 }
 
@@ -119,7 +120,7 @@ export const validTestModifiers = rule('Use test modifiers only where the runner
   const registrations: Registration[] = [];
   const parallel = new Map<Call, Node>();
   function checkMode(options: Node | undefined) {
-    const mode = option(options, 'mode');
+    const mode = option(options, 'mode', bindings);
     if (mode) {
       context.report({ node: mode, message: 'Replace mode with { serial: true } on describe() or { parallel: true | false } on describe.configure().' });
     }
@@ -131,7 +132,7 @@ export const validTestModifiers = rule('Use test modifiers only where the runner
         const options = bindings.staticValue(node.arguments[0]);
         checkMode(options);
         const [group] = enclosing(node, bindings);
-        const flag = option(options, 'parallel');
+        const flag = option(options, 'parallel', bindings);
         if (group?.group && flag) parallel.set(group.node, flag);
         return;
       }
@@ -148,21 +149,21 @@ export const validTestModifiers = rule('Use test modifiers only where the runner
     },
     'Program:exit'() {
       for (const entry of registrations) {
-        const root = serialGroup(entry);
-        const inside = [...enclosing(entry.node, bindings)].some(serialGroup);
+        const root = serialGroup(entry, bindings);
+        const inside = [...enclosing(entry.node, bindings)].some((layer) => serialGroup(layer, bindings));
         if (!root && !inside) continue;
-        const flag = parallel.get(entry.node) ?? option(entry.options, 'parallel');
+        const flag = parallel.get(entry.node) ?? option(entry.options, 'parallel', bindings);
         const concurrent = flag?.type === 'Literal' && flag.value === true;
         if (flag && (root || !entry.group || concurrent)) {
           context.report({ node: flag, message: 'Remove parallel. A serial group runs on one worker.' });
         }
         const restricted = inside ? memberOptions : ['fail'];
         for (const name of restricted) {
-          const value = option(entry.options, name);
+          const value = option(entry.options, name, bindings);
           if (!value || (value.type === 'Identifier' && value.name === 'undefined')) continue;
           context.report({ node: value, message: `Remove ${name} here. The serial group runs as one unit.` });
         }
-        const nested = root || (!entry.group && option(entry.options, 'serial'));
+        const nested = root || (!entry.group && option(entry.options, 'serial', bindings));
         const invalid = inside ? nested || forbidden.has(entry.name) : entry.name === 'describe.fail';
         if (invalid) {
           context.report({ node: entry.node.callee, message: 'Remove this modifier from the serial group. Skip the entire group or move the test outside it.' });

@@ -1,5 +1,5 @@
 import type { Context } from '@oxlint/plugins';
-import { isCallback, rule, unwrap, type Callback, type Node } from './ast.ts';
+import { isCallback, key, rule, unwrap, type Bindings, type Callback, type Call, type Node } from './ast.ts';
 import { hook, registration, tableRows } from './registration.ts';
 
 function checkPattern(context: Context, callback: Callback, index: number | undefined): void {
@@ -17,12 +17,82 @@ function checkPattern(context: Context, callback: Callback, index: number | unde
   }
 }
 
-function rowWidth(rows: Node | undefined): number | undefined {
-  if (rows?.type !== 'ArrayExpression') return undefined;
-  if (!rows.elements.every((row) => row?.type === 'ArrayExpression')) return 1;
-  const widths = new Set(rows.elements.map((row) => row.elements.length));
+function expandRows(rows: Node | undefined, bindings: Bindings, depth = 0): Node[] | undefined {
+  if (rows?.type !== 'ArrayExpression' || depth > 8) return undefined;
+  const items: Node[] = [];
+  for (const element of rows.elements) {
+    if (!element) return undefined;
+    if (element.type === 'SpreadElement') {
+      const spread = expandRows(bindings.staticValue(element.argument), bindings, depth + 1);
+      if (!spread) return undefined;
+      items.push(...spread);
+    } else {
+      const resolved = bindings.staticValue(element);
+      if (!resolved) return undefined;
+      items.push(resolved);
+    }
+  }
+  return items;
+}
+
+function rowWidth(rows: Node | undefined, bindings: Bindings): number | undefined {
+  const expanded = expandRows(rows, bindings);
+  if (!expanded?.length) return undefined;
+  const widths = new Set<number>();
+  for (const row of expanded) {
+    if (row.type === 'ArrayExpression') {
+      const items = expandRows(row, bindings);
+      if (!items) return undefined;
+      widths.add(items.length);
+    } else if (row.type === 'ObjectExpression' || row.type === 'Literal' || row.type === 'TemplateLiteral') {
+      return 1;
+    } else {
+      return undefined;
+    }
+  }
   if (widths.size === 1) return widths.values().next().value;
   return undefined;
+}
+
+const promiseChains = new Set(['then', 'catch', 'finally']);
+const promiseCombinators = new Set(['all', 'allSettled', 'race', 'any']);
+
+function isPromiseCombinator(node: Node, array: Node): boolean {
+  if (node.type !== 'CallExpression' || node.arguments[0] !== array) return false;
+  if (node.callee.type !== 'MemberExpression' || node.callee.object.type !== 'Identifier') return false;
+  return node.callee.object.name === 'Promise' && promiseCombinators.has(key(node.callee) ?? '');
+}
+
+function settled(call: Call): boolean {
+  let current: Node = call;
+  while (current.parent) {
+    const parent: Node = current.parent;
+    if (parent.type === 'AwaitExpression' || parent.type === 'ReturnStatement') return true;
+    if (parent.type === 'ArrowFunctionExpression' && parent.body === current) return true;
+    if (
+      parent.type === 'ParenthesizedExpression' ||
+      parent.type === 'TSAsExpression' ||
+      parent.type === 'TSSatisfiesExpression' ||
+      parent.type === 'TSNonNullExpression'
+    ) {
+      current = parent;
+      continue;
+    }
+    if (parent.type === 'MemberExpression' && parent.object === current) {
+      const outer: Node = parent.parent;
+      if (outer.type === 'CallExpression' && outer.callee === parent && promiseChains.has(key(parent) ?? '')) {
+        current = outer;
+        continue;
+      }
+      return false;
+    }
+    if (parent.type === 'ArrayExpression' && isPromiseCombinator(parent.parent, parent)) {
+      current = parent.parent;
+      continue;
+    }
+    return false;
+  }
+  return false;
 }
 
 function checkUse(context: Context, fn: Callback): void {
@@ -33,8 +103,7 @@ function checkUse(context: Context, fn: Callback): void {
     const call = identifier.parent;
     if (call.type !== 'CallExpression' || call.callee !== identifier) continue;
     called = true;
-    const parent = call.parent;
-    if (parent.type === 'AwaitExpression' || parent.type === 'ReturnStatement' || parent.type === 'ArrowFunctionExpression') continue;
+    if (settled(call)) continue;
     context.report({ node: call, message: 'Await or return use(value) so teardown waits for the test.' });
   }
   if (!called) context.report({ node: fn, message: 'Call await use(value) to provide this fixture to the test.' });
@@ -64,7 +133,7 @@ export const validFixtures = rule('Destructure fixture dependencies and await us
     const entry = registration(node, bindings);
     if (!hook(method) && (!entry || entry.group)) return;
     if (entry?.name === 'test.each()') {
-      checkPattern(context, fn, rowWidth(tableRows(node, bindings)));
+      checkPattern(context, fn, rowWidth(tableRows(node, bindings), bindings));
     } else {
       checkPattern(context, fn, entry?.name === 'test.for()' ? 1 : 0);
     }

@@ -33,7 +33,7 @@ export const expectExpect = rule('Require an assertion in each runnable test.', 
     CallExpression(node) {
       const entry = registration(node, bindings);
       if (entry?.callback && !entry.group && !entry.skipped && !['test.setup', 'test.todo'].includes(entry.name)) {
-        if (!skippedByCondition(entry) && ![...enclosing(node, bindings)].some((owner) => owner.skipped)) tests.set(entry.callback, node.callee);
+        if (!skippedByCondition(entry, bindings) && ![...enclosing(node, bindings)].some((owner) => owner.skipped)) tests.set(entry.callback, node.callee);
       }
       const name = bindings.path(node.callee);
       const custom = names.size > 0 && names.has(customName(node.callee) ?? '');

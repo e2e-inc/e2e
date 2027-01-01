@@ -47,16 +47,37 @@ export function key(node: Node): string | undefined {
   return literal(name);
 }
 
-export function option(options: Node | undefined, name: string): Node | undefined {
+function lookupOption(
+  obj: Extract<Node, { type: 'ObjectExpression' }>,
+  name: string,
+  bindings: Bindings | undefined,
+  depth = 0,
+): { found: true; value: Node | undefined } | { found: false } {
+  for (let i = obj.properties.length - 1; i >= 0; i -= 1) {
+    const prop = obj.properties[i];
+    if (!prop) continue;
+    if (prop.type === 'Property') {
+      if (key(prop) === name) return { found: true, value: unwrap(prop.value) };
+      continue;
+    }
+    const spread = depth < 8 ? bindings?.staticValue(prop.argument) : undefined;
+    if (spread?.type !== 'ObjectExpression') return { found: true, value: undefined };
+    const nested = lookupOption(spread, name, bindings, depth + 1);
+    if (nested.found) return nested;
+  }
+  return { found: false };
+}
+
+export function option(options: Node | undefined, name: string, bindings?: Bindings): Node | undefined {
   const obj = unwrap(options);
   if (obj?.type !== 'ObjectExpression') return undefined;
-  const property = obj.properties.findLast((prop) => key(prop) === name);
-  if (property?.type === 'Property') return unwrap(property.value);
-  return undefined;
+  const result = lookupOption(obj, name, bindings);
+  return result.found ? result.value : undefined;
 }
 
 export function enabled(value: Node | undefined): boolean {
-  return (value?.type === 'Literal' && value.value === true) || literal(value) !== undefined;
+  const text = literal(value);
+  return (value?.type === 'Literal' && value.value === true) || (text !== undefined && text !== '');
 }
 
 export function isCallback(node: Node | undefined): node is Callback {
@@ -71,6 +92,7 @@ export function inBranch(node: Node, boundary?: Callback): boolean {
   let child = node;
   for (const parent of ancestors(node)) {
     if (boundary ? parent === boundary : isCallback(parent)) return false;
+    if (parent.type === 'LogicalExpression' && parent.right === child) return true;
     if (parent.type === 'IfStatement' || parent.type === 'ConditionalExpression' || parent.type === 'SwitchCase') {
       if (parent.test !== child) return true;
     }

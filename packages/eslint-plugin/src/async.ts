@@ -31,9 +31,13 @@ function locator(value: Node, bindings: Bindings, depth = 0): boolean {
   const node = unwrap(value);
   if (!node || depth > 12) return false;
   if (node.type === 'AwaitExpression') return locator(node.argument, bindings, depth + 1);
-  if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
-    const method = key(node.callee) ?? '';
-    return factories.has(method) && locator(node.callee.object, bindings, depth + 1);
+  if (node.type === 'CallExpression') {
+    if (node.callee.type === 'MemberExpression') {
+      const method = key(node.callee) ?? '';
+      return factories.has(method) && locator(node.callee.object, bindings, depth + 1);
+    }
+    const bound = bindings.path(node.callee);
+    return !!bound?.startsWith('screen.') && factories.has(bound.slice('screen.'.length));
   }
   if (bindings.path(node) === 'screen') return true;
   if (node.type === 'MemberExpression') return locator(node.object, bindings, depth + 1);
