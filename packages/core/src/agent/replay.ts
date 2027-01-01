@@ -238,6 +238,14 @@ export interface ReplayOptions {
   readonly initial?: SemanticScreen;
 }
 
+function gapOutcome(base: ReplayOutcome, planned: Extract<PlannedCall, { readonly kind: 'gap' }>): ReplayOutcome {
+  return {
+    ...base,
+    ...(planned.derived === undefined ? {} : { derived: planned.derived }),
+    ...(planned.toolStop === undefined ? {} : { toolStop: planned.toolStop }),
+  };
+}
+
 export async function replayTrace(
   host: ReplayHost,
   trace: ActionTrace,
@@ -299,13 +307,7 @@ export async function replayTrace(
     const onPath = navigated ? action.onPath : livePath(recordedPath, trace.startPath, options.initial?.path);
     const look = { ...lookBeforeAction(previous, initial), onPath };
     const planned = planCall(action, host.actions);
-    if (planned.kind === 'gap') {
-      return {
-        ...stop('gap'),
-        ...(planned.derived === undefined ? {} : { derived: planned.derived }),
-        ...(planned.toolStop === undefined ? {} : { toolStop: planned.toolStop }),
-      };
-    }
+    if (planned.kind === 'gap') return gapOutcome(stop('gap'), planned);
     let repeated = 0;
     const partial = (): string | undefined =>
       repeated === 0 || planned.kind !== 'scroll' ? undefined : `${action.summary} (${String(repeated)} of ${String(planned.times)} repeats)`;
