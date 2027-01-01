@@ -101,7 +101,7 @@ most. A tap on its own takes about 0.28 s:
 The engine taps these one at a time:
 
 - A secret, and any text in a password field. The engine checks the focus before
-  each key of a secret, and a recording shows no touches for it.
+  each key of a secret, and a recording shows no touches for either.
 - Text in a row of one-character boxes, and digits from `screen.keyboard.type()`
   while another field is on the screen. The app may move the focus between two
   keys there.
@@ -188,7 +188,7 @@ that hands the focus on at any key keeps the rest from the field beside it.
 Any other text goes up to 60 characters to a request.
 
 A recording with `videoTouches` marks no finger on the keys of a `sensitive`
-text, since the marks would spell it. The frames are screenshots, and iOS 27.3
+text, or of any text in a password field, since the marks would spell it. The frames are screenshots, and iOS 27.3
 on the test iPhone left the keyboard of a password field and the dots in the
 field out of them: the fill showed as an empty field with no keyboard. In any
 other field a `sensitive` text shows as the screen does, in the field and on
@@ -197,9 +197,12 @@ XCTest, which names each tap in the test log, taps no key of such a text: the
 runner types it.
 
 Before each tap the engine checks that the key is still under that point, which
-takes about 0.01 s. If the app closed the keyboard partway through a text, the
-call fails and says how many characters were typed. For a `sensitive` text it
-gives no numbers. Nothing is tapped where the keyboard was.
+takes about 0.01 s. For keys that go out together it checks the first one, and
+sends none of them if the check takes longer than a second or leaves the call
+too little time for all of them. If the app closed the keyboard partway through
+a text, the call fails and says how many characters were typed. For a
+`sensitive` text it gives no numbers. Only keys that went out together can still
+tap where the keyboard was.
 
 The first key waits until a keyboard that has just come up holds still, for up
 to a second. While a field has the focus and no keyboard is on the screen, as

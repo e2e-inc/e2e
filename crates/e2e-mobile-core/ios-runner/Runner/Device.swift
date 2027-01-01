@@ -77,12 +77,16 @@ final class Device {
       guard r["sensitive"] as? Bool == false else { throw Failure("the keys of a secret are tapped one at a time", code: "INVALID_ARGUMENT") }
       let unable = Failure("XCTest cannot tap several keys as one event here", code: "UNSUPPORTED_CAPABILITY")
       guard fast.contains("taps") else { throw unable }
+      let flat = (r["points"] as? [NSNumber] ?? []).map(\.doubleValue)
+      // Nothing stops the keys once they are out, so they go while the client still waits for them, or not at all: they are
+      // over before its call is, and one that was cancelled gets none after a second.
+      let plays = Double(flat.count / 2) * n("everyMs") / 1000
+      let until = Date(timeIntervalSinceNow: min(n("leftMs") / 1000 - plays, 1))
       let turned = foreground().interfaceOrientation()
       // The client names keys that it read together, and the first one shows that they are still the ones that are up.
-      guard try isKey(at: at("x", "y"), turned: turned, label: r["label"] as? String ?? "", identifier: r["identifier"] as? String ?? "") else {
-        return Response(json: "false")
-      }
-      let flat = (r["points"] as? [NSNumber] ?? []).map(\.doubleValue)
+      guard try isKey(at: at("x", "y"), turned: turned, label: r["label"] as? String ?? "", identifier: r["identifier"] as? String ?? "", before: until),
+        until.timeIntervalSinceNow > 0
+      else { return Response(json: "false") }
       let strokes = stride(from: 0, to: flat.count - 1, by: 2).map { index in
         let key = Self.portrait(CGPoint(x: flat[index], y: flat[index + 1]), turned)
         return E2EStroke(from: key, to: key, start: 0, hold: 0, move: 0, lift: 0.03, slows: false)
@@ -273,7 +277,7 @@ final class Device {
   /// Whether a tap at the point lands on the key that the client read there. It is asked once the event before is over,
   /// so that nothing but the question comes between the answer and the tap. Accessibility is asked where the display has
   /// the point, as a touch is, and the interface may be `turned` on it.
-  private func isKey(at point: CGPoint, turned: Int, label: String, identifier: String) throws -> Bool {
+  private func isKey(at point: CGPoint, turned: Int, label: String, identifier: String, before: Date? = nil) throws -> Bool {
     func isIt(_ node: XCUIElementSnapshot) -> Bool {
       (node.elementType == .key || node.elementType == .button) && node.label == label && node.identifier == identifier
     }
@@ -284,7 +288,7 @@ final class Device {
       return find(try foreground().snapshot())
     }
     // What accessibility cannot name, or does not answer for in time, is not known to be the key.
-    let found = E2EPrivate.elements(at: [NSValue(cgPoint: Self.portrait(point, turned))], before: Date(timeIntervalSinceNow: 5))
+    let found = E2EPrivate.elements(at: [NSValue(cgPoint: Self.portrait(point, turned))], before: before ?? Date(timeIntervalSinceNow: 5))
     return (found.first as? XCUIElementSnapshot).map(isIt) ?? false
   }
 

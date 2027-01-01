@@ -2276,6 +2276,53 @@ fn a_secret_and_a_text_that_its_field_hides_never_go_out_as_one_event() {
 }
 
 #[test]
+fn a_password_field_gets_plain_text_key_by_key_and_unmarked_however_it_came_by_the_focus() {
+    // A plain field and a password field have the same keys in the same places. The app hands the focus to the second at a
+    // look, or at a key, and may have it on something inside of that.
+    let typed = |text: &str, at_look: usize, at_key: usize, inside: bool| {
+        let (mut looks, mut taps) = (0, 0);
+        let hidden = Arc::new(Mutex::new(Vec::new()));
+        let shared = Arc::clone(&hidden);
+        let runner = Runner::with(true, move |request, _| match request["op"].as_str().unwrap() {
+            "snapshot" => {
+                looks += 1;
+                let hides = looks >= at_look || taps >= at_key;
+                let focus = |on: bool| if on { 4 } else { 0 };
+                let mut rows = vec![
+                    json!([2, 49, focus(!hides), 20, 100, 360, 40, "name", "", "", "Name"]),
+                    json!([2, 50, focus(hides), 20, 160, 360, 40, "password", "", "", "Password"]),
+                ];
+                rows.extend((hides && inside).then(|| json!([3, 1, 4, 20, 160, 360, 40, "", ""])));
+                rows.push(json!([1, 19, 0, 0, 500, 400, 300, "", ""]));
+                rows.extend(["1", "2", "a", "b"].iter().enumerate().map(|(at, key)| json!([3, 20, 0, 40 * at, 700, 30, 40, "", key])));
+                Answer::Json(screen("com.example.shop", rows))
+            }
+            op @ ("tap_key" | "tap_keys") => {
+                taps += 1;
+                if looks >= at_look || taps > at_key {
+                    shared.lock().unwrap().push((op.to_owned(), request["sensitive"] == true));
+                }
+                Answer::Json(json!(true))
+            }
+            "screenshot" => Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+            _ => Answer::Json(Value::Null),
+        });
+        runner.session().type_text(&TypeParams { text: text.into(), sensitive: false, key_delay_ms: None }, &call(20_000)).unwrap();
+        hidden.lock().unwrap().clone()
+    };
+    let unmarked = |keys: usize| vec![("tap_key".to_owned(), true); keys];
+    let never = usize::MAX;
+    assert_eq!(typed("abab", 1, never, false), unmarked(4));
+    assert_eq!(typed("abab", 1, never, true), unmarked(4), "the focus is on something inside the field");
+    assert_eq!(typed("1212", never, 1, false), unmarked(3), "the first digit moved the focus");
+    // Whichever look is the first to see it there, no key goes by an older one.
+    for look in 2..=6 {
+        let keys = typed("abab", look, never, false);
+        assert!(keys.is_empty() || keys == unmarked(4), "look {look}: {keys:?}");
+    }
+}
+
+#[test]
 fn keys_go_out_one_at_a_time_where_the_app_may_hand_the_focus_on_between_two() {
     let typed = |widths: &[u32], text: &str, fills: bool| {
         let (widths, mut value) = (widths.to_vec(), String::new());
@@ -2394,6 +2441,80 @@ fn an_event_of_keys_that_the_call_has_no_time_for_is_refused_before_the_first() 
     assert!(failure.message.contains("3 keys take 1279 ms"), "{}", failure.message);
     assert_eq!(failure.hint.as_deref(), Some("raise the timeout"));
     assert_eq!((content.lock().unwrap().as_str(), events(&runner)), ("", vec!["shift".to_owned()]));
+}
+
+#[test]
+fn an_event_of_keys_says_how_long_its_call_waits_as_of_the_moment_it_goes_out() {
+    // The runner is busy with another client the first time, and the session asks again.
+    let mut asked = 0;
+    let runner = Runner::with(true, move |request, _| match request["op"].as_str().unwrap() {
+        "snapshot" => {
+            let key = |at: usize, label: &str| json!([3, 20, 0, 40 * at, 600, 30, 40, "", label]);
+            Answer::Json(screen("com.example.shop", vec![field("x", true), json!([1, 19, 0, 0, 500, 400, 300, "", ""]), key(0, "a"), key(1, "b")]))
+        }
+        "tap_keys" => {
+            asked += 1;
+            if asked > 1 {
+                return Answer::Json(json!(true));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            Answer::Refuse("BUSY", false)
+        }
+        "screenshot" => Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+        _ => Answer::Json(Value::Null),
+    });
+    runner.session().type_text(&TypeParams { text: "ab".into(), sensitive: false, key_delay_ms: None }, &call(20_000)).unwrap();
+    let left: Vec<u64> = runner.requests().iter().filter(|request| request["op"] == "tap_keys").filter_map(|request| request["leftMs"].as_u64()).collect();
+    assert!(left.len() == 2 && left[0] <= 20_000 && left[1] + 300 <= left[0], "{left:?}");
+}
+
+#[test]
+fn the_form_that_an_app_gives_a_text_counts_for_none_of_the_keys_that_came_after_the_keyboard() {
+    // The app closes the keyboard once it has four characters, and shows them in a form of its own.
+    let typed = |old: &'static str, selected: bool, text: &str, form: fn(&str) -> String| {
+        let (mut value, mut is_new) = (old.to_owned(), selected);
+        let runner = Runner::with(true, move |request, _| match request["op"].as_str().unwrap() {
+            "snapshot" => {
+                let up = value.len() < 4 || is_new;
+                let mut rows = vec![field(&if value.is_empty() { "you@example.com".to_owned() } else { form(&value) }, up)];
+                if up {
+                    rows.push(json!([1, 19, 0, 0, 500, 400, 300, "", ""]));
+                    rows.extend(["1", "2", "3", "4"].iter().enumerate().map(|(at, key)| json!([3, 20, 0, 40 * at, 700, 30, 40, "", key])));
+                }
+                Answer::Json(screen("com.example.shop", rows))
+            }
+            "tap_keys" => {
+                if std::mem::take(&mut is_new) {
+                    value.clear();
+                }
+                for point in request["points"].as_array().unwrap().chunks(2) {
+                    if value.len() < 4 {
+                        value.push(['1', '2', '3', '4'][(point[0].as_f64().unwrap() / 40.0) as usize]);
+                    }
+                }
+                Answer::Json(json!(true))
+            }
+            "screenshot" => Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+            _ => Answer::Json(Value::Null),
+        });
+        let typing = TypeParams { text: text.into(), sensitive: false, key_delay_ms: None };
+        runner.session().type_text(&typing, &call(20_000)).map_err(|failure| failure.message)
+    };
+    let date = |text: &str| if text.len() > 2 { format!("{}/{}", &text[..2], &text[2..]) } else { text.to_owned() };
+    let dots = |text: &str| "\u{2022}".repeat(text.len());
+    let strays = |outcome: Result<(), String>, said: &str| {
+        let message = outcome.unwrap_err();
+        assert!(message.contains(said), "{message}");
+    };
+    // `12/34` is as long as the text, and the fifth key went to the app.
+    strays(typed("", false, "12341", date), "after 4 of 5 characters, and the next 1 taps");
+    strays(typed("12", false, "341", date), "after 2 of 3 characters, and the next 1 taps");
+    strays(typed("", false, "12341", dots), "after 4 of 5 characters, and the next 1 taps");
+    // All of the keys arrived.
+    typed("", false, "1234", date).unwrap();
+    typed("12", false, "34", date).unwrap();
+    typed("", false, "1234", dots).unwrap();
+    typed("4234", true, "1234", date).unwrap();
 }
 
 #[test]
