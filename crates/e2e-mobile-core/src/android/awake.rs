@@ -17,17 +17,26 @@ read line || exit 0
 file=/data/local/tmp/e2e-stay-awake
 setting='global stay_on_while_plugged_in'
 awake() { if [ "$1" = null ]; then echo 7; else echo $(($1 | 7)); fi; }
-exec 9>>$file
-flock 9 9>&9
+exec 9>>$file || exit 1
+# mksh closes fds > 2 on exec without 9>&9.
+flock 9 9>&9 || exit 1
 now=$(settings get $setting)
 case $now in null) ;; ''|*[!0-9]*) exit 1 ;; esac
 before=$(cat $file)
-[ -n "$before" ] && [ "$now" = "$(awake $before)" ] || before=$now
-echo $before >$file
+case $before in null) ;; ''|*[!0-9]*) before='' ;; esac
+if [ -n "$before" ] && [ "$now" = "$(awake $before)" ]; then
+  saved=1
+else
+  before=$now
+  saved=0
+fi
+if [ $saved = 0 ]; then echo $before >$file || exit 1; fi
 if settings put $setting $(awake $before); then
   cat >/dev/null
-  if [ $before = null ]; then settings delete $setting; else settings put $setting $before; fi
-fi && : >$file
+  if [ $before = null ]; then settings delete $setting; else settings put $setting $before; fi && : >$file
+elif [ $saved = 0 ]; then
+  : >$file
+fi
 "#;
 
 /// The command on the phone that keeps it awake.
