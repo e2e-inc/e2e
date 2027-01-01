@@ -258,7 +258,10 @@ pub fn wait_until_in_place(mut tracker: BoundsTracker, call: &Call, mut read: im
             Placement::Passing(rect) => return Ok(Hold { rect, moves: true }),
             _ => {}
         }
-        call.wait(BOUNDS_GAP.saturating_sub(ended.elapsed())).map_err(|failure| gave_up(failure, seen, placement, tracker.covered_ahead, call))?;
+        call.wait(BOUNDS_GAP.saturating_sub(ended.elapsed())).map_err(|failure| {
+            let placement = if failure.code == DriverErrorCode::Timeout { tracker.observe(seen, ended, ended, true) } else { placement };
+            gave_up(failure, seen, placement, tracker.covered_ahead, call)
+        })?;
     }
 }
 
