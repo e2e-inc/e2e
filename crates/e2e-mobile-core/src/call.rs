@@ -55,6 +55,16 @@ impl Call {
         self.deadline.saturating_duration_since(Instant::now())
     }
 
+    /// Fails with `ElementNotActionable` when less than `needs` of the call's timeout remain, otherwise returns the time left.
+    pub fn require_budget(&self, needs: Duration, work: impl std::fmt::Display) -> Outcome<Duration> {
+        let left = self.remaining();
+        if needs > left {
+            let short = format!("{}: {work} {} ms, and {} ms of the timeout are left", self.label, needs.as_millis(), left.as_millis());
+            return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, short).with_hint("raise the timeout"));
+        }
+        Ok(left)
+    }
+
     pub fn token(&self) -> &CancelToken {
         &self.token
     }

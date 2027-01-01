@@ -807,12 +807,7 @@ impl Session {
             }
         }
         let Some((frame, Some(_))) = self.keys.filter(|(_, since)| since.is_some_and(|since| since.elapsed() < RISES)) else { return Ok(screen) };
-        // The picture only says when, so one that cannot be read is no reason not to type.
-        if let Err(failure) = self.settle(&COME_IN, call)
-            && failure.code != DriverErrorCode::EngineFailure
-        {
-            return Err(failure);
-        }
+        self.come_in(call)?;
         let screen = self.look(call)?;
         if let Some((now, since)) = &mut self.keys
             && *now == frame
@@ -846,11 +841,8 @@ impl Session {
     /// some of the keys, so nothing taps them again.
     fn touch_keys(&mut self, run: &[Keycap], every: Duration, call: &Call) -> Outcome<Option<bool>> {
         // The runner taps on after the call is over, under whatever the test does next.
-        let (needs, left) = (every * u32::try_from(run.len()).unwrap_or(u32::MAX) + KEY_TAP, call.remaining());
-        if needs > left {
-            let short = format!("{}: {} keys take {} ms, and {} ms of the timeout are left", call.label(), run.len(), needs.as_millis(), left.as_millis());
-            return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, short).with_hint("raise the timeout"));
-        }
+        let needs = every * u32::try_from(run.len()).unwrap_or(u32::MAX) + KEY_TAP;
+        let left = call.require_budget(needs, format!("{} keys take", run.len()))?;
         let first = &run[0];
         let points: Vec<f64> = run.iter().flat_map(|key| [key.at.x, key.at.y]).collect();
         let request = json!({
@@ -2179,12 +2171,7 @@ impl MobileSession for Session {
             None => params.point,
         };
         // The runner taps on after the call is over, under whatever the test does next, and answers nothing until it is done.
-        let (needs, left) = (TAP_EVERY * count, call.remaining());
-        if needs > left {
-            let short =
-                format!("{}: {count} taps can take {} ms on this device, and {} ms of the timeout are left", call.label(), needs.as_millis(), left.as_millis());
-            return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, short).with_hint("raise the timeout"));
-        }
+        call.require_budget(TAP_EVERY * count, format!("{count} taps can take"))?;
         self.act(json!({ "op": "multi_tap", "x": point.x, "y": point.y, "count": count }), call).map(drop)
     }
 

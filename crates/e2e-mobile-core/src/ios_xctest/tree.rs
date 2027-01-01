@@ -3,7 +3,7 @@
 //! The runner reports what accessibility says and decides nothing. What a tap reaches, what the keyboard covers, and
 //! what React Native means by a value are worked out here.
 
-use crate::ios_tree::{self, Asked, ElementType, Found, Spoken, clear_part, name_held_alone, spoken, subtree_ends, toggled};
+use crate::ios_tree::{self, AROUND_POPOVER, Asked, BANNER, ElementType, Found, Spoken, clear_part, name_held_alone, spoken, subtree_ends, toggled};
 use crate::settle::in_place;
 use crate::types::{CoordinateUnit, KeyboardInfo, Orientation, Outcome, Point, RawNode, RawSnapshot, Rect, ViewportSize};
 use serde::Deserialize;
@@ -11,11 +11,6 @@ use serde::de::{Deserializer, Error, IgnoredAny, SeqAccess, Visitor};
 use std::ops::Range;
 
 pub const SPRINGBOARD: &str = "com.apple.springboard";
-/// The identifier UIKit gives to what is around a sheet or a popover, where a tap dismisses it.
-const AROUND_PRESENTED: &str = "PopoverDismissRegion";
-
-/// What SpringBoard calls the banner of a notification.
-const BANNER: &str = "NotificationShortLookView";
 /// The least of the screen beside a popover that a finger finds.
 const CLEAR_PART: f64 = 44.0;
 
@@ -162,7 +157,7 @@ struct Popover {
 impl Popover {
     fn of(rows: &[Row]) -> Option<Self> {
         let kind = |row: &Row| ElementType::from_raw(row.kind);
-        let around = rows.iter().position(|row| row.texts[0].as_deref() == Some(AROUND_PRESENTED) && kind(row) == ElementType::Button)?;
+        let around = rows.iter().position(|row| row.texts[0].as_deref() == Some(AROUND_POPOVER) && kind(row) == ElementType::Button)?;
         let window = rows[..around].iter().rposition(|row| kind(row) == ElementType::Window)?;
         let held = rows[..around].iter().rposition(|row| row.depth == rows[window].depth + 1).filter(|held| *held > window)?;
         // The views that hold the panel fill the screen, as the button around it does.
@@ -303,7 +298,7 @@ pub fn beside_popover(nodes: &[RawNode], at: usize) -> Option<Point> {
     let popover = (0..at).rev().find(|holder| nodes[*holder].role == "Popover" && ends[*holder] > at)?;
     let depth = nodes[popover].depth;
     let siblings = nodes[..popover].iter().rev().take_while(|node| node.depth >= depth);
-    let around = siblings.filter(|node| node.depth == depth).find(|node| node.identifier.as_deref() == Some(AROUND_PRESENTED))?.rect;
+    let around = siblings.filter(|node| node.depth == depth).find(|node| node.identifier.as_deref() == Some(AROUND_POPOVER))?.rect;
     clear_part(around, &[nodes[popover].rect], CLEAR_PART).map(|part| part.center())
 }
 
@@ -379,7 +374,7 @@ impl Capture {
         // UIKit makes the view that dims what is behind a sheet three times as wide and as tall as the screen. All of it that
         // is there to see or to tap is on the screen.
         let screen = viewport.rect();
-        let around = self.nodes.iter_mut().filter(|row| row.texts[0].as_deref() == Some(AROUND_PRESENTED));
+        let around = self.nodes.iter_mut().filter(|row| row.texts[0].as_deref() == Some(AROUND_POPOVER));
         around.for_each(|row| row.rect = row.rect.clip(&screen));
         place_scenes(&mut self.nodes);
         leave_parts(&mut self.nodes);
@@ -926,24 +921,20 @@ fn under_service(mut app: RawSnapshot, mut service: RawSnapshot) -> RawSnapshot 
 /// The banner of a notification among the nodes of SpringBoard, which draws it over the app in front. SpringBoard lists a
 /// banner, and the platter in it, more than once.
 pub fn banner(home: &[RawNode]) -> Option<Vec<RawNode>> {
-    let at = home.iter().rposition(|node| node.identifier.as_deref() == Some(BANNER) && !node.rect.is_empty())?;
-    let (end, shift) = (subtree_ends(home)[at], home[at].depth.saturating_sub(1));
-    let mut banner: Vec<RawNode> = Vec::new();
-    let mut repeated: Option<u32> = None;
-    for node in &home[at..end] {
-        let depth = node.depth - shift;
-        if repeated.is_some_and(|holder| depth > holder) {
-            continue;
-        }
-        let is_same = |kept: &RawNode| {
-            (kept.depth, &kept.role, &kept.identifier, &kept.label, kept.rect) == (depth, &node.role, &node.identifier, &node.label, node.rect)
-        };
-        repeated = (node.identifier.is_some() && banner.iter().any(is_same)).then_some(depth);
-        if repeated.is_none() {
-            banner.push(RawNode { depth, bundle_id: Some(SPRINGBOARD.into()), hittable: !node.rect.is_empty(), invisible: false, ..node.clone() });
-        }
-    }
-    Some(banner)
+    let kept = ios_tree::banner_nodes(
+        home,
+        |node| node.identifier.as_deref() == Some(BANNER) && !node.rect.is_empty(),
+        |node| node.identifier.is_some(),
+        |node, depth| (depth, node.role.as_str(), node.identifier.as_deref(), node.label.as_deref(), node.rect),
+    )?;
+    Some(
+        kept.into_iter()
+            .map(|(index, depth)| {
+                let node = &home[index];
+                RawNode { depth, bundle_id: Some(SPRINGBOARD.into()), hittable: !node.rect.is_empty(), invisible: false, ..node.clone() }
+            })
+            .collect(),
+    )
 }
 
 /// Whether a point is on the banner of a notification. Over an app its elements name SpringBoard, and on the home screen

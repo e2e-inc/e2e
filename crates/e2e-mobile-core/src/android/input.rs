@@ -567,14 +567,9 @@ impl AndroidSession {
     pub(super) fn tap_times(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
         let at = self.aim_for(params.point, params.target.as_ref(), params.count, call)?;
         let needs = Duration::from_millis(u64::from(params.count) * u64::from(DOUBLE_TAP_MS + TAP_TAKES_MS));
-        let left = call.remaining();
         // A call that is over by now has no time for any count.
         call.check()?;
-        if needs > left {
-            let short =
-                format!("{}: {} taps can take {} ms, and {} ms of the timeout are left", call.label(), params.count, needs.as_millis(), left.as_millis());
-            return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, short).with_hint("raise the timeout"));
-        }
+        call.require_budget(needs, format!("{} taps can take", params.count))?;
         self.touch(at, params.count, DOUBLE_TAP_MS, 0, call)
     }
 

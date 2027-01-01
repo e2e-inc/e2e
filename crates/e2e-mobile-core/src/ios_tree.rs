@@ -342,6 +342,37 @@ pub fn cancel_button(labels: &[&str]) -> Option<usize> {
 pub const NO_WAY_OUT: &str = "the sheet shows no button that cancels it and has no room beside it for a tap, so only one of its actions would close it";
 pub const NO_WAY_OUT_HINT: &str = "tap the button that closes the sheet, found by its label";
 
+/// The accessibility identifier SpringBoard gives a notification banner.
+pub const BANNER: &str = "NotificationShortLookView";
+/// The accessibility identifier UIKit gives the dimmed region around a presented popover.
+pub const AROUND_POPOVER: &str = "PopoverDismissRegion";
+
+/// The positions and shifted depths of the non-repeated nodes in a notification banner on the home screen.
+/// SpringBoard lists a banner, and the platter in it, more than once.
+pub fn banner_nodes<'a, T: Nested, K: PartialEq>(
+    home: &'a [T],
+    is_banner: impl Fn(&T) -> bool,
+    has_identifier: impl Fn(&T) -> bool,
+    key: impl Fn(&'a T, u32) -> K,
+) -> Option<Vec<(usize, u32)>> {
+    let at = home.iter().rposition(is_banner)?;
+    let (end, shift) = (subtree_ends(home)[at], home[at].depth().saturating_sub(1));
+    let mut kept: Vec<(usize, u32, K)> = Vec::new();
+    let mut repeated: Option<u32> = None;
+    for (offset, item) in home[at..end].iter().enumerate() {
+        let depth = item.depth() - shift;
+        if repeated.is_some_and(|holder| depth > holder) {
+            continue;
+        }
+        let item_key = key(item, depth);
+        repeated = (has_identifier(item) && kept.iter().any(|(_, _, seen)| *seen == item_key)).then_some(depth);
+        if repeated.is_none() {
+            kept.push((at + offset, depth, item_key));
+        }
+    }
+    Some(kept.into_iter().map(|(index, depth, _)| (index, depth)).collect())
+}
+
 /// The largest part of `rect` that is beside everything `taken`, found by cutting off what is in its middle. A part that
 /// is less than `least` wide or high is no place for a tap.
 pub fn clear_part(mut rect: Rect, taken: &[Rect], least: f64) -> Option<Rect> {

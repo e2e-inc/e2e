@@ -1813,8 +1813,7 @@ fn taps_that_the_call_has_no_time_for_are_refused_before_the_first() {
     let taps = |count| MultiTapParams { point: Point { x: 10.0, y: 20.0 }, count, target: None };
     let failure = session.multi_tap(&taps(30), &call(5000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
-    let said =
-        failure.message.strip_prefix("tap: 30 taps can take 7800 ms on this device, and ").and_then(|rest| rest.strip_suffix(" ms of the timeout are left"));
+    let said = failure.message.strip_prefix("tap: 30 taps can take 7800 ms, and ").and_then(|rest| rest.strip_suffix(" ms of the timeout are left"));
     assert!(said.is_some_and(|left| left.parse::<u64>().is_ok_and(|left| left <= 5000)), "{}", failure.message);
     assert_eq!(failure.hint.as_deref(), Some("raise the timeout"));
     assert!(runner.ops().is_empty(), "no tap went out");
