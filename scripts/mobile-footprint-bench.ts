@@ -63,6 +63,14 @@ interface SuiteSummary {
   readonly cpuMs: SummaryStat;
   readonly peakRssMb: SummaryStat;
   readonly childProcesses: number;
+  readonly check: number;
+}
+
+interface CompareSuiteSummary {
+  readonly wallMs: ComparisonStat;
+  readonly cpuMs: ComparisonStat;
+  readonly peakRssMb: ComparisonStat;
+  readonly check: number;
 }
 
 interface ComparisonStat {
@@ -566,24 +574,35 @@ if (selected.length === 0) {
 const root = path.resolve(values.root);
 const compareRoot = values.compare === undefined ? undefined : path.resolve(values.compare);
 
+function assertConsistentCheck(suite: SuiteName, runs: readonly TrialMetrics[], expected?: number): number {
+  const first = expected ?? runs[0]!.check;
+  if (first <= 0) throw new Error(`${suite}: expected positive workload check count, got ${first}`);
+  for (const run of runs) {
+    if (run.check !== first) throw new Error(`${suite}: workload check mismatch (${run.check} !== ${first})`);
+  }
+  return first;
+}
+
 if (compareRoot === undefined) {
   const report: Record<string, SuiteSummary> = {};
   for (const suite of selected) {
     runSubprocessTrial(root, suite);
     const runs: TrialMetrics[] = [];
     for (let i = 0; i < trials; i += 1) runs.push(runSubprocessTrial(root, suite));
+    const check = assertConsistentCheck(suite, runs);
     report[suite] = {
       wallMs: summarize(runs.map((r) => r.wallMs)),
       cpuMs: summarize(runs.map((r) => r.cpuMs)),
       peakRssMb: summarize(runs.map((r) => r.peakRssMb)),
       childProcesses: Math.max(...runs.map((r) => r.childProcesses)),
+      check,
     };
   }
   process.stdout.write(
     `${JSON.stringify({ platform: `${process.platform}-${process.arch}`, node: process.version, trials, loadAvg: os.loadavg().map((n) => Number(n.toFixed(2))), report }, null, 2)}\n`,
   );
 } else {
-  const report: Record<string, Record<'wallMs' | 'cpuMs' | 'peakRssMb', ComparisonStat>> = {};
+  const report: Record<string, CompareSuiteSummary> = {};
   for (const suite of selected) {
     runSubprocessTrial(compareRoot, suite);
     runSubprocessTrial(root, suite);
@@ -598,10 +617,13 @@ if (compareRoot === undefined) {
         before.push(runSubprocessTrial(compareRoot, suite));
       }
     }
+    const check = assertConsistentCheck(suite, before);
+    assertConsistentCheck(suite, after, check);
     report[suite] = {
       wallMs: compareMetric(summarize(before.map((r) => r.wallMs)), summarize(after.map((r) => r.wallMs))),
       cpuMs: compareMetric(summarize(before.map((r) => r.cpuMs)), summarize(after.map((r) => r.cpuMs))),
       peakRssMb: compareMetric(summarize(before.map((r) => r.peakRssMb)), summarize(after.map((r) => r.peakRssMb))),
+      check,
     };
   }
   process.stdout.write(
