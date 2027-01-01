@@ -3,14 +3,14 @@
 
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::sync::{Mutex, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_PORT: u16 = 5037;
@@ -165,19 +165,72 @@ impl Socket {
     }
 }
 
-/// Looks up the addresses of a host on a thread of its own: the system's lookup takes no limit and cannot be stopped, so a
-/// call that ends first leaves it behind.
-fn resolve(look_up: impl FnOnce() -> std::io::Result<Vec<SocketAddr>> + Send + 'static, call: &Call) -> Outcome<std::io::Result<Vec<SocketAddr>>> {
-    call.check()?;
-    let (answer, answers) = channel();
-    if let Err(error) = std::thread::Builder::new().name("adb-resolve".to_owned()).spawn(move || answer.send(look_up())) {
-        return Ok(Err(error));
+type Resolved = Result<Vec<SocketAddr>, (ErrorKind, String)>;
+type InFlight = Arc<(Mutex<Option<Resolved>>, Condvar)>;
+
+struct FinishLookup {
+    pending: &'static Mutex<HashMap<String, InFlight>>,
+    key: String,
+    slot: InFlight,
+}
+
+impl FinishLookup {
+    fn finish(self, answer: Resolved) {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+        let (state, ready) = &*self.slot;
+        *state.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
+        ready.notify_all();
+        std::mem::forget(self);
     }
+}
+
+impl Drop for FinishLookup {
+    fn drop(&mut self) {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+        let (state, ready) = &*self.slot;
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(Err((ErrorKind::Other, "the lookup of the host ended without an answer".to_owned())));
+        }
+        ready.notify_all();
+    }
+}
+
+/// Looks up the addresses of a host on a thread of its own, sharing one in-flight lookup per host so repeated timeouts
+/// against a stalled resolver cannot accumulate threads.
+fn resolve(key: &str, look_up: impl FnOnce() -> std::io::Result<Vec<SocketAddr>> + Send + 'static, call: &Call) -> Outcome<std::io::Result<Vec<SocketAddr>>> {
+    static PENDING: OnceLock<Mutex<HashMap<String, InFlight>>> = OnceLock::new();
+    call.check()?;
+    let pending = PENDING.get_or_init(|| Mutex::new(HashMap::new()));
+    let (slot, spawn) = {
+        let mut map = pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = map.get(key) {
+            (existing.clone(), false)
+        } else {
+            let created: InFlight = Arc::new((Mutex::new(None), Condvar::new()));
+            map.insert(key.to_owned(), created.clone());
+            (created, true)
+        }
+    };
+    if spawn {
+        let guard = FinishLookup { pending, key: key.to_owned(), slot: slot.clone() };
+        if let Err(error) = std::thread::Builder::new().name("adb-resolve".to_owned()).spawn(move || {
+            let answer = look_up().map_err(|e| (e.kind(), e.to_string()));
+            guard.finish(answer);
+        }) {
+            return Ok(Err(error));
+        }
+    }
+    let (state, ready) = &*slot;
+    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        match answers.recv_timeout(call.remaining().min(SLICE)) {
-            Ok(addresses) => return Ok(addresses),
-            Err(RecvTimeoutError::Timeout) => call.check()?,
-            Err(RecvTimeoutError::Disconnected) => return Ok(Err(std::io::Error::other("the lookup of the host ended without an answer"))),
+        if let Some(answer) = guard.as_ref() {
+            return Ok(answer.clone().map_err(|(kind, msg)| std::io::Error::new(kind, msg)));
+        }
+        let (next, _) = ready.wait_timeout(guard, call.remaining().min(SLICE)).unwrap_or_else(|e| e.into_inner());
+        guard = next;
+        if guard.is_none() {
+            call.check()?;
         }
     }
 }
@@ -299,7 +352,8 @@ impl Server {
             return Ok(Ok(vec![SocketAddr::new(ip, self.port)]));
         }
         let (host, port) = (self.host.clone(), self.port);
-        resolve(move || (host.as_str(), port).to_socket_addrs().map(Iterator::collect), call)
+        let key = format!("{}:{port}", host.to_ascii_lowercase());
+        resolve(&key, move || (host.as_str(), port).to_socket_addrs().map(Iterator::collect), call)
     }
 
     fn try_connect(&self, call: &Call) -> Outcome<std::io::Result<Socket>> {
