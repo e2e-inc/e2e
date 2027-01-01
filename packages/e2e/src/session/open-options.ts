@@ -1,8 +1,9 @@
 import { z } from 'zod';
-import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
-import type { SessionHints } from '../session-tools/surface.ts';
+import type { FactoryRefValue, OpenSessionOptions } from './open-options-validate.ts';
 
-export const FactoryRefSchema = z
+export { validateOpenSessionOptions, type OpenSessionOptions } from './open-options-validate.ts';
+
+const FactoryRefSchema: z.ZodType<FactoryRefValue> = z
   .object({
     package: z.string().min(1).describe('The package, with a subpath when the factory lives on one: @e2e-dev/testmu/web'),
     export: z.string().min(1).optional().describe('The export to call; default: the default export'),
@@ -39,35 +40,4 @@ export const OpenSessionArgsSchema = z
         'Only where the project has no config file: the engine to open on, with the app under test in its options: {package: "@e2e-dev/web", options: {app: {url: "http://localhost:3000"}}}. @e2e-dev/web needs app.url; @e2e-dev/mobile and @e2e-dev/desktop need app.bundleId or app.appPath, an appPath relative to the server\'s working directory. A bare package name calls its default export with no options (custom engines only; first-party engines require app). An option of this same shape is called first and replaced by its result, which is how an engine gets a device or browser provider: {package: "@e2e-dev/mobile", options: {platform: "ios", app: {bundleId: "com.example.app"}, device: {package: "@e2e-dev/limrun", export: "limrun", options: {region: "eu"}}}}. Excludes target, config, and test',
       ),
   })
-  .strict();
-
-export const OpenSessionSchema = OpenSessionArgsSchema.extend({
-  cwd: z.string().min(1).optional(),
-});
-
-export type OpenSessionOptions = z.infer<typeof OpenSessionSchema>;
-
-function firstSet(options: OpenSessionOptions, names: readonly (keyof OpenSessionOptions)[]): keyof OpenSessionOptions | undefined {
-  return names.find((name) => options[name] !== undefined);
-}
-
-export function validateOpenSessionOptions(options: OpenSessionOptions, hints: SessionHints): void {
-  const refuse = (message: string): never => {
-    throw new ConfigurationError('INVALID_ARGUMENT', `${hints.openName}: ${message}`);
-  };
-  const name = hints.argName;
-  if (options.attach !== undefined) {
-    const clash = firstSet(options, ['target', 'config', 'test', 'engine', 'path', 'headed']);
-    if (clash !== undefined) refuse(`${name('attach')} cannot be combined with ${name(clash)}`);
-    return;
-  }
-  if (options.engine !== undefined) {
-    const needsConfig = firstSet(options, ['config', 'target', 'test']);
-    if (needsConfig !== undefined) {
-      refuse(`${name(needsConfig)} names part of a config file, and ${name('engine')} opens a session without one; pass one or the other`);
-    }
-  }
-  if (options.path !== undefined && options.test !== undefined) {
-    refuse(`${name('test')} leaves the session on the screen where the test stopped, so ${name('path')} has nothing to open; pass one or the other`);
-  }
-}
+  .strict() satisfies z.ZodType<Omit<OpenSessionOptions, 'cwd'>>;

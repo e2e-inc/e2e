@@ -15,9 +15,9 @@ import {
   type ListedSession,
   type SkippedDaemon,
 } from '../session/daemon/client.ts';
-import { refuseEngineWithConfig } from '../session/config.ts';
+import { refuseEngineWithConfig } from '../session/config-check.ts';
 import { ensureSessionDir, resolveSessionScope } from '../session/daemon/socket.ts';
-import { OpenSessionSchema, validateOpenSessionOptions, type OpenSessionOptions } from '../session/open-options.ts';
+import { parseOpenSessionOptions, validateOpenSessionOptions, type OpenSessionOptions } from '../session/open-options-validate.ts';
 import { sessionHints } from '../session-tools/surface.ts';
 import type { Telemetry } from '../telemetry/telemetry.ts';
 import {
@@ -143,10 +143,9 @@ export function runSessionOpen(version: string, flags: SessionOpenFlags, telemet
       ...(engine === undefined ? {} : { engine }),
     };
     validateOpenSessionOptions(openOptions, sessionHints('cli'));
-    const checked = OpenSessionSchema.safeParse(openOptions);
+    const checked = parseOpenSessionOptions(openOptions);
     if (!checked.success) {
-      const issues = checked.error.issues.map((issue) => `${issue.path.length > 0 ? `${issue.path.join('.')}: ` : ''}${issue.message}`);
-      throw new ConfigurationError('INVALID_ARGUMENT', `e2e session open: ${issues.join('; ')}`);
+      throw new ConfigurationError('INVALID_ARGUMENT', `e2e session open: ${checked.issues.join('; ')}`);
     }
 
     if (engine !== undefined) refuseEngineWithConfig(cwd, undefined, 'cli');

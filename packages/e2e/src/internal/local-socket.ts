@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import net, { type Socket } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import type { z } from 'zod';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 
 const STALE_LOCK_MS = 10_000;
@@ -157,9 +156,15 @@ export async function claimSocket(
   server.once('close', () => process.off('exit', removeOnExit));
 }
 
-export function parseLine<T>(line: string, schema: z.ZodType<T>): T | undefined {
+export interface LineParser<T> {
+  safeParse(value: unknown): { readonly success: true; readonly data: T } | { readonly success: false };
+}
+
+export function parseLine<T>(line: string, schema: LineParser<T>): T | undefined {
   try {
-    return schema.parse(JSON.parse(line));
+    const raw: unknown = JSON.parse(line);
+    const parsed = schema.safeParse(raw);
+    return parsed.success ? parsed.data : undefined;
   } catch {
     return undefined;
   }

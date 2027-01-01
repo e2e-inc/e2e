@@ -5,7 +5,7 @@ import { ConfigurationError, errorMessage, InfrastructureError, isE2EError } fro
 import { visibleWidth } from '../report/format.ts';
 import type { ListedSession } from '../session/daemon/client.ts';
 import type { FactoryRef } from '../session/default-engine.ts';
-import { FactoryRefSchema } from '../session/open-options.ts';
+import { parseFactoryRef } from '../session/open-options-validate.ts';
 import { formatBytes } from './format-bytes.ts';
 
 function parseJsonObject(label: string, raw: string, example?: string): Record<string, unknown> {
@@ -31,10 +31,9 @@ export function parseEngineOption(raw: string): string | FactoryRef {
   }
   if (!trimmed.startsWith('{')) return trimmed;
   const parsed = parseJsonObject('--engine', trimmed);
-  const checked = FactoryRefSchema.safeParse(parsed);
+  const checked = parseFactoryRef(parsed);
   if (!checked.success) {
-    const issue = checked.error.issues.map((i) => `${i.path.length > 0 ? `${i.path.join('.')}: ` : ''}${i.message}`).join('; ');
-    throw new ConfigurationError('INVALID_ARGUMENT', `--engine factory object is invalid: ${issue}`);
+    throw new ConfigurationError('INVALID_ARGUMENT', `--engine factory object is invalid: ${checked.issues.join('; ')}`);
   }
   return checked.data;
 }

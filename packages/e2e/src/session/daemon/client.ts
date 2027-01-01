@@ -6,7 +6,7 @@ import { ConfigurationError, E2EError, errorMessage, InfrastructureError } from 
 import { cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { isLockFresh, parseLine, probeSocket, readSocketLines } from '../../internal/local-socket.ts';
 import type { SessionInfo } from '../info.ts';
-import type { OpenSessionOptions } from '../open-options.ts';
+import type { OpenSessionOptions } from '../open-options-validate.ts';
 import {
   daemonSocketPath,
   ensureSessionDir,

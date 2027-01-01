@@ -2,9 +2,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { z } from 'zod';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
-import { discoverConfig } from '../../config/load.ts';
+import { discoverConfig } from '../../config/discover.ts';
 import { ensurePrivateDir } from '../../internal/local-socket.ts';
 
 export interface SessionScope {
@@ -25,19 +24,40 @@ const SCOPE_ID = /^[0-9a-f]{16}$/;
 const WINDOWS_PIPE_PREFIX = String.raw`\\.\pipe\e2e-session-`;
 const MAX_SOCKET_PATH_BYTES = process.platform === 'linux' ? 108 : 104;
 
-const DaemonMetaSchema = z.object({
-  id: z.string().regex(SCOPE_ID),
-  pid: z.number().int().positive(),
-  version: z.string().min(1),
-  socket: z.string().min(1),
-  token: z.string().min(1),
-  cwd: z.string().min(1),
-  scope: z.string().min(1),
-  log: z.string().min(1),
-  startedAt: z.string().min(1),
-});
+export interface DaemonMeta {
+  readonly id: string;
+  readonly pid: number;
+  readonly version: string;
+  readonly socket: string;
+  readonly token: string;
+  readonly cwd: string;
+  readonly scope: string;
+  readonly log: string;
+  readonly startedAt: string;
+}
 
-export type DaemonMeta = z.infer<typeof DaemonMetaSchema>;
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function parseDaemonMeta(value: unknown): DaemonMeta | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const id = record['id'];
+  const pid = record['pid'];
+  const version = record['version'];
+  const socket = record['socket'];
+  const token = record['token'];
+  const cwd = record['cwd'];
+  const scope = record['scope'];
+  const log = record['log'];
+  const startedAt = record['startedAt'];
+  if (typeof id !== 'string' || !SCOPE_ID.test(id)) return undefined;
+  if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  if (!isNonEmptyString(version) || !isNonEmptyString(socket) || !isNonEmptyString(token)) return undefined;
+  if (!isNonEmptyString(cwd) || !isNonEmptyString(scope) || !isNonEmptyString(log) || !isNonEmptyString(startedAt)) return undefined;
+  return { id, pid, version, socket, token, cwd, scope, log, startedAt };
+}
 
 export function resolveSessionScope(cwd: string, configPath?: string): SessionScope {
   const discovered = discoverConfig(cwd, configPath);
@@ -110,8 +130,8 @@ export function readDaemonMeta(metaPath: string): DaemonMeta | undefined {
   try {
     const stat = fs.lstatSync(metaPath);
     if (!stat.isFile()) return undefined;
-    const parsed = DaemonMetaSchema.safeParse(JSON.parse(fs.readFileSync(metaPath, 'utf8')));
-    return parsed.success ? parsed.data : undefined;
+    const raw: unknown = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    return parseDaemonMeta(raw);
   } catch {
     return undefined;
   }
