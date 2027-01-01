@@ -2855,29 +2855,98 @@ fn home_waits_for_the_launcher_which_is_in_front_only_while_an_app_is_open() {
     assert_eq!(session.foreground_app(&call(5000)).unwrap(), None);
 }
 
+/// What a phone was asked about its keyboard and its screen.
+#[derive(Default)]
+struct KeyboardLog {
+    looks: AtomicUsize,
+    reads: AtomicUsize,
+    keys: AtomicUsize,
+}
+
+/// A phone whose keyboard is up once `comes` says so, and until a key is pressed.
+fn with_keyboard(requested: bool, tree: Vec<u8>, comes: impl Fn(&KeyboardLog) -> bool + Send + Sync + 'static) -> (FakeAdb, AndroidSession, Arc<KeyboardLog>) {
+    let log = Arc::new(KeyboardLog::default());
+    let noted = log.clone();
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        let answer = if requested { [packet(1, b"mInputShown=true\n"), packet(3, &[0])].concat() } else { packet(3, &[1]) };
+        asked.contains("dumpsys input_method") && stream.write_all(&answer).is_ok()
+    };
+    let (adb, session) = phone(service, move |operation, _| match operation {
+        _ if operation == Operation::Keyboard as u8 => {
+            let up = comes(&noted) && noted.keys.load(Ordering::SeqCst) == 0;
+            noted.looks.fetch_add(1, Ordering::SeqCst);
+            Wire::default().byte(up.into()).0
+        }
+        _ if operation == Operation::Key as u8 => {
+            noted.keys.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        }
+        _ if operation == Operation::Tree as u8 => {
+            noted.reads.fetch_add(1, Ordering::SeqCst);
+            tree.clone()
+        }
+        _ => Vec::new(),
+    });
+    (adb, session, log)
+}
+
+/// A screen with one field, which changed since the last action and drew nothing for so long.
+fn field_after(quiet_ms: i32, bits: u32) -> Vec<u8> {
+    let mut tree = window_of(420, &[(protocol::bits::EDITABLE | bits, "android.widget.EditText", "", [0, 1000, 1080, 1100])]);
+    tree[20..28].copy_from_slice(&[quiet_ms.to_be_bytes(), 0_i32.to_be_bytes()].concat());
+    tree
+}
+
+fn requests_asked(adb: &FakeAdb) -> usize {
+    adb.services().iter().filter(|service| service.contains("dumpsys input_method")).count()
+}
+
 #[test]
 fn a_keyboard_on_its_way_in_is_waited_for_and_closed() {
     // A field that takes the focus by itself right after an action asks for its keyboard only then.
     for (requested, comes) in [(true, true), (false, true), (false, false)] {
-        let (looks, keys) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let pressed = keys.clone();
-        let service = move |asked: &str, stream: &mut TcpStream| {
-            let answer = if requested { [packet(1, b"mInputShown=true\n"), packet(3, &[0])].concat() } else { packet(3, &[1]) };
-            asked.contains("dumpsys input_method") && stream.write_all(&answer).is_ok()
-        };
-        let (_adb, mut session) = phone(service, move |operation, _| match operation {
-            _ if operation == Operation::Keyboard as u8 => {
-                let up = comes && looks.fetch_add(1, Ordering::SeqCst) >= 2 && pressed.load(Ordering::SeqCst) == 0;
-                Wire::default().byte(up.into()).0
-            }
-            _ if operation == Operation::Key as u8 => {
-                pressed.fetch_add(1, Ordering::SeqCst);
-                Vec::new()
-            }
-            _ if operation == Operation::Tree as u8 => screen(420, &[]),
-            _ => Vec::new(),
-        });
+        let (_adb, mut session, log) = with_keyboard(requested, screen(420, &[]), move |log| comes && log.looks.load(Ordering::SeqCst) >= 2);
         session.dismiss_keyboard(&call(5000)).unwrap();
-        assert_eq!(keys.load(Ordering::SeqCst), usize::from(comes), "going back with no keyboard would leave the screen");
+        assert_eq!(log.keys.load(Ordering::SeqCst), usize::from(comes), "going back with no keyboard would leave the screen");
+    }
+}
+
+#[test]
+fn a_field_keeps_a_dismissal_waiting_only_with_the_focus_or_on_a_screen_that_moves() {
+    use protocol::bits::FOCUSED;
+    let (_adb, mut session, log) = with_keyboard(false, field_after(1000, 0), |_| false);
+    session.dismiss_keyboard(&call(5000)).unwrap();
+    assert_eq!(log.reads.load(Ordering::SeqCst), 1, "the first look at a still screen tells that nobody is in the field");
+
+    for tree in [field_after(1000, FOCUSED), field_after(0, 0)] {
+        let (_adb, mut session, log) = with_keyboard(false, tree, |log| log.reads.load(Ordering::SeqCst) >= 2);
+        session.dismiss_keyboard(&call(5000)).unwrap();
+        assert_eq!(log.keys.load(Ordering::SeqCst), 1, "the keyboard came after the first look");
+    }
+}
+
+#[test]
+fn a_dismissed_keyboard_is_not_asked_about_again_until_something_can_have_called_one() {
+    use protocol::bits::FOCUSED;
+    let (adb, mut session, _) = with_keyboard(false, field_after(1000, 0), |_| false);
+    session.dismiss_keyboard(&call(5000)).unwrap();
+    let before = requests_asked(&adb);
+    session.dismiss_keyboard(&call(5000)).unwrap();
+    assert_eq!(requests_asked(&adb), before, "nothing happened since");
+    session.back(&call(5000)).unwrap();
+    session.dismiss_keyboard(&call(5000)).unwrap();
+    assert!(requests_asked(&adb) > before, "the action may have called one");
+
+    // The keyboard of a text that was just typed, and of a screen the app went on to by itself, can still be on its way.
+    for typed in [true, false] {
+        let (_adb, mut session, log) = with_keyboard(true, field_after(1000, FOCUSED), |log| log.looks.load(Ordering::SeqCst) >= 3);
+        if typed {
+            session.type_text(&TypeParams { text: "a".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+        } else {
+            session.changed_at = Instant::now() - Duration::from_secs(60);
+            session.dismissed_at = Some(session.changed_at);
+        }
+        session.dismiss_keyboard(&call(5000)).unwrap();
+        assert_eq!(log.keys.load(Ordering::SeqCst), 1, "typed {typed}");
     }
 }

@@ -1497,7 +1497,7 @@ impl Session {
             let fields = |node: &RawNode| tree::takes_text(&node.role) && !node.on_keyboard && !node.rect.is_empty();
             let calls = !settled && in_focus(&screen).is_some_and(|at| fields(&screen.nodes[at]));
             let quiet = last.as_ref().is_some_and(|last| last.nodes == screen.nodes);
-            let may_come = acted.is_some_and(|acted| may_call_keyboard(acted.elapsed(), quiet, screen.nodes.iter().any(fields)));
+            let may_come = acted.is_some_and(|acted| may_call_keyboard(acted.elapsed(), false, quiet, screen.nodes.iter().any(fields)));
             last = Some(screen);
             Ok((!calls && !may_come).then_some(None))
         })?;

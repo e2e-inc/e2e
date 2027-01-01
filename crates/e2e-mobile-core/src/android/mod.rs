@@ -198,9 +198,10 @@ struct AndroidSession {
     display_switched: bool,
     /// When this session last changed something, by whatever way.
     changed_at: Instant,
-    /// What `changed_at` was after the last action that no keyboard follows unasked: one that closed it, or typed into a field,
-    /// which had the focus before the text.
-    keyboard_settled: Option<Instant>,
+    /// What `changed_at` was after text was last typed into a field, which had the focus and asked for its keyboard before.
+    typed_at: Option<Instant>,
+    /// What `changed_at` was after the keyboard was last dismissed.
+    dismissed_at: Option<Instant>,
     drawing: Drawing,
     /// The apps whose name was asked for, and the name if they have one.
     app_names: HashMap<String, Option<String>>,
@@ -264,7 +265,8 @@ impl AndroidSession {
             geometry,
             display_switched: false,
             changed_at: Instant::now(),
-            keyboard_settled: None,
+            typed_at: None,
+            dismissed_at: None,
             drawing: Drawing::default(),
             app_names: HashMap::new(),
             opened: None,
@@ -411,13 +413,13 @@ impl MobileSession for AndroidSession {
 
     fn fill(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
         self.changing(|session| session.fill_field(params, call))?;
-        self.keyboard_settled = Some(self.changed_at);
+        self.typed_at = Some(self.changed_at);
         Ok(())
     }
 
     fn type_text(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {
         self.changing(|session| session.type_into_focus(params, call))?;
-        self.keyboard_settled = Some(self.changed_at);
+        self.typed_at = Some(self.changed_at);
         Ok(())
     }
 
@@ -427,7 +429,7 @@ impl MobileSession for AndroidSession {
 
     fn dismiss_keyboard(&mut self, call: &Call) -> Outcome<()> {
         self.changing(|session| session.close_keyboard(call))?;
-        self.keyboard_settled = Some(self.changed_at);
+        self.dismissed_at = Some(self.changed_at);
         Ok(())
     }
 

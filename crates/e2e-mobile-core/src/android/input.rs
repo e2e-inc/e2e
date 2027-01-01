@@ -1,12 +1,13 @@
 //! Touches, keys, and text.
 
+use super::adb::Shell;
 use super::protocol::{Arguments, Bounds, KeyGoal, Node, Operation, Reader, Refusal, Tree, bits};
 use super::tree::{Geometry, alert_button, app_of, clear_of_app, is_covered_at, notifications, prompt_around, shown_beside, shown_nodes};
 use super::{AndroidSession, SETTLE_SLICE, confirm};
 use crate::call::Call;
 use crate::settle::{BOUNDS_GAP, BoundsTracker, GoingOn, Placement, Reach, Seen, covered, in_place, wait_until_in_place};
 use crate::types::*;
-use crate::typing::{CALLS_KEYBOARD, Kept, REACTS, is_form_of, kept, may_call_keyboard};
+use crate::typing::{CALLS_KEYBOARD, Kept, REACTED, REACTS, is_form_of, kept, may_call_keyboard};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -464,9 +465,9 @@ pub(super) fn shown_in(tree: &Tree, view: u32) -> Option<&str> {
     (field.has(bits::EDITABLE) && !field.has(bits::PASSWORD) && !is_told_by_children).then_some(shown)
 }
 
-/// Whether a field is up that a keyboard may come for.
-fn shows_field(tree: &Tree) -> bool {
-    tree.windows.iter().flat_map(|window| &window.nodes).any(|node| node.has(bits::EDITABLE) && node.has(bits::VISIBLE) && node.has(bits::ENABLED))
+/// What has the focus. A keyboard comes for nothing else.
+fn in_focus(tree: &Tree) -> impl Iterator<Item = &Node> {
+    tree.windows.iter().flat_map(|window| &window.nodes).filter(|node| node.has(bits::FOCUSED))
 }
 
 /// Whether a field that held `old` took the text, in whatever form the app gives it. One that is full keeps its start.
@@ -797,9 +798,10 @@ impl AndroidSession {
         Reader::new(&answer).flag()
     }
 
-    /// Whether an app asked for the keyboard, which takes some hundred milliseconds from there to show a window.
-    fn keyboard_requested(&mut self, call: &Call) -> Outcome<bool> {
-        Ok(self.device.shell("dumpsys input_method | grep -m 1 -o 'mInputShown=true'", call)?.text().contains("mInputShown=true"))
+    /// Asks whether an app asked for the keyboard, which takes some hundred milliseconds from there to show a window. So does the
+    /// answer.
+    fn ask_for_request(&self, call: &Call) -> Outcome<Shell> {
+        self.device.start("dumpsys input_method | grep -m 1 -o 'mInputShown=true'", call)
     }
 
     /// Goes back once, which closes the keyboard and nothing else while it is up. One that is on its way in would come up
@@ -814,26 +816,38 @@ impl AndroidSession {
     }
 
     /// Waits for a keyboard that is on its way in, and answers whether it came. The last action may lead to a field that takes
-    /// the focus by itself, which says nothing of a keyboard until it has it. After that, a field asked for the keyboard.
+    /// the focus by itself, which says nothing of a keyboard until it has it. React Native gives it the focus as it lists it.
+    /// After that, a field asked for the keyboard.
     fn keyboard_comes(&mut self, call: &Call) -> Outcome<bool> {
-        // A field that was typed into asked for its keyboard before, and closing one brings none.
-        let acted = if self.keyboard_settled == Some(self.changed_at) { None } else { Some(self.changed_at) };
+        let was_dismissed = self.dismissed_at == Some(self.changed_at);
+        // An app may have gone on to a field by itself since then.
+        if was_dismissed && (self.changed_at.elapsed() < REACTS || in_focus(&self.read_tree(call)?).next().is_none()) {
+            return Ok(false);
+        }
+        let acted = (!was_dismissed && self.typed_at != Some(self.changed_at)).then_some(self.changed_at);
+        // It is asked while the screen is looked at. Only a field that hides from accessibility needs it where none has the focus.
+        let asked = acted.map(|_| Ok((Instant::now(), self.ask_for_request(call)?))).transpose()?;
         let came = call.until(Duration::MAX, POLL, || {
             if self.keyboard_shown(call)? {
                 return Ok(Some(true));
             }
             let Some(since) = acted.map(|acted| acted.elapsed()).filter(|since| *since < CALLS_KEYBOARD) else { return Ok(Some(false)) };
-            if since < REACTS {
+            if since < REACTED {
                 return Ok(None);
             }
             let tree = self.read_tree(call)?;
-            let waits = may_call_keyboard(since, self.is_quiet(&tree), shows_field(&tree));
-            Ok((!waits).then_some(false))
+            let waiting = in_focus(&tree).any(|node| node.has(bits::EDITABLE));
+            Ok((!may_call_keyboard(since, tree.unseen_ms.is_some(), self.is_quiet(&tree), waiting)).then_some(false))
         })?;
         if came == Some(true) {
             return Ok(true);
         }
-        let requested = self.keyboard_requested(call)?;
+        let mut asked = match asked {
+            // An older answer does not know of a screen that took its time to come in.
+            Some((at, asked)) if at.elapsed() < 2 * REACTS => asked,
+            _ => self.ask_for_request(call)?,
+        };
+        let requested = asked.wait_end(call)?.text().contains("mInputShown=true");
         Ok(requested && call.until(KEYBOARD_OPENS, POLL, || Ok(self.keyboard_shown(call)?.then_some(())))?.is_some())
     }
 
