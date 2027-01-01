@@ -289,6 +289,29 @@ describe('lifecycle', () => {
     await leaving;
   });
 
+  it('keeps an extra context device reserved until its tracked command settles after dispose, and lets the next context wait for it', async () => {
+    const h = harness({ device: ['A', 'B'] });
+    h.fake.list('A', 'B');
+    await openHandle(h, { resource: { binding: { deviceId: 'A', device: 'A' }, session: 'e2e-run-1-0' } });
+    const second = await launchOn(h);
+    const finish = deferred();
+    h.fake.respond('foregroundApp', (_args, _call, device) => (device === 'B' ? finish.promise : undefined));
+    const controller = new AbortController();
+    const pending = surfaceOf(second)!.command('foregroundApp', (driver, call) => driver.foregroundApp(call), { signal: controller.signal, timeoutMs: 5_000 }).catch(() => undefined);
+    await vi.waitFor(() => expect(h.fake.calls.some(({ method, device }) => method === 'foregroundApp' && device === 'B')).toBe(true));
+    controller.abort();
+    await pending;
+    await second.dispose(cleanup());
+    expect(h.fake.reserved).toContain('B');
+    const reopened = h.worker.launch({ signal: new AbortController().signal, overrides: { device: 'B' } });
+    await new Promise(setImmediate);
+    expect(h.fake.reserved).toContain('B');
+    finish.resolve();
+    const third = await reopened;
+    expect(surfaceOf(third)!.boundDevice.deviceId).toBe('B');
+    await third.dispose(cleanup());
+  });
+
   it('refuses an open whose signal already aborted, taking neither the worker\'s device nor another one', async () => {
     const h = harness({ device: ['iPhone 17', 'iPhone 17 Pro'] });
     h.fake.list({ name: 'iPhone 17', id: IPHONE_ID }, 'iPhone 17 Pro');

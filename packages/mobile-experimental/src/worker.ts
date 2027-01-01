@@ -61,10 +61,13 @@ async function startOnFreeDevice(
   const held = await runtime.pool.acquire({ skip, signal, log: notice, primary, device });
   if (held === undefined) return undefined;
   const release = (): void => held.release();
+  const surface = new NativeMobileSurface(runtime.pool.access, runtime.settings, runtime.stateRunner);
   try {
-    return { surface: await startSurface(runtime, projectRoot, { binding: held.binding, session, receiptDir }, signal), release };
+    await surface.start({ app: runtime.app, projectRoot, resource: { binding: held.binding, session, receiptDir }, signal });
+    return { surface, release };
   } catch (cause) {
-    release();
+    await surface.dispose({ signal: AbortSignal.timeout(CLEANUP_MS), timeoutMs: CLEANUP_MS }).catch(() => undefined);
+    surface.whenSettled(release);
     throw cause;
   }
 }
@@ -140,11 +143,12 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
   private release(surface: NativeMobileSurface, close: () => Promise<void>): Promise<void> {
     const driven = devicesOf(surface);
     const work = close();
-    this.releasing.set(work, driven);
+    const done = work.catch(() => undefined).then(() => new Promise<void>((resolve) => surface.whenSettled(resolve)));
+    this.releasing.set(done, driven);
     const settled = (): void => {
-      this.releasing.delete(work);
+      this.releasing.delete(done);
     };
-    work.then(settled, settled);
+    done.then(settled, settled);
     return work;
   }
 
@@ -246,7 +250,7 @@ async function disposeHeld({ surface, release }: HeldSurface, options: EngineDis
   try {
     await surface.dispose(options);
   } finally {
-    release();
+    surface.whenSettled(release);
   }
 }
 
