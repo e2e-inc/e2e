@@ -125,7 +125,9 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
         const editable = ops.checkEditable();
         if (!editable.ok) return editable;
         const text = type === 'number' ? value.trim() : value;
-        Reflect.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(element, element.maxLength >= 0 ? text.slice(0, element.maxLength) : text);
+        const limit = type === 'number' ? -1 : element.maxLength;
+        const splitsPair = (text.charCodeAt(limit - 1) & 0xfc00) === 0xd800 && (text.charCodeAt(limit) & 0xfc00) === 0xdc00;
+        Reflect.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(element, limit >= 0 ? text.slice(0, splitsPair ? limit - 1 : limit) : text);
         fire(element);
         return { ok: true };
       }
