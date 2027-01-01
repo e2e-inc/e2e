@@ -1,4 +1,4 @@
-import { EngineError, SCROLL_STEP, type EngineCall, type LocatorAction, type ScrollEdge, type ViewportSize } from '@e2e-dev/core/engine';
+import { EngineError, SCROLL_STEP, type EngineCall, type LocatorAction, type ScrollDirection, type ScrollEdge, type ViewportSize } from '@e2e-dev/core/engine';
 import { cancelled } from './errors.ts';
 import { picksByPosition, resolveExpression } from './locate.ts';
 import { scrollBoxAt, scrollBoxOf, scrollerBeside, startClear, type ProjectedNode } from './nodes.ts';
@@ -45,6 +45,18 @@ function edgeBounds(entry: NodeBinding, { index, read }: Screen, recheck: boolea
     throw new EngineError('NODE_STALE', 'the screen changed after the transition check; re-resolve', { retryable: true });
   }
   return found.node.rect;
+}
+
+function edgeScroller(index: readonly ProjectedNode[], region: Rect, whole: Drag, edge: ScrollEdge, direction: ScrollDirection): ProjectedNode | undefined {
+  const atStart = scrollBoxAt(index, whole, direction);
+  if (edge === 'left' || edge === 'right') return atStart?.entry;
+  const atStartHasMore = atStart !== undefined && (edge === 'top' ? atStart.hiddenAbove : atStart.hiddenBelow);
+  if (atStartHasMore) return atStart.entry;
+  const atCentre = scrollBoxAt(index, centreOf(region), direction);
+  if (atCentre === undefined || atCentre.height < region.height / 2) return atStart?.entry;
+  const atCentreHasMore = edge === 'top' ? atCentre.hiddenAbove : atCentre.hiddenBelow;
+  const wrapperToScroller = atStart !== undefined && !atStart.entry.raw.scrollable && atCentre.entry.raw.scrollable;
+  return atStart === undefined || atCentreHasMore || wrapperToScroller ? atCentre.entry : atStart.entry;
 }
 
 function clearStarts(drag: Drag, region: Rect, scroller: ProjectedNode | undefined, { index, read: { gestureTop } }: Pick<Screen, 'index' | 'read'>, what: string): Drag[] {
@@ -323,10 +335,13 @@ export class SurfaceScroll {
     const { durationMs, gapMs } = seesFrames ? EDGE_DRAG[platform] : SLOW_EDGE_DRAG;
     const planFor = (screen: Screen) => {
       const nextRegion = scrollRegion(bounds, screen.viewport, screen.read, label);
-      const drag = dragWithin(nextRegion, direction, 0.5);
+      const whole = dragWithin(nextRegion, direction, 0.5);
       const scoped = windowIndex(screen.index, modal?.windowId);
-      const scroller = entry === undefined ? scrollBoxAt(scoped, drag, direction)?.entry : refind(entry, screen.index);
+      const scroller = entry === undefined ? edgeScroller(scoped, nextRegion, whole, edge, direction) : refind(entry, screen.index);
       const shownPart = scroller?.node.rect === undefined ? nextRegion : above(clipTo(scroller.node.rect, screen.viewport), screen.read.keyboardTop);
+      const drag = entry === undefined && !contains(shownPart, whole) && shownPart.width >= 1 && shownPart.height >= 1
+        ? dragWithin(shownPart, direction, 0.5)
+        : whole;
       const [clear = drag] = clearStarts(drag, shownPart, scroller, { index: scoped, read: screen.read }, label);
       const { x, y, dx, dy } = clear;
       return { region: nextRegion, swipe: { from: { x, y }, to: { x: x + dx, y: y + dy }, durationMs }, dx, dy };
