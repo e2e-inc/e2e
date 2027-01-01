@@ -453,9 +453,7 @@ describe('iOS simulator state capture and restore', () => {
     const failing = validatePlistMap(plists, 'test plist', failRunner, opts).catch((cause: unknown) => {
       rejected = cause;
     });
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(started).toBe(4);
     expect(finished).toBe(1);
     expect(rejected).toBeUndefined();
