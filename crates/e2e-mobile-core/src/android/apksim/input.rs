@@ -541,7 +541,7 @@ impl ApksimSession {
         }) {
             Ok(Some(kept)) => kept,
             Ok(None) => return Ok(()),
-            Err(failure) if failure.code == DriverErrorCode::Timeout => return Ok(()),
+            Err(failure) if failure.code == DriverErrorCode::Timeout => return call.check(),
             Err(failure) => return Err(failure),
         };
         if !kept.is_ascii() || kept.len() >= text.len() || !text.as_bytes()[..kept.len()].eq_ignore_ascii_case(kept.as_bytes()) {
@@ -571,7 +571,7 @@ impl ApksimSession {
             }) {
                 Ok(Some(found)) => found,
                 Ok(None) => return Ok(()),
-                Err(failure) if failure.code == DriverErrorCode::Timeout => return Ok(()),
+                Err(failure) if failure.code == DriverErrorCode::Timeout => return call.check(),
                 Err(failure) => return Err(failure),
             };
             let (ime, now, node_password) = next;
