@@ -38,8 +38,11 @@ export function placeMasks(): void {
   const adopted: (Document | ShadowRoot)[] = [];
   const visit = (root: Document | ShadowRoot): void => {
     adopted.push(root);
-    for (const element of root.querySelectorAll('*')) {
-      const shadow = shadowOf(element);
+    const elements = 'getElementsByTagName' in root && typeof root.getElementsByTagName === 'function'
+      ? root.getElementsByTagName('*')
+      : root.querySelectorAll('*');
+    for (let i = 0; i < elements.length; i += 1) {
+      const shadow = shadowOf(elements[i]!);
       if (shadow !== null) visit(shadow);
     }
   };
@@ -76,11 +79,12 @@ export function placeMasks(): void {
     for (const root of adopted) root.adoptedStyleSheets = [...root.adoptedStyleSheets, caret];
     for (const root of adopted) {
       for (const element of root.querySelectorAll('[style]')) {
+        const text = rawGetAttribute.call(element, 'style');
+        if (text === null || (!text.toLowerCase().includes('caret-color') && !text.includes('\\'))) continue;
         const style = styleOf(element);
         if (style === undefined) continue;
         const value = style.getPropertyValue('caret-color');
         if (style.getPropertyPriority('caret-color') !== 'important' || value === 'transparent') continue;
-        const text = rawGetAttribute.call(element, 'style') ?? '';
         style.setProperty('caret-color', 'transparent', 'important');
         inline.push({ element, style, value, text, written: rawGetAttribute.call(element, 'style') });
       }
