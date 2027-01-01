@@ -169,7 +169,8 @@ impl ApksimSession {
     fn install_server(&self, cli: &Cli, package: &str, call: &Call) -> Outcome<()> {
         let unwritten =
             |error: &dyn std::fmt::Display| DriverFailure::engine(format!("{}: could not write the APK of the automation server: {error}", call.label()));
-        let apk = hosting::apk(package).ok_or_else(|| unwritten(&"its manifest is none this driver knows"))?;
+        let has_code = self.instance.require_app(package, call).ok().is_some_and(|directory| hosting::target_has_code(&directory));
+        let apk = hosting::apk(package, has_code).ok_or_else(|| unwritten(&"its manifest is none this driver knows"))?;
         let path = self.instance.directory.join("e2e-server.apk");
         std::fs::write(&path, apk).map_err(|error| unwritten(&error))?;
         let installed = cli.install(&path.to_string_lossy(), &self.instance, call);
