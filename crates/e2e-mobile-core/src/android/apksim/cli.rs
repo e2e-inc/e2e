@@ -329,6 +329,7 @@ impl Cli {
     pub fn list(&self, instance: &Instance, call: &Call) -> Outcome<Vec<App>> {
         call.check()?;
         if let Some(apps) = read_packages(instance) {
+            call.check()?;
             return Ok(apps);
         }
         let said = self.finish(self.spawn(&["list", "--json"], instance, call)?, call)?;
