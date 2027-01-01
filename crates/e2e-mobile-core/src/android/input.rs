@@ -391,15 +391,20 @@ pub(super) trait Screen {
             DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: no alert is up", call.label()))
                 .with_hint("a dialog an app draws itself is not an alert: tap its button")
         })?;
-        let at = self.aim_at(&button, 1, call)?.0;
-        let tree = self.read_tree(call)?;
-        let nodes = shown_nodes(&tree, &self.geometry());
-        let now = button.find(&nodes, None).and_then(|button| prompt_around(&tree, button.index));
-        if now.is_none() || now != prompt {
-            return Err(DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: the alert changed before it was answered", call.label()))
-                .with_hint("check what the alert on the screen asks, then answer it"));
+        loop {
+            let at = self.aim_at(&button, 1, call)?.0;
+            let now = self.place_of(&button, call)?;
+            let around = now.listed.and_then(|listed| prompt_around(&now.tree, listed));
+            if around.is_none() || around != prompt {
+                return Err(DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: the alert changed before it was answered", call.label()))
+                    .with_hint("check what the alert on the screen asks, then answer it"));
+            }
+            // The button may have moved or been covered since it was aimed at, and is then aimed at anew.
+            let is_on_it = now.seen.is_some_and(|seen| seen.reach == Reach::Open && seen.rect.contains(self.geometry().units(at)));
+            if is_on_it && !now.is_covered_at(at) {
+                return Ok(at);
+            }
         }
-        Ok(at)
     }
 }
 
@@ -438,6 +443,7 @@ fn focused_target(target: &NodeTarget, nodes: &[RawNode], app: Option<&str>) -> 
 }
 
 /// The field that has the focus, unless it hides its text.
+#[cfg(unix)]
 pub(super) fn focused_field(tree: &Tree) -> Option<&Node> {
     let mut nodes = tree.windows.iter().flat_map(|window| &window.nodes);
     nodes.find(|node| node.has(bits::FOCUSED) && node.has(bits::EDITABLE) && !node.has(bits::PASSWORD))
@@ -562,6 +568,8 @@ impl AndroidSession {
         let at = self.aim_for(params.point, params.target.as_ref(), params.count, call)?;
         let needs = Duration::from_millis(u64::from(params.count) * u64::from(DOUBLE_TAP_MS + TAP_TAKES_MS));
         let left = call.remaining();
+        // A call that is over by now has no time for any count.
+        call.check()?;
         if needs > left {
             let short =
                 format!("{}: {} taps can take {} ms, and {} ms of the timeout are left", call.label(), params.count, needs.as_millis(), left.as_millis());

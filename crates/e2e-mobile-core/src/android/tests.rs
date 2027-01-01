@@ -162,8 +162,17 @@ fn window_of(density: i32, elements: &[(u32, &str, &str, [i32; 4])]) -> Vec<u8> 
     window_under(None, density, elements)
 }
 
+/// The same with the resource id of each element.
+fn window_with_ids(elements: &[(u32, &str, &str, [i32; 4])], ids: &[&str]) -> Vec<u8> {
+    window_drawn(None, 420, elements, ids)
+}
+
 /// The same with a keyboard over it, which takes the touches in its box.
 fn window_under(keyboard: Option<[i32; 4]>, density: i32, elements: &[(u32, &str, &str, [i32; 4])]) -> Vec<u8> {
+    window_drawn(keyboard, density, elements, &[])
+}
+
+fn window_drawn(keyboard: Option<[i32; 4]>, density: i32, elements: &[(u32, &str, &str, [i32; 4])], ids: &[&str]) -> Vec<u8> {
     use protocol::bits;
     let ints = |wire: Wire, values: [i32; 4]| values.into_iter().fold(wire, Wire::int);
     let null = 0xffff;
@@ -174,7 +183,11 @@ fn window_under(keyboard: Option<[i32; 4]>, density: i32, elements: &[(u32, &str
     wire = node(wire, 0, 0, whole).text("android.view.View").text("dev.app").short(null).short(null).short(null).short(null).short(elements.len() as u16);
     for (view, (bits, class, text, bounds)) in (1..).zip(elements) {
         wire = node(wire, *bits, view, *bounds).text(class).text("dev.app");
-        wire = wire.short(null).text(text).short(null).short(null).short(0);
+        wire = match ids.get(usize::from(view) - 1) {
+            Some(id) => wire.text(id),
+            None => wire.short(null),
+        };
+        wire = wire.text(text).short(null).short(null).short(0);
     }
     if let Some(keys) = keyboard {
         wire = ints(ints(wire.int(2).byte(2).byte(0).int(2), whole), keys).text("Keys").byte(0);
@@ -1038,6 +1051,53 @@ fn an_answer_to_a_prompt_never_goes_to_the_one_that_took_its_place() {
     }
 }
 
+/// The last read before the tap tells whether the button still takes it where it was aimed at.
+#[test]
+fn an_answer_goes_to_where_the_button_of_the_alert_is_right_before_the_tap() {
+    use protocol::bits::CLICKABLE;
+    const BUTTON: &str = "android.widget.Button";
+    let button = |top: i32| ("OK", [100, top, 980, top + 100]);
+    let over = ("Saving", [0, 0, 1080, 2400]);
+    let alert = |shown: &[(&str, [i32; 4])]| {
+        let elements: Vec<_> = shown.iter().map(|(text, bounds)| (CLICKABLE, BUTTON, *text, *bounds)).collect();
+        window_with_ids(&elements, &["android:id/button1", "dev.app:id/saving"])
+    };
+    let (still, moved, covered) = (alert(&[button(1200)]), alert(&[button(1500)]), alert(&[button(1200), over]));
+    // What the third read shows, what every later one does, and where the tap goes.
+    let cases = [
+        (still.clone(), still.clone(), Ok(1250.0)),
+        (moved.clone(), moved, Ok(1550.0)),
+        (covered.clone(), still.clone(), Ok(1250.0)),
+        (covered.clone(), covered, Err((DriverErrorCode::ElementNotActionable, false))),
+    ];
+    for (third, later, expected) in cases {
+        let (looks, taps) = (AtomicUsize::new(0), Arc::new(Mutex::new(Vec::new())));
+        let (tapped, first) = (taps.clone(), still.clone());
+        let (_adb, mut session) = phone(
+            |_, _| false,
+            move |operation, arguments| match operation {
+                _ if operation == Operation::Tree as u8 => match looks.fetch_add(1, Ordering::SeqCst) {
+                    0 | 1 => first.clone(),
+                    2 => third.clone(),
+                    _ => later.clone(),
+                },
+                _ if operation == Operation::Settle as u8 => Wire::default().byte(1).int(1).0,
+                _ => {
+                    if operation == Operation::Touch as u8 {
+                        tapped.lock().unwrap().push(f32::from_be_bytes(arguments[4..8].try_into().unwrap()));
+                    }
+                    Vec::new()
+                }
+            },
+        );
+        // The screen has been still for long, so the second read is enough to aim.
+        session.changed_at = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+        let outcome = session.alert(AlertAction::Accept, &call(if expected.is_ok() { 5000 } else { 1000 }));
+        assert_eq!(outcome.map_err(|failure| (failure.code, failure.delivered)), expected.map(drop));
+        assert_eq!(*taps.lock().unwrap(), expected.into_iter().collect::<Vec<f32>>());
+    }
+}
+
 /// The device taps on by itself, so taps that cannot all land in time would land under whatever the test does next.
 #[test]
 fn taps_that_do_not_fit_in_the_time_of_their_call_are_refused_before_the_first() {
@@ -1056,6 +1116,8 @@ fn taps_that_do_not_fit_in_the_time_of_their_call_are_refused_before_the_first()
     let failure = session.multi_tap(&taps(200), &call(10_000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
     assert!(failure.hint.is_some_and(|hint| hint.contains("timeout")));
+    let late = session.multi_tap(&taps(2), &call(0)).unwrap_err();
+    assert_eq!((late.code, late.delivered), (DriverErrorCode::Timeout, false), "no count fits once the time is over");
     assert!(touches.lock().unwrap().is_empty());
 
     session.multi_tap(&taps(10), &call(10_000)).unwrap();

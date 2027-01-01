@@ -60,14 +60,16 @@ final class Input {
     this.nodes = nodes;
   }
 
-  /** No tap after the first goes out once `limit` milliseconds are over or the driver gave up: another screen may be up by then. */
+  /**
+   * No tap goes out once the driver gave up, which it may have before the first, and none after the first once `limit`
+   * milliseconds are over: another screen may be up by then.
+   */
   void touch(float x, float y, int count, int interval, int hold, int limit) throws Exception {
     long deadline = SystemClock.uptimeMillis() + limit;
     for (int i = 0; i < count; i++) {
-      if (i > 0) {
-        SystemClock.sleep(interval);
-        if (SystemClock.uptimeMillis() >= deadline || driver.available() > 0) throw new Refusal(Refusal.FAILED, "stopped after " + i + " of " + count + " taps");
-      }
+      if (i > 0) SystemClock.sleep(interval);
+      boolean isLate = i > 0 && SystemClock.uptimeMillis() >= deadline;
+      if (isLate || driver.available() > 0) throw new Refusal(Refusal.FAILED, "stopped after " + i + " of " + count + " taps");
       long down = SystemClock.uptimeMillis();
       try {
         finger(down, MotionEvent.ACTION_DOWN, x, y);
