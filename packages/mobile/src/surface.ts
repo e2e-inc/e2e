@@ -380,7 +380,6 @@ interface OpenHandle {
   readonly launched: Map<string, string>;
   pinnedId: string | undefined;
   session: { readonly id: string | undefined } | undefined;
-  appClosed: boolean;
   closingApp: boolean;
 }
 
@@ -690,7 +689,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     try {
       await this.ensureDeviceSession(active);
       if (handle !== undefined && this.handle !== handle) throw invalidState('the handle has closed');
-      if (this.handle?.appClosed === true || this.handle?.closingApp === true) throw missingSession;
+      if (this.handle?.closingApp === true) throw missingSession;
       return await raceAbort(() => this.track(run(client)), active, label);
     } catch (cause) {
       throw translateError(cause, label, this.where);
@@ -701,7 +700,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (signal.aborted || !isNoSession(cause)) return false;
     if (handle !== undefined && this.handle !== handle) return false;
     if (handle?.session !== undefined) return false;
-    return handle?.appClosed !== true && handle?.closingApp !== true;
+    return handle?.closingApp !== true;
   }
 
   private async ensureDeviceSession(signal: AbortSignal): Promise<void> {
@@ -909,7 +908,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       launched: new Map(),
       pinnedId: undefined,
       session: undefined,
-      appClosed: false,
       closingApp: false,
     };
     this.generation = new Map();
@@ -1404,7 +1402,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const { launched } = handle;
     const id = bundle ?? (target === undefined ? undefined : launched.get(target) ?? target);
     handle.session = { id };
-    handle.appClosed = false;
     this.deviceOnlySession = false;
     if (id === undefined || target === undefined) return;
     if (target === this.pinnedApp) handle.pinnedId = id;
@@ -1439,20 +1436,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         }
         const app = this.pinnedApp;
         if (app === undefined || !this.handle?.launched.has(app)) {
-          if (this.handle?.session === undefined && !this.deviceOnlySession) {
-            if (this.handle !== undefined) this.handle.appClosed = true;
-            return;
-          }
+          if (this.handle?.session === undefined && !this.deviceOnlySession) return;
           await this.appCommand('app.close', (client) => client.sessions.close(), signal);
           this.forgetRemovedApp(undefined, undefined, true);
           this.deviceOnlySession = false;
-          if (this.handle !== undefined) this.handle.appClosed = true;
           return;
         }
         await this.appCommand('app.close', (client) => client.apps.close({ ...this.selection(), app }), signal);
         this.forgetRemovedApp(app, app, true);
         this.deviceOnlySession = false;
-        if (this.handle !== undefined) this.handle.appClosed = true;
       } finally {
         if (handle !== undefined) handle.closingApp = false;
       }
