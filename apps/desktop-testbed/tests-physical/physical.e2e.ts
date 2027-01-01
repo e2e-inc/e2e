@@ -70,4 +70,14 @@ test.describe('physical input', () => {
     await expect(controls.getByTestId('timeline-committed')).toHaveText('Committed 75%');
     await expect(controls.getByTestId('timeline-preview')).toHaveText('Idle');
   });
+
+  test('drags controls with dragTo across both ref-less and ref-backed targets', async ({ controls }) => {
+    await controls.getByTestId('timeline').dragTo(controls.getByTestId('hover'));
+    await expect(controls.getByTestId('timeline-committed')).toHaveText('Committed 0%');
+    await expect(controls.getByTestId('timeline-preview')).toHaveText('Idle');
+
+    await controls.getByRole('slider', 'Volume').dragTo(controls.getByRole('button', 'Options'));
+    await expect(controls.getByTestId('controls-status')).toContainText('Volume ');
+    await expect(controls.getByRole('slider', 'Volume')).not.toHaveValue('50');
+  });
 });
