@@ -104,7 +104,7 @@ impl AndroidSession {
     fn put_setting(&mut self, namespace: &str, name: &str, value: Option<&str>, call: &Call) -> Outcome<()> {
         match value {
             Some(value) => self.silent(&["settings", "put", namespace, name, value], call),
-            None => self.device.cmd(&["settings", "delete", namespace, name], call).map(drop),
+            None => self.silent(&["settings", "delete", namespace, name], call),
         }
     }
 
@@ -993,7 +993,7 @@ fn mock_location_mode(answer: &str) -> String {
 /// Reports a phone's place once a second, as its GPS does. An app that asks where it is waits for a report newer than its
 /// question.
 struct Reporter {
-    pid: String,
+    pid: u32,
     /// In the command line of its process and of no other, on this machine or another.
     marker: String,
     /// The loop ends when this closes, however this process ends.
@@ -1006,7 +1006,14 @@ impl Reporter {
             format!("for provider in {}; do cmd location providers set-test-provider-location $provider --location {place}; done", PROVIDERS.join(" "));
         let marker = unique_name("e2e-location-");
         let mut reporter = device.start(&format!(": {marker}; echo e2e-pid=$$; while echo; do {report}; sleep 1; done"), call)?;
-        Ok(Self { pid: reporter.line_after("e2e-pid=", call)?, marker, _reporter: reporter })
+        let raw = reporter.line_after("e2e-pid=", call)?;
+        let pid = raw
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&pid| pid > 0)
+            .ok_or_else(|| DriverFailure::engine(format!("{}: Android gave no valid location reporter PID: {raw}", call.label())))?;
+        Ok(Self { pid, marker, _reporter: reporter })
     }
 
     /// The process id may be another's by now, as after a reboot.
