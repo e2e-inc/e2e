@@ -12,15 +12,26 @@ use std::time::Duration;
 
 const POLL: Duration = Duration::from_millis(8);
 
-/// The options of `am start` that the CLI takes too, each with a name and a value after it.
-const EXTRAS: [&str; 5] = ["-e", "--es", "--ez", "--ei", "--ef"];
+/// The three-word extra options of `am start` that apksim takes, each followed by a name and a value.
+const EXTRAS: [&str; 19] = [
+    "-e", "--es", "--ez", "--ei", "--el", "--ef", "--ed", "--esa", "--eia", "--ela", "--efa", "--eda", "--esal", "--eial", "--elal", "--efal", "--edal",
+    "--eu", "--ecn",
+];
 
 fn check_extras(arguments: &[String], call: &Call) -> Outcome<()> {
-    if arguments.chunks(3).all(|extra| extra.len() == 3 && EXTRAS.contains(&extra[0].as_str())) {
-        return Ok(());
+    let mut rest = arguments;
+    while let Some(flag) = rest.first().map(String::as_str) {
+        if flag == "--esn" && rest.len() >= 2 {
+            rest = &rest[2..];
+        } else if EXTRAS.contains(&flag) && rest.len() >= 3 {
+            rest = &rest[3..];
+        } else {
+            return Err(DriverFailure::unsupported(format!("{}: apksim takes no launch arguments but extras", call.label())).with_hint(
+                "pass an object of extras, or write each as an `am start` extra flag such as `--es`, `--ez`, `--ei`, `--el`, `--ef`, `--ed`, or `--esa`",
+            ));
+        }
     }
-    Err(DriverFailure::unsupported(format!("{}: apksim takes no launch arguments but extras", call.label()))
-        .with_hint("write each as `--es`, `--ez`, `--ei`, or `--ef`, then its name, then its value"))
+    Ok(())
 }
 
 /// The app whose activity is in front, from `dumpsys activity activities`.
@@ -379,8 +390,32 @@ mod tests {
     fn a_launch_takes_whole_extras_and_nothing_else() {
         let call = Call::new("openApp", Duration::from_secs(5), crate::call::CancelToken::default());
         let check = |words: &[&str]| check_extras(&words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>(), &call).map_err(|failure| failure.code);
-        assert_eq!(check(&["--es", "mode", "--fresh", "--ez", "on", "true"]), Ok(()));
-        for words in [&["--fresh"][..], &["--es", "mode"], &["--es", "mode", "a", "--instance", "other", "b"]] {
+        assert_eq!(
+            check(&[
+                "--es",
+                "mode",
+                "--fresh",
+                "--ez",
+                "on",
+                "true",
+                "--el",
+                "userId",
+                "5000000000",
+                "--esa",
+                "flags",
+                "a,b",
+                "--esal",
+                "tags",
+                "x,y",
+                "--ed",
+                "rate",
+                "1.5",
+                "--esn",
+                "empty",
+            ]),
+            Ok(())
+        );
+        for words in [&["--fresh"][..], &["--es", "mode"], &["--esn"], &["--es", "mode", "a", "--instance", "other", "b"]] {
             assert_eq!(check(words), Err(DriverErrorCode::UnsupportedCapability), "{words:?}");
         }
     }
