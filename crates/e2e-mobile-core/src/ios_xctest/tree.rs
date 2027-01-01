@@ -4,8 +4,8 @@
 //! what React Native means by a value are worked out here.
 
 use crate::ios_tree::{
-    self, AROUND_POPOVER, Asked, BANNER, ElementType, Found, PRESENTATION, PRESENTED, Spoken, clear_part, is_controller, name_held_alone, spoken, subtree_ends,
-    toggled,
+    self, AROUND_POPOVER, Asked, BANNER, ElementType, Found, NAVIGATION, PRESENTATION, PRESENTED, Spoken, clear_part, is_controller, name_held_alone, spoken,
+    subtree_ends, toggled,
 };
 use crate::settle::in_place;
 use crate::types::{CoordinateUnit, KeyboardInfo, Orientation, Outcome, Point, RawNode, RawSnapshot, Rect, ViewportSize};
@@ -133,34 +133,49 @@ fn leave_controllers(rows: &mut [Row]) {
 }
 
 /// The first presentation of each window of an app, by the address of the window. A modal screen, as a sheet is, hides it
-/// from a read, which then says nothing of a screen behind the one it lists.
+/// from a read, which then says nothing of a screen behind the one it lists. The app that was read last comes last.
 #[derive(Default)]
-pub struct Firsts(HashMap<String, HashMap<String, String>>);
+pub struct Firsts(Vec<(String, HashMap<String, String>)>);
+
+/// Of how many apps the first presentations are known: the one in front, those it opened or came from, and SpringBoard.
+const KNOWN_APPS: usize = 4;
 
 impl Firsts {
     /// Lists the first presentation of a window again, with nothing in it, where a modal screen hides it. That there is one
     /// more tells a screen that is presented from the first one.
     pub fn stand_in(&mut self, capture: &mut Capture) {
-        let known = self.0.remove(&capture.app).unwrap_or_default();
-        let mut firsts = HashMap::new();
+        let is_window = |row: &Row| ElementType::from_raw(row.kind) == ElementType::Window;
+        let known = self.0.iter().position(|(app, _)| *app == capture.app);
+        let mut firsts = known.map(|at| self.0.remove(at).1).unwrap_or_default();
+        firsts.retain(|window, _| capture.nodes.iter().any(|row| is_window(row) && row.address.as_ref() == Some(window)));
         let mut hidden = Vec::new();
         for (at, rows) in capture.nodes.windows(3).enumerate() {
             let [window, held, inner] = rows else { continue };
             let is_held = held.class.as_deref() == Some(PRESENTATION) && held.depth == window.depth + 1 && inner.depth == held.depth + 1;
             let (Some(place), Some(address)) = (&window.address, &held.address) else { continue };
-            if !is_held || ElementType::from_raw(window.kind) != ElementType::Window {
+            let first = firsts.get(place);
+            if !is_held || !is_window(window) || first == Some(address) {
                 continue;
             }
-            // The first presentation of a window dims nothing.
-            if inner.class.as_deref() == Some(PRESENTED) {
-                firsts.insert(place.clone(), address.clone());
-                continue;
+            match inner.class.as_deref() {
+                // A popover leaves out what it covers, so what is listed first may not be what the presentation holds first.
+                _ if capture.behind_popover.contains(&(at + 1)) => {
+                    if first.is_none() {
+                        continue;
+                    }
+                }
+                // The first presentation of a window dims nothing.
+                Some(PRESENTED) => {
+                    firsts.insert(place.clone(), address.clone());
+                    continue;
+                }
+                None | Some(NAVIGATION) => continue,
+                Some(_) => {}
             }
             // An app can come up with a modal screen. What that one hides has no address yet, so its window gives it one.
-            let first = known.get(place).unwrap_or(place).clone();
+            let first = firsts.entry(place.clone()).or_insert_with(|| place.clone()).clone();
             let class = held.class.clone();
-            hidden.push((at + 1, Row { depth: held.depth, kind: held.kind, rect: held.rect, class, address: Some(first.clone()), ..Row::default() }));
-            firsts.insert(place.clone(), first);
+            hidden.push((at + 1, Row { depth: held.depth, kind: held.kind, rect: held.rect, class, address: Some(first), ..Row::default() }));
         }
         for (at, first) in hidden.into_iter().rev() {
             capture.nodes.insert(at, first);
@@ -169,7 +184,8 @@ impl Firsts {
             }
         }
         if !firsts.is_empty() {
-            self.0.insert(capture.app.clone(), firsts);
+            self.0.push((capture.app.clone(), firsts));
+            self.0.drain(..self.0.len().saturating_sub(KNOWN_APPS));
         }
     }
 }
@@ -1091,6 +1107,10 @@ mod tests {
         serde_json::from_value::<Capture>(capture).unwrap().into_snapshot(1.0)
     }
 
+    fn capture(app: &str, nodes: &[Value]) -> Capture {
+        serde_json::from_value(json!({ "app": app, "orientation": 1, "scale": 3.0, "screen": [400.0, 800.0], "truncated": false, "nodes": nodes })).unwrap()
+    }
+
     /// The labels of what a tap reaches.
     fn hittable(snapshot: &RawSnapshot) -> Vec<&str> {
         snapshot.nodes.iter().filter(|node| node.hittable).filter_map(|node| node.label.as_deref()).collect()
@@ -1130,8 +1150,14 @@ mod tests {
         let first = || vec![full(5, "UIView", "6.17"), json!([6, 9, 0, 0, 100, 400, 40, "next", "Continue", "", "", "UIButton", "7.18"])];
         let second = || vec![full(5, "UIView", "8.40")];
         let sheet = || vec![full(2, "UITransitionView", "9.50"), full(3, "UIDimmingView", "10.51")];
-        let read = |parts: Vec<Value>| snapshot(1, [vec![app.clone()], around.to_vec(), parts].concat().into());
-        let screens = |parts: Vec<Value>| read(parts).nodes.into_iter().filter_map(|node| node.window_id).collect::<Vec<_>>();
+        let mut firsts = Firsts::default();
+        let mut read = |parts: Vec<Value>| {
+            let nodes = [vec![app.clone()], around.to_vec(), parts].concat();
+            let mut capture = capture("com.example.shop", &nodes);
+            firsts.stand_in(&mut capture);
+            capture.into_snapshot(1.0)
+        };
+        let mut screens = |parts: Vec<Value>| read(parts).nodes.into_iter().filter_map(|node| node.window_id).collect::<Vec<_>>();
         assert_eq!(screens(first()), ["3.4", "6.17"]);
         assert_eq!(screens([first(), second()].concat()), ["3.4", "6.17", "8.40"]);
         assert_eq!(screens(second()), ["3.4", "8.40"]);
@@ -1165,10 +1191,7 @@ mod tests {
         };
         let read = |firsts: &mut Firsts, app: &str, rows: &[Value]| -> Vec<String> {
             let top = [json!([0, 2, 0, 0, 0, 400, 800, "", "Shop"]), json!([1, 4, 0, 0, 0, 400, 800, "", "", "", "", "UIWindow", "window"])];
-            let nodes = [&top, rows].concat();
-            let mut capture: Capture =
-                serde_json::from_value(json!({ "app": app, "orientation": 1, "scale": 3.0, "screen": [400.0, 800.0], "truncated": false, "nodes": nodes }))
-                    .unwrap();
+            let mut capture = capture(app, &[&top, rows].concat());
             firsts.stand_in(&mut capture);
             let nodes = capture.into_snapshot(1.0).nodes;
             assert!(nodes.iter().enumerate().all(|(at, node)| node.index == at as u32));
@@ -1183,11 +1206,23 @@ mod tests {
             // The app shows its home screen in place of the login screen.
             (held("home", "UIDropShadowView"), vec!["home"]),
             (held("page", "UIDimmingView"), vec!["home", "page"]),
+            // What is in the first presentation, or in one that has no name for it, says nothing of a modal screen.
+            (held("home", "UINavigationTransitionView"), vec!["home"]),
+            (held("home", ""), vec!["home"]),
+            (held("home", "UIView"), vec!["home"]),
+            (held("unnamed", ""), vec!["unnamed"]),
+            (vec![], vec![]),
+            (held("page", "UIDimmingView"), vec!["home", "page"]),
         ] {
             assert_eq!(read(&mut firsts, "com.example.shop", &listed), shown);
         }
         assert_eq!(read(&mut firsts, "com.example.other", &held("page", "UIDimmingView")), ["window", "page"], "an app that came up with a modal screen");
         assert_eq!(read(&mut firsts, "com.example.shop", &held("page", "UIDimmingView")), ["home", "page"]);
+        for app in 0..20 {
+            read(&mut firsts, &format!("com.example.{app}"), &held("root", "UIDropShadowView"));
+        }
+        assert_eq!(read(&mut firsts, "com.example.19", &held("page", "UIDimmingView")), ["root", "page"]);
+        assert_eq!(read(&mut firsts, "com.example.shop", &held("page", "UIDimmingView")), ["window", "page"], "an app from long ago is forgotten");
     }
 
     /// A system alert is drawn by SpringBoard, and the app under it is on the same screen as before.
@@ -1327,14 +1362,27 @@ mod tests {
         let sheet = [
             json!([2, 1, 0, 0, 0, 400, 800, "", "", "", "", "UITransitionView", "sheet"]),
             json!([3, 1, 0, 0, 0, 400, 800, "", "", "", "", "UIDimmingView"]),
-            json!([3, 9, 0, 20, 700, 300, 40, "", "Save"]),
+            json!([3, 1, 0, 0, 60, 400, 740, "", "", "", "", "UIDropShadowView"]),
+            json!([4, 9, 0, 20, 700, 300, 40, "", "Save"]),
         ];
-        let mut over_sheet = capture(&[&popover]).with_screen_behind_popover(capture(&[&screen, &sheet, &popover]));
-        over_sheet.nodes[1].address = Some("window".into());
-        Firsts::default().stand_in(&mut over_sheet);
-        let read = over_sheet.into_snapshot(1.0);
-        assert_eq!(read.nodes.iter().filter_map(|node| node.window_id.as_deref()).collect::<Vec<_>>(), ["window", "sheet"]);
+        let first = [
+            json!([2, 1, 0, 0, 0, 400, 800, "", "", "", "", "UITransitionView", "root"]),
+            json!([3, 1, 0, 0, 0, 400, 800, "", "", "", "", "UIDropShadowView"]),
+        ];
+        let picked = || capture(&[&popover]).with_screen_behind_popover(capture(&[&screen, &sheet, &popover]));
+        let shown = |firsts: &mut Firsts, mut read: Capture| {
+            read.nodes[1].address = Some("window".into());
+            firsts.stand_in(&mut read);
+            let read = read.into_snapshot(1.0);
+            (read.nodes.iter().filter_map(|node| node.window_id.clone()).collect::<Vec<_>>(), read)
+        };
+        let mut firsts = Firsts::default();
+        assert_eq!(shown(&mut firsts, capture(&[&first])).0, ["root"]);
+        let (screens, read) = shown(&mut firsts, picked());
+        assert_eq!(screens, ["root", "sheet"]);
         assert_eq!(hittable(&read), ["Shop", "15", "dismiss popup"]);
+        assert_eq!(shown(&mut firsts, capture(&[&sheet])).0, ["root", "sheet"], "the picker left");
+        assert_eq!(shown(&mut Firsts::default(), picked()).0, ["sheet"], "the picker covers what would say that this is a sheet");
         // A sheet has no button around it, and is all there is to read.
         let sheet = [json!([2, 1, 0, 0, 0, 400, 800]), json!([3, 1, 0, -400, -800, 1200, 2400, "PopoverDismissRegion"]), json!([3, 1, 0, 0, 400, 400, 400])];
         assert!(!capture(&[&sheet]).has_popover_alone());

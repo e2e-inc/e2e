@@ -1872,6 +1872,39 @@ fn an_app_that_was_ended_is_not_brought_back_by_a_runner_that_starts_again() {
 }
 
 #[test]
+fn the_look_at_an_app_that_comes_back_leaves_what_its_modal_screen_hides_known() {
+    const APP: &str = "com.example.shop";
+    let held = |address: &str, class: &str| {
+        let view = |depth: u32, class: &str, address: &str| json!([depth, 1, 0, 0, 0, 400, 800, "", "", "", "", class, address]);
+        let window = json!([1, 4, 0, 0, 0, 400, 800, "", "", "", "", "UIWindow", "window"]);
+        vec![json!([0, 2, 0, 0, 0, 400, 800, "", "Shop"]), window, view(2, "UITransitionView", address), view(3, class, "inner")]
+    };
+    let (root, page) = (held("root", "UIDropShadowView"), held("page", "UIDimmingView"));
+    let mut opened = false;
+    let runner = Runner::start(move |request, _| match request["op"].as_str() {
+        Some("snapshot") => {
+            let shallow = request["levels"] == 2;
+            opened |= shallow;
+            let rows = if opened { &page } else { &root };
+            let mut shown = screen(request["app"].as_str().unwrap_or(APP), vec![]);
+            shown["nodes"] = if shallow { json!(rows[..1]) } else { json!(rows) };
+            Answer::Json(shown)
+        }
+        Some("foreground_app") => Answer::Json(json!({ "bundleId": APP, "pid": 42 })),
+        _ => Answer::Json(Value::Null),
+    });
+    let mut session = runner.session();
+    let screens = |session: &mut Session| -> Vec<String> {
+        let read = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        read.nodes.into_iter().filter_map(|node| node.window_id).collect()
+    };
+    assert_eq!(screens(&mut session), ["root"]);
+    let open = AppOpenParams { bundle_id: Some(APP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
+    session.open_app(&open, &call(5000)).unwrap();
+    assert_eq!(screens(&mut session), ["root", "page"]);
+}
+
+#[test]
 fn a_link_that_an_app_was_started_with_is_not_opened_again_in_it() {
     const APP: &str = "com.example.shop";
     let opened = |starts_with_link: bool, relaunch: bool| {

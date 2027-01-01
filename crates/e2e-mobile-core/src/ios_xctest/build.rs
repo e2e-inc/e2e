@@ -26,11 +26,12 @@ macro_rules! sources {
     };
 }
 
-const SOURCES: [(&str, &[u8]); 10] = sources![
+const SOURCES: [(&str, &[u8]); 11] = sources![
     "E2EMobileRunner.xcodeproj/project.pbxproj",
     "E2EMobileRunner.xcodeproj/xcshareddata/xcschemes/E2EMobileRunner.xcscheme",
     "Host/HostApp.swift",
     "Runner/Device.swift",
+    "Runner/Identity.h",
     "Runner/Pending.h",
     "Runner/Private.h",
     "Runner/Private.m",
@@ -356,19 +357,29 @@ mod tests {
         std::fs::remove_dir_all(&cache).unwrap();
     }
 
-    #[test]
-    fn an_event_that_raises_or_never_ends_holds_up_no_later_one() {
+    /// Runs a program that has a part of the runner in it which needs no XCTest.
+    fn run_on_this_mac(source: &str) {
         let own = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let program = std::env::temp_dir().join(format!("e2e-pending-{}", std::process::id()));
+        let program = std::env::temp_dir().join(format!("e2e-{source}-{}", std::process::id()));
         let mut clang = Command::new("/usr/bin/clang");
         clang
             .args(["-fobjc-arc", "-fblocks", "-Wall", "-Werror", "-Wno-unused-parameter", "-framework", "Foundation", "-I"])
             .arg(own.join("ios-runner/Runner"));
-        let compiled = clang.arg(own.join("src/ios_xctest/pending_test.m")).arg("-o").arg(&program).output().unwrap();
+        let compiled = clang.arg(own.join("src/ios_xctest").join(source)).arg("-o").arg(&program).output().unwrap();
         assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
         let ran = Command::new(&program).output().unwrap();
         let _ = std::fs::remove_file(&program);
         assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    }
+
+    #[test]
+    fn an_event_that_raises_or_never_ends_holds_up_no_later_one() {
+        run_on_this_mac("pending_test.m");
+    }
+
+    #[test]
+    fn an_element_that_gives_no_number_or_text_has_no_address() {
+        run_on_this_mac("identity_test.m");
     }
 
     #[test]

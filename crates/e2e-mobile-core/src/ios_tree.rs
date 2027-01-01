@@ -165,6 +165,8 @@ pub fn subtree_ends<T: Nested>(nodes: &[T]) -> Vec<usize> {
 pub const PRESENTATION: &str = "UITransitionView";
 /// What a presentation draws and takes touches on, without the dimmed rest of the screen.
 pub const PRESENTED: &str = "UIDropShadowView";
+/// Holds the screens of a navigation controller. A push draws in it, and presents nothing.
+pub const NAVIGATION: &str = "UINavigationTransitionView";
 /// Holds the view of each view controller that a container, such as a navigation controller, shows. During a push it holds
 /// two, and it stays the same one afterwards.
 pub const CONTROLLER_HOLDER: &str = "UIViewControllerWrapperView";

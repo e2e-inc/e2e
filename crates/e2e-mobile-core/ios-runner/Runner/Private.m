@@ -1,5 +1,6 @@
 #import "Private.h"
 
+#import "Identity.h"
 #import "Pending.h"
 
 #import <dlfcn.h>
@@ -310,8 +311,7 @@ static BOOL SendText(void (NS_NOESCAPE ^write)(XCPointerEventPath *), NSError **
     id element = [object respondsToSelector:@selector(accessibilityElement)] ? [object accessibilityElement] : nil;
     if (!Has([element class], @[@"elementOrHash", @"elementID"])) return;
     // By name, since the types of the two are private. A view that gets the memory of one that is gone has another id.
-    id place = [element valueForKey:@"elementOrHash"], number = [element valueForKey:@"elementID"];
-    if (place && number) address = [NSString stringWithFormat:@"%@.%@", place, number];
+    address = Identity([element valueForKey:@"elementOrHash"], [element valueForKey:@"elementID"]);
   }, nil);
   return address;
 }

@@ -2085,7 +2085,9 @@ impl MobileSession for Session {
         self.client.restore.clone_from(&self.app);
         let front = after_input(wait_for_front(&mut self.client, bundle_id, call))?;
         // An app answers accessibility once its first screen is up, and loses a tap that comes before.
-        after_input(self.read_tree(json!({ "op": "snapshot", "levels": 2 }), call))?;
+        // So short a look lists no screen whole, and says nothing of what a modal one hides.
+        let (shallow, took) = after_input(self.read_capture(json!({ "op": "snapshot", "levels": 2 }), call))?;
+        self.note(shallow.into_snapshot(took));
         // A first screen may give a field the focus as it comes in, and its keyboard shows after that.
         self.acted = Some(Instant::now());
         Ok(front.into())
