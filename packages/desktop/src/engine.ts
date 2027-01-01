@@ -6,6 +6,7 @@ import {
   revocableHandle,
   rejectUnknownOptions,
   type Engine,
+  type EngineAppDiscovery,
   type EngineDiscoveredApp,
   type EngineListAppsOptions,
   type EngineSessionHandle,
@@ -38,13 +39,11 @@ export type DesktopHandle = EngineSessionHandle<DesktopExtension>;
 export interface DesktopEngine<Platform extends string = string> extends Engine<undefined, Platform, DesktopExtension> {}
 
 /** The `desktop()` factory, with read-only app discovery attached for `list_apps` before an `app` is chosen. */
-export interface DesktopFactory {
+export interface DesktopFactory extends EngineAppDiscovery {
   (options: DesktopOptions): DesktopEngine<DesktopPlatform>;
-  /** Lists installed and currently running desktop apps without opening a session. */
-  readonly listApps: (options: EngineListAppsOptions) => Promise<readonly EngineDiscoveredApp[]>;
 }
 
-async function listDesktopApps(
+export async function listDesktopApps(
   loadDriver: () => DesktopDriver,
   checkHost: boolean,
   { signal }: EngineListAppsOptions,
@@ -100,7 +99,6 @@ export function defineDesktop(
       checkHost && hostPlatform() === undefined
         ? [{ id: 'platform', status: 'fail' as const, message: unsupportedPlatform() }]
         : await new DesktopSurface(resolved, platform, loadDriver).doctor({ ...doctorOptions, app }),
-    listApps: (options) => listDesktopApps(loadDriver, checkHost, options),
     async provision() {
       if (checkHost) requireSupportedOS();
       loadDriver();

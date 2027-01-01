@@ -666,24 +666,27 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
   });
 
   it('discovers installed and running apps through list_apps without opening a session', async () => {
-    const refusedInProject = await invoke('list_apps', { engine: '@e2e-dev/web' });
-    expect(refusedInProject.isError).toBe(true);
-    expect(refusedInProject.text).toContain('INVALID_ARGUMENT');
-    expect(refusedInProject.text).toContain('e2e.config.ts');
+    const unsupportedInProject = await invoke('list_apps', { engine: '@e2e-dev/web' });
+    expect(unsupportedInProject.isError).toBe(true);
+    expect(unsupportedInProject.text).toContain('UNSUPPORTED_CAPABILITY');
+    expect(unsupportedInProject.text).toContain('does not support listing apps');
 
-    const bare = createProject({
-      'node_modules/discover-engine/package.json': JSON.stringify({ name: 'discover-engine', version: '0.0.0', type: 'module', exports: './index.js' }),
-      'node_modules/discover-engine/index.js': `export default () => ({
-        name: 'discover',
-        version: '1.0.0',
-        platform: 'macos',
-        appIdentity: () => 'discover',
+    const discoverModule = `export default Object.assign(
+      function discover() {
+        throw new Error('factory must not be invoked during list_apps');
+      },
+      {
         listApps: async () => [
           { bundleId: 'com.apple.finder', name: 'Finder', appPath: '/System/Library/CoreServices/Finder.app', running: true },
           { bundleId: 'com.apple.calculator', name: 'Calculator', localizedName: '계산기', appPath: '/System/Applications/Calculator.app', running: false },
           { bundleId: 'com.apple.systempreferences', name: 'System Settings', localizedName: '시스템 설정', appPath: '/System/Applications/System Settings.app', running: true },
         ],
-      });\n`,
+      },
+    );\n`;
+    const bare = createProject({
+      'e2e.config.ts': 'export default { targets: [] };\n',
+      'node_modules/discover-engine/package.json': JSON.stringify({ name: 'discover-engine', version: '0.0.0', type: 'module', exports: './index.js' }),
+      'node_modules/discover-engine/index.js': discoverModule,
     });
     const other = new Client({ name: 'e2e-mcp-list-apps-test', version: '0.0.0' });
     await other.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'], cwd: bare.dir, env: { ...(process.env as Record<string, string>), CI: '' }, stderr: 'ignore' }));

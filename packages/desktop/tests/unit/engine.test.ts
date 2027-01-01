@@ -2,7 +2,7 @@ import path from 'node:path';
 import { decodeSync } from '@swc/anyfiles-image';
 import { EngineError, type EngineCall, type EngineEvent, type EngineStepFactory, type EngineStepOptions, type EngineRuntime, type Screen } from '@e2e-dev/core/engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defineDesktop, desktop } from '../../src/engine.ts';
+import { defineDesktop, desktop, listDesktopApps } from '../../src/engine.ts';
 import type { DesktopExtension, DesktopMouse } from '../../src/fixtures.ts';
 import { resolveOptions, type DesktopAppOptions } from '../../src/options.ts';
 import { DesktopSurface } from '../../src/surface.ts';
@@ -139,7 +139,6 @@ describe('desktop()', () => {
       const unsupported = { code: 'UNSUPPORTED_CAPABILITY', message: `desktop() is not supported on ${platform}: it drives macOS and Windows apps only` };
       await expect(Promise.resolve().then(() => engine.provision?.({} as never))).rejects.toMatchObject(unsupported);
       await expect(Promise.resolve().then(() => engine.start!({} as never))).rejects.toMatchObject(unsupported);
-      await expect(Promise.resolve().then(() => engine.listApps?.({ signal }))).rejects.toMatchObject(unsupported);
       await expect(Promise.resolve().then(() => desktop.listApps({ signal }))).rejects.toMatchObject(unsupported);
       await expect(engine.doctor?.({} as never)).resolves.toEqual([{ id: 'platform', status: 'fail', message: unsupported.message }]);
     });
@@ -158,16 +157,15 @@ describe('desktop()', () => {
         failure('ACTION_NOT_SUPPORTED', 'not_delivered', 'listing installed apps is supported on macOS only'),
       ],
     });
-    const engine = defineDesktop(resolveOptions({}), 'macos', () => fake, { bundleId: 'com.example.app' });
-    await expect(engine.listApps!({ signal })).resolves.toEqual([
+    await expect(listDesktopApps(() => fake, false, { signal })).resolves.toEqual([
       { bundleId: 'com.apple.calculator', name: 'Calculator', localizedName: '계산기', appPath: '/System/Applications/Calculator.app', running: false },
       { bundleId: 'com.apple.finder', name: 'Finder', appPath: '/System/Library/CoreServices/Finder.app', running: true },
     ]);
-    await expect(engine.listApps!({ signal })).rejects.toMatchObject({
+    await expect(listDesktopApps(() => fake, false, { signal })).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
       message: expect.stringContaining('listing installed apps is supported on macOS only'),
     });
-    await expect(engine.listApps!({ signal: AbortSignal.abort() })).rejects.toMatchObject({ code: 'CANCELLED' });
+    await expect(listDesktopApps(() => fake, false, { signal: AbortSignal.abort() })).rejects.toMatchObject({ code: 'CANCELLED' });
   });
 });
 

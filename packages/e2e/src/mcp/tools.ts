@@ -1,8 +1,15 @@
 import { z } from 'zod';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import type { SessionHost } from '../session/host.ts';
-import { FactoryRefSchema, OpenSessionArgsSchema } from '../session/open-options.ts';
+import { OpenSessionArgsSchema } from '../session/open-options.ts';
 import { defineMcpTool, redacting, textResult, type McpToolSpec } from '../session-tools/mcp-result.ts';
+
+const DiscoveryEngineRefSchema = z
+  .object({
+    package: z.string().min(1).describe('The package, with a subpath when the factory lives on one: @e2e-dev/desktop'),
+    export: z.string().min(1).optional().describe('The export to query; default: the default export'),
+  })
+  .strict();
 
 export type McpSessionHost = Pick<SessionHost, 'open' | 'listApps' | 'catalog' | 'call' | 'close'>;
 
@@ -36,8 +43,8 @@ function listAppsSpec(host: McpSessionHost): McpToolSpec {
       'List installed and currently running apps that an engine can drive, with their display names, localized names, bundle IDs, and running status. Loads the named engine without opening a session or launching any app.',
     inputSchema: z.object({
       engine: z
-        .union([z.string().min(1), FactoryRefSchema])
-        .describe('Only where the project has no config file: the engine package to query, e.g. "@e2e-dev/desktop", or a factory call {package, export?, options?}'),
+        .union([z.string().min(1), DiscoveryEngineRefSchema])
+        .describe('The engine package to query, e.g. "@e2e-dev/desktop", or {package, export?}'),
       query: z
         .string()
         .min(1)

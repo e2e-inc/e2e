@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveModuleURL } from 'exsolve';
-import type { Engine } from '@e2e-dev/core/lib/engine/index';
+import type { Engine, EngineAppDiscovery } from '@e2e-dev/core/lib/engine/index';
 import { engineProblem, isEngine } from '@e2e-dev/core/lib/engine/results';
 import { ConfigurationError, errorMessage, isE2EError } from '@e2e-dev/core/lib/internal/errors';
 import { isRecord } from '@e2e-dev/core/lib/internal/objects';
@@ -39,7 +39,11 @@ export function userEnginesDir(): string {
   return path.join(os.homedir(), '.e2e', 'engines');
 }
 
-export type DiscoveryEngine = Pick<Engine, 'name' | 'listApps'>;
+export type DiscoveryEngineRef = Pick<FactoryRef, 'package' | 'export'>;
+
+export interface DiscoveryEngine extends EngineAppDiscovery {
+  readonly name: string;
+}
 
 export async function loadEngine(ref: FactoryRef, lookup: EngineLookup, caller?: string): Promise<Engine> {
   const engine = await callFactory(ref, lookup, 'engine', caller);
@@ -48,35 +52,17 @@ export async function loadEngine(ref: FactoryRef, lookup: EngineLookup, caller?:
   throw new ConfigurationError('INVALID_CONFIG', `${describe(ref)} did not return an engine; ${problem}`);
 }
 
-export async function loadAppDiscovery(ref: FactoryRef, lookup: EngineLookup): Promise<DiscoveryEngine> {
+export async function loadAppDiscovery(ref: DiscoveryEngineRef, lookup: EngineLookup): Promise<DiscoveryEngine> {
   const factory = await resolveFactory(ref, lookup, 'engine', 'list_apps');
+  const engineName = factory.name || ref.package;
   const attached = (factory as { readonly listApps?: unknown }).listApps;
-  if (ref.options === undefined && typeof attached === 'function') {
-    const engineName = factory.name || ref.package;
-    return {
-      name: engineName,
-      listApps: (options) => (attached as NonNullable<Engine['listApps']>).call(factory, options),
-    };
+  if (typeof attached !== 'function') {
+    throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `engine "${engineName}" (${ref.package}) does not support listing apps`);
   }
-  const options = ref.options === undefined ? undefined : await resolveEntries(ref.options, lookup, APP_KEY, 'list_apps');
-  let engine: unknown;
-  try {
-    engine = await factory(options);
-  } catch (cause) {
-    const missingApp = (ref.options === undefined || !Object.hasOwn(ref.options, 'app')) && MISSING_APP_ERROR.test(errorMessage(cause));
-    const missingRequiredOption = ref.options === undefined && isE2EError(cause) && cause.code === 'INVALID_CONFIG';
-    if (typeof attached !== 'function' && (missingApp || missingRequiredOption)) {
-      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `engine "${factory.name || ref.package}" (${ref.package}) does not support listing apps`, { cause });
-    }
-    if (missingApp) {
-      throw new ConfigurationError('INVALID_ARGUMENT', `list_apps: ${describe(ref)} needs the app under test when options are passed, or omit options to list apps`, { cause });
-    }
-    if (isE2EError(cause)) throw cause;
-    throw new ConfigurationError('INVALID_CONFIG', `${describe(ref)} refused its options: ${errorMessage(cause)}`, { cause });
-  }
-  if (isEngine(engine)) return engine;
-  const problem = isRecord(engine) ? engineProblem(engine) : 'it must return an Engine with name, version, platform, and appIdentity';
-  throw new ConfigurationError('INVALID_CONFIG', `${describe(ref)} did not return an engine; ${problem}`);
+  return {
+    name: engineName,
+    listApps: (options) => (attached as EngineAppDiscovery['listApps']).call(factory, options),
+  };
 }
 
 async function resolveFactory(

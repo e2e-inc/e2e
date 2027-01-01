@@ -133,11 +133,6 @@ export interface EngineDefinition<Resource, Platform extends string, Options ext
    * as one failed check of the target.
    */
   doctor?(options: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]>;
-  /**
-   * Read-only discovery of installed or running apps this engine can drive,
-   * called without starting a session (for example, by MCP `list_apps`).
-   */
-  listApps?(options: EngineListAppsOptions): Promise<readonly EngineDiscoveredApp[]>;
 
   /** Optional installation, resource reservation, or runtime limit outside the startup budget. */
   provision?(options: EngineProvisionOptions): Promise<EngineProvisionResult<Resource>>;
@@ -316,6 +311,12 @@ export interface EngineDoctorCheck {
   readonly status: 'pass' | 'warn' | 'fail' | 'skip';
   /** One line: what was found and, unless it passed, what to do. */
   readonly message?: string;
+}
+
+/** Optional pre-launch app discovery attached to an engine factory export (for example, `desktop.listApps`). */
+export interface EngineAppDiscovery {
+  /** Lists installed and currently running apps this engine can drive without opening a session. */
+  readonly listApps: (options: EngineListAppsOptions) => Promise<readonly EngineDiscoveredApp[]>;
 }
 
 /** Handed to `listApps` when a caller discovers apps before opening a session. */

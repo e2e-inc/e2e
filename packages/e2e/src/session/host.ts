@@ -11,6 +11,7 @@ import { navigationLabel, redactUrlsInText } from '@e2e-dev/core/lib/internal/ur
 import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wire.ts';
 import { outputLayout } from '../run/output.ts';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { withSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import { openStandaloneSession, type StandaloneSession } from './standalone.ts';
 import { ServicePool } from './service-pool.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
@@ -21,7 +22,7 @@ import { sessionFills, sessionSecretLines, sessionSecretParams } from '../sessio
 import { appLines } from './app-lines.ts';
 import { SESSION_BOUNDS } from '../session-tools/bounds.ts';
 import type { EngineSession, LoadedConfig } from './config.ts';
-import type { DiscoveryEngine, FactoryRef } from './default-engine.ts';
+import type { DiscoveryEngine, DiscoveryEngineRef } from './default-engine.ts';
 import { SessionRecorder } from '../session-tools/recording.ts';
 import { sessionHints, type SessionGateway, type SessionHints } from '../session-tools/surface.ts';
 import { SessionRegistry } from './registry.ts';
@@ -97,7 +98,7 @@ type AttachedSession = {
 type Session = LiveSession | AttachedSession;
 
 export interface ListAppsOptions {
-  readonly engine: string | FactoryRef;
+  readonly engine: string | DiscoveryEngineRef;
   readonly query?: string | undefined;
   readonly runningOnly?: boolean | undefined;
 }
@@ -110,8 +111,7 @@ export interface SessionHostOptions {
   readonly locateConfig: (configPath: string | undefined) => string;
   readonly loadConfig: (configPath: string, graph: string) => Promise<LoadedConfig>;
   readonly loadEngineConfig: (session: EngineSession) => Promise<ResolvedRunConfig>;
-  readonly loadEngine: (ref: FactoryRef) => Promise<DiscoveryEngine>;
-  readonly withholdOutput?: (<T>(load: () => Promise<T>) => Promise<T>) | undefined;
+  readonly loadEngine: (ref: DiscoveryEngineRef) => Promise<DiscoveryEngine>;
   readonly trackWork?: ((work: Promise<unknown>) => void) | undefined;
   readonly env: NodeJS.ProcessEnv;
   readonly headed: boolean;
@@ -201,33 +201,45 @@ export class SessionHost {
     if (effectiveSignal.aborted) {
       throw abortError(effectiveSignal, cancelledError);
     }
-    const ref: FactoryRef = typeof options.engine === 'string' ? { package: options.engine } : options.engine;
-    const withhold = this.options.withholdOutput ?? ((load) => load());
-    const loadPending = startAsync(() => withhold(() => this.options.loadEngine(ref)));
-    this.options.trackWork?.(loadPending);
-    void loadPending.catch(() => undefined);
-    const engine = await withAbort(loadPending, effectiveSignal, cancelledError);
-    if (effectiveSignal.aborted) {
-      throw abortError(effectiveSignal, cancelledError);
-    }
-    const listAppsHook = engine.listApps;
-    if (listAppsHook === undefined) {
-      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `engine "${engine.name}" (${ref.package}) does not support listing apps`);
-    }
-    let rawApps: unknown;
+    const discoveryAbort = new AbortController();
+    const relayAbort = (): void => {
+      withSecretRegistry(undefined, () => {
+        discoveryAbort.abort(effectiveSignal.reason);
+      });
+    };
+    effectiveSignal.addEventListener('abort', relayAbort, { once: true });
     try {
-      const listPending = startAsync(() => listAppsHook.call(engine, { signal: effectiveSignal }));
-      this.options.trackWork?.(listPending);
-      void listPending.catch(() => undefined);
-      rawApps = await withAbort(listPending, effectiveSignal, cancelledError);
-    } catch (cause) {
-      throw translateListAppsError(cause);
+      return await withSecretRegistry(undefined, async () => {
+        const ref: DiscoveryEngineRef = typeof options.engine === 'string' ? { package: options.engine } : options.engine;
+        const loadPending = startAsync(() => this.options.loadEngine(ref));
+        this.options.trackWork?.(loadPending);
+        void loadPending.catch(() => undefined);
+        const engine = await withAbort(loadPending, discoveryAbort.signal, cancelledError);
+        if (discoveryAbort.signal.aborted) {
+          throw abortError(discoveryAbort.signal, cancelledError);
+        }
+        const listAppsHook = engine.listApps;
+        if (typeof listAppsHook !== 'function') {
+          throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `engine "${engine.name}" (${ref.package}) does not support listing apps`);
+        }
+        let rawApps: unknown;
+        try {
+          const listPending = startAsync(() => listAppsHook.call(engine, { signal: discoveryAbort.signal }));
+          this.options.trackWork?.(listPending);
+          void listPending.catch(() => undefined);
+          rawApps = await withAbort(listPending, discoveryAbort.signal, cancelledError);
+        } catch (cause) {
+          throw translateListAppsError(cause);
+        }
+        if (discoveryAbort.signal.aborted) {
+          throw abortError(discoveryAbort.signal, cancelledError);
+        }
+        const apps = validateDiscoveredApps(engine.name, rawApps);
+        return formatDiscoveredApps(engine.name, apps, options.query, options.runningOnly === true);
+      });
+    } finally {
+      effectiveSignal.removeEventListener('abort', relayAbort);
     }
-    if (effectiveSignal.aborted) {
-      throw abortError(effectiveSignal, cancelledError);
-    }
-    const apps = validateDiscoveredApps(engine.name, rawApps);
-    return formatDiscoveredApps(engine.name, apps, options.query, options.runningOnly === true);
   }
   async close(reason: string, session?: string, endedBy: SessionEndedBy = 'agent'): Promise<SessionClose> {
     if (session === undefined && !this.sessions.hasLive) return { closed: false, text: NOTHING_OPEN };

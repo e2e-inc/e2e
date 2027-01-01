@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { readSkillOverview } from '../cli/skill.ts';
 import { ConfigurationError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
+import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { sessionHints } from '../session-tools/surface.ts';
 import type { SessionHost } from '../session/host.ts';
@@ -125,6 +126,11 @@ function createLazyProjectSessionHost(
   };
   return {
     open: async (...args) => (await load()).open(...args),
+    listApps: async (listOptions, signal) => {
+      if (signal?.aborted === true) throw abortError(signal, cancelledError);
+      if (closed) throw cancelledError();
+      return (await load()).listApps(listOptions, signal);
+    },
     catalog: async (...args) => (await load()).catalog(...args),
     call: async (...args) => (await load()).call(...args),
     close: async (...args) => (await load()).close(...args),

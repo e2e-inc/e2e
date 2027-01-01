@@ -175,7 +175,6 @@ const empty = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none', 
 | `redactions` | `() => { name: string; values: string[] }[]` |
 | `validateOverrides` | method |
 | [`doctor`](#doctor) | method |
-| [`listApps`](#listapps) | method |
 | `replayProfile` | method |
 | [`provision`](#provision) | method |
 | [`start`](#start) | method |
@@ -190,7 +189,6 @@ export interface Engine<Resource = unknown, Platform extends string = string, Ex
   redactions?(): readonly { readonly name: string; readonly values: readonly string[] }[];
   validateOverrides?(overrides: Options): void;
   doctor?(options: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]>;
-  listApps?(options: EngineListAppsOptions): Promise<readonly EngineDiscoveredApp[]>;
   replayProfile?(overrides?: Options): object | undefined;
   provision?(options: EngineProvisionOptions): Promise<EngineProvisionResult<Resource>>;
   start?(options: EngineStartOptions<Resource>): Promise<EngineRuntime<Extension, Options>>;
@@ -680,16 +678,18 @@ export interface EngineDoctorCheck {
 
 #### `listApps`
 
-Discovers installed and running apps this engine can drive without calling
-`provision` or `start`. Called by [`e2e mcp`'s `list_apps`](/reference/mcp#list_apps)
-tool. An engine factory that requires `app` in its options can also attach
-`listApps` directly on the factory function so `list_apps {engine: "<pkg>"}`
-can discover apps before an `app` is chosen. Keep it read-only: never launch,
-install, or attach to an app. Honor `signal` and reject with `CANCELLED` when
-it aborts; reject with `UNSUPPORTED_CAPABILITY` on platforms where discovery is
-unavailable.
+Optional pre-launch app discovery attached directly to an exported engine
+factory function (`EngineAppDiscovery`), called by [`e2e mcp`'s `list_apps`](/reference/mcp#list_apps)
+without creating an engine instance or calling `provision` or `start`. Keep it
+read-only: never launch, install, or attach to an app. Honor `signal` and reject
+with `CANCELLED` when it aborts; reject with `UNSUPPORTED_CAPABILITY` on
+platforms where discovery is unavailable.
 
 ```ts
+export interface EngineAppDiscovery {
+  readonly listApps: (options: EngineListAppsOptions) => Promise<readonly EngineDiscoveredApp[]>;
+}
+
 export interface EngineListAppsOptions {
   readonly signal: AbortSignal;
 }

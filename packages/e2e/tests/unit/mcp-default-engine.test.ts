@@ -194,37 +194,61 @@ describe('loadEngine', () => {
 });
 
 describe('loadAppDiscovery', () => {
-  it('translates missing-option INVALID_CONFIG without attached listApps into UNSUPPORTED_CAPABILITY while surfacing explicit invalid options', async () => {
+  it('uses factory.listApps directly without invoking the factory and rejects factories without listApps as UNSUPPORTED_CAPABILITY', async () => {
     install(
       lookup.cwd,
-      'mobile-like',
+      'discoverable',
       [
-        `import { ConfigurationError } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};`,
-        'export default function mobile(options) {',
-        '  const platform = options?.platform;',
-        "  if (platform !== 'ios' && platform !== 'android') {",
-        "    throw new ConfigurationError('INVALID_CONFIG', `mobile() needs platform: 'ios' or 'android', got ${JSON.stringify(platform) ?? 'no platform'}`);",
-        '  }',
-        '  if (options?.app === undefined) {',
-        "    throw new ConfigurationError('INVALID_CONFIG', 'mobile() needs app.bundleId or app.appPath');",
-        '  }',
-        "  return { name: 'mobile', version: '1.0.0', platform, appIdentity: () => 'mobile' };",
+        'let calls = 0;',
+        'function desktop() {',
+        '  calls += 1;',
+        "  throw new Error('factory must not be invoked during discovery');",
         '}',
+        'desktop.listApps = async () => [{ bundleId: "com.apple.calculator", name: "Calculator", running: false }];',
+        'export default desktop;',
+        'export const named = Object.assign(function custom() { calls += 1; throw new Error("unused"); }, { listApps: async () => [{ bundleId: "com.example.named", name: "Named", running: true }] });',
+        'export const getCalls = () => calls;',
+      ].join('\n'),
+    );
+    install(
+      lookup.cwd,
+      'no-discovery',
+      [
+        'let calls = 0;',
+        'export default function mobile() {',
+        '  calls += 1;',
+        "  throw new Error('factory must not be invoked when listApps is absent');",
+        '}',
+        'export const nonFunction = Object.assign(function bogus() { calls += 1; }, { listApps: true });',
+        'export const getCalls = () => calls;',
       ].join('\n'),
     );
 
-    await expect(loadAppDiscovery({ package: 'mobile-like' }, lookup)).rejects.toMatchObject({
+    const discovered = await loadAppDiscovery({ package: 'discoverable' }, lookup);
+    expect(discovered.name).toBe('desktop');
+    await expect(discovered.listApps({ signal: new AbortController().signal })).resolves.toEqual([
+      { bundleId: 'com.apple.calculator', name: 'Calculator', running: false },
+    ]);
+
+    const named = await loadAppDiscovery({ package: 'discoverable', export: 'named' }, lookup);
+    expect(named.name).toBe('custom');
+    await expect(named.listApps({ signal: new AbortController().signal })).resolves.toEqual([
+      { bundleId: 'com.example.named', name: 'Named', running: true },
+    ]);
+
+    await expect(loadAppDiscovery({ package: 'no-discovery' }, lookup)).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
-      message: 'engine "mobile" (mobile-like) does not support listing apps',
+      message: 'engine "mobile" (no-discovery) does not support listing apps',
     });
-    await expect(loadAppDiscovery({ package: 'mobile-like', options: { platform: 'bogus' } }, lookup)).rejects.toMatchObject({
-      code: 'INVALID_CONFIG',
-      message: expect.stringContaining("mobile() needs platform: 'ios' or 'android'"),
+    await expect(loadAppDiscovery({ package: 'no-discovery', export: 'nonFunction' }, lookup)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: 'engine "bogus" (no-discovery) does not support listing apps',
     });
-    await expect(loadEngine({ package: 'mobile-like' }, lookup)).rejects.toMatchObject({
-      code: 'INVALID_CONFIG',
-      message: expect.stringContaining("mobile() needs platform: 'ios' or 'android'"),
-    });
+
+    const discoverableMod = (await import(path.join(lookup.cwd, 'node_modules', 'discoverable', 'index.js'))) as { getCalls: () => number };
+    const noDiscoveryMod = (await import(path.join(lookup.cwd, 'node_modules', 'no-discovery', 'index.js'))) as { getCalls: () => number };
+    expect(discoverableMod.getCalls()).toBe(0);
+    expect(noDiscoveryMod.getCalls()).toBe(0);
   });
 });
 
