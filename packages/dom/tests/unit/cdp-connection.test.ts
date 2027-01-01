@@ -1,6 +1,6 @@
 import { PassThrough, Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
-import { decodeCborMessage, encodeCborMessage } from '../../src/cdp/cbor.ts';
+import { cborEnvelopeSize, decodeCborMessage, encodeCborMessage } from '../../src/cdp/cbor.ts';
 import { Connection, pipeTransport, ProtocolError, type Transport } from '../../src/cdp/connection.ts';
 
 interface Command {
@@ -169,6 +169,56 @@ describe('debugging pipe', () => {
     input.write(Buffer.from('not-cbor'));
     await expect(pending).rejects.toThrow('connection closed');
     expect(connection.isClosed()).toBe(true);
+  });
+
+  it('rejects oversized CBOR envelopes and closes the pipe without buffering', async () => {
+    const maxHeader = Buffer.from([0xd8, 0x18, 0x5a, 0xff, 0xff, 0xff, 0xff]);
+    expect(() => cborEnvelopeSize(maxHeader)).toThrow('exceeds maximum');
+    const overByOne = Buffer.alloc(7);
+    overByOne.set([0xd8, 0x18, 0x5a], 0);
+    overByOne.writeUInt32BE(256 * 1024 * 1024 - 6, 3);
+    expect(() => cborEnvelopeSize(overByOne)).toThrow('exceeds maximum');
+
+    const input = new PassThrough();
+    const connection = new Connection(pipeTransport(input, new PassThrough(), 'cbor'));
+    const pending = connection.root.send('Browser.getVersion');
+    input.write(maxHeader);
+    await expect(pending).rejects.toThrow('connection closed');
+    expect(connection.isClosed()).toBe(true);
+  });
+
+  it('round-trips deeply nested valid CBOR messages and rejects runaway nesting without overflowing the stack', () => {
+    let valid: unknown = { leaf: true };
+    for (let i = 0; i < 1000; i += 1) valid = { child: valid };
+    const encoded = encodeCborMessage({ id: 1, method: 'Runtime.evaluate', params: valid });
+    let cursor = (decodeCborMessage(encoded) as { params: Record<string, unknown> }).params;
+    for (let i = 0; i < 1000; i += 1) cursor = cursor['child'] as Record<string, unknown>;
+    expect(cursor).toEqual({ leaf: true });
+
+    const deepArray = Buffer.concat([Buffer.alloc(20_000, 0x81), Buffer.from([0xf6])]);
+    expect(() => decodeCborMessage(deepArray)).toThrow('nesting depth exceeds maximum');
+
+    const chainedTags = Buffer.concat([Buffer.alloc(4100, 0xc0), Buffer.from([0xf6])]);
+    expect(() => decodeCborMessage(chainedTags)).toThrow('nesting depth exceeds maximum');
+
+    let nestedTag24 = Buffer.from([0xf6]);
+    for (let i = 0; i < 4100; i += 1) {
+      const header = Buffer.alloc(7);
+      header.set([0xd8, 0x18, 0x5a], 0);
+      header.writeUInt32BE(nestedTag24.length, 3);
+      nestedTag24 = Buffer.concat([header, nestedTag24]);
+    }
+    expect(() => decodeCborMessage(nestedTag24)).toThrow('nesting depth exceeds maximum');
+
+    let mixedTags = Buffer.from([0xf6]);
+    for (let i = 0; i < 10; i += 1) {
+      const tagged = Buffer.concat([Buffer.alloc(500, 0xc0), mixedTags]);
+      const header = Buffer.alloc(7);
+      header.set([0xd8, 0x18, 0x5a], 0);
+      header.writeUInt32BE(tagged.length, 3);
+      mixedTags = Buffer.concat([header, tagged]);
+    }
+    expect(() => decodeCborMessage(mixedTags)).toThrow('nesting depth exceeds maximum');
   });
 
   it('ends each JSON message with a NUL, and reads messages split or joined across chunks', () => {

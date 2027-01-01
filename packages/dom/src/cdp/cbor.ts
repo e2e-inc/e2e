@@ -10,6 +10,8 @@ const NULL = 0xf6;
 const FLOAT64 = 0xfb;
 
 const INITIAL_BUFFER_SIZE = 4096;
+const MAX_ENVELOPE_BYTES = 256 * 1024 * 1024;
+const MAX_DECODE_DEPTH = 4096;
 
 export interface CborMessage {
   readonly id: number;
@@ -208,16 +210,30 @@ export function cborEnvelopeSize(buffer: Buffer, offset = 0): number | undefined
   if (buffer[offset] !== TAG_ENVELOPE || buffer[offset + 1] !== TAG_ENVELOPE_VALUE || buffer[offset + 2] !== BYTE_STRING_32) {
     throw new Error(`invalid CBOR envelope header: 0x${buffer.subarray(offset, offset + 3).toString('hex')}`);
   }
-  return 7 + buffer.readUInt32BE(offset + 3);
+  const size = 7 + buffer.readUInt32BE(offset + 3);
+  if (size > MAX_ENVELOPE_BYTES) {
+    throw new Error(`CBOR envelope size ${size} exceeds maximum ${MAX_ENVELOPE_BYTES}`);
+  }
+  return size;
+}
+
+type Frame =
+  | { readonly kind: 'array'; readonly out: unknown[]; remaining: number; readonly prevDepth: number }
+  | { readonly kind: 'map'; readonly out: Record<string, unknown>; remaining: number; hasKey: boolean; key: string; readonly prevDepth: number }
+  | { readonly kind: 'envelope'; readonly buf: Buffer; readonly pos: number; readonly end: number; readonly prevDepth: number };
+
+function setMapEntry(out: Record<string, unknown>, key: string, val: unknown): void {
+  if (key === '__proto__') Object.defineProperty(out, key, { value: val, enumerable: true, writable: true, configurable: true });
+  else out[key] = val;
 }
 
 class Reader {
   pos: number;
 
   constructor(
-    private readonly buf: Buffer,
+    private buf: Buffer,
     start: number,
-    private readonly end: number,
+    private end: number,
   ) {
     this.pos = start;
   }
@@ -265,92 +281,199 @@ class Reader {
   }
 
   readValue(): unknown {
-    this.need(1);
-    const initial = this.buf[this.pos++]!;
-    const major = initial >> 5;
-    const info = initial & 0x1f;
-    switch (major) {
-      case 0:
-        return this.readArg(info);
-      case 1:
-        return -1 - this.readArg(info);
-      case 2: {
-        const len = this.readArg(info);
-        this.need(len);
-        const text = this.buf.toString('utf16le', this.pos, this.pos + len);
-        this.pos += len;
-        return text;
-      }
-      case 3: {
-        const len = this.readArg(info);
-        this.need(len);
-        const text = this.buf.toString('utf8', this.pos, this.pos + len);
-        this.pos += len;
-        return text;
-      }
-      case 4: {
-        const out: unknown[] = [];
-        if (info === 31) {
-          while (this.pos < this.end && this.buf[this.pos] !== STOP) out.push(this.readValue());
-          this.need(1);
-          this.pos += 1;
-        } else {
+    const stack: Frame[] = [];
+    let depth = 0;
+    let tags = 0;
+    const checkDepth = (nextDepth: number): void => {
+      if (nextDepth > MAX_DECODE_DEPTH) throw new Error(`CBOR nesting depth exceeds maximum ${MAX_DECODE_DEPTH}`);
+    };
+    const push = (frame: Frame): void => {
+      const nextDepth = depth + tags + 1;
+      checkDepth(nextDepth);
+      depth = nextDepth;
+      tags = 0;
+      stack.push(frame);
+    };
+    for (;;) {
+      this.need(1);
+      const initial = this.buf[this.pos++]!;
+      const major = initial >> 5;
+      const info = initial & 0x1f;
+      let ready = true;
+      let value: unknown;
+
+      switch (major) {
+        case 0:
+          value = this.readArg(info);
+          break;
+        case 1:
+          value = -1 - this.readArg(info);
+          break;
+        case 2: {
           const len = this.readArg(info);
-          for (let i = 0; i < len; i += 1) out.push(this.readValue());
+          this.need(len);
+          value = this.buf.toString('utf16le', this.pos, this.pos + len);
+          this.pos += len;
+          break;
         }
-        return out;
-      }
-      case 5: {
-        const out: Record<string, unknown> = {};
-        const set = (key: string, val: unknown): void => {
-          if (key === '__proto__') Object.defineProperty(out, key, { value: val, enumerable: true, writable: true, configurable: true });
-          else out[key] = val;
-        };
-        if (info === 31) {
-          while (this.pos < this.end && this.buf[this.pos] !== STOP) {
-            const key = String(this.readValue());
-            set(key, this.readValue());
-          }
-          this.need(1);
-          this.pos += 1;
-        } else {
+        case 3: {
           const len = this.readArg(info);
-          for (let i = 0; i < len; i += 1) {
-            const key = String(this.readValue());
-            set(key, this.readValue());
+          this.need(len);
+          value = this.buf.toString('utf8', this.pos, this.pos + len);
+          this.pos += len;
+          break;
+        }
+        case 4: {
+          if (info === 31) {
+            this.need(1);
+            if (this.buf[this.pos] === STOP) {
+              checkDepth(depth + tags + 1);
+              this.pos += 1;
+              value = [];
+            } else {
+              push({ kind: 'array', out: [], remaining: -1, prevDepth: depth });
+              ready = false;
+            }
+          } else {
+            const len = this.readArg(info);
+            if (len === 0) {
+              checkDepth(depth + tags + 1);
+              value = [];
+            } else {
+              push({ kind: 'array', out: [], remaining: len, prevDepth: depth });
+              ready = false;
+            }
           }
+          break;
         }
-        return out;
+        case 5: {
+          if (info === 31) {
+            this.need(1);
+            if (this.buf[this.pos] === STOP) {
+              checkDepth(depth + tags + 1);
+              this.pos += 1;
+              value = {};
+            } else {
+              push({ kind: 'map', out: {}, remaining: -1, hasKey: false, key: '', prevDepth: depth });
+              ready = false;
+            }
+          } else {
+            const len = this.readArg(info);
+            if (len === 0) {
+              checkDepth(depth + tags + 1);
+              value = {};
+            } else {
+              push({ kind: 'map', out: {}, remaining: len, hasKey: false, key: '', prevDepth: depth });
+              ready = false;
+            }
+          }
+          break;
+        }
+        case 6: {
+          const tag = this.readArg(info);
+          if (tag === 24) {
+            const bytes = this.readBytes();
+            push({ kind: 'envelope', buf: this.buf, pos: this.pos, end: this.end, prevDepth: depth });
+            this.buf = bytes;
+            this.pos = 0;
+            this.end = bytes.length;
+            ready = false;
+          } else if (tag === 22) {
+            value = this.readBytes().toString('base64');
+          } else {
+            tags += 1;
+            checkDepth(depth + tags);
+            ready = false;
+          }
+          break;
+        }
+        case 7: {
+          if (info === 20) {
+            value = false;
+          } else if (info === 21) {
+            value = true;
+          } else if (info === 22 || info === 23) {
+            value = null;
+          } else if (info === 26) {
+            this.need(4);
+            value = this.buf.readFloatBE(this.pos);
+            this.pos += 4;
+          } else if (info === 27) {
+            this.need(8);
+            value = this.buf.readDoubleBE(this.pos);
+            this.pos += 8;
+          } else {
+            throw new Error(`unsupported CBOR simple value: ${info}`);
+          }
+          break;
+        }
+        default:
+          throw new Error(`unexpected CBOR major type: ${major}`);
       }
-      case 6: {
-        const tag = this.readArg(info);
-        if (tag === 24) {
-          const bytes = this.readBytes();
-          return new Reader(bytes, 0, bytes.length).readValue();
+
+      if (!ready) continue;
+      tags = 0;
+
+      for (;;) {
+        const frame = stack[stack.length - 1];
+        if (frame === undefined) return value;
+        if (frame.kind === 'envelope') {
+          stack.pop();
+          depth = frame.prevDepth;
+          this.buf = frame.buf;
+          this.pos = frame.pos;
+          this.end = frame.end;
+          continue;
         }
-        if (tag === 22) return this.readBytes().toString('base64');
-        return this.readValue();
+        if (frame.kind === 'array') {
+          frame.out.push(value);
+          if (frame.remaining === -1) {
+            this.need(1);
+            if (this.buf[this.pos] === STOP) {
+              this.pos += 1;
+              stack.pop();
+              depth = frame.prevDepth;
+              value = frame.out;
+              continue;
+            }
+            break;
+          }
+          frame.remaining -= 1;
+          if (frame.remaining === 0) {
+            stack.pop();
+            depth = frame.prevDepth;
+            value = frame.out;
+            continue;
+          }
+          break;
+        }
+        if (!frame.hasKey) {
+          frame.key = String(value);
+          frame.hasKey = true;
+          break;
+        }
+        setMapEntry(frame.out, frame.key, value);
+        frame.hasKey = false;
+        if (frame.remaining === -1) {
+          this.need(1);
+          if (this.buf[this.pos] === STOP) {
+            this.pos += 1;
+            stack.pop();
+            depth = frame.prevDepth;
+            value = frame.out;
+            continue;
+          }
+          break;
+        }
+        frame.remaining -= 1;
+        if (frame.remaining === 0) {
+          stack.pop();
+          depth = frame.prevDepth;
+          value = frame.out;
+          continue;
+        }
+        break;
       }
-      case 7: {
-        if (info === 20) return false;
-        if (info === 21) return true;
-        if (info === 22 || info === 23) return null;
-        if (info === 26) {
-          this.need(4);
-          const value = this.buf.readFloatBE(this.pos);
-          this.pos += 4;
-          return value;
-        }
-        if (info === 27) {
-          this.need(8);
-          const value = this.buf.readDoubleBE(this.pos);
-          this.pos += 8;
-          return value;
-        }
-        throw new Error(`unsupported CBOR simple value: ${info}`);
-      }
-      default:
-        throw new Error(`unexpected CBOR major type: ${major}`);
     }
   }
 }
