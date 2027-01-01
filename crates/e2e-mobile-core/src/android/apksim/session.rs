@@ -86,24 +86,33 @@ impl ApksimSession {
         Ok(session)
     }
 
-    /// Whether the app this session started is gone and left a crash report. The server and the socket lose a crashed app at
-    /// once, and its engine writes the report after that, so this waits a moment for the engine to end, and never longer than
-    /// `call` has.
-    pub(super) fn has_crashed(&self, call: &Call) -> bool {
-        let Some(engine) = &self.engine else { return false };
+    /// Waits a moment for an engine this session started to end, and returns its exit code when it did. The server and the
+    /// socket lose a crashed app at once, and its engine writes the report after that, so this waits never longer than `call`
+    /// has.
+    pub(super) fn wait_ended(&self, call: &Call) -> Option<Option<i32>> {
+        let engine = self.engine.as_ref()?;
         let waiting = call.capped(ENDS);
         while !engine.has_ended() && waiting.wait(POLL).is_ok() {}
-        engine.has_ended() && self.instance.last_report() != self.last_report
+        engine.exit_code()
     }
 
-    /// Says why the app is gone when it crashed, and where to read on.
+    /// Says why the app is gone when it crashed or hit an ANR, and where to read on.
     fn told(&self, failure: DriverFailure, call: &Call) -> DriverFailure {
-        if failure.code != DriverErrorCode::AppNotOpen || !self.has_crashed(call) {
+        if failure.code != DriverErrorCode::AppNotOpen {
             return failure;
         }
-        let reason = self.instance.crash_reason().map(|reason| format!(": {reason}")).unwrap_or_default();
-        let message = format!("{}; it crashed{reason}", failure.message);
-        DriverFailure { message, ..failure }.with_hint(format!("the report is {}, and can have what was typed in it", self.instance.crash_report().display()))
+        let Some(code) = self.wait_ended(call) else { return failure };
+        if self.instance.last_report() != self.last_report {
+            let reason = self.instance.crash_reason().map(|reason| format!(": {reason}")).unwrap_or_default();
+            let message = format!("{}; it crashed{reason}", failure.message);
+            return DriverFailure { message, ..failure }
+                .with_hint(format!("the report is {}, and can have what was typed in it", self.instance.crash_report().display()));
+        }
+        match code {
+            Some(3) => DriverFailure { message: format!("{}; the app stopped responding (ANR)", failure.message), ..failure },
+            Some(1) => DriverFailure { message: format!("{}; it crashed (exit 1)", failure.message), ..failure },
+            _ => failure,
+        }
     }
 
     pub fn measures(&self) -> (CoordinateUnit, f64) {

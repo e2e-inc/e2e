@@ -52,9 +52,10 @@ const PASSED: [&str; 15] = [
 ];
 const PASSED_PREFIXES: [&str; 3] = ["LC_", "XDG_", "DROIDSIM_"];
 
-/// Runs its arguments, and ends with them. It waits on a pipe from this process, which closes however this process ends, and
-/// then takes the app along: an app nobody sees would hold some 400 MB for good.
-const WARDEN: &str = r#"{ "$@"; kill -KILL $$; } & read -r _; kill -KILL 0"#;
+/// Runs its arguments, and ends with their exit status. A background watcher waits on a pipe from this process, which closes
+/// however this process ends, and then takes the app along: an app nobody sees would hold some 400 MB for good.
+const WARDEN: &str =
+    r#"exec 3<&0 </dev/null; { read -r _ <&3; kill -KILL 0; } & "$@" 3<&-; code=$?; kill -KILL $! 2>/dev/null; wait $! 2>/dev/null; exit $code"#;
 
 pub struct Cli {
     program: PathBuf,
@@ -353,14 +354,25 @@ fn kill_group(child: &mut Child) {
 pub struct Engine(Child);
 
 impl Engine {
-    /// Whether it ended by itself. The child is left to reap: until then its id, and its group's, is no other process's.
-    pub fn has_ended(&self) -> bool {
+    /// Whether it ended by itself, and its exit code when it exited normally. The child is left to reap: until then its id,
+    /// and its group's, is no other process's.
+    pub fn exit_code(&self) -> Option<Option<i32>> {
         // SAFETY: a siginfo is plain data, and `waitid` writes nothing but it.
         unsafe {
             let mut seen: libc::siginfo_t = std::mem::zeroed();
             let asked = libc::waitid(libc::P_PID, self.0.id(), &mut seen, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT);
-            asked != 0 || seen.si_pid() != 0
+            if asked != 0 {
+                return Some(None);
+            }
+            if seen.si_pid() == 0 {
+                return None;
+            }
+            Some((seen.si_code == libc::CLD_EXITED).then(|| seen.si_status()))
         }
+    }
+
+    pub fn has_ended(&self) -> bool {
+        self.exit_code().is_some()
     }
 
     /// Asks it to end, and kills what is left after a while. Once it ended by itself, whoever answers in the instance is an app of
@@ -582,6 +594,23 @@ pub mod tests {
         assert_eq!(outcomes(&missing, 0), [(DriverErrorCode::Timeout, false); 2]);
         let endless = scripted(&directory, "exec sleep 600");
         assert_eq!(outcomes(&endless, 500), [(DriverErrorCode::Timeout, true); 2]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn the_warden_preserves_the_engines_exit_code() {
+        let directory = scratch("exit-code");
+        let instance = instance(&directory);
+        let socket = directory.join("e2e.sock");
+        for code in [0, 1, 2, 3] {
+            let cli = scripted(&directory, &format!("exit {code}"));
+            let engine = cli.start(&socket, &instance, &call(30_000)).unwrap();
+            let waiting = call(30_000);
+            while !engine.has_ended() {
+                waiting.wait(POLL).expect("engine did not end");
+            }
+            assert_eq!(engine.exit_code(), Some(Some(code)), "warden preserved exit {code}");
+        }
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

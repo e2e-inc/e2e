@@ -105,8 +105,8 @@ impl ApksimSession {
         let _ = std::fs::remove_file(&socket);
         self.engine = Some(cli.start(&socket, &self.instance, call)?);
         self.wait_until_up(package, &first, &params.arguments, call).map_err(|failure| {
-            // An app that crashes on its way up is gone for the command that asked for its screen before the engine has ended.
-            let failure = if failure.code == DriverErrorCode::AppNotOpen && self.has_crashed(call) { self.crashed(package, call) } else { failure };
+            // An app that crashes or hits an ANR on its way up is gone for the command that asked for its screen before the engine has ended.
+            let failure = if failure.code == DriverErrorCode::AppNotOpen && self.wait_ended(call).is_some() { self.crashed(package, call) } else { failure };
             self.server = None;
             self.engine = None;
             failure.delivered()
@@ -203,7 +203,16 @@ impl ApksimSession {
 
     fn crashed(&self, package: &str, call: &Call) -> DriverFailure {
         if self.instance.last_report() == self.last_report {
-            return DriverFailure::engine(format!("{}: apksim ended before {package} came up, and left no crash report", call.label()))
+            let message = match self.engine.as_ref().and_then(cli::Engine::exit_code).flatten() {
+                Some(2) => format!(
+                    "{}: apksim could not start {package} (exit 2), such as for an unsupported ABI, a minSdk that is too high, or an option it does not know",
+                    call.label()
+                ),
+                Some(3) => format!("{}: {package} stopped responding as it started (ANR, exit 3)", call.label()),
+                Some(code) => format!("{}: apksim ended before {package} came up (exit {code}), and left no crash report", call.label()),
+                None => format!("{}: apksim ended before {package} came up, and left no crash report", call.label()),
+            };
+            return DriverFailure::engine(message)
                 .with_hint(format!("see what it says with `{}`", cli::start_line(&self.instance.server_socket(), &self.instance)));
         }
         let reason = self.instance.crash_reason().unwrap_or_else(|| "the report gives no reason".to_owned());
@@ -306,6 +315,7 @@ mod tests {
     use super::*;
     use crate::android::adb::tests::call;
     use crate::android::apksim::cli::tests::scripted;
+    use crate::driver::MobileSession;
 
     #[test]
     fn the_server_is_installed_for_the_app_that_starts_and_only_when_it_is_not_there() {
@@ -395,5 +405,51 @@ mod tests {
         let is_up = |answer: &str, package| tree::listed(answer.as_bytes(), &call).unwrap().iter().any(|window| window.is_up(package));
         assert!(is_up(windows, "dev.e2e.examples.compose") && !is_up(windows, "dev.e2e.examples"));
         assert!(!is_up(&windows.replace("\"drawsFinished\": 1", "\"drawsFinished\": 0"), "dev.e2e.examples.compose"));
+    }
+
+    #[test]
+    fn start_failures_and_anrs_report_the_engines_exit_code() {
+        let directory = std::env::temp_dir().join(format!("e2e-apksim-exit-{}", std::process::id()));
+        let server = serde_json::json!({ "packageName": artifacts::PACKAGE, "versionCode": artifacts::version_code(), "instrumentations": [{ "targetPackage": "dev.bare" }] });
+        let apps = serde_json::json!([{ "packageName": "dev.bare" }, server]);
+        let instance = instance::Instance { name: "demo".into(), directory: directory.clone() };
+        let socket = instance.server_socket();
+        let params = AppOpenParams {
+            bundle_id: Some("dev.bare".into()),
+            url: Some("bare://item".into()),
+            relaunch: true,
+            arguments: Vec::new(),
+            environment: Default::default(),
+        };
+
+        for (code, expected) in [(2, "could not start dev.bare (exit 2)"), (3, "stopped responding as it started (ANR, exit 3)")] {
+            let script = format!("[ \"$4\" = list ] && echo '{apps}' && exit 0\nexit {code}");
+            let cli = scripted(&directory, &script);
+            let mut session =
+                ApksimSession::open(instance::Instance { name: "demo".into(), directory: directory.clone() }, AndroidCoordinates::Px, &call(5000)).unwrap();
+            let failure = session.start(&cli, "dev.bare", &params, &call(30_000)).unwrap_err();
+            assert!(failure.message.contains(expected), "code {code}: {}", failure.message);
+        }
+
+        // Mid-session exit codes with no crash report explain ANR (3) and crash (1), and stay neutral on clean exit (0).
+        let _ = instance;
+        for (code, expected) in [(3, Some("stopped responding (ANR)")), (1, Some("it crashed (exit 1)")), (0, None)] {
+            let cli = scripted(&directory, &format!("exit {code}"));
+            let mut session =
+                ApksimSession::open(instance::Instance { name: "demo".into(), directory: directory.clone() }, AndroidCoordinates::Px, &call(5000)).unwrap();
+            let engine = cli.start(&socket, &session.instance, &call(30_000)).unwrap();
+            let waiting = call(30_000);
+            while !engine.has_ended() {
+                waiting.wait(POLL).expect("engine did not end");
+            }
+            session.engine = Some(engine);
+            let failure = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap_err();
+            assert_eq!(failure.code, DriverErrorCode::AppNotOpen);
+            match expected {
+                Some(text) => assert!(failure.message.contains(text), "code {code}: {}", failure.message),
+                None => assert!(!failure.message.contains("crashed") && !failure.message.contains("ANR"), "code 0: {}", failure.message),
+            }
+        }
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }
