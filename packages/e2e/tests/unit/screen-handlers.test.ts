@@ -533,4 +533,36 @@ describe('screen.addHandler', () => {
       await other;
     }
   });
+
+  it('preserves ACTION_MAY_HAVE_COMMITTED instead of replaying the overlay tap for a concurrent waiter', async () => {
+    const started = gate();
+    const fail = gate();
+    let taps = 0;
+    const { screen } = await screenOver({
+      locate: (expression) => resolveExpression(expression, [consent, submit]),
+      observe: () => snapshot([consent, submit]),
+      actions: ['tap'],
+      perform: async () => {
+        taps += 1;
+        started.open();
+        await fail.promise;
+        vi.setSystemTime(Date.now() + 500);
+        throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'tap may have reached the app', {
+          retryable: false,
+          cause: new EngineError('OPERATION_TIMEOUT', 'tap timed out', { retryable: false }),
+        });
+      },
+      timeoutMs: 1_000,
+    });
+    screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap());
+    const order = screen.getByRole('button', 'Submit');
+    const short = expectFixture(order).toBeVisible({ timeout: 500 });
+    await Promise.race([started.promise, short]);
+    const other = order.tap({ timeout: 500 });
+    fail.open();
+    const [first, second] = await Promise.allSettled([short, other]);
+    expect(first).toMatchObject({ status: 'rejected', reason: { message: expect.stringContaining('tap may have reached the app') } });
+    expect(second).toMatchObject({ status: 'rejected', reason: { message: expect.stringContaining('tap may have reached the app') } });
+    expect(taps).toBe(1);
+  });
 });

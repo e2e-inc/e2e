@@ -1,6 +1,10 @@
-import { TestError } from '../internal/errors.ts';
+import { asEngineError, hasCause, TestError } from '../internal/errors.ts';
 import { cancelledError, isOperationTimeout, pollReads, type ReadWindow, withAbort, withScopedBudget, withTimeout } from '../internal/time.ts';
 import { inOverlayHandler, runOverlayHandler } from '../run/operation-scope.ts';
+
+function mayHaveCommitted(cause: unknown): boolean {
+  return hasCause(cause, (error) => asEngineError(error)?.code === 'ACTION_MAY_HAVE_COMMITTED');
+}
 
 interface Handler {
   readonly label: string;
@@ -114,8 +118,9 @@ export class ScreenHandlers {
       await waitForHidden(handler, reads, signal);
       return undefined;
     } catch (error) {
-      if (!closing && error instanceof Error) this.failures.add(error);
-      const timedOut = reads.deadline.expired() && isOperationTimeout(error);
+      if (error instanceof Error) this.failures.add(error);
+      if (mayHaveCommitted(error)) throw error;
+      const timedOut = (reads.deadline.expired() || reads.cutOff(error)) && isOperationTimeout(error);
       if (closing && timedOut) return { error: HandlerTimeout.hidden(handler), closing: handler };
       if (error instanceof Error && (signal.aborted || error instanceof HandlerTimeout || timedOut)) {
         return { error, closing: closing ? handler : undefined };
