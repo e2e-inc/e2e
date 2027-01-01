@@ -1493,17 +1493,26 @@ fn frame_watcher_tracks_quiet_time_between_calls_and_stops_cleanly() {
     });
     let mut session = engine.session();
     session.watcher = Some(super::session::FrameWatcher::start(session.control.clone(), session.frames.clone()));
-    // Advance to frame 2 while no foreground call runs; once the watcher has seen it quiet for 100 ms, a 0 ms settle passes.
+    // Advance to frame 2 while no foreground call runs; wait for the background watcher to observe frame 2 and stay quiet for 100 ms.
+    let before = engine.asked.lock().unwrap().iter().filter(|command| *command == "layers").count();
     frame.store(2, Ordering::SeqCst);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        std::thread::sleep(Duration::from_millis(120));
-        let settled = session.settle(&SettleParams { quiet_ms: 100, timeout_ms: 0 }, &call(5000)).unwrap();
-        if settled.settled && settled.frames == 0 {
+        let polls = engine.asked.lock().unwrap().iter().filter(|command| *command == "layers").count();
+        let quiet_long_enough = session
+            .watcher
+            .as_ref()
+            .and_then(super::session::FrameWatcher::latest)
+            .is_some_and(|(pending, since)| !pending && since.elapsed() >= Duration::from_millis(120));
+        if polls >= before + 2 && quiet_long_enough {
             break;
         }
-        assert!(Instant::now() < deadline, "frame watcher did not settle a resting screen: {settled:?}");
+        assert!(Instant::now() < deadline, "frame watcher did not observe quiet frame 2");
+        std::thread::sleep(Duration::from_millis(10));
     }
+    // Make exactly one zero-timeout settle call: it only passes because the background watcher already tracked the quiet window.
+    let settled = session.settle(&SettleParams { quiet_ms: 100, timeout_ms: 0 }, &call(5000)).unwrap();
+    assert!(settled.settled && settled.frames == 0, "expected single zero-timeout settle to succeed, got {settled:?}");
     session.watcher = None;
     let count_after_stop = engine.asked.lock().unwrap().len();
     std::thread::sleep(Duration::from_millis(60));

@@ -72,10 +72,9 @@ impl FrameWatcher {
                             Ok(frames) => {
                                 backoff = WATCH_IDLE;
                                 missing = 0;
-                                let pending = frames.pending;
                                 let now = Instant::now();
-                                let since = update_frames(&shared, seq, frames, now);
-                                if pending || since.elapsed() < WATCH_BACKOFF { WATCH_ACTIVE } else { WATCH_IDLE }
+                                let (latest, since) = update_frames(&shared, seq, frames, now);
+                                if latest.pending || since.elapsed() < WATCH_BACKOFF { WATCH_ACTIVE } else { WATCH_IDLE }
                             }
                             Err(_) => {
                                 let wait = backoff;
@@ -110,8 +109,8 @@ impl FrameWatcher {
         Self { stop, cancel, state, thread }
     }
 
-    pub fn observe(&self, seq: u64, frames: &Frames, now: Instant) -> Instant {
-        update_frames(&self.state, seq, frames.clone(), now)
+    pub fn observe(&self, seq: u64, frames: Frames, now: Instant) -> (Frames, Instant) {
+        update_frames(&self.state, seq, frames, now)
     }
 
     pub fn latest(&self) -> Option<(bool, Instant)> {
@@ -134,19 +133,19 @@ impl Drop for FrameWatcher {
     }
 }
 
-fn update_frames(state: &Mutex<Option<(u64, Frames, Instant)>>, seq: u64, frames: Frames, now: Instant) -> Instant {
+fn update_frames(state: &Mutex<Option<(u64, Frames, Instant)>>, seq: u64, frames: Frames, now: Instant) -> (Frames, Instant) {
     let mut guard = state.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some((last_seq, _, since)) = &*guard
+    if let Some((last_seq, accepted, since)) = &*guard
         && seq < *last_seq
     {
-        return *since;
+        return (accepted.clone(), *since);
     }
     let since = match &*guard {
         Some((_, seen, since)) if *seen == frames && !frames.pending => *since,
         _ => now,
     };
-    *guard = Some((seq, frames, since));
-    since
+    *guard = Some((seq, frames.clone(), since));
+    (frames, since)
 }
 
 pub struct ApksimSession {
@@ -267,12 +266,15 @@ impl ApksimSession {
         let (bytes, seq) = self.control.read_sequenced("layers", call)?;
         let frames = Frames::read(&bytes, call)?;
         let now = Instant::now();
-        let since = match &self.watcher {
-            Some(watcher) => watcher.observe(seq, &frames, now),
-            None => match &self.frames {
-                Some((seen, since)) if *seen == frames && !frames.pending => *since,
-                _ => now,
-            },
+        let (frames, since) = match &self.watcher {
+            Some(watcher) => watcher.observe(seq, frames, now),
+            None => {
+                let since = match &self.frames {
+                    Some((seen, since)) if *seen == frames && !frames.pending => *since,
+                    _ => now,
+                };
+                (frames, since)
+            }
         };
         let (frames, since) = self.frames.insert((frames, since));
         Ok((frames, *since))
