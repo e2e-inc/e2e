@@ -23,7 +23,7 @@ export const vite: Framework = {
     if (backend !== undefined) return unsupported(`${backend} marks a backend that serves the app, and the Vite dev server serves its assets`);
     const configs = CONFIGS.flatMap((name) => {
       const text = readFile(name);
-      return text === undefined ? [] : [{ name, code: withoutComments(text) }];
+      return text === undefined ? [] : [{ name, code: withoutCommentsAndGlobs(text) }];
     });
     const https = HTTPS_PLUGINS.find((name) => declares(manifest, name)) ?? configs.find(({ code }) => CONFIG_HTTPS.test(code))?.name;
     if (https !== undefined) return unsupported(`${https} serves the Vite dev server over HTTPS`);
@@ -64,8 +64,8 @@ function portFlag(args: readonly string[]): string | undefined {
   return undefined;
 }
 
-function withoutComments(text: string): string {
-  return text.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|(?<=^|\s)\/\/.*$/gmu, (_, quoted: string | undefined) => quoted ?? ' ');
+function withoutCommentsAndGlobs(text: string): string {
+  return text.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|(?<=^|\s)\/\/.*$/gmu, (_, quoted: string | undefined) => (quoted === undefined || /^["'].*\*/u.test(quoted) ? ' ' : quoted));
 }
 
 function namesOtherPort(code: string, port: number): boolean {
