@@ -165,11 +165,11 @@ impl Firsts {
                     }
                 }
                 // The first presentation of a window dims nothing.
-                Some(PRESENTED) => {
+                Some(PRESENTED | NAVIGATION) => {
                     firsts.insert(place.clone(), address.clone());
                     continue;
                 }
-                None | Some(NAVIGATION) => continue,
+                None => continue,
                 Some(_) => {}
             }
             // An app can come up with a modal screen. What that one hides has no address yet, so its window gives it one.
