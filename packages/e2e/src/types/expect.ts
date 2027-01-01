@@ -272,8 +272,15 @@ type WithMatcher<T, Matcher, Value, Kept> = Omit<Value, 'not'> & Matcher & {
 /** Value matchers for a function, with retries for positive and negated assertions. */
 export type PassExpectation<T, Value = ValueExpectation<T>, Kept = never> = WithMatcher<T, PassMatcher, Value, Kept>;
 
-/** Color and pixel tolerances of `toMatchImage`. */
-export type ImageComparisonOptions = Pick<ScreenshotOptions, 'threshold' | 'maxDiffPixels' | 'maxDiffPixelRatio'>;
+/** Color and pixel tolerances of `toMatchImage`. `config.expect.toHaveScreenshot` does not apply. */
+export interface ImageComparisonOptions {
+  /** How far one pixel's color may drift and still count as the same, from 0 (exact) to 1. Default `0.2`. */
+  threshold?: number;
+  /** How many pixels may differ. Default `0`. */
+  maxDiffPixels?: number;
+  /** What share of the pixels may differ, from 0 to 1. Default `0`. */
+  maxDiffPixelRatio?: number;
+}
 
 type ImageMatcher = {
   /** Compares two supplied PNGs once by their decoded pixels. */
