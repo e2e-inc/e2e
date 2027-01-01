@@ -5,8 +5,8 @@ use super::session::ApksimSession;
 use super::tree::{Field, Views};
 use crate::android::CLEANUP;
 use crate::android::input::{
-    CTRL, DOUBLE_TAP_MS, FOCUS, FOCUS_MOVES, KEYS_AT_ONCE, REST_BEFORE_DROP_MS, Screen, check_multi_tap_budget, focus_arguments, focused_field, keycode, runs,
-    shown_in, took,
+    CTRL, DOUBLE_TAP_MS, FOCUS, FOCUS_MOVES, KEYS_AT_ONCE, PAST_DROP, REST_BEFORE_DROP_MS, STEP_MS, STEP_PACE_MS, Screen, check_multi_tap_budget,
+    drag_arguments, focus_arguments, focused_field, keycode, runs, shown_in, took,
 };
 use crate::android::protocol::{Arguments, KeyGoal, Operation, Refusal, bits};
 use crate::call::Call;
@@ -122,7 +122,15 @@ fn is_whole(shown: &str, text: &str) -> bool {
 }
 
 impl ApksimSession {
+    fn finish_server(&mut self, call: &Call) -> Outcome<()> {
+        if let Some(server) = &mut self.server {
+            server.finish_pending(call)?;
+        }
+        Ok(())
+    }
+
     fn finger(&mut self, phase: &str, at: Point, call: &Call) -> Outcome<()> {
+        self.finish_server(call)?;
         self.control.act(&format!("input {phase} {} {}", at.x as i32, at.y as i32), call).map(drop)
     }
 
@@ -163,21 +171,41 @@ impl ApksimSession {
         self.with_finger(at, call, |_| call.wait(Duration::from_millis(params.duration_ms.into())).map(|()| at))
     }
 
-    /// Carries the finger in steps of its own: `input swipe` keeps the engine's socket until it is over.
-    fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], call: &Call) -> Outcome<()> {
-        let [hold, duration, rest] = [hold, duration, rest].map(|ms| Duration::from_millis(ms.into()));
+    /// Carries the finger through the server in the app when it runs, or in steps of its own: `input swipe` keeps the engine's
+    /// socket until it is over.
+    fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, past: f64, call: &Call) -> Outcome<()> {
         let to = self.geometry.pixels(to);
+        if self.server.is_some() {
+            let arguments = drag_arguments(from, to, [hold, duration, rest], slows, past);
+            return self.ask(Operation::Drag, &arguments, call)?.map_err(|(_, failure)| failure).map(drop);
+        }
+        let [hold, duration, rest] = [hold, duration, rest].map(|ms| Duration::from_millis(ms.into()));
         self.with_finger(from, call, |session| {
             call.wait(hold)?;
             let started = Instant::now();
             loop {
                 let elapsed = started.elapsed();
                 let part = if elapsed >= duration { 1.0 } else { elapsed.as_secs_f64() / duration.as_secs_f64() };
-                session.finger("move", Point { x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part }, call)?;
+                let way = if slows { slowed(part) } else { part };
+                session.finger("move", Point { x: from.x + (to.x - from.x) * way, y: from.y + (to.y - from.y) * way }, call)?;
                 if part >= 1.0 {
                     break;
                 }
                 call.wait(STEP.saturating_sub(started.elapsed() - elapsed).min(duration.saturating_sub(started.elapsed())))?;
+            }
+            let length = (to.x - from.x).hypot(to.y - from.y);
+            if past > 0.0 && length > 0.0 {
+                // The engine rejects coordinates outside `0..width` and `0..height` on `input move`.
+                let bounds = session.geometry.viewport();
+                let scale = session.geometry.scale();
+                let max_x = ((bounds.width * scale).round() - 1.0).max(0.0);
+                let max_y = ((bounds.height * scale).round() - 1.0).max(0.0);
+                let overshoot =
+                    Point { x: (to.x + (to.x - from.x) * past / length).clamp(0.0, max_x), y: (to.y + (to.y - from.y) * past / length).clamp(0.0, max_y) };
+                call.wait(STEP)?;
+                session.finger("move", overshoot, call)?;
+                call.wait(STEP)?;
+                session.finger("move", to, call)?;
             }
             call.wait(rest).map(|()| to)
         })
@@ -185,12 +213,14 @@ impl ApksimSession {
 
     pub(super) fn swipe_between(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
         let from = self.geometry.pixels(params.from);
-        self.move_finger(from, params.to, [0, params.duration_ms, 0], call)
+        let is_step = params.duration_ms == STEP_MS;
+        let duration = if is_step { STEP_PACE_MS } else { params.duration_ms };
+        self.move_finger(from, params.to, [0, duration, 0], is_step, 0.0, call)
     }
 
     pub(super) fn drag_between(&mut self, params: &DragParams, call: &Call) -> Outcome<()> {
         let from = self.aim(params.from, params.target.as_ref(), call)?;
-        self.move_finger(from, params.to, [params.hold_ms, params.duration_ms, REST_BEFORE_DROP_MS], call)
+        self.move_finger(from, params.to, [params.hold_ms, params.duration_ms, REST_BEFORE_DROP_MS], false, PAST_DROP, call)
     }
 
     /// Asks this driver's server in the app.
@@ -479,6 +509,7 @@ impl ApksimSession {
             after_enter = piece.is_none();
             let sent = ready.and_then(|()| match piece {
                 Some(piece) => {
+                    self.finish_server(call)?;
                     let answer = self.control.deliver(&format!("input text {}", serde_json::Value::from(piece)), || refused(call), call)?;
                     kind = kind_in(&answer);
                     Ok(())
@@ -573,6 +604,7 @@ impl ApksimSession {
     }
 
     fn key(&mut self, name: &str, call: &Call) -> Outcome<()> {
+        self.finish_server(call)?;
         self.control.act(&format!("input key {name}"), call).map(drop)
     }
 
@@ -598,6 +630,7 @@ impl ApksimSession {
 
     /// An app ends when it goes back from its first screen, sometimes before it answered.
     pub(super) fn go_back(&mut self, call: &Call) -> Outcome<()> {
+        self.finish_server(call)?;
         match self.control.act("back", call) {
             Err(failure) if failure.delivered && failure.code == DriverErrorCode::AppNotOpen => Ok(()),
             answer => answer.map(drop),
@@ -608,6 +641,12 @@ impl ApksimSession {
         let at = self.aim_at_alert(action, call)?;
         self.finger("tap", at, call)
     }
+}
+
+/// How far along a finger is that keeps one speed for the first half of the time and then slows down to a stop.
+fn slowed(share: f64) -> f64 {
+    let left = 1.0 - share;
+    if share <= 0.5 { share * 4.0 / 3.0 } else { 1.0 - left * left * 4.0 / 3.0 }
 }
 
 /// The engine keeps a log of what is typed and writes it to the disk when the app crashes, whoever started the app. Nothing turns
@@ -650,5 +689,12 @@ mod tests {
     fn a_cleared_field_is_whole_only_when_it_is_empty() {
         assert!(is_whole("", ""));
         assert!(["abc", "-", "•••"].iter().all(|left| !is_whole(left, "")));
+    }
+
+    #[test]
+    fn a_decelerating_step_starts_fast_and_ends_at_rest() {
+        assert_eq!((slowed(0.0), slowed(1.0)), (0.0, 1.0));
+        assert!((slowed(0.5) - 2.0 / 3.0).abs() < 1e-9);
+        assert!(slowed(0.9) - slowed(0.8) < slowed(0.3) - slowed(0.2));
     }
 }

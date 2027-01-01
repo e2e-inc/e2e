@@ -6,7 +6,7 @@ use super::secrets::{Ime, Secrets};
 use super::server::Server;
 use super::socket::Control;
 use super::tree::{self, Frames, Views};
-use crate::android::input::{STILL, Screen};
+use crate::android::input::{Drawing, STILL, Screen};
 use crate::android::protocol::{Display, Tree};
 use crate::android::tree::{Geometry, snapshot};
 use crate::android::{CLEANUP, confirm};
@@ -168,6 +168,7 @@ pub struct ApksimSession {
     /// The frames drawn so far, and since when there are no more.
     pub(super) frames: Option<(Frames, Instant)>,
     pub(super) watcher: Option<FrameWatcher>,
+    pub(super) drawing: Drawing,
     pub(super) secrets: Secrets,
     pub(super) app_names: HashMap<String, Option<String>>,
     /// Settings of the device, which an engine forgets when it ends.
@@ -192,6 +193,7 @@ impl ApksimSession {
             changed_at: Instant::now(),
             frames: None,
             watcher: None,
+            drawing: Drawing::default(),
             secrets: Secrets::default(),
             app_names: HashMap::new(),
             appearance: None,
@@ -240,8 +242,9 @@ impl ApksimSession {
     /// Reads the screen as it is. What comes back still has the text of every password in it.
     pub(super) fn look(&mut self, call: &Call) -> Outcome<Views> {
         let started = Instant::now();
-        let mut views = loop {
-            self.watch(call)?;
+        let (mut views, quiet_ms) = loop {
+            let (frames, since) = self.watch(call)?;
+            let quiet_ms = if frames.pending { 0 } else { since.elapsed().min(Duration::from_millis(u32::MAX as u64)).as_millis() as u32 };
             let views = match &mut self.server {
                 Some(server) => tree::seen(server.tree(call)?),
                 None => tree::read(&self.control.read("dump-views", call)?, call)?,
@@ -249,7 +252,7 @@ impl ApksimSession {
             // Between two activities there is no window, and in a turn the views are where they were before it.
             let is_between = views.turning || views.tree.windows.is_empty();
             if !is_between || started.elapsed() >= TURNS {
-                break views;
+                break (views, quiet_ms);
             }
             call.wait(POLL)?;
         };
@@ -258,6 +261,7 @@ impl ApksimSession {
         }
         self.geometry = Geometry::new(views.tree.display, self.coordinates);
         if self.server.is_some() {
+            views.tree.quiet_ms = Some(quiet_ms);
             self.secrets.know(&views);
         } else if !views.fields.is_empty() {
             let ime = self.ime(call)?;
@@ -389,18 +393,24 @@ impl ApksimSession {
         let mut pictures = FrameTracker::new(quiet);
         loop {
             let now = Instant::now();
-            let done = |settled| Ok(SettleResult { settled, waited_ms: started.elapsed().as_secs_f64() * 1000.0, frames });
+            let done = |this: &mut Self, settled, still_drawing| {
+                let result = SettleResult { settled, waited_ms: started.elapsed().as_secs_f64() * 1000.0, frames };
+                if this.server.is_some() {
+                    this.drawing.waited(still_drawing, started);
+                }
+                Ok(result)
+            };
             if !seen.pending && now.saturating_duration_since(calm.max(self.changed_at)) >= quiet {
-                return done(true);
+                return done(self, true, false);
             }
             if started.elapsed() >= limit {
-                return done(false);
+                return done(self, false, true);
             }
             if started.elapsed() >= DRAWS_ON && drawn_at.is_some_and(|at| now - at < BLINK) {
                 let picture = self.picture(call)?;
                 let taken = Instant::now();
                 if pictures.observe(thumbnail(&picture, call)?, now, taken) {
-                    return done(true);
+                    return done(self, true, true);
                 }
             }
             call.wait(POLL.min(limit.saturating_sub(started.elapsed())))?;
@@ -474,6 +484,10 @@ impl Screen for ApksimSession {
         &mut self.changed_at
     }
 
+    fn drawing(&mut self) -> Option<&mut Drawing> {
+        Some(&mut self.drawing)
+    }
+
     /// Nothing hands this the call of the action that failed, so its wait for a crashed engine is a whole one.
     fn explained(&self, failure: DriverFailure) -> DriverFailure {
         self.told(failure, &Call::new("", ENDS, crate::call::CancelToken::default()))
@@ -521,6 +535,7 @@ impl MobileSession for ApksimSession {
     fn snapshot(&mut self, params: &SnapshotParams, call: &Call) -> Outcome<RawSnapshot> {
         let started = Instant::now();
         let mut views = self.look(call).map_err(|failure| self.told(failure, call))?;
+        self.drawing.note(&views.tree, Instant::now());
         self.secrets.hide(&mut views);
         let mut views = self.mended(views, call).map_err(|failure| self.told(failure, call))?;
         let capture_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -555,11 +570,15 @@ impl MobileSession for ApksimSession {
     }
 
     fn swipe(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.swipe_between(params, call))
+        let outcome = self.changing(|session| session.swipe_between(params, call));
+        self.drawing.flung(Instant::now());
+        outcome
     }
 
     fn drag(&mut self, params: &DragParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.drag_between(params, call))
+        let outcome = self.changing(|session| session.drag_between(params, call));
+        self.drawing.flung(Instant::now());
+        outcome
     }
 
     fn fill(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {

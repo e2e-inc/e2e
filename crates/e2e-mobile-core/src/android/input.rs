@@ -63,9 +63,9 @@ impl Drawing {
     /// Takes the answer of a wait for the screen that began at `started`: one that saw it still ends the time, and one that
     /// did not watched it draw all the while, however long that was. Nobody watched before it began, so the look before it
     /// has to be as near to its beginning as to any other look.
-    fn waited(&mut self, result: &SettleResult, started: Instant) {
+    pub(super) fn waited(&mut self, still_drawing: bool, started: Instant) {
         let now = Instant::now();
-        self.frames.hold(!result.settled, now, Self::LONGEST + now.saturating_duration_since(started));
+        self.frames.hold(still_drawing, now, Self::LONGEST + now.saturating_duration_since(started));
     }
 
     fn goes_on(&self, now: Instant) -> bool {
@@ -85,11 +85,11 @@ pub(super) const DOUBLE_TAP_MS: u32 = 80;
 const TAP_TAKES_MS: u32 = 20;
 
 /// A swipe of just this length is a step through a list, not a fling, unless its caller chose the length.
-const STEP_MS: u32 = 800;
+pub(super) const STEP_MS: u32 = 800;
 
 /// What such a step takes. The finger slows down to a stop, so the list stays where it was dragged. At full speed to the end it
 /// coasts on for longer than half a second.
-const STEP_PACE_MS: u32 = 400;
+pub(super) const STEP_PACE_MS: u32 = 400;
 
 /// How long a drop target has to notice what is over it.
 pub(super) const REST_BEFORE_DROP_MS: u32 = 100;
@@ -97,7 +97,7 @@ pub(super) const REST_BEFORE_DROP_MS: u32 = 100;
 /// How far past the place of its drop a carried element goes before it comes back to it, in pixels. A list gives a row the
 /// place of another only once the row has gone past that one, by as little as a pixel, and a row that stops right on the
 /// other has not.
-const PAST_DROP: f64 = 4.0;
+pub(super) const PAST_DROP: f64 = 4.0;
 
 /// How long a field may take to get the focus after a tap on it.
 pub(super) const FOCUS: Duration = Duration::from_secs(2);
@@ -554,7 +554,7 @@ impl Screen for AndroidSession {
             frames += step.frames;
             if step.settled || started.elapsed() >= limit {
                 let result = SettleResult { settled: step.settled, waited_ms: started.elapsed().as_secs_f64() * 1000.0, frames };
-                self.drawing.waited(&result, started);
+                self.drawing.waited(!result.settled, started);
                 return Ok(result);
             }
             call.check()?;
@@ -576,6 +576,11 @@ impl Screen for AndroidSession {
         }
         Ok(self.geometry)
     }
+}
+
+/// What `Operation::Drag` takes, for a device and for apksim alike: both ask the same server.
+pub(super) fn drag_arguments(from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, past: f64) -> Arguments {
+    Arguments::default().float(from.x).float(from.y).float(to.x).float(to.y).count(hold).count(duration).count(rest).flag(slows).float(past)
 }
 
 impl AndroidSession {
@@ -627,9 +632,7 @@ impl AndroidSession {
             .with_hint(format!("start it above y = {}, or go to the home screen with context.home()", top.floor())));
         }
         let to = self.geometry.pixels(to);
-        let arguments =
-            Arguments::default().float(from.x).float(from.y).float(to.x).float(to.y).count(hold).count(duration).count(rest).flag(slows).float(past);
-        self.agent.request(Operation::Drag, &arguments, call).map(drop)
+        self.agent.request(Operation::Drag, &drag_arguments(from, to, [hold, duration, rest], slows, past), call).map(drop)
     }
 
     pub(super) fn swipe_between(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {

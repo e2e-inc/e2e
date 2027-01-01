@@ -6,6 +6,7 @@ use super::server::Server;
 use super::session::{ApksimSession, FrameWatcher};
 use super::{hosting, instance, libs, tree};
 use crate::android::artifacts;
+use crate::android::input::Drawing;
 use crate::call::Call;
 use crate::types::*;
 use std::time::Duration;
@@ -297,6 +298,7 @@ impl ApksimSession {
         }
         self.secrets = Secrets::default();
         self.frames = None;
+        self.drawing = Drawing::default();
         Ok(own || other)
     }
 

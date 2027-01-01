@@ -2016,3 +2016,160 @@ fn set_location_rejects_out_of_range_or_non_finite_coordinates() {
     }
     assert_eq!(engine.changes(), Vec::<String>::new());
 }
+
+#[test]
+fn step_swipes_and_drags_use_the_server_with_deceleration_and_overshoot() {
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => REACT_NATIVE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" => SECURE_IME.to_vec(),
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    let drags = Arc::new(Mutex::new(Vec::new()));
+    let logged = drags.clone();
+    serve(&socket, move |operation, arguments| {
+        if operation == Operation::Drag as u8 {
+            logged.lock().unwrap().push(arguments.to_vec());
+        }
+        if operation == Operation::Tree as u8 { accessible_screen("dev.app/dev.app.Main") } else { Vec::new() }
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+
+    let (from, to) = (Point { x: 100.0, y: 800.0 }, Point { x: 100.0, y: 200.0 });
+    session.swipe(&SwipeParams { from, to, duration_ms: 800 }, &call(5000)).unwrap();
+    session.swipe(&SwipeParams { from, to, duration_ms: 150 }, &call(5000)).unwrap();
+    session.drag(&DragParams { from, to, hold_ms: 200, duration_ms: 300, target: None }, &call(5000)).unwrap();
+    assert!(engine.changes().is_empty(), "swipes and drags go through the server when it runs");
+
+    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("android-server/java/dev/e2e/android/Core.java");
+    let core = std::fs::read_to_string(core).unwrap();
+    let (_, reads) = core.split_once("input.drag(").unwrap();
+    let (reads, _) = reads.split_once(");").unwrap();
+    let decode = |bytes: &[u8]| {
+        let mut rest = bytes;
+        let out: Vec<String> = reads
+            .split(", ")
+            .map(|read| {
+                let size = match read {
+                    "in.readFloat()" | "in.readInt()" => 4,
+                    "in.readBoolean()" => 1,
+                    _ => panic!("unknown Core.java drag read: {read}"),
+                };
+                let part = rest.split_off(..size).unwrap_or_else(|| panic!("short drag payload: {bytes:?}"));
+                match read {
+                    "in.readFloat()" => f32::from_be_bytes(part.try_into().unwrap()).to_string(),
+                    "in.readInt()" => i32::from_be_bytes(part.try_into().unwrap()).to_string(),
+                    "in.readBoolean()" => (part != [0]).to_string(),
+                    _ => unreachable!(),
+                }
+            })
+            .collect();
+        assert!(rest.is_empty(), "trailing drag bytes: {rest:?}");
+        out
+    };
+    let drags = drags.lock().unwrap();
+    assert_eq!(drags.len(), 3);
+    assert_eq!(decode(&drags[0]), ["100", "800", "100", "200", "0", "400", "0", "true", "0"]);
+    assert_eq!(decode(&drags[1]), ["100", "800", "100", "200", "0", "150", "0", "false", "0"]);
+    assert_eq!(decode(&drags[2]), ["100", "800", "100", "200", "200", "300", "100", "false", "4"]);
+
+    // Without a server, fallback drags still overshoot by 4 px and clamp within display bounds.
+    session.server = None;
+    session.drag(&DragParams { from, to, hold_ms: 0, duration_ms: 0, target: None }, &call(5000)).unwrap();
+    assert_eq!(engine.changes(), ["input down 100 800", "input move 100 200", "input move 100 196", "input move 100 200", "input up 100 200"]);
+    engine.asked.lock().unwrap().clear();
+    session.drag(&DragParams { from, to: Point { x: 100.0, y: 2.0 }, hold_ms: 0, duration_ms: 0, target: None }, &call(5000)).unwrap();
+    assert_eq!(engine.changes(), ["input down 100 800", "input move 100 2", "input move 100 0", "input move 100 2", "input up 100 2"]);
+}
+
+#[test]
+fn a_point_tap_waits_for_a_timed_out_server_drag_to_finish() {
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => REACT_NATIVE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" => SECURE_IME.to_vec(),
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = finished.clone();
+    serve(&socket, move |operation, _| {
+        if operation == Operation::Drag as u8 {
+            std::thread::sleep(Duration::from_millis(250));
+            done.store(true, Ordering::SeqCst);
+        }
+        Vec::new()
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+    let (from, to) = (Point { x: 100.0, y: 800.0 }, Point { x: 100.0, y: 200.0 });
+    let timed_out = session.swipe(&SwipeParams { from, to, duration_ms: 250 }, &call(50)).unwrap_err();
+    assert_eq!((timed_out.code, timed_out.delivered), (DriverErrorCode::Timeout, true));
+    assert!(!finished.load(Ordering::SeqCst), "the drag is still running on the server");
+
+    session.tap(&TapParams { point: Point { x: 100.0, y: 100.0 }, target: None }, &call(5000)).unwrap();
+    assert!(finished.load(Ordering::SeqCst), "the tap waited for the timed-out drag to finish before sending engine input");
+    assert_eq!(engine.changes(), ["input tap 100 100"]);
+}
+
+#[test]
+fn an_endless_animation_waits_once_for_drawing_and_resets_after_a_swipe() {
+    let target_of = |session: &mut ApksimSession| {
+        let screen = session.snapshot(&WHOLE, &call(5000)).unwrap();
+        let field = screen.nodes.iter().find(|node| node.identifier.as_deref() == Some("name-input")).unwrap();
+        TapParams {
+            point: field.rect.center(),
+            target: Some(NodeTarget {
+                role: field.role.clone(),
+                identifier: field.identifier.clone(),
+                label: field.label.clone(),
+                rect: field.rect,
+                parent: None,
+                secure: false,
+                bundle_id: Some("dev.app".into()),
+                content: None,
+                by_identifier: true,
+            }),
+        }
+    };
+
+    // Moving pixels: first tap hits STOPS_DRAWING timeout, second tap skips waiting, swipe resets.
+    let engine = drawing(|frame| if frame % 2 == 0 { 0 } else { 255 });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    serve(&socket, |operation, _| if operation == Operation::Tree as u8 { accessible_screen("dev.app/dev.app.Main") } else { Vec::new() });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+    let params = target_of(&mut session);
+    let screenshots = || engine.asked.lock().unwrap().iter().filter(|command| *command == "screenshot").count();
+
+    session.tap(&params, &call(5000)).unwrap();
+    let after_first = screenshots();
+    assert!(after_first > 0, "the first tap waits for the screen to stop drawing");
+
+    session.tap(&params, &call(5000)).unwrap();
+    assert_eq!(screenshots(), after_first, "subsequent taps on an endless animation do not re-wait");
+
+    session.swipe(&SwipeParams { from: Point { x: 100.0, y: 800.0 }, to: Point { x: 100.0, y: 200.0 }, duration_ms: 150 }, &call(5000)).unwrap();
+    session.tap(&params, &call(5000)).unwrap();
+    assert!(screenshots() > after_first, "a tap after a swipe waits again");
+
+    // Constant-picture spinner (settles via picture comparison at ~700 ms): still holds drawing so later taps skip waiting.
+    let spinner = drawing(|_| 200);
+    let mut spinner_session = spinner.session();
+    let spinner_socket = spinner.home.create("demo").server_socket();
+    serve(&spinner_socket, |operation, _| if operation == Operation::Tree as u8 { accessible_screen("dev.app/dev.app.Main") } else { Vec::new() });
+    spinner_session.server = Server::connect(&spinner_socket, &call(5000)).unwrap();
+    let spinner_params = target_of(&mut spinner_session);
+    let spinner_shots = || spinner.asked.lock().unwrap().iter().filter(|command| *command == "screenshot").count();
+
+    spinner_session.tap(&spinner_params, &call(5000)).unwrap();
+    spinner_session.tap(&spinner_params, &call(5000)).unwrap();
+    let settled_shots = spinner_shots();
+    assert!(settled_shots > 0);
+    spinner_session.tap(&spinner_params, &call(5000)).unwrap();
+    assert_eq!(spinner_shots(), settled_shots, "a spinner that settled visually still skips waiting once LONGEST has elapsed");
+}

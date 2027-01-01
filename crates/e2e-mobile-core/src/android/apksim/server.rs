@@ -33,12 +33,18 @@ impl Server {
         self.attempt(operation, arguments, call)?.map_err(|(_, failure)| failure)
     }
 
-    /// Runs one operation, and keeps a refusal of the server apart from a failure to reach it.
-    pub fn attempt(&mut self, operation: Operation, arguments: &Arguments, call: &Call) -> Outcome<Result<Vec<u8>, (Refusal, DriverFailure)>> {
+    /// Waits for an earlier request whose call gave up, so later engine input cannot overlap a gesture still in flight.
+    pub fn finish_pending(&mut self, call: &Call) -> Outcome<()> {
         if let Some(id) = self.unanswered {
             self.receive(id, call)?;
             self.unanswered = None;
         }
+        Ok(())
+    }
+
+    /// Runs one operation, and keeps a refusal of the server apart from a failure to reach it.
+    pub fn attempt(&mut self, operation: Operation, arguments: &Arguments, call: &Call) -> Outcome<Result<Vec<u8>, (Refusal, DriverFailure)>> {
+        self.finish_pending(call)?;
         self.requests = self.requests.wrapping_add(1);
         let id = self.requests;
         let reads = matches!(operation, Operation::Hello | Operation::Tree | Operation::Keyboard);
