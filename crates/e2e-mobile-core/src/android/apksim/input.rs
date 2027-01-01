@@ -579,12 +579,10 @@ impl ApksimSession {
                 return Ok(());
             }
             let next_is_secret = node_password || is_secret(ime.kind) || self.secrets.is_password(&now.field);
-            if !next_is_secret && !now.text.is_empty() {
-                // An OTP component that distributed the whole commit itself already populated this box.
+            if next_is_secret || !now.text.is_empty() {
+                // Stop if focus entered a password field (whose emptiness cannot be confirmed) or a box already populated
+                // by a paste-aware OTP component.
                 return Ok(());
-            }
-            if next_is_secret {
-                return self.keys_in_app(&text[offset..], KeyGoal::Focus, None, call);
             }
             let end = (offset + stride).min(text.len());
             let chunk = &text[offset..end];

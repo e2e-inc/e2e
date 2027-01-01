@@ -1716,7 +1716,7 @@ fn typing_continues_across_auto_advancing_code_boxes_and_protects_passwords() {
     assert_eq!(*boxes.lock().unwrap(), ["9", "", ""]);
     advance.store(true, Ordering::SeqCst);
 
-    // Box 3 marked password via bits::PASSWORD alone OR via IME inputType alone routes through the in-app server.
+    // Box 3 marked password via bits::PASSWORD alone OR via IME inputType alone stops continuation cleanly without logging to `input text`.
     for (ime_sec, node_sec, code, last) in [(true, false, "917", "7"), (false, true, "635", "5")] {
         *boxes.lock().unwrap() = [String::new(), String::new(), String::new()];
         active.store(0, Ordering::SeqCst);
@@ -1725,7 +1725,7 @@ fn typing_continues_across_auto_advancing_code_boxes_and_protects_passwords() {
         server_typed.lock().unwrap().clear();
         engine.asked.lock().unwrap().clear();
         session.type_text(&TypeParams { text: code.into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
-        assert_eq!(*server_typed.lock().unwrap(), [last]);
+        assert!(server_typed.lock().unwrap().is_empty());
         assert!(!engine.changes().iter().any(|cmd| cmd == &format!("input text \"{last}\"")), "{:?}", engine.changes());
     }
 }
