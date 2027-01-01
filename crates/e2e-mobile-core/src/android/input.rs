@@ -677,7 +677,10 @@ impl AndroidSession {
         let answer = self.agent.request(Operation::Focus, &arguments, call)?;
         let focused = Reader::new(&answer).int().map(|view| view as u32);
         // The tap that gave the field its focus may already have gone out.
-        let focused = focused.map(|view| (view, before.filter(|tree| tells_without_focus(tree, view, &params.text))));
+        let focused = focused.map(|view| {
+            let reusable = !params.sensitive && params.key_delay_ms.is_none();
+            (view, before.filter(|tree| reusable && tells_without_focus(tree, view, &params.text)))
+        });
         focused.and_then(|(view, before)| self.replace_text(params, view, before, call)).map_err(DriverFailure::delivered)
     }
 
