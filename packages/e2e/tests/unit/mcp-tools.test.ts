@@ -197,7 +197,7 @@ describe('invokeTool', () => {
       locator: { readAllNow, operation: () => ({ signal: extra.signal, timeoutMs: 5_000, origin: 'test' }) } as never,
       session: { artifacts: {} } as never,
       tools: {},
-      redaction: { redact: (text) => text, redactCut: (text) => text },
+      redact: (text) => text,
       projectRoot: '/project',
       recorder: undefined,
       testLines: false,
@@ -214,9 +214,37 @@ describe('invokeTool', () => {
     expect(readAllNow).not.toHaveBeenCalled();
   });
 
-  it('exposes activate when the session has addressable windows, attaches screenshots in pixel mode, and re-observes on failure', async () => {
+  it('omits activate when addressable windows lack the explicit foreground capability', () => {
+    const { context } = fakeExecutorContext();
+    const { tools } = createSessionCatalog({
+      context,
+      screen: new ScreenPresenter(),
+      locator: {
+        readAllNow: async () => [],
+        operation: () => ({ signal: extra.signal, timeoutMs: 5_000, origin: 'test' }),
+        forAgent: () => ({ readAllNow: async () => [] }),
+      },
+      session: {
+        artifacts: {},
+        windows: {
+          addressable: true,
+          foreground: false,
+          list: async () => ({ screens: [{ id: 'w-1', title: 'Notes' }], primaryId: 'w-1', activeId: 'w-1' }),
+          focus: async () => undefined,
+        },
+      },
+      tools: {},
+      redact: (text) => text,
+      projectRoot: '/project',
+      recorder: undefined,
+      warn: () => undefined,
+    });
+    expect(tools['activate']).toBeUndefined();
+  });
+
+  it('exposes activate when the session declares foreground windows, attaches screenshots in pixel mode, and re-observes on failure', async () => {
     const { context: base } = fakeExecutorContext();
-    const pixels = { data: new Uint8Array([1, 2, 3, 4]), mediaType: 'image/png' as const, width: 800, height: 600, maskedRegionCount: 0, scale: 1 };
+    const pixels = { data: new Uint8Array([1, 2, 3, 4]), mediaType: 'image/png' as const, width: 800, height: 600, scale: 1 };
     const observeCalls: Array<{ pixels?: boolean | undefined } | undefined> = [];
     let rev = 0;
     const context = {
@@ -250,6 +278,7 @@ describe('invokeTool', () => {
         artifacts: {},
         windows: {
           addressable: true,
+          foreground: true,
           list: async () => ({ screens, primaryId: screens[0]?.id, activeId }),
           focus: async (id, _op, opts) => {
             focused.push({ id, ...(opts?.foreground === undefined ? {} : { foreground: opts.foreground }) });
@@ -257,7 +286,7 @@ describe('invokeTool', () => {
         },
       },
       tools: {},
-      redaction: { redact: (text) => text, redactCut: (text) => text },
+      redact: (text) => text,
       projectRoot: '/project',
       recorder: undefined,
       onActionFailed: (cause) => failedCauses.push(cause),
@@ -312,12 +341,13 @@ describe('invokeTool', () => {
         artifacts: {},
         windows: {
           addressable: true,
+          foreground: true,
           list: async () => ({ screens: [{ id: 'w-1', title: 'Notes' }], primaryId: 'w-1', activeId: 'w-1' }),
           focus,
         },
       },
       tools: {},
-      redaction: { redact: (text) => text, redactCut: (text) => text },
+      redact: (text) => text,
       projectRoot: '/project',
       recorder: undefined,
       onActionFailed,
@@ -348,6 +378,7 @@ describe('invokeTool', () => {
         artifacts: {},
         windows: {
           addressable: true,
+          foreground: true,
           list: async () => ({ screens: [{ id: 'w-1', title: 'Notes' }], primaryId: 'w-1', activeId: 'w-1' }),
           focus: async () => {
             throw new TestError('ACTION_FAILED', 'window focus denied');
@@ -355,7 +386,7 @@ describe('invokeTool', () => {
         },
       },
       tools: {},
-      redaction: { redact: (text) => text, redactCut: (text) => text },
+      redact: (text) => text,
       projectRoot: '/project',
       recorder: undefined,
       onActionFailed,
@@ -413,6 +444,7 @@ describe('invokeTool', () => {
         artifacts: {} as never,
         windows: {
           addressable: true,
+          foreground: true,
           list: async () => ({ screens: [], activeId: undefined, primaryId: undefined }),
           focus: async () => undefined,
         },

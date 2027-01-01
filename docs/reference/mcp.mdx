@@ -253,7 +253,7 @@ is enabled), and what changed on screen.
 
 Brings the active window and its app to the front without closing or reopening
 the session, then reports any screen changes. Takes no arguments. Listed when
-the engine has addressable windows (`@e2e-dev/desktop`, `@e2e-dev/web`, and
+the engine declares `screens.foreground: true` (`@e2e-dev/desktop`, `@e2e-dev/web`, and
 `@e2e-dev/electron`). Fails with `ACTION_FAILED` when no window is open, and
 with `UNSUPPORTED_CAPABILITY` on a headless local browser session (open with
 `headed: true` for a visible window) or an Electron app without a main-process

@@ -34,6 +34,7 @@ export function electronHandle(surface: ElectronSurface): EngineSessionHandle<El
       title: (call) => readWindow(surface, call, (window) => surface.currentTitle(window, call)),
       focus: async ({ id, foreground }, call) => surface.activateWindow(surface.screenWindow(id), call, { foreground: foreground === true }),
       close: async ({ id }, call) => surface.closeWindow(surface.screenWindow(id, { allowFailedTouch: true }), call),
+      foreground: true,
     },
     artifacts: {
       screenshot: (screenshotOptions, call) => surface.screenshot(screenshotOptions, call),

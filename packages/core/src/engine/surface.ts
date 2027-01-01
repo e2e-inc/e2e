@@ -144,6 +144,7 @@ export interface SessionApp {
 
 export interface SessionWindows {
   readonly addressable: boolean;
+  readonly foreground: boolean;
   readonly opens: boolean;
   list(operation: SessionCall): Promise<EngineScreenList>;
   focus(id: string, operation: EngineCall, options?: { readonly foreground?: boolean }): Promise<void>;

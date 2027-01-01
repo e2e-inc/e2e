@@ -718,6 +718,8 @@ export interface EngineScreens {
   url?(call: EngineCall): Promise<string>;
   /** Read only the selected screen's title. Defaults to its title in list(). */
   title?(call: EngineCall): Promise<string>;
+  /** `focus({ id, foreground: true })` brings the window and its app to the front, unlocking the session `activate` tool. */
+  readonly foreground?: boolean;
 }
 
 /** Persisted storage, as `storage.get` reads it and `storage.set` replaces it. */

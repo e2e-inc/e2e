@@ -47,5 +47,6 @@ export function chromiumScreensOf(surface: ChromiumSurface): Required<EngineScre
       const tab = await surface.openTab(current.signal);
       return { id: surface.idOf(tab), title: '', location: 'about:blank' };
     }),
+    foreground: true,
   };
 }

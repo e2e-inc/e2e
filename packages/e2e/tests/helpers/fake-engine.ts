@@ -124,7 +124,7 @@ export interface FakeEngineBehavior {
   modifiers?: boolean;
   pointerActions?: readonly PointerActionKind[];
   keyboard?: boolean | 'dismissible';
-  screens?: { readonly open?: boolean };
+  screens?: { readonly open?: boolean; readonly foreground?: boolean };
   extend?(calls: string[]): (handle: FakeHandle, step: EngineStepFactory) => EngineExtension;
   fullPage?: boolean;
   logs?: boolean;
@@ -255,7 +255,14 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
   let base = appUrl === undefined ? undefined : normalizeBaseUrl(appUrl);
   const location = `${FAKE_APP_URL}/`;
   const { preparedWorkers } = behavior;
-  const screens = behavior.screens === undefined ? undefined : createFakeScreens({ opens: behavior.screens.open === true, record });
+  const screens =
+    behavior.screens === undefined
+      ? undefined
+      : createFakeScreens({
+          opens: behavior.screens.open === true,
+          ...(behavior.screens.foreground === undefined ? {} : { foreground: behavior.screens.foreground }),
+          record,
+        });
   let notice: ((message: string) => void) | undefined;
 
   const gadget = (handle: FakeHandle, step: EngineStepFactory, focused: Screen): EngineExtension => ({

@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { runLimits } from '../../src/config/agent.ts';
 import { resolveAgents, resolveSecrets } from '../../src/config/resolve.ts';
+import { createHandleSession } from '../../src/engine/session.ts';
 import { startHost } from '../../src/run/standalone.ts';
 import { launch, prepare } from '../../src/core/launch.ts';
 import { type Engine, type EngineExtension, type EngineSessionHandle, type EngineSnapshot } from '../../src/engine/index.ts';
@@ -76,6 +77,50 @@ describe('handle metadata', () => {
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('validateOverrides() must be synchronous'),
     });
+  });
+
+  it('rejects non-boolean screens.foreground and fails closed on foreground focus without screens.foreground: true', async () => {
+    const badHandle: EngineSessionHandle = {
+      observe: async () => snapshot,
+      screens: {
+        list: async () => ({ screens: [{ id: 'w1', title: 'Main' }], primaryId: 'w1', activeId: 'w1' }),
+        focus: async () => undefined,
+        close: async () => undefined,
+        foreground: 'yes' as unknown as boolean,
+      },
+      dispose,
+    };
+    await expect(launch(engine(badHandle))).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining('screens.foreground'),
+    });
+
+    const focus = vi.fn(async () => undefined);
+    const legacyHandle: EngineSessionHandle = {
+      observe: async () => snapshot,
+      screens: {
+        list: async () => ({ screens: [{ id: 'w1', title: 'Main' }], primaryId: 'w1', activeId: 'w1' }),
+        focus,
+        close: async () => undefined,
+      },
+      dispose,
+    };
+    const handleSession = createHandleSession({
+      engine: engine(legacyHandle),
+      targetName: 'desktop',
+      artifactsDir: tmpdir(),
+    });
+    await handleSession.open({ launch: async () => legacyHandle, dispose }, { signal });
+    try {
+      expect(handleSession.session.windows.addressable).toBe(true);
+      expect(handleSession.session.windows.foreground).toBe(false);
+      await expect(
+        handleSession.session.windows.focus('w1', { signal, timeoutMs: 1_000, origin: 'agent' }, { foreground: true }),
+      ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      expect(focus).not.toHaveBeenCalled();
+    } finally {
+      await handleSession.session.close({ signal, timeoutMs: 1_000, origin: 'test' });
+    }
   });
 });
 

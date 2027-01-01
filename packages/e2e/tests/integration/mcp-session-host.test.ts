@@ -505,8 +505,8 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     }
   });
 
-  it('exposes activate when the engine has screens and brings the active window to the front', async () => {
-    const fake = createFakeEngine({ screens: { open: false } });
+  it('exposes activate only when the engine declares screens.foreground and brings the active window to the front', async () => {
+    const fake = createFakeEngine({ screens: { open: false, foreground: true } });
     const sessions = host(() => fake);
     const signal = new AbortController().signal;
     const opened = await sessions.open({ engine: '@e2e-dev/desktop' });
@@ -535,6 +535,11 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     } finally {
       await sessions.close('done', authoringId);
     }
+
+    const withoutForeground = host(() => createFakeEngine({ screens: { open: false } }));
+    const withoutForegroundOpened = await withoutForeground.open({ engine: '@e2e-dev/desktop' });
+    expect(withoutForegroundOpened.text).not.toContain('- activate:');
+    await withoutForeground.close('done');
 
     const plain = host(engines().next);
     const plainOpened = await plain.open({ engine: '@e2e-dev/mobile' });

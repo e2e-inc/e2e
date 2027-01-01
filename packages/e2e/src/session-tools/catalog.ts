@@ -3,13 +3,8 @@ import path from 'node:path';
 import type { ToolExecutionOptions, ToolSet } from 'ai';
 import { z } from 'zod';
 import { createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
-<<<<<<< HEAD
-import type { ExecutorNode, ActionContext } from '@e2e-dev/core/lib/agent/executor';
-import { projectTree, redactNode } from '@e2e-dev/core/lib/agent/observation';
-=======
 import { isRuntimeHardStop, type ExecutorNode, type ActionContext } from '@e2e-dev/core/lib/agent/executor';
-import { projectTree, redactNode, type NodeRedaction } from '@e2e-dev/core/lib/agent/observation';
->>>>>>> ba0e6d4034 (fix(mcp): present activate with pixel-mode screenshots and failure re-observation)
+import { projectTree, redactNode } from '@e2e-dev/core/lib/agent/observation';
 import { imagePointToViewport } from '@e2e-dev/core/lib/agent/point-tap';
 import { GRAMMAR_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
 import { grammarTools } from '@e2e-dev/core/lib/agent/primitives';
@@ -48,7 +43,7 @@ export interface CatalogOptions {
   readonly locator: Pick<LocatorEngine, 'readAllNow' | 'operation'> & { forAgent(): Pick<LocatorEngine, 'readAllNow'> };
   readonly session: {
     readonly artifacts: Pick<TargetSession['artifacts'], 'screenshot'>;
-    readonly windows?: Pick<TargetSession['windows'], 'addressable' | 'list' | 'focus'> | undefined;
+    readonly windows?: Pick<TargetSession['windows'], 'addressable' | 'foreground' | 'list' | 'focus'> | undefined;
   };
   readonly tools: Readonly<Record<string, AgentTool>>;
   readonly redact: (text: string) => string;
@@ -107,7 +102,7 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
   const builtIn: ToolSet = {
     observe: fullObserveTool(context, screen),
     ...(recordTestLines ? lines.wrap(verbs) : verbs),
-    ...(windows?.addressable === true
+    ...(windows?.addressable === true && windows.foreground === true
       ? {
           activate: activateTool(windows, locator, context, screen, {
             lines: recordTestLines ? lines : undefined,
