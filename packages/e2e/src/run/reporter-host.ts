@@ -197,12 +197,12 @@ async function writeReportFiles(
       say(reporter, `cannot write ${file.path}: it is the run's report`);
       continue;
     }
-    onReportFile?.(target);
     try {
       if (outputBusy && isStrictlyInside(onDiskPath(finished.outputDir), onDiskPath(target))) {
         say(reporter, `did not write ${file.path}: another run is using the output directory`);
         continue;
       }
+      onReportFile?.(target);
       await writeTextReport(target, file.content);
     } catch (cause) {
       say(reporter, `could not write ${file.path}: ${errorMessage(cause)}`);
