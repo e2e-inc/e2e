@@ -172,20 +172,24 @@ struct FinishLookup {
     pending: &'static Mutex<HashMap<String, InFlight>>,
     key: String,
     slot: InFlight,
+    done: bool,
 }
 
 impl FinishLookup {
-    fn finish(self, answer: Resolved) {
+    fn finish(mut self, answer: Resolved) {
+        self.done = true;
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
         let (state, ready) = &*self.slot;
         *state.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
         ready.notify_all();
-        std::mem::forget(self);
     }
 }
 
 impl Drop for FinishLookup {
     fn drop(&mut self) {
+        if self.done {
+            return;
+        }
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
         let (state, ready) = &*self.slot;
         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -213,7 +217,7 @@ fn resolve(key: &str, look_up: impl FnOnce() -> std::io::Result<Vec<SocketAddr>>
         }
     };
     if spawn {
-        let guard = FinishLookup { pending, key: key.to_owned(), slot: slot.clone() };
+        let guard = FinishLookup { pending, key: key.to_owned(), slot: slot.clone(), done: false };
         if let Err(error) = std::thread::Builder::new().name("adb-resolve".to_owned()).spawn(move || {
             let answer = look_up().map_err(|e| (e.kind(), e.to_string()));
             guard.finish(answer);
