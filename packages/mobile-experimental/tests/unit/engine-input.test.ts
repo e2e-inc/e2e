@@ -1104,7 +1104,7 @@ describe('deterministic actions', () => {
       }));
       return settingsWith(
         header,
-        { depth: 1, role: 'androidx.viewpager2.widget.ViewPager2', viewId: 30, windowId: 'app', scrollable: true, rect: smallList },
+        { depth: 1, role: 'androidx.viewpager.widget.ViewPager', viewId: 30, windowId: 'app', scrollable: true, rect: smallList },
         { depth: 2, role: 'androidx.recyclerview.widget.RecyclerView', viewId: 31, windowId: 'app', scrollable: true, rect: smallList },
         ...rows,
       );

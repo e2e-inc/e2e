@@ -152,23 +152,23 @@ function androidStage({ nodes, keyboard }: RawSnapshot): Stage | undefined {
   const scrollers = new Map<number, Rect>();
   const inScrollers = new Map<number, number>();
   const openScrollers: { readonly depth: number; readonly viewId: number }[] = [];
-  const openPagers: { readonly depth: number; readonly isPager2: boolean }[] = [];
+  const openPagers: number[] = [];
   const windows = new Set<string>();
   for (const { depth, role, viewId, windowId, onKeyboard, invisible, bundleId, scrollable, rect } of nodes) {
     while ((openScrollers.at(-1)?.depth ?? -1) >= depth) openScrollers.pop();
-    while ((openPagers.at(-1)?.depth ?? -1) >= depth) openPagers.pop();
+    while ((openPagers.at(-1) ?? -1) >= depth) openPagers.pop();
     if (onKeyboard) continue;
     if (windowId !== undefined) windows.add(windowId);
     if (viewId !== undefined && !invisible && bundleId !== ANDROID_SYSTEM_UI) {
       views.set(viewId, rect);
-      const pager = openPagers.at(-1);
+      const pagerDepth = openPagers.at(-1);
       const enclosing = openScrollers.at(-1);
-      const activeScroller = enclosing !== undefined && (pager === undefined || enclosing.depth > pager.depth) ? enclosing : undefined;
+      const activeScroller = enclosing !== undefined && (pagerDepth === undefined || enclosing.depth > pagerDepth) ? enclosing : undefined;
       if (activeScroller === undefined) inScrollers.delete(viewId);
       else if (!openScrollers.some((ancestor) => ancestor.viewId === viewId)) inScrollers.set(viewId, activeScroller.viewId);
       if (role.includes('ViewPager')) {
-        openPagers.push({ depth, isPager2: role.includes('ViewPager2') });
-      } else if (scrollable && !(pager?.isPager2 === true && depth === pager.depth + 1 && role.includes('RecyclerView'))) {
+        openPagers.push(depth);
+      } else if (scrollable && !(pagerDepth !== undefined && depth === pagerDepth + 1 && role.includes('RecyclerView'))) {
         scrollers.set(viewId, rect);
         openScrollers.push({ depth, viewId });
       }
