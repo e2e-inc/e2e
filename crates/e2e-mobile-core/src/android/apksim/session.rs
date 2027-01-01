@@ -241,6 +241,10 @@ impl ApksimSession {
 
     /// Reads the screen as it is. What comes back still has the text of every password in it.
     pub(super) fn look(&mut self, call: &Call) -> Outcome<Views> {
+        // Finish any timed-out server gesture before sampling `layers` so drain time does not count as quiet time.
+        if let Some(server) = &mut self.server {
+            server.finish_pending(call)?;
+        }
         let started = Instant::now();
         let (mut views, quiet_ms) = loop {
             let (frames, since) = self.watch(call)?;

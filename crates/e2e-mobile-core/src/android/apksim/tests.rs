@@ -2087,16 +2087,22 @@ fn step_swipes_and_drags_use_the_server_with_deceleration_and_overshoot() {
 
 #[test]
 fn a_point_tap_waits_for_a_timed_out_server_drag_to_finish() {
-    let engine = FakeEngine::replying(|command| match command {
+    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw_finished_at_tap = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (check_done, record_done) = (finished.clone(), saw_finished_at_tap.clone());
+    let engine = FakeEngine::replying(move |command| match command {
         "ping" => ok("pong\n"),
         "dump-views" => REACT_NATIVE.to_vec(),
         "layers" => LAYERS.to_vec(),
         "input ime" => SECURE_IME.to_vec(),
+        "input tap 100 100" => {
+            record_done.store(check_done.load(Ordering::SeqCst), Ordering::SeqCst);
+            ok("ok\n")
+        }
         _ => ok("ok\n"),
     });
     let mut session = engine.session();
     let socket = engine.home.create("demo").server_socket();
-    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let done = finished.clone();
     serve(&socket, move |operation, _| {
         if operation == Operation::Drag as u8 {
@@ -2112,7 +2118,7 @@ fn a_point_tap_waits_for_a_timed_out_server_drag_to_finish() {
     assert!(!finished.load(Ordering::SeqCst), "the drag is still running on the server");
 
     session.tap(&TapParams { point: Point { x: 100.0, y: 100.0 }, target: None }, &call(5000)).unwrap();
-    assert!(finished.load(Ordering::SeqCst), "the tap waited for the timed-out drag to finish before sending engine input");
+    assert!(saw_finished_at_tap.load(Ordering::SeqCst), "the drag had already finished when the engine received the tap");
     assert_eq!(engine.changes(), ["input tap 100 100"]);
 }
 
