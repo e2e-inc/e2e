@@ -180,10 +180,10 @@ async function shownAt(window: AppWindow, points: readonly ViewportPoint[]): Pro
 }
 
 export async function swipeWindow(context: ActionContext, window: AppWindow, action: ActionOf<'swipe'>, budget: Budget): Promise<void> {
+  if (context.touchscreen) return touchSwipeWindow(context, budget, window, action);
   const size = await window.page.evaluate(viewportSize);
   const at = whole({ x: size.width / 2, y: size.height / 2 });
   await shownAt(window, [at]);
-  if (context.touchscreen) return touchSwipeWindow(context, budget, window, action);
   await swipe(budget, window, at, (await window.page.evaluate(scrollTarget, action.direction, at, null)).extent, action);
 }
 
@@ -1232,13 +1232,13 @@ async function touchSwipeWindow(context: ActionContext, budget: Budget, window: 
 async function touchSwipe(context: ActionContext, budget: Budget, window: AppWindow, route: SwipePath, drags: number, durationMs: number, pan: number, next: (last: SwipePath) => Promise<SwipePath | undefined>): Promise<void> {
   const { page } = window;
   const generation = page.generation;
+  await shownAt(window, [route.from]);
   const needed = drags * durationMs;
   const left = budget.deadline.remaining() - RELEASE_MARGIN_MS;
   if (needed >= left) {
     const short = new EngineError('OPERATION_TIMEOUT', `the swipe's drags take ${needed} ms, but only ${Math.max(0, Math.floor(left))} ms of its timeout remain`, { retryable: false });
     throw new EngineError('OPERATION_TIMEOUT', `${short.message}. Nothing was sent.`, { retryable: false, cause: short });
   }
-  await shownAt(window, [route.from]);
 
   const navigations = page.documentNavigations;
   const navigated = (): boolean => !page.isClosed() && !page.isCrashed() && page.generation !== generation;
