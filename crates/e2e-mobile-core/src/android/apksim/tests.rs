@@ -346,6 +346,22 @@ fn instances_are_found_by_their_sockets_and_only_where_no_other_user_writes() {
     for refused in ["linked", "open", "shared"] {
         assert_eq!(home.instances().instance(refused, &call(5000)).err().map(|failure| failure.code), Some(DriverErrorCode::InvalidConfig), "{refused}");
     }
+    // When several directories are group-writable, one error lists all three quoted paths in `chmod go-w --`.
+    let nested = Home::new();
+    let open = nested.create("open");
+    let runs = nested.0.join("run");
+    for path in [&nested.0, &runs, &open.directory] {
+        std::fs::set_permissions(path, PermissionsExt::from_mode(0o775)).unwrap();
+    }
+    let failure = nested.instances().instance("open", &call(5000)).err().unwrap();
+    let hint = failure.hint.as_deref().unwrap_or_default();
+    let expected = format!(
+        "chmod go-w -- {} {} {}",
+        crate::android::adb::quote(&nested.0.display().to_string()),
+        crate::android::adb::quote(&runs.display().to_string()),
+        crate::android::adb::quote(&open.directory.display().to_string()),
+    );
+    assert!(hint.contains(&expected), "expected {expected:?} in {hint:?}");
 }
 
 #[test]
@@ -379,16 +395,32 @@ fn clearing_an_app_removes_links_and_not_what_they_lead_to() {
     let home = Home::new();
     let instance = home.create("demo");
     let data = instance.directory.join("data/data/dev.app");
-    std::fs::create_dir_all(data.join("files")).unwrap();
+    let shared_data = instance.directory.join("sdcard/Android/data/dev.app");
+    let shared_media = instance.directory.join("sdcard/Android/media/dev.app");
+    let shared_obb = instance.directory.join("sdcard/Android/obb/dev.app");
+    for dir in [&data.join("files"), &shared_data, &shared_media, &shared_obb] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(shared_data.join("cache"), "").unwrap();
+    std::fs::write(shared_media.join("photo"), "").unwrap();
+    std::fs::write(shared_obb.join("assets.obb"), "").unwrap();
     let outside = home.0.join("outside");
     std::fs::create_dir(&outside).unwrap();
     std::fs::write(outside.join("kept"), "").unwrap();
     std::os::unix::fs::symlink(&outside, data.join("link")).unwrap();
     instance.clear_data("dev.app").unwrap();
     assert_eq!(std::fs::read_dir(&data).unwrap().count(), 0);
-    // The app's own directory can be a link too.
+    assert_eq!(std::fs::read_dir(&shared_data).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&shared_media).unwrap().count(), 0);
+    assert!(shared_obb.join("assets.obb").exists(), "OBB storage is preserved like pm clear");
+    // The app's own directory or `sdcard` can be a link too, and neither causes a partial wipe.
     std::os::unix::fs::symlink(&outside, instance.directory.join("data/data/dev.linked")).unwrap();
     assert!(instance.clear_data("dev.linked").is_err());
+    std::fs::write(data.join("intact"), "").unwrap();
+    std::fs::remove_dir_all(instance.directory.join("sdcard")).unwrap();
+    std::os::unix::fs::symlink(&outside, instance.directory.join("sdcard")).unwrap();
+    assert!(instance.clear_data("dev.app").is_err());
+    assert!(data.join("intact").exists(), "a symlinked sdcard fails before wiping data/data");
     assert!(outside.join("kept").exists());
 }
 
