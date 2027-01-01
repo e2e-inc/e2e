@@ -2406,19 +2406,18 @@ fn keys_that_cannot_go_out_as_one_event_go_one_at_a_time_and_any_other_failure_e
 
 #[test]
 fn keys_that_are_not_where_they_were_read_are_read_again_before_any_goes_out() {
-    let mut looks = 0;
+    let mut moved = false;
     let runner = Runner::with(true, move |request, _| {
-        // The keyboard moves down once it was read for the first key.
-        let y = if looks < 2 { 600 } else { 640 };
+        // The keyboard moves down right as the first stream arrives, so the runner rejects it and the driver re-reads.
+        let y = if moved { 640 } else { 600 };
         match request["op"].as_str().unwrap() {
             "snapshot" => {
-                looks += 1;
                 let key = |at: usize, label: &str| json!([3, 20, 0, 40 * at, y, 30, 40, "", label]);
                 let rows = vec![field("x", true), json!([1, 19, 0, 0, 500, 400, 300, "", ""]), key(0, "a"), key(1, "b")];
                 Answer::Json(screen("com.example.shop", rows))
             }
             "tap_keys" => {
-                looks = looks.max(2);
+                moved = true;
                 Answer::Json(json!(request["y"] == 660.0))
             }
             "screenshot" => Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
@@ -2427,8 +2426,7 @@ fn keys_that_are_not_where_they_were_read_are_read_again_before_any_goes_out() {
     });
     runner.session().type_text(&TypeParams { text: "ab".into(), sensitive: false, key_delay_ms: None }, &call(20_000)).unwrap();
     let asked: Vec<Value> = runner.requests().into_iter().filter(|request| request["op"] == "tap_keys").map(|request| request["y"].clone()).collect();
-    assert_eq!(asked.last(), Some(&json!(660.0)));
-    assert!(asked.len() <= 2, "{asked:?}");
+    assert_eq!(asked, [json!(620.0), json!(660.0)]);
 }
 
 #[test]

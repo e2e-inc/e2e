@@ -1676,7 +1676,16 @@ fn arrived(had: &str, has: &str, typed: &str) -> usize {
     }
     let before = old.iter().zip(&new).take_while(|(old, new)| old == new).count();
     let after = old[before..].iter().rev().zip(new[before..].iter().rev()).take_while(|(old, new)| old == new).count();
-    let (mut gained, mut last) = (&new[before..new.len() - after], 0);
+    let edit_end = new.len() - after;
+    // A selection replacement can share prefix or suffix characters with the replaced slice (e.g. `abcd` -> `axcd` for `xc`).
+    if old != new && !keys.is_empty() && new.len() >= keys.len() {
+        let start = before.saturating_sub(keys.len() - 1);
+        let stop = (edit_end + keys.len() - 1).min(new.len());
+        if new[start..stop].windows(keys.len()).any(|slice| slice == keys.as_slice()) {
+            return keys.len();
+        }
+    }
+    let (mut gained, mut last) = (&new[before..edit_end], 0);
     for (at, key) in keys.iter().enumerate() {
         if let Some(found) = gained.iter().position(|char| char == key) {
             (gained, last) = (&gained[found + 1..], at + 1);
