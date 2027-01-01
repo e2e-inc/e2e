@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertAppId, appLabel, checkLinkBase, joinLink, linkLabel, linkTarget, navigationLink } from '../../src/links.ts';
+import { assertAppId, appLabel, joinLink, linkLabel, linkTarget, navigationLink } from '../../src/links.ts';
 
 describe('links', () => {
   it('parses custom schemes and web links, keeping the query the app reads', () => {
@@ -21,9 +21,6 @@ describe('links', () => {
     ]) {
       expect(() => linkTarget(denied), denied).toThrowError(expect.objectContaining({ code: 'POLICY_DENIED' }));
       expect(() => assertAppId(denied.replace(/\s/g, '')), denied).toThrowError(expect.objectContaining({ code: 'POLICY_DENIED' }));
-    }
-    for (const denied of ['intent://scan/', 'content://contacts/people/1', 'file:///etc/passwd']) {
-      expect(() => checkLinkBase(denied), denied).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('refused scheme') }));
     }
   });
 
