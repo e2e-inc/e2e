@@ -1371,6 +1371,7 @@ fn fill_in_app_tracks_the_focused_view_id_and_allows_masked_empty_with_key_delay
             match *mode.lock().unwrap() {
                 Some("ignore") => {}
                 Some("partial") => *shown.lock().unwrap() = "o".to_owned(),
+                Some("zero") => *shown.lock().unwrap() = "0".to_owned(),
                 _ => {
                     let mut current = shown.lock().unwrap();
                     *current = if text.is_empty() { if current.starts_with("R$") { "R$0,00".to_owned() } else { "$0.00".to_owned() } } else { text.to_owned() };
@@ -1427,6 +1428,17 @@ fn fill_in_app_tracks_the_focused_view_id_and_allows_masked_empty_with_key_delay
     assert_eq!(session.fill(&delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
     *view4.lock().unwrap() = "A0".to_owned();
     assert_eq!(session.fill(&delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
+    // A field that restores plain "0" on clear ("5" -> "0") must also be rejected instead of typing "420".
+    *view4.lock().unwrap() = "5".to_owned();
+    *clear_mode.lock().unwrap() = Some("zero");
+    assert_eq!(session.fill(&delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
+    // Redundant leading zeros ("0042") still pass on a cents formatter ("$0.42").
+    *clear_mode.lock().unwrap() = None;
+    *view4.lock().unwrap() = "$0.00".to_owned();
+    let mut leading_zeros = fill(0, "0042", false);
+    leading_zeros.key_delay_ms = Some(1);
+    session.fill(&leading_zeros, &call(5000)).unwrap();
+    assert_eq!(*view4.lock().unwrap(), "$0.42");
 }
 
 /// A field of the app that `form` runs.

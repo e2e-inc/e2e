@@ -106,17 +106,26 @@ impl Goal {
 }
 
 fn keeps_digits(shown: &str, text: &str) -> bool {
-    let want: String = text.chars().filter(|ch| ch.is_ascii_digit()).collect();
-    if want.is_empty() {
+    let digits = |value: &str| value.chars().filter(|ch| ch.is_ascii_digit()).collect::<String>();
+    let want_all = digits(text);
+    if want_all.is_empty() {
         return true;
     }
-    let got: String = shown.chars().filter(|ch| ch.is_ascii_digit()).collect();
-    got.contains(&want)
+    let want = want_all.trim_start_matches('0');
+    let got_all = digits(shown);
+    let got = got_all.trim_start_matches('0');
+    if got == want {
+        return true;
+    }
+    // Allow trailing zeros only when they are fractional padding after the last decimal separator (e.g. "$42.00" for "42"),
+    // while rejecting extra integer digits such as "$420.00" or "420".
+    let frac = shown.rsplit_once(['.', ',']).map(|(_, tail)| digits(tail)).unwrap_or_default();
+    !frac.is_empty() && frac.bytes().all(|byte| byte == b'0') && got.strip_suffix(&frac) == Some(want)
 }
 
 /// Whether a field shows an empty value after `SetText("")`: truly empty, or a formatted zero such as "$0.00" or "R$0,00"
-/// (digits are all zero, letters are rejected unless a currency symbol is also present, and an unchanged plain "0" is rejected).
-fn is_cleared(shown: &str, old: &str) -> bool {
+/// (digits are all zero, non-letter formatting is always required so a plain "0" is rejected, and letters require a currency sign).
+fn is_cleared(shown: &str) -> bool {
     if shown.is_empty() {
         return true;
     }
@@ -136,7 +145,7 @@ fn is_cleared(shown: &str, old: &str) -> bool {
             }
         }
     }
-    has_digit && (!has_letter || has_currency) && (shown != old || has_format)
+    has_digit && has_format && (!has_letter || has_currency)
 }
 
 /// What had the focus before a fill asked for it, and how often the keyboard had started by then.
@@ -337,14 +346,13 @@ impl ApksimSession {
         };
         // A keyboard hands its text to the input connection of a field, which is where React Native hears each key, and the
         // engine's own `input text` does the same. So text goes that way to a field that is seen to be no password.
-        if let (Some(old), Some(earlier)) = (before, earlier) {
+        if let (Some(_), Some(earlier)) = (before, earlier) {
             // Confirm the clear before typing so an ignored or partial clear never leaves old text ahead of the new keys.
             let after_clear = if emptied_by_keys {
                 self.confirm_in_app(view, call, str::is_empty)?;
                 String::new()
             } else {
-                let old = old.as_deref().unwrap_or_default();
-                self.confirm_in_app(view, call, |shown| is_cleared(shown, old))?.unwrap_or_default()
+                self.confirm_in_app(view, call, is_cleared)?.unwrap_or_default()
             };
             if params.text.is_empty() {
                 return Ok(());
@@ -891,6 +899,10 @@ mod tests {
     fn a_cleared_field_is_whole_only_when_it_is_empty() {
         assert!(is_whole("", ""));
         assert!(["abc", "-", "•••"].iter().all(|left| !is_whole(left, "")));
+        assert!(is_cleared("") && is_cleared("$0.00") && is_cleared("R$0,00"));
+        assert!(!is_cleared("0") && !is_cleared("A0") && !is_cleared("o") && !is_cleared("$1.00"));
+        assert!(keeps_digits("$0.42", "42") && keeps_digits("$0.42", "0042") && keeps_digits("$42.00", "42"));
+        assert!(!keeps_digits("$0.04", "42") && !keeps_digits("420", "42") && !keeps_digits("$420.00", "42"));
     }
 
     #[test]
