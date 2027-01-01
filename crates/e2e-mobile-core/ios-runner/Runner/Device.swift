@@ -75,24 +75,19 @@ final class Device {
     case "tap_keys":
       // Nothing looks at the screen between two of these, and a recording marks a finger on each, so none is a secret's.
       guard r["sensitive"] as? Bool == false else { throw Failure("the keys of a secret are tapped one at a time", code: "INVALID_ARGUMENT") }
-      let unable = Failure("XCTest cannot tap several keys as one event here", code: "UNSUPPORTED_CAPABILITY")
-      guard fast.contains("taps") else { throw unable }
       let flat = (r["points"] as? [NSNumber] ?? []).map(\.doubleValue)
-      // Nothing stops the keys once they are out, so they go while the client still waits for them, or not at all: they are
-      // over before its call is, and one that was cancelled gets none after a second.
-      let plays = Double(flat.count / 2) * n("everyMs") / 1000
-      let until = Date(timeIntervalSinceNow: min(n("leftMs") / 1000 - plays, 1))
-      let turned = foreground().interfaceOrientation()
-      // The client names keys that it read together, and the first one shows that they are still the ones that are up.
-      guard try isKey(at: at("x", "y"), turned: turned, label: r["label"] as? String ?? "", identifier: r["identifier"] as? String ?? "", before: until),
-        until.timeIntervalSinceNow > 0
-      else { return Response(json: "false") }
-      let strokes = stride(from: 0, to: flat.count - 1, by: 2).map { index in
-        let key = Self.portrait(CGPoint(x: flat[index], y: flat[index + 1]), turned)
-        return E2EStroke(from: key, to: key, start: 0, hold: 0, move: 0, lift: 0.03, slows: false)
-      }
-      guard try taps(strokes, every: n("everyMs") / 1000) else { throw unable }
-      return Response(json: "true")
+      let points = stride(from: 0, to: flat.count - 1, by: 2).map { CGPoint(x: flat[$0], y: flat[$0 + 1]) }
+      return try stream(points, every: n("everyMs") / 1000, left: n("leftMs") / 1000, over: r)
+    case "clear_field":
+      // Four taps select the paragraph of the field at the point, and the delete key takes it. They spell nothing, so a field
+      // that hides its text gets them as one event too, which no other key may be a part of. A recording marks no finger on
+      // that field, nor for a client that does not say.
+      let key = r["key"] as? [String: Any] ?? [:]
+      let (label, identifier) = (key["label"] as? String ?? "", key["identifier"] as? String ?? "")
+      guard identifier == "delete" || label.lowercased() == "delete" else { throw Failure("only the delete key clears a field", code: "INVALID_ARGUMENT") }
+      let delete = CGPoint(x: (key["x"] as? NSNumber)?.doubleValue ?? 0, y: (key["y"] as? NSNumber)?.doubleValue ?? 0)
+      let points = Array(repeating: at("x", "y"), count: 4) + [delete]
+      return try stream(points, every: n("everyMs") / 1000, left: n("leftMs") / 1000, over: key, secret: r["sensitive"] as? Bool ?? true)
     case "drag":
       let hold = n("holdMs") / 1000, move = max(n("durationMs"), 1) / 1000
       // A carried element is held where it lands, so that it drops there and is not flung. A finger that slows takes
@@ -249,7 +244,7 @@ final class Device {
         stroke.to = Self.portrait(stroke.to, front.interfaceOrientation())
         return stroke
       }
-      if times > 1, turned.count == 1, try taps(Array(repeating: turned[0], count: times), every: turned[0].lift + Self.apart) { return }
+      if times > 1, turned.count == 1, try taps(Array(repeating: turned[0], count: times), every: turned[0].lift + Self.apart, secret: secret) { return }
       for left in (0..<times).reversed() {
         if !secret { fingers.sent(turned) }
         // The confirmation names no touch, so only a single one can wait for it. One that another follows waits for
@@ -296,11 +291,32 @@ final class Device {
   /// double tap takes that, as react-native-gesture-handler's does, and so does one that wants two touches 40 ms apart.
   private static let apart = 0.09
 
+  /// Taps the points as one stream while the keyboard still has the `key` that the client read there, and answers whether it
+  /// did. Nothing stops the taps once they are out, so they go while the client still waits for them, or not at all: they
+  /// are over before the `left` seconds of its call are, and one that was cancelled gets none after a second.
+  private func stream(_ points: [CGPoint], every: Double, left: Double, over key: [String: Any], secret: Bool = false) throws -> Response {
+    let unable = Failure("XCTest cannot play several taps as one event here", code: "UNSUPPORTED_CAPABILITY")
+    guard fast.contains("taps") else { throw unable }
+    let until = Date(timeIntervalSinceNow: min(left - Double(points.count) * every, 1))
+    let turned = foreground().interfaceOrientation()
+    let at = CGPoint(x: (key["x"] as? NSNumber)?.doubleValue ?? 0, y: (key["y"] as? NSNumber)?.doubleValue ?? 0)
+    // The client names keys that it read together, and this one shows that they are still the ones that are up.
+    guard try isKey(at: at, turned: turned, label: key["label"] as? String ?? "", identifier: key["identifier"] as? String ?? "", before: until),
+      until.timeIntervalSinceNow > 0
+    else { return Response(json: "false") }
+    let strokes = points.map { point in
+      let place = Self.portrait(point, turned)
+      return E2EStroke(from: place, to: place, start: 0, hold: 0, move: 0, lift: 0.03, slows: false)
+    }
+    guard try taps(strokes, every: every, secret: secret) else { throw unable }
+    return Response(json: "true")
+  }
+
   /// Plays taps as one stream, each down for as long as the first and `every` so many seconds after the one before. False
-  /// when XCTest cannot send a stream here, and nothing went out then.
-  private func taps(_ strokes: [E2EStroke], every: Double) throws -> Bool {
+  /// when XCTest cannot send a stream here, and nothing went out then. A recording marks no finger for a `secret` one.
+  private func taps(_ strokes: [E2EStroke], every: Double, secret: Bool) throws -> Bool {
     guard fast.contains("taps"), let hold = strokes.first?.lift else { return false }
-    let mark = fingers.sent(strokes.enumerated().map { tap, stroke in
+    let mark = secret ? nil : fingers.sent(strokes.enumerated().map { tap, stroke in
       var one = stroke
       one.start = Double(tap) * every
       return one
@@ -308,7 +324,7 @@ final class Device {
     do {
       try E2EPrivate.taps(strokes.map { NSValue(cgPoint: $0.from) }, hold: hold, gap: max(every - hold, 0))
     } catch let error as NSError where error.domain == "e2e" && error.code == E2EFailureMissing {
-      fingers.drop(mark)
+      if let mark { fingers.drop(mark) }
       fast.remove("taps")
       return false
     }

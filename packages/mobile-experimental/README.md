@@ -162,7 +162,10 @@ row.
 When the new text goes on the keys on the screen, `fill()` erases up to four
 characters with the delete key. It selects longer text of one paragraph with
 four taps on the part of the field above the keyboard and erases it with one
-key. The runner's backspaces erase any other old text, with the new text
+key. The taps and the key go out as one event, in some 0.7 s. The text in a
+password field goes the same way, and a recording with `videoTouches` marks no
+finger on those taps. Where text is left after them, the runner's backspaces
+take it. They also erase any other old text, with the new text
 behind them: text of several paragraphs, text in a field that its keyboard
 covers, and text before a new one that the runner types. In a web page four
 taps select a word, and the runner's backspaces take what is left.
