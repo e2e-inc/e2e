@@ -1,4 +1,4 @@
-import { compileTextMatcher } from '../internal/text.ts';
+import { compileComparison, compileTextMatcher } from '../internal/text.ts';
 import {
   EngineError,
   type CustomLocatorExpression,
@@ -486,10 +486,10 @@ function compileKindMatcher(
       return (node) => node.value !== undefined && matches(node.value);
     }
     case 'testId': {
-      const matches = compileTextMatcher(
-        query.value,
-        textQuery === 'text' ? { mode: 'equals', normalize: true, normalizeUnicode: false } : undefined,
-      );
+      const matches =
+        textQuery === 'text'
+          ? compileComparison(query.value, { mode: 'equals', normalize: true, normalizeUnicode: false })
+          : compileTextMatcher(query.value);
       return (node) => node.testId !== undefined && matches(node.testId);
     }
   }
