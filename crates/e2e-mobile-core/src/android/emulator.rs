@@ -38,7 +38,7 @@ impl Avd {
         let tv = value("tag.id").is_some_and(|tag| tag.contains("tv"));
         let os_version = value("target")
             .and_then(|target| android_version(&target))
-            .or_else(|| value("image.sysdir.1").and_then(|dir| android_version(&dir)))
+            .or_else(|| value("image.sysdir.1").and_then(|dir| android_version_from_sysdir(&dir)))
             .or_else(|| {
                 let name = format!("{}.ini", self.name);
                 let ini = self
@@ -65,20 +65,28 @@ impl Avd {
     }
 }
 
-/// Turns an AVD target or system image path (such as `android-36` or `system-images/android-35/google_apis/x86_64/`) into
+/// Turns an AVD target component (such as `android-36` or `android-36-ext14`) into
 /// the Android release version string that `ro.build.version.release` reports on a booted device (API 28+).
 fn android_version(value: &str) -> Option<String> {
-    for (at, _) in value.match_indices("android-") {
-        let rest = &value[at + "android-".len()..];
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        let Ok(api) = digits.parse::<u32>() else { continue };
-        let version = match api {
-            28..=31 => (api - 19).to_string(),
-            32 => "12".into(),
-            33.. => (api - 20).to_string(),
-            _ => continue,
-        };
-        return Some(version);
+    let rest = value.trim().strip_prefix("android-")?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let api: u32 = digits.parse().ok()?;
+    let version = match api {
+        28..=31 => (api - 19).to_string(),
+        32 => "12".into(),
+        33.. => (api - 20).to_string(),
+        _ => return None,
+    };
+    Some(version)
+}
+
+/// Extracts the API component from an `image.sysdir.*` path (the component after `system-images`).
+fn android_version_from_sysdir(path: &str) -> Option<String> {
+    let mut parts = path.split(['/', '\\']).filter(|part| !part.is_empty());
+    while let Some(part) = parts.next() {
+        if part.eq_ignore_ascii_case("system-images") {
+            return parts.next().and_then(android_version);
+        }
     }
     None
 }

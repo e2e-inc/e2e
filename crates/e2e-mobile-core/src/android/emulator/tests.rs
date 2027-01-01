@@ -39,6 +39,8 @@ fn virtual_devices_are_the_ini_files_of_the_avd_directory() {
     assert_eq!(android_version("android-32").as_deref(), Some("12"));
     assert_eq!(android_version("android-26"), None);
     assert_eq!(android_version("android-Baklava"), None);
+    assert_eq!(android_version_from_sysdir("/opt/android-33/sdk/system-images/android-36/google_apis/x86_64/").as_deref(), Some("16"));
+    assert_eq!(android_version_from_sysdir("/opt/android-33/custom/google_apis/"), None);
 }
 
 #[test]
