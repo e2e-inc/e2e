@@ -3,7 +3,7 @@
 
 use super::build::scratch;
 use super::client::{Client, Effect, Link, Restart};
-use super::keys::{self, Keycap, Press};
+use super::keys::{self, Keycap, Press, Raises, Run};
 use super::protocol::Reply;
 use super::tree::{self, Capture, SPRINGBOARD};
 use crate::call::Call;
@@ -55,6 +55,12 @@ const CLEARING_TAP: Duration = Duration::from_millis(120);
 const CLEARING_TAPS: u32 = 5;
 /// The longest that a stream of keys plays. The runner cannot stop one, so this is how late a cancel ends it.
 const STREAM: Duration = Duration::from_secs(1);
+/// How far apart two taps on shift are at least. On the test iPhone a second one 240 ms behind the first did nothing, as
+/// if the two were a double tap, which made `Id` of `ID`. One 320 ms behind it raised the next capital every time.
+const SHIFTS_APART: Duration = Duration::from_millis(400);
+/// What a request for taps takes beside the taps, at least, which is as much time between the taps of two requests. It
+/// was 340 ms on the test iPhone for an event of several, and 250 for one tap.
+const AROUND_TAPS: Duration = Duration::from_millis(200);
 /// What a look at the screen is counted as on a physical iPhone. A secret has one before each of its keys. On a screen
 /// of two fields such a key took 0.29 s with its look, so this leaves room for a look at a fuller screen.
 const LOOK: Duration = Duration::from_millis(150);
@@ -210,6 +216,8 @@ pub struct Session {
     streams: bool,
     /// The screen as it was last read since the keys for a text were chosen on it, until the next action.
     chosen: Option<RawSnapshot>,
+    /// When shift was last tapped.
+    shifted: Option<Instant>,
 }
 
 /// The keys that a text goes in by. iOS corrects what the keys of the screen type, as it does for a person, and leaves what
@@ -283,6 +291,7 @@ impl Session {
             coasts_until: None,
             streams: true,
             chosen: None,
+            shifted: None,
         }
     }
 
@@ -867,14 +876,16 @@ impl Session {
         self.act(request, call)?.read()
     }
 
-    /// Taps several keys of the keyboard as one event, `every` so often, and answers what `play` does.
-    fn touch_keys(&mut self, run: &[Keycap], every: Duration, call: &Call) -> Outcome<Option<bool>> {
-        let first = &run[0];
-        let points: Vec<f64> = run.iter().flat_map(|key| [key.at.x, key.at.y]).collect();
+    /// Taps several keys of the keyboard as one event, `every` so often, and answers what `play` does. The key that the
+    /// request names is the one that shows what the keys are (`Run::proof`).
+    fn touch_keys(&mut self, run: &Run, every: Duration, call: &Call) -> Outcome<Option<bool>> {
+        let proof = run.proof();
+        let points: Vec<f64> = run.taps.iter().flat_map(|key| [key.at.x, key.at.y]).collect();
         let request = json!({
-            "op": "tap_keys", "x": first.at.x, "y": first.at.y, "label": first.label, "identifier": first.identifier, "points": points, "sensitive": false,
+            "op": "tap_keys", "x": proof.at.x, "y": proof.at.y, "label": proof.label, "identifier": proof.identifier, "points": points, "sensitive": false,
         });
-        self.play(request, &format!("{} keys take", run.len()), u32::try_from(run.len()).unwrap_or(u32::MAX), every, call)
+        let taps = run.taps.len();
+        self.play(request, &format!("{taps} keys take"), u32::try_from(taps).unwrap_or(u32::MAX), every, call)
     }
 
     /// Sends several taps as one event, `every` so often, and answers whether they went: not where the key that the request
@@ -904,6 +915,7 @@ impl Session {
     ///
     /// Keys that stay as they are go out together, 80 ms apart where a tap on its own takes 280 (`touch_keys`). Nothing looks
     /// between two of those, so an app that closes its keyboard at one gets the rest as taps, and the look after them fails the text.
+    /// Shift is among them, and so is a space, as far as the keyboard showed when it raises its capitals itself (`Raises`).
     ///
     /// A secret is for its `field` alone. Each key is a request of its own, which leaves an app the time to hand the focus
     /// on between two of them, and the keyboard of the next field has the same keys in the same places. So every key of
@@ -916,16 +928,34 @@ impl Session {
         let (mut rest, mut seen, mut planes, mut up, mut held) = (text, None, 0, false, true);
         let (mut tapped, mut moved) = (progress.tapped, 0);
         let mut last: Option<Instant> = None;
+        // What is known of the capitals of this keyboard, the last character that went out, and whether a tap changed the
+        // keys since, which says nothing of when the keyboard changes them itself.
+        let (mut raises, mut typed_last, mut switched) = (Raises::default(), None, false);
+        // A field that shows the words of its placeholder may hold them as its text, which only a fill finds out.
+        let is_empty = |screen: &RawSnapshot| {
+            in_focus(screen).is_some_and(|at| {
+                let node = &screen.nodes[at];
+                shown_text(node).is_empty() && (field.is_some() || node.value.as_deref().is_none_or(str::is_empty))
+            })
+        };
         let every = gap.max(STREAMED_KEY);
         let most = (STREAM.as_millis() / every.as_millis()) as usize;
+        let apart = SHIFTS_APART.as_millis().div_ceil(every.as_millis()) as usize;
         if !sensitive {
             seen = self.chosen.take();
         }
+        let mut is_new = true;
         while let Some(wanted) = rest.chars().next() {
             let screen = match seen.take() {
                 Some(screen) => screen,
-                None => after(sent, self.keyboard(call))?,
+                None => {
+                    is_new = true;
+                    after(sent, self.keyboard(call))?
+                }
             };
+            if std::mem::take(&mut is_new) && !switched {
+                raises = raises.learn(&screen, is_empty(&screen), typed_last);
+            }
             (up, held) = (matches!(screen.keyboard, KeyboardInfo::Visible { .. }), in_focus(&screen).is_some());
             if sensitive && field.is_some_and(|field| field.find(&screen).is_none()) {
                 // Nothing has the focus under a keyboard that left: the app closed it.
@@ -943,19 +973,33 @@ impl Session {
             if let (Press::Key(_), Some(last)) = (&press, last) {
                 after_input(call.wait(gap.saturating_sub(last.elapsed())))?;
             }
-            let run = if self.streams && !hides && takes_stream(&screen, text, field.is_some()) { keys::run(&screen, rest, most) } else { Vec::new() };
-            let streamed = if run.len() > 1 { after(sent, self.touch_keys(&run, every, call))? } else { None };
+            let run = if self.streams && !hides && takes_stream(&screen, text, field.is_some()) {
+                keys::run(&screen, rest, most, apart, raises)
+            } else {
+                Run::default()
+            };
+            // The first tap on shift may be right behind one of an earlier request. The keys of a secret are never that
+            // close, and go right behind the look at the focus.
+            let shift = if run.taps.len() > 1 { run.shifts.first().copied() } else { (key.identifier == "shift").then_some(0) };
+            if let (Some(shift), Some(last)) = (shift.filter(|_| !hides), self.shifted) {
+                after(sent, call.wait(SHIFTS_APART.saturating_sub(AROUND_TAPS + last.elapsed() + every * shift as u32)))?;
+            }
+            let streamed = if run.taps.len() > 1 { after(sent, self.touch_keys(&run, every, call))? } else { None };
             if streamed == Some(true) {
                 self.settled = self.acted;
                 (sent, tapped, moved, planes, last) = (true, true, 0, 0, Some(Instant::now()));
-                let (typed, next) = rest.split_at(rest.chars().take(run.len()).map(char::len_utf8).sum());
+                // The answer comes once the last key is up.
+                let shifted = run.shifts.last().and_then(|at| Instant::now().checked_sub(every * (run.taps.len() - at - 1) as u32));
+                self.shifted = shifted.or(self.shifted);
+                let (typed, next) = rest.split_at(rest.chars().take(run.typed()).map(char::len_utf8).sum());
                 let now = after_input(self.look(call))?;
                 (up, held) = (matches!(now.keyboard, KeyboardInfo::Visible { .. }), in_focus(&now).is_some());
                 if !up && let Some(took) = cut_short(&screen, &now, typed) {
                     let keys = progress.keys + text[..text.len() - rest.len()].chars().count() + took;
-                    return Err(keyboard_left_midway(call, keys.saturating_sub(progress.erase), progress.of, run.len() - took));
+                    return Err(keyboard_left_midway(call, keys.saturating_sub(progress.erase), progress.of, run.after(took)));
                 }
                 rest = next;
+                (typed_last, switched, is_new) = (typed.chars().next_back().filter(|last| *last != '\u{8}'), false, true);
                 seen = up.then_some(now);
                 continue;
             }
@@ -977,12 +1021,14 @@ impl Session {
             (sent, tapped, moved) = (true, true, 0);
             if matches!(press, Press::Key(_)) {
                 (planes, last) = (0, Some(Instant::now()));
+                (typed_last, switched) = (Some(wanted).filter(|last| *last != '\u{8}'), false);
                 rest = &rest[wanted.len_utf8()..];
                 // The next key may be for a password field that got the focus at this one.
                 let by_another = screen.nodes.iter().any(|node| node.secure && !node.focused);
                 seen = (keys::keeps_keys(wanted) && !sensitive && !by_another).then_some(screen);
             } else {
-                planes += 1;
+                (planes, switched) = (planes + 1, true);
+                self.shifted = (key.identifier == "shift").then(Instant::now).or(self.shifted);
                 let before = labels(&screen);
                 let other = |screen: &RawSnapshot| (labels(screen) != before).then(|| screen.clone());
                 seen = after_input(self.watch(REDRAWS, call, other))?;

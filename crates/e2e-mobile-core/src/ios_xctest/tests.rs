@@ -2525,6 +2525,189 @@ fn keys_that_are_not_where_they_were_read_are_read_again_before_any_goes_out() {
     assert_eq!(asked, [json!(620.0), json!(660.0)]);
 }
 
+/// Where the keyboard of a field raises its capitals by itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Capitals {
+    Nowhere,
+    Sentences,
+    Words,
+    Everywhere,
+}
+
+/// What happens to that keyboard on the way.
+#[derive(Clone, Copy, PartialEq)]
+enum Meanwhile {
+    Nothing,
+    /// It moves down as the first event arrives.
+    Moves,
+    /// It still shows small letters at the first look after it raised its capitals.
+    Lags,
+    /// The app closes it once the field has so many characters.
+    ClosesAt(usize),
+}
+
+/// A field that holds `old` over a keyboard with all letters, of which each tap types what the key shows by then: a letter
+/// lowers capitals that came by shift, and the keyboard raises them where the field asks for it. A tap on shift does
+/// nothing within 300 ms of another, as on an iPhone.
+fn capitalizing(raises: Capitals, old: &str, meanwhile: Meanwhile) -> (Runner, Arc<Mutex<String>>) {
+    let content = Arc::new(Mutex::new(old.to_owned()));
+    let shared = Arc::clone(&content);
+    let raised = move |text: &str| match raises {
+        Capitals::Nowhere => false,
+        Capitals::Sentences => text.is_empty() || text.ends_with(". "),
+        Capitals::Words => text.is_empty() || text.ends_with(' '),
+        Capitals::Everywhere => true,
+    };
+    let (mut up, mut lags, mut y) = (raised(old), false, 600);
+    let mut shifted: Option<Instant> = None;
+    let runner = Runner::with(true, move |request, _| {
+        let mut text = shared.lock().unwrap();
+        let open = !matches!(meanwhile, Meanwhile::ClosesAt(most) if text.chars().count() >= most);
+        let keys = |up: bool, y: i32| -> Vec<Value> {
+            let key = |at: usize, kind: u32, label: &str, identifier: &str| json!([3, kind, 0, 13 * at, y, 12, 40, identifier, label]);
+            let letter = |at: u8| char::from(if up { b'A' } else { b'a' } + at).to_string();
+            let mut keys: Vec<Value> = (0..26).map(|at| key(at.into(), 20, &letter(at), "")).collect();
+            keys.extend([key(26, 20, "space", "space"), key(27, 9, "shift", "shift"), key(28, 20, "delete", "delete")]);
+            keys
+        };
+        let at = |keys: &[Value], x: &Value| keys[(x.as_f64().unwrap() / 13.0) as usize].clone();
+        match request["op"].as_str().unwrap() {
+            "snapshot" => {
+                let mut rows = vec![field(if text.is_empty() { "you@example.com" } else { &text }, open)];
+                if open {
+                    rows.push(json!([1, 19, 0, 0, 500, 400, 300, "", ""]));
+                    rows.extend(keys(up && !std::mem::take(&mut lags), y));
+                }
+                return Answer::Json(screen("com.example.shop", rows));
+            }
+            op @ ("tap_key" | "tap_keys") => {
+                if meanwhile == Meanwhile::Moves && op == "tap_keys" {
+                    y = 640;
+                }
+                let is_there = |named: &Value| {
+                    let key = at(&keys(up, y), &named["x"]);
+                    open && key[8] == named["label"] && named["y"] == f64::from(y + 20)
+                };
+                if !is_there(request) || request.get("among").is_some_and(|among| !is_there(among)) {
+                    return Answer::Json(json!(false));
+                }
+                let alone = [request["x"].clone(), request["y"].clone()];
+                let points = request["points"].as_array().map_or(&alone[..], Vec::as_slice);
+                // The runner looks for the key and waits for the event to end, and the keys play for as long as they take.
+                std::thread::sleep(Duration::from_millis(200));
+                let (began, every) = (Instant::now(), Duration::from_millis(request["everyMs"].as_u64().unwrap_or_default()));
+                std::thread::sleep(every * (points.len() / 2) as u32);
+                for (tap, point) in points.chunks(2).enumerate() {
+                    if matches!(meanwhile, Meanwhile::ClosesAt(most) if text.chars().count() >= most) {
+                        break;
+                    }
+                    match at(&keys(up, y), &point[0])[8].as_str().unwrap() {
+                        "shift" => {
+                            let now = began + every * tap as u32;
+                            if shifted.is_none_or(|last| now - last > Duration::from_millis(300)) {
+                                (up, shifted) = (!up, Some(now));
+                            }
+                            continue;
+                        }
+                        "space" => text.push(' '),
+                        "delete" => drop(text.pop()),
+                        letter => text.push_str(letter),
+                    }
+                    up = raised(&text);
+                    lags = up && meanwhile == Meanwhile::Lags;
+                }
+                return Answer::Json(json!(true));
+            }
+            "type_text" => text.push_str(request["text"].as_str().unwrap()),
+            "screenshot" => return Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+            _ => {}
+        }
+        Answer::Json(Value::Null)
+    });
+    (runner, content)
+}
+
+#[test]
+fn spaces_and_capitals_go_out_in_one_event_only_where_the_keyboard_raises_none_itself() {
+    let typed = |raises: Capitals, text: &str| {
+        let (runner, content) = capitalizing(raises, "", Meanwhile::Nothing);
+        runner.session().type_text(&TypeParams { text: text.into(), sensitive: false, key_delay_ms: None }, &call(20_000)).unwrap();
+        assert_eq!(*content.lock().unwrap(), text, "{raises:?}");
+        events(&runner)
+    };
+    // The field shows its placeholder, which may be its text when nothing compares the two, so a space is looked behind.
+    assert_eq!(typed(Capitals::Nowhere, "user name"), ["5 keys from u", "4 keys from n"]);
+
+    let filled = |raises: Capitals, text: &str| {
+        let (runner, content) = capitalizing(raises, "", Meanwhile::Nothing);
+        runner.session().fill(&fill(text), &call(20_000)).unwrap();
+        assert_eq!(*content.lock().unwrap(), text, "{raises:?}");
+        events(&runner)
+    };
+    // Shift is a tap too, and the letter behind it shows that the capitals are down.
+    assert_eq!(filled(Capitals::Nowhere, "Grace Hopper"), ["12 keys from g", "2 keys from e"]);
+    assert_eq!(filled(Capitals::Nowhere, "user name"), ["9 keys from u"]);
+    assert_eq!(
+        filled(Capitals::Nowhere, "ALL CAPS"),
+        ["2 keys from a", "2 keys from l", "3 keys from l", "2 keys from c", "2 keys from a", "2 keys from p", "2 keys from s"]
+    );
+    // What the keyboard makes of a space is looked at, and what it does inside of a word is known after the first letter.
+    assert_eq!(filled(Capitals::Words, "Grace Hopper"), ["G", "5 keys from r", "6 keys from H"]);
+    assert_eq!(filled(Capitals::Sentences, "Hello World"), ["H", "5 keys from e", "6 keys from w"]);
+    assert_eq!(filled(Capitals::Sentences, "CamelCaseID"), ["C", "11 keys from a", "2 keys from d"]);
+    // Nothing is known of a keyboard whose capitals are up behind a letter, so each key is looked up.
+    assert_eq!(filled(Capitals::Everywhere, "ALL"), ["A", "L", "L"]);
+    std::thread::scope(|scope| {
+        for raises in [Capitals::Nowhere, Capitals::Sentences, Capitals::Words] {
+            for text in ["Grace Hopper", "Hello world", "CamelCaseID", "user name", "ALL CAPS", "a B c D"] {
+                scope.spawn(move || (filled(raises, text), typed(raises, text)));
+            }
+        }
+    });
+}
+
+#[test]
+fn shift_goes_out_with_other_keys_only_while_the_letters_are_the_ones_that_were_read() {
+    // The keyboard moved down. The first event is not for where its keys are now, and no tap on shift came of it.
+    let (runner, content) = capitalizing(Capitals::Nowhere, "", Meanwhile::Moves);
+    runner.session().fill(&fill("Abb Cd"), &call(20_000)).unwrap();
+    assert_eq!((content.lock().unwrap().as_str(), events(&runner)), ("Abb Cd", vec!["8 keys from a".to_owned(); 2]));
+
+    // An emptied field raises its capitals, and the look right after that has yet to show them. Shift would lower them.
+    let (runner, content) = capitalizing(Capitals::Words, "ab", Meanwhile::Lags);
+    runner.session().fill(&fill("Cd Ef"), &call(20_000)).unwrap();
+    assert_eq!(*content.lock().unwrap(), "Cd Ef");
+    assert!(!events(&runner).contains(&"type_text".to_owned()), "the text was typed right the first time");
+}
+
+#[test]
+fn keys_that_came_after_the_keyboard_are_counted_with_shift_and_the_space_among_them() {
+    let stray = |most: usize| {
+        let (runner, content) = capitalizing(Capitals::Nowhere, "", Meanwhile::ClosesAt(most));
+        let failure = runner.session().fill(&fill("Abb Cd"), &call(20_000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true));
+        assert_eq!((content.lock().unwrap().as_str(), events(&runner)), (&"Abb Cd"[..most], vec!["8 keys from a".to_owned()]));
+        failure.message
+    };
+    for (most, said) in [
+        (1, "after 1 of 6 characters, and the next 6 taps"),
+        (4, "after 4 of 6 characters, and the next 3 taps"),
+        (5, "after 5 of 6 characters, and the next 1 taps"),
+    ] {
+        let message = stray(most);
+        assert!(message.contains(said), "{message}");
+    }
+}
+
+#[test]
+fn the_capitals_and_spaces_of_a_secret_are_tapped_one_at_a_time() {
+    let (runner, content) = capitalizing(Capitals::Nowhere, "", Meanwhile::Nothing);
+    runner.session().fill(&FillParams { sensitive: true, ..fill("Ab Cd") }, &call(30_000)).unwrap();
+    assert_eq!(*content.lock().unwrap(), "Ab Cd");
+    assert_eq!(events(&runner), ["shift", "A", "b", "space", "shift", "C", "d"]);
+    assert!(runner.requests().iter().filter(|request| request["op"] == "tap_key").all(|key| key["sensitive"] == true));
+}
+
 #[test]
 fn an_event_of_keys_that_the_call_has_no_time_for_is_refused_before_the_first() {
     // Shift is in, and took the time that the keys behind it need: three of them, a third of a second apart.
