@@ -29,6 +29,32 @@ describe('the MCP catalog without the ai package', () => {
     expect(aiImport).not.toHaveBeenCalled();
   });
 
+  it('runs a rejecting async zod refinement once with no unhandled rejection and without loading ai', async () => {
+    let calls = 0;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (cause: unknown): void => {
+      unhandled.push(cause);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const asyncTool: ToolSet[string] = {
+        ...tap,
+        inputSchema: z.object({ target: z.string() }).superRefine(async () => {
+          calls += 1;
+          await Promise.resolve();
+          throw new Error('refinement unavailable');
+        }),
+      };
+      await expect(invokeTool('tap', asyncTool, { target: 'n1' }, extra)).rejects.toThrow('refinement unavailable');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(calls).toBe(1);
+      expect(unhandled).toEqual([]);
+      expect(aiImport).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('is the precondition: the SDK cannot load', async () => {
     await expect(loadAiSdk()).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE' });
     expect(aiImport).toHaveBeenCalledTimes(1);

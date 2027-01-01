@@ -125,10 +125,10 @@ function standardSchemaOf(schema: unknown): StandardToolSchema | undefined {
 }
 
 function standardJsonSchema(schema: unknown): unknown {
-  const input = standardSchemaOf(schema)?.['~standard'].jsonSchema?.input;
-  if (input === undefined) return undefined;
+  const converter = standardSchemaOf(schema)?.['~standard'].jsonSchema;
+  if (typeof converter?.input !== 'function') return undefined;
   try {
-    return input({ target: 'draft-07' });
+    return converter.input({ target: 'draft-07' });
   } catch {
     return undefined;
   }
@@ -238,7 +238,27 @@ export async function invokeTool(
   return resultFromOutput(tool, await resolveOutput(await tool.execute(input, options)), input, options.toolCallId);
 }
 
+interface AsyncSafeParseSchema {
+  safeParseAsync(value: unknown): Promise<
+    | { readonly success: true; readonly data: unknown }
+    | { readonly success: false; readonly error: Error }
+  >;
+}
+
+function asyncSafeParseSchemaOf(schema: unknown): AsyncSafeParseSchema | undefined {
+  if (typeof schema !== 'object' || schema === null) return undefined;
+  return typeof (schema as Partial<AsyncSafeParseSchema>).safeParseAsync === 'function'
+    ? (schema as AsyncSafeParseSchema)
+    : undefined;
+}
+
 async function validateArgs(name: string, tool: ToolSet[string], args: Record<string, unknown>, gateway: SessionGateway): Promise<unknown> {
+  const asyncZod = asyncSafeParseSchemaOf(tool.inputSchema);
+  if (asyncZod !== undefined) {
+    const result = await asyncZod.safeParseAsync(args);
+    if (result.success) return result.data;
+    throw invalidArgs(name, describeValidationError(result.error), gateway);
+  }
   const standard = standardSchemaOf(tool.inputSchema);
   if (standard !== undefined) {
     const result = await standard['~standard'].validate(args);
