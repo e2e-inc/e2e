@@ -656,7 +656,9 @@ impl Device {
     /// Starts a system service's command, whose end is a packet of its own. `sent` marks a failure of one that may have run.
     fn start_cmd(&self, arguments: &[&str], sent: fn(DriverFailure) -> DriverFailure, call: &Call) -> Outcome<Shell> {
         let shell = format!("shell,v2,raw:{}", cmd_line(arguments, call)?);
-        let service = if self.abb { format!("abb:{}", arguments.join("\0")) } else { shell };
+        // abb drops empty arguments.
+        let has_empty = arguments.iter().any(|argument| argument.is_empty());
+        let service = if self.abb && !has_empty { format!("abb:{}", arguments.join("\0")) } else { shell };
         self.send_cmd(&service, sent, call)
     }
 
@@ -671,7 +673,8 @@ impl Device {
     /// Runs a command that reads a file from its input, such as an install that streams its APK.
     pub fn cmd_with_file(&self, arguments: &[&str], mut file: impl Read, size: u64, call: &Call) -> Outcome<String> {
         let line = cmd_line(arguments, call)?;
-        let service = if self.abb_exec { format!("abb_exec:{}", arguments.join("\0")) } else { format!("exec:{line}") };
+        let has_empty = arguments.iter().any(|argument| argument.is_empty());
+        let service = if self.abb_exec && !has_empty { format!("abb_exec:{}", arguments.join("\0")) } else { format!("exec:{line}") };
         let mut socket = self.open(&service, call)?;
         let mut chunk = vec![0; SYNC_CHUNK];
         let mut left = size;

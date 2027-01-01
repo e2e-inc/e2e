@@ -296,12 +296,28 @@ fn arguments_reach_a_service_as_they_are() {
     let asked = |features| {
         let adb = FakeAdb::on_the_wire(features, |_| None, done);
         assert_eq!(adb.device().ask(&["activity", "it's; rm -rf $HOME"], &call(5000)).unwrap(), "done");
+        adb.device().ask(&["activity", "--es", "a", "", "--es", "b", "it's; $HOME"], &call(5000)).unwrap();
+        adb.device().ask(&["activity", "--es", "empty", ""], &call(5000)).unwrap();
         assert_eq!(adb.device().ask(&["a\0b"], &call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument);
         adb.services_on_the_wire()
     };
-    assert_eq!(asked("shell_v2,abb,abb_exec"), ["abb:activity\0it's; rm -rf $HOME"]);
+    assert_eq!(
+        asked("shell_v2,abb,abb_exec"),
+        [
+            "abb:activity\0it's; rm -rf $HOME",
+            r"shell,v2,raw:cmd 'activity' '--es' 'a' '' '--es' 'b' 'it'\''s; $HOME' 2>&1",
+            "shell,v2,raw:cmd 'activity' '--es' 'empty' '' 2>&1",
+        ]
+    );
     // Without `abb` a shell reads the words.
-    assert_eq!(asked("shell_v2"), [r"shell,v2,raw:cmd 'activity' 'it'\''s; rm -rf $HOME' 2>&1"]);
+    assert_eq!(
+        asked("shell_v2"),
+        [
+            r"shell,v2,raw:cmd 'activity' 'it'\''s; rm -rf $HOME' 2>&1",
+            r"shell,v2,raw:cmd 'activity' '--es' 'a' '' '--es' 'b' 'it'\''s; $HOME' 2>&1",
+            "shell,v2,raw:cmd 'activity' '--es' 'empty' '' 2>&1",
+        ]
+    );
 }
 
 #[test]
