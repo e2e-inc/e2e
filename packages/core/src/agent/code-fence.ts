@@ -40,7 +40,6 @@ interface CodeCall {
   readonly looks: boolean;
   turn?: Promise<() => void>;
   reserved: boolean;
-  lookedAfter: number;
   ended: boolean;
   dispatched?: Dispatch;
 }
@@ -269,10 +268,10 @@ export class CodeFence {
     if (around?.ended === false && (around.turn !== undefined || this.committing.getStore() === true)) return body();
     const name = this.runtime.redact(label === '' ? api : `${api} ${label}`);
     const looks = options.verifies === true || this.reading.getStore() === true;
-    const call: CodeCall = { api, name, looks, commits: new OperationQueue(), reserved: false, lookedAfter: dispatchesOf(block), ended: false };
+    const call: CodeCall = { api, name, looks, commits: new OperationQueue(), reserved: false, ended: false };
     const running = this.calls.run(call, async () => {
       try {
-        if (!looks) await this.lookForAlerts(call, block);
+        if (!looks) await block.alerts?.beforeAction(block.signal);
         const value = await body();
         if (options.verifies === true) this.checked();
         if (api === SEARCHES_BY_SCROLLING) block.moves += 1;
@@ -300,16 +299,12 @@ export class CodeFence {
     await this.host.committed((fields) => ({ ...fields, action: dispatched.action, summary: call.name, ...dispatched.details }) as ActionEvent);
   }
 
-  private async lookForAlerts(call: CodeCall, block: CodeBlock): Promise<void> {
-    call.lookedAfter = dispatchesOf(block);
-    await block.alerts?.beforeAction(block.signal);
-  }
-
   private async look<T>({ timeoutMs }: Pick<EngineCall, 'timeoutMs'>, body: () => Promise<T>): Promise<T> {
     const block = this.active;
     block.outcome.looks += 1;
+    const startedMs = Date.now();
     const seen = await body();
-    if (this.reading.getStore() === true || this.calls.getStore()?.looks === true) await block.alerts?.whileWaiting(block.signal, timeoutMs);
+    if (this.reading.getStore() === true || this.calls.getStore()?.looks === true) await block.alerts?.whileWaiting(block.signal, timeoutMs - (Date.now() - startedMs));
     return seen;
   }
 
@@ -325,7 +320,7 @@ export class CodeFence {
       this.requireAccess(block, call.name);
       if (block.unawaited.size > 0) throw new TestError('INVALID_ARGUMENT', `${call.name} was not sent: a read before it was not awaited; await every call so they run in order`);
       if (!call.reserved) {
-        if (call.lookedAfter !== dispatchesOf(block)) await this.lookForAlerts(call, block);
+        await block.alerts?.beforeSending(block.signal);
         call.reserved = true;
         await this.host.reserve();
       }
@@ -338,6 +333,8 @@ export class CodeFence {
       } catch (cause) {
         if (this.machine.state.effect === 'unknown') delete call.dispatched;
         throw cause;
+      } finally {
+        block.alerts?.actionEnded();
       }
     });
   }
@@ -540,10 +537,6 @@ function fencedSteps(steps: StepRecorder, run: StepRecorder['run']): StepRecorde
       return typeof value === 'function' ? (value.bind(target) as unknown) : value;
     },
   });
-}
-
-function dispatchesOf({ sent, moves }: CodeBlock): number {
-  return sent + moves;
 }
 
 function requireSendable(block: CodeBlock): void {

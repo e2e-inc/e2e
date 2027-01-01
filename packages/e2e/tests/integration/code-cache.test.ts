@@ -602,6 +602,35 @@ await expect(screen.getByRole('status')).toHaveText('Ordered');`);
     expect(taps).toEqual(['Review', 'Order']);
   });
 
+  it('does not send an action whose control came after the alert', async () => {
+    const state = { fails: false };
+    const taps: string[] = [];
+    const { engine } = createFakeEngine({ platform: 'ios', actions: ['tap'], scene: (stage) => {
+      const alert: ScriptedNode = { id: 'alert', role: 'alert', text: 'Payment failed', states: { hidden: true } };
+      const said: ScriptedNode = { id: 'said', role: 'status', text: 'Draft' };
+      const order: ScriptedNode = { id: 'order', role: 'button', name: 'Loading', on: () => {
+        taps.push('Order');
+        alert.states = { hidden: true };
+        said.text = 'Ordered';
+      } };
+      const review: ScriptedNode = { id: 'review', role: 'button', name: 'Review', on: () => {
+        taps.push('Review');
+        if (state.fails) stage.after(100, () => { alert.states = { hidden: false }; });
+        stage.after(state.fails ? 1_250 : 0, () => { order.name = 'Order'; });
+      } };
+      return [review, order, alert, said];
+    } });
+    const target = { name: 'phone', engine };
+    await record({ [ORDER]: script }, { target });
+    taps.length = 0;
+    state.fails = true;
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toContain('"Payment failed"');
+    expect(taps).toEqual(['Review']);
+  });
+
   it('records nothing when the screen was too long to list an alert', async () => {
     const { engine } = createFakeEngine({ platform: 'ios', actions: ['tap'], scene: () => {
       const said: ScriptedNode = { id: 'said', role: 'status', text: 'Draft' };

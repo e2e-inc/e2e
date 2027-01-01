@@ -51,7 +51,9 @@ export interface AlertWatchOptions {
 export class AlertWatch {
   private nextLookAt = 0;
   private costMs = 0;
-  private suspected: string | undefined;
+  private finished = 0;
+  private lookedAfter = -1;
+  private suspected: ReadonlySet<string> = new Set();
   private found: string | undefined;
 
   constructor(private readonly options: AlertWatchOptions) {}
@@ -64,9 +66,18 @@ export class AlertWatch {
     if (this.found !== undefined) throw new TestError('ACTION_FAILED', unexpectedAlert(this.found));
   }
 
+  actionEnded(): void {
+    this.finished += 1;
+  }
+
   async look(signal: AbortSignal): Promise<void> {
     if (this.found !== undefined) return;
-    if ((await this.unknown(signal, false)) !== undefined) this.found ??= await this.unknown(signal, true);
+    const finished = this.finished;
+    const shown = await this.unknown(signal, false);
+    const held = shown.size === 0 ? shown : await this.unknown(signal, true);
+    this.suspected = new Set();
+    this.lookedAfter = Math.max(this.lookedAfter, finished);
+    this.confirm(held.values().next().value);
   }
 
   async beforeAction(signal: AbortSignal): Promise<void> {
@@ -74,17 +85,21 @@ export class AlertWatch {
     this.refuse();
   }
 
+  async beforeSending(signal: AbortSignal): Promise<void> {
+    if (this.lookedAfter !== this.finished || Date.now() >= this.nextLookAt) await this.look(signal);
+    this.refuse();
+  }
+
   async whileWaiting(signal: AbortSignal, remainingMs: number): Promise<void> {
     const budgetMs = remainingMs / WAIT_SHARE;
-    if (this.found !== undefined || this.costMs > budgetMs || Date.now() < this.nextLookAt) return;
+    if (this.found !== undefined || budgetMs <= 0 || this.costMs > budgetMs || Date.now() < this.nextLookAt) return;
     this.nextLookAt = Number.POSITIVE_INFINITY;
     const stop = new AbortController();
     const timer = setTimeout(() => stop.abort(new Error('the look for alerts took too long')), budgetMs);
     try {
-      const unknown = await this.unknown(AbortSignal.any([signal, stop.signal]), false);
-      const suspect = unknown && this.options.digest(unknown);
-      if (suspect !== undefined && suspect === this.suspected) this.found ??= unknown;
-      this.suspected = suspect;
+      const shown = await this.unknown(AbortSignal.any([signal, stop.signal]), false);
+      this.confirm([...shown].find(([digest]) => this.suspected.has(digest))?.[1]);
+      this.suspected = new Set(shown.keys());
     } catch {
       this.nextLookAt = Date.now() + WAIT_SHARE * budgetMs;
     } finally {
@@ -92,12 +107,16 @@ export class AlertWatch {
     }
   }
 
-  private async unknown(signal: AbortSignal, settled: boolean): Promise<string | undefined> {
+  private confirm(text: string | undefined): void {
+    this.found ??= text;
+  }
+
+  private async unknown(signal: AbortSignal, settled: boolean): Promise<ReadonlyMap<string, string>> {
     const startedAt = Date.now();
     const shown = await this.options.glance(signal, settled);
     if (!settled) this.costMs = Date.now() - startedAt;
     this.nextLookAt = Date.now() + Math.max(LOOK_EVERY_MS, WAIT_SHARE * this.costMs);
-    return shown.find(({ text }) => !this.options.expected.has(this.options.digest(text)))?.text;
+    return new Map(shown.map(({ text }) => [this.options.digest(text), text] as const).filter(([digest]) => !this.options.expected.has(digest)));
   }
 }
 
