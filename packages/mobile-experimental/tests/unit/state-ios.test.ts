@@ -7,7 +7,8 @@ import type { EngineStorageData } from '@e2e-dev/core/engine';
 import { packMobileStateBlob, SQLITE_HEADER } from '../../src/state/codec.ts';
 import { parseMobileAppState } from '../../src/state/index.ts';
 import { captureIosState, restoreIosState, type IosAppStateData } from '../../src/state/ios.ts';
-import { defaultStateCommandRunner } from '../../src/state/runner.ts';
+import { clearIosContainerPreferences, validatePlistMap } from '../../src/state/ios-prefs.ts';
+import { defaultStateCommandRunner, type CommandExecOptions, type StateCommandRunner } from '../../src/state/runner.ts';
 import {
   bootStateHarness,
   cleanupTempDirs,
@@ -375,5 +376,92 @@ describe('iOS simulator state capture and restore', () => {
     );
     expect(readOnly.exitCode).toBe(0);
     expect(readOnly.stdout.trim()).toBe('wal-only');
+  });
+
+  it('bounds concurrent plist validation and preference deletion to four in-flight commands, stops on failure, and re-checks symlinks before delete', async () => {
+    const sim = makeSimulatorLayout('UDID-CONC', 'APP-UUID-CONC');
+    const prefsDir = path.join(sim.dataDir, 'Library', 'Preferences');
+    const plists = new Map<string, Buffer>();
+    for (let i = 0; i < 9; i += 1) {
+      const name = `suite-${i}.plist`;
+      const body = '<plist><dict/></plist>';
+      writeFileSync(path.join(prefsDir, name), body);
+      plists.set(name, Buffer.from(body));
+    }
+    let inFlight = 0;
+    let peak = 0;
+    let validated = 0;
+    const deletedPaths: string[] = [];
+    const waitTurn = async (): Promise<void> => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await Promise.resolve();
+      await Promise.resolve();
+      inFlight -= 1;
+    };
+    const runner: StateCommandRunner = {
+      hostPlatform: 'darwin',
+      async execText(_cmd, args) {
+        await waitTurn();
+        deletedPaths.push(args.at(-1)!);
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      async execBuffer() {
+        return { exitCode: 0, stdout: Buffer.alloc(0), stderr: '' };
+      },
+      async execWithStdin() {
+        await waitTurn();
+        validated += 1;
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+      async backupSqlite() {
+        return Buffer.alloc(0);
+      },
+    };
+    const opts: CommandExecOptions = { signal: new AbortController().signal, env: process.env };
+
+    await validatePlistMap(plists, 'test plist', runner, opts);
+    expect(peak).toBe(4);
+    expect(validated).toBe(9);
+
+    peak = 0;
+    await clearIosContainerPreferences('UDID-CONC', sim.dataDir, 'com.example.app.plist', runner, opts);
+    expect(peak).toBe(4);
+    expect(deletedPaths).toHaveLength(10);
+
+    let started = 0;
+    let finished = 0;
+    const failRunner: StateCommandRunner = {
+      ...runner,
+      async execWithStdin() {
+        started += 1;
+        const n = started;
+        await Promise.resolve();
+        await Promise.resolve();
+        finished += 1;
+        return { exitCode: n === 1 ? 1 : 0, stdout: '', stderr: '' };
+      },
+    };
+    await expect(validatePlistMap(plists, 'test plist', failRunner, opts)).rejects.toThrow('is not a valid plist');
+    expect(started).toBe(4);
+    expect(finished).toBe(4);
+
+    let swapped = false;
+    const swapTarget = path.join(prefsDir, 'suite-8.plist');
+    const swapRunner: StateCommandRunner = {
+      ...runner,
+      async execText(_cmd, args) {
+        if (!swapped) {
+          swapped = true;
+          rmSync(swapTarget, { force: true });
+          symlinkSync('/etc/hosts', swapTarget);
+        }
+        expect(args.at(-1)).not.toBe(swapTarget);
+        await Promise.resolve();
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    };
+    await expect(clearIosContainerPreferences('UDID-CONC', sim.dataDir, 'com.example.app.plist', swapRunner, opts))
+      .rejects.toThrow('is not a regular file');
   });
 });
