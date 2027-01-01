@@ -46,8 +46,8 @@ impl Geometry {
     /// Pixels per unit.
     pub fn scale(&self) -> f64 {
         match self.unit {
-            AndroidCoordinates::Dp => f64::from(self.display.density_dpi) / BASELINE_DPI,
-            AndroidCoordinates::Px => 1.0,
+            AndroidCoordinates::Dp if self.display.density_dpi > 0 => f64::from(self.display.density_dpi) / BASELINE_DPI,
+            AndroidCoordinates::Dp | AndroidCoordinates::Px => 1.0,
         }
     }
 

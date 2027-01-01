@@ -32,6 +32,16 @@ fn dp_divide_by_the_density_and_px_stay() {
 }
 
 #[test]
+fn non_positive_density_dpi_falls_back_to_unit_scale() {
+    for density_dpi in [0, -160] {
+        let geometry = Geometry::new(Display { density_dpi, ..PHONE }, AndroidCoordinates::Dp);
+        assert_eq!(geometry.scale(), 1.0);
+        assert_eq!(geometry.viewport(), ViewportSize { width: 1080.0, height: 2400.0 });
+        assert_eq!(geometry.rect(Bounds { left: 10, top: 20, right: 110, bottom: 220 }), Rect { x: 10.0, y: 20.0, width: 100.0, height: 200.0 });
+    }
+}
+
+#[test]
 fn a_row_that_is_scrolled_out_of_its_list_has_no_height_on_either_side() {
     let px = Geometry::new(PHONE, AndroidCoordinates::Px);
     let row = |top, bottom| px.rect(Bounds { left: 0, top, right: 1080, bottom });

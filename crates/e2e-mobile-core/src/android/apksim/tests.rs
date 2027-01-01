@@ -1400,3 +1400,33 @@ fn a_view_that_never_stops_takes_no_tap_where_something_is_over_it_ahead() {
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
     assert!(failure.message.contains("something covers the element"), "{}", failure.message);
 }
+
+#[test]
+fn missing_or_zero_density_dpi_keeps_dp_coordinates_finite() {
+    for display in [
+        json!({ "width": 1080, "height": 2400, "rotation": 0 }),
+        json!({ "width": 1080, "height": 2400, "densityDpi": 0, "rotation": 0 }),
+        json!({ "width": 1080, "height": 2400, "densityDpi": -160, "rotation": 0 }),
+    ] {
+        let dump = json!({
+            "display": display,
+            "windows": [{
+                "type": 1,
+                "frame": [0, 0, 1080, 2400],
+                "root": { "shown": true, "bounds": [105, 210, 315, 630], "enabled": true, "clickable": true }
+            }]
+        });
+        let views = read(dump.to_string().as_bytes(), &call(1000)).unwrap();
+        assert_eq!(views.tree.display.density_dpi, 420);
+        let geometry = crate::android::tree::Geometry::new(views.tree.display, AndroidCoordinates::Dp);
+        let snap = crate::android::tree::snapshot(
+            &views.tree,
+            &geometry,
+            &SnapshotParams { interactive_only: false, for_screenshot: None },
+            &std::collections::HashMap::new(),
+            1.0,
+        );
+        assert_eq!((snap.scale, snap.viewport), (2.625, ViewportSize { width: 1080.0 / 2.625, height: 2400.0 / 2.625 }));
+        assert_eq!(snap.nodes[0].rect, Rect { x: 40.0, y: 80.0, width: 80.0, height: 160.0 });
+    }
+}
