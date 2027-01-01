@@ -506,8 +506,10 @@ impl ApksimSession {
     }
 
     pub(super) fn type_into_focus(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {
-        let secret = |is: bool| refuse_secret(is && !params.text.is_empty(), call);
-        secret(params.sensitive)?;
+        refuse_secret(params.sensitive, call)?;
+        if params.text.is_empty() {
+            return Ok(());
+        }
         let (before, kind, is_plain) = self.settled_focus(call)?;
         if kind == 0 {
             return Err(refused(call));
@@ -516,9 +518,13 @@ impl ApksimSession {
             // A password gets keys from the server in the app, which are in no log.
             return self.keys_in_app(&params.text, KeyGoal::Focus, params.key_delay_ms, call);
         }
-        secret(!is_plain)?;
+        refuse_secret(!is_plain, call)?;
         let goal = Goal { field: before.as_ref().map(|before| before.field.clone()), is_fill: false };
         let kind = self.send_text(&params.text, params.key_delay_ms, goal, call)?;
+        // With the in-app server, accessibility marks passwords directly on every read, so learning from readback is unused.
+        if self.server.is_some() {
+            return Ok(());
+        }
         let (Some(before), Some(kind)) = (before, kind) else { return Ok(()) };
         // The field that shows more than it did is the one whose type came back.
         let after = self.shown(SHOWS, &call.capped(SHOWS), |text| text != before.text);

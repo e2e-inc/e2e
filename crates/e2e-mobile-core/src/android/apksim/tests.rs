@@ -751,6 +751,45 @@ fn a_password_gets_nothing_over_the_clipboard() {
     assert!(engine.changes().is_empty());
 }
 
+#[test]
+fn typing_with_a_server_skips_readback_and_handles_empty_text() {
+    let plain_ime = ok(json!({ "startInputs": 1, "editorInputType": "0x00000001", "imeRequestedVisible": true }).to_string());
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => REACT_NATIVE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" => plain_ime.clone(),
+        command if command.starts_with("input text ") => ok("OK inputType=0x00000001\n"),
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    let trees = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = trees.clone();
+    serve(&socket, move |operation, _| {
+        if operation == Operation::Tree as u8 {
+            counted.fetch_add(1, Ordering::SeqCst);
+            accessible_screen("dev.app/dev.app.Main")
+        } else {
+            Vec::new()
+        }
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+
+    // Empty sensitive text is refused before returning early, matching AndroidSession.
+    let secret = session.type_text(&TypeParams { text: String::new(), sensitive: true, key_delay_ms: None }, &call(5000)).unwrap_err();
+    assert_eq!(secret.code, DriverErrorCode::UnsupportedCapability);
+
+    // Empty plain text returns immediately without reading the tree or sending commands.
+    session.type_text(&TypeParams { text: String::new(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+    assert_eq!((trees.load(Ordering::SeqCst), engine.changes().len()), (0, 0));
+
+    // Plain typing with a server sends `input text` and skips the 1 s post-type readback loop.
+    session.type_text(&TypeParams { text: "na\u{ef}ve".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+    assert_eq!(engine.changes(), ["input text \"na\u{ef}ve\""]);
+    assert_eq!(trees.load(Ordering::SeqCst), 1, "only settled_focus reads the tree, no post-type readback");
+}
+
 /// How the first of two fields behaves, which refuses a text that is set and takes keys alone.
 #[derive(Clone, Copy, Default)]
 struct KeysOnly {
