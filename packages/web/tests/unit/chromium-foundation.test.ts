@@ -1,7 +1,10 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { fileURLToPath } from 'node:url';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
 import { inspect } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
@@ -135,6 +138,84 @@ describe('Chromium watchdog', () => {
     expect(cleanup('darwin', [])).toBe('');
     expect(cleanup('darwin', ['100', '101'])).toBe('');
     expect(cleanup('darwin', ['100'], 'released\n')).toBe('');
+  });
+
+  it('multiplexes multiple registrations in Node mode and cleans only unreleased entries', () => {
+    const input = [
+      JSON.stringify({ op: 'watch', id: 1, pid: 0, directory: 'dir-scratch' }),
+      JSON.stringify({ op: 'watch', id: 2, pid: 101, directory: 'dir-live' }),
+      JSON.stringify({ op: 'watch', id: 3, pid: 202, directory: 'dir-released' }),
+      JSON.stringify({ op: 'watch', id: 4, pid: 303, directory: 'dir-exited' }),
+      JSON.stringify({ op: 'release', id: 3 }),
+      JSON.stringify({ op: 'exited', id: 4 }),
+      '',
+    ].join('\n');
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import child from 'node:child_process';
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { pathToFileURL } from 'node:url';
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      child.spawnSync = (command, args) => {
+        if (command === 'taskkill') process.stdout.write('kill:' + args.join(' ') + '\\n');
+        return { status: 0, stdout: '100' };
+      };
+      fs.rmSync = (target) => {
+        process.stdout.write('rm:' + target + '\\n');
+        if (target === 'dir-scratch') throw new Error('EBUSY');
+      };
+      syncBuiltinESMExports();
+      await import(pathToFileURL(process.argv[1]));
+    `, entry, '--multiplex'], { input, encoding: 'utf8', timeout: 5000 });
+    expect(out.trim().split('\n')).toEqual([
+      'kill:/PID 101 /T /F',
+      'rm:dir-scratch',
+      'rm:dir-live',
+      'rm:dir-exited',
+    ]);
+  });
+
+  it.skipIf(process.platform === 'win32')('cleans up an unreleased process group and directory via the POSIX shell watchdog when the parent dies', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'e2e-watchdog-test-'));
+    const dirDrop = path.join(root, "drop dir 'q' & $x");
+    const dirKeep = path.join(root, 'keep dir');
+    mkdirSync(dirDrop, { recursive: true });
+    mkdirSync(dirKeep, { recursive: true });
+    writeFileSync(path.join(dirDrop, 'file'), '1');
+    writeFileSync(path.join(dirKeep, 'file'), '2');
+    const watchdogUrl = pathToFileURL(entry).href;
+    const helper = spawn(process.execPath, ['--input-type=module', '-e', `
+      import { spawn } from 'node:child_process';
+      import { startWatchdog } from ${JSON.stringify(watchdogUrl)};
+      const target = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+      startWatchdog(target.pid, ${JSON.stringify(dirDrop)});
+      const kept = startWatchdog(undefined, ${JSON.stringify(dirKeep)});
+      kept.release();
+      process.stdout.write(String(target.pid) + '\\n');
+      setInterval(() => {}, 1000);
+    `], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let targetPid: number | undefined;
+    try {
+      const [chunk] = await once(helper.stdout, 'data') as [Buffer];
+      targetPid = Number(chunk.toString().trim());
+      expect(Number.isInteger(targetPid) && targetPid > 0).toBe(true);
+      await vi.waitFor(() => {
+        expect(() => process.kill(targetPid!, 0)).not.toThrow();
+      }, { timeout: 2_000 });
+      process.kill(helper.pid!, 'SIGKILL');
+      await once(helper, 'exit');
+      await vi.waitFor(() => {
+        expect(() => process.kill(targetPid!, 0)).toThrow();
+        expect(existsSync(dirDrop)).toBe(false);
+      }, { timeout: 10_000 });
+      expect(existsSync(dirKeep)).toBe(true);
+    } finally {
+      if (helper.exitCode === null && helper.signalCode === null) helper.kill('SIGKILL');
+      if (targetPid !== undefined) {
+        try { process.kill(-targetPid, 'SIGKILL'); } catch {}
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
