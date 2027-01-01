@@ -2900,6 +2900,8 @@ struct Shown {
     slow: bool,
     /// How many times its keyboard is somewhere else by the time that such an event comes, and 20 points higher then.
     moves: u32,
+    /// The words of its placeholder, where they are not the usual ones.
+    hint: Option<&'static str>,
 }
 
 fn keyboard_and_field_at(old: &str, y: u32, as_a_page: bool) -> (Runner, Arc<Mutex<String>>) {
@@ -2911,7 +2913,7 @@ fn keyboard_and_field_at(old: &str, y: u32, as_a_page: bool) -> (Runner, Arc<Mut
 /// The next key replaces that. Four taps on the keyboard press a key four times. The runner's own keys type whatever
 /// they are, a backspace too.
 fn keyboard_and_field(old: &str, shown: Shown) -> (Runner, Arc<Mutex<String>>) {
-    let Shown { y, as_a_page, secure, caret, leaves, late, cut_off, streams, slow, mut moves } = shown;
+    let Shown { y, as_a_page, secure, caret, leaves, late, cut_off, streams, slow, mut moves, hint: words } = shown;
     let content = Arc::new(Mutex::new(old.to_owned()));
     let shared = Arc::clone(&content);
     let (mut selected, mut focused) = (false, false);
@@ -2946,7 +2948,7 @@ fn keyboard_and_field(old: &str, shown: Shown) -> (Runner, Arc<Mutex<String>>) {
         };
         match request["op"].as_str().unwrap() {
             "snapshot" => {
-                let (kind, hint) = if secure { (50, "Password") } else { (49, "you@example.com") };
+                let (kind, hint) = if secure { (50, "Password") } else { (49, words.unwrap_or("you@example.com")) };
                 let shown = match (text.is_empty(), secure) {
                     (true, _) => hint.to_owned(),
                     (false, true) => "\u{2022}".repeat(text.chars().count()),
@@ -3129,28 +3131,102 @@ fn taps_that_erase_a_text_go_out_once_and_only_in_the_time_that_the_call_has_for
 }
 
 #[test]
-fn a_fill_goes_by_the_screen_that_its_field_held_still_on_and_a_secret_looks_once_more() {
-    for (sensitive, sheet, last) in [(false, false, "elements_at"), (true, false, "snapshot"), (false, true, "snapshot")] {
-        let mut focused = false;
-        let runner = Runner::start(move |request, _| match request["op"].as_str().unwrap() {
-            "snapshot" => {
-                let field = |depth: u32| json!([depth, 49, if focused { 4 } else { 0 }, 20, 100, 360, 40, "email", "", ""]);
-                let rows = if sheet { vec![json!([2, 5, 0, 0, 80, 400, 400, "", "Sign in"]), field(3)] } else { vec![field(2)] };
-                Answer::Json(screen("com.example.shop", rows))
+fn a_text_goes_to_its_own_field_when_the_focus_moves_after_the_field_held_still() {
+    // The app hands the focus to another field while the engine asks what lies over the one to fill. That one had it
+    // until then, or nothing did, and then it gets it a few looks after the tap.
+    for had in [Some(0), None] {
+        let values = Arc::new(Mutex::new([String::new(), String::new()]));
+        let shared = Arc::clone(&values);
+        let (mut focused, mut asked, mut tapped) = (had, false, None);
+        let runner = Runner::start(move |request, _| {
+            let mut values = shared.lock().unwrap();
+            match request["op"].as_str().unwrap() {
+                "snapshot" => {
+                    tapped = tapped.map(|looks: u32| looks + 1);
+                    if tapped == Some(6) {
+                        focused = Some(0);
+                    }
+                    let row =
+                        |at: usize, name: &str| json!([2, 49, if focused == Some(at) { 4 } else { 0 }, 20, 100 + 100 * at, 360, 40, name, "", values[at]]);
+                    return Answer::Json(screen("com.example.shop", vec![row(0, "email"), row(1, "name"), json!([1, 19, 0, 0, 500, 400, 300, "", ""])]));
+                }
+                "elements_at" if !std::mem::replace(&mut asked, true) => focused = Some(1),
+                "tap" => tapped = tapped.or(Some(0)),
+                "type_text" => values[focused.unwrap()].push_str(request["text"].as_str().unwrap()),
+                "screenshot" => return Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+                _ => {}
             }
-            "tap" => {
-                focused = true;
-                Answer::Json(Value::Null)
-            }
-            "screenshot" => Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
-            _ => Answer::Json(Value::Null),
+            Answer::Json(Value::Null)
         });
         let email = target("TextField", "email", Rect { x: 20.0, y: 100.0, width: 360.0, height: 40.0 });
-        let _ = runner.session().fill(&FillParams { target: Some(email), sensitive, ..fill("Ada") }, &call(3000));
-        let ops = runner.ops();
-        let tap = ops.iter().position(|op| op == "tap").unwrap();
-        assert_eq!(ops[tap - 1], last, "sensitive {sensitive}, in a sheet {sheet}: {ops:?}");
+        runner.session().fill(&FillParams { target: Some(email), ..fill("Ada") }, &call(10_000)).unwrap();
+        assert_eq!(*values.lock().unwrap(), ["Ada", ""], "the focus was on {had:?}");
     }
+}
+
+#[test]
+fn backspaces_for_a_password_go_out_only_while_its_field_has_the_focus() {
+    // The app hands the focus on while the keyboard is waited for, or as the taps that would erase the text are refused.
+    for (streams, moves_at) in [(false, "screenshot"), (true, "clear_field")] {
+        let mut moved = false;
+        let runner = Runner::with(streams, move |request, _| {
+            moved |= request["op"] == moves_at;
+            match request["op"].as_str().unwrap() {
+                "snapshot" => {
+                    let focus = |on: bool| if on { 4 } else { 0 };
+                    let rows = vec![
+                        json!([2, 50, focus(!moved), 20, 100, 360, 40, "password", "", "\u{2022}".repeat(8), "Password"]),
+                        json!([2, 49, focus(moved), 20, 160, 360, 40, "name", "", "Ada Lovelace", "Name"]),
+                        json!([1, 19, 0, 0, 500, 400, 300, "", ""]),
+                        json!([3, 20, 0, 200, 700, 30, 40, "delete", "delete"]),
+                    ];
+                    Answer::Json(screen("com.example.shop", rows))
+                }
+                "clear_field" => Answer::Json(json!(false)),
+                "screenshot" => Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+                _ => Answer::Json(Value::Null),
+            }
+        });
+        let failure = runner.session().fill(&FillParams { sensitive: true, ..fill("new") }, &call(20_000)).unwrap_err();
+        assert!(failure.message.contains("lost the focus") && !failure.delivered, "{moves_at}: {}", failure.message);
+        assert!(!runner.ops().contains(&"type_text".to_owned()), "{moves_at}");
+    }
+}
+
+#[test]
+fn words_of_the_placeholder_are_erased_whole_when_they_are_of_several_paragraphs() {
+    const HINT: &str = "Dear team,\nthank you\nAda";
+    for old in [HINT, ""] {
+        let (runner, content) = keyboard_and_field(old, Shown { y: 100, streams: true, hint: Some(HINT), ..Shown::default() });
+        runner.session().fill(&FillParams { point: Point { x: 200.0, y: 120.0 }, ..fill("") }, &call(20_000)).unwrap();
+        assert_eq!(*content.lock().unwrap(), "");
+        // One event erases one paragraph, and a field that may be empty gets no backspaces.
+        let first = touches(&runner).into_iter().take(3).collect::<Vec<_>>();
+        assert_eq!(first, ["tap 120.0", "multi_tap 120.0", "tap_key 720.0"], "{old:?}");
+    }
+}
+
+#[test]
+fn taps_that_erase_the_words_of_a_placeholder_are_unmarked_while_a_password_field_has_the_focus() {
+    // A field inside of one that hides its text, and both have the focus.
+    let runner = Runner::with(true, |request, _| match request["op"].as_str().unwrap() {
+        "snapshot" => {
+            let rows = vec![
+                json!([2, 50, 4, 20, 100, 360, 40, "password", "", ""]),
+                json!([3, 49, 4, 20, 100, 360, 40, "inner", "", "Password", "Password"]),
+                json!([1, 19, 0, 0, 500, 400, 300, "", ""]),
+                json!([3, 20, 0, 200, 700, 30, 40, "delete", "delete"]),
+            ];
+            Answer::Json(screen("com.example.shop", rows))
+        }
+        "clear_field" => Answer::Json(json!(true)),
+        "screenshot" => Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+        _ => Answer::Json(Value::Null),
+    });
+    runner.session().fill(&fill(""), &call(20_000)).unwrap();
+    let marks: Vec<Value> =
+        runner.requests().into_iter().filter(|request| request["op"] == "clear_field").map(|request| request["sensitive"].clone()).collect();
+    assert_eq!(marks, [json!(true)]);
 }
 
 #[test]

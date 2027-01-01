@@ -1251,7 +1251,7 @@ impl Session {
     /// key do it as one event, which leaves the keyboard up (`erase_at_once`). That is for a field with a point above the
     /// keyboard, and one that tells how much it holds, since nothing else shows that they took it.
     ///
-    /// Any other goes by the runner's backspaces. They do for a caret at the end; one inside the text leaves what is after
+    /// Any other goes by the runner's backspaces, for as long as the field has the focus. They do for a caret at the end; one inside the text leaves what is after
     /// it, which only a selection takes along.
     ///
     /// `sensitive` is about the text to come: a runner that cannot type it says so before the old one is gone.
@@ -1269,7 +1269,8 @@ impl Session {
         }
         let length = if held == 0 { LONGEST_SECRET } else { held.min(MOST_BACKSPACES) };
         let up = matches!(screen.keyboard, KeyboardInfo::Visible { .. });
-        after(went, self.send_text(&"\u{8}".repeat(length), ERASING_RATE, sensitive, up, None, call))?;
+        // Another field may have got the focus since, whose text these would erase, so each request looks for this one first.
+        after(went, self.send_text(&"\u{8}".repeat(length), ERASING_RATE, sensitive, up, Some(field), call))?;
         let mut covered = false;
         after_input((|| {
             if up {
@@ -1320,21 +1321,31 @@ impl Session {
             // covers gets those backspaces, since no tap selects there. A box of one character, as a code has, gets no key.
             let length = found.value.as_deref().unwrap_or_default().chars().count();
             if length > 1 {
-                let went = above.map_or(Ok(None), |at| self.erase_at_once(at, &shown, *sensitive, call))?;
-                let (on, above) = match went {
-                    Some(true) => return Ok(()),
+                let hides = *sensitive || hides_text(&shown, Some(&field));
+                let several = found.value.as_deref().is_some_and(|words| words.contains('\n'));
+                let went = match above.filter(|_| !several && field.find(&shown).is_some()) {
+                    Some(at) => self.erase_at_once(at, &shown, hides, call)?,
+                    None => None,
+                };
+                let (on, above) = if went == Some(false) {
                     // The keyboard is not as it was read, and may be over the field by now.
-                    Some(false) => {
-                        let now = self.look(call)?;
-                        let above = above_keys(field.find(&now).ok_or_else(|| lost_focus(call))?, &now, now.keyboard);
-                        (now, above)
-                    }
-                    None => (shown, above),
+                    let now = self.look(call)?;
+                    let above = above_keys(field.find(&now).ok_or_else(|| lost_focus(call))?, &now, now.keyboard);
+                    (now, above)
+                } else {
+                    (shown, above)
                 };
                 match above {
+                    _ if went == Some(true) => {}
                     Some(at) => self.erase_paragraph(at, call)?,
                     // No tap selects in a field that its keyboard covers.
                     None => drop(self.erase_by_runner(length.min(MOST_BACKSPACES), &on, None, false, call)?),
+                }
+                // What is left of the words no longer reads like the placeholder, so it shows that the field held them. Of
+                // several paragraphs a selection leaves the others, which the app gets the time to show.
+                let left = |screen: &RawSnapshot| field.find(screen).is_some_and(|found| !shown_text(found).is_empty()).then_some(());
+                if after_input(self.watch(if several { FULL } else { Duration::ZERO }, call, left))?.is_some() {
+                    after_input(self.clear_field(&field, None, false, *sensitive, call))?;
                 }
             }
             return Ok(());
@@ -2274,22 +2285,19 @@ impl MobileSession for Session {
     }
 
     fn fill(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
-        let (point, placed, moves) = match &params.target {
-            Some(target) => self.placed(target, 1, call).map(|(point, screen, moves)| (point, Some((target, screen)), moves))?,
-            None => (params.point, None, false),
+        let (point, moves) = match &params.target {
+            Some(target) => self.placed(target, 1, call).map(|(point, _, moves)| (point, moves))?,
+            None => (params.point, false),
         };
         let only = match (params.sensitive, moves) {
             (true, _) => Some("a secret goes to no other field"),
             (false, true) => Some("the element never stops, so the field that took the tap may not be it"),
             (false, false) => None,
         };
-        // The screen that the field held still on does for the fill. A secret looks once more that its field is there and hides
-        // it, and the wait for an alert or a sheet to take touches came after that screen.
-        let is_presented = |target, screen: &RawSnapshot| listed(target, screen).is_none_or(|at| tree::is_presented(&screen.nodes, screen.nodes[at].rect));
-        let screen = match placed {
-            Some((target, screen)) if only.is_none() && !is_presented(target, &screen) => screen,
-            _ => self.look(call)?,
-        };
+        // What the element was found on is older than the questions about what lies over it, and the focus may have moved
+        // since. By that screen a fill would type with no tap, or take a field that got the focus on its own for one that the
+        // tap gave it to.
+        let screen = self.look(call)?;
         if !is_meant(&screen, point, params) {
             let why = format!("{}: another element took the place of the field, or it no longer hides its text", call.label());
             return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, why).with_hint("wait until the form is ready before the fill"));
