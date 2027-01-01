@@ -170,7 +170,12 @@ pub struct Display {
 impl Display {
     /// The part of the screen that starts a gesture of Android's own, if any does.
     pub fn gestures(&self) -> Option<Bounds> {
-        (self.gesture_strip > 0).then(|| Bounds { left: 0, top: self.height - self.gesture_strip, right: self.width, bottom: self.height })
+        (self.width > 0 && self.height > 0 && self.gesture_strip > 0).then(|| Bounds {
+            left: 0,
+            top: self.height.saturating_sub(self.gesture_strip).max(0),
+            right: self.width,
+            bottom: self.height,
+        })
     }
 }
 

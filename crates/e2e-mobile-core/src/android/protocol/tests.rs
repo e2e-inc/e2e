@@ -194,3 +194,14 @@ fn both_sides_number_the_bits_of_a_node_alike() {
         assert_eq!(bit(name), expected, "{name}");
     }
 }
+
+#[test]
+fn gesture_strip_bounds_clamp_and_ignore_non_positive_displays() {
+    let display = |width, height, gesture_strip| Display { width, height, density_dpi: 420, rotation: 0, gesture_strip };
+    assert_eq!(display(1080, 2400, 84).gestures(), Some(Bounds { left: 0, top: 2316, right: 1080, bottom: 2400 }));
+    assert_eq!(display(1080, 2400, 0).gestures(), None);
+    assert_eq!(display(1080, 2400, -10).gestures(), None);
+    assert_eq!(display(1080, i32::MIN, 1).gestures(), None);
+    assert_eq!(display(0, 2400, 84).gestures(), None);
+    assert_eq!(display(1080, 100, i32::MAX).gestures(), Some(Bounds { left: 0, top: 0, right: 1080, bottom: 100 }));
+}
