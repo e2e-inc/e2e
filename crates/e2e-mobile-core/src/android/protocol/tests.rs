@@ -205,3 +205,23 @@ fn gesture_strip_bounds_clamp_and_ignore_non_positive_displays() {
     assert_eq!(display(0, 2400, 84).gestures(), None);
     assert_eq!(display(1080, 100, i32::MAX).gestures(), Some(Bounds { left: 0, top: 0, right: 1080, bottom: 100 }));
 }
+
+#[test]
+fn repeated_string_back_references_cannot_expand_without_bound() {
+    let chunk = "a".repeat(1 << 20);
+    let mut wire = Wire::default().text(&chunk);
+    for _ in 0..80 {
+        wire = wire.short(0);
+    }
+    let mut reader = Reader::new(&wire.0);
+    assert_eq!(reader.text().unwrap().as_deref(), Some(chunk.as_str()));
+    let mut reads = 1;
+    let err = loop {
+        match reader.text() {
+            Ok(_) => reads += 1,
+            Err(err) => break err,
+        }
+    };
+    assert_eq!(err.code, DriverErrorCode::EngineFailure);
+    assert_eq!(reads, 64, "caps decoded string expansion at 64 MiB");
+}

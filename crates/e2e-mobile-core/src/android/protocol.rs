@@ -320,15 +320,27 @@ pub struct App {
 pub struct Reader<'a> {
     bytes: &'a [u8],
     strings: Vec<String>,
+    expanded_bytes: usize,
 }
 
 impl<'a> Reader<'a> {
     const NULL: u16 = 0xffff;
     const NEW: u16 = 0xfffe;
     const MOST_STRINGS: usize = 0xfff0;
+    /// Caps total decoded string bytes across back-references in one reply.
+    const MOST_TEXT: usize = 64 << 20;
 
     pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, strings: Vec::new() }
+        Self { bytes, strings: Vec::new(), expanded_bytes: 0 }
+    }
+
+    fn count_text(&mut self, len: usize) -> Outcome<()> {
+        let next = self.expanded_bytes.saturating_add(len);
+        if next > Self::MOST_TEXT {
+            return Err(DriverFailure::engine("the server on the device sent more text than a reply may hold"));
+        }
+        self.expanded_bytes = next;
+        Ok(())
     }
 
     fn take(&mut self, count: usize) -> Outcome<&'a [u8]> {
@@ -371,14 +383,23 @@ impl<'a> Reader<'a> {
             Self::NULL => Ok(None),
             Self::NEW => {
                 let length = self.array().map(u32::from_be_bytes)? as usize;
-                let text = String::from_utf8_lossy(self.take(length)?).into_owned();
+                let raw = self.take(length)?;
+                if self.expanded_bytes.saturating_add(raw.len()) > Self::MOST_TEXT {
+                    return Err(DriverFailure::engine("the server on the device sent more text than a reply may hold"));
+                }
+                let text = String::from_utf8_lossy(raw).into_owned();
+                self.count_text(text.len())?;
                 if self.strings.len() < Self::MOST_STRINGS {
                     self.strings.push(text.clone());
                 }
                 Ok(Some(text))
             }
             index => match self.strings.get(usize::from(index)) {
-                Some(text) => Ok(Some(text.clone())),
+                Some(text) => {
+                    let len = text.len();
+                    self.count_text(len)?;
+                    Ok(Some(self.strings[usize::from(index)].clone()))
+                }
                 None => Err(DriverFailure::engine(format!("the server on the device named a string it never sent: {index}"))),
             },
         }
