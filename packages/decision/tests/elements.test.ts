@@ -67,6 +67,14 @@ describe('element table', () => {
     expect(space.elements[0]?.operations).not.toContain('tap');
     expect(space.elements[0]?.operations).not.toContain('double_tap');
   });
+  it('offers the options of each optgroup group under select, not typing', () => {
+    const space = spaceFor([{ id: 's', role: 'combobox', name: 'Size', children: [
+      { id: 'g1', role: 'group', name: 'Shirts', children: [{ id: 'o1', role: 'option', name: 'Small' }] },
+      { id: 'g2', role: 'group', name: 'Pants', children: [{ id: 'o2', role: 'option', name: 'Large' }] },
+    ] }]);
+    expect(space.targets.get('type')).toBeUndefined();
+    expect([...(space.targets.get('select')?.values() ?? [])].map((target) => target.optionLabel)).toEqual(['Small', 'Large']);
+  });
   it('skips hidden and disabled options', () => {
     const space = spaceFor([{ id: 's', role: 'combobox', name: 'Size', children: [
       { id: 'o1', role: 'option', name: 'Small' },
