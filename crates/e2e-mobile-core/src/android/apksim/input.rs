@@ -105,25 +105,29 @@ impl Goal {
     }
 }
 
-/// Whether a field shows an empty value after `SetText("")`: truly empty, or a formatted zero such as "$0.00" (digits are
-/// all zero, and when unchanged it must carry formatting so an ignored clear of a plain "0" does not pass).
+/// Whether a field shows an empty value after `SetText("")`: truly empty, or a formatted zero such as "$0.00" or "R$0,00"
+/// (digits are all zero, letters are rejected unless a currency symbol is also present, and an unchanged plain "0" is rejected).
 fn is_cleared(shown: &str, old: &str) -> bool {
     if shown.is_empty() {
         return true;
     }
-    let mut has_digit = false;
-    let mut has_format = false;
+    let (mut has_digit, mut has_format, mut has_letter, mut has_currency) = (false, false, false, false);
     for ch in shown.chars() {
         if ch.is_ascii_digit() {
             if ch != '0' {
                 return false;
             }
             has_digit = true;
+        } else if ch.is_alphabetic() {
+            has_letter = true;
         } else if !ch.is_whitespace() {
             has_format = true;
+            if matches!(ch, '$' | '€' | '£' | '¥' | '₹' | '₩' | '₽' | '₺' | '₴' | '₫' | '₦' | '₱' | '฿' | '₪' | '¤' | '¢') {
+                has_currency = true;
+            }
         }
     }
-    has_digit && (shown != old || has_format)
+    has_digit && (!has_letter || has_currency) && (shown != old || has_format)
 }
 
 /// What had the focus before a fill asked for it, and how often the keyboard had started by then.

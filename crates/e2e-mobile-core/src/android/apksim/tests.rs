@@ -1383,7 +1383,7 @@ fn fill_in_app_tracks_the_focused_view_id_and_allows_masked_empty_with_key_delay
     // Key-delayed fill works both from "$12.00" and when the currency field already shows "$0.00".
     let mut delayed = fill(0, "42", false);
     delayed.key_delay_ms = Some(1);
-    for initial in ["$12.00", "$0.00"] {
+    for initial in ["$12.00", "$0.00", "R$0,00"] {
         *view4.lock().unwrap() = initial.to_owned();
         session.fill(&delayed, &call(5000)).unwrap();
         assert_eq!(*view4.lock().unwrap(), "$0.42", "initial {initial}");
@@ -1416,6 +1416,8 @@ fn fill_in_app_tracks_the_focused_view_id_and_allows_masked_empty_with_key_delay
     assert_eq!(session.fill(&empty_delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
     assert_eq!(session.fill(&delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
     *view4.lock().unwrap() = "0".to_owned();
+    assert_eq!(session.fill(&delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
+    *view4.lock().unwrap() = "A0".to_owned();
     assert_eq!(session.fill(&delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
 }
 
