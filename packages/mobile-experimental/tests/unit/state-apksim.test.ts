@@ -134,7 +134,6 @@ describe.skipIf(process.platform === 'win32')('apksim saved app state', () => {
 
   it('reports not-installed on get/set with install hint and ignores APP_NOT_INSTALLED on clear', async () => {
     const { root, dataDir } = createApksimRoot();
-    rmSync(dataDir, { recursive: true, force: true });
     vi.stubEnv('DROIDSIM_ROOT', root);
 
     const h = await bootStateHarness({
@@ -146,6 +145,8 @@ describe.skipIf(process.platform === 'win32')('apksim saved app state', () => {
       runner: createAndroidRunner().runner,
     });
     const { handle, fake } = h;
+    await handle.storage!.get(stateCall());
+    rmSync(dataDir, { recursive: true, force: true });
     const emptyBlob = await packMobileStateBlob({ platform: 'android', appId: APP_ID }, []);
 
     await expect(handle.storage!.get(stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE' });
@@ -154,9 +155,12 @@ describe.skipIf(process.platform === 'win32')('apksim saved app state', () => {
       message: expect.stringContaining('app.install'),
     });
 
+    let clearCalled = 0;
     fake.respond('clearAppData', () => {
+      clearCalled += 1;
       throw new Refusal('APP_NOT_INSTALLED', 'not installed');
     });
     await expect(endAttempt(h)).resolves.toBeUndefined();
+    expect(clearCalled).toBe(1);
   });
 });
