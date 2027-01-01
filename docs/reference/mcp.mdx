@@ -50,10 +50,13 @@ bunx e2e mcp [--config <path>] [--target <name>] [--headed] [--max-sessions <n>]
 #### `--config`
 
 The config every config session loads unless `open_session` names one. Ad-hoc
-`engine` sessions load no config file. Each
-session loads it afresh ([Several sessions](#several-sessions)) with the
-server's environment: `process.env` in the config reads the variables the
-MCP client started `e2e mcp` with, not the agent's shell.
+`engine` sessions ignore its targets, credentials, secrets, tools, and services
+(`e2e mcp` still reads it once before sending telemetry to check
+[`telemetry: false`](/reference/config#telemetry) unless telemetry is already
+off or another config loaded). Each session loads it afresh
+([Several sessions](#several-sessions)) with the server's environment:
+`process.env` in the config reads the variables the MCP client started
+`e2e mcp` with, not the agent's shell.
 
 #### `--target`
 
@@ -127,7 +130,7 @@ open_session {target: "web", headed: true}
 | `headed` | boolean | no | `true` shows this session's browser or simulator, `false` hides it. Without it the session follows `--headed`. |
 | `path` | string | no | Where to open instead of the app's root, such as `/settings/members`: on the app URL, or on a device under [`app.linkBase`](/reference/config#linkbase). The session opens on that page. Not with `test`. |
 | `test` | string | no | One test to run first, named like an `e2e run` positional. The session stops where the test stopped. See [Running a test](#running-a-test). |
-| `engine` | string or object | no | Opens an ad-hoc session on this engine without loading a config file (even when one exists), as a package name or `{package, export, options}`, with the app under test in `options.app`. Excludes `target`, `config`, and `test`. See [Without a config](#without-a-config). |
+| `engine` | string or object | no | Opens an ad-hoc session on this engine without using a config file's targets, credentials, secrets, or services (even when `e2e.config.*` exists), as a package name or `{package, export, options}`, with the app under test in `options.app`. Excludes `target`, `config`, and `test`. See [Without a config](#without-a-config). |
 | `attach` | string | no | ID from the pause header of a [held test](#attaching-to-a-held-test). Pass only this field. |
 
 #### `tools`
@@ -658,11 +661,11 @@ the replay cache cannot serve.
 
 ## Without a config
 
-Pass `engine` to `open_session` to open an ad-hoc session without loading a
-config file, whether or not an `e2e.config.ts` exists in the directory. In a
-directory with no config file, `engine` is required. The session has one target
-on that engine. Every other setting is at its default, so the session has no
-config-file credentials, secrets, or project tools.
+Pass `engine` to `open_session` to open an ad-hoc session on that engine,
+whether or not an `e2e.config.ts` exists in the directory. In a directory with
+no config file, `engine` is required. The session has one target on that engine
+and ignores the project's targets, credentials, secrets, services, and project
+tools; every other session setting is at its default.
 
 ```txt
 open_session {engine: {package: "@e2e-dev/web", options: {app: {url: "http://localhost:3000"}}}}
@@ -726,6 +729,11 @@ them, or to name an export:
   [`e2e init`](/reference/cli#e2e-init).
 - **Several sessions.** Sessions opened with `engine` run side by side with
   each other and with sessions opened from a config file.
+- **Telemetry.** When a session ends and telemetry is enabled, `e2e mcp` still
+  checks the discovered `e2e.config.*` (or `--config`) once for
+  [`telemetry: false`](/reference/config#telemetry) unless another config has
+  already loaded. Set `E2E_TELEMETRY_DISABLED=1`, `DO_NOT_TRACK=1`, or run
+  `e2e telemetry disable` to avoid loading the config file for telemetry.
 
 | Throws | When |
 | --- | --- |
@@ -942,7 +950,8 @@ and passes its id to every `tools`, `call`, and `close_session`.
 - A session holds its slot from `open_session` until its attempt has closed,
   so sessions still booting or still closing count toward the limit.
 - Config sessions open at once share one config file. Ad-hoc `engine` sessions
-  load no config file and can run beside them.
+  do not use a config file's targets, credentials, or services and can run
+  beside them.
 - Each session loads the config afresh, down to the files it imports by
   path, such as a base config it spreads, so each gets engine instances of
   its own. A session that runs a test loads the test files the same way. An engine created inside a package is one instance every session

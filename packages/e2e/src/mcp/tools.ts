@@ -18,7 +18,7 @@ function openSpec(host: McpSessionHost): McpToolSpec {
     description: [
       'Open a live session on one target of an e2e project, or an ad-hoc session on any app by engine. The reply has the session ID and its tools.',
       "The target's config decides the engine, the app URL or pinned app, and the services it starts.",
-      'To open a session without loading a config file (even when e2e.config.ts exists), pass engine with the app in its options: {engine: {package: "@e2e-dev/web", options: {app: {url: "http://localhost:3000"}}}}, or, for a desktop app on this computer, {engine: {package: "@e2e-dev/desktop", options: {app: {bundleId: "<app>"}}}}.',
+      'To open an ad-hoc session that ignores the project\'s targets, credentials, and services (even when e2e.config.ts exists), pass engine with the app in its options: {engine: {package: "@e2e-dev/web", options: {app: {url: "http://localhost:3000"}}}}, or, for a desktop app on this computer, {engine: {package: "@e2e-dev/desktop", options: {app: {bundleId: "<app>"}}}}.',
       'Pass test to run one test first; the session opens on the screen where it passed or failed, and a failure and its line lead the reply.',
       'To use a held test, pass only attach: {attach: "k3f9"}.',
     ].join(' '),

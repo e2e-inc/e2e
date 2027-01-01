@@ -536,7 +536,7 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
       for (const cwd of [bareDir, project.dir]) {
         const opened = await runCli(['session', 'open', '--engine', '@e2e-dev/web', '--url', app.url], { cwd, env });
         expect(opened.status, opened.stderr).toBe(0);
-        expect(opened.stdout).toContain('ad-hoc engine session (no config file loaded): one target on @e2e-dev/web');
+        expect(opened.stdout).toContain('ad-hoc engine session (project config ignored): one target on @e2e-dev/web');
 
         const obs = await runCli(['session', 'call', 'observe'], { cwd, env });
         expect(obs.status, obs.stderr).toBe(0);
