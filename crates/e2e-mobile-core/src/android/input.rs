@@ -465,15 +465,8 @@ fn focused_target(target: &NodeTarget, nodes: &[RawNode], app: Option<&str>) -> 
     target.find(nodes, app).filter(|field| is_only && field.focused && field.enabled && field.editable == Some(true))?.view_id
 }
 
-/// The field that has the focus, unless it hides its text.
-#[cfg(unix)]
-pub(super) fn focused_field(tree: &Tree) -> Option<&Node> {
-    let mut nodes = tree.windows.iter().flat_map(|window| &window.nodes);
-    nodes.find(|node| node.has(bits::FOCUSED) && node.has(bits::EDITABLE) && !node.has(bits::PASSWORD))
-}
-
 /// The field behind a view, unless it hides its text.
-fn plain_field(tree: &Tree, view: u32) -> Option<&Node> {
+pub(super) fn plain_field(tree: &Tree, view: u32) -> Option<&Node> {
     let mut nodes = tree.windows.iter().flat_map(|window| &window.nodes);
     nodes.find(|node| node.view == view && node.has(bits::EDITABLE) && !node.has(bits::PASSWORD))
 }

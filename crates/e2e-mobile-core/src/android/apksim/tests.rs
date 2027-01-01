@@ -775,6 +775,11 @@ fn wire_node(wire: Wire, bits: u32, view: i32, bounds: [i32; 4], [class, id, tex
 
 const FIELD: u32 = bits::VISIBLE | bits::ENABLED | bits::EDITABLE;
 
+/// What the server answers: to a focus the view of the field that got it, and nothing to the rest.
+fn answer_to(operation: u8, focused: i32) -> Vec<u8> {
+    if operation == Operation::Focus as u8 { focused.to_be_bytes().to_vec() } else { Vec::new() }
+}
+
 /// The start of a screen with one window, as the server writes it, up to the root that has `children`.
 fn one_window(title: &str, children: u16) -> Wire {
     let whole = [0, 0, 1080, 2400];
@@ -1022,7 +1027,7 @@ fn text_for_an_app_this_driver_started_goes_through_its_server_and_never_into_th
             return accessible_screen("dev.app/dev.app.Main");
         }
         log.lock().unwrap().push((operation, arguments.to_vec()));
-        Vec::new()
+        answer_to(operation, 3)
     });
     session.server = Server::connect(&socket, &call(5000)).unwrap();
 
@@ -1069,7 +1074,7 @@ fn a_fill_asks_for_the_focus_in_the_order_the_server_reads() {
         if operation == Operation::Focus as u8 {
             log.lock().unwrap().push(arguments.to_vec());
         }
-        if operation == Operation::Tree as u8 { accessible_screen("dev.app/dev.app.Main") } else { Vec::new() }
+        if operation == Operation::Tree as u8 { accessible_screen("dev.app/dev.app.Main") } else { answer_to(operation, 3) }
     });
     session.server = Server::connect(&socket, &call(5000)).unwrap();
     let screen = session.snapshot(&WHOLE, &call(5000)).unwrap();
@@ -1137,7 +1142,7 @@ fn a_password_gets_nothing_over_the_clipboard() {
         }
         log.lock().unwrap().push(operation);
         let refusals = [(Operation::SetText as u8, TEXT_REFUSED), (Operation::Type as u8, UNSPELLABLE)];
-        (refusals.iter().find(|(refused, _)| *refused == operation).map_or(0, |(_, status)| *status), Vec::new())
+        (refusals.iter().find(|(refused, _)| *refused == operation).map_or(0, |(_, status)| *status), answer_to(operation, 2))
     });
     session.server = Server::connect(&socket, &call(5000)).unwrap();
     let pasted = |asked: &Mutex<Vec<u8>>| std::mem::take(&mut *asked.lock().unwrap()).iter().filter(|operation| **operation == Operation::Paste as u8).count();
@@ -1250,7 +1255,7 @@ fn fill_by_keys(text: &str, app: KeysOnly) -> (Result<(), (DriverErrorCode, Stri
         if operation == Operation::Type as u8 {
             state.0 += std::str::from_utf8(&arguments[4..]).unwrap();
         }
-        (if operation == Operation::SetText as u8 { TEXT_REFUSED } else { 0 }, Vec::new())
+        (if operation == Operation::SetText as u8 { TEXT_REFUSED } else { 0 }, answer_to(operation, 2))
     });
     session.server = Server::connect(&socket, &call(5000)).unwrap();
     let done = session.fill(&fill(0, text, false), &call(5000)).map_err(|failure| (failure.code, failure.message));
@@ -1311,6 +1316,80 @@ fn keys_that_empty_a_field_in_part_end_a_clear_and_a_fill() {
 fn keys_that_a_field_drops_are_no_fill() {
     let (dropped, _, shows) = fill_by_keys("new", KeysOnly { drops_text: true, ..KeysOnly::default() });
     assert!(matches!(&dropped, Err((DriverErrorCode::ElementNotActionable, why)) if why.contains("did not keep")), "ended as {dropped:?}, and shows {shows:?}");
+}
+
+#[test]
+fn fill_in_app_tracks_the_focused_view_id_and_allows_masked_empty_with_key_delay() {
+    // View 2 appears first and stays marked focused throughout; Focus returns view 4 (a currency field showing "$0.00" when cleared).
+    let view4 = Arc::new(Mutex::new("$12.00".to_owned()));
+    let digits = Arc::new(Mutex::new(String::new()));
+    let ignore_clear = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let drop_keys = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (typed_digits, typed_shown, dropping) = (digits.clone(), view4.clone(), drop_keys.clone());
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => WEB.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" => ok(json!({ "startInputs": 2, "editorInputType": "0x1", "imeRequestedVisible": true }).to_string()),
+        command if command.starts_with("input text ") => {
+            if !dropping.load(Ordering::SeqCst) {
+                let piece: String = serde_json::from_str(&command["input text ".len()..]).unwrap();
+                let mut acc = typed_digits.lock().unwrap();
+                acc.push_str(&piece);
+                let cents: u64 = acc.parse().unwrap_or(0);
+                *typed_shown.lock().unwrap() = format!("${}.{:02}", cents / 100, cents % 100);
+            }
+            ok("ok\n")
+        }
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    let (shown, set_digits, ignoring) = (view4.clone(), digits.clone(), ignore_clear.clone());
+    serve(&socket, move |operation, arguments| match operation {
+        op if op == Operation::Tree as u8 => {
+            let wire = one_window("dev.app/dev.app.Main", 2);
+            let field = Some("android.widget.EditText");
+            let wire = wire_node(wire, FIELD | bits::FOCUSED, 2, [0, 0, 1080, 100], [field, Some("other"), Some("unchanged"), None], 0);
+            wire_node(wire, FIELD | bits::FOCUSED, 4, [0, 200, 1080, 300], [field, Some("amount"), Some(&shown.lock().unwrap()), None], 0).0
+        }
+        op if op == Operation::Focus as u8 => answer_to(operation, 4),
+        op if op == Operation::SetText as u8 => {
+            if !ignoring.load(Ordering::SeqCst) {
+                let text = std::str::from_utf8(&arguments[1..]).unwrap();
+                set_digits.lock().unwrap().clear();
+                *shown.lock().unwrap() = if text.is_empty() { "$0.00".to_owned() } else { text.to_owned() };
+            }
+            Vec::new()
+        }
+        _ => Vec::new(),
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+
+    // Instant fill confirms against view 4 (returned by Focus), not view 2 (first focused in tree order).
+    session.fill(&fill(0, "99", false), &call(5000)).unwrap();
+    assert_eq!(*view4.lock().unwrap(), "99");
+
+    // Key-delayed fill keeps working with view 2 still focused, clears to "$0.00", types "42", and formats to "$0.42".
+    *view4.lock().unwrap() = "$12.00".to_owned();
+    let mut delayed = fill(0, "42", false);
+    delayed.key_delay_ms = Some(1);
+    session.fill(&delayed, &call(5000)).unwrap();
+    assert_eq!(*view4.lock().unwrap(), "$0.42");
+
+    // A key-delayed fill whose typed keys are dropped after clearing to "$0.00" must fail instead of passing on "$0.00".
+    *view4.lock().unwrap() = "$12.00".to_owned();
+    drop_keys.store(true, Ordering::SeqCst);
+    assert_eq!(session.fill(&delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
+    drop_keys.store(false, Ordering::SeqCst);
+
+    // An ignored SetText("") clear with keyDelayMs fails for both empty and non-empty fills.
+    *view4.lock().unwrap() = "old".to_owned();
+    ignore_clear.store(true, Ordering::SeqCst);
+    let mut empty_delayed = fill(0, "", false);
+    empty_delayed.key_delay_ms = Some(1);
+    assert_eq!(session.fill(&empty_delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
+    assert_eq!(session.fill(&delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
 }
 
 /// A field of the app that `form` runs.
