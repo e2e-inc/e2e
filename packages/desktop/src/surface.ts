@@ -1014,16 +1014,10 @@ export class DesktopSurface {
         await this.read('press', operation, (driver) => driver.checkCombo(combo)).catch((cause: unknown) => Promise.reject(translate(cause, 'press', false)));
         if (this.options.physicalInput && this.appProcess.pid !== undefined) await this.raise(this.appProcess.pid, window, operation);
         else if (listed !== undefined) await this.makeKey(window, listed, `press ${action.key}`, operation);
+        await this.checkPressWindow(window, binding.id, operation);
         await this.refCommand('focus', binding, operation);
         try {
-          const windows = await this.ownWindows(operation);
-          const home = windows.find((candidate) => candidate.id === window);
-          if (home === undefined) throw notActionable(`the window node ${binding.id} was read in is gone`);
-          if (home.minimized === true) throw notActionable(`the window node ${binding.id} was read in is minimized, so no key reaches it`);
-          const rivals = windows.filter((candidate) => candidate.id !== window && candidate.visible !== false && candidate.minimized !== true);
-          if (rivals.length > 0 && home.is_focused !== true) {
-            throw notActionable(`node ${binding.id} is in a window that cannot be shown to be the app's key window, so the key could land in another window`);
-          }
+          await this.checkPressWindow(window, binding.id, operation);
           await this.sendKey(combo, window, `press ${action.key}`, operation, owner, binding.ref);
         } catch (cause) {
           if (cause instanceof EngineError && cause.retryable) {
@@ -1049,6 +1043,17 @@ export class DesktopSurface {
         throw unsupported(`the desktop engine cannot perform ${action.kind}`);
     }
     await this.settle(operation);
+  }
+
+  private async checkPressWindow(window: string, nodeId: string, operation: EngineCall): Promise<void> {
+    const windows = await this.ownWindows(operation);
+    const home = windows.find((candidate) => candidate.id === window);
+    if (home === undefined) throw notActionable(`the window node ${nodeId} was read in is gone`);
+    if (home.minimized === true) throw notActionable(`the window node ${nodeId} was read in is minimized, so no key reaches it`);
+    const rivals = windows.filter((candidate) => candidate.id !== window && candidate.visible !== false && candidate.minimized !== true);
+    if (rivals.length > 0 && home.is_focused !== true) {
+      throw notActionable(`node ${nodeId} is in a window that cannot be shown to be the app's key window, so the key could land in another window`);
+    }
   }
 
   private async settle(operation: EngineCall): Promise<void> {

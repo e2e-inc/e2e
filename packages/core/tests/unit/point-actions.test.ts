@@ -611,4 +611,78 @@ describe('ObservationFeed bare-screen change waits with saved pixel baseline', (
     expectScreenOutput(tapped);
     expect(performAtCalls).toEqual(['200,200']);
   });
+
+  it('treats NOT_ACTIONABLE as potentially post-dispatch in both point tools and action-dispatcher pixel baselines', async () => {
+    vi.useFakeTimers();
+    try {
+      let frame = 1;
+      let doneAt: number | undefined;
+      const signal = new AbortController().signal;
+      const queue = new OperationQueue();
+      const runtime = {
+        target: { verbs: new Set<ExecutorVerb>(['pressKey']) },
+        engine: {
+          signal,
+          session: {
+            observe: async (_call: EngineCall, options?: EngineObserveOptions) => {
+              const done = doneAt !== undefined && Date.now() >= doneAt;
+              return makeBareObservation(done ? 'Done' : 'Canvas', options?.pixels === true ? frame : undefined);
+            },
+            keyboard: {
+              press: async () => {
+                frame = 2;
+                throw new EngineError('NOT_ACTIONABLE', 'the window was not key after focusing the control', { retryable: false });
+              },
+            },
+            throwPending: () => undefined,
+          },
+        },
+        app: {},
+        redact: (text: string) => text,
+        redactCut: (text: string) => text,
+        steps: new StepRecorder('attempt'),
+      } as unknown as AgentContext;
+      const accounting = {
+        api: 'agent.act',
+        signal,
+        closed: false,
+        replayingTrace: false,
+        checkpoint: () => undefined,
+        reserveAction: () => undefined,
+        operation: () => ({ signal, timeoutMs: 5_000 }),
+        actionOperation: () => ({ signal, timeoutMs: 5_000 }),
+        remainingMs: () => 5_000,
+        metrics: { actionSteps: 0, contextBytes: 0, ledgerBytes: 0, observationBytes: 0 },
+      } as unknown as StepAccounting;
+      const feed = new ObservationFeed(runtime, accounting, queue, {
+        pixelsAllowed: true,
+        maxObservationBytes: 4_096,
+        maxInputTokens: 10_000,
+        instructionBytes: 0,
+      });
+      const dispatcher = new ActionDispatcher(runtime, accounting, feed, queue, {
+        instruction: 'press key',
+        params: undefined,
+        secrets: new Map(),
+        trace: () => undefined,
+      });
+
+      await drainTimers(feed.observe({ pixels: true }));
+      const pressing = dispatcher.actions.pressKey('Enter');
+      const pressRejection = expect(pressing).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        cause: expect.objectContaining({ code: 'NOT_ACTIONABLE' }),
+      });
+      await vi.runAllTimersAsync();
+      await pressRejection;
+
+      await drainTimers(feed.observe({ pixels: false }));
+      doneAt = Date.now() + 300;
+      feed.armChange(1_000);
+      const after = await drainTimers(feed.observe({ pixels: true }));
+      expect(after.text).toContain('Done');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

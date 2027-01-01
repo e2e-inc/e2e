@@ -948,8 +948,7 @@ function isPreDispatchRefusal(cause: unknown): boolean {
       code === 'INVALID_ARGUMENT' ||
       code === 'POLICY_DENIED' ||
       code === 'LOCATOR_NOT_FOUND' ||
-      code === 'LOCATOR_AMBIGUOUS' ||
-      code === 'NOT_ACTIONABLE',
+      code === 'LOCATOR_AMBIGUOUS',
   );
 }
 

@@ -390,7 +390,7 @@ describe('desktop-style point actions and screenshot payloads', () => {
     expect(loopCalls[3]!.lastToolResult).toContain('Rejected: tap_at had no visible effect in this turn');
   });
 
-  it('keeps screenshots when listed press_at or by-id drag_at fails after dispatch, while omitting them on pre-dispatch refusals', async () => {
+  it('keeps screenshots when listed press_at or by-id drag_at fails with NOT_ACTIONABLE or ENGINE_FAILURE, while omitting them on pre-dispatch refusals', async () => {
     let frame = FRAME_A;
     let pressAttempts = 0;
     let dragAttempts = 0;
@@ -405,7 +405,7 @@ describe('desktop-style point actions and screenshot payloads', () => {
           if (action.kind === 'press') {
             pressAttempts += 1;
             if (pressAttempts === 1) {
-              throw new EngineError('NOT_ACTIONABLE', 'textbox is read-only', { retryable: false });
+              throw new EngineError('NOT_ACTIONABLE', 'the window was not key after focusing the control', { retryable: false });
             }
             frame = FRAME_B;
             throw new EngineError('ENGINE_FAILURE', 'navigation failed after Enter submitted the form', { retryable: false });
@@ -432,6 +432,7 @@ describe('desktop-style point actions and screenshot payloads', () => {
       if (n === 3) return [{ toolName: 'press_at', input: { x: 50, y: 65, key: 'Enter' } }];
       if (n === 4) return [{ toolName: 'drag_at', input: { x: 50, y: 25, to_x: 50, to_y: 105 } }];
       if (n === 5) return [{ toolName: 'drag_at', input: { x: 50, y: 25, to_x: 50, to_y: 105 } }];
+      if (n === 6) return [{ toolName: 'drag_at', input: { x: 300, y: 300, to_x: 350, to_y: 350 } }];
       return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'checked listed post-dispatch failures' } }];
     });
 
@@ -442,12 +443,13 @@ describe('desktop-style point actions and screenshot payloads', () => {
     expect(pressAttempts).toBe(2);
     expect(dragAttempts).toBe(2);
     expect(loopCalls[2]!.lastToolResult).not.toContain('"type":"file"');
-    expect(loopCalls[3]!.lastToolResult).not.toContain('"type":"file"');
+    expect(loopCalls[3]!.lastToolResult).toContain('"type":"file"');
     expect(loopCalls[4]!.lastToolResult).toContain('"type":"file"');
     expect(loopCalls[4]!.lastToolResult).toContain('navigation failed after Enter submitted the form');
-    expect(loopCalls[5]!.lastToolResult).not.toContain('"type":"file"');
+    expect(loopCalls[5]!.lastToolResult).toContain('"type":"file"');
     expect(loopCalls[6]!.lastToolResult).toContain('"type":"file"');
     expect(loopCalls[6]!.lastToolResult).toContain('drag target crashed after drop dispatch');
+    expect(loopCalls[7]!.lastToolResult).not.toContain('"type":"file"');
   });
 
   it('keeps waiting for delayed tree changes on screens without interactive nodes when no screenshot was taken', async () => {
