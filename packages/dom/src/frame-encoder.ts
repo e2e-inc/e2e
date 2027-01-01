@@ -3,7 +3,9 @@ import { rmSync } from 'node:fs';
 import type { ViewportSize } from '@e2e-dev/core/engine';
 
 const FPS = 25;
-const FRAME_GRACE_MS = 1000;
+const MIN_FRAME_INTERVAL_MS = 1_000 / FPS;
+const MIN_CLIP_MS = MIN_FRAME_INTERVAL_MS * 2;
+const HEARTBEAT_MS = 1_000;
 const CLOSE_TIMEOUT_MS = 10_000;
 const STDERR_TAIL = 2000;
 
@@ -11,9 +13,10 @@ const STDERR_TAIL = 2000;
 export class FrameEncoder {
   private readonly process: ChildProcess;
   private last: Buffer | undefined;
-  private written = 0;
+  private firstWrittenAt: number | undefined;
+  private lastWrittenAt = Number.NEGATIVE_INFINITY;
   private pending = 0;
-  private readonly startedAt = performance.now();
+  private trailing: ReturnType<typeof setTimeout> | undefined;
   private writing: Promise<void> = Promise.resolve();
   private stderr = '';
   private failure: Error | undefined;
@@ -28,9 +31,12 @@ export class FrameEncoder {
     const { width, height } = size;
     const args = [
       '-loglevel', 'error',
-      '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'mjpeg', '-i', 'pipe:0',
+      '-threads', '2', '-filter_threads', '1',
+      '-use_wallclock_as_timestamps', '1',
+      '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0',
       '-y', '-an',
-      '-c:v', 'libvpx-vp9', '-qmin', '0', '-qmax', '50', '-crf', '8', '-deadline', 'realtime', '-cpu-used', '8',
+      '-r', String(FPS),
+      '-c:v', 'libvpx-vp9', '-threads', '2', '-lag-in-frames', '0', '-qmin', '0', '-qmax', '50', '-crf', '8', '-deadline', 'realtime', '-cpu-used', '8',
       '-b:v', '1M', '-row-mt', '1',
       '-vf', `scale=w='min(iw,${width})':h='min(ih,${height})':force_original_aspect_ratio=decrease,pad=${width}:${height}:0:0:gray,format=yuv420p`,
       output,
@@ -50,28 +56,43 @@ export class FrameEncoder {
       this.process.once('close', (code, signal) => resolve({ code, signal }));
     });
     this.ticker = setInterval(() => {
-      if (this.pending === 0) this.fill(this.due(0));
-    }, 1_000);
+      if (this.pending === 0 && this.last !== undefined && performance.now() - this.lastWrittenAt >= HEARTBEAT_MS) {
+        this.write(this.last);
+      }
+    }, HEARTBEAT_MS);
     this.ticker.unref();
-    void this.exited.then(() => clearInterval(this.ticker));
+    void this.exited.then(() => this.clearTimers());
   }
 
   frame(jpeg: Buffer): Promise<void> {
-    const due = this.due(0);
-    this.fill(due);
-    if (this.written === due) this.write(jpeg);
     this.last = jpeg;
+    const now = performance.now();
+    const elapsed = now - this.lastWrittenAt;
+    if (elapsed >= MIN_FRAME_INTERVAL_MS) {
+      this.clearTrailing();
+      this.write(jpeg, now);
+    } else if (this.trailing === undefined) {
+      this.trailing = setTimeout(() => {
+        this.trailing = undefined;
+        if (this.last !== undefined) this.write(this.last);
+      }, Math.ceil(MIN_FRAME_INTERVAL_MS - elapsed));
+      this.trailing.unref();
+    }
     return this.writing;
   }
 
   async close(): Promise<void> {
-    clearInterval(this.ticker);
+    this.clearTimers();
     if (this.last === undefined) {
       await this.abort();
       return;
     }
     const timer = setTimeout(() => this.kill(), CLOSE_TIMEOUT_MS);
-    this.fill(this.due(FRAME_GRACE_MS));
+    const remaining = this.firstWrittenAt === undefined ? 0 : MIN_CLIP_MS - (performance.now() - this.firstWrittenAt);
+    if (remaining > 0) {
+      await Promise.race([new Promise<void>((resolve) => setTimeout(resolve, Math.ceil(remaining))), this.exited]);
+    }
+    this.write(this.last);
     await Promise.race([this.writing, this.exited]);
     this.process.stdin?.end();
     const { code, signal } = await this.exited.finally(() => clearTimeout(timer));
@@ -80,29 +101,35 @@ export class FrameEncoder {
   }
 
   kill(): void {
-    clearInterval(this.ticker);
+    this.clearTimers();
     this.process.kill('SIGKILL');
     this.process.stdin?.destroy();
   }
 
   async abort(): Promise<void> {
-    clearInterval(this.ticker);
+    this.clearTimers();
     this.process.kill('SIGKILL');
+    this.process.stdin?.destroy();
     await this.exited;
     rmSync(this.output, { force: true });
   }
 
-  private due(aheadMs: number): number {
-    return Math.floor(((performance.now() + aheadMs - this.startedAt) / 1000) * FPS);
+  private clearTrailing(): void {
+    if (this.trailing !== undefined) {
+      clearTimeout(this.trailing);
+      this.trailing = undefined;
+    }
   }
 
-  private fill(due: number): void {
-    if (this.last === undefined) return;
-    while (this.written < due) this.write(this.last);
+  private clearTimers(): void {
+    clearInterval(this.ticker);
+    this.clearTrailing();
   }
 
-  private write(jpeg: Buffer): void {
-    this.written += 1;
+  private write(jpeg: Buffer, at = performance.now()): void {
+    this.clearTrailing();
+    this.firstWrittenAt ??= at;
+    this.lastWrittenAt = at;
     this.pending += 1;
     this.writing = this.writing.then(() => this.push(jpeg)).finally(() => {
       this.pending -= 1;

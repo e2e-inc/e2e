@@ -1329,9 +1329,13 @@ process.stdin.on('end', () => writeFileSync(out, 'webm-data'));
     await recorder.stop();
     const args = JSON.parse(await readFile(path.join(dir, 'video.webm.args'), 'utf8')) as string[];
     expect(args[args.indexOf('-vf') + 1]).toContain('pad=800:600:');
+    expect(args[args.indexOf('-use_wallclock_as_timestamps') + 1]).toBe('1');
+    expect(args[args.indexOf('-lag-in-frames') + 1]).toBe('0');
+    expect(args[args.indexOf('-threads') + 1]).toBe('2');
+    expect(args[args.indexOf('-filter_threads') + 1]).toBe('1');
   });
 
-  it.skipIf(process.platform === 'win32')('feeds repeat frames before stop() while idle and gates idle ticks under stdin backpressure', async () => {
+  it.skipIf(process.platform === 'win32')('feeds one idle heartbeat frame per second before stop() and gates idle ticks under stdin backpressure', async () => {
     const binaries = new Ffmpeg((message) => new Error(message));
     const fake = path.join(dir, 'fake-ffmpeg.mjs');
     await writeFile(fake, `#!/usr/bin/env node
@@ -1350,7 +1354,7 @@ process.stdin.on('end', () => {
   process.exit(0);
 });
 `, { mode: 0o755 });
-    const frame = 100_000;
+    const frame = 1_000_000;
     const data = Buffer.alloc(frame, 7).toString('base64');
     const received = async (output: string) => Number(await readFile(output + '.bytes', 'utf8').catch(() => '0'));
     const until = async (output: string, bytes: number) => {
@@ -1372,8 +1376,8 @@ process.stdin.on('end', () => {
       await recorder.arm(session);
       await until(output, frame);
       vi.advanceTimersByTime(1_000);
-      await until(output, 25 * frame);
-      expect(await received(output)).toBe(25 * frame);
+      await until(output, 2 * frame);
+      expect(await received(output)).toBe(2 * frame);
       expect(await recorder.stop()).toHaveLength(1);
 
       const stalledOutput = path.join(stalledDir, 'video.webm');
@@ -1388,9 +1392,9 @@ process.stdin.on('end', () => {
       } finally {
         process.kill(pid, 'SIGCONT');
       }
-      await until(stalledOutput, 25 * frame);
+      await until(stalledOutput, 2 * frame);
       await new Promise((resolve) => setTimeout(resolve, 250));
-      expect(await received(stalledOutput)).toBe(25 * frame);
+      expect(await received(stalledOutput)).toBe(2 * frame);
     } finally {
       vi.useRealTimers();
       await recorder.abandon();

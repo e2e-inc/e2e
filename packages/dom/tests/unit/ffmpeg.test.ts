@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FrameEncoder } from '../../src/frame-encoder.ts';
 
 class InstallFailed extends Error {}
 
@@ -126,6 +127,33 @@ describe('Ffmpeg', () => {
       expect(await retry).toBeInstanceOf(InstallFailed);
     } finally {
       binaries.dispose();
+    }
+  });
+});
+
+describe('FrameEncoder', () => {
+  it.skipIf(process.platform === 'win32')('coalesces rapid frame bursts to 25 fps and flushes the latest trailing frame before and on close', async () => {
+    const fake = path.join(dir, 'fake-ffmpeg.sh');
+    await writeFile(fake, '#!/bin/sh\nfor out; do :; done\ncat > "$out"\n', { mode: 0o755 });
+    const out = path.join(dir, 'burst.webm');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+    const encoder = new FrameEncoder(fake, { width: 320, height: 240 }, out);
+    try {
+      await encoder.frame(Buffer.from('A'));
+      vi.advanceTimersByTime(10);
+      await encoder.frame(Buffer.from('B'));
+      vi.advanceTimersByTime(10);
+      await encoder.frame(Buffer.from('C'));
+      vi.advanceTimersByTime(60);
+      await encoder.frame(Buffer.from('D'));
+      vi.advanceTimersByTime(10);
+      await encoder.frame(Buffer.from('E'));
+      const closing = encoder.close();
+      await vi.advanceTimersByTimeAsync(100);
+      await closing;
+      expect(await readFile(out, 'utf8')).toBe('ACDE');
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

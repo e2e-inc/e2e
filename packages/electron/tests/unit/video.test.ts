@@ -160,8 +160,8 @@ describe.skipIf(process.platform === 'win32')('Recorder', () => {
       recorder.follow(new FakePage().asTarget());
       await until(1);
       vi.advanceTimersByTime(1_000);
-      await until(25);
-      expect(frames()).toBe(25);
+      await until(2);
+      expect(frames()).toBe(2);
       expect(await recorder.stop()).toHaveLength(1);
     } finally {
       vi.useRealTimers();
