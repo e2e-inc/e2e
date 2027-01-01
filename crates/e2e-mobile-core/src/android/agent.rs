@@ -1,9 +1,9 @@
 //! The server on the device: how it is started, and how it is spoken to.
 
 use super::adb::{Device, Shell, Socket};
-use super::artifacts;
 use super::protocol::{self, Arguments, Hello, KeyGoal, Operation, Reader, Refusal, Reply, Tree};
 use super::tree::interpret;
+use super::{CLEANUP, artifacts};
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
 use std::fmt::Write as _;
@@ -87,7 +87,7 @@ impl Operation {
         use Operation::*;
         match self {
             Hello | Tree | Shot | Settle | ReadClipboard | LockState | ReadLocale | Foreground | App | Apps | Permissions | Keyboard | NewestApp | Bind
-            | HasCrashed | Display => false,
+            | HasCrashed | Display | Stop => false,
             Touch | Drag | Hover | Key | Type | Focus | SetText | Paste | WriteClipboard | WriteLocale => true,
         }
     }
@@ -284,6 +284,9 @@ impl Agent {
                     self.link = None;
                 } else {
                     link.unanswered = Some(id);
+                    if operation == Operation::Touch {
+                        self.stop_taps(call);
+                    }
                 }
                 return Err(if operation.changes() { failure.delivered() } else { failure });
             }
@@ -292,6 +295,18 @@ impl Agent {
             let failure = DriverFailure::new(refusal.code(), format!("{}: {message}", call.label()));
             (refusal, if reply.delivered { failure.delivered() } else { failure })
         }))
+    }
+
+    /// Ends the taps of a call that ended before they did. The server answers this after them, so that is what the next call
+    /// waits for.
+    fn stop_taps(&mut self, call: &Call) {
+        let Some(link) = &mut self.link else { return };
+        self.requests = self.requests.wrapping_add(1);
+        let stop = protocol::request(self.requests, Operation::Stop, &Arguments::default());
+        match link.socket.write_all(&stop, &call.cleanup(CLEANUP)) {
+            Ok(()) => link.unanswered = Some(self.requests),
+            Err(_) => self.link = None,
+        }
     }
 
     /// `for_snapshot` asks as well whether a window forbids captures, which takes a capture to tell.

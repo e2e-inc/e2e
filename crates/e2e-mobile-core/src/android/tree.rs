@@ -747,6 +747,30 @@ fn interactive<'a>(nodes: impl Iterator<Item = (RawNode, &'a Node)>) -> Vec<RawN
     kept
 }
 
+/// What tells an alert from the next one in its place, whose buttons can be the same.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Prompt {
+    window: i32,
+    package: Option<String>,
+    /// Its title and its message, which a system window uses again for the next question.
+    asks: Vec<String>,
+}
+
+/// The alert around one of its buttons, which a snapshot of the tree lists as `index`.
+pub fn prompt_around(tree: &Tree, index: u32) -> Option<Prompt> {
+    /// The names Android, AppCompat, and the permission prompts give what an alert says.
+    const SAYS: [&str; 4] = ["alertTitle", "message", "permission_message", "detail_message"];
+    let mut at = index as usize;
+    let window = back_to_front(tree).into_iter().find(|window| {
+        let is_in = at < window.nodes.len();
+        at = at.saturating_sub(window.nodes.len());
+        is_in
+    })?;
+    let says = |node: &&Node| node.resource_id.as_deref().and_then(|id| id.split_once(":id/")).is_some_and(|(_, name)| SAYS.contains(&name));
+    let asks = window.nodes.iter().filter(says).filter_map(|node| node.text.clone()).collect();
+    Some(Prompt { window: window.id, package: package(window).map(str::to_owned), asks })
+}
+
 /// The button of the alert that is up, best first: a permission prompt, a crash dialog, or an app's own `AlertDialog`.
 /// A dialog with one button has it for both answers.
 pub fn alert_button(nodes: &[RawNode], action: AlertAction) -> Option<&RawNode> {

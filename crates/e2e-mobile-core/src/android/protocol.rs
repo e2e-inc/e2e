@@ -33,6 +33,8 @@ pub enum Operation {
     Bind = 24,
     HasCrashed = 25,
     Display = 26,
+    /// Ends the taps of a `Touch` that is still going on.
+    Stop = 27,
 }
 
 /// The status of a refusal, when it is one the driver acts on.

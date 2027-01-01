@@ -116,6 +116,9 @@ fn refusing(
                 if status == 0 && operation == Operation::HasCrashed as u8 && answer.is_empty() {
                     answer = vec![0];
                 }
+                if status == 0 && operation == Operation::Focus as u8 && answer.is_empty() {
+                    answer = Wire::default().int(1).0;
+                }
                 if status == 0 && operation == Operation::Display as u8 && answer.is_empty() {
                     answer = display([1080, 2400, 420, 0, 0]);
                 }
@@ -631,7 +634,8 @@ fn fills(status: impl Fn(u8) -> u8 + Send + Sync + 'static) -> (Asked, FakeAdb, 
                     continue;
                 }
                 log.lock().unwrap().push((operation, arguments));
-                server::answer(stream, id, status(operation), false, &[]);
+                let answer = if operation == Operation::Focus as u8 { Wire::default().int(1).0 } else { Vec::new() };
+                server::answer(stream, id, status(operation), false, &answer);
             }
         } else if asked == "sync:" {
             server::take_push(stream);
@@ -956,6 +960,109 @@ fn a_text_that_the_app_drops_or_takes_back_is_a_failure() {
             assert!(!failure.message.contains(text) && !failure.message.contains(before.1) || before.1.is_empty(), "{}", failure.message);
         }
     }
+}
+
+/// The app moves the focus on right after the tap: the next field gets the text, and the one that was asked for none.
+#[test]
+fn a_text_that_went_to_the_field_after_the_one_asked_for_is_a_failure() {
+    use protocol::bits::{EDITABLE, FOCUSED};
+    let is_set = AtomicBool::new(false);
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| {
+            is_set.fetch_or(operation == Operation::SetText as u8, Ordering::SeqCst);
+            let text = if is_set.load(Ordering::SeqCst) { "ada" } else { "" };
+            let field = |bits, text, top| (EDITABLE | bits, "android.widget.EditText", text, [0, top, 1080, top + 100]);
+            match operation {
+                _ if operation == Operation::Tree as u8 => window_of(420, &[field(0, "", 200), field(FOCUSED, text, 400)]),
+                _ => Vec::new(),
+            }
+        },
+    );
+    let fill = FillParams { point: Point { x: 100.0, y: 95.0 }, target: None, text: "ada".into(), sensitive: false, key_delay_ms: None };
+    let failure = session.fill(&fill, &call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true));
+}
+
+/// An app that asks for two permissions in a row shows the second prompt in the place of the first, with the same buttons.
+#[test]
+fn an_answer_to_a_prompt_never_goes_to_the_one_that_took_its_place() {
+    use protocol::bits;
+    let prompt = |window: i32, package: &str, message: &str| {
+        let ints = |wire: Wire, values: &[i32]| values.iter().copied().fold(wire, Wire::int);
+        let whole = [0, 0, 1080, 2400];
+        let null = 0xffff;
+        let wire = ints(Wire::default(), &[1080, 2400, 420, 0, 0, 1000, -1]).byte(0).short(1);
+        let wire = ints(ints(wire.int(window).byte(1).byte(1).int(1), &whole), &whole).text("Prompt").byte(1);
+        let node = |wire: Wire, extra: u32, view: i32, bounds: [i32; 4], [class, id, text]: [&str; 3], children: u16| {
+            let wire = ints(wire.int((bits::VISIBLE | bits::ENABLED | extra) as i32).int(view), &bounds).short(0);
+            wire.text(class).text(package).text(&format!("{package}:id/{id}")).text(text).short(null).short(null).short(children)
+        };
+        let wire = node(wire, 0, 1, whole, ["android.widget.LinearLayout", "grant_dialog", ""], 2);
+        let wire = node(wire, 0, 2, [100, 900, 980, 1100], ["android.widget.TextView", "permission_message", message], 0);
+        node(wire, bits::CLICKABLE, 3, [100, 1200, 980, 1300], ["android.widget.Button", "permission_allow_button", "Allow"], 0).0
+    };
+    const ASKS: &str = "com.android.permissioncontroller";
+    const CAMERA: &str = "Allow App to take pictures?";
+    let camera = (7, ASKS, CAMERA);
+    let cases = [
+        (camera, true),
+        ((7, ASKS, "Allow App to record audio?"), false),
+        ((8, ASKS, CAMERA), false),
+        ((7, "com.google.android.permissioncontroller", CAMERA), false),
+    ];
+    for (next, is_answered) in cases {
+        let (first, next) = (prompt(camera.0, camera.1, camera.2), prompt(next.0, next.1, next.2));
+        let (looks, taps) = (AtomicUsize::new(0), Arc::new(AtomicUsize::new(0)));
+        let tapped = taps.clone();
+        let (_adb, mut session) = phone(
+            |_, _| false,
+            move |operation, _| match operation {
+                _ if operation == Operation::Tree as u8 => {
+                    if looks.fetch_add(1, Ordering::SeqCst) == 0 {
+                        first.clone()
+                    } else {
+                        next.clone()
+                    }
+                }
+                _ if operation == Operation::Settle as u8 => Wire::default().byte(1).int(1).0,
+                _ => {
+                    tapped.fetch_add(usize::from(operation == Operation::Touch as u8), Ordering::SeqCst);
+                    Vec::new()
+                }
+            },
+        );
+        let failure = session.alert(AlertAction::Accept, &call(5000)).err().map(|failure| (failure.code, failure.delivered));
+        assert_eq!(failure, (!is_answered).then_some((DriverErrorCode::ElementNotFound, false)));
+        assert_eq!(taps.load(Ordering::SeqCst), usize::from(is_answered));
+    }
+}
+
+/// The device taps on by itself, so taps that cannot all land in time would land under whatever the test does next.
+#[test]
+fn taps_that_do_not_fit_in_the_time_of_their_call_are_refused_before_the_first() {
+    let touches = Arc::new(Mutex::new(Vec::new()));
+    let log = touches.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, arguments| {
+            if operation == Operation::Touch as u8 {
+                log.lock().unwrap().push(arguments.to_vec());
+            }
+            Vec::new()
+        },
+    );
+    let taps = |count| MultiTapParams { point: Point { x: 100.0, y: 200.0 }, count, target: None };
+    let failure = session.multi_tap(&taps(200), &call(10_000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(failure.hint.is_some_and(|hint| hint.contains("timeout")));
+    assert!(touches.lock().unwrap().is_empty());
+
+    session.multi_tap(&taps(10), &call(10_000)).unwrap();
+    let touches = touches.lock().unwrap();
+    let int = |at: usize| i32::from_be_bytes(touches[0][at..at + 4].try_into().unwrap());
+    assert_eq!((touches.len(), int(8)), (1, 10));
+    assert!((1..=10_000).contains(&int(20)), "the device is told when to stop: {}", int(20));
 }
 
 #[test]
