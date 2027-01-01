@@ -32,6 +32,7 @@ export function createLocalStorageBackend(options: {
   readonly deviceKind?: string | undefined;
   readonly hasAppPath: boolean;
   readonly onAppStopped: (appId: string) => void;
+  readonly whileSuspended: <T>(call: StateBackendCall, capture: () => Promise<T>) => Promise<T>;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly runner?: StateCommandRunner | undefined;
 }): StorageBackend {
@@ -41,7 +42,10 @@ export function createLocalStorageBackend(options: {
     ...(onMutate === undefined ? {} : { onMutate }),
   });
   return {
-    get: (call) => captureMobileState(context(call), call.signal),
+    get: (call) => {
+      const capture = (): Promise<EngineStorageData> => captureMobileState(context(call), call.signal);
+      return options.platform === 'ios' ? options.whileSuspended(call, capture) : capture();
+    },
     set: (storage, call) => restoreMobileState(storage, context(call), call.signal),
     clear: (call) => clearMobileState(context(call), call.signal),
   };
@@ -117,11 +121,16 @@ export async function parseMobileAppState(
   const appGroups = new Map<string, Buffer>();
   const appGroupPreferences = new Map<string, Map<string, Buffer>>();
   let keychainDb: Buffer | undefined;
+  let webViewCookies: Buffer | undefined;
 
   for (const [entryPath, bytes] of files) {
     if (entryPath === 'container.tar') continue;
     if (entryPath === 'keychain.db') {
       keychainDb = bytes;
+      continue;
+    }
+    if (entryPath === 'webview-cookies.binarycookies') {
+      webViewCookies = bytes;
       continue;
     }
     const parts = entryPath.split('/');
@@ -157,6 +166,7 @@ export async function parseMobileAppState(
     appGroups,
     appGroupPreferences,
     ...(keychainDb === undefined ? {} : { keychainDb }),
+    ...(webViewCookies === undefined ? {} : { webViewCookies }),
   };
 }
 

@@ -155,7 +155,8 @@ export function makeSimulatorLayout(udid: string, appUuid: string, groupId?: str
 
   const keychainPath = path.join(simDataRoot, 'Library', 'Keychains', 'keychain-2-debug.db');
   mkdirSync(path.dirname(keychainPath), { recursive: true });
-  return { simDataRoot, dataDir, groupDir, keychainPath };
+  const webViewCookiesPath = path.join(simDataRoot, 'Library', 'Cookies', 'Cookies.binarycookies');
+  return { simDataRoot, dataDir, groupDir, keychainPath, webViewCookiesPath };
 }
 
 export interface FakeSimConfig {

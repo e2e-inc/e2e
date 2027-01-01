@@ -71,7 +71,7 @@ import { previousLocale, requireLocale } from './locale.ts';
 import { ambientDaemonIsLocal, type DevicePool } from './pool.ts';
 import { bootRequest, untilAborted } from './warm.ts';
 import { recordLease, travelledLease, type DeviceLease, type RecordingDeviceProvider } from './provider.ts';
-import { createLeaseStorageBackend, isValidAppId, MobileStateLifecycle, receiptDirectory } from './state/lifecycle.ts';
+import { createLeaseStorageBackend, isValidAppId, MobileStateLifecycle, receiptDirectory, type StateBackendCall } from './state/lifecycle.ts';
 import { clearIosPreferencesAndAppGroups } from './state/ios.ts';
 import { createLocalStorageBackend, type StateCommandRunner } from './state/index.ts';
 import {
@@ -430,6 +430,8 @@ interface LeaseRecorder {
 const LAUNCH_READ_RETRY_MS = 200;
 
 const LAUNCH_READ_RETRY_CAP_MS = 10_000;
+const SUSPEND_WAIT_CAP_MS = 10_000;
+const SUSPEND_POLL_MS = 100;
 
 function isTransientLaunchRead(error: unknown): error is Error {
   return error instanceof Error && (
@@ -858,6 +860,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           deviceKind,
           hasAppPath: app.appPath !== undefined,
           onAppStopped: (appId) => this.forgetRemovedApp(appId, appId, true),
+          whileSuspended: (call, capture) => this.whileSuspended(call, capture),
           env: process.env,
           runner: this.stateRunner,
         }),
@@ -2734,6 +2737,39 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   async restoreState(state: EngineStorageData, operation: EngineCall): Promise<void> {
     await this.stateLifecycle.restore(state, operation);
+  }
+
+  private async whileSuspended<T>({ appId, signal, timeoutMs }: StateBackendCall, capture: () => Promise<T>): Promise<T> {
+    const budget = waitDeadline(timeoutMs);
+    const wait = new Deadline(Math.min(SUSPEND_WAIT_CAP_MS, timeoutMs / 3));
+    const within = async <R>(label: string, until: Deadline, run: (cutoff: AbortSignal) => Promise<R>): Promise<R | undefined> => {
+      if (until.expired()) return undefined;
+      const cutoff = AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(until.remaining()))]);
+      return raceAbort(() => run(cutoff), cutoff, label).catch(() => undefined);
+    };
+    const attempt = <R>(label: string, until: Deadline, run: (client: AgentDeviceClient, cutoff: AbortSignal) => Promise<R>): Promise<R | undefined> =>
+      within(label, until, (cutoff) => this.appCommand(label, (client) => run(client, cutoff), cutoff));
+    const runningState = async (): Promise<string | undefined> => {
+      if (this.handle?.launched.has(appId) !== true) return 'notRunning';
+      const read = await attempt('app state', wait, (client, cutoff) => client.command.appState({ signal: cutoff }));
+      if (read === undefined) return undefined;
+      return read.platform === 'ios' && read.appBundleId === appId ? read.state : 'notRunning';
+    };
+    let state = await runningState();
+    if (state !== 'runningForeground') return capture();
+    await attempt('home', wait, (client, cutoff) => client.command.home({ ...this.selection(), signal: cutoff }));
+    this.screenReplaced();
+    while (!signal.aborted && state !== 'runningBackgroundSuspended' && state !== 'notRunning' && !wait.expired()) {
+      await sleep(Math.min(SUSPEND_POLL_MS, wait.remaining()), signal);
+      state = await runningState();
+    }
+    try {
+      return await capture();
+    } finally {
+      const label = `open ${appId}`;
+      const reopened = await attempt(label, budget, (client, cutoff) => client.apps.open({ app: appId, ...this.selection(), snapshot: false, signal: cutoff }));
+      if (reopened !== undefined) await within(label, budget, (cutoff) => this.ensureReadable(appId, cutoff));
+    }
   }
 
   private requireStateAppId(label: string): string {

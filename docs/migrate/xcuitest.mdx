@@ -312,7 +312,8 @@ the report and secret redaction.
 - [Locators](/reference/screen) are strict and fail with `LOCATOR_AMBIGUOUS`
   on several matches. Narrow with `.filter()`, `.first()`, or `.nth()`.
 - `test.setup` and `{ session }` work on local iOS simulators on macOS.
-  Use a dedicated simulator because cleanup resets its entire keychain.
+  Use a dedicated simulator because cleanup resets its entire keychain and,
+  on iOS 26, the WebView cookies of every app.
   Hosted simulators and physical iOS devices need a `DeviceProvider` that
   implements `storage`. See
   [what differs from the web](/mobile#what-differs-from-the-web).

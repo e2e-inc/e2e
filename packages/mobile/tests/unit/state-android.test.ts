@@ -30,6 +30,8 @@ describe('Android state capture and restore', () => {
 
     await h.handle.openApp!(undefined, stateCall());
     const state = await h.handle.storage!.get(stateCall());
+    expect(h.fake.methods()).not.toContain('command.appState');
+    expect(h.fake.methods()).not.toContain('command.home');
     await expect(h.handle.observe!({}, stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await h.handle.openApp!({ launchArguments: { restored: true } }, stateCall());
     expect(h.fake.lastArgs('apps.open')).toMatchObject({ relaunch: true });

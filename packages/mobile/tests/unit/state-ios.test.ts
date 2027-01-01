@@ -2,12 +2,13 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { devNull } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EngineStorageData } from '@e2e-dev/core/engine';
 import { packMobileStateBlob, SQLITE_HEADER } from '../../src/state/codec.ts';
 import { parseMobileAppState } from '../../src/state/index.ts';
-import { captureIosState, restoreIosState, type IosAppStateData } from '../../src/state/ios.ts';
+import { captureIosState, clearIosState, restoreIosState, type IosAppStateData } from '../../src/state/ios.ts';
 import { defaultStateCommandRunner } from '../../src/state/runner.ts';
+import { observed } from '../helpers/engine.ts';
 import {
   bootStateHarness,
   cleanupTempDirs,
@@ -108,6 +109,96 @@ describe('iOS simulator state capture and restore', () => {
     expect(calls).toContain('xcrun simctl keychain UDID-B reset');
   });
 
+  describe('WebView cookies in the simulator-wide file', () => {
+    const appId = 'com.example.app';
+
+    function simulator(udid: string, cookies?: string) {
+      const sim = makeSimulatorLayout(udid, `APP-${udid}`);
+      if (cookies !== undefined) {
+        mkdirSync(path.dirname(sim.webViewCookiesPath), { recursive: true });
+        writeFileSync(sim.webViewCookiesPath, cookies);
+      }
+      return sim;
+    }
+
+    async function boot(sim: ReturnType<typeof simulator>, deviceId: string, slot = 0, failTerminate = false) {
+      const { runner } = createIosRunner(new Map([[deviceId, sim]]), { failTerminate });
+      return bootStateHarness({ platform: 'ios', bundleId: appId, deviceId, slot, runner });
+    }
+
+    it.each([
+      ['replaces the cookies of the last user', 'cook-bob'],
+      ['creates the file on a simulator without one', undefined],
+    ])('%s on restore and removes them at close', async (_case, before) => {
+      const simA = simulator('UDID-A', 'cook-ada');
+      const simB = simulator('UDID-B', before);
+      const hA = await boot(simA, 'UDID-A');
+      const saved = await hA.handle.storage!.get(stateCall());
+      expect(readFileSync(simA.webViewCookiesPath, 'utf8')).toBe('cook-ada');
+      await endAttempt(hA);
+      expect(existsSync(simA.webViewCookiesPath)).toBe(false);
+
+      const hB = await boot(simB, 'UDID-B', 1);
+      await hB.handle.storage!.set(saved, stateCall());
+      expect(readFileSync(simB.webViewCookiesPath, 'utf8')).toBe('cook-ada');
+      expect(readdirSync(path.dirname(simB.webViewCookiesPath))).toEqual(['Cookies.binarycookies']);
+      await endAttempt(hB);
+      expect(existsSync(simB.webViewCookiesPath)).toBe(false);
+    });
+
+    it.each([
+      ['has no cookie file', undefined],
+      ['has an empty cookie file', ''],
+    ])('removes the cookies of the last user when the saved simulator %s', async (_case, cookies) => {
+      const saved = await (await boot(simulator('UDID-A', cookies), 'UDID-A')).handle.storage!.get(stateCall());
+      const simB = simulator('UDID-B', 'cook-bob');
+      await (await boot(simB, 'UDID-B', 1)).handle.storage!.set(saved, stateCall());
+      expect(existsSync(simB.webViewCookiesPath)).toBe(false);
+    });
+
+    it('keeps the current cookies when the restore is refused or cannot stop the app', async () => {
+      const container = { path: 'container.tar', data: Buffer.alloc(0) };
+      const state = (cookies: string) => packMobileStateBlob({ platform: 'ios', appId }, [
+        container,
+        { path: 'webview-cookies.binarycookies', data: Buffer.from(cookies) },
+      ]);
+      const sim = simulator('UDID-A', 'cook-bob');
+      const refused = await boot(sim, 'UDID-A');
+      await expect(refused.handle.storage!.set(await state('not cookies'), stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      const stuck = await boot(sim, 'UDID-A', 1, true);
+      await expect(stuck.handle.storage!.set(await state('cook-ada'), stateCall())).rejects.toThrow('could not terminate');
+      expect(readFileSync(sim.webViewCookiesPath, 'utf8')).toBe('cook-bob');
+    });
+
+    it('removes the cookies at close even when the app was uninstalled', async () => {
+      const home = makeTempDir('e2e-home-');
+      const cookies = path.join(home, 'Library/Developer/CoreSimulator/Devices/UDID-A/data/Library/Cookies/Cookies.binarycookies');
+      mkdirSync(path.dirname(cookies), { recursive: true });
+      writeFileSync(cookies, 'cook-ada');
+      const { runner } = createIosRunner(new Map());
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
+      try {
+        await expect(clearIosState({ platform: 'ios', deviceId: 'UDID-A', appId, env: {} }, runner, new AbortController().signal))
+          .rejects.toThrow('reinstall the same build');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(existsSync(cookies)).toBe(false);
+    });
+
+    it('counts the cookies toward the capture and restore limits', async () => {
+      const sim = simulator('UDID-A', `cook${'x'.repeat(5_000)}`);
+      const { runner } = createIosRunner(new Map([['UDID-A', sim]]));
+      const context = { platform: 'ios' as const, deviceId: 'UDID-A', appId, env: {} };
+      const { signal } = new AbortController();
+      const data = (await parseMobileAppState(await captureIosState(context, runner, signal), 'ios', appId)) as IosAppStateData;
+      const limits = { maxUncompressedBytes: data.containerTar.length + 4_000 };
+      await expect(captureIosState(context, runner, signal, limits)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+      await expect(restoreIosState(data, context, runner, signal, limits)).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    });
+  });
+
   it('rejects symlinked Preferences, malformed plists, truncated keychains, and oversized paths before mutating', async () => {
     const outside = makeTempDir('e2e-outside-prefs-');
     writeFileSync(path.join(outside, 'secret.plist'), '<plist><dict/></plist>');
@@ -157,6 +248,196 @@ describe('iOS simulator state capture and restore', () => {
     await endAttempt(hR);
     expect(r.calls.some((c) => c.includes('terminate') || c.includes('defaults'))).toBe(false);
     expect(readFileSync(path.join(simR.dataDir, 'Documents', 'keep.txt'), 'utf8')).toBe('precious');
+  });
+
+  describe('waits for iOS to suspend the app before it reads the container', () => {
+    const appId = 'com.example.app';
+    const cookies = 'Library/Cookies/com.example.app.binarycookies';
+
+    async function openedApp(
+      states: readonly (string | Error)[],
+      { captureMs = 0, onCapture, ...runnerOptions }: Parameters<typeof createIosRunner>[1]
+        & { captureMs?: number; onCapture?: () => void } = {},
+    ) {
+      const sim = makeSimulatorLayout('UDID-1', 'APP-1');
+      const fake = createIosRunner(new Map([['UDID-1', sim]]), runnerOptions).runner;
+      const runner = {
+        ...fake,
+        execText: async (...call: Parameters<typeof fake.execText>) => {
+          if (call[1].at(-1) === 'data') {
+            onCapture?.();
+            if (captureMs > 0) await slow(captureMs);
+          }
+          return fake.execText(...call);
+        },
+      };
+      const h = await bootStateHarness({ platform: 'ios', bundleId: appId, runner });
+      h.fake.respond('apps.open', () => ({ session: 's', appName: 'Example', appBundleId: appId, identifiers: {} }));
+      await h.handle.openApp!(undefined, stateCall());
+      const left = [...states];
+      h.fake.respond('command.appState', () => {
+        const state = left.length > 1 ? left.shift()! : left[0]!;
+        if (state instanceof Error) throw state;
+        if (state === 'runningBackgroundSuspended') {
+          mkdirSync(path.join(sim.dataDir, 'Library', 'Cookies'), { recursive: true });
+          writeFileSync(path.join(sim.dataDir, cookies), 'sid=1');
+        }
+        return { platform: 'ios', appName: 'Example', appBundleId: appId, source: 'runner', state, surface: 'app' };
+      });
+      const opened = h.fake.calls.length;
+      const commands = (): [string, unknown][] => h.fake.calls.slice(opened)
+        .filter(({ method }) => method === 'command.home' || method === 'apps.open')
+        .map(({ method, args }) => [method, args]);
+      const save = async (timeoutMs?: number, signal?: AbortSignal): Promise<string[]> => {
+        const saved = await h.handle.storage!.get(stateCall(timeoutMs, signal));
+        return listTarPaths(((await parseMobileAppState(saved, 'ios', appId)) as IosAppStateData).containerTar);
+      };
+      return { h, sim, commands, save };
+    }
+
+    // oxlint-disable-next-line e2e/no-test-sleep -- a fake modeling a slow device
+    const slow = (ms: number): Promise<void> => new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    });
+
+    function hang(): { stuck: Promise<void>; release: () => void } {
+      let release = (): void => undefined;
+      const stuck = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { stuck, release };
+    }
+
+    const home = ['command.home', { platform: 'ios' }];
+    const reopen = ['apps.open', { app: appId, platform: 'ios', snapshot: false }];
+
+    it('sends an app in front home, reopens it without a relaunch, and waits until its screen can be read', async () => {
+      const { h, commands, save } = await openedApp(['runningForeground', 'runningForeground', 'runningBackground', 'runningBackgroundSuspended']);
+      expect(await save()).toContain(cookies);
+      expect(commands()).toEqual([home, reopen]);
+      expect(h.fake.methods().slice(-2)).toEqual(['apps.open', 'capture.snapshot']);
+    });
+
+    it('rejects a node read before a save that failed after sending the app home', async () => {
+      const { h, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended'], {
+        onCapture: () => {
+          throw new Error('no data container');
+        },
+      });
+      h.fake.respond('capture.snapshot', () => ({ nodes: [{ index: 0, type: 'Button', label: 'Submit', rect: { x: 0, y: 0, width: 10, height: 10 } }] }));
+      const { ref } = await observed(h, 'Submit');
+      await expect(save()).rejects.toThrow('no data container');
+      await expect(h.handle.perform!(ref, { kind: 'tap' }, { ...stateCall(), origin: 'test' })).rejects.toMatchObject({ code: 'NODE_STALE' });
+    });
+
+    it('saves an app already in the background at once and leaves it there', async () => {
+      const { h, commands, save } = await openedApp(['runningBackground', 'runningBackgroundSuspended']);
+      expect(await save()).not.toContain(cookies);
+      expect(commands()).toEqual([]);
+      expect(h.fake.methods().filter((method) => method === 'command.appState')).toHaveLength(1);
+    });
+
+    it('saves an app that iOS never suspends once a third of the timeout has passed', async () => {
+      const { h, commands, save } = await openedApp(['runningForeground', 'runningBackground']);
+      let back = false;
+      h.fake.respond('apps.open', async () => {
+        await slow(200);
+        back = true;
+        return {};
+      });
+      expect(await save(4_500)).not.toContain(cookies);
+      expect(commands()).toEqual([home, reopen]);
+      expect(back).toBe(true);
+    });
+
+    it('keeps waiting when a state read fails after the app went home', async () => {
+      const { commands, save } = await openedApp(['runningForeground', new Error('runner is busy'), 'runningBackgroundSuspended']);
+      expect(await save()).toContain(cookies);
+      expect(commands()).toEqual([home, reopen]);
+    });
+
+    it.each([
+      ['the home press hangs', 'command.home'],
+      ['the state read hangs', 'command.appState'],
+    ])('cancels the call and leaves two thirds of the timeout to the capture when %s', async (_case, hanging) => {
+      const { h, save } = await openedApp(['runningForeground', 'runningBackground'], { captureMs: 2_500 });
+      const { stuck, release } = hang();
+      h.fake.respond(hanging, () => stuck);
+      try {
+        expect(await save(6_000)).toContain('Documents');
+      } finally {
+        release();
+      }
+      expect(h.fake.calls.findLast(({ method }) => method === hanging)?.signal?.aborted).toBe(true);
+    });
+
+    it.each([
+      ['agent-device cannot read the state', new Error('runner is gone')],
+      ['the app is not running', 'notRunning'],
+    ])('saves without going home when %s', async (_case, state) => {
+      const { commands, save } = await openedApp([state]);
+      await save();
+      expect(commands()).toEqual([]);
+    });
+
+    it('stops waiting after 10 seconds however long the timeout is', async () => {
+      const { commands, save } = await openedApp(['runningForeground', 'runningBackground']);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const saving = save(120_000);
+        await vi.advanceTimersByTimeAsync(9_000);
+        expect(commands()).toEqual([home]);
+        await vi.advanceTimersByTimeAsync(1_500);
+        vi.useRealTimers();
+        await saving;
+        expect(commands()).toEqual([home, reopen]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('returns the saved state when the app cannot be reopened', async () => {
+      const { h, commands, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended']);
+      h.fake.respond('apps.open', () => {
+        throw new Error('launch failed');
+      });
+      expect(await save()).toContain(cookies);
+      expect(commands()).toEqual([home, reopen]);
+    });
+
+    it('does not reopen the app after a cancelled save', async () => {
+      const { h, commands, save } = await openedApp(['runningForeground', 'runningBackground']);
+      const cancel = new AbortController();
+      const saving = save(30_000, cancel.signal);
+      await vi.waitFor(() => expect(commands()).toEqual([home]));
+      cancel.abort();
+      await expect(saving).rejects.toMatchObject({ code: 'CANCELLED' });
+      await h.handle.closeApp!(stateCall());
+      expect(commands()).toEqual([home]);
+    }, 5_000);
+
+    it('returns the saved state and cancels the reopen when the app does not come back in time', async () => {
+      const { h, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended']);
+      let sent: AbortSignal | undefined;
+      const { stuck, release } = hang();
+      h.fake.respond('apps.open', (options) => {
+        sent = (options as { signal?: AbortSignal }).signal;
+        return stuck;
+      });
+      try {
+        expect(await save(5_000)).toContain(cookies);
+        await vi.waitFor(() => expect(sent?.aborted).toBe(true));
+      } finally {
+        release();
+      }
+    });
+
+    it('reopens the app and reports the capture error when the capture fails', async () => {
+      const { sim, commands, save } = await openedApp(['runningForeground', 'runningBackgroundSuspended'], { backupReturnsUndefined: true });
+      writeFileSync(sim.keychainPath, makeFakeSqlite('kc'));
+      await expect(save()).rejects.toThrow('could not back up iOS simulator keychain');
+      expect(commands()).toEqual([home, reopen]);
+    });
   });
 
   it('does not schedule a wipe when termination fails before the first restore write', async () => {
