@@ -1048,6 +1048,69 @@ describe('deterministic actions', () => {
     return settingsWith(...ids, ...content);
   }
 
+  it('checks frame rest immediately instead of sleeping the full transition after a settled Android screen.scrollTo()', async () => {
+    const h = harness({ platform: 'android', transition: 500 });
+    let snapshot = androidStage({ 1: LIST, 2: SHEET_BUTTON.rect! });
+    h.fake.respond('snapshot', () => snapshot);
+    h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    await openHandle(h);
+    await sleep(600);
+    const { root } = await h.handle.observe!({}, test());
+
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, test());
+
+    const beforeSecond = h.fake.calls.length;
+    const secondStarted = Date.now();
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'top' }, test());
+    expect(Date.now() - secondStarted).toBe(0);
+    expect(h.fake.methods(beforeSecond)[0]).toBe('settle');
+    expect(h.fake.of('settle', beforeSecond)[0]).toMatchObject({ quietMs: 100 });
+
+    const beforeSwipe = h.fake.calls.length;
+    const swipeStarted = Date.now();
+    await h.handle.perform!(root.ref, STEP, test());
+    expect(Date.now() - swipeStarted).toBe(0);
+    expect(h.fake.methods(beforeSwipe)[0]).toBe('settle');
+
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, test());
+    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    const afterTapStarted = Date.now();
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'top' }, test());
+    expect(Date.now() - afterTapStarted).toBe(500);
+
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, test());
+    snapshot = androidStage({ 1: LIST, 2: SHEET_BUTTON.rect! }, 'app', { ...SHEET_BUTTON, windowId: 'dialog' });
+    await h.handle.observe!({}, test());
+    const afterDialogStarted = Date.now();
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'top' }, test());
+    expect(Date.now() - afterDialogStarted).toBe(500);
+
+    snapshot = androidStage({ 1: LIST, 2: SHEET_BUTTON.rect! });
+    let failSwipe = true;
+    h.fake.respond('swipe', () => {
+      if (failSwipe) {
+        failSwipe = false;
+        throw new Error('swipe dropped');
+      }
+      return null;
+    });
+    await expect(h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, test())).rejects.toThrow();
+    const afterFailStarted = Date.now();
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'top' }, test());
+    expect(Date.now() - afterFailStarted).toBe(500);
+
+    const ios = harness({ platform: 'ios', transition: 500 });
+    ios.fake.respond('snapshot', () => SETTINGS_SNAPSHOT);
+    ios.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    await openHandle(ios);
+    await sleep(600);
+    const { root: iosRoot } = await ios.handle.observe!({}, test());
+    await ios.handle.perform!(iosRoot.ref, { kind: 'scrollTo', edge: 'bottom' }, test());
+    const iosStarted = Date.now();
+    await ios.handle.perform!(iosRoot.ref, { kind: 'scrollTo', edge: 'top' }, test());
+    expect(Date.now() - iosStarted).toBe(650);
+  });
+
   const TOAST: NodeFixture = { depth: 0, role: 'android.widget.Toast', viewId: 50, rect: { x: 125, y: 760, width: 140, height: 40 } };
 
   const TOAST_TEXT: NodeFixture = { ...TOAST, depth: 1, role: 'android.widget.TextView', label: 'Saved to drafts', viewId: 51 };

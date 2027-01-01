@@ -88,6 +88,8 @@ export class ScreenRest {
   private replaced: StageChange = 'unknown';
   private launchAction: number | undefined;
   private launchRestUntil: number | undefined;
+  private edgeAction: number | undefined;
+  private edgeStage: Stage | undefined;
   private restless: { readonly cast: string; readonly keys: Set<string> } | undefined;
   private readonly timing: RestTiming;
 
@@ -208,6 +210,11 @@ export class ScreenRest {
     this.lastGestureAt = 0;
   }
 
+  noteEdge(): void {
+    this.edgeAction = this.actions + 1;
+    this.edgeStage = this.latestScreen?.stage;
+  }
+
   noteOpened(): void {
     this.launchRestUntil = this.platform === 'android' ? Number.POSITIVE_INFINITY : undefined;
   }
@@ -248,6 +255,12 @@ export class ScreenRest {
     }
   }
 
+  private get edgeStillUnchanged(): boolean {
+    if (!this.wasReadSinceAction) return true;
+    const latest = this.latestScreen;
+    return latest !== undefined && stageChange(this.edgeStage, latest.stage, latest.viewport) === 'nothing';
+  }
+
   private get isPresenting(): boolean {
     const stage = this.latestScreen?.stage;
     if (this.replaced !== 'screen' || stage === undefined) return false;
@@ -285,6 +298,10 @@ export class ScreenRest {
     const { gesture, scroll, still, screen, afterChange } = this.timing;
     if (action.kind === 'swipe' && 'continuation' in action && action.continuation) return { quietMs: gesture, notBefore: 0 };
     if ((action.kind === 'swipe' || action.kind === 'swipeTo') && this.continuesSwipe) return { quietMs: scroll, notBefore: 0 };
+    const isScroll = action.kind === 'scrollTo' || action.kind === 'swipe' || action.kind === 'swipeTo';
+    if (this.platform === 'android' && this.edgeAction === this.actions && isScroll && this.edgeStillUnchanged) {
+      return { quietMs: scroll, notBefore: 0 };
+    }
     const latest = this.latestScreen?.read;
     if (this.replaced !== 'unknown' && latest !== undefined && !this.isPresenting && this.readsLastAction(latest)) return { quietMs: still, notBefore: 0 };
     const changedBy = Math.max(this.layoutChangedAt ?? 0, this.lastActionAt + SAME_SCREEN_READ_MS);
