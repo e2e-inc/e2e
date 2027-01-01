@@ -37,7 +37,7 @@ async function servedWithTelemetry(cwd: string) {
   onTestFinished(onConfigLoaded((_config, configPath) => void loaded.add(configPath)));
   let projectTelemetry: Promise<boolean> | undefined;
   const readTelemetryOnce = () =>
-    (projectTelemetry ??= readProjectTelemetry({ cwd, config: undefined, loaded }, new SessionOutput(() => true, processSecrets), telemetry));
+    (projectTelemetry ??= readProjectTelemetry({ cwd, config: undefined, loaded }, telemetry));
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const frames: string[] = [];
