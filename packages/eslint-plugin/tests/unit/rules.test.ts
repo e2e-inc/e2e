@@ -39,9 +39,10 @@ it('checks the effective title path, including normalized text and inner target 
     describe('cart', { targets: ['phone'] }, () => test.todo('payment'));
     describe('cart', { targets: ['desktop'] }, () => test.todo('refund'));
     test.each([1, 2])('fixed', (n) => expect(n));
+    test.each([1, 2])('constant 100%%', (n) => expect(n));
   `)).toEqual([
     [5, 'e2e/no-duplicate-titles'], [10, 'e2e/valid-title'], [11, 'e2e/valid-title'], [13, 'e2e/valid-title'],
-    [15, 'e2e/no-duplicate-titles'], [16, 'e2e/no-duplicate-titles'],
+    [15, 'e2e/no-duplicate-titles'], [16, 'e2e/no-duplicate-titles'], [17, 'e2e/no-duplicate-titles'],
   ]);
 });
 
@@ -68,13 +69,18 @@ it('checks dependencies and use across tuple fixtures, hooks and row-based tests
   expect(lint(`import { test as base } from '@e2e-dev/mobile';
     const test = base.extend({
       good: async ({ app }, provide) => provide(app),
+      chained: async ({}, use) => { await use(1).finally(cleanup); },
+      combined: async ({}, use) => { await Promise.all([use(1)]); },
       missing: async ({}, use) => { await setup(); },
       early: [async ({}, use) => { use(1); }, { auto: true }],
       worker: async (fixtures, use) => { await use(fixtures.foo); },
     });
     test.beforeEach((...args) => prepare(args));
     const pairs = [[1,2]];
+    const pair = [1, 2];
     test.each(pairs)('sum', (x, y) => expect(x + y));
+    test.each([...pairs])('spread %s', (x, y) => expect(x + y));
+    test.each([pair])('single %s', (x, y) => expect(x + y));
     test.each(pairs)('total', (x, y, fixtures) => expect(fixtures));
     test.for([[1,2]])('pair', (row, { screen }) => expect(row));
     test('cart', ({ screen, ...rest }) => expect(rest));
@@ -83,7 +89,7 @@ it('checks dependencies and use across tuple fixtures, hooks and row-based tests
     test.each(rows)('imported %s', (x, y) => expect(x + y));
     test.each([[1], [2, 3]])('ragged %s', (x, y) => expect(x));
     test.each(loadRows())('rest %s', (...args) => expect(args));
-  `)).toEqual([4, 5, 6, 8, 11, 13, 14, 18].map((line) => [line, 'e2e/valid-fixtures']));
+  `)).toEqual([6, 7, 8, 10, 16, 18, 19, 23].map((line) => [line, 'e2e/valid-fixtures']));
 });
 
 it('keeps collection, nested helpers and conditional assertions separate', () => {
@@ -351,5 +357,32 @@ it('suggests preserving replay slots only for actions and leaves plain values in
   })).toEqual([
     [4, 'e2e/valid-agent-params', '.value', ''],
     [4, 'e2e/valid-agent-params', '.value', ''],
+  ]);
+});
+
+it('handles spread options, empty skips, logical branches, aliased queries and array params', () => {
+  expect(lint(`import { test, expect, unique } from 'e2e';
+    const flags = { only: false };
+    test('spread', { only: true, ...flags }, () => expect(1));
+    test('empty skip', { skip: '' }, () => {});
+    const disabled = test.skipIf(true);
+    disabled('aliased skip', () => {});
+    test('logical', async ({ screen, agent }) => {
+      offline && test.skip('offline');
+      ready && expect(1).toBe(1);
+      const { getByRole } = screen;
+      const button = getByRole('button');
+      button.click();
+      const prompt = \`enter \${name}\`;
+      await agent.act(prompt);
+      await agent.act('enter {ids}', { params: { ids: [String(Date.now()), unique(String(Date.now()))] } });
+    });
+  `)).toEqual([
+    [4, 'e2e/expect-expect'],
+    [6, 'e2e/no-skipped-tests'],
+    [9, 'e2e/no-conditional-expect'],
+    [12, 'e2e/missing-await'],
+    [14, 'e2e/no-agent-interpolation'],
+    [15, 'e2e/valid-agent-params'],
   ]);
 });

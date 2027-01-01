@@ -35,7 +35,7 @@ export function registration(node: Call, bindings: Bindings): Registration | und
     if (node.arguments.length < 2 || literal(node.arguments[0]) === undefined || literal(last) !== undefined) return undefined;
   }
   const options = node.arguments.length > 2 ? bindings.staticValue(node.arguments[1]) : undefined;
-  const skipped = name === 'test.skip' || name === 'test.fixme' || name === 'describe.skip' || enabled(option(options, 'skip'));
+  const skipped = name === 'test.skip' || name === 'test.fixme' || name === 'describe.skip' || enabled(option(options, 'skip', bindings));
   return { node, name, group, callback, options, skipped, title: node.arguments[0] };
 }
 
@@ -53,8 +53,8 @@ export function tableRows(node: Call, bindings: Bindings): Node | undefined {
   return undefined;
 }
 
-export function skippedByCondition(entry: Registration): boolean {
-  const factory = unwrap(entry.node.callee);
+export function skippedByCondition(entry: Registration, bindings: Bindings): boolean {
+  const factory = bindings.staticValue(entry.node.callee);
   if (factory?.type !== 'CallExpression') return false;
   const condition = unwrap(factory.arguments[0]);
   if (condition?.type !== 'Literal') return false;

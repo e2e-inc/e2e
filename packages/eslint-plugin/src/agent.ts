@@ -5,11 +5,12 @@ import { registration } from './registration.ts';
 export const noAgentInterpolation = rule('Keep agent instructions static.', (context, bindings) => ({
   CallExpression(node) {
     if (!isAgent(bindings.path(node.callee))) return;
-    const instruction = unwrap(node.arguments[0]);
+    const arg = node.arguments[0];
+    const instruction = bindings.staticValue(arg);
     const template = instruction?.type === 'TemplateLiteral' && instruction.expressions.length > 0;
     const concat = instruction?.type === 'BinaryExpression' && instruction.operator === '+' && literal(instruction) === undefined;
-    if (template || concat) {
-      context.report({ node: instruction, message: 'Keep the instruction static. Pass changing values through {name} and params where supported.' });
+    if (arg && (template || concat)) {
+      context.report({ node: arg, message: 'Keep the instruction static. Pass changing values through {name} and params where supported.' });
     }
   },
 }));
@@ -71,6 +72,12 @@ function checkReplayParams(context: Context, bindings: Bindings, node: Call, par
           context.report({ node: prop.value, message: 'Wrap this per-run value as a string in unique() so agent.act can reuse the replay cache.' });
         }
       }
+    } else if (value.type === 'ArrayExpression') {
+      for (const item of value.elements) {
+        if (item && item.type !== 'SpreadElement' && perRun(item, bindings)) {
+          context.report({ node: item, message: 'Wrap this per-run value as a string in unique() so agent.act can reuse the replay cache.' });
+        }
+      }
     }
     if (value.type !== 'MemberExpression' || key(value) !== 'value' || !fromCall(value.object, bindings, 'unique')) continue;
     context.report({
@@ -79,7 +86,7 @@ function checkReplayParams(context: Context, bindings: Bindings, node: Call, par
       suggest: [{
         desc: 'Pass the unique value directly to preserve the replay cache slot.',
         fix(fixer) {
-          if (value.parent.type !== 'Property' || value.parent.parent !== option(node.arguments[1], 'params')) return null;
+          if (value.parent.type !== 'Property' || value.parent.parent !== option(node.arguments[1], 'params', bindings)) return null;
           if (bindings.staticValue(value.object)?.type !== 'CallExpression') return null;
           const suffix: [number, number] = [value.object.range[1], value.range[1]];
           if (context.sourceCode.text.slice(...suffix).trim() !== '.value') return null;
@@ -105,7 +112,7 @@ export const validAgentParams = rule('Supply referenced agent params and preserv
       return;
     }
     const options = bindings.staticValue(node.arguments[1]);
-    const params = bindings.staticValue(option(options, 'params'));
+    const params = bindings.staticValue(option(options, 'params', bindings));
     if (method === 'agent.act') checkReplayParams(context, bindings, node, params);
     if (!instruction || !text || (!params && !staticKeys(options))) return;
     const names = staticKeys(params);
@@ -143,7 +150,7 @@ export const noSecretLeak = rule('Keep secrets out of logs, serialized data and 
         node.arguments.forEach(check);
         return;
       }
-      const tags = option(registration(node, bindings)?.options, 'tags');
+      const tags = option(registration(node, bindings)?.options, 'tags', bindings);
       if (tags) check(tags);
     },
     BinaryExpression(node) {
