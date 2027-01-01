@@ -374,19 +374,20 @@ fn close_app_kills_a_hung_own_engine_only_for_its_own_package() {
     let instance = home.create("demo");
     let socket = instance.directory.join("control.sock");
     let mut session = ApksimSession::open(instance, AndroidCoordinates::Px, &call(5000)).unwrap();
-    let (own, pid) = started(&home.0.join("cli"));
+    let (own, _) = started(&home.0.join("cli"));
     session.engine = Some(own);
     session.hosted = Some(("dev.hung".into(), None));
-    // Hold connections open without replying for as long as the fake engine process stays alive.
+    // Hang every `dumpsys` without replying; drop the socket once `stop` sends `quit` so it mirrors the killed engine.
     let listener = UnixListener::bind(&socket).unwrap();
     let holder = std::thread::spawn(move || {
         let mut held = Vec::new();
-        listener.set_nonblocking(true).unwrap();
-        while unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
-            if let Ok((stream, _)) = listener.accept() {
-                held.push(stream);
+        while let Ok((mut stream, _)) = listener.accept() {
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(&mut stream).read_line(&mut line);
+            if line.trim() == "quit" {
+                break;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            held.push(stream);
         }
     });
 
