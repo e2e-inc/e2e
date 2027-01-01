@@ -773,6 +773,29 @@ export function projectSnapshot(
   let scrollersOffCenter = 0;
   let focusedDisabled: { readonly role?: string } | undefined;
 
+  const recordScrollable = (
+    node: RawNode,
+    id: string,
+    states: NonNullable<SemanticNode['states']>,
+    rect: Rect | undefined,
+  ): void => {
+    if (
+      node.ref_id === undefined ||
+      node.available_actions?.includes('Scroll') !== true ||
+      states.hidden === true ||
+      states.disabled === true
+    ) {
+      return;
+    }
+    const axes = node.scroll_axes ?? [];
+    const centred = scrollersOffCenter === 0 && rect !== undefined && holds(rect, center);
+    for (const axis of ['vertical', 'horizontal'] as const) {
+      if (!axes.includes(axis)) continue;
+      firstScrollable[axis] ??= id;
+      if (centred) centredScrollable[axis] = id;
+    }
+  };
+
   const project = (
     node: RawNode,
     id: string,
@@ -791,15 +814,7 @@ export function projectSnapshot(
     const value = controlValue(node, secure);
     const rect = node.bounds === undefined ? undefined : { x: node.bounds.x - window.x, y: node.bounds.y - window.y, width: node.bounds.width, height: node.bounds.height };
     const attributes = nodeAttributes(node, name, secure, assignedColumn);
-    if (node.ref_id !== undefined && node.available_actions?.includes('Scroll') === true && states.hidden !== true && states.disabled !== true) {
-      const axes = node.scroll_axes ?? [];
-      const centred = scrollersOffCenter === 0 && rect !== undefined && holds(rect, center);
-      for (const axis of ['vertical', 'horizontal'] as const) {
-        if (!axes.includes(axis)) continue;
-        firstScrollable[axis] ??= id;
-        if (centred) centredScrollable[axis] = id;
-      }
-    }
+    recordScrollable(node, id, states, rect);
     bindings.set(id, {
       id,
       ...(node.ref_id === undefined ? {} : { ref: node.ref_id }),
