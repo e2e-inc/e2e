@@ -2117,4 +2117,94 @@ describe('scheduler fault handling', () => {
     ]);
     expect(collected.runErrors).toEqual([]);
   });
+
+  it('retires idle workers once their target has no queued work left while preserving resources for an in-flight tail unit', async () => {
+    vi.useFakeTimers();
+    const target = makeTarget('web', 0);
+    const pairs = ['slow', 'fast'].map((name) => makePair(makeTest(`tests/${name}.e2e.ts`, name), target));
+    const fleet = new FakeFleet({
+      unitMsById: { 'file::web::tests/slow.e2e.ts': 100, 'file::web::tests/fast.e2e.ts': 10 },
+    });
+
+    const running = run(
+      makeSelection([{ target, pairs }]),
+      makeCollection(pairs.map((pair) => pair.test.file), pairs),
+      fleet,
+      { workers: 2 },
+    );
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(fleet.live).toBe(1);
+    expect(fleet.controls).toEqual([{ worker: 1, message: { type: 'shutdown', preserveResources: true } }]);
+
+    await vi.runAllTimersAsync();
+    const collected = await running;
+    expect(collected.results.map((result) => result.status)).toEqual(['passed', 'passed']);
+    expect(collected.runErrors).toEqual([]);
+  });
+
+  it('releases resources immediately when a target finishes while another target still has queued work', async () => {
+    vi.useFakeTimers();
+    const ios = makeTarget('ios', 0);
+    const web = makeTarget('web', 1);
+    const iosPair = makePair(makeTest('tests/ios-fast.e2e.ts', 'fast'), ios);
+    const webSetup = makePair(makeTest('tests/web.setup.e2e.ts', 'setup', { kind: 'setup', sessions: ['s'] }), web);
+    const webFile = makePair(makeTest('tests/web-a.e2e.ts', 'web-a'), web);
+    const allFiles = [iosPair, webSetup, webFile].map((pair) => pair.test.file);
+    const fleet = new FakeFleet({
+      unitMsById: {
+        'file::ios::tests/ios-fast.e2e.ts': 10,
+        'setup::web::tests/web.setup.e2e.ts::setup': 50,
+        'file::web::tests/web-a.e2e.ts': 10,
+      },
+    });
+
+    const running = run(
+      makeSelection([
+        { target: ios, pairs: [iosPair] },
+        { target: web, pairs: [webSetup, webFile] },
+      ]),
+      makeCollection(allFiles, [iosPair, webSetup, webFile]),
+      fleet,
+      { workers: 2 },
+    );
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(fleet.controls).toEqual([{ worker: 0, message: { type: 'shutdown' } }]);
+
+    await vi.runAllTimersAsync();
+    const collected = await running;
+    expect(collected.results.map((result) => result.status)).toEqual(['passed', 'passed', 'passed']);
+    expect(collected.runErrors).toEqual([]);
+  });
+
+  it('spawns a replacement worker when a hung tail unit reschedules after sibling idle workers retired', async () => {
+    vi.useFakeTimers();
+    const target = makeTarget('web', 0);
+    const first = makePair(makeTest('tests/tail.e2e.ts', 'hangs', { declarationIndex: 0 }), target);
+    const second = makePair(makeTest('tests/tail.e2e.ts', 'rescheduled', { declarationIndex: 1 }), target);
+    const fast = makePair(makeTest('tests/fast.e2e.ts', 'fast'), target);
+    const fleet = new FakeFleet({
+      unitMsById: { 'file::web::tests/fast.e2e.ts': 5 },
+      overrun: { [first.test.id]: 'blocked' },
+    });
+
+    const running = run(
+      makeSelection([{ target, pairs: [first, second, fast] }]),
+      makeCollection(['tests/tail.e2e.ts', 'tests/fast.e2e.ts'], [first, second, fast]),
+      fleet,
+      { workers: 2 },
+    );
+
+    await vi.advanceTimersByTimeAsync(10);
+    expect(fleet.controls).toEqual([{ worker: 1, message: { type: 'shutdown', preserveResources: true } }]);
+
+    await vi.runAllTimersAsync();
+    const collected = await running;
+    const byTitle = new Map(collected.results.map((result) => [result.test.title, result.status]));
+    expect(byTitle.get('fast')).toBe('passed');
+    expect(byTitle.get('hangs')).toBe('timed-out');
+    expect(byTitle.get('rescheduled')).toBe('passed');
+    expect(fleet.spawned).toHaveLength(3);
+  });
 });
