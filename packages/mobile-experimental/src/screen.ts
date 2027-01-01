@@ -220,11 +220,40 @@ export interface SystemAlert {
   readonly title: string | undefined;
 }
 
+const alertsByIndex = new WeakMap<readonly ProjectedNode[], SystemAlert | undefined>();
+
 export function systemAlert(index: readonly ProjectedNode[]): SystemAlert | undefined {
-  const entry = index.findLast((node) => node.app === IOS_SYSTEM && node.node.role === 'alert' && rectOf(node.raw) !== undefined);
-  if (entry === undefined) return undefined;
-  const title = [entry, ...index.filter((node) => isWithin(node, entry))].map((node) => node.node.name?.trim()).find((name) => name !== undefined && name !== '');
-  return { entry, title };
+  if (alertsByIndex.has(index)) return alertsByIndex.get(index);
+  let foundAt = -1;
+  for (let at = index.length - 1; at >= 0; at -= 1) {
+    const node = index[at]!;
+    if (node.app === IOS_SYSTEM && node.node.role === 'alert' && rectOf(node.raw) !== undefined) {
+      foundAt = at;
+      break;
+    }
+  }
+  if (foundAt === -1) {
+    alertsByIndex.set(index, undefined);
+    return undefined;
+  }
+  const entry = index[foundAt]!;
+  let title = entry.node.name?.trim();
+  if (title === '') title = undefined;
+  if (title === undefined) {
+    for (let at = foundAt + 1; at < index.length; at += 1) {
+      const node = index[at]!;
+      if (node.raw.depth <= entry.raw.depth) break;
+      if (!isWithin(node, entry)) continue;
+      const trimmed = node.node.name?.trim();
+      if (trimmed !== undefined && trimmed !== '') {
+        title = trimmed;
+        break;
+      }
+    }
+  }
+  const alert: SystemAlert = { entry, title };
+  alertsByIndex.set(index, alert);
+  return alert;
 }
 
 export interface NodeBinding {
@@ -257,14 +286,15 @@ function isInDialog(entry: ProjectedNode): boolean {
 
 export function bindNode(entry: ProjectedNode, screen: Screen, locatedBy?: LocatorExpression): NodeBinding {
   const { children: _children, ...node } = entry.node;
-  const place = lookalikesIn(screen.index).places.get(entry);
-  const unnamed = unnamedIn(screen.index).places.get(entry);
+  const { lookalikes, unnamed: unnamedGroups } = groupsOf(screen.index);
+  const place = lookalikes.places.get(entry);
+  const unnamed = unnamedGroups.places.get(entry);
   const byTestId = locatedBy?.kind === 'query' && locatedBy.query.kind === 'testId' && named(entry, screen.index).length === 1;
-  const box = boxOf(entry, screen.index);
+  const box = boxOf(entry, screen.index, place?.position);
   const content = hasOwnTestId(entry, screen.index) ? undefined : entry.content;
   const aim = box === undefined ? aimAt(entry, screen, undefined, byTestId) : aimAt(box, screen, obj({ ...targetIdentity(entry), byIdentifier: byTestId || undefined, content }));
   const trigger = menuTriggerOf(entry, screen.index);
-  const control = trigger ?? controlOf(entry, screen.index);
+  const control = trigger ?? controlOf(entry, screen.index, place?.position);
   return {
     id: entry.id,
     app: entry.app,
@@ -343,12 +373,14 @@ function depthBelow(entry: ProjectedNode, ancestor: ProjectedNode): number {
   return hops;
 }
 
-function controlOf(entry: ProjectedNode, index: readonly ProjectedNode[]): ProjectedNode {
+function controlOf(entry: ProjectedNode, index: readonly ProjectedNode[], position: number | undefined): ProjectedNode {
   const { role } = entry.node;
-  if (role !== 'switch' && role !== 'checkbox') return entry;
+  if ((role !== 'switch' && role !== 'checkbox') || position === undefined) return entry;
   let control = entry;
   let depth = 0;
-  for (const candidate of index) {
+  for (let at = position + 1; at < index.length; at += 1) {
+    const candidate = index[at]!;
+    if (candidate.raw.depth <= entry.raw.depth) break;
     if (candidate.node.role !== role || candidate.node.rect === undefined || !isWithin(candidate, entry)) continue;
     const candidateDepth = depthBelow(candidate, entry);
     if (candidateDepth > depth) {
@@ -359,11 +391,18 @@ function controlOf(entry: ProjectedNode, index: readonly ProjectedNode[]): Proje
   return control;
 }
 
-function boxOf(entry: ProjectedNode, index: readonly ProjectedNode[]): ProjectedNode | undefined {
+function boxOf(entry: ProjectedNode, index: readonly ProjectedNode[], position: number | undefined): ProjectedNode | undefined {
   const row = rectOf(entry.raw);
-  if (entry.node.role !== 'checkbox' || row === undefined) return undefined;
-  const boxes = index.filter((candidate) => candidate.parent === entry && isBox(candidate, row));
-  return boxes.length === 1 ? boxes[0] : undefined;
+  if (entry.node.role !== 'checkbox' || row === undefined || position === undefined) return undefined;
+  let found: ProjectedNode | undefined;
+  for (let at = position + 1; at < index.length; at += 1) {
+    const candidate = index[at]!;
+    if (candidate.raw.depth <= entry.raw.depth) break;
+    if (candidate.parent !== entry || !isBox(candidate, row)) continue;
+    if (found !== undefined) return undefined;
+    found = candidate;
+  }
+  return found;
 }
 
 function isBox({ raw, node }: ProjectedNode, row: Rect): boolean {
@@ -394,39 +433,70 @@ interface Lookalikes {
   readonly places: ReadonlyMap<ProjectedNode, Place>;
 }
 
+function keyPart(value: string | undefined): string {
+  return value === undefined ? '-' : `+${value.length}:${value}`;
+}
+
 function lookalikeKey({ app, node: { role, testId, name, text } }: Pick<ProjectedNode, 'app' | 'node'>): string {
-  return JSON.stringify([app, role, testId, name, text]);
+  return `${keyPart(app)}${keyPart(role)}${keyPart(testId)}${keyPart(name)}${keyPart(text)}`;
 }
-
-function grouping(keyOf: (entry: Pick<ProjectedNode, 'app' | 'node' | 'content'>) => string): (index: readonly ProjectedNode[]) => Lookalikes {
-  const byIndex = new WeakMap<readonly ProjectedNode[], Lookalikes>();
-  return (index) => {
-    const known = byIndex.get(index);
-    if (known !== undefined) return known;
-
-    const groups = new Map<string, ProjectedNode[]>();
-    const places = new Map<ProjectedNode, Place>();
-    for (const [position, entry] of index.entries()) {
-      const key = keyOf(entry);
-      const group = groups.get(key) ?? [];
-      places.set(entry, { position, ordinal: group.length, group });
-      group.push(entry);
-      groups.set(key, group);
-    }
-
-    const grouped = { groups, places };
-    byIndex.set(index, grouped);
-    return grouped;
-  };
-}
-
-const lookalikesIn = grouping(lookalikeKey);
 
 function unnamedKey({ app, node, content }: Pick<ProjectedNode, 'app' | 'node' | 'content'>): string {
-  return content === undefined ? lookalikeKey({ app, node }) : JSON.stringify([app, node.role, node.testId]);
+  return content === undefined ? lookalikeKey({ app, node }) : `u${keyPart(app)}${keyPart(node.role)}${keyPart(node.testId)}`;
 }
 
-const unnamedIn = grouping(unnamedKey);
+interface ScreenGroups {
+  readonly lookalikes: Lookalikes;
+  readonly unnamed: Lookalikes;
+}
+
+const groupsByIndex = new WeakMap<readonly ProjectedNode[], ScreenGroups>();
+
+function groupsOf(index: readonly ProjectedNode[]): ScreenGroups {
+  const known = groupsByIndex.get(index);
+  if (known !== undefined) return known;
+
+  const lookalikeGroups = new Map<string, ProjectedNode[]>();
+  const lookalikePlaces = new Map<ProjectedNode, Place>();
+  const unnamedGroups = new Map<string, ProjectedNode[]>();
+  const unnamedPlaces = new Map<ProjectedNode, Place>();
+
+  for (let position = 0; position < index.length; position += 1) {
+    const entry = index[position]!;
+    const lk = lookalikeKey(entry);
+    let lGroup = lookalikeGroups.get(lk);
+    if (lGroup === undefined) {
+      lGroup = [];
+      lookalikeGroups.set(lk, lGroup);
+    }
+    lookalikePlaces.set(entry, { position, ordinal: lGroup.length, group: lGroup });
+    lGroup.push(entry);
+
+    const uk = entry.content === undefined ? lk : unnamedKey(entry);
+    let uGroup = unnamedGroups.get(uk);
+    if (uGroup === undefined) {
+      uGroup = [];
+      unnamedGroups.set(uk, uGroup);
+    }
+    unnamedPlaces.set(entry, { position, ordinal: uGroup.length, group: uGroup });
+    uGroup.push(entry);
+  }
+
+  const grouped: ScreenGroups = {
+    lookalikes: { groups: lookalikeGroups, places: lookalikePlaces },
+    unnamed: { groups: unnamedGroups, places: unnamedPlaces },
+  };
+  groupsByIndex.set(index, grouped);
+  return grouped;
+}
+
+function lookalikesIn(index: readonly ProjectedNode[]): Lookalikes {
+  return groupsOf(index).lookalikes;
+}
+
+function unnamedIn(index: readonly ProjectedNode[]): Lookalikes {
+  return groupsOf(index).unnamed;
+}
 
 function hasOwnTestId(entry: ProjectedNode, index: readonly ProjectedNode[]): boolean {
   return entry.node.testId !== undefined && unnamedIn(index).places.get(entry)?.group.length === 1;
@@ -451,8 +521,31 @@ function alike(entry: NodeBinding, index: readonly ProjectedNode[]): readonly Pr
   return now.length === 1 ? now : same;
 }
 
-function named({ app, node }: Pick<ProjectedNode, 'app' | 'node'>, index: readonly ProjectedNode[]): ProjectedNode[] {
-  return index.filter((candidate) => candidate.app === app && candidate.node.role === node.role && candidate.node.testId === node.testId);
+function namedKey({ app, node: { role, testId } }: Pick<ProjectedNode, 'app' | 'node'>): string {
+  return `${keyPart(app)}${keyPart(role)}${keyPart(testId)}`;
+}
+
+const namedByIndex = new WeakMap<readonly ProjectedNode[], ReadonlyMap<string, readonly ProjectedNode[]>>();
+
+function named(entry: Pick<ProjectedNode, 'app' | 'node'>, index: readonly ProjectedNode[]): readonly ProjectedNode[] {
+  if (entry.node.testId === undefined) {
+    return index.filter((candidate) => candidate.app === entry.app && candidate.node.role === entry.node.role && candidate.node.testId === undefined);
+  }
+  let groups = namedByIndex.get(index);
+  if (groups === undefined) {
+    const map = new Map<string, ProjectedNode[]>();
+    for (let at = 0; at < index.length; at += 1) {
+      const candidate = index[at]!;
+      if (candidate.node.testId === undefined) continue;
+      const key = namedKey(candidate);
+      const group = map.get(key);
+      if (group === undefined) map.set(key, [candidate]);
+      else group.push(candidate);
+    }
+    groups = map;
+    namedByIndex.set(index, groups);
+  }
+  return groups.get(namedKey(entry)) ?? [];
 }
 
 export function standsAlone(entry: NodeBinding, before: readonly ProjectedNode[]): boolean {
