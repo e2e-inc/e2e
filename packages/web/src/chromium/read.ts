@@ -155,6 +155,7 @@ export interface DocumentRead {
   readonly invalid: Record<string, string>;
   readonly order?: Record<string, number>;
   readonly textMatches?: string[][];
+  readonly hasInputButton?: boolean;
   readonly labelMatches?: string[][];
   readonly valued?: string[];
   readonly frameIds: (string | null)[];

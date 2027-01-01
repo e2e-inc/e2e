@@ -61,6 +61,7 @@ function settleScripts(): Promise<void> | undefined {
 }
 
 const CALL_SELF = 'function (...args) { return this(...args); }';
+const RESOLVE_REGISTRY_SOURCE = `(function (registryId) { const el = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(registryId)?.deref(); return el !== undefined && el.isConnected ? el : undefined; })`;
 
 const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'blur', 'fillValue', 'commitSetValue', 'setPassword', 'selectOption', 'setFiles', 'fireInputEvents', 'clearFiles']);
 
@@ -1520,7 +1521,7 @@ export class CdpPage {
     frameId: string,
     source: string,
     args: readonly Protocol.Runtime.CallArgument[],
-    options: { readonly returnByValue?: boolean; readonly objectGroup?: string; readonly helpers?: readonly (keyof typeof HELPER_SOURCES | null)[] } = {},
+    options: { readonly returnByValue?: boolean; readonly awaitPromise?: boolean; readonly objectGroup?: string; readonly helpers?: readonly (keyof typeof HELPER_SOURCES | null)[] } = {},
   ): Promise<Protocol.Runtime.RemoteObject> {
     const frame = this.live(frameId);
     const contextId = await this.engineWorld(frameId);
@@ -1533,7 +1534,7 @@ export class CdpPage {
       functionDeclaration: CALL_SELF,
       arguments: [...helpers, ...args],
       returnByValue: options.returnByValue ?? true,
-      awaitPromise: true,
+      awaitPromise: options.awaitPromise ?? true,
       ...(options.objectGroup === undefined ? {} : { objectGroup: options.objectGroup }),
     });
     if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
@@ -1592,14 +1593,11 @@ export class CdpPage {
   }
 
   async resolveRegistryId(frameId: string, registryId: string, objectGroup?: string): Promise<string> {
-    const frame = this.live(frameId);
-    const contextId = await this.engineWorld(frameId);
-    const { result, exceptionDetails } = await frame.session.send('Runtime.evaluate', {
-      expression: withOwnBuiltins(`(() => { const el = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(${JSON.stringify(registryId)})?.deref(); return el !== undefined && el.isConnected ? el : undefined; })()`),
-      contextId,
+    const result = await this.callFunction(frameId, RESOLVE_REGISTRY_SOURCE, [{ value: registryId }], {
+      returnByValue: false,
+      awaitPromise: false,
       ...(objectGroup === undefined ? {} : { objectGroup }),
     });
-    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
     if (result.objectId === undefined) throw stale(`node ${registryId} is no longer in the page`);
     return result.objectId;
   }

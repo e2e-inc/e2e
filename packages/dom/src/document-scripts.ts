@@ -4,10 +4,11 @@
  * page and cannot import this constant, so the literal is repeated inside it;
  * the two must agree.
  *
- * The record is a `WeakMap` from host to root with one own property beside
- * the map: `count`, the number of closed roots the document has attached. It
- * lets a selector engine answer for a document without closed roots without
- * walking it.
+ * The record is a `WeakMap` from host to root with own properties beside the
+ * map (`count` for closed roots, `anyCount` for any shadow-root creation or
+ * unsafe HTML/adoption call, and `scannedDocs` for parsed documents verified
+ * to have no shadow roots). It lets selectors and modal-dialog checks answer
+ * for a document without shadow roots without walking it.
  */
 export const CLOSED_SHADOW_ROOTS_KEY = 'e2e.closedShadowRoots';
 
@@ -28,17 +29,39 @@ export const CLOSED_SHADOW_ROOTS_INIT_SCRIPT = `(() => {
   const key = Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)});
   if (Object.prototype.hasOwnProperty.call(globalThis, key)) return;
   const roots = new WeakMap();
+  const scannedDocs = new WeakSet();
   Object.defineProperty(roots, 'count', { value: 0, enumerable: false, configurable: false, writable: true });
+  Object.defineProperty(roots, 'anyCount', { value: 0, enumerable: false, configurable: false, writable: true });
+  Object.defineProperty(roots, 'scannedDocs', { value: scannedDocs, enumerable: false, configurable: false, writable: false });
   Object.defineProperty(globalThis, key, { value: roots, enumerable: false, configurable: false, writable: false });
   const attachShadow = Element.prototype.attachShadow;
   Element.prototype.attachShadow = function (init) {
     const root = attachShadow.call(this, init);
+    roots.anyCount += 1;
     if (root.mode === 'closed') {
       roots.set(this, root);
       roots.count += 1;
     }
     return root;
   };
+  const mark = (owner, name) => {
+    const fn = owner && owner[name];
+    if (typeof fn !== 'function') return;
+    owner[name] = function (...args) {
+      roots.anyCount += 1;
+      return fn.apply(this, args);
+    };
+  };
+  mark(Element.prototype, 'setHTMLUnsafe');
+  if (typeof ShadowRoot !== 'undefined') mark(ShadowRoot.prototype, 'setHTMLUnsafe');
+  if (typeof Document !== 'undefined') {
+    mark(Document, 'parseHTMLUnsafe');
+    mark(Document.prototype, 'write');
+    mark(Document.prototype, 'writeln');
+    mark(Document.prototype, 'adoptNode');
+    mark(Document.prototype, 'importNode');
+  }
+  mark(globalThis, 'open');
 })();`;
 
 const MODAL_ORDER_KEY = 'e2e.modalDialogOrder';
@@ -187,11 +210,18 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
   }
   publish(${JSON.stringify(ISOLATED_READER_KEY)}, new Set([channel]));
   const roots = new WeakMap();
+  const scannedDocs = new WeakSet();
   Object.defineProperty(roots, 'count', { value: 0, enumerable: false, configurable: false, writable: true });
+  Object.defineProperty(roots, 'anyCount', { value: 0, enumerable: false, configurable: false, writable: true });
+  Object.defineProperty(roots, 'scannedDocs', { value: scannedDocs, enumerable: false, configurable: false, writable: false });
   on(':closed-root', (root) => {
     if (!(root instanceof ShadowRoot)) return;
     roots.set(root.host, root);
     roots.count += 1;
+    roots.anyCount += 1;
+  });
+  on(':shadow-root', () => {
+    roots.anyCount += 1;
   });
   const order = new WeakMap();
   const watched = new WeakSet();
@@ -327,8 +357,28 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
   Element.prototype.attachShadow = function (init) {
     const root = apply(attachShadow, this, arguments);
     if (apply(modeOf, root, []) === 'closed') announce(':closed-root', root);
+    else announce(':shadow-root', null);
     return root;
   };
+  const markShadow = (owner, name) => {
+    const fn = owner && owner[name];
+    if (typeof fn !== 'function') return;
+    owner[name] = function () {
+      announce(':shadow-root', null);
+      return apply(fn, this, arguments);
+    };
+  };
+  markShadow(Element.prototype, 'setHTMLUnsafe');
+  if (typeof ShadowRoot === 'function') markShadow(ShadowRoot.prototype, 'setHTMLUnsafe');
+  const Doc = globalThis.Document;
+  if (typeof Doc === 'function') {
+    markShadow(Doc, 'parseHTMLUnsafe');
+    markShadow(Doc.prototype, 'write');
+    markShadow(Doc.prototype, 'writeln');
+    markShadow(Doc.prototype, 'adoptNode');
+    markShadow(Doc.prototype, 'importNode');
+  }
+  markShadow(globalThis, 'open');
   if (typeof HTMLDialogElement === 'function' && typeof HTMLDialogElement.prototype.showModal === 'function') {
     const { showModal } = HTMLDialogElement.prototype;
     const openOf = getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'open').get;

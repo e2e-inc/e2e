@@ -15,7 +15,17 @@ import { frameProbe } from '../frame-probe.ts';
 import { stale, unsupported } from './errors.ts';
 import { candidateScopedQuery, scopedQuery } from './in-page/page-read.ts';
 import type { CdpPage } from './page.ts';
-import { readDocument, readThroughNavigation, ROOT_NODE_ID, walkFrames, type CdpRefRegistry, type PageTextPattern, type ReadSettings, type RefHome, type ScopedKeep, type SelectorNarrowStep, type WalkStep } from './read.ts';
+import { readDocument, readThroughNavigation, ROOT_NODE_ID, unchangedSinceLocate, walkFrames, type CdpRefRegistry, type PageTextPattern, type ReadSettings, type RefHome, type ScopedKeep, type SelectorNarrowStep, type WalkStep } from './read.ts';
+
+interface EmptyLocateCache {
+  readonly key: string;
+  readonly token: number;
+  readonly frameId: string;
+  readonly loaderId: string;
+  readonly mainWorldId: number | undefined;
+}
+
+const emptyLocateCache = new WeakMap<CdpPage, EmptyLocateCache>();
 
 const MAX_LOCATE_NODES = 50_000;
 
@@ -569,6 +579,20 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
   const listed = narrowPlan === undefined ? selectorsOf(expression, new Set(), frameSelectors) : new Set([narrowPlan.selector]);
   const selectors = steps === undefined ? [...listed] : [];
   const watch = framed || probe !== undefined || options.store === false || !readsOnlyMarkup(expression) ? undefined : registry.reserveIds(1);
+  const cacheKey = watch !== undefined && filtered ? JSON.stringify([settings.testIdAttribute, requested]) : undefined;
+  const emptyCached = cacheKey === undefined ? undefined : emptyLocateCache.get(page);
+  if (emptyCached !== undefined && emptyCached.key === cacheKey) {
+    const main = page.mainFrame;
+    const state = page.frame(main);
+    const sameDocument = state !== undefined
+      && emptyCached.frameId === main
+      && emptyCached.loaderId === state.loaderId
+      && emptyCached.mainWorldId === state.mainWorldId;
+    if (sameDocument && await unchangedSinceLocate(page, main, emptyCached.token)) {
+      return { nodes: [] };
+    }
+    emptyLocateCache.delete(page);
+  }
   const attempt = async (keepWithin: readonly ScopedKeep[]): Promise<Located> => {
     const main = page.mainFrame;
     const missed: ScopedKeep[] = [];
@@ -1146,7 +1170,26 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       registry.storeLocated(id, unique === undefined ? home : { ...home, unique });
       return { ...rest, ref: { ...node.ref, id } };
     });
-    if (filtered) return { nodes };
+    if (filtered) {
+      const readsText = patternEntries.length > 0 || narrowPlan?.steps.some((step) => step.kind === 'text') === true;
+      const unsafeInputText = readsText && read.main.hasInputButton === true;
+      if (cacheKey !== undefined && watch !== undefined && nodes.length === 0 && !unsafeInputText) {
+        const state = page.frame(main);
+        if (state !== undefined) {
+          emptyLocateCache.set(page, {
+            key: cacheKey,
+            token: watch,
+            frameId: main,
+            loaderId: state.loaderId,
+            mainWorldId: state.mainWorldId,
+          });
+        }
+      } else {
+        emptyLocateCache.delete(page);
+      }
+      return { nodes };
+    }
+    emptyLocateCache.delete(page);
     const screen: EngineSnapshot = { location: read.location, root: read.tree, viewport: read.main.viewport };
     return { nodes, screen };
   };

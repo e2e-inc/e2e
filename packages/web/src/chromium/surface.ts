@@ -349,6 +349,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   private readonly pageLogs = new CdpPageLogTracker();
   private readonly networkTrace: CdpNetworkTrace;
   private readonly navigations = new Set<NavigationWatch>();
+  private readonly tabWatchers = new Set<() => void>();
   private readonly painted = new WeakMap<Session, string>();
   private readonly documentSetup: string[];
   private clockUsed = false;
@@ -1240,9 +1241,19 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     await this.video.pageOpened(tab.page.session);
   }
 
+  onTabSwitch(handler: () => void): () => void {
+    this.tabWatchers.add(handler);
+    return () => void this.tabWatchers.delete(handler);
+  }
+
+  private notifyTabSwitch(): void {
+    for (const watcher of Array.from(this.tabWatchers)) watcher();
+  }
+
   private publish(tab: ChromiumTab): void {
     tab.shownAt = ++this.shownCount;
     this.shown = tab;
+    this.notifyTabSwitch();
   }
 
   private inTurn(work: () => Promise<void>, rethrow = false): Promise<void> {

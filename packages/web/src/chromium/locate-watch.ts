@@ -10,19 +10,50 @@ export function locateWatch(arm: boolean, token: number, closedKey: string, watc
     changed: boolean;
   }
   const key = Symbol.for(watchKey);
-  const closed = Reflect.get(globalThis, Symbol.for(closedKey)) as WeakMap<Element, ShadowRoot> | undefined;
-  const roots: (Document | ShadowRoot)[] = [document];
-  for (let at = 0; at < roots.length; at += 1) {
-    for (const element of roots[at]!.querySelectorAll('*')) {
-      const shadow = element.shadowRoot ?? closed?.get(element);
-      if (shadow !== null && shadow !== undefined) roots.push(shadow);
-    }
-  }
   const current = Reflect.get(globalThis, key) as Watch | undefined;
   if (!arm) {
     if (current?.token !== token) return false;
     if (current.observer.takeRecords().length > 0) current.changed = true;
-    return !current.changed && current.roots === roots.length;
+    if (current.changed) return false;
+  }
+  const closed = Reflect.get(globalThis, Symbol.for(closedKey)) as (WeakMap<Element, ShadowRoot> & { anyCount?: number; scannedDocs?: WeakSet<Document> }) | undefined;
+  const collectRoots = (): (Document | ShadowRoot)[] => {
+    const list: (Document | ShadowRoot)[] = [document];
+    const tracked = closed !== undefined && typeof closed.anyCount === 'number' && closed.scannedDocs instanceof WeakSet;
+    if (tracked && closed.anyCount === 0 && closed.scannedDocs!.has(document)) return list;
+    let mayAcquireShadow = false;
+    const checkTemplate = (fragment: DocumentFragment): boolean => {
+      for (const el of fragment.querySelectorAll('*')) {
+        if ((el.shadowRoot ?? closed?.get(el)) != null) return true;
+        if (el.localName === 'template' && 'content' in el && checkTemplate((el as HTMLTemplateElement).content)) return true;
+      }
+      return false;
+    };
+    for (let at = 0; at < list.length; at += 1) {
+      const root = list[at]!;
+      const elements = 'getElementsByTagName' in root && typeof root.getElementsByTagName === 'function'
+        ? root.getElementsByTagName('*')
+        : root.querySelectorAll('*');
+      for (let i = 0; i < elements.length; i += 1) {
+        const element = elements[i]!;
+        const shadow = element.shadowRoot ?? closed?.get(element);
+        if (shadow !== null && shadow !== undefined) list.push(shadow);
+        if (at === 0 && !mayAcquireShadow) {
+          const tag = element.localName;
+          if (tag === 'iframe' || tag === 'frame') mayAcquireShadow = true;
+          else if (tag === 'template' && 'content' in element && checkTemplate((element as HTMLTemplateElement).content)) mayAcquireShadow = true;
+        }
+      }
+    }
+    if (tracked) {
+      if (list.length > 1 || mayAcquireShadow) closed.anyCount = Math.max(closed.anyCount!, Math.max(1, list.length - 1));
+      else if (document.readyState !== 'loading') closed.scannedDocs!.add(document);
+    }
+    return list;
+  };
+  const roots = collectRoots();
+  if (!arm) {
+    return current!.roots === roots.length;
   }
   current?.observer.disconnect();
   const watch: Watch = {

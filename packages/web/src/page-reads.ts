@@ -1,10 +1,13 @@
 import {
   Deadline,
+  EngineError,
   pollCondition,
+  raceAbort,
   rejectUnknownOptions,
   TestError,
   timeoutOption,
   toTextPattern,
+  withTimeout,
   type EngineCall,
   type EngineStepFactory,
 } from '@e2e-dev/core/engine';
@@ -43,7 +46,7 @@ export function waitForUrlStep(
   readUrl: (call: EngineCall) => Promise<string>,
   step: EngineStepFactory,
   resolveUrl: (url: string) => string,
-  watchUrl?: (call: EngineCall, seen: (url: string) => void) => () => void,
+  watchUrl?: (call: EngineCall, seen: (url: string) => void, onReset: () => void) => (() => void) | undefined,
 ): WebScreen['waitForURL'] {
   const name = 'screen.waitForURL';
   return step<[url: string | RegExp, options?: Options], void>(
@@ -56,21 +59,61 @@ export function waitForUrlStep(
         return { matches: matches(current), observed: `URL ${current}` };
       });
       if (watchUrl === undefined) return polled(call);
+      const deadline = new Deadline(call.timeoutMs);
+      let observed: string | undefined;
+      const timeoutError = (): TestError =>
+        new TestError('ASSERTION_FAILED', `${name} failed\nexpected: URL ${label}\nobserved: ${observed === undefined ? 'nothing' : `URL ${observed}`}`);
       let matched!: () => void;
-      const seen = new Promise<void>((resolve) => {
-        matched = resolve;
+      let reset!: () => void;
+      let isMatched = false;
+      let isReset = false;
+      const seen = new Promise<'matched'>((resolve) => {
+        matched = () => {
+          isMatched = true;
+          resolve('matched');
+        };
+      });
+      const resetSignal = new Promise<'reset'>((resolve) => {
+        reset = () => {
+          isReset = true;
+          resolve('reset');
+        };
       });
       const unwatch = watchUrl(call, (current) => {
+        observed = current;
         if (matches(current)) matched();
-      });
-      const stopPolling = new AbortController();
-      const polling = polled({ ...call, signal: AbortSignal.any([call.signal, stopPolling.signal]) });
+      }, reset);
+      if (unwatch === undefined) return polled(call);
+      let outcome: 'matched' | 'reset' = 'matched';
       try {
-        await Promise.race([polling, seen]);
+        const initial = await readUrl({ ...call, timeoutMs: Math.max(1, deadline.remaining()) });
+        observed ??= initial;
+        if (matches(initial) || isMatched) return;
+        if (isReset) {
+          outcome = 'reset';
+        } else {
+          if (deadline.expired()) throw timeoutError();
+          try {
+            outcome = await withTimeout(
+              raceAbort(Promise.race([seen, resetSignal]), call.signal, name),
+              deadline.remaining(),
+              timeoutError,
+            );
+          } catch (cause) {
+            if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw timeoutError();
+            throw cause;
+          }
+        }
+      } catch (cause) {
+        if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw timeoutError();
+        if (!isReset) throw cause;
+        outcome = 'reset';
       } finally {
         unwatch();
-        stopPolling.abort();
-        polling.catch(() => undefined);
+      }
+      if (outcome === 'reset') {
+        if (deadline.expired()) throw timeoutError();
+        return polled({ ...call, timeoutMs: Math.max(1, deadline.remaining()) });
       }
     },
   );

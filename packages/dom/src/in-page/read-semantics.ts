@@ -2192,10 +2192,49 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     }
   };
 
+  const hasShadowRoots = (doc: Document): boolean => {
+    const tracker = closedShadowRoots as (WeakMap<Element, ShadowRoot> & { anyCount?: number; scannedDocs?: WeakSet<Document> }) | undefined;
+    if (tracker === undefined || typeof tracker.anyCount !== 'number' || !(tracker.scannedDocs instanceof WeakSet)) return true;
+    if (tracker.anyCount > 0) return true;
+    if (tracker.scannedDocs.has(doc)) return false;
+    const scanContainer = (container: Document | DocumentFragment): boolean => {
+      const all = 'getElementsByTagName' in container && typeof container.getElementsByTagName === 'function'
+        ? container.getElementsByTagName('*')
+        : container.querySelectorAll('*');
+      for (let i = 0; i < all.length; i += 1) {
+        const el = all[i]!;
+        if (shadowRootOf(el) !== null) return true;
+        const tag = el.localName;
+        if (tag === 'iframe' || tag === 'frame') return true;
+        if (tag === 'template' && 'content' in el && scanContainer((el as HTMLTemplateElement).content)) return true;
+      }
+      return false;
+    };
+    if (scanContainer(doc)) {
+      tracker.anyCount += 1;
+      return true;
+    }
+    if (doc.readyState !== 'loading') tracker.scannedDocs.add(doc);
+    return false;
+  };
+
   const openModalDialogsIn = (root: Document | ShadowRoot, found: Element[] = []): Element[] => {
-    for (const el of Array.from(root.querySelectorAll('*'))) {
-      if (isOpenModalDialog(el)) found.push(el);
-      const shadow = shadowRootOf(el);
+    if (typeof root.querySelectorAll === 'function') {
+      try {
+        const dialogs = root.querySelectorAll('dialog:modal');
+        for (let i = 0; i < dialogs.length; i += 1) {
+          const dialog = dialogs[i]!;
+          if (isOpenModalDialog(dialog)) found.push(dialog);
+        }
+      } catch {
+      }
+    }
+    if (root.nodeType === 9 && !hasShadowRoots(root as Document)) return found;
+    const elements = 'getElementsByTagName' in root && typeof root.getElementsByTagName === 'function'
+      ? root.getElementsByTagName('*')
+      : root.querySelectorAll('*');
+    for (let i = 0; i < elements.length; i += 1) {
+      const shadow = shadowRootOf(elements[i]!);
       if (shadow !== null) openModalDialogsIn(shadow, found);
     }
     return found;

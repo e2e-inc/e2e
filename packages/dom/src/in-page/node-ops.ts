@@ -525,6 +525,32 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     return typeof root.querySelectorAll === 'function' ? root.querySelectorAll('*') : [];
   };
 
+  const hasShadowRoots = (doc: Document): boolean => {
+    const tracker = closedRoots as (WeakMap<Element, ShadowRoot> & { anyCount?: number; scannedDocs?: WeakSet<Document> }) | undefined;
+    if (tracker === undefined || typeof tracker.anyCount !== 'number' || !(tracker.scannedDocs instanceof WeakSet)) return true;
+    if (tracker.anyCount > 0) return true;
+    if (tracker.scannedDocs.has(doc)) return false;
+    const scanContainer = (container: Document | DocumentFragment): boolean => {
+      const all = 'getElementsByTagName' in container && typeof container.getElementsByTagName === 'function'
+        ? container.getElementsByTagName('*')
+        : container.querySelectorAll('*');
+      for (let i = 0; i < all.length; i += 1) {
+        const el = all[i]!;
+        if (shadowOf(el) !== null) return true;
+        const tag = el.localName;
+        if (tag === 'iframe' || tag === 'frame') return true;
+        if (tag === 'template' && 'content' in el && scanContainer((el as HTMLTemplateElement).content)) return true;
+      }
+      return false;
+    };
+    if (scanContainer(doc)) {
+      tracker.anyCount += 1;
+      return true;
+    }
+    if (doc.readyState !== 'loading') tracker.scannedDocs.add(doc);
+    return false;
+  };
+
   const openModalDialogsIn = (root: Document | ShadowRoot, found: Element[] = []): Element[] => {
     if (typeof root.querySelectorAll === 'function') {
       try {
@@ -534,6 +560,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       } catch {
       }
     }
+    if (root.nodeType === 9 && !hasShadowRoots(root as Document)) return found;
     const elements = descendantsOf(root);
     for (let i = 0; i < elements.length; i += 1) {
       const el = elements[i]!;
