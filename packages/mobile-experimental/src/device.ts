@@ -233,7 +233,7 @@ function requireNetworkState(state: unknown): 'online' | 'offline' {
 
 function requireClipboardText(text: unknown): string {
   if (typeof text === 'string') return text;
-  throw new TestError('INVALID_ARGUMENT', `context.setClipboard: text must be a string, got ${coordinateLabel(text)}`);
+  throw new TestError('INVALID_ARGUMENT', `context.setClipboard: text must be a string, got ${typeof text}`);
 }
 
 export function rawSession(surface: NativeMobileSurface): DeviceSession {
@@ -289,7 +289,7 @@ export function contextMembers(held: RevocableHandle<NativeMobileSurface>, step:
       const checked = requireNetworkState(state);
       if (android()) await held.value.command('context.setNetwork', (driver, bounded) => driver.setWifi(checked !== 'offline', bounded), call);
       else if (checked === 'offline') throw unsupported(`context.setNetwork('offline') turns off an Android device's Wi-Fi; ${IOS_OFFLINE}`);
-    }, (state: unknown) => String(state)),
+    }, (state: unknown) => (typeof state === 'string' ? state : typeof state)),
     setAirplaneMode: resource('setAirplaneMode', async (call, enabled: boolean) => {
       if (android()) await held.value.command('context.setAirplaneMode', (driver, bounded) => driver.setAirplaneMode(enabled, bounded), call);
       else if (enabled) throw unsupported(`context.setAirplaneMode(true) cuts an Android device's radios; ${IOS_OFFLINE}`);
