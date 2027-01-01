@@ -1,8 +1,10 @@
 //! How long an MP4 plays. Android's recorder takes a frame only when the screen changes, and gives the last one the length of
 //! the frame before it, so a screen that rests at the end plays for a moment, or for far too long.
 
+use std::fs::{self, File};
 use std::io::{Read, Result, Seek, SeekFrom, Write};
 use std::ops::Range;
+use std::path::Path;
 use std::time::Duration;
 
 /// The largest index an hour of video has, and far more than any test records.
@@ -29,7 +31,7 @@ impl Atom {
             1 if end - at >= 16 => (16, u64::from_be_bytes(read_array(file)?)),
             size => (8, u64::from(size)),
         };
-        Ok((size >= head && size <= end - at).then_some(Self { name, at, head, end: at + size }))
+        Ok((size >= head && size <= end - at).then(|| Self { name, at, head, end: at + size }))
     }
 
     /// The index of a file, which one that was cut off has none of.
@@ -72,28 +74,42 @@ fn movie_duration(index: &[u8]) -> Option<f64> {
 }
 
 /// Has the last frame of an MP4 stay until the video played for `played`. A file whose frames before that one take longer, or
-/// whose index is not as the recorder writes it, is left as it is.
-pub fn play_for(file: &mut (impl Read + Write + Seek), played: Duration) -> Result<()> {
+/// whose index is not as the recorder writes it, is left as it is. So is one that could not be changed: the change is made in a
+/// copy beside it, which then takes its place.
+pub fn play_for(path: &Path, played: Duration) -> Result<()> {
+    let Some((at, bytes)) = change(&mut File::open(path)?, played)? else { return Ok(()) };
+    let mut copy = path.as_os_str().to_owned();
+    copy.push(".part");
+    let replaced = fs::copy(path, &copy).and_then(|_| {
+        let mut file = File::options().write(true).open(&copy)?;
+        file.seek(SeekFrom::Start(at))?;
+        file.write_all(&bytes)?;
+        drop(file);
+        fs::rename(&copy, path)
+    });
+    replaced.inspect_err(|_| drop(fs::remove_file(&copy)))
+}
+
+/// What `play_for` writes, and where.
+fn change(file: &mut (impl Read + Seek), played: Duration) -> Result<Option<(u64, Vec<u8>)>> {
     let end = file.seek(SeekFrom::End(0))?;
-    let Some(index) = Atom::index(file, end)? else { return Ok(()) };
+    let Some(index) = Atom::index(file, end)? else { return Ok(None) };
     if index.head != 8 || index.end - index.at > MOST_INDEX {
-        return Ok(());
+        return Ok(None);
     }
-    let Some(mut changed) = with_last_frame(index.body(file)?, played) else { return Ok(()) };
+    let Some(mut changed) = with_last_frame(index.body(file)?, played) else { return Ok(None) };
     let size = changed.len() as u64 + index.head;
     let grown = index.at + size - index.end;
     if grown > 0 && index.end != end {
         // The frames behind the index have to stay where they are, and the recorder leaves a gap in front of them.
-        let Some(gap) = Atom::read(file, index.end, end)?.filter(|next| &next.name == b"free") else { return Ok(()) };
+        let Some(gap) = Atom::read(file, index.end, end)?.filter(|next| &next.name == b"free") else { return Ok(None) };
         match u32::try_from(gap.end - gap.at - grown) {
             Ok(0) => {}
             Ok(left @ 8..) => changed.extend([&left.to_be_bytes()[..], b"free"].concat()),
-            _ => return Ok(()),
+            _ => return Ok(None),
         }
     }
-    file.seek(SeekFrom::Start(index.at))?;
-    file.write_all(&[&(size as u32).to_be_bytes()[..], b"moov", &changed].concat())?;
-    file.flush()
+    Ok(Some((index.at, [&(size as u32).to_be_bytes()[..], b"moov", &changed].concat())))
 }
 
 /// The index with the time of the last frame changed in the frame's own table and in all three headers that sum it up. Longer
@@ -113,8 +129,11 @@ fn with_last_frame(mut index: Vec<u8>, played: Duration) -> Option<Vec<u8>> {
     let times = find(&index, samples.clone(), b"stts")?;
 
     // Runs of frames that last equally long: how many, and how long each does.
-    let count = number(&index, &(times.start + 4..times.start + 8))? as usize;
-    let runs = index.get(times.start + 8..times.end)?.get(..count.checked_mul(8)?)?;
+    let (head, runs) = index[times.clone()].split_first_chunk::<8>()?;
+    let count = number(head, &(4..8))?;
+    if head[0] != 0 || count.checked_mul(8) != Some(runs.len() as u64) {
+        return None;
+    }
     let runs = runs.as_chunks::<8>().0.iter().map(|run| Some((number(run, &(0..4))?, number(run, &(4..8))?))).collect::<Option<Vec<_>>>()?;
     let &(last_count, last_length) = runs.last()?;
     let starts = runs.iter().try_fold(0u64, |sum, (count, length)| sum.checked_add(count * length))?.checked_sub(last_length)?;
@@ -129,12 +148,12 @@ fn with_last_frame(mut index: Vec<u8>, played: Duration) -> Option<Vec<u8>> {
     let longest = lengths.collect::<Option<Vec<_>>>()?.into_iter().max()?;
     put(&mut index, &movie_duration, longest)?;
 
-    let end = times.start + 8 + count * 8;
+    let end = times.end;
     if last_count == 1 {
         put(&mut index, &(end - 4..end), length)?;
     } else {
         put(&mut index, &(end - 8..end - 4), last_count.checked_sub(1)?)?;
-        put(&mut index, &(times.start + 4..times.start + 8), count as u64 + 1)?;
+        put(&mut index, &(times.start + 4..times.start + 8), count + 1)?;
         let run = [1u32.to_be_bytes(), u32::try_from(length).ok()?.to_be_bytes()].concat();
         index.splice(end..end, run);
         for around in [track, media, information, samples, times] {

@@ -147,7 +147,9 @@ impl Recording {
             self.wait_for_file(call)?;
         }
         self.device.sync(call).and_then(|mut files| files.pull(&self.remote, &self.path, call))?;
-        let duration = self.set_end().and_then(|()| mp4::duration_ms(&mut File::open(&self.path)?));
+        // A video with the wrong length is better than none.
+        let _ = self.set_end();
+        let duration = File::open(&self.path).and_then(|mut file| mp4::duration_ms(&mut file));
         let duration_ms = match duration {
             Ok(Some(duration)) => duration,
             Ok(None) => return Err(DriverFailure::engine(format!("{}: the recording has no index, so it does not play", call.label()))),
@@ -160,7 +162,7 @@ impl Recording {
     /// Has the video end when the recording did. How long one went on after it lost its host is not known.
     fn set_end(&self) -> std::io::Result<()> {
         let Some(interrupted) = self.interrupted.filter(|_| !self.lost) else { return Ok(()) };
-        mp4::play_for(&mut File::options().read(true).write(true).open(&self.path)?, interrupted.duration_since(self.started))
+        mp4::play_for(&self.path, interrupted.duration_since(self.started))
     }
 
     /// Interrupts the recorder and waits until it ends, or its stream is lost.

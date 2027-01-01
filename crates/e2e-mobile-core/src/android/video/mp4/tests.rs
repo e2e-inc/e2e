@@ -31,9 +31,31 @@ const FRAMES: &[u8] = b"\0\0\0\x0cmdat\x01\x02\x03\x04";
 
 /// What a file is once its last frame was made to stay until `played`.
 fn played(file: &[u8], played: Duration) -> Vec<u8> {
-    let mut file = Cursor::new(file.to_vec());
-    play_for(&mut file, played).unwrap();
-    file.into_inner()
+    let mut file = file.to_vec();
+    if let Some((at, bytes)) = change(&mut Cursor::new(&file), played).unwrap() {
+        let at = at as usize;
+        file.resize(file.len().max(at + bytes.len()), 0);
+        file[at..at + bytes.len()].copy_from_slice(&bytes);
+    }
+    file
+}
+
+#[test]
+fn a_file_is_changed_as_a_whole_or_not_at_all() {
+    let directory = std::env::temp_dir().join(format!("e2e-mp4-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let (path, copy) = (directory.join("video.mp4"), directory.join("video.mp4.part"));
+    let (before, after) = (index(false, &[[1, 9000], [1, 900]]), index(false, &[[1, 9000], [1, 441_000]]));
+    std::fs::write(&path, &before).unwrap();
+    // Nothing can be written beside it.
+    std::fs::create_dir(&copy).unwrap();
+    play_for(&path, Duration::from_secs(5)).unwrap_err();
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    std::fs::remove_dir(&copy).unwrap();
+    play_for(&path, Duration::from_secs(5)).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), after);
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1, "the copy is gone");
+    std::fs::remove_dir_all(&directory).unwrap();
 }
 
 #[test]
@@ -45,6 +67,9 @@ fn a_recording_plays_only_with_its_index() {
     // The recorder reserves the size of its data and fills it in at the end.
     let growing = [atom(b"ftyp", b"isom"), [&900u32.to_be_bytes()[..], b"mdat", &[7; 20]].concat()].concat();
     assert_eq!(duration_ms(&mut Cursor::new(&growing)).unwrap(), None);
+    // A size of 64 bits that no file has, behind another box.
+    let endless = [atom(b"ftyp", b"isom"), [&1u32.to_be_bytes()[..], b"mdat", &[0xff; 8]].concat()].concat();
+    assert_eq!(duration_ms(&mut Cursor::new(&endless)).unwrap(), None);
 }
 
 /// The one before it lasted a moment when the screen came to rest, and long when the screen changed right before the end.
@@ -89,6 +114,8 @@ fn a_file_that_cannot_end_then_is_left_as_it_is() {
         ("its time has no room in 32 bits", whole.clone(), Duration::from_secs(50_000)),
         ("no frames", index(false, &[]), Duration::from_secs(5)),
         ("more frames than the table holds", with(at(b"stts") + 4, &[0xff; 4]), Duration::from_secs(5)),
+        ("fewer frames than the table holds", with(at(b"stts") + 4, &1u32.to_be_bytes()), Duration::from_secs(5)),
+        ("a table of a version to come", with(at(b"stts"), &[1]), Duration::from_secs(5)),
         ("no units", with(at(b"mdhd") + 12, &[0; 4]), Duration::from_secs(5)),
         ("a version to come", with(at(b"tkhd"), &[2]), Duration::from_secs(5)),
         ("a box larger than the one it is in", with(at(b"stbl") - 8, &[0xff; 4]), Duration::from_secs(5)),
