@@ -22,7 +22,6 @@ export interface ScreenRead {
   readonly complete: boolean;
   readonly layout: string;
   readonly cast: string;
-  readonly stage: Stage | undefined;
   readonly keyboardVisible: boolean;
   readonly keyboardTop: number | undefined;
   readonly gestureTop: number | undefined;
@@ -31,6 +30,7 @@ export interface ScreenRead {
 export interface Screen extends ProjectedSnapshot {
   readonly capture: Capture;
   readonly read: ScreenRead;
+  readonly stage: Stage | undefined;
   readonly keyboard: Rect | undefined;
 }
 
@@ -45,13 +45,13 @@ export function readScreen(capture: Capture, mintId: () => string): Screen {
     ...projection,
     capture,
     keyboard,
+    stage: stageOf(raw),
     read: {
       startedAt,
       durationMs,
       action,
       complete: !raw.truncated,
       ...layoutOf(projection.index),
-      stage: stageOf(raw),
       keyboardVisible: keyboardShownIn(raw) === true,
       keyboardTop: drawn?.y,
       gestureTop: raw.gestureTop,
@@ -196,7 +196,7 @@ function sameStage(before: Stage | undefined, now: Stage | undefined): boolean {
 }
 
 export function movedBetween(before: Screen, now: Screen): readonly string[] | undefined {
-  if (!before.read.complete || !now.read.complete || before.read.cast !== now.read.cast || !sameStage(before.read.stage, now.read.stage)) return undefined;
+  if (!before.read.complete || !now.read.complete || before.read.cast !== now.read.cast || !sameStage(before.stage, now.stage)) return undefined;
   const was = footprintsOf(before.index);
   const moved: string[] = [];
   for (const [key, box] of footprintsOf(now.index)) {

@@ -131,7 +131,7 @@ export class ScreenRest {
 
   private get hasNewDialog(): boolean {
     const { stageBefore: before, latestScreen } = this;
-    const now = latestScreen?.read.stage;
+    const now = latestScreen?.stage;
     if (now?.presented !== true) return false;
     if (before === undefined) return this.wasReadSinceAction;
     return !before.presented || before.controllers !== now.controllers;
@@ -191,9 +191,9 @@ export class ScreenRest {
     for (const key of moved) this.restless.keys.add(key);
   }
 
-  private noteStage({ read, viewport }: Screen): void {
+  private noteStage({ stage, viewport }: Screen): void {
     if (this.replaced === 'unknown') return;
-    const change = stageChange(this.stageBefore, read.stage, viewport);
+    const change = stageChange(this.stageBefore, stage, viewport);
     if (change !== 'nothing') this.replaced = change;
   }
 
@@ -220,7 +220,7 @@ export class ScreenRest {
     const seen = before !== undefined && (this.readsLastAction(before.read) || (this.link.seesFrames && this.followsGesture && before.read.action === this.actions));
     this.screenBeforeAction = seen ? before : undefined;
     this.followsGesture = false;
-    this.stageBefore = this.screenBeforeAction?.read.stage;
+    this.stageBefore = this.screenBeforeAction?.stage;
     this.replaced = this.stageBefore === undefined || this.stageBefore.changing ? 'unknown' : 'nothing';
     this.actions += 1;
     this.lastActionAt = Date.now();
@@ -244,7 +244,7 @@ export class ScreenRest {
   }
 
   private get isPresenting(): boolean {
-    const stage = this.latestScreen?.read.stage;
+    const stage = this.latestScreen?.stage;
     if (this.replaced !== 'screen' || stage === undefined) return false;
     return stage.changing || (stage.presented && Date.now() < (this.layoutChangedAt ?? 0) + this.timing.afterChange);
   }
@@ -255,7 +255,7 @@ export class ScreenRest {
     return this.platform === 'android' && known.read.keyboardVisible !== screen.read.keyboardVisible;
   }
 
-  pushedAway({ stage }: ScreenRead): Screen | undefined {
+  pushedAway({ stage }: Screen): Screen | undefined {
     const before = this.stageBefore;
     const pushes = stage?.changing === true && before?.windows === stage.windows && before.controllers !== stage.controllers;
     return pushes && this.link.seesFrames && Date.now() - this.lastActionAt < PUSH_MS ? this.screenBeforeAction : undefined;
@@ -465,9 +465,9 @@ export class ScreenRest {
   ): Promise<NodeBinding> {
     return this.link.timed('relocate', (async () => {
       const { rest } = this;
-      const before = this.latestScreen?.read.stage;
+      const before = this.latestScreen?.stage;
       const screen = await this.readScreen(operation, budget);
-      if (rest?.action === this.actions && rest.read === undefined) this.noteReadAtRest(rest, screen.read, before);
+      if (rest?.action === this.actions && rest.read === undefined) this.noteReadAtRest(rest, screen, before);
       const found = pick(screen.index);
       if (input && (!screen.read.complete || found === undefined || !sameInputPolicy(entry.node, found.node))) {
         throw new EngineError('NODE_STALE', `input node ${entry.id} changed before mutation; observe and authorize it again`, { retryable: true });
@@ -479,9 +479,8 @@ export class ScreenRest {
     })());
   }
 
-  private noteReadAtRest(rest: NonNullable<ScreenRest['rest']>, read: ScreenRead, before: Stage | undefined): void {
-    const { stage, startedAt } = read;
-    const changed = this.layoutChangedAt === startedAt;
+  private noteReadAtRest(rest: NonNullable<ScreenRest['rest']>, { read, stage }: Screen, before: Stage | undefined): void {
+    const changed = this.layoutChangedAt === read.startedAt;
     if (changed || this.isPresenting) this.rest = undefined;
     else rest.read = read;
     if (changed && stage?.views !== undefined && stage.windows === before?.windows) this.layoutChangedAt = rest.quietSince;
