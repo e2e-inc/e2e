@@ -35,6 +35,7 @@ interface RawSnapshotFixture {
   readonly appName: string;
   readonly viewport: { readonly width: number; readonly height: number };
   readonly scale: number;
+  readonly unit: 'pt';
   readonly orientation: 'portrait';
   readonly truncated: boolean;
   readonly keyboard: { readonly state: 'hidden' };
@@ -150,6 +151,7 @@ function buildRawSnapshot(rowCount: number, withAlert: boolean): RawSnapshotFixt
     appName: 'Benchmark',
     viewport: { width: 393, height: 852 },
     scale: 3,
+    unit: 'pt',
     orientation: 'portrait',
     truncated: false,
     keyboard: { state: 'hidden' },
