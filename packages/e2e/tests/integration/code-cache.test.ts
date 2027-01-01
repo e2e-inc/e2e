@@ -632,11 +632,15 @@ await expect(screen.getByRole('status')).toHaveText('Ordered');`);
   });
 
   const slowShop = () => {
-    const state: { onReview: 'alert' | 'unreadable' | 'slow' | 'covered' | '' } = { onReview: '' };
+    const state: { onReview: 'alert' | 'unreadable' | 'slow' | 'covered' | 'stale' | 'gone' | '' } = { onReview: '' };
     const taps: string[] = [];
     let after: typeof state.onReview = '';
+    let readSince = false;
+    const stale = () => new EngineError('NODE_STALE', 'the control changed since it was located', { retryable: true });
     const { engine } = createFakeEngine({ platform: 'ios', actions: ['tap'],
+      onLocate: () => { readSince = false; },
       observe: async () => {
+        readSince = true;
         // oxlint-disable-next-line e2e/no-test-sleep -- fakes an engine that reads the screen slowly
         if (after === 'slow') await new Promise((resolve) => { setTimeout(resolve, 600); });
         if (after !== 'unreadable') return;
@@ -646,13 +650,22 @@ await expect(screen.getByRole('status')).toHaveText('Ordered');`);
       scene: (stage) => {
         const alert: ScriptedNode = { id: 'alert', role: 'alert', text: 'Payment failed', states: { hidden: true } };
         const said: ScriptedNode = { id: 'said', role: 'status', text: 'Draft' };
-        const order: ScriptedNode = { id: 'order', role: 'button', name: 'Order', on: () => {
+        const order: ScriptedNode = { id: 'order', role: 'button', name: 'Order', testId: 'order', on: () => {
+          if (after === 'stale' && readSince) throw stale();
+          if (after === 'gone') {
+            after = '';
+            order.testId = 'loading';
+            stage.after(100, () => { alert.states = { hidden: false }; });
+            stage.after(500, () => { order.testId = 'order'; });
+            throw stale();
+          }
           taps.push('Order');
+          order.text = 'Ordered';
           said.text = 'Ordered';
         } };
         return [{ id: 'review', role: 'button', name: 'Review', on: () => {
           taps.push('Review');
-          after = state.onReview;
+          after = taps.length > 1 ? '' : state.onReview;
           if (after === 'alert') stage.after(150, () => { alert.states = { hidden: false }; });
           if (after !== 'covered') return;
           alert.states = { hidden: false };
@@ -680,6 +693,9 @@ await expect(screen.getByRole('status')).toHaveText('Ordered');`);
   it('names the alert when it hides the control the next action needs', async () => {
     const { state, taps, target } = slowShop();
     await record({ [ORDER]: script }, { target });
+    withBody(`await screen.getByRole('button', 'Review').tap();
+await screen.getByRole('button', 'Order').tap({ timeout: 500 });
+await expect(screen.getByRole('status')).toHaveText('Ordered');`);
     taps.length = 0;
     state.onReview = 'covered';
 
@@ -712,6 +728,60 @@ await expect(screen.getByRole('status')).toHaveText('Ordered');`);
 
     expect(failureOf(outcome)).toContain('timed out before');
     expect(taps).toEqual(['Review']);
+  });
+
+  it('does not send an action whose timeout passed behind another action', async () => {
+    const { state, taps, target } = slowShop();
+    await record({ [ORDER]: script }, { target });
+    withBody(`await screen.getByRole('button', 'Review').tap();
+await Promise.all([screen.getByRole('button', 'Review').tap(), screen.getByRole('button', 'Order').tap({ timeout: 300 })]);
+await expect(screen.getByRole('status')).toHaveText('Ordered');`);
+    taps.length = 0;
+    state.onReview = 'slow';
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toContain('timed out before');
+    expect(taps).not.toContain('Order');
+  });
+
+  it('sends an action on an engine where reading the screen makes the located control stale', async () => {
+    const { state, taps, target } = slowShop();
+    await record({ [ORDER]: script }, { target });
+    taps.length = 0;
+    state.onReview = 'stale';
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toBeUndefined();
+    expect(taps).toEqual(['Review', 'Order']);
+  });
+
+  it('looks again when a stale control has to come back first', async () => {
+    const { state, taps, target } = slowShop();
+    await record({ [ORDER]: script }, { target });
+    taps.length = 0;
+    state.onReview = 'gone';
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toContain('"Payment failed"');
+    expect(taps).toEqual(['Review']);
+  });
+
+  it('sends an action while a check keeps reading the same control', async () => {
+    const { state, taps, target } = slowShop();
+    await record({ [ORDER]: script }, { target });
+    withBody(`await screen.getByRole('button', 'Review').tap();
+await Promise.all([expect(screen.getByTestId('order')).toHaveText('Ordered'), screen.getByTestId('order').tap({ timeout: 2500 })]);
+await expect(screen.getByRole('status')).toHaveText('Ordered');`);
+    taps.length = 0;
+    state.onReview = 'slow';
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toBeUndefined();
+    expect(taps).toEqual(['Review', 'Order']);
   });
 
   it('records nothing when the screen was too long to list an alert', async () => {

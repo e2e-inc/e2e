@@ -40,7 +40,7 @@ interface CodeCall {
   readonly looks: boolean;
   turn?: Promise<() => void>;
   reserved: boolean;
-  located: boolean;
+  looked: boolean;
   sent: boolean;
   ended: boolean;
   dispatched?: Dispatch;
@@ -271,7 +271,7 @@ export class CodeFence {
     if (around?.ended === false && (around.turn !== undefined || this.committing.getStore() === true)) return body();
     const name = this.runtime.redact(label === '' ? api : `${api} ${label}`);
     const looks = options.verifies === true || this.reading.getStore() === true;
-    const call: CodeCall = { api, name, looks, commits: new OperationQueue(), reserved: false, located: false, sent: false, ended: false };
+    const call: CodeCall = { api, name, looks, commits: new OperationQueue(), reserved: false, looked: false, sent: false, ended: false };
     const running = this.calls.run(call, async () => {
       try {
         const value = await body();
@@ -306,23 +306,20 @@ export class CodeFence {
     block.outcome.looks += 1;
     const startedMs = Date.now();
     const seen = await body();
-    const call = this.calls.getStore();
-    const reads = this.reading.getStore() === true || call?.looks === true;
-    if (reads || (call?.located === true && !call.sent)) await block.alerts?.whileWaiting(block.signal, timeoutMs - (Date.now() - startedMs));
-    if (call === undefined || reads) return seen;
-    call.located = true;
-    if (!call.sent) block.alerts?.refuse();
+    if (this.reading.getStore() === true || this.calls.getStore()?.looks === true) await block.alerts?.whileWaiting(block.signal, timeoutMs - (Date.now() - startedMs));
     return seen;
   }
 
-  private async inTurn<T>(dispatch: Dispatch, body: (block: CodeBlock, name: string) => Promise<T>, nested: () => Promise<T>): Promise<T> {
+  private async inTurn<T>(dispatch: Dispatch, body: (block: CodeBlock, call: CodeCall, queuedMs: number) => Promise<T>, nested: () => Promise<T>): Promise<T> {
     const block = this.active;
     if (this.committing.getStore() === true) return nested();
     const call = this.calls.getStore();
     if (call === undefined) throw new AgentError('POLICY_DENIED', `${dispatch.action} was refused: step code acts only through the members of screen, app, context, and tools`);
+    const askedMs = Date.now();
     call.turn ??= this.turns.take();
     await call.turn;
     return call.commits.run(async () => {
+      const queuedMs = Date.now() - askedMs;
       if (call.ended || block.closed) throw new TestError('CANCELLED', `${call.name} ended before it acted`);
       this.requireAccess(block, call.name);
       if (block.unawaited.size > 0) throw new TestError('INVALID_ARGUMENT', `${call.name} was not sent: a read before it was not awaited; await every call so they run in order`);
@@ -332,7 +329,7 @@ export class CodeFence {
       }
       requireSendable(block);
       try {
-        const value = await this.committing.run(true, () => body(block, call.name));
+        const value = await this.committing.run(true, () => body(block, call, queuedMs));
         block.outcome = { looks: 0, checks: 0 };
         call.dispatched = dispatch;
         call.sent = true;
@@ -344,12 +341,17 @@ export class CodeFence {
     });
   }
 
-  private async lookedFirst(block: CodeBlock, name: string, operation: EngineCall): Promise<EngineCall> {
-    if (block.alerts === undefined || this.calls.getStore()?.sent === true) return operation;
-    const deadline = new Deadline(operation.timeoutMs);
-    const late = (): TestError => new TestError('ACTION_FAILED', `operation timed out before ${name} was sent: looking for alerts took the time it had left`);
+  private async lookedFirst(block: CodeBlock, call: CodeCall, operation: EngineCall, queuedMs: number): Promise<EngineCall> {
+    if (block.alerts === undefined || call.sent) return operation;
+    const late = (): TestError => new TestError('ACTION_FAILED', `operation timed out before ${call.name} was sent: waiting for its turn and looking for alerts took the time it had left`);
+    const deadline = new Deadline(operation.timeoutMs - queuedMs);
+    if (deadline.expired()) throw late();
+    if (call.looked) {
+      call.looked = false;
+      return { ...operation, timeoutMs: deadline.remaining() };
+    }
     const stop = new AbortController();
-    const timer = setTimeout(() => stop.abort(), operation.timeoutMs);
+    const timer = setTimeout(() => stop.abort(), deadline.remaining());
     try {
       await block.alerts.look(AbortSignal.any([block.signal, operation.signal, stop.signal]));
     } catch (cause) {
@@ -360,19 +362,20 @@ export class CodeFence {
     }
     requireSendable(block);
     if (deadline.expired()) throw late();
+    call.looked = true;
     return { ...operation, timeoutMs: deadline.remaining() };
   }
 
   private move<T>(dispatch: Dispatch, operation: EngineCall, body: (operation: EngineCall) => Promise<T>): Promise<T> {
-    return this.inTurn(dispatch, async (block, name) => {
-      this.requireOpenGate(name);
-      const left = await this.lookedFirst(block, name, operation);
+    return this.inTurn(dispatch, async (block, call, queuedMs) => {
+      this.requireOpenGate(call.name);
+      const left = await this.lookedFirst(block, call, operation, queuedMs);
       try {
         const value = await body(left);
         block.moves += 1;
         return value;
       } catch (cause) {
-        if (mayHaveCommitted(cause) || (dispatch.action === 'scroll' && !isUnsent(cause, true))) this.scrolledBlindly(block, name);
+        if (mayHaveCommitted(cause) || (dispatch.action === 'scroll' && !isUnsent(cause, true))) this.scrolledBlindly(block, call.name);
         throw cause;
       }
     }, () => body(operation));
@@ -387,13 +390,13 @@ export class CodeFence {
   }
 
   private commit<T>(port: ReplayPort, dispatch: Dispatch, operation: EngineCall, body: (operation: EngineCall) => Promise<T>, { unsentOnTimeout = false, prepare }: CommitOptions = {}): Promise<T> {
-    return this.inTurn(dispatch, async (block, name) => {
+    return this.inTurn(dispatch, async (block, call, queuedMs) => {
       if (prepare !== undefined) {
         await prepare();
         requireSendable(block);
       }
-      const left = await this.lookedFirst(block, name, operation);
-      if (!this.machine.send(['arm', port])) this.requireOpenGate(name, true);
+      const left = await this.lookedFirst(block, call, operation, port === 'tools' ? 0 : queuedMs);
+      if (!this.machine.send(['arm', port])) this.requireOpenGate(call.name, true);
       this.machine.send(['dispatch', port]);
       block.sent += 1;
       try {
@@ -405,7 +408,7 @@ export class CodeFence {
           block.sent -= 1;
           this.machine.send(['reject']);
         } else if (this.machine.send(['result', false])) {
-          block.uncertain = name;
+          block.uncertain = call.name;
         }
         throw cause;
       }
@@ -480,7 +483,11 @@ export class CodeFence {
     const overrides: Partial<TargetSession> = {
       observe: (operation, options) => this.look(operation, () => session.observe(operation, options)),
       locateNodes: (expression, operation) => this.look(operation, async () => {
+        const call = this.calls.getStore();
+        const looked = call?.looked === true;
+        if (call !== undefined) call.looked = false;
         const nodes = await session.locateNodes(expression, operation);
+        if (call !== undefined) call.looked = looked && nodes.length > 0;
         for (const node of nodes) this.located.set(nodeKey(node.ref, operation), { ref: node.ref, ...(node.role === undefined ? {} : { role: node.role }), ...(node.inputPurpose === undefined ? {} : { inputPurpose: node.inputPurpose }), states: { ...node.states } });
         return nodes;
       }),

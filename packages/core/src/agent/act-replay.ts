@@ -205,7 +205,12 @@ export class ActReplay {
         ran = count;
         if (block.pending.size === 0 && machine.send(['nextStatement'])) settled = { statements: count, actions: block.performed.length, moves: block.moves };
       };
-      await code(scope, passed);
+      try {
+        await code(scope, passed);
+      } catch (cause) {
+        await watch.look(block.signal).catch(() => undefined);
+        throw cause;
+      }
       passed(statements.length);
       await watch.look(block.signal);
     }, 'act', timeouts, this.replayMs, watch);
