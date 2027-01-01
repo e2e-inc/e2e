@@ -73,7 +73,8 @@ export async function dragToEdge(device: EdgeDevice, before: string | undefined)
     const probeStall = stalled >= STALLED_PASSES;
     if (
       probeStall
-      || (after === last ? !moreAhead || doubted : atEdge === true || (!moreAhead && bounces(last, after, device.dragLength * MOST_BOUNCE)))
+      || doubted
+      || (after === last ? !moreAhead : atEdge === true || (!moreAhead && bounces(last, after, device.dragLength * MOST_BOUNCE)))
     ) {
       const waitMs = Math.min(REST_CAP_MS, device.remainingMs() - readMs);
       if (frames !== undefined && waitMs > 0 && (await frames.cameToRest(waitMs))) after = await device.read();
@@ -81,7 +82,12 @@ export async function dragToEdge(device: EdgeDevice, before: string | undefined)
     }
     if (probeStall) {
       stalled = 0;
-      if (still && after !== undefined && rested !== undefined && after === rested) return;
+      if (still && after !== undefined && rested !== undefined && after === rested) {
+        doubted = true;
+        rested = undefined;
+        last = after;
+        continue;
+      }
       rested = still ? after : undefined;
     }
     if (still && after !== last && device.showsEdge() !== false) {

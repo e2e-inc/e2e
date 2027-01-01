@@ -372,8 +372,41 @@ describe('scrollTo on the device surface', () => {
     });
     h.fake.respond('snapshot', () => list(stretch, true));
     await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(5_000));
-    expect(h.fake.of('settle')).toHaveLength(2);
-    expect(swipes).toBe(15);
+    expect(h.fake.of('settle')).toHaveLength(3);
+    expect(swipes).toBe(16);
+  });
+
+  it('keeps scrolling an identical-row list when two spaced probes happen to align on the same row phase', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    let offset = 0;
+    const end = 7_200;
+    const rowH = 360;
+    const makePage = (): ScreenFixture => {
+      const phase = offset % rowH;
+      return {
+        ...SETTINGS_SNAPSHOT,
+        nodes: [
+          { depth: 1, role: 'ScrollView', label: 'Scroller', scrollable: true, hiddenBelow: offset < end, rect: { x: 0, y: 0, width: 390, height: 800 } },
+          ...[0, 1, 2].map((i) => ({
+            depth: 2,
+            role: 'StaticText',
+            label: 'Card',
+            rect: { x: 0, y: i * rowH - phase, width: 390, height: rowH },
+          })),
+        ],
+      };
+    };
+    h.fake.respond('snapshot', makePage);
+    h.fake.respond('swipe', async () => {
+      await sleep(32);
+      offset = Math.min(end, offset + 400);
+      return null;
+    });
+    h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    const { root } = await h.handle.observe!({}, operation());
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(10_000));
+    expect(offset).toBe(end);
   });
 
   it('does not stall or settle mid-scroll on a long Android list with static chrome and shared row identifiers', async () => {
