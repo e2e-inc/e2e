@@ -89,16 +89,15 @@ export interface MobileContextMembers {
   /** Rotates the device. */
   setOrientation(orientation: DeviceOrientation): Promise<void>;
   /**
-   * Puts a foldable simulator or emulator in a hinge pose. On the iPhone Duo
-   * it resolves once the simulator reports the angle of
-   * that pose, typically 10 to 16 seconds later; `closed` lights the outer
-   * display, `half-open` (a 130° book) and `open` light the inner one. On a
-   * foldable Android emulator it sets the emulator console posture and
-   * resolves once the guest commits the matching device state, within a few
-   * seconds; `half-open` is the profile's own angle there (90° on the Pixel
-   * folds), and a fold to the cover display dismisses the lock screen it
-   * raises. Either way the app window changes size, so the next observation
-   * reads a new screen. Any device without a hinge is `UNSUPPORTED_CAPABILITY`.
+   * Puts a foldable Android emulator in a hinge pose. It sets the emulator
+   * console posture and resolves once the guest commits the matching device
+   * state, within a few seconds; `closed` lights the outer (cover) display,
+   * while `half-open` (using the profile's own angle, 90° on Pixel folds) and
+   * `open` light the inner display. A fold to the cover display dismisses the
+   * lock screen it raises, and the app window changes size so the next
+   * observation reads a new screen. Any other device, including an iOS
+   * simulator, a physical foldable, or an emulator on another machine, is
+   * `UNSUPPORTED_CAPABILITY`.
    */
   fold(pose: FoldPose): Promise<void>;
   /**
@@ -134,8 +133,8 @@ export interface MobileContextMembers {
    * Presses one TV remote button: the D-pad's `'up'`, `'down'`, `'left'`,
    * `'right'`, and `'select'`, `'back'`, `'menu'`, `'home'`, and the media
    * keys such as `'play-pause'`. Android TV takes every button and an Apple
-   * TV the D-pad, `back`, `menu`, and `home`, where `back` and `menu` are the
-   * same Siri Remote button; any other button or device is
+   * TV the D-pad, `back`, `menu`, `home`, and `play-pause`, where `back` and
+   * `menu` are the same Siri Remote button; any other button or device is
    * `UNSUPPORTED_CAPABILITY`. A name outside the list is `INVALID_ARGUMENT`.
    */
   pressRemote(key: RemoteKey): Promise<void>;
