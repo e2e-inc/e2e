@@ -11,7 +11,12 @@ import { commandFailure, type CommandExecOptions, type StateCommandRunner } from
 
 const EMPTY_PLIST = /<dict\s*\/>\s*<\/plist>/;
 
-function resolveSafeIosPrefsDir(containerDir: string): { readonly prefsDir: string; readonly exists: boolean } | undefined {
+interface SafeIosPrefsDir {
+  readonly prefsDir: string;
+  readonly exists: boolean;
+}
+
+function resolveSafeIosPrefsDir(containerDir: string): SafeIosPrefsDir | undefined {
   let canonicalRoot: string;
   try {
     canonicalRoot = realpathSync.native(containerDir);
@@ -60,10 +65,8 @@ function isSafeIosPlistFile(plistPath: string): boolean {
   }
 }
 
-function listContainerPlists(containerDir: string, primaryPlistName: string): Set<string> {
+function listContainerPlists(resolved: SafeIosPrefsDir, primaryPlistName: string): Set<string> {
   const names = new Set<string>();
-  const resolved = resolveSafeIosPrefsDir(containerDir);
-  if (resolved === undefined) return names;
   const primaryPath = path.join(resolved.prefsDir, primaryPlistName);
   if (isSafeIosPlistFile(primaryPath)) names.add(primaryPlistName);
   if (!resolved.exists) return names;
@@ -105,7 +108,7 @@ export async function exportIosContainerPreferences(
   const exported = new Map<string, Buffer>();
   const resolved = resolveSafeIosPrefsDir(containerDir);
   if (resolved === undefined) return exported;
-  const names = listContainerPlists(containerDir, primaryPlistName);
+  const names = listContainerPlists(resolved, primaryPlistName);
   let remaining = limits?.maxUncompressedBytes ?? MAX_STATE_UNCOMPRESSED_BYTES;
   let exportedBytes = 0;
   for (const name of names) {
@@ -206,7 +209,7 @@ export async function clearIosContainerPreferences(
 ): Promise<void> {
   const resolved = resolveSafeIosPrefsDir(containerDir);
   if (resolved === undefined) return;
-  for (const staleName of listContainerPlists(containerDir, primaryPlistName)) {
+  for (const staleName of listContainerPlists(resolved, primaryPlistName)) {
     const plistPath = path.join(resolved.prefsDir, staleName);
     if (!isSafeIosPlistFile(plistPath)) {
       throw invalidState(`iOS preference target "${staleName}" is not a regular file`);
