@@ -221,11 +221,11 @@ void test('runs everything but the Rust and native jobs for the runner', () => {
   });
 });
 
-void test('runs every package except the standalone recorder for core', () => {
+void test('runs every package except standalone packages for core', () => {
   const packages = WORKSPACE
     .filter(({ dir }) => /^packages\/[^/]+$/u.test(dir))
     .map(({ name }) => name)
-    .filter(name => !OWN_LEGS.includes(name) && name !== '@e2e-dev/otel');
+    .filter(name => !OWN_LEGS.includes(name) && name !== '@e2e-dev/otel' && name !== '@e2e-dev/eslint-plugin');
   assert.deepEqual(jobs(plan('packages/core/src/engine.ts')), {
     suites: SUITES,
     packages: packages.toSorted(),
