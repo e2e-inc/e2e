@@ -1,8 +1,7 @@
 import type { LogLocation } from '@e2e-dev/core/engine';
-import { Connection, consoleText, locationOf } from '@e2e-dev/dom/cdp';
+import { Connection, consoleText, locationOf, releaseArguments } from '@e2e-dev/dom/cdp';
 import { answerWithin } from './budget.ts';
 import { webSocketTransport } from './cdp/websocket.ts';
-import { releaseArguments } from './console-text.ts';
 import { callForPlainData, checkJsonArgument, describeException, functionSource } from './evaluate.ts';
 import type { ElectronMainModule } from './fixtures.ts';
 
@@ -45,7 +44,7 @@ export class MainProcess {
     checkJsonArgument(arg, 'app.evaluate');
     const source = functionSource(fn, 'app.evaluate');
     const objectId = await this.electronModule();
-    return (await callForPlainData(this.connection.root, { objectId, source, leading: [{ objectId }], arg })) as R;
+    return (await callForPlainData(this.connection.root, { api: 'app.evaluate', objectId, source, leading: [{ objectId }], arg })) as R;
   }
 
   async bind(name: string, handler: (payload: string) => void): Promise<void> {

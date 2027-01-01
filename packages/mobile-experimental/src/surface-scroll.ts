@@ -85,7 +85,8 @@ export class SurfaceScroll {
     const container = scrollBoxAt(screen.index, { x: bounds.width / 2, y: bounds.height / 2 }, action.direction);
     const region = scrollRegion(container ?? bounds, screen.viewport, screen.read, 'the screen');
     const drags = swipeDrags(region, action.direction, action.distance);
-    return container === undefined ? drags : drags.flatMap((drag) => startClear(drag, region, container.entry, screen.index));
+    if (container === undefined) return drags;
+    return drags.flatMap((drag) => (drag.dy === 0 ? [drag] : startClear(drag, region, container.entry, screen.index)));
   }
 
   async swipeNode(target: NodeBinding, action: SwipeAction, input: InputBudget, signal: AbortSignal): Promise<void> {
@@ -223,13 +224,11 @@ export class SurfaceScroll {
     const { durationMs, gapMs } = seesFrames ? EDGE_DRAG[platform] : SLOW_EDGE_DRAG;
     const swipe = { from: { x, y }, to: { x: x + dx, y: y + dy }, durationMs };
     let shown = first;
-    const frames = {
-      cameToRest: (limitMs: number) => rest.cameToRestAtEdge(limitMs, input),
-      showsEdge: () => showsEdge(shown.index, region, edge),
-    };
+    const frames = { cameToRest: (limitMs: number) => rest.cameToRestAtEdge(limitMs, input) };
     await dragToEdge({
       holdMs: durationMs + gapMs,
       dragLength: Math.max(Math.abs(dx), Math.abs(dy)),
+      along: dy === 0 ? 'x' : 'y',
       springs: platform === 'ios',
       drag: async (count) => {
         for (let sent = 0; sent < count; sent += 1) {
@@ -242,6 +241,7 @@ export class SurfaceScroll {
         shown = await this.host.readScreen(operation, input);
         return signature(shown);
       },
+      showsEdge: () => showsEdge(shown.index, region, edge),
       ...(seesFrames ? { frames } : {}),
       remainingMs: () => input.remainingMs(),
       wait: (ms) => sleep(ms, signal),

@@ -970,6 +970,39 @@ test('reads both servers', async ({ services }) => {
     expect(failures).toEqual([]);
   });
 
+  it('releases the port between runs when a launcher starts the server', async () => {
+    const port = await freePort();
+    const url = `http://127.0.0.1:${port}`;
+    const project = createProject({
+      'e2e.config.ts': `import { server } from 'e2e';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
+export default {
+  targets: [{ name: 'fake', engine: createFakeEngine().engine }],
+  services: { app: server({ executable: process.execPath, args: ['launcher.cjs'], port: ${port}, shutdownTimeout: process.platform === 'win32' ? 1 : 10_000 }) },
+};`,
+      'launcher.cjs': `const { exec } = require('node:child_process');
+exec('node "' + require.resolve('./worker.cjs') + '"', { cwd: require('node:os').tmpdir() });`,
+      'worker.cjs': `const server = require('node:http').createServer((request, response) => {
+  response.end('ready');
+  if (request.url === '/shutdown' && request.method === 'POST') server.close();
+}).listen(${port}, '127.0.0.1');`,
+      'tests/a.e2e.ts': `import { expect, test } from 'e2e';
+test('serves the app', async () => {
+  expect(await (await fetch('${url}')).text()).toBe('ready');
+});`,
+    });
+    projects.push(project);
+
+    try {
+      const first = await runExistingWithConfigFile(project, {});
+      expect(first.results.map(({ status }) => status), JSON.stringify(runErrors(first))).toEqual(['passed']);
+      const second = await runExistingWithConfigFile(project, {});
+      expect(second.results.map(({ status }) => status), JSON.stringify(runErrors(second))).toEqual(['passed']);
+    } finally {
+      await fetch(`${url}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(1_000) }).catch(() => undefined);
+    }
+  });
+
   it('calls an env function when reuseExisting uses a process that is already running', async () => {
     const port = await freePort();
     const listening = createServer((_request, response) => response.end('ready')).listen(port, '127.0.0.1');

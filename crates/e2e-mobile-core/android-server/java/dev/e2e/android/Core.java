@@ -67,12 +67,24 @@ final class Core {
       try (LocalSocket socket = server.accept()) {
         // Any app can reach an abstract socket. The driver comes through adbd, which runs as the shell or as root.
         int uid = socket.getPeerCredentials().getUid();
-        if (uid != Process.SHELL_UID && uid != Process.ROOT_UID) continue;
+        if (uid != Process.SHELL_UID && uid != Process.ROOT_UID && !isSimulated()) continue;
         connected = true;
         server.close();
         converse(new DataInputStream(new BufferedInputStream(socket.getInputStream(), 1 << 16)), socket.getOutputStream());
         return;
       }
+    }
+  }
+
+  /**
+   * apksim runs the app as a process of the user at the keyboard, and so is the driver: there is no shell user, and the
+   * socket is a file in a directory of that user's own.
+   */
+  private static boolean isSimulated() {
+    try {
+      return "1".equals(Device.property("ro.droidsim"));
+    } catch (ReflectiveOperationException unknown) {
+      return false;
     }
   }
 
@@ -131,7 +143,7 @@ final class Core {
         input.touch(in.readFloat(), in.readFloat(), in.readInt(), in.readInt(), in.readInt());
         return null;
       case DRAG:
-        input.drag(in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat(), in.readInt(), in.readInt(), in.readInt(), in.readBoolean());
+        input.drag(in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat(), in.readInt(), in.readInt(), in.readInt(), in.readBoolean(), in.readFloat());
         return null;
       case HOVER:
         input.hover(in.readFloat(), in.readFloat());
@@ -143,7 +155,7 @@ final class Core {
         input.type(in.readInt(), text(in));
         return null;
       case FOCUS:
-        input.focus(in.readFloat(), in.readFloat(), in.readInt(), in.readBoolean(), text(in));
+        input.focus(in.readFloat(), in.readFloat(), in.readInt(), in.readBoolean(), in.readInt(), in.readFloat(), in.readFloat(), text(in));
         return null;
       case BIND:
         input.bind(in.readInt(), in.readFloat(), in.readFloat(), in.readBoolean());

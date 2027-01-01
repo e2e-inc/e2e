@@ -255,9 +255,10 @@ export default {
   such as `--lang=en-US`.
 - Nothing launches the app on its own: a test calls [`app.open()`](#open)
   first. The engine waits for a window to load. Any window counts, so a
-  splash screen may close first. `screen` then reads the window that
-  loaded, and stays on it for the whole test. Set up `userDataDir` and
-  `onDialog` before the launch.
+  splash screen may close first. A `WebContentsView` of a window does not
+  count while the window's own page is still loading, for up to 5 seconds.
+  `screen` then reads the window that loaded, and stays on it for the whole
+  test. Set up `userDataDir` and `onDialog` before the launch.
 - Every test starts on an empty user-data directory of its own and ends with
   the app quit. [`app.open({ restart: true })`](#open) relaunches on the
   same data, and `context.storage.clear()` empties it and leaves the app
@@ -384,7 +385,12 @@ Every async member is a recorded step named `app.<method>`. The
 Launches the app when it isn't running, with arguments and variables of the
 test's own added to the target's. The engine waits for a window to load.
 A running app is left as it is; `restart: true` quits it and launches it
-fresh on the same user-data directory.
+fresh on the same user-data directory. An app that is quitting counts as
+closed: if the main process opened its inspector, `app.open()` waits for
+the app to exit and launches it again. When the
+app calls `event.preventDefault()` on a quit, for example to clean up first,
+`app.open()` waits until 3 seconds after that call for the app to quit, and
+then leaves the app running if it has not quit.
 
 ```ts
 open(options?: ElectronAppOpenOptions): Promise<void>;
@@ -488,13 +494,18 @@ await app.evaluate(({ dialog }, filePath) => {
   changed on the way, as in the web engine's `evaluate`.
 - A promise is awaited. The result comes back as plain data: a function or a
   symbol is left out, as is a reference back to an object that holds it and
-  anything nested more than 32 levels deep. A `bigint` comes back as a string
-  and a `Date` as its JSON string.
+  anything nested more than 32 levels deep. A `bigint` comes back as a string.
+  A value with a `toJSON()` method, such as a `Date`, a `URL`, or a `DOMRect`,
+  comes back as what `toJSON()` returns. A `Map`, a `Set`, an `Error`, or
+  another class instance that would come back with no fields, such as a DOM
+  element or a `NodeList`, is refused: copy the fields you need into a plain
+  object, or return nothing. Any other class instance comes back as its own
+  enumerable fields, leaving out the values among them that would be refused.
 
 | Throws | When |
 | --- | --- |
 | `POLICY_DENIED` | `arg` is or holds a secret. |
-| `INVALID_ARGUMENT` | `arg` is not JSON, `fn` is not a function, or `fn` cannot be sent as source text. Pass an arrow function or a function expression. |
+| `INVALID_ARGUMENT` | `arg` is not JSON, the result holds a `Map`, `Set`, `Error`, or class instance with no fields and no `toJSON()`, `fn` is not a function, or `fn` cannot be sent as source text. Pass an arrow function or a function expression. |
 | `EVALUATE_FAILED` | `fn` threw. The error carries its message. |
 | `UNSUPPORTED_CAPABILITY` | The main process opened no inspector, as a packaged app built with the `EnableNodeCliInspectArguments` fuse off does. |
 | `APP_NOT_OPEN` | The app is not running, or quit while `fn` ran. |
@@ -792,10 +803,12 @@ await screen.mouse.up();
   slow to confirm visibility, the engine keeps the window drawing for
   that gesture too. Chromium's frame rate limit stays in effect.
 - `button` is `'left'`, `'right'`, or `'middle'`. Default: `'left'`.
+- Pressing `Escape` during an HTML drag cancels the drag, as it does for a
+  user: the page gets `dragend` and no `keydown`, and `up` drops nothing.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | `move` or `wheel` is given anything but two finite numbers, or `button` is not one of the three names. |
+| `INVALID_ARGUMENT` | `move` or `wheel` is given anything but two finite numbers, `button` is not one of the three names, or `down` or `up` gets an option other than `button`, such as Playwright's `clickCount`. |
 
 #### `waitForURL`
 
@@ -899,8 +912,11 @@ await settings.reload();
   not load, for example when the server drops the connection. A `beforeunload`
   guard that cancels the unload is not bypassed, and `reload()` times out
   with `ACTION_FAILED`.
-- `close()` closes the window past any `beforeunload` guard, the app's last
-  window too. Closing a window that already closed does nothing.
+- `close()` closes the window as its close button does, past any
+  `beforeunload` guard, the app's last window too. The window's `close`
+  event runs first: if the app's handler calls `event.preventDefault()`,
+  for example to hide the window, `close()` returns and the window stays
+  open. Closing a window that already closed does nothing.
 - When the active window closes, the window that opened it is active again,
   else the one active before it that is still open, else the newest.
 - `click()`, `dblclick()`, `tapAt()`, locator `press()`, and
@@ -926,7 +942,7 @@ await settings.reload();
 | --- | --- |
 | `ACTION_FAILED` | `activate`, `evaluate`, or `reload` on a window that has closed, or a `reload` whose page does not load. |
 | `POLICY_DENIED` | `evaluate` with an `arg` that is or holds a secret. |
-| `INVALID_ARGUMENT` | `evaluate` with an `arg` that is not JSON, or an `fn` that is not a function or cannot be sent as source text. |
+| `INVALID_ARGUMENT` | `evaluate` with an `arg` that is not JSON, a result that holds a `Map`, `Set`, `Error`, or class instance with no fields and no `toJSON()`, or an `fn` that is not a function or cannot be sent as source text. |
 | `EVALUATE_FAILED` | The function `evaluate` ran threw. |
 
 </Fold>
@@ -948,6 +964,8 @@ These hold on an Electron target and differ from a web target.
 | Crashed renderers | A crashed window fails reads and input with `APP_NOT_OPEN` until you reload it with `screen.reload()` or restart the app. A crash also adds an error to `app.errors` and that window's `screen.errors`. See [Console logs and errors](#console-logs-and-errors). |
 | Video | The recording follows the active window, through `app.open({ restart: true })` too, and is saved as one `.webm`. When it moves to a window more than a quarter wider or taller than the video, it goes on in a new `.webm` large enough for both windows, so a splash window does not shrink the main window. Encoding needs ffmpeg with VP9: the one `E2E_FFMPEG_PATH` names, else the one the engine downloaded before and keeps in the e2e cache, else the one on your `PATH`, else one the engine downloads on the first recording. A download that fails, or takes longer than 5 minutes, fails the recording with `ELECTRON_INSTALL_FAILED`, and the next recording tries again. On a platform with no build to download, recording fails with `UNSUPPORTED_CAPABILITY` until you set `E2E_FFMPEG_PATH`. |
 | Headless mode | Electron always opens windows unless your app hides them, and `--headed` has no effect. On Linux CI, run under `xvfb-run`. |
+| Hidden windows | The engine keeps every window drawing, so screenshots and video still work after your app hides a window. Because of that, a hidden window's page still reports `document.visibilityState` as `'visible'` and gets no `visibilitychange` event. To test what happens when a window is hidden, check the window from the main process instead, for example the window's `isVisible()` in [`app.evaluate()`](#evaluate). In a build with the `EnableNodeCliInspectArguments` fuse off, the engine can't keep windows drawing, so on Windows and Linux a screenshot or video of a hidden window fails unless your app sets `backgroundThrottling: false` for that window. |
+| Very long pages | A `fullPage` screenshot larger than 16,384 image pixels on a side is refused, since Chromium repeats the top of the page past that size. Capture a `clip` instead. |
 
 ### Not supported yet
 

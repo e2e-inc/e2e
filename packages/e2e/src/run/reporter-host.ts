@@ -18,6 +18,7 @@ interface HostOptions {
   readonly quiet: boolean;
   readonly redact: (text: string) => string;
   readonly onEvent: RunEventSink | undefined;
+  readonly onReportFile?: ((file: string) => void) | undefined;
   readonly timeoutMs: number;
   readonly force: AbortSignal;
 }
@@ -97,7 +98,7 @@ function plainView(showsRun: () => boolean, { processOutput, quiet, redact }: Ho
 
 const FORCED_GRACE_MS = 5_000;
 
-export async function finishReporters(reporters: readonly Reporter[], finished: FinishedRun, { timeoutMs, force, processOutput, outputBusy = false }: Pick<HostOptions, 'timeoutMs' | 'force' | 'processOutput'> & { readonly outputBusy?: boolean }): Promise<void> {
+export async function finishReporters(reporters: readonly Reporter[], finished: FinishedRun, { timeoutMs, force, processOutput, onReportFile, outputBusy = false }: Pick<HostOptions, 'timeoutMs' | 'force' | 'processOutput' | 'onReportFile'> & { readonly outputBusy?: boolean }): Promise<void> {
   const say = (reporter: Reporter, detail: string): void => {
     process.stderr.write(`e2e: reporter "${reporter.name}" ${detail}\n`);
   };
@@ -141,7 +142,7 @@ export async function finishReporters(reporters: readonly Reporter[], finished: 
         say(reporter, 'returned something other than report files; wrote none');
         return [];
       }
-      return writeReportFiles(reporter, files, finished, outputBusy, say);
+      return writeReportFiles(reporter, files, finished, outputBusy, say, onReportFile);
     }),
   );
 
@@ -187,6 +188,7 @@ async function writeReportFiles(
   finished: FinishedRun,
   outputBusy: boolean,
   say: (reporter: Reporter, detail: string) => void,
+  onReportFile: ((file: string) => void) | undefined,
 ): Promise<ReporterSummary> {
   const rows: { label: string; text: string }[] = [];
   for (const file of files) {
@@ -195,6 +197,7 @@ async function writeReportFiles(
       say(reporter, `cannot write ${file.path}: it is the run's report`);
       continue;
     }
+    onReportFile?.(target);
     try {
       if (outputBusy && isStrictlyInside(onDiskPath(finished.outputDir), onDiskPath(target))) {
         say(reporter, `did not write ${file.path}: another run is using the output directory`);

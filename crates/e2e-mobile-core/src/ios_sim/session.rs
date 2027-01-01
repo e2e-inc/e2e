@@ -10,13 +10,14 @@ use super::hid::{self, Ending, Hid};
 use super::pasteboard::Pasteboard;
 use super::pulse::Pulse;
 use super::screen::Screen;
-use super::tree::{self, Element};
+use super::tree::{self, AlertSearch, Answer, Element};
 use super::video::{Recording, Touches};
 use super::worker::{Worker, change};
 use crate::call::{Call, CancelToken};
 use crate::driver::{Claim, MobileSession, OpenedSession};
 use crate::frames::Thumbnail;
-use crate::settle::{self, BoundsTracker, Placement, Reach, Seen};
+use crate::ios_tree::put_behind;
+use crate::settle::{self, BoundsTracker, GoingOn, Hold, Placement, Reach, Seen};
 use crate::types::*;
 use std::cell::Cell;
 use std::sync::Arc;
@@ -35,6 +36,10 @@ const MOTION_LIMIT: Duration = Duration::from_millis(400);
 /// How long an aimed touch waits for a view controller to come or go. UIKit's own take about half a second, and one that never
 /// ends must not hold up a test.
 const TRANSITION: Duration = Duration::from_secs(3);
+
+/// How long an app may say that a view controller comes or goes before that tells an animation of a view that repeats: twice
+/// as long as UIKit's own take.
+const REPEATS: Duration = Duration::from_secs(1);
 
 /// How long a swipe back waits for the screen to come in. A push takes about half a second.
 const PUSH_LIMIT: Duration = Duration::from_millis(1000);
@@ -72,6 +77,20 @@ const PULSE_AT_ONCE: Duration = Duration::from_millis(8);
 
 /// How long one that is held up is waited for.
 const HELD_UP: Duration = Duration::from_secs(3);
+
+/// How long an app that left the front is read for, the first time it is seen behind another. It answers for about a fifth
+/// of a second more.
+const LEAVES: Duration = Duration::from_millis(300);
+/// How long the app under a system alert may take to say what it shows. A snapshot waits no longer for an app that is held
+/// up, since the alert is there to read without it.
+const UNDER_ALERT: Duration = Duration::from_millis(500);
+/// How long a system alert gets to leave after a tap on it. One that a tap answers is gone in a tenth of that.
+const ALERT_LEAVES: Duration = Duration::from_secs(1);
+
+/// How long the home screen is not asked for a banner again after it had none. A banner stays for seconds.
+const BANNER_GAP: Duration = Duration::from_millis(250);
+/// How long the home screen gets to list its banner. It takes some 20 ms.
+const BANNER_READ: Duration = Duration::from_millis(500);
 
 /// How old a snapshot may be for a touch to rely on it. An element can go without anything being drawn.
 const FRESH: Duration = Duration::from_millis(500);
@@ -162,8 +181,13 @@ struct State {
     status_bar: StatusBar,
     /// The app that was last seen in front.
     app: Option<(i32, ForegroundAppInfo)>,
+    opened: Option<Opened>,
+    banner: Option<Banner>,
     /// The process of the app that a text is for, while it is typed.
     filled: Option<i32>,
+    /// The app and the address of the field that the last fill saw take text which reads like its placeholder, until the next
+    /// operation that acts on the device. iOS shows that field as it shows an empty one.
+    holds_text: Option<(i32, String)>,
     link_prompts: Option<Vec<LinkPrompt>>,
     /// When the last operation that acts on the device ended. What it set off may not have been drawn yet.
     acted: Instant,
@@ -174,6 +198,74 @@ struct State {
     resumed: Cell<Option<Instant>>,
     /// Until when what the last swipe set in motion may go on, until a touch waited for that or the screen was seen at rest.
     in_motion: Option<Instant>,
+    /// The element that is looked for next was just met on its way where something was over it.
+    covered_ahead: bool,
+    transition: Transition,
+    /// Since when the screen went on drawing while a touch waited for it and its element held still, and every look since
+    /// found it drawing. It has an animation of its own then, which no touch waits for again.
+    draws_on: GoingOn<()>,
+}
+
+/// For how long the app has said that it is in a transition. UIKit says so while a view controller comes or goes, when the
+/// app takes no touch, and of every animation of a view as well, so an app with one that repeats says so for as long as it
+/// runs, and takes every touch all the while.
+#[derive(Default)]
+struct Transition {
+    /// Since when every look found it so with the same view controllers, which their app and a sum of them tell apart.
+    said: GoingOn<(i32, u64)>,
+}
+
+impl Transition {
+    /// Takes what a look found. View controllers that changed are on their way from then on, and so are the ones found after
+    /// nobody looked for as long as one may take.
+    fn note(&mut self, drops: bool, controllers: (i32, u64), now: Instant) {
+        self.said.note(drops, controllers, now, TRANSITION);
+    }
+
+    /// Whether the app said so for longer than a view controller takes, which only an animation that repeats does.
+    fn repeats(&self, now: Instant) -> bool {
+        self.said.lasted(REPEATS, now)
+    }
+}
+
+/// The app this session opened last, and its process. What it said behind another app is kept with it, so the next app to
+/// be opened is never listed with what this one showed.
+struct Opened {
+    pid: i32,
+    bundle_id: String,
+    behind: Behind,
+}
+
+/// What the app that the session opened last said while it was not in front, and whether it still says anything.
+#[derive(Default)]
+struct Behind {
+    said: Option<Vec<Element>>,
+    stopped: bool,
+}
+
+impl Behind {
+    /// How long the app is read for now: all of `LEAVES` the first time, since what it does as it leaves is in the last answer
+    /// it gives, and once after that. `None` for an app that iOS has stopped, which answers nothing until it is in front again.
+    fn reads_for(&self) -> Option<Duration> {
+        (!self.stopped).then_some(if self.said.is_none() { LEAVES } else { Duration::ZERO })
+    }
+
+    /// Takes what the app said, if it said anything. One that had nothing to say yet is asked again, unless it took all
+    /// the time there was: a request to an app that is stopped is waited for until then.
+    fn hear(&mut self, said: Option<Vec<Element>>, out_of_time: bool) {
+        match said {
+            Some(elements) => self.said = Some(elements),
+            None => self.stopped = self.said.is_some() || out_of_time,
+        }
+    }
+}
+
+/// The banner of a notification as the home screen last listed it, if it did, with when that was and how many frames had
+/// been drawn before.
+struct Banner {
+    elements: Option<Vec<Element>>,
+    at: Instant,
+    frames: u64,
 }
 
 /// What the last snapshot read, when it began, and how many frames had been drawn before it.
@@ -206,6 +298,10 @@ struct Aim {
     upright: Point,
     /// What was on the screen then, when a target was looked up.
     look: Option<Look>,
+    /// Which element of `look` the target is.
+    element: Option<usize>,
+    /// Whether the target never stopped, so that `seen` is where it was heading.
+    moves: bool,
 }
 
 /// Sets the keyboards of a device.
@@ -319,13 +415,19 @@ impl State {
             first_keyboards,
             status_bar,
             app: None,
+            opened: None,
+            banner: None,
             filled: None,
+            holds_text: None,
             link_prompts: None,
             acted: Instant::now(),
             seen: None,
             rested: None,
             resumed: Cell::new(None),
             in_motion: None,
+            covered_ahead: false,
+            transition: Transition::default(),
+            draws_on: GoingOn::default(),
         };
         state.test_input(call)?;
         Ok(state)
@@ -381,6 +483,7 @@ impl State {
             self.set_us_keys(call)?;
             self.types = true;
         }
+        self.holds_text = None;
         let outcome = work(self);
         self.acted = Instant::now();
         self.seen = None;
@@ -404,6 +507,7 @@ impl State {
         if rests && self.quiet_for() >= AT_REST {
             self.in_motion = None;
         }
+        self.draws_on.hold(self.quiet_for() < AT_REST, Instant::now(), TRANSITION);
         self.rested = if rests { Some((self.screen.thumbnail()?, Instant::now())) } else { None };
         Ok(result)
     }
@@ -496,13 +600,66 @@ impl State {
         }
     }
 
+    /// The banner of a notification over the app in front. The home screen draws it, and lists it in its own tree. A banner
+    /// comes and goes with a frame, so the home screen is asked only after one was drawn, and less often while it shows none.
+    fn banner(&mut self, drawn: u64, orientation: Orientation, call: &Call) -> Outcome<Option<Vec<Element>>> {
+        if let Some(known) = &self.banner
+            && (known.frames == drawn || known.elements.is_none() && known.at.elapsed() < BANNER_GAP)
+        {
+            return Ok(known.elements.clone());
+        }
+        // The banner is over the app, and not part of it: a home screen that fails to list one, or takes long to, is no
+        // reason to fail what the test does in the app.
+        let brief = call.capped(BANNER_READ);
+        let home = self.device.home_screen().and_then(|pid| pid.map_or(Ok(None), |pid| self.accessibility.application(pid, &brief)));
+        let listed = home.and_then(|home| home.map_or(Ok(None), |home| self.accessibility.behind(&home, &brief)));
+        call.check()?;
+        let elements = listed.ok().flatten().and_then(|mut listed| {
+            tree::face_user(&mut listed.list, orientation, self.size);
+            tree::banner(&listed.list)
+        });
+        self.banner = Some(Banner { elements: elements.clone(), at: Instant::now(), frames: drawn });
+        Ok(elements)
+    }
+
+    /// Whether the banner at a point is still up a second after a press there, and still the one that `asked` listed.
+    /// Another notification can take its place in the same frame, and a second press would open that one.
+    fn keeps_banner(&mut self, pressed: Point, asked: &[Element], call: &Call) -> Outcome<bool> {
+        let gone = self.until(Duration::from_secs(1), call, |state, call| {
+            state.banner = None;
+            let now = state.look(call)?.list;
+            Ok(!(tree::is_on_banner(&now, pressed) && tree::same_banner(&now, asked)))
+        })?;
+        Ok(!gone)
+    }
+
     /// The app in front and all its elements, with the way the interface faced while they were read.
     fn look(&mut self, call: &Call) -> Outcome<Look> {
         let screen = self.screen.clone();
-        let (orientation, (app, mut elements)) = facing_one_way(call, || screen.orientation(), |_| self.elements(call).map(Some))?;
+        let drawn = screen.frames();
+        let (orientation, (app, mut elements)) = facing_one_way(
+            call,
+            || screen.orientation(),
+            |facing| {
+                let (app, mut elements) = self.elements(call)?;
+                if asks_about_points(facing, app.pid) {
+                    self.accessibility.mark_cut_off(&mut elements.list, call)?;
+                }
+                Ok(Some((app, elements)))
+            },
+        )?;
+        tree::aim_at_dates(&mut elements.list);
         if is_home(app.pid) {
             tree::face_user(&mut elements.list, orientation, self.size);
+        } else if let Some(banner) = self.banner(drawn, orientation, call)? {
+            elements.list.extend(banner);
         }
+        if let Some((_, address)) = self.holds_text.as_ref().filter(|(pid, _)| *pid == app.pid)
+            && !tree::keep_text(&mut elements.list, address)
+        {
+            self.holds_text = None;
+        }
+        self.transition.note(tree::drops_touches(&elements.list), (app.pid, tree::controllers(&elements.list)), Instant::now());
         Ok(Look {
             app,
             list: elements.list,
@@ -518,11 +675,16 @@ impl State {
         let started = Instant::now();
         loop {
             let look = self.look(call)?;
-            if !tree::drops_touches(&look.list) || started.elapsed() >= TRANSITION {
+            if !self.waits_for_transition(&look, started) {
                 return Ok(look);
             }
             call.wait(POLL)?;
         }
+    }
+
+    /// Whether a touch that waits since `started` has to wait on: the app drops it while a view controller comes or goes.
+    fn waits_for_transition(&self, look: &Look, started: Instant) -> bool {
+        tree::drops_touches(&look.list) && started.elapsed() < TRANSITION && !self.transition.repeats(Instant::now())
     }
 
     /// An app that is busy gets until the end of the call.
@@ -576,6 +738,54 @@ impl State {
 
     // Reading.
 
+    /// The elements of the app this session opened, as it last said them, while another app or the home screen is in front
+    /// of it. iOS stops an app a moment after it left the front: from then on it answers nothing, and nothing in it changes.
+    fn behind(&mut self, look: &Look, call: &Call) -> Outcome<Option<(String, Vec<Element>)>> {
+        let Some(opened) = self.opened.as_mut() else { return Ok(None) };
+        let pid = opened.pid;
+        // Under a system alert the app still shows, and is the one that is open.
+        let under_alert = || is_home(look.app.pid) && look.list.iter().any(|element| element.kind == tree::kind::ALERT);
+        if pid == look.app.pid || !is_running(pid) || under_alert() {
+            opened.behind = Behind::default();
+            return Ok(None);
+        }
+        if let Some(leaves) = opened.behind.reads_for() {
+            let until = Instant::now() + leaves;
+            let brief = call.capped(LEAVES);
+            loop {
+                let answer = self.accessibility.application(pid, &brief).and_then(|app| app.map_or(Ok(None), |app| self.accessibility.behind(&app, &brief)));
+                let said = answer.or_else(|failure| timed_out(failure, call))?.map(|elements| elements.list);
+                let stops = said.is_none() || Instant::now() >= until;
+                opened.behind.hear(said, brief.remaining().is_zero());
+                if stops || brief.wait(POLL).is_err() {
+                    break;
+                }
+            }
+            call.check()?;
+        }
+        // The home screen is in front for a moment after a system alert was answered, and as the app gives way to another
+        // one. It still shows the app then, so the app is behind nothing yet, and is only read for what it says as it leaves.
+        if is_home(look.app.pid) && tree::shows_app(&look.list, &opened.bundle_id) {
+            return Ok(None);
+        }
+        Ok(opened.behind.said.clone().map(|elements| (opened.bundle_id.clone(), elements)))
+    }
+
+    /// The app under a system alert, with the alert over it. The home screen is in front then, and lists nothing that is in
+    /// the app. `None` for an app that does not answer in time, which leaves the home screen as it is.
+    fn under_alert(&mut self, look: &Look, call: &Call) -> Outcome<Option<(App, super::ax::Elements)>> {
+        if !is_home(look.app.pid) {
+            return Ok(None);
+        }
+        let Some((pid, info)) = self.app.clone().filter(|(pid, _)| is_running(*pid)) else { return Ok(None) };
+        let Some(alert) = tree::system_alert(&look.list, &info.bundle_id) else { return Ok(None) };
+        let brief = call.capped(UNDER_ALERT);
+        let Some(app) = self.accessibility.application(pid, &brief).or_else(|failure| timed_out(failure, call))? else { return Ok(None) };
+        let Some(mut elements) = self.accessibility.elements(&app, &brief).or_else(|failure| timed_out(failure, call))? else { return Ok(None) };
+        elements.list.extend(alert);
+        Ok(Some((app, elements)))
+    }
+
     fn snapshot(&mut self, params: &SnapshotParams, call: &Call) -> Outcome<RawSnapshot> {
         let started = Instant::now();
         let frames = self.screen.frames();
@@ -586,20 +796,28 @@ impl State {
             None => (self.look(call)?, started),
         };
         let Look { orientation, viewport, .. } = look;
-        let tree = tree::read(&look.list, viewport, params.interactive_only);
-        let info = self.describe(look.app.pid);
-        let mut truncated = look.truncated;
+        let covered = self.under_alert(&look, call)?;
+        let (app, list, keyboard_truncated) = match &covered {
+            Some((app, elements)) => (app, &elements.list, elements.keyboard_truncated),
+            None => (&look.app, &look.list, look.keyboard_truncated),
+        };
+        let mut tree = tree::read(list, viewport, params.interactive_only);
+        if let Some((bundle_id, elements)) = self.behind(&look, call)? {
+            put_behind(&mut tree.nodes, tree::read(&elements, viewport, params.interactive_only).nodes, &bundle_id);
+        }
+        let info = self.describe(app.pid);
+        let mut truncated = look.truncated || covered.as_ref().is_some_and(|(_, elements)| elements.truncated);
         let mut hidden_secure = Vec::new();
         if params.for_screenshot == Some(true) {
-            let everything = call.until(Duration::MAX, POLL, || self.accessibility.everything(&look.app, call))?;
+            let everything = call.until(Duration::MAX, POLL, || self.accessibility.everything(app, call))?;
             truncated |= everything.as_ref().is_none_or(|everything| everything.truncated);
             let mut everything = everything.map(|everything| everything.list).unwrap_or_default();
-            if is_home(look.app.pid) {
+            if is_home(app.pid) {
                 tree::face_user(&mut everything, orientation, self.size);
             }
-            hidden_secure = tree::secure_left_out(&look.list, &everything);
+            hidden_secure = tree::secure_left_out(list, &everything);
         }
-        let keyboard = if look.keyboard_truncated && tree.keyboard == KeyboardInfo::Absent { KeyboardInfo::Unknown } else { tree.keyboard };
+        let keyboard = if keyboard_truncated && tree.keyboard == KeyboardInfo::Absent { KeyboardInfo::Unknown } else { tree.keyboard };
         self.seen = Some(LastLook { look, at, frames });
         Ok(RawSnapshot {
             nodes: tree.nodes,
@@ -645,23 +863,29 @@ impl State {
     /// Finds where a touch goes. With a target it waits until the element is there and holds still; UIKit reports where a
     /// moving element will end up, so the screen has to be still too.
     fn aim(&mut self, point: Point, target: Option<&NodeTarget>, call: &Call) -> Outcome<Aim> {
+        self.aim_for(point, target, 1, call)
+    }
+
+    /// The same for `touches` in a row, which all go to that one point. More than one wait for an element that never stops
+    /// to hold still: it has left the point by the second one.
+    fn aim_for(&mut self, point: Point, target: Option<&NodeTarget>, touches: u32, call: &Call) -> Outcome<Aim> {
         self.touch_screen_only("touch screen")?;
         let screen = self.screen.clone();
         let started = Instant::now();
-        let (orientation, (seen, look)) = facing_one_way(
+        let (orientation, (seen, look, element, moves)) = facing_one_way(
             call,
             || screen.orientation(),
             |orientation| {
                 let viewport = self.viewport(orientation);
                 match target {
                     Some(target) => loop {
-                        let Some((point, look)) = self.locate(target, orientation, call)? else { return Ok(None) };
+                        let Some((point, look, element, moves)) = self.locate(target, touches, orientation, call)? else { return Ok(None) };
                         if started.elapsed() >= PAGE_DRAWN || self.draws_page(&look.list, point, orientation)? {
-                            return Ok(Some((point, Some(look))));
+                            return Ok(Some((point, Some(look), Some(element), moves)));
                         }
                         call.wait(POLL)?;
                     },
-                    None if viewport.contains(point) => Ok(Some((point, None))),
+                    None if viewport.contains(point) => Ok(Some((point, None, None, false))),
                     None => Err(DriverFailure::invalid_argument(format!(
                         "({}, {}) is outside the screen of {}x{} points",
                         point.x, point.y, viewport.width, viewport.height
@@ -669,7 +893,7 @@ impl State {
                 }
             },
         )?;
-        Ok(Aim { seen, orientation, upright: hid::upright(seen, orientation, self.size), look })
+        Ok(Aim { seen, orientation, upright: hid::upright(seen, orientation, self.size), look, element, moves })
     }
 
     /// Whether the screen shows anything of the web page at the point. True where there is none.
@@ -682,13 +906,18 @@ impl State {
         Ok(areas.is_empty() || self.screen.draws_in(&areas, self.scale)?)
     }
 
-    /// Where a tap reaches the target, and the look that found it there. `None` once the interface no longer faces `orientation`.
-    fn locate(&mut self, target: &NodeTarget, orientation: Orientation, call: &Call) -> Outcome<Option<(Point, Look)>> {
+    /// Where a tap reaches the target, the look that found it there, which element of that look it is, and whether it never
+    /// stopped. `None` once the interface no longer faces `orientation`.
+    fn locate(&mut self, target: &NodeTarget, touches: u32, orientation: Orientation, call: &Call) -> Outcome<Option<(Point, Look, usize, bool)>> {
         let viewport = self.viewport(orientation);
         let started = Instant::now();
-        let (mut last, mut tap, mut turned) = (None, None, false);
+        let (mut last, mut tap, mut turned) = (None, None::<(Point, Rect)>, false);
+        // Which node of the tree the target is, and which element of the look.
+        let mut listed: Option<usize> = None;
+        let mut element: Option<usize> = None;
         let mut missing: Option<Instant> = None;
         let in_motion = self.in_motion.take();
+        let covered_ahead = std::mem::take(&mut self.covered_ahead);
         // Nobody watched whether the screen could be drawn on since a swipe, so `come_to_rest` has to ask.
         let rests = in_motion.is_none() && self.is_at_rest()? && self.keeps_up(call)?;
         // Nothing was drawn since the last snapshot, so the element is where that one found it.
@@ -703,12 +932,25 @@ impl State {
             if turned {
                 return Err(DriverFailure::engine("the device turned"));
             }
-            let dropped = tree::drops_touches(&look.list) && started.elapsed() < TRANSITION;
+            let dropped = state.waits_for_transition(&look, started);
             let tree = tree::read(&look.list, viewport, false);
             let app = target.bundle_id.as_ref().and_then(|_| state.describe(look.app.pid)).map(|app| app.bundle_id);
             let found = target.find(&tree.nodes, app.as_deref());
-            tap = found.map(|node| tree.taps[node.index as usize]);
-            let seen = found.map(Seen::from);
+            listed = found.map(|node| node.index as usize);
+            element = listed.map(|node| tree.sources[node]);
+            tap = found.map(|node| (tree.taps[node.index as usize], node.rect));
+            let mut seen = found.map(|node| tree.seen(target, node.index as usize));
+            let asks = asks_about_points(look.orientation, look.app.pid);
+            if let (Some(node), Some((at, _)), Some(open)) =
+                (found.filter(|node| asks && !node.on_keyboard), tap, seen.as_mut().filter(|seen| seen.reach == Reach::Open))
+            {
+                let source = tree.sources[node.index as usize];
+                let holder = target.holder(&tree.nodes, node.index as usize).map(|holder| tree.sources[holder]);
+                match tree::reached(&look.list, source, holder, at, viewport.rect(), |point| state.accessibility.element_at(point, call))? {
+                    Some(point) => (tap, open.at) = (Some((point, node.rect)), Some(point)),
+                    None => open.reach = Reach::Covered,
+                }
+            }
             last = Some(look);
             if dropped {
                 return Ok(seen.map(|seen| Seen { reach: Reach::Dropped, ..seen }));
@@ -720,27 +962,50 @@ impl State {
             }
             Ok(seen)
         };
-        let still = rests || {
-            let moves = in_motion.map_or(Duration::ZERO, |end| end.saturating_duration_since(Instant::now()));
-            // What a swipe set in motion draws from the moment the finger lifts. What a tap did may take a while to show.
-            let (quiet, already) = if moves.is_zero() { (AT_REST / 2, Duration::ZERO) } else { (AT_REST, self.quiet_since_action()) };
-            let params = SettleParams { quiet_ms: quiet.as_millis() as u32, timeout_ms: moves.max(MOTION_LIMIT).as_millis() as u32 };
-            self.come_to_rest(&params, already, call)?.settled
-        };
+        // Nobody may have looked for as long as a view controller takes to come.
+        self.draws_on.hold(in_motion.is_none() && self.quiet_for() < AT_REST, Instant::now(), TRANSITION);
+        let still = rests
+            || !self.draws_on.lasted(Duration::ZERO, Instant::now()) && {
+                let moves = in_motion.map_or(Duration::ZERO, |end| end.saturating_duration_since(Instant::now()));
+                // What a swipe set in motion draws from the moment the finger lifts. What a tap did may take a while to show.
+                let (quiet, already) = if moves.is_zero() { (AT_REST / 2, Duration::ZERO) } else { (AT_REST, self.quiet_since_action()) };
+                let params = SettleParams { quiet_ms: quiet.as_millis() as u32, timeout_ms: moves.max(MOTION_LIMIT).as_millis() as u32 };
+                self.come_to_rest(&params, already, call)?.settled
+            };
         // What still slides can be too small a part of the screen for that to show, such as a row of cards on an iPad.
         let coasts_until = in_motion.filter(|_| self.quiet_for() < AT_REST);
-        let mut tracker = coasts_until.map_or_else(|| BoundsTracker::new(viewport), |end| BoundsTracker::after_fling(viewport, end));
+        let mut tracker = coasts_until.map_or_else(|| BoundsTracker::new(viewport), |end| BoundsTracker::after_fling(viewport, end)).for_touches(touches);
+        if covered_ahead {
+            tracker = tracker.after_cover_ahead();
+        }
         let began = Instant::now();
         let first = if still { read(self) } else { Ok(None) };
-        let rect = first.and_then(|first| match tracker.observe(first, began, Instant::now(), coasts_until.is_none()) {
-            Placement::Still(rect) => Ok(rect),
+        let held = first.and_then(|first| match tracker.observe(first, began, Instant::now(), coasts_until.is_none()) {
+            Placement::Still(rect) => Ok(Hold { rect, moves: false }),
             _ => settle::wait_until_in_place(tracker, call, || read(self)),
         });
         if turned {
             return Ok(None);
         }
-        rect?;
-        Ok(tap.zip(last))
+        let held = held?;
+        if !still && in_motion.is_none() {
+            self.draws_on.note(true, (), Instant::now(), TRANSITION);
+        }
+        // The point in an element that never stops goes along with it, and is still on the element as it was read.
+        let ahead = |(point, read): (Point, Rect)| match held.moves {
+            true => Point { x: point.x + held.rect.x - read.x, y: point.y + held.rect.y - read.y },
+            false => point,
+        };
+        // What a look finds in front of the element, it finds for the point as read. Where something takes the touch ahead
+        // of that, the element is read again.
+        let hidden = |(point, look): (Point, &Look)| listed.is_some_and(|node| !tree::takes_tap_at(&look.list, viewport, node, point));
+        if held.moves && tap.map(ahead).zip(last.as_ref()).is_some_and(hidden) {
+            self.covered_ahead = true;
+            // The time can run out before it is read again, which says nothing of why. What was over it is why then too.
+            let ran_out = |failure: DriverFailure| if failure.code == DriverErrorCode::Timeout { settle::covered(call) } else { failure };
+            return self.locate(target, touches, orientation, call).map_err(ran_out);
+        }
+        Ok(tap.map(ahead).zip(last).zip(element).map(|((point, look), element)| (point, look, element, held.moves)))
     }
 
     fn swipe(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
@@ -805,18 +1070,24 @@ impl State {
         self.fill_field(&text, params, &focused, call)
     }
 
-    fn aim_at_field(&mut self, params: &FillParams, call: &Call) -> Outcome<(Look, Point, Point)> {
-        let Aim { seen, upright, look, .. } = self.aim(params.point, params.target.as_ref(), call)?;
+    fn aim_at_field(&mut self, params: &FillParams, call: &Call) -> Outcome<(Look, Point, Point, Option<usize>, bool)> {
+        let Aim { seen, upright, look, element, moves, .. } = self.aim(params.point, params.target.as_ref(), call)?;
         let look = match look {
             Some(look) => look,
             None => self.look(call)?,
         };
-        Ok((look, seen, upright))
+        Ok((look, seen, upright, element, moves))
     }
 
     /// Gives the focus to the field at a point, which `aim_at_field` found there.
-    fn focus(&mut self, (look, seen, upright): &(Look, Point, Point), sensitive: bool, limit: Duration, call: &Call) -> Outcome<Option<Focused>> {
-        let touch = Touch { before: &look.list, at: *seen, sensitive };
+    fn focus(
+        &mut self,
+        (look, seen, upright, element, moves): &(Look, Point, Point, Option<usize>, bool),
+        sensitive: bool,
+        limit: Duration,
+        call: &Call,
+    ) -> Outcome<Option<Focused>> {
+        let touch = Touch::at(&look.list, *seen, *element, sensitive, *moves);
         self.take_focus(&touch, limit, call, |state| state.hid.press(*upright, TAP, call))
     }
 
@@ -927,10 +1198,15 @@ impl State {
         if self.tv {
             return self.press_remote(RemoteKey::Menu, call);
         }
-        let Look { list, orientation, viewport: ViewportSize { width, height }, .. } = self.look(call)?;
-        let button = list.iter().rfind(|element| element.kind == tree::kind::BUTTON && element.identifier == "BackButton" && !element.frame.is_empty());
-        if let Some(button) = button {
-            return self.hid.press(hid::upright(button.frame.center(), orientation, self.size), TAP, call);
+        let Look { list, orientation, viewport, .. } = self.look(call)?;
+        let ViewportSize { width, height } = viewport;
+        if let Some(button) = tree::back_button(&tree::read(&list, viewport, false).nodes) {
+            // A press on it is a tap, which UIKit drops while an alert that was just answered still leaves, or a screen still
+            // comes in. What covers the button for longer gets the press, as it would from a finger.
+            let aimed = self.aim(button.rect.center(), Some(&button), &call.capped(TRANSITION));
+            call.check()?;
+            let at = aimed.map_or_else(|_| hid::upright(button.rect.center(), orientation, self.size), |aim| aim.upright);
+            return self.hid.press(at, TAP, call);
         }
         // While a screen comes in, a swipe from the edge can go to the navigation around it. The end of that moves too little to
         // count as motion, but still draws frames.
@@ -957,31 +1233,25 @@ impl State {
     }
 
     fn alert(&mut self, action: AlertAction, call: &Call) -> Outcome<()> {
-        let mut found = None;
-        self.until(Duration::from_secs(2), call, |state, call| {
-            let asked = state.look(call)?.list;
-            found = tree::alert_button(&asked, action).map(|button| (button, asked));
-            Ok(found.is_some())
-        })?;
-        let Some((button, asked)) = found else {
-            return Err(DriverFailure::new(DriverErrorCode::ElementNotFound, "no alert is on the screen").retryable());
-        };
-        self.answer(&button, &asked, call)
+        let mut search = AlertSearch::new(action);
+        self.until(Duration::from_secs(2), call, |state, call| Ok(search.read(state.look(call)?.list)))?;
+        let (answer, asked) = search.answer()?;
+        self.answer(&answer, &asked, call)
     }
 
-    /// Taps a button of the alert that was in front when `asked` was read, and of no other that took its place.
-    fn answer(&mut self, button: &Element, asked: &[Element], call: &Call) -> Outcome<()> {
+    /// Taps what answers the alert that was in front when `asked` was read, and no other that took its place.
+    fn answer(&mut self, with: &Answer, asked: &[Element], call: &Call) -> Outcome<()> {
         // It takes no touch while it still grows into place.
         self.screen.settle(&SettleParams { quiet_ms: 50, timeout_ms: 600 }, Duration::ZERO, call)?;
         let mut look = self.look(call)?;
         // The alert may have moved, or turned with the device, since it was found.
-        if tree::same_button(&look.list, asked, button).is_none() {
-            return Err(DriverFailure::new(DriverErrorCode::ElementNotFound, format!("the alert went away before \"{}\" was tapped", button.label)).retryable());
+        if tree::answer_point(&look.list, asked, with).is_none() {
+            return Err(DriverFailure::new(DriverErrorCode::ElementNotFound, format!("the alert went away before {}", with.tap())).retryable());
         }
         // iOS drops a touch on a system alert that has just come up, so one that stayed as it was is tapped once more.
         let mut gone = false;
         for limit in [Duration::from_secs(1), Duration::from_secs(3)] {
-            let Some(at) = tree::same_button(&look.list, asked, button).map(|now| now.frame.center()) else { break };
+            let Some(at) = tree::answer_point(&look.list, asked, with) else { break };
             self.hid.press(hid::upright(at, look.orientation, self.size), TAP, call)?;
             gone = self.until(limit, call, |state, call| {
                 look = state.look(call)?;
@@ -993,9 +1263,13 @@ impl State {
             }
         }
         if !gone {
-            return Err(DriverFailure::engine(format!("the alert stayed after a tap on \"{}\"", button.label)));
+            return Err(DriverFailure::engine(format!("the alert stayed after {}", with.tap())));
         }
-        // The app behind a system alert takes the front again a moment later, unless that was the home screen.
+        self.take_front_again(call)
+    }
+
+    /// The app behind a system alert takes the front again a moment after the alert went, unless that was the home screen.
+    fn take_front_again(&mut self, call: &Call) -> Outcome<()> {
         if self.app.as_ref().is_some_and(|(pid, _)| is_running(*pid)) {
             let settled = |state: &mut Self, call: &Call| {
                 let Some(front) = state.accessibility.frontmost(call)? else { return Ok(false) };
@@ -1004,6 +1278,27 @@ impl State {
             self.until(Duration::from_secs(1), call, settled)?;
         }
         Ok(())
+    }
+
+    /// What the home screen lists, when it is in front and the point of a tap is on an alert of its own.
+    fn system_alert_at(&mut self, aim: &Aim, call: &Call) -> Outcome<Option<Vec<Element>>> {
+        let asked = match &aim.look {
+            Some(look) => is_home(look.app.pid).then(|| look.list.clone()),
+            None if self.accessibility.frontmost(call)?.is_some_and(|front| is_home(front.pid)) => {
+                let look = self.look(call)?;
+                is_home(look.app.pid).then_some(look.list)
+            }
+            None => None,
+        };
+        Ok(asked.filter(|asked| tree::is_on_alert(asked, aim.seen)))
+    }
+
+    /// Waits for a system alert that took a tap to go, and for the app under it to be in front again. The tap is done
+    /// before that: the alert takes some 100 ms to leave, and until then a read finds it over an app that has already moved on.
+    /// An alert that stays as it is, as after a tap on its text, costs the whole wait.
+    fn leave_alert(&mut self, asked: &[Element], call: &Call) -> Outcome<()> {
+        let left = self.until(ALERT_LEAVES, call, |state, call| Ok(!tree::same_alert(&state.look(call)?.list, asked)))?;
+        if left { self.take_front_again(call) } else { Ok(()) }
     }
 
     // The lock.
@@ -1084,6 +1379,7 @@ impl State {
         }
         let info = ForegroundAppInfo { bundle_id: bundle_id.clone(), name: app.info.name, pid: u32::try_from(pid).ok() };
         self.app = Some((pid, info.clone()));
+        self.opened = Some(Opened { pid, bundle_id: bundle_id.clone(), behind: Behind::default() });
         if let Some(url) = params.url.as_deref().filter(|_| first_link.is_none()) {
             self.open_url(url, None, call).map_err(DriverFailure::delivered)?;
         }
@@ -1177,7 +1473,7 @@ impl State {
             found = tree::link_button(&asked, state.link_prompts()).map(|button| (button, asked));
             Ok(found.is_some() || (alert && starts.map_or(Ok(None), |app| state.device.app_pid(app, call))?.is_some()))
         })?;
-        found.map_or(Ok(()), |(button, asked)| self.answer(&button, &asked, call))
+        found.map_or(Ok(()), |(button, asked)| self.answer(&Answer::Button(Box::new(button)), &asked, call))
     }
 
     fn link_prompts(&mut self) -> &[LinkPrompt] {
@@ -1342,6 +1638,10 @@ impl Keyboard for State {
         self.hid.type_keys(std::iter::once(key), pace, call)
     }
 
+    fn keep_text(&mut self, address: &str) {
+        self.holds_text = self.filled.filter(|_| !address.is_empty()).map(|app| (app, address.to_owned()));
+    }
+
     fn is_in_front(&mut self, call: &Call) -> Outcome<bool> {
         let Some(filled) = self.filled else { return Ok(true) };
         Ok(self.accessibility.front(call)?.pid == filled)
@@ -1460,6 +1760,13 @@ fn is_home(pid: i32) -> bool {
     process_name(pid).is_some_and(|name| draws_home(&name))
 }
 
+/// Whether accessibility can be asked what lies at a point of the screen of this app. A point is asked about as the app has
+/// it, which is as the screen has it only while it stands upright: turned on its side, nothing is found where an element
+/// plainly is. The frames of the home screen are turned once read.
+fn asks_about_points(facing: Orientation, pid: i32) -> bool {
+    facing == Orientation::Portrait && !is_home(pid)
+}
+
 /// Runs `read` until the interface faces the same way before and after it, since frames that were read while the device
 /// turned belong to neither way. `read` answers `None` when it noticed the turn itself.
 fn facing_one_way<T>(call: &Call, facing: impl Fn() -> Orientation, mut read: impl FnMut(Orientation) -> Outcome<Option<T>>) -> Outcome<(Orientation, T)> {
@@ -1565,7 +1872,17 @@ impl MobileSession for Session {
         let params = params.clone();
         act!(self, call, |state, call| {
             let aim = state.aim(params.point, params.target.as_ref(), call)?;
-            state.hid.press(aim.upright, TAP, call)
+            let asked = state.system_alert_at(&aim, call)?;
+            state.hid.press(aim.upright, TAP, call)?;
+            // The home screen lists a banner before it takes a touch, and one that took a press goes away. So one that stayed
+            // is pressed once more, as a system alert is.
+            let on_banner = aim.look.as_ref().filter(|look| tree::is_on_banner(&look.list, aim.seen));
+            if let Some(asked) = on_banner
+                && state.keeps_banner(aim.seen, &asked.list, call)?
+            {
+                state.hid.press(aim.upright, TAP, call)?;
+            }
+            asked.map_or(Ok(()), |asked| state.leave_alert(&asked, call))
         })
     }
 
@@ -1573,7 +1890,7 @@ impl MobileSession for Session {
         const DOUBLE_TAP: Duration = Duration::from_millis(60);
         let params = params.clone();
         act!(self, call, |state, call| {
-            let aim = state.aim(params.point, params.target.as_ref(), call)?;
+            let aim = state.aim_for(params.point, params.target.as_ref(), params.count, call)?;
             for tap in 0..params.count {
                 if tap > 0 {
                     call.wait(DOUBLE_TAP)?;
@@ -1782,6 +2099,27 @@ mod tests {
     }
 
     #[test]
+    fn an_app_in_a_transition_for_longer_than_one_takes_runs_an_animation_that_repeats() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let (screen, sheet) = ((7, 1), (7, 2));
+        let mut transition = Transition::default();
+        transition.note(true, screen, at(0));
+        transition.note(true, screen, at(900));
+        assert!(!transition.repeats(at(900)), "a view controller may still be on its way");
+        assert!(transition.repeats(at(1000)));
+        transition.note(true, sheet, at(1100));
+        assert!(!transition.repeats(at(2000)), "a sheet comes in while the animation runs");
+        assert!(transition.repeats(at(2100)));
+        transition.note(false, sheet, at(2200));
+        transition.note(true, sheet, at(2300));
+        assert!(!transition.repeats(at(3200)), "the animation ended in between");
+        transition.note(true, sheet, at(5400));
+        assert!(!transition.repeats(at(6300)), "nobody looked for as long as a view controller may take");
+        assert!(transition.repeats(at(6400)));
+    }
+
+    #[test]
     fn shift_needs_a_hardware_keyboard_before_ios_27() {
         assert_eq!(["18.6", "26.2", "26.5.1", "27.0", "28"].map(drops_shift), [true, true, true, false, false]);
     }
@@ -1851,6 +2189,23 @@ mod tests {
         assert!(put_back.try_recv().is_err(), "the stuck call still has the device");
         release.send(()).expect("it still waits");
         assert_eq!(put_back.recv_timeout(Duration::from_secs(5)), Ok(1), "the claim is held meanwhile");
+    }
+
+    #[test]
+    fn an_app_that_stopped_answering_is_asked_no_more_while_it_is_behind() {
+        let mut behind = Behind::default();
+        assert_eq!(behind.reads_for(), Some(LEAVES));
+        behind.hear(None, false);
+        assert_eq!(behind.reads_for(), Some(LEAVES), "it had nothing to say yet, and said so at once");
+        behind.hear(Some(vec![Element::default()]), false);
+        assert_eq!(behind.reads_for(), Some(Duration::ZERO), "once more, for what it did since");
+        behind.hear(None, false);
+        assert_eq!(behind.reads_for(), None);
+        assert!(behind.said.is_some(), "what it said last stays listed");
+
+        let mut silent = Behind::default();
+        silent.hear(None, true);
+        assert_eq!(silent.reads_for(), None, "it never answered, and took all the time there was");
     }
 
     #[test]

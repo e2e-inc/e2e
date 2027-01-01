@@ -1,4 +1,5 @@
-import { BUILDS, QUICK, expect, flakyGap, openScenario, test, unsupported } from './fixtures.ts';
+import type { DeviceSession } from '@e2e-dev/mobile-experimental';
+import { BUILDS, QUICK, expect, experimentalEngine, flakyGap, openScenario, test, unsupported } from './fixtures.ts';
 
 const APP_ID = 'dev.e2e.benchmark';
 
@@ -43,6 +44,17 @@ test.describe('device fixture', QUICK, () => {
     }
     await expect(orientation).toHaveText('orientation: portrait');
     expect(await screen.viewport()).toEqual(portrait);
+  });
+
+  test('a tap lands on a tab while the device is on its side', async ({ context, screen }) => {
+    try {
+      await context.setOrientation('landscape-left');
+      await expect(screen.getByTestId('orientation')).toHaveText('orientation: landscape');
+      await screen.getByTestId('tab-toggles').tap();
+      await expect(screen.getByTestId('tab-toggles')).toBeSelected();
+    } finally {
+      await context.setOrientation('portrait');
+    }
   });
 
   test('the clipboard reads back what was written', { platforms: ['ios'] }, async ({ context }) => {
@@ -194,8 +206,16 @@ test.describe('device fixture', QUICK, () => {
   });
 
   test('unstable_raw reaches the test session through the raw driver', async ({ context, platform }) => {
-    const { client, session, deviceId, deviceName } = context.unstable_raw;
     expect(platform).toBe(context.unstable_raw.platform);
+    if (experimentalEngine()) {
+      const raw = context.unstable_raw as unknown as DeviceSession;
+      expect(raw.driver.session.device).toMatchObject({ id: raw.deviceId, name: raw.deviceName });
+      const read = await raw.driver.snapshot({ interactiveOnly: false }, { timeoutMs: 10_000, signal: AbortSignal.timeout(10_000) });
+      if (!read.ok) throw new Error(read.error.message);
+      expect(read.value.nodes.some((node) => node.identifier === 'inventory-header')).toBe(true);
+      return;
+    }
+    const { client, session, deviceId, deviceName } = context.unstable_raw;
     const own = (await client.sessions.list()).find((entry) => entry.name === session);
     expect(own?.device).toMatchObject({ id: deviceId, name: deviceName });
     const { nodes } = await client.capture.snapshot({});

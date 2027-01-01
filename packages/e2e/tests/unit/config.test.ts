@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { discoverConfig, missingConfigError } from '../../src/config/load.ts';
+import { shellArgument } from '../../src/internal/shell.ts';
 import { sessionHints } from '../../src/session-tools/surface.ts';
 import { digestTargets } from '../../src/config/targets.ts';
 import { isCiMode, resolveProjectConfig, type CliOverrides } from '../../src/config/project.ts';
@@ -1251,6 +1252,23 @@ describe('discoverConfig', () => {
       );
       expect(() => discoverConfig(root, path.join(root, 'missing.config.ts'))).toThrow(
         expect.objectContaining({ code: 'CONFIG_NOT_FOUND', message: `config file not found: ${path.join(root, 'missing.config.ts')}` }),
+      );
+    });
+    inTree(['.git/', 'apps/web/e2e.config.ts', 'empty/', 'odd/e2e.config.ts/', 'odd/e2e.config.js'], (root) => {
+      expect(() => discoverConfig(root, 'apps/web')).toThrow(
+        expect.objectContaining({
+          code: 'CONFIG_NOT_FOUND',
+          message: `config path is a directory, not a config file: ${path.join(root, 'apps/web')}; pass the config file: --config ${shellArgument(path.join('apps', 'web', 'e2e.config.ts'))}`,
+        }),
+      );
+      expect(() => discoverConfig(root, 'odd')).toThrow(
+        expect.objectContaining({ message: expect.stringContaining(`--config ${shellArgument(path.join('odd', 'e2e.config.js'))}`) }),
+      );
+      expect(() => discoverConfig(root, 'empty')).toThrow(
+        expect.objectContaining({
+          code: 'CONFIG_NOT_FOUND',
+          message: `config path is a directory, not a config file: ${path.join(root, 'empty')}; it holds no e2e.config.ts, e2e.config.mts, e2e.config.js, or e2e.config.mjs; pass the config file's path`,
+        }),
       );
     });
     inTree(['.git/', 'e2e.config.json'], (root) => {

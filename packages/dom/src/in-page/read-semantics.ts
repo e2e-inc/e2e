@@ -151,6 +151,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     'next-route-announcer',
   ];
   const OPAQUE_TAGS = ['svg', 'math', 'canvas', 'video', 'audio'];
+  const UNPAINTED_CONTENT_TAGS = ['canvas', 'video', 'audio', 'iframe', 'progress', 'meter'];
   const SVG_LISTED = `a, text, foreignObject, [role], [tabindex], [aria-label], [aria-labelledby], [${CSS.escape(options.testIdAttribute)}]`;
   const NON_HOST_TAGS = [...OPAQUE_TAGS, 'iframe', 'img', 'hr', 'br', 'wbr', 'area', 'a', 'button', 'input', 'textarea', 'select'];
   const MAX_SELECT_OPTIONS = 60;
@@ -661,7 +662,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const casedText = (data: string, transform: string, parent: Element, before: string): string => {
     if (transform !== 'uppercase' && transform !== 'lowercase' && transform !== 'capitalize') return data;
     let lang: string | undefined;
-    for (let at: Element | null = parent; at !== null && lang === undefined; at = flatParentOf(at)) lang = at.getAttribute('lang') ?? undefined;
+    for (let at: Element | null = parent; at !== null && lang === undefined; at = flatParentOf(at)) lang = getAttr(at, 'lang') ?? undefined;
     const upper = (text: string): string => {
       try {
         return text.toLocaleUpperCase(lang);
@@ -1216,12 +1217,62 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (tag !== 'rect' && tag !== 'circle' && tag !== 'ellipse' && style.strokeLinecap === 'square') factor = Math.SQRT2;
     if (joins && style.strokeLinejoin === 'miter') factor = Math.max(factor, Number.parseFloat(style.strokeMiterlimit) || 4);
     const grow = (width / 2) * factor;
-    const screenCTMOmitsZoom = globalThis.CSS.supports('-moz-appearance', 'none');
+    const gecko = globalThis.CSS.supports('-moz-appearance', 'none');
+    const transformsInOwnBox = (target: Element): boolean => {
+      const at = styleOf(target);
+      if (at === undefined || at.transformBox === 'view-box' || at.transformBox === '') return false;
+      return at.transform !== 'none' || at.translate !== 'none' || at.rotate !== 'none' || at.scale !== 'none';
+    };
+    const viewBoxScaleOf = (viewport: Element | undefined): [number, number] => {
+      if (viewport === undefined || !isA(viewport, SVGSVGElement)) return [1, 1];
+      const viewBox = viewport.viewBox.animVal;
+      if (viewBox === null) return [1, 1];
+      const [sx, sy] = [viewport.width.animVal.value / viewBox.width, viewport.height.animVal.value / viewBox.height];
+      if (!(sx > 0 && Number.isFinite(sx) && sy > 0 && Number.isFinite(sy))) return [1, 1];
+      const { align, meetOrSlice } = viewport.preserveAspectRatio.animVal;
+      if (align === SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_NONE) return [sx, sy];
+      const uniform = meetOrSlice === SVGPreserveAspectRatio.SVG_MEETORSLICE_SLICE ? Math.max(sx, sy) : Math.min(sx, sy);
+      return [uniform, uniform];
+    };
+    const geckoScreenCTMOf = (target: SVGGraphicsElement, reported: Affine): Affine => {
+      const chain: SVGGraphicsElement[] = [];
+      for (let at: Element | null = target; at !== null && isA(at, SVGGraphicsElement) && at.ownerSVGElement !== null; at = at.parentElement) chain.push(at);
+      if (!chain.some(transformsInOwnBox)) return reported;
+      const above = chain[chain.length - 1]!.parentElement;
+      const aboveCTM = above !== null && isA(above, SVGGraphicsElement) ? rawGetScreenCTM.call(above) : null;
+      if (aboveCTM === null) return reported;
+      let parentReported = affineOf(aboveCTM);
+      let fixed = parentReported;
+      for (let k = chain.length - 1; k >= 0; k -= 1) {
+        const at = chain[k]!;
+        let atReported = reported;
+        if (k !== 0) {
+          const atCTM = rawGetScreenCTM.call(at);
+          if (atCTM === null) return reported;
+          atReported = affineOf(atCTM);
+        }
+        const fromParent = inverseOf(parentReported);
+        if (fromParent === null) return reported;
+        let local = productOf(fromParent, atReported);
+        if (transformsInOwnBox(at)) {
+          const strokeBox = styleOf(at)?.transformBox === 'stroke-box' || styleOf(at)?.transformBox === 'border-box';
+          const { x, y } = rawGetBBox.call(at, strokeBox ? { stroke: true } : undefined);
+          const z = cssZoomOf(at);
+          const [sx, sy] = viewBoxScaleOf(chain[k + 1]);
+          local = productOf(productOf([1, 0, 0, 1, sx * x * z, sy * y * z], local), [1, 0, 0, 1, -x * z, -y * z]);
+        }
+        fixed = productOf(fixed, local);
+        parentReported = atReported;
+      }
+      return fixed;
+    };
     const screenOf = (target: SVGGraphicsElement): Affine | null => {
       const ctm = rawGetScreenCTM.call(target);
       if (ctm === null) return null;
-      const z = screenCTMOmitsZoom ? cssZoomOf(target) : 1;
-      return [ctm.a * z, ctm.b * z, ctm.c * z, ctm.d * z, ctm.e, ctm.f];
+      if (!gecko) return affineOf(ctm);
+      const [a, b, c, d, e, f] = geckoScreenCTMOf(target, affineOf(ctm));
+      const z = cssZoomOf(target);
+      return [a * z, b * z, c * z, d * z, e, f];
     };
     const screen = screenOf(el);
     if (screen === null) return undefined;
@@ -1406,7 +1457,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         }),
       );
     }
-    if (contributions.join(' ') === '') return null;
+    if (contributions.join(' ').trim() === '') return null;
     return contributions.map((text) => text.replace(/\s+/g, ' ').trim()).filter((name) => name !== '');
   };
 
@@ -1778,8 +1829,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   const directTextOf = memoized((el: Element): string => {
     if (localOf(el) === 'textarea' && isHtml(el)) return '';
-    const tag = tagOf(el).toLowerCase();
-    if (OPAQUE_TAGS.indexOf(tag) !== -1 && tag !== 'svg' && tag !== 'math') return '';
+    if (UNPAINTED_CONTENT_TAGS.indexOf(tagOf(el).toLowerCase()) !== -1) return '';
     if (skipsContents(el, styleOf(el)) || (isA(el, HTMLSlotElement) && el.assignedNodes().length > 0 && flowsInLine(el))) return '';
     return textNodesOf(el, renderedChildrenOf(el)).replace(/\s+/g, ' ').trim();
   });
@@ -1794,7 +1844,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return out;
   };
 
-  const LINE_BREAKING_TAGS = [...SKIP_TAGS, ...OPAQUE_TAGS, 'iframe', 'img', 'input', 'select', 'textarea', 'br'];
+  const LINE_BREAKING_TAGS = [...SKIP_TAGS, ...OPAQUE_TAGS, 'iframe', 'progress', 'meter', 'img', 'input', 'select', 'textarea', 'br'];
 
   const flowsInLine = memoized((el: Element): boolean => {
     if (LINE_BREAKING_TAGS.indexOf(tagOf(el).toLowerCase()) !== -1 || isEditingHost(el)) return false;
@@ -2831,6 +2881,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const markFrame = (node: RawObservedNode, el: Element, style: CSSStyleDeclaration | undefined): void => {
     node.frameSelector = frameSelectorOf(el);
     node.frameInset = frameInsetOf(el, style);
+    if (options.mode.kind === 'all' && (style?.visibility !== 'visible' || (rawCheckVisibility === undefined ? isHidden(el) : !rawCheckVisibility.call(el)))) node.frameHidden = true;
     if (registry === undefined) return;
     node.frame = frames.length;
     frames.push((el as HTMLIFrameElement).contentWindow);
@@ -3184,9 +3235,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       return;
     }
     if (OPAQUE_TAGS.indexOf(tag) !== -1 && (tag !== 'svg' || el.querySelector(SVG_LISTED) === null)) return;
-    if (skipsContents(el, style)) return;
-    const shadow = shadowRootOf(el);
-    for (const child of shadow !== null ? childrenOf(shadow) : slottedChildrenOf(el) ?? childrenOf(el)) walk(child, nextParent);
+    if (tag === 'iframe' || tag === 'progress' || skipsContents(el, style)) return;
+    if (UNPAINTED_CONTENT_TAGS.indexOf(tag) === -1) {
+      const shadow = shadowRootOf(el);
+      for (const child of shadow !== null ? childrenOf(shadow) : slottedChildrenOf(el) ?? childrenOf(el)) walk(child, nextParent);
+    }
     for (const target of owned) {
       if (!walked.has(target) && !isDroppedAbove(target)) walk(target, nextParent);
     }

@@ -5,7 +5,7 @@ import { BROWSER_TITLES } from '../browser-connection.ts';
 import { scrollTimeout } from '../scroll-to.ts';
 import { scrollDelta, scrollExtent } from '../support.ts';
 import { mimeTypeForPath, uploadMimeTypeForName } from './mime.ts';
-import { CLOSED_SHADOW_ROOTS_KEY, nextFrame, reportChecked, withoutIndexes, type NodeOps, type PressVerdict } from '@e2e-dev/dom';
+import { CLOSED_SHADOW_ROOTS_KEY, dragStartPoint, insideToward, nextFrame, reportChecked, RETRY_ALIGNS, withoutIndexes, type NodeOps, type PressVerdict } from '@e2e-dev/dom';
 import {
   CallBudget,
   EngineError,
@@ -31,7 +31,7 @@ import {
   withTimeout,
 } from '@e2e-dev/core/engine';
 import { checkedInAxTree, type Session } from '@e2e-dev/dom/cdp';
-import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, hundredths, missedUnderPointer, op, requireEditableFocus, RETRY_ALIGNS, toPage, waitFrames, waitFillable, waitFrameShown, waitReady, whole, type ActionableTarget, type Box, type LocatedCheck, type NodeTarget } from './actionability.ts';
+import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, hundredths, missedUnderPointer, op, requireEditableFocus, toPage, waitFrames, waitFillable, waitFrameShown, waitReady, whole, type ActionableTarget, type Box, type LocatedCheck, type NodeTarget } from './actionability.ts';
 import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, isDisconnectedError, isNavigationRaceError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale, translateCdpError } from './errors.ts';
 import { locate } from './locate.ts';
@@ -73,6 +73,7 @@ interface Step extends NodeTarget {
   readonly remote: boolean;
   readonly touchscreen: boolean;
   readonly stageUpload: StageUpload | undefined;
+  readonly focusLanded: (() => void) | undefined;
   readonly located?: LocatedCheck;
 }
 
@@ -134,13 +135,13 @@ async function confirmMatch(page: CdpPage, registry: CdpRefRegistry, home: RefHo
   if (match.frameId !== home.frameId || match.registryId !== home.registryId) throw stale('the located element changed before the action ran');
 }
 
-export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef, action: LocatorAction, call: EngineCall, options?: { readonly remote?: boolean; readonly touchscreen?: boolean; readonly stageUpload?: StageUpload }): Promise<void> {
+export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef, action: LocatorAction, call: EngineCall, options?: { readonly remote?: boolean; readonly touchscreen?: boolean; readonly stageUpload?: StageUpload; readonly focusLanded?: () => void }): Promise<void> {
   const budget = new TabBudget(page, call, action.kind, (cause, _label, committed) => classifyCdpActionError(cause, action, committed));
   const touchscreen = options?.touchscreen === true;
   return budget.run(async () => {
     if (action.kind === 'swipe' && ref.id === ROOT_NODE_ID) return touchscreen ? touchSwipePage(page, budget, action) : swipeViewport(page, budget, action);
     const home = registry.lookup(ref);
-    const step: Step = { page, frameId: home.frameId, registryId: home.registryId, call: budget.call, deadline: budget.waits, registry, home, budget, remote: options?.remote === true, touchscreen, stageUpload: options?.stageUpload };
+    const step: Step = { page, frameId: home.frameId, registryId: home.registryId, call: budget.call, deadline: budget.waits, registry, home, budget, remote: options?.remote === true, touchscreen, stageUpload: options?.stageUpload, focusLanded: options?.focusLanded };
     if (action.kind === 'scrollTo' && ref.id === ROOT_NODE_ID) return scrollTo(step, action, true);
     if (FRAME_SHOWN_ACTIONS.has(action.kind) && home.frameId !== page.mainFrame) {
       await waitFrameShown(step, () => verifyUnique(page, registry, home, budget.waits, budget.call.signal));
@@ -207,7 +208,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
       return scrollIntoView(step);
     case 'fill':
     case 'clear':
-      return fill(step, action.kind === 'fill' ? action.value : '');
+      return action.kind === 'fill' ? fill(step, action.value, action.sensitive) : fill(step, '', false);
     case 'check':
     case 'uncheck':
       return setChecked(step, action.kind === 'check');
@@ -312,12 +313,18 @@ const FOCUS_CUSTOM_ELEMENT = `function (resetSelection) {
   if (resetSelection && typeof this.setSelectionRange === 'function') {
     try { this.setSelectionRange(0, 0); } catch {}
   }
+  return this.matches(':focus-within');
 }`;
 
 async function focusNode(step: Step, resetSelection: boolean): Promise<void> {
   const outcome = await sendFocusOp(step, 'focus', resetSelection);
+  if (outcome === 'held') step.focusLanded?.();
   if (outcome !== 'custom' && outcome !== 'customReset') return;
-  await withHandle(step, (objectId) => step.page.callOnMainWorldNode(step.frameId, objectId, FOCUS_CUSTOM_ELEMENT, [outcome === 'customReset'], (send) => step.budget.send(send), { userGesture: true }));
+  let landed = false;
+  await withHandle(step, async (objectId) => {
+    landed = await step.page.callOnMainWorldNode<boolean>(step.frameId, objectId, FOCUS_CUSTOM_ELEMENT, [outcome === 'customReset'], (send) => step.budget.send(send), { userGesture: true }) === true;
+  });
+  if (landed) step.focusLanded?.();
 }
 
 async function sendFocusOp<K extends 'focus' | 'fillValue'>(step: Step, name: K, ...args: Parameters<NodeOps[K]>): Promise<Awaited<ReturnType<NodeOps[K]>>> {
@@ -373,22 +380,23 @@ async function scrollIntoView(step: Step): Promise<void> {
   });
 }
 
-async function fill(label: Step, value: string): Promise<void> {
+async function fill(label: Step, value: string, sensitive: boolean): Promise<void> {
   const step = await waitFillable(label);
   const { budget, page } = step;
   const inSubframe = step.frameId !== page.mainFrame;
   const first = !budget.sent;
-  const outcome = await sendFocusOp(step, 'fillValue', value);
+  const outcome = await sendFocusOp(step, 'fillValue', value, sensitive);
   if (outcome.kind === 'set') {
     if (!outcome.result.ok) throw notActionable(outcome.result.reason);
     return;
   }
   if (outcome.kind === 'lostFocus') throw lostFocus();
-  if (outcome.kind === 'replaced') await selectFocusedText(budget, page);
+  if (outcome.kind === 'replaced' && !outcome.passwordOnly) await selectFocusedText(budget, page);
   if (inSubframe) {
     const ancestor = await page.checkFrameAncestors(step.frameId);
     if (!ancestor.ok) throw notActionable(`the element cannot take the action: ${ancestor.reason}`);
   }
+  if (outcome.kind === 'replaced' && outcome.passwordOnly) return setFocusedPassword(budget, page, value);
   if (outcome.kind === 'applySet') {
     const committed = await sendOp(budget, step, 'commitSetValue', outcome.value);
     if (committed === 'replaced') throw replacedOnFocus(budget, first);
@@ -405,6 +413,16 @@ async function selectFocusedText(budget: CallBudget, page: CdpPage): Promise<voi
   const focused = await requireEditableFocus(page, objectGroup, true);
   try {
     if (!(await sendOp(budget, { page, frameId: focused.frameId, objectId: focused.objectId }, 'selectAll'))) throw lostFocus();
+  } finally {
+    page.releaseGroup(focused.frameId, objectGroup);
+  }
+}
+
+async function setFocusedPassword(budget: CallBudget, page: CdpPage, value: string): Promise<void> {
+  const objectGroup = newObjectGroup();
+  const focused = await requireEditableFocus(page, objectGroup, true);
+  try {
+    if (!(await sendOp(budget, { page, frameId: focused.frameId, objectId: focused.objectId }, 'setPassword', value))) throw notActionable('the app replaced the password field as it took focus, and the field that then had focus was not a password field, so the secret was not typed');
   } finally {
     page.releaseGroup(focused.frameId, objectGroup);
   }
@@ -945,22 +963,7 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
       unscrolled = localCenter === undefined || offset === undefined ? undefined : { x: localCenter.x + offset.x - source.point.x, y: localCenter.y + offset.y - source.point.y };
       htmlDrag = await op(step, 'startsHtmlDrag', source.local.x, source.local.y).catch(() => true);
       if (scrolled && htmlDrag) {
-        const viewport = await page.viewportSize();
-        const stepToward = (origin: number, delta: number, limit: number): number => {
-          const away = origin >= 10 ? -1 : 1;
-          const dir = delta === 0 ? away : Math.sign(delta);
-          const candidate = origin + dir * 10;
-          return candidate >= 0 && candidate < limit ? candidate : origin - dir * 10;
-        };
-        let start: ViewportPoint;
-        if (unscrolled !== undefined) {
-          const { x: dx, y: dy } = unscrolled;
-          start = Math.abs(dx) >= Math.abs(dy)
-            ? whole({ x: stepToward(source.point.x, dx, viewport.width), y: source.point.y })
-            : whole({ x: source.point.x, y: stepToward(source.point.y, dy, viewport.height) });
-        } else {
-          start = whole({ x: stepToward(source.point.x, 1, viewport.width), y: source.point.y });
-        }
+        const start = dragStartPoint(source.point, unscrolled, await page.viewportSize());
         await budget.send(() => page.mouse.move(start.x, start.y, gesture(budget)));
       }
       return target();
@@ -997,7 +1000,9 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   const found = await actionableTarget(step, { swipe: action.direction });
   const box: Box | null = found.ownBox;
   if (box === null) throw notActionable('the element has no box on screen to swipe');
-  await wheel(step.page, step.budget, action.direction === 'up' || action.direction === 'down' ? box.height : box.width, action, found.point);
+  const { snaps } = await step.page.evaluateEngineWorld<ReturnType<typeof scrollExtent>>(step.frameId, scrollExtent, [{ direction: action.direction, at: found.local, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY }]);
+  step.budget.check();
+  await wheel(step.page, step.budget, { extent: action.direction === 'up' || action.direction === 'down' ? box.height : box.width, snaps }, action, found.point);
 }
 
 async function scrollTo(step: Step, action: ActionOf<'scrollTo'>, page: boolean): Promise<void> {
@@ -1322,20 +1327,6 @@ async function pointerDrag(
   });
 }
 
-function insideToward(from: ViewportPoint, to: ViewportPoint, box: Box | null): ViewportPoint | undefined {
-  const length = Math.hypot(to.x - from.x, to.y - from.y);
-  if (box === null || length === 0) return undefined;
-  const unitX = (to.x - from.x) / length;
-  const unitY = (to.y - from.y) / length;
-  const room = (unit: number, at: number, low: number, high: number): number => {
-    if (unit > 0) return (high - 1 - at) / unit;
-    if (unit < 0) return (low + 1 - at) / unit;
-    return length;
-  };
-  const reach = Math.min(length / 2, room(unitX, from.x, box.x, box.x + box.width), room(unitY, from.y, box.y, box.y + box.height));
-  return reach < 1 ? undefined : whole({ x: from.x + unitX * reach, y: from.y + unitY * reach });
-}
-
 async function swipeViewport(page: CdpPage, budget: CallBudget, action: ActionOf<'swipe'>): Promise<void> {
   const viewport = await page.viewportSize();
   await swipeAt(page, budget, whole({ x: viewport.width / 2, y: viewport.height / 2 }), action);
@@ -1345,14 +1336,16 @@ async function swipeAt(page: CdpPage, budget: CallBudget, point: ViewportPoint, 
   if (!(action.continuation === true && page.mouse.isAt(point.x, point.y) && page.mouse.pressed().length === 0)) {
     await budget.send(() => page.mouse.move(point.x, point.y));
   }
-  const { extent } = await page.evaluateEngineWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, scrollExtent, [{ direction: action.direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY }]);
+  const scroller = await page.evaluateEngineWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, scrollExtent, [{ direction: action.direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY }]);
   budget.check();
-  await wheel(page, budget, extent, action, point);
+  await wheel(page, budget, scroller, action, point);
 }
 
-async function wheel(page: CdpPage, budget: CallBudget, extent: number, action: { readonly direction: ScrollDirection; readonly distance: number }, point: ViewportPoint): Promise<void> {
+const SNAP_TIE_MARGIN = 0.05;
+
+async function wheel(page: CdpPage, budget: CallBudget, { extent, snaps = false }: { readonly extent: number; readonly snaps?: boolean | undefined }, action: { readonly direction: ScrollDirection; readonly distance: number }, point: ViewportPoint): Promise<void> {
   const { direction } = action;
-  const distance = Math.max(1, Math.round(extent * action.distance));
+  const distance = Math.max(1, Math.round(extent * action.distance)) + (snaps ? Math.max(1, Math.round(extent * SNAP_TIE_MARGIN)) : 0);
   const [deltaX, deltaY] = scrollDelta(direction, distance);
   await budget.send(() => page.mouse.wheelAt(point.x, point.y, deltaX, deltaY));
   await page.evaluateEngineWorld<void>(page.mainFrame, nextFrame).catch(() => undefined);

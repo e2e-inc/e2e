@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { Protocol } from 'devtools-protocol';
 import { callAborted, EngineError, navigationLabel, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
-import { isolatedReaderScripts, mayAffectGeometry, nodeOp, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
-import { ProtocolError, type Connection, type Session } from '@e2e-dev/dom/cdp';
+import { isolatedReaderScripts, mayAffectGeometry, nodeOp, querySelectorAllDeep, queryXPath, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
+import { ARM_DRAG_PROBE, CLEANUP_DRAG_PROBE, ProtocolError, type Connection, type DragProbe, type Session } from '@e2e-dev/dom/cdp';
 import type { ClockCall } from '../clock.ts';
 import { drawnRatio, readFrame, type FrameRead } from '../frame-transform.ts';
 import { browserOfProduct, type BrowserName } from '../browser-connection.ts';
 import type { WebMedia } from '../media.ts';
 import { invalidState } from '../support.ts';
-import { HeldInput, Keyboard, Mouse, Touchscreen, type DragProbe } from './cdp/input.ts';
+import { HeldInput, Keyboard, Mouse, Touchscreen } from './cdp/input.ts';
 import { downloadCancelSignal } from './downloads.ts';
 import { closedWhileAttaching, isDisconnectedError, isNavigationRaceError, pageCrashed, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { clockControl } from './in-page/clock.ts';
@@ -26,6 +26,8 @@ export type WaitUntil = 'commit' | 'domcontentloaded' | 'load' | 'networkidle';
 
 const NETWORK_IDLE_MS = 500;
 
+const NETWORK_BUFFERS = { maxTotalBufferSize: 200_000_000, enableDurableMessages: true };
+
 const CONTEXT_WAIT_MS = 10_000;
 
 const TITLE_TIMEOUT_MS = 250;
@@ -37,33 +39,8 @@ const UNSPECIFIED_FAILURE = 'Navigation failed';
 const CONNECTION_PROBE_MS = 2_000;
 const REPLACEMENT_PROBE_MS = 500;
 
-const COMMITTING_PAGE = /Not attached to an active page/;
+export const COMMITTING_PAGE = /Not attached to an active page/;
 const COMMIT_RETRY_MS = 10;
-
-const ARM_DRAG_PROBE = `function () {
-  if (typeof window.__e2eCleanupDrag === 'function') void window.__e2eCleanupDrag(false);
-  let dragEvent = null;
-  let didStartDrag = Promise.resolve(false);
-  const onDragStart = (event) => { dragEvent = event; };
-  const onMouseMove = () => {
-    didStartDrag = new Promise((resolve) => {
-      setTimeout(() => resolve(dragEvent !== null && !dragEvent.defaultPrevented), 0);
-    });
-  };
-  window.addEventListener('dragstart', onDragStart, { once: true, capture: true });
-  window.addEventListener('mousemove', onMouseMove, { once: true, capture: true });
-  window.__e2eCleanupDrag = async (inspect) => {
-    const started = inspect ? await didStartDrag : false;
-    window.removeEventListener('mousemove', onMouseMove, { capture: true });
-    window.removeEventListener('dragstart', onDragStart, { capture: true });
-    delete window.__e2eCleanupDrag;
-    return inspect && (started || (dragEvent !== null && !dragEvent.defaultPrevented));
-  };
-}`;
-
-const CLEANUP_DRAG_PROBE = `function (inspect) {
-  return typeof window.__e2eCleanupDrag === 'function' ? window.__e2eCleanupDrag(inspect) : false;
-}`;
 
 function settleScripts(): Promise<void> | undefined {
   if (document.hidden || !document.querySelector('script[async][src]')) return;
@@ -84,9 +61,17 @@ function settleScripts(): Promise<void> | undefined {
 
 const CALL_SELF = 'function (...args) { return this(...args); }';
 
-const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'blur', 'fillValue', 'commitSetValue', 'selectOption', 'setFiles', 'fireInputEvents', 'clearFiles']);
+const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'blur', 'fillValue', 'commitSetValue', 'setPassword', 'selectOption', 'setFiles', 'fireInputEvents', 'clearFiles']);
 
 const READ_SEMANTICS_SOURCE = readSemanticsFunction.toString();
+
+const QUERY_ALL_SOURCE = `(() => {
+  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
+  const queryXPath = ${queryXPath.toString()};
+  return (roots, selector) => querySelectorAllDeep(roots, selector, queryXPath);
+})()`;
+
+const HELPER_SOURCES = { readSemantics: READ_SEMANTICS_SOURCE, queryAll: QUERY_ALL_SOURCE };
 
 const NODE_OP_BIND = withOwnBuiltins(`function () {
   const readSemanticsFunction = this;
@@ -532,21 +517,35 @@ export function usesIsolatedEngine(version: object): boolean {
   return !('moliVersion' in version);
 }
 
+interface BrowserHost {
+  readonly isMac: boolean;
+  readonly isWindows: boolean;
+  readonly headless: boolean;
+}
+
+function readBrowserInfo(connection: Connection, host?: BrowserHost): Promise<BrowserPlatformInfo> {
+  return connection.root.send('Browser.getVersion').then((version) => {
+    const { userAgent } = version;
+    const { isMac, isWindows, headless } = host ?? { isMac: userAgent.includes('Macintosh'), isWindows: userAgent.includes('Windows'), headless: userAgent.includes('HeadlessChrome') };
+    const browser = browserOfProduct(version.product);
+    const isolatedEngine = usesIsolatedEngine(version);
+    if (!headless) return { browser, fonts: undefined, isMac, headless, isolatedEngine };
+    if (isWindows) return { browser, fonts: PLATFORM_FONTS.win, isMac, headless, isolatedEngine };
+    return { browser, fonts: isMac ? PLATFORM_FONTS.mac : PLATFORM_FONTS.linux, isMac, headless, isolatedEngine };
+  }, () => ({ browser: 'chromium', fonts: undefined, isMac: process.platform === 'darwin', headless: false, isolatedEngine: true }));
+}
+
 function browserInfoFor(connection: Connection): Promise<BrowserPlatformInfo> {
   let info = browserPlatformInfo.get(connection);
   if (info === undefined) {
-    info = connection.root.send('Browser.getVersion').then((version) => {
-      const { userAgent } = version;
-      const browser = browserOfProduct(version.product);
-      const isMac = userAgent.includes('Macintosh');
-      const isolatedEngine = usesIsolatedEngine(version);
-      if (!userAgent.includes('HeadlessChrome')) return { browser, fonts: undefined, isMac, headless: false, isolatedEngine };
-      if (userAgent.includes('Windows')) return { browser, fonts: PLATFORM_FONTS.win, isMac, headless: true, isolatedEngine };
-      return { browser, fonts: isMac ? PLATFORM_FONTS.mac : PLATFORM_FONTS.linux, isMac, headless: true, isolatedEngine };
-    }, () => ({ browser: 'chromium', fonts: undefined, isMac: process.platform === 'darwin', headless: false, isolatedEngine: true }));
+    info = readBrowserInfo(connection);
     browserPlatformInfo.set(connection, info);
   }
   return info;
+}
+
+export function knowLaunchedBrowser(connection: Connection, headless: boolean): void {
+  browserPlatformInfo.set(connection, readBrowserInfo(connection, { isMac: process.platform === 'darwin', isWindows: process.platform === 'win32', headless }));
 }
 
 let objectGroups = 0;
@@ -840,6 +839,10 @@ export class CdpPage {
 
   hasOpenDialog(): boolean {
     return this.openDialogs.some((dialog) => dialog.open);
+  }
+
+  get navigating(): boolean {
+    return this.mainFrameNavigating;
   }
 
   get mainFrame(): string {
@@ -1310,17 +1313,18 @@ export class CdpPage {
     frameId: string,
     source: string,
     args: readonly Protocol.Runtime.CallArgument[],
-    options: { readonly returnByValue?: boolean; readonly objectGroup?: string; readonly readSemantics?: boolean } = {},
+    options: { readonly returnByValue?: boolean; readonly objectGroup?: string; readonly helpers?: readonly (keyof typeof HELPER_SOURCES | null)[] } = {},
   ): Promise<Protocol.Runtime.RemoteObject> {
     const frame = this.live(frameId);
     const contextId = await this.engineWorld(frameId);
-    const [objectId, readSemanticsId] = options.readSemantics === true
-      ? await Promise.all([this.installed(frame, contextId, source), this.installedReadSemantics(frame, contextId)])
-      : [await this.installed(frame, contextId, source), undefined];
+    const [objectId, ...helpers] = await Promise.all([
+      this.installed(frame, contextId, source),
+      ...(options.helpers ?? []).map(async (helper) => (helper === null ? { value: null } : { objectId: await this.installed(frame, contextId, HELPER_SOURCES[helper]) })),
+    ]);
     const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
       objectId,
       functionDeclaration: CALL_SELF,
-      arguments: readSemanticsId === undefined ? [...args] : [{ objectId: readSemanticsId }, ...args],
+      arguments: [...helpers, ...args],
       returnByValue: options.returnByValue ?? true,
       awaitPromise: true,
       ...(options.objectGroup === undefined ? {} : { objectGroup: options.objectGroup }),
@@ -1539,6 +1543,35 @@ export class CdpPage {
       frame = parent;
     }
     return { ok: true };
+  }
+
+  async frameViewShare(frameId: string): Promise<Parameters<NodeOps['frameViewShare']>[0] | null> {
+    const chain: FrameState[] = [];
+    let frame = this.frameStates.get(frameId);
+    while (frame?.parentId !== undefined) {
+      chain.unshift(frame);
+      frame = this.frameStates.get(frame.parentId);
+    }
+    if (frame === undefined || frame.frameId !== this.mainFrameId) throw stale('the frame the element is in went away');
+    let shown: Parameters<NodeOps['frameViewShare']>[0] = { left: 0, top: 0, right: 1, bottom: 1 };
+    for (const child of chain) {
+      const parent = this.live(frame.frameId);
+      const objectGroup = newObjectGroup();
+      try {
+        const { backendNodeId } = await parent.session.send('DOM.getFrameOwner', { frameId: child.frameId });
+        const owner = await this.resolveBackendNode(parent.frameId, backendNodeId, objectGroup);
+        const next = await this.callNodeOp(parent.frameId, owner, 'frameViewShare', [shown]);
+        if (next === null) return null;
+        shown = next;
+      } catch (cause) {
+        if (this.frameStates.get(frameId) === undefined || isNavigationRaceError(cause)) throw stale('the frame the element is in went away', cause);
+        throw cause;
+      } finally {
+        this.releaseGroup(parent.frameId, objectGroup);
+      }
+      frame = child;
+    }
+    return shown;
   }
 
   private async settle(
@@ -2276,7 +2309,7 @@ export class CdpPage {
       session.send('Page.setLifecycleEventsEnabled', { enabled: true }),
       session.send('Runtime.enable'),
       session.send('Log.enable').catch(() => undefined),
-      session.send('Network.enable'),
+      session.send('Network.enable', NETWORK_BUFFERS),
       ...(this.chooserWaits.length > 0 ? [session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined)] : []),
       session.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }),
       ...(main ? [session.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)] : []),

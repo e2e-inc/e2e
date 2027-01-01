@@ -286,6 +286,8 @@ export interface RunOptions {
   hold?: RunHold | undefined;
   /** A second sink on the run's event spine, beside the list reporter. */
   onEvent?: RunEventSink | undefined;
+  /** Hears the absolute path of each reporter file just before the run writes it. */
+  onReportFile?: ((file: string) => void) | undefined;
   /** Budget for each reporter's `onRunFinished`, in ms. Only the test harness sets it; there is no flag. */
   reporterTimeout?: number | undefined;
   /** Budget for each test filter's call, in ms; 5 minutes unless set. Only the test harness sets it; there is no flag. */
@@ -524,6 +526,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     quiet: options.quiet === true,
     redact: redactStaticSecrets(loaded.config?.allSecrets),
     onEvent: options.onEvent,
+    onReportFile: options.onReportFile,
     timeoutMs: options.reporterTimeout ?? REPORTER_TIMEOUT_MS,
     force: forceController.signal,
   });

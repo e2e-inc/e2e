@@ -682,8 +682,8 @@ await app.open(); // return to the pinned app
 - To start with cleared data, call `await context.storage.clear()`, then
   `await app.open()`. On a local iOS simulator this also empties the app's
   App Groups, so other apps that share a group lose that data too. Leased and
-  remote iOS simulators can keep App Group data. On any iOS simulator, a
-  `UserDefaults` value the app wrote just before the call can remain.
+  remote iOS simulators can keep App Group data and a `UserDefaults` value
+  the app wrote just before the call.
 - Pass `app` as a bundle id, package, or display name to open another
   installed app for this call. The same restart rule applies to that app.
   It gets only the arguments and permissions you pass. `app.close()`,
@@ -862,6 +862,8 @@ await expect(screen.getByText('Order #42')).toBeVisible();
 | `INVALID_ARGUMENT` | A string that does not parse as a URL. The message names no part of the input, which may carry a magic-link token. |
 | `TEST_SETUP_FAILED` | The device reports that the app selected for the link is missing. On an iOS simulator the OS handles custom schemes, so opening the link itself does not check for a missing app. On a physical iPhone a launch by display name checks for it. |
 | `ENGINE_FAILURE` | A link bound to a missing dotted package or bundle id on Android, on an iOS simulator for a web link, or on a physical iPhone. |
+
+<ExampleBanner slug="deep-links" />
 
 #### `back`
 
@@ -1046,9 +1048,10 @@ Every async method is a recorded step named `context.<method>`, bounded by
 `config.actionTimeout`. The methods that change the screen count as actions
 for the [`transition`](#transition) budget; that entry lists them. Device
 methods other than [`foregroundApp()`](#foregroundapp) can run before
-`app.open()` without launching an app; screen reads still require `app.open()`
-or `screen.navigate()`. After [`app.close()`](#close), methods that need an
-active session fail with `APP_NOT_OPEN` until an app opens again.
+`app.open()` and after [`app.close()`](#close) without launching an app.
+Screen reads still require `app.open()` or `screen.navigate()`, and
+`foregroundApp()` fails with `APP_NOT_OPEN` after `app.close()` until an app
+opens again.
 
 | Throws | When |
 | --- | --- |
@@ -1196,6 +1199,8 @@ On Android it switches location services on first.
 | --- | --- |
 | `INVALID_ARGUMENT` | A latitude outside -90 to 90, a longitude outside -180 to 180, or either one not a finite number. Fails before any device command. |
 
+<ExampleBanner slug="location" />
+
 #### `clearLocation`
 
 ```ts
@@ -1325,6 +1330,8 @@ await context.setBiometrics('faceid', 'nonmatch');
 | Throws | When |
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | `fingerprint` on iOS, `faceid` or `touchid` on Android or on a physical iOS device, or `fingerprint` on an Android phone without `cmd fingerprint`. |
+
+<ExampleBanner slug="biometrics" />
 
 #### `enrollBiometrics`
 
@@ -1483,7 +1490,7 @@ To lock the screen for a time, as Appium's `lock(seconds)` does, wait between `l
 
 On an iPhone simulator with an always-on display, such as the iPhone 17 Pro, `unlock()` can leave the display off while the device reports it unlocked. Taps and screen reads still work, but a screenshot shows the last frame before the display went off, and on iOS 26.5 every later `fill` on that simulator fails its read-back for the rest of the run. An iPhone without an always-on display, such as the iPhone 16e, is not affected.
 
-The engine never unlocks the device for you. A test that fails while the screen is locked leaves it locked for the next test on that device, so unlock in a `finally` block or in `afterEach`. Both methods run on the app session: after [`app.close()`](#close) they fail with `APP_NOT_OPEN` until `app.open()` or `screen.navigate()` opens an app, so unlock before you close the app.
+The engine never unlocks the device for you. A test that fails while the screen is locked leaves it locked for the next test on that device, so unlock in a `finally` block or in `afterEach`.
 
 | Throws | When |
 | --- | --- |
@@ -1540,9 +1547,6 @@ expect(await context.isLocked()).toBe(false);
 - Returns `false` when no lock screen is up, including an Android device
   whose screen lock is set to None or an iOS simulator whose display turned
   off without locking.
-- Runs on the app session, like `lock` and `unlock`: after
-  [`app.close()`](#close) it fails with `APP_NOT_OPEN` until `app.open()` or
-  `screen.navigate()` opens an app.
 
 | Throws | When |
 | --- | --- |

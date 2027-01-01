@@ -10,6 +10,8 @@ const PASSWORD = '<input type="password" value="hunter2" style="display:block;bo
 
 const RED_THEN_GREEN = '<body style="margin:0;overflow-x:hidden"><div style="height:2000px;background:rgb(255,0,0)"></div><div style="height:2000px;background:rgb(0,128,0)"></div></body>';
 
+const LEFT_OVERFLOW = '<html dir="rtl"><body style="margin:0;width:3000px"><div style="height:2000px;background:rgb(255,0,0)"></div><div style="height:2000px;background:linear-gradient(to left, rgb(0,128,0) 400px, rgb(0,0,255) 400px)"></div></body></html>';
+
 type Inspected = {
   readonly width: number;
   readonly height: number;
@@ -77,13 +79,13 @@ describe('the part of the page captured', () => {
 
     const whole = inspectFile(await screen.screenshot({ fullPage: true }));
 
-    expect([whole.width, whole.height]).toEqual([size.page * 2, 8000]);
+    expect([whole.width, whole.height]).toEqual([size.viewport * 2, 8000]);
     expect(whole.at(10, 20)).toEqual([255, 0, 0]);
     expect(whole.at(10, 7980)).toEqual([0, 128, 0]);
-    expect(await screen.evaluate(() => scrollY)).toBe(2500);
+    expect(await screen.evaluate(() => [scrollY, document.documentElement.clientWidth])).toEqual([2500, size.page]);
   });
 
-  it('shows the agent the part of the page a scrolled, zoomed window shows, one image pixel per CSS pixel, on a dense display', async () => {
+  it('shows the agent the part of a right-to-left page that overflows to the left that a scrolled, zoomed window shows, one image pixel per CSS pixel, on a dense display', async () => {
     const images: Uint8Array[] = [];
     const model = scriptedModel<ToolResultPart>(({ prompt }) => {
       const results = prompt.filter((message) => message.role === 'tool').flatMap((message) => (typeof message.content === 'string' ? [] : message.content));
@@ -111,7 +113,7 @@ describe('the part of the page captured', () => {
       return toolCall('2', 'complete_step', { status: 'passed', summary: 'Looked at the window.' });
     });
 
-    await using context = await pageApp(RED_THEN_GREEN, { width: 400, height: 300, scale: 2 }, { agents: { default: { model } } });
+    await using context = await pageApp(LEFT_OVERFLOW, { width: 400, height: 300, scale: 2 }, { agents: { default: { model } } });
     await context.app.open();
 
     await context.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.setZoomFactor(2));
@@ -154,6 +156,36 @@ describe('the part of the page captured', () => {
     expect(await visible()).toEqual([false, false]);
     expect(inspectFile(await blue.screenshot()).at(0, 0)).toEqual([0, 0, 255]);
   });
+
+  it('captures a window while a form submission waits for its response, whether the response comes during the capture or never', async () => {
+    await using context = await launchApp(`const server = require('node:http').createServer((request, response) => {
+      globalThis.requested = request.url;
+      const page = (colour, action) => '<body style="margin:0;background:' + colour + '"><form action="' + action + '"></form>';
+      const send = (html) => {
+        response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+        response.end(html);
+      };
+      if (request.url.startsWith('/later')) setTimeout(() => send(page('rgb(0,128,0)', '/pending')), 1000);
+      else if (!request.url.startsWith('/pending')) send(page('rgb(0,0,255)', '/later'));
+    });
+    server.listen(0, '127.0.0.1', () => app.whenReady().then(() => new BrowserWindow({ show: ${SHOWN}, width: 300, height: 200 }).loadURL('http://127.0.0.1:' + server.address().port + '/')));`);
+    await context.app.open();
+    const submit = async (path: string): Promise<void> => {
+      await context.screen.evaluate(() => {
+        setTimeout(() => document.querySelector('form')?.requestSubmit(), 0);
+      });
+      await expect.poll(() => context.app.evaluate(() => (globalThis as { requested?: string }).requested), { timeout: 10_000 }).toMatch(new RegExp(`^${path}`));
+    };
+
+    await submit('/later');
+
+    expect([[0, 0, 255], [0, 128, 0]]).toContainEqual(inspectFile(await context.screen.screenshot()).at(150, 100));
+
+    await context.screen.waitForURL(/\/later/);
+    await submit('/pending');
+
+    expect(inspectFile(await context.screen.screenshot()).at(150, 100)).toEqual([0, 128, 0]);
+  });
 });
 
 describe('whole-page screenshots', () => {
@@ -167,6 +199,19 @@ describe('whole-page screenshots', () => {
     expect(image.at(150, 120)).toEqual([255, 0, 0]);
     expect(image.at(150, 1060)).toEqual([255, 0, 0]);
     expect(await context.screen.evaluate(() => scrollY)).toBe(500);
+  });
+
+  it('leaves a smooth-scrolling page with both scrollbars where it was scrolled after a whole-page screenshot', async () => {
+    await using context = await pageApp('<html style="scroll-behavior:smooth"><body style="margin:0;width:1600px;height:2000px"></body></html>', { width: 300, height: 200, scale: 1 });
+    await context.app.open();
+    const end = await context.screen.evaluate(() => {
+      scrollTo({ left: document.documentElement.scrollWidth, top: document.documentElement.scrollHeight, behavior: 'instant' });
+      return [scrollX, scrollY];
+    });
+
+    await context.screen.screenshot({ fullPage: true });
+
+    expect(await context.screen.evaluate(() => [scrollX, scrollY])).toEqual(end);
   });
 
   it('captures the whole page and a clip of it at the window\'s zoom', async () => {

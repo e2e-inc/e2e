@@ -229,6 +229,43 @@ describe('snapshot projection', () => {
     expect(total?.attributes).not.toHaveProperty('placeholder');
   });
 
+  it('reads an Android image that takes a press as a button, and any other image as an image', () => {
+    const projected = project([
+      { depth: 0, role: 'androidx.appcompat.widget.Toolbar' },
+      { depth: 1, role: 'android.widget.ImageView', contentDescription: 'More options', touchable: true },
+      { depth: 1, role: 'android.widget.ImageView', contentDescription: 'Logo', touchable: false },
+      { depth: 1, role: 'android.widget.ImageView', contentDescription: 'Help', touchable: true, heading: true },
+      { depth: 1, role: 'Image', label: 'Photo', touchable: true },
+    ]);
+    const [, overflow, logo, heading, photo] = projected.index.map((entry) => entry.node);
+    expect(overflow).toMatchObject({ role: 'button', name: 'More options', attributes: { class: 'android.widget.ImageView' } });
+    expect(logo).toMatchObject({ role: 'image', name: 'Logo' });
+    expect(heading?.role).toBe('heading');
+    expect(photo?.role).toBe('image');
+  });
+
+  it('names an Android field by its hint whether or not it holds a value, and by its text only when it has no hint', () => {
+    const projected = project([
+      { depth: 0, role: 'android.widget.FrameLayout' },
+      { depth: 1, role: 'android.widget.EditText', label: 'Name', placeholder: 'Name', hintShowing: true, editable: true },
+      { depth: 1, role: 'android.widget.EditText', label: 'Ada', value: 'Ada', placeholder: 'Name', editable: true },
+      { depth: 1, role: 'android.widget.EditText', placeholder: 'Password', editable: true, secure: true },
+      { depth: 1, role: 'android.widget.EditText', label: 'Ada', value: 'Ada', contentDescription: 'Full name', placeholder: 'Name', editable: true },
+      { depth: 1, role: 'android.widget.EditText', label: 'Ada', value: 'Ada', editable: true },
+      { depth: 1, role: 'android.widget.TextView', label: 'Ada', placeholder: 'Name' },
+      { depth: 1, role: 'android.widget.EditText', label: 'Account password', placeholder: 'Enter password', editable: true, secure: true },
+    ]);
+    const [, empty, filled, password, described, unhinted, text, describedPassword] = projected.index.map((entry) => entry.node);
+    expect(empty).toMatchObject({ role: 'textbox', name: 'Name' });
+    expect(empty?.value).toBeUndefined();
+    expect(filled).toMatchObject({ role: 'textbox', name: 'Name', text: 'Ada', value: 'Ada' });
+    expect(password).toMatchObject({ role: 'textbox', name: 'Password', states: { secure: true } });
+    expect(described?.name).toBe('Full name');
+    expect(unhinted?.name).toBe('Ada');
+    expect(text).toMatchObject({ role: 'text', name: 'Ada' });
+    expect(describedPassword?.name).toBe('Account password');
+  });
+
   it('names an Android control that has no label by what it holds, without nested controls, fields, and hidden parts', () => {
     const projected = project([
       { depth: 0, role: 'android.view.View' },
@@ -310,6 +347,21 @@ describe('snapshot projection', () => {
     ]);
     const disabled = projected.index.filter((entry) => entry.node.states?.disabled === true).map((entry) => `${entry.node.role} ${entry.node.name}`);
     expect(disabled).toEqual(['link Order 42', 'group Profile', 'link Profile', 'text Terms']);
+  });
+
+  it('reads the state React Native spells alone into the value of a control that UIKit types as a button', () => {
+    const projected = project([
+      { depth: 0, role: 'Application', label: 'Benchmark' },
+      { depth: 1, role: 'Button', label: 'How do refunds work?', value: 'expanded', identifier: 'faq-1' },
+      { depth: 1, role: 'Button', label: 'Plans', value: 'collapsed, 3 plans' },
+      { depth: 1, role: 'Button', label: 'Mute', value: 'checked', checked: true },
+      { depth: 1, role: 'Button', label: 'Timer', value: 'expanded view' },
+      { depth: 1, role: 'Button', label: 'Sheet Grabber', value: 'Expanded' },
+      { depth: 1, role: 'StaticText', label: 'State', value: 'expanded' },
+    ]);
+    const nodes = projected.index.slice(1).map((entry) => entry.node);
+    expect(nodes.map((node) => node.states)).toEqual([{ expanded: true }, { expanded: false }, { checked: true }, undefined, undefined, undefined]);
+    expect(nodes.map((node) => node.value)).toEqual([undefined, '3 plans', undefined, 'expanded view', 'Expanded', 'expanded']);
   });
 
   it('reads the role and state React Native spells into an iOS accessibility value, and reports the rest as the value', () => {
@@ -471,10 +523,12 @@ describe('snapshot projection', () => {
       { role: 'android.widget.Spinner', label: 'Country', editable: false },
       { role: 'android.widget.TextView', label: 'Hint', editable: false },
       { role: 'android.widget.Spinner', label: 'Search city', editable: true },
-      { role: 'TextView', label: 'Terms', editable: true },
+      { role: 'TextView', label: 'Notes', editable: true },
       { role: 'android.widget.EditText', label: 'Zip' },
+      { role: 'TextView', label: 'Terms', editable: false },
+      { role: 'TextField', label: 'Locked', editable: true, enabled: false },
     ]);
-    const [name, orderId, city, country, hint, searchCity, terms, zip] = projected.index.map((entry) => entry.node);
+    const [name, orderId, city, country, hint, searchCity, notes, zip, terms, locked] = projected.index.map((entry) => entry.node);
     expect(name).toMatchObject({ role: 'textbox', states: { readonly: false } });
     expect(orderId).toMatchObject({ role: 'textbox', states: { readonly: true } });
     expect(city!.role).toBe('textbox');
@@ -482,10 +536,11 @@ describe('snapshot projection', () => {
     expect(country!.states?.readonly).toBeUndefined();
     expect(hint!.states?.readonly).toBeUndefined();
     expect(searchCity).toMatchObject({ role: 'combobox', states: { readonly: false } });
-    expect(terms!.role).toBe('textbox');
-    expect(terms!.states?.readonly).toBeUndefined();
+    expect(notes).toMatchObject({ role: 'textbox', states: { readonly: false } });
     expect(zip!.role).toBe('textbox');
     expect(zip!.states?.readonly).toBeUndefined();
+    expect(terms).toMatchObject({ role: 'textbox', states: { readonly: true } });
+    expect(locked).toMatchObject({ role: 'textbox', states: { readonly: false, disabled: true } });
   });
 
   it('reads a field empty by its value and any other node by the text or value below it, on a located node only', () => {

@@ -87,6 +87,7 @@ describe('classifyChange and watchRoots', () => {
       tests: [['tests/**/*.e2e.ts', '!tests/wip/**']],
       written: [path.join(root, 'test-results'), path.join(root, 'tests', 'cache')],
       writtenFiles: [],
+      reportFiles: new Set(),
     };
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -182,7 +183,7 @@ describe('ChangeWatcher', () => {
     vi.useFakeTimers();
     root = mkdtempSync(path.join(tmpdir(), 'e2e-watch-'));
     mkdirSync(path.join(root, 'tests'));
-    scope = { projectRoot: root, configPath: path.join(root, 'e2e.config.ts'), tests: [['tests/**/*.e2e.ts']], written: [], writtenFiles: [] };
+    scope = { projectRoot: root, configPath: path.join(root, 'e2e.config.ts'), tests: [['tests/**/*.e2e.ts']], written: [], writtenFiles: [], reportFiles: new Set() };
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -357,7 +358,7 @@ describe('watchSession', () => {
       watch: fakeWatch(listeners, closed),
     });
     await settle();
-    expect(runs).toEqual([{ files: [], configPath: undefined, lastFailed: true, freshGraph: true }]);
+    expect(runs).toEqual([{ files: [], configPath: undefined, lastFailed: true, freshGraph: true, onReportFile: expect.any(Function) }]);
     expect(closed).toEqual([root]);
     expect([...listeners.keys()]).toEqual([root, path.join(root, 'tests')]);
     expect(written.join('')).toContain('Waiting for file changes...');
@@ -365,7 +366,7 @@ describe('watchSession', () => {
     listeners.get(path.join(root, 'tests'))!('change', 'a.e2e.ts');
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
     expect(runs).toHaveLength(2);
-    expect(runs[1]).toEqual({ files: ['tests/a.e2e.ts'], configPath: undefined, lastFailed: false, passWithNoTests: true, freshGraph: true });
+    expect(runs[1]).toEqual({ files: ['tests/a.e2e.ts'], configPath: undefined, lastFailed: false, passWithNoTests: true, freshGraph: true, onReportFile: expect.any(Function) });
     expect(written).toContain('\x1b[2J\x1b[3J\x1b[H RERUN  tests/a.e2e.ts x2\n\n');
 
     writeFileSync(path.join(root, 'tests', 'b.e2e.ts'), '');
@@ -397,7 +398,7 @@ describe('watchSession', () => {
     listeners.get(root)!('change', 'e2e.config.ts');
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
     await settle();
-    expect(runs[1]).toEqual({ files: ['signup'], configPath: undefined, lastFailed: false, passWithNoTests: true, freshGraph: true });
+    expect(runs[1]).toEqual({ files: ['signup'], configPath: undefined, lastFailed: false, passWithNoTests: true, freshGraph: true, onReportFile: expect.any(Function) });
     expect(written.join('')).toContain(' RERUN  config changed x2');
     expect(closed).toEqual([root, path.join(root, 'tests'), root]);
     listeners.get(root)!('change', 'e2e.config.ts');
@@ -463,6 +464,37 @@ describe('watchSession', () => {
     await expect(session).resolves.toBe(0);
   });
 
+  it('a file a reporter writes does not rerun it, from the first run on, whatever its name', async () => {
+    const listeners = new Map<string, (event: string, filename: string | null) => void>();
+    const runs: RunOptions[] = [];
+    let release: (() => void) | undefined;
+    const run = async (options: RunOptions): Promise<RunOutcome> => {
+      runs.push(options);
+      const report = `ctrf-${runs.length}.json`;
+      options.onReportFile?.(path.join(root, report));
+      writeFileSync(path.join(root, report), '{}');
+      listeners.get(root)!('rename', report);
+      await new Promise<void>((resolve) => (release = resolve));
+      return passed(0);
+    };
+    const signals = new SignalLadder();
+    const session = start({ signals, run, watch: fakeWatch(listeners) });
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+    release!();
+    await settle();
+    expect(runs).toHaveLength(1);
+    writeFileSync(path.join(root, 'helpers.ts'), '');
+    listeners.get(root)!('change', 'helpers.ts');
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+    expect(runs).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+    release!();
+    await settle();
+    expect(runs).toHaveLength(2);
+    signals.escalate(() => undefined);
+    await expect(session).resolves.toBe(0);
+  });
+
   it('keys: a clears the filters, f and u rerun once each, h prints the help, an unmapped key does nothing', async () => {
     const stdin = fakeStdin();
     const runs: RunOptions[] = [];
@@ -499,7 +531,7 @@ describe('watchSession', () => {
 
     stdin.write('a');
     await settle();
-    expect(runs[4]).toEqual({ files: [], configPath: undefined, lastFailed: false, passWithNoTests: true, freshGraph: true });
+    expect(runs[4]).toEqual({ files: [], configPath: undefined, lastFailed: false, passWithNoTests: true, freshGraph: true, onReportFile: expect.any(Function) });
     expect(runs[4]!.updateSnapshots).toBeUndefined();
     expect(written.join('')).toContain(' RERUN  all tests x5');
 

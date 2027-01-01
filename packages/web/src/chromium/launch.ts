@@ -31,6 +31,7 @@ interface LaunchOptions extends ConnectOptions {
   readonly headed: boolean;
   readonly chromiumSandbox: boolean;
   readonly deviceScaleFactor?: number | undefined;
+  readonly userAgent?: string | undefined;
   readonly launch?: BrowserLaunchOptions | undefined;
 }
 
@@ -91,7 +92,8 @@ function chromiumArgs(profile: string, options: LaunchOptions, fullBuild: boolea
   const enabled = new Set<string>();
   const disabled = new Set<string>();
   const args: string[] = [];
-  for (const arg of [...CHROMIUM_ARGS, ...(options.launch?.args ?? [])]) {
+  const userAgent = options.userAgent === undefined || !/^[\u0020-\u007e]*$/.test(options.userAgent) ? [] : [`--user-agent=${options.userAgent}`];
+  for (const arg of [...CHROMIUM_ARGS, ...userAgent, ...(options.launch?.args ?? [])]) {
     if (arg === '--remote-debugging-port' || arg.startsWith('--remote-debugging-port=')) continue;
     const match = /^--(enable|disable)-features=(.*)$/.exec(arg);
     if (!match) {
