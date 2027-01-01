@@ -186,13 +186,23 @@ export class DevicePool {
   private async namedDevices(names: readonly string[], signal: AbortSignal, reserved: ReadonlySet<string>): Promise<readonly PoolDevice[]> {
     const { platform } = this.options;
     const { devices, warnings } = names.every(readsAsDeviceId) ? { devices: [], warnings: [] } : await listDevices(this.access.driver, platform, signal);
-    const held = devices.filter(({ id }) => reserved.has(reservationId(platform, id)));
+    const isHeld = ({ id }: PoolDevice): boolean => reserved.has(reservationId(platform, id));
+    const find = (name: string, taken: readonly PoolDevice[]): PoolDevice | undefined => findDevice(name, devices, taken) ?? (readsAsDeviceId(name) ? { id: name, name, booted: false } : undefined);
+    const firsts: PoolDevice[] = [];
     const chosen: PoolDevice[] = [];
+    const displaced: { readonly name: string; readonly first: PoolDevice }[] = [];
+    const choose = (device: PoolDevice): void => {
+      if (!chosen.some(({ id }) => id === device.id)) chosen.push(device);
+    };
     for (const name of names) {
-      const found = findDevice(name, devices, [...held, ...chosen]) ?? (readsAsDeviceId(name) ? { id: name, name, booted: false } : undefined);
-      if (found === undefined) throw new ConfigurationError('INVALID_CONFIG', `mobile: ${noSuchDevice(platform, name, { devices, warnings })}`);
-      if (!chosen.some(({ id }) => id === found.id)) chosen.push(found);
+      const first = find(name, firsts);
+      if (first === undefined) throw new ConfigurationError('INVALID_CONFIG', `mobile: ${noSuchDevice(platform, name, { devices, warnings })}`);
+      firsts.push(first);
+      if (isHeld(first)) displaced.push({ name, first });
+      else choose(first);
     }
+    const held = devices.filter(isHeld);
+    for (const { name, first } of displaced) choose(find(name, [...held, ...chosen]) ?? first);
     return chosen;
   }
 
