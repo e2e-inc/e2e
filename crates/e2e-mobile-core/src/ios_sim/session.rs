@@ -20,6 +20,7 @@ use crate::ios_tree::put_behind;
 use crate::settle::{self, BoundsTracker, GoingOn, Hold, Placement, Reach, Seen};
 use crate::types::*;
 use crate::typing::CALLS_KEYBOARD;
+use objc2::rc::autoreleasepool;
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -631,41 +632,43 @@ impl State {
 
     /// The app in front and all its elements, with the way the interface faced while they were read.
     fn look(&mut self, call: &Call) -> Outcome<Look> {
-        let screen = self.screen.clone();
-        let drawn = screen.frames();
-        let (orientation, (app, mut elements)) = facing_one_way(
-            call,
-            || screen.orientation(),
-            |facing| {
-                let (app, mut elements) = self.elements(call)?;
-                if asks_about_points(facing, app.pid) {
-                    self.accessibility.mark_cut_off(&mut elements.list, call)?;
+        autoreleasepool(|_| {
+            let screen = self.screen.clone();
+            let drawn = screen.frames();
+            let (orientation, (app, mut elements)) = facing_one_way(
+                call,
+                || screen.orientation(),
+                |facing| {
+                    let (app, mut elements) = self.elements(call)?;
+                    if asks_about_points(facing, app.pid) {
+                        self.accessibility.mark_cut_off(&mut elements.list, call)?;
+                    }
+                    Ok(Some((app, elements)))
+                },
+            )?;
+            tree::aim_at_dates(&mut elements.list);
+            if is_home(app.pid) {
+                tree::face_user(&mut elements.list, orientation, self.size);
+            } else {
+                tree::turn_keyboard(&mut elements.list, orientation, self.size);
+                if let Some(banner) = self.banner(drawn, orientation, call)? {
+                    elements.list.extend(banner);
                 }
-                Ok(Some((app, elements)))
-            },
-        )?;
-        tree::aim_at_dates(&mut elements.list);
-        if is_home(app.pid) {
-            tree::face_user(&mut elements.list, orientation, self.size);
-        } else {
-            tree::turn_keyboard(&mut elements.list, orientation, self.size);
-            if let Some(banner) = self.banner(drawn, orientation, call)? {
-                elements.list.extend(banner);
             }
-        }
-        if let Some((_, address)) = self.holds_text.as_ref().filter(|(pid, _)| *pid == app.pid)
-            && !tree::keep_text(&mut elements.list, address)
-        {
-            self.holds_text = None;
-        }
-        self.transition.note(tree::drops_touches(&elements.list), (app.pid, tree::controllers(&elements.list)), Instant::now());
-        Ok(Look {
-            app,
-            list: elements.list,
-            truncated: elements.truncated,
-            keyboard_truncated: elements.keyboard_truncated,
-            orientation,
-            viewport: self.viewport(orientation),
+            if let Some((_, address)) = self.holds_text.as_ref().filter(|(pid, _)| *pid == app.pid)
+                && !tree::keep_text(&mut elements.list, address)
+            {
+                self.holds_text = None;
+            }
+            self.transition.note(tree::drops_touches(&elements.list), (app.pid, tree::controllers(&elements.list)), Instant::now());
+            Ok(Look {
+                app,
+                list: elements.list,
+                truncated: elements.truncated,
+                keyboard_truncated: elements.keyboard_truncated,
+                orientation,
+                viewport: self.viewport(orientation),
+            })
         })
     }
 
@@ -840,9 +843,8 @@ impl State {
     }
 
     fn capture(&self, call: &Call) -> Outcome<ScreenshotResult> {
-        let frame = self.screen.frame()?;
+        let frame = self.screen.frame(self.screen.orientation())?;
         call.check()?;
-        let frame = frame.turned(self.screen.orientation());
         Ok(ScreenshotResult { data: frame.png()?, width: frame.width as u32, height: frame.height as u32, scale: self.scale })
     }
 

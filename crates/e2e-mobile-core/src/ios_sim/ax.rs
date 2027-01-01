@@ -101,6 +101,44 @@ struct Keys {
     attributes: Retained<NSString>,
     children: Retained<NSString>,
     element: Retained<NSString>,
+    label: Retained<NSNumber>,
+    frame: Retained<NSNumber>,
+    traits: Retained<NSNumber>,
+    value: Retained<NSNumber>,
+    activation_point: Retained<NSNumber>,
+    visible_point: Retained<NSNumber>,
+    expanded: Retained<NSNumber>,
+    children_attr: Retained<NSNumber>,
+    base_type: Retained<NSNumber>,
+    identifier: Retained<NSNumber>,
+    in_transition: Retained<NSNumber>,
+    placeholder: Retained<NSNumber>,
+    address: Retained<NSNumber>,
+    automation_type: Retained<NSNumber>,
+}
+
+impl Keys {
+    fn new() -> Self {
+        Self {
+            attributes: ns("UIAccessibilitySnapshotKeyAttributes"),
+            children: ns("UIAccessibilitySnapshotKeyChildren"),
+            element: ns("UIAccessibilitySnapshotKeyElement"),
+            label: NSNumber::new_i64(attribute::LABEL),
+            frame: NSNumber::new_i64(attribute::FRAME),
+            traits: NSNumber::new_i64(attribute::TRAITS),
+            value: NSNumber::new_i64(attribute::VALUE),
+            activation_point: NSNumber::new_i64(attribute::ACTIVATION_POINT),
+            visible_point: NSNumber::new_i64(attribute::VISIBLE_POINT),
+            expanded: NSNumber::new_i64(attribute::EXPANDED),
+            children_attr: NSNumber::new_i64(attribute::CHILDREN),
+            base_type: NSNumber::new_i64(attribute::BASE_TYPE),
+            identifier: NSNumber::new_i64(attribute::IDENTIFIER),
+            in_transition: NSNumber::new_i64(attribute::IN_TRANSITION),
+            placeholder: NSNumber::new_i64(attribute::PLACEHOLDER),
+            address: NSNumber::new_i64(attribute::ADDRESS),
+            automation_type: NSNumber::new_i64(attribute::AUTOMATION_TYPE),
+        }
+    }
 }
 
 pub struct App {
@@ -123,12 +161,7 @@ impl Accessibility {
         if !responds(device.object(), sel!(sendAccessibilityRequestAsync:completionQueue:completionHandler:)) {
             return Err(DriverFailure::engine("this version of CoreSimulator cannot read the accessibility tree").with_hint("install Xcode 26 or later"));
         }
-        let keys = Keys {
-            attributes: ns("UIAccessibilitySnapshotKeyAttributes"),
-            children: ns("UIAccessibilitySnapshotKeyChildren"),
-            element: ns("UIAccessibilitySnapshotKeyElement"),
-        };
-        Ok(Self { device: device.clone(), keys, restarted: false, modals: Modals::default(), overflow_cache: Mutex::new(None) })
+        Ok(Self { device: device.clone(), keys: Keys::new(), restarted: false, modals: Modals::default(), overflow_cache: Mutex::new(None) })
     }
 
     /// Asks the bridge, and answers `None` when it had nothing to say.
@@ -251,10 +284,10 @@ impl Accessibility {
         let display = NSNumber::new_u32(0);
         let at: Id = guard("naming a point", || Ok(unsafe { msg_send![class(c"NSValue")?, valueWithPoint: NSPoint { x: point.x, y: point.y }] }))?;
         let Some(found) = self.request(request::HIT_TEST, 0, None, &dict(&[("displayId", &display), ("point", &at)]), call)? else { return Ok(None) };
-        let Some(root) = self.raw_tree(&found, &attribute::ALL, 0, Extent { max_children: 0, behind_modals: false }, call)? else { return Ok(None) };
+        let Some(root) = self.raw_tree(&found, &[attribute::ADDRESS], 0, Extent { max_children: 0, behind_modals: false }, call)? else { return Ok(None) };
         guard("reading the element at a point", || {
             let raw_attributes = as_dict(&root).and_then(|root| root.objectForKey(&self.keys.attributes));
-            Ok(raw_attributes.as_deref().and_then(as_dict).map(|attributes| element(attributes, 0)))
+            Ok(raw_attributes.as_deref().and_then(as_dict).map(|attributes| element(attributes, &self.keys, 0)))
         })
     }
 
@@ -330,7 +363,7 @@ impl Accessibility {
         if let Some(attributes) = from.objectForKey(&self.keys.attributes)
             && let Some(attributes) = as_dict(&attributes)
         {
-            let element = element(attributes, depth);
+            let element = element(attributes, &self.keys, depth);
             in_keyboard |= element.class == KEYBOARD_WINDOW || element.kind == kind::KEYBOARD;
             into.list.push(element);
         }
@@ -434,7 +467,7 @@ impl Accessibility {
         }
         let Some(children) = from.objectForKey(&self.keys.children) else { return };
         let Some(children) = children.downcast_ref::<NSArray>() else { return };
-        let raw_references = attributes.and_then(|attributes| attributes.objectForKey(&NSNumber::new_i64(attribute::CHILDREN)));
+        let raw_references = attributes.and_then(|attributes| attributes.objectForKey(&self.keys.children_attr));
         let references = raw_references.as_deref().and_then(|references| references.downcast_ref::<NSArray>());
         for (at, child) in children.iter().take(MAX_CHILDREN as usize).enumerate() {
             let Some(child) = as_dict(&child) else { continue };
@@ -453,7 +486,7 @@ impl Accessibility {
         guard("reading an element's visible point", || {
             let raw_attributes = as_dict(&root).and_then(|root| root.objectForKey(&self.keys.attributes));
             let attributes = raw_attributes.as_deref().and_then(as_dict);
-            Ok(attributes.and_then(|attributes| attributes.objectForKey(&NSNumber::new_i64(attribute::VISIBLE_POINT))).and_then(|value| point(&value)))
+            Ok(attributes.and_then(|attributes| attributes.objectForKey(&self.keys.visible_point)).and_then(|value| point(&value)))
         })
     }
 
@@ -527,13 +560,12 @@ impl Accessibility {
         let Some(children) = from.objectForKey(&self.keys.children) else { return };
         let Some(children) = children.downcast_ref::<NSArray>() else { return };
         let references = from.objectForKey(&self.keys.attributes);
-        let references = references.as_deref().and_then(as_dict).and_then(|attributes| attributes.objectForKey(&NSNumber::new_i64(attribute::CHILDREN)));
+        let references = references.as_deref().and_then(as_dict).and_then(|attributes| attributes.objectForKey(&self.keys.children_attr));
         let references = references.as_deref().and_then(|references| references.downcast_ref::<NSArray>());
         for (at, child) in children.iter().take(MAX_CHILDREN as usize).enumerate() {
             let Some(child) = as_dict(&child) else { continue };
             let automation = child.objectForKey(&self.keys.attributes);
-            let automation =
-                automation.as_deref().and_then(as_dict).and_then(|attributes| attributes.objectForKey(&NSNumber::new_i64(attribute::AUTOMATION_TYPE)));
+            let automation = automation.as_deref().and_then(as_dict).and_then(|attributes| attributes.objectForKey(&self.keys.automation_type));
             if automation.is_some_and(|automation| element_kind(whole(&automation) as u16, 0, "") == kind::REMOTE)
                 && let Some(references) = references.filter(|references| at < references.len())
                 && let Some(reference) = as_dict(&references.objectAtIndex(at)).and_then(|reference| reference.objectForKey(&self.keys.element))
@@ -637,28 +669,28 @@ fn point(value: &AnyObject) -> Option<Point> {
     Some(Point { x, y })
 }
 
-fn element(attributes: &Dict, depth: u32) -> Element {
-    let get = |attribute: i64| attributes.objectForKey(&NSNumber::new_i64(attribute));
-    let read = |attribute| get(attribute).map(|value| text(&value)).unwrap_or_default();
-    let traits = get(attribute::TRAITS).map_or(0, |value| whole(&value) as u64);
-    let class = read(attribute::BASE_TYPE);
-    let frame = get(attribute::FRAME).map(|value| rect(&value)).unwrap_or_default();
+fn element(attributes: &Dict, keys: &Keys, depth: u32) -> Element {
+    let get = |key: &NSNumber| attributes.objectForKey(key);
+    let read = |key: &NSNumber| get(key).map(|value| text(&value)).unwrap_or_default();
+    let traits = get(&keys.traits).map_or(0, |value| whole(&value) as u64);
+    let class = read(&keys.base_type);
+    let frame = get(&keys.frame).map(|value| rect(&value)).unwrap_or_default();
     // One that has none, such as a menu's button, says that it is at zero.
-    let activation = get(attribute::ACTIVATION_POINT).and_then(|value| point(&value)).filter(|point| *point != Point::default() && frame.contains(*point));
+    let activation = get(&keys.activation_point).and_then(|value| point(&value)).filter(|point| *point != Point::default() && frame.contains(*point));
     Element {
         depth,
-        kind: element_kind(get(attribute::AUTOMATION_TYPE).map_or(0, |value| whole(&value) as u16), traits, &class),
+        kind: element_kind(get(&keys.automation_type).map_or(0, |value| whole(&value) as u16), traits, &class),
         traits,
         frame,
         activation: activation.map(|point| Point { x: point.x - frame.x, y: point.y - frame.y }),
         class,
-        label: read(attribute::LABEL),
-        identifier: read(attribute::IDENTIFIER),
-        value: read(attribute::VALUE),
-        placeholder: read(attribute::PLACEHOLDER),
-        address: read(attribute::ADDRESS),
-        in_transition: get(attribute::IN_TRANSITION).is_some_and(|value| whole(&value) == 1),
-        expanded: match get(attribute::EXPANDED).map_or(0, |value| whole(&value)) {
+        label: read(&keys.label),
+        identifier: read(&keys.identifier),
+        value: read(&keys.value),
+        placeholder: read(&keys.placeholder),
+        address: read(&keys.address),
+        in_transition: get(&keys.in_transition).is_some_and(|value| whole(&value) == 1),
+        expanded: match get(&keys.expanded).map_or(0, |value| whole(&value)) {
             1 => Some(true),
             2 => Some(false),
             _ => None,
@@ -759,7 +791,7 @@ mod tests {
             let values = [frame, NSValue::new(NSPoint { x, y })];
             let attributes = NSDictionary::from_retained_objects(&[&*keys[0], &*keys[1]], &values);
             let attributes: Retained<Dict> = unsafe { Retained::cast_unchecked(attributes) };
-            element(&attributes, 0).activation
+            element(&attributes, &Keys::new(), 0).activation
         };
         assert_eq!([read(0.0, 0.0), read(20.0, 0.0), read(200.0, 0.0)], [None, Some(Point { x: 20.0, y: 0.0 }), None]);
     }

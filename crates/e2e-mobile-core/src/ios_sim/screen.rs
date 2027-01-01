@@ -68,7 +68,7 @@ pub struct Screen {
     frames: Arc<AtomicU64>,
 }
 
-/// The pixels of the screen held upright, four bytes each in the order blue, green, red, alpha, with no padding.
+/// The pixels of the screen as the user sees it, three bytes each in the order red, green, blue, with no padding.
 pub struct Frame {
     pub width: usize,
     pub height: usize,
@@ -132,14 +132,8 @@ impl Screen {
         })
     }
 
-    pub fn frame(&self) -> Outcome<Frame> {
-        self.pixels(|Pixels { data, width, height, stride, .. }| {
-            let mut packed = Vec::with_capacity(width * height * 4);
-            for row in data.chunks_exact(stride) {
-                packed.extend_from_slice(&row[..width * 4]);
-            }
-            Ok(Frame { width, height, data: packed })
-        })
+    pub fn frame(&self, orientation: Orientation) -> Outcome<Frame> {
+        self.pixels(|Pixels { data, width, height, stride, .. }| Ok(pack_rgb(data, width, height, stride, orientation)))
     }
 
     /// Copies the screen into rows of another length.
@@ -267,39 +261,56 @@ fn main_display(device: &Device) -> Outcome<Option<Id>> {
     Ok(largest.map(|(_, display)| display))
 }
 
-impl Frame {
-    /// The picture as the user sees it.
-    pub fn turned(self, orientation: Orientation) -> Self {
-        let (width, height) = (self.width, self.height);
-        let source = self.data.as_chunks::<4>().0;
-        let turn = |width: usize, height: usize, from: &dyn Fn(usize, usize) -> usize| {
-            let mut data = Vec::with_capacity(self.data.len());
-            for y in 0..height {
-                for x in 0..width {
-                    data.extend_from_slice(&source[from(x, y)]);
+fn pack_rgb(data: &[u8], width: usize, height: usize, stride: usize, orientation: Orientation) -> Frame {
+    let mut rgb = Vec::with_capacity(width * height * 3);
+    match orientation {
+        Orientation::Portrait => {
+            for row in data.chunks_exact(stride).take(height) {
+                for &[blue, green, red, _] in row[..width * 4].as_chunks::<4>().0 {
+                    rgb.extend_from_slice(&[red, green, blue]);
                 }
             }
-            Self { width, height, data }
-        };
-        match orientation {
-            Orientation::Portrait => self,
-            Orientation::PortraitUpsideDown => turn(width, height, &|x, y| (height - 1 - y) * width + (width - 1 - x)),
-            Orientation::LandscapeLeft => turn(height, width, &|x, y| x * width + (width - 1 - y)),
-            Orientation::LandscapeRight => turn(height, width, &|x, y| (height - 1 - x) * width + y),
+            Frame { width, height, data: rgb }
+        }
+        Orientation::PortraitUpsideDown => {
+            for row in data.chunks_exact(stride).take(height).rev() {
+                for &[blue, green, red, _] in row[..width * 4].as_chunks::<4>().0.iter().rev() {
+                    rgb.extend_from_slice(&[red, green, blue]);
+                }
+            }
+            Frame { width, height, data: rgb }
+        }
+        Orientation::LandscapeLeft => {
+            for y in 0..width {
+                let col = (width - 1 - y) * 4;
+                for x in 0..height {
+                    let at = x * stride + col;
+                    rgb.extend_from_slice(&[data[at + 2], data[at + 1], data[at]]);
+                }
+            }
+            Frame { width: height, height: width, data: rgb }
+        }
+        Orientation::LandscapeRight => {
+            for y in 0..width {
+                let col = y * 4;
+                for x in 0..height {
+                    let at = (height - 1 - x) * stride + col;
+                    rgb.extend_from_slice(&[data[at + 2], data[at + 1], data[at]]);
+                }
+            }
+            Frame { width: height, height: width, data: rgb }
         }
     }
+}
 
+impl Frame {
     pub fn png(&self) -> Outcome<Vec<u8>> {
         let failed = |error: png::EncodingError| DriverFailure::engine(format!("the screenshot could not be written as PNG: {error}"));
-        let mut rgb = Vec::with_capacity(self.width * self.height * 3);
-        for [blue, green, red, _] in self.data.as_chunks::<4>().0 {
-            rgb.extend_from_slice(&[*red, *green, *blue]);
-        }
         let mut image = Vec::with_capacity(1 << 20);
         let mut encoder = png::Encoder::new(&mut image, self.width as u32, self.height as u32);
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_compression(png::Compression::Fast);
-        encoder.write_header().and_then(|mut writer| writer.write_image_data(&rgb)).map_err(failed)?;
+        encoder.write_header().and_then(|mut writer| writer.write_image_data(&self.data)).map_err(failed)?;
         Ok(image)
     }
 }
@@ -332,16 +343,25 @@ mod tests {
         assert_eq!(unlock(), 0, "one that is still held can be");
     }
 
-    /// Two wide and three high, each pixel's blue its number: 0 1 / 2 3 / 4 5.
-    fn frame() -> Frame {
-        Frame { width: 2, height: 3, data: (0..6).flat_map(|at| [at, 100, 200, 255]).collect() }
+    /// Two wide and three high, padded to three columns, each pixel's blue its number: 0 1 / 2 3 / 4 5.
+    fn surface_bgra() -> Vec<u8> {
+        let mut padded = Vec::with_capacity(3 * 4 * 3);
+        for row in 0..3 {
+            for col in 0..2 {
+                let id = (row * 2 + col) as u8;
+                padded.extend_from_slice(&[id, 100, 200, 255]);
+            }
+            padded.extend_from_slice(&[99, 88, 77, 255]);
+        }
+        padded
     }
 
     #[test]
     fn a_turned_picture_reads_as_the_user_holds_it() {
+        let bgra = surface_bgra();
         let read = |orientation| {
-            let turned = frame().turned(orientation);
-            (turned.width, turned.height, turned.data.as_chunks::<4>().0.iter().map(|pixel| pixel[0]).collect::<Vec<_>>())
+            let turned = pack_rgb(&bgra, 2, 3, 3 * 4, orientation);
+            (turned.width, turned.height, turned.data.as_chunks::<3>().0.iter().map(|pixel| pixel[2]).collect::<Vec<_>>())
         };
         assert_eq!(read(Orientation::Portrait), (2, 3, vec![0, 1, 2, 3, 4, 5]));
         assert_eq!(read(Orientation::PortraitUpsideDown), (2, 3, vec![5, 4, 3, 2, 1, 0]));
@@ -364,20 +384,22 @@ mod tests {
     #[test]
     fn a_picture_turns_the_way_a_touch_does() {
         // The pixel under a touch is the one the touch lands on, in every orientation.
+        let bgra = surface_bgra();
         let size = ViewportSize { width: 2.0, height: 3.0 };
         for orientation in [Orientation::PortraitUpsideDown, Orientation::LandscapeLeft, Orientation::LandscapeRight] {
-            let turned = frame().turned(orientation);
-            for (at, pixel) in turned.data.as_chunks::<4>().0.iter().enumerate() {
+            let turned = pack_rgb(&bgra, 2, 3, 3 * 4, orientation);
+            for (at, pixel) in turned.data.as_chunks::<3>().0.iter().enumerate() {
                 let seen = Point { x: (at % turned.width) as f64 + 0.5, y: (at / turned.width) as f64 + 0.5 };
                 let touched = super::super::hid::upright(seen, orientation, size);
-                assert_eq!(usize::from(pixel[0]), touched.y as usize * 2 + touched.x as usize, "{orientation:?}");
+                assert_eq!(usize::from(pixel[2]), touched.y as usize * 2 + touched.x as usize, "{orientation:?}");
             }
         }
     }
 
     #[test]
     fn a_picture_holds_the_colors_of_the_screen() {
-        let red = Frame { width: 16, height: 8, data: [0, 0, 255, 255].repeat(16 * 8) };
+        let bgra = [0u8, 0, 255, 255].repeat(16 * 8);
+        let red = pack_rgb(&bgra, 16, 8, 16 * 4, Orientation::Portrait);
         let image = red.png().expect("a PNG");
         let mut reader = png::Decoder::new(std::io::Cursor::new(image)).read_info().expect("a header");
         let mut pixels = vec![0; reader.output_buffer_size().expect("a size")];
