@@ -14,10 +14,10 @@ const NETWORK_DOWN: Duration = Duration::from_secs(5);
 const VALIDATION_GRACE: Duration = Duration::from_secs(2);
 const NETWORK_POLL: Duration = Duration::from_millis(200);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum DefaultNetwork {
     Down,
-    Unvalidated,
+    Unvalidated(String),
     Validated,
 }
 
@@ -39,7 +39,7 @@ fn default_network_state(dump: &str) -> Option<DefaultNetwork> {
     };
     let validated =
         agent.split_once("nc{").is_some_and(|(_, caps)| caps.split(|ch: char| !(ch.is_ascii_uppercase() || ch == '_')).any(|token| token == "VALIDATED"));
-    Some(if validated { DefaultNetwork::Validated } else { DefaultNetwork::Unvalidated })
+    Some(if validated { DefaultNetwork::Validated } else { DefaultNetwork::Unvalidated(id.to_owned()) })
 }
 
 /// Polls `dumpsys connectivity` until Android's default network matches `connected` (`true` = validated
@@ -59,20 +59,27 @@ fn wait_for_network_with(device: &Device, connected: bool, call: &Call, cap: Dur
         return Ok(());
     }
     let capped = call.capped(limit);
-    let mut unvalidated_since: Option<Instant> = None;
+    let mut unvalidated: Option<(String, Instant)> = None;
     let ready = capped.until(limit, poll, || match device.shell("dumpsys connectivity", &capped) {
         Ok(answer) => match default_network_state(&answer.text()) {
             None => Ok(Some(())),
             Some(DefaultNetwork::Down) => {
-                unvalidated_since = None;
+                unvalidated = None;
                 Ok((!connected).then_some(()))
             }
             Some(DefaultNetwork::Validated) => Ok(connected.then_some(())),
-            Some(DefaultNetwork::Unvalidated) => {
+            Some(DefaultNetwork::Unvalidated(id)) => {
                 if !connected {
                     return Ok(None);
                 }
-                let since = *unvalidated_since.get_or_insert_with(Instant::now);
+                let since = match &unvalidated {
+                    Some((prev_id, since)) if prev_id == &id => *since,
+                    _ => {
+                        let now = Instant::now();
+                        unvalidated = Some((id, now));
+                        now
+                    }
+                };
                 Ok((since.elapsed() >= grace).then_some(()))
             }
         },
@@ -100,6 +107,7 @@ mod tests {
 
     const VALIDATED_101: &str = "Active default network: 101\n  NetworkAgentInfo{network{101} nc{[ Transports: WIFI Capabilities: INTERNET&VALIDATED ]}}\n";
     const UNVALIDATED_101: &str = "Active default network: 101\n  NetworkAgentInfo{network{101} Score(Policies : EVER_VALIDATED&ACCEPT_UNVALIDATED) nc{[ Transports: WIFI Capabilities: INTERNET ]}}\n";
+    const UNVALIDATED_102: &str = "Active default network: 102\n  NetworkAgentInfo{network{102} nc{[ Transports: WIFI Capabilities: INTERNET ]}}\n";
     const DOWN: &str = "Active default network: none\n";
 
     fn fake_connectivity(reply: impl Fn(usize) -> &'static str + Send + Sync + 'static) -> (FakeAdb, Device, Arc<AtomicUsize>) {
@@ -123,7 +131,7 @@ mod tests {
     #[test]
     fn parses_active_default_network_and_exact_validated_token() {
         assert_eq!(default_network_state(VALIDATED_101), Some(DefaultNetwork::Validated));
-        assert_eq!(default_network_state(UNVALIDATED_101), Some(DefaultNetwork::Unvalidated));
+        assert_eq!(default_network_state(UNVALIDATED_101), Some(DefaultNetwork::Unvalidated("101".into())));
         assert_eq!(
             default_network_state("Log: network{101} seen earlier\nActive default network: 101\n  NetworkAgentInfo{network{101} nc{[ INTERNET&VALIDATED ]}}\n"),
             Some(DefaultNetwork::Validated)
@@ -150,6 +158,12 @@ mod tests {
         let call = Call::new("test", Duration::from_secs(5), CancelToken::default());
         wait_for_network_with(&device, true, &call, Duration::from_secs(5), Duration::from_millis(15), Duration::from_millis(5)).unwrap();
         assert!(calls.load(Ordering::SeqCst) >= 2);
+
+        // Switching from unvalidated network 101 to unvalidated 102 restarts the grace window.
+        let (_adb, device, calls) = fake_connectivity(|n| if n < 2 { UNVALIDATED_101 } else { UNVALIDATED_102 });
+        let call = Call::new("test", Duration::from_secs(5), CancelToken::default());
+        wait_for_network_with(&device, true, &call, Duration::from_secs(5), Duration::from_millis(20), Duration::from_millis(10)).unwrap();
+        assert!(calls.load(Ordering::SeqCst) >= 4);
     }
 
     #[test]
