@@ -69,7 +69,7 @@ async function matchMenuPath(
     const last = index === path.length - 1;
     if (!last && !item.hasSubmenu) return { kind: 'none', reason: `${quoted(labels)} opens no submenu` };
     if (last && item.hasSubmenu) return { kind: 'none', reason: `${quoted(labels)} opens a submenu: name an item in it` };
-    if (last && !item.enabled) return { kind: 'none', reason: `${quoted(labels)} is disabled` };
+    if (!item.enabled) return { kind: 'none', reason: `${quoted(labels)} is disabled` };
   }
   return { kind: 'item', labels, titles };
 }

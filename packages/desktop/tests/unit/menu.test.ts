@@ -789,6 +789,45 @@ describe('app.menu.click()', () => {
     expect(fake.of('menuClick')[0]?.args[0]).toMatchObject({ path: ['File', 'Save'] });
   });
 
+  it('refuses enabled items under a disabled parent menu and retries until the parent enables', async () => {
+    const disabledTop: readonly RawMenuItem[] = BAR.map((item) => (item.title === 'File' ? { ...item, enabled: false } : item));
+    const topRun = await openDesktop({
+      scenario: { menuLevel: [menuLevels([disabledTop])] },
+      timeoutMs: 180,
+    });
+    await expect(topRun.menu.click(['File', 'Autosave'])).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      retryable: false,
+      message: 'app.menu.click: "File" is disabled',
+    });
+    expect(topRun.fake.of('menuClick')).toHaveLength(0);
+    expect(topRun.fake.of('menuLevel').every((call) => (call.args[0] as { path: string[] }).path.length === 0)).toBe(true);
+
+    const disabledSub: readonly RawMenuItem[] = BAR.map((item) =>
+      item.title !== 'File' || item.submenu === undefined
+        ? item
+        : { ...item, submenu: item.submenu.map((child) => (child.title === 'Open Recent' ? { ...child, enabled: false } : child)) },
+    );
+    const subRun = await openDesktop({
+      scenario: { menuLevel: [menuLevels([disabledSub])] },
+      timeoutMs: 180,
+    });
+    await expect(subRun.menu.click(['File', 'Open Recent', 'notes.txt'])).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      retryable: false,
+      message: 'app.menu.click: "File" > "Open Recent" is disabled',
+    });
+    expect(subRun.fake.of('menuClick')).toHaveLength(0);
+    expect(subRun.fake.of('menuLevel').every((call) => (call.args[0] as { path: string[] }).path.length <= 1)).toBe(true);
+
+    const recovered = await openDesktop({
+      scenario: { menuLevel: [menuLevels([disabledSub, BAR])], menuClick: [{ ok: true, data: {} }] },
+    });
+    await recovered.menu.click(['File', 'Open Recent', 'notes.txt']);
+    expect(recovered.fake.of('menuClick')).toHaveLength(1);
+    expect(recovered.fake.of('menuClick')[0]?.args[0]).toMatchObject({ path: ['File', 'Open Recent', 'notes.txt'] });
+  });
+
   it('snapshots path and options before entering the step wrapper while confirmation is awaited', async () => {
     const { fake, handle } = await openDesktop({
       scenario: { menuLevel: [menuLevels([BAR])], menuClick: [{ ok: true, data: {} }] },

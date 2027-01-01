@@ -277,24 +277,33 @@ pub fn level(pid: i32, path: &[String], deadline: Instant) -> Outcome<Vec<LevelI
 
 /// `level`, without the check that a failure is not an app that quit.
 fn level_of(pid: i32, path: &[String], deadline: Instant) -> Outcome<Vec<LevelItem>> {
-    let mut current = menu_bar(pid)?;
-    let mut in_menu_bar = true;
-    let mut walked: Vec<&str> = Vec::new();
-    for title in path {
+    resolve_level(menu_bar(pid)?, path, |element, in_menu_bar| {
         if Instant::now() >= deadline {
             return Err(Failure::timeout("read a menu"));
         }
+        level_items(element, in_menu_bar, deadline)
+    })
+}
+
+fn resolve_level<T>(root: T, path: &[String], mut read_level: impl FnMut(&T, bool) -> Outcome<Vec<(T, ItemFacts)>>) -> Outcome<Vec<LevelItem>> {
+    let mut current = root;
+    let mut in_menu_bar = true;
+    let mut walked: Vec<&str> = Vec::new();
+    for title in path {
         walked.push(title);
-        let Some((element, facts)) = find(level_items(&current, in_menu_bar, deadline)?, title, &walked)? else {
+        let Some((element, facts)) = find(read_level(&current, in_menu_bar)?, title, &walked)? else {
             return Err(Failure::refused(codes::ELEMENT_NOT_FOUND, format!("the menu has no item {}", quoted(&walked))));
         };
         if !facts.has_submenu {
             return Err(Failure::refused(codes::ELEMENT_NOT_FOUND, format!("{} opens no submenu", quoted(&walked))));
         }
+        if !facts.enabled {
+            return Err(Failure::refused(codes::ACTION_FAILED, format!("{} is disabled", quoted(&walked))));
+        }
         current = element;
         in_menu_bar = false;
     }
-    Ok(level_items(&current, in_menu_bar, deadline)?
+    Ok(read_level(&current, in_menu_bar)?
         .into_iter()
         .map(|(_, facts)| LevelItem { title: facts.title, enabled: facts.enabled, has_submenu: facts.has_submenu })
         .collect())
@@ -303,8 +312,9 @@ fn level_of(pid: i32, path: &[String], deadline: Instant) -> Outcome<Vec<LevelIt
 /// Presses the menu item `path` names, one title per level from the menu bar down, each the one item with exactly
 /// that title. `titles` holds, per level, the titles of every item the caller read there: the caller chose the path on
 /// that read (by a pattern, say), so a level that now reads otherwise is refused and the caller reads again. It must
-/// run something: an item that opens a submenu, a disabled one, or a title two items share is refused too, and
-/// nothing is pressed. The press runs the item's action as choosing it from the open menu does.
+/// run something: an item that opens a submenu, a disabled one (or one under a disabled parent menu), or a title two
+/// items share is refused too, and nothing is pressed. The press runs the item's action as choosing it from the open
+/// menu does.
 pub fn click(pid: i32, path: &[String], titles: &[Vec<String>], input_id: Option<u32>, deadline: Instant) -> Outcome<()> {
     if path.is_empty() {
         return Err(Failure::refused(codes::INVALID_ARGS, "name a menu item by its path from the menu bar"));
@@ -313,38 +323,42 @@ pub fn click(pid: i32, path: &[String], titles: &[Vec<String>], input_id: Option
         return Err(Failure::refused(codes::INVALID_ARGS, "give the titles read at each level of the path"));
     }
     let outcome = guarded(input_id, deadline, || {
-        let mut current = menu_bar(pid)?;
-        let mut in_menu_bar = true;
-        let mut walked: Vec<&str> = Vec::new();
-        for (index, (title, read)) in path.iter().zip(titles).enumerate() {
-            walked.push(title);
-            let items = level_items(&current, in_menu_bar, deadline)?;
-            if !items.iter().map(|(_, facts)| facts.title.as_str()).eq(read.iter().map(String::as_str)) {
-                let at = if index == 0 { "the menu bar".to_owned() } else { quoted(&walked[..index]) };
-                return Err(Failure::refused(codes::ACTION_FAILED, format!("{at} changed since it was read")));
-            }
-            let found = find(items, title, &walked)?;
-            let Some((element, facts)) = found else {
-                return Err(Failure::refused(codes::ELEMENT_NOT_FOUND, format!("the menu has no item {}", quoted(&walked))));
-            };
-            let last = index == path.len() - 1;
-            if !last && !facts.has_submenu {
-                return Err(Failure::refused(codes::ELEMENT_NOT_FOUND, format!("{} opens no submenu", quoted(&walked))));
-            }
-            if last && facts.has_submenu {
-                return Err(Failure::refused(codes::ACTION_FAILED, format!("{} opens a submenu: name an item in it", quoted(&walked))));
-            }
-            if last && !facts.enabled {
-                return Err(Failure::refused(codes::ACTION_FAILED, format!("{} is disabled", quoted(&walked))));
-            }
-            current = element;
-            in_menu_bar = false;
-        }
+        let target = resolve_click(menu_bar(pid)?, path, titles, |element, in_menu_bar| level_items(element, in_menu_bar, deadline))?;
         // An error answer cannot show the item did not run (it may have rebuilt the menu as it ran): `perform` reads
         // the item again to tell, and reports an unclear answer as delivered, so the caller does not press it twice.
-        perform(&current, "AXPress", "press the menu item")
+        perform(&target, "AXPress", "press the menu item")
     });
     of_live_app(pid, outcome)
+}
+
+fn resolve_click<T>(root: T, path: &[String], titles: &[Vec<String>], mut read_level: impl FnMut(&T, bool) -> Outcome<Vec<(T, ItemFacts)>>) -> Outcome<T> {
+    let mut current = root;
+    let mut in_menu_bar = true;
+    let mut walked: Vec<&str> = Vec::new();
+    for (index, (title, read)) in path.iter().zip(titles).enumerate() {
+        walked.push(title);
+        let items = read_level(&current, in_menu_bar)?;
+        if !items.iter().map(|(_, facts)| facts.title.as_str()).eq(read.iter().map(String::as_str)) {
+            let at = if index == 0 { "the menu bar".to_owned() } else { quoted(&walked[..index]) };
+            return Err(Failure::refused(codes::ACTION_FAILED, format!("{at} changed since it was read")));
+        }
+        let Some((element, facts)) = find(items, title, &walked)? else {
+            return Err(Failure::refused(codes::ELEMENT_NOT_FOUND, format!("the menu has no item {}", quoted(&walked))));
+        };
+        let last = index == path.len() - 1;
+        if !last && !facts.has_submenu {
+            return Err(Failure::refused(codes::ELEMENT_NOT_FOUND, format!("{} opens no submenu", quoted(&walked))));
+        }
+        if last && facts.has_submenu {
+            return Err(Failure::refused(codes::ACTION_FAILED, format!("{} opens a submenu: name an item in it", quoted(&walked))));
+        }
+        if !facts.enabled {
+            return Err(Failure::refused(codes::ACTION_FAILED, format!("{} is disabled", quoted(&walked))));
+        }
+        current = element;
+        in_menu_bar = false;
+    }
+    Ok(current)
 }
 
 /// The items of one menu with their facts, separators left out, read until the deadline.
@@ -363,7 +377,7 @@ fn level_items(parent: &Element, menu_bar: bool, deadline: Instant) -> Outcome<V
 
 /// The one item of a menu with exactly `title`. Two such items are refused: pressing the first could run another
 /// command than the one the caller meant.
-fn find(items: Vec<(Element, ItemFacts)>, title: &str, walked: &[&str]) -> Outcome<Option<(Element, ItemFacts)>> {
+fn find<T>(items: Vec<(T, ItemFacts)>, title: &str, walked: &[&str]) -> Outcome<Option<(T, ItemFacts)>> {
     let mut found = None;
     for (item, facts) in items {
         if facts.title == title {
@@ -382,10 +396,88 @@ fn quoted(path: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::shortcut;
+    use super::{ItemFacts, resolve_click, resolve_level, shortcut};
+    use crate::failure::{Delivery, codes};
 
     /// A layout with a key for every character.
     const ANY: fn(char, bool) -> bool = |_, _| true;
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct FakeNode {
+        id: &'static str,
+        title: &'static str,
+        enabled: bool,
+        children: Vec<FakeNode>,
+    }
+
+    fn leaf(id: &'static str, title: &'static str, enabled: bool) -> FakeNode {
+        FakeNode { id, title, enabled, children: Vec::new() }
+    }
+
+    fn submenu(id: &'static str, title: &'static str, enabled: bool, children: Vec<FakeNode>) -> FakeNode {
+        FakeNode { id, title, enabled, children }
+    }
+
+    fn read_fake(node: &FakeNode, _in_menu_bar: bool) -> crate::failure::Outcome<Vec<(FakeNode, ItemFacts)>> {
+        Ok(node
+            .children
+            .iter()
+            .cloned()
+            .map(|child| {
+                let facts = ItemFacts {
+                    title: child.title.to_owned(),
+                    enabled: child.enabled,
+                    checked: false,
+                    shortcut: None,
+                    has_submenu: !child.children.is_empty(),
+                };
+                (child, facts)
+            })
+            .collect())
+    }
+
+    #[test]
+    fn refuses_disabled_parent_menus_on_click_and_level() {
+        let disabled_top = submenu("root", "", true, vec![submenu("file", "File", false, vec![leaf("save", "Save", true)])]);
+        let path = vec!["File".to_owned(), "Save".to_owned()];
+        let titles = vec![vec!["File".to_owned()], vec!["Save".to_owned()]];
+        let err = resolve_click(disabled_top.clone(), &path, &titles, read_fake).unwrap_err();
+        assert_eq!(err.code, codes::ACTION_FAILED);
+        assert_eq!(err.delivery, Delivery::NotDelivered);
+        assert_eq!(err.message, "\"File\" is disabled");
+
+        let err = resolve_level(disabled_top, &["File".to_owned()], read_fake).unwrap_err();
+        assert_eq!(err.code, codes::ACTION_FAILED);
+        assert_eq!(err.delivery, Delivery::NotDelivered);
+        assert_eq!(err.message, "\"File\" is disabled");
+
+        let disabled_sub = submenu(
+            "root",
+            "",
+            true,
+            vec![submenu("file", "File", true, vec![submenu("recent", "Open Recent", false, vec![leaf("notes", "notes.txt", true)])])],
+        );
+        let nested_path = vec!["File".to_owned(), "Open Recent".to_owned(), "notes.txt".to_owned()];
+        let nested_titles = vec![vec!["File".to_owned()], vec!["Open Recent".to_owned()], vec!["notes.txt".to_owned()]];
+        let err = resolve_click(disabled_sub.clone(), &nested_path, &nested_titles, read_fake).unwrap_err();
+        assert_eq!(err.code, codes::ACTION_FAILED);
+        assert_eq!(err.delivery, Delivery::NotDelivered);
+        assert_eq!(err.message, "\"File\" > \"Open Recent\" is disabled");
+
+        let err = resolve_level(disabled_sub, &["File".to_owned(), "Open Recent".to_owned()], read_fake).unwrap_err();
+        assert_eq!(err.code, codes::ACTION_FAILED);
+        assert_eq!(err.delivery, Delivery::NotDelivered);
+        assert_eq!(err.message, "\"File\" > \"Open Recent\" is disabled");
+
+        let enabled_tree = submenu(
+            "root",
+            "",
+            true,
+            vec![submenu("file", "File", true, vec![submenu("recent", "Open Recent", true, vec![leaf("notes", "notes.txt", true)])])],
+        );
+        let target = resolve_click(enabled_tree, &nested_path, &nested_titles, read_fake).unwrap();
+        assert_eq!(target.id, "notes");
+    }
 
     #[test]
     fn names_a_key_equivalent_in_the_press_grammar() {
