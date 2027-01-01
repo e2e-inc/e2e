@@ -186,10 +186,10 @@ describe('ScreenPresenter', () => {
   });
 
   it('threads engine-declared screenKind through grammar tools, action summaries, session errors, and ActionDispatcher validation', async () => {
-    const redaction = { redact: (text: string) => text, redactCut: (text: string) => text };
-    expect(describeAction({ name: 'switchTab', tab: 1 }, redaction, 'window').summary).toBe('switch to window 2');
-    expect(describeAction({ name: 'closeTab', tab: 0 }, redaction, 'window').summary).toBe('close window 1');
-    expect(describeAction({ name: 'switchTab', tab: 1 }, redaction, 'tab').summary).toBe('switch to tab 2');
+    const redact = (text: string) => text;
+    expect(describeAction({ name: 'switchTab', tab: 1 }, redact, 'window').summary).toBe('switch to window 2');
+    expect(describeAction({ name: 'closeTab', tab: 0 }, redact, 'window').summary).toBe('close window 1');
+    expect(describeAction({ name: 'switchTab', tab: 1 }, redact, 'tab').summary).toBe('switch to tab 2');
 
     const switchTab = vi.fn(async () => undefined);
     const closeTab = vi.fn(async () => undefined);
