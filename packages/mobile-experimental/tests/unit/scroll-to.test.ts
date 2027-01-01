@@ -286,6 +286,73 @@ describe('scrollTo on the device surface', () => {
     expect(h.fake.of('settle')).toEqual(h.fake.of('settle').map(() => expect.objectContaining({ quietMs: 300 })));
   });
 
+  it('scopes screen.scrollTo() and screen.swipe() inside an open Android modal dialog over a covered scroller, without trapping toolbars or adjustResize apps', async () => {
+    const dialogRect = { x: 40, y: 260, width: 330, height: 300 };
+    const overBackground = (behindHittable: boolean) => ({
+      ...SETTINGS_SNAPSHOT,
+      unit: 'dp' as const,
+      viewport: { width: 411, height: 914 },
+      nodes: [
+        { depth: 0, role: 'androidx.recyclerview.widget.RecyclerView', windowId: 'main', scrollable: true, hittable: behindHittable, rect: { x: 0, y: 0, width: 411, height: 914 } },
+        { depth: 0, role: 'android.widget.FrameLayout', windowId: 'dialog', hittable: true, rect: dialogRect },
+        { depth: 1, role: 'android.widget.Button', windowId: 'dialog', label: 'Delete', hittable: true, rect: { x: 60, y: 490, width: 290, height: 50 } },
+        { depth: 0, role: 'android.widget.FrameLayout', windowId: 'bar', bundleId: 'com.android.systemui', hittable: true, rect: { x: 0, y: 0, width: 411, height: 48 } },
+      ],
+    });
+    const assertInside = (swipes: readonly { from: { x: number; y: number }; to: { x: number; y: number } }[]) => {
+      expect(swipes.length).toBeGreaterThan(0);
+      for (const { from, to } of swipes) {
+        expect(from.x).toBeGreaterThanOrEqual(dialogRect.x);
+        expect(from.x).toBeLessThanOrEqual(dialogRect.x + dialogRect.width);
+        expect(from.y).toBeGreaterThanOrEqual(dialogRect.y);
+        expect(from.y).toBeLessThanOrEqual(dialogRect.y + dialogRect.height);
+        expect(to.y).toBeGreaterThanOrEqual(dialogRect.y);
+        expect(to.y).toBeLessThanOrEqual(dialogRect.y + dialogRect.height);
+      }
+    };
+
+    const modalScroll = harness({ platform: 'android', transition: 0 });
+    modalScroll.fake.respond('snapshot', () => overBackground(false));
+    modalScroll.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    await openHandle(modalScroll);
+    const { root } = await modalScroll.handle.observe!({}, operation());
+    await modalScroll.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+    assertInside(modalScroll.fake.of('swipe') as { from: { x: number; y: number }; to: { x: number; y: number } }[]);
+
+    const modalSwipe = harness({ platform: 'android', transition: 0 });
+    modalSwipe.fake.respond('snapshot', () => overBackground(false));
+    modalSwipe.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    await openHandle(modalSwipe);
+    const { root: swipeRoot } = await modalSwipe.handle.observe!({}, operation());
+    await modalSwipe.handle.perform!(swipeRoot.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 300 }, operation());
+    assertInside(modalSwipe.fake.of('swipe') as { from: { x: number; y: number }; to: { x: number; y: number } }[]);
+
+    const toolbar = harness({ platform: 'android', transition: 0 });
+    toolbar.fake.respond('snapshot', () => overBackground(true));
+    toolbar.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    await openHandle(toolbar);
+    const { root: toolbarRoot } = await toolbar.handle.observe!({}, operation());
+    await toolbar.handle.perform!(toolbarRoot.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 300 }, operation());
+    const [toolbarSwipe] = toolbar.fake.of('swipe') as { from: { x: number; y: number } }[];
+    expect(toolbarSwipe!.from.y).toBeGreaterThan(dialogRect.y + dialogRect.height);
+
+    const resized = harness({ platform: 'android', transition: 0 });
+    resized.fake.respond('snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      unit: 'dp' as const,
+      viewport: { width: 411, height: 914 },
+      nodes: [
+        { depth: 0, role: 'android.widget.FrameLayout', windowId: 'main', hittable: true, rect: { x: 0, y: 48, width: 411, height: 500 } },
+      ],
+    }));
+    resized.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    await openHandle(resized);
+    const { root: resizedRoot } = await resized.handle.observe!({}, operation());
+    await resized.handle.perform!(resizedRoot.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 300 }, operation());
+    const [resizedSwipe] = resized.fake.of('swipe') as { from: { x: number; y: number } }[];
+    expect(resizedSwipe!.from.y).toBeGreaterThan(548);
+  });
+
   it('drags once more when a drag moved nothing while the list still reports rows past the edge', async () => {
     const h = await opened();
     const { root } = await h.handle.observe!({}, operation());
