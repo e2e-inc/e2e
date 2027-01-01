@@ -27,7 +27,7 @@ import { cancelled, isAppNotOpen, isUnreadableScreen, message, runCommand } from
 import { keyboardShownIn } from './keyboard.ts';
 import { requireLocale } from './locale.ts';
 import { resolveExpression } from './locate.ts';
-import { ROOT_ID, screenRoot, screenTitle, withEmptyState } from './nodes.ts';
+import { ROOT_ID, screenRoot, screenTitle, withEmptyState, type ProjectedNode } from './nodes.ts';
 import type { MobileOptions } from './options.ts';
 import { bindNode, readScreen, shownOnScreen, type Capture, type NodeBinding, type Screen, wasOn } from './screen.ts';
 import { createLocalStorageBackend, type StateCommandRunner } from './state/index.ts';
@@ -75,6 +75,12 @@ interface SurfaceStart {
   readonly signal: AbortSignal;
 }
 
+interface Generation {
+  readonly screen: Screen;
+  readonly entries: Map<string, ProjectedNode>;
+  readonly bound: Map<string, NodeBinding>;
+}
+
 export class NativeMobileSurface {
   readonly options: MobileOptions;
   private readonly link = new DriverLink(() => this.handle?.onTiming);
@@ -84,7 +90,7 @@ export class NativeMobileSurface {
   private readonly screenshots: SurfaceScreenshots;
   private handle: OpenHandle | undefined;
   private device: SlotBinding | undefined;
-  private generation = new Map<string, NodeBinding>();
+  private generation: Generation | undefined;
   private readonly located = new Map<string, NodeBinding>();
   private idCounter = 0;
   private bound: BoundDevice | undefined;
@@ -239,7 +245,7 @@ export class NativeMobileSurface {
   }
 
   private forgetNodes(): void {
-    this.generation = new Map();
+    this.generation = undefined;
     this.located.clear();
     this.rest.forgetUnchanged();
   }
@@ -438,7 +444,9 @@ export class NativeMobileSurface {
     if (options?.pixels === true && options.fullPage === true) throw unsupported('a device observation captures the screen; there is no page beyond it to capture');
     const screen = await this.readScreen(operation, budget, this.settings.interactiveSnapshots);
     const pixels = options?.pixels === true ? await this.screenshots.pixels(screen, options.comparable === true, operation, budget) : undefined;
-    this.generation = new Map(screen.index.map((entry) => [entry.id, bindNode(entry, screen)]));
+    const entries = new Map<string, ProjectedNode>();
+    for (const entry of screen.index) entries.set(entry.id, entry);
+    this.generation = { screen, entries, bound: new Map() };
     const { state } = screen.capture.raw.keyboard;
     return {
       ...this.describeScreen(screen),
@@ -491,11 +499,20 @@ export class NativeMobileSurface {
   }
 
   private resolveRef(ref: NodeRef): NodeBinding {
-    const entry = this.located.get(ref.id) ?? this.generation.get(ref.id);
-    if (entry === undefined) {
-      throw new EngineError('NODE_STALE', `node ${ref.id} is not part of the newest observation`, { retryable: true });
+    const located = this.located.get(ref.id);
+    if (located !== undefined) return located;
+    const { generation } = this;
+    if (generation !== undefined) {
+      const cached = generation.bound.get(ref.id);
+      if (cached !== undefined) return cached;
+      const entry = generation.entries.get(ref.id);
+      if (entry !== undefined) {
+        const bound = bindNode(entry, generation.screen);
+        generation.bound.set(ref.id, bound);
+        return bound;
+      }
     }
-    return entry;
+    throw new EngineError('NODE_STALE', `node ${ref.id} is not part of the newest observation`, { retryable: true });
   }
 
   async perform(ref: NodeRef, action: LocatorAction, operation: EngineCall, input: InputBudget): Promise<void> {
