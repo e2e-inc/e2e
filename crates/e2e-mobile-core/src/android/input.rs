@@ -836,8 +836,9 @@ impl AndroidSession {
                 return Ok(None);
             }
             let tree = self.read_tree(call)?;
-            let waiting = in_focus(&tree).any(|node| node.has(bits::EDITABLE));
-            Ok((!may_call_keyboard(since, tree.unseen_ms.is_some(), self.is_quiet(&tree), waiting)).then_some(false))
+            let waiting = in_focus(&tree).any(|node| node.has(bits::EDITABLE) && node.has(bits::VISIBLE) && node.has(bits::ENABLED));
+            let reacted = tree.unseen_ms.is_some_and(|ms| Duration::from_millis(ms.into()) <= since);
+            Ok((!may_call_keyboard(since, reacted, self.is_quiet(&tree), waiting)).then_some(false))
         })?;
         if came == Some(true) {
             return Ok(true);
