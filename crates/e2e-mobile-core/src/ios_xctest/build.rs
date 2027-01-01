@@ -82,6 +82,7 @@ fn key(xcode: &str, signing: Option<&Signing>, sources: &[(&str, &[u8])]) -> Str
         hash.update((bytes.len() as u64).to_be_bytes());
         hash.update(bytes);
     };
+    field(b"runner-launch-screen-v1");
     field(xcode.as_bytes());
     match signing {
         Some(signing) => [signing.team.as_str(), &signing.bundle_prefix].iter().for_each(|part| field(part.as_bytes())),
@@ -109,7 +110,11 @@ impl Artifact {
 
     /// The app that hosts the runner.
     pub fn app(&self) -> PathBuf {
-        self.dir.join(if self.phone { "Release-iphoneos" } else { "Release-iphonesimulator" }).join(format!("{TARGET}-Runner.app"))
+        self.app_in(&self.dir)
+    }
+
+    fn app_in(&self, products: &Path) -> PathBuf {
+        products.join(if self.phone { "Release-iphoneos" } else { "Release-iphonesimulator" }).join(format!("{TARGET}-Runner.app"))
     }
 
     fn installs(&self) -> PathBuf {
@@ -278,6 +283,43 @@ fn arguments(project: &Path, output: &Path, signing: Option<&Signing>, udid: Opt
     arguments
 }
 
+/// Xcode creates a separate app around the test bundle. Without a launch screen iOS can give it a 320x480 display.
+fn prepare_runner(app: &Path, scratch: &Path, signing: Option<&Signing>, call: &Call) -> Outcome<()> {
+    let plist = app.join("Info.plist");
+    let mut info = Value::from_file(&plist).map_err(|e| DriverFailure::engine(format!("cannot read the runner's Info.plist: {e}")))?;
+    let fields = info.as_dictionary_mut().ok_or_else(|| DriverFailure::engine("the runner's Info.plist is not a dictionary"))?;
+    let run = |command: &mut Command| -> Outcome<String> {
+        let result = tool::run(command, call)?;
+        if result.ok {
+            return Ok(result.text());
+        }
+        let message = result.complaint();
+        Err(signing.and_then(|s| explain(&message, s)).unwrap_or_else(|| DriverFailure::engine(format!("cannot sign the XCTest runner: {message}"))))
+    };
+    if !fields.contains_key("UILaunchScreen") {
+        // Reuse the exact identity Xcode chose, even with multiple development certificates for one team.
+        let identity = if signing.is_some() {
+            run(Command::new("/usr/bin/codesign").current_dir(scratch).args(["-d", "--extract-certificates"]).arg(app))?;
+            let digest = run(Command::new("/usr/bin/shasum").arg(scratch.join("codesign0")))?;
+            digest
+                .split_whitespace()
+                .next()
+                .filter(|id| id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(|| DriverFailure::engine("cannot identify the XCTest runner's signing certificate"))?
+                .to_owned()
+        } else {
+            "-".to_owned()
+        };
+        fields.insert("UILaunchScreen".into(), Value::Dictionary(Dictionary::new()));
+        info.to_file_binary(&plist).map_err(|e| DriverFailure::engine(format!("cannot update the runner's Info.plist: {e}")))?;
+        run(Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", &identity, "--preserve-metadata=identifier,entitlements,flags,requirements", "--timestamp=none"])
+            .arg(app))?;
+    }
+    run(Command::new("/usr/bin/codesign").args(["--verify", "--strict"]).arg(app))?;
+    Ok(())
+}
+
 fn build(artifact: &Artifact, scratch: &Path, signing: Option<&Signing>, udid: Option<&str>, call: &Call) -> Outcome<()> {
     let project = scratch.join("source");
     for (path, content) in SOURCES {
@@ -304,6 +346,7 @@ fn build(artifact: &Artifact, scratch: &Path, signing: Option<&Signing>, udid: O
         let shown = if errors.is_empty() { tool::tail(&log, 8) } else { errors.join("\n") };
         return Err(DriverFailure::engine(format!("Xcode could not build the XCTest runner:\n{shown}")));
     };
+    prepare_runner(&artifact.app_in(&products), scratch, signing, call)?;
     std::fs::rename(&plan, products.join("runner.xctestrun")).map_err(failed("cannot move", &plan))?;
     artifact.replace(&products, call)
 }
@@ -329,6 +372,25 @@ mod tests {
         files(&root, &root, &mut found);
         found.sort();
         assert_eq!(found, SOURCES.map(|(path, _)| path));
+    }
+
+    #[test]
+    fn the_signed_simulator_runner_has_a_launch_screen() {
+        // Command Line Tools alone do not include the simulator SDK.
+        if !Command::new("xcrun").args(["--sdk", "iphonesimulator", "--show-sdk-path"]).output().is_ok_and(|out| out.status.success()) {
+            return;
+        }
+        let cache = std::env::temp_dir().join(format!("e2e runner test {}", std::process::id()));
+        std::fs::create_dir(&cache).unwrap();
+        let call = Call::new("boot", Duration::from_secs(180), crate::call::CancelToken::default());
+        let (artifact, _installing) = ensure(&cache, "simulator".into(), None, None, &call).unwrap();
+        // Check the generated app, not the host or the .xctest plug-in inside it.
+        let app = artifact.app();
+        let info = Value::from_file(app.join("Info.plist")).unwrap();
+        let signature = Command::new("codesign").args(["--verify", "--strict"]).arg(&app).output().unwrap();
+        std::fs::remove_dir_all(cache).unwrap();
+        assert!(info.as_dictionary().unwrap().get("UILaunchScreen").and_then(Value::as_dictionary).is_some(), "missing UILaunchScreen");
+        assert!(signature.status.success(), "{}", String::from_utf8_lossy(&signature.stderr));
     }
 
     #[test]
