@@ -6,6 +6,25 @@ fn a_permission_covers_what_old_and_new_apps_declare() {
     assert!(photos.contains(&"android.permission.READ_MEDIA_IMAGES") && photos.contains(&"android.permission.READ_EXTERNAL_STORAGE"));
     assert_eq!(android_permissions(Permission::Reminders), android_permissions(Permission::Calendar));
     assert_eq!(android_permissions(Permission::Siri), None);
+    for permission in [
+        Permission::All,
+        Permission::Camera,
+        Permission::Microphone,
+        Permission::Photos,
+        Permission::Contacts,
+        Permission::Notifications,
+        Permission::Calendar,
+        Permission::Location,
+        Permission::Reminders,
+        Permission::Motion,
+        Permission::Siri,
+        Permission::MediaLibrary,
+    ] {
+        let primary = android_permissions(permission).unwrap_or_default();
+        for related in related_permissions(permission) {
+            assert!(!primary.contains(related), "{related} must not overlap primary permissions of {permission:?}");
+        }
+    }
 }
 
 /// What Android 16 prints.

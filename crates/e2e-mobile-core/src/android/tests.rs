@@ -2349,6 +2349,104 @@ fn a_denied_permission_is_denied_for_good_and_a_reset_one_may_be_asked_for() {
     assert_eq!(flags(PermissionState::Grant), "package grant --user 0 dev.app android.permission.CAMERA");
 }
 
+#[test]
+fn deny_and_reset_include_group_siblings_without_widening_grant_or_failing_on_fixed_siblings() {
+    let (adb, mut session) = phone(
+        |_, _| false,
+        |operation, _| {
+            if operation == Operation::Permissions as u8 {
+                Wire::default()
+                    .int(4)
+                    .text("android.permission.READ_CONTACTS")
+                    .text("android.permission.GET_ACCOUNTS")
+                    .text("android.permission.ACCESS_FINE_LOCATION")
+                    .text("android.permission.ACCESS_BACKGROUND_LOCATION")
+                    .0
+            } else {
+                Vec::new()
+            }
+        },
+    );
+    let mut run = |permission, state| {
+        let before = commands(&adb).len();
+        session.set_permission(&PermissionParams { bundle_id: "dev.app".into(), permission, state }, &call(5000)).unwrap();
+        commands(&adb)[before..].iter().filter(|c| c.starts_with("package ")).cloned().collect::<Vec<_>>()
+    };
+
+    // Grant stays narrow: background location is not granted.
+    assert_eq!(run(Permission::Location, PermissionState::Grant), ["package grant --user 0 dev.app android.permission.ACCESS_FINE_LOCATION"]);
+
+    // Deny revokes and flags both primary and changeable sibling.
+    assert_eq!(
+        run(Permission::Location, PermissionState::Deny),
+        [
+            "package revoke --user 0 dev.app android.permission.ACCESS_FINE_LOCATION",
+            "package set-permission-flags --user 0 dev.app android.permission.ACCESS_FINE_LOCATION user-set user-fixed",
+            "package revoke --user 0 dev.app android.permission.ACCESS_BACKGROUND_LOCATION",
+            "package set-permission-flags --user 0 dev.app android.permission.ACCESS_BACKGROUND_LOCATION user-set user-fixed",
+        ]
+    );
+
+    // Reset clears both primary and group sibling (Contacts + GET_ACCOUNTS).
+    assert_eq!(
+        run(Permission::Contacts, PermissionState::Reset),
+        [
+            "package revoke --user 0 dev.app android.permission.READ_CONTACTS",
+            "package clear-permission-flags --user 0 dev.app android.permission.READ_CONTACTS user-set user-fixed",
+            "package revoke --user 0 dev.app android.permission.GET_ACCOUNTS",
+            "package clear-permission-flags --user 0 dev.app android.permission.GET_ACCOUNTS user-set user-fixed",
+        ]
+    );
+
+    // A policy-fixed sibling ordered BEFORE a failing primary is skipped without falsely setting `delivered`,
+    // while a fixed primary still fails.
+    let (_adb2, mut session2) = phone(
+        |asked, stream| {
+            let Some(command) = words(asked) else { return false };
+            if command.contains("ACCESS_BACKGROUND_LOCATION") {
+                return stream.write_all(b"Security exception: Cannot revoke policy fixed permission").is_ok();
+            }
+            if command.contains("ACCESS_FINE_LOCATION") {
+                return stream.write_all(b"Security exception: Permission ACCESS_FINE_LOCATION is not a changeable permission type").is_ok();
+            }
+            false
+        },
+        |operation, _| {
+            if operation == Operation::Permissions as u8 {
+                Wire::default().int(2).text("android.permission.ACCESS_BACKGROUND_LOCATION").text("android.permission.ACCESS_FINE_LOCATION").0
+            } else {
+                Vec::new()
+            }
+        },
+    );
+    let err = session2
+        .set_permission(&PermissionParams { bundle_id: "dev.app".into(), permission: Permission::Location, state: PermissionState::Deny }, &call(5000))
+        .unwrap_err();
+    assert_eq!((err.code, err.delivered), (DriverErrorCode::EngineFailure, false));
+
+    // Before API 33, a USER_FIXED background location sibling does not block resetting foreground location.
+    let (_adb3, mut session3) = phone(
+        |asked, stream| {
+            if asked.contains("dumpsys package") {
+                let dump = "Package [dev.app]\n  User 0:\n    runtime permissions:\n      android.permission.ACCESS_FINE_LOCATION: granted=true, flags=[ USER_SET]\n      android.permission.ACCESS_BACKGROUND_LOCATION: granted=false, flags=[ USER_FIXED]\n";
+                return stream.write_all(&[packet(1, dump.as_bytes()), packet(3, &[0])].concat()).is_ok();
+            }
+            false
+        },
+        |operation, _| {
+            if operation == Operation::Permissions as u8 {
+                Wire::default().int(2).text("android.permission.ACCESS_FINE_LOCATION").text("android.permission.ACCESS_BACKGROUND_LOCATION").0
+            } else {
+                Vec::new()
+            }
+        },
+    );
+    session3.hello.sdk = 31;
+    session3
+        .set_permission(&PermissionParams { bundle_id: "dev.app".into(), permission: Permission::Location, state: PermissionState::Reset }, &call(5000))
+        .unwrap();
+}
+
 /// Android 11 leaves an already revoked permission as it is, so another revoke would not make it ask again.
 #[test]
 fn an_older_android_resets_no_permission_that_was_denied_for_good() {
