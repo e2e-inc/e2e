@@ -7,7 +7,7 @@ import type { EngineCall } from '@e2e-dev/core/engine';
 import type { MobilePlatform } from '../../src/options.ts';
 import { SQLITE_HEADER } from '../../src/state/codec.ts';
 import type { StateCommandRunner } from '../../src/state/index.ts';
-import { harness, type Harness } from './harness.ts';
+import { disposeHarnesses, harness, type Harness } from './harness.ts';
 
 const tempDirs: string[] = [];
 
@@ -17,7 +17,8 @@ export function makeTempDir(prefix = 'e2e-mobile-state-test-'): string {
   return dir;
 }
 
-export function cleanupTempDirs(): void {
+export async function cleanupTempDirs(): Promise<void> {
+  await disposeHarnesses();
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 }
 

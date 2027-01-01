@@ -14,9 +14,9 @@ import {
   stateCall,
 } from '../helpers/state-fixtures.ts';
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
-  cleanupTempDirs();
+  await cleanupTempDirs();
 });
 
 describe('Android state capture and restore', () => {

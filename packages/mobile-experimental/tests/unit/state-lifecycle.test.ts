@@ -21,9 +21,9 @@ import {
   stateCall,
 } from '../helpers/state-fixtures.ts';
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
-  cleanupTempDirs();
+  await cleanupTempDirs();
 });
 
 describe('mobile session state lifecycle', () => {
