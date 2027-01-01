@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -204,8 +204,24 @@ describe('Chromium watchdog', () => {
       }, { timeout: 2_000 });
       process.kill(helper.pid!, 'SIGKILL');
       await once(helper, 'exit');
+      const stopped = (pid: number): boolean => {
+        try {
+          process.kill(pid, 0);
+        } catch {
+          return true;
+        }
+        if (process.platform === 'linux') {
+          try {
+            const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+            return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0] === 'Z';
+          } catch {
+            return true;
+          }
+        }
+        return false;
+      };
       await vi.waitFor(() => {
-        expect(() => process.kill(targetPid!, 0)).toThrow();
+        expect(stopped(targetPid!)).toBe(true);
         expect(existsSync(dirDrop)).toBe(false);
       }, { timeout: 10_000 });
       expect(existsSync(dirKeep)).toBe(true);
