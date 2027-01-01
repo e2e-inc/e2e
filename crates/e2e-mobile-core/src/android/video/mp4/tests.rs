@@ -43,18 +43,17 @@ fn played(file: &[u8], played: Duration) -> Vec<u8> {
 #[test]
 fn a_file_is_changed_as_a_whole_or_not_at_all() {
     let directory = std::env::temp_dir().join(format!("e2e-mp4-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
-    let (path, copy) = (directory.join("video.mp4"), directory.join("video.mp4.part"));
+    let (path, unrelated) = (directory.join("video.mp4"), directory.join("video.mp4.part"));
     let (before, after) = (index(false, &[[1, 9000], [1, 900]]), index(false, &[[1, 9000], [1, 441_000]]));
     std::fs::write(&path, &before).unwrap();
-    // Nothing can be written beside it.
-    std::fs::create_dir(&copy).unwrap();
-    play_for(&path, Duration::from_secs(5)).unwrap_err();
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    std::fs::remove_dir(&copy).unwrap();
+    // An unrelated .part file beside it is never overwritten or removed.
+    std::fs::write(&unrelated, b"keep").unwrap();
     play_for(&path, Duration::from_secs(5)).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), after);
-    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1, "the copy is gone");
+    assert_eq!(std::fs::read(&unrelated).unwrap(), b"keep");
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2, "only the video and unrelated file remain");
     std::fs::remove_dir_all(&directory).unwrap();
 }
 

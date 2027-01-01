@@ -78,16 +78,30 @@ fn movie_duration(index: &[u8]) -> Option<f64> {
 /// copy beside it, which then takes its place.
 pub fn play_for(path: &Path, played: Duration) -> Result<()> {
     let Some((at, bytes)) = change(&mut File::open(path)?, played)? else { return Ok(()) };
-    let mut copy = path.as_os_str().to_owned();
-    copy.push(".part");
-    let replaced = fs::copy(path, &copy).and_then(|_| {
-        let mut file = File::options().write(true).open(&copy)?;
+    let (copy, mut file) = create_temp(path)?;
+    let replaced = (|| {
+        std::io::copy(&mut File::open(path)?, &mut file)?;
         file.seek(SeekFrom::Start(at))?;
         file.write_all(&bytes)?;
         drop(file);
         fs::rename(&copy, path)
-    });
+    })();
     replaced.inspect_err(|_| drop(fs::remove_file(&copy)))
+}
+
+fn create_temp(path: &Path) -> Result<(std::ffi::OsString, File)> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let pid = std::process::id();
+    loop {
+        let mut copy = path.as_os_str().to_owned();
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        copy.push(format!(".{pid}-{n}.part"));
+        match File::options().write(true).create_new(true).open(&copy) {
+            Ok(file) => return Ok((copy, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// What `play_for` writes, and where.
