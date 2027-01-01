@@ -1368,7 +1368,10 @@ fn fill_in_app_tracks_the_focused_view_id_and_allows_masked_empty_with_key_delay
             match *mode.lock().unwrap() {
                 Some("ignore") => {}
                 Some("partial") => *shown.lock().unwrap() = "o".to_owned(),
-                _ => *shown.lock().unwrap() = if text.is_empty() { "$0.00".to_owned() } else { text.to_owned() },
+                _ => {
+                    let mut current = shown.lock().unwrap();
+                    *current = if text.is_empty() { if current.starts_with("R$") { "R$0,00".to_owned() } else { "$0.00".to_owned() } } else { text.to_owned() };
+                }
             }
             Vec::new()
         }
