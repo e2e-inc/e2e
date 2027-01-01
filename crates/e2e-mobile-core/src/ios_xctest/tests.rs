@@ -224,6 +224,11 @@ fn screen(app: &str, rows: Vec<Value>) -> Value {
     json!({ "app": app, "orientation": 1, "scale": 3.0, "screen": [400, 800], "truncated": false, "nodes": nodes })
 }
 
+/// What is asked of a screen of 400 by 800 points before SpringBoard is read for the banner of a notification.
+fn banner_probe() -> Value {
+    json!({ "op": "springboard_at", "points": [200.0, 70.0, 200.0, 100.0] })
+}
+
 fn field(value: &str, focused: bool) -> Value {
     json!([2, 49, if focused { 4 } else { 0 }, 20, 100, 360, 40, "email", "", value, "you@example.com"])
 }
@@ -291,7 +296,7 @@ fn typing_on(shown: impl Fn(&str, bool) -> Value + Send + 'static, value: &str, 
 }
 
 fn value_after(runner: &Runner, session: &mut Session) -> (Option<String>, Vec<String>) {
-    let ops = runner.ops().into_iter().filter(|op| op != "snapshot").collect();
+    let ops = runner.ops().into_iter().filter(|op| op != "snapshot" && *op != "springboard_at").collect();
     let snapshot = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
     let field = snapshot.nodes.into_iter().find(|node| node.role == "TextField").unwrap();
     (field.value.filter(|_| !field.hint_showing), ops)
@@ -3143,7 +3148,7 @@ fn taps_that_erase_a_text_go_out_once_and_only_in_the_time_that_the_call_has_for
             _ => Answer::Json(Value::Null),
         })
     };
-    let inputs = |runner: &Runner| runner.ops().into_iter().filter(|op| op != "snapshot" && op != "screenshot").collect::<Vec<_>>();
+    let inputs = |runner: &Runner| runner.ops().into_iter().filter(|op| op != "snapshot" && op != "screenshot" && op != "springboard_at").collect::<Vec<_>>();
     for secure in [false, true] {
         // testmanagerd refused the event, and some of its taps may have landed.
         let runner = holding(secure, None);
@@ -4174,6 +4179,7 @@ fn the_screen_around_a_popover_is_read_while_the_app_the_session_opened_is_behin
     let reads = [
         json!({ "op": "snapshot", "opened": SHOP }),
         json!({ "op": "snapshot", "opened": SHOP, "behind": true }),
+        banner_probe(),
         json!({ "op": "snapshot", "app": "com.apple.springboard" }),
     ];
     assert_eq!(runner.requests(), reads);
@@ -4337,6 +4343,50 @@ fn the_banner_of_a_notification_is_listed_once_over_the_app_and_pressed_until_it
     assert_eq!((asked(), asked()), (1, 0));
 }
 
+/// Reading SpringBoard takes as long as reading the app, so a phone is asked first who drew what is where a banner comes
+/// down. Only an answer that it was not SpringBoard at any of the points leaves that read out.
+#[test]
+fn springboard_is_read_for_a_banner_unless_the_points_where_one_comes_down_are_not_its_own() {
+    const SPRINGBOARD: &str = "com.apple.springboard";
+    let (upright, sideways, pad) = ((1, [400, 800]), (3, [400, 800]), (1, [820, 1180]));
+    let cases = [
+        ("the app drew both", upright, json!([false, false]), (1, 0)),
+        ("SpringBoard drew both", upright, json!([true, true]), (1, 1)),
+        ("SpringBoard drew one", upright, json!([false, true]), (1, 1)),
+        ("one point has no answer", upright, json!([null, false]), (1, 1)),
+        ("the runner cannot ask", upright, Value::Null, (1, 1)),
+        ("the runner does not know the request", upright, json!("fails"), (1, 1)),
+        ("the phone is on its side", sideways, json!([false, false]), (0, 1)),
+        ("a tablet", pad, json!([false, false]), (0, 1)),
+    ];
+    for (why, (orientation, size), answer, asked) in cases {
+        let runner = Runner::start(move |request, _| {
+            let shown = |app: &str, rows| {
+                let mut read = screen(app, rows);
+                (read["orientation"], read["screen"]) = (json!(orientation), json!(size));
+                Answer::Json(read)
+            };
+            match request["op"].as_str().unwrap() {
+                "springboard_at" if answer == "fails" => Answer::Fail("unknown request"),
+                "springboard_at" => Answer::Json(answer.clone()),
+                "snapshot" if request["app"] == SPRINGBOARD => {
+                    shown(SPRINGBOARD, vec![json!([2, 1, 0, 8, 56, 377, 66, "NotificationShortLookView", "SHOP, now, Order 9 is ready"])])
+                }
+                "snapshot" => shown("com.example.shop", vec![json!([2, 9, 0, 20, 300, 360, 40, "", "Buy"])]),
+                _ => Answer::Json(Value::Null),
+            }
+        });
+        let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        let requests = runner.requests();
+        let probes: Vec<_> = requests.iter().filter(|request| request["op"] == "springboard_at").collect();
+        let reads = requests.iter().filter(|request| request["app"] == SPRINGBOARD).count();
+        assert_eq!((probes.len(), reads), asked, "{why}");
+        assert!(probes.iter().all(|probe| **probe == banner_probe()), "{why}: {probes:?}");
+        let listed = shown.nodes.iter().any(|node| node.identifier.as_deref() == Some("NotificationShortLookView"));
+        assert_eq!(listed, reads == 1, "{why}");
+    }
+}
+
 /// A second notification can take the place of the one that was pressed, in the same frame.
 #[test]
 fn a_banner_that_another_notification_replaced_is_not_pressed_again() {
@@ -4462,6 +4512,7 @@ fn the_screen_behind_a_popover_is_read_a_second_time_with_all_that_voiceover_doe
     let reads = [
         json!({ "op": "snapshot", "opened": null }),
         json!({ "op": "snapshot", "opened": null, "behind": true }),
+        banner_probe(),
         json!({ "op": "snapshot", "app": "com.apple.springboard" }),
     ];
     assert_eq!(runner.requests(), reads);
@@ -4477,7 +4528,7 @@ fn an_app_that_gives_no_tree_yet_is_read_again() {
     assert_eq!(shown.nodes.last().and_then(|node| node.label.as_deref()), Some("Buy"));
     // The read of SpringBoard that follows looks for the banner of a notification.
     let read = json!({ "op": "snapshot", "opened": null });
-    assert_eq!(runner.requests(), [read.clone(), read, json!({ "op": "snapshot", "app": "com.apple.springboard" })]);
+    assert_eq!(runner.requests(), [read.clone(), read, banner_probe(), json!({ "op": "snapshot", "app": "com.apple.springboard" })]);
 }
 
 #[test]

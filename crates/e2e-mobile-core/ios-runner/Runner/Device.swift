@@ -42,6 +42,8 @@ final class Device {
       return foregroundApp(behind: r["app"] as? String)
     case "elements_at":
       return elementsAt(r["points"] as? [NSNumber] ?? [])
+    case "springboard_at":
+      return springboardAt(r["points"] as? [NSNumber] ?? [])
     case "activation_point":
       let frame = CGRect(x: n("x"), y: n("y"), width: n("width"), height: n("height"))
       let types = (r["types"] as? [NSNumber] ?? []).map(\.uintValue)
@@ -559,10 +561,9 @@ final class Device {
   /// element that it found. All of it is null when this Xcode cannot ask. Each element is read as a snapshot is, so there
   /// is nothing to ask once that read turned out not to work.
   private func elementsAt(_ points: [NSNumber]) -> Response {
-    let asked = stride(from: 0, to: points.count - 1, by: 2).map { NSValue(cgPoint: CGPoint(x: points[$0].doubleValue, y: points[$0 + 1].doubleValue)) }
     guard fast.contains("hit"), fast.contains("snapshot") else { return Response(json: "null") }
     var rows = JSON()
-    for item in E2EPrivate.elements(at: asked, before: Date(timeIntervalSinceNow: 2)) {
+    for item in E2EPrivate.elements(at: Self.pairs(points), before: Date(timeIntervalSinceNow: 2)) {
       if !rows.text.isEmpty { rows.text += "," }
       guard let node = item as? XCUIElementSnapshot else {
         rows.text += item is NSNull ? "null" : "false"
@@ -580,6 +581,24 @@ final class Device {
       rows.text += "]"
     }
     return Response(json: "[\(rows.text)]")
+  }
+
+  /// Whether SpringBoard drew what accessibility finds at each point, given as for `elements_at`, or null where it finds
+  /// nothing or did not answer. All of it is null when this Xcode cannot ask.
+  private func springboardAt(_ points: [NSNumber]) -> Response {
+    let home = fast.contains("hit") ? app(Self.springboard).processID() : 0
+    guard home > 0 else { return Response(json: "null") }
+    // Its answer only saves the client a read of SpringBoard, so it is not waited for much longer than that read takes.
+    let owners = E2EPrivate.owners(at: Self.pairs(points), before: Date(timeIntervalSinceNow: 0.2)).map { item -> String in
+      guard let owner = (item as? NSNumber)?.int32Value, owner > 0 else { return "null" }
+      return owner == home ? "true" : "false"
+    }
+    return Response(json: "[\(owners.joined(separator: ","))]")
+  }
+
+  /// The points of a request, which has them as `x, y` one after another.
+  private static func pairs(_ flat: [NSNumber]) -> [NSValue] {
+    stride(from: 0, to: flat.count - 1, by: 2).map { NSValue(cgPoint: CGPoint(x: flat[$0].doubleValue, y: flat[$0 + 1].doubleValue)) }
   }
 
   /// Where the app says that a tap is for the element that was last read with one of these types, this frame, and these

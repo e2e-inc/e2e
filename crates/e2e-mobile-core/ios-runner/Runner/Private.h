@@ -89,6 +89,10 @@ typedef struct {
 /// element that it found could not be read.
 + (NSArray *)elementsAt:(NSArray<NSValue *> *)points before:(NSDate *)deadline;
 
+/// The process that drew what accessibility finds at each of `points`: `NSNull` where there is nothing, or `@NO` where there
+/// was no answer by `deadline`. What it finds is not read, since such a read takes a tenth of a second now and then.
++ (NSArray *)ownersAt:(NSArray<NSValue *> *)points before:(NSDate *)deadline;
+
 /// The apps in front, the topmost first. A system alert makes SpringBoard the one.
 + (NSArray<XCUIApplication *> *)foreground;
 

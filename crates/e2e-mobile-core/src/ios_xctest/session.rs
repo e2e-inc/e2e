@@ -138,9 +138,13 @@ const PERMISSION_END: Duration = Duration::from_millis(250);
 const ALERT_LEAVES: Duration = Duration::from_secs(1);
 /// How long the app under a system alert gets to be in front again after the alert went.
 const FRONT_AGAIN: Duration = Duration::from_secs(1);
-/// How long SpringBoard is not asked for a banner again after it had none. Asking takes as long as reading the app, a tenth
-/// of a second on an iPhone, and a banner stays for some five seconds.
+/// How long SpringBoard is not asked for a banner again after it had none. Reading its tree takes as long as reading the app,
+/// a tenth of a second on an iPhone, and a banner stays for some five seconds.
 const BANNER_GAP: Duration = Duration::from_secs(1);
+/// How far down the screen of a phone without a home button the banner of a notification always is. It hangs next to the
+/// camera: an iPhone 16 has it from 56 to 122, and the others some 15 points higher or lower. Any higher up is the status
+/// bar, which is SpringBoard's too.
+const ON_BANNER: [f64; 2] = [70.0, 100.0];
 
 /// What Xcode's tools do on the Mac that holds the device, and the runner cannot.
 pub trait Host: Send + Sync {
@@ -489,12 +493,30 @@ impl Session {
         self.behind.clone().map(|nodes| (app, nodes))
     }
 
-    /// The banner of a notification, which SpringBoard draws over the app in front and lists in its own tree.
-    fn banner(&mut self, call: &Call) -> Outcome<Option<Vec<RawNode>>> {
+    /// The banner of a notification, which SpringBoard draws over the app of `screen` and lists in its own tree.
+    fn banner(&mut self, screen: &RawSnapshot, call: &Call) -> Outcome<Option<Vec<RawNode>>> {
         if self.no_banner.is_some_and(|at| at.elapsed() < BANNER_GAP) {
             return Ok(None);
         }
+        if self.shows_no_banner(screen, call)? {
+            self.no_banner = Some(Instant::now());
+            return Ok(None);
+        }
         self.banner_now(call)
+    }
+
+    /// Whether something else than SpringBoard drew what is where a banner would be, which takes a fraction of the time that
+    /// reading its tree does. A banner that is still coming in, and takes no press yet, is not there by that.
+    fn shows_no_banner(&mut self, screen: &RawSnapshot, call: &Call) -> Outcome<bool> {
+        let ViewportSize { width, height } = screen.viewport;
+        // A phone with a home button and a tablet have their banners elsewhere.
+        if !asks_about(screen) || height < width * 2.0 {
+            return Ok(false);
+        }
+        let points: Vec<f64> = ON_BANNER.iter().flat_map(|y| [width / 2.0, *y]).collect();
+        let drew = self.read::<Option<Vec<Option<bool>>>>(json!({ "op": "springboard_at", "points": points }), call);
+        call.check()?;
+        Ok(drew.is_ok_and(|drew| drew.is_some_and(|drew| drew == [Some(false); ON_BANNER.len()])))
     }
 
     /// The same as SpringBoard lists it now, whatever it listed a moment ago.
@@ -513,7 +535,7 @@ impl Session {
         let system = screen.app_bundle_id.as_deref() == Some(SPRINGBOARD) || screen.nodes.iter().any(|node| node.bundle_id.as_deref() == Some(SPRINGBOARD));
         if banner
             && !system
-            && let Some(banner) = self.banner(call)?
+            && let Some(banner) = self.banner(&screen, call)?
         {
             tree::under_banner(&mut screen.nodes, screen.viewport, banner);
         }

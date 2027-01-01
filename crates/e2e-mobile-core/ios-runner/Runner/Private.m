@@ -51,6 +51,7 @@ const NSInteger E2EFailureMissing = 3;
 - (BOOL)_setAXTimeout:(double)timeout error:(NSError **)error;
 - (id)accessibilityElement;
 - (id)additionalAttributes;
+- (pid_t)processIdentifier;
 - (void)requestElementAtPoint:(CGPoint)point reply:(void (^)(id _Nullable element, NSError *_Nullable error))reply;
 - (NSArray *)activeForegroundApplications;
 - (BOOL)hasKeyboardFocus;
@@ -368,6 +369,36 @@ static NSValue *_Nullable PointOf(id<XCUIElementSnapshot> node, NSString *key, N
   return PointOf(node, @"XC_kAXXCAttributeCenterPoint", deadline, nil);
 }
 
+/// Asks what accessibility finds at a point, which may be nothing. Says whether it answered by `deadline`.
+static BOOL Find(CGPoint point, NSDate *deadline, id _Nullable *_Nonnull found) {
+  NSTimeInterval remaining = deadline.timeIntervalSinceNow;
+  if (remaining <= 0) return NO;
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  __block id element = nil;
+  // The daemon answers a point that no element lies at with an error, "No AXElement found", so an error is no sign that it
+  // could not ask, and is not read.
+  [[NSClassFromString(@"XCTRunnerDaemonSession") sharedSession] requestElementAtPoint:point reply:^(id reply, NSError *failure) {
+    element = reply;
+    dispatch_semaphore_signal(done);
+  }];
+  if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining * NSEC_PER_SEC))) != 0) return NO;
+  *found = element;
+  return YES;
+}
+
++ (NSArray *)ownersAt:(NSArray<NSValue *> *)points before:(NSDate *)deadline {
+  NSMutableArray *owners = [NSMutableArray array];
+  Reach(^{
+    for (NSValue *point in points) {
+      id element = nil;
+      if (!Find(point.CGPointValue, deadline, &element)) return;
+      [owners addObject:element ? @([element processIdentifier]) : NSNull.null];
+    }
+  }, nil);
+  while (owners.count < points.count) [owners addObject:@NO];
+  return owners;
+}
+
 + (NSArray *)elementsAt:(NSArray<NSValue *> *)points before:(NSDate *)deadline {
   static NSArray *attributes;
   // A finger is asked about at several points, and most of them are on one element, which is read once.
@@ -377,27 +408,18 @@ static NSValue *_Nullable PointOf(id<XCUIElementSnapshot> node, NSString *key, N
       id names = [NSClassFromString(@"XCElementSnapshot") axAttributesForElementSnapshotKeyPaths:@[@"elementType", @"identifier", @"label", @"frame"] isMacOS:NO];
       attributes = [names isKindOfClass:NSSet.class] ? [names allObjects] : names;
     }
-    id client = [XCUIDevice.sharedDevice accessibilityInterface], session = [NSClassFromString(@"XCTRunnerDaemonSession") sharedSession];
+    id client = [XCUIDevice.sharedDevice accessibilityInterface];
     NSMutableDictionary *parameters = [NSMutableDictionary dictionaryWithDictionary:[client defaultParameters] ?: @{}];
     parameters[@"maxDepth"] = @1;
     double usual = [client AXTimeout];
     @try {
       for (NSValue *point in points) {
-        NSTimeInterval remaining = deadline.timeIntervalSinceNow;
-        if (remaining <= 0) return;
-        dispatch_semaphore_t done = dispatch_semaphore_create(0);
-        __block id element = nil;
-        // The daemon answers a point that no element lies at with an error, "No AXElement found", so an error is no sign
-        // that it could not ask, and is not read.
-        [session requestElementAtPoint:point.CGPointValue reply:^(id reply, NSError *failure) {
-          element = reply;
-          dispatch_semaphore_signal(done);
-        }];
-        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining * NSEC_PER_SEC))) != 0) return;
+        id element = nil;
+        if (!Find(point.CGPointValue, deadline, &element)) return;
         NSUInteger known = element ? [elements indexOfObject:element] : NSNotFound;
         id node = known == NSNotFound ? nil : nodes[known];
         if (element && !node) {
-          remaining = deadline.timeIntervalSinceNow;
+          NSTimeInterval remaining = deadline.timeIntervalSinceNow;
           if (remaining <= 0) return;
           // The read has no deadline of its own, so it gets the time that is left, and is not made when it cannot be given
           // one: a slow read would hold the runner for as long as accessibility takes.
