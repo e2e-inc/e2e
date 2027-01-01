@@ -365,17 +365,21 @@ describe('video', () => {
     });
     try {
       const h = harness();
-      // oxlint-disable-next-line e2e/no-test-sleep -- fake-timer delay exceeding the 20 ms dispose timeout
-      h.fake.respond('stopVideo', () => new Promise<void>((resolve) => { setTimeout(resolve, 25); }));
+      h.fake.respond('stopVideo', (_args, call) => {
+        if (call.signal.aborted) return Promise.reject(new Error('aborted'));
+        return new Promise((_resolve, reject) => {
+          call.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+      });
       await openHandle(h);
       await h.handle.artifacts!.startVideo!(operation());
       const directory = path.dirname(requested(h));
       const before = h.fake.calls.length;
       let dirExistsAtSettle: boolean | undefined;
-      const disposing = h.worker.dispose({ signal: new AbortController().signal, timeoutMs: 20 }).then(() => {
+      const disposing = h.worker.dispose({ signal: new AbortController().signal, timeoutMs: 0 }).then(() => {
         dirExistsAtSettle = existsSync(directory);
       });
-      await vi.advanceTimersByTimeAsync(25);
+      await vi.advanceTimersByTimeAsync(1);
       await disposing;
       expect(h.fake.methods(before)).toEqual(['stopVideo', 'close']);
       expect(dirExistsAtSettle).toBe(false);
