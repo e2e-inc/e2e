@@ -133,7 +133,7 @@ impl Installs {
     }
 
     /// Installs a build with `send`, which answers the folder it went to. When `find` still has the app in the folder that this
-    /// very build went to, it only ends the app, as an install does.
+    /// very build went to, it only ends the app, as an install does, and answers `true`.
     pub fn install(
         &self,
         params: &AppInstallParams,
@@ -142,9 +142,11 @@ impl Installs {
         end: impl FnOnce(&[u64]) -> Outcome<()>,
         send: impl FnOnce() -> Outcome<Option<String>>,
         call: &Call,
-    ) -> Outcome<()> {
+    ) -> Outcome<bool> {
         let build = Build::read(&params.path);
         let digest = || build.as_ref()?.digest(call);
+        // A build that was written to meanwhile may not be the one that was read.
+        let unchanged = || Build::read(&params.path) == build;
         let mut named = None;
         if let Some(known) = self.read().into_iter().find(|app| app.bundle_id == bundle_id && !params.reinstall) {
             let found = scope(|scope| {
@@ -156,9 +158,10 @@ impl Installs {
             if let Ok(Some(found)) = found
                 && found.url == known.url
                 && named.as_ref() == Some(&known.digest)
+                && unchanged()
             {
                 match end(&found.pids) {
-                    Ok(()) => return Ok(()),
+                    Ok(()) => return Ok(true),
                     Err(failure) if call.check().is_err() => return Err(failure),
                     Err(_) => {}
                 }
@@ -169,13 +172,12 @@ impl Installs {
             let name = scope.spawn(|| named.or_else(digest));
             (send(), join(name))
         });
-        // A build that was written to meanwhile may not be the one that was sent.
         if let (Some(url), Some(digest)) = (sent?, named)
-            && Build::read(&params.path) == build
+            && unchanged()
         {
             self.remember(Installed { bundle_id: bundle_id.to_owned(), digest, url });
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -224,9 +226,12 @@ mod tests {
             Ok(folder)
         }
 
-        fn install_with(&self, build: &str, reinstall: bool, send: impl FnOnce() -> Outcome<Option<String>>) -> Outcome<()> {
+        fn install_with(&self, build: &str, reinstall: bool, meanwhile: impl FnOnce(), send: impl FnOnce() -> Outcome<Option<String>>) -> Outcome<bool> {
             let params = AppInstallParams { path: self.root.join(build).to_string_lossy().into_owned(), bundle_id: None, reinstall };
-            let find = || Ok(self.folder.borrow().clone().map(|url| Found { url, pids: vec![41] }));
+            let find = || {
+                meanwhile();
+                Ok(self.folder.borrow().clone().map(|url| Found { url, pids: vec![41] }))
+            };
             let end = |pids: &[u64]| {
                 self.ended.borrow_mut().extend(pids);
                 Ok(())
@@ -237,8 +242,9 @@ mod tests {
         /// Whether installing the build sends it to the phone.
         fn sends(&self, build: &str, reinstall: bool) -> bool {
             let before = self.sent.get();
-            self.install_with(build, reinstall, || self.send()).unwrap();
-            self.sent.get() > before
+            let skipped = self.install_with(build, reinstall, || (), || self.send()).unwrap();
+            assert_eq!(skipped, self.sent.get() == before);
+            !skipped
         }
     }
 
@@ -297,7 +303,7 @@ mod tests {
     fn an_install_that_failed_or_whose_build_changed_meanwhile_is_not_remembered() {
         let desk = Desk::new("meanwhile");
         desk.sends("Shop.app", false);
-        desk.install_with("Shop.app", true, || Err(DriverFailure::engine("no space"))).unwrap_err();
+        desk.install_with("Shop.app", true, || (), || Err(DriverFailure::engine("no space"))).unwrap_err();
         assert!(desk.sends("Shop.app", false));
         let rebuilt = || {
             desk.write("Shop.app/Shop", "edit");
@@ -307,7 +313,16 @@ mod tests {
         };
         // The phone has another app by then, so the build is known before it is sent.
         *desk.folder.borrow_mut() = Some("file:///another/Shop.app/".into());
-        desk.install_with("Shop.app", false, rebuilt).unwrap();
+        desk.install_with("Shop.app", false, || (), rebuilt).unwrap();
         assert!(desk.sends("Shop.app", false));
+    }
+
+    #[test]
+    fn a_build_that_is_written_to_while_the_phone_is_asked_is_sent() {
+        let desk = Desk::new("asked");
+        desk.sends("Shop.app", false);
+        // Its content stays, so that the digest matches whenever it is read.
+        let written = || File::options().write(true).open(desk.root.join("Shop.app/Shop")).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        assert!(!desk.install_with("Shop.app", false, written, || desk.send()).unwrap());
     }
 }

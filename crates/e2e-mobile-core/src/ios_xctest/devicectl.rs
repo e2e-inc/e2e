@@ -305,14 +305,18 @@ impl Host for Devicectl {
     }
 
     fn install(&self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
+        self.install_once(params, call).map(|(app, _)| app)
+    }
+
+    fn install_once(&self, params: &AppInstallParams, call: &Call) -> Outcome<(InstalledAppInfo, bool)> {
         let app = inspect(&params.path, call)?;
         let old = params.bundle_id.as_deref().unwrap_or(&app.bundle_id);
         let install = || {
             let (path, id) = (&params.path, &app.bundle_id);
             self.installs.install(params, id, || self.find(id, call), |pids| self.end(pids, call), || self.send(path, id, call), call)
         };
-        tool::reinstall(|| Ok(params.reinstall && self.uninstall(old, call)?), install)?;
-        Ok(app)
+        let skipped = tool::reinstall(|| Ok(params.reinstall && self.uninstall(old, call)?), install)?;
+        Ok((app, skipped))
     }
 
     fn uninstall(&self, bundle_id: &str, call: &Call) -> Outcome<bool> {

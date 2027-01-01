@@ -9,7 +9,7 @@ use crate::types::{DriverFailure, Outcome};
 use plist::{Dictionary, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{File, TryLockError};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -69,9 +69,21 @@ pub fn scratch(path: &Path) -> PathBuf {
 
 /// Writes a file that only its owner reads, whole or not at all.
 pub fn private_file(path: &Path, content: &[u8]) -> Outcome<()> {
-    let scratch = scratch(path);
-    let written = File::options().write(true).create(true).truncate(true).mode(0o600).open(&scratch).and_then(|mut file| file.write_all(content));
-    written.and_then(|()| std::fs::rename(&scratch, path)).map_err(failed("cannot write", path))
+    let failed = failed("cannot write", path);
+    let (scratch, mut file) = loop {
+        let scratch = scratch(path);
+        match File::options().write(true).create_new(true).mode(0o600).open(&scratch) {
+            Ok(file) => break (scratch, file),
+            // A process that was killed left it, and the system gives its id to another one.
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(failed(error)),
+        }
+    };
+    let written = file.write_all(content).and_then(|()| std::fs::rename(&scratch, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&scratch);
+    }
+    written.map_err(failed)
 }
 
 /// Names a build by everything that changes it.
@@ -329,6 +341,21 @@ mod tests {
         files(&root, &root, &mut found);
         found.sort();
         assert_eq!(found, SOURCES.map(|(path, _)| path));
+    }
+
+    #[test]
+    fn a_file_is_written_around_what_a_killed_process_left() {
+        let dir = std::env::temp_dir().join(format!("e2e-private-{}", std::process::id()));
+        private_dir(&dir).unwrap();
+        let path = dir.join("saved.json");
+        let next = scratch(&path).file_name().unwrap().to_string_lossy().trim_end_matches(".partial").rsplit('-').next().unwrap().parse::<u64>().unwrap() + 1;
+        // Other tests write files too, and take some of the names.
+        let left: Vec<_> = (next..next + 200).map(|write| dir.join(format!("e2e-{}-{write}.partial", std::process::id()))).collect();
+        left.iter().for_each(|left| std::fs::write(left, "left").unwrap());
+        private_file(&path, b"saved").unwrap();
+        let (saved, kept) = (std::fs::read(&path).unwrap(), left.iter().all(|left| std::fs::read(left).is_ok_and(|content| content == b"left")));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(saved == b"saved" && kept);
     }
 
     #[test]

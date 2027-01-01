@@ -1708,6 +1708,11 @@ impl Host for Mac {
         Ok(InstalledAppInfo { bundle_id: "com.example.shop".into(), name: None, version: None, system: false })
     }
 
+    /// It has every build, unless the app is removed first.
+    fn install_once(&self, params: &AppInstallParams, call: &Call) -> Outcome<(InstalledAppInfo, bool)> {
+        Ok((self.install(params, call)?, !params.reinstall))
+    }
+
     fn uninstall(&self, _: &str, _: &Call) -> Outcome<bool> {
         Ok(true)
     }
@@ -1807,15 +1812,20 @@ fn a_recording_that_nobody_stopped_ends_when_its_session_closes_and_when_the_nex
 }
 
 #[test]
-fn an_install_is_over_once_the_device_no_longer_names_the_app_it_ended() {
-    let runner = Runner::start(|request, count| match request["op"].as_str() {
-        Some("foreground_app") if count < 2 => Answer::Json(json!({ "bundleId": "com.example.shop", "pid": 41 })),
+fn an_install_that_only_ended_the_app_is_over_once_the_device_no_longer_names_it_in_front() {
+    let runner = Runner::start(|_, count| match count {
+        0 | 1 => Answer::Json(json!({ "bundleId": "com.example.shop", "pid": 41 })),
         _ => Answer::Json(json!({ "bundleId": "com.apple.springboard", "pid": 37 })),
     });
     let mut session = runner.session();
-    let params = AppInstallParams { path: "/Shop.app".into(), bundle_id: None, reinstall: false };
-    session.install_app(&params, &call(5000)).unwrap();
-    assert_eq!(session.foreground_app(&call(5000)).unwrap(), None);
+    let params = |reinstall| AppInstallParams { path: "/Shop.app".into(), bundle_id: None, reinstall };
+    session.install_app(&params(true), &call(5000)).unwrap();
+    assert!(runner.ops().is_empty(), "the build was sent");
+    session.install_app(&params(false), &call(5000)).unwrap();
+    assert_eq!(runner.ops(), ["foreground_app", "foreground_app", "foreground_app"]);
+
+    let stays = Runner::start(|_, _| Answer::Json(json!({ "bundleId": "com.example.shop", "pid": 41 })));
+    assert!(stays.session().install_app(&params(false), &call(200)).unwrap_err().delivered);
 }
 
 #[test]
