@@ -125,6 +125,8 @@ impl Control {
     pub fn read(&self, command: &str, call: &Call) -> Outcome<Vec<u8>> {
         self.exchange(command, call).map_err(|lost| match lost {
             Lost::Unsent(failure) | Lost::Unanswered(failure) => failure,
+            // The engine answers before the app in it is there.
+            Lost::Refused(reason) if reason.contains(NO_APP_YET) => not_running(call),
             Lost::Refused(reason) => DriverFailure::engine(format!("{}: the apksim engine refused `{command}`: {reason}", call.label())),
         })
     }

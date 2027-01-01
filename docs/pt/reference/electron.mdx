@@ -261,9 +261,11 @@ export default {
   Chromium, como `--lang=en-US`.
 - Nada inicia o app sozinho: um teste chama [`app.open()`](#open) primeiro.
   A engine espera uma janela carregar. Qualquer janela conta, então uma tela
-  de abertura pode fechar primeiro. Depois, `screen` lê a janela que carregou
-  e continua nessa janela durante todo o teste. Prepare `userDataDir` e
-  `onDialog` antes da inicialização.
+  de abertura pode fechar primeiro. Uma `WebContentsView` de uma janela não
+  conta enquanto a página da própria janela ainda está carregando, por até 5
+  segundos. Depois, `screen` lê a janela que carregou e continua nessa janela
+  durante todo o teste. Prepare `userDataDir` e `onDialog` antes da
+  inicialização.
 - Todo teste começa com um diretório de dados do usuário próprio e vazio, e
   termina com o app encerrado. [`app.open({ restart: true })`](#open)
   reinicia o app com os mesmos dados, e `context.storage.clear()` esvazia o
@@ -935,9 +937,11 @@ await settings.reload();
   exemplo quando o servidor derruba a conexão. Uma proteção `beforeunload` que
   cancela o descarregamento não é contornada, e `reload()` estoura o tempo
   limite com `ACTION_FAILED`.
-- `close()` fecha a janela passando por cima de qualquer proteção
-  `beforeunload`, inclusive a última janela do app. Fechar uma janela que já
-  fechou não faz nada.
+- `close()` fecha a janela, mesmo a última do app, como faz o botão de fechar
+  dela, passando por cima de qualquer proteção `beforeunload`. O evento `close`
+  da janela roda primeiro: se o handler do app chama `event.preventDefault()`,
+  por exemplo para esconder a janela, `close()` retorna e a janela continua
+  aberta. Fechar uma janela que já fechou não faz nada.
 - Quando a janela ativa fecha, a janela que a abriu volta a ficar ativa;
   senão, a janela ativa antes dela que ainda está aberta; senão, a mais nova.
 - `click()`, `dblclick()`, `tapAt()`, o `press()` de um localizador e
@@ -986,6 +990,7 @@ Estes comportamentos valem em um alvo Electron e diferem dos de um alvo web.
 | Vídeo | A gravação acompanha a janela ativa, inclusive depois de `app.open({ restart: true })`, e é salva como um único `.webm`. Quando passa para uma janela mais de um quarto mais larga ou mais alta que o vídeo, a gravação continua em um novo `.webm` com tamanho suficiente para as duas janelas, então uma tela de abertura não encolhe a janela principal. A codificação precisa do ffmpeg com VP9: o que `E2E_FFMPEG_PATH` indica; senão, o que a engine baixou antes e guarda no cache do e2e; senão, o que estiver no seu `PATH`; senão, um que a engine baixa na primeira gravação. Um download que falha, ou que leva mais de 5 minutos, faz a gravação falhar com `ELECTRON_INSTALL_FAILED`, e a próxima gravação tenta de novo. Em uma plataforma sem build para baixar, a gravação falha com `UNSUPPORTED_CAPABILITY` até você definir `E2E_FFMPEG_PATH`. |
 | Modo headless | O Electron sempre abre janelas, a menos que o seu app as esconda, e `--headed` não tem efeito. Na CI no Linux, rode com `xvfb-run`. |
 | Janelas ocultas | A engine mantém todas as janelas desenhando, então capturas de tela e vídeo continuam funcionando depois que o seu app esconde uma janela. Por isso, a página de uma janela oculta continua informando `document.visibilityState` como `'visible'` e não recebe nenhum evento `visibilitychange`. Para testar o que acontece quando uma janela é escondida, verifique a janela a partir do processo principal, por exemplo com o `isVisible()` da janela em [`app.evaluate()`](#evaluate). Em um build com o fuse `EnableNodeCliInspectArguments` desativado, a engine não consegue manter as janelas desenhando, então, no Windows e no Linux, uma captura de tela ou um vídeo de uma janela oculta falha, a menos que o seu app defina `backgroundThrottling: false` para essa janela. |
+| Views | Cada `WebContentsView` é uma tela própria. Enquanto o app esconde uma view ou a mantém fora de uma janela, a página da view consta como oculta, e as ações nos elementos dela, como toques, preenchimentos, pressionamentos de tecla e gestos de deslizar, falham com `ACTION_FAILED`. Um toque, um gesto de deslizar ou outra ação de ponteiro, ou um `tapAt()` em um ponto, falha com `ACTION_FAILED` quando outra view da janela cobre o destino da ação, exceto na página convidada de um `<webview>`. Uma captura de tela da página de uma janela inclui as views desenhadas sobre ela, exceto uma view que não desenha em até 2 segundos; uma captura de tela `fullPage` mostra só a página. No Electron 33 e anteriores, uma view escondida com `setVisible(false)` continua constando como visível. Em um build com o fuse `EnableNodeCliInspectArguments` desativado, a engine não consegue ver as views. |
 | Páginas muito longas | Uma captura de tela `fullPage` com mais de 16.384 pixels de imagem em um dos lados é recusada, porque o Chromium repete o topo da página além desse tamanho. Em vez disso, capture um `clip`. |
 
 ### Ainda não suportado

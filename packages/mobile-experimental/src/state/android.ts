@@ -28,12 +28,12 @@ const ANDROID_CAPTURE_BODY =
   'set --; for e in * .[!.]* ..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; case "$e" in cache|code_cache|lib) continue;; esac; set -- "$@" "./$e"; done; if [ $# -gt 0 ]; then tar -cf - --exclude="*-shm" -- "$@"; fi';
 
 const ANDROID_CLEAR_BODY =
-  'for e in * .[!.]* ..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; case "$e" in lib) continue;; esac; [ -L "./$e" ] || find "./$e" -type d -exec chmod u+rwx {} \\; 2>/dev/null || true; rm -rf -- "./$e" || exit $?; done';
+  'for e in * .[!.]* ..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; case "$e" in lib) continue;; esac; rm -rf -- "./$e" 2>/dev/null && continue; [ -L "./$e" ] || find "./$e" -type d -exec chmod u+rwx {} \\; 2>/dev/null || true; rm -rf -- "./$e" || exit $?; done';
 
 function resolveAdbBinary(env: Readonly<Record<string, string | undefined>>, hostPlatform: NodeJS.Platform): string {
   const name = hostPlatform === 'win32' ? 'adb.exe' : 'adb';
   const candidates: string[] = [];
-  for (const key of ['ANDROID_SDK_ROOT', 'ANDROID_HOME'] as const) {
+  for (const key of ['ANDROID_HOME', 'ANDROID_SDK_ROOT'] as const) {
     const sdk = env[key];
     if (sdk !== undefined && sdk.trim() !== '') {
       candidates.push(path.join(sdk, 'platform-tools', name));

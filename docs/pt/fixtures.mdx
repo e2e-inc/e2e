@@ -215,11 +215,8 @@ recargas de um jeito diferente:
   compartilhado para os testes pelo valor da fixture.
 - No Node.js, imports de módulos ES com query ou fragmento de URL diferentes
   ganham cada um a sua própria instância da fixture.
-- No Node.js, outro hook `resolve` de módulos que muda a URL de um módulo de
-  forma diferente de um carregamento para o outro pode preparar a fixture de
-  novo enquanto a instância anterior ainda está ativa.
-  [Fixtures de worker](/reference/test#worker-fixtures) mostra o caso a
-  evitar.
+- Se você usa um hook `resolve` do Node.js, mantenha a URL do módulo estável entre
+  recargas para [reutilizar as fixtures de worker](/reference/test#worker-fixtures).
 - No Bun, uma fixture de worker declarada em um arquivo de teste ganha uma
   nova instância a cada vez que o Bun recarrega o arquivo. A instância antiga
   continua preparada até o worker terminar.

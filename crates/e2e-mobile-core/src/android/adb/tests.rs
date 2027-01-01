@@ -1,7 +1,8 @@
 use super::*;
 use crate::call::CancelToken;
 use std::net::TcpListener;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::thread;
 
 /// An ADB server that answers from a script. `answer` gets each service a connection asks for, after its `OKAY` was sent.
@@ -319,6 +320,45 @@ fn a_connection_that_is_lost_is_made_anew_and_one_that_is_refused_is_not() {
     assert_eq!(tries(&[lost, lost, None]), (vec![1, 1, 2], Ok(())));
     assert_eq!(tries(&[Some(ErrorKind::ConnectionRefused)]), (vec![1], Err(ErrorKind::ConnectionRefused)));
     assert_eq!(tries(&[lost; 4]), (vec![1, 1, 2, 4], Err(ErrorKind::TimedOut)));
+}
+
+#[test]
+fn a_host_name_that_never_resolves_holds_no_call_past_its_end() {
+    let stalled = || {
+        let (answer, answers) = channel::<()>();
+        let look_up = move || {
+            let _ = answers.recv_timeout(Duration::from_secs(10));
+            Ok(vec![SocketAddr::from(([127, 0, 0, 1], DEFAULT_PORT))])
+        };
+        (answer, look_up)
+    };
+    let (_answer, look_up) = stalled();
+    assert_eq!(resolve("stalled-timeout:5037", look_up, &call(60)).unwrap_err().code, DriverErrorCode::Timeout);
+    // A second call for the same stalled host shares the in-flight lookup instead of spawning another thread.
+    let second_ran = Arc::new(AtomicBool::new(false));
+    let flag = second_ran.clone();
+    let second = move || {
+        flag.store(true, Ordering::SeqCst);
+        Ok(vec![SocketAddr::from(([127, 0, 0, 1], DEFAULT_PORT))])
+    };
+    assert_eq!(resolve("stalled-timeout:5037", second, &call(60)).unwrap_err().code, DriverErrorCode::Timeout);
+    assert!(!second_ran.load(Ordering::SeqCst), "repeated timeout must reuse the in-flight lookup");
+
+    let token = CancelToken::default();
+    let cancelled = Call::new("test", Duration::from_secs(60), token.clone());
+    let (_answer, look_up) = stalled();
+    thread::scope(|scope| {
+        let resolving = scope.spawn(|| resolve("stalled-cancel:5037", look_up, &cancelled));
+        token.cancel();
+        assert_eq!(resolving.join().unwrap().unwrap_err().code, DriverErrorCode::Cancelled);
+    });
+}
+
+#[test]
+fn a_server_is_reached_by_the_name_of_its_host() {
+    let adb = FakeAdb::new(|_, stream| stream.write_all(b"00040029").unwrap());
+    let named = Server { host: "localhost".into(), ..adb.server.clone() };
+    assert_eq!(named.version(&call(5000)).unwrap(), "0029");
 }
 
 #[test]

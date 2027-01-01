@@ -368,7 +368,7 @@ describe('context device members', () => {
 
   });
 
-  it('counts a back, home, remote or hardware button press, shake, lock, unlock, alert, keyboard, rotation, fold, or locale change as an action, so a control that arrives with it waits out the transition budget', async () => {
+  it('counts a back, home, remote or hardware button press, shake, lock, unlock, alert, keyboard, appearance, rotation, fold, or locale change as an action, so a control that arrives with it waits out the transition budget', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 120 });
     await openHandle(h);
@@ -385,10 +385,12 @@ describe('context device members', () => {
       () => device.unlock(),
       () => device.alert('accept'),
       () => h.handle.keyboard!.dismiss!(testCall()),
+      () => device.setAppearance('dark'),
       () => device.setOrientation('landscape-left'),
       () => device.fold('half-open'),
       () => device.setLocale('fr-FR'),
     ]) {
+      await sleep(150);
       h.fake.respond('snapshot', () => SETTINGS_SNAPSHOT);
       await observed(h, 'Back');
       await change();
@@ -402,7 +404,7 @@ describe('context device members', () => {
       const startedAt = Date.now();
       const submit = await observed(h, 'Submit');
       await h.handle.perform!(submit.ref, { kind: 'tap' }, testCall());
-      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(100);
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(120);
       expect(h.fake.tapped().at(-1)).toBe('Submit');
     }
     await sleep(100);

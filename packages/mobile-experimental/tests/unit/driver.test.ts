@@ -121,6 +121,30 @@ it('cancels the native request an aborted call started, on its own session, and 
   expect(fake.calls).toHaveLength(before);
 });
 
+it('returns an INVALID_ARGUMENT envelope instead of calling native for non-finite numbers or timeoutMs', async () => {
+  const fake = addon();
+  const driver = nativeDriver(() => fake.native);
+  const session = await driver.openSession({ platform: 'ios', deviceId: 'A' }, call(new AbortController().signal));
+  if (!session.ok) throw new Error(session.error.message);
+  const before = fake.calls.length;
+  expect(await session.value.tap!({ point: { x: Number.NaN, y: 2 } }, call(new AbortController().signal))).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENT', delivered: false },
+  });
+  expect(await session.value.swipe!({ from: { x: 0, y: 0 }, to: { x: Number.POSITIVE_INFINITY, y: 10 }, durationMs: 100 }, call(new AbortController().signal))).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENT', delivered: false },
+  });
+  expect(await session.value.tap!({ point: { x: 1, y: 2 } }, call(new AbortController().signal, Number.NaN))).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENT', delivered: false },
+  });
+  expect(fake.calls).toHaveLength(before);
+
+  expect(await session.value.tap!({ point: { x: 1, y: 2 } }, call(new AbortController().signal, Number.POSITIVE_INFINITY))).toMatchObject({ ok: true });
+  expect((fake.calls.at(-1)!.args.at(-1) as { timeoutMs: number }).timeoutMs).toBe(2 ** 31 - 1);
+});
+
 it.each<[string, (driver: MobileDriver, given: DriverCall) => Promise<unknown>]>([
   ['listDevices', (driver, given) => driver.listDevices('ios', given)],
   ['bootDevice', (driver, given) => driver.bootDevice('ios', 'A', given)],

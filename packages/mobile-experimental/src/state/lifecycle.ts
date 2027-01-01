@@ -194,13 +194,19 @@ export class MobileStateLifecycle {
     try {
       await withOperationBudget({ signal, timeoutMs }, 'clearing restored mobile session state', async (budgetSignal, remainingMs) => {
         await this.settleDeviceCommands(budgetSignal);
+        let firstFailure: Error | undefined;
         for (const appId of this.dirtyAppIds) {
-          if (budgetSignal.aborted) return;
-          await this.trackState(async () => {
-            await backend.clear({ appId, timeoutMs: remainingMs(), signal: budgetSignal });
-            this.dirtyAppIds.delete(appId);
-          });
+          if (budgetSignal.aborted) break;
+          try {
+            await this.trackState(async () => {
+              await backend.clear({ appId, timeoutMs: remainingMs(), signal: budgetSignal });
+              this.dirtyAppIds.delete(appId);
+            });
+          } catch (cause) {
+            firstFailure ??= cause instanceof Error ? cause : new Error(String(cause));
+          }
         }
+        if (firstFailure !== undefined) throw firstFailure;
       });
     } finally {
       this.onScreenMutated();

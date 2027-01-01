@@ -3,7 +3,7 @@ import { launch } from '@e2e-dev/core';
 import { EngineError, type EngineCall, type LocatorExpression, type SemanticNode } from '@e2e-dev/core/engine';
 import { ANDROID_APP_PACKAGE, ANDROID_ID_NODES, ANDROID_ID_SNAPSHOT, PHONE, SETTINGS_ID, SETTINGS_NODES, SETTINGS_SNAPSHOT, type NodeFixture, type ScreenFixture } from '../helpers/screens.ts';
 import type { Rect } from '../../src/wire.ts';
-import { Refusal, unreadable } from '../helpers/fake-driver.ts';
+import { deviceInfo, Refusal, unreadable } from '../helpers/fake-driver.ts';
 import { contextOn, harness, keyboardOn, openHandle, operation, type Harness } from '../helpers/harness.ts';
 import { autoAdvanceTimers, observed, screenRootOf, sleep, testIdQuery, walk } from '../helpers/engine.ts';
 
@@ -848,15 +848,18 @@ describe('deterministic actions', () => {
   });
 
   it.each([
-    ['ios', '650 ms after its last change was read, once frames stop', true, 0, 850],
-    ['ios', '650 ms after a later read of another change', true, 500, 1_250],
-    ['ios', 'after another round when the read that follows the wait shows another change', true, 700, 1_500],
-    ['ios', 'no sooner than the whole transition while frames still change', false, 0, 2_000],
-    ['android', '300 ms after its last change was read, once frames stop', true, 0, 600],
-    ['android', '300 ms after a later read of another change', true, 500, 900],
-    ['android', 'no sooner than the whole transition while frames still change', false, 0, 2_000],
-  ] as const)('taps on a changed %s screen %s', async (platform, _name, settled, changesAt, expected) => {
+    ['ios', 'simulator', '650 ms after its last change was read, once frames stop', true, 0, 850],
+    ['ios', 'device', '650 ms after its last change was read, once frames stop', true, 0, 850],
+    ['ios', 'simulator', '650 ms after a later read of another change', true, 500, 1_250],
+    ['ios', 'simulator', 'after another round when the read that follows the wait shows another change', true, 700, 1_500],
+    ['ios', 'simulator', 'no sooner than the whole transition while frames still change', false, 0, 2_000],
+    ['android', 'emulator', '300 ms after its last change was read, once frames stop', true, 0, 600],
+    ['android', 'device', '300 ms after its last change was read, once frames stop', true, 0, 600],
+    ['android', 'emulator', '300 ms after a later read of another change', true, 500, 900],
+    ['android', 'emulator', 'no sooner than the whole transition while frames still change', false, 0, 2_000],
+  ] as const)('taps on a changed screen of an %s %s %s', async (platform, kind, _name, settled, changesAt, expected) => {
     const h = harness({ platform, transition: 2_000 });
+    h.fake.list({ id: deviceInfo(platform).id, kind });
     await openHandle(h);
     h.fake.respond('settle', () => ({ settled, waitedMs: 0, frames: 0 }));
     await sleep(2_100);

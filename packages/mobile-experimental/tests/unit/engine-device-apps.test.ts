@@ -345,6 +345,7 @@ describe('context apps and settings', () => {
     const before = h.fake.calls.length;
     expect(await app.isInstalled('dev.e2e.benchmark')).toBe(true);
     expect(await app.isInstalled('e2e Benchmark')).toBe(true);
+    expect(await app.isInstalled('e2e benchmark')).toBe(true);
     expect(await app.isInstalled('dev.bare.package')).toBe(true);
     expect(await app.isInstalled('dev.e2e')).toBe(false);
     expect(await app.isInstalled()).toBe(true);
@@ -750,6 +751,8 @@ describe('context apps and settings', () => {
     await expect(device.setAirplaneMode(true)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining("shares the Mac's network") });
     await device.setNetwork('online');
     await device.setAirplaneMode(false);
+    await expect(device.setNetwork('bogus' as 'online')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(device.setClipboard(123 as unknown as string)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(ios.fake.calls).toHaveLength(before);
 
     const android = harness({ platform: 'android', bundleId: 'com.example.app' });

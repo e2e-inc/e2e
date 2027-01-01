@@ -15,6 +15,8 @@ const REMOTE: &str = "/data/local/tmp/e2e-video-";
 const POLL: Duration = Duration::from_millis(20);
 /// The encoder starts in well under a second, and a busy emulator takes a few.
 const FIRST_FRAME: Duration = Duration::from_secs(10);
+/// A recorder that was gone before its interrupt says so over its own stream, a moment later at most.
+const LAST_WORD: Duration = Duration::from_secs(1);
 /// The largest index an hour of video has, and far more than any test records.
 const MOST_INDEX: u64 = 64 << 20;
 
@@ -142,11 +144,16 @@ impl Recording {
         self.recorder.has_ended() && self.recorder.has_exited()
     }
 
-    /// The process id may be another's by now, as after a reboot, which only a lost connection tells of.
+    /// Fails, to be asked for again, while the recorder may still run without having got its interrupt. The process id may be
+    /// another's by now, as after a reboot, which only a lost connection tells of.
     fn interrupt(&mut self, call: &Call) -> Outcome<()> {
         let Self { pid, remote, .. } = &*self;
         let command = format!("grep -q {remote} /proc/{pid}/cmdline 2>/dev/null && kill -INT {pid} 2>/dev/null");
-        if self.is_over() { Ok(()) } else { self.device.shell(&command, call).map(drop) }
+        if self.is_over() || self.device.shell(&command, call)?.code == 0 {
+            return Ok(());
+        }
+        let ended = call.until(LAST_WORD, POLL, || Ok(self.recorder.has_ended().then_some(())))?;
+        ended.ok_or_else(|| DriverFailure::engine(format!("{}: the recorder took no interrupt and still records", call.label())).retryable())
     }
 
     /// Ends the recording and drops what it recorded.

@@ -106,8 +106,14 @@ describe('scrollTo on the device surface', () => {
     expect(phases).not.toContain('mobile.input');
   });
 
-  it.each([['ios', 60], ['android', 32]] as const)('drags the %s screen until a drag moves nothing, sending more drags per read while it moves', async (platform, durationMs) => {
+  it.each([
+    ['ios', 'simulator', 60],
+    ['ios', 'device', 60],
+    ['android', 'emulator', 32],
+    ['android', 'device', 32],
+  ] as const)('drags the screen of an %s %s until a drag moves nothing, sending more drags per read while it moves', async (platform, kind, durationMs) => {
     const h = harness({ platform, transition: 0 });
+    h.fake.list({ id: deviceInfo(platform).id, kind });
     await openHandle(h);
     const { root } = await h.handle.observe!({}, operation());
     screens(h, [scrolled(0), scrolled(300), scrolled(600), scrolled(600)]);

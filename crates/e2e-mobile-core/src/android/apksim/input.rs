@@ -4,7 +4,9 @@ use super::secrets::{Ime, LASTS, is_secret, kind_in};
 use super::session::ApksimSession;
 use super::tree::{Field, Views};
 use crate::android::CLEANUP;
-use crate::android::input::{CTRL, DOUBLE_TAP_MS, FOCUS, KEYS_AT_ONCE, REST_BEFORE_DROP_MS, Screen, focused_field, keycode, millis, runs, shown_in, took};
+use crate::android::input::{
+    CTRL, DOUBLE_TAP_MS, FOCUS, KEYS_AT_ONCE, REST_BEFORE_DROP_MS, Screen, focus_arguments, focused_field, keycode, runs, shown_in, took,
+};
 use crate::android::protocol::{Arguments, KeyGoal, Operation, Refusal, bits};
 use crate::call::Call;
 use crate::types::*;
@@ -201,7 +203,6 @@ impl ApksimSession {
     /// engine's socket, so none of it is in the engine's log, and a secret can go this way.
     fn fill_in_app(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
         let at = self.aim(params.point, params.target.as_ref(), call)?;
-        let app = params.target.as_ref().and_then(|target| target.bundle_id.as_deref()).unwrap_or_default();
         let earlier = if params.sensitive {
             None
         } else {
@@ -209,8 +210,7 @@ impl ApksimSession {
             let view = focused_field(&self.look(call)?.tree).map(|field| field.view);
             Some(Earlier { view, starts: self.ime(call)?.starts })
         };
-        let arguments = Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).text(app);
-        self.ask(Operation::Focus, &arguments, call)?.map_err(|(_, failure)| failure)?;
+        self.ask(Operation::Focus, &focus_arguments(at, None, params, call), call)?.map_err(|(_, failure)| failure)?;
         // The tap that gave the field its focus may already have gone out.
         self.replace_in_app(params, earlier.as_ref(), call).map_err(DriverFailure::delivered)
     }
@@ -506,8 +506,10 @@ impl ApksimSession {
     }
 
     pub(super) fn type_into_focus(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {
-        let secret = |is: bool| refuse_secret(is && !params.text.is_empty(), call);
-        secret(params.sensitive)?;
+        refuse_secret(params.sensitive, call)?;
+        if params.text.is_empty() {
+            return Ok(());
+        }
         let (before, kind, is_plain) = self.settled_focus(call)?;
         if kind == 0 {
             return Err(refused(call));
@@ -516,9 +518,13 @@ impl ApksimSession {
             // A password gets keys from the server in the app, which are in no log.
             return self.keys_in_app(&params.text, KeyGoal::Focus, params.key_delay_ms, call);
         }
-        secret(!is_plain)?;
+        refuse_secret(!is_plain, call)?;
         let goal = Goal { field: before.as_ref().map(|before| before.field.clone()), is_fill: false };
         let kind = self.send_text(&params.text, params.key_delay_ms, goal, call)?;
+        // With the in-app server, accessibility marks passwords directly on every read, so learning from readback is unused.
+        if self.server.is_some() {
+            return Ok(());
+        }
         let (Some(before), Some(kind)) = (before, kind) else { return Ok(()) };
         // The field that shows more than it did is the one whose type came back.
         let after = self.shown(SHOWS, &call.capped(SHOWS), |text| text != before.text);

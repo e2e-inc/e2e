@@ -16,7 +16,7 @@ import path from 'node:path';
 import { insideProjectRoot, realpathOfExisting } from '@e2e-dev/core/lib/internal/paths';
 import { RUNNER } from '../../internal/project-package.ts';
 import { MISSING_SKILL_MESSAGE, SHIPPED_SKILL_FILES, SKILL_NAME, type SkillFile } from '../skill.ts';
-import { posixRelative } from './ci.ts';
+import { posixRelative } from './paths.ts';
 
 interface SkillLocation {
   readonly dir: string;

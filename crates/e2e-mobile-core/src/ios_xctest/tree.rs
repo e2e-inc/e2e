@@ -3,7 +3,7 @@
 //! The runner reports what accessibility says and decides nothing. What a tap reaches, what the keyboard covers, and
 //! what React Native means by a value are worked out here.
 
-use crate::ios_tree::{self, Asked, ElementType, Found, Spoken, clear_part, name_held_alone, spoken, subtree_ends, toggled};
+use crate::ios_tree::{self, AROUND_POPOVER, Asked, BANNER, ElementType, Found, Spoken, clear_part, name_held_alone, spoken, subtree_ends, toggled};
 use crate::settle::in_place;
 use crate::types::{CoordinateUnit, KeyboardInfo, Orientation, Outcome, Point, RawNode, RawSnapshot, Rect, ViewportSize};
 use serde::Deserialize;
@@ -11,11 +11,6 @@ use serde::de::{Deserializer, Error, IgnoredAny, SeqAccess, Visitor};
 use std::ops::Range;
 
 pub const SPRINGBOARD: &str = "com.apple.springboard";
-/// The identifier UIKit gives to what is around a sheet or a popover, where a tap dismisses it.
-const AROUND_PRESENTED: &str = "PopoverDismissRegion";
-
-/// What SpringBoard calls the banner of a notification.
-const BANNER: &str = "NotificationShortLookView";
 /// The least of the screen beside a popover that a finger finds.
 const CLEAR_PART: f64 = 44.0;
 
@@ -162,7 +157,7 @@ struct Popover {
 impl Popover {
     fn of(rows: &[Row]) -> Option<Self> {
         let kind = |row: &Row| ElementType::from_raw(row.kind);
-        let around = rows.iter().position(|row| row.texts[0].as_deref() == Some(AROUND_PRESENTED) && kind(row) == ElementType::Button)?;
+        let around = rows.iter().position(|row| row.texts[0].as_deref() == Some(AROUND_POPOVER) && kind(row) == ElementType::Button)?;
         let window = rows[..around].iter().rposition(|row| kind(row) == ElementType::Window)?;
         let held = rows[..around].iter().rposition(|row| row.depth == rows[window].depth + 1).filter(|held| *held > window)?;
         // The views that hold the panel fill the screen, as the button around it does.
@@ -303,7 +298,7 @@ pub fn beside_popover(nodes: &[RawNode], at: usize) -> Option<Point> {
     let popover = (0..at).rev().find(|holder| nodes[*holder].role == "Popover" && ends[*holder] > at)?;
     let depth = nodes[popover].depth;
     let siblings = nodes[..popover].iter().rev().take_while(|node| node.depth >= depth);
-    let around = siblings.filter(|node| node.depth == depth).find(|node| node.identifier.as_deref() == Some(AROUND_PRESENTED))?.rect;
+    let around = siblings.filter(|node| node.depth == depth).find(|node| node.identifier.as_deref() == Some(AROUND_POPOVER))?.rect;
     clear_part(around, &[nodes[popover].rect], CLEAR_PART).map(|part| part.center())
 }
 
@@ -379,7 +374,7 @@ impl Capture {
         // UIKit makes the view that dims what is behind a sheet three times as wide and as tall as the screen. All of it that
         // is there to see or to tap is on the screen.
         let screen = viewport.rect();
-        let around = self.nodes.iter_mut().filter(|row| row.texts[0].as_deref() == Some(AROUND_PRESENTED));
+        let around = self.nodes.iter_mut().filter(|row| row.texts[0].as_deref() == Some(AROUND_POPOVER));
         around.for_each(|row| row.rect = row.rect.clip(&screen));
         place_scenes(&mut self.nodes);
         leave_parts(&mut self.nodes);
@@ -546,15 +541,19 @@ fn mark_hittable(nodes: &mut [RawNode], ends: &[usize], viewport: ViewportSize, 
         let under = is_under(node, at, !around.is_empty(), tap, keyboard, &bars);
         let behind_alert = alert.as_ref().is_some_and(|alert| !alert.contains(&at));
         let hittable = node.enabled && shown.is_some() && !under && !behind_alert && !behind_popover.contains(&at);
-        if node.scrollable && !node.rect.is_empty() {
-            around.push((node.depth, above_pinned_bar(nodes, at, viewport), !node.overflows));
-        }
+        around.extend(scroller_at(nodes, at, viewport));
         nodes[at].hittable = hittable;
     }
 }
 
 /// A scroller around a node: its depth, its frame down to a bar pinned over it, and whether it clips to its bounds.
 type Scroller = (u32, Rect, bool);
+
+/// The node at `at` as what it is to the nodes in it, when it scrolls.
+fn scroller_at(nodes: &[RawNode], at: usize, viewport: ViewportSize) -> Option<Scroller> {
+    let node = &nodes[at];
+    (node.scrollable && !node.rect.is_empty()).then(|| (node.depth, above_pinned_bar(nodes, at, viewport), !node.overflows))
+}
 
 /// The frame of the scroller at `at`, down to the bar that SwiftUI pins over its bottom with `safeAreaInset`. An iPhone
 /// lists that bar as a view without a name, right after the scroller and only as large as what is in it. What it draws is
@@ -611,9 +610,7 @@ fn scrollers_around(nodes: &[RawNode], at: usize, viewport: ViewportSize) -> Vec
         while around.last().is_some_and(|(outer, ..)| *outer >= node.depth) {
             around.pop();
         }
-        if node.scrollable && !node.rect.is_empty() {
-            around.push((node.depth, above_pinned_bar(nodes, place, viewport), !node.overflows));
-        }
+        around.extend(scroller_at(nodes, place, viewport));
     }
     around.retain(|(outer, ..)| *outer < nodes[at].depth);
     around
@@ -627,9 +624,13 @@ pub fn shown_rect(nodes: &[RawNode], at: usize, viewport: ViewportSize) -> Rect 
 
 /// Where a tap on the node at `at` goes, which is where `mark_hittable` found that one reaches it.
 pub fn tap_point(nodes: &[RawNode], at: usize, viewport: ViewportSize) -> Point {
-    let around = scrollers_around(nodes, at, viewport);
-    let pill = pill_of(&ios_tree::date_pills(nodes), at, viewport, &around);
-    pill.unwrap_or_else(|| shown_part(nodes[at].rect, viewport, &around).unwrap_or(nodes[at].rect).center())
+    aim(nodes, at, viewport, &scrollers_around(nodes, at, viewport), &ios_tree::date_pills(nodes))
+}
+
+/// The same, for a node whose scrollers and the date pickers of the tree are known.
+fn aim(nodes: &[RawNode], at: usize, viewport: ViewportSize, around: &[Scroller], pills: &[(usize, Point)]) -> Point {
+    let rect = nodes[at].rect;
+    pill_of(pills, at, viewport, around).unwrap_or_else(|| shown_part(rect, viewport, around).unwrap_or(rect).center())
 }
 
 /// Whether the app is asked where a tap is for the node at `at`, which is on the control of a form's row and may be nowhere
@@ -926,24 +927,20 @@ fn under_service(mut app: RawSnapshot, mut service: RawSnapshot) -> RawSnapshot 
 /// The banner of a notification among the nodes of SpringBoard, which draws it over the app in front. SpringBoard lists a
 /// banner, and the platter in it, more than once.
 pub fn banner(home: &[RawNode]) -> Option<Vec<RawNode>> {
-    let at = home.iter().rposition(|node| node.identifier.as_deref() == Some(BANNER) && !node.rect.is_empty())?;
-    let (end, shift) = (subtree_ends(home)[at], home[at].depth.saturating_sub(1));
-    let mut banner: Vec<RawNode> = Vec::new();
-    let mut repeated: Option<u32> = None;
-    for node in &home[at..end] {
-        let depth = node.depth - shift;
-        if repeated.is_some_and(|holder| depth > holder) {
-            continue;
-        }
-        let is_same = |kept: &RawNode| {
-            (kept.depth, &kept.role, &kept.identifier, &kept.label, kept.rect) == (depth, &node.role, &node.identifier, &node.label, node.rect)
-        };
-        repeated = (node.identifier.is_some() && banner.iter().any(is_same)).then_some(depth);
-        if repeated.is_none() {
-            banner.push(RawNode { depth, bundle_id: Some(SPRINGBOARD.into()), hittable: !node.rect.is_empty(), invisible: false, ..node.clone() });
-        }
-    }
-    Some(banner)
+    let kept = ios_tree::banner_nodes(
+        home,
+        |node| node.identifier.as_deref() == Some(BANNER) && !node.rect.is_empty(),
+        |node| node.identifier.is_some(),
+        |node, depth| (depth, node.role.as_str(), node.identifier.as_deref(), node.label.as_deref(), node.rect),
+    )?;
+    Some(
+        kept.into_iter()
+            .map(|(index, depth)| {
+                let node = &home[index];
+                RawNode { depth, bundle_id: Some(SPRINGBOARD.into()), hittable: !node.rect.is_empty(), invisible: false, ..node.clone() }
+            })
+            .collect(),
+    )
 }
 
 /// Whether a point is on the banner of a notification. Over an app its elements name SpringBoard, and on the home screen
@@ -966,8 +963,12 @@ pub fn under_banner(nodes: &mut Vec<RawNode>, viewport: ViewportSize, mut banner
 /// asked of the point that a tap goes to, which is not the middle of a node that an edge cuts off: its middle can lie
 /// outside the screen and what shows of it under the cover.
 fn leave_under(nodes: &mut [RawNode], viewport: ViewportSize, covers: impl Fn(Point) -> bool) {
+    let pills = ios_tree::date_pills(nodes);
+    let mut around: Vec<Scroller> = Vec::new();
     for at in 0..nodes.len() {
-        nodes[at].hittable = nodes[at].hittable && !covers(tap_point(nodes, at, viewport));
+        while around.pop_if(|(outer, ..)| *outer >= nodes[at].depth).is_some() {}
+        nodes[at].hittable = nodes[at].hittable && !covers(aim(nodes, at, viewport, &around, &pills));
+        around.extend(scroller_at(nodes, at, viewport));
     }
 }
 
@@ -1551,6 +1552,32 @@ mod tests {
         assert_eq!(taps(&screen(800, 600, json!([3, 1, 0, 16, 300, 270, 34]))), [true; 3], "a view above the end of the track");
         assert_eq!(taps(&screen(800, 700, text)), [true; 3], "a track as long as its scroller");
         assert_eq!(taps(&screen(780, 680, json!([3, 1, 0, 0, 780, 400, 20]))), [true; 3], "a panel below the scroller");
+    }
+
+    /// A date picker takes its tap on the date at its end, and a row that its list cuts off takes it on the part that shows.
+    #[test]
+    fn a_banner_takes_the_taps_that_go_to_where_it_is() {
+        let read = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800],
+                [1, 4, 0, 0, 0, 400, 800],
+                [2, 51, 0, 20, 60, 360, 34, "", "Starts"],
+                [3, 9, 0, 20, 60, 360, 34, "", "Date Picker", "Jan 1, 2027"],
+                [2, 46, 0, 0, 100, 400, 700],
+                [3, 9, 0, 0, 40, 400, 100, "", "Cut off by its list"],
+                [2, 9, 0, 0, 40, 400, 100, "", "After the list"]
+            ]),
+        );
+        let under = |x: f64, width: f64| {
+            let (mut nodes, mut platter) = (read.nodes.clone(), RawNode::new(0, 1, "Other"));
+            platter.rect = Rect { x, y: 50.0, width, height: 60.0 };
+            under_banner(&mut nodes, read.viewport, vec![platter]);
+            [2, 3, 5, 6].map(|at| nodes[at].hittable)
+        };
+        assert_eq!([2, 3, 5, 6].map(|at| read.nodes[at].hittable), [true; 4]);
+        assert_eq!(under(100.0, 200.0), [true, true, true, false], "over the middle of each, and beside the date");
+        assert_eq!(under(300.0, 100.0), [false, false, true, true], "over the date alone");
     }
 
     #[test]

@@ -2165,13 +2165,22 @@ export default {
     {
       need: 'the peak of setup and file units, before services start',
       files: 1,
+      skippedFiles: 3,
       behavior: { storage: true },
       setup: "test.setup('sign in', { sessions: ['admin'] }, async ({ session }) => { await session.save('admin'); });",
       options: "{ session: 'admin' }, ",
       killedAtStart: 3,
     },
-    { need: 'the worker cap of the target, before the first test', files: 2, behavior: { preparedWorkers: 1 }, setup: '', options: '', killedAtStart: 2 },
-  ])('ends the standby workers beyond $need', async ({ files, behavior, setup, options, killedAtStart }) => {
+    {
+      need: 'the worker cap of the target, before the first test',
+      files: 2,
+      skippedFiles: 2,
+      behavior: { preparedWorkers: 1 },
+      setup: '',
+      options: '',
+      killedAtStart: 2,
+    },
+  ])('ends the standby workers beyond $need', async ({ files, skippedFiles, behavior, setup, options, killedAtStart }) => {
     vi.stubEnv('CI', '');
     vi.stubEnv('NODE_OPTIONS', undefined);
     vi.stubEnv('NODE_DEBUG', undefined);
@@ -2204,8 +2213,15 @@ test('names its process', ${options}async () => {
   log('worker ' + process.pid);
 });
 `;
+    const skipped = `import { test } from 'e2e';
+test.skip('skipped case', async () => {});
+`;
     const { outcome, project } = await runProjectWithConfigFile(
-      { 'processes.mjs': pool, ...Object.fromEntries(Array.from({ length: files }, (_, index) => [`tests/probe-${index}.e2e.ts`, waits])) },
+      {
+        'processes.mjs': pool,
+        ...Object.fromEntries(Array.from({ length: files }, (_, index) => [`tests/probe-${index}.e2e.ts`, waits])),
+        ...Object.fromEntries(Array.from({ length: skippedFiles }, (_, index) => [`tests/skip-${index}.e2e.ts`, skipped])),
+      },
       {
         configSource: `import { defineService, type E2EConfig } from 'e2e';
 import { createFakeEngine } from '../../helpers/fake-engine.ts';
@@ -2239,6 +2255,59 @@ export default {
       expect(ended).toHaveLength(3);
       expect(new Set(values('worker'))).toEqual(new Set(standbys.filter((pid) => !ended.includes(pid))));
       expect(standbys.filter(isAlive)).toEqual([]);
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
+
+  it.each([
+    { label: 'a single-file project', files: 1, runOptions: {} },
+    { label: 'a --grep filtered multi-file project', files: 4, runOptions: { grep: [/probe-0/] } },
+  ])('caps standby workers to 1 for $label', async ({ files, runOptions }) => {
+    vi.stubEnv('CI', '');
+    vi.stubEnv('NODE_OPTIONS', undefined);
+    vi.stubEnv('NODE_DEBUG', undefined);
+    vi.stubEnv('NODE_DEBUG_NATIVE', undefined);
+    const pool = `import { subscribe } from 'node:diagnostics_channel';
+import { appendFileSync, existsSync } from 'node:fs';
+
+const file = new URL('./processes.log', import.meta.url);
+const isWorker = (child) => child.spawnargs?.some((arg) => arg.endsWith('entry.js')) === true;
+export const log = (line) => { if (existsSync(new URL('.', file))) appendFileSync(file, line + '\\n'); };
+subscribe('child_process', ({ process: child }) => {
+  child.once('spawn', () => { if (isWorker(child)) log('standby ' + child.pid); });
+});
+`;
+    const testFiles = Object.fromEntries(
+      Array.from({ length: files }, (_, index) => [
+        `tests/probe-${index}.e2e.ts`,
+        `import { test } from 'e2e';
+test('probe-${index}', async () => {});
+`,
+      ]),
+    );
+    const { outcome, project } = await runProjectWithConfigFile(
+      { 'processes.mjs': pool, ...testFiles },
+      {
+        configSource: `import type { E2EConfig } from 'e2e';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
+import './processes.mjs';
+
+export default {
+  targets: [{ name: 'fake', engine: createFakeEngine().engine }],
+  workers: 4,
+} satisfies E2EConfig;
+`,
+        runOptions: { env: process.env, ...runOptions },
+      },
+    );
+    try {
+      const standbys = readFileSync(path.join(project.dir, 'processes.log'), 'utf8')
+        .trim()
+        .split('\n')
+        .filter((line) => line.startsWith('standby '));
+      expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(0);
+      expect(standbys).toHaveLength(1);
     } finally {
       project.cleanup();
     }

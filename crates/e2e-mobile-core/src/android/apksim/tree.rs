@@ -29,12 +29,16 @@ struct Dump {
     windows: Vec<DumpedWindow>,
 }
 
+fn default_dpi() -> i32 {
+    super::session::DISPLAY.density_dpi
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Screen {
     width: i32,
     height: i32,
-    #[serde(default)]
+    #[serde(default = "default_dpi")]
     density_dpi: i32,
     /// Degrees.
     rotation: i32,
@@ -177,7 +181,7 @@ fn convert(dump: Dump) -> Views {
             display: Display {
                 width: display.width,
                 height: display.height,
-                density_dpi: display.density_dpi,
+                density_dpi: if display.density_dpi > 0 { display.density_dpi } else { default_dpi() },
                 rotation: display.rotation.div_euclid(90),
                 gesture_strip: 0,
             },

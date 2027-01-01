@@ -32,12 +32,44 @@ fn dp_divide_by_the_density_and_px_stay() {
 }
 
 #[test]
+fn non_positive_density_dpi_falls_back_to_unit_scale() {
+    for density_dpi in [0, -160] {
+        let geometry = Geometry::new(Display { density_dpi, ..PHONE }, AndroidCoordinates::Dp);
+        assert_eq!(geometry.scale(), 1.0);
+        assert_eq!(geometry.viewport(), ViewportSize { width: 1080.0, height: 2400.0 });
+        assert_eq!(geometry.rect(Bounds { left: 10, top: 20, right: 110, bottom: 220 }), Rect { x: 10.0, y: 20.0, width: 100.0, height: 200.0 });
+    }
+}
+
+#[test]
 fn a_row_that_is_scrolled_out_of_its_list_has_no_height_on_either_side() {
     let px = Geometry::new(PHONE, AndroidCoordinates::Px);
     let row = |top, bottom| px.rect(Bounds { left: 0, top, right: 1080, bottom });
     // The list shows from 210 to 1260, and cuts off the end of a row alone.
     assert_eq!(row(210, 105), Rect { x: 0.0, y: 210.0, width: 1080.0, height: 0.0 }, "above");
     assert_eq!(row(1500, 1260), Rect { x: 0.0, y: 1500.0, width: 1080.0, height: 0.0 }, "below");
+}
+
+#[test]
+fn extreme_i32_bounds_do_not_overflow_geometry_or_hit_testing() {
+    let px = Geometry::new(PHONE, AndroidCoordinates::Px);
+    let huge = Bounds { left: -10, top: 0, right: i32::MAX, bottom: 100 };
+    assert_eq!(px.rect(huge), Rect { x: -10.0, y: 0.0, width: f64::from(i32::MAX) + 10.0, height: 100.0 });
+    assert_eq!(center(&huge), (1_073_741_818, 50));
+    assert_eq!(center(&Bounds { left: i32::MIN, top: i32::MIN, right: i32::MAX, bottom: i32::MAX }), (-1, -1));
+
+    let cover = Bounds { left: 1_073_741_000, top: 0, right: 1_073_742_000, bottom: 100 };
+    let clear = clear_part(huge, &[&cover]).expect("half of the wide box remains clear");
+    assert!(clear.left >= huge.left && clear.right <= huge.right && !contains(&cover, center(&clear)));
+
+    let wide_cover = Bounds { left: -100, top: -100, right: 100, bottom: 100 };
+    let full = Bounds { left: i32::MIN, top: i32::MIN, right: i32::MAX, bottom: i32::MAX };
+    assert!(clear_part(full, &[&wide_cover]).is_some());
+
+    let nodes = vec![node(0, 0, [0, 0, 1080, 2400]), node(1, bits::CLICKABLE, [-10, 0, i32::MAX, 100])];
+    let snap = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, nodes)]), false);
+    assert_eq!(snap.nodes.len(), 2);
+    assert!(snap.nodes[1].rect.width.is_finite() && snap.nodes[1].rect.width > 0.0);
 }
 
 #[test]
@@ -80,6 +112,22 @@ fn a_tap_goes_beside_what_lies_over_the_middle_of_a_view() {
     let beside = |tree: &Tree| shown_beside(tree, &Geometry::new(tree.display, AndroidCoordinates::Dp)).1;
     assert_eq!(beside(&drawer), [None, Some((994, 1200)), None]);
     assert_eq!(beside(&sheet), [None, None, None], "a view that nothing lies over takes the tap at its center, and one under a sheet takes none");
+
+    let mut with_button = drawer.clone();
+    with_button.windows[0].nodes.push(drawn(3, bits::CLICKABLE, [908, 1000, 1080, 1500]));
+    assert_eq!(beside(&with_button)[1], Some((994, 500)), "a button that is not over the middle still takes its part");
+    let mut with_row = drawer.clone();
+    with_row.windows[0].nodes[1].bounds.bottom = 2000;
+    with_row.windows[0].nodes.push(drawn(3, bits::CLICKABLE, [0, 2000, 1080, 2400]));
+    assert_eq!(beside(&with_row)[1], Some((994, 1000)), "a row that ends where the view starts takes none of it");
+    for bit in [bits::ENABLED, bits::VISIBLE] {
+        let mut without = drawer.clone();
+        without.windows[0].nodes[1].bits &= !bit;
+        let (nodes, beside) = shown_beside(&without, &Geometry::new(without.display, AndroidCoordinates::Dp));
+        let tapped: Vec<_> = nodes.iter().zip(beside).filter(|(node, _)| node.view_id == Some(7)).map(|(node, beside)| (node.hittable, beside)).collect();
+        let listed = if bit == bits::ENABLED { vec![(false, None)] } else { Vec::new() };
+        assert_eq!(tapped, listed, "a view that is disabled or hidden takes no tap beside the drawer either");
+    }
 }
 
 #[test]

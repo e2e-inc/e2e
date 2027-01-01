@@ -858,7 +858,7 @@ export interface LogLocation {
 | `pageError` | Um erro não capturado do app. Alimenta `app.errors` e `screen.errors` quando o handle declara `errors`. |
 | `network` | Uma requisição de rede observada: que falhou (`error`), respondida com um status de erro ou (quando `traced`) uma requisição de API/documento concluída com `resourceType`, `durationMs`, `startedAt`, `contentType` e `responseBytes` opcionais, mais `responseBody` bruto apenas em respostas 4xx/5xx (o core descarta `responseBody` em 2xx/3xx e em erros sem status); recursos estáticos bem-sucedidos e eventos além das cotas de rede são omitidos. Repetições idênticas consecutivas são agrupadas, e o core remove userinfo, query strings e fragmentos de URL e oculta `method`, URLs, `statusText`, `error`, `resourceType`, `contentType` e `responseBody` pelo registro de segredos antes do corte; falhas relatadas e respostas 4xx/5xx também entram no `appLog` da tentativa (incluindo `statusText` quando presente), sujeitas às cotas dele. |
 | `system` | O sistema em que o app roda, como um crash ou um log do sistema operacional. |
-| `navigation` | Para onde o app foi por conta própria, como uma linha do tipo `navigated to /login`: uma navegação que a engine não iniciou, uma aba, um frame. Aparece sob o passo que estava rodando. |
+| `navigation` | Para onde o app foi por conta própria, como uma linha do tipo `navigated to /login`: uma navegação que a engine não iniciou, uma aba, um frame. Aparece sob o passo que estava rodando, onde o core remove userinfo, query strings e fragmentos das URLs da linha, exceto uma rota por hash como `#/settings`. |
 | `download` | Um arquivo que o app baixou, como um `Blob`. O core o escreve na pasta da tentativa, um arquivo de texto ocultado antes; veja [Ocultação](#redaction). `openAsBlob(file)` de `node:fs` entrega um arquivo em disco sem lê-lo para a memória; mantenha o arquivo até o handle ser descartado. O core mantém só uma extensão conhecida de `suggestedFilename`. |
 | `snapshot` | Uma tela para o trace: a captura em que um `locate` buscou correspondências, ou uma tela lida logo depois de uma ação. Essa leitura está no caminho da ação, então limite a leitura e pule-a onde ela for cara; ela nunca faz a ação falhar. As refs dessa tela não são válidas para `perform`. Só quando `traced` foi definido. |
 | `error` | Uma falha em um caminho que nenhum passo aguardou. Veja [`flush`](#flush). |
@@ -1801,7 +1801,7 @@ funções em vez de manter uma cópia própria.
 
 | Exportação | Retorna |
 | --- | --- |
-| [`matchesText`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `TextPattern`, `string` |
+| [`matchesText`, `compileTextMatcher`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `(actual: string) => boolean`, `TextPattern`, `string` |
 | [`resolveExpression`](#resolveexpression) | `SemanticNode[]` |
 | [`urlMatches`](#urlmatches) | `boolean` |
 | [`normalizeBaseUrl`, `resolveNavigationUrl`](#resolvenavigationurl) | `NormalizedBaseUrl`, `{ url }` |
@@ -1821,17 +1821,20 @@ funções em vez de manter uma cópia própria.
 
 #### Padrões de texto
 
-Correspondência de `TextPattern` para `locate` e para os matchers de texto.
+Use `matchesText` para um único valor. Para verificar muitos valores com o mesmo
+padrão, chame `compileTextMatcher` uma vez e reutilize o predicado retornado.
 
 ```ts
 export function toTextPattern(match: TextMatch, options?: { exact?: boolean }): TextPattern;
 export function matchesText(actual: string, pattern: TextPattern): boolean;
+export function compileTextMatcher(pattern: TextPattern): (actual: string) => boolean;
 export function describePattern(pattern: TextPattern): string;
 ```
 
 ```ts
 const pattern = toTextPattern(/total/i);
 matchesText('Order total', pattern); // true
+const totals = ['Tax', 'Order total'].filter(compileTextMatcher(pattern));
 describePattern(pattern); // '/total/i'
 ```
 

@@ -537,6 +537,130 @@ fn a_screen_is_read_again_until_the_app_followed_a_turn() {
     assert_eq!((screen.app_bundle_id.as_deref(), screen.orientation), (Some("dev.turned"), Orientation::LandscapeLeft));
 }
 
+#[test]
+fn a_turn_waits_for_the_screen_to_settle_and_uses_its_natural_orientation() {
+    let mut rotated = false;
+    let mut post_turn_dumps = 0u32;
+    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen_frames = frames.clone();
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "rotate 270" => {
+            rotated = true;
+            ok("ok\n")
+        }
+        "dump-views" => {
+            let mut dump: Value = serde_json::from_slice(payload(COMPOSE)).unwrap();
+            // A landscape-natural display: rotation 0 is landscape, rotation 270 is portrait.
+            let display = if rotated {
+                post_turn_dumps += 1;
+                json!({ "width": 1080, "height": 2400, "densityDpi": 420, "rotation": 270 })
+            } else {
+                json!({ "width": 2400, "height": 1080, "densityDpi": 420, "rotation": 0 })
+            };
+            dump["display"] = display.clone();
+            if rotated && post_turn_dumps == 1 {
+                // Simulate activity recreate dropping windows for one read.
+                dump["windows"] = json!([]);
+            } else {
+                dump["windows"][0]["appDisplay"] = display;
+            }
+            ok(dump.to_string())
+        }
+        "layers" => {
+            let current = if rotated && post_turn_dumps >= 2 {
+                let n = frames.load(Ordering::SeqCst);
+                if n < 4 {
+                    frames.store(n + 1, Ordering::SeqCst);
+                    n + 1
+                } else {
+                    n
+                }
+            } else {
+                0
+            };
+            ok(json!({ "root": { "id": 0, "buffer": { "frame": current } } }).to_string())
+        }
+        _ => SECURE_IME.to_vec(),
+    });
+    let mut session = engine.session();
+    let started = Instant::now();
+    session.set_orientation(Orientation::Portrait, &call(5000)).unwrap();
+    assert_eq!(seen_frames.load(Ordering::SeqCst), 4, "set_orientation waited for post-turn layout frames");
+    assert!(started.elapsed() >= Duration::from_millis(100), "set_orientation waited for quiet time: {:?}", started.elapsed());
+    assert_eq!(engine.changes(), ["rotate 270"], "a landscape-natural display rotates to 270 degrees for portrait");
+
+    // Turning to the same orientation skips the 100 ms settle wait.
+    let same_start = Instant::now();
+    session.set_orientation(Orientation::Portrait, &call(5000)).unwrap();
+    assert!(same_start.elapsed() < Duration::from_millis(100), "no-op rotation skipped settle: {:?}", same_start.elapsed());
+}
+
+#[test]
+fn a_turn_is_bounded_on_a_drawing_screen_and_works_without_windows() {
+    let mut rotated = false;
+    let mut frame = 0u64;
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "rotate 90" => {
+            rotated = true;
+            ok("ok\n")
+        }
+        "rotate 0" => {
+            rotated = false;
+            ok("ok\n")
+        }
+        "dump-views" => {
+            let mut dump: Value = serde_json::from_slice(payload(COMPOSE)).unwrap();
+            let display = if rotated {
+                json!({ "width": 2400, "height": 1080, "densityDpi": 420, "rotation": 90 })
+            } else {
+                json!({ "width": 1080, "height": 2400, "densityDpi": 420, "rotation": 0 })
+            };
+            dump["display"] = display.clone();
+            dump["windows"][0]["appDisplay"] = display;
+            ok(dump.to_string())
+        }
+        "screenshot" => ok(picture(if frame.is_multiple_of(2) { 0 } else { 255 })),
+        "layers" => {
+            frame += 1;
+            ok(json!({ "root": { "id": 0, "buffer": { "frame": frame } } }).to_string())
+        }
+        _ => SECURE_IME.to_vec(),
+    });
+    let mut session = engine.session();
+    let started = Instant::now();
+    session.set_orientation(Orientation::LandscapeLeft, &call(60_000)).unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(900) && started.elapsed() < Duration::from_secs(10), "bounded settle: {:?}", started.elapsed());
+    assert_eq!(engine.changes(), ["rotate 90"]);
+
+    // When the outer call has less than 1 s left, its timeout is returned as delivered.
+    let short = session.set_orientation(Orientation::Portrait, &call(200)).unwrap_err();
+    assert_eq!((short.code, short.delivered), (DriverErrorCode::Timeout, true));
+
+    // A running engine with no windows does not hang waiting for a window that never existed.
+    let mut empty_rotated = false;
+    let empty = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "rotate 90" => {
+            empty_rotated = true;
+            ok("ok\n")
+        }
+        "dump-views" => {
+            let display = if empty_rotated {
+                json!({ "width": 2400, "height": 1080, "densityDpi": 420, "rotation": 90 })
+            } else {
+                json!({ "width": 1080, "height": 2400, "densityDpi": 420, "rotation": 0 })
+            };
+            ok(json!({ "display": display, "windows": [] }).to_string())
+        }
+        "layers" => LAYERS.to_vec(),
+        _ => ok("ok\n"),
+    });
+    empty.session().set_orientation(Orientation::LandscapeLeft, &call(5000)).unwrap();
+    assert_eq!(empty.changes(), ["rotate 90"]);
+}
+
 /// This driver's server in an app: it takes one connection, and answers each operation and its arguments with what `answer`
 /// says of them.
 fn serve(socket: &Path, mut answer: impl FnMut(u8, &[u8]) -> Vec<u8> + Send + 'static) {
@@ -695,7 +819,7 @@ fn text_for_an_app_this_driver_started_goes_through_its_server_and_never_into_th
     assert_eq!([*focus, *set], [Operation::Focus as u8, Operation::SetText as u8]);
     assert_eq!(
         (&at[..8], at[12], &at[13..]),
-        (&[540f32.to_be_bytes(), 150f32.to_be_bytes()].concat()[..], 1, &b""[..]),
+        (&[540f32.to_be_bytes(), 150f32.to_be_bytes()].concat()[..], 1, &[0; 12][..]),
         "the secret is for the field at the point"
     );
     assert_eq!(secret.as_slice(), b"\x01hunter2");
@@ -712,6 +836,68 @@ fn text_for_an_app_this_driver_started_goes_through_its_server_and_never_into_th
     let typed = session.type_text(&TypeParams { text: "hunter2".into(), sensitive: true, key_delay_ms: None }, &call(5000)).unwrap_err();
     assert_eq!((typed.code, sent.lock().unwrap().len()), (DriverErrorCode::UnsupportedCapability, 0), "a secret is for a field that is named");
     assert!(engine.changes().is_empty());
+}
+
+/// The server in the app reads the arguments of a focus one after the other, so what this side leaves out shifts all that follows.
+#[test]
+fn a_fill_asks_for_the_focus_in_the_order_the_server_reads() {
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => REACT_NATIVE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        _ => SECURE_IME.to_vec(),
+    });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    serve(&socket, move |operation, arguments| {
+        if operation == Operation::Focus as u8 {
+            log.lock().unwrap().push(arguments.to_vec());
+        }
+        if operation == Operation::Tree as u8 { accessible_screen("dev.app/dev.app.Main") } else { Vec::new() }
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+    let screen = session.snapshot(&WHOLE, &call(5000)).unwrap();
+    let field = screen.nodes.iter().find(|node| node.identifier.as_deref() == Some("password-input")).unwrap();
+    let target = NodeTarget {
+        role: field.role.clone(),
+        identifier: field.identifier.clone(),
+        label: field.label.clone(),
+        rect: field.rect,
+        parent: None,
+        secure: field.secure,
+        bundle_id: Some("dev.app".into()),
+        content: None,
+        by_identifier: false,
+    };
+    let params = FillParams { point: field.rect.center(), target: Some(target), text: "hunter2".into(), sensitive: true, key_delay_ms: None };
+    session.fill(&params, &call(5000)).unwrap();
+
+    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("android-server/java/dev/e2e/android/Core.java");
+    let core = std::fs::read_to_string(core).unwrap();
+    let (_, reads) = core.split_once("input.focus(").unwrap();
+    let (reads, _) = reads.split_once("));").or_else(|| reads.split_once(");")).unwrap();
+    let asked = asked.lock().unwrap();
+    let [arguments] = &asked[..] else { panic!("one focus, not {asked:?}") };
+    let mut rest = &arguments[..];
+    let read = reads.split(", ").map(|read| {
+        let size = match read {
+            "in.readFloat()" | "in.readInt()" => 4,
+            "in.readBoolean()" => 1,
+            "text(in)" => rest.len(),
+            _ => panic!("this test does not know {read}"),
+        };
+        let bytes = rest.split_off(..size).unwrap_or_else(|| panic!("the server reads past the end of {arguments:?}"));
+        match read {
+            "in.readFloat()" => f32::from_be_bytes(bytes.try_into().unwrap()).to_string(),
+            "in.readInt()" => i32::from_be_bytes(bytes.try_into().unwrap()).to_string(),
+            "in.readBoolean()" => (bytes != [0]).to_string(),
+            _ => String::from_utf8(bytes.to_vec()).unwrap(),
+        }
+    });
+    let timeout = FOCUS.as_millis().to_string();
+    assert_eq!(read.collect::<Vec<_>>(), ["540", "150", &timeout, "true", "0", "0", "0", "dev.app"]);
 }
 
 #[test]
@@ -749,6 +935,45 @@ fn a_password_gets_nothing_over_the_clipboard() {
     let filled = session.fill(&fill(0, "hunter2\u{e9}", false), &call(5000));
     assert_eq!((pasted(&asked), filled.map_err(refused)), (0, Err((DriverErrorCode::InvalidArgument, false))), "filled");
     assert!(engine.changes().is_empty());
+}
+
+#[test]
+fn typing_with_a_server_skips_readback_and_handles_empty_text() {
+    let plain_ime = ok(json!({ "startInputs": 1, "editorInputType": "0x00000001", "imeRequestedVisible": true }).to_string());
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => REACT_NATIVE.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" => plain_ime.clone(),
+        command if command.starts_with("input text ") => ok("OK inputType=0x00000001\n"),
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    let socket = engine.home.create("demo").server_socket();
+    let trees = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = trees.clone();
+    serve(&socket, move |operation, _| {
+        if operation == Operation::Tree as u8 {
+            counted.fetch_add(1, Ordering::SeqCst);
+            accessible_screen("dev.app/dev.app.Main")
+        } else {
+            Vec::new()
+        }
+    });
+    session.server = Server::connect(&socket, &call(5000)).unwrap();
+
+    // Empty sensitive text is refused before returning early, matching AndroidSession.
+    let secret = session.type_text(&TypeParams { text: String::new(), sensitive: true, key_delay_ms: None }, &call(5000)).unwrap_err();
+    assert_eq!(secret.code, DriverErrorCode::UnsupportedCapability);
+
+    // Empty plain text returns immediately without reading the tree or sending commands.
+    session.type_text(&TypeParams { text: String::new(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+    assert_eq!((trees.load(Ordering::SeqCst), engine.changes().len()), (0, 0));
+
+    // Plain typing with a server sends `input text` and skips the 1 s post-type readback loop.
+    session.type_text(&TypeParams { text: "na\u{ef}ve".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+    assert_eq!(engine.changes(), ["input text \"na\u{ef}ve\""]);
+    assert_eq!(trees.load(Ordering::SeqCst), 1, "only settled_focus reads the tree, no post-type readback");
 }
 
 /// How the first of two fields behaves, which refuses a text that is set and takes keys alone.
@@ -1399,4 +1624,34 @@ fn a_view_that_never_stops_takes_no_tap_where_something_is_over_it_ahead() {
     let failure = outcome.unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
     assert!(failure.message.contains("something covers the element"), "{}", failure.message);
+}
+
+#[test]
+fn missing_or_zero_density_dpi_keeps_dp_coordinates_finite() {
+    for display in [
+        json!({ "width": 1080, "height": 2400, "rotation": 0 }),
+        json!({ "width": 1080, "height": 2400, "densityDpi": 0, "rotation": 0 }),
+        json!({ "width": 1080, "height": 2400, "densityDpi": -160, "rotation": 0 }),
+    ] {
+        let dump = json!({
+            "display": display,
+            "windows": [{
+                "type": 1,
+                "frame": [0, 0, 1080, 2400],
+                "root": { "shown": true, "bounds": [105, 210, 315, 630], "enabled": true, "clickable": true }
+            }]
+        });
+        let views = read(dump.to_string().as_bytes(), &call(1000)).unwrap();
+        assert_eq!(views.tree.display.density_dpi, 420);
+        let geometry = crate::android::tree::Geometry::new(views.tree.display, AndroidCoordinates::Dp);
+        let snap = crate::android::tree::snapshot(
+            &views.tree,
+            &geometry,
+            &SnapshotParams { interactive_only: false, for_screenshot: None },
+            &std::collections::HashMap::new(),
+            1.0,
+        );
+        assert_eq!((snap.scale, snap.viewport), (2.625, ViewportSize { width: 1080.0 / 2.625, height: 2400.0 / 2.625 }));
+        assert_eq!(snap.nodes[0].rect, Rect { x: 40.0, y: 80.0, width: 80.0, height: 160.0 });
+    }
 }

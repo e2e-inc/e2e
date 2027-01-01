@@ -364,10 +364,24 @@ impl SessionManager {
 
     /// The devices every backend of the platform lists. It fails when one could not and the others have none.
     pub fn list_devices(&self, platform: Platform, ticket: &Ticket) -> Outcome<DeviceList> {
+        if ticket.call.token().is_cancelled() {
+            ticket.call.check()?;
+        }
+        let backends = backends_of(platform);
+        let outcomes: Vec<Outcome<DeviceList>> = std::thread::scope(|scope| {
+            let handles: Vec<_> =
+                backends.iter().map(|&backend| (backend, scope.spawn(move || self.backends.get(backend).list_devices(&ticket.call)))).collect();
+            handles
+                .into_iter()
+                .map(|(backend, handle)| {
+                    handle.join().unwrap_or_else(|_| Err(DriverFailure::engine(format!("{}: {} panicked", ticket.call.label(), backend_name(backend)))))
+                })
+                .collect()
+        });
         let mut list = DeviceList { devices: Vec::new(), warnings: Vec::new() };
         let mut refused = None;
-        for backend in backends_of(platform) {
-            match self.backends.get(*backend).list_devices(&ticket.call) {
+        for outcome in outcomes {
+            match outcome {
                 Ok(more) => {
                     list.devices.extend(more.devices);
                     list.warnings.extend(more.warnings);

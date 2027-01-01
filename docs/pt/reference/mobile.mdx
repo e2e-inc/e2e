@@ -1088,10 +1088,10 @@ Todo método assíncrono é um passo registrado chamado `context.<method>`,
 limitado por `config.actionTimeout`. Os métodos que mudam a tela contam como
 ações para o orçamento de [`transition`](#transition); essa entrada lista
 quais são. Os métodos de dispositivo, exceto
-[`foregroundApp()`](#foregroundapp), podem rodar antes de `app.open()` sem
-iniciar um app; as leituras de tela continuam exigindo `app.open()` ou
-`screen.navigate()`. Depois de [`app.close()`](#close), os métodos que precisam
-de uma sessão ativa falham com `APP_NOT_OPEN` até um app abrir de novo.
+[`foregroundApp()`](#foregroundapp), podem rodar antes de `app.open()` e depois
+de [`app.close()`](#close) sem iniciar um app. As leituras de tela continuam
+exigindo `app.open()` ou `screen.navigate()`, e `foregroundApp()` falha com
+`APP_NOT_OPEN` depois de `app.close()` até um app abrir de novo.
 
 | Lança | Quando |
 | --- | --- |
@@ -1543,7 +1543,7 @@ Para bloquear a tela por um tempo, como faz o `lock(seconds)` do Appium, espere 
 
 Em um simulador de iPhone com tela sempre ativa, como o iPhone 17 Pro, `unlock()` pode deixar a tela apagada enquanto o dispositivo informa que está desbloqueado. Toques e leituras da tela continuam funcionando, mas uma captura de tela mostra o último quadro antes de a tela apagar, e no iOS 26.5 todo `fill` posterior nesse simulador falha na releitura pelo resto da execução. Um iPhone sem tela sempre ativa, como o iPhone 16e, não é afetado.
 
-A engine nunca desbloqueia o dispositivo por você. Um teste que falha com a tela bloqueada a mantém assim para o próximo teste nesse dispositivo, então desbloqueie em um bloco `finally` ou em `afterEach`. Os dois métodos rodam na sessão do app: depois de [`app.close()`](#close), eles falham com `APP_NOT_OPEN` até que `app.open()` ou `screen.navigate()` abra um app, então desbloqueie antes de fechar o app.
+A engine nunca desbloqueia o dispositivo por você. Um teste que falha com a tela bloqueada a mantém assim para o próximo teste nesse dispositivo, então desbloqueie em um bloco `finally` ou em `afterEach`.
 
 | Lança | Quando |
 | --- | --- |
@@ -1600,9 +1600,6 @@ expect(await context.isLocked()).toBe(false);
 - Retorna `false` quando nenhuma tela de bloqueio está ativa, inclusive em um
   dispositivo Android com o bloqueio de tela definido como None ou em um
   simulador iOS cuja tela apagou sem bloquear.
-- Roda na sessão do app, como `lock` e `unlock`: depois de
-  [`app.close()`](#close), falha com `APP_NOT_OPEN` até que `app.open()` ou
-  `screen.navigate()` abra um app.
 
 | Lança | Quando |
 | --- | --- |

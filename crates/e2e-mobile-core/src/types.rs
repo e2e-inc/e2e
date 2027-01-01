@@ -129,6 +129,10 @@ impl Rect {
         self.width <= 0.0 || self.height <= 0.0
     }
 
+    pub fn is_finite(&self) -> bool {
+        [self.x, self.y, self.width, self.height, self.x + self.width, self.y + self.height].into_iter().all(f64::is_finite)
+    }
+
     pub fn center(&self) -> Point {
         Point { x: self.x + self.width / 2.0, y: self.y + self.height / 2.0 }
     }
@@ -519,6 +523,21 @@ impl NodeTargetParent {
 }
 
 impl NodeTarget {
+    /// Aims at `node` itself, with no parent scope or extra content constraint.
+    pub fn of(node: &RawNode) -> Self {
+        Self {
+            role: node.role.clone(),
+            identifier: node.identifier.clone(),
+            label: node.label.clone(),
+            rect: node.rect,
+            parent: None,
+            secure: false,
+            bundle_id: None,
+            content: None,
+            by_identifier: false,
+        }
+    }
+
     /// `app` is the snapshot's, which owns the nodes that name no other.
     pub fn is_like(&self, node: &RawNode, app: Option<&str>) -> bool {
         let is_in_app = self.bundle_id.is_none() || self.bundle_id.as_deref() == node.bundle_id.as_deref().or(app);

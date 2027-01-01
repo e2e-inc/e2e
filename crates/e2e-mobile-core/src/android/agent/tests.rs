@@ -241,6 +241,42 @@ fn a_gesture_whose_time_ends_behind_an_earlier_one_is_never_sent() {
     assert_eq!(adb.services().iter().filter(|service| service.contains("app_process")).count(), 1, "it was slow, not gone");
 }
 
+/// The server taps on by itself, and would do so on the screen the test goes to next.
+#[test]
+fn taps_whose_call_ends_are_told_to_stop_and_the_next_call_waits_for_that() {
+    let (touched, touches) = channel();
+    let (seen, operations) = channel();
+    let adb = device(move |stream, id, operation, _| {
+        seen.send(operation).unwrap();
+        if operation != Operation::Touch as u8 {
+            return answer(stream, id, 0, false, b"now");
+        }
+        touched.send(()).unwrap();
+        // It has nothing to say until the taps are over, which they are once it hears of anything else.
+        let Some((next, operation, _)) = request(stream) else { return };
+        seen.send(operation).unwrap();
+        answer(stream, id, 1, true, b"stopped");
+        answer(stream, next, 0, false, b"late");
+    });
+    let (mut agent, _) = Agent::start(adb.device(), &call(5000)).unwrap();
+    let none = Arguments::default();
+    for cancels in [true, false] {
+        let taps = call(if cancels { 60_000 } else { 300 });
+        let failure = std::thread::scope(|scope| {
+            let request = scope.spawn(|| agent.request(Operation::Touch, &none, &taps).unwrap_err());
+            touches.recv().unwrap();
+            if cancels {
+                taps.token().cancel();
+            }
+            request.join().unwrap()
+        });
+        let code = if cancels { DriverErrorCode::Cancelled } else { DriverErrorCode::Timeout };
+        assert_eq!((failure.code, failure.delivered), (code, true));
+        assert_eq!(agent.request(Operation::Foreground, &none, &call(5000)).unwrap(), b"now");
+        assert_eq!(operations.try_iter().collect::<Vec<_>>(), [Operation::Touch, Operation::Stop, Operation::Foreground].map(|operation| operation as u8));
+    }
+}
+
 #[test]
 fn a_lost_change_counts_as_delivered_and_the_next_call_starts_the_server_again() {
     let adb = device(|stream, id, operation, _| {

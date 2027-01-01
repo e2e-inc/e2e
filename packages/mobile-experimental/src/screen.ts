@@ -22,7 +22,6 @@ export interface ScreenRead {
   readonly complete: boolean;
   readonly layout: string;
   readonly cast: string;
-  readonly stage: Stage | undefined;
   readonly keyboardVisible: boolean;
   readonly keyboardTop: number | undefined;
   readonly gestureTop: number | undefined;
@@ -31,6 +30,7 @@ export interface ScreenRead {
 export interface Screen extends ProjectedSnapshot {
   readonly capture: Capture;
   readonly read: ScreenRead;
+  readonly stage: Stage | undefined;
   readonly keyboard: Rect | undefined;
 }
 
@@ -45,13 +45,13 @@ export function readScreen(capture: Capture, mintId: () => string): Screen {
     ...projection,
     capture,
     keyboard,
+    stage: stageOf(raw),
     read: {
       startedAt,
       durationMs,
       action,
       complete: !raw.truncated,
       ...layoutOf(projection.index),
-      stage: stageOf(raw),
       keyboardVisible: keyboardShownIn(raw) === true,
       keyboardTop: drawn?.y,
       gestureTop: raw.gestureTop,
@@ -196,7 +196,7 @@ function sameStage(before: Stage | undefined, now: Stage | undefined): boolean {
 }
 
 export function movedBetween(before: Screen, now: Screen): readonly string[] | undefined {
-  if (!before.read.complete || !now.read.complete || before.read.cast !== now.read.cast || !sameStage(before.read.stage, now.read.stage)) return undefined;
+  if (!before.read.complete || !now.read.complete || before.read.cast !== now.read.cast || !sameStage(before.stage, now.stage)) return undefined;
   const was = footprintsOf(before.index);
   const moved: string[] = [];
   for (const [key, box] of footprintsOf(now.index)) {
@@ -451,8 +451,35 @@ function alike(entry: NodeBinding, index: readonly ProjectedNode[]): readonly Pr
   return now.length === 1 ? now : same;
 }
 
-function named({ app, node }: Pick<ProjectedNode, 'app' | 'node'>, index: readonly ProjectedNode[]): ProjectedNode[] {
-  return index.filter((candidate) => candidate.app === app && candidate.node.role === node.role && candidate.node.testId === node.testId);
+function namedPart(value: string | undefined): string {
+  return value === undefined ? '-' : `+${value.length}:${value}`;
+}
+
+function namedKey({ app, node: { role, testId } }: Pick<ProjectedNode, 'app' | 'node'>): string {
+  return `${namedPart(app)}${namedPart(role)}${namedPart(testId)}`;
+}
+
+const namedByIndex = new WeakMap<readonly ProjectedNode[], ReadonlyMap<string, readonly ProjectedNode[]>>();
+
+function named(entry: Pick<ProjectedNode, 'app' | 'node'>, index: readonly ProjectedNode[]): readonly ProjectedNode[] {
+  if (entry.node.testId === undefined) {
+    return index.filter((candidate) => candidate.app === entry.app && candidate.node.role === entry.node.role && candidate.node.testId === undefined);
+  }
+  let groups = namedByIndex.get(index);
+  if (groups === undefined) {
+    const map = new Map<string, ProjectedNode[]>();
+    for (let at = 0; at < index.length; at += 1) {
+      const candidate = index[at]!;
+      if (candidate.node.testId === undefined) continue;
+      const key = namedKey(candidate);
+      const group = map.get(key);
+      if (group === undefined) map.set(key, [candidate]);
+      else group.push(candidate);
+    }
+    groups = map;
+    namedByIndex.set(index, groups);
+  }
+  return groups.get(namedKey(entry)) ?? [];
 }
 
 export function standsAlone(entry: NodeBinding, before: readonly ProjectedNode[]): boolean {

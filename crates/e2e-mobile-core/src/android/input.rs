@@ -1,7 +1,7 @@
 //! Touches, keys, and text.
 
 use super::protocol::{Arguments, Bounds, KeyGoal, Node, Operation, Reader, Refusal, Tree, bits};
-use super::tree::{Geometry, alert_button, app_of, clear_of_app, is_covered_at, notifications, shown_beside, shown_nodes};
+use super::tree::{Geometry, alert_button, app_of, clear_of_app, is_covered_at, notifications, prompt_around, shown_beside, shown_nodes};
 use super::{AndroidSession, SETTLE_SLICE, confirm};
 use crate::call::Call;
 use crate::settle::{BOUNDS_GAP, BoundsTracker, GoingOn, Placement, Reach, Seen, covered, in_place, wait_until_in_place};
@@ -78,6 +78,10 @@ const GONE: Duration = Duration::from_secs(1);
 
 /// Within the time Android takes two taps for a double tap, and past the 40 ms under which it ignores the second.
 pub(super) const DOUBLE_TAP_MS: u32 = 80;
+
+/// What the press and the lift of one of several taps take on top of that, each of which waits for the app to handle it. A Pixel 10a takes
+/// 6 to 8 ms, and an app that is busy takes longer.
+const TAP_TAKES_MS: u32 = 20;
 
 /// A swipe of just this length is a step through a list, not a fling, unless its caller chose the length.
 const STEP_MS: u32 = 800;
@@ -362,27 +366,32 @@ pub(super) trait Screen {
         Ok(Sighting { seen, quiet, view, beside, tree, listed })
     }
 
-    /// Waits for an alert, and answers where the button is that `action` means.
+    /// Waits for an alert, and answers where the button is that `action` means. The next alert can take the place of this one
+    /// with the same buttons, and nobody asked for an answer to that.
     fn aim_at_alert(&mut self, action: AlertAction, call: &Call) -> Outcome<Point> {
-        let button = call.until(ALERT_APPEARS, POLL, || {
-            let nodes = shown_nodes(&self.read_tree(call)?, &self.geometry());
-            Ok(alert_button(&nodes, action).map(|button| NodeTarget {
-                role: button.role.clone(),
-                identifier: button.identifier.clone(),
-                label: button.label.clone(),
-                rect: button.rect,
-                parent: None,
-                secure: false,
-                bundle_id: None,
-                content: None,
-                by_identifier: false,
-            }))
+        let found = call.until(ALERT_APPEARS, POLL, || {
+            let tree = self.read_tree(call)?;
+            let nodes = shown_nodes(&tree, &self.geometry());
+            Ok(alert_button(&nodes, action).map(|button| (NodeTarget::of(button), prompt_around(&tree, button.index))))
         })?;
-        let button = button.ok_or_else(|| {
+        let (button, prompt) = found.ok_or_else(|| {
             DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: no alert is up", call.label()))
                 .with_hint("a dialog an app draws itself is not an alert: tap its button")
         })?;
-        Ok(self.aim_at(&button, 1, call)?.0)
+        loop {
+            let at = self.aim_at(&button, 1, call)?.0;
+            let now = self.place_of(&button, call)?;
+            let around = now.listed.and_then(|listed| prompt_around(&now.tree, listed));
+            if around.is_none() || around != prompt {
+                return Err(DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: the alert changed before it was answered", call.label()))
+                    .with_hint("check what the alert on the screen asks, then answer it"));
+            }
+            // The button may have moved or been covered since it was aimed at, and is then aimed at anew.
+            let is_on_it = now.seen.is_some_and(|seen| seen.reach == Reach::Open && seen.rect.contains(self.geometry().units(at)));
+            if is_on_it && !now.is_covered_at(at) {
+                return Ok(at);
+            }
+        }
     }
 }
 
@@ -391,6 +400,14 @@ pub(super) struct Followed {
     view: u32,
     /// How far from the center of its box the tap goes, in pixels.
     off: Point,
+}
+
+/// What `Operation::Focus` takes, for a device and for apksim alike: both ask the same server.
+pub(super) fn focus_arguments(at: Point, followed: Option<Followed>, params: &FillParams, call: &Call) -> Arguments {
+    let app = params.target.as_ref().and_then(|target| target.bundle_id.as_deref()).unwrap_or_default();
+    // The device finds a field on a screen that draws on by its view, at the moment its tap goes out.
+    let (view, off) = followed.map_or((0, Point::default()), |field| (field.view as i32, field.off));
+    Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).int(view).float(off.x).float(off.y).text(app)
 }
 
 /// The notifications on the screen, and when the session first saw each. Android does not say when one came in, and it came
@@ -421,9 +438,16 @@ fn focused_target(target: &NodeTarget, nodes: &[RawNode], app: Option<&str>) -> 
 }
 
 /// The field that has the focus, unless it hides its text.
+#[cfg(unix)]
 pub(super) fn focused_field(tree: &Tree) -> Option<&Node> {
     let mut nodes = tree.windows.iter().flat_map(|window| &window.nodes);
     nodes.find(|node| node.has(bits::FOCUSED) && node.has(bits::EDITABLE) && !node.has(bits::PASSWORD))
+}
+
+/// The field behind a view, unless it hides its text.
+fn plain_field(tree: &Tree, view: u32) -> Option<&Node> {
+    let mut nodes = tree.windows.iter().flat_map(|window| &window.nodes);
+    nodes.find(|node| node.view == view && node.has(bits::EDITABLE) && !node.has(bits::PASSWORD))
 }
 
 /// What the field behind a view shows; a hint is nothing. `None` when it is gone, hides its text now, or leaves it to its children.
@@ -520,7 +544,8 @@ impl Screen for AndroidSession {
 
 impl AndroidSession {
     fn touch(&mut self, at: Point, count: u32, interval_ms: u32, hold_ms: u32, call: &Call) -> Outcome<()> {
-        let arguments = Arguments::default().float(at.x).float(at.y).count(count).count(interval_ms).count(hold_ms);
+        let limit = millis(Duration::MAX, call);
+        let arguments = Arguments::default().float(at.x).float(at.y).count(count).count(interval_ms).count(hold_ms).count(limit);
         self.agent.request(Operation::Touch, &arguments, call).map(drop)
     }
 
@@ -536,6 +561,10 @@ impl AndroidSession {
 
     pub(super) fn tap_times(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
         let at = self.aim_for(params.point, params.target.as_ref(), params.count, call)?;
+        let needs = Duration::from_millis(u64::from(params.count) * u64::from(DOUBLE_TAP_MS + TAP_TAKES_MS));
+        // A call that is over by now has no time for any count.
+        call.check()?;
+        call.require_budget(needs, format!("{} taps can take", params.count))?;
         self.touch(at, params.count, DOUBLE_TAP_MS, 0, call)
     }
 
@@ -591,28 +620,24 @@ impl AndroidSession {
 
     pub(super) fn fill_field(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
         if let Some(target) = &params.target
-            && self.bind_focused(target, params.sensitive, call)?
+            && let Some(view) = self.bind_focused(target, params.sensitive, call)?
         {
-            return self.replace_text(params, call).map_err(DriverFailure::delivered);
+            return self.replace_text(params, view, call).map_err(DriverFailure::delivered);
         }
         let (at, followed) = match &params.target {
             Some(target) => self.aim_at(target, 1, call)?,
             None => (self.aim(params.point, None, call)?, None),
         };
-        let app = params.target.as_ref().and_then(|target| target.bundle_id.as_deref()).unwrap_or_default();
-        // The device finds a field on a screen that draws on by its view, at the moment its tap goes out.
-        let (view, off) = followed.map_or((0, Point::default()), |field| (field.view as i32, field.off));
-        let arguments =
-            Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).int(view).float(off.x).float(off.y).text(app);
-        self.agent.request(Operation::Focus, &arguments, call)?;
+        let answer = self.agent.request(Operation::Focus, &focus_arguments(at, followed, params, call), call)?;
+        let focused = Reader::new(&answer).int().map(|view| view as u32);
         // The tap that gave the field its focus may already have gone out.
-        self.replace_text(params, call).map_err(DriverFailure::delivered)
+        focused.and_then(|view| self.replace_text(params, view, call)).map_err(DriverFailure::delivered)
     }
 
-    /// Whether the target has the focus already. It then takes the text without a tap, which something over it, such as the
-    /// keyboard, may be in the way of. What the app itself has over it has to go first, as for a tap: one that a tap reaches
-    /// beside what lies over its center is clear here too. Of several that look the same, none is known to be the target.
-    fn bind_focused(&mut self, target: &NodeTarget, sensitive: bool, call: &Call) -> Outcome<bool> {
+    /// The view of the target, if it has the focus already. It then takes the text without a tap, which something over it, such
+    /// as the keyboard, may be in the way of. What the app itself has over it has to go first, as for a tap: one that a tap
+    /// reaches beside what lies over its center is clear here too. Of several that look the same, none is known to be the target.
+    fn bind_focused(&mut self, target: &NodeTarget, sensitive: bool, call: &Call) -> Outcome<Option<u32>> {
         let mut is_covered = false;
         let found = call.until(Duration::MAX, POLL, || {
             let tree = self.read_tree(call)?;
@@ -622,23 +647,25 @@ impl AndroidSession {
             Ok(clear.map(|at| Some((view, at))))
         });
         let found = found.map_err(|failure| if is_covered && failure.code == DriverErrorCode::Timeout { covered(call) } else { failure })?;
-        let Some((view, at)) = found.flatten() else { return Ok(false) };
+        let Some((view, at)) = found.flatten() else { return Ok(None) };
         let arguments = Arguments::default().int(view as i32).float(at.x).float(at.y).flag(sensitive);
         match self.agent.attempt(Operation::Bind, &arguments, call)? {
-            Ok(_) => Ok(true),
-            Err((Refusal::NoField, _)) => Ok(false),
+            Ok(_) => Ok(Some(view)),
+            Err((Refusal::NoField, _)) => Ok(None),
             Err((_, failure)) => Err(failure),
         }
     }
 
-    fn replace_text(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
+    /// `view` is the field that the device gave the focus, or found it in. An app can move the focus on by itself: the device
+    /// sets no other field, and no other tells whether the text is in.
+    fn replace_text(&mut self, params: &FillParams, view: u32, call: &Call) -> Outcome<()> {
         let whole = if params.key_delay_ms.is_none() { params.text.as_str() } else { "" };
         // A secret is bound to its field by the device, and what it shows is never read.
         let before = if params.sensitive || params.key_delay_ms.is_some() { None } else { self.read_tree(call).ok() };
-        let before = before.as_ref().and_then(focused_field).map(|field| (field.view, field.text.as_deref().filter(|_| !field.has(bits::HINT_SHOWING))));
+        let before = before.as_ref().and_then(|tree| plain_field(tree, view)).map(|field| field.text.as_deref().filter(|_| !field.has(bits::HINT_SHOWING)));
         match self.agent.attempt(Operation::SetText, &Arguments::default().flag(params.sensitive).text(whole), call)? {
             Ok(_) if params.key_delay_ms.is_none() => {
-                return before.map_or(Ok(()), |(view, old)| self.confirm_text(view, old.unwrap_or_default(), &params.text, call));
+                return before.map_or(Ok(()), |old| self.confirm_text(view, old.unwrap_or_default(), &params.text, call));
             }
             Ok(_) => {}
             // Some fields take only what a keyboard sends. The keys that empty one go to whatever has the focus, so a secret stops.

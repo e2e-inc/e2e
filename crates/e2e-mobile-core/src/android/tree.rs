@@ -46,8 +46,8 @@ impl Geometry {
     /// Pixels per unit.
     pub fn scale(&self) -> f64 {
         match self.unit {
-            AndroidCoordinates::Dp => f64::from(self.display.density_dpi) / BASELINE_DPI,
-            AndroidCoordinates::Px => 1.0,
+            AndroidCoordinates::Dp if self.display.density_dpi > 0 => f64::from(self.display.density_dpi) / BASELINE_DPI,
+            AndroidCoordinates::Dp | AndroidCoordinates::Px => 1.0,
         }
     }
 
@@ -64,9 +64,14 @@ impl Geometry {
 
     /// Android clips the box of a view to its parents, and one that is scrolled out of them ends before it starts.
     fn rect(&self, bounds: Bounds) -> Rect {
-        let units = |pixels: i32| f64::from(pixels) / self.scale();
-        let size = |start: i32, end: i32| units((end - start).max(0));
-        Rect { x: units(bounds.left), y: units(bounds.top), width: size(bounds.left, bounds.right), height: size(bounds.top, bounds.bottom) }
+        let units = |pixels: f64| pixels / self.scale();
+        let size = |start: i32, end: i32| units((i64::from(end) - i64::from(start)).max(0) as f64);
+        Rect {
+            x: units(f64::from(bounds.left)),
+            y: units(f64::from(bounds.top)),
+            width: size(bounds.left, bounds.right),
+            height: size(bounds.top, bounds.bottom),
+        }
     }
 
     pub fn pixels(&self, point: Point) -> Point {
@@ -572,8 +577,13 @@ fn contains(bounds: &Bounds, (x, y): (i32, i32)) -> bool {
     (bounds.left..bounds.right).contains(&x) && (bounds.top..bounds.bottom).contains(&y)
 }
 
+fn overlaps(a: &Bounds, b: &Bounds) -> bool {
+    a.left.max(b.left) < a.right.min(b.right) && a.top.max(b.top) < a.bottom.min(b.bottom)
+}
+
 fn center(Bounds { left, top, right, bottom }: &Bounds) -> (i32, i32) {
-    (left + (right - left) / 2, top + (bottom - top) / 2)
+    let mid = |start: i32, end: i32| (i64::from(start) + (i64::from(end) - i64::from(start)) / 2) as i32;
+    (mid(*left, *right), mid(*top, *bottom))
 }
 
 /// Whether a view acts on a tap or holds text of its own.
@@ -592,6 +602,8 @@ const CLEAR_PART: i32 = 24;
 
 /// The largest part of `bounds` beside everything `taken`, found by cutting off what is in its middle.
 fn clear_part(mut bounds: Bounds, taken: &[&Bounds]) -> Option<Bounds> {
+    let span = |start: i32, end: i32| i64::from(end) - i64::from(start);
+    let is_large = |part: &Bounds| span(part.left, part.right) >= i64::from(CLEAR_PART) && span(part.top, part.bottom) >= i64::from(CLEAR_PART);
     while let Some(other) = taken.iter().find(|other| contains(other, center(&bounds))) {
         let parts = [
             Bounds { bottom: other.top, ..bounds },
@@ -599,8 +611,7 @@ fn clear_part(mut bounds: Bounds, taken: &[&Bounds]) -> Option<Bounds> {
             Bounds { right: other.left, ..bounds },
             Bounds { left: other.right, ..bounds },
         ];
-        let is_large = |part: &Bounds| part.right - part.left >= CLEAR_PART && part.bottom - part.top >= CLEAR_PART;
-        bounds = parts.into_iter().filter(is_large).max_by_key(|part| i64::from(part.right - part.left) * i64::from(part.bottom - part.top))?;
+        bounds = parts.into_iter().filter(is_large).max_by_key(|part| span(part.left, part.right) as u64 * span(part.top, part.bottom) as u64)?;
     }
     Some(bounds)
 }
@@ -609,7 +620,8 @@ fn clear_part(mut bounds: Bounds, taken: &[&Bounds]) -> Option<Bounds> {
 struct Front<'a> {
     nodes: &'a [Node],
     parents: Vec<Option<usize>>,
-    touched: Vec<usize>,
+    /// The views that block touches, each with its box: every node is compared with all of these.
+    touched: Vec<(usize, Bounds)>,
     above: Vec<&'a Window>,
     gestures: Option<Bounds>,
 }
@@ -620,7 +632,7 @@ impl<'a> Front<'a> {
         Self {
             nodes,
             parents: parents(nodes),
-            touched: (0..nodes.len()).filter(|at| blocks_touches(&nodes[*at]) && nodes[*at].has(bits::VISIBLE)).collect(),
+            touched: (0..).zip(nodes).filter(|(_, node)| blocks_touches(node) && node.has(bits::VISIBLE)).map(|(at, node)| (at, node.bounds)).collect(),
             above: tree.windows.iter().filter(|other| other.layer > window.layer && counts(other)).collect(),
             gestures: None,
         }
@@ -637,7 +649,7 @@ impl<'a> Front<'a> {
         let node = &self.nodes[at];
         let middle = center(&node.bounds);
         let is_shown = node.has(bits::VISIBLE) && node.has(bits::ENABLED) && contains(&node.bounds, middle) && contains(screen, middle);
-        self.clear(at, screen).filter(|_| is_shown)
+        if is_shown { self.clear(at, screen) } else { None }
     }
 
     /// The center of the node at `at`, or the middle of a part of it on the screen, that nothing takes the touches of.
@@ -645,17 +657,19 @@ impl<'a> Front<'a> {
         let Self { nodes, parents, touched, above, gestures } = self;
         let node = &nodes[at];
         let middle = center(&node.bounds);
+        if !self.covers_at(at, middle) {
+            return Some(middle);
+        }
         let under_window = |point: (i32, i32)| above.iter().any(|other| contains(&other.touchable, point));
         if under_window(middle) {
             return None;
         }
-        let views = touched.iter().filter(|other| is_drawn_over(**other, at, nodes, parents)).map(|other| &nodes[*other].bounds);
-        let over: Vec<&Bounds> = views.chain(gestures).collect();
-        if !over.iter().any(|bounds| contains(bounds, middle)) {
-            return Some(middle);
-        }
         let Bounds { left, top, right, bottom } = node.bounds;
         let shown = Bounds { left: left.max(0), top: top.max(0), right: right.min(screen.right), bottom: bottom.min(screen.bottom) };
+        // A part that is off the screen has no area to overlap, and a view can still hold its center.
+        let is_near = |bounds: &Bounds| overlaps(bounds, &shown) || contains(bounds, center(&shown));
+        let views = touched.iter().filter(|(other, bounds)| is_near(bounds) && is_drawn_over(*other, at, nodes, parents));
+        let over: Vec<&Bounds> = views.map(|(_, bounds)| bounds).chain(gestures).collect();
         Some(center(&clear_part(shown, &over)?)).filter(|beside| !under_window(*beside))
     }
 }
@@ -702,7 +716,7 @@ impl Front<'_> {
         let Self { nodes, parents, touched, above, gestures } = self;
         above.iter().any(|other| contains(&other.touchable, point))
             || gestures.is_some_and(|strip| contains(&strip, point))
-            || touched.iter().any(|other| contains(&nodes[*other].bounds, point) && is_drawn_over(*other, at, nodes, parents))
+            || touched.iter().any(|(other, bounds)| contains(bounds, point) && is_drawn_over(*other, at, nodes, parents))
     }
 }
 
@@ -745,6 +759,30 @@ fn interactive<'a>(nodes: impl Iterator<Item = (RawNode, &'a Node)>) -> Vec<RawN
         kept.push(node);
     }
     kept
+}
+
+/// What tells an alert from the next one in its place, whose buttons can be the same.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Prompt {
+    window: i32,
+    package: Option<String>,
+    /// Its title and its message, which a system window uses again for the next question.
+    asks: Vec<String>,
+}
+
+/// The alert around one of its buttons, which a snapshot of the tree lists as `index`.
+pub fn prompt_around(tree: &Tree, index: u32) -> Option<Prompt> {
+    /// The names Android, AppCompat, and the permission prompts give what an alert says.
+    const SAYS: [&str; 4] = ["alertTitle", "message", "permission_message", "detail_message"];
+    let mut at = index as usize;
+    let window = back_to_front(tree).into_iter().find(|window| {
+        let is_in = at < window.nodes.len();
+        at = at.saturating_sub(window.nodes.len());
+        is_in
+    })?;
+    let says = |node: &&Node| node.resource_id.as_deref().and_then(|id| id.split_once(":id/")).is_some_and(|(_, name)| SAYS.contains(&name));
+    let asks = window.nodes.iter().filter(says).filter_map(|node| node.text.clone()).collect();
+    Some(Prompt { window: window.id, package: package(window).map(str::to_owned), asks })
 }
 
 /// The button of the alert that is up, best first: a permission prompt, a crash dialog, or an app's own `AlertDialog`.

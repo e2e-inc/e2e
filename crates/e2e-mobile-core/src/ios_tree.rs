@@ -100,10 +100,16 @@ pub fn reached(shown: Rect, tap: Point, asked: &mut impl Asked) -> Outcome<Optio
         return Ok(Some(tap));
     }
     if first == Found::Own && !is_beside_other {
-        let Some(taken) = asked.scroller_in_front(tap)? else { return Ok(Some(tap)) };
-        let Some(beside) = clear_part(shown, &[taken], CLEAR_PART).map(|part| part.center()) else { return Ok(None) };
-        let reaches = asked.find(&[beside])? == [Found::Own];
-        return Ok(reaches.then_some(beside));
+        let Some(frame) = asked.scroller_in_front(tap)?.filter(|frame| frame.contains(tap)) else { return Ok(Some(tap)) };
+        let mut taken = vec![frame];
+        while let Some(beside) = clear_part(shown, &taken, CLEAR_PART).map(|part| part.center()) {
+            if let Some(frame) = asked.scroller_in_front(beside)?.filter(|frame| frame.contains(beside)) {
+                taken.push(frame);
+                continue;
+            }
+            return Ok((asked.find(&[beside])? == [Found::Own]).then_some(beside));
+        }
+        return Ok(None);
     }
     let part = |step: usize, length: f64| (step as f64 + 0.5) / TRIED_ACROSS as f64 * length;
     let across = |step: usize| Point { x: shown.x + part(step % TRIED_ACROSS, shown.width), y: shown.y + part(step / TRIED_ACROSS, shown.height) };
@@ -342,6 +348,37 @@ pub fn cancel_button(labels: &[&str]) -> Option<usize> {
 pub const NO_WAY_OUT: &str = "the sheet shows no button that cancels it and has no room beside it for a tap, so only one of its actions would close it";
 pub const NO_WAY_OUT_HINT: &str = "tap the button that closes the sheet, found by its label";
 
+/// The accessibility identifier SpringBoard gives a notification banner.
+pub const BANNER: &str = "NotificationShortLookView";
+/// The accessibility identifier UIKit gives the dimmed region around a presented popover.
+pub const AROUND_POPOVER: &str = "PopoverDismissRegion";
+
+/// The positions and shifted depths of the non-repeated nodes in a notification banner on the home screen.
+/// SpringBoard lists a banner, and the platter in it, more than once.
+pub fn banner_nodes<'a, T: Nested, K: PartialEq>(
+    home: &'a [T],
+    is_banner: impl Fn(&T) -> bool,
+    has_identifier: impl Fn(&T) -> bool,
+    key: impl Fn(&'a T, u32) -> K,
+) -> Option<Vec<(usize, u32)>> {
+    let at = home.iter().rposition(is_banner)?;
+    let (end, shift) = (subtree_ends(home)[at], home[at].depth().saturating_sub(1));
+    let mut kept: Vec<(usize, u32, K)> = Vec::new();
+    let mut repeated: Option<u32> = None;
+    for (offset, item) in home[at..end].iter().enumerate() {
+        let depth = item.depth() - shift;
+        if repeated.is_some_and(|holder| depth > holder) {
+            continue;
+        }
+        let item_key = key(item, depth);
+        repeated = (has_identifier(item) && kept.iter().any(|(_, _, seen)| *seen == item_key)).then_some(depth);
+        if repeated.is_none() {
+            kept.push((at + offset, depth, item_key));
+        }
+    }
+    Some(kept.into_iter().map(|(index, depth, _)| (index, depth)).collect())
+}
+
 /// The largest part of `rect` that is beside everything `taken`, found by cutting off what is in its middle. A part that
 /// is less than `least` wide or high is no place for a tap.
 pub fn clear_part(mut rect: Rect, taken: &[Rect], least: f64) -> Option<Rect> {
@@ -428,6 +465,32 @@ mod tests {
         assert_eq!(aim([Other, Unread, Unread, Unread, Unread], &|point| right(point, Unread)), beside, "the element was found at some points");
         assert_eq!(aim([Other; 5], &|point| if point.x > 80.0 { Around } else { Unread }), None, "what it is in may not be all there is to find");
         assert_eq!(aim([Other; 5], &|point| if point.x > 80.0 { Around } else { Other }), beside, "every point has an answer");
+    }
+
+    #[test]
+    fn fast_path_avoids_multiple_overlapping_scrollers_in_front() {
+        struct Scrollers<'a> {
+            frames: &'a [Rect],
+        }
+        impl Asked for Scrollers<'_> {
+            fn find(&mut self, points: &[Point]) -> Outcome<Vec<Found>> {
+                Ok(vec![Found::Own; points.len()])
+            }
+            fn scroller_in_front(&mut self, tap: Point) -> Outcome<Option<Rect>> {
+                Ok(self.frames.iter().copied().find(|frame| frame.contains(tap)))
+            }
+        }
+        let shown = Rect { x: 0.0, y: 0.0, width: 100.0, height: 100.0 };
+        let tap = shown.center();
+        let left = Rect { x: 0.0, y: 0.0, width: 60.0, height: 100.0 };
+        let top_right = Rect { x: 60.0, y: 0.0, width: 40.0, height: 60.0 };
+        let all_right = Rect { x: 60.0, y: 0.0, width: 40.0, height: 100.0 };
+
+        let open = reached(shown, tap, &mut Scrollers { frames: &[left, top_right] }).unwrap();
+        let point = open.expect("bottom-right quadrant is uncovered");
+        assert!(shown.contains(point) && !left.contains(point) && !top_right.contains(point), "{point:?}");
+
+        assert_eq!(reached(shown, tap, &mut Scrollers { frames: &[left, all_right] }).unwrap(), None, "second scroller covers the remaining part");
     }
 
     /// Frames of a `UIDatePicker` in a row of UIKit, which its stack view stretches to fill what its label leaves.

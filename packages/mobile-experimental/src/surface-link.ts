@@ -29,7 +29,7 @@ export class DriverLink {
 
   get seesFrames(): boolean {
     const kind = this.driver?.session.device.kind;
-    return kind === 'simulator' || kind === 'emulator';
+    return kind === 'simulator' || kind === 'emulator' || kind === 'device';
   }
 
   async command<T>(label: string, run: Run<T>, operation: Operation): Promise<T> {

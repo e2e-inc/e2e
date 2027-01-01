@@ -45,6 +45,11 @@ const MOVED_KEYS: usize = 2;
 /// What a tap on a key takes on a physical iPhone. testmanagerd answers an event some 230 ms after its lift and takes no
 /// other until then, which leaves the time to read the keys again after one that changed them.
 const KEY_TAP: Duration = Duration::from_millis(280);
+/// How far apart the keys of a stream are at least, which testmanagerd plays as one event. An app that puts a form of its
+/// own in the field after each key has that long to do it.
+const STREAMED_KEY: Duration = Duration::from_millis(80);
+/// The longest that a stream of keys plays. The runner cannot stop one, so this is how late a cancel ends it.
+const STREAM: Duration = Duration::from_secs(1);
 /// What a look at the screen is counted as on a physical iPhone. A secret has one before each of its keys. On a screen
 /// of two fields such a key took 0.29 s with its look, so this leaves room for a look at a fuller screen.
 const LOOK: Duration = Duration::from_millis(150);
@@ -86,6 +91,8 @@ const COME_IN: SettleParams = SettleParams { quiet_ms: 200, timeout_ms: 1000 };
 const ALERT: Duration = Duration::from_secs(2);
 /// How long a small change on the screen, such as a keyboard that leaves, may take.
 const CHANGE: Duration = Duration::from_millis(1500);
+/// How long the app in front may take to face another way once the phone was turned.
+const TURNS: Duration = Duration::from_secs(1);
 /// How far a touch that is to press nothing moves: too far for a tap, and too little to scroll.
 const NUDGE: f64 = 12.0;
 /// How long the keyboard of a field that has only just got the focus may take to show its keys.
@@ -175,6 +182,10 @@ pub struct Session {
     no_banner: Option<Instant>,
     /// Until when a list that this session set going may coast.
     coasts_until: Option<Instant>,
+    /// The runner can tap several keys as one event, as far as is known.
+    streams: bool,
+    /// The screen as it was last read since the keys for a text were chosen on it, until the next action.
+    chosen: Option<RawSnapshot>,
 }
 
 /// The keys that a text goes in by. iOS corrects what the keys of the screen type, as it does for a person, and leaves what
@@ -245,6 +256,8 @@ impl Session {
             behind: None,
             no_banner: None,
             coasts_until: None,
+            streams: true,
+            chosen: None,
         }
     }
 
@@ -289,6 +302,7 @@ impl Session {
 
     fn act(&mut self, request: Value, call: &Call) -> Outcome<Reply> {
         self.holds_text = None;
+        self.chosen = None;
         self.acted = Some(Instant::now());
         self.client.send(Effect::Act, request, call)
     }
@@ -374,9 +388,18 @@ impl Session {
         Ok((self.note(capture.into_snapshot(took)), opened))
     }
 
-    /// The screen as the user sees it. While a system alert is up, SpringBoard is the app in front, and its tree holds the
-    /// home screen instead of the app that the alert covers.
+    /// The screen as the user sees it. The first key of a text goes by the newest one, since the focus may have moved on, and
+    /// by none where the keyboard did.
     fn look(&mut self, call: &Call) -> Outcome<RawSnapshot> {
+        let chosen = self.chosen.take();
+        let screen = self.read_screen(call)?;
+        self.chosen = chosen.filter(|chosen| chosen.keyboard == screen.keyboard).map(|_| screen.clone());
+        Ok(screen)
+    }
+
+    /// While a system alert is up, SpringBoard is the app in front, and its tree holds the home screen instead of the app
+    /// that the alert covers.
+    fn read_screen(&mut self, call: &Call) -> Outcome<RawSnapshot> {
         let started = Instant::now();
         // An app that left the front is read once. iOS stops it a moment later, and a read that is out then gets no answer.
         let asks = self.behind.is_none();
@@ -611,14 +634,25 @@ impl Session {
         let tracker_of = |viewport| coasts_until.map_or_else(|| BoundsTracker::new(viewport), |end| BoundsTracker::after_fling(viewport, end));
         let mut tracker = tracker_of(screen.viewport).for_touches(touches);
         loop {
+            let (viewport, mut turned) = (screen.viewport, false);
             let hold = wait_until_in_place(tracker, call, || {
                 if !std::mem::take(&mut read) {
                     screen = self.sight(system, call)?;
                 }
+                turned = screen.viewport != viewport;
+                if turned {
+                    return Err(DriverFailure::engine("the device turned"));
+                }
                 // A touch goes to the part of it that shows, which is what has to stay on it while it moves.
                 let seen = |at: usize| Seen { at: Some(tree::tap_point(&screen.nodes, at, screen.viewport)), ..Seen::of(target, &screen.nodes, at) };
                 Ok(listed(target, &screen).map(seen))
-            })?;
+            });
+            if turned {
+                // What was seen of it on the screen as it was says nothing of where it is now, so that read is the first one.
+                (read, tracker) = (true, tracker_of(screen.viewport).for_touches(touches));
+                continue;
+            }
+            let hold = hold?;
             let at = listed(target, &screen).expect("the wait ends on a read that lists the element");
             // One that is met on its way is touched ahead of where it was read, and the read tells only of the point as read
             // that nothing is over it. Where something is, it is read again.
@@ -720,6 +754,7 @@ impl Session {
             let before = in_focus(&screen).map_or("", |at| shown_text(&screen.nodes[at]));
             self.typing.by_runner = !keys::suit(&screen, text, before, if sensitive { fit } else { fit.min(SCREEN_TAPS) });
         }
+        self.chosen = (!sensitive && !self.typing.by_runner).then(|| screen.clone());
         Ok(screen)
     }
 
@@ -772,12 +807,7 @@ impl Session {
             }
         }
         let Some((frame, Some(_))) = self.keys.filter(|(_, since)| since.is_some_and(|since| since.elapsed() < RISES)) else { return Ok(screen) };
-        // The picture only says when, so one that cannot be read is no reason not to type.
-        if let Err(failure) = self.settle(&COME_IN, call)
-            && failure.code != DriverErrorCode::EngineFailure
-        {
-            return Err(failure);
-        }
+        self.come_in(call)?;
         let screen = self.look(call)?;
         if let Some((now, since)) = &mut self.keys
             && *now == frame
@@ -792,8 +822,9 @@ impl Session {
     /// the tap would press it. A key that shows other keys is the same on all of them, so it goes with one from `among`
     /// those that were read, which has to be there too.
     ///
-    /// The key of a secret is `sensitive`: a recording marks no finger on it, since the marks would spell the secret, and a
-    /// runner that can only tap in a way that the log of the test names refuses it.
+    /// The key of a secret is `sensitive`, and so is any key for a field that hides its text: a recording marks no finger on
+    /// it, since the marks would spell the text, and a runner that can only tap in a way that the log of the test names
+    /// refuses it.
     fn touch_key(&mut self, key: &Keycap, among: Option<&Keycap>, sensitive: bool, call: &Call) -> Outcome<bool> {
         let named = |key: &Keycap| json!({ "x": key.at.x, "y": key.at.y, "label": key.label, "identifier": key.identifier });
         let mut request = named(key);
@@ -805,6 +836,28 @@ impl Session {
         self.act(request, call)?.read()
     }
 
+    /// Taps several keys of the keyboard as one event, `every` so often, and answers whether it did: not where the first is
+    /// not at its point any more. `None` when the runner cannot, which sent nothing. Any other failure may have come after
+    /// some of the keys, so nothing taps them again.
+    fn touch_keys(&mut self, run: &[Keycap], every: Duration, call: &Call) -> Outcome<Option<bool>> {
+        // The runner taps on after the call is over, under whatever the test does next.
+        let needs = every * u32::try_from(run.len()).unwrap_or(u32::MAX) + KEY_TAP;
+        let left = call.require_budget(needs, format!("{} keys take", run.len()))?;
+        let first = &run[0];
+        let points: Vec<f64> = run.iter().flat_map(|key| [key.at.x, key.at.y]).collect();
+        let request = json!({
+            "op": "tap_keys", "x": first.at.x, "y": first.at.y, "label": first.label, "identifier": first.identifier,
+            "points": points, "everyMs": every.as_millis() as u64, "leftMs": left.as_millis() as u64, "sensitive": false,
+        });
+        match self.act(request, call) {
+            Err(failure) if failure.code == DriverErrorCode::UnsupportedCapability && !failure.delivered => {
+                self.streams = false;
+                Ok(None)
+            }
+            reply => after_input(reply?.read()).map(Some),
+        }
+    }
+
     /// Types with the keys of the keyboard on the screen, as a finger does, for as long as it has a key for the next
     /// character, and answers whether it tapped one. The runner types the rest, and whatever comes after it.
     ///
@@ -812,6 +865,9 @@ impl Session {
     /// brings it back a moment later, which an app sees as its keyboard closing.
     ///
     /// A keyboard that left while nothing has the focus any more ends the text: the app closed it, and no key reaches it.
+    ///
+    /// Keys that stay as they are go out together, 80 ms apart where a tap on its own takes 280 (`touch_keys`). Nothing looks
+    /// between two of those, so an app that closes its keyboard at one gets the rest as taps, and the look after them fails the text.
     ///
     /// A secret is for its `field` alone. Each key is a request of its own, which leaves an app the time to hand the focus
     /// on between two of them, and the keyboard of the next field has the same keys in the same places. So every key of
@@ -824,6 +880,11 @@ impl Session {
         let (mut rest, mut seen, mut planes, mut up, mut held) = (text, None, 0, false, true);
         let (mut tapped, mut moved) = (progress.tapped, 0);
         let mut last: Option<Instant> = None;
+        let every = gap.max(STREAMED_KEY);
+        let most = (STREAM.as_millis() / every.as_millis()) as usize;
+        if !sensitive {
+            seen = self.chosen.take();
+        }
         while let Some(wanted) = rest.chars().next() {
             let screen = match seen.take() {
                 Some(screen) => screen,
@@ -835,6 +896,7 @@ impl Session {
                 let closed = tapped && !up && !held;
                 return after(sent, Err(if closed { keyboard_left(call, true, 0, 0) } else { lost_focus(call) }));
             }
+            let hides = sensitive || hides_text(&screen, field);
             let press = keys::press(&screen, wanted);
             let (key, among) = match &press {
                 Press::Key(key) => (key, None),
@@ -845,9 +907,25 @@ impl Session {
             if let (Press::Key(_), Some(last)) = (&press, last) {
                 after_input(call.wait(gap.saturating_sub(last.elapsed())))?;
             }
-            let touched = match after(sent, self.touch_key(key, among, sensitive, call)) {
-                // The runner has no tap for a secret that leaves no trace, and its keys do: they type the rest.
-                Err(failure) if sensitive && failure.code == DriverErrorCode::UnsupportedCapability => break,
+            let run = if self.streams && !hides && takes_stream(&screen, text, field.is_some()) { keys::run(&screen, rest, most) } else { Vec::new() };
+            let streamed = if run.len() > 1 { after(sent, self.touch_keys(&run, every, call))? } else { None };
+            if streamed == Some(true) {
+                self.settled = self.acted;
+                (sent, tapped, moved, planes, last) = (true, true, 0, 0, Some(Instant::now()));
+                let (typed, next) = rest.split_at(rest.chars().take(run.len()).map(char::len_utf8).sum());
+                let now = after_input(self.look(call))?;
+                (up, held) = (matches!(now.keyboard, KeyboardInfo::Visible { .. }), in_focus(&now).is_some());
+                if !up && let Some(took) = cut_short(&screen, &now, typed) {
+                    let keys = progress.keys + text[..text.len() - rest.len()].chars().count() + took;
+                    return Err(keyboard_left_midway(call, keys.saturating_sub(progress.erase), progress.of, run.len() - took));
+                }
+                rest = next;
+                seen = up.then_some(now);
+                continue;
+            }
+            let touched = match streamed.map_or_else(|| after(sent, self.touch_key(key, among, hides, call)), Ok) {
+                // The runner has no tap that leaves no trace, and its keys do: they type the rest.
+                Err(failure) if hides && failure.code == DriverErrorCode::UnsupportedCapability => break,
                 touched => touched?,
             };
             if !touched {
@@ -864,7 +942,9 @@ impl Session {
             if matches!(press, Press::Key(_)) {
                 (planes, last) = (0, Some(Instant::now()));
                 rest = &rest[wanted.len_utf8()..];
-                seen = (keys::keeps_keys(wanted) && !sensitive).then_some(screen);
+                // The next key may be for a password field that got the focus at this one.
+                let by_another = screen.nodes.iter().any(|node| node.secure && !node.focused);
+                seen = (keys::keeps_keys(wanted) && !sensitive && !by_another).then_some(screen);
             } else {
                 planes += 1;
                 let before = labels(&screen);
@@ -1554,6 +1634,71 @@ fn has_next_in_row(screen: &RawSnapshot, at: usize) -> bool {
     tree::takes_text(&screen.nodes[at].role) && first.width < first.height * 2.0 && screen.nodes.iter().any(beside)
 }
 
+/// Whether the keys of a text can go out with no look between them. Not where an app may hand the focus on at one of them,
+/// which the next key would come too early for: in a row of boxes, and with digits that are not for one field (`own`)
+/// while another is there, as the parts of a date or a card have.
+fn takes_stream(screen: &RawSnapshot, text: &str, own: bool) -> bool {
+    let Some(at) = in_focus(screen) else { return false };
+    let others = || screen.nodes.iter().enumerate().any(|(other, node)| other != at && !node.on_keyboard && tree::takes_text(&node.role));
+    !has_next_in_row(screen, at) && (own || has_words(text) || !others())
+}
+
+/// Whether the keys go into a field that hides its text: the one with the focus, whatever inside of it has that too, or
+/// the one that they are meant for. No finger is marked on them, and nothing could tell afterwards what arrived.
+fn hides_text(screen: &RawSnapshot, field: Option<&Filled>) -> bool {
+    screen.nodes.iter().any(|node| node.focused && node.secure) || field.and_then(|field| field.find(screen)).is_some_and(|field| field.secure)
+}
+
+/// How many of the keys of `typed` arrived in the field that had the focus `before`, where it does not show that all did.
+/// One that shows nothing was sent off or cleared by the app, and one that is gone says nothing either.
+fn cut_short(before: &RawSnapshot, now: &RawSnapshot, typed: &str) -> Option<usize> {
+    let at = in_focus(before)?;
+    let field = Naming::of(before, at);
+    let found = (0..now.nodes.len()).find(|at| Naming::of(now, *at) == field)?;
+    let (had, has) = (shown_text(&before.nodes[at]), shown_text(&now.nodes[found]));
+    if has.is_empty() {
+        return None;
+    }
+    let length = |text: &str| text.chars().count();
+    let took = if typed.starts_with('\u{8}') { length(had).saturating_sub(length(has)) } else { arrived(had, has, typed) };
+    (took < length(typed)).then_some(took)
+}
+
+/// How many of the keys of `typed` arrived in a field that showed `had` and now shows `has`: up to the last one that is in
+/// what it gained. What an app adds to give a text its form is no key, as in `12/34` for `1234`.
+fn arrived(had: &str, has: &str, typed: &str) -> usize {
+    let small = |char: char| char.to_lowercase().next().unwrap_or(char);
+    let keys: Vec<char> = typed.chars().map(small).collect();
+    let kept = |text: &str| text.chars().map(small).filter(|char| char.is_alphanumeric() || keys.contains(char)).collect::<Vec<_>>();
+    let (old, new) = (kept(had), kept(has));
+    // A field that draws dots for its text has one for each key.
+    if new.is_empty() {
+        return has.chars().count().saturating_sub(had.chars().count());
+    }
+    // The text took the place of a selection, which may have been like it.
+    if new == keys {
+        return keys.len();
+    }
+    let before = old.iter().zip(&new).take_while(|(old, new)| old == new).count();
+    let after = old[before..].iter().rev().zip(new[before..].iter().rev()).take_while(|(old, new)| old == new).count();
+    let edit_end = new.len() - after;
+    // A selection replacement can share prefix or suffix characters with the replaced slice (e.g. `abcd` -> `axcd` for `xc`).
+    if before + after < old.len() && !keys.is_empty() && new.len() >= keys.len() {
+        let start = before.saturating_sub(keys.len() - 1);
+        let stop = (edit_end + keys.len() - 1).min(new.len());
+        if new[start..stop].windows(keys.len()).any(|slice| slice == keys.as_slice()) {
+            return keys.len();
+        }
+    }
+    let (mut gained, mut last) = (&new[before..edit_end], 0);
+    for (at, key) in keys.iter().enumerate() {
+        if let Some(found) = gained.iter().position(|char| char == key) {
+            (gained, last) = (&gained[found + 1..], at + 1);
+        }
+    }
+    last
+}
+
 /// What has the focus, other than a key of the keyboard.
 fn in_focus(screen: &RawSnapshot) -> Option<usize> {
     screen.nodes.iter().rposition(|node| node.focused && !node.on_keyboard)
@@ -1689,6 +1834,14 @@ fn keyboard_left(call: &Call, sensitive: bool, typed: usize, of: usize) -> Drive
         (format!("after {typed} of {of} characters, and the rest was not typed"), "check what the app does once it has that much, such as submit the form")
     };
     DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the app closed the keyboard {when}", call.label())).with_hint(hint).delivered()
+}
+
+/// The same for an app that closed it under keys that were already on their way.
+fn keyboard_left_midway(call: &Call, typed: usize, of: usize, strays: usize) -> DriverFailure {
+    let why = format!("{}: the app closed the keyboard after {typed} of {of} characters, and the next {strays} taps may have reached the app", call.label());
+    DriverFailure::new(DriverErrorCode::ElementNotActionable, why)
+        .with_hint("type only as much as the field takes before the app closes the keyboard")
+        .delivered()
 }
 
 fn lost_focus(call: &Call) -> DriverFailure {
@@ -2018,12 +2171,7 @@ impl MobileSession for Session {
             None => params.point,
         };
         // The runner taps on after the call is over, under whatever the test does next, and answers nothing until it is done.
-        let (needs, left) = (TAP_EVERY * count, call.remaining());
-        if needs > left {
-            let short =
-                format!("{}: {count} taps can take {} ms on this device, and {} ms of the timeout are left", call.label(), needs.as_millis(), left.as_millis());
-            return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, short).with_hint("raise the timeout"));
-        }
+        call.require_budget(TAP_EVERY * count, format!("{count} taps can take"))?;
         self.act(json!({ "op": "multi_tap", "x": point.x, "y": point.y, "count": count }), call).map(drop)
     }
 
@@ -2087,6 +2235,7 @@ impl MobileSession for Session {
             _ => return self.act(json!({ "op": "press_key", "key": params.key }), call).map(drop),
         };
         self.need_focus(call)?;
+        self.chosen = None;
         self.send_keys(key, TYPING_RATE, false, None, Progress::default(), call).map(drop)
     }
 
@@ -2157,17 +2306,7 @@ impl MobileSession for Session {
             let Some(chosen) = named.or_else(|| alert_button_by_place(&frames, action)) else {
                 return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the alert has no button", call.label())));
             };
-            let target = NodeTarget {
-                role: buttons[chosen].role.clone(),
-                identifier: buttons[chosen].identifier.clone(),
-                label: buttons[chosen].label.clone(),
-                rect: buttons[chosen].rect,
-                parent: None,
-                secure: false,
-                bundle_id: None,
-                content: None,
-                by_identifier: false,
-            };
+            let target = NodeTarget::of(buttons[chosen]);
             // An alert grows as it appears, and a tap on its first frame misses the button.
             (Some(self.place(&target, call)?), format!("a tap on \"{}\"", labels[chosen]))
         };
@@ -2222,7 +2361,14 @@ impl MobileSession for Session {
             Orientation::LandscapeLeft => 3,
             Orientation::LandscapeRight => 4,
         };
-        self.act(json!({ "op": "set_orientation", "orientation": raw }), call).map(drop)
+        let turns = self.look(call)?.orientation != orientation;
+        self.act(json!({ "op": "set_orientation", "orientation": raw }), call)?;
+        if !turns {
+            return Ok(());
+        }
+        // XCTest can answer before iOS has begun to turn. An app that allows only some orientations stays as it is.
+        let turned = self.watch(TURNS, call, |screen| (screen.orientation == orientation).then_some(()));
+        if after_input(turned)?.is_some() { after_input(self.come_in(call)) } else { Ok(()) }
     }
 
     fn clear_keychain(&mut self, call: &Call) -> Outcome<()> {

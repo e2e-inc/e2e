@@ -645,6 +645,41 @@ fn a_backend_that_cannot_list_hides_no_devices_of_another() {
 }
 
 #[test]
+fn platform_backends_list_devices_concurrently_in_backend_order() {
+    struct SyncBackend {
+        backend: DeviceBackend,
+        id: &'static str,
+        barrier: Arc<std::sync::Barrier>,
+    }
+    impl MobileBackend for SyncBackend {
+        fn list_devices(&self, _call: &Call) -> Outcome<DeviceList> {
+            self.barrier.wait();
+            Ok(vec![device(self.id, self.backend)].into())
+        }
+        fn boot(&self, _device_id: &str, _call: &Call) -> Outcome<DeviceInfo> {
+            unreachable!()
+        }
+        fn doctor(&self, _device_id: Option<&str>, _call: &Call) -> Outcome<Vec<DoctorCheck>> {
+            Ok(Vec::new())
+        }
+        fn open(&self, _config: &DeviceSessionConfig, _claim: &Claim, _call: &Call) -> Outcome<OpenedSession> {
+            unreachable!()
+        }
+    }
+    let rig = rig();
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let backends = Backends {
+        android: Box::new(SyncBackend { backend: DeviceBackend::Android, id: "emulator-5554", barrier: Arc::clone(&barrier) }),
+        apksim: Box::new(SyncBackend { backend: DeviceBackend::Apksim, id: "apksim:demo", barrier }),
+        ..Backends::default()
+    };
+    let manager = SessionManager::new(backends, rig.claims.clone());
+    let ticket = manager.begin("listDevices", None, None, LONG).unwrap();
+    let listed = manager.list_devices(Platform::Android, &ticket).unwrap();
+    assert_eq!(listed.devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["emulator-5554", "apksim:demo"]);
+}
+
+#[test]
 fn only_an_id_that_names_an_instance_reaches_apksim() {
     let rig = rig();
     let open = |device_id: &str| rig.manager.open_session(&DeviceSessionConfig { platform: Platform::Android, ..config(device_id) }, &rig.ticket(None));

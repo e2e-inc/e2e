@@ -224,11 +224,12 @@ struct AndroidSession {
 impl AndroidSession {
     /// The tree without the gaps of a screen that changed under the read: a view that went away while its parent still counted
     /// it, or a window that is on its way in or out. An app whose views always count wrong shows the same gaps again.
-    fn steady_tree(&mut self, call: &Call) -> Outcome<Tree> {
+    /// Only a read `for_screenshot` asks whether a window forbids captures, which costs the device a capture.
+    fn steady_tree(&mut self, for_screenshot: bool, call: &Call) -> Outcome<Tree> {
         let started = Instant::now();
         let mut gaps = Vec::new();
         loop {
-            let tree = self.agent.tree(true, call)?;
+            let tree = self.agent.tree(for_screenshot, call)?;
             self.drawing.note(&tree, Instant::now());
             let now = tree::gaps(&tree);
             let is_the_apps_own = now == gaps && !now.iter().any(|gap| matches!(gap, Gap::Window(_)));
@@ -353,7 +354,7 @@ impl MobileSession for AndroidSession {
 
     fn snapshot(&mut self, params: &SnapshotParams, call: &Call) -> Outcome<RawSnapshot> {
         let started = Instant::now();
-        let tree = self.steady_tree(call)?;
+        let tree = self.steady_tree(params.for_screenshot == Some(true), call)?;
         self.measure(tree.display);
         self.notifications.see(&tree, Instant::now());
         // An empty snapshot would say that nothing is on the screen.
@@ -463,6 +464,7 @@ impl MobileSession for AndroidSession {
     }
 
     fn is_locked(&mut self, call: &Call) -> Outcome<bool> {
+        self.refuse_tv_lock(call)?;
         Ok(self.lock_state(call)?.locked)
     }
 

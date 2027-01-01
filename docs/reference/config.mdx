@@ -501,8 +501,8 @@ telemetry: false, // default: true
   `e2e/runner`.
   That command sends nothing and prints no telemetry notice. `e2e mcp` also
   reads it at exit when no session loaded the config.
-- Commands that don't load the config, such as `upgrade` and `guide`, don't
-  read it. Set `E2E_TELEMETRY_DISABLED=1` for them.
+- Commands that don't load the config, such as `upgrade`, don't read it.
+  Set `E2E_TELEMETRY_DISABLED=1` for them.
 - `e2e telemetry` loads the config too, and names it as the reason.
 - `true` leaves the choice to `e2e telemetry` and the environment variables.
 - It doesn't change the replay cache.
