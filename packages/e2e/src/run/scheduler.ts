@@ -814,13 +814,12 @@ class Scheduler {
   }
 
   private retireIdleWorkers(): void {
-    if (this.interrupting) return;
-    if (this.hasLocks && this.workers.some((other) => other.unit?.locks !== undefined)) return;
+    if (this.interrupting || this.hasLocks) return;
     for (const worker of this.workers) {
       if (worker.state !== 'idle' || worker.queued !== undefined) continue;
       const state = this.targetState(worker);
       if (state.setupQueue.length > 0 || state.fileQueue.length > 0) continue;
-      const preserve = this.workersOf(worker.targetName).some((other) => other.unit !== undefined);
+      const preserve = this.workersOf(worker.targetName).some((other) => other.unit !== undefined || other.queued !== undefined);
       this.retire(worker, preserve);
     }
   }

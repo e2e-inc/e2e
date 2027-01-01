@@ -2207,4 +2207,30 @@ describe('scheduler fault handling', () => {
     expect(byTitle.get('rescheduled')).toBe('passed');
     expect(fleet.spawned).toHaveLength(3);
   });
+
+  it('defers idle worker retirement to final drain when the run uses locks', async () => {
+    vi.useFakeTimers();
+    const target = makeTarget('web', 0);
+    const slow = makePair(makeTest('tests/slow.e2e.ts', 'slow', { locks: ['db'] }), target);
+    const fast = makePair(makeTest('tests/fast.e2e.ts', 'fast'), target);
+    const fleet = new FakeFleet({
+      unitMsById: { 'file::web::tests/slow.e2e.ts': 100, 'file::web::tests/fast.e2e.ts': 10 },
+    });
+
+    const running = run(
+      makeSelection([{ target, pairs: [slow, fast] }]),
+      makeCollection(['tests/slow.e2e.ts', 'tests/fast.e2e.ts'], [slow, fast]),
+      fleet,
+      { workers: 2 },
+    );
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(fleet.live).toBe(2);
+    expect(fleet.controls).toEqual([]);
+
+    await vi.runAllTimersAsync();
+    const collected = await running;
+    expect(collected.results.map((result) => result.status)).toEqual(['passed', 'passed']);
+    expect(collected.runErrors).toEqual([]);
+  });
 });
