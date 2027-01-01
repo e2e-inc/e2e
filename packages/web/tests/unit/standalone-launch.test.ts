@@ -32,6 +32,11 @@ input.setEncoding('utf8').on('data', (chunk) => {
     if (method === 'Browser.getVersion' && process.env.FAKE_PRODUCT) {
       output.write(JSON.stringify({ id, result: { product: process.env.FAKE_PRODUCT, env: process.env } }) + '\\0');
     }
+    if (method === 'Test.floodStderr') {
+      process.stderr.write('x'.repeat(256 * 1024) + '\\n', () => {
+        output.write(JSON.stringify({ id, result: { drained: true } }) + '\\0');
+      });
+    }
     if (method === 'Browser.close') {
       output.destroy();
       quit(method);
@@ -147,6 +152,16 @@ describe.skipIf(process.platform === 'win32')('a browser launched on the pipe', 
   it('refuses a headed launch before it starts the browser, as a configuration error of the worker', async () => {
     await expect(startWorker({ browser: 'firefox' }, { headed: true })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', category: 'configuration' });
     expect(lines()).toEqual([]);
+  });
+
+  it('keeps draining browser stderr after launch so heavy stderr output cannot block the child', async () => {
+    const browser = await launch('firefox', 'Firefox/161.0');
+    try {
+      const root = browser.connection.root as unknown as { send(method: string): Promise<{ drained: boolean }> };
+      await expect(root.send('Test.floodStderr')).resolves.toEqual({ drained: true });
+    } finally {
+      await browser.close();
+    }
   });
 });
 

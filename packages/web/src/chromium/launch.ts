@@ -68,7 +68,6 @@ const CHROMIUM_ARGS = [
   '--disable-infobars',
   '--disable-sync',
   '--disable-stack-profiler',
-  '--optimization-guide-performance-class=8',
   '--disable-gpu-shader-disk-cache',
   `--disable-features=${[
     'AvoidUnnecessaryBeforeUnloadCheckSync',
