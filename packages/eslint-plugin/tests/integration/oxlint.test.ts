@@ -81,6 +81,26 @@ it('loads the published Oxlint presets and scopes diagnostics to e2e files', () 
     const customResult = spawnSync(process.execPath, [cli, '-c', '.oxlintrc.json', '--fix', '-f', 'json', 'custom.e2e.ts'], { cwd, encoding: 'utf8' });
     expect(customResult.status, customResult.stderr || customResult.stdout).toBe(0);
     expect(readFileSync(customFile, 'utf8')).toBe(customLocator);
+    const typedHelpers = `import type { APIRequest, SetupSession } from 'e2e';
+      import type { WebApp, WebScreen } from '@e2e-dev/web/engine';
+      export async function start(app: WebApp, request: APIRequest, session: SetupSession, screen: WebScreen) {
+        app.open();
+        request.post('/seed');
+        session.save('auth');
+        screen.pause();
+      }
+    `;
+    const typedFile = join(cwd, 'typed.e2e.ts');
+    writeFileSync(typedFile, typedHelpers);
+    const typedResult = spawnSync(process.execPath, [cli, '-c', '.oxlintrc.json', '-f', 'json', 'typed.e2e.ts'], { cwd, encoding: 'utf8' });
+    expect(typedResult.status, typedResult.stderr || typedResult.stdout).toBe(1);
+    expect((JSON.parse(typedResult.stdout) as { diagnostics: { code: string }[] }).diagnostics.map((d) => d.code)).toEqual([
+      'e2e(missing-await)',
+      'e2e(missing-await)',
+      'e2e(missing-await)',
+      'e2e(missing-await)',
+      'e2e(no-screen-pause)',
+    ]);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
