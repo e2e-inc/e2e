@@ -1,5 +1,5 @@
 import type { ScrollDirection, SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
-import { centreOf, contains, type Drag, type ScrollBox } from './support.ts';
+import { centreOf, contains, sameRect, type Drag, type ScrollBox } from './support.ts';
 import type { Point, RawNode, Rect } from './wire.ts';
 
 export interface ProjectedNode {
@@ -638,12 +638,29 @@ function scrollBox(entry: ProjectedNode): Scroller | undefined {
   return { ...rect, hiddenAbove: entry.raw.hiddenAbove, hiddenBelow: entry.raw.hiddenBelow, entry, hittable: entry.raw.hittable };
 }
 
+function isVerticalAndroidScroller({ kind, raw }: ProjectedNode): boolean {
+  return isAndroidClass(raw.role) && (kind === 'scroll-view' || VERTICAL_SCROLL_KINDS.has(kind));
+}
+
+function keepsOuterScroller(found: Scroller, candidate: Scroller, vertical: boolean): boolean {
+  if (!vertical || !sameRect(found, candidate)) return false;
+  if (!isVerticalAndroidScroller(found.entry) || !isWithin(candidate.entry, found.entry)) return false;
+  return found.hiddenAbove || found.hiddenBelow;
+}
+
 export function scrollBoxAt(index: readonly ProjectedNode[], point: Point, direction: ScrollDirection): Scroller | undefined {
   const vertical = direction === 'up' || direction === 'down';
   let found: Scroller | undefined;
   for (const entry of index) {
     const box = vertical && entry.kind === HORIZONTAL_SCROLL_KIND ? undefined : scrollBox(entry);
-    if (box !== undefined && contains(box, point) && (found === undefined || box.width * box.height <= found.width * found.height)) found = box;
+    if (box === undefined || !contains(box, point)) continue;
+    if (found === undefined) {
+      found = box;
+      continue;
+    }
+    const area = box.width * box.height;
+    const foundArea = found.width * found.height;
+    if (area < foundArea || (area === foundArea && !keepsOuterScroller(found, box, vertical))) found = box;
   }
   return found;
 }
