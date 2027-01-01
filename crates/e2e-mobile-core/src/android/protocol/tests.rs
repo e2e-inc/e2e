@@ -56,7 +56,7 @@ fn a_reply_is_read_once_all_of_it_arrived() {
 /// Two windows: one whose root has two children, the second with text the first already sent, and one that did not answer.
 fn tree() -> Vec<u8> {
     let node = |wire: Wire, bits: u32, bounds: [i32; 4]| wire.int(bits as i32).int(-2).ints(bounds).short(0);
-    let mut wire = Wire::default().ints([1080, 2400, 420, 0]).int(12).int(-1).byte(1).short(2);
+    let mut wire = Wire::default().ints([1080, 2400, 420, 0]).int(84).int(12).int(-1).byte(1).short(2);
     wire = wire.int(7).byte(1).byte(1).int(3).ints([0, 0, 1080, 2400]).ints([0, 0, 1080, 2400]).text("App").byte(1);
     wire = node(wire, bits::VISIBLE, [0, 0, 1080, 2400]).text("android.view.View").text("dev.app").nulls(4).short(2);
     wire = node(wire, bits::VISIBLE | bits::EXTRAS, [0, 0, 10, 10]).short(1).short(2).nulls(1).text("Zażółć").nulls(2);
@@ -71,6 +71,7 @@ fn a_tree_is_read_with_its_depths_and_repeated_strings() {
     let mut reader = Reader::new(&bytes);
     let tree = reader.tree().unwrap();
     assert!(reader.bytes.is_empty());
+    assert_eq!(tree.display, Display { width: 1080, height: 2400, density_dpi: 420, rotation: 0, gesture_strip: 84 });
     assert_eq!((tree.quiet_ms, tree.unseen_ms, tree.content_hidden), (Some(12), None, true));
     let [app, silent] = &tree.windows[..] else { panic!("two windows") };
     assert_eq!((app.id, app.active, app.title.as_deref(), silent.nodes.len()), (7, true, Some("App"), 0));
@@ -79,6 +80,18 @@ fn a_tree_is_read_with_its_depths_and_repeated_strings() {
     assert_eq!(read, [(0, view, package, None), (1, view, package, Some("Zażółć")), (1, view, package, Some("Zażółć"))]);
     assert_eq!(app.nodes[2].view, 0xffff_fffe);
     assert_eq!((app.nodes[1].state.as_deref(), &app.nodes[1].actions[..]), (Some("on"), &["Archive".to_owned()][..]));
+}
+
+#[test]
+fn a_node_with_a_range_is_read_with_it() {
+    let mut wire = Wire::default().ints([1080, 2400, 420, 0]).int(0).int(-1).int(-1).byte(0).short(1);
+    wire = wire.int(7).byte(1).byte(1).int(0).ints([0, 0, 1080, 2400]).ints([0, 0, 1080, 2400]).nulls(1).byte(1);
+    wire = wire.int((bits::VISIBLE | bits::RANGE) as i32).int(1).ints([0, 0, 10, 10]).short(0).nulls(6);
+    wire = [1.0f32, 5.0, 4.5].into_iter().fold(wire, |wire, value| wire.int(value.to_bits() as i32)).short(0);
+    let mut reader = Reader::new(&wire.0);
+    let tree = reader.tree().unwrap();
+    assert!(reader.bytes.is_empty());
+    assert_eq!(tree.windows[0].nodes[0].range, Some(Range { min: 1.0, max: 5.0, current: 4.5 }));
 }
 
 #[test]
@@ -126,6 +139,7 @@ fn both_sides_number_the_operations_and_refusals_alike() {
         ("KEYBOARD", Keyboard),
         ("NEWEST_APP", NewestApp),
         ("HAS_CRASHED", HasCrashed),
+        ("DISPLAY", Display),
     ];
     for (name, operation) in operations {
         assert_eq!(number(&core, name), operation as u8, "{name}");
@@ -140,5 +154,43 @@ fn both_sides_number_the_operations_and_refusals_alike() {
     ];
     for (name, expected) in refusals {
         assert_eq!(Refusal::from_status(number(&refusal, name)), expected, "{name}");
+    }
+}
+
+/// The bits of `Tree.java`, which nothing else compares with these.
+#[test]
+fn both_sides_number_the_bits_of_a_node_alike() {
+    let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("android-server/java/dev/e2e/android/Tree.java")).unwrap();
+    let bit = |name: &str| {
+        let from = source.find(&format!(" {name} = 1")).unwrap_or_else(|| panic!("{name} is not in the Java source")) + name.len() + 5;
+        let shift = source[from..].strip_prefix(" << ").map_or(String::new(), |rest| rest.chars().take_while(char::is_ascii_digit).collect());
+        1u32 << shift.parse::<u32>().unwrap_or(0)
+    };
+    let named = [
+        ("CLICKABLE", bits::CLICKABLE),
+        ("ENABLED", bits::ENABLED),
+        ("FOCUSED", bits::FOCUSED),
+        ("CHECKABLE", bits::CHECKABLE),
+        ("CHECKED", bits::CHECKED),
+        ("SELECTED", bits::SELECTED),
+        ("PASSWORD", bits::PASSWORD),
+        ("EDITABLE", bits::EDITABLE),
+        ("VISIBLE", bits::VISIBLE),
+        ("SCROLLABLE", bits::SCROLLABLE),
+        ("LONG_CLICKABLE", bits::LONG_CLICKABLE),
+        ("HEADING", bits::HEADING),
+        ("HINT_SHOWING", bits::HINT_SHOWING),
+        ("FOCUSABLE", bits::FOCUSABLE),
+        ("MORE_ABOVE", bits::MORE_ABOVE),
+        ("MORE_BELOW", bits::MORE_BELOW),
+        ("PARTIAL", bits::PARTIAL),
+        ("EXTRAS", bits::EXTRAS),
+        ("MIXED", bits::MIXED),
+        ("EXPANDED", bits::EXPANDED),
+        ("COLLAPSED", bits::COLLAPSED),
+        ("RANGE", bits::RANGE),
+    ];
+    for (name, expected) in named {
+        assert_eq!(bit(name), expected, "{name}");
     }
 }

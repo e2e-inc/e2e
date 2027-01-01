@@ -10,6 +10,7 @@ import android.media.ImageReader;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.IBinder;
 import android.os.SystemClock;
 import android.view.Surface;
 import android.view.accessibility.AccessibilityEvent;
@@ -59,11 +60,13 @@ final class Screen {
   private byte[] still;
   private Capture capture;
   private boolean captureMissing;
+  final Toasts toasts = new Toasts();
 
   Screen(UiAutomation ui) {
     this.ui = ui;
     ui.setOnAccessibilityEventListener(event -> {
       if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED) scrolled(event.getEventTime());
+      else if (event.getEventType() == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) toasts.announced(event);
     });
   }
 
@@ -329,7 +332,13 @@ final class Screen {
     }
   }
 
+  /**
+   * The window manager, asked of the service manager itself. `WindowManagerGlobal` hands out the same one, but from Android 17
+   * on its first look also reads the animator scale from `ApplicationSharedMemory`, which only a process that was started as
+   * an app is handed: under `app_process` that look throws, once.
+   */
   static Object windowManager() throws ReflectiveOperationException {
-    return Class.forName("android.view.WindowManagerGlobal").getMethod("getWindowManagerService").invoke(null);
+    Object binder = Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "window");
+    return Class.forName("android.view.IWindowManager$Stub").getMethod("asInterface", IBinder.class).invoke(null, binder);
   }
 }

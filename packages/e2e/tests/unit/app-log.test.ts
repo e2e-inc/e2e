@@ -211,7 +211,7 @@ describe('the session app log route', () => {
     const fake = createFakeEngine();
     const session = await openEngineSession(fake.engine, { targetName: 'web', traced: true });
     fake.emit(0, { type: 'console', level: 'error', text: 'boom' });
-    fake.emit(0, { type: 'navigation', line: 'navigated to /login' });
+    fake.emit(0, { type: 'navigation', line: 'navigated to https://user:pass@app.test/callback?code=minted&state=1#access_token=minted' });
     fake.emit(0, { type: 'stdout', text: 'not an event' } as unknown as EngineEvent);
     fake.emit(0, { type: 'network', url: '/no-method' } as unknown as EngineEvent);
     fake.emit(0, { type: 'console', level: 'error', text: '   ' });
@@ -223,7 +223,22 @@ describe('the session app log route', () => {
       else heard.push(`net: ${event.network.method} ${event.network.url} ${event.network.status ?? event.network.error ?? ''}`.trim());
     });
     fake.emit(0, { type: 'network', method: 'GET', url: '/late', status: 404 });
-    expect(heard).toEqual(['boom', 'to: navigated to /login', 'net: GET /late 404']);
+    expect(heard).toEqual(['boom', 'to: navigated to https://app.test/callback', 'net: GET /late 404']);
+  });
+
+  it('drops userinfo and the query around a redacted value in a navigation line, keeps a hash route, and redacts a secret that is a whole URL', async () => {
+    const invite = 'https://app.test/invite/path-token?team=1';
+    const ledger = new SecretLedger([['invite', invite], ['key', 'query-key-7Qz41']]);
+    const fake = createFakeEngine();
+    const session = await openEngineSession(fake.engine, { redact: ledger.redact });
+    const lines: string[] = [];
+    session.appLog.route((event) => {
+      if (event.kind === 'navigation') lines.push(event.line);
+    });
+    fake.emit(0, { type: 'navigation', line: `navigated to ${invite}` });
+    fake.emit(0, { type: 'navigation', line: 'navigated to https://ci:query-key-7Qz41@app.test/cb?key=query-key-7Qz41&code=minted' });
+    fake.emit(0, { type: 'navigation', line: 'navigated to file:///app/index.html?v=1#/projects/42?token=minted' });
+    expect(lines).toEqual(['navigated to <secret:invite>', 'navigated to https://app.test/cb', 'navigated to file:///app/index.html#/projects/42']);
   });
 
   it('keeps network events on the legacy app-log path when untraced and structured when traced', async () => {

@@ -45,7 +45,7 @@ describe('screenshotBytes', () => {
     const fullPageMethods: string[] = [];
     const touchWindow = windowWith(() => undefined, { emulatesTouch: true, methods: fullPageMethods });
     await screenshotBytes(touchWindow, { fullPage: true });
-    expect(fullPageMethods.lastIndexOf('Emulation.setTouchEmulationEnabled')).toBeGreaterThan(fullPageMethods.indexOf('Page.captureScreenshot'));
+    expect(fullPageMethods.lastIndexOf('Emulation.setTouchEmulationEnabled')).toBeGreaterThan(fullPageMethods.lastIndexOf('Page.captureScreenshot'));
 
     const viewportMethods: string[] = [];
     const viewportWindow = windowWith(() => undefined, { emulatesTouch: true, methods: viewportMethods });

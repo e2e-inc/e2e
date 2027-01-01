@@ -1,18 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import type { Protocol } from 'devtools-protocol';
 import { callAborted, EngineError, navigationLabel, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
-import { isolatedReaderScripts, mayAffectGeometry, nodeOp, querySelectorAllDeep, queryXPath, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
-import { ProtocolError, type Connection, type Session } from '@e2e-dev/dom/cdp';
+import { CLOSED_SHADOW_ROOTS_KEY, encodeJsonTransfer, isolatedReaderScripts, mayAffectGeometry, nodeOp, querySelectorAllDeep, queryXPath, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, reportChecked, SECURE_FIELD_SELECTOR, unreachableReason, type NodeOps, type PressVerdict, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
+import { ARM_DRAG_PROBE, CLEANUP_DRAG_PROBE, ProtocolError, type Connection, type DragProbe, type Session } from '@e2e-dev/dom/cdp';
 import type { ClockCall } from '../clock.ts';
 import { drawnRatio, readFrame, type FrameRead } from '../frame-transform.ts';
 import { browserOfProduct, type BrowserName } from '../browser-connection.ts';
 import type { WebMedia } from '../media.ts';
 import { invalidState } from '../support.ts';
-import { HeldInput, Keyboard, Mouse, Touchscreen, type DragProbe } from './cdp/input.ts';
+import { HeldInput, Keyboard, Mouse, Touchscreen } from './cdp/input.ts';
 import { downloadCancelSignal } from './downloads.ts';
 import { closedWhileAttaching, isDisconnectedError, isNavigationRaceError, pageCrashed, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { clockControl } from './in-page/clock.ts';
-import { LOCATE_UNCHANGED } from './locate-watch.ts';
+import { pageRead } from './in-page/page-read.ts';
+import { LOCATE_UNCHANGED, LOCATE_WATCH_KEY, locateWatch } from './locate-watch.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
 import { connectionProblem } from './reachability.ts';
 
@@ -39,33 +40,8 @@ const UNSPECIFIED_FAILURE = 'Navigation failed';
 const CONNECTION_PROBE_MS = 2_000;
 const REPLACEMENT_PROBE_MS = 500;
 
-const COMMITTING_PAGE = /Not attached to an active page/;
+export const COMMITTING_PAGE = /Not attached to an active page/;
 const COMMIT_RETRY_MS = 10;
-
-const ARM_DRAG_PROBE = `function () {
-  if (typeof window.__e2eCleanupDrag === 'function') void window.__e2eCleanupDrag(false);
-  let dragEvent = null;
-  let didStartDrag = Promise.resolve(false);
-  const onDragStart = (event) => { dragEvent = event; };
-  const onMouseMove = () => {
-    didStartDrag = new Promise((resolve) => {
-      setTimeout(() => resolve(dragEvent !== null && !dragEvent.defaultPrevented), 0);
-    });
-  };
-  window.addEventListener('dragstart', onDragStart, { once: true, capture: true });
-  window.addEventListener('mousemove', onMouseMove, { once: true, capture: true });
-  window.__e2eCleanupDrag = async (inspect) => {
-    const started = inspect ? await didStartDrag : false;
-    window.removeEventListener('mousemove', onMouseMove, { capture: true });
-    window.removeEventListener('dragstart', onDragStart, { capture: true });
-    delete window.__e2eCleanupDrag;
-    return inspect && (started || (dragEvent !== null && !dragEvent.defaultPrevented));
-  };
-}`;
-
-const CLEANUP_DRAG_PROBE = `function (inspect) {
-  return typeof window.__e2eCleanupDrag === 'function' ? window.__e2eCleanupDrag(inspect) : false;
-}`;
 
 function settleScripts(): Promise<void> | undefined {
   if (document.hidden || !document.querySelector('script[async][src]')) return;
@@ -86,9 +62,18 @@ function settleScripts(): Promise<void> | undefined {
 
 const CALL_SELF = 'function (...args) { return this(...args); }';
 
-const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'blur', 'fillValue', 'commitSetValue', 'selectOption', 'setFiles', 'fireInputEvents', 'clearFiles']);
+const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'blur', 'fillValue', 'commitSetValue', 'setPassword', 'selectOption', 'setFiles', 'fireInputEvents', 'clearFiles']);
 
 const READ_SEMANTICS_SOURCE = readSemanticsFunction.toString();
+
+export const PAGE_READ_SOURCE = `(() => {
+  const encodeJsonTransfer = ${encodeJsonTransfer.toString()};
+  const locateWatch = ${locateWatch.toString()};
+  const REGISTRY_KEY = ${JSON.stringify(REGISTRY_KEY)};
+  const CLOSED_SHADOW_ROOTS_KEY = ${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)};
+  const LOCATE_WATCH_KEY = ${JSON.stringify(LOCATE_WATCH_KEY)};
+  return ${pageRead.toString()};
+})()`;
 
 const QUERY_ALL_SOURCE = `(() => {
   const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
@@ -145,26 +130,146 @@ const FOLLOW_LABEL = `function (id) {
 }`;
 const CALL_FOLLOW_LABEL = withOwnBuiltins(FOLLOW_LABEL);
 
-const CALL_STABLE_UNCHANGED = withOwnBuiltins(`async function (id, watch) {
-  if (!(${LOCATE_UNCHANGED})(watch)) return { kind: 'changed' };
+export const CHECKED_BINDING = '__e2e_checked';
+
+const SLOTS = `function (name) {
+  const key = Symbol.for(name);
+  const known = globalThis[key];
+  if (known !== undefined) return known;
+  const created = { next: 0, map: new Map() };
+  Object.defineProperty(globalThis, key, { value: created, enumerable: false, configurable: true });
+  return created;
+}`;
+const PRESS_GUARD_SLOTS = `(${SLOTS})('e2e.chromium.pressGuards')`;
+const CHECK_WATCH_SLOTS = `(${SLOTS})('e2e.chromium.checkWatches')`;
+const PRESS_GUARD_EXPIRY_MS = 60_000;
+
+const WATCH_CHECKED = `function (element, id, ms) {
+  const stop = (${reportChecked.toString()})(element, ${JSON.stringify(CHECKED_BINDING)}, id, ms);
+  if (stop === null) return null;
+  const slots = ${CHECK_WATCH_SLOTS};
+  const watchId = ++slots.next;
+  const native = globalThis.__pwClock?.builtins ?? globalThis;
+  const timer = native.setTimeout(() => {
+    if (slots.map.delete(watchId)) stop();
+  }, Math.min(Math.max(1, ms), 2 ** 31 - 1));
+  slots.map.set(watchId, () => {
+    native.clearTimeout(timer);
+    stop();
+  });
+  return watchId;
+}`;
+
+const CALL_PROBE_STABLE_UNCHANGED = withOwnBuiltins(`async function (id, watch, enabled, scrolls, guard, check) {
+  if (watch !== null && !(${LOCATE_UNCHANGED})(watch)) return { kind: 'changed' };
   const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
   if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
-  const { box, moving } = await this(element, 'stableBox', []);
-  return { kind: 'stable', box, moving };
+  const settled = await this(element, 'probeStable', [enabled, scrolls]);
+  if (settled.kind !== 'probed' || !settled.probe.ok || settled.probe.turned !== undefined) return settled;
+  const probe = { ...settled.probe };
+  if (check !== null) {
+    const checked = this(element, 'readChecked', []);
+    if (checked === check.want) return { kind: 'probed', probe: { ...probe, alreadyChecked: true } };
+    if (typeof checked === 'boolean') probe.alreadyChecked = false;
+    const watchId = check.watch === null ? null : (${WATCH_CHECKED})(element, check.watch.id, check.watch.ms);
+    if (watchId !== null) probe.watchId = watchId;
+  }
+  if (guard) {
+    const slots = ${PRESS_GUARD_SLOTS};
+    for (const [slotId, slot] of slots.map) {
+      if (slot.element !== element) continue;
+      slot.disarm();
+      slots.map.delete(slotId);
+    }
+    this(element, 'guardPress', []);
+    const guards = globalThis[Symbol.for('e2e.pressGuards')];
+    const installed = guards.get(element);
+    const finish = () => {
+      if (guards.get(element) === installed) this(element, 'pressGuarded', []);
+      return { ...(installed.verdict ?? { ok: true }), blocked: installed.blocked };
+    };
+    const guardId = ++slots.next;
+    const native = globalThis.__pwClock?.builtins ?? globalThis;
+    const timer = native.setTimeout(() => {
+      if (finish().ok) slots.map.delete(guardId);
+    }, ${PRESS_GUARD_EXPIRY_MS});
+    slots.map.set(guardId, { element, finish, disarm: () => native.clearTimeout(timer) });
+    probe.guardId = guardId;
+  }
+  return { kind: 'probed', probe };
 }`);
 
-const CALL_PREPARE_FILL = withOwnBuiltins(`function (id) {
+const CALL_FINISH_PRESS_GUARD = withOwnBuiltins(`function (guardId) {
+  const slots = ${PRESS_GUARD_SLOTS};
+  const slot = slots.map.get(guardId);
+  if (slot === undefined) return { ok: true, blocked: 0 };
+  slots.map.delete(guardId);
+  slot.disarm();
+  return slot.finish();
+}`);
+
+const CALL_WATCH_CHECKED = withOwnBuiltins(`function (id, reportId, ms) {
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
+  if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
+  return (${WATCH_CHECKED})(element, reportId, ms);
+}`);
+
+const CALL_UNWATCH_CHECKED = withOwnBuiltins(`function (watchId) {
+  const slots = ${CHECK_WATCH_SLOTS};
+  const stop = slots.map.get(watchId);
+  slots.map.delete(watchId);
+  stop?.();
+}`);
+
+const CALL_PREPARE_FILL = withOwnBuiltins(`function (id, watch) {
+  if (watch !== null && !(${LOCATE_UNCHANGED})(watch)) return 'changed';
   const controlId = (${FOLLOW_LABEL}).call(this, id);
   const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})].get(id).deref();
   const ready = this(element, 'checkEditable', []);
   return ready.ok ? { ok: true, controlId } : ready;
 }`);
 
-type StableUnchanged =
+const CALL_PREPARE_PRESS = withOwnBuiltins(`function (id, watch) {
+  if (!(${LOCATE_UNCHANGED})(watch)) return false;
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
+  if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
+  return true;
+}`);
+
+const CALL_PREPARE_CHECK = withOwnBuiltins(`function (id, watch, want) {
+  if (watch !== null && !(${LOCATE_UNCHANGED})(watch)) return { kind: 'changed' };
+  const controlId = (${FOLLOW_LABEL}).call(this, id);
+  const targetId = controlId ?? id;
+  const target = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(targetId)?.deref();
+  if (!target?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
+  return { kind: 'ready', controlId, state: this(target, 'checkState', [want]) };
+}`);
+
+export interface ProbeRiders {
+  readonly guard: boolean;
+  readonly check: { readonly want: boolean; readonly watch: { readonly id: string; readonly ms: number } | null } | null;
+}
+
+export interface ProbedRiders {
+  readonly guardId?: number;
+  readonly alreadyChecked?: boolean;
+  readonly watchId?: number;
+}
+
+type StableProbe = Awaited<ReturnType<NodeOps['probeStable']>>;
+
+type Probed = Extract<StableProbe, { readonly kind: 'probed' }>;
+
+export type ProbedStable =
   | { readonly kind: 'changed' }
-  | ({ readonly kind: 'stable' } & Awaited<ReturnType<NodeOps['stableBox']>>);
+  | Exclude<StableProbe, Probed>
+  | { readonly kind: 'probed'; readonly probe: Probed['probe'] & ProbedRiders };
 
 type FillReadiness = { readonly ok: true; readonly controlId: string | null } | Extract<Readiness, { readonly ok: false }>;
+
+type PrepareCheckResult =
+  | { readonly kind: 'changed' }
+  | { readonly kind: 'ready'; readonly controlId: string | null; readonly state: ReturnType<NodeOps['checkState']> };
 
 const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
   const mayAffectGeometry = ${mayAffectGeometry.toString()};
@@ -542,21 +647,35 @@ export function usesIsolatedEngine(version: object): boolean {
   return !('moliVersion' in version);
 }
 
+interface BrowserHost {
+  readonly isMac: boolean;
+  readonly isWindows: boolean;
+  readonly headless: boolean;
+}
+
+function readBrowserInfo(connection: Connection, host?: BrowserHost): Promise<BrowserPlatformInfo> {
+  return connection.root.send('Browser.getVersion').then((version) => {
+    const { userAgent } = version;
+    const { isMac, isWindows, headless } = host ?? { isMac: userAgent.includes('Macintosh'), isWindows: userAgent.includes('Windows'), headless: userAgent.includes('HeadlessChrome') };
+    const browser = browserOfProduct(version.product);
+    const isolatedEngine = usesIsolatedEngine(version);
+    if (!headless) return { browser, fonts: undefined, isMac, headless, isolatedEngine };
+    if (isWindows) return { browser, fonts: PLATFORM_FONTS.win, isMac, headless, isolatedEngine };
+    return { browser, fonts: isMac ? PLATFORM_FONTS.mac : PLATFORM_FONTS.linux, isMac, headless, isolatedEngine };
+  }, () => ({ browser: 'chromium', fonts: undefined, isMac: process.platform === 'darwin', headless: false, isolatedEngine: true }));
+}
+
 function browserInfoFor(connection: Connection): Promise<BrowserPlatformInfo> {
   let info = browserPlatformInfo.get(connection);
   if (info === undefined) {
-    info = connection.root.send('Browser.getVersion').then((version) => {
-      const { userAgent } = version;
-      const browser = browserOfProduct(version.product);
-      const isMac = userAgent.includes('Macintosh');
-      const isolatedEngine = usesIsolatedEngine(version);
-      if (!userAgent.includes('HeadlessChrome')) return { browser, fonts: undefined, isMac, headless: false, isolatedEngine };
-      if (userAgent.includes('Windows')) return { browser, fonts: PLATFORM_FONTS.win, isMac, headless: true, isolatedEngine };
-      return { browser, fonts: isMac ? PLATFORM_FONTS.mac : PLATFORM_FONTS.linux, isMac, headless: true, isolatedEngine };
-    }, () => ({ browser: 'chromium', fonts: undefined, isMac: process.platform === 'darwin', headless: false, isolatedEngine: true }));
+    info = readBrowserInfo(connection);
     browserPlatformInfo.set(connection, info);
   }
   return info;
+}
+
+export function knowLaunchedBrowser(connection: Connection, headless: boolean): void {
+  browserPlatformInfo.set(connection, readBrowserInfo(connection, { isMac: process.platform === 'darwin', isWindows: process.platform === 'win32', headless }));
 }
 
 let objectGroups = 0;
@@ -850,6 +969,10 @@ export class CdpPage {
 
   hasOpenDialog(): boolean {
     return this.openDialogs.some((dialog) => dialog.open);
+  }
+
+  get navigating(): boolean {
+    return this.mainFrameNavigating;
   }
 
   get mainFrame(): string {
@@ -1182,6 +1305,7 @@ export class CdpPage {
     const contextId = this.isolatedEngine ? frame.isolatedWorldId : frame.mainWorldId;
     if (contextId === undefined) return;
     void this.installedReadSemantics(frame, contextId).catch(() => undefined);
+    void this.installed(frame, contextId, PAGE_READ_SOURCE).catch(() => undefined);
   }
 
   async callNodeOp<K extends keyof NodeOps>(
@@ -1257,31 +1381,107 @@ export class CdpPage {
     return (result.value as string | null) ?? null;
   }
 
-  async stableUnchanged(watch: number, registryId: string): Promise<StableUnchanged> {
-    const frame = this.live(this.mainFrame);
-    const contextId = await this.engineWorld(this.mainFrame);
+  async probeStableUnchanged(
+    frameId: string,
+    registryId: string,
+    watch: number | null,
+    enabled: boolean,
+    scrolls: boolean,
+    riders: ProbeRiders,
+  ): Promise<ProbedStable> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
     const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
       objectId: await this.installedNodeOp(frame, contextId),
-      functionDeclaration: CALL_STABLE_UNCHANGED,
-      arguments: [{ value: registryId }, { value: watch }],
+      functionDeclaration: CALL_PROBE_STABLE_UNCHANGED,
+      arguments: [{ value: registryId }, { value: watch }, { value: enabled }, { value: scrolls }, { value: riders.guard }, { value: riders.check }],
       returnByValue: true,
       awaitPromise: true,
     });
     if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
-    return result.value as StableUnchanged;
+    return result.value as ProbedStable;
   }
 
-  async prepareFill(frameId: string, registryId: string): Promise<FillReadiness> {
+  async finishPressGuard(frameId: string, guardId: number): Promise<PressVerdict> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_FINISH_PRESS_GUARD,
+      arguments: [{ value: guardId }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.value as PressVerdict;
+  }
+
+  async watchChecked(frameId: string, registryId: string, id: string, ms: number): Promise<number | null> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_WATCH_CHECKED,
+      arguments: [{ value: registryId }, { value: id }, { value: ms }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return (result.value as number | null) ?? null;
+  }
+
+  async unwatchChecked(frameId: string, watchId: number): Promise<void> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_UNWATCH_CHECKED,
+      arguments: [{ value: watchId }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+  }
+
+  async prepareFill(frameId: string, registryId: string, watch: number | null): Promise<FillReadiness | 'changed'> {
     const frame = this.live(frameId);
     const contextId = await this.engineWorld(frameId);
     const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
       objectId: await this.installedNodeOp(frame, contextId),
       functionDeclaration: CALL_PREPARE_FILL,
-      arguments: [{ value: registryId }],
+      arguments: [{ value: registryId }, { value: watch }],
       returnByValue: true,
     });
     if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
-    return result.value as FillReadiness;
+    return result.value as FillReadiness | 'changed';
+  }
+
+  async preparePress(frameId: string, registryId: string, watch: number): Promise<boolean> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_PREPARE_PRESS,
+      arguments: [{ value: registryId }, { value: watch }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.value === true;
+  }
+
+  async prepareCheck(
+    frameId: string,
+    registryId: string,
+    watch: number | null,
+    want: boolean,
+  ): Promise<PrepareCheckResult> {
+    const frame = this.live(frameId);
+    const objectId = await this.installedNodeOp(frame, await this.engineWorld(frameId));
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: CALL_PREPARE_CHECK,
+      arguments: [{ value: registryId }, { value: watch }, { value: want }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.value as PrepareCheckResult;
   }
 
   async guardPressable(frameId: string, registryId: string, x: number, y: number, objectGroup: string): Promise<{ readonly objectId: string } | { readonly missed: string }> {

@@ -174,7 +174,13 @@ fn convert(dump: Dump) -> Views {
     let turning = windows.iter().any(|(_, window)| window.app_display.as_ref().map(size) != Some(size(&display)));
     let mut views = Views {
         tree: Tree {
-            display: Display { width: display.width, height: display.height, density_dpi: display.density_dpi, rotation: display.rotation.div_euclid(90) },
+            display: Display {
+                width: display.width,
+                height: display.height,
+                density_dpi: display.density_dpi,
+                rotation: display.rotation.div_euclid(90),
+                gesture_strip: 0,
+            },
             quiet_ms: None,
             unseen_ms: None,
             content_hidden: false,
@@ -210,6 +216,20 @@ fn convert(dump: Dump) -> Views {
     let editable = views.tree.windows.iter().flat_map(|window| (0..window.nodes.len()).filter(|at| window.nodes[*at].has(bits::EDITABLE)));
     views.fields.iter_mut().zip(editable).for_each(|(field, node)| field.node = node);
     views
+}
+
+/// What this driver's server says of the screen, which is what accessibility says: nothing of it is guessed, and a password
+/// comes marked and without its text.
+pub fn seen(tree: Tree) -> Views {
+    let mut fields = Vec::new();
+    for (window, shown) in tree.windows.iter().enumerate() {
+        let editable = shown.nodes.iter().enumerate().filter(|(_, node)| node.has(bits::EDITABLE));
+        // Android numbers the view behind a node, and the number stays while the view does.
+        fields.extend(editable.map(|(node, field)| Field { window, node, key: Some((shown.id.to_string(), FieldId::Virtual(field.view.into()))) }));
+    }
+    // A window that reaches past the display is where it was before a turn.
+    let turning = tree.windows.iter().any(|window| window.bounds.right > tree.display.width || window.bounds.bottom > tree.display.height);
+    Views { tree, fields, warnings: Vec::new(), turning }
 }
 
 /// Two fields of one name, as the rows of a list have, cannot be told apart.

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
@@ -23,6 +23,23 @@ test('fails on purpose', async ({ screen }) => {
   throw new Error('nope');
 });
 `;
+
+const HELD_TEST = `import { existsSync, writeFileSync } from 'node:fs';
+import { expect, test } from 'e2e';
+
+test('waits to be released', async () => {
+  writeFileSync(new URL('../held', import.meta.url), '');
+  await expect.poll(() => existsSync(new URL('../release', import.meta.url)), { timeout: 30_000 }).toBe(true);
+});
+`;
+
+const STATUS_REPORTER = `
+  reporters: [{ name: 'status', reportFiles: (run) => ['.e2e/status.txt', 'status.txt'].map((path) => ({ path, content: run.status })) }],`;
+
+function contentsUnder(directory: string): Record<string, string> {
+  const files = readdirSync(directory, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+  return Object.fromEntries(files.map((entry) => path.join(entry.parentPath, entry.name)).map((file) => [path.relative(directory, file), readFileSync(file, 'base64')]));
+}
 
 const HOSTED = 'https://recordings.example/r.mp4';
 
@@ -91,6 +108,41 @@ describe('output', () => {
         expect(elsewhere.report.run.errors.map((error) => error.code)).toEqual(['NO_LAST_RUN']);
         expect(rerun.reportPath).toBe(path.join(project.dir, 'out', 'report.json'));
       } finally {
+        project.cleanup();
+      }
+    },
+    60_000,
+  );
+
+  it(
+    'refuses a second run into an output another run is using, and leaves what the first one wrote',
+    async () => {
+      const project = createProject({
+        'tests/a-fail.e2e.ts': FAILING_TEST,
+        'tests/b-hold.e2e.ts': HELD_TEST,
+        'e2e.config.ts': workerFakeConfigSource(1, STATUS_REPORTER).replace('storage: true', 'artifacts: true'),
+      });
+      const release = path.join(project.dir, 'release');
+      const running = runExistingWithConfigFile(project, { appUrl: FAKE_APP_URL });
+      const runFailing = () => runExistingWithConfigFile(project, { appUrl: FAKE_APP_URL, runOptions: { files: ['tests/a-fail.e2e.ts'] } });
+      try {
+        await vi.waitFor(() => expect(existsSync(path.join(project.dir, 'held'))).toBe(true), { timeout: 30_000 });
+        const output = path.join(project.dir, '.e2e');
+        await vi.waitFor(() => expect(Object.keys(contentsUnder(output)).map((file) => path.basename(file))).toContain('trace.md'), { timeout: 30_000 });
+        const written = contentsUnder(output);
+        const second = await runFailing();
+        expect(second.report.run.errors.map((error) => error.code)).toEqual(['RUNNER_BUSY']);
+        expect(second.exitCode).toBe(2);
+        expect(contentsUnder(output)).toEqual(written);
+        expect(readFileSync(path.join(project.dir, 'status.txt'), 'utf8')).toBe('error');
+
+        writeFileSync(release, '');
+        expect((await running).report.run.errors).toEqual([]);
+        expect(readFileSync(path.join(output, 'status.txt'), 'utf8')).toBe('failed');
+        expect((await runFailing()).report.run.errors).toEqual([]);
+      } finally {
+        writeFileSync(release, '');
+        await running;
         project.cleanup();
       }
     },

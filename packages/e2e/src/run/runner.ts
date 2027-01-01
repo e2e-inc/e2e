@@ -27,6 +27,7 @@ import {
   errorMessage,
   exitCodeForCategory,
   InfrastructureError,
+  recordedText,
   serializeError,
   type ErrorPhase,
 } from '@e2e-dev/core/lib/internal/errors';
@@ -53,6 +54,7 @@ import { hostReporters } from './reporter-host.ts';
 import { buildWorkPlans, nonRunResult, orderWorkPlans, plannedSlots, withWorkerCap, type TargetWorkPlan, type TimeLimit, type WorkOrder } from './units.ts';
 import { SessionStore } from './sessions.ts';
 import { outputLayout } from './output.ts';
+import { lockOutput } from './output-lock.ts';
 import type { RunnerOutput } from './process-output.ts';
 import { refuseBun } from './public-ownership.ts';
 import { processSecrets, redactProviderKeys, registerProviderKeys, staticOutputLedger } from '@e2e-dev/core/lib/run/secrecy';
@@ -285,6 +287,8 @@ export interface RunOptions {
   hold?: RunHold | undefined;
   /** A second sink on the run's event spine, beside the list reporter. */
   onEvent?: RunEventSink | undefined;
+  /** Hears the absolute path of each reporter file just before the run writes it. */
+  onReportFile?: ((file: string) => void) | undefined;
   /** Budget for each reporter's `onRunFinished`, in ms. Only the test harness sets it; there is no flag. */
   reporterTimeout?: number | undefined;
   /** Budget for each test filter's call, in ms; 5 minutes unless set. Only the test harness sets it; there is no flag. */
@@ -471,7 +475,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   const engines = new EngineResources();
   const allocations = new Map<string, TargetAllocation>();
   const notice = ({ source, level, message }: RunNotice): void =>
-    emit({ type: 'notice', target: 'target' in source ? source.target : source.kind, message: processSecrets.redact(message), level, source });
+    emit({ type: 'notice', target: 'target' in source ? source.target : source.kind, message: recordedText(message, processSecrets.redact), level, source });
 
   const cli: CliOverrides = {};
   if (options.retries !== undefined) cli.retries = options.retries;
@@ -523,6 +527,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     quiet: options.quiet === true,
     redact: redactStaticSecrets(loaded.config?.allSecrets),
     onEvent: options.onEvent,
+    onReportFile: options.onReportFile,
     timeoutMs: options.reporterTimeout ?? REPORTER_TIMEOUT_MS,
     force: forceController.signal,
   });
@@ -749,6 +754,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
   let testsStarted = false;
   let finished = false;
+  let outputBusy = false;
 
   const finish = async (): Promise<RunOutcome> => {
     const written = testsStarted ? loaded.config : undefined;
@@ -799,7 +805,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       traces,
       ...(lastRuns === undefined ? {} : { lastRun: lastRuns }),
       redact: redactStaticSecrets(loaded.config?.allSecrets),
-    });
+    }, outputBusy);
     return { exitCode, status, report, reportPath, aiTracePath, results, config: loaded.config };
   };
 
@@ -847,10 +853,22 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     ...(options.hold?.steps === true ? { stepping: true } : {}),
   });
 
+  let unlockOutput = (): void => undefined;
   let standby: StandbyWorker | undefined;
   const executeRun = async (): Promise<void> => {
     const interrupted = interruptController.signal;
     if (interrupted.aborted) return;
+
+    try {
+      unlockOutput = await lockOutput(config.output, config.projectRoot);
+    } catch (cause) {
+      if (cause instanceof ConfigurationError && cause.code === 'RUNNER_BUSY') {
+        outputBusy = true;
+        recordFailure(cause, 'config');
+        return;
+      }
+      notice({ source: { kind: 'run' }, level: 'warning', message: `could not lock the output directory, so a second run into it would not be refused: ${errorMessage(cause)}` });
+    }
 
     if ('error' in selected) {
       recordFailure(selected.error, 'collection');
@@ -858,7 +876,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     }
 
     const workerConfigPath = options.rawConfig === undefined && options.tests === undefined ? config.configPath : undefined;
-    if (workerConfigPath !== undefined) standby = StandbyWorker.start(config.projectRoot, env);
+    const standbyCount = options.files?.length === 1 ? 1 : config.workers;
+    if (workerConfigPath !== undefined) standby = StandbyWorker.start(config.projectRoot, env, standbyCount);
 
     const setupStep = async <T>(step: SetupStep, work: () => Promise<T>, outcomeOf: (result: T) => SetupOutcome | undefined = () => undefined): Promise<T> => {
       emit({ type: 'setup', step, state: 'started' });
@@ -952,6 +971,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     const inProcess = workerConfigPath === undefined;
     const runWorkers = inProcess ? 1 : config.workers;
     let plans = buildWorkPlans(selection, collection, config.projectRoot, runWorkers, options.tests?.file);
+    standby?.trim(plannedWorkers(plans, runWorkers));
     const previous = runWorkers > 1 ? await loadTimings(timingsPath(config), outputLayout(config.output).report) : undefined;
     const order: WorkOrder = {
       relevanceOf: (testId) => relevance.get(testId) ?? 0,
@@ -1023,6 +1043,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       services = started ?? NO_SERVICES;
       if (signal.aborted || !prepared) return;
       plans = orderWorkPlans(prepared, order);
+      standby?.trim(plannedWorkers(plans, runWorkers));
     }
 
     const targetViews = targetServiceViews(config, starting, services);
@@ -1134,7 +1155,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             show: pauses.show.bind(pauses),
           }),
         }),
-        interruptGraceMs: config.timeout + config.cleanupTimeout,
+        interruptGraceMs: config.timeout + 2 * config.cleanupTimeout,
+        interruptedCleanupMs: config.cleanupTimeout,
         interruptSignal: interrupted,
         externalInterruptSignal: externalInterruptController.signal,
         forceSignal: forceController.signal,
@@ -1239,6 +1261,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     finished = true;
     return await finish();
   } finally {
+    unlockOutput();
     releaseUncaught();
     for (const release of bridges) release();
   }
@@ -1253,6 +1276,10 @@ function skippedFileReason(file: string, tests: InMemoryTests | undefined, inclu
   if (tests !== undefined) return 'collected only for its setup tests';
   if (includedFiles?.has(file) === false) return 'which selection.include left out';
   return 'which no positional selected';
+}
+
+function plannedWorkers(plans: readonly TargetWorkPlan[], runWorkers: number): number {
+  return Math.min(runWorkers, plans.reduce((sum, plan) => sum + Math.min(Math.max(plan.setupUnits.length, plan.fileUnits.length), plan.workers ?? runWorkers), 0));
 }
 
 async function provisionEngines(

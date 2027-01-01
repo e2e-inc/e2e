@@ -68,6 +68,7 @@ const EXAMPLES: Record<string, string> = {
   'docs/examples/fixtures/platforms/e2e.config.ts': 'docs/fixtures.mdx',
   'docs/examples/fixtures/platforms/tests/fixtures.ts': 'docs/fixtures.mdx',
   'docs/examples/services/services/email.ts': 'docs/services.mdx',
+  'docs/examples/services/services/locks.ts': 'docs/services.mdx',
   'docs/examples/services/e2e.config.ts': 'docs/services.mdx',
   'docs/examples/services/tests/fixtures.ts': 'docs/services.mdx',
   'docs/examples/services/tests/signup.e2e.ts': 'docs/services.mdx',

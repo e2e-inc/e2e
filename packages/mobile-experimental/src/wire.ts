@@ -147,9 +147,16 @@ hiddenAbove: boolean,
  */
 hiddenBelow: boolean,
 /**
- * A tap at the node's center reaches it: on screen, enabled, and with nothing in front.
+ * A tap reaches the node: on screen, enabled, and with a part of it that nothing is in front of. It goes to the center,
+ * or to the middle of the part that shows: of a node that an edge cuts off there, and on Android and an iOS simulator
+ * also of one that has something over its center.
  */
 hittable: boolean,
+/**
+ * A tap would reach the node if the strip in which a touch starts a gesture of Android did not keep it away. Not so of
+ * one that something else covers as well.
+ */
+underGestures?: boolean,
 /**
  * Keeps a touch from what is behind it. Absent when the platform did not say; the role decides then.
  */
@@ -171,6 +178,10 @@ viewId?: number, windowId?: string, windowTitle?: string,
  */
 bundleId?: string,
 /**
+ * Of an app that another one is in front of, as that app last listed it. Nobody can see or touch the node.
+ */
+behind?: boolean,
+/**
  * Part of the software keyboard, its suggestion bar included.
  */
 onKeyboard: boolean, };
@@ -184,6 +195,11 @@ hiddenSecure?: Array<Rect>, viewport: ViewportSize,
  * Screenshot pixels per unit of `rect`.
  */
 scale: number, unit: CoordinateUnit, orientation: Orientation, appName?: string, appBundleId?: string, keyboard: KeyboardInfo,
+/**
+ * Where the strip along the bottom starts in which a touch is the start of Android's Home or Recents gesture, and not
+ * the app's. Left out where the device has none.
+ */
+gestureTop?: number,
 /**
  * Nodes were left out, so one that is missing here may still be on screen.
  */
@@ -266,9 +282,24 @@ bundleId?: string,
 /**
  * The texts shown inside an element that nothing of its own tells from others. One that shows others is another element.
  */
-content?: Array<string>, };
+content?: Array<string>,
+/**
+ * The element was asked for by its identifier, which no other had. Its label is then what it says and not who it is,
+ * so one that says something else by now is still the element.
+ */
+byIdentifier?: boolean, };
 
-export type NodeTargetParent = { role: string, identifier?: string, label?: string, };
+export type NodeTargetParent = { role: string, identifier?: string, label?: string,
+/**
+ * The element was asked for by its identifier, which no other had. As for a target, its label is then what it says
+ * and not who it is.
+ */
+byIdentifier?: boolean,
+/**
+ * The texts shown inside an element that nothing of its own tells from others, as for a target: a checkbox that
+ * Android names after the text in it is one of several with the same role, and the box in it says nothing.
+ */
+content?: Array<string>, };
 
 export type TapParams = { point: Point, target?: NodeTarget, };
 
@@ -295,8 +326,7 @@ holdMs: number, durationMs: number, target?: NodeTarget, };
  */
 export type FillParams = { point: Point, target?: NodeTarget, text: string,
 /**
- * The text is a secret: it never goes through the clipboard, a log, or a failure's message. An app that crashes in
- * apksim still leaves it in the engine's own report.
+ * The text is a secret: it never goes through the clipboard, a log, or a failure's message.
  */
 sensitive: boolean,
 /**

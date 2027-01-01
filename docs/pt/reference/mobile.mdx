@@ -717,8 +717,8 @@ await app.open(); // return to the pinned app
   depois `await app.open()`. Em um simulador iOS local, isso também esvazia os
   App Groups do app, então outros apps que compartilham um grupo também perdem
   esses dados. Simuladores iOS reservados e remotos podem manter os dados dos
-  App Groups. Em qualquer simulador iOS, um valor de `UserDefaults` que o app
-  escreveu logo antes da chamada pode permanecer.
+  App Groups e um valor de `UserDefaults` que o app escreveu logo antes da
+  chamada.
 - Passe `app` como um bundle id, um pacote ou um nome de exibição para abrir
   outro app instalado nesta chamada. A mesma regra de reinicialização vale para
   esse app. Ele recebe só os argumentos e as permissões que você passa.

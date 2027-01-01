@@ -845,7 +845,7 @@ export interface LogLocation {
 | `pageError` | An uncaught error from the app. Feeds `app.errors` and `screen.errors` when the handle declares `errors`. |
 | `network` | An observed network request: failed (`error`), answered with an error status, or (when `traced`) a completed API/document request with optional `resourceType`, `durationMs`, `startedAt`, `contentType`, and `responseBytes`, plus raw `responseBody` on 4xx/5xx responses only (core drops `responseBody` on 2xx/3xx and statusless errors); successful static resources and events past the network quotas are omitted. Consecutive identical repeats fold together, and core strips URL userinfo, query strings, and fragments and redacts `method`, URLs, `statusText`, `error`, `resourceType`, `contentType`, and `responseBody` through the secret ledger before clipping; reported failures and 4xx/5xx responses also enter the attempt's `appLog` (including `statusText` when present) subject to its quotas. |
 | `system` | The system the app runs on, such as a crash or an OS log. |
-| `navigation` | Where the app went on its own, as one line such as `navigated to /login`: a navigation the engine did not start, a tab, a frame. Shown under the step that was running. |
+| `navigation` | Where the app went on its own, as one line such as `navigated to /login`: a navigation the engine did not start, a tab, a frame. Shown under the step that was running, where core strips userinfo, query strings, and fragments other than a hash route such as `#/settings` from its URLs. |
 | `download` | A file the app downloaded, as a `Blob`. Core writes it into the attempt's folder, a text file redacted first; see [Redaction](#redaction). `openAsBlob(file)` from `node:fs` hands over a file on disk without reading it into memory; keep the file until the handle is disposed. Core keeps only a known extension of `suggestedFilename`. |
 | `snapshot` | A screen for the trace: the capture a `locate` matched against, or one read right after an action. That read is on the action's path, so bound it and skip it where it is expensive; it never fails the action. Refs in it are not valid for `perform`. Only when `traced` was set. |
 | `error` | A failure on a path no step awaited. See [`flush`](#flush). |
@@ -1768,7 +1768,7 @@ carrying a copy.
 
 | Export | Returns |
 | --- | --- |
-| [`matchesText`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `TextPattern`, `string` |
+| [`matchesText`, `compileTextMatcher`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `(actual: string) => boolean`, `TextPattern`, `string` |
 | [`resolveExpression`](#resolveexpression) | `SemanticNode[]` |
 | [`urlMatches`](#urlmatches) | `boolean` |
 | [`normalizeBaseUrl`, `resolveNavigationUrl`](#resolvenavigationurl) | `NormalizedBaseUrl`, `{ url }` |
@@ -1788,17 +1788,20 @@ carrying a copy.
 
 #### Text patterns
 
-`TextPattern` matching for `locate` and text matchers.
+Use `matchesText` for one value. To check many values against the same
+pattern, call `compileTextMatcher` once and reuse the returned predicate.
 
 ```ts
 export function toTextPattern(match: TextMatch, options?: { exact?: boolean }): TextPattern;
 export function matchesText(actual: string, pattern: TextPattern): boolean;
+export function compileTextMatcher(pattern: TextPattern): (actual: string) => boolean;
 export function describePattern(pattern: TextPattern): string;
 ```
 
 ```ts
 const pattern = toTextPattern(/total/i);
 matchesText('Order total', pattern); // true
+const totals = ['Tax', 'Order total'].filter(compileTextMatcher(pattern));
 describePattern(pattern); // '/total/i'
 ```
 

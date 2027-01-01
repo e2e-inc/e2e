@@ -208,7 +208,7 @@ export function describeAction(action: RecordableAction, redact: (text: string) 
     return place?.within !== undefined && redact(place.within) !== place.within;
   }) || [recorded, drop].some((end) => end?.within !== undefined && end.within.length > MAX_TRACE_DESCRIPTOR_CHARS);
   const where = describeForSummary(target);
-  const safe = (value: string) => quote(redact(sanitizeText(value)));
+  const safe = (value: string) => quote(redact(sanitizeText(redact(value))));
   const prose = (() => {
     if (isNodeAction(action)) {
       const said = NODE_ACTION_PROSE[action.name](where);
@@ -314,30 +314,53 @@ function describePlaced(placement: ActionEnd | undefined, redact: (text: string)
   };
 }
 
+function describeField(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const collapsed = collapseText(value);
+  return collapsed === '' ? undefined : bound(collapsed, MAX_TRACE_DESCRIPTOR_CHARS);
+}
+
 export function describeTarget(node: RedactedNode): TraceTargetDescriptor | undefined {
-  const field = (value: string | undefined): string | undefined => {
-    if (value === undefined) return undefined;
-    const collapsed = collapseText(value);
-    return collapsed === '' ? undefined : bound(collapsed, MAX_TRACE_DESCRIPTOR_CHARS);
-  };
-  const role = field(node.role);
-  const name = field(node.name);
-  const text = field(node.text);
-  const testId = field(node.testId);
-  const placeholder = field(node.attributes?.['placeholder']);
+  const role = describeField(node.role);
+  const name = describeField(node.name);
+  const rawText = describeField(node.text);
+  const text = rawText === name ? undefined : rawText;
+  const testId = describeField(node.testId);
+  const placeholder = describeField(node.attributes?.['placeholder']);
   const selector = node.selector === undefined ? undefined : bound(node.selector, MAX_TRACE_DESCRIPTOR_CHARS);
   const inputPurpose =
     node.inputPurpose === undefined || node.inputPurpose === 'none' ? undefined : node.inputPurpose;
-  const descriptor: TraceTargetDescriptor = {
-    ...(role === undefined ? {} : { role }),
-    ...(name === undefined ? {} : { name }),
-    ...(text === undefined || text === name ? {} : { text }),
-    ...(testId === undefined ? {} : { testId }),
-    ...(placeholder === undefined ? {} : { placeholder }),
-    ...(selector === undefined ? {} : { selector }),
-    ...(inputPurpose === undefined ? {} : { inputPurpose }),
-  };
-  return Object.keys(descriptor).length === 0 ? undefined : descriptor;
+  const descriptor: { -readonly [K in keyof TraceTargetDescriptor]?: TraceTargetDescriptor[K] } = {};
+  let hasField = false;
+  if (role !== undefined) {
+    descriptor.role = role;
+    hasField = true;
+  }
+  if (name !== undefined) {
+    descriptor.name = name;
+    hasField = true;
+  }
+  if (text !== undefined) {
+    descriptor.text = text;
+    hasField = true;
+  }
+  if (testId !== undefined) {
+    descriptor.testId = testId;
+    hasField = true;
+  }
+  if (placeholder !== undefined) {
+    descriptor.placeholder = placeholder;
+    hasField = true;
+  }
+  if (selector !== undefined) {
+    descriptor.selector = selector;
+    hasField = true;
+  }
+  if (inputPurpose !== undefined) {
+    descriptor.inputPurpose = inputPurpose;
+    hasField = true;
+  }
+  return hasField ? descriptor : undefined;
 }
 
 function describeForSummary(target: TraceTargetDescriptor | undefined): string {

@@ -245,13 +245,53 @@ test('parallel neighbor', async ({ app }) => {
     120_000,
   );
 
-  it(
-    'reports a worker crash as infrastructure failure and finishes the run',
-    async () => {
-      const crashFile = `import { test } from 'e2e';
+  const lockTestSource = `import { existsSync, writeFileSync } from 'node:fs';
+import { expect, test } from 'e2e';
+const file = (name: string) => new URL(name, import.meta.url);
+`;
 
-test('crashes the worker', async ({ app }) => {
+  it(
+    'skips a blocked file without reserving its other lock and holds the first lock through afterAll',
+    async () => {
+      const { outcome, project } = await runProjectWithConfigFile({
+        'tests/a.e2e.ts': lockTestSource + `
+test('load prices', async () => {
+  writeFileSync(file('entered'), '');
+  await expect.poll(() => existsSync(file('other')), { timeout: 15_000 }).toBe(true);
+});
+test.describe('store', { lock: 'stock' }, () => {
+  test('update', async () => { writeFileSync(file('updated'), ''); });
+  test.afterAll(async () => { writeFileSync(file('released'), ''); });
+});`,
+        'tests/b.e2e.ts': lockTestSource + `
+test('checkout', { lock: ['cart', 'stock'] }, async () => {
+  expect(existsSync(file('updated'))).toBe(true);
+  expect(existsSync(file('released'))).toBe(true);
+});`,
+        'tests/c.e2e.ts': lockTestSource + `
+test('other', { lock: 'cart' }, async () => {
+  await expect.poll(() => existsSync(file('entered')), { timeout: 15_000 }).toBe(true);
+  writeFileSync(file('other'), '');
+});`,
+      }, { configSource: workerFakeConfigSource(2) });
+      try {
+        expect(outcome.report.run.results.map((result) => result.status)).toEqual(['passed', 'passed', 'passed', 'passed']);
+        expect(outcome.exitCode).toBe(0);
+      } finally {
+        project.cleanup();
+      }
+    },
+    120_000,
+  );
+
+  it(
+    'reports a worker crash as infrastructure failure and releases its lock',
+    async () => {
+      const crashFile = lockTestSource + `
+test('crashes the worker', { lock: 'stock' }, async ({ app }) => {
   await app.open();
+  await expect.poll(() => existsSync(file('running')), { timeout: 15_000 }).toBe(true);
+  process.once('exit', () => writeFileSync(file('exited'), ''));
   process.exit(7);
 });
 
@@ -259,30 +299,42 @@ test('never reached in this file', async ({ app }) => {
   await app.open();
 });
 `;
-      const survivorFile = `import { test } from 'e2e';
-
-test('survivor passes', async ({ app }) => {
+      const survivorFile = lockTestSource + `
+test('survivor passes', { lock: 'stock' }, async ({ app }) => {
+  expect(existsSync(file('exited'))).toBe(true);
   await app.open();
+  writeFileSync(file('resumed'), '');
+});
+`;
+      const independentFile = lockTestSource + `
+test('unrelated worker stays active', async ({ app }) => {
+  await app.open();
+  writeFileSync(file('running'), '');
+  await expect.poll(() => existsSync(file('resumed')), { timeout: 15_000 }).toBe(true);
 });
 `;
       const { outcome, project } = await runProjectWithConfigFile(
-        { 'tests/crash.e2e.ts': crashFile, 'tests/survivor.e2e.ts': survivorFile },
+        { 'tests/crash.e2e.ts': crashFile, 'tests/survivor.e2e.ts': survivorFile, 'tests/unrelated.e2e.ts': independentFile },
         { configSource: workerFakeConfigSource(2) },
       );
-      const crashed = resultByTitle(outcome, 'crashes the worker');
-      expect(crashed.status).toBe('failed');
-      expect(crashed.attempts[0]?.error?.code).toBe('WORKER_CRASH');
-      const unreached = resultByTitle(outcome, 'never reached in this file');
-      expect(unreached.status).toBe('skipped');
-      expect(unreached.skip?.cause).toBe('infrastructure-unavailable');
-      expect(resultByTitle(outcome, 'survivor passes').status).toBe('passed');
-      expect(outcome.exitCode).not.toBe(0);
+      try {
+        const crashed = resultByTitle(outcome, 'crashes the worker');
+        expect(crashed.status).toBe('failed');
+        expect(crashed.attempts[0]?.error?.code).toBe('WORKER_CRASH');
+        const unreached = resultByTitle(outcome, 'never reached in this file');
+        expect(unreached.status).toBe('skipped');
+        expect(unreached.skip?.cause).toBe('infrastructure-unavailable');
+        expect(resultByTitle(outcome, 'survivor passes').status).toBe('passed');
+        expect(resultByTitle(outcome, 'unrelated worker stays active').status).toBe('passed');
+        expect(outcome.exitCode).not.toBe(0);
 
-      const run = outcome.report['run'] as unknown as Record<string, unknown>;
-      const errors = run['errors'] as Record<string, unknown>[];
-      expect(errors.some((error) => error['code'] === 'WORKER_EXIT')).toBe(true);
-      assertValidReport(JSON.parse(readFileSync(outcome.reportPath!, 'utf8')));
-      project.cleanup();
+        const run = outcome.report['run'] as unknown as Record<string, unknown>;
+        const errors = run['errors'] as Record<string, unknown>[];
+        expect(errors.some((error) => error['code'] === 'WORKER_EXIT')).toBe(true);
+        assertValidReport(JSON.parse(readFileSync(outcome.reportPath!, 'utf8')));
+      } finally {
+        project.cleanup();
+      }
     },
     120_000,
   );

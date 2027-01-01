@@ -232,6 +232,7 @@ class ActDispatch {
             agent: { name: agent.name, context: agent.agentContext },
             redact: runtime.redact,
             maxActions: this.accounting.maxActions,
+            hasExplicitTimeout: spec.timeout !== undefined,
             step,
           });
   }

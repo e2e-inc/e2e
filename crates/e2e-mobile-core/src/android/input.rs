@@ -1,12 +1,13 @@
 //! Touches, keys, and text.
 
-use super::protocol::{Arguments, KeyGoal, Node, Operation, Reader, Refusal, Tree, bits};
-use super::tree::{Geometry, alert_button, app_of, is_covered_by_app, shown_nodes};
+use super::protocol::{Arguments, Bounds, KeyGoal, Node, Operation, Reader, Refusal, Tree, bits};
+use super::tree::{Geometry, alert_button, app_of, clear_of_app, is_covered_at, notifications, shown_beside, shown_nodes};
 use super::{AndroidSession, SETTLE_SLICE, confirm};
 use crate::call::Call;
-use crate::settle::{BoundsTracker, Placement, Reach, Seen, covered, in_place, wait_until_in_place};
+use crate::settle::{BOUNDS_GAP, BoundsTracker, GoingOn, Placement, Reach, Seen, covered, in_place, wait_until_in_place};
 use crate::types::*;
-use crate::typing::{Kept, is_form_of, kept};
+use crate::typing::{CALLS_KEYBOARD, Kept, REACTS, is_form_of, kept, may_call_keyboard};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
 /// A screen where nothing was drawn for this long is not in the middle of a move.
@@ -19,6 +20,57 @@ const UNSEEN: Duration = Duration::from_millis(200);
 /// A screen that draws on for longer than any transition has an animation of its own. A dialog takes some 450 ms to come in, and
 /// Android tells where it ended up a few frames after the last one, so a wait cut short finds it where it was.
 const STOPS_DRAWING: SettleParams = SettleParams { quiet_ms: 64, timeout_ms: 1_000 };
+
+/// As long as a list goes on after a fling: Android's scrollers end the fastest one within about two and a half seconds.
+const COASTS: Duration = Duration::from_millis(2_500);
+
+/// Since when every look at the screen found it drawing, with the same windows on it and the same views in them. One that
+/// draws on for longer than any transition has an animation of its own, and a touch that waited for it to stop would wait as
+/// long every time.
+#[derive(Debug, Default)]
+pub(super) struct Drawing {
+    /// Kept by a digest of the windows and their views.
+    frames: GoingOn<u64>,
+    /// Until when a list that this session set going may coast. What is drawn until then may be that list.
+    coasts_until: Option<Instant>,
+}
+
+impl Drawing {
+    /// As long as any transition takes.
+    const LONGEST: Duration = Duration::from_millis(STOPS_DRAWING.timeout_ms as u64);
+
+    /// Takes a finger that this session moved over the screen. A list it flung draws until it rests, for longer than a
+    /// transition takes, and creeps at the end: a tap then only stops it. So the time starts over, and the screen draws on by
+    /// itself no sooner than a fling ends.
+    pub(super) fn flung(&mut self, now: Instant) {
+        *self = Self { frames: GoingOn::default(), coasts_until: Some(now + COASTS) };
+    }
+
+    /// Takes what a tree shows. A window that came or went may be on its way, and so may a view that came into one: what an
+    /// app shows once its spinner is done slides or fades in while the screen draws as before. So the time starts over with
+    /// either.
+    pub(super) fn note(&mut self, tree: &Tree, now: Instant) {
+        let mut shown = DefaultHasher::new();
+        for window in &tree.windows {
+            window.id.hash(&mut shown);
+            window.nodes.iter().for_each(|node| node.view.hash(&mut shown));
+        }
+        let draws = tree.quiet_ms.is_some_and(|quiet| quiet < STOPS_DRAWING.quiet_ms);
+        self.frames.note(draws, shown.finish(), now, Self::LONGEST);
+    }
+
+    /// Takes the answer of a wait for the screen that began at `started`: one that saw it still ends the time, and one that
+    /// did not watched it draw all the while, however long that was. Nobody watched before it began, so the look before it
+    /// has to be as near to its beginning as to any other look.
+    fn waited(&mut self, result: &SettleResult, started: Instant) {
+        let now = Instant::now();
+        self.frames.hold(!result.settled, now, Self::LONGEST + now.saturating_duration_since(started));
+    }
+
+    fn goes_on(&self, now: Instant) -> bool {
+        self.coasts_until.is_none_or(|end| now >= end) && self.frames.lasted(Self::LONGEST, now)
+    }
+}
 
 /// How long an element may be missing before it counts as gone. A window that comes in can drop its elements for a moment, and
 /// an answer with time to spare lets the engine look for the element anew.
@@ -37,22 +89,32 @@ const STEP_PACE_MS: u32 = 400;
 /// How long a drop target has to notice what is over it.
 pub(super) const REST_BEFORE_DROP_MS: u32 = 100;
 
+/// How far past the place of its drop a carried element goes before it comes back to it, in pixels. A list gives a row the
+/// place of another only once the row has gone past that one, by as little as a pixel, and a row that stops right on the
+/// other has not.
+const PAST_DROP: f64 = 4.0;
+
 /// How long a field may take to get the focus after a tap on it.
 pub(super) const FOCUS: Duration = Duration::from_secs(2);
 
 /// How long a field may take to show the text it was given.
-const SHOWS: Duration = Duration::from_secs(1);
+pub(super) const SHOWS: Duration = Duration::from_secs(1);
 
 /// The keys sent in one request, so a cancelled call stops inside a long text.
-const KEYS_AT_ONCE: usize = 32;
+pub(super) const KEYS_AT_ONCE: usize = 32;
 
 /// How long an app that redraws may have no focus for.
 const FOCUS_MOVES: Duration = Duration::from_millis(300);
 const KEYBOARD_OPENS: Duration = Duration::from_secs(5);
+
 const KEYBOARD_CLOSES: Duration = Duration::from_secs(2);
 /// Android starts the app that asks for a permission first, which a busy device takes seconds for.
 const ALERT_APPEARS: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(32);
+
+/// How long System UI drops the touches on a notification that came in over an app, so that one which slides in under a finger
+/// is not opened by accident: `touch_acceptance_delay` of its `config.xml`.
+const TAKES_TOUCHES: Duration = Duration::from_millis(700);
 
 /// `KeyEvent.KEYCODE_*`.
 pub mod keycode {
@@ -86,7 +148,7 @@ pub mod keycode {
 }
 
 /// `KeyEvent.META_CTRL_ON | META_CTRL_LEFT_ON`.
-const CTRL: i32 = 0x1000 | 0x2000;
+pub(super) const CTRL: i32 = 0x1000 | 0x2000;
 
 fn key_code(key: Key) -> i32 {
     match key {
@@ -132,8 +194,31 @@ fn remote_code(key: RemoteKey) -> i32 {
 }
 
 /// Milliseconds of a wait on the device, which never outlasts the call.
-fn millis(limit: Duration, call: &Call) -> u32 {
+pub(super) fn millis(limit: Duration, call: &Call) -> u32 {
     limit.min(call.remaining()).as_millis() as u32
+}
+
+/// What one read of the screen says of a target.
+pub(super) struct Sighting {
+    /// Its box and whether a tap there reaches it, when it is there.
+    seen: Option<Seen>,
+    /// Whether nothing on the screen moved.
+    quiet: bool,
+    /// Its view, when it is a text field.
+    view: Option<u32>,
+    /// The pixel a tap goes to when that is not the center of the box.
+    beside: Option<Point>,
+    tree: Tree,
+    /// Which node of a snapshot of that tree it is.
+    listed: Option<u32>,
+}
+
+impl Sighting {
+    /// Whether something takes a touch at `at`, in pixels, that is meant for the target: what the tree says of a tap at its
+    /// center, for another point of it.
+    fn is_covered_at(&self, at: Point) -> bool {
+        self.listed.is_some_and(|node| is_covered_at(&self.tree, node, (at.x as i32, at.y as i32)))
+    }
 }
 
 /// A screen on which an element is looked for before input goes to it.
@@ -150,6 +235,11 @@ pub(super) trait Screen {
 
     /// When this session last changed something, by whatever way.
     fn changed_at(&mut self) -> &mut Instant;
+
+    /// What the looks at the screen say of how long it has drawn. `None` for a screen that nothing watches.
+    fn drawing(&mut self) -> Option<&mut Drawing> {
+        None
+    }
 
     /// Adds to a failure what the session knows about it.
     fn explained(&self, failure: DriverFailure) -> DriverFailure {
@@ -170,45 +260,106 @@ pub(super) trait Screen {
 
     /// Where to act, in pixels: where a tap reaches the target, or the point as given.
     fn aim(&mut self, point: Point, target: Option<&NodeTarget>, call: &Call) -> Outcome<Point> {
+        self.aim_for(point, target, 1, call)
+    }
+
+    /// The same for `touches` in a row, which all go to that one point.
+    fn aim_for(&mut self, point: Point, target: Option<&NodeTarget>, touches: u32, call: &Call) -> Outcome<Point> {
         match target {
-            Some(target) => self.aim_at(target, call),
+            Some(target) => Ok(self.aim_at(target, touches, call)?.0),
             None => Ok(self.current_geometry(call)?.pixels(point)),
         }
     }
 
+    /// What tells whether an element holds still. A row of a list that this session flung slows down on a steady course, and
+    /// a touch that met it on its way would only stop the list. So until a fling has ended no element is met on its way, and
+    /// one that creeps is still on its way.
+    fn tracker(&mut self, viewport: ViewportSize) -> BoundsTracker {
+        let coasts_until = self.drawing().and_then(|drawing| drawing.coasts_until);
+        coasts_until.map_or_else(|| BoundsTracker::new(viewport), |end| BoundsTracker::after_fling(viewport, end))
+    }
+
     /// Where a tap reaches the target, in pixels. A control can be listed while it still slides in, so its box has to hold
     /// still first: one read tells on a screen where nothing moves. On any other, boxes that agree are not enough, since a
-    /// window that comes in keeps its old ones for a while, and a list that coasts its last pixel takes a tap as a stop.
-    fn aim_at(&mut self, target: &NodeTarget, call: &Call) -> Outcome<Point> {
-        let (seen, quiet) = self.place_of(target, call)?;
+    /// window that comes in keeps its old ones for a while, and a list that coasts its last pixel takes a tap as a stop. So
+    /// the screen has to stop drawing too, unless it is known to draw on by itself. There a text field comes with its view:
+    /// one that never stops, or that was read where it turns back, is somewhere else by the time a touch goes out that
+    /// something was asked about first. More than one of the `touches` wait for the control to hold still.
+    fn aim_at(&mut self, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, Option<Followed>)> {
+        let began = Instant::now();
+        let mut read = self.place_of(target, call)?;
         let viewport = self.geometry().viewport();
         let now = Instant::now();
-        if quiet && let Placement::Still(rect) = BoundsTracker::new(viewport).observe(seen, now, now, true) {
-            return Ok(self.geometry().pixels(rect.center()));
+        if read.quiet
+            && let Placement::Still(rect) = BoundsTracker::new(viewport).observe(read.seen, now, now, true)
+        {
+            return Ok((read.beside.unwrap_or_else(|| self.geometry().pixels(rect.center())), None));
         }
-        let mut missing: Option<Instant> = seen.is_none().then(Instant::now);
+        let mut missing: Option<Instant> = read.seen.is_none().then(Instant::now);
+        // The read that found the screen in motion is the first of the two that tell whether the element is.
+        let mut first = self.tracker(viewport).for_touches(touches);
+        first.observe(read.seen, began, now, false);
+        call.wait(BOUNDS_GAP.saturating_sub(now.elapsed()))?;
+        let mut tracker = Some(first);
         loop {
-            let held = wait_until_in_place(BoundsTracker::new(viewport), call, || {
-                let seen = self.place_of(target, call)?.0;
-                if seen.is_some() {
+            let held = wait_until_in_place(tracker.take().unwrap_or_else(|| self.tracker(viewport).for_touches(touches)), call, || {
+                read = self.place_of(target, call)?;
+                if read.seen.is_some() {
                     missing = None;
                 } else if missing.get_or_insert_with(Instant::now).elapsed() >= GONE {
                     return Err(DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: the element is gone from the screen", call.label())));
                 }
-                Ok(seen)
+                Ok(read.seen)
             })?;
+            let center = self.geometry().pixels(held.rect.center());
+            // One that is met on its way is touched ahead of where it was read: at its center, or at the clear point that was
+            // read beside what is over its center, moved as it has moved since.
+            let moved = |(beside, seen): (Point, Seen)| {
+                let by = self.geometry().pixels(Point { x: held.rect.x - seen.rect.x, y: held.rect.y - seen.rect.y });
+                Point { x: beside.x + by.x, y: beside.y + by.y }
+            };
+            let ahead = read.beside.zip(read.seen).map_or(center, moved);
+            // The read tells only of the point as read that nothing is over it. Where something is ahead, it is read again.
+            if held.moves && read.is_covered_at(ahead) {
+                tracker = Some(self.tracker(viewport).after_cover_ahead());
+                continue;
+            }
+            // The device taps a field that it finds by its view where the box of the field is by then. So it is told how far
+            // from the center of the box the point is: the center may be the one part of the field that something is over.
+            let followed = |at: Point| read.view.map(|view| Followed { view, off: Point { x: at.x - center.x, y: at.y - center.y } });
+            // One that never stops is gone from there by the time the screen was watched.
+            if held.moves {
+                return Ok((ahead, followed(ahead)));
+            }
+            if self.drawing().is_some_and(|drawing| drawing.goes_on(Instant::now())) {
+                let at = read.beside.unwrap_or(center);
+                return Ok((at, followed(at)));
+            }
             self.wait_still(&STOPS_DRAWING, call)?;
-            if self.place_of(target, call)?.0.is_some_and(|now| now.reach == Reach::Open && in_place(&held, &now.rect)) {
-                return Ok(self.geometry().pixels(held.center()));
+            let now = self.place_of(target, call)?;
+            if now.seen.is_some_and(|seen| seen.reach == Reach::Open && in_place(&held.rect, &seen.rect)) {
+                return Ok((now.beside.unwrap_or_else(|| self.geometry().pixels(held.rect.center())), None));
             }
         }
     }
 
-    /// The target's box and whether a tap there reaches it, and whether nothing on the screen moves.
-    fn place_of(&mut self, target: &NodeTarget, call: &Call) -> Outcome<(Option<Seen>, bool)> {
+    /// What a read of the screen says of the target.
+    fn place_of(&mut self, target: &NodeTarget, call: &Call) -> Outcome<Sighting> {
         let tree = self.read_tree(call)?;
         let quiet = self.is_quiet(&tree);
-        Ok((target.find(&shown_nodes(&tree, &self.geometry()), app_of(&tree.windows)).map(Seen::from), quiet))
+        if let Some(drawing) = self.drawing() {
+            drawing.note(&tree, Instant::now());
+        }
+        let (nodes, beside) = shown_beside(&tree, &self.geometry());
+        let found = target.find(&nodes, app_of(&tree.windows));
+        let view = found.filter(|node| node.editable == Some(true)).and_then(|node| node.view_id);
+        let listed = found.map(|node| node.index);
+        let place = found.and_then(|found| nodes.iter().position(|node| std::ptr::eq(node, found)));
+        let beside = place.and_then(|place| beside[place]).map(|(x, y)| Point { x: f64::from(x), y: f64::from(y) });
+        // Whether a touch stays on one that moves is reckoned from where the touch goes.
+        let at = beside.map(|beside| self.geometry().units(beside));
+        let seen = place.map(|place| Seen { at, ..Seen::of(target, &nodes, place) });
+        Ok(Sighting { seen, quiet, view, beside, tree, listed })
     }
 
     /// Waits for an alert, and answers where the button is that `action` means.
@@ -224,31 +375,59 @@ pub(super) trait Screen {
                 secure: false,
                 bundle_id: None,
                 content: None,
+                by_identifier: false,
             }))
         })?;
         let button = button.ok_or_else(|| {
             DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: no alert is up", call.label()))
                 .with_hint("a dialog an app draws itself is not an alert: tap its button")
         })?;
-        self.aim_at(&button, call)
+        Ok(self.aim_at(&button, 1, call)?.0)
     }
 }
 
-/// The view and the center of the target, if it is a field that has the focus and nothing else looks the same.
-fn focused_target(target: &NodeTarget, nodes: &[RawNode], app: Option<&str>) -> Option<(u32, Point)> {
+/// A text field that the device finds by its view at the moment its tap goes out.
+pub(super) struct Followed {
+    view: u32,
+    /// How far from the center of its box the tap goes, in pixels.
+    off: Point,
+}
+
+/// The notifications on the screen, and when the session first saw each. Android does not say when one came in, and it came
+/// in no later than that.
+#[derive(Default)]
+pub(super) struct Notifications(Vec<(u32, Bounds, Instant)>);
+
+impl Notifications {
+    /// Takes what a tree shows. A notification that was there before keeps its time.
+    pub(super) fn see(&mut self, tree: &Tree, now: Instant) {
+        let before = std::mem::take(&mut self.0);
+        let since = |view: u32| before.iter().find(|(seen, ..)| *seen == view).map_or(now, |(.., since)| *since);
+        self.0 = notifications(tree).map(|(view, bounds)| (view, bounds, since(view))).collect();
+    }
+
+    /// How much longer a touch at a point, in pixels, may be dropped.
+    fn drops_for(&self, at: Point, now: Instant) -> Option<Duration> {
+        let holds = |bounds: &Bounds| (bounds.left..bounds.right).contains(&(at.x as i32)) && (bounds.top..bounds.bottom).contains(&(at.y as i32));
+        let (.., since) = self.0.iter().find(|(_, bounds, _)| holds(bounds))?;
+        Some(TAKES_TOUCHES.saturating_sub(now.saturating_duration_since(*since))).filter(|left| !left.is_zero())
+    }
+}
+
+/// The view of the target, if it is a field that has the focus and nothing else looks the same.
+fn focused_target(target: &NodeTarget, nodes: &[RawNode], app: Option<&str>) -> Option<u32> {
     let is_only = nodes.iter().filter(|node| target.is_like(node, app)).count() == 1;
-    let field = target.find(nodes, app).filter(|field| is_only && field.focused && field.enabled && field.editable == Some(true))?;
-    Some((field.view_id?, field.rect.center()))
+    target.find(nodes, app).filter(|field| is_only && field.focused && field.enabled && field.editable == Some(true))?.view_id
 }
 
 /// The field that has the focus, unless it hides its text.
-fn focused_field(tree: &Tree) -> Option<&Node> {
+pub(super) fn focused_field(tree: &Tree) -> Option<&Node> {
     let mut nodes = tree.windows.iter().flat_map(|window| &window.nodes);
     nodes.find(|node| node.has(bits::FOCUSED) && node.has(bits::EDITABLE) && !node.has(bits::PASSWORD))
 }
 
 /// What the field behind a view shows; a hint is nothing. `None` when it is gone, hides its text now, or leaves it to its children.
-fn shown_in(tree: &Tree, view: u32) -> Option<&str> {
+pub(super) fn shown_in(tree: &Tree, view: u32) -> Option<&str> {
     let nodes = tree.windows.iter().find_map(|window| window.nodes.iter().position(|node| node.view == view).map(|at| &window.nodes[at..]))?;
     let (field, others) = nodes.split_first()?;
     let shown = field.text.as_deref().filter(|_| !field.has(bits::HINT_SHOWING)).unwrap_or_default();
@@ -256,8 +435,13 @@ fn shown_in(tree: &Tree, view: u32) -> Option<&str> {
     (field.has(bits::EDITABLE) && !field.has(bits::PASSWORD) && !is_told_by_children).then_some(shown)
 }
 
+/// Whether a field is up that a keyboard may come for.
+fn shows_field(tree: &Tree) -> bool {
+    tree.windows.iter().flat_map(|window| &window.nodes).any(|node| node.has(bits::EDITABLE) && node.has(bits::VISIBLE) && node.has(bits::ENABLED))
+}
+
 /// Whether a field that held `old` took the text, in whatever form the app gives it. One that is full keeps its start.
-fn took(shown: &str, old: &str, text: &str) -> bool {
+pub(super) fn took(shown: &str, old: &str, text: &str) -> bool {
     // A line break at the end may have sent the text off.
     let expected = text.trim_end_matches('\n');
     if shown.is_empty() {
@@ -278,6 +462,7 @@ impl Screen for AndroidSession {
     fn read_tree(&mut self, call: &Call) -> Outcome<Tree> {
         let tree = self.agent.tree(false, call)?;
         self.measure(tree.display);
+        self.notifications.see(&tree, Instant::now());
         Ok(tree)
     }
 
@@ -308,7 +493,9 @@ impl Screen for AndroidSession {
             let step = Reader::new(&answer).settled()?;
             frames += step.frames;
             if step.settled || started.elapsed() >= limit {
-                return Ok(SettleResult { settled: step.settled, waited_ms: started.elapsed().as_secs_f64() * 1000.0, frames });
+                let result = SettleResult { settled: step.settled, waited_ms: started.elapsed().as_secs_f64() * 1000.0, frames };
+                self.drawing.waited(&result, started);
+                return Ok(result);
             }
             call.check()?;
         }
@@ -316,6 +503,10 @@ impl Screen for AndroidSession {
 
     fn changed_at(&mut self) -> &mut Instant {
         &mut self.changed_at
+    }
+
+    fn drawing(&mut self) -> Option<&mut Drawing> {
+        Some(&mut self.drawing)
     }
 
     /// It is read again when another display may have come on.
@@ -333,13 +524,18 @@ impl AndroidSession {
         self.agent.request(Operation::Touch, &arguments, call).map(drop)
     }
 
+    /// A tap on a notification waits until System UI takes it, and aims again, since the notification leaves by itself.
     pub(super) fn tap_at(&mut self, params: &TapParams, call: &Call) -> Outcome<()> {
-        let at = self.aim(params.point, params.target.as_ref(), call)?;
+        let mut at = self.aim(params.point, params.target.as_ref(), call)?;
+        if let Some(left) = self.notifications.drops_for(at, Instant::now()) {
+            call.wait(left)?;
+            at = self.aim(params.point, params.target.as_ref(), call)?;
+        }
         self.touch(at, 1, 0, 0, call)
     }
 
     pub(super) fn tap_times(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
-        let at = self.aim(params.point, params.target.as_ref(), call)?;
+        let at = self.aim_for(params.point, params.target.as_ref(), params.count, call)?;
         self.touch(at, params.count, DOUBLE_TAP_MS, 0, call)
     }
 
@@ -353,22 +549,44 @@ impl AndroidSession {
         self.agent.request(Operation::Hover, &Arguments::default().float(at.x).float(at.y), call).map(drop)
     }
 
-    fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, call: &Call) -> Outcome<()> {
+    fn refresh_display(&mut self, call: &Call) -> Outcome<()> {
+        // The device may have turned or changed density since the last tree, and the strip then starts at another height.
+        let display = self.agent.request(Operation::Display, &Arguments::default(), call)?;
+        self.measure(Reader::new(&display).display()?);
+        Ok(())
+    }
+
+    fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, past: f64, call: &Call) -> Outcome<()> {
+        if let Some(top) = self.geometry.gesture_top().filter(|top| self.geometry.units(from).y >= *top) {
+            return Err(DriverFailure::new(
+                DriverErrorCode::ElementNotActionable,
+                format!("{}: it starts in the strip at the bottom of the screen where Android takes a drag for Home or Recents", call.label()),
+            )
+            .with_hint(format!("start it above y = {}, or go to the home screen with context.home()", top.floor())));
+        }
         let to = self.geometry.pixels(to);
-        let arguments = Arguments::default().float(from.x).float(from.y).float(to.x).float(to.y).count(hold).count(duration).count(rest).flag(slows);
+        let arguments =
+            Arguments::default().float(from.x).float(from.y).float(to.x).float(to.y).count(hold).count(duration).count(rest).flag(slows).float(past);
         self.agent.request(Operation::Drag, &arguments, call).map(drop)
     }
 
     pub(super) fn swipe_between(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
-        let from = self.current_geometry(call)?.pixels(params.from);
+        self.refresh_display(call)?;
+        let from = self.geometry.pixels(params.from);
         let is_step = params.duration_ms == STEP_MS;
         let duration = if is_step { STEP_PACE_MS } else { params.duration_ms };
-        self.move_finger(from, params.to, [0, duration, 0], is_step, call)
+        self.move_finger(from, params.to, [0, duration, 0], is_step, 0.0, call)
     }
 
     pub(super) fn drag_between(&mut self, params: &DragParams, call: &Call) -> Outcome<()> {
-        let from = self.aim(params.from, params.target.as_ref(), call)?;
-        self.move_finger(from, params.to, [params.hold_ms, params.duration_ms, REST_BEFORE_DROP_MS], false, call)
+        let from = match params.target.as_ref() {
+            Some(target) => self.aim(params.from, Some(target), call)?,
+            None => {
+                self.refresh_display(call)?;
+                self.geometry.pixels(params.from)
+            }
+        };
+        self.move_finger(from, params.to, [params.hold_ms, params.duration_ms, REST_BEFORE_DROP_MS], false, PAST_DROP, call)
     }
 
     pub(super) fn fill_field(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
@@ -377,24 +595,31 @@ impl AndroidSession {
         {
             return self.replace_text(params, call).map_err(DriverFailure::delivered);
         }
-        let at = self.aim(params.point, params.target.as_ref(), call)?;
+        let (at, followed) = match &params.target {
+            Some(target) => self.aim_at(target, 1, call)?,
+            None => (self.aim(params.point, None, call)?, None),
+        };
         let app = params.target.as_ref().and_then(|target| target.bundle_id.as_deref()).unwrap_or_default();
-        let arguments = Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).text(app);
+        // The device finds a field on a screen that draws on by its view, at the moment its tap goes out.
+        let (view, off) = followed.map_or((0, Point::default()), |field| (field.view as i32, field.off));
+        let arguments =
+            Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).int(view).float(off.x).float(off.y).text(app);
         self.agent.request(Operation::Focus, &arguments, call)?;
         // The tap that gave the field its focus may already have gone out.
         self.replace_text(params, call).map_err(DriverFailure::delivered)
     }
 
     /// Whether the target has the focus already. It then takes the text without a tap, which something over it, such as the
-    /// keyboard, may be in the way of. What the app itself has over it has to go first. Of several that look the same, none is
-    /// known to be the target.
+    /// keyboard, may be in the way of. What the app itself has over it has to go first, as for a tap: one that a tap reaches
+    /// beside what lies over its center is clear here too. Of several that look the same, none is known to be the target.
     fn bind_focused(&mut self, target: &NodeTarget, sensitive: bool, call: &Call) -> Outcome<bool> {
         let mut is_covered = false;
         let found = call.until(Duration::MAX, POLL, || {
             let tree = self.read_tree(call)?;
-            let Some((view, at)) = focused_target(target, &shown_nodes(&tree, &self.geometry), app_of(&tree.windows)) else { return Ok(Some(None)) };
-            is_covered = is_covered_by_app(&tree, view);
-            Ok((!is_covered).then_some(Some((view, self.geometry.pixels(at)))))
+            let Some(view) = focused_target(target, &shown_nodes(&tree, &self.geometry), app_of(&tree.windows)) else { return Ok(Some(None)) };
+            let clear = clear_of_app(&tree, view).map(|(x, y)| Point { x: f64::from(x), y: f64::from(y) });
+            is_covered = clear.is_none();
+            Ok(clear.map(|at| Some((view, at))))
         });
         let found = found.map_err(|failure| if is_covered && failure.code == DriverErrorCode::Timeout { covered(call) } else { failure })?;
         let Some((view, at)) = found.flatten() else { return Ok(false) };
@@ -535,18 +760,39 @@ impl AndroidSession {
         Ok(self.device.shell("dumpsys input_method | grep -m 1 -o 'mInputShown=true'", call)?.text().contains("mInputShown=true"))
     }
 
-    /// Goes back once, which closes the keyboard and nothing else while it is up. One that a field just asked for is on its way
-    /// in, and would come up after a look that found none.
+    /// Goes back once, which closes the keyboard and nothing else while it is up. One that is on its way in would come up
+    /// after a look that found none, and take the next Back for itself.
     pub(super) fn close_keyboard(&mut self, call: &Call) -> Outcome<()> {
-        if !self.keyboard_shown(call)? {
-            let requested = self.keyboard_requested(call)?;
-            if !requested || call.until(KEYBOARD_OPENS, POLL, || Ok(self.keyboard_shown(call)?.then_some(())))?.is_none() {
-                return Ok(());
-            }
+        if !self.keyboard_shown(call)? && !self.keyboard_comes(call)? {
+            return Ok(());
         }
         self.agent.key(keycode::BACK, 0, KeyGoal::Focus, call)?;
         let missing = DriverFailure::engine(format!("{}: the keyboard is still up", call.label()));
         confirm(call, KEYBOARD_CLOSES, POLL, missing, || Ok(!self.keyboard_shown(call)?))
+    }
+
+    /// Waits for a keyboard that is on its way in, and answers whether it came. The last action may lead to a field that takes
+    /// the focus by itself, which says nothing of a keyboard until it has it. After that, a field asked for the keyboard.
+    fn keyboard_comes(&mut self, call: &Call) -> Outcome<bool> {
+        // A field that was typed into asked for its keyboard before, and closing one brings none.
+        let acted = if self.keyboard_settled == Some(self.changed_at) { None } else { Some(self.changed_at) };
+        let came = call.until(Duration::MAX, POLL, || {
+            if self.keyboard_shown(call)? {
+                return Ok(Some(true));
+            }
+            let Some(since) = acted.map(|acted| acted.elapsed()).filter(|since| *since < CALLS_KEYBOARD) else { return Ok(Some(false)) };
+            if since < REACTS {
+                return Ok(None);
+            }
+            let tree = self.read_tree(call)?;
+            let waits = may_call_keyboard(since, self.is_quiet(&tree), shows_field(&tree));
+            Ok((!waits).then_some(false))
+        })?;
+        if came == Some(true) {
+            return Ok(true);
+        }
+        let requested = self.keyboard_requested(call)?;
+        Ok(requested && call.until(KEYBOARD_OPENS, POLL, || Ok(self.keyboard_shown(call)?.then_some(())))?.is_some())
     }
 
     pub(super) fn answer_alert(&mut self, action: AlertAction, call: &Call) -> Outcome<()> {
@@ -556,7 +802,7 @@ impl AndroidSession {
 }
 
 /// Splits a text into runs of `size` characters.
-fn runs(text: &str, size: usize) -> impl Iterator<Item = &str> {
+pub(super) fn runs(text: &str, size: usize) -> impl Iterator<Item = &str> {
     let mut rest = text;
     std::iter::from_fn(move || {
         if rest.is_empty() {
@@ -590,6 +836,37 @@ mod tests {
         assert_eq!(remote.map(remote_code), [23, 4, 82, 3, 126, 127, 85]);
         let media = [RemoteKey::Stop, RemoteKey::Rewind, RemoteKey::FastForward, RemoteKey::Next, RemoteKey::Previous];
         assert_eq!(media.map(remote_code), [86, 89, 90, 87, 88]);
+    }
+
+    #[test]
+    fn a_touch_on_a_notification_is_held_off_for_as_long_as_android_drops_it() {
+        use super::super::protocol::{Display, Window};
+        let row = |view: u32| Node {
+            view,
+            bits: bits::VISIBLE | bits::ENABLED | bits::CLICKABLE,
+            bounds: Bounds { left: 40, top: 120, right: 1040, bottom: 420 },
+            resource_id: Some("com.android.systemui:id/expandableNotificationRow".into()),
+            ..Node::default()
+        };
+        let whole = Bounds { left: 0, top: 0, right: 1080, bottom: 2400 };
+        let shows = |row: Node| Tree {
+            display: Display { width: 1080, height: 2400, density_dpi: 420, rotation: 0, gesture_strip: 0 },
+            quiet_ms: None,
+            unseen_ms: None,
+            content_hidden: false,
+            windows: vec![Window { id: 2, kind: 3, active: false, layer: 2, bounds: whole, touchable: row.bounds, title: None, nodes: vec![row] }],
+        };
+        let (on_it, under_it) = (Point { x: 540.0, y: 270.0 }, Point { x: 540.0, y: 900.0 });
+        let came_in = Instant::now();
+        let after = |ms: u64| came_in + Duration::from_millis(ms);
+        let mut seen = Notifications::default();
+        seen.see(&shows(row(7)), came_in);
+        assert_eq!(seen.drops_for(on_it, after(100)), Some(Duration::from_millis(600)));
+        assert_eq!(seen.drops_for(under_it, after(100)), None, "the app takes its touches all along");
+        seen.see(&shows(row(7)), after(400));
+        assert_eq!(seen.drops_for(on_it, after(700)), None, "it keeps the time it was first seen at");
+        seen.see(&shows(row(8)), after(5000));
+        assert_eq!(seen.drops_for(on_it, after(5100)), Some(Duration::from_millis(600)), "the next one starts anew");
     }
 
     #[test]

@@ -32,6 +32,7 @@ pub enum Operation {
     NewestApp = 23,
     Bind = 24,
     HasCrashed = 25,
+    Display = 26,
 }
 
 /// The status of a refusal, when it is one the driver acts on.
@@ -159,6 +160,16 @@ pub struct Display {
     pub density_dpi: i32,
     /// Quarter turns from the device's natural orientation, as `Surface.ROTATION_*` counts them.
     pub rotation: i32,
+    /// The height of the strip along the bottom in which a touch starts Android's Home and Recents gestures. 0 with
+    /// navigation buttons, and where Android does not tell.
+    pub gesture_strip: i32,
+}
+
+impl Display {
+    /// The part of the screen that starts a gesture of Android's own, if any does.
+    pub fn gestures(&self) -> Option<Bounds> {
+        (self.gesture_strip > 0).then(|| Bounds { left: 0, top: self.height - self.gesture_strip, right: self.width, bottom: self.height })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,7 +184,7 @@ pub struct Hello {
     pub display: Display,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Window {
     pub id: i32,
     /// An `AccessibilityWindowInfo.TYPE_*`.
@@ -189,7 +200,7 @@ pub struct Window {
     pub nodes: Vec<Node>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Node {
     pub depth: u32,
     pub bits: u32,
@@ -205,8 +216,18 @@ pub struct Node {
     pub description: Option<String>,
     pub hint: Option<String>,
     pub role_description: Option<String>,
+    /// What the control says of itself in words, other than whether it is checked.
     pub state: Option<String>,
     pub actions: Vec<String>,
+    pub range: Option<Range>,
+}
+
+/// Where a slider, a progress bar, or a rating stands, as `AccessibilityNodeInfo.RangeInfo` has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Range {
+    pub min: f32,
+    pub max: f32,
+    pub current: f32,
 }
 
 /// The bits of a node, as `Tree.java` sets them.
@@ -231,6 +252,12 @@ pub mod bits {
     pub const PARTIAL: u32 = 1 << 16;
     pub const EXTRAS: u32 = 1 << 17;
     pub const MIXED: u32 = 1 << 18;
+    /// What the control opens is open.
+    pub const EXPANDED: u32 = 1 << 19;
+    /// What the control opens is closed. A control that opens nothing has neither.
+    pub const COLLAPSED: u32 = 1 << 20;
+    /// A range follows.
+    pub const RANGE: u32 = 1 << 21;
 }
 
 impl Node {
@@ -239,7 +266,7 @@ impl Node {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tree {
     pub display: Display,
     /// How long nothing was drawn and no input went out; `None` while nothing watches the screen.
@@ -324,6 +351,10 @@ impl<'a> Reader<'a> {
         self.array().map(i32::from_be_bytes)
     }
 
+    fn float(&mut self) -> Outcome<f32> {
+        self.array().map(f32::from_be_bytes)
+    }
+
     fn bounds(&mut self) -> Outcome<Bounds> {
         Ok(Bounds { left: self.int()?, top: self.int()?, right: self.int()?, bottom: self.int()? })
     }
@@ -351,8 +382,8 @@ impl<'a> Reader<'a> {
         Ok(self.text()?.filter(|text| !text.is_empty()))
     }
 
-    fn display(&mut self) -> Outcome<Display> {
-        Ok(Display { width: self.int()?, height: self.int()?, density_dpi: self.int()?, rotation: self.int()? })
+    pub fn display(&mut self) -> Outcome<Display> {
+        Ok(Display { width: self.int()?, height: self.int()?, density_dpi: self.int()?, rotation: self.int()?, gesture_strip: self.int()? })
     }
 
     pub fn hello(&mut self) -> Outcome<Hello> {
@@ -427,6 +458,9 @@ impl<'a> Reader<'a> {
             for _ in 0..self.byte()? {
                 node.actions.extend(self.filled()?);
             }
+        }
+        if node.has(bits::RANGE) {
+            node.range = Some(Range { min: self.float()?, max: self.float()?, current: self.float()? });
         }
         Ok((node, self.short()?))
     }

@@ -445,6 +445,7 @@ describe('role mapping', () => {
       <div role="group" aria-label="Later" aria-owns="late"><button>Reset</button></div>
       <button id="early">Early</button>
       <div role="tree" aria-label="Late tree" aria-owns="early"></div>
+      <meter aria-label="Capacity" aria-owns="details" value="0.5">Half full</meter><button id="details">Details</button>
     `);
     const { root } = await page.observe();
     const shape = (node: SemanticNode): unknown[] => [node.name, ...(node.children ?? []).map(shape)];
@@ -459,6 +460,7 @@ describe('role mapping', () => {
       ['Later', ['Reset']],
       ['Early'],
       ['Late tree'],
+      ['Capacity', ['Details']],
     ]);
     expect(root.children?.[0]?.states?.hidden).toBeUndefined();
   });

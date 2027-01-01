@@ -54,7 +54,7 @@ type FillOutcome =
   | { readonly kind: 'applySet'; readonly value: string }
   | { readonly kind: 'insert'; readonly text: string }
   | { readonly kind: 'lostFocus' }
-  | { readonly kind: 'replaced' };
+  | { readonly kind: 'replaced'; readonly passwordOnly: boolean };
 
 type CheckState =
   | { readonly kind: 'none' }
@@ -121,14 +121,16 @@ export interface NodeOps {
   stableBox(wait?: boolean): Promise<{ readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null; readonly moving: boolean }>;
   scrollIntoViewIfNeeded(label?: boolean): boolean;
   selectAll(): boolean;
+  setPassword(value: string): boolean;
   findScrollContainer(edge: 'top' | 'bottom' | 'left' | 'right', fromCenter?: boolean): Element | null;
   scrollToEdge(edge: 'top' | 'bottom' | 'left' | 'right'): Promise<{ readonly state: 'settled' | 'moved' | 'detached'; readonly from: number; readonly extent: number }>;
+  probeStable(enabled: boolean, scrolls: boolean): Promise<{ readonly kind: 'noBox' } | { readonly kind: 'moving' } | { readonly kind: 'needsScroll' } | { readonly kind: 'probed'; readonly probe: ActionableProbe }>;
   probeActionable(enabled: boolean, scrolls: boolean, align?: ScrollAlign): Promise<ActionableProbe>;
   swipeBox(vertical: boolean, align?: ScrollAlign): ActionableProbe;
   swipeArea(align?: ScrollAlign): Promise<SwipeArea>;
   aimWithin(left: number, top: number, right: number, bottom: number, pageOnly: boolean): ActionableProbe;
   checkFrameOwner(inert: boolean): Readiness;
-  fillValue(value: string): Promise<FillOutcome>;
+  fillValue(value: string, sensitive: boolean): Promise<FillOutcome>;
   commitSetValue(value: string): Readiness | 'replaced';
   checkState(want: boolean): CheckState;
   fileInputState(count: number): FileInputState;
@@ -299,6 +301,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const isAriaDisabled = (widget: Element): boolean =>
     above(widget, '[aria-disabled="true" i]') !== null &&
     readSemanticsFunction(widget, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).states.disabled;
+  const isPasswordField = (el: Element): boolean =>
+    readSemanticsFunction(el, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).inputPurpose === 'password';
   const isNativelyDisabled = (widget: Element): boolean => elClosest(widget, ':disabled:not(fieldset)') !== null;
   const isDisabled = (target: Element): boolean => {
     const widget = labelled(target);
@@ -730,8 +734,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     target.dispatchEvent(new NativeEvent('input', { bubbles: true, composed: true }));
     target.dispatchEvent(new NativeEvent('change', { bubbles: true }));
   };
+  const transitionCovers = (doc: Document): boolean => {
+    const root = doc.documentElement;
+    if (!('activeViewTransition' in doc) || doc.activeViewTransition === null || root === null) return false;
+    return getComputedStyle(root, '::view-transition').width === 'auto';
+  };
   const hitTestFor = (element: Element, x: number, y: number): Readiness => {
-    const hit = deepAt(ownerDocOf(element), x, y);
+    const doc = ownerDocOf(element);
+    const hit = transitionCovers(doc) ? doc.documentElement : deepAt(doc, x, y);
     if (hit === null) return { ok: false, reason: 'its centre is outside the window' };
     const control = elMatches(element, 'input, textarea, select') || isEditableEl(element) ? element : (elClosest(element, 'button, [role=button], a, [role=link]') ?? element);
     for (let at: Element | null = hit; at !== null; at = flatParent(at)) {
@@ -1291,7 +1301,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!CHECKED_ROLES.has(role)) return null;
       const aria = elGetAttr(target, 'aria-checked')?.toLowerCase();
       if (aria === 'true') return true;
-      return aria === 'false' || aria === 'mixed' ? false : 'unstated';
+      if (aria === 'false' || aria === 'mixed') return false;
+      const internalsChecked = (globalThis as Record<symbol, ((el: Element) => boolean) | undefined>)[Symbol.for('e2e.internalsChecked')];
+      return internalsChecked?.(target) === true ? true : 'unstated';
     },
     checkSelect(wanted) {
       const matched = live();
@@ -1800,6 +1812,17 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       }
       return true;
     },
+    setPassword(value) {
+      const element = owner;
+      if (element === null || !element.isConnected || !holdsFocus(element)) return false;
+      if (!isInput(element) || !isPasswordField(element) || !ops.checkEditable().ok) return false;
+      const fitted = element.maxLength >= 0 ? value.slice(0, element.maxLength) : value;
+      const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (nativeSet !== undefined) nativeSet.call(element, fitted);
+      else element.value = fitted;
+      fire(element);
+      return true;
+    },
     selectAll() {
       const target = live();
       if (!ops.takesText(true) || ['IFRAME', 'FRAME', 'WEBVIEW'].includes(tagOf(target))) return false;
@@ -1874,6 +1897,41 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (isInput(active)) return TEXT_INPUT_TYPES.has(typeOf(active)) || TYPED_PICKER_TYPES.has(typeOf(active));
       return !(active instanceof HTMLButtonElement || active instanceof HTMLAnchorElement || active instanceof SVGAElement);
     },
+    async probeStable(enabled, scrolls) {
+      const still = await ops.stableBox();
+      if (still.box === null) return { kind: 'noBox' };
+      if (still.moving) return { kind: 'moving' };
+      const ready = ops.checkEnabled(enabled);
+      if (!ready.ok) return { kind: 'probed', probe: { ok: false, reason: ready.reason } };
+      const element = live();
+      if (scrolls) {
+        const subject = drawingLabel(element) ?? element;
+        if (clientRectsOf(subject).length === 0 && getComputedStyle(subject).display === 'contents') return { kind: 'needsScroll' };
+        const target = laidOut(subject);
+        if (clientRectsOf(target).length > 0) {
+          const rect = elRect(target);
+          const shown = clippedRect(target, rect, undefined, true);
+          const clippedX = shown.left > rect.left + 0.5 || shown.right < rect.right - 0.5;
+          const clippedY = shown.top > rect.top + 0.5 || shown.bottom < rect.bottom - 0.5;
+          if (clippedX || clippedY) return { kind: 'needsScroll' };
+          const targetStyle = getComputedStyle(target);
+          const hasMarginY = (Number.parseFloat(targetStyle.scrollMarginTop) || 0) !== 0 || (Number.parseFloat(targetStyle.scrollMarginBottom) || 0) !== 0;
+          const hasMarginX = (Number.parseFloat(targetStyle.scrollMarginLeft) || 0) !== 0 || (Number.parseFloat(targetStyle.scrollMarginRight) || 0) !== 0;
+          if (hasMarginX || hasMarginY) return { kind: 'needsScroll' };
+          const root = ownerDocOf(target).documentElement;
+          if (root !== null) {
+            const rootStyle = getComputedStyle(root);
+            const hasPadY = (Number.parseFloat(rootStyle.scrollPaddingTop) || 0) > 0 || (Number.parseFloat(rootStyle.scrollPaddingBottom) || 0) > 0;
+            const hasPadX = (Number.parseFloat(rootStyle.scrollPaddingLeft) || 0) > 0 || (Number.parseFloat(rootStyle.scrollPaddingRight) || 0) > 0;
+            if (hasPadX || hasPadY) return { kind: 'needsScroll' };
+          }
+        }
+      }
+      const aimed = aim(still.box);
+      if (!aimed.ok && scrolls && (aimed.outside === true || aimed.covered === true)) return { kind: 'needsScroll' };
+      if (aimed.ok && turned(element) && drawingLabel(element) === null) return { kind: 'probed', probe: { ...aimed, turned: { width: viewWidth(), height: viewHeight() } } };
+      return { kind: 'probed', probe: aimed };
+    },
     async probeActionable(enabled, scrolls, align) {
       const ready = ops.checkEnabled(enabled);
       if (!ready.ok) return { ok: false, reason: ready.reason };
@@ -1881,9 +1939,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       else if (scrolls) ops.scrollIntoViewIfNeeded(true);
       const { box } = await ops.stableBox(false);
       if (box === null) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
-      modalState = undefined;
-      const settledState = ops.checkEnabled(enabled);
-      if (!settledState.ok) return { ok: false, reason: settledState.reason };
+      if (scrolled || align !== undefined) {
+        modalState = undefined;
+        const settledState = ops.checkEnabled(enabled);
+        if (!settledState.ok) return { ok: false, reason: settledState.reason };
+      }
       const aimed = aim(box);
       return aimed.ok && turned(live()) && drawingLabel(live()) === null ? { ...aimed, turned: { width: viewWidth(), height: viewHeight() } } : aimed;
     },
@@ -1956,7 +2016,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       fire(element);
       return { ok: true };
     },
-    async fillValue(value) {
+    async fillValue(value, sensitive) {
       const ready = ops.checkEditable();
       if (!ready.ok) return { kind: 'set', result: ready };
       const view = (owner?.ownerDocument ?? document).defaultView ?? window;
@@ -1973,6 +2033,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           (clock?.builtins ?? view).setTimeout(resolve, 0);
         });
       const initial = live();
+      const passwordOnly = sensitive && isInput(initial) && isPasswordField(initial);
       let text = value;
       if (isInput(initial)) {
         const type = typeOf(initial);
@@ -1988,17 +2049,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       }
       const whole = editingHost(initial) === initial;
       const selected = ops.selectContents(text !== '');
+      if (selected === 'replaced') return { kind: 'replaced', passwordOnly };
       if (selected !== 'held') return { kind: selected };
       await drainMicrotasks();
       modalState = undefined;
       const doc = ownerDocOf(initial);
       if (!initial.isConnected && doc.activeElement !== null && doc.activeElement !== doc.body) {
-        if (whole) return { kind: 'replaced' };
+        if (whole) return { kind: 'replaced', passwordOnly };
         live();
       }
       const target = live(false);
       const host = editingHost(target);
       if (!(text === '' ? focusInHost(host) : keepsInput(host))) return { kind: 'lostFocus' };
+      if (passwordOnly && !isPasswordField(target)) return { kind: 'set', result: { ok: false, reason: 'the app turned the password field into a field that is not one as it took focus, so the secret was not typed' } };
       return { kind: 'insert', text };
     },
     checkState(want) {
