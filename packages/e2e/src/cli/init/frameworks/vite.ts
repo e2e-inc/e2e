@@ -13,6 +13,7 @@ const HTTPS_PLUGINS = ['@vitejs/plugin-basic-ssl', 'vite-plugin-mkcert'];
 const CONFIGS = ['vite.config.ts', 'vite.config.mts', 'vite.config.cts', 'vite.config.js', 'vite.config.mjs', 'vite.config.cjs'];
 const CONFIG_PORT = /\bport\b(?:\s*:\s*([^,}\n]*))?/gu;
 const CONFIG_HTTPS = /\bhttps\s*(?::(?!\/\/|\s*false\b)|[,}])/u;
+const RUNS_VITE_SCRIPT = /(?<![\w-])(?:bun|yarn)\s+(?:(?:run|--bun)\s+)*vite(?![^\s"';&|])/u;
 
 export const vite: Framework = {
   claims: (manifest) => declares(manifest, 'vite'),
@@ -33,6 +34,9 @@ export const vite: Framework = {
     const server = commands.findIndex((command) => command[0] === 'vite' && !OTHER_COMMANDS.has(command[1] ?? ''));
     const command = commands[server];
     if (command === undefined) return unsupported(`the ${DEV_SCRIPT} script does not start the Vite dev server`);
+    if (manifest.scripts?.['vite'] !== undefined && RUNS_VITE_SCRIPT.test(dev)) {
+      return unsupported(`the ${DEV_SCRIPT} script runs the package.json vite script`);
+    }
     const options = command[1] === 'dev' || command[1] === 'serve' ? command.slice(2) : command.slice(1);
     const end = options.indexOf('--');
     const args = end === -1 ? options : options.slice(0, end);

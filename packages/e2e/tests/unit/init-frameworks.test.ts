@@ -153,6 +153,22 @@ describe('detectFramework on a Vite app', () => {
   });
 
   it.each([
+    'bun run vite',
+    'bun vite',
+    'bun --bun vite',
+    'bun run --bun vite',
+    'bun --bun run vite',
+    'yarn vite',
+    'concurrently "bun run vite" "tsc -w"',
+  ])('cannot start an app whose dev script %j runs the vite script rather than Vite', (dev) => {
+    expect(vite({ dev, vite: 'vite --port 4100' })).toMatchObject({ kind: 'unsupported', reason: 'the dev script runs the package.json vite script' });
+  });
+
+  it.each(['vite', 'bunx --bun vite', 'npx vite', 'pnpm exec vite', 'yarn cross-env A=1 vite'])('runs the Vite binary for %j beside a vite script', (dev) => {
+    expect(vite({ dev, vite: 'vite --port 4100' })).toMatchObject({ kind: 'app', url: 'http://localhost:5173' });
+  });
+
+  it.each([
     'export default defineConfig({ server: { port: 3000 } });',
     'const port = 3000;\nexport default defineConfig({ server: { port } });',
     'export default defineConfig({ server: { port: Number(process.env.APP_PORT) } });',
