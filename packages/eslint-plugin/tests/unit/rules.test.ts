@@ -278,11 +278,14 @@ it('suggests awaiting screen actions in async contexts and flags pauses even whe
     await page.pause();
     player.pause();
     page.back();
+    page.keyboard.press('Enter');
     page.keyboard.insertText('Ada');
     cart.scrollIntoView();
     cart.isVisible();
     app.restart();
     session.save('auth');
+    element.pause();
+    cart.pause();
   }
   function sync(screen) { screen.reload(); }`, plugin.configs.recommended, { filename });
   expect(messages.filter(({ ruleId }) => ruleId === 'e2e/no-screen-pause')).toMatchObject([
@@ -291,8 +294,24 @@ it('suggests awaiting screen actions in async contexts and flags pauses even whe
   const floating = messages.filter(({ ruleId }) => ruleId === 'e2e/missing-await');
   expect(floating.map(({ line, suggestions }) => [line, suggestions?.[0]?.fix.text])).toEqual([
     [2, 'await '], [3, 'await '], [4, 'await '], [6, 'await '], [10, 'await '], [11, 'await '],
-    [12, 'await '], [13, 'await '], [15, 'await '], [17, undefined],
+    [12, 'await '], [13, 'await '], [14, 'await '], [16, 'await '], [20, undefined],
   ]);
+});
+
+it('does not guess locators from variable names on non-screen objects', () => {
+  const source = `async function helper(row, target, inputs, element) {
+    await screen.evaluate(() => document.querySelectorAll('button').forEach((button) => button.click()));
+    for (const input of inputs) input.focus();
+    target.close();
+    row.clear();
+    element.pause();
+    const first = await row.first();
+    const filtered = await target.filter(pred);
+    return [first, filtered];
+  }`;
+  const result = new Linter().verifyAndFix(source, plugin.configs.strict, { filename });
+  expect(result.output).toBe(source);
+  expect(result.messages).toEqual([]);
 });
 
 it('limits within and count to locators and recommends attribute presence or absence for null', () => {
