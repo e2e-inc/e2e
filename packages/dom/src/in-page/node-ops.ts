@@ -1816,7 +1816,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const element = owner;
       if (element === null || !element.isConnected || !holdsFocus(element)) return false;
       if (!isInput(element) || !isPasswordField(element) || !ops.checkEditable().ok) return false;
-      const fitted = element.maxLength >= 0 ? value.slice(0, element.maxLength) : value;
+      const limit = typeOf(element) === 'number' ? -1 : element.maxLength;
+      const splitsPair = (value.charCodeAt(limit - 1) & 0xfc00) === 0xd800 && (value.charCodeAt(limit) & 0xfc00) === 0xdc00;
+      const fitted = limit >= 0 ? value.slice(0, splitsPair ? limit - 1 : limit) : value;
       const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
       if (nativeSet !== undefined) nativeSet.call(element, fitted);
       else element.value = fitted;
