@@ -107,6 +107,7 @@ describe.skipIf(process.platform === 'win32')('apksim saved app state', () => {
         rmSync(dataDir, { recursive: true, force: true });
         symlinkSync(outside, dataDir);
       } else if (kind === 'data-symlink') {
+        mkdirSync(path.join(outside, 'data', APP_ID), { recursive: true });
         rmSync(path.join(instanceDir, 'data'), { recursive: true, force: true });
         symlinkSync(outside, path.join(instanceDir, 'data'));
       } else {
@@ -123,8 +124,9 @@ describe.skipIf(process.platform === 'win32')('apksim saved app state', () => {
       const before = fake.calls.length;
       const emptyBlob = await packMobileStateBlob({ platform: 'android', appId: APP_ID }, []);
 
-      await expect(handle.storage!.get(stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE' });
-      await expect(handle.storage!.set(emptyBlob, stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      const expectedMessage = kind === 'data-symlink' ? expect.stringContaining('symbolic link') : expect.any(String);
+      await expect(handle.storage!.get(stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE', message: expectedMessage });
+      await expect(handle.storage!.set(emptyBlob, stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE', message: expectedMessage });
       expect(fake.calls.slice(before)).toEqual([]);
       expect(readFileSync(path.join(outside, 'keep.txt'), 'utf8')).toBe('safe');
     },
