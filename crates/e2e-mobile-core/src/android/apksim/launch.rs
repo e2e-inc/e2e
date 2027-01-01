@@ -3,7 +3,7 @@
 use super::cli::{self, Cli};
 use super::secrets::Secrets;
 use super::server::Server;
-use super::session::ApksimSession;
+use super::session::{ApksimSession, FrameWatcher};
 use super::{hosting, instance, libs, tree};
 use crate::android::artifacts;
 use crate::call::Call;
@@ -110,7 +110,9 @@ impl ApksimSession {
             self.server = None;
             self.engine = None;
             failure.delivered()
-        })
+        })?;
+        self.watcher = Some(FrameWatcher::start(self.control.clone(), self.frames.clone()));
+        Ok(())
     }
 
     /// Makes this driver's server an instrumentation of the app, which is how it gets to run inside it, and answers with the
@@ -224,6 +226,7 @@ impl ApksimSession {
     /// Ends the app that runs, whoever started it. True when one did. A call that is over by now leaves it running.
     pub(super) fn stop(&mut self, call: &Call) -> Outcome<bool> {
         call.check()?;
+        self.watcher = None;
         let server = self.server.take();
         let own = self.engine.take().map(|engine| engine.stop(&self.instance, server, call)).is_some();
         let other = self.control.listens();

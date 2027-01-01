@@ -1482,6 +1482,45 @@ fn a_screen_that_never_stops_drawing_settles_once_it_looks_the_same() {
 }
 
 #[test]
+fn frame_watcher_tracks_quiet_time_between_calls_and_stops_cleanly() {
+    let frame = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let current = frame.clone();
+    let engine = FakeEngine::replying(move |command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => WEB.to_vec(),
+        "layers" => ok(json!({ "root": { "id": 0, "buffer": { "frame": current.load(Ordering::SeqCst) } } }).to_string()),
+        _ => ok("ok\n"),
+    });
+    let mut session = engine.session();
+    session.watcher = Some(super::session::FrameWatcher::start(session.control.clone(), session.frames.clone()));
+    // Advance to frame 2 while no foreground call runs; once the watcher has seen it quiet for 100 ms, a 0 ms settle passes.
+    frame.store(2, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        std::thread::sleep(Duration::from_millis(120));
+        let settled = session.settle(&SettleParams { quiet_ms: 100, timeout_ms: 0 }, &call(5000)).unwrap();
+        if settled.settled && settled.frames == 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "frame watcher did not settle a resting screen: {settled:?}");
+    }
+    session.watcher = None;
+    let count_after_stop = engine.asked.lock().unwrap().len();
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(engine.asked.lock().unwrap().len(), count_after_stop, "stopped watcher sends no further polls");
+
+    // Stopping a watcher connected to a frozen socket returns promptly without hanging.
+    let home = Home::new();
+    let instance = home.create("hung-watcher");
+    let _listener = UnixListener::bind(instance.directory.join("control.sock")).unwrap();
+    let mut watcher = super::session::FrameWatcher::start(instance.control(), None);
+    std::thread::sleep(Duration::from_millis(30));
+    let stopping = Instant::now();
+    watcher.stop();
+    assert!(stopping.elapsed() < Duration::from_secs(2), "watcher hung on stop: {:?}", stopping.elapsed());
+}
+
+#[test]
 fn the_time_an_engine_takes_to_answer_is_no_quiet_time() {
     let mut frame = 0;
     let engine = FakeEngine::replying(move |command| match command {

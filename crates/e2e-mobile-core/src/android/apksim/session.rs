@@ -10,11 +10,14 @@ use crate::android::input::{STILL, Screen};
 use crate::android::protocol::{Display, Tree};
 use crate::android::tree::{Geometry, snapshot};
 use crate::android::{CLEANUP, confirm};
-use crate::call::Call;
+use crate::call::{Call, CancelToken};
 use crate::driver::MobileSession;
 use crate::frames::{FrameTracker, PixelOrder, Pixels, Thumbnail};
 use crate::types::*;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// The screen of an instance before an app runs in it.
@@ -35,6 +38,117 @@ const BLINK: Duration = Duration::from_millis(400);
 /// A screen that still draws after this long is compared by its pictures, of which a caret or a spinner changes little.
 const DRAWS_ON: Duration = Duration::from_millis(600);
 
+const WATCH_ACTIVE: Duration = Duration::from_millis(16);
+const WATCH_IDLE: Duration = Duration::from_millis(50);
+const WATCH_MAX_BACKOFF: Duration = Duration::from_secs(2);
+const WATCH_BACKOFF: Duration = Duration::from_secs(2);
+const WATCH_CALL: Duration = Duration::from_millis(50);
+const WATCH_MISSING_LIMIT: u32 = 3;
+
+/// Polls `layers` in the background while an engine this session started is running, so quiet time is measured from when the
+/// last frame actually drew instead of when the next action first looked.
+pub(super) struct FrameWatcher {
+    stop: Arc<AtomicBool>,
+    cancel: CancelToken,
+    state: Arc<Mutex<Option<(u64, Frames, Instant)>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl FrameWatcher {
+    pub fn start(control: Control, initial: Option<(Frames, Instant)>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel = CancelToken::default();
+        let state = Arc::new(Mutex::new(initial.map(|(frames, since)| (0, frames, since))));
+        let (stop_flag, token, shared) = (stop.clone(), cancel.clone(), state.clone());
+        let thread = std::thread::Builder::new()
+            .name("e2e-apksim-frames".into())
+            .spawn(move || {
+                let mut backoff = WATCH_IDLE;
+                let mut missing = 0u32;
+                while !stop_flag.load(Ordering::Acquire) {
+                    let poll = Call::new("layers", WATCH_CALL, token.clone());
+                    let sleep = match control.try_read_sequenced("layers", &poll) {
+                        Some(Ok((bytes, seq))) => match Frames::read(&bytes, &poll) {
+                            Ok(frames) => {
+                                backoff = WATCH_IDLE;
+                                missing = 0;
+                                let pending = frames.pending;
+                                let now = Instant::now();
+                                let since = update_frames(&shared, seq, frames, now);
+                                if pending || since.elapsed() < WATCH_BACKOFF { WATCH_ACTIVE } else { WATCH_IDLE }
+                            }
+                            Err(_) => {
+                                let wait = backoff;
+                                backoff = (backoff * 2).min(WATCH_MAX_BACKOFF);
+                                wait
+                            }
+                        },
+                        Some(Err(failure)) if failure.code == DriverErrorCode::AppNotOpen => {
+                            missing += 1;
+                            if missing >= WATCH_MISSING_LIMIT {
+                                break;
+                            }
+                            let wait = backoff;
+                            backoff = (backoff * 2).min(WATCH_MAX_BACKOFF);
+                            wait
+                        }
+                        Some(Err(_)) => {
+                            missing = 0;
+                            let wait = backoff;
+                            backoff = (backoff * 2).min(WATCH_MAX_BACKOFF);
+                            wait
+                        }
+                        None => WATCH_ACTIVE,
+                    };
+                    if stop_flag.load(Ordering::Acquire) {
+                        break;
+                    }
+                    std::thread::park_timeout(sleep);
+                }
+            })
+            .ok();
+        Self { stop, cancel, state, thread }
+    }
+
+    pub fn observe(&self, seq: u64, frames: &Frames, now: Instant) -> Instant {
+        update_frames(&self.state, seq, frames.clone(), now)
+    }
+
+    pub fn latest(&self) -> Option<(bool, Instant)> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner()).as_ref().map(|(_, frames, since)| (frames.pending, *since))
+    }
+
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.cancel.cancel();
+        if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for FrameWatcher {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn update_frames(state: &Mutex<Option<(u64, Frames, Instant)>>, seq: u64, frames: Frames, now: Instant) -> Instant {
+    let mut guard = state.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some((last_seq, _, since)) = &*guard
+        && seq < *last_seq
+    {
+        return *since;
+    }
+    let since = match &*guard {
+        Some((_, seen, since)) if *seen == frames && !frames.pending => *since,
+        _ => now,
+    };
+    *guard = Some((seq, frames, since));
+    since
+}
+
 pub struct ApksimSession {
     pub(super) instance: Instance,
     pub(super) control: Control,
@@ -52,6 +166,7 @@ pub struct ApksimSession {
     changed_at: Instant,
     /// The frames drawn so far, and since when there are no more.
     pub(super) frames: Option<(Frames, Instant)>,
+    pub(super) watcher: Option<FrameWatcher>,
     pub(super) secrets: Secrets,
     pub(super) app_names: HashMap<String, Option<String>>,
     /// Settings of the device, which an engine forgets when it ends.
@@ -74,6 +189,7 @@ impl ApksimSession {
             geometry: Geometry::new(DISPLAY, coordinates),
             changed_at: Instant::now(),
             frames: None,
+            watcher: None,
             secrets: Secrets::default(),
             app_names: HashMap::new(),
             appearance: None,
@@ -148,11 +264,15 @@ impl ApksimSession {
 
     /// The frames drawn so far, and since when there are no more.
     fn watch(&mut self, call: &Call) -> Outcome<(&Frames, Instant)> {
-        let frames = Frames::read(&self.control.read("layers", call)?, call)?;
+        let (bytes, seq) = self.control.read_sequenced("layers", call)?;
+        let frames = Frames::read(&bytes, call)?;
         let now = Instant::now();
-        let since = match &self.frames {
-            Some((seen, since)) if *seen == frames && !frames.pending => *since,
-            _ => now,
+        let since = match &self.watcher {
+            Some(watcher) => watcher.observe(seq, &frames, now),
+            None => match &self.frames {
+                Some((seen, since)) if *seen == frames && !frames.pending => *since,
+                _ => now,
+            },
         };
         let (frames, since) = self.frames.insert((frames, since));
         Ok((frames, *since))
@@ -307,7 +427,8 @@ impl Screen for ApksimSession {
     }
 
     fn is_quiet(&self, _: &Tree) -> bool {
-        self.frames.as_ref().is_some_and(|(_, since)| since.max(&self.changed_at).elapsed() >= STILL)
+        let latest = self.watcher.as_ref().and_then(FrameWatcher::latest).or_else(|| self.frames.as_ref().map(|(frames, since)| (frames.pending, *since)));
+        latest.is_some_and(|(pending, since)| !pending && since.max(self.changed_at).elapsed() >= STILL)
     }
 
     fn wait_still(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
@@ -327,6 +448,7 @@ impl Screen for ApksimSession {
 impl MobileSession for ApksimSession {
     /// Ends an app this session started, which nobody else would. One it found running stays.
     fn close(&mut self, call: &Call) -> Outcome<()> {
+        self.watcher = None;
         if let Some(engine) = self.engine.take() {
             engine.stop(&self.instance, self.server.take(), call);
         }
