@@ -131,6 +131,10 @@ impl BoundsTracker {
             (self.first, self.moves) = (None, None);
             return seen.map_or(Placement::Moving, |seen| Placement::Blocked(seen.reach));
         };
+        if !rect.is_finite() || !self.viewport.width.is_finite() || !self.viewport.height.is_finite() {
+            (self.first, self.moves) = (None, None);
+            return Placement::OutOfReach;
+        }
         let coasts = self.coasts_until.is_some_and(|end| began < end);
         let before = self.first;
         let since = match self.first {
@@ -183,7 +187,7 @@ impl BoundsTracker {
         // was read reaches it whether it stopped there or went twice as far, and one that leaves it may reach something else.
         let touch = at.unwrap_or(rect.center());
         let lands = Point { x: touch.x + there.x - rect.x, y: touch.y + there.y - rect.y };
-        let reaches = rect.contains(lands) && self.viewport.contains(lands);
+        let reaches = there.is_finite() && rect.contains(lands) && self.viewport.contains(lands);
         if reaches { Placement::Passing(there) } else { Placement::Moving }
     }
 }

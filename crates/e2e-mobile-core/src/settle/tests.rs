@@ -58,8 +58,20 @@ fn a_row_that_creeps_to_a_stop_still_coasts_until_its_last_pixel() {
 fn an_element_a_tap_cannot_reach_never_counts_as_in_place() {
     let start = Instant::now();
     for rect in [button(-100.0), button(400.0), Rect { width: 0.0, ..button(10.0) }] {
-        assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(rect), start, start, true), Placement::OutOfReach);
+        assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(rect), start, start, true), Placement::OutOfReach, "{rect:?}");
     }
+    for rect in [
+        Rect { x: f64::NAN, ..button(10.0) },
+        Rect { width: f64::INFINITY, ..button(10.0) },
+        Rect { x: f64::NEG_INFINITY, ..button(10.0) },
+        Rect { x: 1.0e308, y: 10.0, width: 1.0e308, height: 44.0 },
+        Rect { x: 1.7e308, y: 10.0, width: 1.0e308, height: 44.0 },
+    ] {
+        assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(rect), start, start, true), Placement::OutOfReach, "{rect:?}");
+        assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(rect), start, start, false), Placement::OutOfReach, "{rect:?}");
+    }
+    let bad_viewport = ViewportSize { width: f64::INFINITY, height: 800.0 };
+    assert_eq!(BoundsTracker::new(bad_viewport).observe(open(button(10.0)), start, start, true), Placement::OutOfReach);
 }
 
 #[test]

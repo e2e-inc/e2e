@@ -129,6 +129,10 @@ impl Rect {
         self.width <= 0.0 || self.height <= 0.0
     }
 
+    pub fn is_finite(&self) -> bool {
+        [self.x, self.y, self.width, self.height, self.x + self.width, self.y + self.height].into_iter().all(f64::is_finite)
+    }
+
     pub fn center(&self) -> Point {
         Point { x: self.x + self.width / 2.0, y: self.y + self.height / 2.0 }
     }
