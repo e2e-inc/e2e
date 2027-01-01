@@ -34,7 +34,7 @@ const seedCart = defineTool(
 );
 
 export default {
-  targets: [{ engine: web(), app: { url: APP_URL } }],
+  targets: [{ engine: web({ app: { url: APP_URL } }) }],
   agents: { default: { model: gateway('openai/gpt-6-luna-fast'), tools: { seedCart } } },
 } satisfies E2EConfig;
 ```
@@ -51,10 +51,10 @@ await expect(screen.getByText('Order confirmed')).toBeVisible();
 エージェントが読み取るツールの結果は最大 400 行または 16 KiB までで、切り詰められた部分が伝えられます。これより大きなオブジェクトの結果は、ツールの `toModelOutput` で整形しない限り、16 KiB で切り詰められた JSON テキストとして渡されます。
 
 <Note>
-組み込み操作（`tap`、`screenshot`、`complete_step`、`locate`、`run_code`、`test_lines`、`start_recording`、`stop_recording`、`report_finding`）と同じ名前をカスタムツールに付けないでください。予約語を使うと設定の検証で失敗します。ツールは必ず `defineTool` で包み、エージェントの `tools` とカスタムの `executor` を併用しないでください。
+組み込み操作（`tap`、`screenshot`、`complete_step`、`locate`、`run_code`、`test_lines`、`start_recording`、`stop_recording`、`report_finding`、`read_app_log`）と同じ名前をカスタムツールに付けないでください。予約語を使うと設定の検証で失敗します。ツールは必ず `defineTool` で包み、エージェントの `tools` とカスタムの `executor` を併用しないでください。
 </Note>
 
-シークレットの値はツール定義に含めないでください。ツールの説明や入力スキーマの `description`、`title`、`$comment` テキストに含まれる値は `<secret:name>` に置き換えてエージェントへ渡されます。名前、フィールド名、許可される値、サンプルなど、定義の残りの部分は書かれたまま送信されます。[秘匿が適用されない箇所](/reference/security#where-redaction-stops)を参照してください。
+シークレットの値はツール定義に含めないでください。ツールの説明に含まれる値は `<secret:name>` に置き換えてエージェントへ渡されます。名前と入力スキーマ全体は書かれたまま送信されます。[秘匿が適用されない箇所](/reference/security#where-redaction-stops)を参照してください。
 
 ## 1 回の呼び出しだけにツールを渡す
 
@@ -67,9 +67,7 @@ await agent.act('seed the cart with SKU {sku}, then check out', {
 });
 ```
 
-エージェントは、その呼び出しの間だけ、設定済みのツールに加えてこれらのツールを受け取ります。ここに渡したツールは、同じ名前の設定済みツール（[サービスファクトリー](#use-a-service-from-a-tool)を含む）を置き換えます。ここにはファクトリーではなく `defineTool` の値を渡してください。テストは `services` フィクスチャからサービスを読み取ります。カスタムエグゼキューターで受け取るには、[`tools: true` を宣言する](/executors#what-the-executor-handles)必要があります。
-
-ツールが返した値やエラーに含まれていた値をエージェントが入力する場合、その部分は[リプレイ](/cache#limits-and-gaps)されず、毎回ライブ実行されます。`e2e` 0.27.0 より前のリリースでは記録された値がリプレイされ、それらのリリースで作成された記録も引き続きリプレイされます。ステップを再度記録するには、[キャッシュディレクトリ](/reference/config#cache)配下のファイル、または独自の `cache.store` 内のエントリーを削除してください。`npx e2e cache clear` はディレクトリ内のすべてのファイルを削除します。実行間で変わらない値は、代わりに `params` で渡してください。
+エージェントは、その呼び出しの間だけ、設定済みのツールに加えてこれらのツールを受け取ります。ここに渡したツールは、同じ名前の設定済みツール（[サービスファクトリー](#use-a-service-from-a-tool)を含む）を置き換えます。ここにはファクトリーではなく `defineTool` の値を渡してください。テストは `services` フィクスチャからサービスを読み取ります。カスタムエグゼキューターで受け取るには、[`tools: true` を宣言する](/executors#what-the-executor-handles)必要があります。ここで渡した読み取り専用ツールも、[キャッシュ実行](#cached-runs)では設定済みツールと同様にリプレイされます。
 
 ## ツールの動作を宣言する
 
@@ -77,9 +75,48 @@ await agent.act('seed the cart with SKU {sku}, then check out', {
 
 | 注釈 | 意味 |
 | --- | --- |
-| `mutates: true` | 状態を変更します。成否にかかわらず、実行前にステップの操作予算を 1 回分消費し、他の操作と順番に実行されます。[リプレイキャッシュ](/cache)では再生できないため、その部分はエージェントが毎回実行します。 |
-| `mutates: false` | 読み取り専用です。操作予算を消費せず、画面の観測ができます。 |
+| `mutates: true` | 状態を変更します。成否にかかわらず、実行前にステップの操作予算を 1 回分消費し、他の操作と順番に実行されます。[リプレイキャッシュ](/cache)では再生できないため、リプレイはそこで停止してエージェントに引き継ぎます。 |
+| `mutates: false` | 読み取り専用です。操作予算を消費せず、画面の観測ができます。[キャッシュ実行](#cached-runs)では再度実行されます。 |
 | `platforms: ['ios', 'android']` | そのプラットフォームだけにツールを提供します。省略すると、すべてのターゲットで使えます。 |
+
+## キャッシュ実行
+
+読み取り専用ツール（`mutates: false`）を呼び出すステップは、モデルを呼び出さずに[キャッシュ](/cache#limits-and-gaps)からリプレイできます。
+
+リプレイ時、e2e は記録された入力でツールを再実行し、新しい出力を記録された出力と比較します。出力が一致すれば、その出力をもとにエージェントが入力した記録済みテキストも含めてリプレイを続行します。出力が変わった場合、ツールが例外を投げた場合、または出力をキャッシュできない場合、リプレイはステップの残りをエージェントに引き継ぐか、[`cache.strict`](/cache#fail-on-a-stale-recording) のもとでは `REPLAY_MISSING` で失敗します。記録されたツールが名前変更・削除された場合、`mutates: true` に変更された場合、またはスキーマが記録された入力を拒否した場合、リプレイは古い記録として停止します（`action-failed`）。`read-write` 実行では、実行が成功しステップが確認されると記録が置き換えられます。
+
+引き継ぎ時、エージェントにはすでに実行された各読み取り専用ツールの出力（変更された出力を含む）が渡されます。シークレットを含むツール出力は、リプレイの後半でシークレットになった値であっても、エージェントには決して渡されません。ツールの出力が返された時点で設定済みのシークレットを含む場合、リプレイはその呼び出しで停止します。`read-write` モードでは、出力が変わった場合、実行が成功しステップが確認されると記録が置き換えられます。リプレイ中に記録済みツールが例外を投げた場合、ステップが失敗したとき、またはエージェントがそのツールを再呼び出しせずに成功したときは既存のエントリーが保持されます。引き継ぎ後にエージェント自身がそのツールを呼び出した場合は、`read-write` モードで実行が成功しステップが確認されると新しい記録でエントリーが置き換えられます。記録中にツールが例外を投げたりキャッシュできない出力を返したりした場合、e2e はその呼び出しまでを記録します。
+
+読み取り専用ツールは副作用を持たず（カーソル、「既読にする」、前進する状態などを持たない）、入力のみに依存するようにしてください。リプレイは `execute` に空の `messages` 配列を渡し、直前の操作が終わった直後にツールを呼び出すため、別システムを読み取るツールはその操作によって発生したデータを待つ必要があります。実行ごとに新しい値を返すツール（ワンタイムコードなど）は、毎回エージェントに引き継ぎ、`read-write` モードでは実行が成功しステップが確認されると記録を置き換えます。
+
+<Accordion title="例: ワンタイムコードを待つ">
+```ts
+const readCode = defineTool(
+  tool({
+    description: 'Read the sign-in code last sent to an address',
+    inputSchema: z.object({ address: z.string() }),
+    execute: async ({ address }) => {
+      const message = await inbox.waitForCodeSince(address, inbox.lastSendTime(address));
+      return { code: message.code };
+    },
+  }),
+  { mutates: false },
+);
+```
+
+この受信箱サービスは最後にコードを送信した時刻を記録し、それ以降に受信したメッセージを待つため、入力はアドレスのまま変わりませんし、再度呼び出しても同じメッセージが返ります。見つかった最新のメールをそのまま返すツールでは、前回の実行のメールを返してしまうことがあります。
+</Accordion>
+
+読み取り専用ツールをリプレイ可能に保つためのポイント:
+
+- **安定したプレーン JSON の入力を使う。** 指示内のテキストや通常のパラメーターなど、実行間で変わらない値を渡します。[新しい入力](/reference/agent#unique)とプロジェクトツールを組み合わせたステップはキャッシュされず、毎回の実行でモデルを呼び出します。入力は最大 16 KB のプレーン JSON（各文字列は最大 4,096 文字）でなければならず、`Date` などのクラスインスタンスや、画面・スクリーンショット・現在日時から読み取った値を含めてはいけません。条件を満たさない場合、e2e はその呼び出しをギャップとして記録し、そこで記録を止めます。
+- **安定したプレーン JSON の出力を返す。** タイムスタンプや生成 ID など、実行ごとに変わりステップに不要なフィールドは省きます。設定済みのシークレットを含む出力や、循環参照・`bigint` など JSON で表現できない値はギャップになります。
+- **ギャップになるオプションやパターンを避ける。** `needsApproval` や `toModelOutput` を持つツール、`inputSchema` のないツール、`validate` のない `jsonSchema()` スキーマ、操作や状態変更ツールと同時に実行された呼び出し、[カスタムエグゼキューター](/executors#replay-cache)自身が持ち込むツールでは、e2e は呼び出しをギャップとして記録し、そこで記録を止めます。
+
+<Accordion title="入力、出力、スキーマの注意事項">
+- **プレーン JSON のみ。** e2e が呼び出しを保存できるよう、プレーン JSON を受け渡ししてください。`undefined` を返すと `null` として保存されます。
+- **保存できない呼び出し。** `inputSchema` が入力の検証中に例外を投げた場合、呼び出し自体は実行されますが、e2e はそこで記録を止めます。e2e が保存できない呼び出しはギャップとして記録を終了し、その地点でステップをモデルに引き継ぎます。
+</Accordion>
 
 ## ツールからサービスを使う
 
@@ -95,7 +132,7 @@ import { email } from './services/email.ts';
 
 export default defineConfig({
   services: { email },
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: {
       model: gateway('openai/gpt-6-luna-fast'),
@@ -118,7 +155,7 @@ export default defineConfig({
 
 `defineTool` の値は同期的に返し、サービスは `execute` の中で呼び出してください。e2e はこの関数を複数回呼び出すことがあるため、関数内で何かを起動したり状態を保持したりしないでください。
 
-`services` を読み取るツールを呼び出すステップは、`mutates: false` であってもその呼び出しの直前までしか[キャッシュ](/cache#limits-and-gaps)からリプレイされず、エージェントはそのツールをライブ実行して最新のデータを読み取ります。`cache.strict` のもとでは、他のギャップと同様にその呼び出しで `REPLAY_MISSING` によりステップが失敗します。
+[キャッシュ実行](#cached-runs)ではツールが再度実行されるため、サービスから最新のデータを読み取ります。
 
 メール全体ではなく件名だけにするなど、ステップに必要な情報だけを返してください。設定済みのシークレットはツールの結果と一致する箇所が秘匿されますが、その他のサービスデータは平文のままモデルに届きます。
 
@@ -147,7 +184,7 @@ export default defineConfig({
 
 ## ツールから画面を観測する
 
-読み取り専用ツールは、`getToolContext` を通して、機密情報を秘匿した画面を観測できます。次の例では、ピクセル画像を取得できる場合に、マスキング済みのスクリーンショットをレポートの証拠として保存します。
+読み取り専用ツールは、`getToolContext` を通して、機密情報を秘匿した画面を観測できます。次の例では、ピクセル画像を取得できる場合に、スクリーンショットをレポートの証拠として保存します。
 
 ```ts
 import { defineTool, getToolContext } from 'e2e/agent';
@@ -173,9 +210,10 @@ const captureEvidence = defineTool(
 );
 ```
 
-- `observe()` は、機密情報を秘匿したテキストスナップショットを返します。組み込みエージェントと同じルールで、`tree: true` はノードツリーを、`pixels: true` はマスキング済みのスクリーンショットを追加します。
+- `observe()` は、機密情報を秘匿したテキストスナップショットを返します。組み込みエージェントと同じルールで、`tree: true` はノードツリーを、`pixels: true` はスクリーンショットを追加します。
 - `mutates: true` のツール内では、`observe()` は `POLICY_DENIED` で失敗します。観測は別の読み取り専用ツールで行ってください。
 - `attachScreenshot(pixels, label)` は、画像をステップのアーティファクトに追加し、そのアーティファクト ID を返します。同じラベルを再利用すると、連番のファイル（`evidence-2.png`）になります。
+- [キャッシュ実行](#cached-runs)ではこのツールが再度実行され、返される `evidence` ID は実行ごとに変わるため、リプレイはそこで停止します。ステップをリプレイし続けるには、`{ saved: true }` のような安定した値を返してください。
 
 ## デバイス用ツールセット
 
@@ -185,7 +223,7 @@ const captureEvidence = defineTool(
 tools: { ...mobileTools(iphone, pixel), seedCart },
 ```
 
-設定方法は[エージェントツール](/mobile#agent-tools)を参照してください。独自のツールで生のドライバーセッションが必要な場合は、[`unstable_deviceSession`](/reference/mobile#unstable_devicesession) から実行中のデバイスのクライアントを取得できます。
+設定方法は[エージェントツール](/reference/mobile#agent-tools)を参照してください。独自のツールで生のドライバーセッションが必要な場合は、[`unstable_deviceSession`](/reference/mobile#unstable_devicesession) から実行中のデバイスのクライアントを取得できます。
 
 ## 次のステップ
 

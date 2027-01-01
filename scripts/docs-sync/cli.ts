@@ -69,12 +69,11 @@ function writeOutput(name: string, value: string): void {
 }
 
 function lines(output: string): string[] {
-  return output ? output.split('\n').filter((line) => line.length > 0) : [];
+  return output.split('\n').filter((line) => line.length > 0);
 }
 
 function gitNullRecords(...args: string[]): string[] {
-  const raw = execFileSync('git', args, { encoding: 'utf8' });
-  return raw ? raw.split('\0').filter((entry) => entry.length > 0) : [];
+  return execFileSync('git', args, { encoding: 'utf8' }).split('\0').filter((entry) => entry.length > 0);
 }
 
 function parseShaArray(raw: string, label: string): string[] {
@@ -231,19 +230,21 @@ function runSelect(): void {
   writeOutput('has-selected', approved.length > 0 ? 'true' : 'false');
 }
 
-function keepOnlyAllowedPaths(prevHead: string, allowed: ReadonlySet<string>): void {
-  const raw = execFileSync('git', ['status', '--porcelain=v1', '-z'], { encoding: 'utf8' });
-  const records = raw.split('\0').filter((entry) => entry.length > 0);
-  const pathsToDrop = new Set<string>();
-  for (let i = 0; i < records.length; i++) {
-    const entry = records[i]!;
+function* gitStatusEntries(): Iterable<{ status: string; file: string; orig: string | undefined }> {
+  const records = gitNullRecords('status', '--porcelain=v1', '-z').values();
+  for (const entry of records) {
     const status = entry.slice(0, 2);
     const file = entry.slice(3);
+    const orig = /[RC]/.test(status) ? records.next().value : undefined;
+    yield { status, file, orig };
+  }
+}
+
+function keepOnlyAllowedPaths(prevHead: string, allowed: ReadonlySet<string>): void {
+  const pathsToDrop = new Set<string>();
+  for (const { file, orig } of gitStatusEntries()) {
     if (!allowed.has(file)) pathsToDrop.add(file);
-    if (/[RC]/.test(status)) {
-      const orig = records[++i];
-      if (orig && !allowed.has(orig)) pathsToDrop.add(orig);
-    }
+    if (orig && !allowed.has(orig)) pathsToDrop.add(orig);
   }
   for (const file of pathsToDrop) {
     const existsAtBase = gitStatus('cat-file', '-e', `${prevHead}:${file}`).status === 0;
@@ -257,15 +258,9 @@ function keepOnlyAllowedPaths(prevHead: string, allowed: ReadonlySet<string>): v
 }
 
 function stageAllowedPaths(allowedList: readonly string[]): void {
-  const raw = execFileSync('git', ['status', '--porcelain=v1', '-z'], { encoding: 'utf8' });
-  const records = raw.split('\0').filter((entry) => entry.length > 0);
   const deletedByTheirs = new Set<string>();
-  for (let i = 0; i < records.length; i++) {
-    const entry = records[i]!;
-    const status = entry.slice(0, 2);
-    const file = entry.slice(3);
+  for (const { status, file } of gitStatusEntries()) {
     if (status === 'UD') deletedByTheirs.add(file);
-    if (/[RC]/.test(status)) i++;
   }
 
   for (const file of allowedList) {

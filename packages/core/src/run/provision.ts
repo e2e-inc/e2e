@@ -1,4 +1,3 @@
-import { engineApp } from '../config/app.ts';
 import type { ResolvedTarget } from '../config/resolve.ts';
 import { EngineError } from '../engine/contract.ts';
 import type { EngineDisposable } from '../engine/index.ts';
@@ -13,7 +12,7 @@ export interface ProvisionScope {
   readonly headed: boolean;
   readonly reservedResources?: readonly string[] | undefined;
   readonly overrides?: object | undefined;
-  readonly notice: (targetName: string, line: string) => void;
+  readonly notice: (targetName: string, line: string, level?: 'info' | 'warning') => void;
 }
 
 export interface ProvisionedResources {
@@ -48,7 +47,6 @@ export class EngineResources {
       const result = await engine.provision({
         runId: scope.runId,
         targetName: target.name,
-        app: engineApp(target.app),
         projectRoot: scope.projectRoot,
         headed: scope.headed,
         ...(reservedResources.length === 0 ? {} : { reservedResources }),
@@ -71,7 +69,7 @@ export class EngineResources {
       const { resources, limit, reservedResources: reserved } = result;
       if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw invalid('provision() limit must be a non-negative integer');
       if (resources !== undefined && !Array.isArray(resources)) throw invalid('provision() resources must be an array');
-      if (resources?.length === 0 && demand > 0 && limit !== 0) throw invalid('provision() returned no resources to prepare a runtime with');
+      if (resources?.length === 0 && limit !== 0) throw invalid('provision() returned no resources to prepare a runtime with');
       if (reserved !== undefined) {
         const ids = isReadonlyArray(reserved) ? [...reserved] : undefined;
         if (ids === undefined || ids.some((id) => typeof id !== 'string' || id.length === 0)) {
@@ -93,11 +91,12 @@ export class EngineResources {
     const deadline = new Deadline(scope.timeoutMs);
     this.idsByEngine.clear();
     await Promise.all(
-      this.reservations.splice(0).map(async ({ target, dispose }) => {
+      this.reservations.splice(0).map(async (reservation) => {
+        const { target } = reservation;
         const label = `releasing what engine ${target.engine.name} prepared for target "${target.name}"`;
         try {
           const timeoutMs = deadline.remaining();
-          await closeWithin(timeoutMs, label, (signal) => dispose({ signal, timeoutMs }), scope.track);
+          await closeWithin(timeoutMs, label, (signal) => reservation.dispose({ signal, timeoutMs }), scope.track);
         } catch (cause) {
           scope.onFailure(translateProvisioningError(cause, ` while ${label}`));
         }

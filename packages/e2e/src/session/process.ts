@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { isAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { errorMessage } from '@e2e-dev/core/lib/internal/errors';
-import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { discoverConfig, onConfigLoaded } from '../config/load.ts';
 import { onBun } from '../internal/runtime.ts';
 import { killManagedProcessGroups } from '../run/managed-process.ts';
@@ -36,12 +36,13 @@ export function guardSessionProcess(options: {
   let signalled = false;
   let didCrash = false;
   const warn = (message: string): void => output.log(`${prefix}: [warning] ${processSecrets.redact(message)}`);
-  const onSignal = (): void => {
+  const onSignal = (signal: NodeJS.Signals): void => {
     if (!signalled) {
       signalled = true;
       onStop('signal received');
       return;
     }
+    if (signal === 'SIGHUP') return;
     killManagedProcessGroups();
     process.exit(130);
   };
@@ -61,6 +62,7 @@ export function guardSessionProcess(options: {
 
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
+  process.on('SIGHUP', onSignal);
   process.on('unhandledRejection', onRejection);
   process.on('uncaughtException', onUncaught);
 
@@ -77,6 +79,7 @@ export function guardSessionProcess(options: {
     dispose: () => {
       process.off('SIGINT', onSignal);
       process.off('SIGTERM', onSignal);
+      process.off('SIGHUP', onSignal);
       process.off('unhandledRejection', onRejection);
       process.off('uncaughtException', onUncaught);
       stopRecordingConfigs();
@@ -86,17 +89,15 @@ export function guardSessionProcess(options: {
 
 export async function readProjectTelemetry(
   project: { readonly cwd: string; readonly config: string | undefined; readonly loaded: ReadonlySet<string> },
-  output: Pick<SessionOutput, 'withholdDuring'>,
   telemetry: Telemetry,
 ): Promise<boolean> {
   if (!telemetry.enabled) return false;
-  const read = output.withholdDuring(async () => {
+  const read = (async () => {
     const { configPath } = discoverConfig(project.cwd, project.config);
     if (configPath === undefined || project.loaded.has(configPath)) return;
     const config = await loadProjectConfig(configPath, process.env, 'session-exit');
-    registerStaticSecrets(config.allSecrets);
     telemetry.applyConfig(config);
-  });
+  })();
   return Promise.race([read.then(() => telemetry.enabled, () => false), delay(EXIT_CONFIG_READ_MS, false, { ref: false })]);
 }
 
@@ -111,7 +112,7 @@ export interface ProjectSessionHostOptions {
   readonly env: NodeJS.ProcessEnv;
   readonly idleMs?: number | undefined;
   readonly ttlMs?: number | undefined;
-  readonly output?: Pick<SessionOutput, 'withholdDuring' | 'trackWork'> | undefined;
+  readonly output?: Pick<SessionOutput, 'trackWork'> | undefined;
   readonly log: SessionHostOptions['log'];
   readonly onSessionEnd?: SessionHostOptions['onSessionEnd'];
   readonly onEmpty?: SessionHostOptions['onEmpty'];
@@ -127,7 +128,6 @@ export function createProjectSessionHost(options: ProjectSessionHostOptions): Se
     loadConfig: (configPath, graph) => loadProjectConfig(configPath, env, graph),
     loadEngineConfig: (session) =>
       loadEngineConfig({ cwd, configPath: options.configPath, env, enginesDir: userEnginesDir(), gateway }, session),
-    withholdOutput: output === undefined ? undefined : (load) => output.withholdDuring(load),
     trackWork: output === undefined ? undefined : (work) => output.trackWork(work),
     env,
     headed: options.headed,

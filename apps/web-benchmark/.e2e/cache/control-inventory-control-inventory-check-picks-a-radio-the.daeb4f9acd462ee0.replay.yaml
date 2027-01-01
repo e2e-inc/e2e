@@ -1,0 +1,43 @@
+# Edit checks and steps here. Delete this file to record again.
+
+format: trace-2
+test: tests-agent/control-inventory.e2e.ts::control inventory::check picks a radio the pick replaces with its summary
+target: web
+
+prompt: pick Express delivery
+summary: Picked Express delivery; the Delivery state now reads “Express,” with “Express delivery selected” and a Change delivery button replacing the radio options.
+
+startPath: /e/control-inventory
+endPath: /e/control-inventory
+
+verify:
+  - role: status
+    name: Delivery state
+    check: exact
+    expected: Express
+
+  - text: Express delivery selected
+    check: visible
+
+  - role: button
+    name: Change delivery
+    check: visible
+
+steps:
+  - name: tap
+    summary: tap radio "Express" in "Delivery"
+    target:
+      role: radio
+      name: Express
+      within: Delivery
+
+metadata:
+  key: daeb4f9acd462ee04b664ed4d48ad55d5b1c5565611467d876059a6d495ba3e8
+  recordedAt: 2026-12-18T22:32:08.874Z
+  call: 68bcd6e5582bcd72723fda351492cf4577d1c1713083f13f34e956b2e749b424
+  context: da62c78e70ffad402413a78c4b5e57f64b5e57f6460b8b675f9d32db
+  recordedBy:
+    provider: gateway
+    model: openai/gpt-6-luna-fast
+
+# e2e-checksum: 30c6f9d740b634828e80720bce561d355fa7ce14c8b1dcbbab21358092ec55c3

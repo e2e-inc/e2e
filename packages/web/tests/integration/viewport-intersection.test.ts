@@ -1,7 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { LocatorExpression, NodeRef } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
-import { testPage, type TestPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { installedExecutable } from '../../src/install.ts';
+import { testPage, type TestPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const BOX = 'position: absolute; width: 100px; height: 100px';
 
@@ -24,10 +27,12 @@ const DOCUMENT = `
   <input id="secret" type="password" value="hunter2" style="position: absolute; left: 10px; top: 500px">
   <iframe id="frame" style="${BOX}; left: 700px; top: 10px; border: 0"
     srcdoc="<div id='framed' style='${BOX}; left: 50px; top: 0'></div>"></iframe>
+  <iframe id="scriptless" sandbox="allow-same-origin" style="${BOX}; left: 850px; top: -50px; border: 0"
+    srcdoc="<div id='framed' style='${BOX}; left: 0; top: 0'></div>"></iframe>
 `;
 
 describe('viewport intersection on the web engine', () => {
-  const engine = web({});
+  const engine = web({ app: { url: 'http://127.0.0.1/' } });
   let worker: AnyWorker;
   let opened: OpenedHandle;
   let handle: AnySurface;
@@ -46,7 +51,7 @@ describe('viewport intersection on the web engine', () => {
     handle.measureViewportIntersection(await locate(selector, frame), operation);
 
   beforeAll(async () => {
-    ({ worker } = await startWorker(engine, { app: appAt(undefined) }));
+    ({ worker } = await startWorker(engine));
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: 'about:blank' }, operation);
@@ -67,6 +72,7 @@ describe('viewport intersection on the web engine', () => {
     expect(await measure('#clipped-out')).toEqual({ intersects: false, ratio: 0 });
     expect(await measure('#scrolled-away')).toEqual({ intersects: false, ratio: 0 });
     expect(await measure('#framed', '#frame')).toEqual({ intersects: true, ratio: 0.5 });
+    expect(await measure('#framed', '#scriptless')).toEqual({ intersects: true, ratio: 0.5 });
   });
 
   it('reads an element with no box or an empty one as outside', async () => {
@@ -109,5 +115,52 @@ describe('viewport intersection on the web engine', () => {
       const ticker = await locate('#ticker');
       await expect(handle.measureViewportIntersection(ticker, operation)).rejects.toMatchObject({ code: 'NODE_STALE' });
     }
+  });
+});
+
+describe.skipIf((await installedExecutable('firefox', process.env, false)) === false)('viewport intersection in a cross-origin frame, in Firefox', () => {
+  let server: Server;
+  let worker: AnyWorker | undefined;
+  let opened: OpenedHandle | undefined;
+  let handle: AnySurface;
+  const operation = call({ timeoutMs: 10_000 });
+
+  const measure = async (frame: string) => {
+    const source: LocatorExpression = { kind: 'custom', type: 'selector', value: 'button' };
+    const node = await vi.waitFor(async () => {
+      const [found] = await handle.locate({ kind: 'custom', type: 'frame', value: frame, source }, operation);
+      if (found === undefined) throw new Error(`the button in ${frame} is not there yet`);
+      return found;
+    }, { timeout: 10_000 });
+    return handle.measureViewportIntersection(node.ref, operation);
+  };
+
+  beforeAll(async () => {
+    server = createServer((request, response) => {
+      const other = `http://localhost:${String((server.address() as AddressInfo).port)}/framed`;
+      const frame = (id: string) => `<iframe id="${id}" src="${other}" style="width: 200px; height: 100px; border: 0"></iframe>`;
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(request.url === '/framed'
+        ? '<body style="margin: 0"><button style="position: absolute; left: 0; top: 60px; width: 50px; height: 20px">Pay</button>'
+        : `<body style="margin: 0">${frame('shown')}<div style="height: 40px; overflow: hidden">${frame('clipped')}</div><div style="height: 3000px"></div>${frame('below')}`);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/`;
+    ({ worker } = await startWorker({ browser: 'firefox', app: { url } }));
+    opened = await openHandle(worker);
+    handle = opened.handle;
+    await handle.navigate({ url }, operation);
+  }, 60_000);
+
+  afterAll(async () => {
+    await opened?.close();
+    await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('counts what the page around the frame leaves of the viewport', async () => {
+    expect(await measure('#shown')).toEqual({ intersects: true, ratio: 1 });
+    expect(await measure('#clipped')).toEqual({ intersects: false, ratio: 0 });
+    expect(await measure('#below')).toEqual({ intersects: false, ratio: 0 });
   });
 });

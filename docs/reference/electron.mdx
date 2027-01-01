@@ -24,7 +24,7 @@ import type { E2EConfig } from 'e2e';
 import { electron } from '@e2e-dev/electron';
 
 export default {
-  targets: [{ name: 'electron', engine: electron(), app: { appPath: '.' } }],
+  targets: [{ name: 'electron', engine: electron({ app: { appPath: '.' } }) }],
 } satisfies E2EConfig;
 ```
 
@@ -48,8 +48,8 @@ test('opens settings in its own window', async ({ app, context, screen }) => {
 
 ### Options
 
-`electron(options)` sets how the engine starts Electron and reads its windows.
-The app itself is the target's `app`; see
+`electron(options)` takes the app under test in `app` and sets how the engine
+starts Electron and reads its windows; see
 [The app under test](#the-app-under-test).
 
 ```ts
@@ -74,6 +74,7 @@ string there is `INVALID_CONFIG`.
 
 | Option | Type | Default |
 | --- | --- | --- |
+| [`app`](#the-app-under-test) | `{ appPath?, launchArguments? }` | - |
 | [`executablePath`](#executablepath) | `string` | the project's `electron` |
 | [`env`](#env) | `Record<string, string>` | `{}` |
 | [`cwd`](#cwd) | `string` | the project root |
@@ -88,12 +89,17 @@ readonly executablePath?: string | undefined;
 ```
 
 ```ts
-electron(); // default: the project's electron package
+electron({ app: { appPath: '.' } }); // default: the project's electron package
 electron({ executablePath: 'dist/win-unpacked/MyApp.exe' });
 ```
 
 - A packaged app's binary, or an Electron binary of your own. A relative
   path resolves from the project root.
+- Without `app.appPath`, this path names the app, so each OS keeps its own
+  recordings unless you set the target's
+  [`appIdentity`](/reference/config#appidentity). Even then, steps recorded in
+  a `file:` window replay only where the app is at the same path. An `app://`
+  URL that's the same on every OS matches.
 - On macOS, name the binary inside the bundle, not the `.app` directory.
 - On Windows, name the app's `.exe`, not its folder or a shortcut. An app
   installed by a Squirrel installer (`electron-winstaller`, Electron Forge's
@@ -227,7 +233,7 @@ script.
 
 #### The app under test
 
-The app is the target's `app`, documented under
+`electron({ app })` takes the app, with the fields documented under
 [the app under test](/reference/config#the-app-under-test).
 
 ```ts title="e2e.config.ts"
@@ -235,8 +241,7 @@ export default {
   targets: [
     {
       name: 'electron',
-      engine: electron(),
-      app: { appPath: '.', launchArguments: ['--no-update-check'] },
+      engine: electron({ app: { appPath: '.', launchArguments: ['--no-update-check'] } }),
     },
   ],
 } satisfies E2EConfig;
@@ -257,21 +262,24 @@ export default {
   the app quit. [`app.open({ restart: true })`](#open) relaunches on the
   same data, and `context.storage.clear()` empties it and leaves the app
   closed.
+- On macOS and Linux, the engine ends the instance that the app starts with
+  Electron's `app.relaunch()` when the old one quits. Call `app.open()` to
+  launch the app again.
 - [`screen.back()`](/reference/screen#screen-back) waits for the previous
   page in that window's history. It fails with `ACTION_FAILED` if there
-  is no previous page. `screen.navigate()` rejects with `UNSUPPORTED_CAPABILITY`.
+  is no previous page or the page does not load. `screen.navigate()` rejects with `UNSUPPORTED_CAPABILITY`.
 
 | Throws | When |
 | --- | --- |
 | `INVALID_CONFIG` | At config load: an `app.url`, an `app.bundleId`, or `app.permissions`; neither `app.appPath` nor `executablePath`; or an `app.launchArguments` entry the engine owns (see [Launch arguments](#launch-arguments)). |
 | `INVALID_CONFIG` | When the worker starts: `app.appPath` does not name an app the binary can run. The message says what is wrong with the path. |
-| `APP_NOT_OPEN` | The app quit before it opened a window, or right after it opened its first one. The message quotes the last lines the app wrote to stderr; a line over 500 characters shows only its length. |
-| `APP_NOT_OPEN` | No window loaded a page in the launch's time: the app opened none, its windows loaded nothing, or Electron never became ready. The message says which, and on macOS suggests `--use-mock-keychain` for an app that waits on a keychain prompt. |
+| `APP_NOT_OPEN` | The app quit before it opened a window, or right after it opened its first one. The message quotes the last lines the app wrote to stderr; a line over 500 characters shows only its length, and so does a last line with no newline while another process still holds stderr open. |
+| `APP_NOT_OPEN` | No window loaded a page in the launch's time: the app opened none, its windows loaded nothing or could not load their page, or Electron never became ready. The message says which and names a page that did not load, and on macOS suggests `--use-mock-keychain` for an app that waits on a keychain prompt. |
 | `ENGINE_FAILURE` | The operating system refused to start the binary. |
 
 #### Launch arguments
 
-The engine starts every app with switches of its own, before the target's
+The engine starts every app with switches of its own, before
 `app.launchArguments` and a test's
 [`app.open({ launchArguments })`](#open), and on macOS one after them. An app with a strict argument parser must allow
 them.
@@ -288,11 +296,11 @@ them.
 | `--touch-events=enabled` | Only when [`touchscreen`](#touchscreen) is `true`: enables touch events in every window from its first script. |
 | `-ApplePersistenceIgnoreState YES` | On macOS only, after your arguments: an app the engine killed is not asked, in a modal alert, whether to reopen its windows. macOS reads the setting only as two arguments, so the app's `process.argv` ends with both, `-ApplePersistenceIgnoreState` and then `YES`, which is no switch. An app that opens its leftover arguments as files or URLs must skip both. |
 
-`app.launchArguments` and `app.open({ launchArguments })` must not set `--user-data-dir`,
+Both `app.launchArguments` and `app.open({ launchArguments })` take a list
+of strings without NUL characters. The engine reserves `--user-data-dir`,
 `--inspect`, `--inspect-brk`, `--inspect-brk-node`, `--inspect-port`,
-`--debug-port`, `--inspect-publish-uid`, `--remote-debugging-port`, or
-`--remote-debugging-pipe`, with `-` or `--` (or `/` on Windows) and in any letter case: the engine
-owns them.
+`--debug-port`, `--inspect-publish-uid`, `--remote-debugging-port`, and
+`--remote-debugging-pipe`, with `-` or `--` (or `/` on Windows) and in any letter case.
 
 #### Environment
 
@@ -313,16 +321,15 @@ Neither layer can set `ELECTRON_RUN_AS_NODE` or `NODE_OPTIONS`.
 
 | Contract member | On Electron |
 | --- | --- |
-| `observe` | A window's page, with the roles and names `web()` reads: the first window for `screen`, the active one for the agent. Nothing is observed in a window that shows a `file:` page outside the app's directory; see [Security](#security). |
+| `observe` | A window's page, with the roles and names `web()` reads: the first window for `screen`, the active one for the agent. |
 | `perform` | `tap`, `doubleTap`, `multiTap`, `secondaryTap`, `longPress`, `fill`, `clear`, `press`, `check`, `uncheck`, `focus`, `blur`, `hover`, `scrollIntoView`, `selectOption`, `setInputFiles` with paths or in-memory files, `dragTo`, and `swipe`, with tap `modifiers`. `scrollTo` is `UNSUPPORTED_CAPABILITY`. `press` takes the named keys and the characters of a US keyboard; any other character is `UNSUPPORTED_CAPABILITY`. |
 | `performAt` | `tap`, `doubleTap`, `secondaryTap`, `longPress`, `hover`, `dragTo`, `swipe`, and `swipeTo` at a point of the window. |
 | `keyboard` | `type` and `press` into whatever has focus in a window: [`screen.keyboard`](#keyboard) on that screen's window, the agent on the active one. |
 | `screens` | Each window is a [screen of the test's `context`](/reference/context): `context.screens()` and `context.waitForScreen()`, and on each screen `title`, `url`, `locator`, `evaluate`, `isClosed`, `activate`, and `close`. No `newScreen`: only the app opens a window. `launch({ name })` starts a second app process on a user-data directory of its own. |
 | `locate` | Every `screen` query, and CSS selectors through [`screen.locator()`](/reference/context#screen-locator). |
 | `measureViewportIntersection` | [`toBeInViewport`](/reference/expect#tobeinviewport). |
-| `validate` | See [The app under test](#the-app-under-test). |
 | `back`, `openApp`, `closeApp`, `reset` | `app.open()` launches the app. `app.open({ restart: true })` launches fresh. `app.close()` quits the app. The agent can switch windows and close all but the last one. |
-| `artifacts` | Screenshots of the window, or with `fullPage` of the whole page, with password fields painted black, and video as `video/video.webm`. A recording a test starts later in the same attempt is `video/video-part<n>.webm`. |
+| `artifacts` | Screenshots of the window, or with `fullPage` of the whole page, and video as `video/001.webm`. Recordings made with [`screen.startRecording()`](/reference/screen#screen-startrecording) go to `recordings/001-<name>.webm`, `recordings/002-<name>.webm`, and so on. When a video moves to a much larger window, its next part takes the next number, or ends in `-part<n>.webm` for a recording. |
 | `storage` | Not declared. `test.setup` and `session:` are unavailable. |
 
 </Fold>
@@ -377,7 +384,12 @@ Every async member is a recorded step named `app.<method>`. The
 Launches the app when it isn't running, with arguments and variables of the
 test's own added to the target's. The engine waits for a window to load.
 A running app is left as it is; `restart: true` quits it and launches it
-fresh on the same user-data directory.
+fresh on the same user-data directory. An app that is quitting counts as
+closed: if the main process opened its inspector, `app.open()` waits for
+the app to exit and launches it again. When the
+app calls `event.preventDefault()` on a quit, for example to clean up first,
+`app.open()` waits until 3 seconds after that call for the app to quit, and
+then leaves the app running if it has not quit.
 
 ```ts
 open(options?: ElectronAppOpenOptions): Promise<void>;
@@ -399,7 +411,7 @@ await app.open({ restart: true }); // fresh, with the target's defaults
 | `cwd` | `string` | the engine's `cwd` |
 | `timeout` | `number` | the test's `timeout` |
 
-- `launchArguments` go after the target's `app.launchArguments`.
+- `launchArguments` go after the engine's `app.launchArguments`.
 - `env` goes over the engine's [`env`](#env). `cwd` replaces the engine's
   [`cwd`](#cwd), absolute or relative to the project root.
 - Overrides apply to one launch. Both `app.open()` after a close and
@@ -412,7 +424,7 @@ await app.open({ restart: true }); // fresh, with the target's defaults
 | `POLICY_DENIED` | A secret anywhere in the options. |
 | `INVALID_ARGUMENT` | The options are not an object, or name an option other than these five. |
 | `INVALID_ARGUMENT` | Launch options while the app runs, without `restart: true`. |
-| `INVALID_ARGUMENT` | `launchArguments` is not a list of strings, or sets a switch the engine owns (see [Launch arguments](#launch-arguments)). |
+| `INVALID_ARGUMENT` | `launchArguments` must be a list of strings without NUL characters or switches the engine owns (see [Launch arguments](#launch-arguments)). |
 | `INVALID_ARGUMENT` | `env` is not an object of variable name to string value, has an empty variable name or one containing `=`, or sets `ELECTRON_RUN_AS_NODE` or `NODE_OPTIONS`, in any letter case. |
 | `INVALID_ARGUMENT` | `cwd` is not a non-empty string, or names a path that is not a directory. |
 
@@ -481,13 +493,18 @@ await app.evaluate(({ dialog }, filePath) => {
   changed on the way, as in the web engine's `evaluate`.
 - A promise is awaited. The result comes back as plain data: a function or a
   symbol is left out, as is a reference back to an object that holds it and
-  anything nested more than 32 levels deep. A `bigint` comes back as a string
-  and a `Date` as its JSON string.
+  anything nested more than 32 levels deep. A `bigint` comes back as a string.
+  A value with a `toJSON()` method, such as a `Date`, a `URL`, or a `DOMRect`,
+  comes back as what `toJSON()` returns. A `Map`, a `Set`, an `Error`, or
+  another class instance that would come back with no fields, such as a DOM
+  element or a `NodeList`, is refused: copy the fields you need into a plain
+  object, or return nothing. Any other class instance comes back as its own
+  enumerable fields, leaving out the values among them that would be refused.
 
 | Throws | When |
 | --- | --- |
 | `POLICY_DENIED` | `arg` is or holds a secret. |
-| `INVALID_ARGUMENT` | `arg` is not JSON, `fn` is not a function, or `fn` cannot be sent as source text. Pass an arrow function or a function expression. |
+| `INVALID_ARGUMENT` | `arg` is not JSON, the result holds a `Map`, `Set`, `Error`, or class instance with no fields and no `toJSON()`, `fn` is not a function, or `fn` cannot be sent as source text. Pass an arrow function or a function expression. |
 | `EVALUATE_FAILED` | `fn` threw. The error carries its message. |
 | `UNSUPPORTED_CAPABILITY` | The main process opened no inspector, as a packaged app built with the `EnableNodeCliInspectArguments` fuse off does. |
 | `APP_NOT_OPEN` | The app is not running, or quit while `fn` ran. |
@@ -584,7 +601,9 @@ expect(file.suggestedFilename).toBe('report.csv');
   already taken there gets a number, as `note (1).txt`: by a file there at
   launch, one the app wrote or saved there itself, or another download. An
   Electron older than 32 knows only the files there at launch and the
-  downloads. A path the app sets in its own `will-download` handler stays as
+  downloads. A name longer than 255 bytes is shortened to fit, with its
+  extension kept, and `suggestedFilename` keeps the full name. A path the app
+  sets in its own `will-download` handler stays as
   the app set it, with no number. A download that starts before the app's
   first window loads goes where the app would save it, and `waitForDownload`
   does not see it.
@@ -594,8 +613,8 @@ expect(file.suggestedFilename).toBe('report.csv');
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | `trigger` is not a function. |
-| `ACTION_FAILED` | No download finished in time. The message is `no download finished within <n>ms; the trigger resolved after <m>ms`, `context.waitForDownload exceeded its timeout of <n>ms while its trigger ran`, or `no download finished within <n>ms: the app's main process did not answer` while it is too busy to. |
-| `ENGINE_FAILURE` | The download ended without completing, such as one the app cancelled. |
+| `ACTION_FAILED` | No download finished in time. The message is `no download finished within <n>ms; the trigger resolved after <m>ms`, `context.waitForDownload exceeded its timeout of <n>ms while its trigger ran`, or `no download finished within <n>ms: the app's main process did not answer` while it is too busy to. Also when Electron interrupts the download, as it does when the server answers with an error status: `download failed: Electron interrupted the download of <name> before it finished`. |
+| `ENGINE_FAILURE` | The app cancelled the download. |
 | `UNSUPPORTED_CAPABILITY` | The main process opened no inspector, as a packaged app built with the `EnableNodeCliInspectArguments` fuse off does: the engine reads the app's downloads there. |
 
 #### `onDialog`
@@ -718,8 +737,7 @@ await screen.keyboard.type('hello');
   (default: 0). `insertText` sends input events and no key events, as an
   input method's commit does.
 - `press` and `type` are this keyboard's own, in place of
-  the [core keyboard's](/reference/screen#keyboard), and each call launches
-  the app first when the test has not.
+  the [core keyboard's](/reference/screen#keyboard).
 - A shortcut the page handles works. A menu accelerator does not, and
   `before-input-event` never receives the keys, unless `press` is given
   `{ native: true }`. Otherwise trigger a menu item with [`menu`](#menu) or
@@ -784,10 +802,12 @@ await screen.mouse.up();
   slow to confirm visibility, the engine keeps the window drawing for
   that gesture too. Chromium's frame rate limit stays in effect.
 - `button` is `'left'`, `'right'`, or `'middle'`. Default: `'left'`.
+- Pressing `Escape` during an HTML drag cancels the drag, as it does for a
+  user: the page gets `dragend` and no `keydown`, and `up` drops nothing.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | `move` or `wheel` is given anything but two finite numbers, or `button` is not one of the three names. |
+| `INVALID_ARGUMENT` | `move` or `wheel` is given anything but two finite numbers, `button` is not one of the three names, or `down` or `up` gets an option other than `button`, such as Playwright's `clickCount`. |
 
 #### `waitForURL`
 
@@ -879,8 +899,7 @@ await settings.reload();
 
 - `title()` returns the document title. If it is empty, the engine reads
   the OS window title. If the renderer does not answer before the action
-  timeout, the read fails with `ACTION_FAILED`. A local file outside the
-  app directory fails with `POLICY_DENIED`.
+  timeout, the read fails with `ACTION_FAILED`.
 - After a renderer crash, `context.screens({ title })` can still find the
   window by its OS title. Both `screen.title()` and `toHaveTitle()` fail
   with `APP_NOT_OPEN` until the renderer reloads.
@@ -888,7 +907,8 @@ await settings.reload();
   are. It follows the rules of [`app.evaluate`](#evaluate): `fn` is sent
   as text, and `arg` and the result are plain JSON.
 - `reload({ timeout })` waits for the document to load again. It defaults
-  to the test's timeout. A `beforeunload`
+  to the test's timeout, and fails with `ACTION_FAILED` if the page does
+  not load, for example when the server drops the connection. A `beforeunload`
   guard that cancels the unload is not bypassed, and `reload()` times out
   with `ACTION_FAILED`.
 - `close()` closes the window past any `beforeunload` guard, the app's last
@@ -916,9 +936,9 @@ await settings.reload();
 
 | Throws | When |
 | --- | --- |
-| `ACTION_FAILED` | `activate`, `evaluate`, or `reload` on a window that has closed. |
+| `ACTION_FAILED` | `activate`, `evaluate`, or `reload` on a window that has closed, or a `reload` whose page does not load. |
 | `POLICY_DENIED` | `evaluate` with an `arg` that is or holds a secret. |
-| `INVALID_ARGUMENT` | `evaluate` with an `arg` that is not JSON, or an `fn` that is not a function or cannot be sent as source text. |
+| `INVALID_ARGUMENT` | `evaluate` with an `arg` that is not JSON, a result that holds a `Map`, `Set`, `Error`, or class instance with no fields and no `toJSON()`, or an `fn` that is not a function or cannot be sent as source text. |
 | `EVALUATE_FAILED` | The function `evaluate` ran threw. |
 
 </Fold>
@@ -936,14 +956,24 @@ These hold on an Electron target and differ from a web target.
 | Theme and locale | `prefers-color-scheme` follows `nativeTheme` and the OS. Chromium UI strings follow the OS locale; add `--lang=en-US` to `app.launchArguments` to pin English. |
 | Long press | Holds for 800 ms by default, compared to 500 ms on the web. |
 | Upload | `setInputFiles` attaches files by path, resolved from the project root, or from memory, where a file keeps the `name` and `mimeType` you give it. A file from memory has no path on disk, so `webUtils.getPathForFile()` returns an empty string for it: use a file path when the Electron app needs a disk-backed file. It works on a file `<input>` and on a button that opens a file chooser, and `[]` clears an input. An input with `webkitdirectory` takes one directory, alone, and gets the files under it. A path that names no file, a directory for any other input or beside other paths, files for an input with `webkitdirectory`, or a path that the file system cannot look up (a name too long, a link loop) is `INVALID_ARGUMENT`, and so are several files for a chooser that takes one. |
-| Crashed renderers | A crashed window fails reads with `APP_NOT_OPEN` until you reload it with `screen.reload()` or restart the app. A crash also adds an error to `app.errors` and that window's `screen.errors`. See [Console logs and errors](#console-logs-and-errors). |
-| Video | The recording follows the active window, through `app.open({ restart: true })` too, and is saved as one `.webm`. Encoding needs ffmpeg with VP9: the one `E2E_FFMPEG_PATH` names, else the one the engine downloaded before and keeps in the e2e cache, else the one on your `PATH`, else one the engine downloads on the first recording. A download that fails, or takes longer than 5 minutes, fails the recording with `ELECTRON_INSTALL_FAILED`, and the next recording tries again. On a platform with no build to download, recording fails with `UNSUPPORTED_CAPABILITY` until you set `E2E_FFMPEG_PATH`. |
+| Preload scripts | Each window's `webPreferences.preload` script also runs once in the window's first `about:blank` page, before the page the window loads, so its side effects and `app.logs` lines happen twice. Skip its side effects when `location.href` is `'about:blank'`, unless the window loads `about:blank` on purpose. |
+| Crashed renderers | A crashed window fails reads and input with `APP_NOT_OPEN` until you reload it with `screen.reload()` or restart the app. A crash also adds an error to `app.errors` and that window's `screen.errors`. See [Console logs and errors](#console-logs-and-errors). |
+| Video | The recording follows the active window, through `app.open({ restart: true })` too, and is saved as one `.webm`. When it moves to a window more than a quarter wider or taller than the video, it goes on in a new `.webm` large enough for both windows, so a splash window does not shrink the main window. Encoding needs ffmpeg with VP9: the one `E2E_FFMPEG_PATH` names, else the one the engine downloaded before and keeps in the e2e cache, else the one on your `PATH`, else one the engine downloads on the first recording. A download that fails, or takes longer than 5 minutes, fails the recording with `ELECTRON_INSTALL_FAILED`, and the next recording tries again. On a platform with no build to download, recording fails with `UNSUPPORTED_CAPABILITY` until you set `E2E_FFMPEG_PATH`. |
 | Headless mode | Electron always opens windows unless your app hides them, and `--headed` has no effect. On Linux CI, run under `xvfb-run`. |
+| Hidden windows | The engine keeps every window drawing, so screenshots and video still work after your app hides a window. Because of that, a hidden window's page still reports `document.visibilityState` as `'visible'` and gets no `visibilitychange` event. To test what happens when a window is hidden, check the window from the main process instead, for example the window's `isVisible()` in [`app.evaluate()`](#evaluate). In a build with the `EnableNodeCliInspectArguments` fuse off, the engine can't keep windows drawing, so on Windows and Linux a screenshot or video of a hidden window fails unless your app sets `backgroundThrottling: false` for that window. |
+| Very long pages | A `fullPage` screenshot larger than 16,384 image pixels on a side is refused, since Chromium repeats the top of the page past that size. Capture a `clip` instead. |
 
 ### Not supported yet
 
 - Content inside an `iframe` or `webview`. A `webview` guest is listed as a
   window, so [`context.waitForScreen()`](/reference/context#waitforscreen) reaches it.
+  Keyboard input to that screen first focuses its `<webview>` element in the
+  host window, and fails with `ACTION_FAILED` when the element cannot take
+  focus. In a packaged app built with the `EnableNodeCliInspectArguments`
+  fuse off, the engine finds the element by the guest's URL, so input also
+  fails when two `<webview>` elements in one window show the same URL.
+  Keyboard input to the host window while its `<webview>` has focus, such
+  as after a `tapAt()` into the guest, goes to the guest.
 - Routes and cookies. Use `session.defaultSession` in
   [`app.evaluate()`](#evaluate) instead.
 - Session save and restore.
@@ -965,7 +995,8 @@ through [`app.logs`](/reference/app#logs) and
   appear in `app.errors`, which holds errors from windows and renderer
   crashes.
 - Same-site frames report logs and errors under their parent window.
-  Workers and frames from another site don't appear in `logs` or `errors`.
+  Workers, frames from another site, and DevTools windows the app opens
+  don't appear in `logs` or `errors`.
 - When a window's renderer crashes, `app.errors` and that window's
   `screen.errors` add an entry with `name` set to `Crash`, `message` set to
   `a window's renderer crashed`, and an empty `stack`.
@@ -984,21 +1015,13 @@ through [`app.logs`](/reference/app#logs) and
 - **Isolated environment:** the app gets only the variables under
   [Environment](#environment). Pass anything your app needs with
   [`env`](#env).
-- **Password fields:** password values can't be read and are painted black in
-  screenshots, below the window's edge too in a `fullPage` one. If a password field sits inside a closed shadow root where
-  masks can't reach, screenshots of that window are withheld with
-  `POLICY_DENIED`. A page script that replaces a built-in the reader calls,
+- **Password fields:** password values can't be read. Screenshots show the
+  field as the app draws it. A page script that replaces a built-in the reader calls,
   such as `Element.prototype.matches`, can hide a password field from e2e,
   which then reads its value as a plain field's. See
   [where redaction stops](/reference/security#where-redaction-stops).
-- **Local file boundary:** if a window navigates to a `file:` path outside
-  your app's directory, the agent gets no observation, screenshots and
-  video frames of it are refused, and `context.screens()` lists it with an
-  empty title. The app's directory is what the main
-  process reports, else `app.appPath`, else the directory or `.asar` archive
-  of the first local page the app showed. When `app.appPath` names a main
-  script, it is the script's package inside the project. When none is known,
-  every `file:` page is outside.
+- **Local files:** the agent reads whatever page a window shows, a `file:`
+  page outside your app's directory included.
 - **Inspector port:** window automation runs over a private pipe, while the
   main process listens on an unauthenticated loopback port for
   [`app.evaluate()`](#evaluate) during each test.

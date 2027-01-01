@@ -16,11 +16,11 @@ afterEach(() => {
 
 function fakeConfig(extra = '', head = ''): string {
   return `import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 ${head}
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine: createFakeEngine({}).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({}).engine }],
   workers: 1,
   cache: 'off',${extra}
 } satisfies E2EConfig;
@@ -122,7 +122,7 @@ test('later', () => {
       {
         'e2e.config.ts': `import { defineEngine } from 'e2e/engine';
 const engine = defineEngine({
-  name: 'fake', version: '1.0.0', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'fake',
+  name: 'fake', version: '1.0.0', appIdentity: () => 'fake', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'fake',
   async provision() { throw new Error('fixture preparation failed'); },
 });
 export default { targets: [{ name: 'fake', engine }] };

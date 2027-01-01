@@ -8,7 +8,7 @@ import { connectChromium } from '../../src/chromium/launch.ts';
 import { web, type WebEngine } from '../../src/index.ts';
 import { WorkerLeases, type BrowserLease, type BrowserProvider, type BrowserReleaseContext, type BrowserRequest, type WebResource } from '../../src/provider.ts';
 import { webSettings } from '../../src/worker.ts';
-import { appAt, call, openHandle, startWorker, type AnySurface, type AnyWorker, chromiumOf, fakeChromium, testPage } from '../helpers/harness.ts';
+import { call, openHandle, startWorker, type AnySurface, type AnyWorker, chromiumOf, fakeChromium, testPage } from '../helpers/harness.ts';
 
 vi.mock('../../src/chromium/launch.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/chromium/launch.ts')>()),
@@ -111,7 +111,6 @@ function stallSlot(cloud: BrowserProvider, slot: number): { grant: () => void } 
 const prepareOptions = (demand: number, onNotice: (line: string) => void = () => undefined): EngineProvisionOptions => ({
   runId: 'run-1',
   targetName: 'web',
-  app: appAt(undefined),
   projectRoot: process.cwd(),
   headed: false,
   demand,
@@ -127,7 +126,7 @@ interface Prepared {
 }
 
 async function prepared(cloud: BrowserProvider, demand: number): Promise<Prepared> {
-  const engine = web({ browser: cloud });
+  const engine = web({ app: { url: 'https://app.example' }, browser: cloud });
   const lines: string[] = [];
   const result = await engine.provision!(prepareOptions(demand, (line) => lines.push(line)));
   return { engine, result, lines };
@@ -156,56 +155,56 @@ afterEach(() => {
 describe('web({ browser: provider })', () => {
   it('rejects an empty provider name, a relative downloads.dir, or a connect conflict, and accepts absolute POSIX and Windows download dirs', () => {
     const read = async () => new Uint8Array();
-    expect(() => web({ browser: { ...provider().impl, name: '' } })).toThrow(/non-empty `name`/);
-    expect(() => web({ browser: { ...provider().impl, downloads: { dir: '', read } } })).toThrow(
+    expect(() => web({ app: { url: 'https://app.example' }, browser: { ...provider().impl, name: '' } })).toThrow(/non-empty `name`/);
+    expect(() => web({ app: { url: 'https://app.example' }, browser: { ...provider().impl, downloads: { dir: '', read } } })).toThrow(
       /provider "toy-cloud" has downloads that are not \{ dir, read\(\) \}/,
     );
-    expect(() => web({ browser: { ...provider().impl, downloads: { dir: 'downloads', read } } })).toThrow(
+    expect(() => web({ app: { url: 'https://app.example' }, browser: { ...provider().impl, downloads: { dir: 'downloads', read } } })).toThrow(
       /provider "toy-cloud" has downloads.dir "downloads"; name an absolute path on the browser's machine/,
     );
-    expect(() => web({ browser: { ...provider().impl, downloads: { dir: '/downloads', read } } })).not.toThrow();
-    expect(() => web({ browser: { ...provider().impl, downloads: { dir: 'C:\\Users\\kernel\\Downloads', read } } })).not.toThrow();
-    expect(() => web({ browser: provider({ scope: 'attempt' }).impl })).not.toThrow();
-    expect(() => web({ browser: provider().impl, connect: { cdpEndpoint: () => 'ws://x' } })).toThrow(/two browser sources/);
+    expect(() => web({ app: { url: 'https://app.example' }, browser: { ...provider().impl, downloads: { dir: '/downloads', read } } })).not.toThrow();
+    expect(() => web({ app: { url: 'https://app.example' }, browser: { ...provider().impl, downloads: { dir: 'C:\\Users\\kernel\\Downloads', read } } })).not.toThrow();
+    expect(() => web({ app: { url: 'https://app.example' }, browser: provider({ scope: 'attempt' }).impl })).not.toThrow();
+    expect(() => web({ app: { url: 'https://app.example' }, browser: provider().impl, connect: { cdpEndpoint: () => 'ws://x' } })).toThrow(/two browser sources/);
   });
 
   it("refuses a set viewport beside a provider whose browsers keep their session's size, and leaves the window at that size when it is unset", () => {
     const fixed = { ...provider({ scope: 'attempt' }).impl, fixedViewport: true };
-    expect(() => web({ browser: fixed, viewport: { width: 1280, height: 720 } })).toThrow(
+    expect(() => web({ app: { url: 'https://app.example' }, browser: fixed, viewport: { width: 1280, height: 720 } })).toThrow(
       'web({ viewport }) sets a size browser provider "toy-cloud" cannot apply: its browsers keep the size their session opened with and refuse a resize; leave viewport out and give the size to the provider',
     );
-    expect(() => web({ browser: fixed, viewport: null })).not.toThrow();
-    expect(webSettings({}, fixed).viewport).toBeNull();
-    expect(webSettings({}, provider().impl).viewport).toEqual({ width: 1280, height: 720 });
-    expect(() => web({ browser: { ...fixed, fixedViewport: 'yes' } as unknown as BrowserProvider })).toThrow(/provider "toy-cloud" has a fixedViewport that is not a boolean/);
-    expect(() => web({ browser: { ...provider().impl, fixedViewport: true }, deviceScaleFactor: 2 })).toThrow(
+    expect(() => web({ app: { url: 'https://app.example' }, browser: fixed, viewport: null })).not.toThrow();
+    expect(webSettings({}, {}, fixed).viewport).toBeNull();
+    expect(webSettings({}, {}, provider().impl).viewport).toEqual({ width: 1280, height: 720 });
+    expect(() => web({ app: { url: 'https://app.example' }, browser: { ...fixed, fixedViewport: 'yes' } as unknown as BrowserProvider })).toThrow(/provider "toy-cloud" has a fixedViewport that is not a boolean/);
+    expect(() => web({ app: { url: 'https://app.example' }, browser: { ...provider().impl, fixedViewport: true }, deviceScaleFactor: 2 })).toThrow(
       'web({ deviceScaleFactor }) needs a viewport size, which browser provider "toy-cloud" cannot apply: its browsers keep the scale their session opened with',
     );
   });
 
   it('requires a local browser for a dedicated process', async () => {
     const cloud = provider();
-    await expect(web({ browser: cloud.impl }).provision!({ ...prepareOptions(1), overrides: { dedicatedProcess: true } })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    await using shared = prepare(web({ browser: cloud.impl }), { app: { url: 'https://app.example' } });
+    await expect(web({ app: { url: 'https://app.example' }, browser: cloud.impl }).provision!({ ...prepareOptions(1), overrides: { dedicatedProcess: true } })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await using shared = prepare(web({ browser: cloud.impl, app: { url: 'https://app.example' } }));
     await expect(launch(shared, { overrides: { dedicatedProcess: true } })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(cloud.acquired).toHaveLength(0);
-    expect(() => web({ browser: provider().impl, dedicatedProcess: true })).toThrow(/requires a local browser/);
-    expect(() => web({ connect: { cdpEndpoint: () => 'ws://x' }, dedicatedProcess: true })).toThrow(/requires a local browser/);
+    expect(() => web({ app: { url: 'https://app.example' }, browser: provider().impl, dedicatedProcess: true })).toThrow(/requires a local browser/);
+    expect(() => web({ app: { url: 'https://app.example' }, connect: { cdpEndpoint: () => 'ws://x' }, dedicatedProcess: true })).toThrow(/requires a local browser/);
   });
 
   it('rejects creation-time headers, credentials, user agent, locale, and time zone with an attempt-scoped provider, as persistent connect does', () => {
     const cloud = provider({ scope: 'attempt' }).impl;
-    expect(() => web({ browser: cloud, headers: { 'x-preview': 'synthetic' } })).toThrow(/persistent context/);
-    expect(() => web({ browser: cloud }).validate!({ url: 'https://app.example', basicAuth: { username: 'user', password: 'synthetic' } }, {})).toThrow(
+    expect(() => web({ app: { url: 'https://app.example', headers: { 'x-preview': 'synthetic' } }, browser: cloud })).toThrow(/persistent context/);
+    expect(() => web({ app: { url: 'https://app.example', basicAuth: { username: 'user', password: 'synthetic' } }, browser: cloud })).toThrow(
       /persistent context; app.basicAuth requires/,
     );
-    expect(() => web({ browser: cloud, userAgent: 'synthetic playwright' })).toThrow(/persistent context/);
-    expect(() => web({ browser: cloud, locale: 'de-DE' })).toThrow(/persistent context; locale requires/);
-    expect(() => web({ browser: cloud, timezoneId: 'Europe/Berlin' })).toThrow(/persistent context; timezoneId requires/);
-    expect(() => web({ browser: cloud, deviceScaleFactor: 2 })).toThrow(/persistent context; deviceScaleFactor requires/);
-    expect(() => web({ browser: cloud, touchscreen: true })).toThrow(/persistent context; touchscreen requires/);
-    expect(() => web({ browser: provider().impl, headers: { 'x-preview': 'synthetic' } })).not.toThrow();
-    expect(() => web({ browser: provider().impl }).validate!({ url: 'https://app.example', basicAuth: { username: 'user', password: 'synthetic' } }, {})).not.toThrow();
+    expect(() => web({ app: { url: 'https://app.example' }, browser: cloud, userAgent: 'synthetic agent' })).toThrow(/persistent context/);
+    expect(() => web({ app: { url: 'https://app.example' }, browser: cloud, locale: 'de-DE' })).toThrow(/persistent context; locale requires/);
+    expect(() => web({ app: { url: 'https://app.example' }, browser: cloud, timezoneId: 'Europe/Berlin' })).toThrow(/persistent context; timezoneId requires/);
+    expect(() => web({ app: { url: 'https://app.example' }, browser: cloud, deviceScaleFactor: 2 })).toThrow(/persistent context; deviceScaleFactor requires/);
+    expect(() => web({ app: { url: 'https://app.example' }, browser: cloud, touchscreen: true })).toThrow(/persistent context; touchscreen requires/);
+    expect(() => web({ app: { url: 'https://app.example', headers: { 'x-preview': 'synthetic' } }, browser: provider().impl })).not.toThrow();
+    expect(() => web({ app: { url: 'https://app.example', basicAuth: { username: 'user', password: 'synthetic' } }, browser: provider().impl })).not.toThrow();
   });
 
   it('opens handles with context replacement for worker scope and not for attempt scope, and declares a prepare for both', async () => {
@@ -293,7 +292,7 @@ describe('worker scope', () => {
       .mockRejectedValueOnce(new Error('service unavailable'));
     const notice = vi.fn();
     const detail = 'browser provider "toy-cloud" could not release browser lease-0: access denied; could not release browser lease-1: service unavailable';
-    await expect(web({ browser: { ...cloud.impl, release } }).provision!(prepareOptions(3, notice))).rejects.toMatchObject({
+    await expect(web({ app: { url: 'https://app.example' }, browser: { ...cloud.impl, release } }).provision!(prepareOptions(3, notice))).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       cause: expect.objectContaining({ message: 'browser provider "toy-cloud" could not lease a browser: no capacity for slot 2' }),
       message: `browser provider "toy-cloud" could not lease a browser: no capacity for slot 2\n${detail}`,
@@ -308,7 +307,7 @@ describe('worker scope', () => {
     const notice = vi.fn();
     vi.useFakeTimers();
     try {
-      const preparing = web({ browser: { ...cloud.impl, release } }).provision!(prepareOptions(3, notice)).catch((cause: unknown) => cause);
+      const preparing = web({ app: { url: 'https://app.example' }, browser: { ...cloud.impl, release } }).provision!(prepareOptions(3, notice)).catch((cause: unknown) => cause);
       await vi.advanceTimersByTimeAsync(29_999);
       const stalledCall = release.mock.calls.find(([lease]) => lease.id === 'lease-1');
       expect(stalledCall?.[1].signal.aborted).toBe(false);
@@ -381,7 +380,7 @@ describe('worker scope', () => {
     const skipped = provider();
     const preAborted = new AbortController();
     preAborted.abort();
-    await expect(web({ browser: skipped.impl }).provision!({ ...prepareOptions(2), signal: preAborted.signal })).rejects.toMatchObject({
+    await expect(web({ app: { url: 'https://app.example' }, browser: skipped.impl }).provision!({ ...prepareOptions(2), signal: preAborted.signal })).rejects.toMatchObject({
       code: 'CANCELLED',
       message: 'browser lease from "toy-cloud" cancelled',
     });
@@ -400,7 +399,7 @@ describe('worker scope', () => {
     };
     const lines: string[] = [];
     const options = { ...prepareOptions(1, (line) => lines.push(line)), signal: controller.signal };
-    await expect(web({ browser: cloud.impl }).provision!(options)).rejects.toMatchObject({
+    await expect(web({ browser: cloud.impl, app: { url: 'http://127.0.0.1/' } }).provision!(options)).rejects.toMatchObject({
       code: 'CANCELLED',
       message: 'browser lease from "toy-cloud" cancelled',
     });
@@ -424,7 +423,7 @@ describe('worker scope', () => {
     vi.useFakeTimers();
     try {
       let settled = false;
-      const preparing = web({ browser: cloud.impl })
+      const preparing = web({ browser: cloud.impl, app: { url: 'http://127.0.0.1/' } })
         .provision!({ ...prepareOptions(2, (line) => lines.push(line)), signal: controller.signal })
         .catch((cause: unknown) => cause)
         .finally(() => { settled = true; });
@@ -455,7 +454,7 @@ describe('worker scope', () => {
     vi.useFakeTimers();
     try {
       let settled = false;
-      const preparing = web({ browser: cloud.impl })
+      const preparing = web({ browser: cloud.impl, app: { url: 'http://127.0.0.1/' } })
         .provision!(prepareOptions(3))
         .catch((cause: unknown) => cause)
         .finally(() => { settled = true; });
@@ -490,7 +489,7 @@ describe('worker scope', () => {
     const caller = new AbortController();
     vi.useFakeTimers();
     try {
-      const preparing = web({ browser: cloud.impl })
+      const preparing = web({ browser: cloud.impl, app: { url: 'http://127.0.0.1/' } })
         .provision!({ ...prepareOptions(2), signal: caller.signal })
         .catch((cause: unknown) => cause);
       await vi.advanceTimersByTimeAsync(0);
@@ -507,7 +506,7 @@ describe('worker scope', () => {
 
   it('fails the worker start when prepare handed it nothing it can read, or no lease', async () => {
     const cloud = provider();
-    const engine = web({ browser: cloud.impl });
+    const engine = web({ app: { url: 'https://app.example' }, browser: cloud.impl });
     const malformed: unknown[] = [
       undefined,
       'not json',
@@ -560,6 +559,65 @@ describe('worker scope', () => {
 
     await preparation.result.dispose!(cleanup());
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-2', 'lease-3', 'lease-0', 'lease-1']);
+  });
+
+  it('leases a replacement once when a restarted worker cannot reach the browser prepare leased, and releases only the replacement', async () => {
+    const cloud = provider();
+    vi.mocked(connectChromium).mockImplementation(async ({ endpoint }) => {
+      if (endpoint !== 'wss://1.example') throw new Error('connect ECONNREFUSED');
+      return fakeBrowser(`context-${endpoint}`).browser;
+    });
+    const preparation = await prepared(cloud.impl, 1);
+    const lines: string[] = [];
+    const worker = await started(preparation, 0, (line) => lines.push(line));
+    expect(vi.mocked(connectChromium).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example', 'wss://1.example']);
+    expect(lines).toContain('toy-cloud: could not connect to browser lease-0: connect ECONNREFUSED; leasing a replacement');
+    await (await opened(worker)).dispose(cleanup());
+    await worker.dispose(cleanup());
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-1']);
+
+    vi.mocked(connectChromium).mockClear();
+    vi.mocked(connectChromium).mockRejectedValue(new Error('connect ECONNREFUSED'));
+    await expect(started(preparation)).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('connect ECONNREFUSED') });
+    expect(vi.mocked(connectChromium).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example', 'wss://2.example']);
+    expect(cloud.acquired).toHaveLength(3);
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-1', 'lease-2']);
+    await preparation.result.dispose!(cleanup());
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-1', 'lease-2', 'lease-0']);
+  });
+
+  it.each(['connect', 'cdpHeaders'] as const)('finishes releasing the replacement before a worker start cancelled during %s returns', async (stall) => {
+    const cloud = provider();
+    const stalled: string[] = [];
+    vi.mocked(connectChromium).mockImplementation(async ({ endpoint }, { signal }) => {
+      if (endpoint === 'wss://0.example') throw new Error('connect ECONNREFUSED');
+      stalled.push(endpoint);
+      await new Promise((resolve) => { signal?.addEventListener('abort', resolve, { once: true }); });
+      throw new Error('connect aborted');
+    });
+    if (stall === 'cdpHeaders') {
+      cloud.impl.cdpHeaders = (lease) => {
+        if (lease.id === 'lease-0') return {};
+        stalled.push(lease.id);
+        return new Promise(() => undefined);
+      };
+    }
+    const preparation = await prepared(cloud.impl, 1);
+    let grant!: () => void;
+    const granted = new Promise<void>((resolve) => { grant = resolve; });
+    const release = cloud.impl.release.bind(cloud.impl);
+    const releaseSignals: boolean[] = [];
+    cloud.impl.release = async (lease, context) => { releaseSignals.push(context.signal.aborted); await granted; return release(lease, context); };
+    const controller = new AbortController();
+    let settled = false;
+    const starting = startWorker(preparation.engine, { resource: preparation.result.resources![0]!, signal: controller.signal }).finally(() => { settled = true; });
+    await expect.poll(() => stalled).toEqual([stall === 'connect' ? 'wss://1.example' : 'lease-1']);
+    controller.abort();
+    await expect.poll(() => releaseSignals).toEqual([false]);
+    expect(settled).toBe(false);
+    grant();
+    await expect(starting).rejects.toThrow();
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-1']);
   });
 
   it('opens a second context on the worker\'s browser: no lease, attach, or release of its own, and the browser outlives it', async () => {

@@ -17,7 +17,7 @@ import { run } from 'e2e/runner';
 import { web } from '@e2e-dev/web';
 
 const config: E2EConfig = {
-  targets: [{ name: 'web', engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ name: 'web', engine: web({ app: { url: 'http://localhost:3000' } }) }],
 };
 const controller = new AbortController();
 const result = await run({
@@ -35,6 +35,8 @@ console.log(result.status, result.report.run.summary);
 ## リファレンス
 
 ### 関数
+
+<Fold>
 
 | 関数 | 戻り値 |
 | --- | --- |
@@ -59,11 +61,12 @@ process.exitCode = result.exitCode;
 | `cwd` | `'apps/web'` | `string` | 現在の作業ディレクトリ |
 | `config` | `'e2e.ci.config.ts'` | `string \| E2EConfig` | 検出した `e2e.config.ts` |
 | `files` | `['tests/signup.e2e.ts:12']` | `readonly string[]` | 設定済みのスイート |
-| `changedSince` | `'origin/main'` | `string` | - |
-| `sinceLastRun` | `true` | `boolean` | - |
+| `selection` | `{ include: ['tests/signup.e2e.ts'] }` | `{ include: readonly string[] } \| string` | - |
+| `targets`、`tags`、`grep` およびその他の [`list` オプション](#list) | `{ grep: [/checkout/] }` | `list` と同じ | - |
 | `interruptSignal` | `controller.signal` | `AbortSignal` | - |
 | `onEvent` | `(event) => {}` | `RunEventSink` | - |
 
+- `run` はすべての [`list` オプション](#list)を同じ名前・同じ意味で使ってテストを選択します。
 - `files` はパス、glob、ファイル名だけの指定、`file:line` を受け取ります。
 - `changedSince` は [`--changed-since`](/filters) と同じように動きます。
 - `sinceLastRun` は [`--since-last-run`](/reference/cli#since-last-run) と同じように動きます。
@@ -104,7 +107,7 @@ import { gateway } from 'ai';
 
 const config: E2EConfig = {
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
-  targets: [{ name: 'web', engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ name: 'web', engine: web({ app: { url: 'http://localhost:3000' } }) }],
 };
 const controller = new AbortController();
 const result = await explore({
@@ -156,7 +159,7 @@ console.log(result.status, result.explore.ended, result.explore.findings.length)
 | `explore.steps` | エージェントが計画して実行した各ステップと、その状態です。状態は `passed`、`failed`、`blocked`、`exhausted` のいずれかです。 |
 | `explore.findings` | 各発見事項です。`kind`、1〜5 の `severity`、`title`、`expected`、`actual`、`reproduction` を持ちます。`issue` は実行を失敗にし、`warning` は失敗にしません。 |
 
-探索が始まった後は、発見事項、失敗、中断も、それぞれの状態をレポートに含めて resolve します。オプションや設定に問題があって探索を開始できない場合は、対応する `e2e explore` フラグと同じように、開始前に reject します。[`isE2EError`](#ise2eerror) で判別できます。
+探索が始まった後は、発見事項、失敗、中断も、それぞれの状態をレポートに含めて resolve します。オプションや設定に問題があって探索を開始できない場合は、対応する `e2e explore` フラグと同じように、開始前に reject します。[`isE2EError`](#ise2eerror) で判別できます。これらは秘匿されており、生の `cause` は含みません。
 
 | 投げるエラー | 発生条件 |
 | --- | --- |
@@ -171,7 +174,7 @@ console.log(result.status, result.explore.ended, result.explore.findings.length)
 
 #### `list`
 
-`list(options?: ListOptions)` は [`e2e list`](/reference/cli#e2e-list) と同じ収集・選択を行い、そこで終了します。アプリのプロセス、エンジン、ワーカーは起動せず、`sinceLastRun` が記録する git オブジェクトを除き何も書き込みません。
+`list(options?: ListOptions)` は [`e2e list`](/reference/cli#e2e-list) と同じ収集・選択を行い、そこで終了します。サービス、エンジン、ワーカーは起動せず、`sinceLastRun` が記録する git オブジェクトを除き何も書き込みません。
 
 ```ts
 import { isE2EError, list } from 'e2e/runner';
@@ -196,6 +199,7 @@ for (const pair of pairs) {
 | `targets` | `['web']` | `readonly string[]` | - |
 | `cwd` | `'apps/web'` | `string` | 現在の作業ディレクトリ |
 | `files` | `['tests/', 'signup.e2e.ts:12']` | `readonly string[]` | 設定済みのスイート |
+| `selection` | `'selection.json'` | `{ include: readonly string[] } \| string` | - |
 | `tags`, `tagMode`, `excludeTags` | `{ tags: ['smoke'], tagMode: 'all' }` | `readonly string[]`, `'any' \| 'all'` | - |
 | `grep`, `grepInvert` | `[/checkout/]` | `readonly RegExp[]` | - |
 | `lastFailed` | `true` | `boolean` | - |
@@ -208,6 +212,7 @@ for (const pair of pairs) {
 
 - `targets`、`tags`、`tagMode`、`excludeTags`、`shard` は、`--target`、`--tag`、`--tag-mode`、`--exclude-tag`、`--shard index/total` フラグに相当します。
 - `files` は位置引数に相当するファイル選択です。パス、glob、ファイル名だけの指定、`file:line` を使えます。
+- `selection` は [JSON 選択リスト](/filters#use-a-selection-from-ci)またはプロジェクトルートからの相対パスを受け取ります。`list({ selection })` も `run({ selection })` も、厳密な `include` パスと `files` の積集合を取ります。未知のファイルがあると、`passWithNoTests` を指定していても `INVALID_CONFIG` になります。
 - `grep` と `grepInvert` では、テストの describe タイトルとタイトルをスペースで結合した文字列が、少なくとも 1 つの `grep` パターンに一致し、どの `grepInvert` パターンにも一致しないことが必要です。
 - `lastFailed` は、`output` 内の `report.json` を読み、前回の実行で成功しなかったテストだけを残します。
 - `sinceLastRun` は `--since-last-run` と同じように動きます。作業ツリーを git に記録しますが、`since-last-run.json` は書き込みません。
@@ -227,7 +232,7 @@ for (const pair of pairs) {
 | フィールド | 意味 |
 | --- | --- |
 | `id` | `report.json` が繰り返し番号 0 に保存する結果 ID です。 |
-| `file`, `title`, `titlePath`, `kind`, `tags` | 収集したテストです。`kind` は `test` または `setup` です。タグの宣言がなければ `tags` は `[]` です。 |
+| `file`, `title`, `titlePath`, `kind`, `tags` | 収集したテストです。`kind` は `test` または `setup` です。`tags` は登録済みの静的シークレットがマスキングされた表示用の値を含み、テストにタグがない場合は `[]` です。選択用の `tags` と `excludeTags` には元のタグを渡してください。 |
 | `source` | 宣言位置をプロジェクト相対で示す `{ file, line, column }` です。記録していなければ `undefined` です。 |
 | `session` | テスト自身または describe の階層から得た、テストが使うセッションです。使わなければ `undefined` です。 |
 | `sessions` | セットアップが生成するセッション名です。通常のテストでは `[]` です。 |
@@ -260,3 +265,5 @@ if (isE2EError(error) && error.code === 'NO_TESTS') process.exitCode = 0;
 ```
 
 パッケージのコピーをまたぐと、`instanceof` では e2e エラーを判別できないことがあるため、`isE2EError` を使ってください。`ConfigurationError` と `isE2EError` はどちらも `e2e/runner` からエクスポートされます。
+
+</Fold>

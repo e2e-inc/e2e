@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { flatten } from '../helpers/dom-page.ts';
 import {
   FIRST_SCREEN,
   type EngineCall,
@@ -15,7 +16,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { locatorInternals } from '@e2e-dev/core/lib/locator/screen';
 import type { WebScreen } from '../../src/index.ts';
-import { appAt, driverOf, call, drive, startWorker, testStep, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { driverOf, call, drive, startWorker, testStep, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const PAGES: Readonly<Record<string, string>> = {
   '/opener': `<!doctype html><title>Opener</title><h1>Opener</h1>
@@ -45,16 +46,6 @@ const TIMEOUTS = { action: 30_000, test: 30_000 };
 
 function at(screen?: string): EngineCall {
   return call({ timeoutMs: 30_000, ...(screen === undefined ? {} : { screenId: screen }) });
-}
-
-function nodesOf(snapshot: EngineSnapshot): SemanticNode[] {
-  const nodes: SemanticNode[] = [];
-  const walk = (node: SemanticNode): void => {
-    nodes.push(node);
-    for (const child of node.children ?? []) walk(child);
-  };
-  walk(snapshot.root);
-  return nodes;
 }
 
 describe('screens', () => {
@@ -90,7 +81,7 @@ describe('screens', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-screens-'));
-    ({ worker } = await startWorker({}, { projectRoot, app: appAt(`${url}/`) }));
+    ({ worker } = await startWorker({ app: { url: `${url}/` } }, { projectRoot }));
   });
 
   afterAll(async () => {
@@ -216,7 +207,7 @@ describe('screens', () => {
       const on = at(popup.id);
       const observed = await handle.observe({}, on);
       expect(observed.location).toBe(`${url}/popup`);
-      const count = nodesOf(observed).find((node) => node.name === 'Count')!;
+      const count = flatten(observed.root).find((node) => node.name === 'Count')!;
       traced.length = 0;
       await handle.perform(count.ref, { kind: 'tap' }, on);
       expect(traced.at(-1)?.location).toBe(`${url}/popup`);
@@ -260,8 +251,8 @@ describe('screens', () => {
       const second = at(popup.id);
       const [onFirst] = await handle.locate(COUNT, first);
       const [onSecond] = await handle.locate(COUNT, second);
-      const seenFirst = nodesOf(await handle.observe({}, first)).find((node) => node.name === 'Count')!;
-      const seenSecond = nodesOf(await handle.observe({}, second)).find((node) => node.name === 'Count')!;
+      const seenFirst = flatten((await handle.observe({}, first)).root).find((node) => node.name === 'Count')!;
+      const seenSecond = flatten((await handle.observe({}, second)).root).find((node) => node.name === 'Count')!;
       const [onShown] = await handle.locate(COUNT, at());
       expect(new Set([onFirst!.ref.id, onSecond!.ref.id, seenFirst.ref.id, seenSecond.ref.id, onShown!.ref.id]).size).toBe(5);
 
@@ -295,7 +286,7 @@ describe('screens', () => {
         handle.observe({}, at(popup.id)),
       ]);
       expect(snapshots.map((snapshot) => snapshot.location)).toEqual([`${url}/opener`, `${url}/popup`, `${url}/opener`, `${url}/popup`]);
-      const latestOf = (snapshot: EngineSnapshot): SemanticNode => nodesOf(snapshot).find((node) => node.name === 'Count')!;
+      const latestOf = (snapshot: EngineSnapshot): SemanticNode => flatten(snapshot.root).find((node) => node.name === 'Count')!;
       await handle.perform(latestOf(snapshots[2]!).ref, { kind: 'tap' }, at(FIRST_SCREEN));
       await handle.perform(latestOf(snapshots[3]!).ref, { kind: 'tap' }, at(popup.id));
     });
@@ -305,7 +296,7 @@ describe('screens', () => {
     await withHandle(async ({ handle, members }) => {
       const popup = await openPopup(handle);
       const [onFirst] = await handle.locate(COUNT, at(FIRST_SCREEN));
-      const seenSecond = nodesOf(await handle.observe({}, at(popup.id))).find((node) => node.name === 'Count')!;
+      const seenSecond = flatten((await handle.observe({}, at(popup.id))).root).find((node) => node.name === 'Count')!;
       await expect(handle.perform(onFirst!.ref, { kind: 'tap' }, at(popup.id))).rejects.toMatchObject({ code: 'NODE_STALE' });
       await expect(handle.perform(seenSecond.ref, { kind: 'tap' }, at(FIRST_SCREEN))).rejects.toMatchObject({ code: 'NODE_STALE' });
       await expect(handle.perform(seenSecond.ref, { kind: 'tap' }, at())).rejects.toMatchObject({ code: 'NODE_STALE' });
@@ -333,6 +324,16 @@ describe('screens', () => {
       await expect(focus(handle, popup.id)).rejects.toMatchObject(closed);
       await expect(close(handle, popup.id)).rejects.toMatchObject(closed);
       await expect(handle.perform(count!.ref, { kind: 'tap' }, at())).rejects.toMatchObject({ code: 'NODE_STALE' });
+    });
+  });
+
+  it('an engine key press that closes its own tab succeeds', async () => {
+    await withHandle(async ({ handle, members }) => {
+      const popup = await openPopup(handle);
+      await members(popup.id).evaluate("(document.querySelector('input').onkeydown = (event) => { if (event.key === 'Enter') window.close(); }, null)");
+      await tap(handle, NOTE, popup.id);
+      await expect(handle.keyboard.press({ key: 'Enter' }, at(popup.id))).resolves.toBeUndefined();
+      await expect.poll(async () => (await list(handle)).map((screen) => screen.title)).toEqual(['Opener']);
     });
   });
 
@@ -437,12 +438,12 @@ describe('screens', () => {
     });
   });
 
-  it('lists a tab too busy to say its title with an empty one, holding no other tab back', async () => {
+  it('lists a tab too busy to say its title with the title the browser shows, holding no other tab back', async () => {
     await withHandle(async ({ handle }) => {
       const opened = await handle.screens.open!(at());
       await handle.navigate({ url: '/busy' }, at(opened.id));
       const listed = await handle.screens.list({ ...at(), timeoutMs: 10_000 });
-      expect(listed.screens.map(({ title, location }) => ({ title, location }))).toEqual([{ title: 'Opener', location: `${url}/opener` }, { title: '', location: `${url}/busy` }]);
+      expect(listed.screens.map(({ title, location }) => ({ title, location }))).toEqual([{ title: 'Opener', location: `${url}/opener` }, { title: 'Busy', location: `${url}/busy` }]);
     });
   });
 

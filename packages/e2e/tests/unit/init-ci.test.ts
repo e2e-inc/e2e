@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -131,6 +131,10 @@ describe('renderGithubWorkflow', () => {
     const below = githubJob(renderGithubWorkflow({ ...base, manager: 'pnpm', projectDir: 'e2e', installDir: 'e2e', nodeVersionFile: '.nvmrc' }));
     expect(below.uses('pnpm/action-setup')?.['with']).toEqual({ package_json_file: 'e2e/package.json' });
     expect(below.uses('actions/setup-node')?.['with']).toEqual({ 'node-version-file': '.nvmrc', cache: 'pnpm', 'cache-dependency-path': 'e2e/pnpm-lock.yaml' });
+    expect(below.uses('actions/cache')?.['with']).toEqual({
+      path: '~/.cache/e2e/browsers',
+      key: "e2e-browsers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/pnpm-lock.yaml') }}",
+    });
     expect(below.step('Install dependencies')).not.toHaveProperty('working-directory');
     expect(githubJob(renderGithubWorkflow({ ...base, manager: 'pnpm' })).uses('pnpm/action-setup')).not.toHaveProperty('with');
   });
@@ -229,12 +233,12 @@ describe('renderGitlabPipeline', () => {
       'pnpm exec e2e-web install chromium --with-deps',
       'pnpm exec e2e run --target web --reporter list,junit',
     ]);
-    expect(job['cache']).toEqual({ key: { files: ['pnpm-lock.yaml'] }, paths: ['.cache/ms-playwright/', '.pnpm-store/'] });
+    expect(job['cache']).toEqual({ key: { files: ['pnpm-lock.yaml'] }, paths: ['.cache/e2e/browsers/', '.pnpm-store/'] });
     expect(job['artifacts']).toMatchObject({
       paths: ['apps/web/.e2e/report.json', 'apps/web/.e2e/junit.xml', 'apps/web/.e2e/results/'],
       reports: { junit: 'apps/web/.e2e/junit.xml' },
     });
-    expect(job['variables']).not.toHaveProperty('COREPACK_ENABLE_DOWNLOAD_PROMPT');
+    expect(job['variables']).toEqual({ E2E_BROWSERS_PATH: '$CI_PROJECT_DIR/.cache/e2e/browsers' });
     expect((gitlabJob(pipeline, 'e2e-ios')['script'] as string[]).slice(0, 3)).toEqual([
       'pnpm install --frozen-lockfile',
       'cd "$CI_PROJECT_DIR/apps/web"',
@@ -247,7 +251,7 @@ describe('renderGitlabPipeline', () => {
     const job = gitlabJob(renderGitlabPipeline({ ...base, manager: 'pnpm', projectDir: 'site', installDir: 'site' }));
     expect(job['variables']).toMatchObject({ COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' });
     expect((job['script'] as string[]).slice(0, 3)).toEqual(['cd "$CI_PROJECT_DIR/site"', 'command -v corepack || npm install --global corepack', 'corepack enable']);
-    expect(job['cache']).toEqual({ key: { files: ['site/pnpm-lock.yaml'] }, paths: ['.cache/ms-playwright/', 'site/.pnpm-store/'] });
+    expect(job['cache']).toEqual({ key: { files: ['site/pnpm-lock.yaml'] }, paths: ['.cache/e2e/browsers/', 'site/.pnpm-store/'] });
   });
 
   it.each([
@@ -256,14 +260,14 @@ describe('renderGitlabPipeline', () => {
   ])('installs Yarn dependencies with $install', ({ yarnBerry, install, store }) => {
     const job = gitlabJob(renderGitlabPipeline({ ...base, manager: 'yarn', yarnBerry }));
     expect((job['script'] as string[]).slice(0, install.length)).toEqual(install);
-    expect((job['cache'] as Node)['paths']).toEqual(['.cache/ms-playwright/', ...store]);
+    expect((job['cache'] as Node)['paths']).toEqual(['.cache/e2e/browsers/', ...store]);
   });
 
   it('installs Bun into the node image and runs the web job beside a phone job', () => {
     const job = gitlabJob(renderGitlabPipeline({ ...base, manager: 'bun', jobs: { web: ['web'], ios: expoJobs.ios! } }));
     expect((job['script'] as string[]).slice(0, 2)).toEqual(['npm install --global bun', 'bun install --frozen-lockfile']);
     expect((job['script'] as string[]).at(-1)).toBe('bunx e2e run --target web --reporter list,junit');
-    expect((job['cache'] as Node)['paths']).toEqual(['.cache/ms-playwright/']);
+    expect((job['cache'] as Node)['paths']).toEqual(['.cache/e2e/browsers/']);
   });
 
   it('renames every job, and what the phone jobs extend, beside a pipeline that has one of the names', () => {
@@ -345,32 +349,6 @@ describe('detectMobileBuilds', () => {
     writeFileSync(path.join(dir, 'android', 'gradlew'), '');
     writeFileSync(path.join(dir, 'Gemfile'), '');
     expect(detectMobileBuilds(dir, rn)).toEqual({ ios: { kind: 'react-native', workspace: 'MyApp', bundler: true }, android: { kind: 'react-native' } });
-  });
-});
-
-describe('the pinned actions', () => {
-  const repository = path.resolve(import.meta.dirname, '../../../..');
-
-  function pages(dir: string): string[] {
-    return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-      const absolute = path.join(dir, entry.name);
-      if (entry.isDirectory()) return entry.name === 'node_modules' ? [] : pages(absolute);
-      return entry.isFile() && /\.mdx?$/u.test(entry.name) ? [absolute] : [];
-    });
-  }
-
-  function pinsIn(text: string): [string, string][] {
-    return [...text.matchAll(/uses: ([\w.-]+\/[\w.-]+)@(\S+ # \S+)/gu)].map(([, action, ref]) => [action!, `${action!}@${ref!}`]);
-  }
-
-  it('match the pins in the docs and the e2e skill, so a user copying either gets what init writes', () => {
-    const pins = new Map(readdirSync(templates).flatMap((file) => pinsIn(readFileSync(path.join(templates, file), 'utf8'))));
-    expect([...pins.keys()]).toEqual(expect.arrayContaining(['actions/checkout', 'actions/setup-node', 'pnpm/action-setup', 'oven-sh/setup-bun']));
-    const mismatches = [...pages(path.join(repository, 'docs')), ...pages(path.join(repository, 'skills/e2e'))].flatMap((file) =>
-      pinsIn(readFileSync(file, 'utf8'))
-        .filter(([action, pin]) => pins.has(action) && pins.get(action) !== pin)
-        .map(([, pin]) => `${path.relative(repository, file)}: ${pin}`));
-    expect(mismatches).toEqual([]);
   });
 });
 
@@ -524,16 +502,17 @@ describe('reading an existing config', () => {
     expect(configUsesLocalModel("        // baseURL: 'http://127.0.0.1:11434/v1',")).toBe(false);
   });
 
-  it('tells a command the runner starts from a commented-out one', () => {
-    expect(configStartsApp("    command: { executable: 'npm', args: ['run', 'dev'] },")).toBe(true);
-    expect(configStartsApp("    // command: { executable: 'npm', args: ['run', 'dev'] },")).toBe(false);
+  it('tells a server the runner starts from a commented-out one', () => {
+    expect(configStartsApp("    app: server({ executable: 'npm', args: ['run', 'dev'] }),")).toBe(true);
+    expect(configStartsApp("    // app: server({ executable: 'npm', args: ['run', 'dev'] }),")).toBe(false);
+    expect(configStartsApp("    command: { executable: 'npm', args: ['run', 'dev'] },")).toBe(false);
   });
 
-  it('finds a package.json script the config runs as a command, outside comments', () => {
+  it('finds a package.json script the config runs as a server, outside comments', () => {
     expect(configRunsScript("      ? { executable: 'npm', args: ['run', 'start'] }", 'start')).toBe(true);
     expect(configRunsScript('      ? { executable: "pnpm", args: [ "run", "start" ] }', 'start')).toBe(true);
     expect(configRunsScript("      ? { executable: 'npm', args: ['run', 'start:prod'] }", 'start')).toBe(false);
     expect(configRunsScript("      : { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },", 'start')).toBe(false);
-    expect(configRunsScript("    // command: { executable: 'npm', args: ['run', 'start'] },", 'start')).toBe(false);
+    expect(configRunsScript("    // app: server({ executable: 'npm', args: ['run', 'start'] }),", 'start')).toBe(false);
   });
 });

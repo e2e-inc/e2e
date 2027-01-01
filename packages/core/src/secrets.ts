@@ -24,12 +24,7 @@ const registrySlot = realmSlot<SecretRegistry>('e2e.secrets.v1');
 const configReferences = realmSlot<AsyncLocalStorage<true>>('e2e.secrets.config-references.v1');
 
 export function withConfigSecretReferences<T>(load: () => T): T {
-  let scope = configReferences.get(globalThis);
-  if (scope === undefined) {
-    scope = new AsyncLocalStorage<true>();
-    configReferences.set(globalThis, scope);
-  }
-  return scope.run(true, load);
+  return configReferences.getOrCreate(globalThis, () => new AsyncLocalStorage<true>()).run(true, load);
 }
 
 export function setSecretRegistry(registry: SecretRegistry | undefined): void {
@@ -40,9 +35,7 @@ export function setSecretRegistry(registry: SecretRegistry | undefined): void {
 const holds: { readonly registry: SecretRegistry }[] = [];
 
 function installHeld(): void {
-  const newest = holds.at(-1);
-  if (newest === undefined) registrySlot.delete(globalThis);
-  else registrySlot.set(globalThis, newest.registry);
+  setSecretRegistry(holds.at(-1)?.registry);
 }
 
 export function holdSecretRegistry(registry: SecretRegistry): () => void {
@@ -83,7 +76,7 @@ function secretReference(name: string): Secret {
   const notAValue = (): never => {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      `secrets.get(${JSON.stringify(name)}) is a reference to a secret, not its value: pass it to locator.fill, agent.act params, or a target's app.basicAuth.password; where a string is needed, such as a command's env or an agent's context, read the value yourself (process.env)`,
+      `secrets.get(${JSON.stringify(name)}) is a reference to a secret, not its value: pass it to locator.fill or agent.act params; where a string is needed, such as a command's env or an agent's context, read the value yourself (process.env)`,
     );
   };
   const handle = {

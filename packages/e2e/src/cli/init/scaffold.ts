@@ -4,6 +4,7 @@ import { getEnginePreset, type EngineId, type EnginePreset } from './engines.ts'
 import type { FrameworkApp } from './frameworks.ts';
 import { dependencyRange, siblingDependency } from './versions.ts';
 import { AI_DEPENDENCIES, renderExpression, type GatewayPreset } from './gateways.ts';
+import type { ObservabilityPreset } from './observability.ts';
 
 export interface ScaffoldModel {
   readonly gateway: GatewayPreset;
@@ -37,25 +38,29 @@ export interface ScaffoldApp {
 const CI_CONSTANT = `// e2e reads CI the same way: unset, '', '0', and 'false' mean a local run.
 const ci = !['', '0', 'false'].includes(process.env.CI?.trim().toLowerCase() ?? '');`;
 
-function scriptCommand(manager: PackageManager, script: string, reuse: boolean): string {
-  return `{ executable: '${manager}', args: ['run', '${script}']${reuse ? ', reuseExisting: true' : ''} }`;
+const APP_SERVICE = 'app';
+const APP_TARGET = ['{', `  engine: web({ app: { service: '${APP_SERVICE}' } }),`, '}'].join('\n');
+
+function scriptServer(manager: PackageManager, script: string, url: URL, reuse: boolean): string {
+  return `{ executable: '${manager}', args: ['run', '${script}'], port: ${url.port || '80'}, host: '${url.hostname}'${reuse ? ', reuseExisting: true' : ''}, autoStart: false }`;
 }
 
-function appTarget({ app, manager }: ScaffoldApp): string {
-  const dev = scriptCommand(manager, app.dev, true);
-  const command = app.production === undefined
+function appServices({ app, manager }: ScaffoldApp): string {
+  const url = new URL(app.url);
+  const dev = scriptServer(manager, app.dev, url, true);
+  const service = app.production === undefined
     ? [
       `    // The runner starts the ${app.framework} dev server, or uses one you already started on that port.`,
-      `    command: ${dev},`,
+      `    ${APP_SERVICE}: server(${dev}),`,
     ]
     : [
       `    // ${app.framework}: the dev server here, or one you already started on that port.`,
       `    // CI serves the production build: run \`${manager} run ${app.production.build}\` before \`e2e run\`.`,
-      '    command: ci',
-      `      ? ${scriptCommand(manager, app.production.start, false)}`,
-      `      : ${dev},`,
+      `    ${APP_SERVICE}: server(ci`,
+      `      ? ${scriptServer(manager, app.production.start, url, false)}`,
+      `      : ${dev}),`,
     ];
-  return ['{', '  engine: web(),', '  app: {', `    url: '${app.url}',`, ...command, '  },', '}'].join('\n');
+  return ['  services: {', ...service, '  },'].join('\n');
 }
 
 function indentTail(text: string, prefix: string): string {
@@ -63,7 +68,7 @@ function indentTail(text: string, prefix: string): string {
 }
 
 function targetsConfig(engines: NonEmpty<EnginePreset>, app: ScaffoldApp | undefined): string {
-  const target = (preset: EnginePreset): string => (preset.id === 'web' && app !== undefined ? appTarget(app) : preset.target);
+  const target = (preset: EnginePreset): string => (preset.id === 'web' && app !== undefined ? APP_TARGET : preset.target);
   const [engine, ...others] = engines;
   const settings = [...new Set(engines.flatMap((preset) => preset.settings))];
   if (others.length === 0) {
@@ -112,20 +117,23 @@ export function runnerDependency(): Readonly<Record<string, string>> {
   return { e2e: dependencyRange(packageVersion(import.meta.url, '../../../package.json', '0.0.0')) };
 }
 
-export function createScaffold(engineIds: NonEmpty<EngineId>, model: ScaffoldModel | undefined, app?: ScaffoldApp) {
+export function createScaffold(engineIds: NonEmpty<EngineId>, model: ScaffoldModel | undefined, app?: ScaffoldApp, observability?: ObservabilityPreset) {
   const [first, ...rest] = engineIds;
   const engines: NonEmpty<EnginePreset> = [getEnginePreset(first), ...rest.map(getEnginePreset)];
   const gateway = model?.gateway;
+  const webApp = engines.some((engine) => engine.id === 'web') ? app : undefined;
   const imports = [
-    "import { defineConfig } from 'e2e';",
+    webApp === undefined ? "import { defineConfig } from 'e2e';" : "import { defineConfig, server } from 'e2e';",
     ...engines.flatMap((engine) => engine.imports),
     ...(gateway === undefined ? [] : [gateway.import]),
+    ...(observability === undefined ? [] : [observability.import]),
   ];
   const configFields = [
     ...(model === undefined ? [] : [agentConfig(model)]),
-    targetsConfig(engines, app),
+    ...(webApp === undefined ? [] : [appServices(webApp)]),
+    targetsConfig(engines, webApp),
+    ...(observability === undefined ? [] : [`  // ${observability.comment}\n  reporters: ['list', ${observability.expression}],`]),
   ];
-  const webApp = engines.some((engine) => engine.id === 'web') ? app : undefined;
   const preamble = webApp?.app.production === undefined ? '' : `${CI_CONSTANT}\n\n`;
 
   return {
@@ -133,6 +141,7 @@ export function createScaffold(engineIds: NonEmpty<EngineId>, model: ScaffoldMod
       ...runnerDependency(),
       ...Object.fromEntries(engines.flatMap((engine) => Object.entries(engine.dependencies))),
       ...siblingDependency('@e2e-dev/core'),
+      ...observability?.dependencies,
       ...(gateway === undefined ? {} : { ...(gateway.field === 'model' ? AI_DEPENDENCIES : {}), ...gateway.dependencies }),
     },
     config: `${imports.join('\n')}

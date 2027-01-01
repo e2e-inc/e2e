@@ -62,6 +62,17 @@ describe('model refusal', () => {
     expect(refusal.attempts()).toBe(1);
   });
 
+  it.each([true, false])('fails a content-filter reply with unusable refusal prose as MODEL_REFUSED (structured: %s)', async (structured) => {
+    const refusal = contentFilterModel('I cannot help with that.');
+    const adapter = createModelAdapter({ provider: 'anthropic', id: 'claude-sonnet-5.5', model: refusal.model as never });
+
+    await expect(adapter.generate(judgmentCall(structured))).rejects.toMatchObject({
+      code: 'MODEL_REFUSED',
+      category: 'test',
+      message: 'the model anthropic/claude-sonnet-5.5 refused the request (refusal)',
+    });
+  });
+
   it('reads a content-filtered ToolChoiceViolationError as a refusal', async () => {
     await loadAiSdk();
     const violation = (finishReason: 'content-filter' | 'stop') =>
@@ -90,6 +101,7 @@ describe('model refusal', () => {
       name: 'fake',
       version: '1',
       platform: 'custom',
+      appIdentity: () => 'fake',
       start: startWith({ observe: async () => snapshot([{ ref: { id: 'root', revision: '1' }, role: 'document', text: 'page content' }]) }),
     });
     const { fixtures, steps } = await attemptFixtures(engine, { config: { agents: { default: { model: refusal.model as never } } } });

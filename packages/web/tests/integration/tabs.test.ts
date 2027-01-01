@@ -4,10 +4,11 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { EngineSnapshot, LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
+import type { EngineSnapshot, LocatorExpression } from '@e2e-dev/core/engine';
+import { flatten } from '../helpers/dom-page.ts';
 import { createHandleSession } from '@e2e-dev/core/lib/engine/session';
 import type { WebEngine } from '../../src/engine.ts';
-import { appAt, driverOf, call, focusOpened, openHandle, startWorker, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { chromiumOf, driverOf, call, focusOpened, openHandle, startWorker, testPage, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const PAGES: Readonly<Record<string, string>> = {
   '/opener': `<!doctype html><title>Opener</title><h1>Opener</h1>
@@ -15,6 +16,7 @@ const PAGES: Readonly<Record<string, string>> = {
     <a href="/popup" target="_blank">Open link</a>
     <a href="/popup">Plain link</a>
     <button onclick="const tab = window.open('', '_blank'); tab.document.write('<title>Written</title><p>Code TAB-88421</p>'); tab.document.close();">Write tab</button>
+    <button onclick="const tab = window.open('javascript:void(0)', '_blank'); tab.document.write('<title>Scripted</title><p>Code TAB-51907</p>'); tab.document.close();">Write script tab</button>
     <a href="/slow" target="_blank">Open slow</a>
     <a href="/hang" target="_blank">Open hang</a>
     <a href="/no-content" target="_blank">Open nothing</a>
@@ -32,16 +34,6 @@ const PAGES: Readonly<Record<string, string>> = {
 const HEADING: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'heading', exact: true } } };
 
 const shown = () => call({ timeoutMs: 30_000 });
-
-function nodesOf(snapshot: EngineSnapshot): SemanticNode[] {
-  const nodes: SemanticNode[] = [];
-  const walk = (node: SemanticNode): void => {
-    nodes.push(node);
-    for (const child of node.children ?? []) walk(child);
-  };
-  walk(snapshot.root);
-  return nodes;
-}
 
 describe('tabs', () => {
   let server: Server;
@@ -80,7 +72,7 @@ describe('tabs', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-tabs-'));
-    ({ engine, worker } = await startWorker({}, { projectRoot, app: appAt(`${url}/`) }));
+    ({ engine, worker } = await startWorker({ app: { url: `${url}/` } }, { projectRoot }));
   });
 
   afterAll(async () => {
@@ -116,7 +108,7 @@ describe('tabs', () => {
   const observe = (handle: AnySurface): Promise<EngineSnapshot> => handle.observe({}, shown());
 
   async function tap(handle: AnySurface, name: string): Promise<void> {
-    const node = nodesOf(await observe(handle)).find((candidate) => candidate.name === name);
+    const node = flatten((await observe(handle)).root).find((candidate) => candidate.name === name);
     if (node === undefined) throw new Error(`no node named ${name} on the screen`);
     await handle.perform(node.ref, { kind: 'tap' }, shown());
   }
@@ -184,6 +176,15 @@ describe('tabs', () => {
     });
   });
 
+  it('reads the loading title of a tab waiting for a slow server at once', async () => {
+    await withAttempt(async (handle) => {
+      const waiting = hanging.size;
+      await (await testPage(handle)).evaluate(() => { location.href = '/hang'; });
+      await expect.poll(() => hanging.size).toBe(waiting + 1);
+      expect(await handle.screens.title(call({ timeoutMs: 5_000 }))).toBe(`Loading ${url}/hang`);
+    });
+  });
+
   it('a tab whose opener closed itself before the tab loaded joins the tabs', async () => {
     await withAttempt(async (handle, browser) => {
       await tap(handle, 'Open window');
@@ -215,6 +216,29 @@ describe('tabs', () => {
     });
   });
 
+  it('closing the app also closes a tab the app was still opening', async () => {
+    await withAttempt(async (handle) => {
+      const { root } = (await chromiumOf(handle).worker.acquireBrowser(shown().signal)).connection;
+      const popups = new Set<string>();
+      const off = root.on('Target.attachedToTarget', ({ targetInfo }) => {
+        if (targetInfo.openerId !== undefined) popups.add(targetInfo.targetId);
+      });
+      const openPopups = async () => {
+        const { targetInfos } = await root.send('Target.getTargets');
+        return targetInfos.filter(({ targetId }) => popups.has(targetId)).length;
+      };
+      try {
+        await tap(handle, 'Open link');
+        await handle.closeApp(shown());
+        await expect.poll(() => popups.size, { timeout: 10_000 }).toBe(1);
+        await expect.poll(openPopups, { timeout: 10_000 }).toBe(0);
+        expect((await handle.screens.list(shown())).screens).toEqual([]);
+      } finally {
+        off();
+      }
+    });
+  });
+
   it('reads in flight when the app closes the shown tab repeat on the tab shown next', async () => {
     await withAttempt(async (handle) => {
       await focusOpened(handle, () => tap(handle, 'Open briefly'));
@@ -240,7 +264,7 @@ describe('tabs', () => {
     });
   });
 
-  it('a target="_blank" link opens a tab, and a tab the app wrote with no navigation reads once focused', async () => {
+  it('a target="_blank" link opens a tab, and a tab the app wrote with no navigation or a javascript: URL reads once focused', async () => {
     await withAttempt(async (handle) => {
       await tap(handle, 'Open link');
       await withTabs(handle, 2);
@@ -248,14 +272,19 @@ describe('tabs', () => {
       await withTabs(handle, 3);
       expect(await tabsOf(handle)).toEqual({ count: 3, focused: 0 });
       await focus(handle, 2);
-      await expect.poll(async () => nodesOf(await observe(handle)).some((node) => node.text === 'Code TAB-88421'), { timeout: 10_000 }).toBe(true);
+      await expect.poll(async () => flatten((await observe(handle)).root).some((node) => node.text === 'Code TAB-88421'), { timeout: 10_000 }).toBe(true);
       expect(await tabsOf(handle)).toEqual({ count: 3, focused: 2 });
+      await focus(handle, 0);
+      await tap(handle, 'Write script tab');
+      await withTabs(handle, 4);
+      await focus(handle, 3);
+      await expect.poll(async () => flatten((await observe(handle)).root).some((node) => node.text === 'Code TAB-51907'), { timeout: 10_000 }).toBe(true);
     });
   });
 
   it('modifier-clicking a plain link opens a new tab or window without waiting for the opener to navigate', async () => {
     await withAttempt(async (handle) => {
-      const link = nodesOf(await observe(handle)).find((candidate) => candidate.name === 'Plain link');
+      const link = flatten((await observe(handle)).root).find((candidate) => candidate.name === 'Plain link');
       expect(link).toBeDefined();
       await handle.perform(link!.ref, { kind: 'tap', modifiers: ['ControlOrMeta'] }, call({ timeoutMs: 3_000 }));
       await withTabs(handle, 2);

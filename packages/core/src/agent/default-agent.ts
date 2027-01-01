@@ -31,7 +31,7 @@ Rules:
 - You may issue several actions in one turn when each targets a node already on screen and no earlier action in the turn changes what a later one targets: fill several fields, then press the submit button as the last action. Actions run in order; each result reports its own changes. Anything that changes the page (a tap on a link or button, a navigation, a submit) should be the last action of its turn.
 - If the target is not on screen, bring it on screen with the tools you have (scroll_to for a node the screen lists, scroll, navigate) or conclude. Scrolling may repeat (times) or be issued several times in one turn to move far; each result reports what came into the tree.
 - tap is the default gesture for a listed control. The other verbs are offered only when this app's engine can perform them, and each one's description says what it is for; none of them makes a tap stronger.
-- Pixel tools, when offered: screenshot attaches the viewport's pixels when the tree lacks what you need (a shape on a canvas, a pin on a map, a region of an image, a control inside a system sheet) or contradicts what you expect; once you have one, every action result carries a fresh screenshot so you can see what the action did. tap_at, hover_at, drag_at, swipe_at, type_at, press_at, and select_at act at a point in the latest screenshot's pixel coordinates. tap_at, hover_at, and drag_at act on the bare points where the engine can, and on the listed controls under them by id where it cannot; swipe_at moves a finger between two bare points; type_at, press_at, and select_at act on a listed control under the point by its id. Prefer ids: tap, hover, drag, type, press, and select by id whenever the screen lists the target, use the point tools only for a target the screen does not list, and take a screenshot before guessing a point rather than aiming from memory or from what you expect to be drawn.
+- Pixel tools, when offered: screenshot attaches the viewport's pixels when the tree lacks what you need (a shape on a canvas, a pin on a map, a region of an image, a control inside a system sheet) or contradicts what you expect; once you have one, every action result carries a fresh screenshot so you can see what the action did. tap_at, hover_at, drag_at, swipe_at, type_at, press_at, and select_at act at a point in the latest screenshot's pixel coordinates. tap_at, hover_at, and drag_at act on the bare points where the engine can, and on the listed controls under them by id where it cannot; swipe_at moves a finger between two bare points; type_at, press_at, and select_at act on a listed control under the point by its id. Prefer ids for listed targets. Use point tools only for unlisted targets unless tap_at explicitly allows a tap beside the keyboard. Always take a screenshot before guessing a point.
 - When type and press accept no target: a field the screen does not list still takes text. tap_at it to give it focus, then type without a target (and press Enter without a target to submit). A field the screen lists is typed by id, and a listed node that is not an input (a canvas, a widget with its own key handling) is focused and typed into through the keyboard by the same call: never spell a value out with one press per character. dismiss_keyboard, when offered, hides an on-screen keyboard covering the target.
 - On a touch screen, a tap made while the keyboard is up may only close the keyboard; the result says so when the keyboard went away. Then act on the control again rather than concluding.
 - Conclude "passed" only when the latest result shows the outcome the step asked for. Never describe an unchanged screen as the outcome. A result that reports only the keyboard closing means the tap was spent closing the keyboard: act on the control again. A result that says only that no listed node changed has not ruled out a drawn change: take a screenshot, when offered, before deciding.
@@ -44,6 +44,11 @@ const ASSERT_RULES = `You are judging exactly one assertion against the current 
 - Node ids belong to the observed tree. Never invent ids; use scroll_to for a listed node or scroll to inspect more of the current screen.
 - Each scroll result contains a fresh observation. When screenshots are shown, each result includes fresh pixels too.
 - Conclude passed when the collected evidence establishes the assertion, failed with ASSERTION_FAILED when it contradicts the assertion, and failed with ASSERTION_INCONCLUSIVE when the available evidence or remaining budget cannot establish an answer.`;
+
+const VERIFY_ONLY_RULES =
+  'Verify only: this step\'s actions may already have run, and the runner could not confirm their outcome. ' +
+  'Do not act: no tap, type, press, scroll, navigation, or tool that changes anything; only observe and screenshot are offered. ' +
+  'Judge from the current screen alone whether it shows the outcome the step asks for: call complete_step with passed when it does, and failed when it does not or when you cannot tell.';
 
 const presenters = new WeakMap<StepExecutorContext, ScreenPresenter>();
 
@@ -87,11 +92,23 @@ function createActLoop(options: BuiltInAgentOptions): StepExecutor {
         observation = await context.observe({ pixels: true });
       }
       const extra: string[] = [];
-      const secrets = secretsLine(context);
+      const verifyOnly = context.verifyOnly === true;
+      const secrets = verifyOnly ? undefined : secretsLine(context);
+      const { inputParams } = context.step;
+      if (!verifyOnly && inputParams?.length && context.target.verbs.has('type')) {
+        extra.push(`For listed fields, use type_param with the exact JSON Pointer as param for these fresh inputs: ${JSON.stringify(inputParams)}.`);
+      }
       if (secrets !== undefined) extra.push(secrets);
-      if (context.replayedPrefix !== undefined) extra.push(formatReplayedPrefix(context.replayedPrefix));
+      if (verifyOnly) {
+        extra.push(VERIFY_ONLY_RULES);
+        if (!context.replayedPrefix) extra.push('No action ran in this step. Fail if the goal requires a new action or a fresh result.');
+      }
+      if (context.replayedPrefix !== undefined) extra.push(formatReplayedPrefix(context.replayedPrefix, verifyOnly));
       if (context.ledger !== '') extra.push(`Previously completed steps:\n${context.ledger}`);
-      return openingPrompt(context, `Execute this test step: ${context.step.instruction}`, extra, observation);
+      const lead = verifyOnly
+        ? `Judge, without acting, whether this test step took effect: ${context.step.instruction}`
+        : `Execute this test step: ${context.step.instruction}`;
+      return openingPrompt(context, lead, extra, observation);
     },
   });
 }
@@ -131,7 +148,7 @@ function loopTools(
 ): ToolSet {
   return {
     ...guardedTools(helpers, createProjectTools(context, { ...tools, ...context.step.tools })),
-    ...grammarTools(context, { guard: helpers.guard, screen: presenterFor(context), secretsListedByCaller: true }),
+    ...grammarTools(context, { guard: helpers.guard.bind(helpers), screen: presenterFor(context), secretsListedByCaller: true }),
   };
 }
 
@@ -166,15 +183,19 @@ function openingPrompt(
   ];
 }
 
-function formatReplayedPrefix(prefix: ReplayedPrefix): string {
+function formatReplayedPrefix(prefix: ReplayedPrefix, verifyOnly: boolean): string {
   const lines = prefix.replayedActions.map((summary, index) => `${index + 1}. ${summary}`);
+  const resume = lines.length === 0
+    ? 'Continue the step from the CURRENT screen state shown below.'
+    : 'Continue the step from the CURRENT screen state shown below. Do not redo the actions above.';
   return [
     ...(lines.length === 0 ? [] : ['Cached replay already performed these recorded actions for this step:', ...lines]),
     `Replay stopped (${prefix.stopReason}) after ${prefix.replayedActions.length} of ${prefix.totalActions} recorded actions.`,
     ...(prefix.stopReason === 'end-mismatch'
       ? [
-          'Every recorded action ran, but the screen does not show the recorded end state. ' +
-            'Check whether the step actually took effect before doing anything — the recorded flow may have silently failed to commit.',
+          prefix.replayedActions.length < prefix.totalActions
+            ? 'Replay stopped before another action because the outcome was already visible or an alert appeared. Do not assume the remaining actions ran.'
+            : 'Every recorded action ran, but the screen does not show the recorded end state. Check whether the step took effect.',
         ]
       : []),
     ...(prefix.uncertainAction === undefined
@@ -183,9 +204,7 @@ function formatReplayedPrefix(prefix: ReplayedPrefix): string {
           `WARNING: the next action (${prefix.uncertainAction}) failed with an UNKNOWN commit state — ` +
             'its input may have reached the app. Verify the current state before doing anything like it again.',
         ]),
-    lines.length === 0
-      ? 'Continue the step from the CURRENT screen state shown below.'
-      : 'Continue the step from the CURRENT screen state shown below — do NOT redo the actions above.',
+    verifyOnly ? 'Judge the CURRENT screen state shown below without acting.' : resume,
   ].join('\n');
 }
 
@@ -207,7 +226,7 @@ export function createProjectTools(
     if (!toolAppliesTo(defined, context.target.platform)) continue;
     const tool = defined.tool as Tool;
     const mutates = defined.annotations.mutates;
-    if (context.step.kind === 'assert' && mutates) continue;
+    if ((context.step.kind === 'assert' || context.verifyOnly === true) && mutates) continue;
     const check = replayCheck(defined);
     const execute = async (input: unknown, executionOptions: ToolExecutionOptions<unknown>) => {
       const run = async () => executeProjectTool(defined, input, executionOptions, context);
@@ -228,7 +247,16 @@ function guardedTools(helpers: ToolLoopHelpers, tools: ToolSet): ToolSet {
   const guarded: Record<string, ToolSet[string]> = {};
   for (const [name, tool] of Object.entries(tools)) {
     const run = tool.execute!.bind(tool);
-    const execute = (input: never, options: ToolExecutionOptions<unknown>) => helpers.guard(async (): Promise<unknown> => run(input, options), `Tool "${name}"`);
+    const execute = async (input: never, options: ToolExecutionOptions<unknown>) => {
+      let ran = false;
+      const result = await helpers.guard(async (): Promise<unknown> => {
+        const output: unknown = await run(input, options);
+        ran = true;
+        return output;
+      }, `Tool "${name}"`);
+      if (!ran && tool.toModelOutput !== undefined) throw new Error(String(result));
+      return result;
+    };
     const records = (tool as { readonly [RECORDED_BY_HARNESS]?: unknown })[RECORDED_BY_HARNESS] === tool.execute;
     guarded[name] = { ...tool, execute, ...(records ? { [RECORDED_BY_HARNESS]: execute } : {}) } as ToolSet[string];
   }

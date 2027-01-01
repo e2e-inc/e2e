@@ -2,6 +2,7 @@ import type { ClockCall } from '../../clock.ts';
 
 interface Controller {
   now(): number;
+  running(): boolean;
   countTimers(): number;
   install(ms: number): void;
   fastForward(ms: number): Promise<void>;
@@ -20,7 +21,10 @@ interface Timer {
   readonly fire: () => void;
 }
 
-export function clockControl(call?: ClockCall): void | Promise<void> {
+export function clockControl(call?: ClockCall, frameChannel?: string): void | Promise<void> {
+  const {
+    AbortController, AbortSignal, Date, DOMException, Error, Event, EventTarget, Intl, Map, Math, MessageChannel, Number, Object, Promise, Proxy, Reflect, String, Symbol,
+  } = globalThis;
   const existing = Reflect.get(globalThis, '__pwClock') as { controller: Controller } | undefined;
   if (existing !== undefined) {
     if (call === undefined) return;
@@ -28,13 +32,51 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   }
 
   const NativeDate = Date;
-  const nativePerfNow = performance.now.bind(performance);
-  const realNow = (): number => Math.ceil(nativePerfNow());
+  const nativeDateNow = NativeDate.now;
+  const perfKeys = ['now', 'timeOrigin', 'mark', 'measure', 'getEntries', 'getEntriesByName', 'getEntriesByType'];
+  const perfPrototype = Reflect.getPrototypeOf(performance);
+  const onPrototype = perfPrototype !== null && Reflect.getOwnPropertyDescriptor(perfPrototype, 'now') !== undefined && Reflect.isExtensible(perfPrototype)
+    && perfKeys.every((key) => Reflect.getOwnPropertyDescriptor(perfPrototype, key)?.configurable !== false);
+  const perfTarget = onPrototype ? perfPrototype as Performance : performance;
+  const pageKeys = onPrototype ? perfKeys : [];
+  const lockedKey = pageKeys.find((key) => Reflect.getOwnPropertyDescriptor(performance, key)?.configurable === false);
+  if (lockedKey !== undefined) throw new Error(`Cannot redefine property: ${lockedKey}`);
+  const pagePerformance = Reflect.getOwnPropertyDescriptor(globalThis, 'performance')?.get;
+  const currentPerformance = (): Performance => pagePerformance === undefined ? performance : Reflect.apply<typeof globalThis, [], Performance>(pagePerformance, globalThis, []);
+  const nativePerfNow: Performance['now'] = Reflect.get(perfPrototype !== null && Reflect.getOwnPropertyDescriptor(perfPrototype, 'now') !== undefined ? perfPrototype as Performance : perfTarget, 'now', performance);
+  const nativeTimeOrigin = perfPrototype === null ? undefined : Reflect.getOwnPropertyDescriptor(perfPrototype, 'timeOrigin')?.get;
+  const originOf = (page: Performance): number => nativeTimeOrigin === undefined ? 0 : Reflect.apply<Performance, [], number>(nativeTimeOrigin, page, []);
+  const firstOrigin = originOf(performance);
+  const { mark: nativeMark, measure: nativeMeasure } = perfTarget;
+  const realNow = (): number => {
+    const page = currentPerformance();
+    return Math.ceil(Reflect.apply(nativePerfNow, page, []) + originOf(page) - firstOrigin);
+  };
   const builtins = {
     setTimeout: window.setTimeout.bind(window),
     clearTimeout: window.clearTimeout.bind(window),
     requestAnimationFrame: window.requestAnimationFrame.bind(window),
     cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
+  };
+  const tasks: (() => void)[] = [];
+  let port: MessagePort | undefined;
+  let ping = (): void => {};
+  let channelDocument: unknown;
+  const openChannel = (): void => {
+    port?.close();
+    const channel = new MessageChannel();
+    port = channel.port1;
+    port.addEventListener('message', () => tasks.shift()?.());
+    port.start();
+    ping = channel.port2.postMessage.bind(channel.port2, null);
+    channelDocument = Reflect.get(globalThis, 'document');
+    for (let i = 0; i < tasks.length; i++) ping();
+  };
+  openChannel();
+  const postTask = (task: () => void): void => {
+    if (Reflect.get(globalThis, 'document') !== channelDocument) openChannel();
+    tasks.push(task);
+    ping();
   };
   const timers = new Map<number, Timer>();
   let nextId = 1_000_000_000;
@@ -46,6 +88,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   let paused = false;
   let advancing = false;
   let wake: number | undefined;
+  let draining = false;
 
   const elapsed = (): number => ticks + (paused || advancing ? 0 : realNow() - anchor);
   const now = (): number => fixed ?? origin + Math.floor(elapsed());
@@ -59,33 +102,52 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     return first;
   };
   const fire = (timer: Timer): void => {
-    if (timer.interval === undefined) timers.delete(timer.id);
-    else timer.due = ticks + timer.interval;
+    if (timer.interval === undefined) {
+      timers.delete(timer.id);
+    } else {
+      timer.due += timer.interval;
+    }
     timer.fire();
   };
   const arm = (): void => {
     builtins.clearTimeout(wake);
     wake = undefined;
-    if (paused || advancing) return;
+    if (paused || advancing || draining) return;
     const first = next();
     if (first === undefined) return;
     wake = builtins.setTimeout(() => {
+      wake = undefined;
       pin();
-      try {
-        if (first.due <= ticks && timers.has(first.id)) fire(first);
-      } finally {
-        arm();
-      }
+      drain(ticks);
     }, Math.max(0, Math.ceil(first.due - elapsed())));
   };
-  const schedule = (callback: () => void, delay: number, recurring = false): number => {
+  const drain = (until: number): void => {
+    pin();
+    const timer = paused || advancing ? undefined : next();
+    if (timer === undefined || timer.due > until) {
+      draining = false;
+      arm();
+      return;
+    }
+    draining = true;
+    try {
+      fire(timer);
+    } finally {
+      postTask(() => drain(until));
+    }
+  };
+  const schedule = (callback: () => void, delay: number, recurring = false, at = elapsed()): number => {
     const id = nextId++;
     let ms = Number.isFinite(delay) ? Math.max(0, delay) : 0;
     if (ms > 2_147_483_647) ms = 1;
-    const due = elapsed() + Math.max(ms, advancing ? 1 : 0);
-    timers.set(id, { id, due, interval: recurring ? Math.max(1, ms) : undefined, fire: callback });
+    const due = at + (ms || (advancing || draining ? 1 : 0));
+    timers.set(id, { id, due, interval: recurring ? ms || 1 : undefined, fire: callback });
     arm();
     return id;
+  };
+  const scheduleFrame = (callback: () => void): number => {
+    const at = elapsed();
+    return schedule(callback, 16 - at % 16, false, at);
   };
   const clear = (handle?: unknown): void => {
     if (handle === undefined) return;
@@ -100,7 +162,6 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     arm();
     const end = Math.ceil(ticks + span);
     const failures: unknown[] = [];
-    let channel: MessageChannel | undefined;
     try {
       if (jump) {
         for (const timer of timers.values()) {
@@ -117,17 +178,9 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
         } catch (cause) {
           if (failures.length === 0) failures.push(cause);
         }
-        channel ??= new MessageChannel();
-        const { port1, port2 } = channel;
-        await new Promise<void>((resolve) => {
-          port1.addEventListener('message', () => resolve(), { once: true });
-          port1.start();
-          port2.postMessage(null);
-        });
+        await new Promise<void>((resolve) => postTask(resolve));
       }
     } finally {
-      channel?.port1.close();
-      channel?.port2.close();
       ticks = end;
       anchor = realNow();
       advancing = false;
@@ -136,12 +189,27 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     if (failures.length !== 0) throw failures[0];
   };
 
+  const shiftTimers = (ms: number): void => {
+    for (const timer of timers.values()) timer.due += ms;
+  };
+
   const controller: Controller = {
     now,
+    running: () => !paused,
     countTimers: () => timers.size,
     install(ms) {
-      controller.setSystemTime(ms);
+      if (timeOrigin === undefined) {
+        pin();
+        shiftTimers(-ticks);
+        ticks = 0;
+        fixed = undefined;
+        origin = ms;
+        timeOrigin = ms;
+      } else {
+        controller.setSystemTime(ms);
+      }
       controller.resume();
+      arm();
     },
     fastForward: (ms) => advance(Math.trunc(ms), true),
     runFor: (ms) => advance(ms, false),
@@ -150,7 +218,6 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
       const current = now();
       if (ms < current) throw new Error("the time is before the clock's current time");
       paused = true;
-      fixed = undefined;
       origin = current - Math.floor(ticks);
       timeOrigin ??= current;
       return advance(ms - current, true);
@@ -172,7 +239,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     },
     shift(ms) {
       ticks += ms;
-      for (const timer of timers.values()) timer.due += ms;
+      shiftTimers(ms);
       arm();
     },
   };
@@ -180,11 +247,28 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   window.Date = new Proxy(NativeDate, {
     apply: () => new NativeDate(now()).toString(),
     construct: (target, args, constructor): object => Reflect.construct(target, args.length === 0 ? [now()] : args, constructor) as Date,
-    get: (target, key, receiver): unknown => key === 'now' ? now : Reflect.get(target, key, receiver),
+    get: (target, key, receiver): unknown => {
+      const value: unknown = Reflect.get(target, key, receiver);
+      return key === 'now' && value === nativeDateNow ? now : value;
+    },
   });
-  Object.defineProperties(performance, {
-    now: { value: elapsed, configurable: true },
+  Object.defineProperties(perfTarget, {
+    now: { value: elapsed, writable: true, configurable: true },
     timeOrigin: { get: () => timeOrigin ?? 0, configurable: true },
+    mark: {
+      value: (name: string, options?: PerformanceMarkOptions) => nativeMark.call(performance, name, { ...options, startTime: options?.startTime ?? elapsed() }),
+      writable: true,
+      configurable: true,
+    },
+    measure: {
+      value: (name: string, start?: string | PerformanceMeasureOptions | null, end?: string) => {
+        const options: PerformanceMeasureOptions = typeof start === 'object' && start !== null ? { ...start } : { ...(start === undefined || start === null ? {} : { start }), ...(end === undefined ? {} : { end }) };
+        if (options.end === undefined && options.duration === undefined) options.end = elapsed();
+        return nativeMeasure.call(performance, name, options);
+      },
+      writable: true,
+      configurable: true,
+    },
   });
   if (typeof Event === 'function') {
     const eventTimeStamp = Symbol('e2eEventTimeStamp');
@@ -200,6 +284,10 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
       configurable: true,
     });
   }
+  for (const key of ['getEntries', 'getEntriesByName', 'getEntriesByType']) {
+    Object.defineProperty(perfTarget, key, { value: () => [], writable: true, configurable: true });
+  }
+  for (const key of pageKeys) Reflect.deleteProperty(performance, key);
   if (typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
     const proto = Intl.DateTimeFormat.prototype as Intl.DateTimeFormat;
     const nativeFormat: ((this: Intl.DateTimeFormat) => Intl.DateTimeFormat['format']) | undefined = Object.getOwnPropertyDescriptor(proto, 'format')?.get;
@@ -277,7 +365,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   page.setInterval = (handler, delay: unknown = 0, ...args) => schedule(callbackOf(handler, args), Number(delay), true);
   page.clearTimeout = clear;
   page.clearInterval = clear;
-  window.requestAnimationFrame = (callback) => schedule(() => callback(elapsed()), 16 - elapsed() % 16);
+  window.requestAnimationFrame = (callback) => scheduleFrame(() => callback(elapsed()));
   window.cancelAnimationFrame = (id) => {
     if (id < 1_000_000_000) builtins.cancelAnimationFrame(id);
     else clear(id);
@@ -290,7 +378,34 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     }, Math.min(wait, timeout));
   };
   window.cancelIdleCallback = clear;
+  if (frameChannel !== undefined) {
+    try {
+      const clockPerformance = performance;
+      const { apply, getPrototypeOf } = Reflect;
+      const { addEventListener, dispatchEvent } = EventTarget.prototype;
+      const pagePrototype: Event | undefined = Event?.prototype;
+      const pagePreventDefault = pagePrototype?.preventDefault;
+      let pendingFrame: number | undefined;
+      const listen = (kind: string, listener: (event: Event) => void): void => {
+        apply(addEventListener, clockPerformance, [`${frameChannel}:${kind}`, listener]);
+      };
+      listen('frame', (event) => {
+        if (!controller.running()) return;
+        const nativePrototype = getPrototypeOf(event) as Event;
+        const captured = nativePrototype === pagePrototype;
+        const NativeEvent = captured ? Event : nativePrototype.constructor as typeof Event;
+        apply(captured ? pagePreventDefault : nativePrototype.preventDefault, event, []);
+        pendingFrame ??= scheduleFrame(() => {
+          pendingFrame = undefined;
+          apply(dispatchEvent, clockPerformance, [new NativeEvent(`${frameChannel}:framed`)]);
+        });
+      });
+      listen('cancel', () => {
+        clear(pendingFrame);
+        pendingFrame = undefined;
+      });
+    } catch {
+    }
+  }
   if (call !== undefined) return call.method === 'resume' ? controller.resume() : controller[call.method](call.ms);
 }
-
-export const CLOCK_INIT_SCRIPT = `(${clockControl.toString()})();`;

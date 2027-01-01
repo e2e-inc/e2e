@@ -1,21 +1,19 @@
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { PassThrough, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
-import { Connection, pipeTransport, ProtocolError, type Transport } from '../../src/chromium/cdp/connection.ts';
+import { Connection, type Transport } from '@e2e-dev/dom/cdp';
 import { Keyboard, Mouse } from '../../src/chromium/cdp/input.ts';
 import { openCdpSocket } from '../../src/chromium/cdp/socket.ts';
-import { consoleText, exceptionEvent } from '../../src/chromium/console-text.ts';
-import { CLOCK_INIT_SCRIPT, clockControl } from '../../src/chromium/in-page/clock.ts';
+import { clockControl } from '../../src/chromium/in-page/clock.ts';
 import { connectChromium, launchChromium, type LaunchedChromium } from '../../src/chromium/launch.ts';
 import { ChromiumConnection } from '../../src/chromium/shared-browser.ts';
 import { importStorageState } from '../../src/chromium/storage.ts';
 import { TargetRouter } from '../../src/chromium/targets.ts';
-import { appAt, call, openHandle, startWorker } from '../helpers/harness.ts';
+import { call, openHandle, startWorker } from '../helpers/harness.ts';
 
 interface Command {
   id: number;
@@ -26,12 +24,12 @@ interface Command {
 
 function wire(reply?: (command: Command) => object) {
   const commands: Command[] = [];
-  let receive: (raw: string) => void;
+  let receive: (message: unknown) => void;
   let closed: () => void;
-  const emit = (message: object) => receive(JSON.stringify(message));
+  const emit = (message: object) => receive(message);
   const transport: Transport = {
-    send(raw) {
-      const command: Command = JSON.parse(raw);
+    send(message) {
+      const command: Command = { id: message.id, method: message.method, ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }), params: (message.params ?? {}) as Record<string, unknown> };
       commands.push(command);
       if (reply !== undefined) emit({ id: command.id, ...reply(command) });
     },
@@ -42,108 +40,7 @@ function wire(reply?: (command: Command) => object) {
   return { commands, emit, connection: new Connection(transport) };
 }
 
-describe('flat CDP sessions', () => {
-  it('routes events by session, unsubscribes listeners and rejects pending work on detach', async () => {
-    const { connection, emit, commands } = wire();
-    const a = connection.session('a');
-    const b = connection.session('b');
-    const first = a.send('Page.enable');
-    const second = b.send('Page.enable');
-    const event = a.once('Runtime.consoleAPICalled', ({ type }) => type === 'debug');
-    const listener = vi.fn();
-    const off = a.on('Runtime.consoleAPICalled', listener);
-    const method = 'Runtime.consoleAPICalled';
-    emit({ sessionId: 'b', method, params: { type: 'debug' } });
-    emit({ sessionId: 'a', method, params: { type: 'log' } });
-    off();
-    emit({ sessionId: 'a', method, params: { type: 'debug', timestamp: 42 } });
-    expect(listener).toHaveBeenCalledTimes(1);
-    expect(await event).toMatchObject({ timestamp: 42 });
-    const pending = a.once('Page.loadEventFired');
-    emit({ method: 'Target.detachedFromTarget', params: { sessionId: 'a' } });
-    await expect(first).rejects.toThrow('session detached');
-    await expect(pending).rejects.toThrow('session detached');
-    await expect(a.send('Page.enable')).rejects.toBeInstanceOf(ProtocolError);
-    emit({ id: commands[1]!.id, result: {} });
-    await second;
-    const close = vi.fn();
-    connection.onClose(close);
-    const root = connection.root.send('Browser.getVersion');
-    connection.close();
-    connection.close();
-    await expect(root).rejects.toThrow('connection closed');
-    expect(close).toHaveBeenCalledTimes(1);
-    expect(connection.isClosed()).toBe(true);
-  });
-
-  it('keeps delivering events and replies after a listener throws', async () => {
-    const { connection, emit, commands } = wire();
-    const tab = connection.session('a');
-    tab.on('Page.loadEventFired', () => { throw new Error('listener failed'); });
-    const loaded = tab.once('Page.loadEventFired');
-    const enabled = tab.send('Page.enable');
-    emit({ sessionId: 'a', method: 'Page.loadEventFired', params: { timestamp: 42 } });
-    emit({ id: commands[0]!.id, result: {} });
-    expect(await loaded).toEqual({ timestamp: 42 });
-    await enabled;
-    connection.close();
-  });
-
-  it('preserves protocol error codes', async () => {
-    const { connection } = wire(() => ({ error: { code: -32000, message: 'target gone' } }));
-    await expect(connection.root.send('Browser.getVersion')).rejects.toMatchObject({ method: 'Browser.getVersion', code: -32000 });
-    connection.close();
-  });
-});
-
 describe('Chromium debugging pipe', () => {
-  it('reads split UTF-8 characters and multiple frames in one chunk', () => {
-    const input = new PassThrough();
-    const transport = pipeTransport(input, new PassThrough());
-    const messages: string[] = [];
-    transport.onMessage((message) => messages.push(message));
-    const bytes = Buffer.from('"💡"\0{}\0{"id":');
-    input.write(bytes.subarray(0, 3));
-    expect(messages).toEqual([]);
-    input.write(bytes.subarray(3));
-    input.write('1}\0');
-    expect(messages).toEqual(['"💡"', '{}', '{"id":1}']);
-    transport.close();
-  });
-
-  it('resumes writes in order when the browser drains its pipe', () => {
-    const sent: string[] = [];
-    let release: () => void;
-    const output = new Writable({
-      highWaterMark: 1,
-      write(chunk: Buffer, _encoding, done) {
-        sent.push(chunk.toString());
-        release = done;
-      },
-    });
-    const transport = pipeTransport(new PassThrough(), output);
-    for (const id of [1, 2, 3]) transport.send(String(id));
-    expect(sent).toEqual(['1\0']);
-    release!();
-    release!();
-    release!();
-    expect(sent).toEqual(['1\0', '2\0', '3\0']);
-    transport.close();
-  });
-
-  it.each(['input', 'output'])('rejects pending work once on %s failure', async (side) => {
-    const input = new PassThrough();
-    const output = new PassThrough();
-    const connection = new Connection(pipeTransport(input, output));
-    const closed = vi.fn();
-    connection.onClose(closed);
-    const pending = connection.root.send('Browser.getVersion');
-    (side === 'input' ? input : output).destroy(new Error('pipe failed'));
-    await expect(pending).rejects.toThrow('connection closed');
-    expect(input.destroyed && output.destroyed).toBe(true);
-    expect(closed).toHaveBeenCalledTimes(1);
-  });
-
   it('launches a local browser on the pipe without a debugging port', async () => {
     const browser = await launchChromium({
       headed: false, chromiumSandbox: false, timeoutMs: 20_000,
@@ -151,7 +48,7 @@ describe('Chromium debugging pipe', () => {
     });
     try {
       const { arguments: args } = await browser.connection.root.send('Browser.getBrowserCommandLine');
-      expect(args).toContain('--remote-debugging-pipe');
+      expect(args).toContain('--remote-debugging-pipe=cbor');
       expect(args.some((arg) => arg.startsWith('--remote-debugging-port'))).toBe(false);
       const disabled = args.filter((arg) => arg.startsWith('--disable-features='));
       expect(disabled).toHaveLength(1);
@@ -183,7 +80,7 @@ it('reports history changes during script startup after the engine navigation co
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('expected a TCP port');
     const origin = `http://127.0.0.1:${address.port}`;
-    const { worker } = await startWorker({}, { app: appAt(origin) });
+    const { worker } = await startWorker({ app: { url: origin } });
     try {
       const { handle, events } = await openHandle(worker);
       await handle.navigate({ url: origin }, call());
@@ -201,7 +98,7 @@ it('reports history changes during script startup after the engine navigation co
 describe('Chromium watchdog', () => {
   const entry = fileURLToPath(new URL('../../src/chromium/watchdog.ts', import.meta.url));
 
-  function cleanup(platform: 'win32' | 'darwin', starts: string[], input = '') {
+  function cleanup(platform: 'win32' | 'darwin', starts: (string | null)[], input = '') {
     return execFileSync(process.execPath, ['--input-type=module', '-e', `
       import child from 'node:child_process';
       import fs from 'node:fs';
@@ -212,9 +109,10 @@ describe('Chromium watchdog', () => {
       child.spawnSync = (command, args) => {
         if (command === 'taskkill') process.stdout.write(args.join(' '));
         if (command === 'powershell.exe' && !args.at(-1).includes('(Get-Process -Id 123).StartTime.ToFileTimeUtc()')) throw Error('bad start time query');
-        return { status: 0, stdout: starts.shift() ?? '' };
+        const start = starts.shift();
+        return start === null ? { status: null, stdout: '' } : { status: 0, stdout: start ?? '' };
       };
-      process.kill = (pid, signal) => process.stdout.write(pid + ' ' + signal);
+      process.kill = (pid, signal) => process.stdout.write(pid + ' ' + signal) || true;
       fs.rmSync = () => {};
       syncBuiltinESMExports();
       await import(pathToFileURL(process.argv[1]));
@@ -231,6 +129,8 @@ describe('Chromium watchdog', () => {
 
   it('kills leftover POSIX helpers after a verified group leader disappears', () => {
     expect(cleanup('darwin', ['100'])).toBe('-123 SIGKILL');
+    expect(cleanup('darwin', ['100', '100', '100'])).toBe('-123 SIGTERM-123 SIGKILL');
+    expect(cleanup('darwin', ['100', '100', null])).toBe('-123 SIGTERM-123 SIGKILL');
     expect(cleanup('darwin', [])).toBe('');
     expect(cleanup('darwin', ['100', '101'])).toBe('');
     expect(cleanup('darwin', ['100'], 'released\n')).toBe('');
@@ -244,12 +144,12 @@ describe('shared Chromium browser', () => {
     const pending = new Promise<LaunchedChromium>((resolve) => { release = resolve; });
     const close = vi.fn(async () => connection.close());
     const open = vi.fn((_signal: AbortSignal) => pending);
-    const browser = { connection, version: '1', close, isConnected: () => !connection.isClosed(), onDisconnect: () => () => {} };
+    const browser = { connection, browser: 'chromium' as const, version: '1', close, isConnected: () => !connection.isClosed(), onDisconnect: () => () => {} };
     return { open, close, browser, finish: () => release(browser) };
   }
 
   it('keeps the launch alive when the first caller cancels', async () => {
-    const shared = new ChromiumConnection();
+    const shared = new ChromiumConnection(null);
     const first = new AbortController();
     const { open, finish, browser } = launch();
     const canceled = shared.acquire(open, first.signal);
@@ -265,7 +165,7 @@ describe('shared Chromium browser', () => {
   });
 
   it('shares disposal and waits for a late browser to close, including a close failure', async () => {
-    const shared = new ChromiumConnection();
+    const shared = new ChromiumConnection(null);
     const { open, finish, close } = launch();
     let fail!: (error: Error) => void;
     close.mockReturnValue(new Promise<void>((_, reject) => { fail = reject; }));
@@ -339,6 +239,14 @@ describe('browser connection', () => {
       await browser.close();
       expect(disconnected).toHaveBeenCalledTimes(1);
       expect(seen).toEqual([['/prefix/json/version?id=1', 'example'], ['/browser', 'example'], 'Browser.getVersion']);
+      seen.length = 0;
+      const credentialed = await connectChromium({ endpoint: `http://ci:p%40ss%@127.0.0.1:${address.port}/prefix/` }, { timeoutMs: 3000 });
+      await credentialed.close();
+      const basic = `Basic ${Buffer.from('ci:p@ss%').toString('base64')}`;
+      expect(seen).toEqual([['/prefix/json/version', basic], ['/browser', basic], 'Browser.getVersion']);
+      const echoed = connectChromium({ endpoint: `ws://ci:private@127.0.0.1:${address.port}/error` }, { timeoutMs: 3000 });
+      await expect(echoed).rejects.toThrow(/^CDP connection failed/);
+      await expect(echoed).rejects.toMatchObject({ stack: expect.not.stringContaining(Buffer.from('ci:private').toString('base64')) });
       const refused = connectChromium({ endpoint: `ws://127.0.0.1:${address.port}/error`, headers: { Authorization: 'private-credential' } }, { timeoutMs: 3000 });
       await expect(refused).rejects.toThrow(/^CDP connection failed/);
       await expect(refused).rejects.not.toHaveProperty('cause');
@@ -347,6 +255,38 @@ describe('browser connection', () => {
       for (const socket of sockets.clients) socket.terminate();
       sockets.close();
       server.close();
+    }
+  });
+
+  it('tells the browsers apart by the product they answer with, and completes the Safari agent WebKit cuts short', async () => {
+    const short = 'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 (KHTML, like Gecko)';
+    let product = '';
+    let userAgent: string | undefined = short;
+    const sockets = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    sockets.on('connection', (socket) => socket.on('message', (raw) => {
+      const { id }: Command = JSON.parse(raw.toString());
+      socket.send(JSON.stringify({ id, result: { product, userAgent } }));
+    }));
+    await once(sockets, 'listening');
+    try {
+      const { port } = sockets.address() as { port: number };
+      const identified: unknown[] = [];
+      for (product of ['Firefox/161.0.1', 'WebKit/624.1.2', 'HeadlessChrome/159.0.1', 'Lightpanda/1.0']) {
+        const browser = await connectChromium({ endpoint: `ws://127.0.0.1:${port}/browser` }, { timeoutMs: 3_000 });
+        identified.push([browser.browser, browser.version, browser.userAgent]);
+        await browser.close();
+      }
+      expect(identified).toEqual([
+        ['firefox', '161.0.1', undefined], ['webkit', '624.1.2', `${short} Version/26.0 Safari/605.1.15`], ['chromium', '159.0.1', undefined], ['chromium', '1.0', undefined],
+      ]);
+      for ([product, userAgent] of [['WebKit/624.1.2', `${short} Version/18.0 Safari/605.1.15`], ['WebKit/624.1.2', undefined]] as const) {
+        const browser = await connectChromium({ endpoint: `ws://127.0.0.1:${port}/browser` }, { timeoutMs: 3_000 });
+        expect(browser.userAgent).toBeUndefined();
+        await browser.close();
+      }
+    } finally {
+      for (const socket of sockets.clients) socket.terminate();
+      sockets.close();
     }
   });
 
@@ -444,8 +384,29 @@ describe('CDP input', () => {
     expect(keys).toContainEqual(expect.objectContaining({ code: 'KeyA', modifiers: process.platform === 'darwin' ? 4 : 2, text: '' }));
     expect(keys).toContainEqual(expect.objectContaining({ code: 'Equal', text: '+' }));
     expect(keys).toContainEqual(expect.objectContaining({ code: '', text: '😀' }));
+    const chordStart = commands.length;
+    await keyboard.press('++ArrowRight');
+    expect(commands.slice(chordStart).map(({ params }) => `${String(params.type)} ${String(params.key)}`)).toEqual(['keyDown +', 'rawKeyDown ArrowRight', 'keyUp ArrowRight', 'keyUp +']);
     await keyboard.type('a💡');
     expect(commands.at(-1)).toMatchObject({ method: 'Input.insertText', params: { text: '💡' } });
+  });
+
+  it.each(['KeyA', 'KeyB'])('does not release a newer hold on %s when a cancelled chord unwinds', async (key) => {
+    const abort = new AbortController();
+    let hold: Promise<void> | undefined;
+    const { commands, connection } = wire(({ params }) => {
+      if (params.code === 'KeyB' && params.type === 'keyDown' && !abort.signal.aborted) {
+        abort.abort();
+        hold = keyboard.down(key);
+      }
+      return {};
+    });
+    const keyboard = new Keyboard(connection.root);
+    await expect(keyboard.press('KeyA+KeyB', { signal: abort.signal })).rejects.toThrow('aborted');
+    await hold;
+    expect(commands.filter(({ params }) => params.type === 'keyUp').map(({ params }) => params.code)).toEqual([key === 'KeyA' ? 'KeyB' : 'KeyA']);
+    await keyboard.down(key);
+    expect(commands.at(-1)?.params).toMatchObject({ code: key, autoRepeat: true });
   });
 
   it('unwinds cancelled clicks and failed chords while preserving earlier holds', async () => {
@@ -459,7 +420,8 @@ describe('CDP input', () => {
     await keyboard.down('Shift');
     await expect(mouse.click(2, 3, { modifiers: ['Alt', 'Shift'], signal: abort.signal })).rejects.toThrow();
     expect(commands.map(({ params }) => params)).toContainEqual(expect.objectContaining({ type: 'mouseReleased', buttons: 0, modifiers: 9 }));
-    await expect(keyboard.press('Control+KeyA')).rejects.toThrow('failed');
+    await expect(keyboard.press('Control+KeyB+KeyA')).rejects.toThrow('failed');
+    expect(commands.at(-2)?.params).toMatchObject({ type: 'keyUp', code: 'KeyB', modifiers: 10 });
     await mouse.move(10, 7, { steps: 2 });
     expect(commands.at(-2)?.params).toMatchObject({ type: 'mouseMoved', x: 6, y: 5, buttons: 0, modifiers: 8 });
     await keyboard.held.release();
@@ -502,10 +464,10 @@ describe('CDP input', () => {
   });
 });
 
-function clockPage() {
-  const context = createContext({ MessageChannel, setTimeout, clearTimeout, requestAnimationFrame: setTimeout, cancelAnimationFrame: clearTimeout, performance: { now: () => 0 } });
+function clockPage(now: () => number = () => 0) {
+  const context = createContext({ MessageChannel, setTimeout, clearTimeout, requestAnimationFrame: setTimeout, cancelAnimationFrame: clearTimeout, performance: { now } });
   const read = (expression: string): unknown => runInContext(expression, context);
-  read(`globalThis.window = globalThis; ${CLOCK_INIT_SCRIPT}`);
+  read(`globalThis.window = globalThis; (${clockControl.toString()})();`);
   const apply = (method: string, ms: number) => read(`(${clockControl.toString()})(${JSON.stringify({ method, ms })})`);
   return { read, apply };
 }
@@ -527,6 +489,24 @@ describe('serialized page clock', () => {
     await read('new Promise(resolve => __pwClock.builtins.setTimeout(resolve, 0))');
     expect(read('__pwClock.controller.countTimers()')).toBe(1);
     expect(() => apply('pauseAt', 100)).toThrow("before the clock's current time");
+  });
+
+  it('starts performance.now() at install, in step with Date, however long the page ran before', async () => {
+    let real = 0.4;
+    const { read, apply } = clockPage(() => real);
+    real = 3.2;
+    await apply('install', 1000);
+    await apply('pauseAt', 11_000);
+    expect(read('[performance.now(), Date.now()]')).toEqual([10_000, 11_000]);
+  });
+
+  it('keeps the delay of a timer set before an install that follows runFor', async () => {
+    const { read, apply } = clockPage();
+    await apply('runFor', 60_000);
+    read('globalThis.out = []; setTimeout(() => out.push(Date.now()), 100)');
+    await apply('install', 1000);
+    await apply('runFor', 150);
+    expect(read('out')).toEqual([1100]);
   });
 
   it('cancels every callback kind and resumes native ticking after a pause', async () => {
@@ -552,11 +532,4 @@ describe('serialized page clock', () => {
     await read('new Promise(resolve => setTimeout(resolve, 0))');
     expect(read('[Date.now(), +new Date(), +new Date(0)]')).toEqual([700, 700, 0]);
   });
-});
-
-it('formats special console values and separates exception stacks from their message', () => {
-  expect(consoleText([{ type: 'number', unserializableValue: '-0' }, { type: 'undefined' }, { type: 'object', subtype: 'null' }])).toBe('-0 undefined null');
-  const stack = 'TypeError: boom\n    at fn (app.js:1:2)';
-  expect(exceptionEvent({ exceptionId: 1, text: 'Uncaught', lineNumber: 0, columnNumber: 1, exception: { type: 'object', subtype: 'error', description: stack } }))
-    .toEqual({ type: 'pageError', error: { name: 'TypeError', message: 'boom', stack } });
 });

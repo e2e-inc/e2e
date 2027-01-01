@@ -1,19 +1,16 @@
 import {
+  Deadline,
   pollCondition,
   rejectUnknownOptions,
   TestError,
   timeoutOption,
   toTextPattern,
-  waitDeadline,
   type EngineCall,
   type EngineStepFactory,
 } from '@e2e-dev/core/engine';
 import { urlPattern } from '@e2e-dev/dom';
 import type { WebScreen } from './fixtures.ts';
 import { patternLabel } from './route-pattern.ts';
-import type { PlaywrightSurface } from './surface.ts';
-import { invalidState, navigationStaleOr } from './support.ts';
-import { NO_PAGE_OPEN } from './tab-target.ts';
 
 type Options = { timeout?: number } | undefined;
 
@@ -23,7 +20,7 @@ interface BrowserSample {
 }
 
 async function poll(call: EngineCall, name: string, label: string, read: (call: EngineCall) => Promise<BrowserSample>): Promise<void> {
-  const deadline = waitDeadline(call.timeoutMs);
+  const deadline = new Deadline(call.timeoutMs);
   let last: BrowserSample | undefined;
   await pollCondition({
     deadline,
@@ -40,14 +37,6 @@ async function poll(call: EngineCall, name: string, label: string, read: (call: 
         cause === undefined ? undefined : { cause },
       ),
   });
-}
-
-export function readTab(surface: PlaywrightSurface, call: EngineCall, field: 'title' | 'url'): Promise<string> {
-  return surface.guard(call, field, (operation) => {
-    const session = surface.requireSession();
-    if (!session.openTabs().some((tab) => session.isOpen(tab))) throw invalidState(NO_PAGE_OPEN);
-    return surface.onTab(operation, async ({ page }) => field === 'title' ? page.title() : page.url());
-  }, field === 'title' ? navigationStaleOr : undefined);
 }
 
 export function waitForUrlStep(

@@ -7,19 +7,19 @@ import type { DebugTrace } from '@e2e-dev/core/lib/internal/debug';
 import type { InMemoryAttempts } from './execute.ts';
 import type { SessionStore } from './sessions.ts';
 import type { SpawnUnitRunner, UnitRunner, UnitRunnerEvents } from './unit-runner.ts';
-import { copyServiceValues, type RunServices } from './services.ts';
+import { serviceCopies } from './services.ts';
 import type { MainToWorker } from './worker/protocol.ts';
 import type { ChildProcessSpawnOptions } from './worker/handle.ts';
+import { outputLayout } from './output.ts';
 import { TargetWorker, type TargetWorkerDeps } from './worker/session.ts';
 
 export interface InProcessRunnerOptions extends Pick<ChildProcessSpawnOptions,
-  'runId' | 'artifactsRoot' | 'rerunDir' | 'headed' | 'holdSteps' | 'reserveHost' | 'resourceFor'> {
+  'runId' | 'rerunDir' | 'headed' | 'holdSteps' | 'streamProgress' | 'reserveHost' | 'resourceFor' | 'targetViews'> {
   readonly config: ResolvedConfig;
   readonly selection: Selection;
   readonly inMemory?: (InMemoryAttempts & { readonly registration: ModuleRegistration }) | undefined;
   readonly sessionStore: SessionStore;
   readonly debug: DebugTrace;
-  readonly servicesFor: (targetName: string) => Pick<RunServices, 'wire' | 'call'>;
 }
 
 class InProcessRunner implements UnitRunner {
@@ -49,8 +49,9 @@ class InProcessRunner implements UnitRunner {
     this.worker = new TargetWorker(
       {
         emit: (message) => {
-          if (this.exited || (this.crashed && message.type !== 'shutdown-done')) return;
+          if (this.exited || (this.crashed && message.type !== 'shutdown-done')) return false;
           this.events.onMessage(message);
+          return true;
         },
         emitCleanupError: (message) => {
           if (!this.exited) this.events.onMessage(message);
@@ -119,13 +120,12 @@ class InProcessRunner implements UnitRunner {
     const selected = this.options.selection.perTarget.find((entry) => entry.target.name === target.name);
     const tests = new Map(selected?.pairs.map(({ test }) => [test.id, test]));
     const { inMemory } = this.options;
-    const services = this.options.servicesFor(target.name);
     return {
       config,
       target,
       sessionStore: this.options.sessionStore,
       runId: this.options.runId,
-      artifactsRoot: this.options.artifactsRoot,
+      artifactsRoot: outputLayout(config.output).results,
       rerunDir: this.options.rerunDir,
       headed: this.options.headed,
       workerSlot: this.workerSlot,
@@ -134,8 +134,9 @@ class InProcessRunner implements UnitRunner {
       isolated: false,
       debug: this.options.debug,
       holdSteps: this.options.holdSteps,
+      ...(this.options.streamProgress === undefined ? {} : { streamProgress: this.options.streamProgress }),
       inMemory,
-      services: copyServiceValues(services.wire, services.call),
+      servicesForTarget: serviceCopies((name) => this.options.targetViews.get(name)),
       loadTests: async (unit, reusable) => ({
         tests, registration: inMemory?.file === unit.file ? inMemory.registration : reusable,
       }),

@@ -1,4 +1,4 @@
-import { readdir, rm, rmdir } from 'node:fs/promises';
+import { readdir, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import picocolors from 'picocolors';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
@@ -15,27 +15,24 @@ interface CacheOptions {
 }
 
 interface CacheEntrySummary {
-  readonly keyHash: string;
+  readonly name: string;
   readonly bytes: number;
   readonly createdAt: string;
   readonly actions: number;
   readonly truncated: boolean;
+  readonly edited: boolean;
   readonly testId: string | undefined;
   readonly targetId: string | undefined;
-  readonly instructionDigest: string | undefined;
 }
 
 interface CacheContents {
   readonly directory: string;
   readonly entries: readonly CacheEntrySummary[];
-  readonly unreadable: readonly { readonly name: string; readonly bytes: number }[];
+  readonly unreadable: readonly string[];
+  readonly legacy: readonly string[];
   readonly foreign: readonly string[];
+  readonly removable: readonly string[];
 }
-
-const ENTRY_FILE = /^([a-f0-9]{64})\.json$/u;
-const TEMPORARY_FILE = /^[a-f0-9]{64}\.json\.[a-f0-9]{16}\.tmp$/u;
-
-const DIGEST_PREFIX_CHARS = 12;
 
 export async function runCacheCommand(command: CacheCommand, options: CacheOptions = {}): Promise<number> {
   let directory: string;
@@ -67,10 +64,15 @@ async function resolveCacheDirectory(options: CacheOptions): Promise<string> {
   const discovered = discoverConfig(cwd, options.config);
   if (discovered.configPath === undefined) throw missingConfigError(cwd);
   const raw = await loadConfigModule(discovered.configPath);
-  const { resolveConfig } = await import('../config/resolve-run.ts');
+  const [{ resolveConfig }, { preloadBuiltinReportersIfNeeded }] = await Promise.all([
+    import('../config/resolve-run.ts'),
+    import('../report/builtin.ts'),
+  ]);
+  await preloadBuiltinReportersIfNeeded();
   const config = resolveConfig(raw, {
     projectRoot: discovered.projectRoot,
     configPath: discovered.configPath,
+    outputMode: 'inspect',
     env: process.env,
     cli: options.cacheDir === undefined ? {} : { cacheDir: options.cacheDir },
   });
@@ -83,46 +85,52 @@ async function resolveCacheDirectory(options: CacheOptions): Promise<string> {
 }
 
 async function readContents(directory: string): Promise<CacheContents> {
-  const { FileCacheStore, MAX_CACHE_WIRE_BYTES } = await import('@e2e-dev/core/lib/cache/store');
+  const { FileCacheStore, MAX_CACHE_WIRE_BYTES, storeFileKind } = await import('@e2e-dev/core/lib/cache/store');
+  const { recordingTitle } = await import('@e2e-dev/core/lib/cache/recording-yaml');
   const store = new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: false });
   const entries: CacheEntrySummary[] = [];
-  const unreadable: { name: string; bytes: number }[] = [];
+  const unreadable: string[] = [];
+  const legacy: string[] = [];
   const foreign: string[] = [];
+  const removable: string[] = [];
 
   let names: string[];
   try {
     names = await readdir(directory);
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { directory, entries, unreadable, foreign };
+      return { directory, entries, unreadable, legacy, foreign, removable };
     }
     throw cause;
   }
-
   for (const name of names.toSorted()) {
-    const keyHash = ENTRY_FILE.exec(name)?.[1];
-    if (keyHash === undefined) {
-      if (!TEMPORARY_FILE.test(name)) foreign.push(name);
+    const kind = storeFileKind(name);
+    if (kind === undefined) {
+      foreign.push(name);
       continue;
     }
-    const read = await store.read(keyHash);
+    removable.push(name);
+    if (kind === 'legacy') legacy.push(name);
+  }
+
+  for (const { name, read } of await store.recordings()) {
     if (read.status !== 'hit') {
-      unreadable.push({ name, bytes: read.status === 'invalid' ? (read.bytes ?? 0) : 0 });
+      unreadable.push(read.reason);
       continue;
     }
     const trace = read.entry.payload;
     entries.push({
-      keyHash,
+      name,
       bytes: read.bytes,
       createdAt: read.entry.createdAt,
       actions: trace.actions.length,
       truncated: trace.truncated === true,
-      testId: trace.recordedFor?.testId,
+      edited: read.edited === true,
+      testId: recordingTitle(trace.recordedFor),
       targetId: trace.recordedFor?.targetId,
-      instructionDigest: trace.recordedFor?.instructionDigest,
     });
   }
-  return { directory, entries, unreadable, foreign };
+  return { directory, entries, unreadable, legacy, foreign, removable };
 }
 
 function list(contents: CacheContents): number {
@@ -142,11 +150,11 @@ function list(contents: CacheContents): number {
     .map((entry) => [
       entry.testId ?? '-',
       entry.targetId ?? '-',
-      entry.instructionDigest?.slice(0, DIGEST_PREFIX_CHARS) ?? '-',
       formatAge(entry.createdAt, now),
       `${entry.actions}${entry.truncated ? ' (truncated)' : ''}`,
+      `${entry.name}${entry.edited ? ' (edited)' : ''}`,
     ]);
-  const header = ['TEST', 'TARGET', 'INSTRUCTION', 'AGE', 'ACTIONS'];
+  const header = ['TEST', 'TARGET', 'AGE', 'STEPS', 'FILE'];
   const widths = header.map((title, column) =>
     Math.max(visibleWidth(title), ...rows.map((row) => visibleWidth(row[column]!))),
   );
@@ -168,7 +176,10 @@ function stats(contents: CacheContents): number {
     ['entries', String(contents.entries.length)],
     ['size', formatBytes(bytes)],
   ];
+  const edited = contents.entries.filter((entry) => entry.edited).length;
+  if (edited > 0) rows.push(['edited', String(edited)]);
   if (contents.unreadable.length > 0) rows.push(['unreadable', String(contents.unreadable.length)]);
+  if (contents.legacy.length > 0) rows.push(['legacy', String(contents.legacy.length)]);
   const width = Math.max(...rows.map(([label]) => label.length));
   for (const [label, value] of rows) {
     process.stdout.write(`${label.padEnd(width)}  ${value}\n`);
@@ -178,52 +189,49 @@ function stats(contents: CacheContents): number {
 }
 
 async function clear(contents: CacheContents): Promise<number> {
-  const removable = [
-    ...contents.entries.map((entry) => `${entry.keyHash}.json`),
-    ...contents.unreadable.map((file) => file.name),
-  ];
-  for (const name of removable) {
-    await rm(path.join(contents.directory, name), { force: true });
+  const removed = new Set<string>();
+  const kept: string[] = [];
+  for (const name of contents.removable) {
+    try {
+      await unlink(path.join(contents.directory, name));
+      removed.add(name);
+    } catch (cause) {
+      const { code } = cause as NodeJS.ErrnoException;
+      if (code !== 'ENOENT') kept.push(`${name} (${code ?? errorMessage(cause)})`);
+    }
   }
-  const temporaries = await removeTemporaries(contents.directory);
-  const removed = removable.length + temporaries;
-  if (contents.foreign.length === 0) await rmdir(contents.directory).catch(() => undefined);
+  if (kept.length === 0 && contents.foreign.length === 0) await rmdir(contents.directory).catch(() => undefined);
+  const edited = contents.entries.filter((entry) => entry.edited && removed.has(entry.name)).length;
   process.stdout.write(
-    removed === 0
+    removed.size === 0 && kept.length === 0
       ? `no replay cache entries to clear in ${contents.directory}\n`
-      : `cleared ${removed} file(s) from ${contents.directory}\n`,
+      : `cleared ${removed.size} file(s)${edited > 0 ? `, ${edited} of them edited by hand,` : ''} from ${contents.directory}\n`,
   );
-  warnAboutSkipped(contents);
-  return 0;
-}
-
-async function removeTemporaries(directory: string): Promise<number> {
-  let names: string[];
-  try {
-    names = await readdir(directory);
-  } catch {
-    return 0;
+  if (kept.length > 0) {
+    process.stderr.write(`${kept.length} file(s) in ${contents.directory} could not be deleted and were left in place: ${kept.join(', ')}\n`);
   }
-  let removed = 0;
-  for (const name of names) {
-    if (!TEMPORARY_FILE.test(name)) continue;
-    await rm(path.join(directory, name), { force: true });
-    removed += 1;
-  }
-  return removed;
+  if (contents.foreign.length > 0) warnAboutForeign(contents);
+  return kept.length > 0 ? 2 : 0;
 }
 
 function warnAboutSkipped(contents: CacheContents): void {
   if (contents.unreadable.length > 0) {
     process.stderr.write(
-      `${contents.unreadable.length} file(s) in ${contents.directory} are not readable trace-1 entries; a run treats each as a miss\n`,
+      `${contents.unreadable.length} recording(s) in ${contents.directory} cannot be replayed. Fix or delete the affected files.\n${contents.unreadable.map((reason) => `  ${reason}`).join('\n')}\n`,
     );
   }
-  if (contents.foreign.length > 0) {
+  if (contents.legacy.length > 0) {
     process.stderr.write(
-      `${contents.foreign.length} file(s) in ${contents.directory} are not cache files and were left alone: ${contents.foreign.join(', ')}\n`,
+      `${contents.legacy.length} JSON entr${contents.legacy.length === 1 ? 'y' : 'ies'} in ${contents.directory} came from an earlier release and no longer replay. Record those steps again and remove only the old JSON files\n`,
     );
   }
+  if (contents.foreign.length > 0) warnAboutForeign(contents);
+}
+
+function warnAboutForeign(contents: CacheContents): void {
+  process.stderr.write(
+    `${contents.foreign.length} file(s) in ${contents.directory} are not cache files and were left alone: ${contents.foreign.join(', ')}\n`,
+  );
 }
 
 function formatAge(createdAt: string, now: number): string {

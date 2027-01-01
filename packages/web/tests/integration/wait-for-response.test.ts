@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { withTimeout, type EngineStepFactory } from '@e2e-dev/core/engine';
 import type { PageResponse, WebRequest } from '../../src/browser.ts';
 import { urlResolver } from '../../src/page-members.ts';
-import { call, testPage, type TestPage, drive, appAt, openHandle, startWorker, type OpenedHandle, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { call, testPage, type TestPage, drive, openHandle, startWorker, type OpenedHandle, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 function startBodyServer(): Promise<{ server: Server; url: string }> {
   const server = createServer((request, response) => {
@@ -28,9 +28,17 @@ function startBodyServer(): Promise<{ server: Server; url: string }> {
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ ok: true }));
         return;
+      case '/api/statement.csv':
+        response.writeHead(200, { 'content-type': 'application/octet-stream' });
+        response.end('\ufeffDate,Amount\r\n');
+        return;
       case '/api/orders':
         response.writeHead(request.method === 'POST' ? 201 : 200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ method: request.method }));
+        return;
+      case '/api/prefetched':
+        response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'max-age=60', 'content-length': '11' });
+        response.end('{"sku":"B"}');
         return;
       case '/api/empty':
         response.writeHead(200, { 'content-type': 'text/plain', 'content-length': '0' });
@@ -113,7 +121,7 @@ describe('context.waitForResponse and waitForRequest', () => {
 
   beforeAll(async () => {
     ({ server, url: origin } = await startBodyServer());
-    ({ worker } = await startWorker({}, { app: appAt(`${origin}/`) }));
+    ({ worker } = await startWorker({ app: { url: `${origin}/` } }));
   });
 
   beforeEach(async () => {
@@ -173,6 +181,27 @@ describe('context.waitForResponse and waitForRequest', () => {
     await expect(response.json()).resolves.toEqual({ ok: true });
   });
 
+  it('keeps a leading byte order mark in text()', async () => {
+    const response = await observe('/api/statement.csv');
+    await expect(response.text()).resolves.toBe('\ufeffDate,Amount\r\n');
+  });
+
+  it('reads the body of a <link rel=prefetch> response that Chromium does not keep', async () => {
+    page = await testPage(surface);
+    await page.goto(`${origin}/`);
+    const [response] = await Promise.all([
+      browser.waitForResponse('**/api/prefetched'),
+      page.evaluate(() => {
+        const link = document.createElement('link');
+        link.rel = 'prefetch';
+        link.href = '/api/prefetched';
+        document.head.append(link);
+      }),
+    ]);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ sku: 'B' });
+  });
+
   it.each([
     ['/api/empty', 200],
     ['/api/no-content', 204],
@@ -204,10 +233,15 @@ describe('context.waitForResponse and waitForRequest', () => {
     const response = await observe('/api/endless', { timeout: 2_000 });
     expect(response.status).toBe(200);
     operationBudgetMs = 500;
-    await expect(response.text()).rejects.toMatchObject({
-      code: 'ACTION_FAILED',
-      message: 'waitForResponse: response body did not finish within 450ms',
-    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await expect(response.text()).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        message: 'waitForResponse: response body did not finish within 450ms',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   async function fire(requests: string): Promise<void> {
@@ -392,6 +426,19 @@ describe('context.waitForResponse and waitForRequest', () => {
     expect(byMethod).toMatchObject({ method: 'POST', postData: '{"sku":2}' });
     expect(byPredicate).toMatchObject({ url: `${origin}/api/orders`, method: 'POST' });
     expect(byPredicate.headers['content-type']).toBe('text/plain;charset=UTF-8');
+  });
+
+  it('gives a POST with an empty body no postData, with or without a route', async () => {
+    page = await testPage(surface);
+    await page.goto(`${origin}/`);
+    const post = async () => (await Promise.all([
+      browser.waitForRequest({ method: 'post', url: '**/api/orders' }),
+      fire(`await fetch('/api/orders', { method: 'POST', body: '' });`),
+    ]))[0];
+    const bare = await post();
+    await browser.route('**/api/orders', (route) => route.continue());
+    const routed = await post();
+    expect([bare.postData, routed.postData]).toEqual([undefined, undefined]);
   });
 
   it("routes the fetches a service worker forwards, and sees the requests and responses of its page, not the worker's own fetches", async () => {

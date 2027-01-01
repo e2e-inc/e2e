@@ -5,17 +5,12 @@
  * and a request the server holds is one a route holds.
  */
 
+import { setTimeout as delay } from 'node:timers/promises';
 import { test, type WebContext } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { content, PREFIX } from './helpers.ts';
+import { content, deferred, PREFIX } from './helpers.ts';
 
 const EMPTY_PAGE = `${PREFIX}/empty.html`;
-
-function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
-}
 
 async function networkIdleTest(context: WebContext, action: () => Promise<void>): Promise<void> {
   const held = (suffix: string) => {
@@ -94,9 +89,9 @@ test.describe('page network idle', { platforms: ['web'], tags: ['playwright'] },
     await networkIdleTest(context, () => screen.navigate('/networkidle-frame.html', { waitUntil: 'networkidle' }));
   });
 
-  test('should wait for networkidle when iframe attaches and detaches', async ({ screen }) => {
-    let done = false;
-    const promise = screen.navigate(content(`
+  test('should wait for networkidle when iframe attaches and detaches', async ({ context, screen }) => {
+    const requested = context.waitForRequest(`${PREFIX}/never`);
+    const navigation = screen.navigate(content(`
       <body>
         <script>
           const iframe = document.createElement('iframe');
@@ -104,12 +99,11 @@ test.describe('page network idle', { platforms: ['web'], tags: ['playwright'] },
           document.body.appendChild(iframe);
         </script>
       </body>
-    `), { waitUntil: 'networkidle' }).then(() => (done = true));
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    expect(done).toBe(false);
+    `), { waitUntil: 'networkidle' });
+    await requested;
+    expect(await Promise.race([navigation.then(() => 'idle'), delay(600, 'pending')])).toBe('pending');
     await screen.evaluate("() => { document.querySelector('iframe').remove(); }");
-    await promise;
-    expect(done).toBe(true);
+    await navigation;
   });
 
   test('should work after repeated navigations in the same page', async ({ context, screen }) => {

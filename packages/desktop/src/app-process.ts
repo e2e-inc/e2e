@@ -154,7 +154,7 @@ export class AppProcess {
 
   private launchFailure(cause: unknown, target: LaunchTarget, launchArguments: boolean): Error {
     if (cause instanceof DriverFailure && cause.notDelivered) {
-      if (cause.code === 'APP_NOT_FOUND') return new EngineError('ENGINE_FAILURE', `${cause.message}; check the target's app.bundleId or app.appPath`, { retryable: false, cause });
+      if (cause.code === 'APP_NOT_FOUND') return new EngineError('ENGINE_FAILURE', `${cause.message}; check the engine's app.bundleId or app.appPath`, { retryable: false, cause });
       if (cause.details.kind === 'not_started') return new EngineError('ENGINE_FAILURE', `launch ${target.label}: ${cause.message}${secondCopyClause('; ', cause.runningBefore, launchArguments)}`, { retryable: false, cause });
     }
     if (cause instanceof DriverFailure && cause.details.kind === 'unclaimed') {
@@ -174,10 +174,15 @@ export class AppProcess {
     return this.lifecycle.run(() => this.quitNow(signal, timeoutMs), signal);
   }
 
-  quitLaunched(signal: AbortSignal, timeoutMs: number, refusal: () => Error): Promise<void> {
+  quitLaunched(signal: AbortSignal, timeoutMs: number, refusal: () => Error, beforeQuit?: () => Promise<(() => void) | void>): Promise<void> {
     return this.lifecycle.run(async () => {
       if (this.attached) throw refusal();
-      await this.quitNow(signal, timeoutMs);
+      const finish = await beforeQuit?.();
+      try {
+        await this.quitNow(signal, timeoutMs);
+      } finally {
+        finish?.();
+      }
     }, signal);
   }
 

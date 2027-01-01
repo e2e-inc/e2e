@@ -1,14 +1,17 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { chromium } from 'playwright-core';
 import { FIRST_SCREEN, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
-import { Connection } from '../../src/chromium/cdp/connection.ts';
-import { web, type WebConnectOptions, type WebEngine, type WebOptions } from '../../src/index.ts';
+import { Connection } from '@e2e-dev/dom/cdp';
+import { connectChromium } from '../../src/chromium/launch.ts';
+import { CdpPage } from '../../src/chromium/page.ts';
+import type { WebConnectOptions, WebEngine, WebOptions } from '../../src/index.ts';
+import { connectClient } from '../helpers/cdp-client.ts';
+import { flatten } from '../helpers/dom-page.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { decodePng } from '../helpers/png.ts';
-import { appAt, driverOf, call, openHandle, startWorker, testStep, type Driver, type AnySurface, chromiumOf, testPage, drive, focusOpened } from '../helpers/harness.ts';
+import { driverOf, call, openHandle, startWorker, testStep, type Driver, type AnySurface, chromiumOf, testPage, drive, focusOpened } from '../helpers/harness.ts';
 
 function operation(timeoutMs = 10_000, signal = new AbortController().signal): EngineCall {
   return call({ timeoutMs, signal });
@@ -58,8 +61,8 @@ describe('CDP session recovery', () => {
 
   const connectionOf = (handle: AnySurface) => chromiumOf(handle).target(undefined).page.connection;
 
-  async function start(connect: WebConnectOptions, options: Omit<WebOptions, 'connect'> = {}): Promise<Started> {
-    const { engine, worker } = await startWorker(web({ ...options, connect }), { app: appAt(app.url) });
+  async function start(connect: WebConnectOptions, options: Omit<WebOptions, 'connect' | 'app'> = {}): Promise<Started> {
+    const { engine, worker } = await startWorker({ app: { url: app.url }, ...options, connect });
     let handle: AnySurface;
     let events: EngineEvent[];
     try {
@@ -218,11 +221,11 @@ describe('CDP session recovery', () => {
     expect(await browser.shown.evaluate(answered)).toBe(true);
     await browser.setNetwork('offline');
     await handle.worker.dispose(cleanup());
-    const direct = await chromium.connectOverCDP(remote.endpoint);
+    const direct = await connectClient(remote.endpoint);
     try {
-      const page = direct.contexts()[0]?.pages().find((open) => open.url().endsWith('/login'));
+      const page = (await direct.tabs()).find((open) => open.url.endsWith('/login'));
       expect(page).toBeDefined();
-      expect(await page!.evaluate(answered)).toBe(true);
+      expect(await (await direct.attach(page!.targetId)).evaluate(`(${String(answered)})()`)).toBe(true);
     } finally {
       await direct.close();
     }
@@ -331,6 +334,12 @@ describe('CDP session recovery', () => {
       await expect(handle.observe({}, operation())).rejects.toThrow(/different browser/);
       expect(provisioned).toBe(1);
       expect(replacement.proc.exitCode).toBeNull();
+      const surface = chromiumOf(handle);
+      expect(() => surface.requireBrowserSession()).toThrow(/different browser/);
+      await surface.dispose(cleanup());
+      for (const read of [() => surface.requirePageSession(), () => surface.requireBrowserSession(), () => surface.requireContextId(), () => surface.requireTargetId()]) {
+        expect(read).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+      }
     } finally {
       await handle.worker.dispose(cleanup());
       await closeRemoteChrome(remote);
@@ -344,15 +353,11 @@ describe('CDP session recovery', () => {
     try {
       const { targetId, connection } = chromiumOf(handle).target(undefined).page;
       connection.close();
-      const control = await chromium.connectOverCDP(remote.endpoint);
+      const control = await connectClient(remote.endpoint);
       try {
-        const context = control.contexts()[0]!;
-        const original = context.pages()[0]!;
-        const other = await context.newPage();
-        await other.goto(original.url());
-        const browser = await control.newBrowserCDPSession();
-        await browser.send('Target.closeTarget', { targetId });
-        await expect.poll(() => original.isClosed()).toBe(true);
+        const original = (await control.tabs()).find((open) => open.targetId === targetId)!;
+        await (await control.newTab()).goto(original.url);
+        await (await control.attach(targetId)).close();
       } finally {
         await control.close();
       }
@@ -636,18 +641,21 @@ describe('CDP session recovery', () => {
     expect(await fixture.shown.evaluate(() => document.body.dataset['clicks'] ?? null)).toBe('2');
   });
 
-  it('requires new evidence for focused engine keyboard input after recovery while direct test input remains available', async () => {
+  it('requires new evidence for focused engine keyboard input after recovery while direct test input and typing into a located field remain available', async () => {
     const remote = await host();
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
     const page = await testPage(handle);
     await page.evaluate(() => {
       const field = document.createElement('input');
       field.id = 'keyboard-target';
+      field.setAttribute('aria-label', 'Target');
       field.value = 'original';
       field.addEventListener('keydown', (event) => {
         if (event.key === 'Enter') document.body.dataset['enters'] = String(Number(document.body.dataset['enters'] ?? 0) + 1);
       });
-      document.body.append(field);
+      const note = document.createElement('h2');
+      note.textContent = 'Note';
+      document.body.append(note, field);
       field.focus();
       field.setSelectionRange(field.value.length, field.value.length);
     });
@@ -664,6 +672,14 @@ describe('CDP session recovery', () => {
     expect(await value()).toBe('original direct');
     expect(await fixture.shown.evaluate(() => document.body.dataset['enters'] ?? '0')).toBe('1');
     await expect(handle.keyboard.press({ key: 'Enter' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
+    const [note] = await handle.locate({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Note', exact: true } } }, operation());
+    await handle.perform(note!.ref, { kind: 'focus' }, operation());
+    await expect(handle.keyboard.type({ text: '?', replace: false }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
+    const [target] = await handle.locate({ kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'Target', exact: true } } }, operation());
+    await handle.perform(target!.ref, { kind: 'focus' }, operation());
+    await handle.keyboard.type({ text: '!', replace: false }, operation());
+    expect(await value()).toBe('original direct!');
+    await expect(handle.performAt({ x: 1, y: 1 }, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
     await handle.observe({}, operation());
     await handle.keyboard.type({ text: 'replacement', replace: true }, operation());
     await handle.keyboard.press({ key: 'Enter' }, operation());
@@ -725,7 +741,7 @@ describe('CDP session recovery', () => {
     }
   });
 
-  it('masks password fields in light and closed shadow DOM before and after reconnect', async () => {
+  it('reads password fields in light and closed shadow DOM and captures the page before and after reconnect', async () => {
     const remote = await host();
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
     await (await testPage(handle)).evaluate(() => {
@@ -735,7 +751,7 @@ describe('CDP session recovery', () => {
       const field = document.createElement('input');
       field.type = 'password';
       field.value = 'private';
-      field.style.cssText = 'position:fixed;left:20px;top:20px;width:180px;height:40px';
+      field.style.cssText = 'position:fixed;left:20px;top:20px;width:180px;height:40px;border:0;background:red;color:red';
       document.body.append(field);
       const shadowHost = document.createElement('div');
       document.body.append(shadowHost);
@@ -743,40 +759,55 @@ describe('CDP session recovery', () => {
       const hiddenField = field.cloneNode(true) as HTMLInputElement;
       hiddenField.style.top = '80px';
       root.append(hiddenField);
+      EventTarget.prototype.dispatchEvent = () => true;
+      Reflect.set(globalThis, 'hooked', Element.prototype.attachShadow);
     });
     for (const reconnect of [false, true]) {
       if (reconnect) connectionOf(handle).close();
       const snapshot = await handle.observe({ pixels: true }, operation());
-      expect(snapshot.maskedRegionCount).toBe(2);
+      expect(flatten(snapshot.root).filter((node) => node.states?.secure === true)).toHaveLength(2);
       expect(snapshot.pixels).toBeDefined();
       const image = decodePng(snapshot.pixels!.data);
-      expect(image.pixelAt(40, 40)).toEqual([0, 0, 0, 255]);
-      expect(image.pixelAt(40, 100)).toEqual([0, 0, 0, 255]);
+      expect(image.pixelAt(150, 40)).toEqual([255, 0, 0, 255]);
+      expect(image.pixelAt(150, 100)).toEqual([255, 0, 0, 255]);
       expect(image.pixelAt(300, 160)).toEqual([0, 0, 255, 255]);
     }
+    expect(await (await testPage(handle)).evaluate(() => Element.prototype.attachShadow === Reflect.get(globalThis, 'hooked'))).toBe(true);
   });
 
-  it('refuses recovery when disconnected navigation lost the closed-root tracking hook', async () => {
+  it.each(['before the reconnect', 'after the reconnect checked its frames'])('refuses recovery when a navigation %s lost the closed-root tracking hook', async (when) => {
     const remote = await host();
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
     connectionOf(handle).close();
-    const hostControl = await chromium.connectOverCDP(remote.endpoint);
-    try {
-      const page = hostControl.contexts()[0]!.pages().find((candidate) => candidate.url().endsWith('/login'))!;
-      await page.goto(`${app.url}/form`);
-      const tracked = await page.evaluate(() => {
-        const shadowHost = document.createElement('div');
-        document.body.append(shadowHost);
-        const root = shadowHost.attachShadow({ mode: 'closed' });
-        root.innerHTML = '<input type="password" value="private">';
-        return Object.prototype.hasOwnProperty.call(globalThis, Symbol.for('e2e.closedShadowRoots'));
+    const navigateAway = async (): Promise<void> => {
+      const hostControl = await connectClient(remote.endpoint);
+      try {
+        const login = (await hostControl.tabs()).find((candidate) => candidate.url.endsWith('/login'))!;
+        const page = await hostControl.attach(login.targetId);
+        await page.goto(`${app.url}/form`);
+        await page.evaluate(`(() => {
+          const shadowHost = document.createElement('div');
+          document.body.append(shadowHost);
+          const root = shadowHost.attachShadow({ mode: 'closed' });
+          root.innerHTML = '<input type="password" value="private">';
+        })()`);
+        expect(await page.evaluate("document.querySelectorAll('body').length")).toBe(1);
+      } finally {
+        await hostControl.close();
+      }
+    };
+    const attach = CdpPage.attach.bind(CdpPage);
+    using attached = vi.spyOn(CdpPage, 'attach');
+    if (when === 'before the reconnect') await navigateAway();
+    else {
+      attached.mockImplementationOnce(async (options) => {
+        await navigateAway();
+        return attach(options);
       });
-      expect(tracked).toBe(false);
-      expect(await page.locator('body').count()).toBe(1);
-    } finally {
-      await hostControl.close();
     }
-    await expect(handle.observe({ pixels: true }, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(handle.observe({ pixels: true }, operation()))
+      .rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('closed shadow root tracking is unavailable') });
+    expect(attached).toHaveBeenCalledTimes(when === 'before the reconnect' ? 0 : 1);
   });
 
   it('reports a transport drop racing an in-flight call as ENGINE_FAILURE rather than a closed tab', async () => {
@@ -814,6 +845,41 @@ describe('CDP session recovery', () => {
     }
   });
 
+  it('recovers a page whose offscreen lazy iframe has not loaded', async () => {
+    const remote = await host();
+    const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
+    await (await testPage(handle)).setContent('<h1>Article</h1><div style="height:5000px"></div><iframe loading="lazy" src="/form"></iframe>');
+    await handle.observe({}, operation());
+    const { page } = chromiumOf(handle).target(undefined);
+    expect(page.frames().filter(({ frameId }) => frameId !== page.mainFrame).map(({ url, mainWorldId }) => [url, mainWorldId])).toEqual([['', undefined]]);
+    connectionOf(handle).close();
+    expect((await handle.locate(heading, operation()))[0]?.name).toBe('Article');
+  });
+
+  it('refuses recovery when the page attached a closed root in an unloaded lazy iframe while disconnected', async () => {
+    const remote = await host();
+    const attachRoot = async (): Promise<string> => {
+      const { connection } = await connectChromium({ endpoint: remote.endpoint }, { timeoutMs: 10_000, signal: new AbortController().signal });
+      try {
+        const { targetInfos } = await connection.root.send('Target.getTargets');
+        const { targetId } = targetInfos.find(({ url }) => url.endsWith('/login'))!;
+        const { sessionId } = await connection.root.send('Target.attachToTarget', { targetId, flatten: true });
+        const { exceptionDetails } = await connection.session(sessionId).send('Runtime.evaluate', {
+          expression: `document.querySelector('iframe').contentDocument.body.attachShadow({ mode: 'closed' }).innerHTML = '<input type="password" value="private">'`,
+        });
+        expect(exceptionDetails).toBeUndefined();
+      } finally {
+        connection.close();
+      }
+      return remote.endpoint;
+    };
+    const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: attachRoot });
+    await (await testPage(handle)).setContent('<h1>Article</h1><div style="height:5000px"></div><iframe loading="lazy" src="/form"></iframe>');
+    connectionOf(handle).close();
+    await expect(handle.locate(heading, operation()))
+      .rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('closed shadow root tracking is unavailable') });
+  });
+
   it('reports a transport drop racing a screenshot as ENGINE_FAILURE rather than POLICY_DENIED', async () => {
     const remote = await host();
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
@@ -822,7 +888,7 @@ describe('CDP session recovery', () => {
     let dropped = false;
     const spy = vi.spyOn(conn, 'send').mockImplementation(async (method, params, sessionId) => {
       const pending = send(method, params, sessionId);
-      if (!dropped && method === 'DOMSnapshot.captureSnapshot') {
+      if (!dropped && method === 'Page.captureScreenshot') {
         dropped = true;
         conn.close();
       }

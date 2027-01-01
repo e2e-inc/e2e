@@ -1,7 +1,6 @@
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { ConfigurationError } from './errors.ts';
-import { escapeRegexpChar } from './regexp.ts';
 
 interface CompiledGlob {
   readonly segments: readonly GlobSegment[];
@@ -10,7 +9,7 @@ interface CompiledGlob {
 type GlobSegment =
   | { kind: 'globstar' }
   | { kind: 'literal'; name: string }
-  | { kind: 'wildcard'; regexp: RegExp; allowsDot: boolean };
+  | { kind: 'wildcard'; tokens: readonly string[]; allowsDot: boolean };
 
 export const GLOB_SYNTAX = /[*?{}[\]]|[+@!]\(/;
 
@@ -78,13 +77,36 @@ function compileSegment(segment: string, pattern: string): GlobSegment {
   if (segment === '**') return { kind: 'globstar' };
   if (segment.includes('**')) throw invalidGlob(`'**' must be a complete path segment: ${pattern}`);
   if (!WILDCARD.test(segment)) return { kind: 'literal', name: segment };
-  let source = '^';
-  for (const ch of segment) {
-    if (ch === '*') source += '[^/]*';
-    else if (ch === '?') source += '[^/]';
-    else source += escapeRegexpChar(ch);
+  return { kind: 'wildcard', tokens: [...segment], allowsDot: segment.startsWith('.') };
+}
+
+function matchWildcard(tokens: readonly string[], part: string): boolean {
+  const chars = [...part];
+  let ti = 0;
+  let ci = 0;
+  let starTi = -1;
+  let starCi = 0;
+  while (ci < chars.length) {
+    const ch = chars[ci]!;
+    if (ch === '/') return false;
+    const token = tokens[ti];
+    if (token === '*') {
+      starTi = ti;
+      starCi = ci;
+      ti += 1;
+    } else if (token === '?' || token === ch) {
+      ti += 1;
+      ci += 1;
+    } else if (starTi !== -1) {
+      starCi += 1;
+      ci = starCi;
+      ti = starTi + 1;
+    } else {
+      return false;
+    }
   }
-  return { kind: 'wildcard', regexp: new RegExp(`${source}$`, 'u'), allowsDot: segment.startsWith('.') };
+  while (tokens[ti] === '*') ti += 1;
+  return ti === tokens.length;
 }
 
 export function literalPrefix(glob: CompiledGlob): string[] {
@@ -98,8 +120,10 @@ export function literalPrefix(glob: CompiledGlob): string[] {
 
 type States = ReadonlySet<number>;
 
-function initialStates(segments: readonly GlobSegment[]): States {
-  return pastGlobstars(segments, new Set([0]));
+function statesAfter(glob: CompiledGlob, parts: readonly string[]): States {
+  let states: States = pastGlobstars(glob.segments, new Set([0]));
+  for (const part of parts) states = advance(glob.segments, states, part);
+  return states;
 }
 
 function pastGlobstars(segments: readonly GlobSegment[], states: Set<number>): Set<number> {
@@ -123,7 +147,7 @@ function advance(segments: readonly GlobSegment[], states: States, part: string)
         if (part === segment.name) next.add(index + 1);
         break;
       case 'wildcard':
-        if ((segment.allowsDot || !dot) && segment.regexp.test(part)) next.add(index + 1);
+        if ((segment.allowsDot || !dot) && matchWildcard(segment.tokens, part)) next.add(index + 1);
         break;
     }
   }
@@ -156,15 +180,17 @@ function reachesDotBeneath(glob: CompiledGlob, states: States): boolean {
 }
 
 export function matchesGlob(glob: CompiledGlob, relativePath: string): boolean {
-  let states = initialStates(glob.segments);
-  for (const part of relativePath.split('/')) states = advance(glob.segments, states, part);
-  return isMatch(glob, states);
+  return isMatch(glob, statesAfter(glob, relativePath.split('/')));
 }
 
-export function discoverFiles(root: string, patterns: readonly string[]): string[] {
+export function discoverFiles(root: string, patterns: readonly string[], under: readonly string[] = []): string[] {
   const { include, exclude } = compileGlobList(patterns);
+  if (under.includes('node_modules')) return [];
   const matched: string[] = [];
   const visit = (dir: string, relativeDir: string, states: readonly States[], excluded: readonly States[]): void => {
+    if (!include.some((glob, i) => canMatchBeneath(glob, states[i]!))) return;
+    const excludedBelow = exclude.some((glob, i) => matchesAllBeneath(glob, excluded[i]!));
+    if (excludedBelow && !include.some((glob, i) => reachesDotBeneath(glob, states[i]!))) return;
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -182,17 +208,14 @@ export function discoverFiles(root: string, patterns: readonly string[]): string
         continue;
       }
       if (!entry.isDirectory() || entry.name === 'node_modules') continue;
-      if (!include.some((glob, i) => canMatchBeneath(glob, next[i]!))) continue;
-      const excludedBelow = exclude.some((glob, i) => matchesAllBeneath(glob, nextExcluded[i]!));
-      if (excludedBelow && !include.some((glob, i) => reachesDotBeneath(glob, next[i]!))) continue;
       visit(path.join(dir, entry.name), relative, next, nextExcluded);
     }
   };
   visit(
-    root,
-    '',
-    include.map((glob) => initialStates(glob.segments)),
-    exclude.map((glob) => initialStates(glob.segments)),
+    path.join(root, ...under),
+    under.join('/'),
+    include.map((glob) => statesAfter(glob, under)),
+    exclude.map((glob) => statesAfter(glob, under)),
   );
   return matched.toSorted(compareCodePoints);
 }

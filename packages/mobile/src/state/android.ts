@@ -4,7 +4,13 @@ import path from 'node:path';
 import { EngineError, type EngineStorageData } from '@e2e-dev/core/engine';
 import { invalidState, unsupported } from '../support.ts';
 import { MAX_STATE_UNCOMPRESSED_BYTES, packMobileStateBlob } from './codec.ts';
-import { installBeforeRestoreHint, type CommandExecOptions, type MobileStateContext, type StateCommandRunner } from './runner.ts';
+import {
+  commandFailure,
+  installBeforeRestoreHint,
+  type CommandExecOptions,
+  type MobileStateContext,
+  type StateCommandRunner,
+} from './runner.ts';
 import { canonicalizeAndroidTar, validateAndroidTar } from './archive.ts';
 
 export interface AndroidAppStateData {
@@ -69,11 +75,9 @@ async function assertAndroidInstalled(
   if (confirmedAbsent) {
     throw invalidState(`app "${appId}" is not installed on Android device ${serial}${installBeforeRestoreHint(hasAppPath)}`);
   }
-  const output = detail === '' ? result.stdout.trim() : detail;
-  throw new EngineError(
-    'ENGINE_FAILURE',
-    `could not confirm whether "${appId}" is installed on Android device ${serial} (pm path exited ${result.exitCode})${output === '' ? '' : `: ${output}`}`,
-    { retryable: false },
+  throw commandFailure(
+    `could not confirm whether "${appId}" is installed on Android device ${serial} (pm path exited ${result.exitCode})`,
+    detail === '' ? result.stdout : detail,
   );
 }
 
@@ -117,6 +121,25 @@ function wrapAndroidCommand(mode: AndroidAccessMode, appId: string, body: string
   return mode === 'root' ? `sh -c '${full}'` : `su 0 sh -c '${full}'`;
 }
 
+function stateFailure(context: MobileStateContext, action: string, stderr: string): EngineError {
+  return commandFailure(`could not ${action} for "${context.appId}" on device ${context.deviceId}`, stderr);
+}
+
+async function clearAppData(
+  adb: string,
+  mode: AndroidAccessMode,
+  context: MobileStateContext,
+  action: string,
+  runner: StateCommandRunner,
+  options: CommandExecOptions,
+): Promise<void> {
+  const clearCmd = wrapAndroidCommand(mode, context.appId, ANDROID_CLEAR_BODY);
+  const cleared = await runner.execText(adb, ['-s', context.deviceId, 'shell', clearCmd], options);
+  if (cleared.exitCode !== 0) {
+    throw stateFailure(context, action, cleared.stderr);
+  }
+}
+
 export async function captureAndroidState(
   context: MobileStateContext,
   runner: StateCommandRunner,
@@ -136,11 +159,7 @@ export async function captureAndroidState(
     maxBytes: MAX_STATE_UNCOMPRESSED_BYTES,
   });
   if (result.exitCode !== 0) {
-    throw new EngineError(
-      'ENGINE_FAILURE',
-      `could not capture Android app data for "${context.appId}" on device ${context.deviceId}${result.stderr.trim() === '' ? '' : `: ${result.stderr.trim()}`}`,
-      { retryable: false },
-    );
+    throw stateFailure(context, 'capture Android app data', result.stderr);
   }
   let canonicalTar: Buffer = Buffer.alloc(0);
   if (result.stdout.length > 0) {
@@ -180,28 +199,14 @@ export async function restoreAndroidState(
     const statResult = await runner.execText(adb, ['-s', context.deviceId, 'shell', statCmd], execOpts);
     const parsedOwner = statResult.stdout.trim();
     if (statResult.exitCode !== 0 || !/^\d+:\d+$/.test(parsedOwner)) {
-      const detail = statResult.stderr.trim();
-      throw new EngineError(
-        'ENGINE_FAILURE',
-        `could not determine app data owner for "${context.appId}" on device ${context.deviceId}${detail === '' ? '' : `: ${detail}`}`,
-        { retryable: false },
-      );
+      throw stateFailure(context, 'determine app data owner', statResult.stderr);
     }
     owner = parsedOwner;
   }
 
   context.onMutate?.();
 
-  const clearCmd = wrapAndroidCommand(mode, context.appId, ANDROID_CLEAR_BODY);
-  const cleared = await runner.execText(adb, ['-s', context.deviceId, 'shell', clearCmd], execOpts);
-  if (cleared.exitCode !== 0) {
-    const detail = cleared.stderr.trim();
-    throw new EngineError(
-      'ENGINE_FAILURE',
-      `could not clear existing Android app data for "${context.appId}" on device ${context.deviceId}${detail === '' ? '' : `: ${detail}`}`,
-      { retryable: false },
-    );
-  }
+  await clearAppData(adb, mode, context, 'clear existing Android app data', runner, execOpts);
 
   if (tarBuffer.length === 0) return;
 
@@ -211,12 +216,7 @@ export async function restoreAndroidState(
       : wrapAndroidCommand(mode, context.appId, 'tar -xof -');
   const extracted = await runner.execWithStdin(adb, ['-s', context.deviceId, 'shell', '-T', extractCmd], tarBuffer, execOpts);
   if (extracted.exitCode !== 0) {
-    const detail = extracted.stderr.trim();
-    throw new EngineError(
-      'ENGINE_FAILURE',
-      `could not restore Android app data for "${context.appId}" on device ${context.deviceId}${detail === '' ? '' : `: ${detail}`}`,
-      { retryable: false },
-    );
+    throw stateFailure(context, 'restore Android app data', extracted.stderr);
   }
 
   if (owner !== undefined) {
@@ -227,12 +227,7 @@ export async function restoreAndroidState(
     );
     const fixed = await runner.execText(adb, ['-s', context.deviceId, 'shell', fixPermsCmd], execOpts);
     if (fixed.exitCode !== 0) {
-      const detail = fixed.stderr.trim();
-      throw new EngineError(
-        'ENGINE_FAILURE',
-        `could not restore file ownership for "${context.appId}" on device ${context.deviceId}${detail === '' ? '' : `: ${detail}`}`,
-        { retryable: false },
-      );
+      throw stateFailure(context, 'restore file ownership', fixed.stderr);
     }
   }
 }
@@ -254,16 +249,7 @@ export async function clearAndroidState(
   }
   const mode = await probeAndroidAccess(adb, context.deviceId, context.appId, runner, execOpts);
   await forceStopAndroidApp(adb, context.deviceId, context.appId, 'during session cleanup', runner, execOpts);
-  const clearCmd = wrapAndroidCommand(mode, context.appId, ANDROID_CLEAR_BODY);
-  const cleared = await runner.execText(adb, ['-s', context.deviceId, 'shell', clearCmd], execOpts);
-  if (cleared.exitCode !== 0) {
-    const detail = cleared.stderr.trim();
-    throw new EngineError(
-      'ENGINE_FAILURE',
-      `could not clear restored Android app data for "${context.appId}" on device ${context.deviceId}${detail === '' ? '' : `: ${detail}`}`,
-      { retryable: false },
-    );
-  }
+  await clearAppData(adb, mode, context, 'clear restored Android app data', runner, execOpts);
 }
 
 async function forceStopAndroidApp(
@@ -276,11 +262,6 @@ async function forceStopAndroidApp(
 ): Promise<void> {
   const stop = await runner.execText(adb, ['-s', deviceId, 'shell', 'am', 'force-stop', '--user', '0', appId], options);
   if (stop.exitCode !== 0) {
-    const detail = stop.stderr.trim();
-    throw new EngineError(
-      'ENGINE_FAILURE',
-      `could not stop Android app "${appId}" on device ${deviceId} ${phase}${detail === '' ? '' : `: ${detail}`}`,
-      { retryable: false },
-    );
+    throw commandFailure(`could not stop Android app "${appId}" on device ${deviceId} ${phase}`, stop.stderr);
   }
 }

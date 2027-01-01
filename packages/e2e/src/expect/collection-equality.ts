@@ -51,14 +51,32 @@ function isPrimitive(value: unknown): boolean {
 
 const MAX_ITERATOR_ITEMS = 1_000_000;
 
+function mayHaveNext(value: object): boolean {
+  for (let current: object | null = value; current !== null; current = Reflect.getPrototypeOf(current)) {
+    if (types.isProxy(current)) {
+      try {
+        return typeof (value as Partial<Iterator<unknown>>).next === 'function';
+      } catch {
+        return false;
+      }
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(current, 'next');
+    if (descriptor !== undefined) return typeof descriptor.get === 'function' || typeof descriptor.value === 'function';
+  }
+  return false;
+}
+
 function isOneShot(value: unknown): value is Iterator<unknown> & object {
-  if (typeof value !== 'object' || value === null || typeof (value as Iterator<unknown>).next !== 'function') return false;
+  if (typeof value !== 'object' || value === null || !mayHaveNext(value)) return false;
   const iterate = (value as Partial<Iterable<unknown>>)[Symbol.iterator];
-  return typeof iterate === 'function' && iterate.call(value) === value;
+  if (typeof iterate !== 'function' || iterate.call(value) !== value) return false;
+  return typeof (value as Partial<Iterator<unknown>>).next === 'function';
 }
 
 export function collectionEquality(actual: unknown, expected: unknown, testers: Tester[]): boolean | undefined {
   if (!types.isSet(actual) && !types.isMap(actual)) return undefined;
+  const { equals, typeEquality } = vitestExpect();
+  const compareConstructors = testers.includes(typeEquality);
   const active = new Map<object, object>();
   const drained = new WeakMap<object, unknown[]>();
   function itemsOf(source: Iterator<unknown> & object): unknown[] {
@@ -81,7 +99,6 @@ export function collectionEquality(actual: unknown, expected: unknown, testers: 
     if (active.has(left)) return active.get(left) === right;
     active.set(left, right);
     try {
-      const { equals } = vitestExpect();
       return equals(itemsOf(left), itemsOf(right), nested) && equals(Object.entries(left), Object.entries(right), nested);
     } finally {
       active.delete(left);
@@ -89,11 +106,10 @@ export function collectionEquality(actual: unknown, expected: unknown, testers: 
   }
   function compare(left: unknown, right: unknown, nested: Tester[]): boolean | undefined {
     if (!(types.isSet(left) && types.isSet(right)) && !(types.isMap(left) && types.isMap(right))) return undefined;
-    if (left.constructor !== right.constructor || left.size !== right.size) return false;
+    if (left.size !== right.size || (compareConstructors && left.constructor !== right.constructor)) return false;
     if (active.has(left)) return active.get(left) === right;
     active.set(left, right);
     try {
-      const { equals } = vitestExpect();
       const same = (a: unknown, b: unknown) => Object.is(a, b) || equals(a, b, nested);
       const entries: [key: unknown, value?: unknown][] = types.isMap(left) ? [...left] : Array.from(left, (entry) => [entry]);
       const candidates: [key: unknown, value?: unknown][] = types.isMap(right) ? [...right] : Array.from(right, (entry) => [entry]);

@@ -2,11 +2,12 @@ import { fork, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { WARNED_TSCONFIGS_ENV, warnedTsconfigs } from '../../config/tsconfig.ts';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { onBun } from '../../internal/runtime.ts';
 import type { HostReservation, ReserveHost } from '@e2e-dev/core/lib/run/reservations';
-import type { RunServices, ServiceCaller } from '../services.ts';
+import { NO_SERVICES, type ServiceView } from '../services.ts';
 import type { SpawnUnitRunner, UnitRunner, UnitRunnerEvents } from '../unit-runner.ts';
 import type {
   ChildProcessInbound,
@@ -31,23 +32,85 @@ function workerExecArgv(env: NodeJS.ProcessEnv, loader: string[]): string[] {
   return memory <= 1024 ** 3 ? loader : ['--max-semi-space-size=8', ...loader];
 }
 
+function workerEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...env, [WARNED_TSCONFIGS_ENV]: warnedTsconfigs() };
+}
+
+function forkWorker(projectRoot: string, env: NodeJS.ProcessEnv): ChildProcess {
+  const entry = resolveEntry();
+  const child = fork(entry.path, [], {
+    cwd: projectRoot,
+    execArgv: workerExecArgv(env, entry.execArgv),
+    stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+    env,
+  });
+  child.on('error', () => undefined);
+  return child;
+}
+
+export class StandbyWorker {
+  private readonly closed: Promise<void>;
+  private state: 'waiting' | 'adopted' | 'discarded' = 'waiting';
+
+  static start(projectRoot: string, env: NodeJS.ProcessEnv): StandbyWorker | undefined {
+    if (onBun || env.NODE_OPTIONS || env.NODE_DEBUG || env.NODE_DEBUG_NATIVE) return undefined;
+    const forked = workerEnv(env);
+    try {
+      return new StandbyWorker(forkWorker(projectRoot, forked), forked);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private constructor(private readonly child: ChildProcess, private readonly env: NodeJS.ProcessEnv) {
+    this.closed = new Promise((resolve) => child.once('close', () => resolve()));
+    child.unref();
+    child.channel?.unref();
+  }
+
+  adopt(env: NodeJS.ProcessEnv): ChildProcess | undefined {
+    if (this.state !== 'waiting') return undefined;
+    const { child } = this;
+    const running = child.pid !== undefined && child.connected && child.exitCode === null && child.signalCode === null;
+    if (running && isDeepStrictEqual(env, this.env)) {
+      this.state = 'adopted';
+      this.ref();
+      return child;
+    }
+    void this.discard();
+    return undefined;
+  }
+
+  async discard(): Promise<void> {
+    if (this.state === 'adopted') return;
+    this.state = 'discarded';
+    this.ref();
+    this.child.kill('SIGKILL');
+    await this.closed;
+  }
+
+  private ref(): void {
+    this.child.ref();
+    this.child.channel?.ref();
+  }
+}
+
 export type ChildProcessSpawnOptions = Omit<WorkerBootstrap, 'targetName' | 'workerSlot' | 'resource' | 'services'> & {
   readonly env: NodeJS.ProcessEnv;
   readonly resourceFor: (targetName: string, workerSlot: number) => WorkerBootstrap['resource'];
   readonly reserveHost: ReserveHost;
-  readonly servicesFor: (targetName: string) => Pick<RunServices, 'wire' | 'call'>;
+  readonly targetViews: ReadonlyMap<string, ServiceView>;
+  readonly standby?: StandbyWorker | undefined;
 };
 
 export function childProcessSpawner(options: ChildProcessSpawnOptions): SpawnUnitRunner {
-  const { env, resourceFor, servicesFor, reserveHost, ...bootstrap } = options;
-  return (targetName, workerSlot, events) => {
-    const services = servicesFor(targetName);
-    return new ChildProcessRunner(
-      { ...bootstrap, targetName, workerSlot, services: services.wire, resource: resourceFor(targetName, workerSlot) },
-      { projectRoot: bootstrap.projectRoot, env, callService: services.call, reserveHost },
-      events,
-    );
-  };
+  const { env, resourceFor, targetViews, reserveHost, standby, ...bootstrap } = options;
+  const services = Object.fromEntries([...targetViews].map(([name, view]) => [name, view.wire]));
+  return (targetName, workerSlot, events) => new ChildProcessRunner(
+    { ...bootstrap, targetName, workerSlot, services, resource: resourceFor(targetName, workerSlot) },
+    { projectRoot: bootstrap.projectRoot, env, targetViews, reserveHost, standby },
+    events,
+  );
 }
 
 class ChildProcessRunner implements UnitRunner {
@@ -57,16 +120,11 @@ class ChildProcessRunner implements UnitRunner {
 
   constructor(
     bootstrap: WorkerBootstrap,
-    spawn: Pick<ChildProcessSpawnOptions, 'projectRoot' | 'env' | 'reserveHost'> & { readonly callService: ServiceCaller },
+    spawn: Pick<ChildProcessSpawnOptions, 'projectRoot' | 'env' | 'reserveHost' | 'targetViews' | 'standby'>,
     events: UnitRunnerEvents,
   ) {
-    const entry = resolveEntry();
-    this.child = fork(entry.path, [], {
-      cwd: spawn.projectRoot,
-      execArgv: workerExecArgv(spawn.env, entry.execArgv),
-      stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
-      env: { ...spawn.env, [WARNED_TSCONFIGS_ENV]: warnedTsconfigs() },
-    });
+    const env = workerEnv(spawn.env);
+    this.child = spawn.standby?.adopt(env) ?? forkWorker(spawn.projectRoot, env);
     const hosts = new Map<number, HostReservation>();
     this.child.on('message', (message) => {
       const outbound = message as ChildProcessOutbound;
@@ -95,8 +153,8 @@ class ChildProcessRunner implements UnitRunner {
         return;
       }
 
-      void spawn
-        .callService(outbound.call, outbound.args)
+      const view = spawn.targetViews.get(outbound.target) ?? NO_SERVICES;
+      void view.call(outbound.call, outbound.args)
         .then((reply) => this.post({ type: 'service-reply', requestId: outbound.requestId, reply }));
     });
     this.exit = new Promise<void>((resolve) => {
@@ -108,7 +166,6 @@ class ChildProcessRunner implements UnitRunner {
         resolve();
       });
     });
-    this.child.on('error', () => undefined);
     this.post({ type: 'bootstrap', bootstrap });
   }
 

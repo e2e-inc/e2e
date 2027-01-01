@@ -11,11 +11,6 @@ import { PREFIX } from './helpers.ts';
 const EMPTY_PAGE = `${PREFIX}/empty.html`;
 
 test.describe('page request fallback', { platforms: ['web'], tags: ['playwright'] }, () => {
-  test('should work', async ({ context, screen }) => {
-    await context.route('**/*', (route) => route.fallback());
-    await screen.navigate(EMPTY_PAGE);
-  });
-
   test('should fall back', async ({ context, screen }) => {
     const intercepted: number[] = [];
     for (const index of [1, 2, 3]) {

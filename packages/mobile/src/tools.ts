@@ -16,7 +16,7 @@ function deviceTool<INPUT>(definition: Tool<INPUT, string>): Tool<INPUT, string>
 function requireRuntime(engine: Engine): MobileRuntime {
   const runtime = runtimeOf(engine);
   if (runtime === undefined) {
-    throw new EngineError('INVALID_STATE', 'device tools need handles returned by mobile()', {
+    throw new EngineError('INVALID_STATE', 'device tools of @e2e-dev/mobile need the engines its own mobile() returns; import mobile() from @e2e-dev/mobile and the tools from @e2e-dev/mobile/tools', {
       retryable: false,
     });
   }
@@ -64,7 +64,7 @@ function appUnderTest(surface: AgentDeviceSurface): string {
 
 const abort = (options: { abortSignal?: AbortSignal }): AbortSignal | undefined => options.abortSignal;
 
-function pack(engines: readonly Engine[]): { active(): AgentDeviceSurface; annotate(mutates: boolean): ToolAnnotations } {
+function pack(engines: readonly Engine[]): { active: () => AgentDeviceSurface; annotate: (mutates: boolean) => ToolAnnotations } {
   const runtimes = engines.map(requireRuntime);
   const platforms = [...new Set(runtimes.map((runtime) => runtime.options.platform))];
   return {
@@ -81,7 +81,7 @@ function pack(engines: readonly Engine[]): { active(): AgentDeviceSurface; annot
  * the pack dispatches to the one surface with a handle open in this worker.
  *
  * Mutating tools are recorded as replay gaps by the trace cache; a step that
- * stays within the grammar verbs replays zero-turn, so prefer the target's
+ * stays within the grammar verbs replays zero-turn, so prefer the engine's
  * `app.bundleId` over `open_app` when a test always starts in the same app.
  */
 export function mobileTools(

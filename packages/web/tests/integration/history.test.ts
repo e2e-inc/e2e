@@ -1,30 +1,20 @@
-import { existsSync } from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
-import { firefox, webkit } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { BrowserName } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, driverOf, call, focusOpened, openHandle, startWorker, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { driverOf, call, focusOpened, openHandle, startWorker, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 30_000 });
 
 const NO_PAGE_BEFORE = { code: 'NOT_ACTIONABLE', message: 'the tab has no page to go back to' };
 const NO_PAGE_AFTER = { code: 'NOT_ACTIONABLE', message: 'the tab has no page to go forward to' };
 
-const browsers: readonly { name: BrowserName; installed: boolean }[] = [
-  { name: 'chromium', installed: true },
-  { name: 'firefox', installed: existsSync(firefox.executablePath()) },
-  { name: 'webkit', installed: existsSync(webkit.executablePath()) },
-];
-
-describe.each(browsers)('history moves in $name', ({ name, installed }) => {
+describe('history moves', () => {
   let app: FixtureApp;
   let worker: AnyWorker;
 
   beforeAll(async () => {
-    if (!installed) return;
     app = await startFixtureApp();
-    ({ worker } = await startWorker({ browser: name }, { app: appAt(`${app.url}/`) }));
+    ({ worker } = await startWorker({ app: { url: `${app.url}/` } }));
   });
 
   afterAll(async () => {
@@ -59,7 +49,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
   }
 
   describe('with no page to go to', () => {
-    it.skipIf(!installed)('back on the first entry of a fresh tab fails and leaves the URL', async () => {
+    it('back on the first entry of a fresh tab fails and leaves the URL', async () => {
       await attempt(async (browser) => {
         const first = await atFirstEntry(browser);
         await expect(browser.shown.back()).rejects.toMatchObject(NO_PAGE_BEFORE);
@@ -67,7 +57,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('screen.back on the first entry of a fresh tab fails and leaves the URL', async () => {
+    it('screen.back on the first entry of a fresh tab fails and leaves the URL', async () => {
       await attempt(async (browser, handle) => {
         const first = await atFirstEntry(browser);
         await expect(handle.back(operation())).rejects.toMatchObject(NO_PAGE_BEFORE);
@@ -75,7 +65,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('forward at the end of history after goto fails and leaves the URL', async () => {
+    it('forward at the end of history after goto fails and leaves the URL', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
         await browser.shown.navigate('/form');
@@ -84,7 +74,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('forward after pushState fails and leaves the pushed URL', async () => {
+    it('forward after pushState fails and leaves the pushed URL', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
         await inPage(browser, "history.pushState({}, '', '/next')");
@@ -93,7 +83,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('back in a tab a target="_blank" link opened fails and leaves the URL', async () => {
+    it('back in a tab a target="_blank" link opened fails and leaves the URL', async () => {
       await attempt(async (browser, handle) => {
         await browser.shown.navigate('/');
         await focusOpened(handle, () => inPage(browser, "Object.assign(document.body.appendChild(document.createElement('a')), { href: '/form', target: '_blank' }).click()"));
@@ -102,7 +92,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('back in a tab window.open(url) opened fails and leaves the URL', async () => {
+    it('back in a tab window.open(url) opened fails and leaves the URL', async () => {
       await attempt(async (browser, handle) => {
         await browser.shown.navigate('/');
         await focusOpened(handle, () => inPage(browser, "window.open('/form')"));
@@ -111,7 +101,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(name !== 'chromium')('on Chromium, forward fails every time while the page keeps calling replaceState', async () => {
+    it('forward fails every time while the page keeps calling replaceState', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
         await keepReplacingState(browser);
@@ -122,7 +112,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(name !== 'chromium')('on Chromium, forward fails every time while the page keeps calling pushState', async () => {
+    it('forward fails every time while the page keeps calling pushState', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
         await inPage(browser, "let count = 0; setInterval(() => history.pushState({}, '', `/pushed-${count += 1}`), 1)");
@@ -134,7 +124,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
   });
 
   describe('to a page the tab has', () => {
-    it.skipIf(name === 'firefox' || !installed)('back from the first page a fresh tab loads goes to the about:blank it started on', async () => {
+    it('back from the first page a fresh tab loads goes to the about:blank it started on', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
         await browser.shown.back();
@@ -144,7 +134,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('back and forward land on the previous and next document', async () => {
+    it('back and forward land on the previous and next document', async () => {
       await attempt(async (browser, handle) => {
         await browser.shown.navigate('/');
         await browser.shown.navigate('/form');
@@ -157,7 +147,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('back and forward land on entries pushState added', async () => {
+    it('back and forward land on entries pushState added', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
         await inPage(browser, "history.pushState({}, '', '/next')");
@@ -168,7 +158,28 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('back and forward land on an entry pushState added at the same URL', async () => {
+    it('back to the entry before a pushState waits for the load the page still owes', async () => {
+      await attempt(async (browser, handle) => {
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => { release = resolve; });
+        await browser.route('/gallery', (route) => route.fulfill({ contentType: 'text/html', body: '<img src="/cover.svg">' }));
+        await browser.route('/cover.svg', async (route) => {
+          await released;
+          await route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
+        });
+        try {
+          await handle.navigate({ url: '/gallery', options: { waitUntil: 'domcontentloaded' } }, operation());
+          await inPage(browser, "history.pushState({}, '', '/gallery?photo=1')");
+          await expect(browser.shown.back({ timeout: 2_000 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+          expect(await browser.shown.url()).toBe(`${app.url}/gallery`);
+        } finally {
+          release();
+          await browser.unrouteAll();
+        }
+      });
+    });
+
+    it('back and forward land on an entry pushState added at the same URL', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
         await inPage(browser, "history.pushState({ copy: true }, '', location.href)");
@@ -180,7 +191,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('back and forward land on fragment entries', async () => {
+    it('back and forward land on fragment entries', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
         await inPage(browser, "location.hash = 'section'");
@@ -191,7 +202,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('back lands on the page a redirect led to', async () => {
+    it('back lands on the page a redirect led to', async () => {
       await attempt(async (browser) => {
         app.redirects.set('/moved', '/form');
         await browser.shown.navigate('/moved');
@@ -201,7 +212,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('back to an entry whose popstate handler redirects passes and ends on the redirect', async () => {
+    it('back to an entry whose popstate handler redirects passes and ends on the redirect', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
         await inPage(browser, "history.pushState({}, '', '/next'); addEventListener('popstate', () => location.replace('/form'))");
@@ -210,7 +221,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('back to an entry whose popstate handler pushes a new entry passes and ends on the pushed entry', async () => {
+    it('back to an entry whose popstate handler pushes a new entry passes and ends on the pushed entry', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
         await inPage(browser, "history.pushState({}, '', '/next'); addEventListener('popstate', () => history.pushState({}, '', '#redirect'))");
@@ -219,7 +230,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('back and forward between entries of one document pass every time while the page keeps calling replaceState', async () => {
+    it('back and forward between entries of one document pass every time while the page keeps calling replaceState', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
         await inPage(browser, "history.pushState({}, '', '/next')");
@@ -233,7 +244,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('back to another document that answers slowly passes while the page keeps calling replaceState', async () => {
+    it('back to another document that answers slowly passes while the page keeps calling replaceState', async () => {
       await attempt(async (browser) => {
         await browser.route('**/form', async (route) => {
           await setTimeout(80);
@@ -248,7 +259,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('forward supersedes a pending slow navigation', async () => {
+    it('forward supersedes a pending slow navigation', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
         await browser.shown.navigate('/form');
@@ -266,8 +277,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
           await inPage(browser, "location.href = '/slow'");
           await requested;
           const [result] = await Promise.allSettled([browser.shown.forward()]);
-          const superseded = expect.objectContaining({ code: 'ENGINE_FAILURE' });
-          expect(result).toMatchObject(name === 'chromium' ? { status: 'fulfilled' } : { status: 'rejected', reason: superseded });
+          expect(result).toMatchObject({ status: 'fulfilled' });
           await expect.poll(() => browser.shown.url()).toBe(`${app.url}/form`);
         } finally {
           release();
@@ -275,7 +285,30 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('back with a budget too small to finish fails with OPERATION_TIMEOUT', async () => {
+    it('navigate to a fragment of the current page supersedes a pending slow navigation and lands on the fragment', async () => {
+      await attempt(async (browser) => {
+        await browser.shown.navigate('/');
+        let arrived!: () => void;
+        const requested = new Promise<void>((resolve) => { arrived = resolve; });
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => { release = resolve; });
+        await browser.route('**/slow', async (route) => {
+          arrived();
+          await released;
+          await route.continue().catch(() => undefined);
+        });
+        try {
+          await inPage(browser, "location.href = '/slow'");
+          await requested;
+          await browser.shown.navigate('/#settings');
+          expect(await browser.shown.url()).toBe(`${app.url}/#settings`);
+        } finally {
+          release();
+        }
+      });
+    });
+
+    it('back with a budget too small to finish fails with OPERATION_TIMEOUT', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
         await browser.shown.navigate('/form');
@@ -283,7 +316,23 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('back reaches a pushState entry after an iframe navigation shifted joint history', async () => {
+    it('back and forward to an entry that now answers 204 or a download fail at once and stay', async () => {
+      await attempt(async (browser) => {
+        await browser.shown.navigate('/values');
+        await browser.shown.navigate('/form');
+        await browser.shown.navigate('/login');
+        await browser.shown.back();
+        await browser.route('**/values', (route) => route.fulfill({ status: 204 }));
+        await browser.route('**/login', (route) => route.fulfill({ headers: { 'content-disposition': 'attachment; filename="login.csv"' }, body: 'a,b' }));
+        const aborted = { code: 'ACTION_FAILED', message: expect.stringContaining('net::ERR_ABORTED') };
+        await expect(browser.shown.back({ timeout: 10_000 })).rejects.toMatchObject(aborted);
+        expect(await browser.shown.url()).toBe(`${app.url}/form`);
+        await expect(browser.shown.forward({ timeout: 10_000 })).rejects.toMatchObject(aborted);
+        expect(await browser.shown.url()).toBe(`${app.url}/form`);
+      });
+    });
+
+    it('back reaches a pushState entry after an iframe navigation shifted joint history', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
         await inPage(
@@ -301,6 +350,39 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
         await inPage(browser, "history.pushState(null, '', '#step-1'); history.pushState(null, '', '#step-2');");
         await browser.shown.back();
         expect(await browser.shown.url()).toBe(`${app.url}/#step-1`);
+      });
+    });
+
+    it('back and forward that move only an iframe wait for that iframe to load while other frames commit and replace state', async () => {
+      await attempt(async (browser) => {
+        await browser.route(/\/(form|login)$/, async (route) => {
+          await setTimeout(300);
+          await route.fulfill({ contentType: 'text/html', body: "<script>setInterval(() => history.replaceState(null, ''), 16)</script><img src=\"/late-font?ms=300\">" });
+        });
+        await browser.shown.navigate('/');
+        await inPage(
+          browser,
+          `return new Promise((resolve) => {
+            const frame = document.createElement('iframe');
+            frame.id = 'moving';
+            frame.src = '/form';
+            frame.addEventListener('load', () => {
+              frame.addEventListener('load', () => resolve(true), { once: true });
+              setTimeout(() => frame.contentWindow.location.assign('/login'), 0);
+            }, { once: true });
+            document.body.append(frame);
+          })`,
+        );
+        await inPage(browser, "setInterval(() => document.body.append(Object.assign(document.createElement('iframe'), { src: '/fresh' })), 20)");
+        const frameState = () => browser.shown.evaluate(() => {
+          const frame = (document.getElementById('moving') as HTMLIFrameElement).contentWindow;
+          return frame === null ? null : `${frame.location.pathname} ${frame.document.readyState}`;
+        });
+        await browser.shown.back({ timeout: 10_000 });
+        expect(await frameState()).toBe('/form complete');
+        await browser.shown.forward({ timeout: 10_000 });
+        expect(await frameState()).toBe('/login complete');
+        expect(await browser.shown.url()).toBe(`${app.url}/`);
       });
     });
   });

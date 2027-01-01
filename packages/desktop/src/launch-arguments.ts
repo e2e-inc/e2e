@@ -22,7 +22,7 @@ export function checkLaunchArguments(label: string, declared: unknown): Resolved
     }
     const nul = declared.findIndex((argument: string) => argument.includes('\u0000'));
     if (nul !== -1) fail(`${label} item ${nul} holds a NUL character`);
-    return declared as readonly string[];
+    return [...(declared as readonly string[])];
   }
 
   if (!isPlainObject(declared)) {
@@ -48,13 +48,12 @@ export function checkLaunchArguments(label: string, declared: unknown): Resolved
       fail(`${label}.${name} must be a string, number, boolean, or array of strings, got ${describe(value)}`);
     }
     if (holdsNul(value)) fail(`${label}.${name} holds a NUL character`);
-    entries.push([name, value]);
+    entries.push([name, Array.isArray(value) ? [...(value as readonly string[])] : value]);
   }
   return Object.fromEntries(entries);
 }
 
-export function appleUserDefaults(launchArguments: ResolvedLaunchArguments): readonly string[] {
-  if (isArgumentList(launchArguments)) return launchArguments;
+export function appleUserDefaults(launchArguments: Readonly<Record<string, LaunchArgumentValue>>): readonly string[] {
   return Object.entries(launchArguments).flatMap(([name, value]) => [`-${name}`, appleUserDefault(value)]);
 }
 

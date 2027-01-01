@@ -1,4 +1,5 @@
 import type { SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
+import { holds } from './node-checks.ts';
 
 export interface Rect {
   readonly x: number;
@@ -64,11 +65,9 @@ export interface ProjectedScreen {
   readonly bindings: ReadonlyMap<string, NodeBinding>;
   readonly window: Rect;
   readonly viewport: ViewportSize;
-  readonly secureRects: readonly Rect[] | undefined;
   readonly truncated: boolean;
   readonly elided: boolean;
   readonly cutShort: boolean;
-  readonly windowRead?: ProjectedScreen;
   readonly timedOut: boolean;
   readonly rootUnread: boolean;
   readonly windowId?: string;
@@ -216,6 +215,32 @@ function contentText(node: RawNode, hidden: boolean): string | undefined {
   };
   collect(node);
   return label(texts.join(' '));
+}
+
+const SUBTREE_TEXT_ROLES = new Set([...CONTENT_ROLES, ...COLLECTION_ROLES, ...LAYOUT_PANE_ROLES, 'group', 'window', 'dialog', 'sheet', 'popover'].map((role) => ROLE_MAP[role] ?? role));
+
+const SHOWN_TEXT_ROLES = new Set([...TEXT_ROLES].map((role) => ROLE_MAP[role] ?? role));
+
+function leafText(node: SemanticNode): string | undefined {
+  if (node.role === 'textbox') return label(node.value);
+  return node.role !== undefined && SHOWN_TEXT_ROLES.has(node.role) ? label(node.text) : undefined;
+}
+
+export function withSubtreeText(node: SemanticNode): SemanticNode {
+  if (node.role === undefined || !SUBTREE_TEXT_ROLES.has(node.role)) return node;
+  const hidden = node.states?.hidden === true;
+  const texts: string[] = [];
+  const collect = (parent: SemanticNode): void => {
+    for (const child of parent.children ?? []) {
+      if (child.role === 'menubar' || (!hidden && child.states?.hidden === true)) continue;
+      const shown = leafText(child);
+      if (shown === undefined) collect(child);
+      else texts.push(shown.trim());
+    }
+  };
+  collect(node);
+  const text = label(texts.join(' '));
+  return text === undefined ? node : { ...node, text };
 }
 
 function transparent(raw: RawNode): boolean {
@@ -707,9 +732,10 @@ export function projectSnapshot(
 ): ProjectedScreen {
   const window = origin ?? raw.tree.bounds ?? { x: 0, y: 0, width: 0, height: 0 };
   const bindings = new Map<string, NodeBinding>();
-  const secureRects: Rect[] = [];
-  let unmaskable = false;
-  const scrollTargets: { vertical?: string; horizontal?: string } = {};
+  const firstScrollable: { vertical?: string; horizontal?: string } = {};
+  const centredScrollable: { vertical?: string; horizontal?: string } = {};
+  const center = { x: window.width / 2, y: window.height / 2 };
+  let scrollersOffCenter = 0;
   let focusedDisabled: { readonly role?: string } | undefined;
 
   const project = (node: RawNode, id: string, keyed: boolean, stable: boolean, likeness: string, hiddenAbove: HiddenAbove, prior: string | undefined): SemanticNode => {
@@ -719,15 +745,15 @@ export function projectSnapshot(
     const text = controlText(node, name, states.hidden === true);
     const value = controlValue(node, secure);
     const rect = node.bounds === undefined ? undefined : { x: node.bounds.x - window.x, y: node.bounds.y - window.y, width: node.bounds.width, height: node.bounds.height };
-    if (secure) {
-      if (rect === undefined || rect.width <= 0 || rect.height <= 0) unmaskable = true;
-      else secureRects.push(rect);
-    }
     const attributes = nodeAttributes(node, name, secure);
     if (node.ref_id !== undefined && node.available_actions?.includes('Scroll') === true && states.hidden !== true && states.disabled !== true) {
       const axes = node.scroll_axes ?? [];
-      if (scrollTargets.vertical === undefined && axes.includes('vertical')) scrollTargets.vertical = id;
-      if (scrollTargets.horizontal === undefined && axes.includes('horizontal')) scrollTargets.horizontal = id;
+      const centred = scrollersOffCenter === 0 && rect !== undefined && holds(rect, center);
+      for (const axis of ['vertical', 'horizontal'] as const) {
+        if (!axes.includes(axis)) continue;
+        firstScrollable[axis] ??= id;
+        if (centred) centredScrollable[axis] = id;
+      }
     }
     bindings.set(id, {
       id,
@@ -779,6 +805,8 @@ export function projectSnapshot(
       return priorIdOf?.(`${prior}/${key}`);
     };
     const hiddenByParent = scrolledOut ? 'scrolled' : 'other';
+    const clipsCenter = node.available_actions?.includes('Scroll') === true && rect !== undefined && !holds(rect, center);
+    if (clipsCenter) scrollersOffCenter += 1;
     const children = kept.map((child) => {
       const plainKey = identityOf(child);
       const namedKey = identityOf(child, true);
@@ -811,6 +839,7 @@ export function projectSnapshot(
       const hidden = states.hidden === true ? hiddenByParent : (underHidden.get(child) ?? false);
       return project(child, childId, childKeyed, childStable, `${likeness}/${plainCount || 1}`, hidden, childPrior);
     });
+    if (clipsCenter) scrollersOffCenter -= 1;
     return {
       ref: { id, revision: '' },
       ...(role === undefined ? {} : { role }),
@@ -829,13 +858,14 @@ export function projectSnapshot(
   };
 
   const root = project(raw.tree, ROOT_ID, true, true, '', false, ROOT_ID);
+  const vertical = centredScrollable.vertical ?? firstScrollable.vertical;
+  const horizontal = centredScrollable.horizontal ?? firstScrollable.horizontal;
   const title = label(raw.tree.name) ?? label(raw.window?.title);
   return {
     root,
     bindings,
     window,
     viewport: { width: window.width, height: window.height },
-    secureRects: unmaskable ? undefined : secureRects,
     truncated: raw.complete === false || raw.truncated === true || hasTruncatedSubtree(raw.tree),
     elided: hasElided(raw.tree),
     cutShort: raw.complete === false || raw.truncated === true,
@@ -843,7 +873,9 @@ export function projectSnapshot(
     rootUnread: raw.root_unread === true,
     ...(raw.window === undefined ? {} : { windowId: raw.window.id }),
     ...(title === undefined ? {} : { title }),
-    ...(scrollTargets.vertical === undefined && scrollTargets.horizontal === undefined ? {} : { scrollTargets }),
+    ...(vertical === undefined && horizontal === undefined
+      ? {}
+      : { scrollTargets: { ...(vertical === undefined ? {} : { vertical }), ...(horizontal === undefined ? {} : { horizontal }) } }),
     ...(focusedDisabled === undefined ? {} : { focusedDisabled }),
   };
 }
@@ -860,7 +892,6 @@ export function withStatusItems(screen: ProjectedScreen, items: ProjectedScreen)
       ? {}
       : { scrollTargets: { ...(vertical === undefined ? {} : { vertical }), ...(horizontal === undefined ? {} : { horizontal }) } }),
     ...(focusedDisabled === undefined ? {} : { focusedDisabled }),
-    windowRead: screen,
     root: { ...screen.root, children: [...(screen.root.children ?? []), ...(items.root.children ?? [])] },
     bindings,
     truncated: screen.truncated || items.truncated,

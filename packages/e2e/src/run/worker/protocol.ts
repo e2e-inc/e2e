@@ -1,6 +1,6 @@
 import type { ResolvedTestOptions } from '../../collect/select.ts';
 import type { SkipInfo, TestIdentity } from '../records.ts';
-import type { CliOverrides, PortAssignments, ResolvedTarget } from '../../config/project.ts';
+import type { CliOverrides, ResolvedTarget } from '../../config/project.ts';
 import type { AiTraceSnapshot } from '@e2e-dev/otel';
 import type { DebugSnapshot } from '@e2e-dev/core/lib/internal/debug';
 import type { SerializedError } from '@e2e-dev/core/lib/internal/errors';
@@ -39,20 +39,19 @@ export interface WorkerBootstrap {
   readonly projectRoot: string;
   readonly configDigest: string;
   readonly cli: CliOverrides;
-  readonly ports: PortAssignments;
   readonly targetName: string;
   readonly workerSlot: number;
   readonly resource?: unknown;
   readonly runId: string;
-  readonly artifactsRoot: string;
+  readonly output: string;
   readonly rerunDir: string | undefined;
   readonly headed: boolean;
-  readonly sessionsRoot: string;
   readonly sessionKeyBase64: string;
   readonly debug: boolean;
   readonly aiTrace: boolean;
   readonly holdSteps: boolean;
-  readonly services: ServiceWire;
+  readonly streamProgress?: boolean;
+  readonly services: Readonly<Record<string, ServiceWire>>;
 }
 
 export interface RunUnitMessage {
@@ -241,6 +240,7 @@ type StepAttachmentReplyMessage = {
 type ServiceCallMessage = {
   readonly type: 'service-call';
   readonly requestId: string;
+  readonly target: string;
   readonly call: number;
   readonly args: string;
 };
@@ -250,10 +250,13 @@ export interface StepCancelMessage {
   readonly holdId: string;
 }
 
-export interface ResultMessage {
-  readonly type: 'result';
-  readonly result: WireResultRecord;
-}
+export type ResultMessage =
+  | { readonly type: 'result'; readonly result: WireResultRecord; readonly attemptCount?: undefined }
+  | {
+    readonly type: 'result';
+    readonly result: Omit<WireResultRecord, 'attempts'> & { readonly attempts?: undefined };
+    readonly attemptCount: number;
+  };
 
 export interface SerialGroupMessage {
   readonly type: 'serial-group';
@@ -345,6 +348,10 @@ export type WorkerToMain =
   | FatalMessage
   | RunAbortMessage;
 
-export function decodeResult(wire: WireResultRecord, target: ResolvedTarget): ResultRecord {
-  return { ...wire, target };
+export function decodeResult(
+  wire: ResultMessage['result'],
+  target: ResolvedTarget,
+  deliveredAttempts?: readonly AttemptRecord[],
+): ResultRecord {
+  return { ...wire, attempts: wire.attempts ?? [...(deliveredAttempts ?? [])], target };
 }

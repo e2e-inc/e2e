@@ -28,6 +28,7 @@
     "examples/**",
     // Symlinks into .dev/skills, which is linted at its real path.
     ".claude/skills/babysit/**",
+    ".claude/skills/bug-bash/**",
     ".claude/skills/grill-me/**",
     ".claude/skills/pr-walkthrough/**",
     ".claude/skills/ship-pr/**",
@@ -63,7 +64,6 @@
     "vitest/valid-title": "off",
     // Burn down one type-aware rule per PR.
     "typescript/no-unsafe-type-assertion": "off",
-    "typescript/unbound-method": "off",
     "typescript/consistent-return": "off",
     "typescript/no-unnecessary-boolean-literal-compare": "off",
     // These checks apply only to packages/*/src/** via the override below.
@@ -71,6 +71,8 @@
     "typescript/no-base-to-string": "off",
     "typescript/no-implied-eval": "off",
     "typescript/no-unnecessary-type-parameters": "off",
+    // Enabled for package source; mocks and spies in tests reference methods unbound on purpose.
+    "typescript/unbound-method": "off",
     "e2e/no-indirect-ternary": "error",
     "e2e/no-branch-initialization": "error",
     "e2e/no-comments": "error",
@@ -87,7 +89,7 @@
   "jsPlugins": [{ "name": "e2e", "specifier": "./scripts/oxlint-plugin/index.ts" }],
   "overrides": [
     {
-      "files": ["packages/desktop/src/native.ts"],
+      "files": ["packages/desktop/src/native.ts", "packages/mobile-experimental/src/native.ts"],
       "rules": {
         // napi-rs emits both `?` and `| undefined` for optional native parameters.
         "typescript/no-duplicate-type-constituents": "off"
@@ -108,6 +110,7 @@
         "typescript/no-unsafe-call": "error",
         "typescript/no-unsafe-member-access": "error",
         "typescript/no-unsafe-return": "error",
+        "typescript/unbound-method": "error",
         "eslint/curly": ["error", "multi-line", "consistent"],
         "oxc/no-accumulating-spread": "error",
         "eslint/max-depth": ["error", 5],
@@ -117,6 +120,13 @@
         "e2e/no-widen-then-assert": "error",
         "e2e/no-complex-condition": "error",
         "e2e/no-unchecked-json": "error"
+      }
+    },
+    {
+      // Page scripts capture native prototype members up front and call them with an explicit receiver, so page-defined properties cannot shadow them.
+      "files": ["packages/*/src/**/in-page/**"],
+      "rules": {
+        "typescript/unbound-method": "off"
       }
     },
     {
@@ -133,6 +143,8 @@
                   "@e2e-dev/web/*",
                   "@e2e-dev/mobile",
                   "@e2e-dev/mobile/*",
+                  "@e2e-dev/mobile-experimental",
+                  "@e2e-dev/mobile-experimental/*",
                   "@e2e-dev/desktop",
                   "@e2e-dev/desktop/*",
                   "@e2e-dev/electron",
@@ -162,6 +174,8 @@
                   "@e2e-dev/web/*",
                   "@e2e-dev/mobile",
                   "@e2e-dev/mobile/*",
+                  "@e2e-dev/mobile-experimental",
+                  "@e2e-dev/mobile-experimental/*",
                   "@e2e-dev/desktop",
                   "@e2e-dev/desktop/*",
                   "@e2e-dev/electron",
@@ -179,7 +193,7 @@
       }
     },
     {
-      "files": ["packages/web/src/**", "packages/mobile/src/**", "packages/desktop/src/**", "packages/electron/src/**"],
+      "files": ["packages/web/src/**", "packages/mobile/src/**", "packages/mobile-experimental/src/**", "packages/desktop/src/**", "packages/electron/src/**"],
       "rules": {
         "eslint/no-restricted-imports": [
           "error",
@@ -240,7 +254,6 @@
         "packages/e2e/tests/integration/mcp-test-run.test.ts",
         "packages/e2e/tests/integration/screenshot-assertions.test.ts",
         "packages/e2e/tests/integration/services.test.ts",
-        "packages/e2e/tests/integration/shared-processes.test.ts",
         "packages/e2e/tests/integration/step-hold.test.ts",
         "packages/e2e/tests/integration/test-filters.test.ts",
         "packages/e2e/tests/unit/agent-observation.test.ts",
@@ -299,26 +312,22 @@
         "packages/web/tests/integration/provider-downloads.test.ts",
         "packages/web/tests/integration/routes.test.ts",
         "packages/web/tests/integration/screens.test.ts",
-        "packages/web/tests/integration/scroll-to.test.ts",
         "packages/web/tests/integration/tabs.test.ts",
         "packages/web/tests/integration/touch.test.ts",
         "packages/web/tests/integration/wait-for-response.test.ts",
         "packages/web/tests/integration/webmcp.test.ts",
-        "packages/web/tests/unit/actions.test.ts",
-        "packages/web/tests/unit/attempt-session.test.ts",
         "packages/web/tests/unit/chromium-committing-page.test.ts",
         "packages/web/tests/unit/chromium-page.test.ts",
         "packages/web/tests/unit/chromium-services.test.ts",
         "packages/web/tests/unit/dialogs.test.ts",
-        "packages/web/tests/unit/host-libraries.test.ts",
-        "packages/web/tests/unit/semantic-fallback.test.ts"
+        "packages/web/tests/unit/host-libraries.test.ts"
       ],
       "rules": {
         "e2e/no-test-sleep": "off"
       }
     },
     {
-      "files": ["docs/examples/**", "apps/web-benchmark/app/src/Examples/**", "packages/desktop/src/native.ts"],
+      "files": ["docs/examples/**", "apps/web-benchmark/app/src/Examples/**", "packages/desktop/src/native.ts", "packages/mobile-experimental/src/native.ts", "packages/mobile-experimental/src/wire.ts"],
       "rules": {
         "e2e/no-comments": "off"
       }

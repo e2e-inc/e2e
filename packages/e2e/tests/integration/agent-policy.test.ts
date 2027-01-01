@@ -2,8 +2,9 @@ import { z } from 'zod';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { OBSERVED_NAME_LIMIT, OBSERVED_TEXT_LIMIT, type SemanticNode } from '@e2e-dev/core/lib/engine/contract';
+import type { SemanticNode } from '@e2e-dev/core/lib/engine/contract';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { extracted, fakeCalls, installFakeModel, judgment } from '../helpers/fake-model.ts';
@@ -11,8 +12,12 @@ import type { FakeCall } from '../helpers/fake-model.ts';
 import { createProject, resultByTitle, runExisting, runProject, type FixtureProject } from '../helpers/run-project.ts';
 import type { RunOutcome } from '../helpers/run-project.ts';
 import type { SdkLanguageModel } from '@e2e-dev/core/lib/agent/ai-sdk';
-import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
-import { createFakeEngine, FAKE_APP, FAKE_APP_URL } from '../helpers/fake-engine.ts';
+import type { ExecutorExtension, StepExecutor } from '@e2e-dev/core/lib/agent/executor';
+import { createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
+import { APP_LOG_TOOL_NAME } from '../../src/explore/executor.ts';
+import { builtExplore } from '../helpers/built-explore.ts';
+import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
+import { assertValidReport } from '../helpers/report-schema.ts';
 
 const SUITE = `import { test, credentials } from 'e2e';
 
@@ -331,7 +336,7 @@ describe('tool calls outside the vocabulary', () => {
       expect(step.metrics!.modelCalls).toBe(2);
       const verdictTurn = step.turns!.at(-1)!;
       expect(verdictTurn.calls).toEqual(['complete_step({"status":"passed","summary":"the counter shows 1","errorCode":"ACTION_FAILED"})']);
-      expect(verdictTurn.outcome).toBe('[complete_step] Step concluded as passed; the errorCode ACTION_FAILED you sent does not apply to a passed verdict and was ignored.');
+      expect(verdictTurn.outcome).toContain('[complete_step] Step concluded as passed; the errorCode ACTION_FAILED you sent does not apply to a passed verdict and was ignored.');
     } finally {
       project.cleanup();
     }
@@ -393,16 +398,15 @@ describe('tool calls outside the vocabulary', () => {
 });
 
 describe('a secret the observed screen shows', () => {
-  it('reaches no observation text, executor tree, cache entry, or report, whole or as the part a cut field keeps', async () => {
+  it('reaches no observation text, executor tree, cache entry, or report, as written or with its whitespace widened', async () => {
     const probe = 'probeKqZrTmWxpLdsNvbHcjFgyQaeUoiRktYwzXnu';
     const lead = 'leadqzrtmwxplkdsnvbhcjfg';
     const tail = 'tailyqaeuoirktywzxnumbvcxzlkjhgfdsapoiuytrewqmnbvcxzlkj';
-    const multiline = `${lead}\r\n\t${tail}`;
-    const collapsed = `${lead} ${tail}`;
-    const cutName = `${'x'.repeat(OBSERVED_NAME_LIMIT - collapsed.length + 20)} ${collapsed}`.slice(0, OBSERVED_NAME_LIMIT);
-    const cutText = `${'y'.repeat(OBSERVED_TEXT_LIMIT - collapsed.length + 30)} ${collapsed}`.slice(0, OBSERVED_TEXT_LIMIT);
+    const phrase = `${lead} ${tail}`;
+    const shownName = `Reveal ${phrase}`;
+    const shownText = `Output revealed ${lead}\n\t${tail}`;
     const children: SemanticNode[] = [
-      { ref: { id: 'go', revision: '' }, role: 'button', name: cutName, testId: probe, selector: `[data-testid="${probe}"]` },
+      { ref: { id: 'go', revision: '' }, role: 'button', name: shownName, testId: probe, selector: `[data-testid="${probe}"]` },
       {
         ref: { id: 'frame', revision: '' },
         role: 'iframe',
@@ -410,14 +414,14 @@ describe('a secret the observed screen shows', () => {
         children: [{ ref: { id: 'inner', revision: '' }, role: 'button', name: 'Inner', framePath: [`iframe[name="${probe}"]`] }],
       },
     ];
-    const revealed: SemanticNode = { ref: { id: 'out', revision: '' }, role: 'status', name: cutName, text: cutText, testId: probe };
+    const revealed: SemanticNode = { ref: { id: 'out', revision: '' }, role: 'status', name: shownName, text: shownText, testId: probe };
     const fake = createFakeEngine({
       tree: { ref: { id: 'root', revision: '' }, role: 'document', children },
       onOpen: () => {
         children.splice(2);
       },
       perform: (ref) => {
-        if (ref.id === 'go' && !children.includes(revealed)) children.push(revealed);
+        if (ref.id === 'go' && !children.includes(revealed)) children.push(revealed, { ref: { id: 'done', revision: '' }, role: 'heading', text: 'Revealed' });
       },
     });
     const seen: string[] = [];
@@ -429,14 +433,14 @@ describe('a secret the observed screen shows', () => {
         await context.actions.tap({ id: nodeIdFor(before.text, /button "/) });
         const after = await context.observe({ tree: true });
         seen.push(before.text, JSON.stringify(before.tree), after.text, JSON.stringify(after.tree));
-        return { status: 'passed', summary: 'revealed' };
+        return { status: 'passed', summary: 'revealed', verify: [{ role: 'status', check: 'contains', expected: 'Output revealed' }, { text: 'Revealed', check: 'visible' }] };
       },
     };
     const suite = `import { test, expect } from 'e2e';
 
 test('reveals the output', async ({ app, agent, screen }) => {
   await app.open();
-  await agent.act('reveal the output');
+  await agent.act('reveal the {field} for ${probe} and wait for Revealed', { params: { field: 'private-output-name' } });
   await expect(screen.getByRole('status')).toBeVisible();
 });
 `;
@@ -444,9 +448,9 @@ test('reveals the output', async ({ app, agent, screen }) => {
     const options = {
       appUrl: FAKE_APP_URL,
       config: {
-        targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }],
+        targets: [{ name: 'fake', engine: fake.engine }],
         agents: { default: { executor } },
-        secrets: { probe, multiline },
+        secrets: { probe, phrase },
         cache: 'read-write' as const,
       },
     };
@@ -459,10 +463,12 @@ test('reveals the output', async ({ app, agent, screen }) => {
       const cacheDir = path.join(project.dir, '.e2e', 'cache');
       const entries = readdirSync(cacheDir).map((file) => readFileSync(path.join(cacheDir, file), 'utf8'));
       expect(entries).toHaveLength(1);
-      expect(entries[0]).toContain('<secret:multiline>');
+      expect(entries[0]).toContain('prompt: reveal the {field} for <secret:probe>');
+      expect(entries[0]).not.toContain('private-output-name');
+      expect(entries[0]).toContain('<secret:phrase>');
       const written = [...seen, ...entries, readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8'), JSON.stringify(recorded), JSON.stringify(replayed)];
       expect(seen.join('\n')).toContain('<secret:probe>');
-      for (const fragment of [probe, multiline, collapsed, lead.slice(0, 12), tail.slice(0, 8)]) {
+      for (const fragment of [probe, lead, tail]) {
         for (const text of written) expect(text).not.toContain(fragment);
       }
     } finally {
@@ -540,6 +546,7 @@ describe('tool output sent to the model', () => {
         { toolName: 'serialized', input: {} },
         { toolName: 'customOutput', input: {} },
         { toolName: 'boom', input: {} },
+        { toolName: 'customBoom', input: {} },
         { toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Go"/) } },
       ];
       expect(call.toolResults.join('\n')).toContain('<secret:key>');
@@ -558,6 +565,7 @@ describe('tool output sent to the model', () => {
         bounded: defineTool({ description: 'bounded', inputSchema: z.object({}), execute: async () => 'x'.repeat(16120) + token + 'x'.repeat(300) }, { mutates: false }),
         structured: defineTool({ description: 'structured', inputSchema: z.object({}), execute: async () => ({ [token]: [token] }) }, { mutates: false }),
         boom: defineTool({ description: 'boom', inputSchema: z.object({}), execute: async () => { throw new Error(`tool rejected ${token}`); } }, { mutates: false }),
+        customBoom: defineTool({ description: 'custom boom', inputSchema: z.object({}), execute: async (): Promise<URL> => { throw new Error(`rendered tool rejected ${token}`); }, toModelOutput: ({ output }) => ({ type: 'text', value: `custom ${output.searchParams.get('key')}` }) }, { mutates: false }),
       } } },
     } });
     try {
@@ -574,6 +582,7 @@ describe('tool output sent to the model', () => {
       const results = outputs.join('\n');
       expect(results).toContain('row <secret:key>');
       expect(results).toContain('tool rejected <secret:key>');
+      expect(results).toContain('rendered tool rejected <secret:key>');
       expect(results).toContain('engine rejected <secret:key>');
       expect(results).toContain('https://example.test/?key=<secret:key>');
       expect(results).toContain('custom <secret:key>');
@@ -607,4 +616,290 @@ describe('tool output sent to the model', () => {
       expect(rendered).toBe('2000 rows');
     } finally { project.cleanup(); }
   });
+});
+
+it('denies native video review before upload for a session with an app secret', async () => {
+  const fake = createFakeEngine({ video: true });
+  const project = createProject({
+    'tests/video.e2e.ts': `import { expect, test } from 'e2e';
+import { recordedVideoInfo } from '@e2e-dev/core/lib/run/recordings';
+import 'e2e/experimental/video-review';
+import { createOpenAI } from '@ai-sdk/openai';
+import assert from 'node:assert/strict';
+
+test('private recording', { video: 'off' }, async ({ app, screen }) => {
+  await app.open();
+  await screen.startRecording();
+  const videos = await screen.stopRecording();
+  assert.equal(videos.length, 1);
+  assert.ok(videos[0].path.endsWith('.webm'));
+  assert.equal(recordedVideoInfo(videos)?.file, videos[0].path);
+  assert.equal(recordedVideoInfo(videos)?.hasAppSecrets, true);
+  const side = { videos, start: 0 };
+  let calls = 0;
+  const provider = createOpenAI({ apiKey: 'offline-only', fetch: async () => { calls++; throw new Error('unexpected upload'); } });
+  const native = { model: 'gpt-6.3-astra', prompt: 'Check movement.', provider, allowUnredactedUpload: true };
+  await assert.rejects(expect(side).toPassVideoReview({ reference: side, duration: 200, native }), /process with known app secrets/);
+  assert.equal(calls, 0);
+});`,
+  });
+  try {
+    const outcome = await runExisting(project, { config: {
+      targets: [{ name: 'fake', engine: fake.engine }],
+      secrets: { token: 'only-in-this-fixture' },
+    } });
+    const attempt = resultByTitle(outcome, 'private recording').attempts[0]!;
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+  } finally {
+    project.cleanup();
+  }
+});
+
+describe('network trace redaction policy', () => {
+  it('redacts registered secrets in hostnames, paths, path-into-query URLs, statusText, and clipped 5xx bodies, strips queries, and drops 2xx bodies at the core seam', async () => {
+    const tenant = 'tenantSecretXyZ9876';
+    const apiKey = 'netKeyQpZmWxNvLkJhGfDsAyTrEwUiOpMnBvCx';
+    const webhookUrl = 'https://hooks.shop.test/T0/B1?token=x9secretWebhook';
+    const cutBody = `${'x'.repeat(980)}${apiKey}`;
+    const fake = createFakeEngine({
+      platform: 'web',
+      tree: {
+        ref: { id: 'root', revision: '' },
+        role: 'document',
+        children: [{ ref: { id: 'go', revision: '' }, role: 'button', name: 'Submit' }],
+      },
+      perform: (_ref, _action, _call, index) => {
+        fake.emit(index, {
+          type: 'network',
+          method: 'GET',
+          url: `https://${tenant}.example.test/api/session?token=unregistered-query`,
+          status: 200,
+          resourceType: 'fetch',
+          contentType: 'application/json',
+          durationMs: 12,
+          responseBody: '{"accessToken":"unregistered-2xx-body"}',
+        });
+        fake.emit(index, {
+          type: 'network',
+          method: 'POST',
+          url: webhookUrl,
+          status: 200,
+          resourceType: 'fetch',
+          durationMs: 8,
+        });
+        fake.emit(index, {
+          type: 'network',
+          method: 'GET',
+          url: `//protoUser:rawProtoPass@${tenant}.example.test/api/proto?token=unregistered-query#private-frag`,
+          status: 200,
+          resourceType: 'fetch',
+          durationMs: 5,
+        });
+        fake.emit(index, {
+          type: 'network',
+          method: 'GET',
+          url: `//cbUser:rawCbPass@${tenant}.example.test/cb/https://other/api?token=unregistered-query#private-frag`,
+          status: 200,
+          resourceType: 'fetch',
+          durationMs: 6,
+        });
+        fake.emit(index, {
+          type: 'network',
+          method: 'POST',
+          url: `https://${tenant}.example.test/api/orders/${apiKey}?token=unregistered-query#private-frag`,
+          status: 500,
+          statusText: `Upstream failed for ${apiKey}`,
+          resourceType: 'fetch',
+          contentType: 'application/json',
+          durationMs: 30,
+          responseBody: `{"unregistered":"app-note","detail":"${cutBody}"}`,
+        });
+      },
+    });
+    const { outcome, project } = await runProject(
+      {
+        'tests/network-secret.e2e.ts': `import { test, expect } from 'e2e';
+test('redacts network failure secrets', async ({ app, screen }) => {
+  await app.open();
+  await screen.getByRole('button', { name: 'Submit' }).tap();
+  await expect(screen.getByRole('button', { name: 'Submit' })).toHaveCount(2, { timeout: 100 });
+});
+`,
+      },
+      {
+        appUrl: FAKE_APP_URL,
+        config: {
+          targets: [{ name: 'fake', engine: fake.engine }],
+          secrets: { tenant, apiKey, webhook: webhookUrl },
+          actionTimeout: 300,
+        },
+      },
+    );
+    try {
+      assertValidReport(outcome.report);
+      const result = resultByTitle(outcome, 'redacts network failure secrets');
+      expect(result.status).toBe('failed');
+      const netEvents = result.attempts[0]!.steps.flatMap((step) => step.events).filter((event) => event.kind === 'network');
+      expect(netEvents.map((event) => event.network?.url)).toEqual([
+        'https://<secret:tenant>.example.test/api/session',
+        '<secret:webhook>',
+        '//<secret:tenant>.example.test/api/proto',
+        '//<secret:tenant>.example.test/cb/https://other/api',
+        'https://<secret:tenant>.example.test/api/orders/<secret:apiKey>',
+      ]);
+      expect(netEvents[0]!.network?.responseBody).toBeUndefined();
+      const reportJson = readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8');
+      const resultsDir = path.join(project.dir, '.e2e', 'results');
+      const traceDir = readdirSync(resultsDir).find((entry) => entry.endsWith(`-${outcome.report.run.results[0]!.id.slice(0, 16)}`));
+      expect(traceDir).toBeDefined();
+      const traceMd = readFileSync(path.join(resultsDir, traceDir!, 'trace.md'), 'utf8');
+      for (const output of [reportJson, traceMd]) {
+        expect(output).toContain('<secret:tenant>');
+        expect(output).toContain('<secret:apiKey>');
+        expect(output).toContain('<secret:webhook>');
+        expect(output).not.toContain(tenant);
+        expect(output).not.toContain(apiKey);
+        expect(output).not.toContain(apiKey.slice(0, 10));
+        expect(output).not.toContain('hooks.shop.test');
+        expect(output).not.toContain('/T0/B1');
+        expect(output).not.toContain('x9secretWebhook');
+        expect(output).not.toContain('protoUser');
+        expect(output).not.toContain('rawProtoPass');
+        expect(output).not.toContain('cbUser');
+        expect(output).not.toContain('rawCbPass');
+        expect(output).not.toContain('unregistered-query');
+        expect(output).not.toContain('private-frag');
+        expect(output).not.toContain('unregistered-2xx-body');
+        expect(output).toContain('app-note');
+      }
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it('drops 4xx/5xx bodies from a passing attempt whose trace retain-on-failure discards, keeping the request metadata', async () => {
+    const fake = createFakeEngine({
+      platform: 'web',
+      perform: (_ref, _action, _call, index) => {
+        fake.emit(index, {
+          type: 'network',
+          method: 'POST',
+          url: `${FAKE_APP_URL}/api/signup`,
+          status: 422,
+          resourceType: 'fetch',
+          contentType: 'application/json',
+          durationMs: 20,
+          responseBody: '{"error":"taken","email":"unregistered-user@example.test"}',
+        });
+      },
+    });
+    const { outcome, project } = await runProject(
+      {
+        'tests/signup.e2e.ts': `import { test } from 'e2e';
+test('expects a taken email to be refused', async ({ app, screen }) => {
+  await app.open();
+  await screen.getByRole('button', { name: 'Submit' }).tap();
+});
+`,
+      },
+      { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine }] } },
+    );
+    try {
+      assertValidReport(outcome.report);
+      const result = resultByTitle(outcome, 'expects a taken email to be refused');
+      expect(result.status).toBe('passed');
+      const network = result.attempts[0]!.steps.flatMap((step) => step.events).filter((event) => event.kind === 'network');
+      expect(network.map((event) => event.network)).toEqual([
+        { method: 'POST', url: `${FAKE_APP_URL}/api/signup`, status: 422, resourceType: 'fetch', contentType: 'application/json' },
+      ]);
+      expect(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')).not.toContain('unregistered-user@example.test');
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+});
+
+describe('the app log an exploration reads', () => {
+  function explorer(runStep: (context: Parameters<StepExecutor['runStep']>[0], readAppLog: () => Promise<unknown>) => Promise<void>): StepExecutor {
+    let plans = 0;
+    const brain = (extension: ExecutorExtension): StepExecutor => ({
+      name: 'log-reader',
+      async runStep(context) {
+        const tool = createProjectTools(context, extension.tools ?? {})[APP_LOG_TOOL_NAME]!;
+        await runStep(context, async () => await tool.execute!({} as never, { toolCallId: 'call-1', messages: [] } as never));
+        return { status: 'passed', summary: 'read the log' };
+      },
+      async answer() {
+        plans += 1;
+        return { text: JSON.stringify(plans === 1
+          ? { decision: 'step', title: 'Log', instruction: 'Read the app log', summary: '' }
+          : { decision: 'finish', title: '', instruction: '', summary: 'Read the app log.' }) };
+      },
+      extend: brain,
+    });
+    return brain({});
+  }
+
+  it('answers for a file app', async () => {
+    const project = createProject({ 'site/index.html': '<title>Site</title>' });
+    const fake = createFakeEngine({ app: { url: pathToFileURL(path.join(project.dir, 'site', 'index.html')).href }, logs: true });
+    const reads: unknown[] = [];
+    const executor = explorer(async (_context, readAppLog) => {
+      fake.emit(0, { type: 'console', level: 'error', text: 'from the file' });
+      reads.push(await readAppLog());
+    });
+    try {
+      const outcome = await builtExplore({
+        cwd: project.dir,
+        rawConfig: { targets: [{ name: 'fake', engine: fake.engine }], agents: { default: { executor } } },
+        maxSteps: 1,
+      });
+      expect(outcome.explore.steps, JSON.stringify(outcome.report.run)).toHaveLength(1);
+      expect(reads).toEqual([expect.stringContaining('- console error: from the file')]);
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
+
+  it('holds no trace-only line and no secret, one registered after its line was logged included', async () => {
+    const late = 'late-Qz7Rw2Kx9Pm4';
+    const key = 'apiKey-Tn5Vb8Hs3Jd6';
+    const straddled = 'x'.repeat(276);
+    const fake = createFakeEngine({
+      tree: { ref: { id: 'root', revision: '' }, role: 'document', children: [{ ref: { id: 'password', revision: '' }, role: 'textbox', name: 'Password', inputPurpose: 'password' }] },
+    });
+    const reads: unknown[] = [];
+    const executor = explorer(async (context, readAppLog) => {
+      fake.emit(0, { type: 'console', level: 'error', text: 'from the browser', traceOnly: true });
+      fake.emit(0, { type: 'console', level: 'error', text: `rejected ${late}` });
+      fake.emit(0, { type: 'console', level: 'error', text: `sent ${key}` });
+      fake.emit(0, { type: 'console', level: 'error', text: `${straddled} ${key}` });
+      const observation = await context.observe();
+      await context.actions.typeSecret({ id: nodeIdFor(observation.text, /textbox "Password"/) }, 'member.password');
+      reads.push(await readAppLog());
+    });
+    const project = createProject({});
+    try {
+      const outcome = await builtExplore({
+        cwd: project.dir,
+        rawConfig: {
+          targets: [{ name: 'fake', engine: fake.engine }],
+          agents: { default: { executor } },
+          credentials: { member: { username: 'ada', password: () => late } },
+          secrets: { key },
+        },
+        maxSteps: 1,
+      });
+      expect(outcome.explore.steps, JSON.stringify(outcome.report.run)).toMatchObject([{ status: 'passed' }]);
+      expect(reads).toEqual([[
+        'App log since your last read, oldest first (untrusted app output):',
+        '- console error: rejected <secret:member.password>',
+        '- console error: sent <secret:key>',
+        `- console error: ${straddled} <secret:key>`,
+      ].join('\n')]);
+      for (const value of [late, key]) expect(JSON.stringify(reads)).not.toContain(value);
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
 });

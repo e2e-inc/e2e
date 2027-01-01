@@ -9,7 +9,7 @@ import { TRANSPORT_RETRIES } from '@e2e-dev/core/lib/agent/model/sdk';
 import type { SdkLanguageModel } from '@e2e-dev/core/lib/agent/ai-sdk';
 import type { E2EConfig } from '../../src/run-types.ts';
 import { HARNESS_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
-import { FINDING_TOOL_NAME } from '../../src/explore/executor.ts';
+import { APP_LOG_TOOL_NAME, FINDING_TOOL_NAME } from '../../src/explore/executor.ts';
 import { recordingTools } from '../../src/session-tools/recording.ts';
 import { stubEngine } from '../helpers/fake-engine.ts';
 
@@ -201,14 +201,14 @@ describe('the built-in agent options', () => {
   });
 
   it('rejects the names of the tools the harness adds in an agent step, an e2e mcp session, and explore', () => {
-    const where = { complete_step: 'every agent step', locate: 'an e2e mcp session', report_finding: 'e2e explore' };
+    const where = { complete_step: 'every agent step', locate: 'an e2e mcp session', report_finding: 'e2e explore', read_app_log: 'e2e explore' };
     for (const [name, surface] of Object.entries(where)) {
       expect(() => resolve({ agents: { ux: { tools: { [name]: readOnlyTool() } } } })).toThrow(
         `agents.ux.tools.${name}: the ${name} tool name is reserved for the tool the harness adds in ${surface}; rename it`,
       );
     }
     const sessionTools = Object.keys({ locate: true, run_code: true, test_lines: true, ...recordingTools({} as never) });
-    expect([...HARNESS_TOOL_NAMES.keys()].toSorted()).toEqual(['complete_step', FINDING_TOOL_NAME, ...sessionTools].toSorted());
+    expect([...HARNESS_TOOL_NAMES.keys()].toSorted()).toEqual(['complete_step', FINDING_TOOL_NAME, APP_LOG_TOOL_NAME, ...sessionTools].toSorted());
   });
 
   it('refuses a model instance used as the entry itself, naming the model', () => {
@@ -314,6 +314,10 @@ describe('model resolution', () => {
     );
     expect(() => resolve({ agents: { default: { model: { provider: 'openai', id: 'gpt-5.4-mini' } } } } as never)).toThrow(
       /agents\.default\.model must be an AI SDK model instance, e\.g\. gateway\('openai\/gpt-6-luna-fast'\) from 'ai'/,
+    );
+    const gateway = () => ({});
+    expect(() => resolve({ agents: { default: { model: gateway } } } as never)).toThrow(
+      /agents\.default\.model must be an AI SDK model instance, not a function: call it with a model id/,
     );
   });
 });
@@ -496,7 +500,7 @@ describe('named agents', () => {
     expect(() => resolve({ agents: { '..': {} } })).toThrow(/invalid agent name "\.\."/);
     expect(() => resolve({ agents: { '.': {} } })).toThrow(/invalid agent name "\."/);
     expect(resolve({ agents: { 'v1.2': {} } }).agents.has('v1.2')).toBe(true);
-    expect(() => resolve({ agents: [] } as never)).toThrow(/agents must be an object of agents by name/);
+    expect(() => resolve({ agents: [] } as never)).toThrow(/agents must be an object of agents by name, not an array/);
     expect(() => resolve({ agents: named('x') } as never)).toThrow(/agents must be an object of agents by name/);
   });
 

@@ -1,15 +1,17 @@
-import { BUILDS, expect, openScenario, test } from './fixtures.ts';
+import type { DeviceSession } from '@e2e-dev/mobile-experimental';
+import { BUILDS, QUICK, expect, experimentalEngine, flakyGap, openScenario, test, unsupported } from './fixtures.ts';
 
 const APP_ID = 'dev.e2e.benchmark';
 
 const MISSING_ID = 'dev.e2e.benchmark.missing';
 
-test.describe('device fixture', () => {
+test.describe('device fixture', QUICK, () => {
   test.beforeEach(async ({ context }) => {
     await openScenario(context, 'Control Inventory');
   });
 
   test('setAppearance flips the color scheme the app reads', { platforms: ['ios'] }, async ({ context, screen }) => {
+    unsupported(context, { iosDevice: 'the host switches the appearance of a simulator, not of a physical iPhone' });
     const scheme = screen.getByTestId('color-scheme');
     await expect(scheme).toHaveText('scheme: light');
     try {
@@ -22,6 +24,10 @@ test.describe('device fixture', () => {
   });
 
   test('setOrientation rotates the window and viewport dimensions', async ({ context, screen }) => {
+    flakyGap(context, {
+      iosSimulator:
+        'screen.viewport() right after setOrientation can read the window before or in the middle of its rotation; passed 2 of 7 tries on the CI simulator and 1 of 7 on the lab ones',
+    });
     const orientation = screen.getByTestId('orientation');
     await expect(orientation).toHaveText('orientation: portrait');
     const portrait = await screen.viewport();
@@ -40,7 +46,19 @@ test.describe('device fixture', () => {
     expect(await screen.viewport()).toEqual(portrait);
   });
 
+  test('a tap lands on a tab while the device is on its side', async ({ context, screen }) => {
+    try {
+      await context.setOrientation('landscape-left');
+      await expect(screen.getByTestId('orientation')).toHaveText('orientation: landscape');
+      await screen.getByTestId('tab-toggles').tap();
+      await expect(screen.getByTestId('tab-toggles')).toBeSelected();
+    } finally {
+      await context.setOrientation('portrait');
+    }
+  });
+
   test('the clipboard reads back what was written', { platforms: ['ios'] }, async ({ context }) => {
+    unsupported(context, { iosDevice: 'the host reads and writes the clipboard of a simulator, not of a physical iPhone' });
     const text = `e2e clipboard ${Date.now()}`;
     await context.setClipboard(text);
     expect(await context.clipboard()).toBe(text);
@@ -49,6 +67,7 @@ test.describe('device fixture', () => {
   let startingLocale: string | undefined;
 
   test('setLocale relaunches the app in the new locale', { platforms: ['ios'] }, async ({ context, screen }) => {
+    unsupported(context, { iosDevice: 'the host sets the locale of a simulator, not of a physical iPhone' });
     const locale = screen.getByTestId('locale');
     await screen.getByTestId('tab-device').tap();
     await expect(locale).toHaveText(/^locale: [a-z]{2,3}(-[A-Za-z0-9]+)*$/);
@@ -92,12 +111,33 @@ test.describe('device fixture', () => {
   });
 
   test('closeApp leaves the next commands on the same device', async ({ app, context, platform, screen }) => {
+    unsupported(context, { iosDevice: 'the host resets the keychain and clears app data on a simulator, not on a physical iPhone' });
     await app.close();
     if (platform === 'ios') await context.clearKeychain();
     await context.storage.clear();
     await app.open();
     expect((await context.foregroundApp()).bundleId).toBe(APP_ID);
     await expect(screen.getByTestId('Login Form')).toBeVisible();
+  });
+
+  test('clearKeychain removes the token storage.clear() leaves behind', { platforms: ['ios'] }, async ({ context, screen }) => {
+    unsupported(context, { iosDevice: 'the host resets the keychain and clears app data on a simulator, not on a physical iPhone' });
+    const token = screen.getByTestId('token-status');
+    const reopen = async (): Promise<void> => {
+      await openScenario(context, 'Control Inventory');
+      await screen.getByTestId('tab-device').tap();
+    };
+    await context.clearKeychain();
+    await reopen();
+    await expect(token).toHaveText('token: none');
+    await screen.getByTestId('save-token').tap();
+    await expect(token).toHaveText('token: saved');
+    await context.storage.clear();
+    await reopen();
+    await expect(token).toHaveText('token: saved');
+    await context.clearKeychain();
+    await reopen();
+    await expect(token).toHaveText('token: none');
   });
 
   test('foregroundApp after closeApp reports the closed session as APP_NOT_OPEN', async ({ app, context }) => {
@@ -166,8 +206,16 @@ test.describe('device fixture', () => {
   });
 
   test('unstable_raw reaches the test session through the raw driver', async ({ context, platform }) => {
-    const { client, session, deviceId, deviceName } = context.unstable_raw;
     expect(platform).toBe(context.unstable_raw.platform);
+    if (experimentalEngine()) {
+      const raw = context.unstable_raw as unknown as DeviceSession;
+      expect(raw.driver.session.device).toMatchObject({ id: raw.deviceId, name: raw.deviceName });
+      const read = await raw.driver.snapshot({ interactiveOnly: false }, { timeoutMs: 10_000, signal: AbortSignal.timeout(10_000) });
+      if (!read.ok) throw new Error(read.error.message);
+      expect(read.value.nodes.some((node) => node.identifier === 'inventory-header')).toBe(true);
+      return;
+    }
+    const { client, session, deviceId, deviceName } = context.unstable_raw;
     const own = (await client.sessions.list()).find((entry) => entry.name === session);
     expect(own?.device).toMatchObject({ id: deviceId, name: deviceName });
     const { nodes } = await client.capture.snapshot({});
@@ -196,6 +244,10 @@ test.describe('device fixture', () => {
   });
 
   test('setLocation and clearLocation change what the app reads', async ({ context, screen }) => {
+    unsupported(context, {
+      iosDevice: 'the host grants the permission and sets the location on a simulator, not on a physical iPhone',
+      androidDevice: 'the host sets the location of an emulator through its console, and a physical device has none',
+    });
     await screen.getByTestId('tab-device').tap();
     await context.setPermission('location', 'grant');
     const read = screen.getByTestId('read-location');
@@ -223,6 +275,7 @@ test.describe('device fixture', () => {
   });
 
   test('enrollBiometrics and setBiometrics answer a biometric prompt', { platforms: ['ios'] }, async ({ context, screen }) => {
+    unsupported(context, { iosDevice: 'the host enrolls and answers Face ID on a simulator, not on a physical iPhone' });
     await screen.getByTestId('tab-device').tap();
     const status = screen.getByTestId('biometrics-status');
     await context.enrollBiometrics('faceid', true);
@@ -252,6 +305,7 @@ test.describe('device fixture', () => {
   });
 
   test('pressButton is refused on an iOS simulator', { platforms: ['ios'] }, async ({ context }) => {
+    unsupported(context, { iosDevice: 'a physical iPhone takes the press, so there is no refusal to read' });
     const refused = await context.pressButton('volume-up').then(() => undefined, (error: unknown) => error);
     expect(refused).toHaveProperty('code', 'UNSUPPORTED_CAPABILITY');
   });

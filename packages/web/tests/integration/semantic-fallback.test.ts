@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { SemanticNode } from '@e2e-dev/core/engine';
+import { flatten } from '../helpers/dom-page.ts';
 import { web } from '../../src/index.ts';
 import { decodePng } from '../helpers/png.ts';
-import { chromiumOf, testPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { chromiumOf, testPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 function interceptDocumentReads(handle: AnySurface, wait: () => Promise<void> | undefined): void {
   const { connection } = chromiumOf(handle).target(undefined).page;
@@ -14,19 +14,15 @@ function interceptDocumentReads(handle: AnySurface, wait: () => Promise<void> | 
   });
 }
 
-function nodes(node: SemanticNode): SemanticNode[] {
-  return [node, ...(node.children ?? []).flatMap(nodes)];
-}
-
-describe('masked fallback after a stalled semantic reader', () => {
-  it('reserves capture time and takes fresh masked pixels', async () => {
-    const engine = web();
+describe('pixel fallback after a stalled semantic reader', () => {
+  it('reserves capture time and takes fresh pixels', async () => {
+    const engine = web({ app: { url: 'http://127.0.0.1/' } });
     let worker: AnyWorker | undefined;
     let opened: OpenedHandle | undefined;
     let handle: AnySurface;
     const operation = call({ timeoutMs: 2_000, origin: 'agent' });
     try {
-      ({ worker } = await startWorker(engine, { app: appAt(undefined) }));
+      ({ worker } = await startWorker(engine));
       opened = await openHandle(worker);
       handle = opened.handle;
       await handle.navigate({ url: 'about:blank' }, operation);
@@ -46,9 +42,8 @@ describe('masked fallback after a stalled semantic reader', () => {
         expect(Date.now() - started).toBeLessThan(operation.timeoutMs);
         expect(fallback.treeUnavailable).toBe(true);
         expect(fallback.root).toEqual({ ref: { id: old.root.ref.id, revision: '' } });
-        expect(fallback.maskedRegionCount).toBeGreaterThanOrEqual(1);
         const image = decodePng(fallback.pixels!.data);
-        expect(image.pixelAt(40, 30)).toEqual([0, 0, 0, 255]);
+        expect(image.pixelAt(100, 45)).toEqual([255, 0, 0, 255]);
         expect(image.pixelAt(200, 100)).toEqual([0, 0, 255, 255]);
         await expect(handle.perform(password!.ref, { kind: 'tap' }, operation)).rejects.toMatchObject({ code: 'NODE_STALE' });
       } finally {
@@ -61,13 +56,13 @@ describe('masked fallback after a stalled semantic reader', () => {
   });
 
   it('keeps abandoned reader IDs distinct from new nodes, frames, and located refs', async () => {
-    const engine = web();
+    const engine = web({ app: { url: 'http://127.0.0.1/' } });
     let worker: AnyWorker | undefined;
     let opened: OpenedHandle | undefined;
     let handle: AnySurface;
     const operation = call({ timeoutMs: 5_000, origin: 'agent' });
     try {
-      ({ worker } = await startWorker(engine, { app: appAt(undefined) }));
+      ({ worker } = await startWorker(engine));
       opened = await openHandle(worker);
       handle = opened.handle;
       await handle.navigate({ url: 'about:blank' }, operation);
@@ -103,7 +98,7 @@ describe('masked fallback after a stalled semantic reader', () => {
       });
       await expect.poll(() => page.evaluate(() => frames[0]!.document.querySelector('button')?.textContent)).toBe('Button D');
       const fresh = await handle.observe({}, operation);
-      const observed = nodes(fresh.root);
+      const observed = flatten(fresh.root);
       const ids = observed.map((node) => node.ref.id);
       expect(new Set(ids).size).toBe(ids.length);
       expect(located).toBeDefined();

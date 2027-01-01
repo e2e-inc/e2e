@@ -1,18 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type {
-  EngineCall,
   LocatorExpression,
   SemanticNode,
   SemanticQuery,
   TextPattern,
 } from '@e2e-dev/core/engine';
-import type { WebEngine } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, call, openHandle, startWorker, testPage, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
-
-function operation(): EngineCall {
-  return call({ timeoutMs: 30_000 });
-}
+import { bootWorker, call, shutdownWorker, testPage, type AnySurface, type BootedWorker } from '../helpers/harness.ts';
 
 function exact(value: string): TextPattern {
   return { kind: 'string', value, exact: true };
@@ -48,38 +42,22 @@ function* walk(node: SemanticNode): Generator<SemanticNode> {
   for (const child of node.children ?? []) yield* walk(child);
 }
 
-interface Booted {
-  readonly engine: WebEngine;
-  readonly worker: AnyWorker;
-  readonly opened: OpenedHandle;
-}
-
-async function boot(app: FixtureApp): Promise<Booted> {
-  const { engine, worker } = await startWorker({}, { app: appAt(undefined, { site: new URL(app.url).hostname }) });
-  return { engine, worker, opened: await openHandle(worker) };
-}
-
-async function shutdown(booted: Booted | undefined): Promise<void> {
-  await booted?.opened.close();
-  await booted?.worker.dispose({ signal: AbortSignal.timeout(30_000) });
-}
-
 describe('locators inside closed shadow roots', () => {
   let app: FixtureApp;
-  let booted: Booted;
+  let booted: BootedWorker;
   let handle: AnySurface;
-  const op = operation();
+  const op = call({ timeoutMs: 30_000 });
   const locate = (expression: LocatorExpression) => handle.locate(expression, op);
 
   beforeAll(async () => {
     app = await startFixtureApp();
-    booted = await boot(app);
+    booted = await bootWorker(app.url);
     ({ opened: { handle } } = booted);
     await handle.navigate({ url: `${app.url}/closed-form` }, op);
   });
 
   afterAll(async () => {
-    await shutdown(booted);
+    await shutdownWorker(booted);
     await app.close();
   });
 
@@ -194,8 +172,9 @@ describe('locators inside closed shadow roots', () => {
     expect(toneLoosely.map((node) => node.testId)).toEqual(['tone']);
   });
 
-  it('reports focus on the node that holds it, inside a closed root and inside an open root below it', async () => {
+  it('reports focus on the node that holds it and on the host of its shadow tree, inside a closed root and inside an open root below it', async () => {
     const focusedOf = async (testId: string) => (await locate(byTestId(testId)))[0]?.states?.['focused'];
+    const hostFocusedOf = async (tag: string) => (await locate({ kind: 'custom', type: 'selector', value: tag }))[0]?.states?.['focused'];
 
     const [pin] = await locate(byTestId('pin'));
     await handle.perform(pin!.ref, { kind: 'tap' }, op);
@@ -206,6 +185,8 @@ describe('locators inside closed shadow roots', () => {
     await handle.perform(tone!.ref, { kind: 'tap' }, op);
     expect(await focusedOf('tone')).toBe(true);
     expect(await focusedOf('pin')).toBeUndefined();
+    expect(await hostFocusedOf('x-access')).toBe(true);
+    expect(await hostFocusedOf('x-side')).toBeUndefined();
     const focused = [...walk((await handle.observe({}, op)).root)].filter((node) => node.states?.['focused'] === true);
     expect(focused.map((node) => node.testId)).toEqual(['tone']);
   });
@@ -228,19 +209,19 @@ describe('locators inside closed shadow roots', () => {
 
 describe('match order across one closed root', () => {
   let app: FixtureApp;
-  let booted: Booted;
+  let booted: BootedWorker;
   let handle: AnySurface;
-  const op = operation();
+  const op = call({ timeoutMs: 30_000 });
 
   beforeAll(async () => {
     app = await startFixtureApp();
-    booted = await boot(app);
+    booted = await bootWorker(app.url);
     ({ opened: { handle } } = booted);
     await handle.navigate({ url: `${app.url}/closed-order` }, op);
   });
 
   afterAll(async () => {
-    await shutdown(booted);
+    await shutdownWorker(booted);
     await app.close();
   });
 
@@ -256,14 +237,14 @@ describe('match order across one closed root', () => {
 
 describe('mixed states inside a closed shadow root', () => {
   let app: FixtureApp;
-  let booted: Booted;
+  let booted: BootedWorker;
   let handle: AnySurface;
-  const op = operation();
+  const op = call({ timeoutMs: 30_000 });
   const withStates = (role: string, states: SemanticQuery['states']): LocatorExpression => query({ kind: 'role', value: exact(role), ...(states === undefined ? {} : { states }) });
 
   beforeAll(async () => {
     app = await startFixtureApp();
-    booted = await boot(app);
+    booted = await bootWorker(app.url);
     ({ opened: { handle } } = booted);
     await handle.navigate({ url: `${app.url}/closed-order` }, op);
     await (await testPage(handle)).evaluate(() => {
@@ -278,7 +259,7 @@ describe('mixed states inside a closed shadow root', () => {
   });
 
   afterAll(async () => {
-    await shutdown(booted);
+    await shutdownWorker(booted);
     await app.close();
   });
 

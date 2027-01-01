@@ -1,6 +1,6 @@
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { Connection, type Transport } from '../../src/chromium/cdp/connection.ts';
+import { Connection, type Transport } from '@e2e-dev/dom/cdp';
 import { CdpPage } from '../../src/chromium/page.ts';
 import { readDocument, type ReadSettings } from '../../src/chromium/read.ts';
 
@@ -35,13 +35,14 @@ const DEFAULT_REPLIES: Readonly<Record<string, object>> = {
 
 async function attachScriptedPage(
   reply: (command: Command, count: number, emit: (message: object) => void) => Reply | 'defer' | undefined,
+  options: { readonly remote?: boolean } = {},
 ) {
-  let receive: (raw: string) => void = () => undefined;
+  let receive: (message: unknown) => void = () => undefined;
   const counts = new Map<string, number>();
-  const emit = (message: object): void => receive(JSON.stringify(message));
+  const emit = (message: object): void => receive(message);
   const transport: Transport = {
-    send(raw) {
-      const command = JSON.parse(raw) as Command;
+    send(message) {
+      const command: Command = { id: message.id, method: message.method, ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }), params: (message.params ?? {}) as Record<string, unknown> };
       const count = (counts.get(command.method) ?? 0) + 1;
       counts.set(command.method, count);
       const custom = reply(command, count, emit);
@@ -60,7 +61,7 @@ async function attachScriptedPage(
     close() {},
   };
   const connection = new Connection(transport);
-  const page = await CdpPage.attach({ connection, targetId: 'T1', sessionId: 'S1' });
+  const page = await CdpPage.attach({ connection, targetId: 'T1', sessionId: 'S1', ...options });
   return { page, counts, connection };
 }
 
@@ -320,9 +321,13 @@ describe('readDocument CDP transfer', () => {
         });
         return { result: {} };
       }
-      if (command.method === 'Runtime.evaluate' && typeof command.params['expression'] === 'string' && command.params['expression'].startsWith('(function (')) {
-        readSource = command.params['expression'];
-        return { result: { result: { type: 'function', objectId: 'fn-read' } } };
+      if (command.method === 'Runtime.evaluate' && typeof command.params['expression'] === 'string') {
+        const expression = command.params['expression'];
+        if (expression.includes('function pageRead(')) {
+          readSource = expression;
+          return { result: { result: { type: 'function', objectId: 'fn-read' } } };
+        }
+        return { result: { result: { type: 'function', objectId: 'fn-semantics' } } };
       }
       if (command.method === 'Runtime.callFunctionOn' && command.params['objectId'] === 'fn-read') {
         readCall += 1;
@@ -382,7 +387,7 @@ describe('readDocument CDP transfer', () => {
         scrollX: 0,
         scrollY: 0,
       }) as (...args: unknown[]) => unknown;
-      const emptyAnswer = pageRead({ testIdAttribute: 'data-testid', secureFieldSelector: '', mode: request.mode }, [], false, true, [], false, [], []);
+      const emptyAnswer = pageRead(() => undefined, null, { testIdAttribute: 'data-testid', secureFieldSelector: '', mode: request.mode }, [], false, true, [], false, [], [], [], null, [], []);
       expect(typeof emptyAnswer).toBe('string');
       expect(JSON.parse(emptyAnswer as string)).toMatchObject({ nodes: [], ids: [], href: 'about:blank' });
 
@@ -400,4 +405,44 @@ describe('readDocument CDP transfer', () => {
       connection.close();
     }
   });
+});
+
+describe('CdpPage navigation the browser fails without a reason', () => {
+  const url = 'http://127.0.0.1:1/';
+  const failing = (command: Command) => command.method === 'Page.navigate' ? { result: { frameId: 'F1', loaderId: 'L2', errorText: 'Navigation failed' } } : undefined;
+
+  it('asks the host why only for a local browser and a request no route aborted', async () => {
+    const local = await attachScriptedPage(failing);
+    const remote = await attachScriptedPage(failing, { remote: true });
+    const options = { timeoutMs: 5_000, appUnreachable: true };
+    await expect(local.page.navigate(url, options)).rejects.toMatchObject({ code: 'APP_UNREACHABLE', message: 'ECONNREFUSED' });
+    await expect(remote.page.navigate(url, options)).rejects.toThrow(`Navigation failed at ${url}`);
+    await expect(local.page.navigate(url, { ...options, checkRouteAbort: () => url })).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('a route aborted') });
+    local.connection.close();
+    remote.connection.close();
+  });
+});
+
+it('names where the page went only when its own navigation replaced navigate(), even when both share a request id', async () => {
+  const origin = 'http://127.0.0.1';
+  const { page, connection } = await attachScriptedPage((command, _count, emit) => {
+    if (command.method !== 'Page.navigate') return undefined;
+    const event = (method: string, params: object) => emit({ sessionId: 'S1', method, params: { requestId: 'R1', type: 'Document', ...params } });
+    const sent = (path: string, extra: object = {}) => event('Network.requestWillBeSent', { frameId: 'F1', loaderId: 'L2', request: { url: `${origin}${path}`, method: 'GET', headers: {} }, ...extra });
+    const replaced = command.params['url'] === `${origin}/asked`;
+    sent(replaced ? '/asked' : '/empty');
+    if (replaced) sent('/own');
+    event('Network.loadingFailed', { errorText: 'net::ERR_ABORTED' });
+    if (replaced) sent('/landed?code=secret', { redirectResponse: { url: `${origin}/own`, status: 302 } });
+    return { result: { frameId: 'F1', loaderId: 'L2', errorText: 'net::ERR_ABORTED' } };
+  });
+  await expect(page.navigate(`${origin}/asked`, { timeoutMs: 5_000 })).rejects.toMatchObject({
+    code: 'ACTION_FAILED',
+    message: `navigation failed: net::ERR_ABORTED at ${origin}/asked: the page replaced it with its own navigation to ${origin}/landed`,
+  });
+  await expect(page.navigate(`${origin}/empty`, { timeoutMs: 5_000 })).rejects.toMatchObject({
+    code: 'ACTION_FAILED',
+    message: `navigation failed: net::ERR_ABORTED at ${origin}/empty`,
+  });
+  connection.close();
 });

@@ -60,6 +60,29 @@ describe('screen.back()', () => {
     expect(await context.screen.evaluate(() => document.readyState)).toBe('complete');
   });
 
+  it('fails reload() and back() when the page they load does not arrive', async () => {
+    await using context = await launchApp(`let dropping = false;
+    const server = require('node:http').createServer((request, response) => {
+      if (request.url === '/drop') dropping = true;
+      if (dropping && request.url !== '/drop') return request.socket.destroy();
+      response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+      response.end('<title>' + request.url + '</title><h1>' + request.url + '</h1>');
+    });
+    server.listen(0, '127.0.0.1', () => app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + server.address().port + '/a')));`);
+    await context.app.open();
+    await context.screen.evaluate(() => {
+      location.assign('/b');
+    });
+    await context.screen.waitForURL(/\/b$/);
+    await context.screen.evaluate(async () => {
+      await fetch('/drop');
+    });
+
+    await expect(context.screen.reload({ timeout: 10_000 })).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/navigation failed: .*\/b$/) });
+    expect(await context.screen.url()).toBe('chrome-error://chromewebdata/');
+    await expect(context.screen.back({ timeout: 10_000 })).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/navigation failed: .*\/a$/) });
+  });
+
   it('fails back() when there is no previous page, and reports that a back() that times out while a page loads may have happened', async () => {
     await using context = await launchApp(slowFirstPage(5000));
     await context.app.open();
@@ -154,6 +177,11 @@ describe('screen.back()', () => {
 
     expect((await frameUrls(context)).join()).toMatch(/\/inner$/);
     expect(await context.screen.title()).toBe('Outer');
+
+    await inFrame(context, '/inner', 'document.title = "Renamed"; history.pushState({ step: "two" }, ""); history.state.step');
+    await context.screen.back();
+
+    expect(await inFrame(context, '/inner', 'history.state')).toBeNull();
   });
 
   it('goes back to the document a cross-site frame showed before', async () => {
@@ -191,6 +219,28 @@ describe('screen.back()', () => {
     await context.screen.back();
 
     expect((await frameUrls(context)).join(' ')).toMatch(/\/middle http:\/\/127\.0\.0\.1:\d+\/deep$/);
+    expect(await context.screen.title()).toBe('Outer');
+  });
+
+  it('goes back through the entries that a same-site frame inside a cross-site frame made', async () => {
+    await using context = await launchApp(servers([
+      '<title>Outer</title><iframe src="http://localhost:{port}/middle"></iframe>',
+      '<title>Middle</title><iframe src="http://localhost:{port}/deep"></iframe>',
+      '<title>{path}</title><h1>{path}</h1>',
+    ]));
+    await context.app.open();
+    await frameLoaded(context, /\/deep$/, '/deep');
+
+    await inFrame(context, '/middle', 'document.querySelector("iframe").src += "2"');
+    await frameLoaded(context, /\/deep2$/, '/deep2');
+    await inFrame(context, '/deep2', 'location.hash = "two"');
+    await expect.poll(async () => (await frameUrls(context)).join(' ')).toMatch(/\/deep2#two$/);
+
+    await context.screen.back();
+    expect((await frameUrls(context)).join(' ')).toMatch(/\/middle http:\/\/localhost:\d+\/deep2$/);
+
+    await context.screen.back();
+    expect((await frameUrls(context)).join(' ')).toMatch(/\/middle http:\/\/localhost:\d+\/deep$/);
     expect(await context.screen.title()).toBe('Outer');
   });
 });

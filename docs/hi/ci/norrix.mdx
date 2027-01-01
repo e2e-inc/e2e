@@ -1,6 +1,6 @@
 ---
 title: Norrix
-description: Norrix से NativeScript ऐप बिल्ड करें, और उसका e2e सूट Norrix सिम्युलेटर या एम्युलेटर पर चलाएँ।
+description: "Norrix से NativeScript ऐप बिल्ड करें और उसका e2e एंड-टू-एंड टेस्ट सूट Norrix सिम्युलेटर या एम्युलेटर पर चलाएँ।"
 ---
 
 import { SetupPrompt } from '../../snippets/setup-prompt-card.jsx';
@@ -57,19 +57,19 @@ import { mobile } from '@e2e-dev/mobile';
 export default {
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
   targets: [
-    { name: 'ios', engine: mobile({ platform: 'ios' }), app: { bundleId: 'org.example.myapp' } },
-    { name: 'android', engine: mobile({ platform: 'android' }), app: { bundleId: 'org.example.myapp' } },
+    { name: 'ios', engine: mobile({ platform: 'ios', app: { bundleId: 'org.example.myapp' } }) },
+    { name: 'android', engine: mobile({ platform: 'android', app: { bundleId: 'org.example.myapp' } }) },
   ],
   workers: 1,
 } satisfies E2EConfig;
 ```
 
-- Norrix हर टारगेट का `app.appPath` उसके बिल्ड पर सेट करता है। Norrix का बूट
+- Norrix हर `mobile()` इंजन पर `app.appPath` को उसके बिल्ड पर सेट करता है। Norrix का बूट
   किया हुआ सिम्युलेटर या एम्युलेटर इस्तेमाल करना है, तो `mobile()` में `device`
   न दें।
 - जिन एलिमेंट को आपके टेस्ट चेक करते हैं, उन्हें `testID` दें, और उन्हें
   `getByTestId` से ढूँढें।
-  [फ़्रेमवर्क के हिसाब से टेस्ट id](/mobile#test-ids-by-framework) देखें।
+  [फ़्रेमवर्क के हिसाब से टेस्ट id](/reference/mobile#test-ids-by-framework) देखें।
 - Norrix हर ऑर्गनाइज़ेशन, प्रोजेक्ट और प्लेटफ़ॉर्म के लिए रन के बीच
   [रीप्ले कैश](/cache) रखता है। CI में डिफ़ॉल्ट रीड-ओनली होता है, फिर भी Norrix
   इसमें लिखता है। जिस कॉन्फ़िग में `cache: 'off'` या कस्टम `store` है, उसकी

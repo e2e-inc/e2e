@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ExecutorActions, ExecutorModelCall, StepExecutorContext } from 'e2e';
+import type { ExecutorActions, ExecutorVerb, ExecutorModelCall, StepExecutorContext } from 'e2e';
 import { afterEach, vi } from 'vitest';
 import { acp } from '../src/index.ts';
 import type { AcpOptions } from '../src/types.ts';
@@ -49,11 +49,12 @@ export function attemptOf() {
   return { attempt, end: () => controller.abort() };
 }
 
-export function context(options: { kind?: 'act' | 'assert'; attempt?: ReturnType<typeof attemptOf>; verbs?: (keyof ExecutorActions)[] } = {}) {
+export function context(options: { kind?: 'act' | 'assert'; attempt?: ReturnType<typeof attemptOf>; verbs?: ExecutorVerb[] } = {}) {
   const attempt = options.attempt ?? attemptOf();
   const stepController = new AbortController();
   const signal = stepController.signal;
   const tap = vi.fn<ExecutorActions['tap']>().mockResolvedValue(undefined);
+  const typeParam = vi.fn<ExecutorActions['typeParam']>().mockResolvedValue('filled');
   const type = vi.fn<ExecutorActions['type']>().mockResolvedValue(undefined);
   const hover = vi.fn<ExecutorActions['hover']>().mockResolvedValue(undefined);
   const navigate = vi.fn<ExecutorActions['navigate']>().mockResolvedValue(undefined);
@@ -68,7 +69,7 @@ export function context(options: { kind?: 'act' | 'assert'; attempt?: ReturnType
     providerOptions: undefined,
     ledger: '',
     agentContext: undefined,
-    actions: { tap, type, hover, navigate } as unknown as ExecutorActions,
+    actions: { tap, type, typeParam, hover, navigate } as unknown as ExecutorActions,
     observe: vi.fn<StepExecutorContext['observe']>().mockImplementation(async (request) => ({
       revision: '1',
       text: '#n1 textbox "Title"\n#n2 button "Add"',
@@ -76,7 +77,7 @@ export function context(options: { kind?: 'act' | 'assert'; attempt?: ReturnType
       viewport: { width: 800, height: 600 },
       path: '/todos',
       ...(request?.pixels === true
-        ? { pixels: { data: new Uint8Array([137, 80, 78, 71]), mediaType: 'image/png' as const, width: 800, height: 600, scale: 1, maskedRegionCount: 0 } }
+        ? { pixels: { data: new Uint8Array([137, 80, 78, 71]), mediaType: 'image/png' as const, width: 800, height: 600, scale: 1 } }
         : {}),
     })),
     attachTranscript: (text: string) => void transcripts.push(text),
@@ -91,7 +92,7 @@ export function context(options: { kind?: 'act' | 'assert'; attempt?: ReturnType
       runTool: <T>(_call: unknown, body: () => Promise<T>) => body(),
     },
   } as unknown as StepExecutorContext;
-  return { ctx, tap, type, hover, navigate, usage, transcripts, end: attempt.end, abortStep: (reason: unknown) => stepController.abort(reason) };
+  return { ctx, tap, type, typeParam, hover, navigate, usage, transcripts, end: attempt.end, abortStep: (reason: unknown) => stepController.abort(reason) };
 }
 
 export const pass = { call: 'complete_step', args: { status: 'passed', summary: 'added' } };

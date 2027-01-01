@@ -26,7 +26,7 @@ const SCOPES: readonly Scope[] = [
       '@e2e-dev/otel': ['run/ai-trace.ts'],
       '@ai-sdk/anthropic': ['oauth/opencode-console.ts'],
       '@ai-sdk/google': ['oauth/opencode-console.ts'],
-      '@ai-sdk/openai': ['oauth/chatgpt.ts', 'oauth/copilot.ts', 'oauth/opencode-console.ts'],
+      '@ai-sdk/openai': ['expect/video-review.ts', 'oauth/chatgpt.ts', 'oauth/copilot.ts', 'oauth/opencode-console.ts'],
       '@ai-sdk/openai-compatible': ['oauth/copilot.ts', 'oauth/opencode-console.ts'],
       '@ai-sdk/xai': ['oauth/grok.ts'],
     },
@@ -169,9 +169,14 @@ const STARTUP: readonly { readonly dir: string; readonly entry: string; readonly
   { dir: 'acp', entry: 'index.ts', lazy: ['@agentclientprotocol/sdk', '@modelcontextprotocol/server'] },
   { dir: 'limrun', entry: 'index.ts', lazy: ['@limrun/api'] },
   { dir: 'argent-cloud', entry: 'index.ts', lazy: ['agent-device'] },
-  { dir: 'web', entry: 'index.ts', lazy: ['playwright-core'] },
   { dir: 'core', entry: 'core/index.ts', lazy: ['@swc/anyfiles-image', 'ai', 'zod'] },
 ];
+
+it('loads native review and video preparation only when explicitly requested', () => {
+  const { modules } = startupGraph('e2e', 'index.ts');
+  expect(modules).not.toContain(path.join('e2e', 'expect', 'video-review.ts'));
+  expect(modules).not.toContain(path.join('e2e', 'expect', 'video-media.ts'));
+});
 
 it('imports the engine API without loading the step recorder', () => {
   const { modules } = startupGraph('core', 'engine/index.ts');

@@ -146,7 +146,7 @@ describe('observe() with the tree and pixels', () => {
     expect(JSON.stringify(seen!.tree)).not.toContain('selector');
   });
 
-  it('returns masked pixels when the engine can prove masking', () => {
+  it('returns the pixels the engine captured', () => {
     expect(seen?.pixelsWithheld).toBeUndefined();
     expect(seen?.pixels).toBeDefined();
     expect(seen!.pixels!.width).toBeGreaterThan(0);
@@ -256,8 +256,8 @@ describe('assert evidence under a custom executor', () => {
     version: '1',
     async runStep(context: StepExecutorContext) {
       seen.push(context.step.instruction);
+      const observation = await context.observe();
       if (context.step.instruction.includes('sign in')) {
-        const observation = await context.observe();
         await context.actions.typeSecret({ id: nodeIdFor(observation.text, /textbox "Password"/) }, 'admin.password');
         return { status: 'passed', summary: 'filled the password' };
       }

@@ -1,7 +1,7 @@
 ---
 title: Integrações
 sidebarTitle: Visão geral
-description: "Rode testes do e2e em navegadores e dispositivos hospedados, leia os e-mails do app com AgentMail e Resend, e rode gêmeos digitais locais de APIs de terceiros com o emulate."
+description: "Rode testes do e2e em navegadores e dispositivos hospedados, leia os e-mails do app com AgentMail, Resend e MailDev, e rode gêmeos digitais locais de APIs de terceiros com o emulate."
 ---
 
 Você pode usar o e2e com navegadores e dispositivos hospedados, serviços de
@@ -36,7 +36,7 @@ que o seu app envia ou rode gêmeos digitais locais de APIs de terceiros.
     `@e2e-dev/limrun`: simuladores iOS e emuladores Android hospedados, com instalação do app e limpeza dos dispositivos.
   </Card>
   <Card title="Argent Cloud" icon="/images/integrations/argent.svg" href="/integrations/argent">
-    `@e2e-dev/argent-cloud`: simuladores iOS hospedados para alvos mobile, com instalação do app e limpeza das máquinas.
+    `@e2e-dev/argent-cloud`: simuladores iOS e emuladores Android hospedados, com instalação do app e limpeza dos dispositivos.
   </Card>
   <Card title="TestMu AI" icon="/images/integrations/testmu.svg" href="/integrations/testmu">
     `@e2e-dev/testmu`: emuladores Android, simuladores iOS e dispositivos reais hospedados para alvos mobile, e Chrome e Edge para alvos web.
@@ -61,6 +61,9 @@ que o seu app envia ou rode gêmeos digitais locais de APIs de terceiros.
   <Card title="Resend" icon="/images/integrations/resend.svg" href="/integrations/resend">
     `resend`: os e-mails que o seu app envia pelo Resend, lidos nos seus testes.
   </Card>
+  <Card title="MailDev" icon="/images/integrations/maildev.svg" href="/integrations/maildev">
+    `maildev`: um servidor SMTP local que captura os e-mails do seu app, lidos nos seus testes.
+  </Card>
 </CardGroup>
 
 ## Gêmeos digitais
@@ -76,7 +79,7 @@ que o seu app envia ou rode gêmeos digitais locais de APIs de terceiros.
 Para um serviço de navegadores ou dispositivos sem integração, escreva um
 pequeno provedor no seu projeto: um
 [`BrowserProvider`](/reference/web#hosted-browsers) para a engine web ou um
-[`DeviceProvider`](/mobile#hosted-devices) para a engine mobile. Para qualquer
+[`DeviceProvider`](/reference/mobile#hosted-devices) para a engine mobile. Para qualquer
 outra dependência de que o seu app precisa, escreva você mesmo um
 [serviço](/services).
 

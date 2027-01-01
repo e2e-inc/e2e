@@ -39,7 +39,7 @@ type ToyHandle = Omit<EngineSessionHandle, 'dispose'>;
 const ROWS: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'row', exact: true } } };
 
 function bareEngine(extra: Partial<ToyEngine> = {}): ToyEngine {
-  return { name: 'toy', version: '1.0.0', platform: 'toy', start: idleStart, ...extra };
+  return { name: 'toy', version: '1.0.0', platform: 'toy', appIdentity: () => 'toy', start: idleStart, ...extra };
 }
 
 function observingHandle(extra: ToyHandle = {}): ToyHandle {
@@ -65,7 +65,7 @@ describe('defineEngine', () => {
   });
 
   it('opens handles that declare only dispose when the engine has no start hook, offering no verbs', async () => {
-    const session = await openEngineSession(defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' }));
+    const session = await openEngineSession(defineEngine({ name: 'empty', version: '1.0.0', platform: 'none', appIdentity: () => 'empty' }));
     await expect(session.observe(OP)).rejects.toThrow(/no engine capability for observation/);
     expect(session.verbs.size).toBe(0);
   });
@@ -92,6 +92,9 @@ describe('defineEngine', () => {
       readonly version = '2.0.0';
       readonly platform = 'toy';
       started = 0;
+      appIdentity(): string {
+        return this.name;
+      }
       async start(): Promise<EngineRuntime> {
         this.started += 1;
         return { launch: async () => body, dispose: async () => undefined };
@@ -143,7 +146,6 @@ describe('createHandleSession', () => {
     expect(first.revision).not.toBe(second.revision);
     assert(second.kind === 'semantic');
     expect(second.tree.children?.[0]?.ref.revision).toBe(second.revision);
-    expect(second.redaction).toEqual({ secureNodeCount: 0, maskedRegionCount: 0 });
   });
 
   it('routes every node action through perform and fails loud on undeclared members', async () => {
@@ -483,19 +485,18 @@ describe('createHandleSession pixels-only observation', () => {
 
   it('accepts a snapshot with no nodes and pixels: a vision-only body is observable', async () => {
     const pixels = TINY_PIXELS;
-    const session = await sessionOver({ observe: async () => snapshot([], { pixels, maskedRegionCount: 0 }) }, { name: 'vision', platform: 'fake' });
+    const session = await sessionOver({ observe: async () => snapshot([], { pixels }) }, { name: 'vision', platform: 'fake' });
     const observation = await session.observe(OP, { pixels: true });
     assert(observation.kind === 'semantic');
     expect(observation.tree.role).toBe('root');
     expect(observation.tree.children ?? []).toHaveLength(0);
     expect(observation.pixels).toEqual({ ...pixels, width: 1, height: 1 });
-    expect(observation.redaction).toEqual({ secureNodeCount: 0, maskedRegionCount: 0 });
   });
 
   it('reads the screenshot size off the PNG and resolves its scale, and fails on bytes that are not a PNG', async () => {
     let viewport = { width: 4, height: 2 };
     let pixels: ObservationPixels = { data: PNG_1X1, mediaType: 'image/png' };
-    const session = await sessionOver(observingHandle({ observe: async () => ({ root: { ref: { id: 'root', revision: '' } }, viewport, pixels, maskedRegionCount: 0 }) }));
+    const session = await sessionOver(observingHandle({ observe: async () => ({ root: { ref: { id: 'root', revision: '' } }, viewport, pixels }) }));
     const look = async () => {
       const observation = await session.observe(OP, { pixels: true });
       assert(observation.kind === 'semantic');
@@ -516,45 +517,31 @@ describe('createHandleSession pixels-only observation', () => {
     pixels = { data: new Uint8Array([1, 2, 3]), mediaType: 'image/png' };
     await expect(session.observe(OP, { pixels: true })).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('not a PNG') });
   });
-
-  it('keeps pixels only when the masked regions cover every secure node, and marks a screenshot it cannot keep as withheld', async () => {
-    const pixels = TINY_PIXELS;
-    const pin: SemanticNode = { ref: { id: 'pin', revision: '' }, role: 'textbox', name: 'PIN', states: { secure: true } };
-    const label: SemanticNode = { ref: { id: 'label', revision: '' }, role: 'text', text: 'Sign in' };
-    let raw = snapshot([pin, label]);
-    const session = await sessionOver(observingHandle({ observe: async () => raw }));
-    const look = async (next: EngineSnapshot) => {
-      raw = next;
-      const observation = await session.observe(OP, { pixels: true });
-      assert(observation.kind === 'semantic');
-      return { pixels: observation.pixels, withheld: observation.pixelsWithheld };
-    };
-    expect(await look(snapshot([pin, label], { pixels, maskedRegionCount: 1 }))).toEqual({ pixels: { ...pixels, width: 1, height: 1 }, withheld: undefined });
-    expect(await look(snapshot([pin, label], { pixels }))).toEqual({ pixels: undefined, withheld: 'MASKING_UNPROVEN' });
-    expect(await look(snapshot([pin, label], { pixels: { data: new Uint8Array([1, 2, 3]), mediaType: 'image/png' } }))).toEqual({ pixels: undefined, withheld: 'MASKING_UNPROVEN' });
-    expect(await look(snapshot([pin, label], { maskedRegionCount: 0 }))).toEqual({ pixels: undefined, withheld: 'MASKING_UNPROVEN' });
-    expect(await look(snapshot([pin, label]))).toEqual({ pixels: undefined, withheld: undefined });
-    expect(await look(snapshot([label], { maskedRegionCount: 0, truncated: true }))).toEqual({ pixels: undefined, withheld: 'MASKING_UNPROVEN' });
-    raw = snapshot([pin, label], { maskedRegionCount: 0 });
-    const unasked = await session.observe(OP);
-    assert(unasked.kind === 'semantic');
-    expect(unasked.pixelsWithheld).toBeUndefined();
-  });
 });
 
 describe('engine targets in config', () => {
   const ROOT = '/tmp/e2e-engine-config';
 
-  it('rejects an engine with a blank platform or a start that is not a function, naming the engine', () => {
+  it('rejects an engine with a blank platform, no app identity, or a start that is not a function, naming the engine', () => {
     const resolveEngine = (engine: unknown) => () =>
       resolveConfig({ targets: [{ name: 'x', engine }] } as never, { projectRoot: ROOT, env: {} as NodeJS.ProcessEnv });
     expect(resolveEngine(bareEngine({ name: 'x', platform: ' ' }))).toThrow(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: 'target "x" engine "x": platform must be a non-empty string' }),
     );
-    expect(resolveEngine({ name: 'x', version: '1', platform: 'toy', start: 'nope' })).toThrow('engine "x": start must be a function');
+    expect(resolveEngine({ name: 'x', version: '1', platform: 'toy', appIdentity: () => 'x', start: 'nope' })).toThrow('engine "x": start must be a function');
+    for (const appIdentity of [undefined, 'shop']) {
+      expect(resolveEngine({ name: 'x', version: '1', platform: 'toy', appIdentity })).toThrow(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('target "x" engine "x": appIdentity must be a function') }),
+      );
+    }
+    for (const identity of ['  ', undefined]) {
+      expect(resolveEngine({ name: 'x', version: '1', platform: 'toy', appIdentity: () => identity })).toThrow(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: 'target "x" engine "x": appIdentity() must return a non-empty string' }),
+      );
+    }
   });
 
-  it('resolves an engine target on any platform without an app url', () => {
+  it('resolves an engine target on any platform without an app', () => {
     const engine = defineEngine(bareEngine({ platform: 'ios' }));
     const config = resolveConfig(
       { targets: [{ name: 'ios-simulator', engine }] },
@@ -563,6 +550,6 @@ describe('engine targets in config', () => {
     const target = config.targets[0];
     expect(target?.engine?.name).toBe('toy');
     expect(target?.platform).toBe('ios');
-    expect(target?.app).toMatchObject({ base: undefined, site: undefined, identity: undefined });
+    expect(target).toMatchObject({ environment: 'test', needs: [] });
   });
 });

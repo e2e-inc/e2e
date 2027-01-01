@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression, NodeRef } from '@e2e-dev/core/engine';
-import { appAt, call, chromiumOf, driverOf, openHandle, startWorker, type AnyWorker, type Driver, type OpenedHandle } from '../helpers/harness.ts';
+import { call, chromiumOf, driverOf, openHandle, startWorker, type AnyWorker, type Driver, type OpenedHandle } from '../helpers/harness.ts';
 
 const PAGES: Readonly<Record<string, string>> = {
   '/analytics': '<!doctype html><title>Analytics</title><h1>Analytics</h1><button onclick="while (true) {}">Export everything</button>',
@@ -32,7 +32,7 @@ describe('a crashed tab', () => {
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    ({ worker } = await startWorker({}, { app: appAt(`${origin}/`) }));
+    ({ worker } = await startWorker({ app: { url: `${origin}/` } }));
   });
 
   afterAll(async () => {
@@ -55,15 +55,18 @@ describe('a crashed tab', () => {
   }
 
   async function crash(): Promise<void> {
-    const page = chromiumOf(opened.handle).target(undefined).page;
-    const crashed = new Promise<void>((resolve) => page.onCrash(resolve));
-    void page.session.send('Page.crash').catch(() => undefined);
+    const { session } = chromiumOf(opened.handle).target(undefined).page;
+    const crashed = new Promise<void>((resolve) => {
+      session.on('Inspector.targetCrashed', () => resolve());
+    });
+    void session.send('Page.crash').catch(() => undefined);
     await crashed;
   }
 
   it('fails calls at once until a navigation or a reload recovers it', async () => {
     await open('/analytics');
     const [button] = await opened.handle.locate(byRole('button', 'Export everything'), call());
+    await browser.route('**/report', (route) => route.abort());
     await crash();
     await expect(browser.shown.evaluate(() => 1)).rejects.toMatchObject(CRASHED);
     await expect(browser.shown.title()).rejects.toMatchObject(CRASHED);
@@ -71,6 +74,14 @@ describe('a crashed tab', () => {
     await expect(opened.handle.perform(button!.ref as NodeRef, { kind: 'tap' }, call())).rejects.toMatchObject(CRASHED);
     await expect(browser.shown.keyboard.press('Tab')).rejects.toMatchObject(CRASHED);
     await expect(browser.shown.mouse.move(1, 1)).rejects.toMatchObject(CRASHED);
+    await expect(browser.route('**/export', (route) => route.abort())).rejects.toMatchObject(CRASHED);
+    await expect(browser.unroute('**/report')).rejects.toMatchObject(CRASHED);
+    await expect(browser.unrouteAll()).rejects.toMatchObject(CRASHED);
+    await expect(browser.emulateMedia({ colorScheme: 'dark' })).rejects.toMatchObject(CRASHED);
+    await expect(browser.addInitScript('window.seen = true')).rejects.toMatchObject(CRASHED);
+    await expect(browser.clock.install()).rejects.toMatchObject(CRASHED);
+    await expect(browser.setNetwork('offline')).rejects.toMatchObject(CRASHED);
+    await expect(opened.handle.storage!.get(call())).rejects.toMatchObject(CRASHED);
 
     await browser.shown.navigate('/tickets');
     expect(await opened.handle.locate(byRole('heading', 'Tickets'), call())).toHaveLength(1);

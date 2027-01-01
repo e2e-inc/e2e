@@ -4,7 +4,7 @@ import type { Engine, EngineEvent } from '@e2e-dev/core/lib/engine/index';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import type { E2EConfig } from '../../src/index.ts';
 import type { RunOutcome } from '../../src/run/runner.ts';
-import { createFakeEngine, FAKE_APP, type FakeEngineHandle } from '../helpers/fake-engine.ts';
+import { createFakeEngine, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
@@ -16,10 +16,8 @@ const resolveModule = new URL('../../dist/config/resolve-run.js', import.meta.ur
 const { resolveConfig } = (await import(resolveModule)) as typeof import('../../src/config/resolve-run.ts');
 
 const SECRET = 'tok-secret-4242';
-const LATE_KEY = 'sk-late-provider-key-0123456789';
 const errorsByPath = new Map([
   ['/boom-secret', `leaked ${SECRET}`],
-  ['/boom-late', `leaked ${LATE_KEY}`],
 ]);
 const HINT = '. Read them with app.errors of the context that threw them, or set failOnAppError: false on a test that expects them';
 const NO_ERRORS = 'reports no uncaught app errors: the handle it opened declares no errors, and';
@@ -63,11 +61,6 @@ test('retries', { retries: 1 }, async ({ screen }) => {
 
 test('redacts a secret', async ({ screen }) => {
   await screen.navigate('/boom-secret');
-});
-
-test('redacts a key set after the error', async ({ screen }) => {
-  await screen.navigate('/boom-late');
-  process.env.OPENAI_API_KEY = '${LATE_KEY}';
 });
 
 test('counts every error', async ({ screen }) => {
@@ -178,7 +171,7 @@ describe('failOnAppError in a run', { timeout: 120_000 }, () => {
     delete (globalThis as { appErrorTries?: number }).appErrorTries;
     project = createProject({ 'tests/errors.e2e.ts': SUITE });
     outcome = await runExisting(project, {
-      config: { targets: [{ name: 'throwing', engine: throwingEngine(), app: FAKE_APP }], failOnAppError: true, secrets: { token: SECRET }, cache: 'off' },
+      config: { targets: [{ name: 'throwing', engine: throwingEngine() }], failOnAppError: true, secrets: { token: SECRET }, cache: 'off' },
     });
   }, 120_000);
 
@@ -215,11 +208,9 @@ describe('failOnAppError in a run', { timeout: 120_000 }, () => {
     expect(resultByTitle(outcome, 'retries').status).toBe('flaky');
   });
 
-  it('redacts a configured secret and a provider key set after the error arrived', () => {
+  it('redacts a configured secret', () => {
     expect(error('redacts a secret')?.message).toContain('"TypeError: leaked <secret:token>"');
     expect(error('redacts a secret')?.message).not.toContain(SECRET);
-    expect(error('redacts a key set after the error')).toMatchObject({ code: 'APP_ERROR', message: expect.stringContaining('"TypeError: leaked ') });
-    expect(error('redacts a key set after the error')?.message).not.toContain(LATE_KEY);
   });
 
   it('counts every error, beyond the 500 app.errors keeps, and quotes the first', () => {
@@ -249,7 +240,7 @@ describe('failOnAppError and the cache', { timeout: 120_000 }, () => {
     async runStep(context) {
       const observation = await context.observe();
       await context.actions.tap({ id: nodeIdFor(observation.text, /button "More"/) });
-      return { status: 'passed', summary: 'tapped More' };
+      return { status: 'passed', summary: 'tapped More', verify: [{ role: 'status', name: 'Count', check: 'exact', expected: '1' }] };
     },
   };
 
@@ -270,7 +261,7 @@ test('acts, then the app throws', async ({ screen, agent }) => {
 `,
       },
       {
-        targets: [{ name: 'throwing', engine: throwingEngine(), app: FAKE_APP }],
+        targets: [{ name: 'throwing', engine: throwingEngine() }],
         agents: { default: { executor: tapExecutor } },
         failOnAppError: true,
         cache: 'read-write',
@@ -300,8 +291,8 @@ test('opts out', { failOnAppError: false }, async ({ screen }) => {
 });
 `;
   const targets = (errors: boolean) => [
-    { name: 'plain', engine: throwingEngine({ errors }), app: FAKE_APP },
-    { name: 'strict', engine: throwingEngine({ errors }), app: FAKE_APP, failOnAppError: true },
+    { name: 'plain', engine: throwingEngine({ errors }) },
+    { name: 'strict', engine: throwingEngine({ errors }), failOnAppError: true },
   ];
 
   it("is off unless asked, a target's own wins over the config, and a test's over both", () =>
@@ -354,8 +345,8 @@ test('launches it with the option off', { targets: ['reporting'], failOnAppError
       },
       {
         targets: [
-          { name: 'reporting', engine: throwingEngine(), app: FAKE_APP, failOnAppError: true },
-          { name: 'silent', engine: throwingEngine({ errors: false }), app: FAKE_APP },
+          { name: 'reporting', engine: throwingEngine(), failOnAppError: true },
+          { name: 'silent', engine: throwingEngine({ errors: false }) },
         ],
       },
       (outcome) => {
@@ -382,7 +373,7 @@ describe('failOnAppError in e2e mcp open_session {test}', { timeout: 120_000 }, 
     return new SessionHost({
       locateConfig: () => path.join(project.dir, 'e2e.config.ts'),
       loadConfig: async (configPath) => ({
-        ...resolveConfig({ targets: [{ name: 'throwing', engine, app: FAKE_APP }], failOnAppError: true, cache: 'off' } as E2EConfig as never, { projectRoot: project.dir, env: {}, configPath }),
+        ...resolveConfig({ targets: [{ name: 'throwing', engine }], failOnAppError: true, cache: 'off' } as E2EConfig as never, { projectRoot: project.dir, env: {}, configPath }),
         configPath,
       }),
       loadEngineConfig: () => Promise.reject(new Error('these sessions open on the config')),

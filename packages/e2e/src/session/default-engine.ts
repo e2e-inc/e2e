@@ -5,8 +5,9 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveModuleURL } from 'exsolve';
 import type { Engine } from '@e2e-dev/core/lib/engine/index';
-import { isEngine } from '@e2e-dev/core/lib/engine/results';
+import { engineProblem, isEngine } from '@e2e-dev/core/lib/engine/results';
 import { ConfigurationError, errorMessage, isE2EError } from '@e2e-dev/core/lib/internal/errors';
+import { isRecord } from '@e2e-dev/core/lib/internal/objects';
 import { packageVersion } from '@e2e-dev/core/lib/internal/package-version';
 import { sessionHints, type SessionGateway } from '../session-tools/surface.ts';
 
@@ -40,10 +41,9 @@ export function userEnginesDir(): string {
 
 export async function loadEngine(ref: FactoryRef, lookup: EngineLookup): Promise<Engine> {
   const engine = await callFactory(ref, lookup, 'engine');
-  if (!isEngine(engine)) {
-    throw new ConfigurationError('INVALID_CONFIG', `${describe(ref)} did not return an engine; it must return an Engine with name, version, and platform`);
-  }
-  return engine;
+  if (isEngine(engine)) return engine;
+  const problem = isRecord(engine) ? engineProblem(engine) : 'it must return an Engine with name, version, platform, and appIdentity';
+  throw new ConfigurationError('INVALID_CONFIG', `${describe(ref)} did not return an engine; ${problem}`);
 }
 
 async function callFactory(ref: FactoryRef, lookup: EngineLookup, role: 'engine' | 'option'): Promise<unknown> {
@@ -73,10 +73,17 @@ async function callFactory(ref: FactoryRef, lookup: EngineLookup, role: 'engine'
       `${describe(ref)} (${entry}) is not a function, so there is nothing to call; ${others}. Name one with export, or declare the target in an e2e.config.ts`,
     );
   }
-  const options = ref.options === undefined ? undefined : await resolveEntries(ref.options, lookup);
+  const options = ref.options === undefined ? undefined : await resolveEntries(ref.options, lookup, APP_KEY);
   try {
     return await (factory as (options: unknown) => unknown)(options);
   } catch (cause) {
+    if (
+      role === 'engine' &&
+      (ref.options === undefined || !Object.hasOwn(ref.options, 'app')) &&
+      MISSING_APP_ERROR.test(errorMessage(cause))
+    ) {
+      throw new ConfigurationError('INVALID_ARGUMENT', `${hints.openName}: ${describe(ref)} needs the app under test. ${hints.missingAppHint}`, { cause });
+    }
     if (isE2EError(cause)) throw cause;
     throw new ConfigurationError('INVALID_CONFIG', `${describe(ref)} refused its options: ${errorMessage(cause)}`, { cause });
   }
@@ -92,9 +99,12 @@ async function resolveOptions(value: unknown, lookup: EngineLookup): Promise<unk
   return isFactoryRef(value) ? callFactory(value, lookup, 'option') : resolveEntries(value, lookup);
 }
 
-async function resolveEntries(value: object, lookup: EngineLookup): Promise<Record<string, unknown>> {
+const APP_KEY = 'app';
+const MISSING_APP_ERROR = /\bneeds\b[^.\n]*\bapp\b/i;
+
+async function resolveEntries(value: object, lookup: EngineLookup, dataKey?: string): Promise<Record<string, unknown>> {
   const entries: [string, unknown][] = [];
-  for (const [key, item] of Object.entries(value)) entries.push([key, await resolveOptions(item, lookup)]);
+  for (const [key, item] of Object.entries(value)) entries.push([key, key === dataKey ? item : await resolveOptions(item, lookup)]);
   return Object.fromEntries(entries);
 }
 

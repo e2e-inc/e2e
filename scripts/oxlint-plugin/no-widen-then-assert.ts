@@ -2,12 +2,7 @@
 // Copyright (c) 2026 Dillon Mulroy, MIT License (see LICENSE-anti-slop).
 
 import { defineRule, type ESTree } from '@oxlint/plugins';
-
-type TypeAssertion = ESTree.TSAsExpression | ESTree.TSTypeAssertion;
-
-function isTypeAssertion(node: ESTree.Node): node is TypeAssertion {
-  return node.type === 'TSAsExpression' || node.type === 'TSTypeAssertion';
-}
+import { isConstAssertion, isTypeAssertion, type TypeAssertion } from './no-chained-type-assertions.ts';
 
 function isWideType(type: ESTree.TSType | undefined): boolean {
   return type?.type === 'TSUnknownKeyword' || type?.type === 'TSAnyKeyword' || type?.type === 'TSObjectKeyword';
@@ -19,11 +14,6 @@ function unwrapWrappers(expression: ESTree.Expression): ESTree.Expression {
     current = current.expression;
   }
   return current;
-}
-
-function isConstAssertion(node: TypeAssertion): boolean {
-  const { typeAnnotation } = node;
-  return typeAnnotation.type === 'TSTypeReference' && typeAnnotation.typeName.type === 'Identifier' && typeAnnotation.typeName.name === 'const';
 }
 
 function widenedTo(declarator: ESTree.VariableDeclarator): ESTree.TSType | undefined {

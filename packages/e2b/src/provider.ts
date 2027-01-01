@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { createAgentDeviceClient } from 'agent-device';
 import type { DeviceLease, DeviceProvider, DeviceReleaseContext, DeviceRequest } from '@e2e-dev/mobile';
 import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
 import { sandboxClients, type E2BSandbox } from './client.ts';
@@ -55,6 +54,7 @@ async function installBuild(sandbox: E2BSandbox, request: DeviceRequest, appPath
   if (!appPath.toLowerCase().endsWith('.apk')) {
     throw new ConfigurationError('INVALID_CONFIG', `e2b() installs an .apk; app.appPath of target "${request.targetName}" is ${appPath}`);
   }
+  const { createAgentDeviceClient } = await import('agent-device');
   const client = createAgentDeviceClient({ session: `e2e-install-${sandbox.sandboxId}`, daemonBaseUrl: daemon.baseUrl, daemonAuthToken: daemon.authToken });
   try {
     const installed = await client.apps.install({ appPath, platform: 'android', serial: SERIAL, signal, ...(request.app === undefined ? {} : { app: request.app }) });
@@ -79,7 +79,7 @@ async function waitForProxy(baseUrl: string, signal: AbortSignal): Promise<void>
  * agent-device behind `agent-device proxy`, with a bearer token minted per
  * lease, so the runner needs no adb of its own. The sandbox refuses public
  * traffic: the lease's daemon is a loopback tunnel on the runner's machine
- * that adds E2B's traffic access token. A target's `app.appPath` (an `.apk`)
+ * that adds E2B's traffic access token. An engine's `app.appPath` (an `.apk`)
  * is installed through that daemon. Sandboxes are tagged
  * with the run, target, and slot, killed at release, and killed by E2B after
  * `timeoutMs` if the run died first.

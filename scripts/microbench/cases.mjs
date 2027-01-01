@@ -21,7 +21,7 @@ const SECRETS = [
 ];
 
 function spellings(value) {
-  return [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value), value.toUpperCase()];
+  return [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value)];
 }
 
 function screenText() {
@@ -33,8 +33,8 @@ function screenText() {
     }
   }
   const plants = SECRETS.flatMap(([, value]) => {
-    const [raw, json, url, upper] = spellings(value);
-    return [`textbox "Password" value=${raw}`, `text "${json}"`, `link "https://example.test/cb?token=${url}"`, `text ${upper}`];
+    const [raw, json, url] = spellings(value);
+    return [`textbox "Password" value=${raw}`, `text "${json}"`, `link "https://example.test/cb?token=${url}"`];
   });
   const step = Math.floor(lines.length / (plants.length + 1));
   plants.forEach((line, index) => lines.splice((index + 1) * step, 0, line));
@@ -95,18 +95,6 @@ export const CASES = [
     },
   },
   {
-    name: 'redact/fragments',
-    description: 'SecretLedger.redactFragments over the same text',
-    warmup: 3,
-    iterations: 6,
-    async load(root) {
-      const { SecretLedger } = await load(root, 'packages/core/dist/internal/redact.js');
-      const ledger = new SecretLedger(SECRETS);
-      const input = screenText();
-      return { run: () => ledger.redactFragments(input), check: checkRedacted };
-    },
-  },
-  {
     name: 'redact/stream',
     description: 'StreamRedactor over the same text in 256-character writes, with an already-redacted marker on every 20th line',
     warmup: 100,
@@ -132,23 +120,20 @@ export const CASES = [
     },
   },
   {
-    name: 'cache/shared-values',
-    description: 'Record a change between two forms with 1,000 different labels and the same value in every field',
-    warmup: 3,
-    iterations: 4,
+    name: 'cache/relocate-shared-values',
+    description: 'Relocate a recorded textbox among 1,000 fields with different labels and the same value',
+    warmup: 10,
+    iterations: 20,
     async load(root) {
-      const { describeDelta } = await load(root, 'packages/core/dist/cache/anchors.js');
-      const { MAX_TRACE_ANCHORS } = await load(root, 'packages/core/dist/cache/trace.js');
-      const fields = (prefix) => Array.from({ length: 1_000 }, (_, i) => {
+      const { relocateDescriptor } = await load(root, 'packages/core/dist/cache/relocate.js');
+      const fields = Array.from({ length: 1_000 }, (_, i) => {
         const id = String(i);
-        return [id, { ref: { id, revision: 'r' }, role: 'textbox', name: `${prefix} ${i}`, value: '0' }];
+        return [id, { ref: { id, revision: 'r' }, role: 'textbox', name: `Billing ${i}`, value: '0' }];
       });
-      const start = fields('Shipping');
-      const end = fields('Billing');
-      const expected = (rows) => rows.slice(0, MAX_TRACE_ANCHORS).map(([, { role, name, value }]) => ({ role, name, value }));
+      const target = { role: 'textbox', name: 'Billing 731' };
       return {
-        run: () => describeDelta(new Map(start), new Map(end), false),
-        check: (delta) => assert.deepEqual(delta, { appeared: expected(end), gone: expected(start) }),
+        run: () => relocateDescriptor(target, new Map(fields)),
+        check: (result) => assert.deepEqual(result, { kind: 'found', id: '731' }),
       };
     },
   },

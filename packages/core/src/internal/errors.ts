@@ -1,4 +1,4 @@
-import { stripVTControlCharacters } from 'node:util';
+import { inspect, stripVTControlCharacters } from 'node:util';
 import { ConfigurationError, E2E_ERROR_MARKER, E2EError, type E2EErrorOptions, type ErrorCategory, type ErrorDetails } from './error-classes.ts';
 import { realmSlot } from './realm-slot.ts';
 import { sourceLocation, type SourceLocation } from './source.ts';
@@ -14,7 +14,9 @@ export { ConfigurationError, E2EError, type E2EErrorOptions, type ErrorCategory,
 export function errorMessage(cause: unknown): string {
   try {
     const message: unknown = cause instanceof Error ? cause.message : cause;
-    return String(message);
+    const text = String(message);
+    if (typeof message !== 'object' || !text.includes('[object Object]')) return text;
+    return inspect(message, { depth: 8, compact: true, breakLength: Infinity, maxArrayLength: 50, maxStringLength: Infinity });
   } catch {
     return 'a value that cannot be shown as text';
   }
@@ -103,27 +105,46 @@ export function reportedCause(error: object): unknown {
 const MAX_CAUSE_DEPTH = 3;
 
 export function messageWithCauses(error: Error): string {
-  const parts = [error.message];
-  let current: unknown = reportedCause(error);
-  for (let depth = 0; current !== undefined && depth < MAX_CAUSE_DEPTH; depth += 1) {
-    const text = describeCause(current);
-    if (text !== '' && !parts.includes(text)) parts.push(text);
-    current = current instanceof Error ? reportedCause(current) : undefined;
-  }
-  return parts.join(': ');
+  return formatMessage(error, 0);
 }
 
-function describeCause(cause: unknown): string {
-  if (cause instanceof AggregateError) {
-    const members = [...new Set(cause.errors.map(describeCause).filter((text) => text !== ''))];
+function formatMessage(error: Error, depth: number): string {
+  const parts = [error.message];
+  const append = (text: string): void => {
+    if (text !== '' && !parts.some((part) => containsDetail(part, text))) parts.push(text);
+  };
+  if (error instanceof AggregateError && depth < MAX_CAUSE_DEPTH) {
+    const members = [...new Set(error.errors.map((member: unknown) => describeCause(member, depth + 1, true)))];
+    const unreported = members.filter((text: string) => text !== '' && !containsDetail(error.message, text));
+    if (unreported.length > 0) parts.push(unreported.join('; '));
+  }
+  let current: unknown = reportedCause(error);
+  for (let currentDepth = depth; current !== undefined && currentDepth < MAX_CAUSE_DEPTH; currentDepth += 1) {
+    append(describeCause(current, currentDepth + 1));
+    current = current instanceof Error ? reportedCause(current) : undefined;
+  }
+  return parts.filter((text) => text !== '').join(': ');
+}
+
+const DETAIL_SEPARATORS = [': ', '; '];
+
+function containsDetail(message: string, detail: string): boolean {
+  if (detail.length > message.length) return false;
+  const padded = `; ${message}; `;
+  return DETAIL_SEPARATORS.some((before) => DETAIL_SEPARATORS.some((after) => padded.includes(`${before}${detail}${after}`)));
+}
+
+function describeCause(cause: unknown, depth: number, withCauses = false): string {
+  if (cause instanceof AggregateError && depth < MAX_CAUSE_DEPTH) {
+    const members = [...new Set(cause.errors.map((member: unknown) => describeCause(member, depth + 1, true)).filter((text: string) => text !== ''))];
     if (members.length > 0) return members.join('; ');
   }
   if (cause instanceof Error) {
-    if (cause.message !== '') return cause.message;
+    if (cause.message !== '') return withCauses ? formatMessage(cause, depth) : cause.message;
     const code = (cause as { code?: unknown }).code;
     return typeof code === 'string' ? code : '';
   }
-  return String(cause);
+  return errorMessage(cause);
 }
 
 export type ErrorPhase =
@@ -265,13 +286,15 @@ export function combineExitCodes(codes: readonly number[]): 0 | 1 | 2 | 3 | 4 | 
   return 0;
 }
 
-export function translateEngineError(cause: unknown, suffix = ''): E2EError {
+export function translateEngineError(cause: unknown, suffix = '', waited = false): E2EError {
   if (isE2EError(cause)) return classifyError(cause);
   const engineError = asEngineError(cause);
   if (engineError !== undefined) {
     switch (engineError.code) {
-      case 'NODE_STALE':
-        return new TestError('LOCATOR_NOT_FOUND', `node became stale${suffix}`, { cause });
+      case 'NODE_STALE': {
+        const reason = waited && engineError.message !== '' ? ` (${engineError.message})` : '';
+        return new TestError('LOCATOR_NOT_FOUND', `node became stale${reason}${suffix}`, { cause });
+      }
       case 'FRAME_NOT_FOUND':
         return new TestError('LOCATOR_NOT_FOUND', `${engineError.message}${suffix}`, { cause });
       case 'FRAME_AMBIGUOUS':
@@ -320,7 +343,7 @@ export function classifyError(value: unknown): E2EError {
   if (value instanceof Error) {
     return new TestError('ERROR', messageWithCauses(value), { cause: value });
   }
-  return new TestError('ERROR', String(value));
+  return new TestError('ERROR', errorMessage(value));
 }
 
 export function classifyErrors(value: unknown): E2EError[] {
@@ -390,15 +413,6 @@ function mapDetailText(details: ErrorDetails, rewrite: (text: string) => string)
     if (count !== undefined && Number.isFinite(count)) mapped[key] = count;
   }
   return mapped;
-}
-
-export function redactSerializedError(error: SerializedError, redact: (text: string) => string): SerializedError {
-  return {
-    ...error,
-    message: redact(error.message),
-    ...(error.details === undefined ? {} : { details: mapDetailText(error.details, redact) }),
-    ...(error.stack === undefined ? {} : { stack: redact(error.stack) }),
-  };
 }
 
 function boundedDetails(details: ErrorDetails, redact: (text: string) => string): ErrorDetails | undefined {

@@ -25,14 +25,13 @@ on:
 # The repository's own runs are not usage: the CLI sends no telemetry from CI here.
 env:
   E2E_TELEMETRY_DISABLED: '1'
-  # Turborepo's remote cache on Vercel: the `TURBO_TEAM` variable here, and
-  # the `TURBO_TOKEN` secret only on the steps that run turbo, so installs and
-  # tests never see it. Only a push to main writes to the cache; every other
-  # run (pull requests, schedules, dispatches, and the nightly agent-device
-  # run, which builds against another driver) only reads.
-  # A fork's pull request gets no token and keeps the runner's local cache.
+  # Turborepo's remote cache on Vercel: the `TURBO_TEAM` variable here, and a
+  # short-lived token from .github/actions/turbo-cache. Every later step can
+  # read the token, so the action runs after the workspace install.
+  # Test results are cached with the builds: a test whose inputs (turbo.json)
+  # passed in an earlier run is not run again. The `changes` job says which
+  # runs leave the remote cache alone.
   TURBO_TEAM: ${{ vars.TURBO_TEAM }}
-  TURBO_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'local:rw,remote:rw' || 'local:rw,remote:r' }}
   TURBO_TELEMETRY_DISABLED: '1'
 
 permissions:
@@ -49,17 +48,21 @@ jobs:
   # Which jobs run. A job the plan leaves out is skipped, and the gate passes
   # over it. A compatibility run plans every job, whatever event called it.
   changes:
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      turbo-cache: ${{ steps.turbo.outputs.cache }}
       suites: ${{ steps.plan.outputs.suites }}
       packages: ${{ steps.plan.outputs.packages }}
       packages-browser: ${{ steps.plan.outputs.packages-browser }}
       testbed: ${{ steps.plan.outputs.testbed }}
+      testbed-browsers: ${{ steps.plan.outputs.testbed-browsers }}
       bun: ${{ steps.plan.outputs.bun }}
       install: ${{ steps.plan.outputs.install }}
       crates: ${{ steps.plan.outputs.crates }}
+      video: ${{ steps.plan.outputs.video }}
       native: ${{ steps.plan.outputs.native }}
+      native-linux: ${{ steps.plan.outputs.native-linux }}
       native-windows: ${{ steps.plan.outputs.native-windows }}
       electron: ${{ steps.plan.outputs.electron }}
     steps:
@@ -79,10 +82,31 @@ jobs:
           EVENT: ${{ inputs.agent-device-version != '' && 'compatibility' || github.event_name }}
           BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: node scripts/ci-plan/spec.ts --event "$EVENT" --base-sha "$BASE_SHA"
+      # Two runs neither read nor write the remote cache: a compatibility run,
+      # which also covers what no cache key names (the runner image, the exact
+      # Node.js release), and a push to main with no changeset pending, which
+      # release.yml waits for before it publishes that commit.
+      - name: Choose the Turborepo cache
+        id: turbo
+        env:
+          AGENT_DEVICE_VERSION: ${{ inputs.agent-device-version }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          cache=local:rw
+          if [ -z "$AGENT_DEVICE_VERSION" ] && { [ "$EVENT" != push ] || find .changeset -name '*.md' ! -name README.md | grep -q .; }; then
+            cache=local:rw,remote:rw
+          fi
+          echo "cache=$cache" >> "$GITHUB_OUTPUT"
 
   check:
+    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TURBO_CACHE: ${{ needs.changes.outputs.turbo-cache || 'local:rw' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,6 +120,7 @@ jobs:
       - uses: ./.github/actions/workspace-install
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
+      - uses: ./.github/actions/turbo-cache
       # One arm or the other, never both: a compatibility dispatch runs the whole
       # gate in one step, and a push or pull request runs the same checks as
       # separate steps, so CI names the one that failed.
@@ -105,16 +130,12 @@ jobs:
       - name: Typecheck packages
         if: ${{ inputs.agent-device-version == '' }}
         run: pnpm typecheck
-        env:
-          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       - name: Detect public API changes
         id: public-api
         if: ${{ github.event_name == 'pull_request' && inputs.agent-device-version == '' }}
         # Non-blocking for `spec gate`, fail-closed for low-risk self-merge.
         continue-on-error: true
         run: node scripts/public-api/detect.ts --base HEAD^1 --out "$RUNNER_TEMP/public-api.json"
-        env:
-          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       - name: Upload public API result
         if: ${{ github.event_name == 'pull_request' && inputs.agent-device-version == '' && steps.public-api.outcome == 'success' }}
         # Non-blocking for `spec gate`; without the artifact, self-merge stays off
@@ -179,6 +200,11 @@ jobs:
     if: ${{ needs.changes.outputs.testbed == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TURBO_CACHE: ${{ needs.changes.outputs.turbo-cache || 'local:rw' }}
     strategy:
       fail-fast: false
       matrix:
@@ -186,8 +212,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The base branch and the merge base, for --changed-since.
-          fetch-depth: 0
+          # Only part 1 on a pull request computes --changed-since against the merge base.
+          # Quote '0' so GitHub Actions does not treat numeric 0 as falsy in &&/||.
+          fetch-depth: ${{ github.event_name == 'pull_request' && inputs.agent-device-version == '' && matrix.part == 1 && '0' || '1' }}
       - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
       - uses: ./.github/actions/node
         with:
@@ -196,10 +223,12 @@ jobs:
       - uses: ./.github/actions/workspace-install
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
+      - uses: ./.github/actions/turbo-cache
+      # The run below that calls the package directly needs its dependencies
+      # built; Turborepo builds them for the others.
       - name: Build
-        run: pnpm run build
-        env:
-          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+        if: ${{ github.event_name == 'pull_request' && inputs.agent-device-version == '' && matrix.part == 1 }}
+        run: pnpm exec turbo run build --filter=@e2e-dev/testbed^...
       - name: Install browsers
         uses: ./.github/actions/chromium
       # Jev leaves out the tests the change can't affect. Without the key (a
@@ -214,20 +243,58 @@ jobs:
       # pull request runs all of them, not only the ones Jev picks.
       - name: Testbed, Playwright tests
         if: ${{ github.event_name == 'pull_request' && inputs.agent-device-version == '' && matrix.part == 2 }}
-        run: pnpm --filter @e2e-dev/testbed exec e2e run --tag playwright
+        run: pnpm exec turbo run --log-order=stream --log-prefix=none test --filter=@e2e-dev/testbed -- --tag playwright
       - name: Testbed, shard ${{ matrix.part }} of 3
         if: ${{ github.event_name != 'pull_request' || inputs.agent-device-version != '' }}
-        run: pnpm --filter @e2e-dev/testbed test --shard ${{ matrix.part }}/3
-      # `scroll_to` by text under a scripted executor; the default suite's
-      # arguments would not reach it, so it is a step of its own.
+        run: pnpm exec turbo run --log-order=stream --log-prefix=none test --filter=@e2e-dev/testbed -- --shard ${{ matrix.part }}/3
+      # `scroll_to` by text under a scripted executor, so its own config and a
+      # step of its own.
       - name: Testbed, scroll_to
         if: ${{ matrix.part == 1 }}
-        run: pnpm --filter @e2e-dev/testbed test:scroll
+        run: pnpm exec turbo run --log-order=stream --log-prefix=none test --filter=@e2e-dev/testbed -- --config e2e.scroll.config.ts
       # The playground under `web({ touchscreen: true })`, which holds for every
       # test of a target, so its own config and a step of its own.
       - name: Testbed, touchscreen
         if: ${{ matrix.part == 2 }}
-        run: pnpm --filter @e2e-dev/testbed test:touch
+        run: pnpm exec turbo run --log-order=stream --log-prefix=none test --filter=@e2e-dev/testbed -- --config e2e.touch.config.ts
+
+  # The built CLI on the playground app across the pinned e2e-browser engines
+  # (Firefox and WebKit). Runs in parallel with the Chromium testbed and test
+  # legs on pull requests, pushes to main, and compatibility runs; trimmed from
+  # the merge queue like the other platform-specific legs.
+  testbed-browsers:
+    name: testbed (${{ matrix.browser }}, ${{ matrix.shard }}/3)
+    needs: changes
+    if: ${{ needs.changes.outputs.testbed-browsers == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TURBO_CACHE: ${{ needs.changes.outputs.turbo-cache || 'local:rw' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [firefox, webkit]
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
+      - uses: ./.github/actions/node
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: ./.github/actions/workspace-install
+        with:
+          agent-device-version: ${{ inputs.agent-device-version }}
+      - uses: ./.github/actions/turbo-cache
+      - name: Install ${{ matrix.browser }}
+        uses: ./.github/actions/e2e-browser
+        with:
+          browsers: ${{ matrix.browser }}
+      - name: Testbed (${{ matrix.browser }}), shard ${{ matrix.shard }} of 3
+        run: pnpm exec turbo run --log-order=stream --log-prefix=none test --filter=@e2e-dev/testbed -- --config e2e.${{ matrix.browser }}.config.ts --shard ${{ matrix.shard }}/3
 
   test:
     needs: changes
@@ -236,6 +303,11 @@ jobs:
     # A leg takes about two minutes, and a browser install that misses its
     # cache up to 14 more (.github/actions/chromium).
     timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TURBO_CACHE: ${{ needs.changes.outputs.turbo-cache || 'local:rw' }}
     strategy:
       fail-fast: false
       matrix:
@@ -253,13 +325,14 @@ jobs:
       - uses: ./.github/actions/node
         with:
           node-version: ${{ matrix.node }}
-          # A major alone resolves to the runner's cached release, which can
-          # sit below the patch floor in engines.node (22.22.3).
-          check-latest: true
+          # Node 22 can sit below the patch floor in engines.node (22.22.3) in
+          # the runner's tool cache; Node 24 and 26 are already above >=24.8.0.
+          check-latest: ${{ matrix.node == 22 }}
           cache: pnpm
       - uses: ./.github/actions/workspace-install
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
+      - uses: ./.github/actions/turbo-cache
       # The desktop and mobile engines' tests drive scripted drivers, e2e's
       # unit tests open no browser, and the packages' tests fake every browser
       # they lease, but for the CLI tests of acp and decision, which run the
@@ -269,20 +342,25 @@ jobs:
         uses: ./.github/actions/chromium
         with:
           only-shell: ${{ matrix.suite == 'packages' }}
-      - name: Build
-        run: pnpm run build
-        env:
-          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-      # Each leg runs one or two of the root `test:*` scripts, so the legs
-      # and `pnpm test` name the same packages. `runner n/4` is a shard of
-      # e2e's suite: its integration tests are six of the seven minutes, three files at a time
-      # (vitest.config.ts), so more machines is what shortens them. `runner
-      # unit` is e2e's unit tests alone, for a pull request that reaches
-      # nothing its integration tests read; the shards run them too, so a plan
-      # never names both. `packages` is every package no other leg names, so
-      # a new package is tested without a change here. A pull request that
-      # reaches only some of them tests those alone. The script tests run in
-      # `check`.
+      # The pinned `e2e-browser` Firefox and WebKit, for the web engine's own
+      # tests. The built CLI installs them, and the leg below reuses that build.
+      - name: Install Firefox and WebKit
+        if: ${{ startsWith(matrix.suite, 'web ') }}
+        uses: ./.github/actions/e2e-browser
+        with:
+          browsers: firefox webkit
+      # Each leg runs the packages of one or two of the root `test:*` scripts
+      # through Turborepo, which builds what they need and reuses a result that
+      # passed before: a package added to a script there is added here too.
+      # `runner n/4` is a shard of e2e's suite, and `web n/2` is a shard of
+      # @e2e-dev/web's suite. `dom-conformance` runs in its own leg so
+      # Electron-only PRs skip @e2e-dev/web and web PRs do not serialize it
+      # behind @e2e-dev/web. `runner unit` is e2e's unit tests alone, for a
+      # pull request that reaches nothing its integration tests read; the
+      # shards run them too, so a plan never names both. `packages` is every
+      # package no other leg names, so a new package is tested without a change
+      # here. A pull request that reaches only some of them tests those alone.
+      # The script tests run in `check`.
       # In the merge queue a failed leg runs once more before it fails: a
       # flaky test there removes the entry from the queue and restarts every
       # entry behind it. A pull request gets no second run, so flakes still
@@ -292,41 +370,57 @@ jobs:
           EVENT: ${{ github.event_name }}
           SUITE: ${{ matrix.suite }}
           PACKAGES: ${{ needs.changes.outputs.packages }}
+          # Fails the web shards without Firefox or WebKit rather than skipping their tests.
+          E2E_REQUIRE_E2E_BROWSERS: ${{ startsWith(matrix.suite, 'web ') && '1' || '' }}
         run: |
-          # `&&` between commands: `set -e` does not apply in a function
-          # called as an `if` condition.
-          run_suite() {
-            case "$SUITE" in
-              'runner unit')
-                pnpm --filter e2e run test:unit ;;
-              'runner '*)
-                pnpm run test:runner --shard="${SUITE#runner }" ;;
-              web)
-                # The electron intake opens a window, which needs a display.
-                pnpm run test:web && xvfb-run --auto-servernum pnpm run test:dom ;;
-              'desktop and mobile')
-                pnpm run test:desktop && pnpm run test:mobile ;;
-              packages)
-                if [ "$PACKAGES" = all ]; then
-                  pnpm run test:packages
-                else
-                  read -ra names <<< "$PACKAGES"
-                  # No filter would run the root package's own `test`.
-                  [ ${#names[@]} -gt 0 ] || return 1
-                  filters=()
-                  for name in "${names[@]}"; do filters+=(--filter "$name"); done
-                  pnpm --workspace-concurrency=4 "${filters[@]}" run test
-                fi ;;
-              *)
-                echo "::error::no tests are named for the suite '$SUITE'"
-                exit 1 ;;
-            esac
-          }
-          if ! run_suite; then
+          turbo=(pnpm exec turbo run --log-order=stream --log-prefix=none)
+          case "$SUITE" in
+            'runner unit')
+              args=(test --filter=e2e -- tests/unit) ;;
+            'runner '*)
+              args=(test --filter=e2e -- --shard="${SUITE#runner }") ;;
+            'web '*)
+              turbo=(xvfb-run --auto-servernum "${turbo[@]}")
+              args=(test --filter=@e2e-dev/web -- --shard="${SUITE#web }") ;;
+            dom-conformance)
+              # The electron intake opens a window, which needs a display.
+              turbo=(xvfb-run --auto-servernum "${turbo[@]}")
+              args=(test --filter=@e2e-dev/dom-conformance) ;;
+            'desktop and mobile')
+              args=(test --filter=@e2e-dev/desktop --filter=@e2e-dev/mobile --concurrency=1) ;;
+            packages)
+              # Four packages at once: Turborepo's default on GitHub Actions
+              # prints each package's log whole, in a group of its own.
+              turbo=(pnpm exec turbo run)
+              args=(test --concurrency=4)
+              if [ "$PACKAGES" = all ]; then
+                args+=(--filter='./packages/*' --filter='!e2e' --filter='!@e2e-dev/web' --filter='!@e2e-dev/desktop' --filter='!@e2e-dev/mobile')
+              else
+                read -ra names <<< "$PACKAGES"
+                # No filter would run every workspace package's `test`.
+                [ ${#names[@]} -gt 0 ] || exit 1
+                for name in "${names[@]}"; do args+=(--filter="$name"); done
+              fi ;;
+            *)
+              echo "::error::no tests are named for the suite '$SUITE'"
+              exit 1 ;;
+          esac
+          if ! "${turbo[@]}" "${args[@]}"; then
             [ "$EVENT" = merge_group ] || exit 1
             echo "::warning::$SUITE failed on the first try in the merge queue; retrying once"
-            run_suite
+            "${turbo[@]}" "${args[@]}"
           fi
+
+      # Run this file explicitly on one leg. Its Vitest shard can change when other tests move.
+      - name: Test video encoding
+        if: ${{ matrix.node == 26 && needs.changes.outputs.video == 'true' && startsWith(matrix.suite, 'runner 1/') }}
+        env:
+          E2E_FFMPEG_PATH: /usr/bin/ffmpeg
+          E2E_REQUIRE_VIDEO_TOOLS: '1'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg
+          pnpm --filter e2e exec vitest run tests/unit/video-encoding.test.ts --reporter=verbose
 
   # The built CLI on Bun's newest release with no Node.js on its PATH
   # (packages/e2e/tests/integration/bun-runtime.test.ts). Vitest itself runs
@@ -363,6 +457,11 @@ jobs:
     if: ${{ needs.changes.outputs.install == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TURBO_CACHE: ${{ needs.changes.outputs.turbo-cache || 'local:rw' }}
     strategy:
       fail-fast: false
       matrix:
@@ -377,10 +476,9 @@ jobs:
       - uses: ./.github/actions/workspace-install
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
+      - uses: ./.github/actions/turbo-cache
       - name: Build
         run: pnpm run build
-        env:
-          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       - name: Fresh install with pnpm ${{ matrix.pnpm }}
         env:
           AGENT_DEVICE_VERSION: ${{ inputs.agent-device-version }}
@@ -406,17 +504,30 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      # The Android helper runs as `shell` on the device, so the binaries in git must be what their sources build to, byte
+      # for byte. That takes the JDK release they were built with.
+      - uses: ./.github/actions/node
+        with:
+          node-version: 26
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Check the prebuilt Android helper
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.1.0' > /dev/null
+          node crates/e2e-mobile-core/android-server/build.ts --check
 
-  # The desktop engine's native driver building for both Mac architectures
-  # through the script the release runs, the arm64 addon loading in Node and
-  # the x64 one in an x86_64 Node under Rosetta. rustup comes from a pinned,
-  # checksum-verified rustup-init when the image has none; the toolchain is
-  # pinned in the root rust-toolchain.toml.
+  # The native drivers of the desktop and experimental mobile engines building
+  # for both Mac architectures through the script the release runs, the arm64
+  # addons loading in Node and the x64 ones in an x86_64 Node under Rosetta.
+  # rustup comes from a pinned, checksum-verified rustup-init when the image has
+  # none; the toolchain is pinned in the root rust-toolchain.toml.
   native:
     needs: changes
     if: ${{ needs.changes.outputs.native == 'true' }}
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
@@ -430,40 +541,97 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       # The notices of the crates the addon links, committed in each platform package, must match Cargo.lock.
       - run: node scripts/native/native-licenses.ts desktop --check
-      # `--types` needs the workspace: it writes the driver's TypeScript types from the crate, and the engine is
+      - run: node scripts/native/native-licenses.ts mobile-experimental --check
+      # `--types` needs the workspace: it writes a driver's TypeScript types from the crate, and the engine is
       # typechecked against the copy in git.
       - uses: ./.github/actions/workspace-install
       - run: node scripts/native/build-native.ts desktop --target aarch64-apple-darwin --types
+      - run: node scripts/native/build-native.ts mobile-experimental --target aarch64-apple-darwin --types
       - name: Check the committed driver types match the crate
-        run: git diff --exit-code -- packages/desktop/src/native.ts
+        run: git diff --exit-code -- packages/desktop/src/native.ts packages/mobile-experimental/src/native.ts
       - run: node scripts/native/build-native.ts desktop --target x86_64-apple-darwin
+      - run: node scripts/native/build-native.ts mobile-experimental --target x86_64-apple-darwin
       - name: Check each build's architecture
-        working-directory: packages/desktop
         run: |
-          test "$(lipo -archs desktop.darwin-arm64.node)" = arm64
-          test "$(lipo -archs desktop.darwin-x64.node)" = x86_64
-      - name: Load the arm64 addon
+          test "$(lipo -archs packages/desktop/desktop.darwin-arm64.node)" = arm64
+          test "$(lipo -archs packages/desktop/desktop.darwin-x64.node)" = x86_64
+          test "$(lipo -archs packages/mobile-experimental/mobile-experimental.darwin-arm64.node)" = arm64
+          test "$(lipo -archs packages/mobile-experimental/mobile-experimental.darwin-x64.node)" = x86_64
+      - name: Load the arm64 desktop addon
         working-directory: packages/desktop
         run: node -e "const status = require('./desktop.darwin-arm64.node').status(); if (typeof status.accessibility !== 'boolean') process.exit(1)"
       - uses: ./.github/actions/load-x64-addon
         with:
           addon: packages/desktop/desktop.darwin-x64.node
+          check: typeof addon.status().accessibility === 'boolean'
+      - name: Load the arm64 mobile addon
+        working-directory: packages/mobile-experimental
+        run: node -e "if (require('./mobile-experimental.darwin-arm64.node').cancel(null, 'none') !== false) process.exit(1)"
+      - uses: ./.github/actions/load-x64-addon
+        with:
+          addon: packages/mobile-experimental/mobile-experimental.darwin-x64.node
+          check: addon.cancel(null, 'none') === false
       # The engine's loader on the addon just built: the test that runs it is skipped wherever no addon was built.
-      - name: Load the addon through the engine
+      - name: Load the desktop addon through the engine
         env:
           REQUIRE_DESKTOP_NATIVE: '1'
         run: pnpm --filter @e2e-dev/core run build && pnpm --filter @e2e-dev/desktop exec vitest run tests/unit/driver.test.ts
+      - name: Load the mobile addon through the engine
+        working-directory: packages/mobile-experimental
+        run: |
+          pnpm exec turbo run build --filter=@e2e-dev/mobile-experimental
+          node --input-type=module -e "import { loadNativeDriver } from './dist/addon.js'; if (loadNativeDriver().cancel(null, 'none') !== false) process.exit(1);"
 
-  # The desktop driver on Windows: the crate's own checks there (its Windows
-  # backend compiles nowhere else), the addon built through the release's
-  # script and loaded through the engine, and the Windows Forms testbed
-  # driven in the background. GitHub-hosted, as electron-windows is: no
+  # The experimental mobile engine's driver on Linux, where CI users run
+  # Android: the crates' own checks there, and the addon built through the
+  # release's script, in the container it uses, and loaded through the engine.
+  # The desktop crate is empty on Linux.
+  native-linux:
+    needs: changes
+    if: ${{ needs.changes.outputs.native-linux == 'true' }}
+    runs-on: ubuntu-24.04
+    container: quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/node
+        with:
+          node-version: 26
+      - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - uses: ./.github/actions/workspace-install
+      - run: node scripts/native/build-native.ts mobile-experimental --target x86_64-unknown-linux-gnu
+      - name: Check the addon needs no newer glibc than Node
+        working-directory: packages/mobile-experimental
+        run: |
+          set -o pipefail
+          newest="$(grep -aoE 'GLIBC_2\.[0-9]+' mobile-experimental.linux-x64-gnu.node | sort -uV | tail -n 1)"
+          [ -n "$newest" ] || { echo "::error::the addon names no glibc version"; exit 1; }
+          printf '%s\n' "$newest" GLIBC_2.28 | sort -VC || { echo "::error::the addon needs $newest"; exit 1; }
+      - name: Load the mobile addon through the engine
+        working-directory: packages/mobile-experimental
+        run: |
+          pnpm exec turbo run build --filter=@e2e-dev/mobile-experimental
+          node --input-type=module -e "import { loadNativeDriver } from './dist/addon.js'; if (loadNativeDriver().cancel(null, 'none') !== false) process.exit(1);"
+
+  # Both drivers on Windows: the crates' own checks there (the desktop one's
+  # Windows backend compiles nowhere else), the addons built through the
+  # release's script and loaded through their engines, and the Windows Forms
+  # testbed driven in the background. GitHub-hosted, as electron-windows is: no
   # Blacksmith label runs Windows.
   native-windows:
     needs: changes
     if: ${{ needs.changes.outputs.native-windows == 'true' }}
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -482,12 +650,17 @@ jobs:
       - run: cargo test --locked --workspace
       - uses: ./.github/actions/workspace-install
       - run: node scripts/native/build-native.ts desktop --target x86_64-pc-windows-msvc
+      - run: node scripts/native/build-native.ts mobile-experimental --target x86_64-pc-windows-msvc
       - name: Build
-        run: pnpm exec turbo run build --filter=e2e --filter=@e2e-dev/desktop
-      - name: Load the addon through the engine
+        run: pnpm exec turbo run build --filter=e2e --filter=@e2e-dev/desktop --filter=@e2e-dev/mobile-experimental
+      - name: Load the desktop addon through the engine
         env:
           REQUIRE_DESKTOP_NATIVE: '1'
         run: pnpm --filter @e2e-dev/desktop exec vitest run tests/unit/driver.test.ts
+      - name: Load the mobile addon through the engine
+        working-directory: packages/mobile-experimental
+        run: |
+          node --input-type=module -e "import { loadNativeDriver } from './dist/addon.js'; if (loadNativeDriver().cancel(null, 'none') !== false) process.exit(1);"
       - name: Windows testbed
         working-directory: apps/desktop-testbed
         run: pnpm build:app:windows && pnpm test:windows
@@ -501,6 +674,14 @@ jobs:
     if: ${{ needs.changes.outputs.electron == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    # Xvfb can refuse connections while it resets between app launches.
+    # --server-args replaces the default screen, so keep its size and depth.
+    env:
+      XVFB_ARGS: '-screen 0 1280x1024x24 -noreset'
+      TURBO_CACHE: ${{ needs.changes.outputs.turbo-cache || 'local:rw' }}
     strategy:
       fail-fast: false
       matrix:
@@ -515,21 +696,20 @@ jobs:
       - uses: ./.github/actions/workspace-install
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
+      - uses: ./.github/actions/turbo-cache
       # Electron needs the system packages Chromium does, and brings its own
       # Chromium.
       - name: Install Chromium's system packages
         uses: ./.github/actions/chromium
         with:
           deps-only: true
-      - name: Build
-        run: pnpm --filter @e2e-dev/core --filter @e2e-dev/dom --filter @e2e-dev/otel --filter e2e --filter @e2e-dev/electron run build
       # The engine's own launches and page-side code on real Electron windows.
       - name: Electron integration tests
         if: ${{ matrix.suite == 'integration' }}
-        run: xvfb-run --auto-servernum pnpm --filter @e2e-dev/electron run test:integration
+        run: xvfb-run --auto-servernum --server-args="$XVFB_ARGS" pnpm exec turbo run --log-order=stream --log-prefix=none test:integration --filter=@e2e-dev/electron
       - name: Electron testbed
         if: ${{ matrix.suite == 'testbed' }}
-        run: xvfb-run --auto-servernum pnpm --filter @e2e-dev/electron-testbed test
+        run: xvfb-run --auto-servernum --server-args="$XVFB_ARGS" pnpm exec turbo run --log-order=stream --log-prefix=none test --filter=@e2e-dev/electron-testbed
 
   # The same engine on Windows: its own process tree, paths, and environment.
   # A Windows job spends most of a minute before its first test, and the
@@ -540,13 +720,18 @@ jobs:
     if: ${{ needs.changes.outputs.electron == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TURBO_CACHE: ${{ needs.changes.outputs.turbo-cache || 'local:rw' }}
     defaults:
       run:
         shell: bash
     strategy:
       fail-fast: false
       matrix:
-        suite: [integration, testbed 1/2, testbed 2/2]
+        suite: [integration 1/2, integration 2/2, testbed 1/2, testbed 2/2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
@@ -557,25 +742,26 @@ jobs:
       - uses: ./.github/actions/workspace-install
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
-      - name: Build
-        run: pnpm --filter @e2e-dev/core --filter @e2e-dev/dom --filter @e2e-dev/otel --filter e2e --filter @e2e-dev/electron run build
+      - uses: ./.github/actions/turbo-cache
       - name: Electron unit tests
-        if: ${{ matrix.suite == 'integration' }}
-        run: pnpm --filter @e2e-dev/electron test
+        if: ${{ matrix.suite == 'integration 1/2' }}
+        run: pnpm exec turbo run --log-order=stream --log-prefix=none test --filter=@e2e-dev/electron
       - name: Electron integration tests
-        if: ${{ matrix.suite == 'integration' }}
-        run: pnpm --filter @e2e-dev/electron run test:integration
+        if: ${{ startsWith(matrix.suite, 'integration ') }}
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: pnpm exec turbo run --log-order=stream --log-prefix=none test:integration --filter=@e2e-dev/electron -- --shard "${SUITE#integration }" --maxWorkers=2
       - name: Electron testbed
         if: ${{ startsWith(matrix.suite, 'testbed ') }}
         env:
           SUITE: ${{ matrix.suite }}
-        run: pnpm --filter @e2e-dev/electron-testbed test --shard "${SUITE#testbed }"
+        run: pnpm exec turbo run --log-order=stream --log-prefix=none test --filter=@e2e-dev/electron-testbed -- --shard "${SUITE#testbed }"
 
   # The one check the ruleset requires from this workflow. A skipped job
   # passes (the change cannot reach it); a failed or cancelled one fails it.
   gate:
     name: spec gate
-    needs: [changes, check, testbed, test, bun, install, crates, native, native-windows, electron, electron-windows]
+    needs: [changes, check, testbed, testbed-browsers, test, bun, install, crates, native, native-linux, native-windows, electron, electron-windows]
     if: ${{ always() }}
     runs-on: ubuntu-slim
     timeout-minutes: 5

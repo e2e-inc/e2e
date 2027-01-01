@@ -17,6 +17,8 @@ or the Android SDK to run e2e with Expo-hosted devices.
 To run e2e in Expo's CI service instead, see [Expo Workflows](/ci/eas-workflows).
 </Note>
 
+<ExampleBanner slug="expo-simulators" />
+
 ## Setup
 
 Expo Simulators is in limited access. To check yours, run
@@ -37,7 +39,7 @@ bun add -d e2e @e2e-dev/mobile @e2e-dev/eas
 ```
 </CodeGroup>
 
-Set the target's `device` to `expoSimulators()`:
+Set `device` on `mobile()` to `expoSimulators()`:
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -51,8 +53,8 @@ export default {
       engine: mobile({
         platform: 'ios',
         device: expoSimulators({ buildId: process.env.E2E_IOS_BUILD_ID }),
+        app: { bundleId: 'com.example.app' },
       }),
-      app: { bundleId: 'com.example.app' },
     },
   ],
   workers: 2,
@@ -121,7 +123,7 @@ account.
 
 The simulator boots with no apps. Choose one way to put yours on it:
 
-| Way | `expoSimulators()` | Target's `app` |
+| Way | `expoSimulators()` | `mobile()`'s `app` |
 | --- | --- | --- |
 | A build from Expo Build | `buildId`: a simulator build (`"ios": { "simulator": true }` in `eas.json`) or an APK. Expo installs and launches it before the session is ready. The build never leaves Expo. | `bundleId`, so the test knows what to launch. No `appPath`, or the lease fails. |
 | A URL | `applicationArchiveUrl`: an app archive that Expo downloads and installs the same way. | `bundleId`, no `appPath`. |
@@ -176,9 +178,9 @@ within that limit:
 The provider logs the expo.dev page of each session when it creates it:
 
 ```text
-ℹ leasing 2 ios device(s) from expo-simulators
-ℹ expo-simulators (1 of 2): simulator session 01a0…, https://expo.dev/accounts/acme/projects/shop/simulator-sessions/01a0…
-ℹ expo-simulators: leased 01a0…
+ prepare leasing 2 ios device(s) from expo-simulators
+ prepare expo-simulators (1 of 2): simulator session 01a0…, https://expo.dev/accounts/acme/projects/shop/simulator-sessions/01a0…
+ prepare expo-simulators: leased 01a0…
 ```
 
 A browser preview that opens without a token logs as `watch at <url>`. One
@@ -192,7 +194,7 @@ Sessions are named `e2e <target> <n> of <total>` and tagged `e2e`,
 ## Recordings
 
 An attempt that records [video](/reference/config#video) records through
-agent-device, as it does locally, to `video/video.mp4` in its artifact
+agent-device, as it does locally, to `video/001.mp4` in its artifact
 directory.
 
 Leave the mobile engine's [`videoTouches`](/reference/mobile#videotouches)

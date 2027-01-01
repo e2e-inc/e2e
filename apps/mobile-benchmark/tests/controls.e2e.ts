@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { Screen } from 'e2e';
-import { expect, openScenario, test } from './fixtures.ts';
+import { QUICK, expect, openScenario, test, unsupported } from './fixtures.ts';
 
 async function rejection(promise: Promise<unknown>): Promise<{ code?: string; message?: string } | undefined> {
   return promise.then(
@@ -10,11 +10,11 @@ async function rejection(promise: Promise<unknown>): Promise<{ code?: string; me
   );
 }
 
-async function showSection(screen: Screen, name: 'Fields' | 'Toggles' | 'Gestures'): Promise<void> {
+async function showSection(screen: Screen, name: 'Fields' | 'Toggles' | 'Gestures' | 'Chat'): Promise<void> {
   await screen.getByTestId(`tab-${name.toLowerCase()}`).tap();
 }
 
-test.describe('control inventory', () => {
+test.describe('control inventory', QUICK, () => {
   test.beforeEach(async ({ context }) => {
     await openScenario(context, 'Control Inventory');
   });
@@ -43,6 +43,16 @@ test.describe('control inventory', () => {
     await expect(screen.getByPlaceholder('Type your name')).toHaveValue('Ada Lovelace');
     await expect(screen.getByTestId('name-input')).toHaveAttribute('placeholder', 'Type your name');
     expect(await screen.getByTestId('name-input').getAttribute('placeholder')).toBe('Type your name');
+  });
+
+  test('label and placeholder queries on a container find the field inside it, and none in a container beside it', async ({ screen }) => {
+    const page = screen.getByTestId('inventory-scroll');
+    await expect(page.getByLabel('Name field')).toHaveValue('Ada Lovelace');
+    await expect(page.getByPlaceholder('Type your name')).toHaveValue('Ada Lovelace');
+    const tabs = screen.getByTestId('section-tabs');
+    await expect(tabs).toHaveCount(1);
+    await expect(tabs.getByLabel('Name field')).toHaveCount(0);
+    await expect(tabs.getByPlaceholder('Type your name')).toHaveCount(0);
   });
 
   test('getAttribute reads the label, resource id, and class an Appium suite asks for', async ({ platform, screen }) => {
@@ -86,6 +96,19 @@ test.describe('control inventory', () => {
     await expect(key).toHaveValue('a');
     await screen.keyboard.press('Enter');
     await expect(screen.getByTestId('key-status')).toHaveText('key: Enter');
+  });
+
+  test('a scroll view that keeps taps and dismisses interactively sends the keyboard away', { platforms: ['ios'] }, async ({ screen }) => {
+    await showSection(screen, 'Chat');
+    const message = screen.getByTestId('chat-input');
+    await screen.scrollUntilVisible(message, { direction: 'down' });
+    await message.fill('See you there');
+    await expect(screen.getByTestId('keyboard-status')).toHaveText('keyboard: shown');
+    await screen.keyboard.dismiss();
+    await expect.poll(() => screen.keyboard.isShown()).toBe(false);
+    await screen.scrollUntilVisible(message, { direction: 'down' });
+    await expect(screen.getByTestId('keyboard-status')).toHaveText('keyboard: hidden');
+    await expect(message).toHaveValue('See you there');
   });
 
   test('a field autofocuses on mount and focus() moves the focus', async ({ screen }) => {
@@ -190,7 +213,7 @@ test.describe('control inventory', () => {
   });
 
   test('a tab role answers getByRole', { platforms: ['android'] }, async ({ screen }) => {
-    await expect(screen.getByRole('tab')).toHaveCount(4);
+    await expect(screen.getByRole('tab')).toHaveCount(5);
   });
 
   test('a radio group reports the checked option', async ({ screen }) => {
@@ -402,13 +425,14 @@ test.describe('control inventory', () => {
     await expect(screen.getByTestId('Login Form')).toBeVisible();
     await expect(screen.getByTestId('inventory-header')).toBeHidden();
 
+    unsupported(context, { iosDevice: 'the host clears app data on a simulator, not on a physical iPhone' });
     await context.storage.clear();
     await app.open();
     await expect(screen.getByTestId('Login Form')).toBeVisible();
   });
 });
 
-test.describe('refusals', () => {
+test.describe('refusals', QUICK, () => {
   test.beforeEach(async ({ app }) => {
     await app.open();
   });

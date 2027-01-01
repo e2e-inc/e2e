@@ -36,7 +36,7 @@ const seedCart = defineTool(
 );
 
 export default {
-  targets: [{ engine: web(), app: { url: APP_URL } }],
+  targets: [{ engine: web({ app: { url: APP_URL } }) }],
   agents: { default: { model: gateway('openai/gpt-6-luna-fast'), tools: { seedCart } } },
 } satisfies E2EConfig;
 ```
@@ -58,17 +58,15 @@ renderize.
 <Note>
 Evite dar a uma ferramenta personalizada o nome de uma ação embutida (`tap`,
 `screenshot`, `complete_step`, `locate`, `run_code`, `test_lines`,
-`start_recording`, `stop_recording` ou `report_finding`), porque nomes
-reservados falham na validação da configuração. Sempre envolva as ferramentas
-com `defineTool` e não combine as `tools` de um agente com um `executor`
-personalizado.
+`start_recording`, `stop_recording`, `report_finding` ou `read_app_log`), porque
+nomes reservados falham na validação da configuração. Sempre envolva as
+ferramentas com `defineTool` e não combine as `tools` de um agente com um
+`executor` personalizado.
 </Note>
 
 Mantenha valores de segredos fora da definição de uma ferramenta. O agente lê
-`<secret:name>` no lugar de um valor na descrição da ferramenta e nos textos
-`description`, `title` e `$comment` do schema de entrada dela. O resto da
-definição, como o nome, os nomes dos campos, os valores permitidos e os
-exemplos, é enviado como está escrito. Veja
+`<secret:name>` no lugar de um valor na descrição da ferramenta. O nome e todo
+o schema de entrada são enviados como estão escritos. Veja
 [Onde a ocultação termina](/reference/security#where-redaction-stops).
 
 ## Passe uma ferramenta para uma chamada
@@ -98,14 +96,14 @@ ferramentas configuradas em [execuções em cache](#cached-runs).
 
 | Anotação | Significado |
 | --- | --- |
-| `mutates: true` | Altera estado. A chamada ocupa um slot do orçamento de ações do passo antes de rodar, falhe ou não, e roda em ordem com as outras ações. O [cache de replay](/cache) não consegue reproduzi-la, então o agente roda essa parte do passo ao vivo. |
+| `mutates: true` | Altera estado. A chamada ocupa um slot do orçamento de ações do passo antes de rodar, falhe ou não, e roda em ordem com as outras ações. O [cache de replay](/cache) não consegue reproduzi-la, então o replay é interrompido ali e o agente assume. |
 | `mutates: false` | Somente leitura. Roda sem ocupar um slot de ação e pode observar a tela. Uma [execução em cache](#cached-runs) a roda de novo. |
 | `platforms: ['ios', 'android']` | Oferece a ferramenta só nessas plataformas. Omita essa anotação para oferecer a ferramenta em todos os alvos. |
 
 ## Execuções em cache
 
 Um passo que chama uma ferramenta somente leitura (`mutates: false`) pode ser
-reproduzido do [cache](/cache#limits-and-gaps) sem chamar o modelo.
+reproduzido do [cache](/reference/config#limits-and-gaps) sem chamar o modelo.
 
 No replay, o e2e roda a ferramenta de novo com a entrada gravada e compara a
 nova saída com a gravada. Se a saída corresponde, o replay continua, inclusive
@@ -166,21 +164,17 @@ e-mail da execução anterior.
 Para manter uma ferramenta somente leitura reproduzível:
 
 - **Use entradas estáveis em JSON simples.** Passe valores que se mantêm iguais
-  entre as execuções, como o texto da instrução ou um parâmetro
-  [`unique()`](/reference/agent#unique). Um valor `unique()` passado como
-  número torna a chamada uma lacuna, então passe-o como texto para o passo
-  continuar sendo reproduzido. A entrada precisa ser JSON simples de no máximo
-  16 KB, com cada string de no máximo 4.096 caracteres, sem instâncias de
-  classe (como um `Date`) e sem valores lidos da tela, de uma captura de tela
-  ou da data atual. Caso contrário, o e2e grava a chamada como uma lacuna e
-  encerra a gravação ali.
-- **Retorne saídas estáveis em JSON simples.** Deixe de fora campos que mudam
-  em toda execução e não importam para o passo, como timestamps ou ids
-  gerados. Um valor [`unique()`](/reference/agent#unique) na saída de uma
-  ferramenta só corresponde entre execuções quando é a string inteira, não
-  parte de uma string maior como `order-<id>`. Uma saída que contém um segredo
-  configurado, ou valores que o JSON não comporta (como um ciclo ou um
-  `bigint`), torna a chamada uma lacuna.
+  entre as execuções, como o texto da instrução ou um parâmetro comum. Passos
+  que misturam [valores de entrada novos](/reference/agent#unique) com
+  ferramentas do projeto não vão para o cache e chamam o modelo em toda
+  execução. A entrada precisa ser JSON simples de no máximo 16 KB, com cada
+  string de no máximo 4.096 caracteres, sem instâncias de classe (como um
+  `Date`) e sem valores lidos da tela ou de uma captura de tela. Caso
+  contrário, o e2e grava a chamada como uma lacuna e encerra a gravação ali.
+- **Retorne saídas estáveis em JSON simples.** Deixe de fora campos que mudam em
+  toda execução e não importam para o passo, como timestamps ou ids gerados. Uma
+  saída que contém um segredo configurado, ou valores que o JSON não comporta
+  (como um ciclo ou um `bigint`), torna a chamada uma lacuna.
 - **Evite opções e padrões que forçam uma lacuna.** O e2e grava a chamada como
   uma lacuna e encerra a gravação ali para uma ferramenta com `needsApproval`
   ou `toModelOutput`, sem `inputSchema`, com um schema `jsonSchema()` sem
@@ -213,7 +207,7 @@ import { email } from './services/email.ts';
 
 export default defineConfig({
   services: { email },
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: {
       model: gateway('openai/gpt-6-luna-fast'),
@@ -274,7 +268,7 @@ ao modelo como texto puro.
 
 Uma ferramenta somente leitura pode observar a tela com dados sensíveis
 ocultados por meio de `getToolContext`. Este exemplo salva uma captura de tela
-mascarada como evidência no relatório quando há pixels disponíveis:
+como evidência no relatório quando há pixels disponíveis:
 
 ```ts
 import { defineTool, getToolContext } from 'e2e/agent';
@@ -301,8 +295,8 @@ const captureEvidence = defineTool(
 ```
 
 - `observe()` retorna um snapshot em texto com dados sensíveis ocultados.
-  `tree: true` adiciona a árvore de nós e `pixels: true` uma captura de tela
-  mascarada, sob as regras do agente embutido.
+  `tree: true` adiciona a árvore de nós e `pixels: true` uma captura de tela,
+  sob as regras do agente embutido.
 - Em uma ferramenta `mutates: true`, `observe()` falha com `POLICY_DENIED`.
   Observe em uma ferramenta somente leitura separada.
 - `attachScreenshot(pixels, label)` adiciona a imagem aos artefatos do passo
@@ -323,7 +317,7 @@ ferramentas ao lado dele:
 tools: { ...mobileTools(iphone, pixel), seedCart },
 ```
 
-Veja [Ferramentas do agente](/mobile#agent-tools) para a configuração. Uma
+Veja [Ferramentas do agente](/reference/mobile#agent-tools) para a configuração. Uma
 ferramenta sua que precisa de uma sessão bruta do driver obtém o cliente do
 dispositivo em execução com
 [`unstable_deviceSession`](/reference/mobile#unstable_devicesession).

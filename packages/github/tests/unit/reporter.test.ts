@@ -75,6 +75,7 @@ describe('reportRun', () => {
     const summary = d.written['/summary.md'];
     expect(summary).toContain('### 🔴 e2e: 1 failed');
     expect(summary).not.toContain('<!-- e2e-github');
+    expect(summary).not.toContain('debugging#flaky-tests');
     expect(d.calls.map((call) => `${call.method} ${new URL(call.url).pathname}`)).toEqual([
       'GET /user',
       'GET /repos/octo/app/issues/41/comments',
@@ -137,6 +138,10 @@ describe('reportRun', () => {
       d.deps,
     );
     expect(postedBody(d.calls)).toContain('### 🟢 e2e: 1 flaky, 1 passed');
+    expect(postedBody(d.calls)).not.toContain('debugging#flaky-tests');
+    expect(d.written['/summary.md']).toContain(
+      '1 test marked flaky. Reproduce locally with `e2e run --repeat-each 5`, or see [debugging flaky tests](https://e2e.com/docs/debugging#flaky-tests).',
+    );
     expect(seenStatuses).toEqual(['steady:passed', 'recovers:flaky']);
   });
 
@@ -225,7 +230,7 @@ describe('reportRun', () => {
       id: `run-${index}`,
       status,
       exitCode: status === 'failed' ? (1 as const) : (130 as const),
-      configDigest: 'a',
+      projectDigest: 'a',
     });
     const partial = report({ status: 'interrupted', results: [failed, interrupted] });
     partial.run.merge = { shardDurationMs: 2_000, shards: [shard(1, 'failed'), shard(2, 'interrupted')] };

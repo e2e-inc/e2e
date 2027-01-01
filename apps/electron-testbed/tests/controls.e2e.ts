@@ -3,10 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from '@e2e-dev/electron';
 import { credentials, expect } from 'e2e';
-
-function failure(promise: Promise<unknown>): Promise<unknown> {
-  return promise.then(() => undefined, (error: unknown) => error);
-}
+import { failure } from './helpers.ts';
 
 test.describe('controls page', () => {
   test.beforeEach(async ({ app, screen }) => {
@@ -109,7 +106,7 @@ test.describe('controls page', () => {
 
   test('checks a checkbox its label draws, and finds text by text alone, as web() does', async ({ screen }) => {
     const drawn = screen.getByRole('checkbox', 'Drawn by its label');
-    await expect(drawn).toBeVisible();
+    await expect(drawn).toBeHidden();
     await drawn.check();
     await expect(drawn).toBeChecked();
     await screen.getByText('Drawn by its label').tap();
@@ -182,15 +179,13 @@ test.describe('controls page', () => {
     expect(refused).toMatchObject({ cause: { message: expect.stringMatching(/opened no file chooser/) } });
   });
 
-  test('withholds a window that left the app for a local file from screenshots and observations', async ({ app, screen }) => {
+  test('reads and screenshots a window that left the app for a local file', async ({ app, screen }) => {
     const outside = path.join(tmpdir(), `e2e-electron-outside-${process.pid}.txt`);
     writeFileSync(outside, 'outside the app');
     try {
       await app.evaluate(({ BrowserWindow }, file) => BrowserWindow.getAllWindows()[0]?.loadFile(file), outside);
       await expect(screen.getByText('outside the app')).toBeVisible();
-      const refused = await failure(screen.screenshot('outside'));
-      expect(refused).toMatchObject({ code: 'POLICY_DENIED' });
-      expect(String(refused)).toMatch(/left the app's directory/);
+      expect(existsSync(await screen.screenshot('outside'))).toBe(true);
     } finally {
       rmSync(outside, { force: true });
     }
@@ -253,14 +248,18 @@ test.describe('controls page', () => {
     expect(await screen.title()).toBe('Controls');
   });
 
-  test('restarts promptly through a beforeunload guard, and the app runs its quit handlers', async ({ app, screen }) => {
-    const userData = await app.evaluate(({ app: main }) => main.getPath('userData'));
+  test('quits promptly through a beforeunload guard, runs its quit handlers, and reopens in a new process', async ({ app, screen }) => {
+    const userData = await app.evaluate(({ app: main }) => {
+      Object.assign(globalThis, { guardedLaunch: true });
+      return main.getPath('userData');
+    });
     await screen.getByRole('button', 'Guard unload').tap();
     const started = Date.now();
     await app.close();
-    await app.open();
     expect(Date.now() - started).toBeLessThan(4000);
     expect(existsSync(path.join(userData, 'quit-handled'))).toBe(true);
+    await app.open();
+    expect(await app.evaluate(() => 'guardedLaunch' in globalThis)).toBe(false);
   });
 });
 

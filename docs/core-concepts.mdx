@@ -13,7 +13,7 @@ locator does exactly what you wrote.
 | --- | --- | --- |
 | [Goal](#goals) | `agent.act` | Yes, unless replayed from [cache](/cache) |
 | [Assertion](#assertions) | `agent.assert`, `agent.waitFor`, `agent.extract` | Yes |
-| [Locator](#locators) | `screen` and `expect` | No |
+| [Locator](#locators) | `screen` and `expect` | No, except experimental [`toPassVideoReview`](/reference/expect#video-assertions-experimental) |
 
 A test can be fully deterministic: written with locators only, it never
 calls a model and needs no API key. It can also be fully agentic, or mix
@@ -78,8 +78,8 @@ also let you monitor staging or production with real data, without seeding
 it. Use a test account there, since the model sees what's on screen. See
 [Security](/security).
 
-Once a later check in the test passes, e2e records the actions and
-[replays them](/cache) on the next run with no model call. When the UI
+Once the step passes with checks that prove it worked, e2e records the
+actions and [replays them](/cache) on the next run with no model call. When the UI
 changes and a recording no longer matches, the agent
 [steps in to adapt](/self-healing).
 
@@ -87,8 +87,8 @@ Start with one call for the behavior under test, and use the names shown on
 screen. When the next step needs a known state,
 [split the flow](/agent-steps#split-a-long-flow-into-goals).
 Pass test data in `params`: a [`Secret`](/authentication) keeps a password
-away from the model, and [`unique()`](/cache#what-must-match) lets a value
-that changes on every run still replay.
+away from the model, and [`unique()`](/cache#what-must-match) lets a field
+use a fresh value on replay.
 
 ## Assertions
 
@@ -113,6 +113,12 @@ Assert on meaning, and use a [locator](#locators) when exact wording
 matters. For a chart or a layout, pass
 [`vision: true`](/reference/agent#vision). [How agent steps work](/agent-steps)
 covers what the model sees and what a step costs.
+
+<ExampleBanner
+  slug="ai-chat"
+  title="Assert on meaning in an AI chat app"
+  description="A Next.js support chat answering with a real model through the AI SDK, verified with agent assertions instead of brittle text checks."
+/>
 
 ## Locators
 
@@ -168,8 +174,8 @@ that its validation message explains the problem.
   or use locators for those actions. An `expect` after `agent.act` catches a
   goal that passed the wrong way.
 - **Model calls add latency, cost, and occasional mistakes.** The
-  [replay cache](/cache) removes most of that for `agent.act`, while agent
-  assertions always run live.
+  [replay cache](/cache) can skip model calls for recorded actions and
+  assertions on an unchanged screen.
 
 ## Organize tests
 

@@ -44,23 +44,6 @@ const LOGIN = `<!doctype html>
 </body>
 </html>`;
 
-const CLOSED_SHADOW = `<!doctype html>
-<html>
-<head><title>Fixture Closed Shadow</title></head>
-<body>
-<h1 id="status">Cart</h1>
-<x-checkout></x-checkout>
-<script>
-  const host = document.querySelector('x-checkout');
-  const root = host.attachShadow({ mode: 'closed' });
-  const button = document.createElement('button');
-  button.textContent = 'Checkout';
-  button.addEventListener('click', () => { document.getElementById('status').textContent = 'Checked out'; });
-  root.appendChild(button);
-</script>
-</body>
-</html>`;
-
 const CLOSED_FORM = `<!doctype html>
 <html>
 <head><title>Fixture Closed Form</title></head>
@@ -459,7 +442,6 @@ const PAGES: Readonly<Record<string, string>> = {
   '/nested-console': NESTED_CONSOLE,
   '/console-ticks': CONSOLE_TICKS,
   '/pointer': POINTER,
-  '/closed-shadow': CLOSED_SHADOW,
   '/closed-form': CLOSED_FORM,
   '/closed-order': CLOSED_ORDER,
   '/contents': CONTENTS,
@@ -480,6 +462,8 @@ const PAGES: Readonly<Record<string, string>> = {
 
 const SLOW_RESPONSE_MS = 5_000;
 
+const LATE_FONT_MS = 1_000;
+
 export interface FixtureApp {
   readonly url: string;
   readonly redirects: Map<string, string>;
@@ -495,6 +479,14 @@ export function startFixtureApp(): Promise<FixtureApp> {
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         response.end(HOME);
       }, SLOW_RESPONSE_MS);
+      request.on('close', () => clearTimeout(timer));
+      return;
+    }
+    if (url.pathname === '/late-font') {
+      const timer = setTimeout(() => {
+        response.writeHead(200, { 'content-type': 'font/ttf', 'cache-control': 'no-store' });
+        response.end();
+      }, Number(url.searchParams.get('ms') ?? LATE_FONT_MS));
       request.on('close', () => clearTimeout(timer));
       return;
     }
@@ -521,25 +513,26 @@ export function startFixtureApp(): Promise<FixtureApp> {
     }
     const redirect = redirects.get(url.pathname);
     if (redirect !== undefined) {
-      response.writeHead(302, { location: redirect });
+      response.writeHead(302, { location: redirect, 'access-control-allow-origin': '*' });
       response.end();
       return;
     }
     if (url.pathname === '/headers') {
-      const value = request.headers['x-fixture-header'];
-      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      const value = request.headers[url.searchParams.get('name') ?? 'x-fixture-header'];
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'access-control-allow-origin': '*' });
       response.end(headersPage(Array.isArray(value) ? value.join(',') : value));
       return;
     }
     if (url.pathname === '/protected') {
       if (request.headers.authorization === PROTECTED_AUTHORIZATION) {
-        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-fixture-cookie': request.headers.cookie ?? '' });
         response.end(PROTECTED);
         return;
       }
       response.writeHead(401, {
         'content-type': 'text/html; charset=utf-8',
         'www-authenticate': 'Basic realm="fixture"',
+        'set-cookie': `affinity=${Buffer.from('niebieską').toString('latin1')}; Path=/; HttpOnly`,
       });
       response.end(UNAUTHORIZED);
       return;

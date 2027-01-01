@@ -1,17 +1,18 @@
 import type { ActiveConfigContext } from '../config/config-identity.ts';
-import { runInLoad } from '../config/esm-hooks.ts';
+import { abandonLoad, runInLoad } from '../config/esm-hooks.ts';
 import { loadModule } from '../config/load.ts';
 import { preloadVitestExpectIfNeeded } from '../expect/vitest-expect.ts';
-import { collectModule, type ModuleRegistration } from './registry.ts';
+import { collectModule, type CollectionSecrets, type ModuleRegistration } from './registry.ts';
 
 const loadKeys = new WeakMap<ModuleRegistration, string>();
 
 export async function collectFile(
   absolutePath: string,
   cacheKey: string,
-  redactTitle: (title: string) => string,
+  secrets: CollectionSecrets,
   graph?: string,
   activeConfig?: ActiveConfigContext,
+  signal?: AbortSignal,
 ): Promise<ModuleRegistration> {
   await preloadVitestExpectIfNeeded();
   let key: string | undefined;
@@ -22,9 +23,13 @@ export async function collectFile(
       return load.module;
     },
     absolutePath,
-    redactTitle,
+    secrets,
     activeConfig,
-  );
+    signal,
+  ).catch((cause: unknown) => {
+    if (key !== undefined && signal?.aborted === true) abandonLoad(key);
+    throw cause;
+  });
   if (key !== undefined) loadKeys.set(registration, key);
   return registration;
 }

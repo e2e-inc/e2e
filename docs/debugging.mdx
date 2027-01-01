@@ -44,6 +44,8 @@ By default, each failed, timed out, interrupted, or flaky test gets a trace
 page, `trace.md`, in its directory under `.e2e/results/`. Open it in an
 editor's markdown preview so its links work. It lists every step with what
 it did, then the app log, the agent's last turns, and the screen at failure.
+e2e writes the page as soon as the test finishes, so you don't have to wait
+for a long run to end.
 
 <Accordion title="Example trace page">
 
@@ -69,10 +71,11 @@ Look at: `tests/todos.e2e.ts:15`
 
 1. ✓ `screen.navigate` `/todos` (37ms in beforeEach) - `tests/todos.e2e.ts:4`
 2. ✓ `agent.act` "Add a todo named Milk." (429ms, 2 model calls) — `tests/todos.e2e.ts:12`
-   - cache: no replay: nothing recorded for this step yet; recording saved (`.e2e/cache/1227d5a6….json`)
+   - cache: no replay: nothing recorded for this step yet; recording saved (`.e2e/cache/*.1227d5a60012ed67.replay.yaml`)
    - type "Milk" into textbox "New todo" (17ms)
    - press "Enter" on the focused field (5ms)
-   - ✗ network error: `POST /api/todos 500 Internal Server Error`
+   - ✗ `POST /api/todos` 500 (42ms)
+     - body: `{"error":"database unavailable"}`
    - screen: 6 changes since step 1 at `/todos`, 38 nodes
      - `added listitem "Milk Delete Milk" testid="todo"`
      - `added checkbox "Milk"`
@@ -216,7 +219,7 @@ immediately, so remove it before committing.
 ## Check what the model was sent
 
 Install [`@e2e-dev/otel`](/reference/cli#output) alongside `ai@^7.1.4`, then
-rerun an `agent.act` or `agent.assert` step live to record the model calls.
+rerun an `agent.act` or `agent.assert` step with `--no-cache` to record the model calls.
 
 <CodeGroup>
 ```bash npm
@@ -236,12 +239,35 @@ bunx e2e run tests/todos.e2e.ts --no-cache --debug --ai-trace
 calls, tokens, prompt-cache share, and cost when the provider reports one.
 See [Debug output](/reference/cli#debug-output).
 
-`--ai-trace` writes every model call to `.e2e/ai-trace.json` as an
-OpenTelemetry span. Send the file to an OpenTelemetry backend, as
+`--ai-trace` writes every model call, except a test filter's or a
+`toPassVideoReview` review's, to `.e2e/ai-trace.json` as an OpenTelemetry span. Send
+the file to an OpenTelemetry backend, as
 [Output](/reference/cli#output) shows, to see the prompts and tool calls.
 A replayed step makes no model call and leaves no AI trace, so `--no-cache` traces the whole flow and rules out a stale
 [recording](/cache). [Agent steps](/agent-steps) explains what the model
 sees and may do.
+
+## Flaky tests
+
+A test that fails and then passes on a retry is marked `flaky`. In CI, e2e retries failed tests by default, so a test can pass the job while still being unreliable.
+
+To reproduce a flake locally, run the test several times in a row:
+
+<CodeGroup>
+```bash npm
+npx e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+
+```bash pnpm
+pnpm exec e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+
+```bash bun
+bunx e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+</CodeGroup>
+
+Add `--no-cache` if the test has `agent.act` steps and you want the model to run on every repeat instead of replaying the first one, and `--video on` to record every repeat so you can compare a failing run against a passing one. In CI, `video: 'on-first-retry'` records retried attempts without recording passing first runs.
 
 ## Next
 

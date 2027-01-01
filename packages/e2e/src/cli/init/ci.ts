@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { isAlias, isMap, isNode, isScalar, isSeq, parseAllDocuments, parseDocument, visit, type Document, type Scalar, type YAMLMap, type YAMLSeq } from 'yaml';
-import { TARGET_KEYS } from '../../config/app.ts';
+import { TARGET_KEYS } from '../../config/targets.ts';
 import { isRecord } from '@e2e-dev/core/lib/internal/objects';
 import { targetName } from '@e2e-dev/core/lib/config/targets';
 import { isEngine } from '@e2e-dev/core/lib/engine/results';
@@ -11,6 +11,7 @@ import type { E2EConfig } from '../../run-types.ts';
 import { DOCS_URL } from '../docs-url.ts';
 import type { CiId } from './choices.ts';
 import { GATEWAYS, type GatewayPreset } from './gateways.ts';
+import { OBSERVABILITY, type ObservabilityPreset } from './observability.ts';
 
 export interface CiFile {
   readonly file: string;
@@ -596,6 +597,10 @@ export function gatewaysInConfig(config: string): readonly GatewayPreset[] {
   return GATEWAYS.filter((gateway) => importPattern(gateway.import)?.test(config) === true);
 }
 
+export function observabilityInConfig(config: string): readonly ObservabilityPreset[] {
+  return OBSERVABILITY.filter((preset) => importPattern(preset.import)?.test(config) === true);
+}
+
 function importPattern(line: string): RegExp | undefined {
   const parts = /^import \{ (\w+) \} from '([^']+)';$/u.exec(line);
   if (parts === null) return undefined;
@@ -615,7 +620,7 @@ export function configUsesLocalModel(config: string): boolean {
 }
 
 export function configStartsApp(config: string): boolean {
-  return config.split('\n').some((line) => !line.trimStart().startsWith('//') && /\bcommand\s*:/u.test(line));
+  return config.split('\n').some((line) => !line.trimStart().startsWith('//') && /\bserver\s*\(/u.test(line));
 }
 
 export function configRunsScript(config: string, script: string): boolean {

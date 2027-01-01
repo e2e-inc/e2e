@@ -7,10 +7,8 @@ import { classifyError, ConfigurationError, E2EError, errorMessage, Infrastructu
 import { openInitialApp } from '@e2e-dev/core/lib/run/app';
 import { resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
 import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
-import { hasResidualSensitiveUrl, navigationLabel, redactUrlsInText } from '@e2e-dev/core/lib/internal/urls';
-import { allocateTargetPorts } from '../run/app-ports.ts';
+import { navigationLabel, redactUrlsInText } from '@e2e-dev/core/lib/internal/urls';
 import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wire.ts';
-import { SharedProcesses } from '../run/process-pool.ts';
 import { outputLayout } from '../run/output.ts';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { openStandaloneSession, type StandaloneSession } from './standalone.ts';
@@ -28,6 +26,7 @@ import { sessionHints, type SessionGateway, type SessionHints } from '../session
 import { SessionRegistry } from './registry.ts';
 import { describeTestOutcome } from './test-outcome.ts';
 import { SessionUsage, type McpSessionSummary, type SessionEndedBy } from './usage.ts';
+import { configuredBrowser } from '../telemetry/browser.ts';
 import {
   attachedCatalogInfo,
   standaloneCatalogInfo,
@@ -105,7 +104,6 @@ export interface SessionHostOptions {
   readonly locateConfig: (configPath: string | undefined) => string;
   readonly loadConfig: (configPath: string, graph: string) => Promise<LoadedConfig>;
   readonly loadEngineConfig: (session: EngineSession) => Promise<ResolvedRunConfig>;
-  readonly withholdOutput?: (<T>(load: () => Promise<T>) => Promise<T>) | undefined;
   readonly trackWork?: ((work: Promise<unknown>) => void) | undefined;
   readonly env: NodeJS.ProcessEnv;
   readonly headed: boolean;
@@ -122,7 +120,6 @@ export interface SessionHostOptions {
 export class SessionHost {
   private readonly sessions: SessionRegistry<Session>;
   private readonly hints: SessionHints;
-  private readonly apps = new SharedProcesses({ waitForAbandonedStart: true });
   private readonly services = new ServicePool();
   private readonly shutdown = new AbortController();
 
@@ -133,10 +130,6 @@ export class SessionHost {
 
   get isOpen(): boolean {
     return this.sessions.hasLive;
-  }
-
-  isLive(id: string): boolean {
-    return this.sessions.isLive(id);
   }
 
   sessionIdentity(session: string | undefined): Pick<SessionInfo, 'id' | 'kind'> {
@@ -212,7 +205,6 @@ export class SessionHost {
       ));
       return summaries.length === 0 ? undefined : summaries.join('\n');
     } finally {
-      await this.apps.drained();
       await this.services.drained();
     }
   }
@@ -421,17 +413,13 @@ export class SessionHost {
     await loadAiSdkIfInstalled();
     const source = this.configSource(options);
     this.sessions.claimConfig(id, 'file' in source ? `config ${source.file}` : ENGINE_DEFAULTS);
-    const withhold = this.options.withholdOutput ?? ((load) => load());
     const graph = `${this.hints.gateway}-${id}`;
-    const loaded = await withhold(async () => {
-      const fresh = 'file' in source ? await this.options.loadConfig(source.file, graph) : await this.options.loadEngineConfig(source.engine);
-      registerStaticSecrets(fresh.allSecrets);
-      return fresh;
-    });
+    const config = 'file' in source ? await this.options.loadConfig(source.file, graph) : await this.options.loadEngineConfig(source.engine);
+    registerStaticSecrets(config.allSecrets);
     if (opening.aborted) throw abortError(opening, cancelledError);
     const named = 'file' in source ? (options.target ?? this.options.defaultTarget) : undefined;
-    const { config, target } = await allocateTargetPorts(loaded, selectSessionTarget(loaded, named, this.hints.targetHint));
-    usage.resolved(target.platform, target.engine);
+    const target = selectSessionTarget(config, named, this.hints.targetHint);
+    usage.resolved(target.platform, target.engine, headed, configuredBrowser(target.engine));
     this.sessions.claimEngine(id, target.name, target.engine);
     const test = options.test === undefined ? undefined : await selectStandaloneTest(config, target, options.test, graph);
     if (opening.aborted) throw abortError(opening, cancelledError);
@@ -453,7 +441,6 @@ export class SessionHost {
         env: this.options.env,
         signal: abort.signal,
         timeoutMs: ttlMs + CLOSE_GRACE_MS,
-        processes: this.apps,
         ...('file' in source && { services: { file: source.file, pool: this.services } }),
         notice: (scope, message, level = 'info') => {
           if (openingApp && scope === target.name) opened.push(message);
@@ -462,8 +449,9 @@ export class SessionHost {
         test,
       });
       const { automation: attempt } = owner;
+      usage.resolvedBrowser(attempt.session.environment.read(attempt.agentRuntime.redact)?.['browser']);
       let openedApp = false;
-      if (test === undefined && target.app.base === undefined && options.path !== undefined) {
+      if (test === undefined && attempt.session.baseUrl === undefined && options.path !== undefined) {
         if (!attempt.session.verbs.has('navigate')) {
           throw new ConfigurationError('INVALID_ARGUMENT', `${this.hints.openName}: path opens a page by navigating, and target "${target.name}"'s engine has no navigate`);
         }
@@ -499,11 +487,11 @@ export class SessionHost {
         screen,
         session: attempt.session,
         tools: attempt.agentRuntime.withEngineTools(resolveAgentTools(config.agent.tools, attempt.client.services, `agents.${config.agentNames[0]}`), `agents.${config.agentNames[0]}`),
-        redaction: { redact: attempt.agentRuntime.redact, redactCut: attempt.agentRuntime.redactCut },
+        redact: attempt.agentRuntime.redact,
         projectRoot: config.projectRoot,
         attemptDir: attempt.artifacts.dir,
         recorder,
-        appBase: target.app.base,
+        appBase: attempt.session.baseUrl,
         fills: sessionFills(config),
         testRan: test === undefined ? undefined : testLocation(test.pair.test),
         hasAgent: config.agent.model !== undefined || config.agent.executor !== undefined,
@@ -576,9 +564,9 @@ export class SessionHost {
   }
 
   private configSource(options: OpenSessionOptions): ConfigSource {
-    const { engine, app } = options;
+    const { engine } = options;
     if (engine === undefined) return { file: this.options.locateConfig(options.config) };
-    return { engine: { ...(typeof engine === 'string' ? { package: engine } : engine), ...(app === undefined ? {} : { app }) } };
+    return { engine: typeof engine === 'string' ? { package: engine } : engine };
   }
 
   private endOnItsOwn(live: Session, why: string, endedBy: SessionEndedBy): void {
@@ -620,7 +608,7 @@ export class SessionHost {
         return `No screen to show: ${errorMessage(cause)}`;
       }
     }
-    const base = live.target.app.base?.href;
+    const base = live.owner.automation.session.baseUrl?.href;
     if (path !== undefined) {
       if (!live.commands.context.target.verbs.has('navigate')) {
         throw new ConfigurationError('INVALID_ARGUMENT', `${this.hints.openName}: path opens a page by navigating, and target "${live.target.name}"'s engine has no navigate`);
@@ -645,22 +633,21 @@ export class SessionHost {
           }
           return cursor === 0 ? text : out + text.slice(cursor);
         };
-        const scrub = (text: string, fallback: string): string => {
+        const scrub = (text: string): string => {
           let cleaned = text;
           if (trimmedUrl.length > 1 && rawLabel !== trimmedUrl) cleaned = replaceUrlSpan(cleaned, trimmedUrl, shown);
           if (path.length > 1 && path !== trimmedUrl && rawLabel !== path) cleaned = replaceUrlSpan(cleaned, path, shown);
-          cleaned = redactUrlsInText(cleaned);
-          return hasResidualSensitiveUrl(cleaned) ? fallback : cleaned;
+          return redactUrlsInText(cleaned);
         };
         const refusal = isAgentError(cause) && cause.cause !== undefined ? cause.cause : cause;
         if (base === undefined && classifyError(refusal).category === 'configuration') {
           const rawMessage = errorMessage(refusal);
-          const cleanMessage = scrub(rawMessage, `navigation to ${shown} failed`);
+          const cleanMessage = scrub(rawMessage);
           if (cleanMessage === rawMessage) throw refusal;
           const { category, code, retryable } = classifyError(refusal);
           throw new E2EError(category, code, cleanMessage, { retryable });
         }
-        return `Opening ${shown} failed: ${scrub(errorMessage(cause), 'navigation failed')}\nUse navigate once the app is reachable.`;
+        return `Opening ${shown} failed: ${scrub(errorMessage(cause))}\nUse navigate once the app is reachable.`;
       }
       live.catalog.lines.opened(path);
     } else {
@@ -672,14 +659,12 @@ export class SessionHost {
       } catch (cause) {
         if (base === undefined || !canNavigate) throw cause;
         const shownBase = navigationLabel(base, base) || 'the app';
-        const scrubbedBase = redactUrlsInText(errorMessage(cause));
-        const reason = hasResidualSensitiveUrl(scrubbedBase) ? 'navigation failed' : scrubbedBase;
-        return `Opening ${shownBase} failed: ${reason}\nUse navigate once the app is reachable.`;
+        return `Opening ${shownBase} failed: ${redactUrlsInText(errorMessage(cause))}\nUse navigate once the app is reachable.`;
       } finally {
         setOpening(false);
       }
       if (!opened) {
-        return `No screen to show: target "${live.target.name}" has no app.url and its engine launches no pinned app, so nothing is open yet.`;
+        return `No screen to show: target "${live.target.name}" has no base URL and its engine launches no pinned app, so nothing is open yet.`;
       }
       live.openedApp = true;
       live.catalog.lines.opened(canNavigate ? base : undefined);
@@ -688,19 +673,19 @@ export class SessionHost {
     return firstScreenLine(live.screen, observation, this.hints.gateway);
   }
 
-  private openingText(live: LiveSession, config: ResolvedConfig, screen: string, outcome: string | undefined): string {
+  private openingText(live: LiveSession, config: ResolvedRunConfig, screen: string, outcome: string | undefined): string {
     const engine = live.target.engine;
     const lines = [
       ...(outcome === undefined ? [] : [outcome, '']),
       `Session ${live.id} open on target "${live.target.name}" (platform ${live.target.platform}, engine ${engine.name} ${engine.version}), ${live.headed ? 'headed' : 'headless'}; ${live.origin}`,
     ];
-    lines.push(...appLines(live.target, live.owner.automation.session, outcome !== undefined, Object.keys(live.owner.automation.client.services), live.opened, live.openedApp));
+    const redact = live.owner.automation.agentRuntime.redact;
+    lines.push(...appLines(live.target, live.owner.automation, config.services, outcome !== undefined, live.opened, live.openedApp).map((line) => redact(line)));
     lines.push(...sessionSecretLines(config));
     lines.push(this.hints.passSession(live.id));
     const entries = Object.entries(live.catalog.tools);
     const isAction = (name: string): boolean => isGrammarVerb(name) && name !== 'observe';
     const actions = entries.filter(([name]) => isAction(name));
-    const redact = live.owner.automation.agentRuntime.redact;
     lines.push(
       `Tools (run one with ${this.hints.callSyntax}; ${this.hints.toolDetailExample()} shows a tool's arguments):`,
       ...entries.filter(([name]) => !isAction(name) && name !== 'run_code').map(([name, tool]) => catalogLine(name, tool, live.catalog.readOnly.has(name), redact)),

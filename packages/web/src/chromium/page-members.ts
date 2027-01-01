@@ -1,11 +1,9 @@
 import {
   EngineError,
-  isE2EError,
   keyLabel,
   rejectUnknownOptions,
   TestError,
   timeoutOption,
-  validateJsonValue,
   type EngineCall,
   type EngineStepBudget,
   type EngineStepFactory,
@@ -13,12 +11,12 @@ import {
   type ScreenScope,
 } from '@e2e-dev/core/engine';
 import type { ActionOptions } from '@e2e-dev/core';
-import { compileEvaluation, decodeEvaluation, pageFunctionSource } from '../evaluation.ts';
+import { compileEvaluation, decodeEvaluation, encodeArgument, pageFunctionSource } from '../evaluation.ts';
 import type { WebExtension, WebKeyboard, WebMouse, WebScreenMembers, WebTypeOptions } from '../fixtures.ts';
 import { waitForUrlStep } from '../page-reads.ts';
 import { selectorQueries } from '../page-members.ts';
 import { askModelContext, webMcpAnswer, webMcpOf, type PageCall, type ReadyAnswer } from '../webmcp.ts';
-import { classifyCdpInputError, isDisconnectedError, isNavigationRaceError, PageScriptError, translateCdpError } from './errors.ts';
+import { isDisconnectedError, isNavigationRaceError, PageScriptError, translateCdpError } from './errors.ts';
 import type { CdpPage } from './page.ts';
 import type { ChromiumSurface, ChromiumTabTarget } from './surface.ts';
 
@@ -29,7 +27,6 @@ function raced(cause: unknown, page: CdpPage, generation: number): boolean {
 }
 
 function evaluationFailure(cause: unknown, label: string): Error {
-  if (cause instanceof EngineError || isE2EError(cause)) return translateCdpError(cause, label);
   if (isDisconnectedError(cause)) return new EngineError('ENGINE_FAILURE', `${label} failed: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: false, cause });
   if (isNavigationRaceError(cause)) return new EngineError('ENGINE_FAILURE', `${label} failed: the page navigated during evaluation`, { retryable: false, cause });
   return translateCdpError(cause, label);
@@ -38,11 +35,11 @@ function evaluationFailure(cause: unknown, label: string): Error {
 function evaluation(surface: ChromiumSurface, step: EngineStepFactory): WebScreenMembers['evaluate'] {
   const evaluate = step({ name: 'screen.evaluate' }, async (call, fn: string | ((arg?: never) => JsonValue | Promise<JsonValue>), arg?: JsonValue): Promise<JsonValue> => {
     const source = typeof fn === 'string' ? fn : pageFunctionSource(fn);
-    validateJsonValue(arg, 'evaluate argument');
+    const input = encodeArgument(arg);
     const compiled = compileEvaluation(source, arg !== undefined);
     const report = await surface.guard(call, 'evaluate', (operation) => surface.onTab(operation, async ({ page }) => {
       try {
-        return await page.evaluateMainWorld<string>(page.mainFrame, compiled, [arg], true);
+        return await page.evaluateMainWorld<string>(page.mainFrame, `(${compiled.toString()})(${JSON.stringify(input) ?? ''})`, [], true);
       } catch (cause) {
         if (cause instanceof PageScriptError) throw new TestError('EVALUATE_FAILED', `evaluate failed: ${cause.message}`, { cause });
         throw cause;
@@ -56,7 +53,7 @@ function evaluation(surface: ChromiumSurface, step: EngineStepFactory): WebScree
 function historyStep(surface: ChromiumSurface, step: EngineStepFactory, name: string, run: (page: CdpPage, call: EngineCall) => Promise<unknown>) {
   return step<[options?: ActionOptions], void>({ name, timeout: (options) => timeoutOption(options) ?? 'navigation' }, async (call, options) => {
     rejectUnknownOptions(name, options, ['timeout']);
-    await surface.acted(call, surface.guard(call, 'navigation', (operation) => surface.navigating(operation, (page) => run(page, operation))));
+    await surface.acted(call, surface.guard(call, 'navigation', (operation) => surface.navigating(operation, (page) => run(page, operation)), translateCdpError, 'full'));
   });
 }
 
@@ -76,21 +73,32 @@ async function sendKey(api: string, send: () => Promise<void>): Promise<void> {
   }
 }
 
+function inputClosedItsTab(cause: unknown, label: string, tab: ChromiumTabTarget): boolean {
+  const failure = translateCdpError(cause, label, true);
+  return failure instanceof EngineError && failure.code === 'ACTION_MAY_HAVE_COMMITTED' && tab.closed();
+}
+
 interface TabInput<Args extends unknown[]> {
   readonly label?: (...args: Args) => string;
   readonly timeout?: (...args: Args) => EngineStepBudget | undefined;
   readonly check?: (...args: Args) => void;
+  readonly stepwise?: boolean;
   readonly send: (tab: ChromiumTabTarget, signal: AbortSignal, ...args: Args) => Promise<void>;
 }
 
 function tabInput(surface: ChromiumSurface, step: EngineStepFactory) {
-  return <Args extends unknown[]>(name: string, { label, timeout, check, send }: TabInput<Args>) =>
+  return <Args extends unknown[]>(name: string, { label, timeout, check, stepwise, send }: TabInput<Args>) =>
     step<Args, void>({ name: `screen.${name}`, ...(label === undefined ? {} : { label }), ...(timeout === undefined ? {} : { timeout }) }, async (call, ...args) => {
       check?.(...args);
-      await surface.acted(call, surface.guard(call, name, (operation) => surface.onTab(operation, (tab) => {
+      await surface.acted(call, surface.guard(call, name, (operation) => surface.onTab(operation, async (tab) => {
         tab.page.throwIfCrashed();
-        return send(tab, operation.signal, ...args);
-      }), (cause, failed) => classifyCdpInputError(cause, failed, true)));
+        try {
+          await send(tab, operation.signal, ...args);
+        } catch (cause) {
+          if (!stepwise && inputClosedItsTab(cause, name, tab)) return;
+          throw cause;
+        }
+      }), (cause, failed) => translateCdpError(cause, failed, true)));
     });
 }
 
@@ -121,6 +129,7 @@ function tabKeyboard(surface: ChromiumSurface, step: EngineStepFactory): WebKeyb
         const delay = options?.delay ?? 0;
         if (typeof delay !== 'number' || !Number.isFinite(delay) || delay < 0) throw new TestError('INVALID_ARGUMENT', `screen.keyboard.type({ delay }) takes a number of milliseconds`);
       },
+      stepwise: true,
       send: ({ page }, signal, text, options) => page.keyboard.type(text, { delay: options?.delay ?? 0, signal }),
     }),
     insertText: input<[text: string]>('keyboard.insertText', { label: charsLabel, check: (text) => plainText(text, 'insertText'), send: ({ page }, _signal, text) => page.keyboard.insertText(text) }),
@@ -129,11 +138,23 @@ function tabKeyboard(surface: ChromiumSurface, step: EngineStepFactory): WebKeyb
 
 function tabMouse(surface: ChromiumSurface, step: EngineStepFactory): WebMouse {
   const input = tabInput(surface, step);
+  const twoNumbers = (call: string) => (...args: unknown[]): void => {
+    const [first, second, ...rest] = args;
+    const finite = (value: unknown): boolean => typeof value === 'number' && Number.isFinite(value);
+    if (!finite(first) || !finite(second) || rest.some((value) => value !== undefined)) {
+      throw new TestError('INVALID_ARGUMENT', `screen.mouse.${call} takes two finite numbers and no options`);
+    }
+  };
+  const noArguments = (method: 'down' | 'up', action: string) => (...args: unknown[]): void => {
+    if (args.some((value) => value !== undefined)) {
+      throw new TestError('INVALID_ARGUMENT', `screen.mouse.${method}() takes no arguments; it ${action} the primary button`);
+    }
+  };
   return {
-    move: input<[x: number, y: number]>('mouse.move', { send: ({ page }, signal, x, y) => page.mouse.move(x, y, { signal }) }),
-    wheel: input<[deltaX: number, deltaY: number]>('mouse.wheel', { send: ({ page }, _signal, deltaX, deltaY) => page.mouse.wheel(deltaX, deltaY) }),
-    down: input<[]>('mouse.down', { send: ({ page }) => page.mouse.down() }),
-    up: input<[]>('mouse.up', { send: ({ page }) => page.mouse.up() }),
+    move: input<[x: number, y: number]>('mouse.move', { check: twoNumbers('move(x, y)'), send: ({ page }, signal, x, y) => page.mouse.move(x, y, { signal }) }),
+    wheel: input<[deltaX: number, deltaY: number]>('mouse.wheel', { check: twoNumbers('wheel(deltaX, deltaY)'), send: ({ page }, _signal, deltaX, deltaY) => page.mouse.wheel(deltaX, deltaY) }),
+    down: input<[]>('mouse.down', { check: noArguments('down', 'presses'), send: ({ page }) => page.mouse.down() }),
+    up: input<[]>('mouse.up', { check: noArguments('up', 'releases'), send: ({ page }) => page.mouse.up() }),
   };
 }
 

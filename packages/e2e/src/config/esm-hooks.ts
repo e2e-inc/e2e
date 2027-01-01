@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { onBun, unsupportedRuntimeMessage } from '../internal/runtime.ts';
 import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
-import { originalModuleURLSlot, registrarModuleSlot } from '../internal/registrar-modules.ts';
+import { abandonedLoadSlot, originalModuleURLSlot, registrarModuleSlot } from '../internal/registrar-modules.ts';
 import { compiledSource, HOOKED_REQUIRE_KEY, IMPLIED_EXTENSIONS, isProjectFile, writtenCandidates, type CompiledSource } from './compiled-files.ts';
 import { isPathSpecifier, pathTarget, type Target } from './specifiers.ts';
 import { projectView, ProjectView } from './tsconfig.ts';
@@ -65,6 +65,16 @@ export function nextFreshLoadSequence(): number {
 
 export function runInLoad<T>(key: string, work: () => T): T {
   return atWork.run(key, work);
+}
+
+const abandonedLoads = new Set<string>();
+
+export function abandonLoad(key: string): void {
+  abandonedLoads.add(key);
+  abandonedLoadSlot.set(globalThis, (url) => {
+    const loadedBy = writtenIn(url)?.key;
+    return loadedBy !== undefined && abandonedLoads.has(loadedBy);
+  });
 }
 
 function addRegistrar(file: string): void {
@@ -360,7 +370,7 @@ function hookedRequire(filename: string): NodeJS.Require {
     return url.startsWith('file:') ? fileURLToPath(url) : url;
   };
   const hooked = ((request: string): unknown => base(request)) as NodeJS.Require;
-  return Object.assign(hooked, base, { resolve: Object.assign(resolveRequest, { paths: base.resolve.paths }) });
+  return Object.assign(hooked, base, { resolve: Object.assign(resolveRequest, { paths: base.resolve.paths.bind(base.resolve) }) });
 }
 
 const registration = realmSlot<true>('e2e.typescript-loader.v1');

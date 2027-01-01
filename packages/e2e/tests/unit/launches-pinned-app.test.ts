@@ -8,6 +8,7 @@ function engineOf(handle: Partial<EngineSessionHandle>) {
     name: 'probe',
     version: '1.0.0',
     platform: 'kiosk',
+    appIdentity: () => 'probe',
     start: async () => ({
       launch: async () => ({
         observe: async () => ({ revision: '1', root: { ref: { id: 'root', revision: '1' }, role: 'root' }, viewport: { width: 800, height: 600 } }),
@@ -24,38 +25,28 @@ function engineOf(handle: Partial<EngineSessionHandle>) {
 }
 
 describe('openInitialApp', () => {
-  it('calls openApp for an engine with openApp and app.url (even when navigate also exists)', async () => {
+  it('calls openApp for an engine with openApp and a base URL (even when navigate also exists)', async () => {
     const openApp = vi.fn(async () => undefined);
     const navigate = vi.fn(async () => undefined);
-    await using context = await launch(engineOf({ openApp, navigate }), { app: { url: 'https://app.example.com' } });
+    await using context = await launch(engineOf({ openApp, navigate, baseUrl: 'https://app.example.com' }));
     expect(await openInitialApp(context.app)).toBe(true);
     expect(openApp).toHaveBeenCalledTimes(1);
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it('treats APP_URL_REQUIRED without app.url as nothing to open yet', async () => {
-    const openApp = vi.fn(async () => {
-      throw new ConfigurationError('APP_URL_REQUIRED', 'no app.url configured');
-    });
-    await using context = await launch(engineOf({ openApp, navigate: async () => undefined }));
-    expect(await openInitialApp(context.app)).toBe(false);
-    expect(openApp).toHaveBeenCalledTimes(1);
-  });
-
-  it('launches a pinned app when openApp succeeds without app.url', async () => {
+  it('launches a pinned app when openApp succeeds without a base URL', async () => {
     const openApp = vi.fn(async () => undefined);
-    await using context = await launch(engineOf({ openApp, navigate: async () => undefined }), { app: { bundleId: 'com.example.app' } });
+    await using context = await launch(engineOf({ openApp, navigate: async () => undefined }));
     expect(await openInitialApp(context.app)).toBe(true);
     expect(openApp).toHaveBeenCalledTimes(1);
   });
 
-  it('treats UNSUPPORTED_CAPABILITY without app.url or pinned app identity as nothing to open yet', async () => {
-    const openApp = vi.fn(async () => {
-      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', 'mobile() needs app.bundleId or app.appPath');
-    });
-    await using context = await launch(engineOf({ openApp, navigate: async () => undefined }));
-    expect(await openInitialApp(context.app)).toBe(false);
-    expect(openApp).toHaveBeenCalledTimes(1);
+  it.each(['APP_URL_REQUIRED', 'UNSUPPORTED_CAPABILITY'])('fails with the %s an engine throws when it opens the app', async (code) => {
+    const openApp = async () => {
+      throw new ConfigurationError(code, 'cannot open');
+    };
+    await using context = await launch(engineOf({ openApp }));
+    await expect(openInitialApp(context.app)).rejects.toMatchObject({ code });
   });
 
   it('preserves URL-free APP_URL_REQUIRED diagnostics for query-bearing relative paths and drops unsafe APP_UNREACHABLE detail', async () => {
@@ -77,8 +68,8 @@ describe('openInitialApp', () => {
         navigate: async () => {
           throw new EngineError('APP_UNREACHABLE', 'failed at /login?token=secret123', { retryable: false });
         },
+        baseUrl: 'http://127.0.0.1:4599',
       }),
-      { app: { url: 'http://127.0.0.1:4599' } },
     );
     const error = await unreachable.screen.navigate('/login').then(() => undefined, (cause: unknown) => cause as Error);
     expect(error).toMatchObject({ code: 'APP_UNREACHABLE' });
@@ -86,7 +77,7 @@ describe('openInitialApp', () => {
     expect(String(error?.cause)).not.toContain('secret123');
   });
 
-  it('returns false when neither openApp nor app.url is present', async () => {
+  it('returns false when neither openApp nor a base URL is present', async () => {
     await using context = await launch(engineOf({ navigate: async () => undefined }));
     expect(await openInitialApp(context.app)).toBe(false);
   });

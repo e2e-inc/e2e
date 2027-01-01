@@ -3,6 +3,23 @@ import path from 'node:path';
 
 const MAX_LINK_HOPS = 40;
 
+/**
+ * Normalizes a declared build path for the app's identity. A path inside the project, relative or absolute,
+ * becomes relative to `projectRoot`, so checkouts in different directories agree. A path outside the project
+ * stays as declared. Symlinks count only when the path is outside as written.
+ */
+export function portableAppPath(appPath: string, projectRoot: string): string {
+  const resolved = path.resolve(projectRoot, appPath);
+  const relative = relativeWithin(projectRoot, resolved) ?? relativeWithin(realpathOfExisting(projectRoot), realpathOfExisting(resolved));
+  const posix = (relative ?? appPath).replaceAll('\\', '/');
+  const normalized = path.posix.normalize(posix).replace(/(.)\/$/, '$1');
+  return /^\/\/[^/]/.test(posix) ? '/' + normalized : normalized;
+}
+
+function relativeWithin(directory: string, target: string): string | undefined {
+  return directory === target ? '' : strictlyRelative(path.relative(directory, target));
+}
+
 export function realpathOfExisting(target: string): string {
   return resolveThroughLinks(target, 0, { realpath: realpathSync, strict: false });
 }

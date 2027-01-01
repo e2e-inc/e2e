@@ -1,12 +1,14 @@
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
-import { isCiMode, type CliOverrides, type ResolvedTarget } from '../config/project.ts';
+import { validateOutput, type CliOverrides, type ResolvedTarget } from '../config/project.ts';
 import { resolveConfig, type ResolvedRunConfig, type RunCliOverrides } from '../config/resolve-run.ts';
 import { collect, collectInMemory, collectSetups, type Collection } from '../collect/collect.ts';
 import type { FileSelection } from '../collect/selection.ts';
 import type { ModuleRegistration } from '../collect/registry.ts';
+import { emptyTargetNotices } from '../collect/no-tests.ts';
 import {
+  configPairs,
   consumesSession,
   repeatEach,
   select,
@@ -21,28 +23,28 @@ import {
   classifyError,
   combineExitCodes,
   ConfigurationError,
-  InfrastructureError,
   E2EError,
   errorMessage,
   exitCodeForCategory,
+  InfrastructureError,
   serializeError,
   type ErrorPhase,
 } from '@e2e-dev/core/lib/internal/errors';
 import { AiTraceCollector, loadAiTraceSdk } from './ai-trace.ts';
+import { leaveWorkBehind } from '@e2e-dev/core/lib/internal/abandoned';
 import { DebugTrace } from '@e2e-dev/core/lib/internal/debug';
-import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
 import { resultId, timestamp, uuidv7 } from '@e2e-dev/core/lib/internal/ids';
+import { cancelledError, withAbort, withinCleanupBudget, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import type { ExploreProgress } from '../explore/progress.ts';
-import { statusOf, buildReport, projectSource, type Report1Document, type ReportChanges, type ReportExplore, type ReportFilter, type ReportSystemLoad } from '../report/build.ts';
+import { statusOf, buildReport, projectSource, reportResults, type Report1Document, type ReportChanges, type ReportExplore, type ReportFilter, type ReportSystemLoad } from '../report/build.ts';
 import { agentStepTable } from '../report/debug-steps.ts';
 import { writeTracePages, type TracePages } from '../report/traces.ts';
-import { builtinReporter } from '../report/builtin.ts';
-import { builtinId } from '../report/builtin-id.ts';
-import { failureLine } from '../report/format.ts';
+import { builtinReporter, preloadBuiltinReportersIfNeeded } from '../report/builtin.ts';
+import { builtinId, builtinMark } from '../report/builtin-id.ts';
+import { failureLine, noticeLine } from '../report/format.ts';
 import { foldLastRun } from '../report/fold.ts';
 import { writeJsonReport, writeTextReport } from '../report/write.ts';
-import { toEventAttempt, toEventResult, type CollectedTestInfo, type RunEventSink, type RunExitCode, type RunStatus, type RunEventFact, type SetupOutcome, type SetupStep } from './events.ts';
-import { allocateAppPorts } from './app-ports.ts';
+import { toEventAttempt, toEventResult, type CollectedTestInfo, type RunEventSink, type RunExitCode, type RunStatus, type RunEventFact, type RunNotice, type SetupOutcome, type SetupStep } from './events.ts';
 import { cleanupErrorsOf, someSkippedAfterFailure, tracedResultIds, type ResultRecord, type RunError, type SerialGroupRecord } from './records.ts';
 import { runUnits, type TargetFailure } from './scheduler.ts';
 import { applyLoadWarning, ranUnstable, startSystemLoadMonitor } from './system-load.ts';
@@ -53,14 +55,17 @@ import { SessionStore } from './sessions.ts';
 import { outputLayout } from './output.ts';
 import type { RunnerOutput } from './process-output.ts';
 import { refuseBun } from './public-ownership.ts';
-import { redactProviderKeys, registerProviderKeys, registerStaticSecrets, staticOutputLedger } from '@e2e-dev/core/lib/run/secrecy';
+import { processSecrets, redactProviderKeys, registerProviderKeys, staticOutputLedger } from '@e2e-dev/core/lib/run/secrecy';
 import { warnOfNodeDebug } from './node-debug.ts';
+import { catchUncaughtErrors } from './uncaught.ts';
+import { stopsSettled, trackStop } from './managed-process.ts';
+import type { SpawnUnitRunner, UnitRunner } from './unit-runner.ts';
 import { nextRerunDir, pruneArtifacts } from './result-paths.ts';
 import { failedSkipIds, recordSinceLastRun, type SinceLastRun } from './since-last-run.ts';
-import { carryForward, fileDurationKey, lastFailedIds, readLastRun, readWithReruns, reportArtifactPaths, retainCollectedHistory, type RerunCollection } from './last-run.ts';
+import { carryForward, fileDurationKey, lastFailedIds, readLastRun, readWithReruns, reportArtifactPaths, rerunPairKey, retainCollectedHistory, type RerunCollection } from './last-run.ts';
 import { loadTimings, writeTimings } from './timings.ts';
-import { childProcessSpawner } from './worker/handle.ts';
-import { copyServiceValues, NO_SERVICES, pickServices, seenServices, servicesToStart, startServices, type RunServices } from './services.ts';
+import { childProcessSpawner, StandbyWorker } from './worker/handle.ts';
+import { copyServiceValues, NO_SERVICES, servicesToStart, startServices, targetServiceViews, type RunServices } from './services.ts';
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import type { RecordingMode } from '../types/project.ts';
 import type { BuiltinReporter, E2EConfig, Reporter } from '../run-types.ts';
@@ -69,15 +74,11 @@ import { boundedInt, describeValue, positiveInt, timerMs } from '@e2e-dev/core/l
 import { detectGit, redactGit, type GitInfo } from '../internal/git-info.ts';
 import { detectCi, redactCi, type CiInfo } from '../internal/ci.ts';
 import { machineInfo, runnerInfo } from '../report/run-context.ts';
-import type { AppProcesses } from './managed-process.ts';
 import { recordingNotices } from './recording-notices.ts';
 import { provisionResources, type TargetAllocation } from './resources.ts';
-import { startDeclaredProcesses } from './app-processes.ts';
 import { HostReservations } from '@e2e-dev/core/lib/run/reservations';
 import { EngineResources, type ProvisionScope } from '@e2e-dev/core/lib/run/provision';
 import { changeBase, filterSelection, rankingNotice } from './test-filters.ts';
-
-type ServiceView = Pick<RunServices, 'wire' | 'call'> & { readonly values: Readonly<Record<string, unknown>> };
 
 /** Options for holding a run at steps and pauses. */
 type RunHold = {
@@ -272,6 +273,12 @@ export interface RunOptions {
    */
   forceSignal?: AbortSignal | undefined;
   /**
+   * Ends the run on an uncaught exception or unhandled rejection in this
+   * process, so services still stop. For a caller that owns the process (the
+   * CLI); anyone else keeps their own handlers.
+   */
+  catchUncaught?: boolean | undefined;
+  /**
    * Set `hold` to wait at held steps and pauses. Without it, a pause returns
    * right away.
    */
@@ -373,7 +380,7 @@ export interface ListedPair {
   readonly title: string;
   readonly titlePath: readonly string[];
   readonly kind: 'test' | 'setup';
-  /** The tags the test declares; `[]` when none. */
+  /** Declared tags with registered secrets masked, or `[]` when none. */
   readonly tags: readonly string[];
   /** The declaration, project-relative. `undefined` when the test recorded none. */
   readonly source: { readonly file: string; readonly line: number; readonly column: number } | undefined;
@@ -408,23 +415,19 @@ export async function list(options: ListOptions = {}): Promise<ListResult> {
   return listSelection(options, () => undefined);
 }
 
-export async function listSelection(options: ListOptions, notice: (message: string) => void, processOutput?: RunnerOutput): Promise<ListResult> {
+export async function listSelection(options: ListOptions, notice: (message: string) => void): Promise<ListResult> {
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
   registerProviderKeys(env);
   const runOptions = toSelectionRunOptions(options);
-  const loadConfig = async (): Promise<ResolvedRunConfig> => {
-    const loaded = await loadRunConfig(runOptions, cwd, env, runOptions.output === undefined ? {} : { output: runOptions.output });
-    registerStaticSecrets(loaded.allSecrets);
-    return loaded;
-  };
-  const config = await (processOutput === undefined ? loadConfig() : processOutput.withholdDuring(loadConfig));
+  const cli = runOptions.output === undefined ? {} : { output: runOptions.output };
+  const config = await loadRunConfig(runOptions, cwd, { env, cli, outputMode: 'inspect' });
   const collection = await collect(config, runOptions.files, undefined, runOptions.selection);
   const inputs = await selectionInputs(runOptions, config);
   const first = select(collection, config, inputs.filters, runOptions.passWithNoTests !== undefined ? { passWithNoTests: runOptions.passWithNoTests } : {});
   const since = changeBase(runOptions);
   const selection =
-    since === undefined ? first : (await filterSelection(first, { config, collection, selectionFilters: inputs.filters, since, signal: new AbortController().signal, notice })).selection;
+    since === undefined ? first : (await filterSelection(first, { config, collection, selectionFilters: inputs.filters, since, signal: new AbortController().signal, notice: (event) => notice(noticeLine(event)) })).selection;
   return {
     pairs: selection.pairs.map((pair) => toListedPair(config.projectRoot, pair)),
     unmatched: collection.unmatchedPositionals,
@@ -462,12 +465,13 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   const runErrors: RunError[] = [];
   const results: ResultRecord[] = [];
   const serialGroups: SerialGroupRecord[] = [];
-  let processes: AppProcesses | undefined;
+  const unsettledGroups = new Map<string, { readonly group: SerialGroupRecord; readonly results: ResultRecord[] }>();
   let services: RunServices = NO_SERVICES;
   let sessionStore: SessionStore | undefined;
   const engines = new EngineResources();
   const allocations = new Map<string, TargetAllocation>();
-  const notice = (target: string, message: string): void => emit({ type: 'notice', target, message });
+  const notice = ({ source, level, message }: RunNotice): void =>
+    emit({ type: 'notice', target: 'target' in source ? source.target : source.kind, message: processSecrets.redact(message), level, source });
 
   const cli: CliOverrides = {};
   if (options.retries !== undefined) cli.retries = options.retries;
@@ -493,19 +497,19 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   };
   let gitPending: Promise<GitInfo | undefined> | undefined;
   const loadConfig = async (): Promise<ResolvedRunConfig> => {
-    const config = await loadRunConfig(options, cwd, env, runCli, graph);
+    const config = await loadRunConfig(options, cwd, { env, cli: runCli }, graph);
     gitPending = detectGit(config.projectRoot, env);
     reserveStdoutFor(config.reporters);
-    registerStaticSecrets(config.allSecrets);
-    return allocateAppPorts(config);
+    return config;
   };
   const loaded = await debug
-    .time('config.load', () => (processOutput === undefined ? loadConfig() : processOutput.withholdDuring(loadConfig)))
+    .time('config.load', () => processOutput?.whileLoadingConfig(loadConfig) ?? loadConfig())
     .then(
       (config) => ({ config, error: undefined }),
       (cause: unknown) => ({ config: undefined, error: classifyError(cause) }),
     );
 
+  await preloadBuiltinReportersIfNeeded();
   const fallbackIds = [...new Set(options.reporters ?? ['list' as const])];
   const configured =
     loaded.config?.reporters ??
@@ -522,7 +526,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     timeoutMs: options.reporterTimeout ?? REPORTER_TIMEOUT_MS,
     force: forceController.signal,
   });
-  const { emit } = host;
+  const emit = host.emit.bind(host);
   processOutput?.showThrough({
     show: (stream, text) => emit({ type: 'output', stream, text }),
     showHanded: (stream, text) => emit({ type: 'output', stream, text }, 'viewers'),
@@ -542,6 +546,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
   const recordResult = (result: ResultRecord): void => {
     results.push(result);
+    writeEarlyTrace(result);
     pauses.testEnded({ testId: result.test.id, agent: result.agent, repeat: result.repeat, target: result.target.name });
     emit({ type: 'test-finished', result: toEventResult(result) });
   };
@@ -552,6 +557,16 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     runAborted = true;
     recordRunError(runError);
     interruptController.abort();
+  };
+
+  let inProcessWorker: UnitRunner | undefined;
+  let uncaught = false;
+  const endOnUncaught = (error: E2EError): void => {
+    if (uncaught || inProcessWorker?.alive === true) return;
+    uncaught = true;
+    const runError: RunError = { error: serializeError(error, { projectRoot: loaded.config?.projectRoot }) };
+    if (interruptController.signal.aborted) recordRunError(runError);
+    else abortRun(runError);
   };
 
   let stoppedEarly = false;
@@ -670,13 +685,52 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     }
   };
 
+  const tracePageOptions = (config: ResolvedRunConfig) => ({
+    projectRoot: config.projectRoot,
+    resultsRoot: outputLayout(config.output).results,
+    cacheDir: config.cache.store === undefined ? config.cache.dir : undefined,
+  });
+
+  let earlyTraces: Promise<void> = Promise.resolve();
+  let earlyTraceFailed = false;
+  const settledWith = (result: ResultRecord): { results: ResultRecord[]; serialGroups: SerialGroupRecord[] } | undefined => {
+    const unsettled = result.serialGroupId === undefined ? undefined : unsettledGroups.get(result.serialGroupId);
+    if (unsettled === undefined) return { results: [result], serialGroups: [] };
+    unsettled.results.push(result);
+    if (unsettled.results.length < unsettled.group.memberTestIds.length) return undefined;
+    unsettledGroups.delete(unsettled.group.id);
+    return { results: unsettled.results, serialGroups: [unsettled.group] };
+  };
+
+  const writeEarlyTrace = (result: ResultRecord): void => {
+    const config = testsStarted ? loaded.config : undefined;
+    if (config === undefined) return;
+    const finished = settledWith(result);
+    if (finished === undefined) return;
+    const traced = tracedResultIds(finished.results, finished.serialGroups);
+    if (traced.size === 0) return;
+    earlyTraces = earlyTraces
+      .then(() =>
+        writeTracePages(
+          { run: { id: runId, runner: runnerInfo(), explore: options.tests?.explore?.snapshot(), ...reportResults({ config, ...finished }) } },
+          traced,
+          { ...tracePageOptions(config), running: true },
+        ),
+      )
+      .then(
+        () => undefined,
+        (cause: unknown) => {
+          if (earlyTraceFailed) return;
+          earlyTraceFailed = true;
+          notice({ source: { kind: 'run' }, level: 'warning', message: `a trace page could not be written while the run was going: ${errorMessage(cause)}` });
+        },
+      );
+  };
+
   const writeTraces = async (config: ResolvedRunConfig, document: Report1Document): Promise<TracePages> => {
+    await earlyTraces;
     try {
-      return await writeTracePages(document, tracedResultIds(results, serialGroups), {
-        projectRoot: config.projectRoot,
-        resultsRoot: outputLayout(config.output).results,
-        cacheDir: config.cache.store === undefined ? config.cache.dir : undefined,
-      });
+      return await writeTracePages(document, tracedResultIds(results, serialGroups), tracePageOptions(config));
     } catch (cause) {
       process.stderr.write(`e2e: the trace pages could not be written: ${errorMessage(cause)}\n`);
       return new Map();
@@ -694,6 +748,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   };
 
   let testsStarted = false;
+  let finished = false;
 
   const finish = async (): Promise<RunOutcome> => {
     const written = testsStarted ? loaded.config : undefined;
@@ -792,6 +847,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     ...(options.hold?.steps === true ? { stepping: true } : {}),
   });
 
+  let standby: StandbyWorker | undefined;
   const executeRun = async (): Promise<void> => {
     const interrupted = interruptController.signal;
     if (interrupted.aborted) return;
@@ -800,7 +856,9 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       recordFailure(selected.error, 'collection');
       return;
     }
-    const { targets } = selected;
+
+    const workerConfigPath = options.rawConfig === undefined && options.tests === undefined ? config.configPath : undefined;
+    if (workerConfigPath !== undefined) standby = StandbyWorker.start(config.projectRoot, env);
 
     const setupStep = async <T>(step: SetupStep, work: () => Promise<T>, outcomeOf: (result: T) => SetupOutcome | undefined = () => undefined): Promise<T> => {
       emit({ type: 'setup', step, state: 'started' });
@@ -817,21 +875,26 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         debug.time('collect', async () => {
           const collection =
             options.tests === undefined
-              ? await collect(config, options.files, graph, options.selection)
+              ? await collect(config, options.files, graph, options.selection, interrupted)
               : collectInMemory(
                   config.projectRoot,
                   options.tests.file,
                   options.tests.registration,
-                  consumesSession(options.tests.registration) ? await collectSetups(config) : undefined,
+                  consumesSession(options.tests.registration) ? await collectSetups(config, interrupted) : undefined,
                 );
           const inputs = await selectionInputs(options, config);
           lastRun = inputs.lastRun;
+          const uncollectedTargets = new Map(
+            collection.uncollected.flatMap((entry) => (entry.targets === undefined ? [] : [[entry.file, entry.targets] as const])),
+          );
           rerunCollection = {
             testIds: new Set(collection.tests.map((test) => test.id)),
             uncollectedFiles: new Set(collection.uncollected.map((skipped) => skipped.file)),
             targetIds: new Set(config.targets.map((target) => target.name)),
+            uncollectedTargets,
           };
           if (lastRun !== undefined) {
+            rerunCollection = { ...rerunCollection, ...configPairs(collection, config, rerunPairKey) };
             const history = (await readWithReruns(outputLayout(config.output).withReruns, lastRun)) ?? lastRun;
             lastRuns = retainCollectedHistory(history, rerunCollection);
           }
@@ -840,7 +903,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         }),
       );
     } catch (cause) {
-      recordFailure(cause, 'collection');
+      if (!interrupted.aborted) recordFailure(cause, 'collection');
       return;
     }
     const { collection } = planned;
@@ -848,7 +911,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     if (!interrupted.aborted) {
       for (const skipped of collection.uncollected) {
         const why = skippedFileReason(skipped.file, options.tests, collection.includedFiles);
-        notice('collect', `skipped ${skipped.file}, ${why} and which failed to collect: ${skipped.reason}`);
+        notice({ source: { kind: 'collect' }, level: 'warning', message: `skipped ${skipped.file}, ${why} and which failed to collect: ${skipped.reason}` });
       }
     }
 
@@ -862,7 +925,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           selectionFilters: planned.filters,
           since,
           signal: interrupted,
-          notice: (message) => notice('filter', message),
+          notice,
           step: (name, work) => setupStep({ kind: 'filter', name }, () => debug.time('filter', work), (call) => (call.outcome === 'answered' ? undefined : call.outcome)),
           timeoutMs: options.filterTimeout,
         });
@@ -872,7 +935,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         changesReport = filtered.changes;
         sinceLastRun = filtered.sinceLastRun;
         const ranking = rankingNotice(selection, relevance);
-        if (ranking !== undefined) notice('filter', ranking);
+        if (ranking !== undefined) notice({ source: { kind: 'filter' }, level: 'info', message: ranking });
       } catch (cause) {
         if (!interrupted.aborted) recordFailure(cause, 'filter');
         return;
@@ -882,14 +945,13 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     selectedPairs = selection.pairs;
     pendingNonRun = selection.pairs.filter((pair) => pair.test.kind !== 'setup' && pair.disposition !== 'run').map(nonRunResult);
 
-    for (const message of options.tests?.notices ?? []) notice('run', message);
-    for (const message of recordingNotices(selection.perTarget, { explore: options.tests?.explore !== undefined })) notice('run', message);
+    for (const message of options.tests?.notices ?? []) notice({ source: { kind: 'run' }, level: 'info', message });
+    for (const message of recordingNotices(selection.perTarget, { explore: options.tests?.explore !== undefined })) notice({ source: { kind: 'run' }, level: 'warning', message });
+    for (const message of emptyTargetNotices(selection)) notice({ source: { kind: 'run' }, level: 'warning', message });
 
-    const workerConfigPath = options.rawConfig === undefined && options.tests === undefined ? config.configPath : undefined;
     const inProcess = workerConfigPath === undefined;
     const runWorkers = inProcess ? 1 : config.workers;
     let plans = buildWorkPlans(selection, collection, config.projectRoot, runWorkers, options.tests?.file);
-    const hasWork = plans.some((plan) => plan.setupUnits.length + plan.fileUnits.length > 0);
     const previous = runWorkers > 1 ? await loadTimings(timingsPath(config), outputLayout(config.output).report) : undefined;
     const order: WorkOrder = {
       relevanceOf: (testId) => relevance.get(testId) ?? 0,
@@ -900,24 +962,75 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     const source = options.maxDuration === undefined ? 'maxDuration' : '--max-duration';
     const timeLimit: TimeLimit | undefined = maxDuration === undefined ? undefined : { ms: maxDuration, source };
 
+    const pendingAppFailures: TargetFailure[] = [];
+    let receiveAppFailure = (failure: TargetFailure): void => { pendingAppFailures.push(failure); };
+    const activeTargets = plans.filter((plan) => plan.setupUnits.length + plan.fileUnits.length > 0).map((plan) => plan.target);
+    const hasWork = activeTargets.length > 0;
+    const starting = hasWork ? servicesToStart(config.services, activeTargets.flatMap((target) => target.needs)) : [];
+    const serviceStep = (name: string) => ({ kind: 'service' as const, name, label: `service "${name}"` });
     if (hasWork) {
-      try {
-        plans = await debug.time('engine.provision', () =>
+      const dependents = (serviceName: string): readonly string[] =>
+        activeTargets
+          .filter((target) => servicesToStart(starting, target.needs).some((entry) => entry.name === serviceName))
+          .map((target) => target.name);
+      const startup = new AbortController();
+      const signal = AbortSignal.any([interrupted, startup.signal]);
+      const failed = (cause: unknown, phase?: ErrorPhase): void => {
+        if (signal.aborted) return;
+        startup.abort();
+        recordFailure(cause, phase);
+      };
+      const startingServices = debug.time('services.start', () =>
+        startServices(starting, {
+          signal,
+          force: forceController.signal,
+          starting: (name) => emit({ type: 'setup', step: serviceStep(name), state: 'started' }),
+          ready: (name, durationMs) => emit({ type: 'setup', step: serviceStep(name), state: 'finished', durationMs }),
+          startFailed: failed,
+          stopFailed: (cause) => recordFailure(cause, 'cleanup'),
+          projectRoot: config.projectRoot,
+          env,
+          notice: (name, message, level) => notice({ source: { kind: 'service', name }, level, message }),
+          failed: (service, cause) => receiveAppFailure({ targetNames: dependents(service), error: serializeError(cause) }),
+        }),
+      ).catch((cause: unknown) => failed(cause));
+      const provisioning = withinCleanupBudget(stopsSettled(), { signal, timeoutMs: config.cleanupTimeout }).then(() =>
+        debug.time('engine.provision', () =>
           provisionEngines(
-            plans,
-            runWorkers,
-            engines,
-            allocations,
-            { runId, projectRoot: config.projectRoot, signal: interrupted, headed: options.headed ?? false, notice },
+            plans, runWorkers, engines, allocations,
+            {
+              runId,
+              projectRoot: config.projectRoot,
+              signal,
+              headed: options.headed ?? false,
+              notice: (target, message, level = 'info') => notice({ source: { kind: 'prepare', target }, level, message }),
+            },
             emit,
           ),
-        );
-        plans = orderWorkPlans(plans, order);
-      } catch (cause) {
-        if (!interrupted.aborted) recordFailure(cause, 'launch');
-        return;
-      }
+        ),
+      ).catch((cause: unknown) => failed(cause, 'launch'));
+      const provisioned = withAbort(provisioning, signal, cancelledError)
+        .catch(() => withTimeout(provisioning, config.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', 'an engine was still preparing when the cleanup budget ended')))
+        .catch((cause: unknown) => {
+          leaveWorkBehind();
+          recordFailure(cause, 'cleanup');
+          const onFailure = (failure: unknown): void => {
+            if (!finished) recordFailure(failure, 'cleanup');
+          };
+          void provisioning.then(() => trackStop(engines.close({ timeoutMs: config.cleanupTimeout, onFailure })));
+        });
+      const [started, prepared] = await Promise.all([startingServices, provisioned]);
+      services = started ?? NO_SERVICES;
+      if (signal.aborted || !prepared) return;
+      plans = orderWorkPlans(prepared, order);
     }
+
+    const targetViews = targetServiceViews(config, starting, services);
+    const agents = options.tests?.agents === undefined ? config.agents : new Map([...config.agents, ...options.tests.agents]);
+    for (const view of new Set(activeTargets.map((target) => targetViews.get(target.name)!))) {
+      checkAgentTools(agents, copyServiceValues(view));
+    }
+
     if (interrupted.aborted) return;
 
     const tests = collectedTests(config.projectRoot, selection);
@@ -934,130 +1047,70 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     });
     options.tests?.explore?.subscribe((progress) => emit({ type: 'explore', progress }));
 
-    const appStep = (label: string, url: string | undefined) => ({ kind: 'app' as const, label, ...(url === undefined ? {} : { url: printableUrl(url) }) });
-    const pendingAppFailures: TargetFailure[] = [];
-    let receiveAppFailure = (failure: TargetFailure): void => { pendingAppFailures.push(failure); };
-    const processHooks = {
-      ci: isCiMode(env),
-      env,
-      notice: (message: string) => emit({ type: 'notice', target: 'app', message }),
-      commandExited: (targetNames: readonly string[], cause: InfrastructureError) => {
-        receiveAppFailure({ targetNames, error: serializeError(cause) });
-      },
-      starting: (label: string, url: string | undefined) => emit({ type: 'setup', step: appStep(label, url), state: 'started' }),
-      ready: (label: string, url: string | undefined, durationMs: number, reused: boolean) =>
-        emit({
-          type: 'setup',
-          step: appStep(label, url),
-          state: 'finished',
-          durationMs,
-          ...(reused ? { outcome: 'reused' as const } : {}),
-        }),
-    };
-
-    const serviceStep = (name: string) => ({ kind: 'service' as const, label: `service "${name}"` });
-    const activeNames = new Set(plans.filter((plan) => plan.setupUnits.length + plan.fileUnits.length > 0).map((plan) => plan.target.name));
-    const activeTargets = targets.filter((target) => activeNames.has(target.name));
-    const starting = hasWork ? servicesToStart(config.services, activeTargets.flatMap((target) => target.needs)) : [];
-
-    if (hasWork) {
-      services = await debug.time('services.start', () =>
-        startServices(
-          starting,
-          interrupted,
-          forceController.signal,
-          {
-            starting: (name) => emit({ type: 'setup', step: serviceStep(name), state: 'started' }),
-            ready: (name, durationMs) => emit({ type: 'setup', step: serviceStep(name), state: 'finished', durationMs }),
-            stopFailed: (cause) => recordFailure(cause, 'cleanup'),
-          },
-        ),
-      );
-    }
-
-    if (interrupted.aborted) {
-      return;
-    }
-
-    const views = new Map<string, ServiceView>();
-    const serviceView = (target: ResolvedTarget): ServiceView => {
-      const names = seenServices(starting, target.needs).map(({ name }) => name);
-      const key = JSON.stringify(names);
-      const known = views.get(key);
-
-      if (known !== undefined) {
-        return known;
-      }
-
-      const picked = pickServices(services, names);
-      const wire = { ...picked.wire, hiddenNames: config.services.map(({ name }) => name).filter((name) => !names.includes(name)) };
-      const view = { ...picked, wire, values: copyServiceValues(wire, picked.call) };
-
-      views.set(key, view);
-
-      return view;
-    };
-    const targetViews = new Map(activeTargets.map((target) => [target.name, serviceView(target)]));
-    const servicesFor = (targetName: string): Pick<RunServices, 'wire' | 'call'> => targetViews.get(targetName) ?? NO_SERVICES;
-
-    if (hasWork) {
-      const agents = options.tests?.agents === undefined ? config.agents : new Map([...config.agents, ...options.tests.agents]);
-
-      for (const view of views.values()) {
-        checkAgentTools(agents, view.values);
-      }
-
-      processes = await startDeclaredProcesses(targets, config.projectRoot, processHooks, interrupted, debug, { services: (target) => serviceView(target).values });
-    }
-
     if (interrupted.aborted) return;
     const layout = outputLayout(config.output);
-
-    testsStarted = true;
-    let rerunDir: string | undefined;
-    try {
-      if (lastRun === undefined) {
-        await rm(layout.results, { recursive: true, force: true });
-      } else {
-        await pruneArtifacts(layout.results, new Set([...reportArtifactPaths(lastRun), ...reportArtifactPaths(lastRuns ?? lastRun)]));
-        rerunDir = await nextRerunDir(layout.results);
-      }
-    } catch (cause) {
-      recordFailure(cause, 'launch');
-      return;
-    }
-
-    const artifactsRoot = layout.results;
     const store = SessionStore.create(runId, layout.sessions);
-    sessionStore = store;
+    const keep = lastRun === undefined ? undefined : new Set([...reportArtifactPaths(lastRun), ...reportArtifactPaths(lastRuns ?? lastRun)]);
+    const rerunDir = keep === undefined ? undefined : nextRerunDir(keep);
+    const startTests = async (): Promise<boolean> => {
+      validateOutput(config, 'cleanup');
+      try {
+        if (keep === undefined) await rm(layout.results, { recursive: true, force: true });
+        else await pruneArtifacts(layout.results, keep);
+      } catch (cause) {
+        recordFailure(cause, 'launch');
+        return false;
+      }
+      testsStarted = true;
+      sessionStore = store;
+      return true;
+    };
+    const waitForWorker = !inProcess && hasWork;
+    if (waitForWorker) validateOutput(config, 'bootstrap');
+    else if (!(await startTests())) return;
 
     const reservations = new HostReservations((engine, target) => {
       const allocation = allocations.get(target);
       return { reservedResources: engines.reservedResources(engine), count: allocation?.workers ?? 0, limit: allocation?.limit };
     });
+    const NON_STEP_REPORTERS = new Set<BuiltinReporter>(['dot', 'line', 'json', 'junit', 'markdown', 'ctrf']);
+    const streamProgress =
+      options.onEvent !== undefined ||
+      options.hold?.steps === true ||
+      options.tests?.explore !== undefined ||
+      activeReporters.some((reporter) => {
+        const onEvent: unknown = Reflect.get(reporter, 'onEvent');
+        if (onEvent === undefined) return false;
+        const mark = builtinMark(reporter);
+        return mark === undefined || mark.onEvent !== onEvent || !NON_STEP_REPORTERS.has(mark.id);
+      });
     const workerOptions = {
-      runId, artifactsRoot, rerunDir, headed: options.headed ?? false, holdSteps: options.hold?.steps === true,
+      runId, rerunDir, headed: options.headed ?? false, holdSteps: options.hold?.steps === true,
+      streamProgress,
       reserveHost: reservations.reserve,
+      targetViews,
       resourceFor: (target: string, slot: number) => allocations.get(target)?.resources?.[slot],
+    };
+    const spawnInProcess = async (): Promise<SpawnUnitRunner> => {
+      const { inProcessSpawner } = await import('./in-process.ts');
+      const start = inProcessSpawner({ ...workerOptions, config, selection, inMemory: options.tests, sessionStore: store, debug });
+      return (...args) => (inProcessWorker = start(...args));
     };
     const spawn =
       workerConfigPath === undefined
-        ? (await import('./in-process.ts')).inProcessSpawner({
-            ...workerOptions, config, selection, inMemory: options.tests, sessionStore: store, debug, servicesFor,
-          })
+        ? await spawnInProcess()
         : childProcessSpawner({
             ...workerOptions,
             configPath: workerConfigPath,
             projectRoot: config.projectRoot,
             configDigest: config.configDigest,
             cli,
-            ports: config.ports,
-            sessionsRoot: layout.sessions,
+            output: config.output,
             sessionKeyBase64: store.exportKeyForWorker(),
             debug: debug.enabled,
             aiTrace: aiTrace !== undefined,
-            servicesFor,
             env,
+            standby,
           });
 
     const hold = options.hold;
@@ -1070,6 +1123,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         ...(options.maxFailures === undefined ? {} : { maxFailures: options.maxFailures }),
         ...(timeLimit === undefined ? {} : { timeLimit }),
         spawn,
+        ...(waitForWorker ? { beforeFirstUnit: startTests } : {}),
         ...(hold === undefined ? {} : {
           beforeStep: (step, context) => hold.ask(step, {
             ...context,
@@ -1077,7 +1131,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
               const attached = await context.attach(attachId, sessionId, gateway, openingSignal);
               return { ...attached, opening: { ...attached.opening, telemetryEnabled: config.telemetry !== false } };
             },
-            show: pauses.show,
+            show: pauses.show.bind(pauses),
           }),
         }),
         interruptGraceMs: config.timeout + config.cleanupTimeout,
@@ -1094,6 +1148,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           onResult: recordResult,
           onSerialGroup: (group) => {
             serialGroups.push(group);
+            unsettledGroups.set(group.id, { group, results: [] });
             emit({ type: 'serial-group', group });
           },
           onRunError: recordRunError,
@@ -1117,7 +1172,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           onProgress: (pair, targetName, progress) =>
             emit({ type: 'step', testId: pair.testId, agent: pair.agent, repeat: pair.repeat, target: targetName, progress }),
           onOutput: (output, targetName) => emit({ type: 'output', target: targetName, ...output }),
-          onNotice: (message, targetName) => notice(targetName, message),
+          onNotice: (message, target) => notice({ source: { kind: 'worker', target }, level: 'info', message }),
           onDebug: (snapshot) => debug.merge(snapshot),
           onAiTrace: (snapshot) => aiTrace?.merge(snapshot),
         },
@@ -1158,17 +1213,19 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     else signal?.addEventListener('abort', onAbort, { once: true });
     return () => signal?.removeEventListener('abort', onAbort);
   });
+  const releaseUncaught = options.catchUncaught === true ? catchUncaughtErrors(endOnUncaught) : () => undefined;
   try {
     try {
       await executeRun();
     } catch (cause) {
       recordFailure(cause);
+    } finally {
+      await standby?.discard();
     }
     for (const result of pendingNonRun) recordResult(result);
     for (const teardown of [
       () => engines.close({ timeoutMs: config.cleanupTimeout, onFailure: (cause) => recordFailure(cause, 'cleanup') }),
       () => sessionStore?.cleanup(),
-      () => processes?.stop((cause) => recordFailure(cause, 'cleanup')),
       () => services.stop((cause) => recordFailure(cause, 'cleanup')),
     ]) {
       try {
@@ -1177,10 +1234,19 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         recordFailure(cause);
       }
     }
+    if (options.catchUncaught === true) await eventLoopTurn();
+    releaseUncaught();
+    finished = true;
     return await finish();
   } finally {
+    releaseUncaught();
     for (const release of bridges) release();
   }
+}
+
+async function eventLoopTurn(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setImmediate(resolve));
 }
 
 function skippedFileReason(file: string, tests: InMemoryTests | undefined, includedFiles: ReadonlySet<string> | undefined): string {
@@ -1201,14 +1267,14 @@ async function provisionEngines(
   for (const plan of plans) {
     const { target } = plan;
     const engine = target.engine;
-    if (engine.provision === undefined || scope.signal.aborted) {
+    const slots = plannedSlots(plan, runWorkers);
+    if (slots === 0 || engine.provision === undefined || scope.signal.aborted) {
       prepared.push(plan);
       continue;
     }
     const step: SetupStep = { kind: 'prepare', target: target.name, engine: engine.name };
     emit({ type: 'setup', step, state: 'started' });
     const startedMs = Date.now();
-    const slots = plannedSlots(plan, runWorkers);
     const allocation = await provisionResources(engines, target, slots, scope);
     if (allocation.workers > 0) allocations.set(target.name, allocation);
     const { workers } = allocation;
@@ -1323,17 +1389,16 @@ function validateRunOptions(options: SelectionRunOptions): void {
 async function loadRunConfig(
   options: SelectionRunOptions,
   cwd: string,
-  env: NodeJS.ProcessEnv,
-  cli: RunCliOverrides,
+  overrides: { env: NodeJS.ProcessEnv; cli: RunCliOverrides; outputMode?: 'inspect' },
   graph?: string,
 ): Promise<ResolvedRunConfig> {
+  await preloadBuiltinReportersIfNeeded();
   validateRunOptions(options);
   if (options.rawConfig !== undefined) {
     return resolveConfig(options.rawConfig, {
       projectRoot: cwd,
       ...(options.configPath === undefined ? {} : { configPath: options.configPath }),
-      env,
-      cli,
+      ...overrides,
     });
   }
   const discovered = discoverConfig(cwd, options.configPath);
@@ -1342,8 +1407,7 @@ async function loadRunConfig(
   return resolveConfig(raw, {
     projectRoot: discovered.projectRoot,
     configPath: discovered.configPath,
-    env,
-    cli,
+    ...overrides,
   });
 }
 
@@ -1399,8 +1463,8 @@ function verdictExitCodes(results: readonly ResultRecord[], serialGroups: readon
 
 function redactStaticSecrets(secrets: ResolvedRunConfig['allSecrets'] | undefined): (text: string) => string {
   if (secrets === undefined) return (text: unknown) => redactProviderKeys(String(text));
-  const { redactFragments } = staticOutputLedger(secrets);
-  return (text: unknown) => redactFragments(String(text));
+  const { redact } = staticOutputLedger(secrets);
+  return (text: unknown) => redact(String(text));
 }
 
 function collectedTests(projectRoot: string, selection: Selection): CollectedTestInfo[] {

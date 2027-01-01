@@ -1,10 +1,14 @@
 import type { JSONSchema7 } from 'ai';
+import { isPlainObject } from '../internal/options.ts';
 
 type JudgmentVerdict = 'holds' | 'fails' | 'inconclusive';
 
 const JUDGMENT_VERDICTS: readonly JudgmentVerdict[] = ['holds', 'fails', 'inconclusive'];
 
-interface JudgmentResponse {
+const ASSERT_PROPERTIES = ['exact', 'checked', 'unchecked'] as const;
+
+export interface JudgmentResponse {
+  readonly verify?: readonly { readonly node: string; readonly check: (typeof ASSERT_PROPERTIES)[number] }[];
   readonly protocolVersion: 'agent-judgment-2';
   readonly explanation: string;
   readonly verdict: JudgmentVerdict;
@@ -16,7 +20,7 @@ export type ProtocolValidation<T> =
 
 const EXPLANATION_MAX_LENGTH = 8192;
 
-export const JUDGMENT_SCHEMA: JSONSchema7 = {
+export const LIVE_JUDGMENT_SCHEMA: JSONSchema7 = {
   type: 'object',
   additionalProperties: false,
   required: ['protocolVersion', 'explanation', 'verdict'],
@@ -27,17 +31,44 @@ export const JUDGMENT_SCHEMA: JSONSchema7 = {
   },
 };
 
+export const JUDGMENT_SCHEMA: JSONSchema7 = {
+  ...LIVE_JUDGMENT_SCHEMA,
+  required: [...(LIVE_JUDGMENT_SCHEMA.required ?? []), 'verify'],
+  properties: {
+    ...LIVE_JUDGMENT_SCHEMA.properties,
+    verify: {
+      type: 'array', maxItems: 6,
+      items: {
+        type: 'object', additionalProperties: false, required: ['node', 'check'],
+        properties: {
+          node: { type: 'string', minLength: 1, maxLength: 240 },
+          check: { type: 'string', enum: [...ASSERT_PROPERTIES] },
+        },
+      },
+    },
+  },
+};
+
+function validPicks(value: unknown): value is NonNullable<JudgmentResponse['verify']> {
+  return Array.isArray(value) && value.length <= 6 && value.every((item: unknown) => {
+    const pick = asClosedRecord(item, ['node', 'check']);
+    return pick !== null && typeof pick['node'] === 'string' && pick['node'].length > 0 && [...pick['node']].length <= 240 && ASSERT_PROPERTIES.some((name) => name === pick['check']);
+  });
+}
+
 export function validateJudgmentResponse(value: unknown): ProtocolValidation<JudgmentResponse> {
-  const record = asClosedRecord(value, ['protocolVersion', 'verdict', 'explanation']);
+  const record = asClosedRecord(value, ['protocolVersion', 'verdict', 'explanation', 'verify']);
   if (record === null) return fail('response is not an agent-judgment-2 object');
   if (record['protocolVersion'] !== 'agent-judgment-2') return fail('unknown protocolVersion');
+  const verify = record['verify'];
+  if (verify !== undefined && !validPicks(verify)) return fail('verify must list up to six observed nodes and their properties');
   const verdict = record['verdict'];
   if (!isJudgmentVerdict(verdict)) return fail('verdict must be "holds", "fails", or "inconclusive"');
-  const explanation = asBoundedString(record['explanation'], 0, EXPLANATION_MAX_LENGTH);
+  const explanation = asExplanation(record['explanation']);
   if (explanation === null) return fail('explanation must be a bounded string');
   return {
     ok: true,
-    value: { protocolVersion: 'agent-judgment-2', verdict, explanation },
+    value: { protocolVersion: 'agent-judgment-2', verdict, explanation, ...(verify === undefined ? {} : { verify }) },
   };
 }
 
@@ -112,7 +143,7 @@ export function validateExtractResponse(value: unknown): ProtocolValidation<Extr
   if (record['found'] !== false) return fail('found must be true or false');
   const missing = record['missing'];
   if (missing === null || missing === undefined) return { ok: true, value: { found: false, missing: undefined } };
-  const bounded = asBoundedString(missing, 0, EXPLANATION_MAX_LENGTH);
+  const bounded = asExplanation(missing);
   if (bounded === null) return fail('missing must be a bounded string or null');
   return { ok: true, value: { found: false, missing: bounded.trim() === '' ? undefined : bounded } };
 }
@@ -131,22 +162,13 @@ function asClosedRecord(
   value: unknown,
   allowed: readonly string[],
 ): Record<string, unknown> | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) return null;
+  if (!isPlainObject(value)) return null;
   for (const key of Object.keys(value)) {
     if (!allowed.includes(key)) return null;
   }
-  return value as Record<string, unknown>;
-}
-
-function asBoundedString(value: unknown, min: number, max: number): string | null {
-  if (typeof value !== 'string') return null;
-  const length = codePointLength(value);
-  if (length < min || length > max) return null;
   return value;
 }
 
-function codePointLength(value: string): number {
-  return [...value].length;
+function asExplanation(value: unknown): string | null {
+  return typeof value === 'string' && [...value].length <= EXPLANATION_MAX_LENGTH ? value : null;
 }

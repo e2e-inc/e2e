@@ -3,7 +3,7 @@ import type { EngineCall, PointerAction, ViewportPoint } from '@e2e-dev/core/eng
 import { performAtPoint, performOnNode, swipeWindow, type ActionContext } from '../../src/actions.ts';
 import type { Box } from '../../src/actionability.ts';
 import { withBudget } from '../../src/budget.ts';
-import { Connection, type Session } from '../../src/cdp/connection.ts';
+import { Connection, type Session } from '@e2e-dev/dom/cdp';
 import { HeldInput, Keyboard, Mouse, Touchscreen } from '../../src/cdp/input.ts';
 import { followOtherRenderers, touchEmulationError, type DevTools } from '../../src/devtools.ts';
 import { nextFrame, scrollTarget, viewportSize } from '../../src/in-page/node-ops.ts';
@@ -18,6 +18,7 @@ type Sent = {
   readonly type?: string;
   readonly key?: string;
   readonly modifiers?: number;
+  readonly timestamp?: number;
   readonly touchPoints?: readonly { readonly x: number; readonly y: number }[];
 };
 
@@ -83,6 +84,7 @@ function windowOf(options: WindowOptions = {}): { readonly window: AppWindow; re
       return {};
     },
     isDetached: () => closed,
+    onConnectionClose: () => () => undefined,
   } as unknown as Session;
   const target = { session };
   const held = new HeldInput();
@@ -152,16 +154,27 @@ function call(timeoutMs = 5_000, signal = new AbortController().signal): EngineC
   return { signal, timeoutMs, origin: 'test' };
 }
 
-function context(touchscreen: boolean, devtools?: DevTools): ActionContext {
-  return { touchscreen, devtools } as ActionContext;
+function context(touchscreen: boolean, devtools?: DevTools, chromiumMajor?: number): ActionContext {
+  return { touchscreen, devtools, chromiumMajor } as ActionContext;
 }
 
-function nodeOps(hit: (x: number, y: number) => { readonly ok: boolean; readonly reason?: string }, shown: (backendNodeId: number) => Box | null, onCentre = () => undefined): DevTools {
-  const callOn = (_page: unknown, _backendNodeId: number, name: string, ...args: number[]) => {
-    if (name === 'checkEnabled' || name === 'checkStable') return Promise.resolve({ ok: true });
+type Hit = { readonly ok: boolean; readonly reason?: string };
+
+function probed(hit: Hit | ((x: number, y: number) => Hit), box: Box | null): object {
+  if (box === null) return { ok: false, reason: 'it is outside the viewport', outside: true };
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const tested = typeof hit === 'function' ? hit(point.x, point.y) : hit;
+  return tested.ok ? { ok: true, point, ownBox: box } : { ok: false, reason: tested.reason, covered: true };
+}
+
+function nodeOps(hit: (x: number, y: number) => Hit, shown: (backendNodeId: number) => Box | null, onCentre = () => undefined): DevTools {
+  const callOn = (_page: unknown, backendNodeId: number, name: string, ...args: number[]) => {
+    if (name === 'checkEnabled') return Promise.resolve({ ok: true });
+    if (name === 'stableBox') return Promise.resolve({ box: shown(backendNodeId), moving: false });
+    if (name === 'probeActionable') return Promise.resolve(probed(hit, shown(backendNodeId)));
     if (name === 'hitTest') return Promise.resolve(hit(args[0] ?? 0, args[1] ?? 0));
     if (name === 'scrollIntoView') onCentre();
-    return Promise.resolve(undefined);
+    return Promise.resolve(null);
   };
   return { callOn, visibleBox: (_page: unknown, id: number) => Promise.resolve(shown(id)), backendNodeOf: () => Promise.resolve(8) } as unknown as DevTools;
 }
@@ -197,9 +210,9 @@ function frameHost(touchscreen: boolean): { readonly sent: Command[]; readonly f
   const sent: Command[] = [];
   const failures: unknown[] = [];
   const scopes: ('window' | 'frame')[] = [];
-  let onMessage: (message: string) => void = () => undefined;
+  let onMessage: (message: unknown) => void = () => undefined;
   const connection = new Connection({
-    send: (message) => void sent.push(JSON.parse(message) as Command),
+    send: (message) => void sent.push(message as Command),
     onMessage: (handler) => {
       onMessage = handler;
     },
@@ -216,7 +229,7 @@ function frameHost(touchscreen: boolean): { readonly sent: Command[]; readonly f
     failures,
     scopes,
     frameSent: () => sent.filter((command) => command.sessionId === 'F1').map((command) => command.method),
-    receive: (message) => onMessage(JSON.stringify(message)),
+    receive: (message) => onMessage(message),
   };
 }
 
@@ -309,7 +322,7 @@ describe('a touchscreen', () => {
 
   it('releases the modifier when point resolution hangs past the step timeout, before the next tap', async () => {
     const { window, sent } = windowOf();
-    const hanging = { callOn: () => new Promise(() => undefined) } as unknown as DevTools;
+    const hanging = { callOn: (_page: unknown, _node: number, name: string) => (name === 'stableBox' ? Promise.resolve({ box: null, moving: false }) : new Promise(() => undefined)) } as unknown as DevTools;
     const tapWithShift = withBudget(call(200), 'tap', (budget) => performOnNode(context(true, hanging), window, 7, { kind: 'tap', modifiers: ['Shift'] }, budget));
     await expect(tapWithShift).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     await at(window, { kind: 'tap' });
@@ -336,8 +349,10 @@ describe('a touchscreen', () => {
     });
     const slowPoint = {
       callOn: async (_page: unknown, _node: number, name: string) => {
-        if (name === 'hitTest') await releasedShift;
-        return { ok: true };
+        if (name === 'stableBox') return { box: { x: 0, y: 0, width: 20, height: 20 }, moving: false };
+        if (name !== 'probeActionable') return { ok: true };
+        await releasedShift;
+        return probed({ ok: true }, { x: 0, y: 0, width: 20, height: 20 });
       },
     } as unknown as DevTools;
     const tapWithShift = withBudget(call(200), 'tap', (budget) => performOnNode(context(true, slowPoint), window, 7, { kind: 'tap', modifiers: ['Shift'] }, budget));
@@ -456,7 +471,7 @@ describe('a touchscreen', () => {
     const source = { x: 10, y: 10, width: 100, height: 40 };
     const { window, sent } = windowOf({ box: (id) => (id === 8 ? { x: 10, y: 500, width: 100, height: 40 } : source) });
     const devtools = nodeOps(() => ({ ok: true }), (id) => (id === 8 ? null : source));
-    await expect(dragOn(window, devtools, call(300))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/^the drop target .*outside the window.*does not scroll to its target/) });
+    await expect(dragOn(window, devtools, call(300))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/^the drop target .*outside the viewport.*does not scroll to its target/) });
     expect(touchesOf(sent)).toEqual([]);
   });
 
@@ -492,7 +507,8 @@ describe('a touchscreen', () => {
     const [start] = touches;
     const last = touches.at(-2);
     expect(start?.touchPoints?.[0]).toEqual({ x: 100, y: 150 });
-    expect(last?.touchPoints?.[0]).toEqual({ x: 100, y: 15 });
+    expect(touches[1]?.touchPoints?.[0]).toEqual({ x: 100, y: 134 });
+    expect(last?.touchPoints?.[0]).toEqual({ x: 100, y: 14 });
     expect(touches.at(-1)?.type).toBe('touchEnd');
   });
 
@@ -502,7 +518,7 @@ describe('a touchscreen', () => {
     await at(window, { kind: 'swipe', direction: 'left', distance: 0.5, durationMs: 400 });
     const touches = touchesOf(sent);
     expect(touches.at(-1)?.type).toBe('touchEnd');
-    expect(touches.at(-2)?.touchPoints?.[0]).toEqual({ x: 315, y: 150 });
+    expect(touches.at(-2)?.touchPoints?.[0]).toEqual({ x: 316, y: 150 });
     expect(touches.at(-3)?.touchPoints).not.toEqual(touches.at(-2)?.touchPoints);
     expect(time(touches.at(-1)) - time(touches.at(-2))).toBeLessThan(50);
   });
@@ -536,6 +552,19 @@ describe('a touchscreen', () => {
     expect(time(touches.at(-2)) - time(touches[0])).toBeGreaterThanOrEqual(50);
   });
 
+  it('sends touch times with a timed swipe only from Chromium 151, as older versions read them against a stale clock', async () => {
+    const timesOn = async (chromiumMajor?: number): Promise<boolean[]> => {
+      const { window, sent } = windowOf();
+      const action = { kind: 'swipeTo', target: { x: 100, y: 50 }, durationMs: 64 } as const;
+      await withBudget(call(), 'swipeTo', (budget) => performAtPoint(context(true, undefined, chromiumMajor), window, { x: 100, y: 150 }, action, budget));
+      return [...new Set(touchesOf(sent).map((event) => event.timestamp !== undefined))];
+    };
+
+    expect(await timesOn(151)).toEqual([true]);
+    expect(await timesOn(150)).toEqual([false]);
+    expect(await timesOn()).toEqual([false]);
+  });
+
   it('refuses a touch swipe between two points too close for a pan before the finger goes down', async () => {
     const { window, sent } = windowOf();
     await expect(at(window, { kind: 'swipeTo', target: { x: 100, y: 136 } })).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('too short') });
@@ -564,7 +593,7 @@ describe('a touchscreen', () => {
     ]);
     const touches = touchesOf(sent);
     expect(touches[0]?.touchPoints).toEqual([{ x: 200, y: 258 }]);
-    expect(touches.at(-2)?.touchPoints).toEqual([{ x: 200, y: 143 }]);
+    expect(touches.at(-2)?.touchPoints).toEqual([{ x: 200, y: 142 }]);
   });
 
   it('scrolls a node whose start a fixed footer covers to the window centre, and swipes from where it lands', async () => {
@@ -580,7 +609,7 @@ describe('a touchscreen', () => {
     await swipeOn(window, devtools);
     const touches = touchesOf(sent);
     expect(touches[0]?.touchPoints).toEqual([{ x: 200, y: 208 }]);
-    expect(touches.at(-2)?.touchPoints).toEqual([{ x: 200, y: 93 }]);
+    expect(touches.at(-2)?.touchPoints).toEqual([{ x: 200, y: 92 }]);
   });
 
   it('starts a node swipe on the part of the node its clipping ancestors leave in view, and splits it into equal drags as far as a wheel swipe of the whole node', async () => {
@@ -590,13 +619,13 @@ describe('a touchscreen', () => {
     );
     const { window, sent } = windowOf({ box: () => ({ x: 0, y: 100, width: 400, height: 600 }) });
     await swipeOn(window, devtools);
-    const drags = touchesOf(sent).filter((event) => event.type !== 'touchMove' || event.touchPoints?.[0]?.y === 34);
+    const drags = touchesOf(sent).filter((event) => event.type !== 'touchMove' || event.touchPoints?.[0]?.y === 33);
     expect(drags.map((event) => [event.type, event.touchPoints?.[0]?.y])).toEqual([
       ['touchStart', 199],
-      ['touchMove', 34],
+      ['touchMove', 33],
       ['touchEnd', undefined],
       ['touchStart', 199],
-      ['touchMove', 34],
+      ['touchMove', 33],
       ['touchEnd', undefined],
     ]);
   });
@@ -631,7 +660,7 @@ describe('a touchscreen', () => {
     await withBudget(call(), 'swipe', (budget) => swipeWindow(context(true), window, { kind: 'swipe', direction: 'right', distance: 0.4, durationMs: 400 }, budget));
     const touches = touchesOf(sent);
     expect(touches[0]?.touchPoints?.[0]).toEqual({ x: 200, y: 150 });
-    expect(touches.at(-2)?.touchPoints?.[0]).toEqual({ x: 25, y: 150 });
+    expect(touches.at(-2)?.touchPoints?.[0]).toEqual({ x: 24, y: 150 });
   });
 
   it.each([
@@ -668,7 +697,7 @@ describe('a touchscreen', () => {
     let dropped = (): void => undefined;
     const connection = new Connection({
       send: (message) => {
-        if (message.includes('"touchStart"')) queueMicrotask(dropped);
+        if ((message.params as { readonly type?: string }).type === 'touchStart') queueMicrotask(dropped);
       },
       onMessage: () => undefined,
       onClose: (handler) => {
@@ -701,7 +730,7 @@ describe('a touchscreen', () => {
 
   it('releases every modifier a tap pressed, and fails the tap when one does not come up', async () => {
     const { window, sent } = windowOf({ failWhen: (event) => event.type === 'keyUp' && event.key === 'Alt' });
-    const tap = withBudget(call(), 'tap', (budget) => performOnNode(context(true, nodeOps(() => ({ ok: true }), () => null)), window, 7, { kind: 'tap', modifiers: ['Control', 'Alt', 'Shift'] }, budget));
+    const tap = withBudget(call(), 'tap', (budget) => performOnNode(context(true, nodeOps(() => ({ ok: true }), () => ({ x: 0, y: 0, width: 20, height: 20 }))), window, 7, { kind: 'tap', modifiers: ['Control', 'Alt', 'Shift'] }, budget));
     await expect(tap).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     expect(keysAndTouches(sent)).toEqual(['rawKeyDown Control 2', 'rawKeyDown Alt 3', 'rawKeyDown Shift 11', 'touchStart 11', 'touchEnd 11', 'keyUp Shift 3', 'keyUp Alt 2', 'keyUp Control 0']);
   });
@@ -754,12 +783,17 @@ describe('a touchscreen', () => {
   it('refuses a drag whose source an overlay covers while the source comes to rest after its target was waited on', async () => {
     const box = { x: 10, y: 10, width: 100, height: 40 };
     const { window, sent } = windowOf({ box: () => box });
-    let rests = 0;
+    let targetWaited = false;
+    let restedAfterTarget = false;
     const callOn = (_page: unknown, backendNodeId: number, name: string) => {
-      if (name === 'checkStable' && backendNodeId === 7) rests += 1;
-      if (name === 'checkEnabled' || name === 'checkStable') return Promise.resolve({ ok: true });
-      if (name === 'hitTest') return Promise.resolve(backendNodeId === 7 && rests > 1 ? { ok: false, reason: 'it is covered by an overlay' } : { ok: true });
-      return Promise.resolve(undefined);
+      if (name === 'stableBox' && backendNodeId === 8) targetWaited = true;
+      if (name === 'stableBox' && backendNodeId === 7 && targetWaited) restedAfterTarget = true;
+      if (name === 'checkEnabled') return Promise.resolve({ ok: true });
+      if (name === 'stableBox') return Promise.resolve({ box, moving: false });
+      const hit = backendNodeId === 7 && restedAfterTarget ? { ok: false, reason: 'it is covered by an overlay' } : { ok: true };
+      if (name === 'probeActionable') return Promise.resolve(probed(hit, box));
+      if (name === 'hitTest') return Promise.resolve(hit);
+      return Promise.resolve(null);
     };
     const devtools = { callOn, visibleBox: () => Promise.resolve(box), backendNodeOf: () => Promise.resolve(8) } as unknown as DevTools;
     await expect(dragOn(window, devtools, call(500))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('covered by an overlay') });

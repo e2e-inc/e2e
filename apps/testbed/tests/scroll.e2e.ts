@@ -1,5 +1,6 @@
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
+import { content } from './helpers.ts';
 
 test.describe('scrolling', { platforms: ['web'], tags: ['scroll'] }, () => {
   test.beforeEach(async ({ screen }) => {
@@ -88,5 +89,12 @@ test.describe('scrolling', { platforms: ['web'], tags: ['scroll'] }, () => {
     await screen.getByRole('list', 'Pane').swipe({ direction: 'down', distance: 0.25 });
     await expect(screen.getByRole('status', 'Pane position')).not.toHaveText('0');
     await expect(screen.getByRole('status', 'Scroll position')).toHaveText('0');
+  });
+
+  test('a node swipe advances a scroll-snap carousel whose slides are as wide as it', async ({ screen }) => {
+    const slides = ['One', 'Two', 'Three'].map((name) => `<div style="flex:0 0 300px;scroll-snap-align:start">${name}</div>`).join('');
+    await screen.navigate(content(`<div role=region aria-label=Photos style="width:300px;height:120px;overflow-x:auto;display:flex;gap:16px;scroll-snap-type:x mandatory">${slides}</div>`));
+    await screen.getByRole('region', 'Photos').swipe({ direction: 'right' });
+    await expect.poll(() => screen.evaluate(() => document.querySelector('[role=region]')!.scrollLeft)).toBe(316);
   });
 });

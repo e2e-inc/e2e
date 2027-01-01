@@ -17,6 +17,18 @@ description: "e2e を拡張するサードパーティーのツール、エン�
 
 [npm](https://www.npmjs.com/package/e2e-cige) · [リポジトリとセットアップ](https://github.com/vivekkrishna/cige)
 
+### `e2e-cost`
+
+`report.json` から各エージェントステップのモデル使用量とリプレイキャッシュの結果を読み取り、実行をまたいだ履歴を保持して、テストおよびステップごとの AI コスト、`agent.act` のリプレイ率、キャッシュミスを繰り返しているステップのレポートを出力するレポーターです。各検出項目には修正案が添えられます。保存済みレポート向けの `e2e-cost analyze` CLI も含まれます。
+
+```ts
+reporters: ['list', costReporter({ runsPerDay: 30 })],
+```
+
+メンテナー: [Pratik Mahalle](https://github.com/pratik-mahalle)。2026 年 12 月 9 日公開のバージョン `0.1.1` は、`e2e >=0.26.0 <1` を宣言しています。
+
+[npm](https://www.npmjs.com/package/e2e-cost) · [リポジトリとセットアップ](https://github.com/pratik-mahalle/e2e-cost)
+
 ### `@appduct/e2e`
 
 テストフィクスチャやエージェントステップから、MCP 経由でアプリの Appduct ツールを呼び出します。Web、iOS シミュレーター、Android エミュレーターのターゲットに対応します。
@@ -56,6 +68,14 @@ iOS と Android の実機、シミュレーター、エミュレーター、デ�
 メンテナー: [Sławomir Radzymiński](https://github.com/slawekradzyminski)。2026 年 11 月 19 日公開のバージョン `0.2.28` は、`e2e 0.24.0` と `@e2e-dev/web 0.16.1` でテストを実行します。
 
 [npm](https://www.npmjs.com/package/@waitcher/cli) · [ドキュメントと使用例](https://waitcher.dev/docs/repository-workflow)
+
+### `e2e-monitor`
+
+cron スケジュールまたはデプロイ Webhook で `e2e` テスト（自然言語の `agent.act`/`agent.assert` ステップや `@e2e-dev/web` の TypeScript スクリプト）を実行し、`.e2e` リプレイキャッシュと実行アーティファクトをボリュームに永続化して、Slack、Discord、または汎用 Webhook にアラートを送るセルフホスト型の外形監視・定期テストランナーです。
+
+メンテナー: [Revido](https://github.com/Revido-LLC)。2026 年 12 月 25 日公開のバージョン `0.1.0` は、`e2e 0.26.1` と `@e2e-dev/web 0.17.2`（Linux/Docker）で動作します。
+
+[GHCR イメージ](https://github.com/Revido-LLC/e2e-monitor/pkgs/container/e2e-monitor) · [リポジトリとセットアップ](https://github.com/Revido-LLC/e2e-monitor) · [Railway テンプレート](https://railway.com/deploy/ai-e2e-monitor-e2ecom)
 
 ## 関連する連携を探す
 

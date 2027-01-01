@@ -1,21 +1,13 @@
-import type { LocatorActionKind, PointerActionKind } from '@e2e-dev/core/lib/engine/index';
 import { LOCATOR_ACTION_KINDS, POINTER_ACTION_KINDS } from './engine-runtime.ts';
 import { createFakeEngine, type FakeEngineHandle } from './fake-engine.ts';
 import type { ScriptedNode, Stage } from './scripted-scene.ts';
 
-export interface ScriptedEngineScript {
-  scene(stage: Stage): ScriptedNode[];
-  actions?: readonly LocatorActionKind[];
-  pointerActions?: readonly PointerActionKind[];
-  keyboard?: boolean;
-}
-
-export function createScriptedEngine(script: ScriptedEngineScript): FakeEngineHandle {
+export function createScriptedEngine(script: { scene(stage: Stage): ScriptedNode[] }): FakeEngineHandle {
   return createFakeEngine({
     scene: script.scene,
-    actions: script.actions ?? LOCATOR_ACTION_KINDS,
-    pointerActions: script.pointerActions ?? POINTER_ACTION_KINDS,
-    keyboard: script.keyboard ?? true,
+    actions: LOCATOR_ACTION_KINDS,
+    pointerActions: POINTER_ACTION_KINDS,
+    keyboard: true,
     navigation: true,
   });
 }

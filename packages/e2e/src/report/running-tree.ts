@@ -4,12 +4,12 @@ import { eventLine, heldStepRows, quotedLabel, stepLine } from './list-steps.ts'
 import { REPAINT_INTERVAL_MS, WIDTH_MARGIN } from './live-window.ts';
 
 type RunningTreeOptions = {
-  readonly setup?: SetupInFlight | undefined;
+  readonly setup?: readonly SetupInFlight[];
   readonly paused?: PausedTest | undefined;
   readonly footer?: readonly string[];
 };
 
-const F_DOWN_RIGHT = '↳';
+export const F_DOWN_RIGHT = '↳';
 const F_TREE_MIDDLE = '├──';
 const F_TREE_END = '└──';
 const SPINNER_FRAMES = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
@@ -17,10 +17,10 @@ const SPINNER_HOLD_FRAMES = 2;
 const SHIMMER_REST_FRAMES = 6;
 
 const DETAIL_INDENT = '       ';
-const CHROME_ROWS = 6;
+export const CHROME_ROWS = 6;
 export const FRAME_ROWS = 3;
-const RESERVED_ROWS = 14;
-const MAX_EVENTS = 6;
+export const RESERVED_ROWS = 14;
+export const MAX_EVENTS = 6;
 
 function shimmer(pc: Colors, word: string, frame: number): string {
   const chars = [...word];
@@ -57,7 +57,7 @@ export class RunningTree {
     summary: readonly string[],
     now: number,
     room: number,
-    { setup, paused, footer = [] }: RunningTreeOptions = {},
+    { setup = [], paused, footer = [] }: RunningTreeOptions = {},
   ): string[] {
     const { pc } = this;
     const active = new Map<FileGroup, RunningTest[]>();
@@ -76,9 +76,10 @@ export class RunningTree {
     );
     const lines: string[] = [];
     let hidden = 0;
-    if (setup !== undefined && budget > 0) {
+    for (const step of setup) {
+      if (budget <= 0) break;
       lines.push(
-        `${pc.bold(pc.yellow(` ${F_POINTER} `))}${pc.dim(setup.verb)} ${setup.subject} ${this.clock(now - setup.startedMs)}`,
+        `${pc.bold(pc.yellow(` ${F_POINTER} `))}${pc.dim(step.verb)} ${step.subject} ${this.clock(now - step.startedMs)}`,
       );
       budget -= 1;
     }

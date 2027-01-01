@@ -18,7 +18,14 @@ import {
   importIosContainerPreferences,
   validatePlistMap,
 } from './ios-prefs.ts';
-import { installBeforeRestoreHint, type CommandExecOptions, type MobileStateContext, type StateCommandRunner } from './runner.ts';
+import {
+  commandFailure,
+  defaultStateCommandRunner,
+  installBeforeRestoreHint,
+  type CommandExecOptions,
+  type MobileStateContext,
+  type StateCommandRunner,
+} from './runner.ts';
 
 export interface IosAppStateData {
   readonly platform: 'ios';
@@ -285,18 +292,46 @@ export async function clearIosState(
     ensureDirs: IOS_DATA_ENSURE_DIRS,
   });
 
-  for (const [groupId, groupDir] of destGroups) {
+  await emptyAppGroups(context.deviceId, destGroups, runner, execOpts);
+
+  if (existsSync(simulatorKeychainPath(dataDir, context.deviceId))) {
+    await resetIosKeychain(context.deviceId, runner, execOpts);
+  }
+}
+
+async function emptyAppGroups(
+  udid: string,
+  groups: ReadonlyMap<string, string>,
+  runner: StateCommandRunner,
+  options: CommandExecOptions,
+): Promise<void> {
+  for (const [groupId, groupDir] of groups) {
     if (!existsSync(groupDir)) continue;
-    await clearIosContainerPreferences(context.deviceId, groupDir, `${groupId}.plist`, runner, execOpts);
+    await clearIosContainerPreferences(udid, groupDir, `${groupId}.plist`, runner, options);
     await unpackDirectory(groupDir, undefined, {
       preserve: IOS_GROUP_PRESERVE,
       clearDirs: IOS_GROUP_CLEAR_DIRS,
     });
   }
+}
 
-  if (existsSync(simulatorKeychainPath(dataDir, context.deviceId))) {
-    await resetIosKeychain(context.deviceId, runner, execOpts);
-  }
+const SIMULATOR_APP_CONTAINER = /^(.+)\/([^/]+)\/data\/Containers\/Data\/Application\/[^/]+$/;
+
+export async function clearIosPreferencesAndAppGroups(
+  cleared: Readonly<Record<string, unknown>>,
+  options: CommandExecOptions,
+  runner: StateCommandRunner = defaultStateCommandRunner,
+): Promise<void> {
+  const { bundleId, containerPath } = cleared;
+  if (typeof bundleId !== 'string' || typeof containerPath !== 'string') return;
+  const [, set, udid] = SIMULATOR_APP_CONTAINER.exec(containerPath) ?? [];
+  if (set === undefined || udid === undefined || !existsSync(containerPath)) return;
+  const inSet: StateCommandRunner = {
+    ...runner,
+    execText: (file, args, opts) => runner.execText(file, args[0] === 'simctl' ? ['simctl', '--set', set, ...args.slice(1)] : args, opts),
+  };
+  await clearIosContainerPreferences(udid, containerPath, `${bundleId}.plist`, inSet, options);
+  await emptyAppGroups(udid, await resolveIosAppGroups(udid, bundleId, inSet, options), inSet, options);
 }
 
 async function resolveIosDataContainer(
@@ -313,11 +348,7 @@ async function resolveIosDataContainer(
     if (/no such file|not found|not installed|found nothing/i.test(detail)) {
       throw invalidState(`app "${appId}" is not installed on iOS simulator ${udid}${installBeforeRestoreHint(hasAppPath)}`);
     }
-    throw new EngineError(
-      'ENGINE_FAILURE',
-      `could not locate iOS data container for "${appId}" on simulator ${udid}${detail === '' ? '' : `: ${detail}`}`,
-      { retryable: false },
-    );
+    throw commandFailure(`could not locate iOS data container for "${appId}" on simulator ${udid}`, result.stderr);
   }
   return containerPath;
 }
@@ -335,11 +366,7 @@ async function resolveIosAppGroups(
     if (/no such file|not found|no groups|found nothing/i.test(detail)) {
       return groups;
     }
-    throw new EngineError(
-      'ENGINE_FAILURE',
-      `could not inspect App Groups for "${appId}" on simulator ${udid}${detail === '' ? '' : `: ${detail}`}`,
-      { retryable: false },
-    );
+    throw commandFailure(`could not inspect App Groups for "${appId}" on simulator ${udid}`, result.stderr);
   }
   for (const line of result.stdout.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -365,9 +392,5 @@ async function terminateIosApp(
   if (result.exitCode === 0 || result.exitCode === 3) return;
   const detail = result.stderr.trim();
   if (/found nothing to terminate|not running|no matching/i.test(detail)) return;
-  throw new EngineError(
-    'ENGINE_FAILURE',
-    `could not terminate iOS app "${appId}" on simulator ${udid}${detail === '' ? '' : `: ${detail}`}`,
-    { retryable: false },
-  );
+  throw commandFailure(`could not terminate iOS app "${appId}" on simulator ${udid}`, result.stderr);
 }

@@ -22,8 +22,8 @@ Androida.
 ```ts title="tests/checkout.e2e.ts"
 import { test, expect } from 'e2e';
 
-test('checkout looks right', async ({ app, screen }) => {
-  await app.open('/checkout');
+test('checkout looks right', async ({ screen }) => {
+  await screen.navigate('/checkout');
   await expect(screen).toHaveScreenshot('checkout.png');
   await expect(screen.getByRole('button', 'Pay')).toHaveScreenshot('pay-button.png');
 });
@@ -128,7 +128,7 @@ Taka maszyna nie zapisuje też żadnych zrzutów ekranu, nawet z
 ## Gdy porównanie się nie powiedzie
 
 Matcher robi zrzuty ekranu, dopóki któryś nie będzie pasował albo dopóki nie
-minie limit czasu asercji (`assertionTimeout`, 5 s). Przy niezgodności błąd
+minie limit czasu asercji ([`expect.timeout`](/reference/config#expect-timeout), 5 s). Przy niezgodności błąd
 podaje liczbę różniących się pikseli i trzy obrazy w wynikach testu:
 `-diff` ze zmienionymi pikselami na czerwono, `-actual` i `-expected`.
 
@@ -157,19 +157,21 @@ await expect(screen).toHaveScreenshot('dashboard.png', {
 | `threshold` | `0.2` | Jak bardzo może się zmienić kolor jednego piksela, żeby nadal liczył się jako ten sam, od 0 do 1 |
 | `maxDiffPixels` | `0` | Ile pikseli może się różnić |
 | `maxDiffPixelRatio` | `0` | Jaka część pikseli może się różnić, od 0 do 1 |
+| `scale` | `'css'` | `'css'` zapisuje jeden piksel obrazu na jeden piksel CSS albo punkt logiczny; `'device'` zachowuje natywne piksele urządzenia bez skalowania w dół |
 | `mask` | brak | Locatory zamalowywane przed porównaniem, dla treści, które zmieniają się między przebiegami |
-| `maskColor` | `#ff00ff` | Kolor prostokątów maski |
-| `timeout` | `assertionTimeout` | Limit czasu asercji w milisekundach |
+| `maskRegions` | brak | Prostokąty zamalowywane przed porównaniem, mierzone tak jak `clip`, dla treści, do których nie dociera żaden locator |
+| `maskColor` | `#ff00ff` | Kolor prostokątów `mask` i `maskRegions` |
+| `timeout` | `expect.timeout` | Limit czasu asercji w milisekundach |
 
-Żeby ustawić tolerancję dla każdego wywołania, dodaj ją do konfiguracji.
-Opcja ustawiona w wywołaniu ma pierwszeństwo:
+Żeby ustawić wartości domyślne dla każdego wywołania, dodaj je do
+konfiguracji. Opcja ustawiona w wywołaniu ma pierwszeństwo:
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.01 } },
 } satisfies E2EConfig;
 ```
@@ -178,9 +180,9 @@ W przeglądarce e2e zatrzymuje animacje i ukrywa kursor tekstowy. Na iOS i
 Androidzie utrzymuje stały pasek stanu, więc zegar i bateria są takie same
 w każdym przebiegu.
 
-e2e maskuje zabezpieczone pola na każdym zrzucie ekranu, także po wypełnieniu
-pola sekretem. Jeśli silnik nie może zagwarantować, że każde zabezpieczone pole jest
-zamaskowane, asercja kończy się błędem, zamiast zapisać niezamaskowany obraz.
+e2e zamalowuje tylko to, co wymienisz w `mask` i `maskRegions`. Zapisany
+zrzut ekranu pokazuje pola haseł tak, jak rysuje je aplikacja, więc zamaskuj
+każde z nich, które wyświetla prawdziwą wartość.
 
 ## Co dalej
 

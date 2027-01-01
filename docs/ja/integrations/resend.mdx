@@ -38,7 +38,7 @@ bun add -d resend
 次に、`registerProviderKey` で API キーを登録し、e2e がレポート、トレース、モデル入力からその値を秘匿するようにします。そのうえで、`inheritEnv` を使ってアプリにキーを渡します。
 
 ```ts title="e2e.config.ts"
-import { defineConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { registerProviderKey } from 'e2e/agent';
 import { web } from '@e2e-dev/web';
 
@@ -46,21 +46,15 @@ registerProviderKey('resend', process.env.RESEND_API_KEY);
 
 export default defineConfig({
   projectId: 'dev.example.signup',
-  targets: [
-    {
-      name: 'web',
-      engine: web(),
-      app: {
-        url: 'http://127.0.0.1:0',
-        command: {
-          executable: 'node',
-          args: ['app/server.mjs'],
-          inheritEnv: ['RESEND_API_KEY'],
-          env: { PORT: '{port}' },
-        },
-      },
-    },
-  ],
+  services: {
+    app: server({
+      executable: 'node',
+      args: ['app/server.mjs'],
+      inheritEnv: ['RESEND_API_KEY'],
+      env: ({ port }) => ({ PORT: String(port) }),
+    }),
+  },
+  targets: [{ name: 'web', engine: web({ app: { service: 'app' } }) }],
 });
 ```
 
@@ -80,7 +74,7 @@ const resend = new Resend(process.env.RESEND_API_KEY);
 test('signing up sends a welcome email', async ({ app, screen }) => {
   const address = `delivered+${randomUUID()}@resend.dev`;
 
-  await app.open('/');
+  await app.open();
   await screen.getByRole('textbox', { name: 'Email' }).fill(address);
   await screen.getByRole('button', { name: 'Sign up' }).click();
 
@@ -150,10 +144,13 @@ expect(email?.html).toContain('Confirm your email');
 ## 次のステップ
 
 <CardGroup cols={2}>
+  <Card title="Resend のサンプル" icon="github" href="https://github.com/resend/resend-examples/tree/main/e2e-resend-examples/typescript">
+    Resend が管理する Next.js のメール認証アプリ。実際の受信トレイから認証コードを読み取るテストが含まれています。
+  </Card>
   <Card title="ブロックをリトライする" href="/reference/expect#retrying-a-block">
     アサーションが通るかタイムアウトするまで `toPass()` がリトライする仕組み。
   </Card>
-  <Card title="設定リファレンス" href="/reference/config#command">
-    `app.command` の `inheritEnv` と `env` でアプリに環境変数を渡す方法。
+  <Card title="設定リファレンス" href="/reference/config#server">
+    `server()` サービスの `inheritEnv` と `env` でアプリに環境変数を渡す方法。
   </Card>
 </CardGroup>

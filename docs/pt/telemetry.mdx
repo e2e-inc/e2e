@@ -81,15 +81,18 @@ envia nada.
 Cada comando envia um evento `e2e_cli_session`. `run` e `explore` também
 enviam `e2e_run_completed`, `init` envia `e2e_init_completed` (assim como
 `explore`, quando roda antes o assistente do init), `upgrade` envia
-`e2e_upgrade_completed`, e `mcp` envia um `e2e_mcp_session` por sessão
-MCP. `--help` e `--version` não enviam nada, em nenhum comando. `run()` e
-`explore()` de `e2e/runner` não enviam evento de sessão, só um
-`e2e_run_completed` por chamada que retorna um relatório.
+`e2e_upgrade_completed`, `mcp` envia um `e2e_mcp_session` por sessão MCP,
+e o daemon do `e2e session` envia um `e2e_session` por sessão. `--help` e
+`--version` não enviam nada, em nenhum comando. `run()` e `explore()` de
+`e2e/runner` não enviam evento de sessão, só um `e2e_run_completed` por
+chamada que retorna um relatório.
 
-Os eventos vão em uma única requisição quando o comando, `run()` ou
-`explore()` termina, com um prazo de dois segundos. `e2e mcp` envia cada
-evento de sessão em uma requisição própria, e `e2e run --watch` envia o
-evento de cada execução quando ela termina.
+Os eventos vão em uma única requisição, enviada por um processo separado em
+segundo plano com um tempo limite de cinco segundos, quando o comando, `run()`
+ou `explore()` termina, então o processo que fez a chamada é encerrado sem
+esperar pela rede. `e2e mcp` e o daemon do `e2e session` enviam cada evento de
+sessão em uma requisição própria, e `e2e run --watch` envia o evento de cada
+execução quando ela termina.
 
 Os eventos contêm só as propriedades abaixo. Um código de erro que não é um
 token em maiúsculas é enviado como `OTHER`. Um nome de engine, plataforma,
@@ -106,7 +109,7 @@ nome como `other`.
 | Propriedade | Valor |
 | --- | --- |
 | `distinct_id` | Um id aleatório guardado no arquivo de preferências. A CI usa `ci:<vendor>` no lugar dele, e uma frota usa `fleet:<name>` (veja [Em uma frota](#in-a-fleet)) |
-| `project_id` | Um hash do commit raiz do repositório, o mesmo em todos os clones completos. `null` fora do git e em um clone raso |
+| `project_id`, `project_id_source` | Um hash SHA-256 do commit raiz do repositório (`root-commit`), o mesmo em todos os clones completos. Em um clone raso ou fora do git, o valor passa a ser um hash SHA-256 sem salt do remote do git canonicalizado (`git-remote`) ou do slug do repositório na CI (`ci-env`), sem credenciais, queries e caminhos locais. Como o hash alternativo não tem salt, para que os clones compartilhem um id, quem conhece ou adivinha o host e o slug de um repositório consegue verificar se eles correspondem a um dado `project_id`. Os dois são `null` quando nenhuma dessas fontes está disponível |
 | `session_id` | Um id aleatório para esta invocação |
 | `first_run`, `days_since_first_run` | Se este comando criou o arquivo de preferências, e quantos dias inteiros se passaram desde então. `null` na CI, em uma frota e para um arquivo de preferências de antes de esse horário ser registrado |
 | `os`, `os_release`, `arch`, `cpu_count`, `memory_gb`, `docker`, `wsl`, `tty` | A classe da máquina |
@@ -164,7 +167,7 @@ nome como `other`.
 | `tests_failed_as_expected` | Testes cuja falha `test.fail` cobriu, contados entre os que passaram |
 | `attempts_total`, `tests_retried` | Quantas tentativas a execução fez entre testes e grupos seriais, e quantos destes precisaram de mais de uma |
 | `filters_run`, `filters_timed_out`, `filters_failed`, `filters_skipped`, `filters_changed_files`, `tests_left_out_by_filters` | Quantos [filtros de testes](/filters) a execução aplicou, quantos excederam o tempo limite e quantos falharam, se uma execução com `--changed-since` não chamou nenhum deles, como quando nenhum arquivo mudou, quantos arquivos a mudança tinha e quantos testes os filtros deixaram de fora. Nunca o nome, o motivo ou a nota de um filtro, um caminho ou um commit |
-| `targets`, `platforms`, `engines` | Quantos alvos, em quais plataformas e com quais engines e versões: `web`, `ios`, `web@0.6.1` ou o nome e a versão da sua própria engine |
+| `targets`, `platforms`, `engines`, `browsers` | Quantos alvos, em quais plataformas, com quais engines e versões (`web`, `ios`, `web@0.6.1` ou o nome e a versão da sua própria engine) e com quais navegadores (`chromium`, `firefox`, `webkit` ou `other`; vazio em execuções sem navegador) |
 | `steps_total`, `steps_agent`, `steps_locator`, `steps_assertion`, `steps_screen`, `steps_app`, `steps_session`, `steps_resource`, `steps_step` | Contagens de passos por tipo |
 | `steps_agent_act`, `steps_agent_assert`, `steps_agent_extract`, `steps_agent_waitfor` | Os passos do agente por ponto de entrada |
 | `tests_with_agent_steps`, `tests_with_act` | Quantos dos testes que rodaram tiveram algum passo do agente, e quantos rodaram `agent.act` |
@@ -178,7 +181,7 @@ nome como `other`.
 | `artifact_bytes` | O tamanho dos artefatos que a execução escreveu |
 | `errors`, `error_codes` | Quantos erros no nível da execução houve, e os códigos de erro distintos vistos em qualquer parte da execução (`LOCATOR_NOT_FOUND`, `APP_UNREACHABLE`, ...), no máximo 20 |
 | `primary_error_code` | O primeiro erro que determinou o status da execução (erro no nível da execução, veredito de tentativa com falha ou erro de passo), ou `null` para uma execução limpa |
-| `error_kinds` | Para `ENGINE_FAILURE`, `MODEL_PROVIDER_FAILED` e `ERROR`: o código e um tipo deduzido da mensagem a partir de uma lista fechada (`auth`, `rate-limit`, `overloaded`, `timeout`, `network`, `server`, `bad-request`, `device`, `daemon`, `browser`, `permission`, `not-found`, `memory`, `other`), como `MODEL_PROVIDER_FAILED:rate-limit`. Só o nome do tipo sai da máquina, nunca a mensagem |
+| `error_kinds` | Para `ENGINE_FAILURE`, `MODEL_PROVIDER_FAILED` e `ERROR`: o código e um tipo deduzido da mensagem a partir de uma lista fechada (`auth`, `rate-limit`, `overloaded`, `timeout`, `aborted`, `tls`, `network`, `server`, `bad-request`, `memory`, `filesystem`, `crash`, `disconnect`, `navigation`, `sandbox`, `not-installed`, `permission`, `device`, `daemon`, `browser`, `recording`, `runtime`, `process`, `module`, `not-found`, `assertion`, `type-error`, `reference-error`, `syntax-error`, `range-error`, `other`), como `MODEL_PROVIDER_FAILED:rate-limit`. Só o nome do tipo sai da máquina, nunca a mensagem |
 
 Recursos da configuração, ausentes quando a configuração não carregou. Cada
 um é uma contagem, um booleano ou um dos valores de opção do próprio runner,
@@ -193,7 +196,7 @@ nunca um texto que você escreveu:
 | `config_reporters`, `config_custom_reporters`, `config_artifact_store` | Os ids dos reporters embutidos (`list`, `dot`, `line`, `json`, `junit`, `markdown`, `ctrf`), quantos objetos de reporter a configuração adiciona e se um armazenamento de artefatos está definido |
 | `config_filters` | Quantos filtros de testes a configuração declara |
 | `config_trace_modes`, `config_video_modes` | Os modos de gravação distintos entre os alvos (`off`, `on`, `retain-on-failure`, `on-first-retry`, `on-all-retries`) |
-| `config_app_commands`, `config_environments` | Quantos alvos iniciam um comando de app, e os ambientes de app distintos (`test`, `staging`, `production`) |
+| `config_services`, `config_environments` | Quantos serviços a configuração declara, e os ambientes de app distintos (`test`, `staging`, `production`) |
 
 Só em `e2e explore` e `explore()`, contagens do que a exploração recebeu e encontrou:
 
@@ -217,11 +220,26 @@ cliente encerra o servidor à força não é enviada.
 | `client`, `client_version` | O nome e a versão com que o cliente MCP se identifica (`claude-code`, `cursor-vscode`, ...). `null` antes de o cliente se apresentar |
 | `outcome`, `error_code` | `closed` para uma sessão que abriu, `open-failed` com o código do runner da falha (`APP_UNREACHABLE`, `ENGINE_FAILURE`, ...) |
 | `ended_by` | `agent` para `close_session`, `idle`, `step` quando a sessão atinge o limite de tempo dela ou o teste pausado é retomado, `server` quando o servidor foi desligado. `null` para uma abertura com falha |
-| `platform`, `engine`, `headed` | A plataforma e a engine do alvo, com a versão, como em uma execução, e se a UI foi mostrada |
+| `platform`, `engine`, `browser`, `headed` | A plataforma do alvo, a engine com a versão dela e o navegador (`chromium`, `firefox`, `webkit`, `other` ou `null`), como em uma execução, e se a UI foi mostrada |
 | `attached` | Se a sessão se conectou a um teste pausado |
 | `duration_ms`, `sessions_open` | Quanto tempo a sessão durou, e quantas outras sessões estavam abertas quando ela abriu |
 | `calls_total`, `calls_failed`, `calls` | As chamadas de ferramenta, as chamadas com falha e as chamadas pelos nomes de ferramenta da própria sessão: `{"observe": 4, "tap": 9, "locate": 2, "screenshot": 1}` |
 | `error_codes` | Quantas vezes cada código do runner fez uma chamada falhar: `{"LOCATOR_NOT_FOUND": 2}`, no máximo 20 códigos |
+
+</Accordion>
+<Accordion title="e2e_session, uma vez por sessão da CLI">
+
+O daemon do `e2e session` envia um para cada `e2e session open` que chega ao
+host de sessões dele, quando a sessão fecha ou a abertura falha ali. Os
+subcomandos do `e2e session` em primeiro plano descartam o `e2e_cli_session`.
+O evento tem as propriedades do `e2e_mcp_session` sem `client` e
+`client_version`; `ended_by` é `agent` para `e2e session close`, incluindo
+`close --all`, e `server` quando o daemon é desligado. O daemon respeita
+`telemetry: false` na configuração do projeto (e na configuração do teste
+pausado, quando conectado), assim como as [desativações](#opt-out) pelo
+ambiente do daemon e pela preferência salva. Ao se conectar a um teste
+pausado, ele pula o evento se a configuração falha ao carregar ou leva mais de dois segundos para
+carregar.
 
 </Accordion>
 </AccordionGroup>

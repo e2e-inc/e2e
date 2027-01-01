@@ -1,7 +1,12 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { inspect } from 'node:util';
 import { describe, it } from 'vitest';
+import type { EngineCall, EngineEvent } from '@e2e-dev/core/engine';
+import { electron } from '@e2e-dev/electron/engine';
 import { expect } from 'e2e';
-import { launchApp, oneWindow, REFUSAL_WAIT } from './app.ts';
+import { launchApp, oneWindow, REFUSAL_WAIT, tempFolder } from './app.ts';
+import { electronBinary } from './electron-binary.ts';
 
 describe('locators', () => {
   it('finds fields and buttons on a page whose forms have fields named hasAttribute or children', async () => {
@@ -9,13 +14,22 @@ describe('locators', () => {
       <form><input name="hasAttribute"></form>
       <canvas><form><input name="hasAttribute"></form></canvas>
       <div hidden><canvas><form><input name="hasAttribute"></form></canvas></div>
-      <label>Search<input data-testid="Search" placeholder="Search"></label>
+      <label>Search<input data-testid="Search" placeholder="Search" value="Kyoto"></label>
       <form><input name="children" aria-label="Children"><button>Submit</button></form>
-      <button>Save</button>`));
+      <button>Save</button>
+      <iframe></iframe><div id="adopted"></div>
+      <script>
+        const source = document.querySelector('iframe').contentDocument;
+        source.body.innerHTML = '<input value="Osaka">';
+        window.adopted = source.body.firstChild;
+        document.getElementById('adopted').append(window.adopted);
+      </script>`));
     await context.app.open();
     const { screen } = context;
 
-    for (const search of [screen.getByTestId('Search'), screen.getByPlaceholder('Search'), screen.getByLabel('Search')]) {
+    await expect(screen.getByDisplayValue('Osaka')).toHaveCount(1);
+    await expect(screen.locator('body').getByDisplayValue('Osaka')).toHaveCount(1);
+    for (const search of [screen.getByTestId('Search'), screen.getByPlaceholder('Search'), screen.getByLabel('Search'), screen.getByDisplayValue('Kyoto'), screen.locator('body').getByDisplayValue('Kyoto')]) {
       await expect(search).toHaveCount(1);
       await expect(search).toHaveRole('textbox');
     }
@@ -33,6 +47,25 @@ describe('locators', () => {
     await screen.evaluate(() => document.querySelector('[aria-hidden]')?.append(...Array.from({ length: 50_001 }, () => document.createElement('div'))));
 
     const failure = await screen.getByRole('button', { name: 'First' }).tap(REFUSAL_WAIT).then(() => undefined, (error: unknown) => error);
+
+    expect(inspect(failure)).toContain('the window was read only in part (more than 50000 elements)');
+  });
+
+  it('fails a CSS query that matches 150,000 elements with the large-window error', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title><ul></ul>`));
+    await context.app.open();
+    const { screen } = context;
+
+    const listBottom = await screen.evaluate(() => {
+      const items = document.createDocumentFragment();
+      for (let index = 0; index < 150_000; index += 1) items.append(document.createElement('li'));
+      const list = document.querySelector('ul');
+      list?.append(items);
+      return list?.getBoundingClientRect().bottom ?? 0;
+    });
+    expect(listBottom).toBeGreaterThan(0);
+
+    const failure = await screen.locator('li').first().tap(REFUSAL_WAIT).then(() => undefined, (error: unknown) => error);
 
     expect(inspect(failure)).toContain('the window was read only in part (more than 50000 elements)');
   });
@@ -59,6 +92,21 @@ describe('locators', () => {
     await expect(screen.locator('#copy')).toBeVisible();
     await expect(screen.locator('#copy')).toHaveRole('button');
     await expect(screen.locator('#component button')).toHaveText('Slotted');
+  });
+
+  it('filters icons by their own disabled state and reads a meter inside a radio', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title>
+      <label for="q"><span role="img" aria-label="Info">i</span></label><input id="q" disabled>
+      <button disabled><span role="img" aria-label="Save">icon</span></button>
+      <div role="radio" aria-checked="true"><meter data-testid="usage" max="10" value="3"></meter></div>`));
+    await context.app.open();
+    const { screen } = context;
+
+    expect(await screen.getByRole('img').count()).toBe(2);
+    expect(await screen.getByRole('img', { disabled: false }).count()).toBe(2);
+    expect(await screen.getByRole('img', { disabled: true }).count()).toBe(0);
+    expect(await screen.locator('button').getByRole('img', { disabled: false }).isDisabled()).toBe(true);
+    expect(await screen.getByTestId('usage').inputValue()).toBe('3');
   });
 
   it('matches a heading level only where the page states one', async () => {
@@ -111,7 +159,7 @@ describe('locators', () => {
     await expect(screen.locator('head > title')).toHaveText('Invoices');
     await expect(screen.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#123456');
     await expect(screen.getByTestId('amount')).toHaveCount(1);
-    await expect(screen.locator('#fallback')).toHaveAccessibleName('Redraw');
+    await expect(screen.locator('#fallback')).toHaveCount(1);
     await expect(screen.getByText('Invoices')).toHaveCount(0);
   });
 
@@ -145,6 +193,17 @@ describe('locators', () => {
     await expect(screen.locator('#host .hit')).toHaveCount(0);
   });
 
+  it('matches getByText() on the title of an svg icon as hidden, as the web engine does', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title>
+      <button><svg width="24" height="24" aria-hidden="true"><title>Delete</title><circle cx="12" cy="12" r="9"/></svg></button>`));
+    await context.app.open();
+    const { screen } = context;
+
+    await expect(screen.getByText('Delete')).toHaveCount(1);
+    await expect(screen.getByText('Delete')).toBeHidden();
+    await expect(screen.getByText('Delete', { visible: true })).toHaveCount(0);
+  });
+
   it('reports how much of an element a clipping scroller leaves in the viewport', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title>
       <body style="margin: 0">
@@ -165,5 +224,50 @@ describe('locators', () => {
     await expect(screen.locator('#scrolled-out')).not.toBeInViewport();
     await expect(screen.locator('#below')).not.toBeInViewport();
     await expect(screen.locator('#boxless')).not.toBeInViewport();
+  });
+
+  it('reads a window on a local file outside the app for a test, the agent, and the trace', async () => {
+    const projectRoot = tempFolder();
+    mkdirSync(path.join(projectRoot, 'app'));
+    writeFileSync(path.join(projectRoot, 'outside.html'), '<title>Outside</title><h1>Outside heading</h1>');
+    writeFileSync(path.join(projectRoot, 'app', 'index.html'), '<title>Inside</title><h1>Inside heading</h1>');
+    writeFileSync(path.join(projectRoot, 'app', 'package.json'), JSON.stringify({ name: 'electron-test', main: 'main.js' }));
+    writeFileSync(path.join(projectRoot, 'app', 'main.js'), `const { app, BrowserWindow } = require('electron');
+      app.whenReady().then(async () => {
+        await new BrowserWindow({ show: false }).loadFile('index.html');
+        await new BrowserWindow({ show: false }).loadFile(${JSON.stringify(path.join(projectRoot, 'outside.html'))});
+      });`);
+
+    const { signal } = new AbortController();
+    const events: EngineEvent[] = [];
+    const runtime = await electron({ app: { appPath: 'app' }, executablePath: electronBinary() }).start?.({ projectRoot, headed: false, signal, onEvent: () => undefined });
+
+    try {
+      const handle = await runtime?.launch({ signal, traced: true, onEvent: (event) => events.push(event) });
+      const call: EngineCall = { signal, timeoutMs: 20_000, origin: 'test' };
+      await handle?.openApp?.(undefined, call);
+
+      const headings = async (screenId: string | undefined, origin: EngineCall['origin']) => {
+        const nodes = await handle?.locate?.(
+          { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'heading', exact: true } } },
+          { ...call, origin, ...(screenId === undefined ? {} : { screenId }) },
+        );
+
+        return nodes?.map((node) => node.name);
+      };
+
+      await expect.poll(async () => (await handle?.screens?.list(call))?.screens.length).toBe(2);
+      const [inside, outside] = (await handle?.screens?.list(call))?.screens ?? [];
+
+      await expect.poll(() => headings(outside?.id, 'test')).toEqual(['Outside heading']);
+      expect(await headings(outside?.id, 'agent')).toEqual(['Outside heading']);
+      expect(await headings(inside?.id, 'agent')).toEqual(['Inside heading']);
+
+      const traced = JSON.stringify(events.filter((event) => event.type === 'snapshot'));
+      expect(traced).toContain('Inside heading');
+      expect(traced).toContain('Outside heading');
+    } finally {
+      await runtime?.dispose({ signal });
+    }
   });
 });

@@ -12,60 +12,59 @@ export interface NormalizedBaseUrl {
   readonly basePath: string;
 }
 
+/**
+ * Parses and normalizes the app base URL. Rejects userinfo, query, and
+ * fragment. WHATWG parsing handles IDNA ASCII hosts, dot segments, and
+ * default-port removal. A URL without a scheme gets `https://`, or `http://`
+ * for a loopback host, so `tester.army` and `localhost:3000` both work as-is.
+ * A `file:` URL names one file on this machine (see `fileBase`).
+ */
 export function normalizeBaseUrl(raw: string): NormalizedBaseUrl {
   let url: URL;
   try {
     url = new URL(withScheme(raw));
   } catch {
-    throw new ConfigurationError('INVALID_APP_URL', `invalid app URL: ${raw}`);
+    throw new ConfigurationError('INVALID_APP_URL', 'invalid app URL');
   }
   if (url.username !== '' || url.password !== '') {
     throw new ConfigurationError('INVALID_APP_URL', 'app URL must not contain userinfo');
   }
-  if (url.search !== '') {
+  if (url.href.includes('?')) {
     throw new ConfigurationError('INVALID_APP_URL', 'app URL must not contain a query');
   }
-  if (url.hash !== '') {
+  if (url.href.includes('#')) {
     throw new ConfigurationError('INVALID_APP_URL', 'app URL must not contain a fragment');
   }
-  if (url.protocol === 'file:') return fileBase(url, raw);
+  if (url.protocol === 'file:') return fileBase(url);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new ConfigurationError('INVALID_APP_URL', `app URL must be http(s), or a file: URL of a file on this machine: ${raw}`);
+    throw new ConfigurationError('INVALID_APP_URL', 'app URL must be http(s), or a file: URL of a file on this machine');
   }
   if (url.protocol === 'http:' && !isLoopbackHost(url.hostname)) {
     throw new ConfigurationError(
       'INVALID_APP_URL',
-      `plain HTTP is allowed only for loopback hosts: ${raw}`,
+      'plain HTTP is allowed only for loopback hosts',
     );
   }
-  if (url.port === '0' && !isLoopbackAddress(url.hostname)) {
-    throw new ConfigurationError(
-      'INVALID_APP_URL',
-      `port 0 asks the run for a free port and takes only the loopback address the command will bind, 127.0.0.1 or [::1]; a name like localhost may resolve to another one: ${raw}`,
-    );
+  if (url.port === '0') {
+    throw new ConfigurationError('INVALID_APP_URL', 'port 0 is not supported; pass a concrete port');
   }
   return { href: url.href, origin: url.origin, basePath: url.pathname };
 }
 
-function fileBase(url: URL, raw: string): NormalizedBaseUrl {
+function fileBase(url: URL): NormalizedBaseUrl {
   if (url.hostname !== '') {
-    throw new ConfigurationError('INVALID_APP_URL', `a file app URL names a file on this machine, with no host, such as file:///path/to/index.html: ${raw}`);
+    throw new ConfigurationError('INVALID_APP_URL', 'a file app URL names a file on this machine, with no host, such as file:///path/to/index.html');
   }
   const base: NormalizedBaseUrl = { href: url.href, origin: FILE_ORIGIN, basePath: url.pathname };
   if (fileScope(url, base) !== 'inside') {
-    throw new ConfigurationError('INVALID_APP_URL', `a file app URL names one file this machine can reach, not a directory, such as file:///path/to/index.html: ${raw}`);
+    throw new ConfigurationError('INVALID_APP_URL', 'a file app URL names one file this machine can reach, not a directory, such as file:///path/to/index.html');
   }
   return base;
 }
 
 const FILE_ORIGIN = 'file://';
 
-export function namesFile(raw: string): boolean {
-  const spelled = withScheme(raw);
-  return URL.canParse(spelled) && new URL(spelled).protocol === 'file:';
-}
-
-export function isFileBase(base: NormalizedBaseUrl): boolean {
+function isFileBase(base: NormalizedBaseUrl): boolean {
   return base.origin === FILE_ORIGIN;
 }
 
@@ -115,38 +114,6 @@ function fileScopeProblem(url: URL, base: NormalizedBaseUrl, what: string): stri
   return undefined;
 }
 
-export function leftFileApp(location: string | undefined, base: NormalizedBaseUrl | undefined): string | undefined {
-  if (location === undefined || base === undefined || !isFileBase(base) || !URL.canParse(location)) return undefined;
-  const url = new URL(location);
-  return url.protocol === 'file:' ? fileScopeProblem(url, base, 'a file app') : undefined;
-}
-
-export function checkObservedLocation(location: string | undefined, base: NormalizedBaseUrl | undefined): void {
-  const problem = leftFileApp(location, base);
-  if (problem !== undefined) throw new ConfigurationError('POLICY_DENIED', problem);
-}
-
-export function isLoopbackAddress(hostname: string): boolean {
-  return hostname === '[::1]' || /^127(\.\d{1,3}){3}$/.test(hostname);
-}
-
-export function requestsFreePort(base: NormalizedBaseUrl): boolean {
-  return new URL(base.href).port === '0';
-}
-
-export function portOf(base: NormalizedBaseUrl): number | undefined {
-  if (isFileBase(base)) return undefined;
-  const url = new URL(base.href);
-  if (url.port !== '') return Number(url.port);
-  return url.protocol === 'https:' ? 443 : 80;
-}
-
-export function withPort(base: NormalizedBaseUrl, port: number): NormalizedBaseUrl {
-  const url = new URL(base.href);
-  url.port = String(port);
-  return { href: url.href, origin: url.origin, basePath: url.pathname };
-}
-
 function withScheme(raw: string): string {
   if (/^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i.test(raw)) return raw;
   let probe: URL;
@@ -169,133 +136,52 @@ export function printableUrl(url: string): string {
 
 const withoutRootDot = (hostname: string): string => hostname.endsWith('.') ? hostname.slice(0, -1) : hostname;
 
-const SCHEME_CHAR = /[a-zA-Z0-9+.-]/;
-const SCHEME_START = /[a-zA-Z]/;
+const URL_IN_TEXT = /[a-z][a-z0-9+.-]{0,31}:\/\/[^\s"<>]+/gi;
+const USERINFO_WITHOUT_SCHEME = /(^|[\s"'`(,=<:])\/\/[^\s"<>/?#]{1,2048}@/g;
+const QUERY_OF_ROOTED_PATH = /((?:^|[\s"'`(,=<:])\.{0,2}\/[^\s"<>?#]{0,2048})([?#][\w%$~-][^\s"<>]*)/g;
+const NAMED_QUERY_VALUE = /[?#][\w%$~-][\w%$.~+-]{0,255}(?:\[[\w%-]{0,255}\]){0,8}=[^\s"<>]*/g;
+const TRAILING_PUNCTUATION_CHARS = new Set([')', ',', '.', ';', ':', '!', '?', "'", '`']);
 
-function schemeStartBefore(text: string, sep: number, floor: number): number | undefined {
-  let start = sep;
-  while (start > floor && SCHEME_CHAR.test(text[start - 1]!)) start -= 1;
-  while (start < sep && !SCHEME_START.test(text[start]!)) start += 1;
-  return start < sep ? start : undefined;
-}
-
-function findUrlSpans(text: string): { readonly start: number; readonly end: number; readonly raw: string }[] {
-  const spans: { readonly start: number; readonly end: number; readonly raw: string }[] = [];
-  let search = 0;
-  while (search < text.length) {
-    const sep = text.indexOf('://', search);
-    if (sep === -1) break;
-    const start = schemeStartBefore(text, sep, search);
-    if (start === undefined) {
-      search = sep + 3;
-      continue;
-    }
-    const openQuote = start > 0 ? text[start - 1] : undefined;
-    const nextSep = text.indexOf('://', sep + 3);
-    let cap = text.length;
-    if (nextSep !== -1) {
-      const nextStart = schemeStartBefore(text, nextSep, sep + 3);
-      if (nextStart !== undefined) {
-        let hasQueryOrHash = false;
-        for (let i = sep + 3; i < nextStart; i += 1) {
-          const c = text[i]!;
-          if (c === '?' || c === '#') {
-            hasQueryOrHash = true;
-            break;
-          }
-          if (/\s/.test(c) || c === '"' || c === '<' || c === '>') break;
-        }
-        if (!hasQueryOrHash) cap = nextStart;
-      }
-    }
-    let end = sep + 3;
-    while (end < cap) {
-      const ch = text[end]!;
-      if (/\s/.test(ch) || ch === '"' || ch === '<' || ch === '>') break;
-      const isClosingQuote = (ch === "'" || ch === '`') && ch === openQuote;
-      if (isClosingQuote && (end + 1 === cap || /\s/.test(text[end + 1]!))) break;
-      end += 1;
-    }
-    const advanceTo = end;
-    while (end > sep + 3 && /[),.;:!?]/.test(text[end - 1]!)) end -= 1;
-    spans.push({ start, end, raw: text.slice(start, end) });
-    search = advanceTo > sep + 3 ? advanceTo : sep + 3;
-  }
-  return spans;
-}
-
-function isSensitiveParsedUrl(parsed: URL): boolean {
-  return parsed.username !== '' || parsed.password !== '' || parsed.search !== '' || parsed.hash !== '';
-}
-
-function isSensitiveRawUrl(raw: string): boolean {
-  const sep = raw.indexOf('://');
-  if (sep === -1) return false;
-  const body = raw.slice(sep + 3);
-  const slash = body.indexOf('/');
-  const authority = slash === -1 ? body : body.slice(0, slash);
-  return authority.includes('@') || body.includes('?') || body.includes('#');
-}
-
-const RESIDUAL_QUERY_OR_HASH = /\S[?#]\S/;
-const PROTOCOL_RELATIVE_USERINFO = /(?:^|[\s"'`(,=<:])\/\/[^\s"<>/?#]+@/;
-
-export function hasResidualSensitiveUrl(text: string): boolean {
-  return RESIDUAL_QUERY_OR_HASH.test(text) || PROTOCOL_RELATIVE_USERINFO.test(text);
-}
-
-export function containsSensitiveUrl(text: string): boolean {
-  for (const { raw } of findUrlSpans(text)) {
-    const parsed = URL.parse(raw);
-    if (parsed !== null ? isSensitiveParsedUrl(parsed) : isSensitiveRawUrl(raw)) return true;
-  }
-  return hasResidualSensitiveUrl(text);
+function trailing(match: string): string {
+  let end = match.length;
+  while (end > 0 && TRAILING_PUNCTUATION_CHARS.has(match[end - 1]!)) end -= 1;
+  return match.slice(end);
 }
 
 export function redactUrlsInText(text: string): string {
-  const spans = findUrlSpans(text);
-  if (spans.length === 0) return text;
-  let out = '';
-  let cursor = 0;
-  for (const { start, end, raw } of spans) {
-    const parsed = URL.parse(raw);
-    if (parsed !== null) {
-      if (!isSensitiveParsedUrl(parsed)) continue;
-      parsed.username = '';
-      parsed.password = '';
-      parsed.search = '';
-      parsed.hash = '';
-      out += text.slice(cursor, start) + parsed.href;
-    } else {
-      if (!isSensitiveRawUrl(raw)) continue;
-      out += text.slice(cursor, start) + '<redacted-url>';
-    }
-    cursor = end;
-  }
-  return cursor === 0 ? text : out + text.slice(cursor);
+  return text
+    .replace(URL_IN_TEXT, (match) => {
+      const after = trailing(match);
+      const raw = match.slice(0, match.length - after.length);
+      const parsed = URL.parse(raw);
+      if (parsed === null) return /[@?#]/.test(raw) ? `<redacted-url>${after}` : match;
+      const printable = printableUrl(raw);
+      return printable === parsed.href ? match : `${printable}${after}`;
+    })
+    .replace(USERINFO_WITHOUT_SCHEME, '$1//')
+    .replace(QUERY_OF_ROOTED_PATH, (_match, route: string, query: string) => `${route}${trailing(query)}`)
+    .replace(NAMED_QUERY_VALUE, trailing);
 }
 
 /**
  * Shared redaction rule for HTTP(S) URLs and custom-scheme deep links:
  * strips credentials, query strings, and fragments; keeps relative paths as
- * written unless joined to a bare custom-scheme base or carrying userinfo.
+ * written unless they carry userinfo.
  */
 export function navigationLabel(input: unknown, base?: string): string {
   if (typeof input !== 'string') return '';
   const trimmed = input.trim();
-  if (base === undefined && /^\/[^/?#]*:[^/?#]*@/.test(trimmed)) return '';
-  const bareSchemeBase = base !== undefined && base.endsWith('://');
-  const joined = bareSchemeBase && !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmed) ? `${base}${trimmed.replace(/^\/+/, '')}` : trimmed;
-  const parsed = URL.parse(joined, base !== undefined && !bareSchemeBase ? base : 'https://example.invalid/');
+  if (base === undefined && !/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed) && /^\/?[^/?#]*@/.test(trimmed)) return '';
+  const parsed = (base === undefined ? URL.parse(trimmed) : null) ?? URL.parse(trimmed, base ?? 'https://example.invalid/');
   if (parsed === null) return '';
-  if (parsed.username !== '' || parsed.password !== '' || bareSchemeBase) {
+  if (parsed.username !== '' || parsed.password !== '') {
     parsed.username = '';
     parsed.password = '';
     parsed.search = '';
     parsed.hash = '';
     return parsed.href;
   }
-  return joined.split(/[?#]/, 1)[0] ?? '';
+  return trimmed.split(/[?#]/, 1)[0] ?? '';
 }
 
 export function isLoopbackHost(hostname: string): boolean {
@@ -304,10 +190,6 @@ export function isLoopbackHost(hostname: string): boolean {
   if (host === '::1' || host === '[::1]') return true;
   if (/^127(\.\d{1,3}){3}$/.test(host)) return true;
   return false;
-}
-
-export function isImplicitTestHost(hostname: string): boolean {
-  return isLoopbackHost(hostname) || withoutRootDot(hostname).endsWith('.test');
 }
 
 const NAVIGABLE_PROTOCOLS = new Set(['http:', 'https:']);
@@ -326,8 +208,7 @@ const BLANK_PAGE = 'about:blank';
  * a file in that file's directory or below it, never a directory. The agent
  * names navigation URLs too, and a page can tell it to: without the bound, a
  * local page could have it open any file the user can read and then carry
- * what it read to an http(s) address. `checkObservedLocation` holds the same
- * bound over where the page itself goes.
+ * what it read to an http(s) address.
  */
 export function resolveNavigationUrl(input: string, base: NormalizedBaseUrl | undefined): { url: string } {
   let url: URL;
@@ -337,7 +218,7 @@ export function resolveNavigationUrl(input: string, base: NormalizedBaseUrl | un
     if (base === undefined && !URL.canParse(input)) {
       throw new ConfigurationError(
         'APP_URL_REQUIRED',
-        `navigation to "${input}" needs an app URL; the target declares no app.url`,
+        `navigation to "${input}" needs a base URL from the engine handle`,
       );
     }
     throw new ConfigurationError('POLICY_DENIED', `malformed URL: ${input}`);
@@ -353,6 +234,15 @@ export function resolveNavigationUrl(input: string, base: NormalizedBaseUrl | un
   return { url: url.href };
 }
 
+/**
+ * The site a hostname belongs to: its registrable domain, approximated
+ * without a public suffix list as the last two labels, or the last three
+ * when the last is a two-letter country code and the one before it a short
+ * second-level label (`example.co.uk`, `shop.com.au`). An IP literal or a
+ * single-label host such as `localhost` is a site of its own. Where the
+ * approximation errs it errs narrow, except on shared hosting suffixes such
+ * as `vercel.app`, which it reads as one site.
+ */
 export function siteOf(hostname: string): string {
   const host = hostname.toLowerCase();
   if (host.startsWith('[') || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return host;
@@ -366,13 +256,14 @@ export function siteOf(hostname: string): string {
 
 /**
  * True when a URL's host is on `site` as `siteOf` reads it: the rule for
- * which child frames an observation reads. An unparseable URL is off every
- * site.
+ * which child frames an observation reads. A `blob:` URL is on the site of
+ * the origin that made it. An unparseable URL is off every site.
  */
 export function sameSite(url: string | URL, site: string): boolean {
   try {
     const parsed = typeof url === 'string' ? new URL(url) : url;
-    return siteOf(parsed.hostname) === site;
+    const owner = parsed.protocol === 'blob:' ? new URL(parsed.origin) : parsed;
+    return siteOf(owner.hostname) === site;
   } catch {
     return false;
   }

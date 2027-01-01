@@ -54,6 +54,10 @@ export function attributeOf(node: SemanticNode, name: string): string | null {
   return Object.hasOwn(attributes, key) ? (attributes[key] ?? null) : null;
 }
 
+export function readsFieldValue(attribute: string): boolean {
+  return attribute.toLowerCase() === 'value';
+}
+
 export function denySecureRead(nodes: readonly SemanticNode[], label: string): void {
   if (nodes.some((node) => node.states?.secure === true)) {
     throw new ConfigurationError('POLICY_DENIED', `reading values from a secure field is denied: ${label}`);
@@ -92,10 +96,11 @@ export class LocatorEngine {
   private constructor(
     private readonly shared: SharedOptions,
     readonly screen: string | undefined,
+    private readonly origin: EngineCall['origin'],
   ) {}
 
   static create(options: LocatorEngineOptions): LocatorEngine {
-    return new LocatorEngine({ current: options }, undefined);
+    return new LocatorEngine({ current: options }, undefined, 'test');
   }
 
   private get options(): LocatorEngineOptions {
@@ -107,7 +112,11 @@ export class LocatorEngine {
   }
 
   onScreen(screen: string): LocatorEngine {
-    return new LocatorEngine(this.shared, screen);
+    return new LocatorEngine(this.shared, screen, this.origin);
+  }
+
+  forAgent(): LocatorEngine {
+    return new LocatorEngine(this.shared, this.screen, 'agent');
   }
 
   setDefaultTimeouts(timeouts: { readonly action: number; readonly assertion: number; readonly lifecycle?: number; readonly navigation?: number }): () => void {
@@ -185,7 +194,7 @@ export class LocatorEngine {
     return {
       signal: this.signal,
       timeoutMs: Math.min(MAX_TIMER_MS, Math.max(1, timeoutMs)),
-      origin: 'test',
+      origin: this.origin,
       ...(this.screen === undefined ? {} : { screenId: this.screen }),
     };
   }
@@ -207,7 +216,7 @@ export class LocatorEngine {
         }`,
       );
     }
-    if ('modifiers' in action && action.modifiers !== undefined && !this.session.tapModifiers) {
+    if ('modifiers' in action && action.modifiers !== undefined && action.modifiers.length > 0 && !this.session.tapModifiers) {
       throw new ConfigurationError(
         'UNSUPPORTED_CAPABILITY',
         `modifiers on the "${action.kind}" action are not available on this target: its engine does not declare actions.modifiers`,
@@ -245,7 +254,7 @@ export class LocatorEngine {
           return this.session.locateNodes(expression, diagnostic ? diagnosticCall(operation) : operation);
         });
       } catch (cause) {
-        if (retried !== undefined && reads.cutOff(cause)) throw translateLocatorError(retried, expression);
+        if (retried !== undefined && reads.cutOff(cause)) throw translateLocatorError(retried, expression, true);
         const engineError = asEngineError(cause);
         if (engineError?.retryable === true) {
           if (missingFrame === 'empty' && engineError.code === 'FRAME_NOT_FOUND') return [];
@@ -255,6 +264,7 @@ export class LocatorEngine {
             await sleep(Math.min(pollDelay(now - startedMs), reads.deadline.remaining(now)), signal);
             continue;
           }
+          throw translateLocatorError(cause, expression, true);
         }
         throw translateLocatorError(cause, expression);
       }
@@ -428,19 +438,6 @@ export class LocatorEngine {
 
   supports(kind: LocatorAction['kind']): boolean {
     return this.session.actions.has(kind);
-  }
-
-  async fillSecret(
-    expression: LocatorExpression,
-    authorize: (node: SemanticNode) => Promise<string>,
-    timeoutMs?: number,
-  ): Promise<void> {
-    this.checkAction({ kind: 'fill', value: '', sensitive: true });
-    await this.performUntil(
-      expression,
-      async (_deadline, node) => ({ kind: 'fill', value: await authorize(node), sensitive: true }),
-      this.deadline(timeoutMs),
-    );
   }
 
   async scrollTo(expression: LocatorExpression | undefined, edge: ScrollEdge, timeoutMs?: number): Promise<void> {
@@ -626,12 +623,7 @@ export class LocatorEngine {
     timeoutMs?: number,
   ): Promise<void> {
     this.checkAction({ kind: 'focus' });
-    if (!this.session.verbs.has('typeText')) {
-      throw new ConfigurationError(
-        'UNSUPPORTED_CAPABILITY',
-        'pressSequentially is not available on this target: its engine declares no keyboard',
-      );
-    }
+    this.requireKeyboard('pressSequentially');
     const deadline = this.deadline(timeoutMs);
     await this.performUntil(expression, { kind: 'focus' }, deadline);
     const timedOut = (typed: number): TestError =>
@@ -753,7 +745,7 @@ function lateAction(kind: string, target: string): TestError {
   return new TestError('ACTION_FAILED', `operation timed out before the ${kind} was sent: ${target}`);
 }
 
-export function translateLocatorError(cause: unknown, expression?: LocatorExpression): E2EError {
+export function translateLocatorError(cause: unknown, expression?: LocatorExpression, waited = false): E2EError {
   const suffix = expression === undefined ? '' : `: ${describeExpression(expression)}`;
-  return translateEngineError(cause, suffix);
+  return translateEngineError(cause, suffix, waited);
 }

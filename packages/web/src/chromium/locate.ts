@@ -5,6 +5,7 @@ import {
   type CustomLocatorExpression,
   type EngineSnapshot,
   type LocatorExpression,
+  type QueryKind,
   type SemanticNode,
   type TextPattern,
 } from '@e2e-dev/core/engine';
@@ -12,9 +13,9 @@ import type { AllCandidateFilter } from '@e2e-dev/dom';
 import { REGISTRY_KEY } from '@e2e-dev/dom';
 import { frameProbe } from '../frame-probe.ts';
 import { stale, unsupported } from './errors.ts';
-import { querySelectorAllDeep, queryXPath } from './in-page/node-ops.ts';
+import { candidateScopedQuery, scopedQuery } from './in-page/page-read.ts';
 import type { CdpPage } from './page.ts';
-import { readDocument, readThroughNavigation, ROOT_NODE_ID, walkFrames, type CdpRefRegistry, type PageTextPattern, type ReadSettings, type RefHome, type SelectorNarrowStep, type WalkStep } from './read.ts';
+import { readDocument, readThroughNavigation, ROOT_NODE_ID, walkFrames, type CdpRefRegistry, type PageTextPattern, type ReadSettings, type RefHome, type ScopedKeep, type SelectorNarrowStep, type WalkStep } from './read.ts';
 
 const MAX_LOCATE_NODES = 50_000;
 
@@ -101,6 +102,23 @@ function labelPatternsOf(expression: LocatorExpression): Map<string, PageTextPat
   return patterns;
 }
 
+const MARKUP_QUERY_KINDS: ReadonlySet<QueryKind> = new Set(['testId', 'placeholder', 'text']);
+
+function isMarkupSelector(selector: string): boolean {
+  return !selector.includes(':') && !selector.includes('>>') && !/^\s*(?:\*?[a-z][a-z-]*=|["'/(]|\.(?:\.|\/|\s*$))/i.test(selector);
+}
+
+function readsOnlyMarkup(expression: LocatorExpression): boolean {
+  return allParts(expression).every((part) => {
+    if (part.kind === 'query') return MARKUP_QUERY_KINDS.has(part.query.kind) && part.query.visible !== true;
+    if (part.kind === 'custom') {
+      const node = webNode(part);
+      return node.kind === 'selector' && isMarkupSelector(node.selector);
+    }
+    return true;
+  });
+}
+
 function hasFrame(expression: LocatorExpression): boolean {
   return webNodesOf(expression).some((node) => node.kind === 'frame');
 }
@@ -173,44 +191,34 @@ function relativeTo(branch: LocatorExpression, path: readonly string[]): Locator
   return hasFrame(branch) ? insideFrames(branch, path) : branch;
 }
 
-const SCOPED_QUERY = `function (ids, selector) {
-  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
-  const queryXPath = ${queryXPath.toString()};
-  const REF_KEY = Symbol.for('e2e.observation.ref');
-  const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
-  const scopes = [];
-  for (const id of ids) {
-    const element = registry?.get(id)?.deref();
-    if (element !== undefined && element.isConnected) scopes.push(element);
-  }
-  if (scopes.length === 0) return [];
-  return querySelectorAllDeep(scopes, selector, queryXPath).map((element) => element[REF_KEY]).filter((id) => typeof id === 'string');
-}`;
+const SCOPED_QUERY = `(() => {
+  const REGISTRY_KEY = ${JSON.stringify(REGISTRY_KEY)};
+  return ${scopedQuery.toString()};
+})()`;
 
-const CANDIDATE_SCOPED_QUERY = `function (ids, selectors) {
-  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
-  const queryXPath = ${queryXPath.toString()};
-  const REF_KEY = Symbol.for('e2e.observation.ref');
-  const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
-  const out = Object.create(null);
-  for (const id of ids) {
-    const element = registry?.get(id)?.deref();
-    if (element === undefined || !element.isConnected) continue;
-    const per = Object.create(null);
-    for (const selector of selectors) {
-      per[selector] = querySelectorAllDeep(element, selector, queryXPath)
-        .map((matched) => matched[REF_KEY])
-        .filter((matchedId) => typeof matchedId === 'string');
-    }
-    out[id] = per;
-  }
-  return out;
-}`;
+const CANDIDATE_SCOPED_QUERY = `(() => {
+  const REGISTRY_KEY = ${JSON.stringify(REGISTRY_KEY)};
+  return ${candidateScopedQuery.toString()};
+})()`;
 
-function needsCandidateScope(selector: string): boolean {
+function detachedScope(): EngineError {
+  return stale('the page changed while it was read: an element the locator searches within left the document');
+}
+
+function readsLightTree(selector: string): boolean {
+  return /^\s*\*?css:light=/i.test(selector) || /:light\(/i.test(selector);
+}
+
+function readsCandidate(selector: string): boolean {
+  if (readsLightTree(selector)) return true;
   if (/:scope(?![a-z0-9_-])/i.test(selector) || selector.includes('>>') || /:nth-match\(/i.test(selector) || /:(?:left-of|right-of|above|below|near)\(/i.test(selector)) return true;
   const trimmed = selector.trim();
-  if (/^(?:xpath=|text(?::light)?=|["']|\/\/|\.\.|(?:\(+\s*\/))/i.test(trimmed) || /^\.(?:\.|\/|$)/.test(trimmed)) return true;
+  if (/(?:^|,)\s*(?:\/\*[\s\S]*?\*\/\s*)*[>+~]/.test(trimmed.replace(/^\*?css=/i, ''))) return true;
+  return /^(?:xpath=|text(?::light)?=|["']|\/\/|\.\.|(?:\(+\s*\/))/i.test(trimmed) || /^\.(?:\.|\/|$)/.test(trimmed);
+}
+
+function needsCandidateScope(selector: string): boolean {
+  if (readsCandidate(selector)) return true;
   let quote = '';
   let parenDepth = 0;
   let bracketDepth = 0;
@@ -230,7 +238,7 @@ function needsCandidateScope(selector: string): boolean {
     else if (char === '(') {parenDepth += 1;}
     else if (char === ')') {parenDepth -= 1;}
     else if (bracketDepth === 0) {
-      const isCombinator = char === '>' || char === '+' || char === '~' || (parenDepth === 0 && /\s/.test(char));
+      const isCombinator = char === '>' || char === '+' || char === '~' || char === ',' || (parenDepth === 0 && /\s/.test(char));
       if (isCombinator) return true;
       if (parenDepth > 0 && /\s/.test(char) && /:(?:is|where|not|has)\(/i.test(selector)) return true;
     }
@@ -273,20 +281,20 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
         return false;
     }
   };
-  const visit = (part: LocatorExpression, inHas: boolean): boolean => {
+  const visit = (part: LocatorExpression, inHas: boolean, underHas: boolean, scoping: boolean): boolean => {
     switch (part.kind) {
       case 'index':
-        return visit(part.source, inHas);
+        return visit(part.source, inHas, underHas, scoping);
       case 'union':
-        return visit(part.left, inHas) && visit(part.right, inHas);
+        return visit(part.left, inHas, underHas, scoping) && visit(part.right, inHas, underHas, scoping);
       case 'filter':
         return (
-          visit(part.source, inHas) &&
-          (part.has === undefined || visit(part.has, true)) &&
-          (part.hasNot === undefined || visit(part.hasNot, true))
+          visit(part.source, inHas, underHas, scoping) &&
+          (part.has === undefined || visit(part.has, true, true, false)) &&
+          (part.hasNot === undefined || visit(part.hasNot, true, true, false))
         );
       case 'query': {
-        if (part.scope !== undefined && !visit(part.scope, false)) return false;
+        if (part.scope !== undefined && !visit(part.scope, inHas, underHas, true)) return false;
         switch (part.query.kind) {
           case 'role':
             if (part.query.value.kind !== 'string') return false;
@@ -311,13 +319,7 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
             add({ kind: 'displayValue' });
             return true;
           case 'text':
-            add({
-              kind: 'text',
-              pattern:
-                part.query.value.kind === 'regexp'
-                  ? { kind: 'regexp', source: part.query.value.source, flags: part.query.value.flags }
-                  : { kind: 'string', value: part.query.value.value, exact: part.query.value.exact },
-            });
+            add({ kind: 'keep' });
             return true;
         }
       }
@@ -325,9 +327,11 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
         const node = webNode(part);
         if (node.kind === 'frame') return false;
         if (node.scope !== undefined) {
-          if (needsCandidateScope(node.selector) || !isSelectorOnly(node.scope)) return false;
-          if (!visit(node.scope, false)) return false;
-        } else if (inHas && needsCandidateScope(node.selector)) {
+          if (!isSelectorOnly(node.scope)) return false;
+          const chained = !underHas && readsLightTree(node.selector) && scopeSelectors(node.scope) !== undefined;
+          if (needsCandidateScope(node.selector) && !chained) return false;
+          if (!visit(node.scope, inHas, underHas, true)) return false;
+        } else if ((inHas && (scoping ? readsCandidate(node.selector) : needsCandidateScope(node.selector))) || (underHas && readsLightTree(node.selector))) {
           return false;
         }
         add({ kind: 'keep' });
@@ -335,7 +339,7 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
       }
     }
   };
-  if (!visit(expression, false) || filters.length === 0) return undefined;
+  if (!visit(expression, false, false, false) || filters.length === 0) return undefined;
   return filters.length === 1 ? filters[0] : { kind: 'any', filters };
 }
 
@@ -464,7 +468,24 @@ function compileWebRoleNameMatcher(pattern: TextPattern): (raw: string) => boole
   return (raw) => re.test(normalizeWebRoleName(raw));
 }
 
-function selectorNarrowPlan(expression: LocatorExpression): { readonly selector: string; readonly steps: readonly SelectorNarrowStep[] } | undefined {
+function scopeSelectors(scope: LocatorExpression | undefined): readonly string[] | undefined {
+  if (scope === undefined) return [];
+  if (scope.kind !== 'custom') return undefined;
+  const node = webNode(scope);
+  if (node.kind !== 'selector') return undefined;
+  const outer = scopeSelectors(node.scope);
+  return outer === undefined ? undefined : [...outer, node.selector];
+}
+
+function scopeChainsOf(expression: LocatorExpression): string[][] {
+  return webNodesOf(expression).flatMap((node) => {
+    if (node.kind !== 'selector' || node.scope === undefined) return [];
+    const within = scopeSelectors(node.scope);
+    return within === undefined ? [] : [[...within, node.selector]];
+  });
+}
+
+function selectorNarrowPlan(expression: LocatorExpression): { readonly selector: string; readonly within: readonly string[]; readonly steps: readonly SelectorNarrowStep[] } | undefined {
   const reversed: SelectorNarrowStep[] = [];
   let current: LocatorExpression = expression;
   for (;;) {
@@ -481,8 +502,9 @@ function selectorNarrowPlan(expression: LocatorExpression): { readonly selector:
     }
     if (current.kind === 'custom') {
       const node = webNode(current);
-      if (node.kind === 'selector' && node.scope === undefined && reversed.length > 0) {
-        return { selector: node.selector, steps: reversed.toReversed() };
+      const within = node.kind === 'selector' ? scopeSelectors(node.scope) : undefined;
+      if (within !== undefined && reversed.length > 0) {
+        return { selector: node.selector, within, steps: reversed.toReversed() };
       }
     }
     return undefined;
@@ -527,18 +549,25 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
   if (framed) framesAlong(expression);
   const narrowPlan = framed ? undefined : selectorNarrowPlan(expression);
   const scopedSelector = hasScopedSelector(expression);
+  const scopeChains = framed || narrowPlan !== undefined ? [] : scopeChainsOf(expression);
   const patterns = narrowPlan === undefined ? textPatternsOf(expression) : new Map<string, PageTextPattern>();
   const patternEntries = [...patterns.entries()];
   const labelPatterns = labelPatternsOf(expression);
   const labelPatternEntries = [...labelPatterns.entries()];
   const steps = framed ? frameChainSteps(expression) : undefined;
-  const filter = framed ? undefined : directFilter(expression);
+  const narrowFilter: AllCandidateFilter | undefined = narrowPlan === undefined ? undefined : { kind: 'keep' };
+  const filter = framed ? undefined : (narrowFilter ?? directFilter(expression));
   const filtered = filter !== undefined || steps !== undefined;
   const displayValueQueried = filter?.kind !== 'displayValue' && allParts(expression).some((part) => part.kind === 'query' && part.query.kind === 'displayValue');
   const frameSelectors = framed && steps === undefined ? new Set<string>() : undefined;
-  const selectors = steps === undefined ? [...selectorsOf(expression, new Set(), frameSelectors)] : [];
-  return readThroughNavigation(page, deadline, signal, async () => {
+  const listed = narrowPlan === undefined ? selectorsOf(expression, new Set(), frameSelectors) : new Set([narrowPlan.selector]);
+  const selectors = steps === undefined ? [...listed] : [];
+  const watch = framed || probe !== undefined || options.store === false || !readsOnlyMarkup(expression) ? undefined : registry.reserveIds(1);
+  const attempt = async (keepWithin: readonly ScopedKeep[]): Promise<Located> => {
     const main = page.mainFrame;
+    const missed: ScopedKeep[] = [];
+    const keeps = (scopes: readonly string[], selector: string): boolean =>
+      keepWithin.some((each) => each.selector === selector && each.scopes.length === scopes.length && each.scopes.every((id, at) => id === scopes[at]));
     const read = await walkFrames(
       {
         page,
@@ -554,7 +583,10 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
         ...(displayValueQueried ? { valued: true } : {}),
         ...(steps === undefined ? {} : { steps }),
         ...(observedFrames === undefined ? {} : { observedFrames }),
-        ...(narrowPlan === undefined ? {} : { narrow: narrowPlan.steps }),
+        ...(narrowPlan === undefined ? {} : { narrow: narrowPlan.steps, narrowWithin: narrowPlan.within }),
+        ...(watch === undefined ? {} : { watch }),
+        ...(scopeChains.length === 0 ? {} : { scopeChains }),
+        ...(keepWithin.length === 0 ? {} : { keepWithin }),
         deadline,
         signal,
       },
@@ -639,14 +671,12 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       }
       if (ids.length === 0) return [];
       const rootRegistryId = registry.lookup(read.tree.ref).registryId;
-      const answer = await page.callFunction(document, SCOPED_QUERY, [{ value: ids }, { value: selector }]);
+      const answer = await page.callFunction(document, SCOPED_QUERY, [{ value: ids }, { value: selector }], { helpers: ['queryAll'] });
+      if (answer.value === null) throw detachedScope();
       const found = Array.isArray(answer.value) ? (answer.value as unknown[]) : [];
-      return found
-        .map((id) => (id === rootRegistryId ? ROOT_NODE_ID : id))
-        .flatMap((id) => {
-          const node = typeof id === 'string' ? byId.get(id) : undefined;
-          return node === undefined || read.documentOf.get(node.ref.id) !== document ? [] : [node];
-        });
+      const nodes = found.map((id) => (typeof id === 'string' ? byId.get(id === rootRegistryId ? ROOT_NODE_ID : id) : undefined));
+      if (!framed && document === main && nodes.includes(undefined) && !keeps(ids, selector)) missed.push({ scopes: ids, selector });
+      return nodes.flatMap((node) => (node === undefined || read.documentOf.get(node.ref.id) !== document ? [] : [node]));
     };
     const documentIn = (part: LocatorExpression): string | undefined => {
       switch (part.kind) {
@@ -706,6 +736,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
             ...(aria.role === null ? {} : { role: aria.role }),
             ...(aria.name === null ? {} : { name: aria.name }),
             ...(aria.level === null ? {} : { level: aria.level }),
+            ...(aria.states === undefined ? {} : { states: { ...node.states, ...aria.states } }),
             ...(children === undefined ? {} : { children }),
           };
         }
@@ -859,8 +890,18 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       }
       const answer: unknown = registryIds.length === 0
         ? {}
-        : (await page.callFunction(inside, CANDIDATE_SCOPED_QUERY, [{ value: registryIds }, { value: [...candidateSelectors] }])).value;
+        : (await page.callFunction(inside, CANDIDATE_SCOPED_QUERY, [{ value: registryIds }, { value: [...candidateSelectors] }], { helpers: ['queryAll'] })).value;
+      if (answer === null) throw detachedScope();
       const table = (typeof answer === 'object' && answer !== null ? answer : {}) as Record<string, Record<string, unknown>>;
+      if (!framed && inside === main) {
+        for (const id of registryIds) {
+          for (const selector of candidateSelectors) {
+            const raw = table[id]?.[selector];
+            const unread = Array.isArray(raw) && raw.some((item) => item !== rootRegistryId && (typeof item !== 'string' || !byId.has(item)));
+            if (unread && !keeps([id], selector)) missed.push({ scopes: [id], selector });
+          }
+        }
+      }
       const selectorMatches = (root: SemanticNode, ids: ReadonlySet<string>): SemanticNode[] => {
         const out: SemanticNode[] = [];
         const visit = (node: SemanticNode): void => {
@@ -1001,11 +1042,17 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
             const scopes = resolveExpression(within, documentRoots(document, scopeRoots.get(document) ?? []), resolveOptions(document));
             return markOf(await scopedMatches(node.selector, scopes, document), document);
           }
-          const iframes = [...(answers.get(node.selector) ?? [])].filter((id) => read.documentOf.get(id) === scope && byId.get(id)?.role !== 'document');
-          if (iframes.length === 0) throw new EngineError('FRAME_NOT_FOUND', `no frame matches ${JSON.stringify(node.selector)}`, { retryable: true });
-          if (iframes.length > 1) throw new EngineError('FRAME_AMBIGUOUS', `${iframes.length} frames match ${JSON.stringify(node.selector)}`, { retryable: false });
-          const iframe = byId.get(iframes[0]!);
-          const inner = read.frameDocuments.get(iframes[0]!);
+          const matched = [...(answers.get(node.selector) ?? [])].filter((id) => read.documentOf.get(id) === scope);
+          if (matched.length === 0) throw new EngineError('FRAME_NOT_FOUND', `no frame matches ${JSON.stringify(node.selector)}`, { retryable: true });
+          if (matched.length > 1) throw new EngineError('FRAME_AMBIGUOUS', `${matched.length} frames match ${JSON.stringify(node.selector)}`, { retryable: false });
+          const element = matched[0]!;
+          if (!read.frameElements.has(element)) throw new TestError('INVALID_LOCATOR', `the frame selector ${JSON.stringify(node.selector)} matches an element that is not an <iframe>`);
+          if (read.crashedFrames.has(element)) {
+            throw new EngineError('ENGINE_FAILURE', `the frame ${JSON.stringify(node.selector)} crashed: reload the page, or load a new document in the frame`, { retryable: false });
+          }
+          const iframe = byId.get(element);
+          const inner = read.frameDocuments.get(element);
+          if (read.loadingFrames.has(element)) throw stale(`the frame ${JSON.stringify(node.selector)} is still loading its first document`);
           const documents = (iframe?.children ?? []).filter((child) => inner !== undefined && read.documentOf.get(child.ref.id) === inner);
           if (inner === undefined || documents.length === 0) throw new EngineError('FRAME_NOT_FOUND', `the frame ${JSON.stringify(node.selector)} has no document to read yet`, { retryable: true });
           scopeRoots.set(inner, documents);
@@ -1070,6 +1117,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       if (steps !== undefined && cause instanceof EngineError && (cause.code === 'FRAME_NOT_FOUND' || cause.code === 'FRAME_AMBIGUOUS')) await validateSelectors(page, settings, registry, steps);
       throw cause;
     }
+    if (missed.length > 0) return attempt([...keepWithin, ...missed]);
     const rawMatched = resolveExpression(resolved, [read.tree], resolveOptions(documentIn(resolved) ?? main));
     const matched = rewrote || narrowPlan !== undefined ? rawMatched : locatorOrder(rawMatched);
     if (read.truncatedByLimit) {
@@ -1082,7 +1130,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
     if (options.store === false) {
       return { nodes: [], homes: matched.map((node) => (node.ref.id === ROOT_NODE_ID ? registry.lookup(node.ref) : read.homes.get(node.ref.id))) };
     }
-    const unique = matched.length === 1 ? { expression: requested, settings } : undefined;
+    const unique = matched.length === 1 ? { expression: requested, settings, ...(watch === undefined ? {} : { watch }) } : undefined;
     const nodes = matched.map((node) => {
       const { children: _children, ...rest } = node;
       if (node.ref.id === ROOT_NODE_ID) return rest;
@@ -1095,7 +1143,8 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
     if (filtered) return { nodes };
     const screen: EngineSnapshot = { location: read.location, root: read.tree, viewport: read.main.viewport };
     return { nodes, screen };
-  });
+  };
+  return readThroughNavigation(page, deadline, signal, () => attempt([]));
 }
 
 async function validateSelectors(page: CdpPage, settings: ReadSettings, registry: CdpRefRegistry, steps: readonly WalkStep[]): Promise<void> {

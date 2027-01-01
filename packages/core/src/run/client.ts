@@ -1,10 +1,10 @@
 import { createRequire } from 'node:module';
 import { BUILT_IN_AGENT, BUILT_IN_CAPABILITIES } from '../agent/agent-brand.ts';
-import { prepareObservation, type NodeRedaction } from '../agent/observation.ts';
+import { prepareObservation } from '../agent/observation.ts';
 import type { AgentContext, AgentSelection } from '../agent/invocation.ts';
 import type { ExecutorAttempt, StepExecutor } from '../agent/executor.ts';
 import type { AgentCacheContext } from '../cache/context.ts';
-import type { ModelAdapters } from './model-adapters.ts';
+import { preloadModelAdaptersIfNeeded, type ModelAdapters } from './model-adapters.ts';
 import type { EngineExtension, EngineStepFactory } from '../engine/index.ts';
 import type { TargetSession } from '../engine/surface.ts';
 import type { DebugTrace } from '../internal/debug.ts';
@@ -89,8 +89,7 @@ interface ScreenWiring {
   readonly steps: StepRecorder;
   readonly secrets: SecretResolver;
   readonly artifacts: ArtifactSink;
-  readonly redaction: NodeRedaction;
-  readonly appBase: ResolvedTarget['app']['base'];
+  readonly redact: (text: string) => string;
 }
 
 export function createScreenContext(wiring: ScreenWiring): ScreenContext {
@@ -111,13 +110,12 @@ export function createScreenContext(wiring: ScreenWiring): ScreenContext {
     secrets: wiring.secrets,
     artifacts: wiring.artifacts,
     projectRoot: config.projectRoot,
-    appBase: wiring.appBase?.href,
+    appBase: wiring.session.baseUrl?.href,
     renderTree: (observation) =>
       prepareObservation(observation, {
-        redact: wiring.redaction.redact,
-        redactCut: wiring.redaction.redactCut,
+        redact: wiring.redact,
         maxBytes: config.limits.maxObservationBytes,
-        appOrigin: wiring.appBase?.origin,
+        appOrigin: wiring.session.baseUrl?.origin,
       }).text,
   };
 }
@@ -141,8 +139,7 @@ function clientSurface(environment: EngineMemberEnvironment) {
     steps: environment.steps,
     secrets,
     artifacts: environment.artifacts,
-    redaction: ledger,
-    appBase: environment.target.app.base,
+    redact: ledger.redact,
   });
   const { engine } = screenContext;
   const extension = lazily(() => environment.session.extend(engineStepFactory(environment, engine), createScreen(screenContext)));
@@ -168,6 +165,7 @@ function clientSurface(environment: EngineMemberEnvironment) {
 let agentFixtureFactory: (typeof import('../agent/index.ts'))['createAgentFixture'] | undefined;
 
 export async function preloadAgentIfNeeded(): Promise<void> {
+  await preloadModelAdaptersIfNeeded();
   if (agentFixtureFactory === undefined && process.features.require_module === false) {
     ({ createAgentFixture: agentFixtureFactory } = await import('../agent/index.ts'));
   }
@@ -225,12 +223,10 @@ export function createClient(environment: ClientEnvironment): Client {
       verbs: environment.session.verbs,
       tapModifiers: environment.session.tapModifiers,
     },
-    app: environment.target.app,
     attempt: environment.attempt,
     priorSteps: environment.priorSteps,
     secrets,
     redact: ledger.redact,
-    redactCut: ledger.redactCut,
     artifacts: environment.artifacts,
     ...(environment.cache !== undefined ? { cache: environment.cache } : {}),
     ...(environment.debug !== undefined ? { debug: environment.debug } : {}),

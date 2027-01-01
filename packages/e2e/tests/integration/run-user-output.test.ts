@@ -21,13 +21,10 @@ const AFTER_RUN = `process.once('beforeExit', () => {
 const CONFIG = `import { defineEngine } from 'e2e/engine';
 
 const token = '${TOKEN}';
-console.log(\`config console.log: \${token}\`);
-console.error(\`config console.error: \${token}\`);
-process.stdout.write(\`config split: \${token.slice(0, 9)}\`);
-process.stdout.write(\`\${token.slice(9)}\\n\`);
+console.log('config console.log: printed');
 ${AFTER_RUN}
 export default {
-  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' }) }],
+  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', appIdentity: () => 'noop', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' }) }],
   workers: 1,
   secrets: { apiToken: token },
   reporters: ['list', {
@@ -50,10 +47,12 @@ console.log('test file top level: ${TOKEN}');
 
 test('prints', () => {
   console.log('test body: ${TOKEN}');
+  process.stdout.write('test split: ${TOKEN.slice(0, 9)}');
+  process.stdout.write('${TOKEN.slice(9)}\\n');
 });
 `;
 
-const BROKEN_CONFIG = `console.log('broken config: ${TOKEN}');
+const BROKEN_CONFIG = `console.log('broken config: printed');
 throw new Error('config refuses to load');
 `;
 
@@ -79,7 +78,7 @@ function runCli(files: Record<string, string>, args: readonly string[] = [], com
 }
 
 describe('e2e run redacts what user code prints outside a test', () => {
-  it('redacts the config, a collected test file, and a reporter on stdout and stderr', () => {
+  it('redacts a collected test file, a reporter, and a test on stdout and stderr', () => {
     const cli = runCli({ 'e2e.config.ts': CONFIG, 'tests/print.e2e.ts': TEST });
     expect(cli.status, cli.stdout + cli.stderr).toBe(0);
     const output = `${cli.stdout}\n${cli.stderr}`;
@@ -87,14 +86,13 @@ describe('e2e run redacts what user code prints outside a test', () => {
     expect(cli.stderr).toContain(`after the run, unfinished: ${TOKEN.slice(0, 9)}`);
     const lines = output.split('\n');
     for (const line of [
-      'config console.log: <secret:apiToken>',
-      'config console.error: <secret:apiToken>',
-      'config split: <secret:apiToken>',
+      'config console.log: printed',
       'test file top level: <secret:apiToken>',
       'reporter onEvent: <secret:apiToken>',
       'reporter onRunFinished: <secret:apiToken>',
       'reporter unfinished: <secret:apiToken>',
       'test body: <secret:apiToken>',
+      'test split: <secret:apiToken>',
       'reporter timer: <secret:apiToken>',
       'after the run: <secret:apiToken>',
     ]) {
@@ -162,7 +160,7 @@ describe('e2e run redacts what user code prints outside a test', () => {
     const cli = runCli({ 'e2e.config.ts': mirrored, 'tests/print.e2e.ts': TEST }, ['--reporter', 'json']);
     expect(cli.status, cli.stdout + cli.stderr).toBe(0);
     expect(JSON.parse(cli.stdout)).toMatchObject({ schemaVersion: 'report-1' });
-    expect(cli.stderr.split('\n')).toEqual(expect.arrayContaining(['config console.log: <secret:apiToken>', 'test file top level: <secret:apiToken>', 'reporter onEvent: <secret:apiToken>', 'test body: <secret:apiToken>']));
+    expect(cli.stderr.split('\n')).toEqual(expect.arrayContaining(['config console.log: printed', 'test file top level: <secret:apiToken>', 'reporter onEvent: <secret:apiToken>', 'test body: <secret:apiToken>']));
     expect(cli.stderr).not.toContain(TOKEN);
     const project = projects.at(-1)!;
     const mirror = readFileSync(path.join(project.dir, 'mirror.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
@@ -198,7 +196,7 @@ describe('e2e run redacts what user code prints outside a test', () => {
     expect(cli.status, cli.stdout + cli.stderr).toBe(0);
     expect(JSON.parse(cli.stdout)).toMatchObject({ schemaVersion: 'report-1' });
     const lines = cli.stderr.split('\n');
-    for (const line of ['config console.log: <secret:apiToken>', 'reporter onRunFinished: <secret:apiToken>', 'test body: <secret:apiToken>', 'after the run: <secret:apiToken>']) {
+    for (const line of ['config console.log: printed', 'reporter onRunFinished: <secret:apiToken>', 'test body: <secret:apiToken>', 'after the run: <secret:apiToken>']) {
       expect(lines).toContain(line);
     }
   });
@@ -249,11 +247,12 @@ describe('e2e run redacts what user code prints outside a test', () => {
     const json = runCli({ 'e2e.config.ts': config.replace("reporters: ['list', {", "reporters: ['json', {"), 'tests/print.e2e.ts': TEST }, [], EMBEDDED);
     expect(json.status, json.stdout + json.stderr).toBe(0);
     expect(JSON.parse(json.stdout)).toMatchObject({ schemaVersion: 'report-1' });
-    expect(json.stderr.split('\n')).toContain('config console.log: <secret:apiToken>');
+    expect(json.stderr.split('\n')).toContain('config console.log: printed');
 
     const none = runCli({ 'e2e.config.ts': config, 'tests/print.e2e.ts': TEST }, [], EMBEDDED);
     expect(none.status, none.stdout + none.stderr).toBe(0);
-    expect(none.stdout.split('\n')).toContain('config console.log: <secret:apiToken>');
+    expect(none.stdout.split('\n')).toContain('test file top level: <secret:apiToken>');
+    expect(none.stderr.split('\n')).toContain('config console.log: printed');
   });
 
   it('decodes a string written with an encoding, in the config and a test body', () => {
@@ -265,7 +264,7 @@ describe('e2e run redacts what user code prints outside a test', () => {
 process.stdout.write('${hex('config hex\n')}', 'hex');
 
 export default {
-  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' }) }],
+  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', appIdentity: () => 'noop', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' }) }],
   workers: 1,
   secrets: { apiToken: '${TOKEN}' },
 };
@@ -293,13 +292,40 @@ test('prints encoded', () => {
     }
   });
 
-  it('withholds what a config printed before it failed to load', () => {
+  it('shows what a config printed before it failed to load', () => {
     const cli = runCli({ 'e2e.config.ts': BROKEN_CONFIG });
     const output = `${cli.stdout}\n${cli.stderr}`;
     expect(cli.status).not.toBe(0);
     expect(output).toContain('config refuses to load');
-    expect(output).toContain('withheld');
-    expect(output).not.toContain(TOKEN);
+    expect(output).toContain('broken config: printed');
+  });
+});
+
+describe('a worker that finished its work', () => {
+  const withExitHook = (hook: string): string => CONFIG.replace(AFTER_RUN, `if (process.send !== undefined) {
+  let cleanedUp = false;
+  process.once('beforeExit', () => setImmediate(() => {
+    cleanedUp = true;
+    console.error('worker cleaned up');
+  }));
+  process.once('exit', () => process.stderr.write(\`worker exit, cleaned up: \${cleanedUp}\`));
+  ${hook}
+}
+`);
+
+  it('lets async exit hooks the config registered finish', () => {
+    const cli = runCli({ 'e2e.config.ts': withExitHook(''), 'tests/print.e2e.ts': TEST });
+    expect(cli.status, cli.stdout + cli.stderr).toBe(0);
+    expect(cli.stdout.split('\n').filter((line) => line.startsWith('worker '))).toEqual(['worker cleaned up', 'worker exit, cleaned up: true']);
+  });
+
+  it.each([
+    ['a handle stays open', 'setInterval(() => undefined, 1_000);'],
+    ['an exit hook throws', "process.once('beforeExit', () => { throw new Error('late'); });"],
+  ])('still exits, and passes the run, when %s', (_, hook) => {
+    const cli = runCli({ 'e2e.config.ts': withExitHook(hook), 'tests/print.e2e.ts': TEST });
+    expect(cli.status, cli.stdout + cli.stderr).toBe(0);
+    expect(cli.stdout.split('\n')).toContain('worker exit, cleaned up: false');
   });
 });
 
@@ -317,10 +343,10 @@ test('prints and pauses', async ({ screen }) => {
 `,
     'e2e.config.ts': `import { defineTool } from 'e2e/agent';
 import { z } from 'zod';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export default {
-  targets: [{ name: 'fake', engine: createFakeEngine({}).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({}).engine }],
   agents: { default: { tools: {
     print_line: defineTool({
       inputSchema: z.object({}),

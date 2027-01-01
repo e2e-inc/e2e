@@ -17,7 +17,7 @@ describe('toHaveValue', () => {
     });
   });
 
-  it.each(['textbox', 'searchbox', 'combobox', 'spinbutton', 'slider', 'listbox', 'option'])(
+  it.each(['textbox', 'searchbox', 'combobox', 'spinbutton', 'slider', 'listbox'])(
     'reads a %s the platform reports without a value as the empty string',
     async (role) => {
       const control: SemanticNode = { ref: { id: 'node-1', revision: '' }, role, testId: 'field' };
@@ -35,11 +35,11 @@ describe('toHaveValue', () => {
     const locator = (await createScreenFixture([link])).getByRole('link');
     await vexpect(expectFixture(locator).toHaveValue('Docs')).rejects.toMatchObject({
       code: 'ASSERTION_FAILED',
-      message: vexpect.stringContaining('observed: no value (not a form control)'),
+      message: vexpect.stringContaining('observed: no value (not a form control, or a label of a secure field whose value is withheld)'),
     });
     await vexpect(expectFixture(locator).not.toHaveValue('')).rejects.toMatchObject({
       code: 'ASSERTION_FAILED',
-      message: vexpect.stringContaining('observed: no value (not a form control)'),
+      message: vexpect.stringContaining('observed: no value (not a form control, or a label of a secure field whose value is withheld)'),
     });
   });
 

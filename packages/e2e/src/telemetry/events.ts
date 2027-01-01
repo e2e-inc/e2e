@@ -10,6 +10,7 @@ import type { Report1Document, ReportError, ReportExplore, ReportStep, ReportUsa
 import { memberRan } from '../run/records.ts';
 import { STEP_KINDS } from '@e2e-dev/core/lib/run/step-event';
 import type { JsonValue } from '@e2e-dev/core/lib/types';
+import { browserToken, configuredBrowser } from './browser.ts';
 import { failureKind } from './failure-kind.ts';
 import type { TelemetryEvent } from './session-event.ts';
 import { errorCodeToken, plainToken } from './token.ts';
@@ -275,8 +276,8 @@ function configFeatures(config: ResolvedRunConfig): Record<string, JsonValue> {
     config_artifact_store: config.artifactStore !== undefined,
     config_trace_modes: unique(config.targets.map((target) => target.trace.mode)),
     config_video_modes: unique(config.targets.map((target) => target.video.mode)),
-    config_app_commands: config.targets.filter((target) => target.app.command !== undefined).length,
-    config_environments: unique(config.targets.map((target) => target.app.environment)),
+    config_services: config.services.length,
+    config_environments: unique(config.targets.map((target) => target.environment)),
   };
 }
 
@@ -299,6 +300,38 @@ function exploreProperties(explore: ReportExplore): Record<string, JsonValue> {
       SEVERITIES.map((severity): [string, number] => [String(severity), explore.findings.filter((finding) => finding.severity === severity).length]),
     ),
   };
+}
+
+function browsersOf(report: Report1Document, config: ResolvedRunConfig | undefined): string[] {
+  const observedByTarget = new Map<string, Set<string>>();
+  const activeTargets = new Set<string>();
+  const record = (targetId: string, browser: string | undefined): void => {
+    if (browser === undefined) return;
+    let set = observedByTarget.get(targetId);
+    if (set === undefined) {
+      set = new Set();
+      observedByTarget.set(targetId, set);
+    }
+    set.add(browserToken(browser));
+  };
+  for (const result of report.run.results) {
+    if (result.selected || result.attempts.length > 0) activeTargets.add(result.targetId);
+    for (const attempt of result.attempts) record(result.targetId, attempt.environment?.['browser']);
+  }
+  for (const group of report.run.serialGroups) {
+    if (group.attempts.length > 0) activeTargets.add(group.targetId);
+    for (const attempt of group.attempts) record(group.targetId, attempt.environment?.['browser']);
+  }
+  const browsers: string[] = [];
+  for (const set of observedByTarget.values()) browsers.push(...set);
+  if (config !== undefined) {
+    for (const target of config.targets) {
+      if (observedByTarget.has(target.name) || !activeTargets.has(target.name)) continue;
+      const configured = configuredBrowser(target.engine);
+      if (configured !== undefined) browsers.push(configured);
+    }
+  }
+  return unique(browsers);
 }
 
 export function runCompletedEvent(report: Report1Document, context: RunContext): TelemetryEvent {
@@ -342,6 +375,7 @@ export function runCompletedEvent(report: Report1Document, context: RunContext):
       targets: run.targets.length,
       platforms: unique(run.targets.map((target) => plainToken(target.platform))),
       engines: unique(run.targets.map((target) => engineLabel(target.engine))),
+      browsers: browsersOf(report, context.config),
       steps_total: steps.length,
       ...Object.fromEntries(
         STEP_KINDS.map((kind): [string, number] => [`steps_${kind}`, steps.filter((step) => step.kind === kind).length]),
@@ -416,6 +450,7 @@ function sessionProperties(summary: McpSessionSummary): Record<string, JsonValue
   }
   const engine = summary.engine === undefined ? null : unsecret(engineLabel(summary.engine), 'other');
   const platform = summary.platform === undefined ? null : unsecret(plainToken(summary.platform), 'other');
+  const browser = summary.browser === undefined ? null : browserToken(summary.browser);
   const openErrorCode = summary.openErrorCode === undefined ? null : unsecret(errorCodeToken(summary.openErrorCode), 'OTHER');
   return {
     outcome: summary.outcome,
@@ -423,6 +458,7 @@ function sessionProperties(summary: McpSessionSummary): Record<string, JsonValue
     error_code: openErrorCode,
     platform,
     engine,
+    browser,
     headed: summary.headed,
     attached: summary.attached,
     duration_ms: Math.max(0, Math.round(summary.durationMs)),

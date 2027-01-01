@@ -22,13 +22,14 @@ import { APICallError } from 'ai';
 import { openrouter } from '@openrouter/ai-sdk-provider';
 import type { E2EConfig } from 'e2e';
 import { defineEngine } from 'e2e/engine';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 import { createScriptedInstance, scriptedResult } from '../../helpers/scripted-model.ts';
 
 const checked = defineEngine({
   name: 'checked',
   version: '1.0.0',
   platform: 'fake',
+  appIdentity: () => 'checked',
   start: async () => ({
     launch: async () => ({
       observe: async () => ({ root: { ref: { id: 'root', revision: '' }, role: 'root' }, viewport: { width: 1, height: 1 } }),
@@ -70,8 +71,8 @@ export default {
   tests: 'tests/**/*.e2e.ts',
   secrets: { 'stripe-key': 'sk_live_generic_4242' },
   targets: [
-    { name: 'checked', engine: checked, app: FAKE_APP },
-    { name: 'plain', engine: createFakeEngine({}).engine, app: FAKE_APP },
+    { name: 'checked', engine: checked },
+    { name: 'plain', engine: createFakeEngine({}).engine },
   ],
   ${agents}
 } satisfies E2EConfig;
@@ -142,7 +143,7 @@ describe('e2e doctor', () => {
   it('starts no service and calls no env function', () => {
     const { exitCode } = doctorJson({
       'e2e.config.ts': `import { appendFileSync } from 'node:fs';
-import { defineConfig, defineService } from 'e2e';
+import { defineConfig, defineService, server } from 'e2e';
 import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 const inbox = defineService({
@@ -152,24 +153,20 @@ const inbox = defineService({
   },
 });
 
+const app = server({
+  executable: 'node',
+  env: () => {
+    appendFileSync('events.log', 'env\\n');
+    return {};
+  },
+});
+
 export default defineConfig({
-  services: { inbox },
-  targets: [
-    {
-      name: 'plain',
-      engine: createFakeEngine({}).engine,
-      app: {
-        url: 'http://127.0.0.1:4000',
-        command: {
-          executable: 'node',
-          env: () => {
-            appendFileSync('events.log', 'env\\n');
-            return {};
-          },
-        },
-      },
-    },
-  ],
+  services: {
+    inbox,
+    app,
+  },
+  targets: [{ name: 'plain', engine: createFakeEngine({ app: { url: 'http://127.0.0.1:4000' } }).engine, needs: { app } }],
 });
 `,
     });
@@ -333,6 +330,38 @@ export default defineConfig({
     expect(code).toBe(130);
     const report = JSON.parse(stdout) as DoctorReport;
     expect(report.checks.find((check) => check.target === 'checked')).toMatchObject({ id: 'engine', status: 'fail', code: 'CANCELLED' });
+  });
+
+  it('prints a long report whole at Ctrl-C when the config exits the process on SIGINT', async () => {
+    const project = createProject({
+      'e2e.config.ts': `import { defineEngine } from 'e2e/engine';
+process.on('SIGINT', () => process.exit(130));
+const target = (name, doctor) => ({ name, engine: defineEngine({
+  name, version: '1.0.0', platform: 'fake', appIdentity: () => name,
+  start: async () => { throw new Error('doctor starts nothing'); },
+  doctor,
+}) });
+export default { targets: [
+  target('long', async () => [{ id: 'toolchain', status: 'pass', message: 'm'.repeat(1_000_000) }]),
+  target('hanging', (info) => {
+    info.onEvent({ type: 'notice', message: 'checking' });
+    return new Promise((resolve) => info.signal.addEventListener('abort', () => resolve([])));
+  }),
+] };
+`,
+    });
+    projects.push(project);
+    const child = spawn(process.execPath, [CLI, 'doctor', '--json'], { cwd: project.dir, env: { ...process.env, CI: '', NO_COLOR: '1' } });
+    let stdout = '';
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (chunk.toString().includes('[hanging] checking')) child.kill('SIGINT');
+    });
+    const code = await new Promise<number | null>((resolve) => child.once('close', resolve));
+    expect(code).toBe(130);
+    expect((JSON.parse(stdout) as DoctorReport).checks.map(({ target, status }) => ({ target, status }))).toEqual(
+      expect.arrayContaining([{ target: 'long', status: 'pass' }, { target: 'hanging', status: 'fail' }]),
+    );
   });
 
   it('reports a config still loading at Ctrl-C as cancelled', async () => {

@@ -49,17 +49,15 @@ describe('ChildProcessRunner', () => {
         projectRoot: PACKAGE_ROOT,
         configDigest: 'none',
         cli: {},
-        ports: {},
         runId: 'run',
-        artifactsRoot: dir,
+        output: dir,
         rerunDir: undefined,
         headed: false,
-        sessionsRoot: dir,
         sessionKeyBase64: '',
         debug: false,
         aiTrace: false,
         holdSteps: false,
-        servicesFor: () => NO_SERVICES,
+        targetViews: new Map([['web', NO_SERVICES]]),
         env: { ...process.env, NODE_OPTIONS: `--import ${pathToFileURL(preload).href}` },
         resourceFor: () => undefined,
         reserveHost: new HostReservations().reserve,
@@ -112,7 +110,7 @@ const BOOT_TEST: CollectedTest = {
   parallel: { declared: false, ordered: undefined, suiteHooks: false },
   serialId: undefined,
   selected: true,
-  focused: false,
+  screenshotTitleShared: false,
 };
 
 async function bootedWorker(engine: Engine, host: Pick<TargetWorkerHost, 'fatal' | 'finished'> & { onShutdownDone?: () => void }): Promise<TargetWorker> {
@@ -134,12 +132,13 @@ async function bootedWorker(engine: Engine, host: Pick<TargetWorkerHost, 'fatal'
       if (message.type === 'ready') ready.resolve();
       else if (message.type === 'unit-done') unitDone.resolve();
       else if (message.type === 'shutdown-done') host.onShutdownDone?.();
+      return true;
     },
     emitCleanupError: () => undefined,
   }, async () => ({
     config, target, sessionStore: SessionStore.create('run', tmpdir()),
     runId: 'run', artifactsRoot: ARTIFACTS_ROOT, rerunDir: undefined, headed: false, workerSlot: 0,
-    isolated: true, holdSteps: false, services: {}, reserveHost: new HostReservations().reserve,
+    isolated: true, holdSteps: false, servicesForTarget: () => ({}), reserveHost: new HostReservations().reserve,
     loadTests: async () => ({ tests: new Map([[BOOT_TEST.id, BOOT_TEST]]), registration: { tests: [BOOT_TEST], hooks: [] } }),
   }));
   worker.start();
@@ -155,7 +154,7 @@ async function bootedWorker(engine: Engine, host: Pick<TargetWorkerHost, 'fatal'
 function disposingEngine(dispose: (options: EngineDisposeOptions) => Promise<void>): Engine {
   return defineEngine({
     platform: 'ios',
-    name: 'cleanup', version: '1.0.0',
+    name: 'cleanup', version: '1.0.0', appIdentity: () => 'cleanup',
     start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: dispose }),
   });
 }

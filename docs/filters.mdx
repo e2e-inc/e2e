@@ -42,7 +42,7 @@ import { gateway } from 'ai';
 import { decisionFilter } from '@e2e-dev/decision';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   filters: [decisionFilter({ model: gateway.decisionModel('typesafe-ai/jev') })],
 } satisfies E2EConfig;
 ```
@@ -147,7 +147,7 @@ between 0 and 1 ([see below](#write-your-own)).
 ## What you see
 
 - **Terminal**: one line per filter, such as
-  `decision kept 7 of 77 tests, left out 70 (1 call, 17.6k tokens, $0.0007)`.
+  `filter  decision  kept 7 of 77 tests, left out 70 (1 call, 17.6k tokens, $0.0007)`.
   The decision filter's note ends with its spend: model calls, tokens, and
   the cost when the provider reports it, as the AI Gateway does. A line such
   as `ranked 7 of 7 tests by relevance, likeliest first` follows when
@@ -184,6 +184,11 @@ export const tuned = {
   },
 } satisfies TestFilter;
 ```
+
+Use a tag like `smoke` with no registered static secret value for tests that
+must always run. Filters see masked tags, so checking for the original secret
+value can leave out a required test. Check the selection with
+`e2e list --changed-since origin/main`.
 
 Put `tuned` in `filters` in place of `decisionFilter(...)`. To run every
 test on one pull request, leave out `--changed-since` when it has the
@@ -286,7 +291,7 @@ import { decisionFilter } from '@e2e-dev/decision';
 import { areas } from './areas-filter.ts';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   filters: [areas, decisionFilter({ model: gateway.decisionModel('typesafe-ai/jev') })],
 } satisfies E2EConfig;
 ```
@@ -299,9 +304,9 @@ export default {
 - Filters chain in order, so each one only sees the tests kept by the
   previous filter.
 - Pass `signal` to any async work, and pass prompts through `redact` before
-  sending them to a model. `redact` masks static secrets and credential
-  passwords (including any 8+ character substring of one), but values
-  returned by a secret provider pass through.
+  sending them to a model. `redact` masks whole static secrets and
+  credential passwords. Parts of one, and values returned by a secret
+  provider, pass through.
 - Keep filtering work inside `filter()` rather than module top level, since
   worker processes also import your config file.
 

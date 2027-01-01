@@ -1,5 +1,4 @@
 import { combineExitCodes } from '@e2e-dev/core/lib/internal/errors';
-import { isLoopbackAddress } from '@e2e-dev/core/lib/internal/urls';
 import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import type { CiInfo } from '../internal/ci.ts';
 import { compareTests, statusOf, type Report1Document, type ReportMerge, type ReportMergeShard, type ReportResult, type ReportSerialGroup } from './build.ts';
@@ -78,15 +77,6 @@ function checkCoverage(inputs: readonly ShardInput[]): void {
   }
 }
 
-function sameOrigin(first: string | undefined, other: string | undefined, sameConfig: boolean): boolean {
-  if (first === other) return true;
-  if (!sameConfig || first === undefined || other === undefined) return false;
-  const a = URL.parse(first);
-  const b = URL.parse(other);
-  return a !== null && b !== null && a.origin === first && b.origin === other &&
-    isLoopbackAddress(a.hostname) && a.hostname === b.hostname && a.protocol === b.protocol;
-}
-
 function engineIdentity(target: Target): string {
   const { name, version } = target.engine;
   return JSON.stringify([name, version]);
@@ -96,13 +86,15 @@ function checkRun(first: Run, other: Run, index: number, warnings: string[]): vo
   if (other.project.id !== first.project.id) throw new Error(`shard ${index} has a different project id`);
   if (other.runner.version !== first.runner.version) throw new Error(`shard ${index} has a different runner version`);
   const firstTargets = new Map(first.targets.map((target) => [target.id, target]));
-  const sameConfig = first.project.configDigest === other.project.configDigest;
+  const sameConfig = first.project.digest === other.project.digest;
   if (first.targets.length !== other.targets.length) throw new Error(`shard ${index} has different targets`);
   for (const target of other.targets) {
     const original = firstTargets.get(target.id);
-    if (original === undefined || original.platform !== target.platform || original.environment !== target.environment ||
-        !sameOrigin(original.baseOrigin, target.baseOrigin, sameConfig)) {
+    if (original === undefined || original.platform !== target.platform || original.environment !== target.environment) {
       throw new Error(`shard ${index} has different targets`);
+    }
+    if (original.appIdentity !== target.appIdentity) {
+      throw new Error(`shard ${index} ran target "${target.id}" against a different app`);
     }
     firstTargets.delete(target.id);
     if (engineIdentity(original) !== engineIdentity(target)) {
@@ -203,8 +195,7 @@ export function mergeShardReports(shards: readonly ShardInput[], ci?: CiInfo): M
     if (run.git?.commit === undefined && git?.commit !== undefined) {
       warnings.push(`shard ${shard.index} did not record a commit`);
     }
-    if (run === first) continue;
-    checkRun(first, run, shard.index, warnings);
+    if (run !== first) checkRun(first, run, shard.index, warnings);
   }
   const { results, serialGroups } = mergeResults(inputs);
   assertUniqueIds(results, 'merged report repeats result id');
@@ -236,7 +227,7 @@ export function mergeShardReports(shards: readonly ShardInput[], ci?: CiInfo): M
       id: run.id,
       status: run.status,
       exitCode: run.exitCode,
-      configDigest: run.project.configDigest,
+      projectDigest: run.project.digest,
       ...(run.ci === undefined ? {} : { ci: run.ci }),
       ...(run.changes === undefined ? {} : { changes: run.changes }),
       ...(run.filters === undefined ? {} : { filters: run.filters }),

@@ -19,13 +19,11 @@ import {
   assembleTree,
   decodeJsonTransfer,
   encodeJsonTransfer,
-  readSemanticsFunction,
   CLOSED_SHADOW_ROOTS_KEY,
   REGISTRY_KEY,
   SECURE_FIELD_SELECTOR,
   type AllCandidateFilter,
   type FrameChild,
-  type JsonTransfer,
   type RawObservedNode,
   type SemanticMode,
 } from '@e2e-dev/dom';
@@ -35,8 +33,9 @@ import { invalidState } from '../support.ts';
 import { measureViewportIntersection as measureInPage } from '../viewport-measure.ts';
 import { capturePixels } from './capture.ts';
 import { isDisconnectedError, isNavigationRaceError, isStaleProtocolError, stale } from './errors.ts';
-import { querySelectorAllDeep, queryXPath } from './in-page/node-ops.ts';
-import { newObjectGroup, type CdpPage } from './page.ts';
+import { pageRead, type DocumentData } from './in-page/page-read.ts';
+import { LOCATE_UNCHANGED, LOCATE_WATCH_KEY, locateWatch } from './locate-watch.ts';
+import { newObjectGroup, type CdpFrame, type CdpPage } from './page.ts';
 
 export const ROOT_NODE_ID = 'root';
 
@@ -67,7 +66,7 @@ export interface RefHome {
   readonly registryId: string;
   readonly framePath: readonly string[];
   readonly documents?: readonly FrameDocument[];
-  readonly unique?: { readonly expression: LocatorExpression; readonly settings: ReadSettings };
+  readonly unique?: { readonly expression: LocatorExpression; readonly settings: ReadSettings; readonly watch?: number };
 }
 
 export class CdpRefRegistry {
@@ -137,12 +136,7 @@ export interface ReadSettings {
   readonly deviceScaleFactor?: number | undefined;
 }
 
-export interface AriaRead {
-  readonly role: string | null;
-  readonly name: string | null;
-  readonly rawName?: string | null;
-  readonly level: number | null;
-}
+type AriaRead = NonNullable<RawObservedNode['ariaRead']>;
 
 export type PageTextPattern =
   | { readonly kind: 'regexp'; readonly source: string; readonly flags: string; readonly innermost: boolean }
@@ -153,7 +147,7 @@ export type SelectorNarrowStep =
   | { readonly kind: 'index'; readonly index: 'first' | 'last' | number };
 
 export interface DocumentRead {
-  readonly nodes: (RawObservedNode & { readonly ariaRead?: AriaRead })[];
+  readonly nodes: RawObservedNode[];
   readonly ids: string[];
   readonly truncated: boolean;
   readonly href: string;
@@ -177,348 +171,30 @@ export interface ReadRequest {
   readonly labelPatterns?: readonly PageTextPattern[];
   readonly valued?: boolean;
   readonly narrow?: readonly SelectorNarrowStep[];
+  readonly narrowWithin?: readonly string[];
+  readonly watch?: number;
+  readonly scopeChains?: readonly (readonly string[])[];
+  readonly keepWithin?: readonly ScopedKeep[];
 }
 
-const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatterns, collectValued, labelPatterns, narrow) {
-  const readSemantics = ${readSemanticsFunction.toString()};
+export interface ScopedKeep {
+  readonly scopes: readonly string[];
+  readonly selector: string;
+}
+
+export async function unchangedSinceLocate(page: CdpPage, frameId: string, watch: number): Promise<boolean> {
+  const answer = await page.callFunction(frameId, LOCATE_UNCHANGED, [{ value: watch }]).catch(() => undefined);
+  return answer?.value === true;
+}
+
+const PAGE_READ = `(() => {
   const encodeJsonTransfer = ${encodeJsonTransfer.toString()};
-  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
-  const queryXPath = ${queryXPath.toString()};
-  const REF_KEY = Symbol.for('e2e.observation.ref');
-  const registryKey = ${JSON.stringify(REGISTRY_KEY)};
-  const nodeProto = Object.getPrototypeOf(Element.prototype);
-  const getNodeType = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeType')?.get : undefined;
-  const getNodeName = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeName')?.get : undefined;
-  const getOwnerDocument = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'ownerDocument')?.get : undefined;
-  const getFirstChild = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'firstChild')?.get : undefined;
-  const getNextSibling = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'nextSibling')?.get : undefined;
-  const getLocalName = Object.getOwnPropertyDescriptor(Element.prototype, 'localName')?.get;
-  const getNamespaceURI = Object.getOwnPropertyDescriptor(Element.prototype, 'namespaceURI')?.get;
-  const getFirstElementChild = Object.getOwnPropertyDescriptor(Element.prototype, 'firstElementChild')?.get;
-  const getNextElementSibling = Object.getOwnPropertyDescriptor(Element.prototype, 'nextElementSibling')?.get;
-  const getShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
-  const rawGetAttribute = Element.prototype.getAttribute;
-  const getRootNodeFn = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'getRootNode')?.value : undefined;
-  const nodeTypeOf = (node) => (getNodeType ? getNodeType.call(node) : node.nodeType);
-  const nodeNameOf = (node) => (getNodeName ? getNodeName.call(node) : node.nodeName);
-  const localNameOf = (el) => (getLocalName ? getLocalName.call(el) : el.localName);
-  const namespaceOf = (el) => (getNamespaceURI ? getNamespaceURI.call(el) : el.namespaceURI);
-  const ownerDocOf = (node) => (getOwnerDocument ? getOwnerDocument.call(node) : node.ownerDocument);
-  const firstChildOf = (node) => (getFirstChild ? getFirstChild.call(node) : node.firstChild);
-  const nextSiblingOf = (node) => (getNextSibling ? getNextSibling.call(node) : node.nextSibling);
-  const firstElChild = (el) => (nodeTypeOf(el) === 1 && getFirstElementChild ? getFirstElementChild.call(el) : el.firstElementChild);
-  const nextElSibling = (el) => (getNextElementSibling ? getNextElementSibling.call(el) : el.nextElementSibling);
-  const openShadowOf = (el) => (getShadowRoot ? getShadowRoot.call(el) : el.shadowRoot);
-  const getAttr = (el, attr) => rawGetAttribute.call(el, attr);
-  const rootNodeOf = (node) => (typeof getRootNodeFn === 'function' ? getRootNodeFn.call(node) : node.getRootNode());
-  const normalizeText = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
-  const domTexts = new Map();
-  const domTextOf = (root) => {
-    let full = domTexts.get(root);
-    if (full !== undefined) return full;
-    full = '';
-    const name = nodeNameOf(root);
-    const head = ownerDocOf(root).head;
-    if (name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(root))) {
-      domTexts.set(root, full);
-      return full;
-    }
-    if (name === 'INPUT' && (root.type === 'submit' || root.type === 'button' || root.type === 'reset')) {
-      full = root.value;
-    } else {
-      for (let child = firstChildOf(root); child !== null; child = nextSiblingOf(child)) {
-        if (nodeTypeOf(child) === 3) full += child.nodeValue || '';
-        else if (nodeTypeOf(child) === 1) full += domTextOf(child);
-      }
-      const open = nodeTypeOf(root) === 1 ? openShadowOf(root) : null;
-      if (open) full += domTextOf(open);
-    }
-    domTexts.set(root, full);
-    return full;
-  };
-  const compilePageText = (pattern) => {
-    if (pattern.kind === 'regexp') {
-      const re = new RegExp(pattern.source, pattern.flags);
-      return (full) => {
-        re.lastIndex = 0;
-        return re.test(full);
-      };
-    }
-    if (pattern.exact) {
-      const needle = normalizeText(pattern.value);
-      return (full) => normalizeText(full) === needle;
-    }
-    const needle = normalizeText(pattern.value).toLowerCase();
-    return (full) => normalizeText(full).toLowerCase().includes(needle);
-  };
-  const matched = Object.create(null);
-  const invalid = Object.create(null);
-  const keep = new Set();
-  for (const selector of selectors) {
-    try {
-      let found = querySelectorAllDeep(document, selector, queryXPath);
-      if (Array.isArray(narrow) && narrow.length > 0 && selectors.length === 1) {
-        for (const step of narrow) {
-          if (step.kind === 'text') {
-            const test = compilePageText(step.pattern);
-            found = found.filter((el) => step.negate ? !test(domTextOf(el)) : test(domTextOf(el)));
-          } else {
-            const pos = step.index === 'first' ? 0 : step.index === 'last' ? found.length - 1 : step.index;
-            const picked = found[pos];
-            found = picked === undefined ? [] : [picked];
-          }
-        }
-      }
-      matched[selector] = found;
-      for (const element of found) keep.add(element);
-    } catch (error) {
-      invalid[selector] = error instanceof Error ? error.message : String(error);
-    }
-  }
-  if (document.documentElement === null) {
-    const empty = encodeJsonTransfer({ nodes: [], ids: [], truncated: false, href: location.href, title: '', viewport: { width: innerWidth, height: innerHeight }, scroll: { x: scrollX, y: scrollY }, selected: {}, invalid }, base64);
-    if (!enterFrames) return empty;
-    return typeof empty === 'string' ? empty : JSON.stringify(empty);
-  }
-  const read = readSemantics(document.documentElement, { ...options, registry: registryKey, keep });
-  const listed = new Set(read.ids);
-  const selected = Object.create(null);
-  for (const selector in matched) selected[selector] = matched[selector].map((element) => element[REF_KEY]).filter((id) => listed.has(id));
-  const registry = globalThis[Symbol.for(registryKey)];
-  // Where a locator counts each listed element inside a shadow root, as Playwright's selectors walk them: a root's own
-  // elements first, then each shadow root its elements host, in their order, the same way. A closed root, which
-  // Playwright never enters, comes after all of those, in the order the read meets them. Only a locator read pays for it.
-  const closedRoots = globalThis[Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)})];
-  let textMatches;
-  if (Array.isArray(textPatterns) && textPatterns.length > 0) {
-    const tests = textPatterns.map(compilePageText);
-    const skipForText = (element) => {
-      const name = nodeNameOf(element);
-      const head = ownerDocOf(element).head;
-      return name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(element));
-    };
-    textMatches = textPatterns.map(() => []);
-    if (textPatterns.some((pattern) => !pattern.innermost)) {
-      const visit = (root) => {
-        for (const element of root.querySelectorAll('*')) {
-          const id = element[REF_KEY];
-          if (typeof id === 'string' && listed.has(id)) {
-            const full = domTextOf(element);
-            for (let index = 0; index < tests.length; index += 1) {
-              if (!textPatterns[index].innermost && tests[index](full)) textMatches[index].push(id);
-            }
-          }
-          const shadow = openShadowOf(element) ?? closedRoots?.get(element) ?? null;
-          if (shadow !== null) visit(shadow);
-        }
-      };
-      visit(document);
-    }
-    for (let index = 0; index < textPatterns.length; index += 1) {
-      if (!textPatterns[index].innermost) continue;
-      const test = tests[index];
-      const results = textMatches[index];
-      const walkText = (root) => {
-        let anyChild = false;
-        for (let child = firstElChild(root); child !== null; child = nextElSibling(child)) {
-          if (walkText(child)) anyChild = true;
-        }
-        const open = openShadowOf(root);
-        if (open) {
-          for (let child = open.firstElementChild; child !== null; child = nextElSibling(child)) {
-            if (walkText(child)) anyChild = true;
-          }
-        }
-        const closed = closedRoots?.get(root);
-        if (closed) {
-          for (let child = closed.firstElementChild; child !== null; child = nextElSibling(child)) {
-            walkText(child);
-          }
-        }
-        const selfMatches = !skipForText(root) && test(domTextOf(root));
-        if (selfMatches && !anyChild) {
-          const id = root[REF_KEY];
-          if (typeof id === 'string' && listed.has(id)) results.push(id);
-        }
-        return selfMatches || anyChild;
-      };
-      walkText(document.documentElement);
-    }
-  }
-  let labelMatches;
-  if (Array.isArray(labelPatterns) && labelPatterns.length > 0) {
-    const normalizeLabel = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
-    // Each tree's controls with their labels, read once from the labels' built-in \`control\` getter: reading \`labels\`
-    // element by element walks the whole document for each one, and the browser gives only a labelable control a label.
-    const labelsByRoot = new Map();
-    const controlOf = Object.getOwnPropertyDescriptor(HTMLLabelElement.prototype, 'control')?.get;
-    const labelsOf = (element) => {
-      const root = rootNodeOf(element);
-      let byControl = labelsByRoot.get(root);
-      if (byControl === undefined) {
-        byControl = new Map();
-        labelsByRoot.set(root, byControl);
-        if (controlOf !== undefined && typeof root.querySelectorAll === 'function') {
-          for (const label of root.querySelectorAll('label')) {
-            if (label.namespaceURI !== 'http://www.w3.org/1999/xhtml') continue;
-            const control = controlOf.call(label);
-            if (control === null) continue;
-            const labels = byControl.get(control);
-            if (labels === undefined) byControl.set(control, [label]);
-            else labels.push(label);
-          }
-        }
-      }
-      return byControl.get(element) ?? [];
-    };
-    const primaryLabelsOf = (element) => {
-      const labelledByElements = element.ariaLabelledByElements;
-      if (labelledByElements && labelledByElements.length > 0) {
-        return Array.from(labelledByElements, (target) => domTextOf(target));
-      }
-      const labelledBy = getAttr(element, 'aria-labelledby');
-      if (labelledBy !== null && labelledBy.trim() !== '') {
-        const root = rootNodeOf(element);
-        const byId = typeof root.getElementById === 'function' ? root : ownerDocOf(element);
-        const parts = [];
-        for (const token of labelledBy.trim().split(/\\s+/)) {
-          const target = byId.getElementById(token);
-          if (target !== null) parts.push(domTextOf(target));
-        }
-        if (parts.length > 0) return parts;
-      }
-      const ariaLabel = getAttr(element, 'aria-label');
-      if (ariaLabel !== null && ariaLabel.trim() !== '') return [ariaLabel];
-      const associated = labelsOf(element);
-      if (associated.length > 0) {
-        const out = [];
-        for (const label of associated) out.push(domTextOf(label));
-        return out;
-      }
-      return [];
-    };
-    const labelTests = labelPatterns.map((pattern) => {
-      if (pattern.kind === 'regexp') {
-        const re = new RegExp(pattern.source, pattern.flags);
-        return (value) => {
-          re.lastIndex = 0;
-          return re.test(value);
-        };
-      }
-      const needle = normalizeLabel(pattern.value).toLowerCase();
-      return (value) => normalizeLabel(value).toLowerCase().includes(needle);
-    });
-    labelMatches = labelPatterns.map(() => []);
-    for (const id of read.ids) {
-      const element = registry?.get(id)?.deref();
-      if (element === undefined) continue;
-      const values = primaryLabelsOf(element);
-      if (values.length === 0) continue;
-      for (let index = 0; index < labelTests.length; index += 1) {
-        if (values.some(labelTests[index])) labelMatches[index].push(id);
-      }
-    }
-  }
-  let valued;
-  if (collectValued === true) {
-    valued = [];
-    for (const id of read.ids) {
-      const element = registry?.get(id)?.deref();
-      if (
-        element !== undefined &&
-        ((element instanceof HTMLInputElement && element.type !== 'checkbox' && element.type !== 'radio') ||
-          element instanceof HTMLTextAreaElement ||
-          element instanceof HTMLSelectElement)
-      ) {
-        valued.push(id);
-      }
-    }
-  }
-  const order = Object.create(null);
-  if (options.mode.kind === 'all') {
-    const rootOf = new Map();
-    const hosted = new Map();
-    const adopt = (root) => {
-      const above = rootNodeOf(root.host);
-      const beside = hosted.get(above);
-      if (beside !== undefined) {
-        if (!beside.includes(root)) beside.push(root);
-        return;
-      }
-      hosted.set(above, [root]);
-      if (above.nodeType === 11 && above.host != null) adopt(above);
-    };
-    for (const id of read.ids) {
-      const element = registry?.get(id)?.deref();
-      if (element === undefined) continue;
-      const root = rootNodeOf(element);
-      if (root.nodeType !== 11 || root.host == null) continue;
-      rootOf.set(id, root);
-      adopt(root);
-    }
-    if (rootOf.size !== 0) {
-      const isClosed = (root) => root.mode === 'closed' || closedRoots?.get(root.host) === root;
-      const sortRoots = (above) => {
-        const roots = hosted.get(above);
-        if (roots === undefined) return [];
-        return roots.slice().sort((a, b) => (a.host.compareDocumentPosition(b.host) & 4 ? -1 : 1));
-      };
-      // Collect every closed shadow root in host document order (DFS), matching Playwright's closedRootsUnder.
-      const closedList = [];
-      const collectClosed = (above) => {
-        for (const root of sortRoots(above)) {
-          if (isClosed(root)) closedList.push(root);
-          collectClosed(root);
-        }
-      };
-      collectClosed(document);
-      // Rank open roots under document first, then each closed root followed by its own nested open roots.
-      const ranks = new Map();
-      const rankOpen = (above) => {
-        for (const root of sortRoots(above)) {
-          if (isClosed(root)) continue;
-          ranks.set(root, ranks.size + 1);
-          rankOpen(root);
-        }
-      };
-      rankOpen(document);
-      for (const closed of closedList) {
-        ranks.set(closed, ranks.size + 1);
-        rankOpen(closed);
-      }
-      for (const id of read.ids) {
-        const root = rootOf.get(id);
-        if (root === undefined) continue;
-        const rank = ranks.get(root);
-        if (rank !== undefined) order[id] = rank;
-      }
-    }
-  }
-  const data = {
-    nodes: read.nodes,
-    ids: read.ids,
-    truncated: read.truncated,
-    href: location.href,
-    title: document.title,
-    viewport: { width: innerWidth, height: innerHeight },
-    scroll: { x: scrollX, y: scrollY },
-    selected,
-    invalid,
-    order,
-    ...(textMatches === undefined ? {} : { textMatches }),
-    ...(labelMatches === undefined ? {} : { labelMatches }),
-    ...(valued === undefined ? {} : { valued }),
-  };
-  const sent = encodeJsonTransfer(data, base64);
-  if (!enterFrames) return sent;
-  const frames = [];
-  for (let index = 0; index < read.nodes.length; index += 1) {
-    const at = read.nodes[index].frame;
-    if (at !== undefined) frames[at] = registry?.get(read.ids[index])?.deref() ?? null;
-  }
-  const payload = typeof sent === 'string' ? sent : JSON.stringify(data);
-  return frames.length === 0 ? payload : [payload, ...frames];
-}`;
+  const locateWatch = ${locateWatch.toString()};
+  const REGISTRY_KEY = ${JSON.stringify(REGISTRY_KEY)};
+  const CLOSED_SHADOW_ROOTS_KEY = ${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)};
+  const LOCATE_WATCH_KEY = ${JSON.stringify(LOCATE_WATCH_KEY)};
+  return ${pageRead.toString()};
+})()`;
 
 export async function readDocument(page: CdpPage, frameId: string, settings: ReadSettings, request: ReadRequest): Promise<DocumentRead> {
   const frame = page.frame(frameId);
@@ -535,30 +211,39 @@ export async function readDocument(page: CdpPage, frameId: string, settings: Rea
     { value: request.valued === true },
     { value: request.labelPatterns ?? [] },
     { value: request.narrow ?? [] },
+    { value: request.narrowWithin ?? [] },
+    { value: request.watch ?? null },
+    { value: request.scopeChains ?? [] },
+    { value: request.keepWithin ?? [] },
   ];
+  const readsSelectors = request.selectors.length > 0 || (request.scopeChains?.length ?? 0) > 0 || (request.keepWithin?.length ?? 0) > 0;
+  const helpers = ['readSemantics', readsSelectors ? 'queryAll' : null] as const;
   if (!enterFrames) {
-    const value: unknown = (await page.callFunction(frameId, PAGE_READ, args)).value;
+    const value: unknown = (await page.callFunction(frameId, PAGE_READ, args, { helpers })).value;
     if (value == null) throw stale('the page answered the read with no data');
-    return { ...decodeJsonTransfer(value as JsonTransfer<Omit<DocumentRead, 'frameIds'>>), frameIds: [] };
+    return { ...decodeJsonTransfer(value as DocumentData), frameIds: [] };
   }
   const objectGroup = newObjectGroup();
   let releaseGroup = true;
   try {
-    const answer = await page.callFunction(frameId, PAGE_READ, args, { returnByValue: false, objectGroup });
+    const answer = await page.callFunction(frameId, PAGE_READ, args, { returnByValue: false, objectGroup, helpers });
     if (typeof answer.value === 'string') {
       releaseGroup = false;
-      return { ...decodeJsonTransfer(answer.value as JsonTransfer<Omit<DocumentRead, 'frameIds'>>), frameIds: [] };
+      return { ...decodeJsonTransfer(answer.value as DocumentData), frameIds: [] };
     }
     if (answer.objectId === undefined) throw stale('the page answered the read with no data');
+    const copy = (objectId: string) => page.callOn<DocumentData>(frameId, objectId, 'function () { return this; }');
+    if (answer.subtype !== 'array') return { ...decodeJsonTransfer(await copy(answer.objectId)), frameIds: [] };
     const { result: properties } = await session.send('Runtime.getProperties', { objectId: answer.objectId, ownProperties: true });
     const items = new Map<number, { readonly value?: unknown; readonly objectId?: string | undefined }>();
     for (const property of properties) {
       if (!/^\d+$/.test(property.name) || property.value === undefined) continue;
       items.set(Number(property.name), property.value);
     }
-    const first = items.get(0)?.value;
-    if (typeof first !== 'string') throw stale('the page answered the read with no data');
-    const data = decodeJsonTransfer(first as JsonTransfer<Omit<DocumentRead, 'frameIds'>>);
+    const first = items.get(0);
+    const sent = first?.objectId === undefined ? first?.value : await copy(first.objectId);
+    if (sent == null) throw stale('the page answered the read with no data');
+    const data = decodeJsonTransfer(sent as DocumentData);
     const frameIds = await Promise.all(
       Array.from({ length: Math.max(0, items.size - 1) }, async (_, index) => {
         const objectId = items.get(index + 1)?.objectId;
@@ -598,6 +283,10 @@ export interface Walk {
   readonly steps?: readonly WalkStep[];
   readonly observedFrames?: readonly FrameDocument[];
   readonly narrow?: readonly SelectorNarrowStep[];
+  readonly narrowWithin?: readonly string[];
+  readonly watch?: number;
+  readonly scopeChains?: readonly (readonly string[])[];
+  readonly keepWithin?: readonly ScopedKeep[];
   readonly deadline: number;
   readonly signal: AbortSignal;
 }
@@ -617,6 +306,9 @@ export interface Walked {
   readonly labels: Map<string, readonly string[]>;
   readonly documentOf: Map<string, string>;
   readonly frameDocuments: Map<string, string>;
+  readonly loadingFrames: Set<string>;
+  readonly frameElements: Set<string>;
+  readonly crashedFrames: Set<string>;
   readonly homes: Map<string, RefHome>;
   readonly shadowOrder: Map<string, number>;
   readonly textMatches: readonly Set<string>[];
@@ -631,6 +323,10 @@ class FrameTimeout extends Error {
 }
 
 class OffSiteDocument extends Error {}
+
+function awaitsFirstDocument(walk: Walk, frame: CdpFrame | undefined): boolean {
+  return walk.mode !== 'tree' && frame?.url === '' && frame.loading;
+}
 
 function withinBudget<T>(work: Promise<T>, ms: number, signal: AbortSignal, onTimeout: () => Error): Promise<T> {
   return withTimeout(raceAbort(work, signal, 'read'), Math.max(1, ms), onTimeout);
@@ -669,7 +365,10 @@ async function readFrame(walk: Walk, frameId: string, depth: number, budget: num
       ...(walk.textPatterns === undefined ? {} : { textPatterns: walk.textPatterns }),
       ...(walk.labelPatterns === undefined ? {} : { labelPatterns: walk.labelPatterns }),
       ...(walk.valued === undefined ? {} : { valued: walk.valued }),
-      ...(depth === 0 && walk.narrow !== undefined ? { narrow: walk.narrow } : {}),
+      ...(depth === 0 && walk.narrow !== undefined ? { narrow: walk.narrow, ...(walk.narrowWithin === undefined ? {} : { narrowWithin: walk.narrowWithin }) } : {}),
+      ...(depth === 0 && walk.watch !== undefined ? { watch: walk.watch } : {}),
+      ...(depth === 0 && walk.scopeChains !== undefined ? { scopeChains: walk.scopeChains } : {}),
+      ...(depth === 0 && walk.keepWithin !== undefined ? { keepWithin: walk.keepWithin } : {}),
     }),
     until - Date.now(),
     walk.signal,
@@ -681,7 +380,7 @@ async function readFrame(walk: Walk, frameId: string, depth: number, budget: num
   }
   const { nodes } = read;
   const ids = [...read.ids];
-  if (!Array.isArray(ids) || ids.length !== nodes.length || nodes.length === 0) throw stale('the page had no document to read');
+  if (ids.length !== nodes.length || nodes.length === 0) throw stale('the page had no document to read');
   const frameNow = page.frame(frameId);
   const shown = frameNow?.url ?? read.href;
   const location = depth === 0 ? observedLocation(read.href, shown, settings.site) : read.href;
@@ -712,6 +411,7 @@ function indexDocument(walk: Walk, read: DocumentRead, ids: string[], frameId: s
   const valued = new Set((read.valued ?? []).map(alias));
   const ariaHidden = new Set(ids.filter((_, index) => nodes[index]?.ariaHidden === true));
   const mixed = new Set(ids.filter((_, index) => nodes[index]?.mixed === true));
+  const frameElements = new Set(ids.filter((_, index) => nodes[index]?.frameSelector !== undefined));
   const labels = new Map<string, readonly string[]>();
   const ariaReads = new Map<string, AriaRead>();
   for (const [index, id] of ids.entries()) {
@@ -722,16 +422,35 @@ function indexDocument(walk: Walk, read: DocumentRead, ids: string[], frameId: s
   }
   const documentOfId = new Map<string, string>(ids.map((id) => [id, frameId]));
   const shadowOrder = new Map<string, number>(Object.entries(read.order ?? {}).map(([id, root]) => [alias(id), root]));
-  return { homes, selected, textMatches, labelMatches, valued, ariaHidden, mixed, labels, ariaReads, documentOfId, shadowOrder };
+  return { homes, selected, textMatches, labelMatches, valued, ariaHidden, mixed, frameElements, labels, ariaReads, documentOfId, shadowOrder };
+}
+
+function addAll(into: Set<string>, ids: Iterable<string>): void {
+  for (const id of ids) into.add(id);
+}
+
+function addAllByIndex(into: readonly Set<string>[], matches: readonly Set<string>[]): void {
+  for (const [index, ids] of matches.entries()) {
+    const target = into[index];
+    if (target !== undefined) addAll(target, ids);
+  }
+}
+
+function isObservedChild(expected: FrameDocument | undefined, selected: ReadonlyMap<string, ReadonlySet<string>>, frameSelectors: readonly string[] | undefined, child: string, childFrame: CdpFrame): boolean {
+  const selector = frameSelectors?.[0];
+  if (selector === undefined || selected.get(selector)?.size !== 1) return false;
+  return expected?.frameId === child && expected.loaderId === childFrame.loaderId && expected.mainWorldId === childFrame.mainWorldId;
 }
 
 export async function walkFrames(walk: Walk, frameId: string, framePath: readonly string[], budget: number, mainDocument?: string, documents?: readonly FrameDocument[]): Promise<Walked> {
   const { page, settings } = walk;
   const { read, ids, location, main, enterFrames, frameSelectors } = await readFrame(walk, frameId, framePath.length, budget, mainDocument);
   const { nodes } = read;
-  const { homes, selected, textMatches, labelMatches, valued, ariaHidden, mixed, labels, ariaReads, documentOfId, shadowOrder } =
+  const { homes, selected, textMatches, labelMatches, valued, ariaHidden, mixed, frameElements, labels, ariaReads, documentOfId, shadowOrder } =
     indexDocument(walk, read, ids, frameId, framePath, documents);
   const frameDocuments = new Map<string, string>();
+  const crashedFrames = new Set<string>();
+  const loadingFrames = new Set<string>();
   let nodeCount = nodes.length;
   let truncated = read.truncated;
   let truncatedByLimit = read.truncated;
@@ -744,14 +463,17 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     if (child === null || child === undefined || !enterFrames) continue;
     if (frameSelectors !== undefined && !frameSelectors.some((selector) => selected.get(selector)?.has(ids[index]!) === true)) continue;
     const childFrame = page.frame(child);
+    if (childFrame !== undefined && page.sessionCrashed(childFrame.session)) {
+      crashedFrames.add(ids[index]!);
+      continue;
+    }
+    if (awaitsFirstDocument(walk, childFrame)) {
+      loadingFrames.add(ids[index]!);
+      continue;
+    }
     if (childFrame === undefined || childFrame.mainWorldId === undefined) continue;
     if ((walk.mode === 'tree' || walk.observedFrames !== undefined) && !isOnSiteFrame(childFrame.url, settings.site)) continue;
-    if (walk.observedFrames !== undefined) {
-      const expected = walk.observedFrames[framePath.length];
-      const selector = frameSelectors?.[0];
-      if (selector === undefined || selected.get(selector)?.size !== 1) continue;
-      if (expected?.frameId !== child || expected.loaderId !== childFrame.loaderId || expected.mainWorldId !== childFrame.mainWorldId) continue;
-    }
+    if (walk.observedFrames !== undefined && !isObservedChild(walk.observedFrames[framePath.length], selected, frameSelectors, child, childFrame)) continue;
     const depthLimit = walk.mode === 'tree' ? MAX_FRAME_DEPTH : 64;
     if (framePath.length >= depthLimit || budget - nodeCount <= 0 || Date.now() >= walk.deadline) {
       truncated = true;
@@ -784,30 +506,27 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     frameDocuments.set(ids[index]!, child);
     for (const [id, document] of inner.documentOf) documentOfId.set(id, document);
     for (const [id, document] of inner.frameDocuments) frameDocuments.set(id, document);
+    addAll(crashedFrames, inner.crashedFrames);
+    addAll(loadingFrames, inner.loadingFrames);
     for (const [id, home] of inner.homes) homes.set(id, home);
     for (const [id, root] of inner.shadowOrder) shadowOrder.set(id, root);
     nodeCount += inner.nodeCount;
     truncated ||= inner.truncated;
     truncatedByLimit ||= inner.truncatedByLimit;
     truncatedByDeadline ||= inner.truncatedByDeadline;
-    for (const id of raw.ariaHidden === true || raw.states.hidden ? inner.documentOf.keys() : inner.ariaHidden) ariaHidden.add(id);
-    for (const id of inner.mixed) mixed.add(id);
+    for (const id of raw.frameHidden === true ? inner.documentOf.keys() : inner.ariaHidden) ariaHidden.add(id);
+    addAll(mixed, inner.mixed);
+    addAll(frameElements, inner.frameElements);
     for (const [id, aria] of inner.ariaReads) ariaReads.set(id, aria);
     for (const [id, found] of inner.labels) labels.set(id, found);
     for (const [matchedSelector, matched] of inner.selected) {
       const into = selected.get(matchedSelector) ?? new Set<string>();
-      for (const id of matched) into.add(id);
+      addAll(into, matched);
       selected.set(matchedSelector, into);
     }
-    for (const [patternIndex, matched] of inner.textMatches.entries()) {
-      const into = textMatches[patternIndex];
-      if (into !== undefined) for (const id of matched) into.add(id);
-    }
-    for (const [patternIndex, matched] of inner.labelMatches.entries()) {
-      const into = labelMatches[patternIndex];
-      if (into !== undefined) for (const id of matched) into.add(id);
-    }
-    for (const id of inner.valued) valued.add(id);
+    addAllByIndex(textMatches, inner.textMatches);
+    addAllByIndex(labelMatches, inner.labelMatches);
+    addAll(valued, inner.valued);
   }
   return {
     tree: assembleTree(nodes, ids, framePath, children),
@@ -824,6 +543,9 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     labels,
     documentOf: documentOfId,
     frameDocuments,
+    loadingFrames,
+    frameElements,
+    crashedFrames,
     homes,
     shadowOrder,
     textMatches,
@@ -846,6 +568,7 @@ export async function readThroughNavigation<T>(page: CdpPage, deadline: number, 
         if (raced && !(cause instanceof EngineError)) throw stale('the page loaded another document while it was read', cause);
         throw cause;
       }
+      if (isNavigationRaceError(cause)) await page.waitForPendingNavigation(Math.max(1, deadline - Date.now()), signal);
     }
   }
 }
@@ -862,9 +585,14 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
     ...(options?.scale === undefined ? {} : { scale: options.scale }),
     ...(settings.deviceScaleFactor === undefined ? {} : { deviceScaleFactor: settings.deviceScaleFactor }),
   };
+  const withoutPixels = (cause: unknown): undefined => {
+    if (pixelOptions.fullPage && cause instanceof EngineError && cause.code === 'UNSUPPORTED_CAPABILITY') throw cause;
+    return undefined;
+  };
   const pixels = options?.pixels === true
-    ? capturePixels(page, { ...call, timeoutMs: Math.max(1, semanticDeadline - Date.now()) }, pixelOptions).catch(() => undefined)
+    ? capturePixels(page, { ...call, timeoutMs: Math.max(1, semanticDeadline - Date.now()) }, pixelOptions).catch(withoutPixels)
     : Promise.resolve(undefined);
+  pixels.catch(() => undefined);
   let snapshot: EngineSnapshot;
   try {
     let firstAttempt = true;
@@ -879,7 +607,7 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
         const left = deadline - Date.now();
         captured = left < MIN_PIXEL_RETRY_MS || page.generation !== generation
           ? undefined
-          : await capturePixels(page, { ...call, timeoutMs: left }, pixelOptions).catch(() => undefined);
+          : await capturePixels(page, { ...call, timeoutMs: left }, pixelOptions).catch(withoutPixels);
         if (captured?.generation !== generation) captured = undefined;
       }
       return { walked: read, shot: captured };
@@ -891,22 +619,23 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
       root: walked.tree,
       viewport: walked.main.viewport,
       ...(walked.truncated ? { truncated: true } : {}),
-      ...(shot === undefined ? {} : { pixels: shot.pixels, maskedRegionCount: shot.maskedRegionCount }),
+      ...(shot === undefined ? {} : { pixels: shot.pixels }),
     };
   } catch (cause) {
     if (options?.pixelFallback !== true || !(cause instanceof EngineError) || cause.code !== 'OPERATION_TIMEOUT') throw cause;
     await pixels;
     const shot = await capturePixels(page, { ...call, timeoutMs: Math.max(1, deadline - Date.now()) }, pixelOptions).catch(() => undefined);
-    if (shot === undefined || !shot.maskingProven) throw cause;
+    if (shot === undefined) throw cause;
+    const viewport = await page.viewportSize();
+    if (page.generation !== shot.generation) throw cause;
     registry.publish(capture, new Map(), true);
     snapshot = {
       location: page.url(),
       root: { ref: { id: ROOT_NODE_ID, revision: '' } },
-      viewport: await page.viewportSize(),
+      viewport,
       truncated: true,
       treeUnavailable: true,
       pixels: shot.pixels,
-      maskedRegionCount: shot.maskedRegionCount,
     };
   }
   return snapshot;
@@ -923,15 +652,27 @@ export async function measureCdpViewportIntersection(page: CdpPage, ref: NodeRef
   const objectGroup = newObjectGroup();
   const { home, objectId } = await resolveRef(page, registry, ref, objectGroup);
   try {
-    const observed = page.callOn<ViewportIntersection | 'detached' | 'unsupported'>(home.frameId, objectId, `function () { return (${measureInPage.toString()})(this); }`);
+    const shown = await page.frameViewShare(home.frameId);
+    if (shown === null) {
+      await page.resolveRegistryId(home.frameId, home.registryId, objectGroup);
+      return { intersects: false, ratio: 0 };
+    }
+    const isolated = page.isolatedEngine
+      ? objectId
+      : await page.resolveBackendNode(home.frameId, await page.backendNodeOf(home.frameId, objectId), objectGroup, 'isolated');
+    const observed = page.callOn<ViewportIntersection | 'detached' | 'unsupported'>(home.frameId, isolated, `function () { return (${measureInPage.toString()})(this); }`);
     const budget = Math.max(1, Math.min(2_000, call.timeoutMs / 2));
-    const measured = await withinBudget(observed, budget, call.signal, () => new FrameTimeout()).catch(async (cause: unknown) => {
+    const geometric = () => page.callNodeOp(home.frameId, objectId, 'viewportIntersection', [shown]);
+    const measured = await withinBudget(observed, budget, call.signal, () => new FrameTimeout()).catch((cause: unknown) => {
       if (!(cause instanceof FrameTimeout)) throw cause;
-      return page.callNodeOp(home.frameId, objectId, 'viewportIntersection', []);
+      return 'unanswered' as const;
     });
+    if (measured === 'unanswered') return await geometric();
     if (measured === 'detached') throw stale('node is detached; locate it again');
     if (measured === 'unsupported') throw new EngineError('UNSUPPORTED_CAPABILITY', 'the browser has no IntersectionObserver to measure the viewport with', { retryable: false });
-    return measured;
+    if (home.frameId === page.mainFrame || !measured.intersects) return measured;
+    const capped = await geometric();
+    return measured.ratio !== undefined && measured.ratio <= capped.ratio ? measured : capped;
   } catch (cause) {
     if (isNavigationRaceError(cause)) throw stale('the page loaded another document while the node was measured', cause);
     throw cause;

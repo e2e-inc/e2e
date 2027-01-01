@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { isRecord } from './cloud.ts';
 import type { DriverRequest } from './driver.ts';
 import { reap, registeredDaemon } from './teardown.ts';
 
@@ -26,10 +27,6 @@ export function agentDevice(): { version: string; bin: string } {
     if (parent === directory) throw new Error('Cannot find the installed agent-device package');
     directory = parent;
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export function startDaemon(request: DriverRequest, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<void> {

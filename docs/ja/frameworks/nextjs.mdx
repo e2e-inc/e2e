@@ -7,11 +7,11 @@ import { SetupPrompt } from '../../snippets/setup-prompt-card.jsx';
 
 export const setupPrompt = `この Next.js アプリに e2e のエンドツーエンドテストを導入してください。ドキュメント: \`https://e2e.com/docs/frameworks/nextjs.md\`
 
-1. \`npx e2e init --yes\` を実行してください。プロジェクトで pnpm や bun を使っている場合は、それに対応するコマンドを使ってください。
-2. init が e2e.config.ts に書き込んだターゲットが、ページのものと一致しているか確認してください。ローカルでは \`next dev\`、CI が設定されているときは \`next start\` を、このアプリのポートとパッケージマネージャーで起動します。一致していなければ修正してください。
-3. エージェントステップで使うモデルを私に確認し、https://e2e.com/docs/models.md のとおりに設定してください。
-4. 依存関係をインストールし、サンプルテストを実行して、成功するまでエラーを修正してください。まずページの「Next.js の問題を解決する」セクションを確認してください。
-5. このアプリで最も重要なユーザーフローのテストを 1 つ作成し、成功するまで実行と修正を繰り返してください。`;
+1. 私が選択済みまたは設定済みのプロバイダーを維持してください。まだ選んでいない場合は、ローカルモデルや API アクセスを提案する前に、どのログイン（Claude Code、Codex、GitHub Copilot、その他のサブスクリプション）を使うか尋ねてください。セットアップやテスト作成の前に一度止まり、私の返信を待ってください。API キーがない場合でも、ロケーターのみを使うのは明示的に依頼したときだけにしてください。
+2. 新しい設定を作成する場合は \`npx e2e init --yes --gateway <id>\`（ロケーターのみの場合は \`--gateway none\`）を実行してください。e2e の \`SKILL.md\` に従ってください。
+3. このアプリのポートとパッケージマネージャーに合わせて、ローカルでは \`next dev\`、CI では \`next start\` が使われることを確認してください。
+4. 依存関係をインストールしてください。サインインが必要な場合はコマンドを示して待ってください。
+5. サンプルを実行し、主要なフローをテストしてください。失敗したときは「Next.js の問題を解決する」を使って修正してください。`;
 
 既存の Next.js アプリに e2e を追加します。e2e はローカルでは `next dev`、CI では `next start` を
 起動し、Chromium でテストを実行します。新しく始める場合は、代わりに
@@ -41,8 +41,8 @@ bunx e2e init
 ```
 </CodeGroup>
 
-**Web (Playwright)** とモデルプロバイダーを選びます。
-ウィザードは `e2e.config.ts` と `tests/example.e2e.ts` を作成し、依存関係を追加し、`.e2e/` の
+**Web** とモデルプロバイダーを選びます。
+ウィザードは `e2e.config.ts`、`tests/e2e-fixtures.ts`、`tests/example.e2e.ts` を作成し、依存関係を追加し、`.e2e/` の
 実行出力を `.gitignore` に追加します。各選択肢については [クイックスタート](/quickstart) を参照してください。
 
 ウィザードは `package.json` から Next.js を検出し、アプリを起動するターゲットを書き込んで、
@@ -54,12 +54,12 @@ Found Next.js: the web target starts npm run dev on http://localhost:3000, and n
 
 ## 設定からアプリを起動する
 
-`app.command` はアプリを起動し、`app.url` が応答するまで待機します。`init` はお使いのパッケージ
-マネージャーと開発ポートを使ってターゲットを生成します。既存の設定に追加する場合は、`agents`
-エントリーを残してください。
+[`server()`](/reference/config#server) サービスがアプリを起動して応答するまで待機し、ターゲットは
+`app: { service }` でそれを開きます。`init` はお使いのパッケージマネージャーと開発ポートを使って
+サービスを生成します。既存の設定に追加する場合は、`agents` エントリーを残してください。
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { server, type E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 // e2e reads CI the same way: unset, '', '0', and 'false' mean a local run.
@@ -67,23 +67,20 @@ const ci = !['', '0', 'false'].includes(process.env.CI?.trim().toLowerCase() ?? 
 
 export default {
   // Keep the `agents` entry that `init` wrote.
-  targets: [{
-    engine: web(),
-    app: {
-      url: 'http://localhost:3000',
-      // CI serves the production build: run `next build` before `e2e run`.
-      command: ci
-        ? { executable: 'npm', args: ['run', 'start'] }
-        : { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
-    },
-  }],
+  services: {
+    // CI serves the production build: run `next build` before `e2e run`.
+    app: server(ci
+      ? { executable: 'npm', args: ['run', 'start'], port: 3000, host: 'localhost' }
+      : { executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost', reuseExisting: true }),
+  },
+  targets: [{ engine: web({ app: { service: 'app' } }) }],
 } satisfies E2EConfig;
 ```
 
 - **ローカル**では、e2e が `next dev` を実行します（`reuseExisting: true` が設定されている場合は、
   すでに起動している開発サーバーを再利用します）。
 - **CI** では、e2e が本番ビルドに対して `next start` を実行します（`reuseExisting` は無視されます）。
-- **ポートの一致:** `dev` と `start` の両方が `app.url` のポート（デフォルトは 3000）で待ち受ける
+- **ポートの一致:** `dev` と `start` の両方がサービスの `port`（デフォルトは 3000）で待ち受ける
   必要があります。`package.json` に `start` スクリプトがない場合や異なるポートを使っている場合、
   `init` はすべての環境で `next dev` にフォールバックします。
 
@@ -103,7 +100,7 @@ bunx e2e run
 ```
 </CodeGroup>
 
-`log`、`env`、ポート `0` など、ほかの `command` オプションについては [アプリを起動する](/web#starting-your-app) を参照してください。
+`log` や `env` など、ほかの `server()` オプションについては [アプリを起動する](/web#starting-your-app) を参照してください。
 
 ## CI で実行する
 
@@ -138,11 +135,11 @@ Vercel の各プレビューデプロイをテストする場合は、[Vercel Pr
 <AccordionGroup>
 <Accordion title="ページは描画されるがハイドレーションされない">
 Next.js 16 は、開発用リソースへのクロスオリジンリクエストをブロックします。
-[ポート `0`](/web#let-the-runner-pick-the-port) のようにターゲットが `127.0.0.1` や `[::1]` を開いても、`next dev` は自身を `localhost` として扱います。
+ターゲットが `127.0.0.1` や `[::1]` を開いても、`next dev` は自身を `localhost` として扱います。
 ページは描画され、ロケーターも解決され、クリックも届きますが、React のハンドラーが動きません。
 
 ターゲットが開くホストを `allowedDevOrigins` に追加してください。
-`app.url` が `http://[::1]:0` を開く場合は、`'[::1]'` を使います。
+`app.url` が `http://[::1]:3000` を開く場合は、`'[::1]'` を使います。
 
 ```ts title="next.config.ts"
 import type { NextConfig } from 'next';

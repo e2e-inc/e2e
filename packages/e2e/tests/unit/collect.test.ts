@@ -2,9 +2,14 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { collect, excludingEntry, relativeToRoot, selectPositionals } from '../../src/collect/collect.ts';
+import { select } from '../../src/collect/select.ts';
+import { collectFile } from '../../src/collect/collect-file.ts';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { stubEngine } from '../helpers/fake-engine.ts';
+import { gate } from '../helpers/gate.ts';
+import { createProject } from '../helpers/run-project.ts';
 
 const DISCOVERED = [
   'tests/a.e2e.ts',
@@ -170,6 +175,64 @@ describe('selectPositionals', () => {
 });
 
 describe('collect', () => {
+  const gateKey = 'e2e.test.abortedLoadGate';
+
+  it.each([
+    {
+      resumes: 'from an import',
+      helper: `await globalThis['${gateKey}'].opened;`,
+      declares: `await import('./helper.ts');
+test('opens', () => {});`,
+    },
+    {
+      resumes: 'in a callback a helper runs',
+      helper: `export async function whenOpened(declare) {
+  await globalThis['${gateKey}'].opened;
+  declare();
+}`,
+      declares: `const { whenOpened } = await import('./helper.ts');
+await whenOpened(() => test('opens', () => {}));`,
+    },
+    {
+      resumes: 'in a helper that declares the test itself',
+      helper: `import { test } from 'e2e';
+export async function declareWhenOpened() {
+  await globalThis['${gateKey}'].opened;
+  test('opens', () => {});
+}`,
+      declares: `const { declareWhenOpened } = await import('./helper.ts');
+await declareWhenOpened();`,
+    },
+  ])('keeps a file whose load was aborted out of the collection that is running when it resumes $resumes', async ({ helper: helperSource, declares }) => {
+    const helper = gate();
+    let started = gate();
+    Object.assign(globalThis, { [gateKey]: { opened: helper.promise, evaluating: () => started.open() } });
+    const project = createProject({
+      'tests/helper.ts': helperSource,
+      'tests/slow.e2e.ts': `import { test } from 'e2e';
+globalThis['${gateKey}'].evaluating();
+${declares}
+`,
+    });
+    try {
+      const file = path.join(project.dir, 'tests', 'slow.e2e.ts');
+      const abort = new AbortController();
+      const aborted = collectFile(file, 'collect', new SecretLedger(), undefined, undefined, abort.signal);
+      await started.promise;
+      abort.abort();
+      await expect(aborted).rejects.toMatchObject({ code: 'CANCELLED' });
+
+      started = gate();
+      const next = collectFile(file, 'collect', new SecretLedger());
+      await started.promise;
+      helper.open();
+      expect((await next).tests.map(({ title }) => title)).toEqual(['opens']);
+    } finally {
+      Reflect.deleteProperty(globalThis, gateKey);
+      project.cleanup();
+    }
+  });
+
   it('names look-alike files under the directory a ./-prefixed glob starts in', async () => {
     const projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-near-miss-'));
     try {
@@ -254,5 +317,47 @@ describe('excludingEntry', () => {
   it('compares an existing file in its on-disk casing on a case-insensitive filesystem', (ctx) => {
     if (!caseInsensitiveFs) ctx.skip();
     expect(excludingEntry(root, tests, 'Tests/Agent/b.e2e.ts')).toBe('!tests/agent/**');
+  });
+});
+
+describe('near-miss and unmatched positional diagnostics', () => {
+  it('finds *.e2e.ts files placed outside the default tests/ directory and notes existing unmatched positionals', async () => {
+    const project = createProject({
+      'e2e/login.e2e.ts': '',
+      'dist/compiled.e2e.ts': '',
+      'packages/app/dist/compiled.e2e.ts': '',
+    });
+    try {
+      const resolved = resolveConfig({ targets: [{ name: 'web', engine: stubEngine('web') }] }, { projectRoot: project.dir });
+      const empty = await collect(resolved);
+      expect(empty.nearMisses).toEqual(['e2e/login.e2e.ts']);
+      expect(() => select(empty, resolved)).toThrow('set tests in the config to "e2e/**/*.e2e.ts"');
+
+      mkdirSync(path.join(project.dir, 'tests'), { recursive: true });
+      writeFileSync(path.join(project.dir, 'tests/ok.e2e.ts'), '');
+      const partial = await collect(resolved, ['e2e/login.e2e.ts']);
+      expect(() => select(partial, resolved)).toThrow('e2e/login.e2e.ts (exists, but does not match the config globs: "tests/**/*.e2e.ts")');
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it('keeps files excluded by one target out of near-miss discovery across other targets', async () => {
+    const project = createProject({ 'a/wip/checkout.e2e.ts': '' });
+    try {
+      const resolved = resolveConfig(
+        {
+          targets: [
+            { name: 'a', engine: stubEngine('web'), tests: ['a/**/*.e2e.ts', '!a/wip/**'] },
+            { name: 'b', engine: stubEngine('web'), tests: ['b/**/*.e2e.ts'] },
+          ],
+        },
+        { projectRoot: project.dir },
+      );
+      const empty = await collect(resolved);
+      expect(empty.nearMisses).toEqual([]);
+    } finally {
+      project.cleanup();
+    }
   });
 });

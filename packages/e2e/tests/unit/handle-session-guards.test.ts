@@ -16,6 +16,7 @@ function openOver(members: Omit<EngineSessionHandle, 'dispose'>, disposed: strin
     name: 'toy',
     version: '1.0.0',
     platform: 'toy',
+    appIdentity: () => 'toy',
     start: async () => ({ launch: async () => ({ ...members, dispose: async () => void disposed.push('handle') }), dispose: noop }),
   });
   return openEngineSession(engine, { targetName: 'toy' });
@@ -56,7 +57,7 @@ describe('HandleSession.open refuses a half-declared handle', () => {
   it('disposes a handle whose members throw when read, and refuses it', async () => {
     const disposed: string[] = [];
     const handle = Object.defineProperty({ dispose: async () => void disposed.push('handle') }, 'keyboard', { get: () => { throw new Error('getter exploded'); } });
-    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', start: async () => ({ launch: async () => handle, dispose: noop }) });
+    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', appIdentity: () => 'toy', start: async () => ({ launch: async () => handle, dispose: noop }) });
     await expect(openEngineSession(engine, { targetName: 'toy' })).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: 'engine toy opened a handle that could not be read: getter exploded' });
     expect(disposed).toEqual(['handle']);
   });
@@ -98,6 +99,17 @@ describe('HandleSession operations', () => {
 });
 
 describe('HandleSession app lifecycle', () => {
+  it('discards a replay capture that returns after its caller abandoned it', async () => {
+    const caller = new AbortController();
+    const session = await openOver({
+      observe: async () => {
+        caller.abort();
+        return { root: { ref: { id: 'late', revision: '1' }, role: 'window' }, viewport: { width: 1, height: 1 } };
+      },
+    });
+    await expect(session.observe({ ...OP, signal: caller.signal })).rejects.toMatchObject({ code: 'CANCELLED' });
+  });
+
   it('lets the handle serve reads while an open is in flight', async () => {
     let finish!: () => void;
     const opening = new Promise<void>((resolve) => { finish = resolve; });
@@ -123,6 +135,7 @@ describe('HandleSession.close', () => {
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
+      appIdentity: () => 'toy',
       start: async () => ({
         launch: async () => ({
           back: async () => void (counts.back += 1),
@@ -166,7 +179,7 @@ describe('HandleSession.close', () => {
   });
 
   it('refuses open() after close() without invoking worker.open(), and fails open() if closed during info()', async () => {
-    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', start: async () => ({ launch: async () => ({ dispose: noop }), dispose: noop }) });
+    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', appIdentity: () => 'toy', start: async () => ({ launch: async () => ({ dispose: noop }), dispose: noop }) });
     let opens = 0;
     const closedFirst = createHandleSession({ engine, targetName: 'toy', artifactsDir: tmpdir() });
     await closedFirst.session.close(OP);
@@ -215,6 +228,7 @@ describe('HandleSession pending error events', () => {
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
+      appIdentity: () => 'toy',
       start: async () => ({
         launch: async (options) => {
           report = options.onEvent;
@@ -536,6 +550,7 @@ describe('HandleSession onEvent', () => {
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
+      appIdentity: () => 'toy',
       start: async () => ({
         launch: async (options) => {
           for (const event of events) options.onEvent?.(event);

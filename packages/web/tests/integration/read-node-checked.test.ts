@@ -1,41 +1,16 @@
-import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { SemanticNode } from '@e2e-dev/core/engine';
-import { captureDocument } from '../../src/observation.ts';
-import { readSemanticsFunction, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
-import { Published } from '../helpers/published.ts';
+import { openDomPage, testIdSelector, type DomPage } from '../helpers/dom-page.ts';
+import { roleNode } from '../helpers/locators.ts';
 
-let browser: Browser;
-let page: Page;
+let page: DomPage;
 
 beforeAll(async () => {
-  browser = await chromium.launch();
-  page = await browser.newPage();
+  page = await openDomPage();
 });
 
 afterAll(async () => {
-  await browser.close();
+  await page?.close();
 });
-
-async function captureByTestId(): Promise<Map<string | undefined, SemanticNode>> {
-  let nextId = 1;
-  const published = new Published();
-  const { tree } = await captureDocument(
-    {
-      testIdAttribute: 'data-testid', base64Transfer: true,
-      site: undefined,
-      reserveIds: (count) => { const first = nextId; nextId += count; return first; },
-      commit: published.commit,
-    },
-    page,
-    { framePath: [], budget: 100, deadline: Date.now() + 10_000, signal: new AbortController().signal },
-  );
-  published.dispose();
-  const nodes: SemanticNode[] = [];
-  const walk = (node: SemanticNode) => { nodes.push(node); for (const child of node.children ?? []) walk(child); };
-  walk(tree);
-  return new Map(nodes.map((node) => [node.testId, node]));
-}
 
 describe('checked and selected', () => {
   it('lists closed-select choices but excludes explicitly hidden options and optgroups', async () => {
@@ -52,17 +27,17 @@ describe('checked and selected', () => {
         <optgroup style="visibility:hidden" label="Restored group"><option data-testid="restored" style="visibility:visible">Restored</option></optgroup>
       </select>
     `);
-    const nodes = await captureByTestId();
+    const nodes = await page.nodesByTestId();
     expect(nodes.get('visible')).toMatchObject({ name: 'Visible', states: { selected: true } });
     expect(nodes.get('visible')?.value).toBeUndefined();
     expect(nodes.get('visible')?.states?.hidden).toBeUndefined();
     expect(nodes.get('disabled')).toMatchObject({ name: 'Disabled', states: { disabled: true } });
     expect(nodes.get('labelled')).toMatchObject({ role: 'option', name: 'Compact layout' });
-    expect(await page.getByRole('option', { name: 'Compact layout', exact: true }).getAttribute('data-testid')).toBe('labelled');
+    expect(await page.testIds(roleNode('option', 'Compact layout'))).toEqual(['labelled']);
     expect(nodes.has('restored')).toBe(true);
     expect(nodes.has('visibility')).toBe(true);
     for (const id of ['hidden', 'display', 'aria', 'group']) expect(nodes.has(id)).toBe(false);
-    expect(await page.getByRole('option').allTextContents()).toEqual(['Visible', 'Disabled', 'Compact', 'No visibility', 'Restored']);
+    expect((await page.locate(roleNode('option'))).map((node) => node.name)).toEqual(['Visible', 'Disabled', 'Compact layout', 'No visibility', 'Restored']);
   });
 
   it('lists a checkbox or radio its own label draws over no box as shown, with its checked state', async () => {
@@ -72,7 +47,7 @@ describe('checked and selected', () => {
       <label><input class="shrunk" type="radio" data-testid="large">Large</label>
       <input class="shrunk" type="checkbox" id="unlabelled" data-testid="hidden-label"><label for="unlabelled" style="display:none">Gone</label>
     `);
-    const nodes = await captureByTestId();
+    const nodes = await page.nodesByTestId();
     expect(nodes.get('agree')).toMatchObject({ role: 'checkbox', name: 'Agree', states: { checked: true } });
     expect(nodes.get('large')).toMatchObject({ role: 'radio', name: 'Large', states: { checked: false } });
     for (const id of ['agree', 'large']) expect(nodes.get(id)?.states?.hidden).not.toBe(true);
@@ -99,20 +74,21 @@ describe('checked and selected', () => {
         });
       </script>
     `);
-    const nodes = await captureByTestId();
+    const nodes = await page.nodesByTestId();
     for (const id of ['invisible', 'text', 'skipped', 'contents', 'link', 'button-label', 'link-label', 'editable-label']) {
       expect(nodes.has(id), id).toBe(false);
     }
   });
 
-  it('applies the option limit to offered choices after hidden options are excluded', async () => {
-    await page.setContent(`<select aria-label="Many choices">${'<option hidden>Excluded</option>'.repeat(60)}${Array.from({ length: 61 }, (_, index) => `<option data-testid="choice-${index}">Choice ${index}</option>`).join('')}</select>`);
-    const nodes = await captureByTestId();
+  it('applies the option limit to offered choices after hidden options are excluded and keeps the selected choice', async () => {
+    await page.setContent(`<select aria-label="Many choices">${'<option hidden>Excluded</option>'.repeat(60)}${Array.from({ length: 62 }, (_, index) => `<option data-testid="choice-${index}"${index === 61 ? ' selected' : ''}>Choice ${index}</option>`).join('')}</select>`);
+    const nodes = await page.nodesByTestId();
     expect(nodes.get('choice-0')?.name).toBe('Choice 0');
     expect(nodes.get('choice-59')?.name).toBe('Choice 59');
     expect(nodes.has('choice-60')).toBe(false);
-    expect([...nodes.values()].filter((node) => node.role === 'option')).toHaveLength(60);
-    expect(await page.getByRole('option').count()).toBe(61);
+    expect(nodes.get('choice-61')?.states?.selected).toBe(true);
+    expect([...nodes.values()].filter((node) => node.role === 'option')).toHaveLength(61);
+    expect(await page.locate(roleNode('option'))).toHaveLength(62);
   });
 
   it('reads selected boolean values without case sensitivity while native option state wins', async () => {
@@ -128,15 +104,15 @@ describe('checked and selected', () => {
       </select>
       <div role="button" data-testid="embedded">Pick <div role="listbox"><div role="option" aria-selected="TRUE">Chosen</div><div role="option" aria-selected="false">Other</div></div></div>
     `);
-    const nodes = await captureByTestId();
+    const nodes = await page.nodesByTestId();
     expect(nodes.get('upper')?.states?.selected).toBe(true);
     expect(nodes.get('mixed')?.states?.selected).toBe(true);
     expect(nodes.get('off')?.states?.selected).toBe(false);
     expect(nodes.get('native-on')?.states?.selected).toBe(true);
     expect(nodes.get('native-off')?.states?.selected).toBe(false);
     expect(nodes.get('embedded')?.name).toBe('Pick Chosen');
-    expect(await page.getByRole('tab', { selected: true }).allTextContents()).toEqual(['All', 'Recent']);
-    expect(await page.getByRole('button', { name: 'Pick Chosen', exact: true }).count()).toBe(1);
+    expect(await page.testIds(roleNode('tab', undefined, { states: { selected: true } }))).toEqual(['upper', 'mixed']);
+    expect(await page.locate(roleNode('button', 'Pick Chosen'))).toHaveLength(1);
   });
 
   it('reads checked boolean values without case sensitivity while a native control still wins', async () => {
@@ -146,22 +122,19 @@ describe('checked and selected', () => {
       <div role="checkbox" aria-checked="FALSE" tabindex="0" data-testid="off">Newsletter</div>
       <input type="checkbox" aria-checked="FALSE" checked aria-label="Native" data-testid="native">
     `);
-    const nodes = await captureByTestId();
+    const nodes = await page.nodesByTestId();
     const checked = (testId: string) => nodes.get(testId)?.states?.checked;
     expect(checked('upper')).toBe(true);
     expect(checked('mixed')).toBe(true);
     expect(checked('off')).toBe(false);
     expect(checked('native')).toBe(true);
-    for (const testId of ['upper', 'mixed', 'off', 'native']) {
-      expect(await page.getByTestId(testId).isChecked(), testId).toBe(checked(testId));
-    }
-    expect(await page.getByRole('checkbox', { checked: true }).count()).toBe(2);
-    expect(await page.getByRole('switch', { checked: true }).count()).toBe(1);
+    expect(await page.testIds(roleNode('checkbox', undefined, { states: { checked: true } }))).toEqual(['upper', 'native']);
+    expect(await page.testIds(roleNode('switch', undefined, { states: { checked: true } }))).toEqual(['mixed']);
   });
 
   it('keeps a range widget\'s value out of the tree, which the model and recordings read', async () => {
     await page.setContent('<div role="slider" aria-label="Volume" aria-valuenow="50" tabindex="0" data-testid="volume" style="width:100px;height:10px"></div>');
-    const nodes = await captureByTestId();
+    const nodes = await page.nodesByTestId();
     expect(nodes.get('volume')?.role).toBe('slider');
     expect(nodes.get('volume')?.value).toBeUndefined();
   });
@@ -174,17 +147,17 @@ describe('checked and selected', () => {
       <button data-testid="referenced" aria-labelledby="reference">Fallback</button>
       <div aria-hidden="TRUE"><span id="reference">Label <i style="display:none">whole</i></span></div>
     `);
-    const nodes = await captureByTestId();
+    const nodes = await page.nodesByTestId();
     expect(nodes.has('hidden')).toBe(false);
     expect(nodes.get('save')?.name).toBe('Save');
     expect(nodes.get('shown')?.name).toBe('Shown');
     expect(nodes.get('referenced')?.name).toBe('Label whole');
-    expect(await page.getByRole('button', { name: 'Save', exact: true }).count()).toBe(1);
-    expect(await page.getByRole('button', { name: 'Hidden action', exact: true }).count()).toBe(0);
-    expect(await page.getByRole('button', { name: 'Label whole', exact: true }).count()).toBe(1);
+    expect(await page.locate(roleNode('button', 'Save'))).toHaveLength(1);
+    expect(await page.locate(roleNode('button', 'Hidden action'))).toHaveLength(0);
+    expect(await page.locate(roleNode('button', 'Label whole'))).toHaveLength(1);
   });
 
-  it('reads a native checkbox, radio, and option from the control even when a stale aria attribute disagrees, as Playwright does', async () => {
+  it('reads a native checkbox, radio, and option from the control even when a stale aria attribute disagrees', async () => {
     await page.setContent(`
       <input type="checkbox" data-testid="stale-off" aria-checked="false" checked aria-label="Stale off">
       <input type="checkbox" data-testid="stale-on" aria-checked="true" aria-label="Stale on">
@@ -200,7 +173,7 @@ describe('checked and selected', () => {
       </select>
       <div role="tablist"><button role="tab" aria-selected="true" data-testid="tab">All</button></div>
     `);
-    const nodes = await captureByTestId();
+    const nodes = await page.nodesByTestId();
     const checked = (testId: string) => nodes.get(testId)?.states?.checked;
     const selected = (testId: string) => nodes.get(testId)?.states?.selected;
 
@@ -215,15 +188,11 @@ describe('checked and selected', () => {
     expect(selected('option-stale-off')).toBe(true);
     expect(selected('option-stale-on')).toBe(false);
     expect(selected('tab')).toBe(true);
-
-    for (const testId of ['stale-off', 'stale-on', 'radio-stale-off', 'radio-stale-on', 'plain-on', 'plain-off', 'aria-on', 'aria-off']) {
-      expect(await page.getByTestId(testId).isChecked(), testId).toBe(checked(testId));
-    }
   });
 });
 
 describe('a checkable control\'s value', () => {
-  it('reads the value attribute, `on` by default, whatever the checked state, as Playwright\'s inputValue does', async () => {
+  it('reads the value attribute, `on` by default, whatever the checked state', async () => {
     await page.setContent(`
       <input type="checkbox" data-testid="default-on" checked aria-label="Default on">
       <input type="checkbox" data-testid="default-off" aria-label="Default off">
@@ -232,16 +201,76 @@ describe('a checkable control\'s value', () => {
       <input type="radio" name="plan" data-testid="radio-default" aria-label="Default radio">
     `);
     const testIds = ['default-on', 'default-off', 'custom', 'radio', 'radio-default'];
-    const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' as const } };
     const values = await Promise.all(
-      testIds.map(async (id) => (await page.getByTestId(id).evaluate(readSemanticsFunction<typeof options.mode>, options)).value),
+      testIds.map(async (id) => (await page.readNode(testIdSelector(id))).value),
     );
     expect(values).toEqual(['on', 'on', 'yes', 'monthly', 'on']);
-    for (const [index, testId] of testIds.entries()) {
-      expect(await page.getByTestId(testId).inputValue(), testId).toBe(values[index]);
-    }
-    const nodes = await captureByTestId();
+    const nodes = await page.nodesByTestId();
     expect(testIds.map((testId) => nodes.get(testId)?.value)).toEqual([undefined, undefined, undefined, undefined, undefined]);
+  });
+});
+
+describe('an ARIA text widget\'s value', () => {
+  it('reads a combobox, textbox, or searchbox that is no native control by the value Chromium reports', async () => {
+    await page.setContent(`
+      <div role="combobox" tabindex="0" data-testid="combobox" aria-label="Country"><img alt="Flag"> Japan<span hidden>Canada</span></div>
+      <div role="textbox" data-testid="textbox" aria-label="Notes">line1<br>line2</div>
+      <div role="searchbox" data-testid="searchbox" aria-label="Query">query</div>
+    `);
+    const values = await Promise.all(
+      ['combobox', 'textbox', 'searchbox'].map(async (id) => (await page.readNode(testIdSelector(id))).value),
+    );
+    expect(values).toEqual(['Flag Japan', 'line1\nline2', 'query']);
+  });
+});
+
+describe('a label or a button around a control', () => {
+  it('reads a nested value widget before its enclosing radio', async () => {
+    await page.setContent(`
+      <div role="radio" aria-checked="true" tabindex="0">
+        Plan A <meter data-testid="usage" max="10" value="3"></meter>
+        <span role="slider" aria-valuenow="5" data-testid="limit"></span>
+        <span role="combobox" data-testid="country">Japan</span>
+      </div>
+      <button disabled><meter data-testid="capacity" max="10" value="6"></meter></button>
+    `);
+    for (const [id, value] of [['usage', '3'], ['limit', '5'], ['country', 'Japan']] as const) {
+      const node = await page.readNode(testIdSelector(id));
+      expect(node.states.checked, id).toBe(true);
+      expect(node.value, id).toBe(value);
+    }
+    const meter = await page.readNode(testIdSelector('capacity'));
+    expect(meter.states.disabled).toBe(true);
+    expect(meter.value).toBe('6');
+  });
+
+  it('reads the value and states of the control it stands for', async () => {
+    await page.setContent(`
+      <label data-testid="quantity">Quantity <input type="number" value="4" readonly></label>
+      <label data-testid="gift"><input type="checkbox" checked disabled> Gift</label>
+      <label data-testid="password">Password <input type="password" value="hunter2"></label>
+      <button disabled><span data-testid="save">Save</span></button>
+      <button role="checkbox"><span data-testid="flag">Flag question</span></button>
+      <label>Plan <select><option>Any</option><option data-testid="sold-out" disabled>Sold out</option></select></label>
+      <label><input type="checkbox" checked><span role="switch checkbox" aria-checked="false"><span data-testid="switch">Dark</span></span></label>
+      <div role="switch" aria-checked="false" aria-disabled="true" tabindex="0"><span data-testid="bluetooth">Bluetooth</span></div>
+      <label role="switch" aria-checked="true" data-testid="sms"><input type="checkbox" disabled hidden>SMS reminders</label>
+      <label>Country <div role="combobox" tabindex="0" data-testid="country">Japan</div><input value="Other"></label>
+    `);
+    const read = async (testId: string) => {
+      const { value, states } = await page.readNode(testIdSelector(testId));
+      return { value, checked: states.checked, disabled: states.disabled, readonly: states.readonly };
+    };
+    expect(await read('quantity')).toEqual({ value: '4', checked: null, disabled: false, readonly: true });
+    expect(await read('gift')).toEqual({ value: 'on', checked: true, disabled: true, readonly: false });
+    expect((await read('password')).value).toBeNull();
+    expect(await read('save')).toEqual({ value: null, checked: null, disabled: true, readonly: null });
+    expect((await read('flag')).checked).toBe(false);
+    expect(await read('sold-out')).toEqual({ value: null, checked: null, disabled: true, readonly: null });
+    expect(await read('bluetooth')).toMatchObject({ checked: null, disabled: false });
+    expect(await read('sms')).toMatchObject({ checked: false, disabled: true });
+    expect((await read('switch')).checked).toBe(true);
+    expect((await read('country')).value).toBe('Japan');
   });
 });
 
@@ -253,12 +282,12 @@ describe('a control adopted from another frame', () => {
         const source = document.querySelector('iframe').contentDocument;
         source.body.innerHTML = '<input data-testid="driver" value="Sam"><input type="checkbox" data-testid="agree" checked>'
           + '<select data-testid="plan"><option>Solo</option><option data-testid="team" selected>Team</option></select>';
+        window.adoptedControls = [...source.body.querySelectorAll('*')];
         document.querySelector('form').append(...source.body.children);
       </script>
     `);
-    expect(await page.getByTestId('driver').evaluate((el) => el instanceof HTMLInputElement)).toBe(false);
-    const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' as const } };
-    const read = (testId: string) => page.getByTestId(testId).evaluate(readSemanticsFunction<typeof options.mode>, options);
+    expect(await page.evaluate(() => Array.from(document.querySelectorAll('form [data-testid]')).filter((el) => el instanceof HTMLElement).length)).toBe(0);
+    const read = (testId: string) => page.readNode(testIdSelector(testId));
     expect((await read('driver')).value).toBe('Sam');
     expect((await read('agree')).states.checked).toBe(true);
     expect((await read('plan')).value).toBe('Team');

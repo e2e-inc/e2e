@@ -10,7 +10,7 @@ import type { Point, Screenshot } from './overlay.ts';
 import { nonSecretParams } from './params.ts';
 import { describe, gated, invalid, need, pick, verdictOf, type Gates, type Verdict } from './picks.ts';
 import { assertionRequest, completionRequest, operationRequest, targetRequest, type DecisionRequest, type HistoryEntry } from './questions.ts';
-import { askText, DRAWN_FIELD, PATHS, TARGET, TEXT, type Ask, type FieldInput } from './text.ts';
+import { askText, DRAWN_FIELD, PATHS, TARGET, TARGET_WITH_KEYBOARD, TEXT, TEXT_WITH_INPUTS, withoutSentenceStop, type Ask, type FieldInput } from './text.ts';
 import type { DecisionExecutorOptions } from './types.ts';
 const RUNTIME_CODES = new Set(['STEP_BUDGET_EXHAUSTED', 'STEP_TIMEOUT', 'CANCELLED']);
 const SECRET_FILL = /^fill secret "(?:[^"\\]|\\.)*"/;
@@ -69,6 +69,7 @@ class Step {
   private readonly vision: boolean;
   private readonly locates: boolean;
   private readonly locator: PointLocator;
+  private dismissalUncertain = false;
   private previousFingerprint: string | undefined;
   private origin: string | undefined;
   private pendingTurn: StepTurn | undefined;
@@ -82,7 +83,7 @@ class Step {
     this.history = seedHistory(ctx);
     this.language = ctx.model as Exclude<LanguageModel, string> | undefined;
     this.canType = this.language !== undefined && ctx.target.verbs.has('type');
-    this.vision = options.vision === true;
+    this.vision = ctx.step.vision === false ? false : options.vision === true;
     this.locates = this.language !== undefined && options.model.supportedQuestionTypes.includes('score');
     this.locator = new PointLocator(ctx, (request) => this.ask(request), gates);
   }
@@ -99,7 +100,8 @@ class Step {
     const screenshot = this.vision ? observation.pixels : undefined;
     const tree = observation.tree;
     if (observation.treeUnavailable || tree === undefined || emptyTree(observation)) return { path, space: undefined, screenshot };
-    const base = { path, viewport: observation.viewport, tree, keyboardVisible: observation.keyboardVisible };
+    if (observation.keyboardVisible === false) this.dismissalUncertain = false;
+    const base = { path, viewport: observation.viewport, tree, keyboardVisible: observation.keyboardVisible, dismissalUncertain: this.dismissalUncertain };
     const seen = screenshot === undefined ? base : { ...base, pixels: screenshot, locates: this.locates };
     return { path, space: actionSpace(this.ctx, seen, typing), screenshot };
   }
@@ -117,6 +119,7 @@ class Step {
       goal: this.ctx.step.instruction,
       context: this.ctx.agentContext ?? null,
       params: nonSecretParams(this.ctx.step.params),
+      ...(operation === 'type' && this.ctx.step.inputParams !== undefined ? { inputParams: this.ctx.step.inputParams } : {}),
       ...(field === undefined ? {} : { field }),
       page,
       recentActions: this.history.slice(-spec.history),
@@ -152,6 +155,8 @@ class Step {
     return inconclusive(`The screen does not settle the assertion (${evidence}).`);
   }
   private async act(): Promise<StepVerdict> {
+    if (this.ctx.verifyOnly === true) return this.verify();
+    this.dismissalUncertain = this.ctx.replayedPrefix?.uncertainAction === CONTROL_LABELS.dismiss_keyboard;
     for (;;) {
       const view = await this.view(this.canType);
       this.origin ??= view.path;
@@ -179,6 +184,13 @@ class Step {
       await this.take(next, op);
     }
   }
+  private async verify(): Promise<StepVerdict> {
+    const first = await this.completion();
+    const settled = typeof first === 'string' ? await this.completion() : first;
+    if (typeof settled !== 'string') return settled;
+    if (settled === 'incomplete observation') return blocked('A complete semantic observation is required.');
+    return { status: 'failed', errorCode: 'ACTION_FAILED', summary: `The screen does not show that the step took effect (check: ${settled}).` };
+  }
   private async settle({ space, screenshot }: Acting): Promise<void> {
     const first = this.previousFingerprint === undefined;
     const changed = space.fingerprint !== this.previousFingerprint;
@@ -189,7 +201,7 @@ class Step {
     }
     const previous = this.history.at(-1);
     if (previous !== undefined && !first) this.history[this.history.length - 1] = { ...previous, pageChanged: changed };
-    await this.locator.settle(screenshot);
+    await this.locator.settle(screenshot, space.keyboardVisible);
   }
   private async prepare(choice: string, view: Acting): Promise<Next> {
     const { space } = view;
@@ -220,10 +232,16 @@ class Step {
     });
     switch (operation) {
       case 'type': {
-        const answer = await this.askText(TEXT, operation, space.pageText, field);
+        const inputs = this.ctx.step.inputParams;
+        const answer = await this.askText(inputs === undefined ? TEXT : TEXT_WITH_INPUTS, operation, space.pageText, field);
         if (answer === undefined) return { verdict: blocked(this.budgetMessage()) };
+        if (answer.param != null) {
+          if (answer.text !== null || !inputs?.includes(answer.param)) throw invalid('Expected one declared field input or literal text.');
+          return prepared({ operation: 'typeParam', target, path: answer.param }, `param ${answer.param}`);
+        }
         if (answer.text === null || answer.text === '') return { skip: target.description, because: 'no value for this field' };
-        return prepared({ operation, target, text: answer.text }, answer.text);
+        const text = withoutSentenceStop(this.ctx.step, answer.text);
+        return prepared({ operation, target, text }, text);
       }
       case 'upload': {
         const answer = await this.askText(PATHS, operation, space.pageText, field);
@@ -248,7 +266,7 @@ class Step {
   }
   private async prepareTapAt(view: Acting): Promise<Next> {
     if (view.screenshot === undefined) throw invalid('The decision model chose tap_at with no screenshot.');
-    const named = await this.askText(TARGET, 'tap_at', view.space.pageText);
+    const named = await this.askText(view.space.keyboardVisible ? TARGET_WITH_KEYBOARD : TARGET, 'tap_at', view.space.pageText);
     if (named === undefined) return { verdict: blocked(this.budgetMessage()) };
     const found = await this.pointFor(view, view.screenshot, named.target, 'control');
     if ('verdict' in found) return found;
@@ -263,7 +281,8 @@ class Step {
     const found = await this.pointFor(view, view.screenshot, named.target, 'field');
     if ('verdict' in found) return found;
     const label = `type into ${named.target} at (${found.x}, ${found.y})`;
-    return { action: { operation: 'type_at', point: found, text: named.text }, label, description: label, typed: named.text };
+    const text = withoutSentenceStop(this.ctx.step, named.text);
+    return { action: { operation: 'type_at', point: found, text }, label, description: label, typed: text };
   }
   private async pointFor({ path }: Acting, screenshot: Screenshot, wanted: string, aim: Aim): Promise<Point | { verdict: StepVerdict }> {
     const point = this.locator.known(path, wanted, aim) ?? (await this.locator.locate(screenshot, path, wanted, aim));
@@ -282,26 +301,41 @@ class Step {
       const note = await perform(this.ctx, action);
       this.history.push(note === undefined ? entry : { ...entry, note });
     } catch (error) {
-      if (isAgentError(error)) {
-        if (RUNTIME_CODES.has(error.code)) throw error;
-        this.history.push({ ...entry, error: error.code });
+      this.locator.discardPending();
+      const code = isAgentError(error) ? error.code : undefined;
+      if (code !== undefined && RUNTIME_CODES.has(code)) throw error;
+      if (action.operation === 'dismiss_keyboard' && mayHaveCommitted(error)) {
+        this.dismissalUncertain = true;
+        this.history.push({ ...entry, error: 'ACTION_MAY_HAVE_COMMITTED', uncertain: true });
         return;
       }
-      this.history.push({ ...entry, error: error instanceof Error ? error.name : 'unknown' });
+      this.history.push({ ...entry, error: code ?? (error instanceof Error ? error.name : 'unknown') });
     }
   }
   private async terminalCheck(claim: 'done' | 'failed'): Promise<StepVerdict | undefined> {
+    const settled = await this.completion(claim);
+    return typeof settled === 'string' ? this.rejectClaim(claim, settled) : settled;
+  }
+  private async completion(claim?: 'done' | 'failed'): Promise<StepVerdict | Check> {
     const { path, space, screenshot } = await this.view(true);
-    if (space === undefined) return this.rejectClaim(claim, 'incomplete observation');
+    if (space === undefined) return 'incomplete observation';
     const answers = await this.ask(completionRequest(this.ctx, space, this.history, path, screenshot, this.origin));
     if (answers === undefined) return blocked(this.budgetMessage());
     const evidence = describe(need(answers.verdict, 'verdict'));
     const settled = verdictOf(answers.verdict, this.gates);
-    if (claim === 'done' && settled === 'holds') return { status: 'passed', summary: `The screen shows the step is done (${evidence}).` };
-    if (claim === 'failed' && settled === 'fails') {
+    if (claim !== 'failed' && settled === 'holds') {
+      const answer = answers.result;
+      const result = answer?.choice && gated(answer, this.gates) ? space.results.get(answer.choice) : undefined;
+      const checks = result && this.ctx.recordChecks?.([{ ...result, check: 'exact' }]);
+      return {
+        status: 'passed', summary: `The screen shows the step is done (${evidence}).`,
+        ...(checks && typeof checks !== 'string' && { verify: checks }),
+      };
+    }
+    if (claim !== 'done' && settled === 'fails') {
       return { status: 'failed', errorCode: 'ACTION_FAILED', summary: `The screen shows the step failed (${evidence}).` };
     }
-    return this.rejectClaim(claim, settled);
+    return settled;
   }
   private rejectClaim(claim: 'done' | 'failed', check: Check): StepVerdict | undefined {
     this.rejectedTerminals += 1;
@@ -312,6 +346,15 @@ class Step {
     }
     return blocked(`The screen does not confirm the ${claim} claim (check: ${check}).`);
   }
+}
+function mayHaveCommitted(error: unknown): boolean {
+  const seen = new Set<Error>();
+  while (error instanceof Error && !seen.has(error)) {
+    if ('code' in error && error.code === 'ACTION_MAY_HAVE_COMMITTED') return true;
+    seen.add(error);
+    error = error.cause;
+  }
+  return false;
 }
 const CONTROL_LABELS: Readonly<Record<Control, string>> = {
   scroll_up: 'scroll viewport up',

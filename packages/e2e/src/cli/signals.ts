@@ -1,4 +1,9 @@
+import { holdSignals } from '../internal/held-signals.ts';
 import { killManagedProcessGroups } from '../run/managed-process.ts';
+
+const SAME_PRESS_MS = 50;
+
+const inTerminal = (): boolean => [process.stdin, process.stdout, process.stderr].some((stream) => stream.isTTY === true);
 
 export class SignalLadder {
   private readonly graceful = new AbortController();
@@ -22,12 +27,17 @@ export class SignalLadder {
   }
 
   arm(exit: (code: number) => void = (code) => process.exit(code)): () => void {
-    const escalate = (): void => this.escalate(exit);
-    process.on('SIGINT', escalate);
-    process.on('SIGTERM', escalate);
-    return () => {
-      process.removeListener('SIGINT', escalate);
-      process.removeListener('SIGTERM', escalate);
+    let last: { readonly signal: NodeJS.Signals; readonly at: number } | undefined;
+    const handler = (signal: NodeJS.Signals) => (): void => {
+      const at = performance.now();
+      if (inTerminal() && last?.signal === signal && at - last.at < SAME_PRESS_MS) return;
+      last = { signal, at };
+      this.escalate(exit);
     };
+    return holdSignals({
+      SIGINT: handler('SIGINT'),
+      SIGTERM: handler('SIGTERM'),
+      SIGHUP: () => this.graceful.abort(),
+    });
   }
 }

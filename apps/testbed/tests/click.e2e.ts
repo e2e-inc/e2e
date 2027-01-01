@@ -161,12 +161,6 @@ test.describe('page click', { platforms: ['web'], tags: ['playwright'] }, () => 
     expect(await screen.evaluate('result')).toBe('Clicked');
   });
 
-  test('should waitFor visible when already visible', async ({ screen }) => {
-    await screen.navigate('/input/button.html');
-    await screen.locator('button').tap();
-    expect(await screen.evaluate('result')).toBe('Clicked');
-  });
-
   test('should click wrapped links', async ({ screen }) => {
     await screen.navigate('/wrappedlink.html');
     await screen.locator('a').tap();

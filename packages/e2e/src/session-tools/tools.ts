@@ -128,11 +128,14 @@ export function catalogLine(
   return `- ${redact(toolSignature(name, tool))}: ${firstSentence(redact(toolDescription(name, tool)))}${readOnly ? ' [read-only]' : ''}`;
 }
 
-export function toolSignature(name: string, tool: ToolSet[string]): string {
-  const schema = toolJsonSchema(tool);
+function formatSignature(name: string, schema: ReturnType<typeof toolJsonSchema>): string {
   const required = new Set(schema.required ?? []);
   const args = Object.keys(schema.properties ?? {}).map((key) => (required.has(key) ? key : `${key}?`));
   return args.length === 0 ? name : `${name} {${args.join(', ')}}`;
+}
+
+export function toolSignature(name: string, tool: ToolSet[string]): string {
+  return formatSignature(name, toolJsonSchema(tool));
 }
 
 export function catalogTool(catalog: { readonly tools: ToolSet }, name: string): ToolSet[string] | undefined {
@@ -163,75 +166,14 @@ export function toolContract(
   redact: (text: string) => string = (text) => text,
 ): ToolContract {
   const schema = toolJsonSchema(tool);
-  const required = new Set(schema.required ?? []);
-  const args = Object.keys(schema.properties ?? {}).map((key) => (required.has(key) ? key : `${key}?`));
-  const signature = args.length === 0 ? name : `${name} {${args.join(', ')}}`;
   return {
     name: redact(name),
     description: redact(toolDescription(name, tool)),
-    signature: redact(signature),
+    signature: redact(formatSignature(name, schema)),
     readOnly,
     project,
-    inputSchema: redactSchema(schema, redact) as JSONSchema7,
+    inputSchema: schema,
   };
-}
-
-const SCHEMA_MAPS = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas', 'dependentRequired', 'dependencies']);
-const SCHEMA_VALUES = new Set(['default', 'const', 'enum', 'examples', 'example']);
-const SCHEMA_KEYWORDS = new Set([
-  '$id', '$ref', '$schema', 'type', 'title', 'description', 'format', 'pattern', 'required',
-  'items', 'additionalItems', 'contains', 'additionalProperties', 'propertyNames',
-  'allOf', 'anyOf', 'oneOf', 'not', 'if', 'then', 'else',
-  'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf',
-  'minLength', 'maxLength', 'minItems', 'maxItems', 'uniqueItems',
-  'minProperties', 'maxProperties', 'readOnly', 'writeOnly',
-  'contentEncoding', 'contentMediaType', 'nullable',
-]);
-const JSON_SCHEMA_TYPES = new Set(['string', 'number', 'integer', 'boolean', 'object', 'array', 'null']);
-
-function isSchemaTypeToken(value: unknown): boolean {
-  if (typeof value === 'string') return JSON_SCHEMA_TYPES.has(value);
-  return Array.isArray(value) && value.every((item) => typeof item === 'string' && JSON_SCHEMA_TYPES.has(item));
-}
-
-function redactSchemaData(value: unknown, redact: (text: string) => string): unknown {
-  if (typeof value === 'string') return redact(value);
-  if (typeof value === 'number') {
-    const text = String(value);
-    const redacted = redact(text);
-    return redacted === text ? value : redacted;
-  }
-  if (Array.isArray(value)) return value.map((item) => redactSchemaData(item, redact));
-  if (typeof value === 'object' && value !== null) {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [redact(k), redactSchemaData(v, redact)]));
-  }
-  return value;
-}
-
-export function redactSchema(value: unknown, redact: (text: string) => string): unknown {
-  if (typeof value === 'string') return redact(value);
-  if (Array.isArray(value)) return value.map((item) => redactSchema(item, redact));
-  if (typeof value !== 'object' || value === null) return value;
-
-  const entries: [string, unknown][] = [];
-  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-    if (key === 'type' && isSchemaTypeToken(child)) {
-      entries.push([key, child]);
-    } else if (SCHEMA_MAPS.has(key) && typeof child === 'object' && child !== null && !Array.isArray(child)) {
-      const mapped = Object.fromEntries(
-        Object.entries(child as Record<string, unknown>).map(([prop, sub]) => [redact(prop), redactSchema(sub, redact)]),
-      );
-      entries.push([key, mapped]);
-    } else if (SCHEMA_VALUES.has(key)) {
-      entries.push([key, redactSchemaData(child, redact)]);
-    } else if (SCHEMA_KEYWORDS.has(key)) {
-      if (typeof child === 'number' && redact(String(child)) !== String(child)) continue;
-      entries.push([key, redactSchema(child, redact)]);
-    } else {
-      entries.push([redact(key), redactSchemaData(child, redact)]);
-    }
-  }
-  return Object.fromEntries(entries);
 }
 
 export function describeToolDetail(name: string, tool: ToolSet[string], readOnly: boolean): string {

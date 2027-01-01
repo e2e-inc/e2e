@@ -4,8 +4,9 @@ import { encodeSync } from '@swc/anyfiles-image';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import type { RunOutcome } from '../../src/run/runner.ts';
+import { defineService } from '../../src/index.ts';
 import { TestError } from '../helpers/engine-runtime.ts';
-import { createFakeEngine, FAKE_APP, FAKE_APP_URL, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
+import { createFakeEngine, FAKE_APP_URL, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { gate } from '../helpers/gate.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
@@ -175,7 +176,9 @@ function incrementExecutor(calls: { count: number }): StepExecutor {
         const observation = await context.observe();
         await context.actions.tap({ id: nodeIdFor(observation.text, /button "Increment"/) });
       }
-      return { status: 'passed' as const, summary: 'incremented' };
+      const { text } = await context.observe();
+      const expected = /"Count" text="(\d+)"/u.exec(text)![1]!;
+      return { status: 'passed', summary: 'incremented', verify: [{ role: 'status', name: 'Count', check: 'exact', expected }] };
     },
   };
 }
@@ -324,7 +327,7 @@ describe('launch() inside a test', { timeout: 120_000 }, () => {
     expect(attempt.steps.map((step) => [step.actor, step.label])).toEqual([[undefined, ''], ['from-hook', '/from-the-hook']]);
   });
 
-  it('runs the made context\'s agent with the test\'s agent, and records each context\'s steps apart', () => {
+  it('runs the made context\'s agent with the test\'s agent, and records each context\'s steps apart', async () => {
     const attempt = attemptOf('both users ask the agent the same thing');
     expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
     const acts = attempt.steps.filter((step) => step.api === 'agent.act');
@@ -334,9 +337,8 @@ describe('launch() inside a test', { timeout: 120_000 }, () => {
       ['reviewer', 'default', 'missed', 'saved'],
     ]);
     expect(callsOfFirstRun).toBe(3);
-    const recorded = readEntries(project).map(({ entry }) => entry.payload.recordedFor);
-    expect(recorded.toSorted((a, b) => (a?.actor ?? '').localeCompare(b?.actor ?? '') || (a?.callIndex ?? -1) - (b?.callIndex ?? -1))
-      .map((step) => [step?.actor, step?.callIndex])).toEqual([[undefined, 0], ['reviewer', 0], ['reviewer', 1]]);
+    const recorded = (await readEntries(project)).map(({ entry }) => entry.payload.recordedFor);
+    expect(recorded.map((step) => [step?.actor, step?.callIndex]).toSorted((a, b) => String(a).localeCompare(String(b)))).toEqual([['reviewer', 0], ['reviewer', 1], [undefined, 0]].toSorted((a, b) => String(a).localeCompare(String(b))));
   });
 
   it('replays each context\'s recordings on the next run, with no executor call', () => {
@@ -383,9 +385,9 @@ it('replays a named client on its own target even when an earlier launch is skip
   const calls = { count: 0 };
   const config = {
     targets: [
-      { name: 'shop', engine: site.engine, app: FAKE_APP },
-      { name: 'admin', engine: site.engine, app: FAKE_APP },
-      { name: 'phone', engine: phone.engine, app: { bundleId: 'com.example.app' } },
+      { name: 'shop', engine: site.engine },
+      { name: 'admin', engine: site.engine },
+      { name: 'phone', engine: phone.engine, appIdentity: 'com.example.app' },
     ],
     agents: { default: { executor: incrementExecutor(calls) } },
     cache: 'read-write' as const,
@@ -414,7 +416,7 @@ test('approve on phone', async ({ launch }) => {
       }
       expect(calls.count).toBe(2);
     }
-    expect(readEntries(project).map(({ entry }) => entry.payload.recordedFor)).toEqual([
+    expect((await readEntries(project)).map(({ entry }) => entry.payload.recordedFor)).toEqual([
       expect.objectContaining({ actor: 'buyer', targetId: 'phone' }),
       expect.objectContaining({ actor: 'buyer', targetId: 'phone' }),
     ]);
@@ -439,18 +441,59 @@ test('invalid destinations', { sessions: ['author'] }, async ({ launch }) => {
   await expect(launch({ name: 'foreign', target: 'other', session: 'author' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   await expect(launch({ name: 'server', target: 'managed' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
 });`;
+  const backend = defineService({ autoStart: false, async *start() { yield {}; } });
   const { outcome, project } = await runProject({ 'tests/cross.e2e.ts': suite, 'tests/auth.setup.e2e.ts': SETUP }, {
-    config: { targets: [
-      { name: 'site', engine: site.engine, app: FAKE_APP },
-      { name: 'other', engine: other.engine, app: FAKE_APP },
-      { name: 'managed', engine: other.engine, app: { ...FAKE_APP, command: { executable: process.execPath, args: ['unused.js'] } } },
-    ] },
+    config: {
+      services: { backend },
+      targets: [
+        { name: 'site', engine: site.engine },
+        { name: 'other', engine: other.engine },
+        { name: 'managed', engine: other.engine, needs: { backend } },
+      ],
+    },
     runOptions: { targetIds: ['site'] },
   });
   try {
     const attempt = resultByTitle(outcome, 'invalid destinations').attempts[0]!;
     expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
     expect(other.events).toEqual([]);
+  } finally {
+    project.cleanup();
+  }
+});
+
+it('allows cross-target launch() when the destination target is active with an autoStart: false service, and passes only the destination services', async () => {
+  const site = createFakeEngine();
+  const admin = createFakeEngine();
+  const siteOnly = defineService({ autoStart: false, async *start() { yield { label: 'site-only' }; } });
+  const adminOnly = defineService({ autoStart: false, async *start() { yield { label: 'admin-only' }; } });
+  const suite = `import { test, expect } from 'e2e';
+test('launches active admin target', { targets: ['site'] }, async ({ launch }) => {
+  const guest = await launch({ name: 'admin-guest', target: 'admin' });
+  await guest.app.open();
+  expect(guest.platform).toBe('fake');
+});
+test('keeps admin active in the run', { targets: ['admin'] }, async ({ app }) => {
+  await app.open();
+});`;
+  const { outcome, project } = await runProject({ 'tests/cross-services.e2e.ts': suite }, {
+    config: {
+      services: { siteOnly, adminOnly },
+      targets: [
+        { name: 'site', engine: site.engine, needs: { siteOnly } },
+        { name: 'admin', engine: admin.engine, needs: { adminOnly } },
+      ],
+    },
+  });
+  try {
+    const result = outcome.results.find((entry) => entry.test.title === 'launches active admin target' && entry.target.name === 'site');
+    const attempt = result?.attempts[0];
+    expect(attempt?.status, JSON.stringify({ runErrors: outcome.report.run.errors, attempt })).toBe('passed');
+    expect(admin.starts).toHaveLength(2);
+    for (const { services } of admin.starts) {
+      expect(services).toEqual({ adminOnly: { label: 'admin-only' } });
+      expect(Object.hasOwn(services ?? {}, 'siteOnly')).toBe(false);
+    }
   } finally {
     project.cleanup();
   }
@@ -472,9 +515,9 @@ test('guests', { targets: ['site'] }, async ({ launch }) => {
   await open('next');
 });`,
   }, { runOptions: { targetIds: ['site'] }, config: { targets: [
-    { name: 'site', engine: createFakeEngine().engine, app: FAKE_APP },
-    { name: 'desk', engine, app: FAKE_APP },
-    { name: 'alias', engine, app: FAKE_APP },
+    { name: 'site', engine: createFakeEngine().engine },
+    { name: 'desk', engine },
+    { name: 'alias', engine },
   ] } });
   try {
     const attempt = resultByTitle(outcome, 'guests').attempts[0]!;
@@ -494,8 +537,8 @@ test('site', { targets: ['site'] }, async ({ launch }) => {
 });
 test('desk', { targets: ['desk'] }, async () => {});`,
   }, { config: { targets: [
-    { name: 'site', engine: createFakeEngine().engine, app: FAKE_APP },
-    { name: 'desk', engine, app: FAKE_APP },
+    { name: 'site', engine: createFakeEngine().engine },
+    { name: 'desk', engine },
   ] } });
   try {
     const selected = outcome.results.filter((result) => result.selected);
@@ -543,8 +586,8 @@ test('caught startup', async ({ launch }) => {
   await expect(launch({ name: 'buyer', target: 'phone' })).rejects.toThrow('startup failed');
 });`,
   }, { runOptions: { targetIds: ['site'] }, config: { targets: [
-    { name: 'site', engine: createFakeEngine().engine, app: FAKE_APP },
-    { name: 'phone', engine: phone.engine, app: FAKE_APP },
+    { name: 'site', engine: createFakeEngine().engine },
+    { name: 'phone', engine: phone.engine },
   ] } });
   try {
     const attempt = resultByTitle(outcome, 'caught startup').attempts[0]!;
@@ -604,17 +647,16 @@ describe('the checks and recordings of named clients', { timeout: 60_000 }, () =
     return attempt.steps.filter((step) => step.api === 'agent.act').map((step) => [step.actor, step.cache?.write]);
   };
 
-  it('saves a recording that only a check of the made context confirmed, and none that nothing confirmed', () => {
+  it('saves verified recordings with and without a later assertion on the client', () => {
     expect(actsOf('only the made context checks what its agent did')).toEqual([['reviewer', 'saved']]);
-    expect(actsOf('nothing checks what the made context\'s agent did')).toEqual([['reviewer', 'unconfirmed']]);
+    expect(actsOf('nothing checks what the made context\'s agent did')).toEqual([['reviewer', 'saved']]);
   });
 
-  it('keeps replay names when escaping Windows video paths', () => {
+  it('keeps replay names when escaping Windows video paths', async () => {
     const title = 'opens two named clients in sequence';
     expect(actsOf(title)).toEqual([['CON', 'saved'], ['visitor', 'saved']]);
-    const recorded = readEntries(project).map(({ entry }) => entry.payload.recordedFor);
-    expect(recorded.toSorted((a, b) => (a?.actor ?? '').localeCompare(b?.actor ?? ''))
-      .map((step) => [step?.actor, step?.callIndex])).toEqual([['CON', 0], ['reviewer', 0], ['visitor', 0]]);
+    const recorded = (await readEntries(project)).map(({ entry }) => entry.payload.recordedFor);
+    expect(recorded.map((step) => [step?.actor, step?.callIndex]).toSorted((a, b) => String(a).localeCompare(String(b)))).toEqual([['CON', 0], ['visitor', 0], ['reviewer', 0], ['reviewer', 0]].toSorted((a, b) => String(a).localeCompare(String(b))));
     const videos = resultByTitle(outcome, title).attempts[0]!.artifacts.filter((artifact) => artifact.kind === 'video' && artifact.actor !== undefined);
     expect(videos.map((video) => [video.actor, path.basename(video.path!)])).toEqual([['CON', '~CON.webm'], ['visitor', 'visitor.webm']]);
   });
@@ -703,7 +745,7 @@ test('receipt', async ({ launch }) => {
   await buyer.dispose();
 });`,
   }, {
-    config: { video: 'on', targets: ['site', 'other'].map((name) => ({ name, engine: fake.engine, app: FAKE_APP })) },
+    config: { video: 'on', targets: ['site', 'other'].map((name) => ({ name, engine: fake.engine })) },
     runOptions: { targetIds: ['site'], onEvent(event) { if (event.type === 'notice') notices.push(event.message); } },
   });
   try {
@@ -842,7 +884,7 @@ test('failed setup', async ({ launch }) => {
     try {
       const attempt = resultByTitle(outcome, 'retries a failed opening with the same name').attempts[0]!;
       expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
-      expect(readEntries(project).map(({ entry }) => entry.payload.recordedFor?.actor)).toEqual(['alice']);
+      expect((await readEntries(project)).map(({ entry }) => entry.payload.recordedFor?.actor)).toEqual(['alice']);
       expect(attempt.artifacts.flatMap((artifact) => (artifact.kind === 'video' && artifact.actor !== undefined ? [path.basename(artifact.path!)] : []))).toEqual(['alice.webm']);
     } finally {
       project.cleanup();
@@ -962,7 +1004,7 @@ describe('toHaveScreenshot on a made context', { timeout: 60_000 }, () => {
     const fake = createFakeEngine({ platform: 'web', scene, pixels: () => ({ pixels: { data, mediaType: 'image/png', scale: 1 } }) });
     const { outcome, project } = await runProject(
       { 'tests/shots.e2e.ts': SCREENSHOTS },
-      { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] }, runOptions: { updateSnapshots: true } },
+      { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine }] }, runOptions: { updateSnapshots: true } },
     );
     try {
       const attempt = resultByTitle(outcome, 'Both users see the counter').attempts[0]!;

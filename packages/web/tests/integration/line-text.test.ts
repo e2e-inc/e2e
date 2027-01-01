@@ -1,43 +1,21 @@
-import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/engine';
-import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
-import { captureDocument } from '../../src/observation.ts';
+import { openDomPage, type DomPage } from '../helpers/dom-page.ts';
 
-let browser: Browser;
-let page: Page;
+let page: DomPage;
 
 beforeAll(async () => {
-  browser = await chromium.launch();
-  page = await browser.newPage();
-  await page.addInitScript(CLOSED_SHADOW_ROOTS_INIT_SCRIPT);
-  await page.goto('about:blank');
+  page = await openDomPage();
 });
 
 afterAll(async () => {
-  await browser.close();
+  await page?.close();
 });
 
 async function observe(html: string): Promise<SemanticNode[]> {
   await page.setContent(html);
-  let nextId = 1;
-  const { tree } = await captureDocument(
-    {
-      testIdAttribute: 'data-testid', base64Transfer: true,
-      site: undefined,
-      reserveIds: (count) => { const first = nextId; nextId += count; return first; },
-      commit: () => undefined,
-    },
-    page,
-    { framePath: [], budget: 100, deadline: Date.now() + 10_000, signal: new AbortController().signal },
-  );
-  const out: SemanticNode[] = [];
-  const visit = (node: SemanticNode): void => {
-    out.push(node);
-    for (const child of node.children ?? []) visit(child);
-  };
-  for (const child of tree.children ?? []) visit(child);
-  return out;
+  const [, ...nodes] = await page.nodes();
+  return nodes;
 }
 
 function lines(nodes: readonly SemanticNode[]): string[] {
@@ -127,6 +105,31 @@ it('reads the shadow tree an inline custom element renders, open or closed, and 
   ]);
 });
 
+it('reads text a shadow root holds outside any element, open or closed, and light text slotted under a block wrapper', async () => {
+  const nodes = await observe(`
+    <order-status></order-status>
+    <order-total></order-total>
+    <closed-notice></closed-notice>
+    <order-card>Your order has shipped</order-card>
+    <closed-price><span>$42</span></closed-price>
+    <fallback-card>Total <span>$42</span></fallback-card>
+    <block-slot>Delivered today</block-slot>
+    <script>
+      const define = (name, mode, html) => customElements.define(name, class extends HTMLElement {
+        connectedCallback() { this.attachShadow({ mode }).innerHTML = html; }
+      });
+      define('order-status', 'open', 'Order confirmed');
+      define('order-total', 'open', '<b>Total</b> 42 dollars');
+      define('closed-notice', 'closed', 'Payment declined');
+      define('order-card', 'open', '<div><slot></slot></div>');
+      define('closed-price', 'closed', 'Total<div><slot></slot></div>');
+      define('fallback-card', 'open', '<div><slot>No total</slot></div>');
+      define('block-slot', 'open', '<slot style="display: block"></slot>');
+    </script>
+  `);
+  expect(lines(nodes)).toEqual(['Order confirmed', 'Total 42 dollars', 'Payment declined', 'Your order has shipped', 'Total', '$42', 'Total $42', 'Delivered today']);
+});
+
 it('reads no slotted text a hidden slot hides, and lists a slotted child that shows itself again', async () => {
   const nodes = await observe(`
     <p>Status <hidden-slot>secret <span style="visibility:visible">shown</span></hidden-slot> end</p>
@@ -137,10 +140,70 @@ it('reads no slotted text a hidden slot hides, and lists a slotted child that sh
     </script>
   `);
   expect(lines(nodes)).toEqual(['Status end', 'shown']);
-  expect(await page.locator('p').innerText()).toBe('Status shown end');
+  expect(await page.on('p', (element) => element.innerText)).toBe('Status shown end');
 });
 
 it('keeps listing the inline text of a line too long for the text bound, so nothing past the cut is lost', async () => {
   const nodes = await observe(`<p>${'word '.repeat(120)}<strong>Total: $42</strong></p>`);
   expect(nodes.map((node) => node.text)).toEqual([expect.stringMatching(/^word word/), 'Total: $42']);
+});
+
+it('reads no bare text in the folded body of closed details, and reads it once the details open', async () => {
+  const faq = '<summary>What is the refund window?</summary>Refunds are accepted for 30 days.';
+  expect(lines(await observe(`<details>${faq}</details>`))).toEqual(['group', '"What is the refund window?" What is the refund window?']);
+  expect(lines(await observe(`<details open>${faq}</details>`))).toEqual([
+    'group Refunds are accepted for 30 days.',
+    '"What is the refund window?" What is the refund window?',
+  ]);
+  const inline = 'style="display:inline"';
+  const footnote = await observe(`<div>Fees apply <details ${inline}><summary ${inline}>[1]</summary>Waived for members.</details> today.</div>`);
+  expect(footnote[0]!.text).toBe('Fees apply [1] today.');
+});
+
+it('reads no default text in an edited or cleared textarea, only its current value', async () => {
+  const nodes = await observe(`
+    <label>Note <textarea id="note">Old draft</textarea></label>
+    <label>Comment <textarea id="comment">Removed draft</textarea></label>
+    <script>
+      document.getElementById('note').value = 'New text';
+      document.getElementById('comment').value = '';
+    </script>
+  `);
+  const fields = nodes.filter((node) => node.role === 'textbox');
+  expect(fields.map((node) => [node.name, node.text, node.value])).toEqual([
+    ['Note', '', 'New text'],
+    ['Comment', '', ''],
+  ]);
+});
+
+it('reads no fallback text a canvas, video, audio, iframe, progress, or meter never paints', async () => {
+  const nodes = await observe(`
+    <video controls>Your browser does not support the video tag.</video>
+    <audio controls>No audio support.</audio>
+    <canvas>Canvas is not supported.</canvas>
+    <progress value="100" max="100">Upload stalled at <b>0 percent</b></progress>
+    <meter value="0.9">Storage is empty</meter>
+    <iframe title="pay">Payment form failed to load</iframe>
+    <p>Sync <meter value="0.5">Sync failed</meter> started</p>
+    <p>Ready</p>
+  `);
+  expect(lines(nodes)).toEqual(['progressbar', 'meter', 'iframe "pay"', 'document ""', 'Sync started', 'meter', 'Ready']);
+});
+
+it('reads the masks that -webkit-text-security paints in text and names, not the characters it hides', async () => {
+  const nodes = await observe('<p>Member <span data-testid="m" style="-webkit-text-security: disc">AB123456</span></p>');
+  expect(lines(nodes)).toEqual(['Member ••••••••', '••••••••']);
+  const mask = 'style="-webkit-text-security: disc; text-transform: uppercase"';
+  expect(lines(await observe(`<p ${mask}>a<!-- --> <!-- -->b</p><p ${mask}>straße</p>`))).toEqual(['•••', '•••••••']);
+  const named = await observe('<table><tr><td style="-webkit-text-security: disc">AB1234</td></tr></table><button>Reveal <span style="-webkit-text-security: disc">EF9012</span></button>');
+  expect(lines(named).filter((line) => line.includes('"'))).toEqual(['row "••••••"', 'cell "••••••" ••••••', 'button "Reveal ••••••" Reveal ••••••']);
+});
+
+it('lists each MathML formula as one node with its text, including the clipped copy a KaTeX formula reads', async () => {
+  const clipped = 'position:absolute;clip:rect(1px,1px,1px,1px);width:1px;height:1px;overflow:hidden';
+  const nodes = await observe(`
+    <p>Total due: <math><mi>x</mi><mo>=</mo><mn>42</mn></math></p>
+    <p>Rate: <span><span style="${clipped}"><math><mn>77</mn></math></span><span aria-hidden="true">77</span></span></p>
+  `);
+  expect(lines(nodes)).toEqual(['Total due:', 'x = 42', 'Rate:', '77']);
 });

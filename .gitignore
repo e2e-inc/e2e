@@ -19,13 +19,14 @@ dist/
 # Left in older checkouts by runs before results/ held each test's trace page and artifacts.
 **/.e2e/artifacts/
 **/.e2e/traces/
+**/.e2e/cache/*.tmp
 # No .e2e/cache/ rule: the benchmarks commit theirs (AGENTS.md, "Committed recordings").
 packages/e2e/tests/tmp-projects/
 # The e2e package ships the repository skill (skills/e2e); the build copies it here.
 packages/e2e/skills/
 # npm shows the repository README on the e2e package page; the build copies it here.
 packages/e2e/README.md
-# It ships the docs pages too, for coding agents to read offline.
+# It ships the docs pages too, for coding agents to read offline; `prepack` copies them here.
 packages/e2e/docs/
 .vercel
 .env*
@@ -33,3 +34,5 @@ packages/e2e/docs/
 .changeset/canary.md
 # Turborepo's local cache and logs.
 .turbo/
+# Local bug-bash runs (.dev/skills/bug-bash).
+.bug-bash/

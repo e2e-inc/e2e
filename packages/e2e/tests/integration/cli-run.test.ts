@@ -18,11 +18,11 @@ afterEach(() => {
 
 function fakeConfig(behavior = '{}', extra = ''): string {
   return `import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine: createFakeEngine(${behavior}).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine(${behavior}).engine }],
   workers: 1,
   cache: 'off',${extra}
 } satisfies E2EConfig;
@@ -68,12 +68,13 @@ const openTimer = 'setInterval(() => {}, 60_000);\n';
 const test = (title: string, body = '') => `import { test } from 'e2e';\ntest('${title}', async ({ app }) => {\n  await app.open();\n  ${body}\n});\n`;
 
 describe('the run command through the CLI', () => {
-  it('runs value matchers and the agent fixture under --no-experimental-require-module', () => {
+  it('runs tests, doctor, and cache stats under --no-experimental-require-module', () => {
+    const env = { NODE_OPTIONS: '--no-experimental-require-module' };
     const ran = cli({
       'e2e.config.mjs': `
         import { defineEngine } from 'e2e/engine';
         const engine = defineEngine({
-          name: 'toy', version: '1.0.0', platform: 'web',
+          name: 'toy', version: '1.0.0', platform: 'web', appIdentity: () => 'toy',
           async start() {
             return { launch: async () => ({ async dispose() {} }), async dispose() {} };
           },
@@ -92,14 +93,24 @@ describe('the run command through the CLI', () => {
       `,
       'tests/no-require-esm.e2e.mjs': `
         import { expect, test } from 'e2e';
-        test('value matcher', async () => { expect([1]).toEqual([1]); });
+        test('value matcher', async () => {
+          expect([1]).toEqual([1]);
+          expect(new Map([['a', 1]])).toEqual(new Map([['a', 1]]));
+        });
         test('unawaited agent', async ({ agent }) => { void agent.act('do something'); });
       `,
-    }, ['run'], { NODE_OPTIONS: '--no-experimental-require-module' });
+    }, ['run'], env);
     expect(ran.exitCode, ran.output).toBe(1);
     const results = reportOf(ran.project).run.results;
     expect(results.find((item) => item.titlePath.at(-1) === 'value matcher')?.status).toBe('passed');
     expect(results.find((item) => item.titlePath.at(-1) === 'unawaited agent')?.attempts[0]?.error?.code).toBe('STEP_NOT_AWAITED');
+
+    const doctor = rerun(ran.project, ['doctor', '--json'], env);
+    expect(doctor.exitCode, doctor.output).toBe(0);
+    expect(JSON.parse(doctor.stdout)).toMatchObject({ ok: true });
+
+    const cacheStats = rerun(ran.project, ['cache', 'stats'], env);
+    expect(cacheStats.exitCode, cacheStats.output).toBe(0);
   });
 
   it('records an unawaited first agent call before the test returns', () => {
@@ -174,7 +185,7 @@ describe('the run command through the CLI', () => {
     const { project, exitCode, output } = cli({
       'e2e.config.ts': `import { defineEngine } from 'e2e/engine';
 const engine = (name) => defineEngine({
-  name, version: '1.0.0', platform: name,
+  name, version: '1.0.0', platform: name, appIdentity: () => name,
   async provision({ reservedResources, overrides }) {
     const slot = overrides?.device ?? name + '-slot';
     return { reservedResources: [slot], resources: [{ slot, prior: reservedResources ?? [] }] };
@@ -231,7 +242,7 @@ test('${name}', { targets: ['site'] }, async ({ launch }) => {
       'e2e.config.ts': `import { defineEngine } from 'e2e/engine';
 import { stubEngine } from '../../helpers/fake-engine.ts';
 const phone = defineEngine({
-  name: 'mobile', version: '1', platform: 'ios',
+  name: 'mobile', version: '1', platform: 'ios', appIdentity: () => 'mobile',
   async provision({ demand, reservedResources = [] }) {
     if (!demand) return;
     const id = reservedResources.includes('A') ? 'B' : 'A';
@@ -334,10 +345,10 @@ test('x', async () => { if (!existsSync(new URL('../x-ready', import.meta.url)))
 
   it('keeps a filtered target in rerun history until the config removes it', () => {
     const project = fixture({
-      'e2e.config.ts': `import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+      'e2e.config.ts': `import { createFakeEngine } from '../../helpers/fake-engine.ts';
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: ['fake', 'retired'].map(name => ({ name, engine: createFakeEngine().engine, app: FAKE_APP })),
+  targets: ['fake', 'retired'].map(name => ({ name, engine: createFakeEngine().engine })),
   workers: 1,
   cache: 'off',
 };
@@ -765,7 +776,7 @@ it.each([
   { source: 'config', configured: 'json()', flags: [] },
 ])('writes only the JSON report to stdout during explore ($source reporter selection)', ({ configured, flags }) => {
   const config = exploreConfig(
-    "console.log('loading config: fixture-token');",
+    "console.log('loading config');",
     `secrets: { token: 'fixture-token' },
     reporters: [${configured}, { name: 'audit', onSummary() { console.log('audit summary'); } }],`,
   );
@@ -774,7 +785,7 @@ it.each([
   const report = JSON.parse(stdout) as Report1Document;
   assertValidReport(report);
   expect(report.run.explore?.ended).toBe('finished');
-  expect(stderr).toMatch(/^loading config: <secret:token>$/mu);
+  expect(stderr).toMatch(/^loading config$/mu);
   expect(stderr).toMatch(/^audit summary$/mu);
   expect(stdout + stderr).not.toContain('fixture-token');
 });

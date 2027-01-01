@@ -1,15 +1,16 @@
 import path from 'node:path';
 import { addMembers } from './context.ts';
-import { asEngineError, classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, isE2EError, TestError } from '../internal/errors.ts';
+import { asEngineError, classifyError, ConfigurationError, E2EError, errorMessage, hasCause, InfrastructureError, isE2EError, TestError } from '../internal/errors.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
 import { stepTimeout } from '../internal/time.ts';
-import { containsSensitiveUrl, hasResidualSensitiveUrl, navigationLabel, printableUrl, redactUrlsInText } from '../internal/urls.ts';
+import { navigationLabel, printableUrl, redactUrlsInText } from '../internal/urls.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import type { ResolvedTarget } from '../config/resolve.ts';
+import { diagnosticCall } from '../engine/surface.ts';
 import type { ActionOptions, App, ScreenScreenshotOptions, RecordedVideo, RecordingOptions } from '../types.ts';
 import { captureAppScreenshot, describeAppScreenshot, parseAppScreenshotCall } from './app-screenshot.ts';
 import type { ClientEnvironment } from './client.ts';
-import { sessionRecordings } from './recordings.ts';
+import { recordedPageEnding, sessionRecordings } from './recordings.ts';
 import { adoptSecrets, sessionLedger } from './secrecy.ts';
 import { rememberStorage, restorableStorage } from './storage-blob.ts';
 
@@ -37,17 +38,15 @@ function unreachableApp(cause: unknown, url: string, hint = 'check that the app 
   );
 }
 
-function labelBaseOf(app: ResolvedTarget['app']): string | undefined {
-  if (app.base !== undefined) return app.base.href;
-  const linkBase = app.declared['linkBase'];
-  return typeof linkBase === 'string' && linkBase.trim() !== '' ? linkBase : undefined;
-}
-
 function stackWithoutModuleFrames(stack: string): string {
   return stack
     .split('\n')
     .map((line) => (/^\s+at\s/.test(line) ? line.replace(/file:\/\/[^\s)]+:\d+:\d+/g, '') : line))
     .join('\n');
+}
+
+function hasSensitiveUrl(text: string): boolean {
+  return redactUrlsInText(text) !== text;
 }
 
 function causeHasSensitiveUrl(cause: unknown, seen = new WeakSet<object>()): boolean {
@@ -56,9 +55,9 @@ function causeHasSensitiveUrl(cause: unknown, seen = new WeakSet<object>()): boo
     if (seen.has(cause)) return false;
     seen.add(cause);
   }
-  if (containsSensitiveUrl(errorMessage(cause))) return true;
+  if (hasSensitiveUrl(errorMessage(cause))) return true;
   if (cause instanceof Error) {
-    if (cause.stack !== undefined && containsSensitiveUrl(stackWithoutModuleFrames(cause.stack))) return true;
+    if (cause.stack !== undefined && hasSensitiveUrl(stackWithoutModuleFrames(cause.stack))) return true;
     if ('cause' in cause && cause.cause !== undefined && causeHasSensitiveUrl(cause.cause, seen)) return true;
     if (cause instanceof AggregateError && cause.errors.some((each) => causeHasSensitiveUrl(each, seen))) return true;
   }
@@ -75,14 +74,27 @@ function echoesNavigation(message: string, input: string): boolean {
 
 const SETUP_DIAGNOSTICS = new Set(['APP_URL_REQUIRED', 'TEST_SETUP_FAILED', 'POLICY_DENIED', 'INVALID_ARGUMENT']);
 
-function failedOpen(target: Pick<ResolvedTarget, 'app'>, url: string, cause: unknown): unknown {
-  const { base } = target.app;
+const BROWSER_ERROR_TEXT = /^(?:net::ERR_[A-Z0-9_]{1,64}|Download is starting|Navigation failed \([A-Z0-9_]{1,64}\))$/;
+
+function navigationReason(cause: unknown): string | undefined {
+  if (asEngineError(cause)?.code === 'OPERATION_TIMEOUT') return classifyError(cause).message;
+  let reason: string | undefined;
+  hasCause(cause, (error) => {
+    const { errorText, replacement } = error as { readonly errorText?: unknown; readonly replacement?: unknown };
+    if (typeof errorText !== 'string' || !BROWSER_ERROR_TEXT.test(errorText)) return false;
+    reason = replacement === undefined ? errorText : `${errorText}: the page replaced it with its own navigation`;
+    return true;
+  });
+  return reason;
+}
+
+function failedOpen(target: Pick<ResolvedTarget, 'unreachableHint'>, base: LocatorEngine['session']['baseUrl'], url: string, cause: unknown): unknown {
   const resolved = URL.parse(url, base?.href);
   if (resolved !== null && ['http:', 'https:'].includes(resolved.protocol)) {
-    const unreachable = unreachableApp(cause, printableUrl(resolved.href), target.app.unreachableHint);
+    const unreachable = unreachableApp(cause, printableUrl(resolved.href), target.unreachableHint);
     if (unreachable !== undefined) return unreachable;
   }
-  const label = navigationLabel(url, labelBaseOf(target.app));
+  const label = navigationLabel(url, base?.href);
   const trimmed = url.trim();
   const resolvedSensitive =
     resolved !== null && (resolved.username !== '' || resolved.password !== '' || resolved.search !== '' || resolved.hash !== '');
@@ -90,21 +102,41 @@ function failedOpen(target: Pick<ResolvedTarget, 'app'>, url: string, cause: unk
   const setupDiagnostic = isE2EError(cause) && SETUP_DIAGNOSTICS.has(cause.code) && !echoesNavigation(cause.message, trimmed);
   if ((!sensitiveInput || setupDiagnostic) && !causeHasSensitiveUrl(cause)) return cause;
   const { category, code, retryable } = classifyError(cause);
-  const fallback = label === '' ? 'navigation failed' : `navigation to ${label} failed`;
+  const reason = navigationReason(cause);
+  const fallback = `navigation${label === '' ? '' : ` to ${label}`} failed${reason === undefined ? '' : `: ${reason}`}`;
   if (sensitiveInput) return new E2EError(category, code, fallback, { retryable });
   const scrubbed = redactUrlsInText(errorMessage(cause));
-  const safe = scrubbed.trim() === '' || hasResidualSensitiveUrl(scrubbed) ? fallback : scrubbed;
-  return new E2EError(category, code, safe, { retryable });
+  return new E2EError(category, code, scrubbed.trim() === '' ? fallback : scrubbed, { retryable });
 }
+
+const SHOWN_SCREEN_BUDGET_MS = 250;
+const PAGE_KEEPING_CODES: ReadonlySet<string> = new Set(['SESSION_INVALID', 'UNSUPPORTED_CAPABILITY']);
 
 export type LifecycleEnvironment = Pick<ClientEnvironment, 'config' | 'steps' | 'target' | 'session' | 'artifacts'>;
 
 export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorEngine): AppLifecycle {
   const { config, steps, target } = environment;
+  const base = engine.session.baseUrl;
   const recordings = sessionRecordings(environment.session, target.name);
   const recordingOperation = () => {
     const { screenId: _screen, ...operation } = engine.operation();
     return operation;
+  };
+  const shownScreen = () => {
+    const operation = recordingOperation();
+    const timeoutMs = Math.min(operation.timeoutMs, SHOWN_SCREEN_BUDGET_MS);
+    return engine.session.windows.list(diagnosticCall({ ...operation, timeoutMs })).then(({ activeId }) => activeId, () => undefined);
+  };
+  const replacingPage = async (replace: () => Promise<void>): Promise<void> => {
+    const pageStayed = recordedPageEnding(engine.session);
+    if (pageStayed === undefined) return replace();
+    const shown = await shownScreen();
+    try {
+      await replace();
+    } catch (cause) {
+      if (isE2EError(cause) && PAGE_KEEPING_CODES.has(cause.code) && shown !== undefined && shown === (await shownScreen())) pageStayed();
+      throw cause;
+    }
   };
   const lifecycleMs = (): number => engine.lifecycleTimeout ?? config.timeout;
 
@@ -120,17 +152,9 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
 
   return {
     async openInitial() {
-      const { base } = target.app;
       if (engine.session.app.hasOpen) {
-        try {
-          await this.open();
-          return true;
-        } catch (cause) {
-          if (base !== undefined || !isE2EError(cause)) throw cause;
-          if (cause.code === 'APP_URL_REQUIRED') return false;
-          if (target.app.appIdentity === undefined && cause.code === 'UNSUPPORTED_CAPABILITY') return false;
-          throw cause;
-        }
+        await this.open();
+        return true;
       }
       if (base !== undefined) {
         if (engine.session.verbs.has('navigate')) {
@@ -139,7 +163,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         }
         throw new ConfigurationError(
           'UNSUPPORTED_CAPABILITY',
-          `target "${target.name}" sets app.url, but engine ${target.engine.name} can neither open the app nor navigate to ${base.href}`,
+          `target "${target.name}" has a base URL, but engine ${target.engine.name} can neither open the app nor navigate to ${base.href}`,
         );
       }
       return false;
@@ -154,21 +178,25 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
       const { timeout: requested, ...given } = options ?? {};
       const timeout = stepTimeout(requested, 'app.open') ?? lifecycleMs();
       await steps.run('app', 'app.open', options?.restart === true ? '{ restart: true }' : '', async () => {
+        if (options?.restart === true) recordedPageEnding(engine.session);
         try {
           await engine.session.app.open(engine.operation(timeout), options === undefined ? undefined : given);
         } catch (cause) {
-          throw target.app.base === undefined ? cause : failedOpen(target, target.app.base.href, cause);
+          throw base === undefined ? cause : failedOpen(target, base, base.href, cause);
         }
       });
     },
     async close(options) {
       rejectUnknownOptions('app.close', options, ['timeout']);
       const timeout = stepTimeout(options?.timeout, 'app.close') ?? lifecycleMs();
-      await steps.run('app', 'app.close', '', () => engine.session.app.close(engine.operation(timeout)));
+      await steps.run('app', 'app.close', '', () => {
+        recordedPageEnding(engine.session);
+        return engine.session.app.close(engine.operation(timeout));
+      });
     },
     navigate: (url, options) => {
       const api = 'screen.navigate';
-      return steps.run('app', api, navigationLabel(url, labelBaseOf(target.app)), async () => {
+      return steps.run('app', api, navigationLabel(url, base?.href), async () => {
         if (typeof url !== 'string') throw new TestError('INVALID_ARGUMENT', `${api} takes the URL to open, as a string`);
         if (options !== undefined && !isPlainObject(options)) throw new TestError('INVALID_ARGUMENT', `${api} takes an options object`);
         if (!engine.session.verbs.has('navigate')) {
@@ -186,11 +214,12 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
             extra,
           );
         } catch (cause) {
-          throw failedOpen(target, url, cause);
+          throw failedOpen(target, base, url, cause);
         }
       });
     },
-    clear: () => steps.run('app', 'context.storage.clear', '', () => engine.session.app.reset(engine.operation(lifecycleMs()))),
+    clear: () => steps.run('app', 'context.storage.clear', '', () =>
+      replacingPage(() => engine.session.app.reset(engine.operation(lifecycleMs())))),
     back: (options) => steps.run('app', 'screen.back', '', async () => {
       const api = 'screen.back';
       rejectUnknownOptions(api, options, ['timeout']);
@@ -234,7 +263,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         const secrets = restorableStorage(`${api}()`, data, target);
         const { restore } = storage('set');
         adoptSecrets(sessionLedger(environment.session, config.allSecrets), secrets);
-        await restore({ data }, engine.operation(lifecycleMs()));
+        await replacingPage(() => restore({ data }, engine.operation(lifecycleMs())));
       }),
     logs,
     errors,
@@ -248,7 +277,7 @@ export async function openInitialApp(app: App): Promise<boolean> {
 }
 
 export function createApp(lifecycle: AppLifecycle, members: object | undefined): App {
-  const app: App = { open: lifecycle.open, close: lifecycle.close, logs: lifecycle.logs, errors: lifecycle.errors };
+  const app: App = { open: lifecycle.open.bind(lifecycle), close: lifecycle.close.bind(lifecycle), logs: lifecycle.logs, errors: lifecycle.errors };
   if (members !== undefined) addMembers(app, members, 'app');
   lifecycles.set(app, lifecycle);
   return app;

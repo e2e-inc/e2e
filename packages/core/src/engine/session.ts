@@ -9,8 +9,8 @@ import {
 } from '../internal/errors.ts';
 import { baseMediaType, writeBlob } from '../internal/blob.ts';
 import { requireKey } from '../internal/keys.ts';
+import { normalizeBaseUrl, type NormalizedBaseUrl } from '../internal/urls.ts';
 import { pollDelay, sleep, withAbort } from '../internal/time.ts';
-import { pixelsProvenMasked, registerProviderKeys } from '../run/secrecy.ts';
 import { screenPixels } from './screen-pixels.ts';
 import type {
   Engine,
@@ -30,8 +30,8 @@ import type {
 import { FIRST_SCREEN, type EngineCall } from './contract.ts';
 import { MAX_UNSETTLED, PendingErrors } from './pending-errors.ts';
 import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
-import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
-import { engineCall, raceAbort } from './timing.ts';
+import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, normalizeNetworkEvent, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
+import { callAborted, engineCall, raceAbort } from './timing.ts';
 import {
   EngineError,
   type GrammarVerb,
@@ -67,13 +67,12 @@ export type SessionEvent = Extract<EngineEvent, { readonly type: 'notice' | 'net
 export interface HandleSessionOpenOptions {
   readonly overrides?: object;
   readonly id?: string;
-  readonly basicAuth?: { readonly username: string; readonly password: string };
   readonly signal: AbortSignal;
 }
 
 export interface HandleSession {
   readonly session: TargetSession;
-  open(runtime: EngineRuntime, options: HandleSessionOpenOptions): Promise<void>;
+  readonly open: (runtime: EngineRuntime, options: HandleSessionOpenOptions) => Promise<void>;
 }
 
 function isEngineSnapshot(value: unknown): value is EngineSnapshot {
@@ -98,12 +97,6 @@ function stampRevision(node: SemanticNode, revision: string): SemanticNode {
       ? {}
       : { children: node.children.map((child) => stampRevision(child, revision)) }),
   };
-}
-
-function countSecure(node: SemanticNode): number {
-  let count = node.states?.secure === true ? 1 : 0;
-  for (const child of node.children ?? []) count += countSecure(child);
-  return count;
 }
 
 function normalize(cause: unknown, label: string): never {
@@ -292,6 +285,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   };
 
   const onHandle = (current: EngineSessionHandle) => current;
+  /* oxlint-disable typescript/unbound-method -- guard reads each member once and calls it on its owner with Reflect.apply */
   const listScreensRaw = guard('screens', (h) => h.screens, (screens) => screens.list, { bound: true });
   const focusScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.focus);
   const closeScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.close);
@@ -315,6 +309,13 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   const flushRaw = guard('flushing background handlers', onHandle, (h) => h.flush, { steps: false });
   const infoRaw = guard('handle facts', onHandle, (h) => h.info, { steps: false });
   const resizeRaw = guard('viewport resizing', onHandle, (h) => h.resize);
+  const openAppRaw = guard('opening the app', onHandle, (h) => h.openApp, { bound: true });
+  const closeAppRaw = guard('closing the app', onHandle, (h) => h.closeApp);
+  const backRaw = guard('back navigation', onHandle, (h) => h.back);
+  const resetRaw = guard('app state reset', onHandle, (h) => h.reset);
+  const screenUrlRaw = guard('screen URL', (h) => h.screens, (screens) => screens.url, { bound: true });
+  const dismissRaw = guard('keyboard dismissal', (h) => h.keyboard, (keyboard) => keyboard.dismiss);
+  /* oxlint-enable typescript/unbound-method */
 
   const readFacts = async (signal: AbortSignal): Promise<void> => {
     if (handle?.info === undefined || ended) return;
@@ -357,10 +358,10 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     get hasOpen() {
       return handle?.openApp !== undefined;
     },
-    open: guard('opening the app', onHandle, (h) => h.openApp, { bound: true }),
-    close: guard('closing the app', onHandle, (h) => h.closeApp),
+    open: openAppRaw,
+    close: closeAppRaw,
     navigate: (url, operation, extra) => navigateRaw(operation, extra === undefined ? { url } : { url, options: extra }),
-    back: guard('back navigation', onHandle, (h) => h.back),
+    back: backRaw,
     resize: (size, operation) => resizeRaw(operation, size),
     async switchTab(index, operation) {
       const startedMs = Date.now();
@@ -368,7 +369,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       await focusScreenRaw(leftSince(operation, startedMs), { id });
     },
     closeTab,
-    reset: guard('app state reset', onHandle, (h) => h.reset),
+    reset: resetRaw,
   };
 
   let screenshots = 0;
@@ -475,20 +476,12 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       capturedAt: new Date().toISOString(),
       ...(snapshot.location === undefined ? {} : { location: snapshot.location }),
       viewport: snapshot.viewport,
-      redaction: { secureNodeCount: countSecure(snapshot.root), maskedRegionCount: 0 },
       tree: stampRevision(snapshot.root, minted),
       truncated: snapshot.truncated === true,
     });
   };
 
-  const redacted = <T extends SessionEvent>(event: T): T => {
-    if (options.redact === undefined) {
-      return event;
-    }
-
-    registerProviderKeys(process.env);
-    return redactHeardEvent(event, options.redact);
-  };
+  const redacted = <T extends SessionEvent>(event: T): T => (options.redact === undefined ? event : redactHeardEvent(event, options.redact));
   const tellRedacted = (event: SessionEvent): void => {
     if (options.onEvent !== undefined) tell(options.onEvent, event);
   };
@@ -516,7 +509,20 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         tellRedacted(safe);
         return;
       }
-      case 'network':
+      case 'network': {
+        const { responseBody: _body, ...withoutBody } = event;
+        const keepsBody = traced && typeof event.status === 'number' && event.status >= 400;
+        const safe = redacted(keepsBody ? event : withoutBody);
+        if (traced) {
+          const normalized = normalizeNetworkEvent(safe);
+          if (normalized !== undefined) appLog.network(normalized);
+        } else {
+          const entry = appLogEntry(safe);
+          if (entry !== undefined) appLog.push(options.redact === undefined ? entry : { ...entry, text: options.redact(entry.text) });
+        }
+        tellRedacted(safe);
+        return;
+      }
       case 'system': {
         const safe = redacted(event);
         const entry = appLogEntry(safe);
@@ -552,6 +558,8 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   const restoreState = (state: EngineStorageData, operation: SessionCall): Promise<void> => storageSetRaw(operation, state);
 
   const session: TargetSession = {
+    get baseUrl() { return declared.baseUrl; },
+    get hasObserve() { return declared.hasObserve; },
     get verbs() {
       return declared.verbs;
     },
@@ -597,13 +605,16 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       return handle?.storage === undefined ? undefined : restoreState;
     },
     async observe(operation, observeOptions) {
+      const requested = observeOptions?.pixels === true;
+      const fallback = observeOptions?.pixelFallback === true;
       const snapshot = await observeRaw(operation, {
-        ...(observeOptions?.pixels === true ? { pixels: true } : {}),
-        ...(observeOptions?.pixelFallback === true ? { pixelFallback: true } : {}),
+        ...(requested ? { pixels: true } : {}),
+        ...(fallback ? { pixelFallback: true } : {}),
         ...(observeOptions?.comparable === true ? { comparable: true } : {}),
         ...(observeOptions?.fullPage === true ? { fullPage: true } : {}),
         ...(observeOptions?.scale === undefined ? {} : { scale: observeOptions.scale }),
       });
+      if (operation.signal.aborted) throw callAborted(operation.signal, 'observation');
       const tabs = observedTabs(snapshot.screens);
       const minted = `${OBSERVE_REVISION_PREFIX}${revision + 1}`;
       const metadata = {
@@ -613,13 +624,9 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         ...(snapshot.location === undefined ? {} : { location: snapshot.location }),
         ...(tabs === undefined ? {} : { tabs }),
         viewport: snapshot.viewport,
-        redaction: {
-          secureNodeCount: countSecure(snapshot.root),
-          maskedRegionCount: snapshot.maskedRegionCount ?? 0,
-        },
       };
       if (snapshot.treeUnavailable === true) {
-        if (observeOptions?.pixelFallback !== true || snapshot.pixels === undefined) {
+        if (!fallback || snapshot.pixels === undefined) {
           throw new TestError('UNSUPPORTED_CAPABILITY', 'unavailable semantics require permitted fallback pixels');
         }
         if (Object.keys(snapshot.root).some((key) => key !== 'ref')) {
@@ -631,9 +638,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         memory(operation).root = metadata.root;
         return { ...metadata, kind: 'pixels', pixels };
       }
-      const captured = observeOptions?.pixels === true && (snapshot.pixels !== undefined || snapshot.maskedRegionCount !== undefined);
-      const proven = snapshot.pixels !== undefined && pixelsProvenMasked(metadata.redaction);
-      const pixels = proven ? screenPixels(snapshot.pixels, snapshot.viewport) : undefined;
+      const pixels = snapshot.pixels !== undefined ? screenPixels(snapshot.pixels, snapshot.viewport) : undefined;
       revision += 1;
       memory(operation).root = metadata.root;
       const observation: Observation = {
@@ -643,7 +648,6 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         truncated: snapshot.truncated === true,
         ...(snapshot.keyboardVisible === undefined ? {} : { keyboardVisible: snapshot.keyboardVisible }),
         ...(pixels === undefined ? {} : { pixels }),
-        ...(captured && !proven ? { pixelsWithheld: 'MASKING_UNPROVEN' as const } : {}),
       };
       showScreen(observation);
       return observation;
@@ -676,13 +680,16 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     },
     async perform(ref, action, operation) {
       if (!declared.actions.has(action.kind)) unsupported(`the "${action.kind}" action`);
+      let sent = action;
       if ('modifiers' in action && action.modifiers !== undefined && !session.tapModifiers) {
-        unsupported(`modifiers on the "${action.kind}" action`);
+        if (action.modifiers.length > 0) unsupported(`modifiers on the "${action.kind}" action`);
+        const { modifiers: _none, ...rest } = action;
+        sent = rest;
       }
       if (action.kind === 'press') requireKey(action.key);
       rejectSupersededLocate(ref, operation);
       if (action.kind === 'dragTo') rejectSupersededLocate(action.target, operation);
-      await performRaw(operation, ref, action);
+      await performRaw(operation, ref, sent);
     },
     async swipe(swipe, operation) {
       if (!declared.actions.has('swipe')) unsupported('swipe gestures');
@@ -716,7 +723,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       get hasUrl() {
         return handle?.screens?.url !== undefined;
       },
-      url: guard('screen URL', (h) => h.screens, (screens) => screens.url, { bound: true }),
+      url: screenUrlRaw,
       async title(operation) {
         if (handle?.screens?.title !== undefined) return screenTitle(operation);
         const listed = await listWindows(operation);
@@ -733,7 +740,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         requireKey(key);
         return pressRaw(operation, { key });
       },
-      dismiss: guard('keyboard dismissal', (h) => h.keyboard, (keyboard) => keyboard.dismiss),
+      dismiss: dismissRaw,
     },
     async settle(operation, settlement) {
       let flushed: { readonly failure: unknown } | undefined;
@@ -774,7 +781,6 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         opened = await runtime.launch({
           ...(openOptions.overrides === undefined ? {} : { overrides: openOptions.overrides }),
           ...(openOptions.id === undefined ? {} : { id: openOptions.id }),
-          ...(openOptions.basicAuth === undefined ? {} : { basicAuth: openOptions.basicAuth }),
           ...(traced ? { traced: true } : {}),
           ...(options.onTiming === undefined ? {} : { onTiming: options.onTiming }),
           onEvent: route,
@@ -801,7 +807,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       if (problem !== undefined) {
         throw new EngineError('ENGINE_FAILURE', `engine ${engine.name} opened a handle that ${problem}`, { retryable: false });
       }
-      declared = declaredOf(opening);
+      declared = declaredOf(opening, engine.name);
       await readFacts(openOptions.signal);
       if (ended) {
         throw new EngineError('INVALID_STATE', `the session on target "${targetName}" closed while its handle was opening`, { retryable: false });
@@ -811,16 +817,32 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
 }
 
 interface Declared {
+  readonly baseUrl: NormalizedBaseUrl | undefined;
+  readonly hasObserve: boolean;
   readonly verbs: ReadonlySet<GrammarVerb>;
   readonly actions: ReadonlySet<LocatorActionKind>;
   readonly pointerActions: ReadonlySet<PointerActionKind>;
   readonly video: boolean;
 }
 
-const NOTHING_DECLARED: Declared = { verbs: new Set(), actions: new Set(), pointerActions: new Set(), video: false };
+const NOTHING_DECLARED: Declared = { baseUrl: undefined, hasObserve: false, verbs: new Set(), actions: new Set(), pointerActions: new Set(), video: false };
 
-function declaredOf(handle: EngineSessionHandle): Declared {
+function declaredOf(handle: EngineSessionHandle, engineName: string): Declared {
+  const { baseUrl } = handle;
+  if (baseUrl !== undefined && (typeof baseUrl !== 'string' || baseUrl.trim() === '')) {
+    throw new EngineError('ENGINE_FAILURE', `engine ${engineName} opened a handle whose baseUrl is not a non-empty string`, { retryable: false });
+  }
+  let base: NormalizedBaseUrl | undefined;
+  if (baseUrl !== undefined) {
+    try {
+      base = normalizeBaseUrl(baseUrl);
+    } catch (cause) {
+      throw new ConfigurationError('INVALID_APP_URL', `engine ${engineName} opened a handle with an invalid baseUrl: ${errorMessage(cause)}`, { cause });
+    }
+  }
   return {
+    baseUrl: base,
+    hasObserve: typeof handle.observe === 'function',
     verbs: declaredVerbs(handle),
     actions: new Set(handle.actions?.kinds ?? []),
     pointerActions: new Set(handle.pointerActions?.kinds ?? []),

@@ -89,6 +89,7 @@ export interface RunUnitsOptions {
   readonly forceGraceMs: number;
   readonly spawn: SpawnUnitRunner;
   readonly events: SchedulerEvents;
+  readonly beforeFirstUnit?: () => Promise<boolean>;
   readonly beforeStep?: ((step: HeldStep, context: Omit<StepHoldContext, 'show'>) => Promise<void>) | undefined;
   readonly subscribeTargetFailures?: (receive: (failure: TargetFailure) => void) => () => void;
 }
@@ -168,6 +169,7 @@ class SchedulerWorker {
   becameReady = false;
   terminated = false;
   killed = false;
+  brokeProtocol = false;
   hung: WatchedAttempt | undefined;
   private killTimer: NodeJS.Timeout | undefined;
   private unitGrace = false;
@@ -412,11 +414,17 @@ class Scheduler {
       this.checkTimeLimit(limit);
     }
     let unsubscribe: (() => void) | undefined;
+    let beforeFirstUnit = this.options.beforeFirstUnit;
     try {
       unsubscribe = this.options.subscribeTargetFailures?.((failure) => this.appExited(failure));
       for (;;) {
         this.broadcastInterrupt();
         this.broadcastForce();
+        if (beforeFirstUnit && this.workers.some((worker) => worker.state === 'idle' && worker.queued !== undefined)) {
+          if (!(await beforeFirstUnit())) break;
+          beforeFirstUnit = undefined;
+          continue;
+        }
         this.dispatch();
         if (this.isDone()) break;
         await new Promise<void>((resolve) => {
@@ -633,6 +641,14 @@ class Scheduler {
 
   private dispatch(): void {
     if (this.interrupting) return;
+    for (const worker of this.workers) {
+      if (worker.state !== 'idle' || worker.queued === undefined) continue;
+      const queued = worker.queued;
+      worker.queued = undefined;
+      worker.dispatch(queued, this.answersFailures);
+      this.reportActiveWorkers();
+      this.updateHeldTime();
+    }
     for (;;) {
       const state = this.nextTarget();
       if (state === undefined) return;
@@ -797,19 +813,13 @@ class Scheduler {
   }
 
   private onMessage(worker: SchedulerWorker, message: WorkerToMain): void {
+    if (worker.brokeProtocol) return;
     switch (message.type) {
       case 'ready': {
         if (worker.state === 'retired') break;
         worker.becameReady = true;
         this.targetState(worker).initFailures = 0;
         worker.state = 'idle';
-        const queued = worker.queued;
-        worker.queued = undefined;
-        if (queued !== undefined) {
-          worker.dispatch(queued, this.answersFailures);
-          this.reportActiveWorkers();
-          this.updateHeldTime();
-        }
         this.wakeUp();
         break;
       }
@@ -879,16 +889,7 @@ class Scheduler {
         break;
       }
       case 'result': {
-        const state = this.targetState(worker);
-        const result = decodeResult(message.result, state.target);
-        const key = pairKey(result.test.id, result.agent, result.repeat);
-        worker.reported.add(key);
-        worker.attempts.delete(key);
-        if (result.status !== 'passed' && result.status !== 'flaky' && result.status !== 'skipped') {
-          worker.sawFailure = true;
-        }
-        if (result.test.kind === 'setup') this.recordSetupOutcome(state, result);
-        if (this.report(result) && this.answersFailures) worker.runner.send({ type: 'continue' });
+        this.handleResult(worker, message);
         break;
       }
       case 'serial-group': {
@@ -974,6 +975,39 @@ class Scheduler {
     for (const session of result.test.sessions) {
       state.failedSessions.set(session, result.test.id);
     }
+  }
+
+  private handleResult(worker: SchedulerWorker, message: Extract<WorkerToMain, { type: 'result' }>): void {
+    const state = this.targetState(worker);
+    const key = pairKey(message.result.test.id, message.result.agent, message.result.repeat);
+    const delivered = worker.attempts.get(key)?.finished;
+    if (message.result.attempts === undefined && (message.attemptCount === undefined || (delivered?.length ?? 0) !== message.attemptCount)) {
+      const seen = new Set(delivered?.map((attempt) => attempt.index));
+      let missing = 0;
+      while (seen.has(missing)) missing += 1;
+      worker.pairAttempts(key).running ??= missing;
+      worker.inFlightPair = key;
+      worker.brokeProtocol = true;
+      worker.killed = true;
+      this.options.events.onRunError({
+        error: serializeError(
+          new InfrastructureError(
+            'WORKER_PROTOCOL',
+            `worker left the attempts out of its result for "${message.result.test.id}": ${String(delivered?.length ?? 0)} arrived, ${String(message.attemptCount ?? 'no count')} declared`,
+          ),
+        ),
+      });
+      worker.runner.kill();
+      return;
+    }
+    const result = decodeResult(message.result, state.target, delivered);
+    worker.reported.add(key);
+    worker.attempts.delete(key);
+    if (result.status !== 'passed' && result.status !== 'flaky' && result.status !== 'skipped') {
+      worker.sawFailure = true;
+    }
+    if (result.test.kind === 'setup') this.recordSetupOutcome(state, result);
+    if (this.report(result) && this.answersFailures) worker.runner.send({ type: 'continue' });
   }
 
   private onExit(worker: SchedulerWorker, detail: string, signal: NodeJS.Signals | null, active: WatchedAttempt | undefined): void {
@@ -1084,7 +1118,7 @@ class Scheduler {
         this.report(finishedResult(pair, [...finished, hungAttempt(hung)]));
         continue;
       }
-      if (interrupted) {
+      if (interrupted && !(worker.brokeProtocol && key === worker.inFlightPair)) {
         if (appExited && running !== undefined) {
           this.report(finishedResult(pair, [...finished, interruptedAttempt(active?.pair === key ? active : undefined, running)]));
           continue;

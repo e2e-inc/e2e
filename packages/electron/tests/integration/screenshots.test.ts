@@ -10,10 +10,11 @@ const PASSWORD = '<input type="password" value="hunter2" style="display:block;bo
 
 const RED_THEN_GREEN = '<body style="margin:0;overflow-x:hidden"><div style="height:2000px;background:rgb(255,0,0)"></div><div style="height:2000px;background:rgb(0,128,0)"></div></body>';
 
+const LEFT_OVERFLOW = '<html dir="rtl"><body style="margin:0;width:3000px"><div style="height:2000px;background:rgb(255,0,0)"></div><div style="height:2000px;background:linear-gradient(to left, rgb(0,128,0) 400px, rgb(0,0,255) 400px)"></div></body></html>';
+
 type Inspected = {
   readonly width: number;
   readonly height: number;
-  readonly red: number;
   at(x: number, y: number): number[];
 };
 
@@ -37,72 +38,17 @@ function smallWindow(html: string) {
 function inspect(png: Uint8Array): Inspected {
   const { width, height, data } = decodeSync(png);
   const channels = data.length / (width * height);
-  let red = 0;
 
-  for (let offset = 0; offset < data.length; offset += channels) {
-    const [r = 0, g = 0] = data.subarray(offset, offset + 2);
-
-    if (r > 200 && g < 50) {
-      red += 1;
-    }
-  }
-
-  return { width, height, red, at: (x, y) => [...data.subarray((y * width + x) * channels, (y * width + x) * channels + 3)] };
+  return { width, height, at: (x, y) => [...data.subarray((y * width + x) * channels, (y * width + x) * channels + 3)] };
 }
 
 function inspectFile(file: string): Inspected {
   return inspect(readFileSync(file));
 }
 
-function onMasks(reaction: string): string {
-  return `<script>new MutationObserver((records) => { for (const record of records) for (const node of record.addedNodes) if (node.popover) { ${reaction} } }).observe(document.documentElement, { childList: true });</script>`;
-}
-
-describe('masks', () => {
-  it('withholds a screenshot when the page removes the masks', async () => {
-    await using context = await smallWindow(`<body style="margin:0"><iframe style="border:0;width:300px;height:200px" srcdoc="<body style=margin:0;background:red>"></iframe>${onMasks('node.remove();')}</body>`);
-    await context.app.open();
-
-    await expect(context.screen.screenshot()).rejects.toThrow(/the masks did not last through the screenshot/);
-  });
-
-  it('paints over a frame in a page whose root is zoomed', async () => {
-    const page = '<html style="zoom:2"><body style="margin:0"><div style="height:20px"></div><iframe style="border:0;margin-left:30px;width:100px;height:50px" srcdoc="<body style=margin:0;background:red>"></iframe></body></html>';
-    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: ${SHOWN}, width: 400, height: 300 }).loadURL(${JSON.stringify(dataUrl(page))}));`);
-    await context.app.open();
-
-    expect(inspectFile(await context.screen.screenshot()).red).toBe(0);
-  });
-
-  it('paints its masks over the app\'s own !important styles', async () => {
-    await using context = await smallWindow('<title>Start</title>');
-    await context.app.open();
-
-    for (const rule of ['[popover]{opacity:0 !important}', 'div{opacity:0 !important}', 'div{background:transparent !important}', 'div{visibility:hidden !important}']) {
-      await context.app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows()[0]?.loadURL(url), dataUrl(`<title>${rule}</title><style>${rule}</style><body style="margin:0">${RED_FRAME}</body>`));
-      await expect(context.screen).toHaveTitle(rule);
-
-      const image = inspectFile(await context.screen.screenshot());
-
-      expect(image.red, rule).toBe(0);
-      expect(image.at(100, 50), rule).toEqual([0, 0, 0]);
-    }
-  });
-
-  it('withholds a screenshot when a password field appears or a masked element moves during capture', async () => {
-    await using appearing = await smallWindow(`<body style="margin:0">${RED_FRAME}${onMasks("const field = document.createElement('input'); field.type = 'password'; document.body.append(field);")}</body>`);
-    await appearing.app.open();
-
-    await expect(appearing.screen.screenshot()).rejects.toThrow(/appeared while the screenshot was taken/);
-
-    await using moving = await smallWindow(`<body style="margin:0">${RED_FRAME}${onMasks("document.querySelector('iframe').style.marginLeft = '60px';")}</body>`);
-    await moving.app.open();
-
-    await expect(moving.screen.screenshot()).rejects.toThrow(/moved while the screenshot was taken/);
-  });
-
-  it('masks each of several screenshots taken at once', async () => {
-    await using context = await smallWindow('<body style="margin:0"><iframe style="border:0;width:300px;height:200px" srcdoc="<body style=margin:0;background:red>"></iframe></body>');
+describe('a page with a password field and a frame', () => {
+  it('draws both in each of several screenshots taken at once', async () => {
+    await using context = await smallWindow(`<body style="margin:0">${PASSWORD}${RED_FRAME}</body>`);
     await context.app.open();
 
     const shots = await Promise.all([1, 2, 3].map(() => context.screen.screenshot()));
@@ -110,8 +56,8 @@ describe('masks', () => {
     for (const shot of shots) {
       const image = inspectFile(shot);
 
-      expect(image.red).toBe(0);
-      expect(image.at(0, 0)).toEqual([0, 0, 0]);
+      expect(image.at(150, 20)).toEqual([255, 0, 0]);
+      expect(image.at(100, 90)).toEqual([255, 0, 0]);
     }
   });
 });
@@ -139,7 +85,7 @@ describe('the part of the page captured', () => {
     expect(await screen.evaluate(() => scrollY)).toBe(2500);
   });
 
-  it('shows the agent the part of the page a scrolled window shows, one image pixel per CSS pixel, on a dense display', async () => {
+  it('shows the agent the part of a right-to-left page that overflows to the left that a scrolled, zoomed window shows, one image pixel per CSS pixel, on a dense display', async () => {
     const images: Uint8Array[] = [];
     const model = scriptedModel<ToolResultPart>(({ prompt }) => {
       const results = prompt.filter((message) => message.role === 'tool').flatMap((message) => (typeof message.content === 'string' ? [] : message.content));
@@ -167,9 +113,11 @@ describe('the part of the page captured', () => {
       return toolCall('2', 'complete_step', { status: 'passed', summary: 'Looked at the window.' });
     });
 
-    await using context = await pageApp(RED_THEN_GREEN, { width: 400, height: 300, scale: 2 }, { agents: { default: { model } } });
+    await using context = await pageApp(LEFT_OVERFLOW, { width: 400, height: 300, scale: 2 }, { agents: { default: { model } } });
     await context.app.open();
 
+    await context.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.setZoomFactor(2));
+    await expect.poll(() => context.screen.evaluate(() => devicePixelRatio)).toBe(4);
     await context.screen.evaluate(() => scrollTo(0, 2500));
     const size = await context.screen.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     await context.agent.act('Look at the window');
@@ -208,31 +156,48 @@ describe('the part of the page captured', () => {
     expect(await visible()).toEqual([false, false]);
     expect(inspectFile(await blue.screenshot()).at(0, 0)).toEqual([0, 0, 255]);
   });
+
+  it('captures a window while a form submission waits for its response, whether the response comes during the capture or never', async () => {
+    await using context = await launchApp(`const server = require('node:http').createServer((request, response) => {
+      globalThis.requested = request.url;
+      const page = (colour, action) => '<body style="margin:0;background:' + colour + '"><form action="' + action + '"></form>';
+      const send = (html) => {
+        response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+        response.end(html);
+      };
+      if (request.url.startsWith('/later')) setTimeout(() => send(page('rgb(0,128,0)', '/pending')), 1000);
+      else if (!request.url.startsWith('/pending')) send(page('rgb(0,0,255)', '/later'));
+    });
+    server.listen(0, '127.0.0.1', () => app.whenReady().then(() => new BrowserWindow({ show: ${SHOWN}, width: 300, height: 200 }).loadURL('http://127.0.0.1:' + server.address().port + '/')));`);
+    await context.app.open();
+    const submit = async (path: string): Promise<void> => {
+      await context.screen.evaluate(() => {
+        setTimeout(() => document.querySelector('form')?.requestSubmit(), 0);
+      });
+      await expect.poll(() => context.app.evaluate(() => (globalThis as { requested?: string }).requested), { timeout: 10_000 }).toMatch(new RegExp(`^${path}`));
+    };
+
+    await submit('/later');
+
+    expect([[0, 0, 255], [0, 128, 0]]).toContainEqual(inspectFile(await context.screen.screenshot()).at(150, 100));
+
+    await context.screen.waitForURL(/\/later/);
+    await submit('/pending');
+
+    expect(inspectFile(await context.screen.screenshot()).at(150, 100)).toEqual([0, 128, 0]);
+  });
 });
 
 describe('whole-page screenshots', () => {
-  it('paints over a frame below the window in a whole-page screenshot', async () => {
-    await using context = await pageApp(`<body style="margin:0;background:white"><div style="height:1100px"></div>${RED_FRAME}<div style="height:200px"></div></body>`, { width: 300, height: 200, scale: 1 });
-    await context.app.open();
-
-    const image = inspectFile(await context.screen.screenshot({ fullPage: true }));
-
-    expect(image.height).toBeGreaterThan(1300);
-    expect(image.red).toBe(0);
-    expect(image.at(100, 1150)).toEqual([0, 0, 0]);
-  });
-
-  it('paints over password fields above, below, and fixed to a scrolled window in a whole-page screenshot', async () => {
-    const fixed = '<input type="password" value="pinned" style="position:fixed;bottom:0;left:0;border:0;width:200px;height:30px;background:red">';
-    await using context = await pageApp(`<body style="margin:0;background:white"><div style="height:100px"></div>${PASSWORD}<div style="height:900px"></div>${PASSWORD}<div style="height:300px"></div>${fixed}</body>`, { width: 300, height: 200, scale: 1 });
+  it('draws password fields above and below a scrolled window in a whole-page screenshot', async () => {
+    await using context = await pageApp(`<body style="margin:0;background:white"><div style="height:100px"></div>${PASSWORD}<div style="height:900px"></div>${PASSWORD}<div style="height:300px"></div></body>`, { width: 300, height: 200, scale: 1 });
     await context.app.open();
 
     await context.screen.evaluate(() => scrollTo(0, 500));
     const image = inspectFile(await context.screen.screenshot({ fullPage: true }));
 
-    expect(image.red).toBe(0);
-    expect(image.at(100, 120)).toEqual([0, 0, 0]);
-    expect(image.at(100, 1060)).toEqual([0, 0, 0]);
+    expect(image.at(150, 120)).toEqual([255, 0, 0]);
+    expect(image.at(150, 1060)).toEqual([255, 0, 0]);
     expect(await context.screen.evaluate(() => scrollY)).toBe(500);
   });
 
@@ -245,11 +210,11 @@ describe('whole-page screenshots', () => {
 
     const whole = inspectFile(await context.screen.screenshot({ fullPage: true }));
 
-    expect([whole.width, whole.height, whole.red]).toEqual([300, 2370, 0]);
+    expect([whole.width, whole.height, whole.at(200, 1380)]).toEqual([300, 2370, [255, 0, 0]]);
 
-    const clipped = inspectFile(await context.screen.screenshot({ fullPage: true, clip: { x: 0, y: 900, width: 100, height: 40 } }));
+    const clipped = inspectFile(await context.screen.screenshot({ fullPage: true, clip: { x: 100, y: 900, width: 100, height: 40 } }));
 
-    expect([clipped.width, clipped.height, clipped.at(10, 10)]).toEqual([150, 60, [0, 0, 0]]);
+    expect([clipped.width, clipped.height, clipped.at(75, 30)]).toEqual([150, 60, [255, 0, 0]]);
   });
 
   it('refuses a whole-page screenshot taller than Electron can paint, while still capturing a clip of the page', async () => {

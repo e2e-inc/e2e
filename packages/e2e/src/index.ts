@@ -1,7 +1,6 @@
-/** Public sdk-0.1 entrypoint. */
-
 export { afterAll, afterEach, beforeAll, beforeEach, createTest, describe, test } from './collect/registry.ts';
 export { defineConfig, defineService } from './config/define.ts';
+export { server } from './config/server.ts';
 export { expect } from './expect/index.ts';
 export { credentials, secrets } from '@e2e-dev/core/lib/secrets';
 export { unique } from '@e2e-dev/core/lib/params';
@@ -12,11 +11,11 @@ export type { MarkdownReportOptions } from './report/markdown.ts';
 
 export type * from '@e2e-dev/core/lib/types';
 export type * from './types/artifacts.ts';
-export type { RecordingMode, CommandConfig, TargetApp, ExpectConfig, Target, ProjectConfig } from './types/project.ts';
+export type { RecordingMode, ExpectConfig, Target, ProjectConfig } from './types/project.ts';
 export type { LaunchFixture, TestContext as Context, TestLaunchOptions, TestWindowContext as WindowContext } from './types/context.ts';
 export type * from './types/test.ts';
 export type * from './types/expect.ts';
-export type { CopyableServiceValue, Service, ServiceMap, ServiceNeeds, ServiceStartContext, ServiceValue, ServiceValues } from './types/services.ts';
+export type { CopyableServiceValue, ServerContext, ServerOptions, ServerValue, Service, ServiceMap, ServiceNeeds, ServiceStartContext, ServiceValue, ServiceValues } from './types/services.ts';
 export type {
   ConfigLaunch,
   ContextFixtures,
@@ -59,6 +58,6 @@ export type {
   StepVerdict,
   StepVerdictStatus,
 } from '@e2e-dev/core/lib/agent/executor';
+export type { ReplayCheck } from '@e2e-dev/core/lib/cache/checks';
 export type { StepTurn, VisionDegradation } from '@e2e-dev/core/lib/run/steps';
-export type { CollectedTestInfo, PausedKey, PausedStep, RunEvent, RunEventOf, RunExitCode, RunStatus } from './run/events.ts';
-export type { EngineAppDeclaration, EngineBasicAuth } from '@e2e-dev/core/lib/engine/index';
+export type { CollectedTestInfo, NoticeLevel, NoticeSource, PausedKey, PausedStep, RunEvent, RunEventOf, RunExitCode, RunStatus } from './run/events.ts';

@@ -2,13 +2,14 @@
 '@e2e-dev/mobile': minor
 ---
 
-**Breaking:** Change `videoTouches` default on `mobile()` from `true` to `false`.
+**Breaking:** Turn off touch markers in mobile videos by default.
 
 #### Migration
 
 ```diff
   mobile({
     platform: 'ios',
+    app: { bundleId: 'com.example.app' },
 +   videoTouches: true,
   })
 ```

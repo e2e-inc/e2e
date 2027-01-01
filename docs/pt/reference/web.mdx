@@ -5,18 +5,18 @@ description: "Referência da API de @e2e-dev/web: as opções de web(), os membr
 "twitter:image": "https://e2e.com/docs/images/og/reference/web.png?v=66fee465a4"
 ---
 
-`@e2e-dev/web` é a engine de navegador. Ela controla o Chromium diretamente por
-CDP, e o Firefox e o WebKit pelo Playwright. Um alvo web a indica como engine
-com `web()`, e ela adiciona membros exclusivos do navegador a `context`, como
-`context.route()` e `context.cookies()`, os membros da própria página a toda
-tela, como `screen.evaluate()`, e `app.baseUrl`.
+`@e2e-dev/web` é a engine de navegador. Ela controla o Chromium, o Firefox e o
+WebKit diretamente pelo Chrome DevTools Protocol (CDP), sem o Playwright. Um
+alvo usa `web()` como engine e recebe membros exclusivos do navegador em
+`context`, como `context.route()` e `context.cookies()`, os membros da própria
+página em toda tela, como `screen.evaluate()`, e `app.baseUrl`.
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
 } satisfies E2EConfig;
 ```
 
@@ -38,17 +38,35 @@ test('orders in dark mode', async ({ screen, context }) => {
 
 ### Opções
 
-`web(options)` define como a engine controla o app. O próprio app (a `url`,
-o `environment`, a `identity` e o comando que o inicia) é o `app` do alvo,
-documentado na seção
-[O app em teste](/reference/config#the-app-under-test).
+`web(options)` recebe o app em teste em `app` e define como a engine o
+controla. Os campos de `app` estão documentados na seção
+[O app em teste](/reference/config#the-app-under-test). Um serviço
+[`server()`](/reference/config#server) inicia o app, e a `appIdentity` e
+o `environment` do app continuam no alvo.
 
 ```ts
-web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
+web({ app: { url: 'http://localhost:3000' }, viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 ```
+
+- `web()` precisa de `app.url`, ou de `app.service` para abrir a URL que um
+  [serviço](/reference/config#a-served-app) fornece, e aceita `app.basicAuth`,
+  `app.headers`, `app.credentialOrigins` e `app.permissions` ao lado. O
+  `app.permissions` aceita apenas `'grant'`, para nomes que o navegador
+  concede, ou `'all'` para todos. Veja
+  [`permissions`](/reference/config#permissions).
+
+| Lança | Quando |
+| --- | --- |
+| `INVALID_CONFIG` | Nenhum ou ambos entre `app.url` e `app.service`, uma chave desconhecida em `app` (incluindo uma chave de dispositivo como `bundleId`), uma opção que `web()` não aceita (incluindo `url`, `basicAuth`, `headers` e `credentialOrigins` fora de `app`), ou uma chave desconhecida dentro de `connect`. A mensagem nomeia a chave conhecida mais próxima de um provável erro de digitação (`viewprt` é `viewport`), ou lista todas as chaves. |
+| `INVALID_CONFIG` | Um provedor de navegadores, `connect`, `app.headers` ou `app.basicAuth` com um [`app.url` que é um arquivo](/reference/config#a-file-as-the-app). |
+| `INVALID_CONFIG` | `app.headers`, `app.basicAuth`, `touchscreen: true`, `userAgent`, `locale`, `timezoneId` ou `deviceScaleFactor` em um [contexto persistente](#recovering-a-cdp-transport) (`connect.reconnectEndpoint`, ou um provedor com `scope: 'attempt'`). |
+| `UNSUPPORTED_CAPABILITY` | Ao vincular uma sessão por [`connect`](#connect) ou por um [`BrowserProvider`](#hosted-browsers), o navegador conectado não oferece suporte a um nome explícito em `app.permissions`. |
+
+<Fold>
 
 | Opção | Tipo | Padrão |
 | --- | --- | --- |
+| [`app`](/reference/config#the-app-under-test) | `WebAppOptions` | obrigatório |
 | [`browser`](#browser) | `BrowserName \| BrowserProvider` | `'chromium'` |
 | [`chromiumSandbox`](#chromiumsandbox) | `boolean` | `true`, `false` no Linux |
 | [`dedicatedProcess`](#dedicatedprocess) | `boolean` | `false` |
@@ -56,9 +74,8 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 | [`deviceScaleFactor`](#devicescalefactor) | `number` | `1` |
 | [`screencast`](#screencast) | `WebScreencastOptions` | o tamanho do viewport |
 | [`connect`](#connect) | `WebConnectOptions` | inicia localmente |
-| [`headers`](#headers) | `Record<string, string>` | - |
-| [`credentialOrigins`](#credentialorigins) | `string[]` | - |
 | [`testIdAttribute`](#testidattribute) | `string` | `'data-testid'` |
+| [`touchscreen`](#touchscreen) | `boolean` | `false` |
 | [`userAgent`](#useragent) | `string` | padrão do navegador |
 | [`locale`](#locale) | `string` | padrão do navegador |
 | [`timezoneId`](#timezoneid) | `string` | o da máquina |
@@ -66,17 +83,6 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 | [`reducedMotion`](#media-emulation) | `'reduce' \| 'no-preference'` | padrão do navegador |
 | [`initScripts`](#init-scripts) | `WebInitScript[]` | - |
 | [`webMcp`](#webmcp) | `boolean` | `false` |
-
-- Um alvo `web()` precisa de `app.url` e recusa as chaves de dispositivo
-  (`bundleId`, `appPath`, `launchArguments`). O `app.permissions` dele aceita
-  apenas `'grant'`, para nomes que o navegador do alvo concede, ou `'all'` para
-  todos; veja [`permissions`](/reference/config#permissions).
-
-| Lança | Quando |
-| --- | --- |
-| `INVALID_CONFIG` | Uma opção que `web()` não aceita (incluindo `url`, `basicAuth` ou qualquer outra chave do app), ou uma chave desconhecida dentro de `connect`. A mensagem nomeia a chave conhecida mais próxima de um provável erro de digitação (`viewprt` é `viewport`), ou lista todas as chaves. |
-| `INVALID_CONFIG` | Um provedor de navegadores, `connect`, `headers` ou `app.basicAuth` em um alvo cujo [`app.url` é um arquivo](/reference/config#a-file-as-the-app). |
-| `INVALID_CONFIG` | `headers`, `app.basicAuth`, `userAgent`, `locale`, `timezoneId` ou `deviceScaleFactor` em um [contexto persistente](#recovering-a-cdp-transport) (`connect.reconnectEndpoint`, ou um provedor com `scope: 'attempt'`). |
 
 #### Opções por contexto
 
@@ -92,7 +98,7 @@ import { launch, prepare } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
 const app = { url: 'https://example.com' };
-await using browser = prepare(web({ locale: 'en-US' }), { app });
+await using browser = prepare(web({ locale: 'en-US', app }));
 await using alice = await launch(browser, { name: 'alice' });
 await using bob = await launch(browser, {
   name: 'bob',
@@ -110,31 +116,29 @@ em conflito com `locale`.
 O navegador a iniciar, ou um provedor que reserva navegadores hospedados.
 
 ```ts
-web({ browser: 'firefox' }); // default: 'chromium'
+web({ browser: 'chromium' }); // the default
 ```
 
-- `'chromium'`, `'firefox'` ou `'webkit'`.
-- Um `BrowserProvider` reserva navegadores hospedados em vez disso: um por
-  slot de worker durante a execução, ou um por tentativa. A engine controla
-  cada um como chromium por
-  CDP, seja ele o Chromium ou outro servidor CDP, como o
+- `'chromium'`, `'firefox'` e `'webkit'` selecionam um navegador local. Veja
+  [Instalar navegadores](#installing-browsers) para os hosts e modos
+  compatíveis.
+- Um `BrowserProvider` reserva navegadores CDP hospedados, um por slot de worker
+  ou um por tentativa. Os provedores também podem usar servidores CDP como o
   [Lightpanda](/integrations/lightpanda) ou o [Moli](/integrations/moli).
 - Um provedor com `scope: 'attempt'` usa um contexto persistente, com os
   limites descritos em [Recuperar um transporte CDP](#recovering-a-cdp-transport).
 - [Navegadores hospedados](#hosted-browsers) traz o contrato de
   `BrowserProvider` e um provedor de exemplo.
-- Dois navegadores em um mesmo app são dois alvos, como em
-  [Um tamanho por alvo](/web#one-size-per-target). Na CI, instale cada
-  navegador extra pelo nome com o [comando de instalação](#installing-browsers).
 
-```ts title="Target fragment"
-{ name: 'webkit', engine: web({ browser: 'webkit' }), app },
+```ts
+type BrowserName = 'chromium' | 'firefox' | 'webkit';
 ```
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_CONFIG` | `browser: provider` junto com `connect`. |
-| `INVALID_CONFIG` | Um nome diferente de `'chromium'`, `'firefox'` ou `'webkit'`, ou um valor que não é nem um nome nem um provedor. |
+| `INVALID_CONFIG` | `connect` junto com um provedor de navegadores, `browser: 'firefox'` ou `browser: 'webkit'`. |
+| `INVALID_CONFIG` | Um valor fora de `BrowserName` e `BrowserProvider`. |
+| `UNSUPPORTED_CAPABILITY` | Um alvo local com Firefox ou WebKit em um host sem um [build](#installing-browsers), ou uma execução headed de qualquer um dos dois. |
 
 #### `chromiumSandbox`
 
@@ -145,14 +149,16 @@ ativado.
 web({ chromiumSandbox: true }); // default: true on macOS and Windows, false on Linux
 ```
 
-- O sandbox ajuda a conter um exploit do renderizador em uma página que o
-  agente alcança; veja [Segurança](/security).
+- O sandbox ajuda a conter um exploit do renderer em uma página que o agente
+  alcança; veja [Segurança](/security).
 - No Linux, o sandbox precisa de user namespaces sem privilégios, que o root,
   a maioria dos contêineres e o Ubuntu 23.10+ bloqueiam. Defina `true` em um
-  host que os permita.
-- Um navegador acessado por `connect` ou por um provedor é iniciado pelo
-  próprio host, e o Firefox e o WebKit não têm essa opção, então nenhum deles
-  a lê.
+  host que os permita. Com `true`, [`e2e doctor`](/reference/cli#e2e-doctor)
+  falha na verificação `browser` em um host Linux onde o sandbox não consegue
+  iniciar.
+- O Firefox e o WebKit ignoram essa opção.
+- Um navegador acessado por `connect` ou por um provedor é iniciado pelo próprio
+  host, então não lê essa opção.
 
 | Lança | Quando |
 | --- | --- |
@@ -184,9 +190,17 @@ O viewport inicial da página de cada tentativa.
 web({ viewport: { width: 390, height: 844 } }); // default: { width: 1280, height: 720 }
 ```
 
-`null` não emula nenhum tamanho, então a página preenche a janela do navegador. [`context.setViewport`](#setviewport) mesmo
-assim define um tamanho. [Viewports](/web#viewports) mostra uma suíte em
-vários tamanhos.
+`null` não emula nenhum tamanho, então a página preenche a janela do navegador.
+[`context.setViewport`](#setviewport) mesmo assim define um tamanho.
+[Viewports](/web#viewports) mostra uma suíte em vários tamanhos.
+
+Em uma tela de alta densidade, definir depois o tamanho de uma janela do
+Chromium com `viewport: null`, por `context.setViewport` ou por uma
+substituição de `launch()` em um navegador compartilhado, pode fazer com que
+ações dentro de iframes aninhados de outro site falhem com `ACTION_FAILED`, e
+`longPress()` ou `hover()` podem agir no elemento errado. Em vez disso, defina
+`viewport` no alvo, ou inicie o contexto com `dedicatedProcess: true` e um
+tamanho.
 
 | Lança | Quando |
 | --- | --- |
@@ -209,6 +223,10 @@ web({ deviceScaleFactor: 2 }); // default: 1
   [`toHaveScreenshot`](/reference/expect#tohavescreenshot) compara; passe
   `scale: 'device'` para `toHaveScreenshot` para comparar os pixels nativos do
   dispositivo.
+- Uma janela headed do Chromium que o e2e inicia para um viewport definido abre
+  com esse fator, então, com o padrão 1, ela fica menos nítida em uma tela de
+  alta densidade, como a Retina. Definir 2 deixa a janela nítida e dobra cada lado
+  das capturas de tela salvas.
 
 | Lança | Quando |
 | --- | --- |
@@ -225,21 +243,22 @@ web({ screencast: { size: { width: 800, height: 450 }, quality: 60 } });
 - `size` aceita pixels inteiros, cada lado com pelo menos 1. O padrão é o
   tamanho do viewport, ou o da janela com `viewport: null`. Um tamanho menor
   gera um arquivo menor.
-- `quality` é a qualidade JPEG de cada frame, um inteiro de 0 a 100. Sem
-  valor definido, vale 90 no Chromium e o padrão do Playwright no Firefox e no
-  WebKit.
+- `quality` é a qualidade JPEG de cada frame, um inteiro de 0 a 100. O
+  padrão é 90.
 - Um provedor que [grava](#recording-on-the-provider) grava no lugar do
   screencast e ignora essas opções.
 - Quais tentativas gravam é definido pelo modo [`video`](/reference/config#video)
   da configuração.
-- No Chromium, codificar `.webm` exige um ffmpeg com VP9 (`libvpx-vp9`): o
-  binário que `E2E_FFMPEG_PATH` indica, senão o build fixado que o e2e guardou
-  em cache, senão o `ffmpeg` no `PATH`, senão o build do ffmpeg instalado pelo
-  Playwright, senão um build fixado baixado do GitHub Releases na primeira
-  gravação (verificado por SHA-256). Um download que falha faz a gravação
-  falhar com `BROWSER_INSTALL_FAILED`; em máquinas offline sem o ffmpeg do
-  Playwright ou em plataformas sem um build fixado, defina `E2E_FFMPEG_PATH`
-  ou coloque um `ffmpeg` com suporte a VP9 no `PATH`.
+- Codificar `.webm` exige um `ffmpeg` com VP9 (`libvpx-vp9`). O e2e procura em
+  `E2E_FFMPEG_PATH`, depois no build fixado que guardou em cache, depois no
+  `ffmpeg` do `PATH`; se não encontra nenhum, a primeira gravação baixa do
+  GitHub Releases um build fixado e verificado por SHA-256. Um download que
+  falha, ou que leva mais de 5 minutos, faz a gravação falhar com
+  `BROWSER_INSTALL_FAILED`, e a próxima gravação tenta de novo. Com o
+  [`launchTimeout`](/reference/config#launchtimeout) padrão de 60 segundos, o
+  início da gravação desiste de esperar antes disso. Em máquinas offline ou em
+  plataformas sem um build fixado, defina `E2E_FFMPEG_PATH` ou coloque um
+  `ffmpeg` com suporte a VP9 no `PATH`.
 
 ```ts
 export interface WebScreencastOptions {
@@ -254,21 +273,35 @@ export interface WebScreencastOptions {
 
 #### `connect`
 
-Conecta-se por CDP a um Chromium remoto em vez de iniciar um localmente, ou
-a outro navegador que fala CDP, como um
-[Lightpanda](/integrations/lightpanda) ou um [Moli](/integrations/moli) já
-rodando.
+Conecta-se a um endpoint CDP remoto. O host pode rodar o Chromium, um build CDP
+do Firefox ou do WebKit, ou outro navegador compatível, como o
+[Lightpanda](/integrations/lightpanda) ou o [Moli](/integrations/moli).
 
 ```ts
 web({ connect: { cdpEndpoint: async () => 'ws://127.0.0.1:9222' } });
 ```
+
+Para usar localizadores dentro de [shadow roots fechados](#shadow-dom), rode
+um build compatível do WebKit no endpoint remoto. Instalar o WebKit localmente
+não atualiza esse endpoint.
 
 `reconnectEndpoint` ativa um contexto persistente; veja
 [Recuperar um transporte CDP](#recovering-a-cdp-transport).
 
 Qualquer uma das duas funções pode retornar `{ endpoint, headers }` como um
 `CdpTarget` para autenticar o handshake do CDP. Esses cabeçalhos são separados
-de `web({ headers })`, que envia cabeçalhos ao app.
+de `web({ app: { headers } })`, que envia cabeçalhos ao app.
+
+Credenciais na URL do endpoint, como `http://user:password@host:9222`, vão para
+a descoberta e o handshake como basic auth, a menos que `headers` defina
+`Authorization`.
+
+O e2e não consegue definir a escala da janela de um Chromium ao qual se
+conecta, então uma divergência com `deviceScaleFactor`, cujo padrão é 1, pode
+fazer com que ações dentro de iframes aninhados de outro site falhem com
+`ACTION_FAILED` e que `longPress()` ou `hover()` ajam no elemento errado.
+Inicie esse Chromium com `--force-device-scale-factor` definido com o mesmo
+valor de `deviceScaleFactor`.
 
 ```ts
 interface WebConnectOptions {
@@ -279,7 +312,8 @@ interface WebConnectOptions {
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_CONFIG` | Um `connect` sem `cdpEndpoint`, ou com esse valor passado como string, ao carregar a configuração. Também `connect` ao lado de um provedor em `browser`, ou ao lado de `browser: 'firefox'` ou `'webkit'`. |
+| `INVALID_CONFIG` | Um `connect` sem `cdpEndpoint`, ou com esse valor passado como string, ao carregar a configuração. |
+| `INVALID_CONFIG` | `connect` junto com um provedor de navegadores, `browser: 'firefox'` ou `browser: 'webkit'`. |
 
 <a id="recovering-a-cdp-transport" />
 
@@ -347,10 +381,11 @@ Para reutilizar um login entre arquivos, mantenha contextos isolados (sem
 em um teste de preparação](/authentication#reuse-authenticated-sessions).
 
 <Note>
-Um contexto persistente não aceita `headers`, `basicAuth`, `userAgent`,
-`locale`, `timezoneId`, `deviceScaleFactor` (veja [Opções](#options)),
-`context.storage` nem a captura e a restauração do estado da sessão.
-`context.storage.clear()` falha com `UNSUPPORTED_CAPABILITY`. Com
+Um contexto persistente não aceita `headers`, `basicAuth`,
+`touchscreen: true`, `userAgent`, `locale`, `timezoneId`, `deviceScaleFactor`
+(veja [Opções](#options)), `context.storage` nem a captura e a restauração do
+estado da sessão. `context.storage.clear()` falha com
+`UNSUPPORTED_CAPABILITY`. Com
 `reconnectEndpoint`, [`launch({ name })`](/reference/context#launch) também
 falha; um provedor com `scope: 'attempt'` reserva um navegador novo para cada
 contexto em vez disso. `app.open({ restart: true })` continua disponível.
@@ -358,84 +393,102 @@ contexto em vez disso. `app.open({ restart: true })` continua disponível.
 
 #### `headers`
 
-Cabeçalhos adicionados a toda requisição que começa na origem do app: o
-esquema, o host e a porta de `app.url`. Uma requisição que começa em outra
-porta, em um subdomínio ou em qualquer outro host não recebe nenhum. Um
-redirecionamento mantém os cabeçalhos com que a requisição começou, para
-qualquer origem.
+Cabeçalhos declarados em `app.headers` e adicionados a toda requisição para a
+origem do app: o esquema, o host e a porta de `app.url`. Uma requisição para
+outra porta, um subdomínio ou qualquer outro host não recebe nenhum, e um
+handshake de WebSocket também não, mesmo para a origem do app. Cada
+redirecionamento é verificado de novo: um que sai da origem do app descarta os
+cabeçalhos, e um que chega a ela os recebe. Para enviá-los a um destino de
+redirecionamento em outra origem, liste essa origem em
+[`app.credentialOrigins`](#credentialorigins). Quando um redirecionamento
+transforma um POST em um GET, o navegador pode remover cabeçalhos de corpo,
+como `Content-Type`, mesmo que você os defina em `app.headers`.
 
 ```ts
-web({ headers: { 'x-preview-token': process.env.PREVIEW_TOKEN ?? '' } });
+web({
+  app: {
+    url: 'https://preview.example.com',
+    headers: { 'x-preview-token': process.env.PREVIEW_TOKEN ?? '' },
+  },
+});
 ```
 
 - Uma requisição [continuada](#route) com destino a uma origem permitida
   continua levando esses cabeçalhos.
 - Os nomes não diferenciam maiúsculas de minúsculas. Um cabeçalho configurado
   substitui o cabeçalho da própria requisição que tem o mesmo nome.
-- `headers` e [`app.basicAuth`](#basicauth) são a forma de um teste acessar um
+- O Firefox não envia um `Sec-GPC` configurado, e o WebKit não envia nem
+  `Sec-GPC` nem `DNT`.
+- `app.headers` e [`app.basicAuth`](#basicauth) são a forma de um teste acessar um
   [preview protegido](/web#protected-previews).
 - Veja [credenciais de requisição](/reference/security#request-credentials).
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_CONFIG` | Uma entrada `user-agent` ao lado de [`userAgent`](#useragent), ou uma entrada `accept-language` ao lado de [`locale`](#locale). |
+| `INVALID_CONFIG` | `headers` passado para `web()` fora de `app`, uma entrada `user-agent` ao lado de [`userAgent`](#useragent), uma entrada `accept-language` ao lado de [`locale`](#locale), ou um cabeçalho que o próprio navegador define, como `Cookie`, `Referer`, `Origin`, `Host`, `Proxy-*` ou `Sec-*`. `Sec-GPC` e `Accept-Encoding` são permitidos. Defina cookies com [`setCookies`](#setcookies). |
 
 <Note>
-`headers` desativa o cache HTTP do navegador e bloqueia service workers.
+`app.headers` desativa o cache HTTP do navegador e bloqueia service workers.
 </Note>
 
 #### `basicAuth`
 
-Autenticação HTTP básica, declarada como o
-[`app.basicAuth`](/reference/config#basicauth) do alvo. O navegador responde a
-um desafio `401` da origem do app com essas credenciais. Um desafio de
-qualquer outra origem fica sem resposta, a menos que
-[`credentialOrigins`](#credentialorigins) liste essa origem.
+Autenticação HTTP básica, declarada como
+[`app.basicAuth`](/reference/config#basicauth). O navegador responde a um
+desafio `401` da origem do app com essas credenciais. Um desafio de qualquer
+outra origem fica sem resposta, a menos que
+[`app.credentialOrigins`](#credentialorigins) liste essa origem.
 
 ```ts
-import { secrets } from 'e2e';
-
-{
-  engine: web(),
-  app: {
-    url: 'https://staging.example.com',
-    basicAuth: { username: 'staging', password: secrets.get('staging-password') },
-  },
-}
+export default defineConfig({
+  targets: [{
+    engine: web({
+      app: {
+        url: 'https://staging.example.com',
+        basicAuth: { username: 'staging', password: process.env.STAGING_PASSWORD },
+      },
+    }),
+  }],
+});
 ```
 
-A senha e a credencial base64 do cabeçalho `Authorization` em que ela se
-transforma são ocultadas como qualquer segredo configurado. Tipe as
-credenciais com `EngineBasicAuth` de `e2e/engine`, `{ username: string; password: string
-| Secret }`; o `@e2e-dev/web` não exporta mais `WebBasicAuth`.
+`password` é `string | undefined` e precisa ser uma string simples de pelo
+menos 6 caracteres quando o alvo roda. Uma senha `undefined` ou vazia carrega
+sem erro, para que alvos não selecionados não quebrem uma execução, e falha
+com `INVALID_CONFIG` quando esse alvo inicia. `web()` oculta a senha, e o token
+base64 de `Authorization` que ela gera, da saída, dos relatórios, dos traces e
+da entrada do modelo. Uma string não vazia com menos de 6 caracteres ou uma
+referência de `secrets.get()` falha com `INVALID_CONFIG` ao carregar a
+configuração.
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_CONFIG` | `basicAuth` passado para `web()`. |
+| `INVALID_CONFIG` | `basicAuth` passado para `web()` fora de `app`, um `username` vazio ou com `:`, um `password` não vazio com menos de 6 caracteres, uma referência de `secrets.get()`, um `password` não definido ou vazio quando o alvo inicia, ou um contexto persistente. |
 
 <Note>
-O WebKit não consegue restringir uma credencial a uma origem na porta padrão
-do esquema (`https://staging.example.com`) nem com um host IPv6. Quando a
-origem do app ou uma em `credentialOrigins` é uma origem assim, o WebKit
-responde a um `401` de qualquer origem, como o Playwright faz por padrão.
+`basicAuth` desativa o cache HTTP do navegador.
 </Note>
 
 <Warning>
-A proteção do segredo vale só para texto. Uma página que renderiza a senha na
-tela não é mascarada nas capturas de tela nem nos pixels do modelo
+A proteção do segredo vale só para texto. As capturas de tela e os pixels do
+modelo mostram a senha quando uma página a renderiza
 ([Regras de segurança](/reference/security#secrets-in-app-basicauth)).
 </Warning>
 
 #### `credentialOrigins`
 
-Outras origens que recebem [`headers`](#headers) e
-[`basicAuth`](#basicauth), além da origem do próprio app, como uma API em
-outro host atrás da mesma proteção.
+Outras origens, declaradas em `app.credentialOrigins`, que recebem
+[`app.headers`](#headers) e [`app.basicAuth`](#basicauth) além da origem do
+próprio app, como uma API ou um destino de redirecionamento em outro host atrás
+da mesma proteção.
 
 ```ts
 web({
-  headers: { 'x-preview-token': process.env.PREVIEW_TOKEN ?? '' },
-  credentialOrigins: ['https://api.staging.example.com'],
+  app: {
+    url: 'https://staging.example.com',
+    headers: { 'x-preview-token': process.env.PREVIEW_TOKEN ?? '' },
+    credentialOrigins: ['https://api.staging.example.com'],
+  },
 });
 ```
 
@@ -444,7 +497,7 @@ nenhuma requisição.
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_CONFIG` | Sem `headers` nem `basicAuth`, uma entrada que não é uma origem `http:` ou `https:` sem caminho, query string ou fragmento, um `*` no host, ou a porta `0`. |
+| `INVALID_CONFIG` | `credentialOrigins` passado para `web()` fora de `app`, sem `app.headers` nem `app.basicAuth`, uma entrada que não é uma origem `http:` ou `https:` sem caminho, query string ou fragmento, um `*` no host, ou a porta `0`. |
 
 #### `testIdAttribute`
 
@@ -455,11 +508,73 @@ O atributo que carrega o test id de um elemento: o que a consulta `testId`
 web({ testIdAttribute: 'data-test' }); // default: 'data-testid'
 ```
 
+#### `touchscreen`
+
+Emula uma tela sensível ao toque no Chromium, no contexto de cada tentativa,
+para que as páginas vejam um dispositivo de toque, com
+`navigator.maxTouchPoints > 0`, `'ontouchstart' in window` e as media queries
+`(pointer: coarse)` e `(hover: none)` correspondendo. Isso só ativa o toque; não
+emula o viewport, o user agent nem o fator de escala de um celular.
+
+```ts
+web({ touchscreen: true }); // default: false
+```
+
+- `tap()`, `doubleTap()`, `check()`, `uncheck()`, `longPress()`, `dragTo()`,
+  `swipe()`, `screen.tapAt()`, `screen.doubleTapAt()`, `screen.swipe()`,
+  toques em botões de escolha de arquivos em `setInputFiles()` e os toques,
+  toques longos, arrastos e rolagens do agente ou do MCP enviam entrada de
+  toque.
+- `click()`, `dblclick()`, `hover()`, `secondaryTap()` e `screen.mouse`
+  continuam sendo entrada de mouse, então um mesmo teste pode misturar as duas.
+- Um menu mostrado só sob `@media (hover: hover)` continua oculto, mesmo que
+  `hover()` ainda mova o mouse.
+- Os eventos de toque incluem as teclas modificadoras mantidas pressionadas com
+  `screen.keyboard.down()`. Passar `modifiers` em um toque substitui
+  temporariamente os outros modificadores pressionados durante esse toque e
+  os restaura depois, como `click({ modifiers })`.
+- As ações de toque em um elemento, incluindo `tap()`, `doubleTap()`,
+  `longPress()`, `check()`, `uncheck()`, `dragTo()` e `swipe()`, esperam que o
+  elemento e qualquer frame que o contenha parem de se mover na tela, e falham
+  se outro elemento cobre o alvo ou o frame dele. `tap({ position })` ainda
+  espera o elemento aparecer e o rola até ficar visível, mas
+  `tap({ position })`, `screen.tapAt()` e `screen.doubleTapAt()` não esperam o
+  movimento parar nem verificam elementos por cima.
+- Os toques e `click({ position })` esperam uma navegação que eles iniciam.
+- Em um `swipe()` por toque ou em `screen.swipe({ direction })`, cada arrasto
+  cobre no máximo `0.65` do elemento (ou do contêiner de rolagem sob o centro
+  da tela, ou do viewport se não houver nenhum ali), então valores maiores de
+  `distance` se dividem em arrastos iguais. Um elemento mais alto que o
+  viewport leva mais arrastos, já que cada arrasto termina na borda do
+  viewport. Cada arrasto leva `duration`, o conteúdo pode seguir por inércia
+  além de `distance`, e uma `duration` menor rola mais longe. Se o tempo
+  limite restante não comporta todos os arrastos, o gesto de deslizar falha
+  antes de tocar a tela. Se um arrasto remove, move ou cobre o elemento
+  deslizado, ou a página não deixa um ponto livre para começar o próximo
+  arrasto, o gesto de deslizar termina ali, sem os arrastos restantes.
+- Um `dragTo()` por toque envia eventos de toque e não aciona o arrastar e
+  soltar do HTML em elementos `draggable="true"`.
+- Um `longPress()` por toque põe um dedo na tela, espera `duration` e o levanta.
+  O Chromium headless não aciona o próprio gesto de toque longo nesse caso,
+  então o gesto termina como um toque: a página recebe `click` e nenhum
+  `contextmenu`, e um toque longo em um link abre o link.
+
+| Lança | Quando |
+| --- | --- |
+| `INVALID_CONFIG` | `touchscreen` não é um booleano, ou `touchscreen: true` está definido em um contexto persistente, como `connect.reconnectEndpoint` ou um provedor com `scope: 'attempt'`. |
+| `UNSUPPORTED_CAPABILITY` | `touchscreen: true` no Firefox ou no WebKit. |
+| `ACTION_FAILED` | Um gesto de deslizar por toque é curto demais para rolar, não tem espaço visível ou, em um gesto de deslizar sobre um elemento, começa sob outro elemento. Um gesto de deslizar entre dois pontos verifica só a distância. |
+| `ACTION_FAILED` | Um `dragTo()` por toque cujo alvo está coberto ou não cabe na tela junto com a origem, já que `dragTo()` não rola depois que o dedo está na tela. |
+| `ACTION_FAILED` | Um toque, toque longo, arrasto ou gesto de deslizar interrompido pelo `timeout` da ação. O toque ativo é cancelado antes de a ação falhar. |
+
 #### `userAgent`
 
 O `User-Agent` que o contexto de cada tentativa envia e que
 `navigator.userAgent` informa, para um app que entra em um modo de teste ao
-encontrar um marcador na string de user agent.
+encontrar um marcador na string de user agent. Uma string de user agent de
+celular não transforma a página em um dispositivo mobile: onde a página tem
+client hints (um contexto seguro), `navigator.userAgentData.mobile` continua
+`false` e `Sec-CH-UA-Mobile` continua `?0`, como no Playwright sem `isMobile`.
 
 ```ts
 web({ userAgent: 'Mozilla/5.0 e2e' }); // default: the browser's own
@@ -483,6 +598,15 @@ O fuso horário IANA do contexto de cada tentativa: o fuso em relação ao qual
 ```ts
 web({ timezoneId: 'Europe/Berlin' }); // default: the machine's
 ```
+
+Os nomes correspondem com qualquer combinação de maiúsculas e minúsculas, e um
+alias como `US/Pacific` roda como o fuso canônico correspondente.
+
+`web({ browser: 'webkit', timezoneId })` falha com `UNSUPPORTED_CAPABILITY` até
+que o WebKit do `e2e-browser` ofereça suporte à emulação completa de fuso
+horário.
+
+<ExampleBanner slug="calendar" />
 
 #### Emulação de mídia
 
@@ -537,6 +661,9 @@ await screen.navigate('/raffle');
   raiz do projeto, ou uma função.
 - Uma função não pode capturar variáveis do teste. Passe um `arg` JSON em vez
   disso.
+- Cada script roda dentro da própria função, como no Playwright. Uma `const`
+  de nível superior fica local ao script, e `return` encerra o script. Defina
+  uma propriedade de `window` para compartilhar um valor com a página.
 - Um script adicionado depois que a página abriu roda a partir da próxima
   navegação ou recarga.
 - `context.addInitScript` aceita as mesmas três formas, ou uma função com o
@@ -546,9 +673,11 @@ await screen.navigate('/raffle');
 export type WebInitScript = string | { readonly path: string } | (() => unknown);
 ```
 
+</Fold>
+
 ### App
 
-O `app` de um alvo web são as abas do navegador em `app.url`. `app.open()` abre
+A fixture `app` de um alvo web são as abas do navegador em `app.url`. `app.open()` abre
 a primeira aba ali. Se essa aba estiver aberta, a chamada a ativa sem navegar.
 Use `screen.navigate('/')` para ir à página inicial.
 `app.open({ restart: true })` substitui todas as abas por uma em `app.url`, no
@@ -557,6 +686,9 @@ contexto: cookies, armazenamento, rotas, handlers de diálogo e scripts de
 inicialização. `screen.navigate()` ou `app.open()` então reabre a mesma
 `screen`. Veja [`app`](/reference/app).
 
+Depois que um Chromium local cai, `app.open()` ou `screen.navigate()` inicia um
+navegador novo, com os cookies e o armazenamento do navegador vazios.
+
 ```ts
 await app.open();
 await app.close();
@@ -564,15 +696,19 @@ expect(await screen.isClosed()).toBe(true);
 await screen.navigate('/orders'); // the same screen, open again
 ```
 
+<Fold>
+
 #### `baseUrl`
 
-`app.baseUrl` retorna o `app.url` obrigatório do alvo, com a porta da execução
-e sem barra no final. Para acessá-lo em `WebApp`, importe `test` de
+`app.baseUrl` retorna a URL resolvida do app (de `app.url` ou de `app.service`)
+sem barra no final. Para acessá-lo em `WebApp`, importe `test` de
 `@e2e-dev/web` ou use `createTest(config)`.
 
 ```ts
 const response = await request.get(`${app.baseUrl}/api/users`);
 ```
+
+</Fold>
 
 ### Membros da tela
 
@@ -584,6 +720,8 @@ nenhum dos dois. `expect(screen)` aceita os
 [matchers de navegador](/reference/expect#browser-matchers) `toHaveURL` e
 `toHaveTitle` nessa aba, e `expect(locator)` aceita
 [`toHaveClass`](/reference/expect#tohaveclass).
+
+<Fold>
 
 | Membro | Retorna |
 | --- | --- |
@@ -619,14 +757,15 @@ const conditions = screen.locator(
 - `locator` não atravessa um shadow root fechado, no qual as consultas de
   `screen` entram. Veja [Shadow DOM](#shadow-dom).
 
-No Chromium, uma leitura de localizador não restringida que reúne mais de 50.000
-elementos candidatos (ou uma leitura com escopo `:scope`/XPath relativo sem
-filtro em um documento com mais de 50.000 elementos) falha na hora com um
-`ENGINE_FAILURE` que não permite nova tentativa, em vez de retornar
-correspondências parciais. Cadeias de seletores do frame principal que usam
-`.first()`, `.last()`, `.nth()` ou `.filter({ hasText / hasNotText })` são
-restringidas dentro da página antes de o limite valer. Em páginas grandes,
-restrinja as outras consultas a no máximo 50.000 candidatos correspondentes.
+Uma leitura de localizador não restringida que reúne mais de 50.000 elementos
+candidatos (ou uma leitura com escopo `:scope`/XPath relativo sem filtro em um
+documento com mais de 50.000 elementos) falha sem nova tentativa como
+`ENGINE_FAILURE`, em vez de retornar correspondências parciais. Cadeias de
+seletores do frame principal que usam `.first()`, `.last()`, `.nth()` ou
+`.filter({ hasText / hasNotText })` são restringidas dentro da página antes de o
+limite valer, também quando o seletor roda `within` um `locator()` só de
+seletores. Em páginas grandes, restrinja as outras consultas a no máximo 50.000
+elementos candidatos.
 
 Passe `within` para rodar o seletor dentro de outro localizador, como faz o
 `within.locator(selector)` do Playwright:
@@ -687,7 +826,7 @@ await expect(editor.frameLocator('#preview').getByRole('heading', 'Uploaded')).t
 ```
 
 O MCP registra seletores de frame com o prefixo `css:light=`. Ele mantém a
-consulta no light DOM, então um frame com o mesmo nome dentro de uma shadow root
+consulta no light DOM, então um frame com o mesmo nome dentro de um shadow root
 não corresponde também.
 
 Um frame de outro site, como um campo de cartão hospedado, precisa de
@@ -702,6 +841,12 @@ Um frame de outro site, como um campo de cartão hospedado, precisa de
 - Um `agent.act` cuja única mudança fica nesse frame nunca grava um
   [replay](/cache#when-a-recording-is-written).
 
+Dentro de iframes cujas transformações CSS não os giram nem os espelham,
+`boundingBox()`, `tap({ position })`, `click({ position })` e
+`locator.screenshot()` correspondem a onde os elementos aparecem na tela. Para
+outras transformações, `boundingBox()` retorna `null`, e as ações com posição e
+`locator.screenshot()` falham com `LOCATOR_NOT_FOUND`.
+
 ```ts
 export interface FrameScreen extends ScreenQueries {
   locator(selector: string): Locator;
@@ -715,8 +860,11 @@ Os erros são os mesmos na página e dentro de um frame:
 | --- | --- |
 | `INVALID_LOCATOR` | Um seletor vazio, aqui ou no `locator` do frame. |
 | `INVALID_LOCATOR` | O `locator` do frame recebe um segundo argumento. |
+| `INVALID_LOCATOR` | O seletor corresponde a um elemento e ele não é um `<iframe>` nem um `<frame>` de um frameset, como um `<div>` de placeholder que ficou com o id do iframe. Falha de imediato, até para `toHaveCount(0)`. |
 | `LOCATOR_NOT_FOUND` | Nenhum frame corresponde. |
-| `LOCATOR_AMBIGUOUS` | Vários frames correspondem. |
+| `LOCATOR_AMBIGUOUS` | Vários elementos correspondem, mesmo que só um seja um iframe. |
+
+<ExampleBanner slug="iframes" />
 
 <a id="goto" />
 
@@ -733,7 +881,7 @@ Passe `waitUntil` para escolher o evento que conclui a navegação.
 | --- | --- |
 | `'domcontentloaded'` (padrão) | O documento dispara `DOMContentLoaded`. |
 | `'load'` | A página dispara `load`. Use este valor para manter a espera padrão do `browser.goto()`, que foi removido. |
-| `'networkidle'` | A página fica sem conexões de rede por pelo menos 500 ms. Requisições em segundo plano podem manter essa espera aberta até o tempo limite. |
+| `'networkidle'` | A página fica sem conexões de rede por pelo menos 500 ms. Requisições em segundo plano podem manter essa espera aberta até o tempo limite, exceto quando só o hash da URL muda em uma página cuja rede já tinha ficado ociosa. |
 
 ```ts
 await screen.navigate('/dashboard', { waitUntil: 'load', timeout: 10_000 });
@@ -744,7 +892,8 @@ await screen.navigate('/dashboard', { waitUntil: 'load', timeout: 10_000 });
 | `POLICY_DENIED` | Uma URL cujo esquema não é `http:` nem `https:`. `about:blank` é aceito. Em um alvo cujo [`app.url` é um arquivo](/reference/config#a-file-as-the-app), uma URL `file:` fora do diretório desse arquivo, ou que indique um diretório. |
 | `APP_URL_REQUIRED` | Uma URL relativa, em um alvo que não declara `app.url`. |
 | `INVALID_ARGUMENT` | Um evento desconhecido em `waitUntil` ou uma opção diferente de `timeout` e `waitUntil`. |
-| `ACTION_FAILED` | A navegação falhou. |
+| `APP_UNREACHABLE` | O navegador não conseguiu se conectar ao servidor. |
+| `ACTION_FAILED` | A resposta é `204 No Content` ou inicia um download, ou a navegação falha por outro motivo. |
 
 <a id="url-title" />
 
@@ -759,7 +908,8 @@ const url = await screen.url();
 #### `waitForURL`
 
 Espera até que a URL da aba corresponda, dentro do tempo limite do teste ou do
-próprio `timeout`.
+próprio `timeout`. Resolve assim que a URL corresponde, sem esperar o `load`
+(ao contrário do padrão de `page.waitForURL` do Playwright).
 
 ```ts
 await screen.waitForURL('**/checkout');
@@ -812,7 +962,7 @@ const title = await screen.evaluate<string>('document.title');
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | `arg` ou o valor de retorno não é um `JsonValue`. Uma instância de classe, como um `DOMRect` ou um elemento, não é: retorne `rect.toJSON()` ou os campos de que você precisa. |
+| `INVALID_ARGUMENT` | `arg` ou o valor de retorno não é JSON: uma string, um número, um booleano, `null`, ou um array ou objeto simples desses valores. Um objeto simples de um iframe ou de `Object.create(null)` funciona. Para uma instância de classe ou um objeto com um protótipo personalizado, copie os campos de que você precisa para um objeto simples, ou use `rect.toJSON()` para um `DOMRect`. Também quando o valor de retorno contém mais de 268.435.456 valores, contando um objeto que o resultado alcança mais de uma vez em cada lugar em que ele aparece. |
 | `EVALUATE_FAILED` | O código avaliado lançou um erro, ou a página substituiu um objeto nativo do JavaScript, como `Map`, de que a engine precisa. O erro traz a mensagem. |
 | `ACTION_FAILED` | A avaliação atingiu o tempo limite. |
 | `ENGINE_FAILURE` | A página fechou ou o contexto foi perdido. |
@@ -836,10 +986,20 @@ await screen.forward({ timeout: 10_000 }); // default: the config's timeout
 Quando a aba não tem página naquela direção, `screen.back()`, `forward` e o
 `back` do agente falham e ficam na URL atual.
 
-No Chromium e no WebKit, uma aba nova mantém `about:blank` no histórico, então
-`back` a partir da primeira página carregada vai para lá em vez de falhar. O
-Firefox não faz isso, nem uma aba aberta em uma URL com `target="_blank"` ou
-`window.open(url)`.
+Uma aba nova mantém `about:blank` no histórico, então `back` a partir da
+primeira página carregada vai para lá em vez de falhar. Isso não acontece com
+uma aba aberta em uma URL com `target="_blank"` ou `window.open(url)`.
+
+Quando o renderer de uma aba cai, as chamadas na aba falham de imediato com
+`ENGINE_FAILURE` até que `screen.reload()` ou `screen.navigate()` carregue uma
+nova página nela. Uma ação cuja entrada já foi enviada falha com
+`ACTION_FAILED`, pois a entrada pode ter chegado ao app. Enquanto houver uma aba
+cujo renderer caiu, `context.route()`, `context.unroute()`,
+`context.unrouteAll()`, `context.emulateMedia()`, `context.addInitScript()`,
+`context.clock`, `context.setNetwork()` e `context.storage.get()` falham do
+mesmo jeito. Chamadas via `frameLocator()` em um iframe de origem cruzada cujo
+renderer caiu também falham de imediato com `ENGINE_FAILURE`, até que o frame ou
+a página carregue um novo documento.
 
 | Lança | Quando |
 | --- | --- |
@@ -862,8 +1022,10 @@ await screen.keyboard.insertText('héllo');
 - `press` e `type` substituem os do
   [teclado do core](/reference/screen#keyboard) pelos do Playwright. `type`
   aceita um `delay` entre as teclas.
-- `down(key)` mantém uma tecla pressionada até que `up(key)` a solte, e um
-  `down` repetido envia um evento de repetição.
+- `down(key)` mantém uma tecla pressionada, e repetir `down` envia um evento
+  de repetição. A tecla é solta quando você chama `up(key)` ou qualquer
+  `press` que a inclua. Por exemplo, `press('KeyA+KeyB')` solta `KeyA` e
+  `KeyB` mesmo quando `KeyA` já está pressionada.
 - `insertText(text)` insere texto como um método de entrada faria: um evento
   `input` e nenhum evento de tecla.
 - Prefira `locator.press` e `locator.fill` quando existe um elemento de destino.
@@ -885,23 +1047,30 @@ await screen.mouse.move(320, 240);
 await screen.mouse.up();
 ```
 
-`move(x, y)` move o ponteiro, `wheel(deltaX, deltaY)` faz rolagem, e `down`
-e `up` pressionam e soltam o botão principal.
+`move(x, y)` move o ponteiro, `wheel(deltaX, deltaY)` faz rolagem, e `down` e
+`up` pressionam e soltam o botão principal. Pressionar `Escape` durante um
+arrasto HTML cancela o arrasto, como acontece com um usuário: a página recebe
+`dragend` e nenhum `keydown`, e `up` não solta nada.
+
+| Lança | Quando |
+| --- | --- |
+| `INVALID_ARGUMENT` | `move` ou `wheel` recebe qualquer coisa além de dois números finitos, ou um método recebe uma opção, como `button` ou `steps` do Playwright. |
 
 #### WebMCP
 
 [WebMCP](https://github.com/webmachinelearning/webmcp) é uma API experimental de
-navegador pela qual uma página registra ferramentas, em `document.modelContext`
-(`navigator.modelContext` no Firefox). `screen.webMcp` lista as ferramentas
-registradas pela página desta aba e as chama a partir do código de teste, sem
-nenhum modelo envolvido, mesmo quando a aba está em segundo plano.
+navegador pela qual uma página registra ferramentas, em `document.modelContext`.
+O padrão de `webMcp` é `false`; ative-o em `web({ webMcp: true })`.
+`screen.webMcp` lista as ferramentas registradas pela página desta aba e as
+chama a partir do código de teste, sem nenhum modelo envolvido, mesmo quando a
+aba está em segundo plano.
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 export default {
-  targets: [{ engine: web({ webMcp: true }), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ webMcp: true, app: { url: 'http://localhost:3000' } }) }],
 } satisfies E2EConfig;
 ```
 
@@ -913,11 +1082,9 @@ const result = await screen.webMcp.callTool('add', { a: 2, b: 40 });
 expect(result).toEqual({ content: [{ type: 'text', text: '42' }] });
 ```
 
-- `web({ webMcp: true })` inicia o Chromium com `--enable-features=WebMCP`,
-  ou o Firefox com as preferências `dom.modelcontext`. O WebKit não tem
-  WebMCP. A opção vale só para um navegador que a engine inicia: inicie você
-  mesmo, com esse argumento, um navegador acessado por [`connect`](#connect)
-  ou por um provedor.
+- `web({ webMcp: true })` é para o Chromium iniciado localmente e define
+  `--enable-features=WebMCP`. Para um Chromium acessado por
+  [`connect`](#connect) ou por um provedor, passe a flag ao iniciá-lo.
 - A página precisa ser um contexto seguro, `https:` ou `localhost`; caso
   contrário, ela não tem `document.modelContext` e as duas chamadas falham com
   `UNSUPPORTED_CAPABILITY`. Um navegador acessado por `connect` ou por um
@@ -925,19 +1092,18 @@ expect(result).toEqual({ content: [{ type: 'text', text: '42' }] });
 - `listTools()` retorna as ferramentas registradas no momento, cada uma com
   `name`, `description`, `inputSchema` e `annotations` quando a página os forneceu.
   Uma página que não registra nenhuma ferramenta dá uma lista vazia. A ordem é
-  a do próprio navegador e difere entre o Chromium e o Firefox.
+  a do próprio navegador.
 - `callTool(name, input)` resolve com o valor com que o `execute` da ferramenta
   resolveu, normalmente um objeto com um array `content`. `input` é um objeto
   JSON; quando omitido ou `null`, a ferramenta recebe um objeto vazio. Um
   resultado com `isError: true` volta como está, e uma ferramenta que resolve
   sem nenhum valor dá `null`.
-- Um objeto ou array volta como o JSON dele, igual no Chromium e no Firefox: uma
-  propriedade deixada como `undefined` não aparece nele, e um `Date` dentro dele
-  vira uma string. Uma ferramenta que resolve com qualquer outro valor dá o
-  texto desse valor, analisado quando o texto é JSON: `'42'` e `42` dão `42`, e
-  um número acima de 2^53 perde dígitos. Uma string vazia dá
-  `'Operation succeeded'` no Chromium. Resolva com um objeto para manter o valor
-  como está.
+- Um objeto ou array volta como o JSON dele: uma propriedade deixada como
+  `undefined` não aparece nele, e um `Date` dentro dele vira uma string. Uma
+  ferramenta que resolve com qualquer outro valor dá o texto desse valor,
+  analisado quando o texto é JSON: `'42'` e `42` dão `42`, e um número acima de
+  2^53 perde dígitos. Uma string vazia dá `'Operation succeeded'`. Resolva com
+  um objeto para manter o valor como está.
 - Uma ferramenta que leva a página para outra URL encerra a chamada antes de
   responder. A chamada falha com `ACTION_FAILED` assim que a nova página
   carrega, e a mensagem diz que a ferramenta pode ter rodado. Uma ferramenta
@@ -982,7 +1148,9 @@ export interface WebMcpTool {
 | `UNSUPPORTED_CAPABILITY` | A página não tem WebMCP: o navegador roda sem ele, ou a página não é um contexto seguro. A mensagem diz qual é o caso e como corrigir. |
 | `ACTION_FAILED` | `callTool`: a página não registra nenhuma ferramenta com esse nome (a mensagem lista as que ela registra), a ferramenta lançou um erro ou resolveu com algo que o JSON não comporta (um `BigInt` dentro, um ciclo), ou a chamada terminou antes de a ferramenta responder, porque a página navegou ou o tempo acabou. As duas chamadas: a aba foi fechada, ou o tempo acabou enquanto a página ainda carregava um documento para o qual foi por conta própria. |
 | `INVALID_ARGUMENT` | `callTool`: `name` não é uma string não vazia, ou `input` não é um objeto JSON. |
-| `INVALID_CONFIG` | `web({ webMcp: true })` com `connect`, um provedor de navegadores ou o WebKit. |
+| `INVALID_CONFIG` | `web({ webMcp: true })` com o Firefox, o WebKit, `connect` ou um provedor de navegadores. |
+
+</Fold>
 
 ### O navegador
 
@@ -994,20 +1162,32 @@ O `context` de um alvo web traz as operações que as abas dele compartilham. Us
 - `screen` fica na primeira aba, e cada uma das outras abas é uma
   [tela própria](#tabs).
 - O que pertence ao navegador cobre todas as abas: `cookies`, `setCookies`,
-  `clearCookies`, `route`, `unroute`, `unrouteAll`, `onDialog`,
+  `clearCookies`, `route`, `unroute`, `unrouteAll`, `trackRequests`, `onDialog`,
   `addInitScript` e [`clock`](#clock).
 - `setViewport` dimensiona a aba ativa e toda aba aberta depois da chamada.
 - [`emulateMedia`](#media-emulation) muda a mídia em todas as abas abertas e
   futuras.
-- [`setNetwork`](#setnetwork) deixa offline toda aba e todo service worker.
+- [`setNetwork`](#setnetwork) deixa offline toda aba, todo shared worker e todo
+  service worker.
 - Uma aba que o app abre fica em segundo plano até que `activate` na tela
   dela a torne ativa. Veja [Abas](#tabs).
 - Toda chamada é um passo `context.<method>` registrado, como `context.route`.
-- Uma URL relativa é resolvida em relação ao `app.url` do alvo; sem ele, o
+- Uma URL relativa é resolvida em relação ao `app.url` da engine; sem ele, o
   erro é `APP_URL_REQUIRED`.
 - Em uma suíte com alvos de dispositivo, adicione `{ platforms: ['web'] }` a
   um teste que usa esses membros, para que o runner o pule nos dispositivos,
   ou verifique `context.platform === 'web'` antes.
+
+A [configuração](/reference/config) define o orçamento de cada membro:
+[`actionTimeout`](/reference/config#actiontimeout). `metadata` não toca em
+nenhuma página e não tem orçamento.
+
+Uma opção `{ timeout }` substitui o orçamento em `waitForResponse`,
+`waitForRequest`, `waitForDownload` e `waitForDownloads`, limitada pelo prazo do
+teste (`cleanupTimeout` em `afterEach`); `0` espera até esse prazo. Nenhum outro
+membro aceita substituição.
+
+<Fold>
 
 | Membro | Retorna |
 | --- | --- |
@@ -1018,6 +1198,7 @@ O `context` de um alvo web traz as operações que as abas dele compartilham. Us
 | [`unrouteAll`](#unrouteall) | `Promise<void>` |
 | [`waitForResponse`](#waitforresponse) | `Promise<PageResponse>` |
 | [`waitForRequest`](#waitforrequest) | `Promise<WebRequest>` |
+| [`trackRequests`](#trackrequests) | `Promise<RequestTracker>` |
 | [`cookies`](#cookies) | `Promise<Cookie[]>` |
 | [`setCookies`](#setcookies) | `Promise<void>` |
 | [`clearCookies`](#clearcookies) | `Promise<void>` |
@@ -1029,35 +1210,22 @@ O `context` de um alvo web traz as operações que as abas dele compartilham. Us
 | [`waitForDownloads`](#waitfordownloads) | `Promise<{ path, suggestedFilename }[]>` |
 | [`clock`](#clock) | `BrowserClock` |
 
-A [configuração](/reference/config) define o orçamento de cada membro:
-[`actionTimeout`](/reference/config#actiontimeout). `metadata` não toca em
-nenhuma página e não tem orçamento.
-
-Uma opção `{ timeout }` substitui o orçamento em `waitForResponse`,
-`waitForRequest`, `waitForDownload` e `waitForDownloads`, limitada pelo prazo do
-teste (`cleanupTimeout` em `afterEach`); `0` espera até esse prazo. Nenhum outro
-membro aceita substituição.
-
 #### `metadata`
 
 O navegador em que o teste roda e a versão que esse navegador informa.
 
 ```ts
 test('exports a PDF', async ({ screen, context }) => {
-  test.skip(context.metadata.browser !== 'chromium', 'PDF export is Chromium only');
-  console.log(context.metadata.version); // 159.0.8154.6
+  console.log(context.metadata.browser); // chromium
+  console.log(context.metadata.version); // 161.0.8219.4
   await screen.navigate('/invoice');
 });
 ```
 
-- `metadata.browser` é `'chromium'`, `'firefox'` ou `'webkit'`, o valor da
-  opção [`browser`](#browser).
-- Um navegador conectado com [`connect`](#connect) ou reservado de um provedor
-  é sempre `'chromium'`: o Chrome, o Edge e um servidor CDP que não é
-  Chromium, como o [Lightpanda](/integrations/lightpanda).
-- `metadata.version` é lido do navegador em execução. Para um navegador conectado ou
-  hospedado, é o que o endpoint CDP desse navegador informa. A opção
-  [`userAgent`](#useragent) não muda esse valor.
+- `metadata.browser` é `'chromium'`, `'firefox'` ou `'webkit'`, e
+  `metadata.version` é a versão do navegador em execução. Os dois valores vêm de
+  `Browser.getVersion` em navegadores locais, [conectados](#connect) e
+  hospedados. A opção [`userAgent`](#useragent) não muda esses valores.
 - Os dois são propriedades, não passos, e podem ser lidos antes da primeira
   navegação.
 - Para o sistema operacional, use `process.platform` quando o navegador roda
@@ -1087,13 +1255,21 @@ await context.route({ method: 'POST', url: '**/api/orders' }, async (route) => {
 `route.fetch()` retorna a resposta do upstream,
 `{ url, status, headers, body(), text(), json() }`, com os cabeçalhos configurados
 quando a origem da requisição os recebe, dentro do tempo limite de ação e sem
-decidir a rota. A busca não segue redirecionamentos.
+decidir a rota. A busca não segue redirecionamentos. Ela envia
+`accept-encoding: gzip,deflate,br`, a menos que os cabeçalhos configurados
+definam um. O `body()` dela vem decodificado, enquanto `headers` mantém o
+`content-encoding` e o `content-length` do upstream.
 
 - O padrão é uma string ou uma `RegExp`, lida como [`waitForURL`](#waitforurl)
   lê um padrão, então uma string sem curinga é uma URL exata.
 - `{ method, url }` também restringe o padrão a um método HTTP. `method` não
   diferencia maiúsculas de minúsculas.
-- `unroute`, `waitForResponse` e `waitForRequest` aceitam os mesmos padrões.
+- `unroute`, `waitForResponse`, `waitForRequest` e `trackRequests` aceitam os
+  mesmos padrões.
+- Passe `{ times: n }` como terceiro argumento para responder apenas às `n`
+  primeiras requisições correspondentes. As seguintes vão para as rotas
+  registradas antes desta, ou para a rede, e a rota se remove assim que seus
+  handlers terminam.
 - Uma rota cujo método não corresponde cede a vez às rotas registradas antes
   dela e, em seguida, à rede, como se a URL da rota não tivesse correspondido.
 - Um padrão com método corresponde exatamente a esse método: uma rota `GET` não
@@ -1107,13 +1283,23 @@ decidir a rota. A busca não segue redirecionamentos.
 - O handler precisa decidir exatamente uma vez, com `fulfill`, `continue`,
   `fallback` ou `abort`.
 - `fulfill` responde à requisição. `continue` envia a requisição para a rede
-  e pula todas as outras rotas. `fallback` a repassa para a rota registrada
-  antes desta, ou para a rede quando nenhuma corresponde. `abort` a aborta.
+  e pula todas as outras rotas. `fallback` retorna na hora e, depois que o
+  handler retorna, repassa a requisição para a rota registrada antes desta,
+  ou para a rede quando nenhuma corresponde. `abort` a aborta.
 - Uma URL de `continue` passa pela mesma regra de `screen.navigate` e precisa
   manter o esquema da requisição. Os cabeçalhos de `continue` substituem todos os
   cabeçalhos da requisição, com os `headers` configurados adicionados por
   cima. Um cabeçalho de `continue` definido como `undefined` é descartado,
-  também nos redirecionamentos.
+  também nos redirecionamentos. Quando a URL de `continue` ou um
+  redirecionamento sai das origens permitidas, um cabeçalho igual a um valor de
+  `headers` configurado também é descartado; liste a origem em
+  [`credentialOrigins`](#credentialorigins) para enviá-lo.
+- Quando um redirecionamento transforma um POST em um GET, o e2e descarta os
+  cabeçalhos `Content-Type`, `Content-Encoding`, `Content-Language` e
+  `Content-Location` copiados sem alteração de `route.request.headers`. Ele
+  mantém os valores novos ou alterados e adiciona [`app.headers`](#headers) se
+  o redirecionamento chegar a uma origem permitida. Mesmo assim, o navegador
+  pode remover esses cabeçalhos.
 - Um `fulfill` aceita um entre `json`, `body` ou `path`, ou nenhum para um
   corpo vazio. Um `body` é uma string ou bytes (`Buffer`, `Uint8Array`),
   enviado como está. Um `path` nomeia um arquivo relativo à raiz do projeto, e
@@ -1133,7 +1319,7 @@ decidir a rota. A busca não segue redirecionamentos.
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | Um padrão que não é uma string, uma `RegExp` ou `{ method, url }`; um glob que aninha um `{` ou deixa um `{` ou `}` sem par; um padrão `{ method, url }` com uma chave faltando ou sobrando, um método que não é um método HTTP, ou uma `url` que não é uma string ou `RegExp`. À parte, uma opção que uma decisão não aceita (o `abort(errorCode)` do Playwright, uma chave com erro de digitação como `bodyy`) aborta a requisição e faz o próximo passo falhar. |
+| `INVALID_ARGUMENT` | Um padrão que não é uma string, uma `RegExp` ou `{ method, url }`; um glob que aninha um `{` ou deixa um `{` ou `}` sem par; um padrão `{ method, url }` com uma chave faltando ou sobrando, um método que não é um método HTTP, ou uma `url` que não é uma string ou `RegExp`; uma opção diferente de `times`, ou um `times` que não é um inteiro positivo. À parte, uma opção que uma decisão não aceita (o `abort(errorCode)` do Playwright, uma chave com erro de digitação como `bodyy`) aborta a requisição e faz o próximo passo falhar. |
 | `APP_URL_REQUIRED` | Um padrão relativo em um alvo sem `app.url`. |
 | `ACTION_FAILED` | O handler decidiu duas vezes ou nenhuma. |
 | `POLICY_DENIED` | Uma URL de `continue` com um esquema proibido. |
@@ -1156,6 +1342,10 @@ export interface RouteContinueOverrides {
   method?: string;
   headers?: Record<string, string | undefined>;
   postData?: string;
+}
+
+export interface RouteOptions {
+  readonly times?: number;
 }
 
 export interface RouteMatcher {
@@ -1184,7 +1374,7 @@ export interface WebRoute {
 | --- | --- |
 | `method` | Como a página o enviou. |
 | `headers` | Nomes em minúsculas. Os cabeçalhos de cookie que o navegador adiciona por conta própria só aparecem quando uma rota intercepta a requisição, então sempre aparecem em `route.request`. |
-| `postData` | O corpo como texto. Ausente quando a requisição não tem corpo. |
+| `postData` | O corpo como texto. Ausente quando a requisição não tem corpo. No Chromium, o conteúdo de um arquivo lido do disco, como um definido com `setInputFiles()`, fica de fora de um corpo multipart, e um corpo que é só esse arquivo fica ausente, a menos que uma rota intercepte a requisição. |
 
 #### `unroute`
 
@@ -1268,6 +1458,8 @@ expect(ready.request.method).toBe('GET');
 export interface WebResponse {
   readonly url: string;
   readonly status: number;
+  readonly ok: boolean;
+  readonly statusText: string;
   readonly headers: Readonly<Record<string, string>>;
   body(): Promise<Buffer>;
   json<T = unknown>(): Promise<T>;
@@ -1279,8 +1471,12 @@ export interface PageResponse extends WebResponse {
 }
 ```
 
+Atualize `@e2e-dev/web` junto com `e2e`. Engines mais antigas podem omitir `ok` e `statusText`.
+
 | Campo de `WebResponse` | Descrição |
 | --- | --- |
+| `ok` | `true` para um status 2xx, de 200 a 299. |
+| `statusText` | O texto que o servidor enviou com o status. Vazio no HTTP/2. |
 | `headers` | Nomes em minúsculas. `waitForResponse` deixa os cabeçalhos de cookie de fora. |
 
 #### `waitForRequest`
@@ -1313,6 +1509,10 @@ expect(search.method).toBe('GET');
 - Retorna um [`WebRequest`](#route), o mesmo tipo de `route.request`. Os
   cabeçalhos de cookie que o navegador adiciona por conta própria só aparecem
   quando uma rota registrada com [`route`](#route) intercepta a requisição.
+- Quando uma rota chama `route.continue` com substituições, o `WebRequest`
+  retornado passa a ser a requisição que foi enviada, como o `request` de um
+  resultado de `waitForResponse`. Um predicado vê a requisição como a página
+  a enviou.
 - Um predicado roda uma vez por requisição, com um `WebRequest`. A
   correspondência por valor truthy, os predicados assíncronos concorrentes, os
   erros lançados e o rótulo `predicate` no trace funcionam do mesmo jeito que
@@ -1323,6 +1523,104 @@ expect(search.method).toBe('GET');
 | `INVALID_ARGUMENT` | Qualquer forma de padrão ou opção que [`waitForResponse`](#waitforresponse) recusa, inclusive qualquer opção diferente de `timeout`. |
 | `APP_URL_REQUIRED` | Um padrão relativo em um alvo sem `app.url`. |
 | `ACTION_FAILED` | Nenhuma requisição corresponde antes do tempo limite. |
+
+#### `trackRequests`
+
+Registra as requisições de página de todas as abas que correspondem a um padrão
+de [`route`](#route), sem interceptá-las. Inicie o rastreamento antes da ação e
+depois espere pela requisição, leia o histórico ou conte as chamadas.
+
+```ts
+const orders = await context.trackRequests({ method: 'POST', url: '**/api/orders' });
+await screen.getByRole('button', 'Place order').tap();
+
+const created = await orders.waitFor();
+expect(created.response?.ok).toBe(true);
+expect(JSON.parse(created.postData ?? '{}')).toEqual({ sku: 'A-1', qty: 2 });
+expect(await created.response!.json()).toMatchObject({ status: 'created' });
+await expect.poll(() => orders.count).toBe(1);
+
+const analytics = await context.trackRequests('**/api/analytics');
+await screen.getByRole('button', 'Opt out').tap();
+await expect(screen.getByText('Preferences saved')).toBeVisible();
+expect(analytics.count).toBe(0);
+```
+
+- Aceita os mesmos padrões de [`waitForRequest`](#waitforrequest), ou nenhum
+  para registrar toda requisição da página. Um predicado aqui precisa ser
+  síncrono; use um predicado assíncrono em `tracker.waitFor()` para ler um
+  corpo enquanto verifica a correspondência.
+- Uma requisição registrada tem os mesmos cabeçalhos e o mesmo corpo do
+  resultado de [`waitForRequest`](#waitforrequest): os cabeçalhos de cookie do
+  navegador quando uma rota registrada com [`route`](#route) a intercepta e,
+  depois que ela termina, as substituições de `route.continue` que foram
+  enviadas.
+- Registra requisições de página, frame e worker, requisições canceladas e
+  recursos estáticos, mas não os fetches do próprio service worker. Uma
+  requisição cuja aba fecha antes de a resposta chegar é registrada como falha.
+- Funciona antes do primeiro `screen.navigate`, cobre todas as abas e continua
+  registrando durante `app.close()`, `app.open({ restart: true })`,
+  `context.storage.clear()` e restauração de sessão.
+- `tracker.waitFor(predicate?, options?)` retorna a próxima requisição que
+  ele ainda não retornou, inclusive uma que terminou antes da chamada. Por padrão,
+  espera até a resposta chegar ou a requisição falhar; passe
+  `{ stage: 'request' }` para retornar assim que a página a enviar. Com um
+  predicado assíncrono, os candidatos são verificados de forma concorrente e a
+  primeira correspondência prevalece.
+- Corpos de resposta de até 512 KiB cada, e 16 MiB por rastreador, são mantidos
+  conforme chegam, para que `response.body()`, `text()` e `json()` continuem
+  funcionando depois que a página navega. Streams, downloads `attachment` e
+  redirecionamentos não são mantidos. Passe `{ captureBodies: false }` para ler
+  corpos apenas sob demanda, enquanto a página ainda os tem.
+- `requests()` mantém as primeiras 2.000 requisições correspondentes, e `count`
+  continua contando além delas, então `last()` fica na 2.000ª. `clear()`
+  esvazia o histórico e zera `count`, a posição de `waitFor` e o orçamento de
+  corpos. `stop()`, ou sair de um bloco `await using`, encerra o registro de novas
+  requisições e mantém legíveis as que já foram registradas.
+- Um `waitFor` que falha lista o que o rastreador viu por método, caminho e
+  status, nunca cabeçalhos, valores de query nem corpos.
+
+| Lança | Quando |
+| --- | --- |
+| `INVALID_ARGUMENT` | Um padrão ou uma opção inválida; um predicado assíncrono em `trackRequests` (faz o próximo passo falhar); um `waitFor` com `stage` diferente de `'request'` ou `'settled'`. |
+| `APP_URL_REQUIRED` | Um padrão relativo em um alvo sem `app.url`. |
+| `ACTION_FAILED` | `tracker.waitFor()` atingiu o tempo limite, o rastreador parou ou o contexto fechou sem nenhuma requisição correspondente restante, ou mais de 2.000 requisições corresponderam sem nenhuma correspondência restante em `requests()`; não foi possível ler um corpo. Um predicado de `trackRequests` que lança erro faz o próximo passo falhar. |
+
+```ts
+export interface TrackRequestsOptions {
+  readonly captureBodies?: boolean;
+}
+
+export interface TrackedRequestWaitOptions {
+  readonly timeout?: number;
+  readonly stage?: 'request' | 'settled';
+}
+
+export interface TrackedRequest extends WebRequest {
+  readonly resourceType: string;
+  readonly startedAt: string;
+  readonly durationMs?: number;
+  readonly state: 'pending' | 'responded' | 'failed';
+  readonly response?: WebResponse;
+  readonly error?: string;
+}
+
+export interface RequestTracker {
+  requests(): readonly TrackedRequest[];
+  readonly count: number;
+  first(): TrackedRequest | undefined;
+  last(): TrackedRequest | undefined;
+  at(index: number): TrackedRequest | undefined;
+  waitFor(options?: TrackedRequestWaitOptions): Promise<TrackedRequest>;
+  waitFor(
+    predicate: (entry: TrackedRequest) => boolean | Promise<boolean>,
+    options?: TrackedRequestWaitOptions,
+  ): Promise<TrackedRequest>;
+  clear(): void;
+  stop(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+```
 
 #### `cookies`
 
@@ -1358,13 +1656,15 @@ await context.setCookies([{ url: 'http://localhost:3000', name: 'tz', value: 'UT
 
 - Uma `url` relativa é resolvida em relação à URL base, como `screen.navigate` a
   resolve.
+- O caminho de um cookie com `url` é o diretório da URL sem a barra final (o
+  padrão da RFC 6265): `https://example.com/api/login` define o caminho `/api`.
 - Na forma com `domain`, o esquema segue a URL base, e um `.` no início é
   removido.
 - `expires` é um timestamp Unix em segundos inteiros.
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | Não é um array, é um cookie que o tipo `Cookie` não permite (um campo com o tipo errado, nenhum ou ambos entre `url` e `domain`/`path`, um `domain` que não é um host simples, um `expires` que não está em segundos, uma chave desconhecida), ou, no Chromium, `sameSite: 'None'` sem um `secure: true` efetivo (`secure: true` explícito, ou `https:` como esquema da `url`, com `secure` omitido). Nada é definido. |
+| `INVALID_ARGUMENT` | Um valor que não é um array, um cookie que o tipo `Cookie` não permite (um campo com o tipo errado, nenhum ou ambos entre `url` e `domain`/`path`, um `domain` que não é um host simples, um `expires` que não está em segundos, uma chave desconhecida) ou `sameSite: 'None'` sem um `secure: true` efetivo (`secure: true` explícito, ou `https:` como esquema da `url`, com `secure` omitido). Nada é definido. |
 | `POLICY_DENIED` | Um destino que não pode ser analisado ou um esquema proibido. Nada é definido. |
 
 ```ts
@@ -1420,6 +1720,10 @@ await screen.navigate('/');
 - O tamanho vale pelo resto da tentativa, inclusive depois de
   `app.open({ restart: true })` e `context.storage.clear()`.
 
+| Lança | Quando |
+| --- | --- |
+| `INVALID_ARGUMENT` | Um tamanho que não é `{ width, height }` em pixels inteiros e não negativos. |
+
 #### `setNetwork`
 
 Deixa o navegador offline, ou de volta online, pelo resto da tentativa.
@@ -1434,12 +1738,13 @@ await context.setNetwork('online');
 
 - Offline, uma requisição que chega à rede falha como falharia sem conexão, e
   `navigator.onLine` é `false`. A página aberta recebe um evento `offline`.
-- Vale para todas as abas, para todas as abas abertas depois e para os service
-  workers da página. Mesmo assim, um service worker pode responder do próprio
-  cache, então `screen.reload()` carrega uma página que ele guardou em cache.
-- O cache HTTP do navegador também continua respondendo. O Chromium serve uma
-  resposta que ainda está válida, o Firefox qualquer resposta que armazenou, e
-  o WebKit nenhuma. Uma navegação para uma página que nenhum cache guarda falha.
+- Vale para todas as abas, para todas as abas abertas depois e para os shared
+  workers e service workers da página. Mesmo assim, um service worker pode
+  responder do próprio cache, então `screen.reload()` carrega uma página que ele
+  guardou em cache.
+- O cache HTTP do navegador também continua respondendo, com uma resposta que
+  ainda está válida. Uma navegação para uma página que nenhum cache guarda
+  falha.
 - Uma conexão que já está aberta, como um stream de eventos, continua aberta.
 - Depois que uma navegação falha, o Chromium mostra a própria página de erro, e
   um `reload()` dessa página resolve. Faça a asserção sobre a tela.
@@ -1447,8 +1752,8 @@ await context.setNetwork('online');
   `context.storage.clear()`. Toda tentativa começa online, inclusive uma nova
   tentativa.
 - Funciona antes da primeira navegação.
-- Mesmo offline, o Chromium e o WebKit respondem a uma requisição que uma rota
-  registrada com [`route`](#route) atende. O Firefox faz essa requisição falhar.
+- Mesmo offline, uma requisição que uma rota registrada com [`route`](#route)
+  atende recebe a resposta dessa rota.
 - Com [`headers`](#headers) configurado, os service workers ficam bloqueados,
   então nenhum service worker serve uma página em cache.
 - A fixture [`request`](/reference/request) roda no processo do runner e
@@ -1472,10 +1777,13 @@ await off();
 
 - Um `alert`, `confirm` ou `prompt` não tratado faz o próximo passo falhar,
   então registre o handler antes da ação que abre o diálogo.
+- Um diálogo `beforeunload` não tratado é aceito, então o navegador sai da
+  página. Use `'dismiss'` para permanecer na página.
 - O handler é `'accept'`, `'dismiss'` ou uma função que recebe o `Dialog`.
-- Um handler em forma de função precisa chamar `accept(text?)` ou
-  `dismiss()`. Se não chamar nenhum dos dois, o diálogo é dispensado, como
-  acontece com um diálogo não tratado.
+- Um handler em forma de função precisa chamar `accept(text?)` ou `dismiss()`.
+  Se não chamar nenhum dos dois, o diálogo é dispensado, como acontece com um
+  `alert`, `confirm` ou `prompt` não tratado. Um `beforeunload` que o handler
+  deixa sem resposta também é dispensado, então o navegador permanece na página.
 - Um handler que lança um erro faz o próximo passo falhar com esse erro ou,
   quando nenhum passo vem depois, faz a tentativa falhar no final. Se o
   handler lançar antes de responder, o diálogo é dispensado.
@@ -1484,7 +1792,7 @@ Os erros aparecem no próximo passo, não em `onDialog`:
 
 | Lança | Quando |
 | --- | --- |
-| `APP_NOT_OPEN` | Um handler em forma de função não respondeu de nenhum dos dois jeitos, ou nenhum handler tratou o diálogo. |
+| `APP_NOT_OPEN` | Um handler em forma de função não respondeu de nenhum dos dois jeitos, ou nenhum handler tratou um `alert`, `confirm` ou `prompt`. |
 | `ASSERTION_FAILED` | O `expect` do handler falhou. |
 | `ENGINE_FAILURE` | O handler lançou um erro não classificado. |
 
@@ -1535,12 +1843,11 @@ ativa mais recentemente.
 - Uma aba entra na lista quando carrega a primeira página. Um link para um
   download, um endereço `mailto:` ou uma resposta sem conteúdo nunca adiciona
   uma aba.
-- No Chromium, uma aba cuja aba de origem fechou antes de a nova aba carregar
-  entra na lista mesmo assim.
-- O screencast grava a aba ativa, um segmento de vídeo por troca. No Chromium,
-  os frames já capturados de uma aba que se fecha sozinha ficam como um
-  segmento; no Firefox e no WebKit, uma aba que se fecha sozinha não fica com
-  nenhum segmento. A gravação de um provedor cobre todas as abas.
+- Uma aba cuja aba de origem fechou antes de a nova aba carregar entra na lista
+  mesmo assim.
+- O screencast grava a aba ativa, um segmento de vídeo por troca. Uma aba que se
+  fecha sozinha mantém como um segmento os frames capturados até então. A
+  gravação de um provedor cobre todas as abas.
 
 #### `waitForDownload`
 
@@ -1570,10 +1877,13 @@ expect(csv).toContain('Invoice');
 
 | Lança | Quando |
 | --- | --- |
-| `ACTION_FAILED` | O download não terminou a tempo. Quando o gatilho resolveu a tempo mas não iniciou nenhum download, a chamada falha com `no download started within <n>ms; the trigger resolved after <m>ms`. |
+| `ACTION_FAILED` | O download não terminou a tempo, ou o navegador o cancelou, como o Chromium faz quando o servidor responde com um status de erro. Quando o gatilho resolveu a tempo mas não iniciou nenhum download, a chamada falha com `no download started within <n>ms; the trigger resolved after <m>ms`. |
+| `ENGINE_FAILURE` | O Chromium cancelou o download em um provedor de navegadores sem [`downloads`](#downloads-on-the-provider). |
 
 Um gatilho que ainda está rodando quando o tempo limite chega falha com o tempo
 limite do passo. Um gatilho que lança um erro falha com o próprio erro.
+
+<ExampleBanner slug="file-upload" />
 
 #### `waitForDownloads`
 
@@ -1617,6 +1927,9 @@ await context.clock.fastForward('30:00'); // jumps 30 minutes, firing each due t
 - O relógio cobre todas as abas e todos os frames, inclusive os que o app abre.
   Ele se mantém depois de navegações, de `app.open({ restart: true })` e de
   `context.storage.clear()`, e termina com a tentativa.
+- Depois de `setFixedTime`, `pauseAt` mantém a hora fixa nas páginas já abertas,
+  mas uma página carregada depois abandona essa hora e mostra a do relógio
+  pausado, como no Playwright.
 - Depois de `context.storage.clear()` ou de uma restauração de sessão, um relógio
   pausado ou fixo volta como estava. Um relógio em andamento perde o tempo
   real que passou antes da limpeza.
@@ -1651,16 +1964,32 @@ export interface BrowserClock {
 | `EVALUATE_FAILED` | Um timer que a página rodou durante `runFor`, `fastForward` ou `pauseAt` lançou um erro. A mensagem traz o erro da página. |
 | `ACTION_FAILED` | A chamada passou de `actionTimeout`. |
 
+</Fold>
+
 ## Instalar navegadores
 
-O pacote fixa o `playwright-core` em uma versão exata. Um app que depende
-diretamente do Playwright mantém a própria cópia, e os dois compartilham um
-cache de navegadores só quando as versões coincidem.
+O e2e baixa o build fixado de um navegador ausente antes de o relógio dos testes
+começar a contar.
 
-Um navegador ausente é baixado uma vez por execução, antes de o relógio da
-execução começar a contar. Para instalar os navegadores do Playwright fixado
-pela engine em um step próprio, na CI ou em uma imagem de contêiner, rode o
-comando do pacote:
+| Navegador | Builds | Hosts compatíveis | Modos |
+| --- | --- | --- | --- |
+| Chromium | [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/) | macOS (arm64, x64), Linux (x64, arm64), Windows (x64, arm64, ia32) | Headless e headed |
+| Firefox, WebKit | Builds CDP avulsos do `e2e-browser`, de `downloads.e2e.com` | macOS arm64, Linux (x64, arm64), Windows x64 | Headless |
+
+Uma execução headless do Chromium baixa o headless shell, que é menor. O e2e
+verifica os downloads do Firefox e do WebKit com hashes SHA-256 fixados. Rodar
+qualquer um dos dois em um host não compatível ou com `--headed` falha com
+`UNSUPPORTED_CAPABILITY`. O Windows arm64 usa o build do Windows x64.
+
+No Linux, o Firefox exige a glibc 2.39 ou mais recente (Ubuntu 24.04 e
+posteriores). O WebKit precisa de um usuário que não seja root e de user
+namespaces sem privilégios para o sandbox `bwrap` dele. Rodar o WebKit como root
+falha com `UNSUPPORTED_CAPABILITY`. O Firefox e o WebKit falham com
+`UNSUPPORTED_CAPABILITY` para URLs `file:` do app. Sirva o app por HTTP ou
+HTTPS.
+
+Para instalar um navegador com antecedência na CI ou em uma imagem de contêiner,
+rode o comando de instalação.
 
 <CodeGroup>
 ```bash npm
@@ -1676,14 +2005,61 @@ bunx @e2e-dev/web install chromium --with-deps
 ```
 </CodeGroup>
 
-- Informe um ou mais entre `chromium`, `firefox` e `webkit`. Sem nenhum, o
-  comando instala o `chromium`.
-- `--with-deps` também instala as bibliotecas de sistema de que os navegadores
-  precisam no Linux. Quando o chromium ou o firefox é instalado sem elas,
-  [`e2e doctor`](/reference/cli#e2e-doctor) falha na verificação `browser` e a
-  inicialização do navegador falha em uma execução; as duas mensagens citam as
-  bibliotecas ausentes e este comando.
-- O comando sai com o código de saída do instalador.
+```text
+e2e-web install [chromium|firefox|webkit ...] [--with-deps] [--only-shell]
+```
+
+| Argumento | Efeito |
+| --- | --- |
+| `chromium`, `firefox`, `webkit` | Um ou mais navegadores a instalar. O padrão é `chromium`. |
+| `--with-deps` | Primeiro verifica se o host é compatível e depois instala os pacotes de sistema do Linux para cada navegador selecionado usando `apt-get` (via `sudo`, a menos que você seja root). No Linux, o WebKit pula a instalação de pacotes porque inclui o próprio sistema de arquivos raiz. |
+| `--only-shell` | Limita o Chromium ao headless shell. Por padrão, instalar o Chromium traz tanto o headless shell quanto o build completo. |
+
+O comando sai com código `0` quando o navegador está instalado, `1` quando a
+instalação falha ou a glibc do sistema é antiga demais para o navegador, e `2`
+para um argumento desconhecido.
+
+No Linux, `--with-deps` exige `apt-get` quando instala pacotes de sistema. Para
+o Chromium, a flag também instala `xvfb` e fontes extras para capturas de tela.
+Se o Chromium é instalado sem as bibliotecas de sistema dele,
+[`e2e doctor`](/reference/cli#e2e-doctor) falha na verificação `browser`, e a
+inicialização do navegador falha. Os dois erros citam as bibliotecas ausentes.
+Se a glibc é antiga demais para o navegador, `e2e doctor` informa a versão
+necessária e a que você tem, e uma execução falha com `UNSUPPORTED_CAPABILITY`.
+Use uma versão mais recente do Linux ou uma imagem de contêiner mais recente.
+Para um build do WebKit instalado, `e2e doctor` verifica se o `bwrap` consegue
+criar um user namespace sem privilégios e montar `/proc`.
+
+Os navegadores ficam em um único diretório por usuário, compartilhado pelos seus
+projetos:
+
+| Sistema | Diretório padrão |
+| --- | --- |
+| macOS | `~/Library/Caches/e2e/browsers` |
+| Linux | `$XDG_CACHE_HOME/e2e/browsers`, ou `~/.cache/e2e/browsers` quando a variável não está definida |
+| Windows | `%LOCALAPPDATA%\e2e\browsers` |
+
+- Defina `E2E_BROWSERS_PATH` para usar outro diretório, como um que a sua CI
+  guarda em cache. Defina a variável tanto para o comando de instalação quanto
+  para a execução dos testes. A execução dos testes resolve um caminho relativo
+  a partir da raiz do projeto, então rode o comando de instalação a partir
+  dali.
+- A [gravação de vídeo](#screencast) local usa um `ffmpeg` fixado em cache ou o
+  `ffmpeg` do sistema com `libvpx-vp9`. Se nenhum dos dois está disponível, a
+  primeira gravação baixa um build fixado para o cache de navegadores definido
+  por `E2E_BROWSERS_PATH`. Defina `E2E_FFMPEG_PATH` para usar um binário
+  específico.
+- Uma atualização que muda a versão fixada baixa o novo build e deixa o antigo
+  no diretório. Exclua o build antigo para liberar espaço.
+- Para um espelho interno, defina `E2E_DOWNLOAD_HOST` como uma URL base HTTP ou
+  HTTPS, como `https://mirror.example.com/e2e`. O e2e acrescenta o caminho
+  original do arquivo nos downloads do Chrome for Testing e de
+  `downloads.e2e.com`.
+- Atrás de um proxy, defina `NODE_USE_ENV_PROXY=1` junto com `HTTPS_PROXY`.
+
+Um erro no download de um navegador interrompe a execução com
+`BROWSER_INSTALL_FAILED`. Se o host não tem um build fixado do navegador
+selecionado, a execução falha com `UNSUPPORTED_CAPABILITY`.
 
 ## Navegadores hospedados
 
@@ -1757,6 +2133,29 @@ Uma reserva é um dado JSON. `release` recebe de volta o objeto que
 `id`, `cdpEndpoint` e `reconnectEndpoint` chegam ao worker, então indexe
 tudo o que um worker usa, como uma gravação, por `lease.id`.
 
+`release` também roda para uma reserva que acaba não sendo usada:
+
+- Uma reserva com `id`, mas sem um `cdpEndpoint` ou `reconnectEndpoint`
+  utilizável, é recusada com `ENGINE_FAILURE` e liberada.
+- Uma reserva que chega depois que a requisição dela foi cancelada é liberada
+  com 30 segundos próprios, em um sinal separado do da requisição cancelada.
+  Se essa liberação falha, o erro `CANCELLED` e uma linha de progresso
+  indicam a reserva.
+- Quando o `acquire` de um slot de worker falha ou a execução é cancelada, as
+  reservas que os outros slots detêm são liberadas na hora. Um slot que ainda
+  espera o `acquire` tem o `request.signal` abortado e recebe 30 segundos:
+  uma reserva que ele retorna nesse tempo é liberada antes de a execução
+  falhar, e o erro conta as requisições que ficaram sem resposta.
+
+Um erro lançado por `acquire` é informado com um destes códigos, seja a
+reserva para um slot de worker, uma substituição ou uma tentativa:
+
+| `acquire` lança | Código |
+| --- | --- |
+| Qualquer coisa, depois que a requisição correspondente foi cancelada | `CANCELLED` |
+| Um `ConfigurationError`, como `INVALID_CONFIG` para uma chave de API ausente | O próprio código do erro |
+| Qualquer outro erro, incluindo um `EngineError` | `ENGINE_FAILURE` |
+
 Para uma conexão CDP autenticada, implemente `cdpHeaders(lease, request)`
 e leia as credenciais de `request.env` no worker. Os cabeçalhos nunca vão
 no JSON da reserva e não viram cabeçalhos das requisições da página.
@@ -1826,8 +2225,8 @@ export default {
       name: 'hosted',
       engine: web({
         browser: hostedBrowsers({ serviceUrl: 'https://browsers.example.com' }),
+        app: { url: 'https://staging.example.com' },
       }),
-      app: { url: 'https://staging.example.com' },
     },
   ],
   workers: 2,
@@ -1892,9 +2291,9 @@ abas e a barra de endereços.
 `record` retorna um `ProviderRecording`. Quando a tentativa coleta o vídeo, o
 `stop` da gravação faz uma de duas coisas:
 
-- Escreve um arquivo no diretório recebido e retorna `{ file }`. O e2e
-  guarda o arquivo como `video/<file>` ao lado dos outros artefatos da
-  tentativa.
+- Escreve um arquivo no diretório recebido e retorna `{ file }`. O e2e guarda o
+  arquivo com um nome numerado, como `video/001.mp4`, ao lado dos outros
+  artefatos da tentativa.
 - Retorna `{ url, mediaType }` para uma gravação que o serviço guarda. O
   relatório tem um link para ela.
 
@@ -1987,12 +2386,10 @@ service worker não são coletados.
   `console.error('Failed to load resource: ...')` do próprio app.
 - Ele mantém outras mensagens geradas pelo navegador, como os avisos de
   obsolescência e de Content Security Policy do Chrome.
-- Quando o código lança um valor que não é um `Error`, como uma string,
-  `message` traz o texto inteiro desse valor. No Chromium, `name` e `stack`
-  ficam vazios.
-- Quando a rejeição de uma promise não é tratada no WebKit, ele define `name`
-  como `Unhandled Promise Rejection`, coloca o valor rejeitado como texto em
-  `message` (como `Error: rejected`) e deixa `stack` vazio.
+- Quando o código lança um valor que não é um `Error`, como uma string ou um
+  objeto simples, `message` traz o texto inteiro desse valor, e `name` e `stack`
+  ficam vazios. Um objeto criado por um construtor e que tem um `name` próprio,
+  como um `AxiosError` de versões mais antigas do axios, mantém esse `name`.
 - Quando você se [conecta](#connect) a um navegador existente, `app.logs` e
   `app.errors` incluem só as mensagens registradas durante a tentativa nas abas
   da tentativa, e ignoram a saída anterior e as outras abas abertas. Uma
@@ -2023,7 +2420,8 @@ root, ou filtre com `has`. Um shadow root fechado declarado em HTML
 O agente não vê conteúdo inerte, então nunca mira em um controle que não
 recebe entrada:
 
-- Um elemento com o atributo `inert`, e tudo abaixo dele.
+- Um elemento com o atributo `inert`, e tudo abaixo dele, exceto um
+  `<dialog>` modal aberto dentro dele, que o navegador mantém interativo.
 - Tudo fora de um `<dialog>` modal, aberto com `showModal()` ou com um
   comando `show-modal`. Com vários abertos, só o último exibido fica.
   Quando o e2e não consegue saber qual é esse diálogo, não deixa nada de
@@ -2058,41 +2456,87 @@ engine remove esses caracteres de todos os nomes:
 Quando o leitor semântico excede o tempo limite, as observações do agente
 podem se recuperar com uma captura de tela nova do viewport.
 
-- A captura de tela mascara os campos seguros em todo frame alcançável,
-  incluindo shadow roots abertos e fechados.
 - A observação informa que a semântica está indisponível e descarta as
   referências de nós anteriores.
 - A recuperação exige tempo restante no orçamento da operação. `act` a
   permite; os julgamentos exigem `vision: true` ou `'only'`.
-- Uma falha de mascaramento, um cancelamento e erros graves da engine
-  encerram a observação mesmo assim.
+- Um cancelamento e erros graves da engine encerram a observação mesmo assim.
 
 ## surfaceOf
 
-Retorna a superfície Playwright ao vivo vinculada a um contexto de `web()` do
-Firefox ou do WebKit, seja o próprio `context` do teste ou um contexto aberto
-com `launch()`.
+Retorna a superfície ao vivo do Chrome DevTools Protocol (CDP) por trás de um
+contexto de `web()`, seja o próprio `context` do teste ou um contexto aberto com
+`launch()`. Use essa superfície para comandos CDP que `screen` e `context` não
+cobrem, como ler as métricas de desempenho do Chromium.
 
 ```ts
-import { surfaceOf } from '@e2e-dev/web';
+import { expect } from 'e2e';
+import { surfaceOf, test } from '@e2e-dev/web';
 
-const live = surfaceOf(context);   // PlaywrightLiveSurface | undefined
-live!.page();                      // the active Page of this context
-live!.context();                   // its BrowserContext
+test('the dashboard keeps its heap small', async ({ screen, context }) => {
+  await screen.navigate('/dashboard');
+
+  const page = surfaceOf(context)!.page();
+  await page.send('Performance.enable');
+  const { metrics } = await page.send<{ metrics: { name: string; value: number }[] }>(
+    'Performance.getMetrics',
+  );
+  const heap = metrics.find((metric) => metric.name === 'JSHeapUsedSize');
+  expect(heap?.value ?? Infinity).toBeLessThan(50_000_000);
+});
 ```
 
-- Retorna `undefined` para um contexto do Chromium, já que `web()` controla o
-  Chromium sem o Playwright, e para contextos de outras engines e valores sem
-  vínculo.
+`surfaceOf(context)` retorna uma `CdpLiveSurface` no Chromium, no Firefox e no
+WebKit. Retorna `undefined` para contextos de outras engines e para valores não
+vinculados.
+
+| Membro | Retorna |
+| --- | --- |
+| `page()` | A `CdpSession` da aba ativa. |
+| `browser()` | A `CdpSession` do próprio navegador, para domínios que valem para o navegador inteiro, como `Target`. |
+| `contextId()` | O id do contexto do navegador. |
+| `targetId()` | O id de target da aba ativa. |
+
+Uma `CdpSession` envia comandos e escuta eventos:
+
+| Membro | Descrição |
+| --- | --- |
+| `sessionId` | O id da sessão. `browser().sessionId` é a string vazia (`''`). |
+| `send(method, params?)` | Envia um comando e resolve com o resultado dele. Quando uma aba fecha e a sessão dela se desconecta, as chamadas pendentes e as posteriores são rejeitadas. |
+| `on(event, handler)` | Escuta um evento e retorna uma função que cancela a inscrição. |
+| `once(event, predicate?)` | Resolve com o próximo evento, ou com o próximo que `predicate` aceita. A chamada é rejeitada se a sessão fechar antes. |
+
+- `page()` e `targetId()` precisam de uma página aberta, então chame
+  `screen.navigate()` ou `app.open()` antes. Chame os dois acessores de novo
+  depois que a aba ativa mudar.
+- Os eventos só chegam enquanto o domínio deles está habilitado (por exemplo,
+  depois de `send('Network.enable')`).
+- A engine usa as mesmas sessões. Desabilitar um domínio ou mudar a emulação por
+  uma delas também afeta a engine.
 - Cada superfície continua vinculada ao próprio cliente. Fechar esse contexto
-  nunca faz `live.page()` nem `live.context()` passar para outro cliente aberto.
-- Chamadas diretas ao Playwright não são registradas como passos, ocultadas nem
-  mascaradas.
+  nunca a faz passar para outro cliente aberto.
+- As chamadas CDP não são registradas como passos, ocultadas nem mascaradas.
+
+```ts
+export interface CdpLiveSurface {
+  readonly page: () => CdpSession;
+  readonly browser: () => CdpSession;
+  readonly contextId: () => string;
+  readonly targetId: () => string;
+}
+
+export interface CdpSession {
+  readonly sessionId: string;
+  send<T = Record<string, unknown>>(method: string, params?: object): Promise<T>;
+  on<T = Record<string, unknown>>(event: string, handler: (params: T) => void): () => void;
+  once<T = Record<string, unknown>>(event: string, predicate?: (params: T) => boolean): Promise<T>;
+}
+```
 
 | Lança | Quando |
 | --- | --- |
 | `INVALID_CONFIG` | Você passou uma engine `web()`. Passe o contexto em vez disso. Uma engine pode atender vários clientes ao mesmo tempo. |
-| `INVALID_STATE` | Um acessor chamado depois que o contexto fechou, ou `page()` antes de uma página estar aberta. |
+| `INVALID_STATE` | Um acessor chamado depois que o contexto fechou, ou `page()` ou `targetId()` antes de uma página estar aberta. |
 
 ## Relacionados
 

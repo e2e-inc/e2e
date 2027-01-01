@@ -31,13 +31,14 @@ const APP = {};
 
 it('keys web replays by effective settings and keeps saved storage independent of the profile', () => {
   const profile = { viewport: { width: 390, height: 844 }, locale: 'pl-PL', timezoneId: 'Europe/Warsaw' };
-  const target = (engine: ReturnType<typeof web>) => resolve({ targets: [{ engine, app: { url: 'https://shop.test' } }] }).targets[0]!;
-  const base = target(web());
-  const narrow = target(web(profile));
+  const app = { url: 'https://shop.test' };
+  const target = (engine: ReturnType<typeof web>) => resolve({ targets: [{ engine }] }).targets[0]!;
+  const base = target(web({ app }));
+  const narrow = target(web({ ...profile, app }));
   const key = replayIdentity(narrow);
   expect(replayIdentity(base, profile)).toEqual(key);
   expect(replayIdentity(base, { dedicatedProcess: true })).toEqual(replayIdentity(base));
-  expect(replayIdentity(target(web({ ...profile, dedicatedProcess: true })))).toEqual(key);
+  expect(replayIdentity(target(web({ ...profile, dedicatedProcess: true, app })))).toEqual(key);
   expect(replayIdentity(narrow, {})).toEqual(key);
   expect(replayIdentity(base, { viewport: { width: 1280, height: 720 } })).toEqual(replayIdentity(base));
   for (const change of [{ viewport: { width: 1280, height: 844 } }, { locale: 'de-DE' }, { timezoneId: 'UTC' }]) {
@@ -47,7 +48,7 @@ it('keys web replays by effective settings and keeps saved storage independent o
 });
 
 it('rejects non-JSON replay profiles instead of silently sharing the default recordings', () => {
-  const target = resolve({ targets: [{ engine: web(), app: { url: 'https://shop.test' } }] }).targets[0]!;
+  const target = resolve({ targets: [{ engine: web({ app: { url: 'https://shop.test' } }) }] }).targets[0]!;
   const engine = { ...target.engine, replayProfile: () => new Map([['locale', 'de-DE']]) };
   expect(() => replayIdentity({ ...target, engine })).toThrow(/replayProfile.*JSON-safe/u);
 });
@@ -62,7 +63,7 @@ function memoryStore(): CacheStore & { entries: Map<string, string> } {
       if (serialized === undefined) return { status: 'miss' };
       const entry = readTraceEntry(JSON.parse(serialized));
       return entry === undefined
-        ? { status: 'invalid', reason: 'not a trace-1 entry', bytes: serialized.length }
+        ? { status: 'invalid', reason: 'not a trace-2 entry', bytes: serialized.length }
         : { status: 'hit', entry, bytes: serialized.length };
     },
     write: async (keyHash, payload) => {
@@ -86,6 +87,7 @@ const STEP = {
 };
 
 const trace = (summary: string): ActionTrace => ({
+  verify: [{ text: 'Done', check: 'visible' }],
   actions: [{ name: 'tap', summary: 'tap button "X"', target: { role: 'button', name: 'X' } }],
   executor: { name: 'test' },
   recordedFor: STEP,
@@ -251,7 +253,7 @@ describe('settleStagedTraces', () => {
     try {
       const store = new FileCacheStore({ directory, maxBytes: 1_048_576, writable: true });
       await store.write(KEY_B, trace('stale trailing flow'));
-      const entryPath = path.join(directory, `${KEY_B}.json`);
+      const entryPath = path.join(directory, (await store.recordings())[0]!.name);
       const before = await readFile(entryPath, 'utf8');
       await chmod(directory, 0o500);
       const context = contextWith(store);
@@ -362,6 +364,19 @@ describe('settleStagedTraces', () => {
     expect([...writes]).toEqual([[1, 'saved'], [3, 'unconfirmed'], [4, 'unconfirmed']]);
   });
 
+  it('invalidates later acts when an earlier prompt or parameter changes', () => {
+    const payment = (instruction: string, quantity: number) => {
+      const context = contextWith(memoryStore());
+      const agent = { name: 'buyer', context: undefined };
+      context.claimKey('act', instruction, { quantity }, agent);
+      context.claimKey('act', 'open cart', undefined, agent);
+      return context.claimKey('act', 'pay', undefined, agent).keyHash;
+    };
+    expect(payment('add mugs', 3)).toBe(payment('add mugs', 3));
+    expect(payment('add mugs', 3)).not.toBe(payment('add mugs', 4));
+    expect(payment('add mugs', 3)).not.toBe(payment('add books', 3));
+  });
+
   it('claims keys isolated by agent, agent context, occurrence, and params', () => {
     const fresh = () => contextWith(memoryStore());
     const buyer = fresh().claimKey('act', 'approve the order', undefined, { name: 'buyer', context: undefined }).keyHash;
@@ -373,7 +388,9 @@ describe('settleStagedTraces', () => {
 
     const shared = fresh();
     shared.claimKey('act', 'approve the order', undefined, { name: 'admin', context: undefined });
-    expect(shared.claimKey('act', 'approve the order', undefined, { name: 'buyer', context: undefined }).keyHash).toBe(buyer);
+    const following = shared.claimKey('act', 'approve the order', undefined, { name: 'buyer', context: undefined });
+    expect(following.step.callIndex).toBe(0);
+    expect(following.keyHash).not.toBe(buyer);
 
     const repeat = shared.claimKey('act', 'approve the order', undefined, { name: 'buyer', context: undefined }).keyHash;
     const withParams = shared.claimKey('act', 'approve the order', { fast: true }, { name: 'buyer', context: undefined }).keyHash;
@@ -418,19 +435,19 @@ describe('recorded provenance', () => {
 });
 
 describe('reading provenance and optional trace fields', () => {
-  const stored = (payload: Record<string, unknown>, action: Record<string, unknown> = {}) => {
+  const stored = (payload: Record<string, unknown>, action?: Record<string, unknown>) => {
     const entry = JSON.parse(JSON.stringify(buildTraceEntry({ ...trace('recorded flow'), recordedFor: STEP })));
     Object.assign(entry.payload, payload);
-    Object.assign(entry.payload.actions[0], action);
+    if (action !== undefined) entry.payload.actions[0] = action;
     return entry;
   };
   const scroll = { name: 'scroll', summary: 'scroll down', direction: 'down' };
   const tool = { name: 'tool', summary: 'call a tool' };
 
   it('reads valid optional payload and action fields back', () => {
-    expect(readTraceEntry(stored({ truncated: true, endWaitMs: 250 }))?.payload).toMatchObject({ truncated: true, endWaitMs: 250 });
+    expect(readTraceEntry(stored({ truncated: true }))?.payload).toMatchObject({ truncated: true });
     expect(readTraceEntry(stored({}, { ...scroll, times: 2 }))?.payload.actions[0]).toMatchObject({ times: 2 });
-    expect(readTraceEntry(stored({}, { ...tool, derived: 'date' }))?.payload.actions[0]).toMatchObject({ derived: 'date' });
+    expect(readTraceEntry(stored({}, { ...tool, derived: 'whole-node' }))?.payload.actions[0]).toMatchObject({ derived: 'whole-node' });
   });
 
   it('refuses entries with malformed provenance, payload, or optional action fields', () => {
@@ -450,9 +467,6 @@ describe('reading provenance and optional trace fields', () => {
 
     const badPayload: readonly (readonly [string, unknown])[] = [
       ['truncated', 'yes'],
-      ['endWaitMs', -1],
-      ['endWaitMs', 1.5],
-      ['endWaitMs', Number.MAX_SAFE_INTEGER],
     ];
     for (const [field, value] of badPayload) {
       expect(readTraceEntry(stored({ [field]: value })), `${field}=${JSON.stringify(value)}`).toBeUndefined();

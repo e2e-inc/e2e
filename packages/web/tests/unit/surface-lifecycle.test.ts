@@ -1,21 +1,10 @@
-import { readFileSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
 import { secrets } from '@e2e-dev/core';
-import type { Browser, Dialog, Route } from 'playwright-core';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { VideoRecorder as ChromiumVideo } from '../../src/chromium/video.ts';
 import { launchChromium } from '../../src/chromium/launch.ts';
 import { CdpPage } from '../../src/chromium/page.ts';
-import { WebWorker, webSettings } from '../../src/worker.ts';
-import { createBrowser } from '../../src/browser.ts';
-import { chromiumOf, fakeChromium, driverOf, appAt, call, openHandle, startWorker, testStep, type OpenedHandle, type RecordedStep, type AnySurface, type AnyWorker, playwrightOf } from '../helpers/harness.ts';
-
-const acquire = vi.hoisted(() => vi.fn());
-vi.mock('../../src/browser-connection.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/browser-connection.ts')>()),
-  BrowserConnection: class { acquire = acquire; dispose = async () => undefined; },
-  connectCdp: vi.fn(),
-}));
+import { SpareContext } from '../../src/chromium/targets.ts';
+import { chromiumOf, fakeChromium, driverOf, call, openHandle, startWorker, type OpenedHandle, type RecordedStep, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 1_000 });
 let worker: AnyWorker;
@@ -23,14 +12,14 @@ let opened: OpenedHandle;
 let surface: AnySurface;
 vi.mock('../../src/chromium/launch.ts', () => ({ launchChromium: vi.fn() }));
 
-describe('Chromium lifecycle', () => {
+describe('surface lifecycle', () => {
   let browser: ReturnType<typeof fakeChromium>;
 
   beforeEach(async () => {
     browser = fakeChromium('default');
     vi.mocked(launchChromium).mockResolvedValue(browser);
     vi.spyOn(CdpPage.prototype, 'navigate').mockResolvedValue(undefined);
-    ({ worker } = await startWorker({}, { app: appAt('http://127.0.0.1:3000/') }));
+    ({ worker } = await startWorker({ app: { url: 'http://127.0.0.1:3000/' } }));
     opened = await openHandle(worker);
     surface = opened.handle;
   });
@@ -71,6 +60,112 @@ describe('Chromium lifecycle', () => {
     await expect(surface.reset(operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     expect(commands).toHaveBeenCalledWith('Target.disposeBrowserContext', { browserContextId: 'context-2' }, '');
     expect(() => chromiumOf(surface).cookieJar()).toThrow(/^the context this browser belongs to has closed$/);
+  });
+
+  describe('with a spare tab opening behind the running handle', () => {
+    let release!: (failure?: Error) => void;
+    let commands: MockInstance<typeof browser.connection.send>;
+
+    beforeEach(async () => {
+      const { connection } = browser;
+      const send = connection.send.bind(connection);
+      const held = new Promise<void>((resolve, reject) => { release = (failure) => (failure === undefined ? resolve() : reject(failure)); });
+      commands = vi.spyOn(connection, 'send').mockImplementation(async (method, params, session) => {
+        if (method === 'Target.createTarget' && (params as { background?: boolean }).background === true) await held;
+        return send(method, params, session);
+      });
+      const second = await openHandle(worker);
+      await second.handle.openApp(undefined, operation());
+      await vi.waitFor(() => expect(commands).toHaveBeenCalledWith('Target.createTarget', expect.objectContaining({ browserContextId: 'context-4', background: true }), ''));
+      await second.close();
+    });
+
+    it('waits for the spare and hands it to the next handle', async () => {
+      const opening = openHandle(worker);
+      release();
+      const next = await opening;
+      expect(chromiumOf(next.handle).cookieJar().browserContextId).toBe('context-4');
+    });
+
+    it('keeps the spare from a handle at the native window size', async () => {
+      release();
+      const native = await openHandle(worker, { overrides: { viewport: null } });
+      expect(chromiumOf(native.handle).cookieJar().browserContextId).not.toBe('context-4');
+      const next = await openHandle(worker);
+      expect(chromiumOf(next.handle).cookieJar().browserContextId).toBe('context-4');
+    });
+
+    it('opens its own context when the spare fails', async () => {
+      const opening = openHandle(worker);
+      release(new Error('context limit'));
+      const next = await opening;
+      expect(chromiumOf(next.handle).cookieJar().browserContextId).not.toBe('context-4');
+      expect(commands).toHaveBeenCalledWith('Target.disposeBrowserContext', { browserContextId: 'context-4' }, '');
+      await next.handle.openApp(undefined, operation());
+    });
+
+    it('disposes a spare whose launch was cancelled', async () => {
+      const controller = new AbortController();
+      const taking = vi.spyOn(worker, 'takeSpare');
+      const opening = openHandle(worker, { signal: controller.signal });
+      await vi.waitFor(() => expect(taking).toHaveBeenCalled());
+      controller.abort();
+      await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
+      release();
+      await vi.waitFor(() => expect(commands).toHaveBeenCalledWith('Target.disposeBrowserContext', { browserContextId: 'context-4' }, ''));
+    });
+
+    it('disposes the spare with the worker', async () => {
+      const disposing = worker.dispose({ signal: AbortSignal.timeout(1_000) });
+      release();
+      await disposing;
+      expect(commands).toHaveBeenCalledWith('Target.disposeBrowserContext', { browserContextId: 'context-4' }, '');
+    });
+
+    it('forgets the spare when its browser closes', async () => {
+      browser.connection.close();
+      release();
+      const replacement = fakeChromium('default');
+      vi.mocked(launchChromium).mockResolvedValue(replacement);
+      const next = await openHandle(worker);
+      expect(chromiumOf(next.handle).cookieJar().root).toBe(replacement.connection.root);
+      await next.handle.openApp(undefined, operation());
+    });
+  });
+
+  it.each([
+    ['crashes', (targetId: string) => browser.connection.session(targetId).emit('Inspector.targetCrashed', {})],
+    ['detaches', (targetId: string) => browser.connection.detachSession(targetId)],
+  ])('finds a spare unusable when its tab %s before the create command answers', async (_case, lose) => {
+    const { connection } = browser;
+    const send = connection.send.bind(connection);
+    vi.spyOn(connection, 'send').mockImplementation(async (method, params, session) => {
+      const result = await send(method, params, session);
+      if (method === 'Target.createTarget') lose((result as { targetId: string }).targetId);
+      return result;
+    });
+    const spare = await SpareContext.open(connection);
+    expect(spare.usable).toBe(false);
+  });
+
+  it.each([
+    ['a single launch', {}, {}, 1],
+    ['another browser', { browser: 'firefox' }, {}, 2],
+    ['the native window size', { viewport: null }, {}, 2],
+    ['a dedicated browser', {}, { dedicatedProcess: true }, 2],
+  ] as const)('opens no spare tab for %s', async (_case, options, overrides, launches) => {
+    const own = fakeChromium('default');
+    vi.mocked(launchChromium).mockResolvedValue(own);
+    const commands = vi.spyOn(own.connection, 'send');
+    const started = await startWorker({ app: { url: 'http://127.0.0.1:3000/' }, ...options });
+    for (let count = 0; count < launches; count += 1) {
+      const { handle } = await openHandle(started.worker, { overrides });
+      await handle.openApp(undefined, operation());
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const contexts = commands.mock.calls.filter(([method]) => method === 'Target.createBrowserContext');
+    await started.worker.dispose({ signal: AbortSignal.timeout(1_000) });
+    expect(contexts).toHaveLength(launches);
   });
 
   it('keeps the close in turn through video finalization even when the caller times out', async () => {
@@ -133,6 +228,26 @@ describe('Chromium lifecycle', () => {
     expect(chromiumOf(surface).openTabs()).toHaveLength(1);
   });
 
+  it('opens the app on its own budget when it joins a page that an earlier call gave up on', async () => {
+    let release!: () => void;
+    let started!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const requested = new Promise<void>((resolve) => { started = resolve; });
+    const attach = CdpPage.attach.bind(CdpPage);
+    vi.spyOn(CdpPage, 'attach').mockImplementationOnce(async (options) => {
+      started();
+      await held;
+      return attach(options);
+    });
+    const opening = surface.openApp(undefined, call({ timeoutMs: 30 }));
+    await requested;
+    await expect(opening).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    const reopened = surface.openApp(undefined, operation());
+    release();
+    await reopened;
+    expect(chromiumOf(surface).openTabs()).toHaveLength(1);
+  });
+
   it('guards keyboard input and removes credentials from screen.navigate labels', async () => {
     const steps: RecordedStep[] = [];
     const { shown } = driverOf(surface, steps);
@@ -145,184 +260,5 @@ describe('Chromium lifecycle', () => {
   it('says the context closed when a handle is read after it was disposed', async () => {
     await opened.close();
     expect(() => chromiumOf(surface).cookieJar()).toThrow(/^the context this browser belongs to has closed$/);
-  });
-});
-
-describe('Playwright callbacks, recorder and input dispatch', () => {
-  let registered: ((route: Route) => Promise<void>) | undefined;
-  let browser: Browser;
-  let focus: ReturnType<typeof vi.fn<() => Promise<boolean>>>;
-  let press: ReturnType<typeof vi.fn<(key: string) => Promise<void>>>;
-  let type: ReturnType<typeof vi.fn<(text: string) => Promise<void>>>;
-  let attach: ReturnType<typeof vi.fn<() => Promise<unknown>>>;
-  let send: ReturnType<typeof vi.fn<(method: string, params: { type: string; key: string }) => Promise<void>>>;
-
-  beforeEach(async () => {
-    registered = undefined;
-    focus = vi.fn(async () => true);
-    press = vi.fn(async (_key: string) => undefined);
-    type = vi.fn(async (_text: string) => undefined);
-    send = vi.fn(async (_method: string, _params: { type: string; key: string }) => undefined);
-    attach = vi.fn(async () => ({ send, detach: async () => undefined }));
-    const page = {
-      on: () => undefined,
-      once: () => undefined,
-      isClosed: () => false,
-      close: async () => undefined,
-      goto: async () => undefined,
-      viewportSize: () => ({ width: 1280, height: 720 }),
-      frames: () => [{ evaluate: focus }],
-      keyboard: { press, type },
-      context: () => ({ newCDPSession: attach }),
-      screencast: {
-        start: async ({ path: file, onFrame }: { path: string; onFrame?: () => void }) => { writeFileSync(file, 'recording'); onFrame?.(); },
-        stop: async () => undefined,
-      },
-    };
-    browser = {
-      isConnected: () => true,
-      newContext: vi.fn(async () => ({
-        addInitScript: async () => undefined,
-        pages: () => [],
-        setDefaultTimeout: () => undefined,
-        on: () => undefined,
-        route: async (_predicate: unknown, handler: (route: Route) => Promise<void>) => { registered = handler; },
-        close: async () => undefined,
-        newPage: async () => page,
-      })),
-    } as unknown as Browser;
-    acquire.mockResolvedValue(browser);
-    worker = await WebWorker.start(webSettings({}, undefined), {
-      app: appAt('http://127.0.0.1:3000/'), projectRoot: process.cwd(), signal: new AbortController().signal, headed: false, onEvent() {},
-    });
-    opened = await openHandle(worker);
-    surface = opened.handle;
-  });
-
-  afterEach(async () => {
-    await worker.dispose({ signal: AbortSignal.timeout(1_000) });
-  });
-
-  it.each(['dialog', 'route'] as const)('keeps a late %s failure on the handle that registered it', async (kind) => {
-    let release!: () => void;
-    const waiting = new Promise<void>((resolve) => { release = resolve; });
-    let pending: Promise<void>;
-    if (kind === 'dialog') {
-      surface.dialogs.add(async () => { await waiting; throw new Error('old handler failed'); });
-      pending = surface.dialogs.dispatch({ type: () => 'confirm', message: () => 'old', dismiss: async () => undefined } as unknown as Dialog);
-    } else {
-      const fixture = createBrowser(playwrightOf(surface), testStep(), (url) => url).members;
-      await fixture.route('**/*', async () => { await waiting; throw new Error('old handler failed'); });
-      pending = registered!({
-        request: () => ({ postData: () => null, url: () => 'https://example.test/', method: () => 'GET', headers: () => ({}) }),
-        abort: async () => undefined,
-      } as unknown as Route);
-    }
-    await opened.close();
-    const next = await openHandle(worker);
-    release();
-    await pending;
-    expect(opened.errors).toEqual([expect.objectContaining({ message: expect.stringMatching(/old handler failed/) })]);
-    expect(next.errors).toEqual([]);
-    await expect(next.handle.guard(operation(), 'next handle', async () => 'clean')).resolves.toBe('clean');
-  });
-
-  it('collects saved video segments after ordinary context replacement fails', async () => {
-    await surface.artifacts.startVideo!(operation());
-    await surface.navigate({ url: 'https://example.test/' }, operation());
-    vi.mocked(browser.newContext).mockRejectedValueOnce(new Error('replacement failed'));
-    await expect(surface.reset(operation())).rejects.toThrow(/replacement failed/);
-    const videos = await surface.artifacts.stopVideo!(operation());
-    expect(videos).toHaveLength(1);
-    const [video] = videos;
-    if (video === undefined || !('data' in video)) throw new Error('expected one video file');
-    expect(await video.data.text()).toBe('recording');
-    expect(readFileSync(path.join(surface.dir, 'video.webm'), 'utf8')).toBe('recording');
-    await expect(surface.navigate({ url: 'https://example.test/' }, operation())).rejects.toThrow(/replacement failed/);
-  });
-
-  it.each(['focus', 'select-all', 'delete'] as const)('stops remaining typing after cancellation during %s', async (stage) => {
-    await surface.navigate({ url: 'https://example.test/' }, operation());
-    let release!: () => void;
-    let entered!: () => void;
-    const paused = new Promise<void>((resolve) => { release = resolve; });
-    const reached = new Promise<void>((resolve) => { entered = resolve; });
-    if (stage === 'focus') {
-      focus.mockImplementationOnce(async () => { entered(); await paused; return true; });
-    } else {
-      press.mockImplementation(async (key) => {
-        if (key === (stage === 'select-all' ? 'ControlOrMeta+A' : 'Delete')) { entered(); await paused; }
-      });
-    }
-    const controller = new AbortController();
-    const pending = surface.keyboard.type({ text: 'replacement', replace: true }, { ...operation(), signal: controller.signal });
-    const rejected = expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
-    try {
-      await reached;
-      controller.abort();
-      await rejected;
-    } finally {
-      release();
-    }
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    const expected = { focus: [], 'select-all': ['ControlOrMeta+A'], delete: ['ControlOrMeta+A', 'Delete'] }[stage];
-    expect(press.mock.calls.map(([key]) => key)).toEqual(expected);
-    expect(type).not.toHaveBeenCalled();
-  });
-
-  it('rejects a focus read from a context replaced before typing dispatches', async () => {
-    await surface.navigate({ url: 'https://example.test/' }, operation());
-    let release!: () => void;
-    let entered!: () => void;
-    const paused = new Promise<void>((resolve) => { release = resolve; });
-    const reached = new Promise<void>((resolve) => { entered = resolve; });
-    focus.mockImplementationOnce(async () => { entered(); await paused; return true; });
-    const pending = surface.keyboard.type({ text: 'replacement', replace: true }, operation());
-    const rejected = expect(pending).rejects.toMatchObject({ code: 'NODE_STALE' });
-    try {
-      await reached;
-      await surface.reset(operation());
-    } finally {
-      release();
-    }
-    await rejected;
-    expect(press).not.toHaveBeenCalled();
-    expect(type).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['cancelled', 'CANCELLED'],
-    ['past its deadline', 'ACTION_MAY_HAVE_COMMITTED'],
-    ['on a replaced context', 'NODE_STALE'],
-  ] as const)('sends no key of a character press when its CDP session opens %s', async (ending, code) => {
-    await surface.navigate({ url: 'https://example.test/' }, operation());
-    let release!: () => void;
-    let entered!: () => void;
-    const paused = new Promise<void>((resolve) => { release = resolve; });
-    const reached = new Promise<void>((resolve) => { entered = resolve; });
-    attach.mockImplementationOnce(async () => { entered(); await paused; return { send, detach: async () => undefined }; });
-    const controller = new AbortController();
-    const pending = surface.keyboard.press({ key: 'é' }, { ...operation(), signal: controller.signal, ...(ending === 'past its deadline' ? { timeoutMs: 50 } : {}) });
-    const rejected = expect(pending).rejects.toMatchObject({ code });
-    try {
-      if (ending !== 'past its deadline') await reached;
-      if (ending === 'cancelled') controller.abort();
-      if (ending === 'on a replaced context') await surface.reset(operation());
-      else await rejected;
-    } finally {
-      release();
-    }
-    await rejected;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(send).not.toHaveBeenCalled();
-  });
-
-  it('scopes the basic-auth credentials the handle opens with to the app origin', async () => {
-    const protectedHandle = await openHandle(worker, { basicAuth: { username: 'ada', password: 'pw' } });
-    try {
-      expect(vi.mocked(browser.newContext).mock.lastCall?.[0]).toMatchObject({ httpCredentials: [{ username: 'ada', password: 'pw', origin: 'http://127.0.0.1:3000' }] });
-    } finally {
-      await protectedHandle.close();
-    }
   });
 });

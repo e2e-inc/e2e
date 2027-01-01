@@ -1,58 +1,28 @@
 ---
 '@e2e-dev/core': minor
-'e2e': minor
-'@e2e-dev/web': minor
-'@e2e-dev/mobile': minor
-'@e2e-dev/electron': minor
-'@e2e-dev/desktop': minor
 ---
 
-**Breaking:** Move engine members flat onto `context`, move `locator()`/`frameLocator()` onto `screen`, move `basicAuth` to `app.basicAuth`, and ship engine contract 2.
+**Breaking:** Replace the engine contract in `@e2e-dev/core/engine` and `e2e/engine`. This affects only custom engines, and there is no compatibility layer.
 
-Engine methods now live directly on `context` (`context.cookies()`, `context.setLocale()`, `context.waitForDownload()`), with `context.platform` narrowing types across multi-engine configs and `context.metadata` exposing runtime details. The runner and MCP `run_code` no longer inject `browser`, `device`, `electron` or `desktop`. User fixtures defined through `test.extend()` can still use those names.
+#### Migration
 
-#### Migration for tests and configs
+Port the engine with [Writing an engine](https://e2e.com/docs/writing-an-engine) and the [engine reference](https://e2e.com/docs/reference/engine). The main changes:
 
-```ts
-// Before
-test('exports a report', async ({ app, screen, browser }) => {
-  await app.open('/reports');
-  await browser.locator('#export').tap();
-  await browser.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
-});
+- **Lifecycle**: `provision()` reserves devices or downloads, `start()` runs once per runtime, and `runtime.launch()` opens each isolated context. They replace `init`, `prepare`, `startAttempt`, `settleAttempt`, `endAttempt`, and `finish`. Close handles and runtimes with `dispose()`.
+- **App**: the factory validates its own `app`. Implement `appIdentity()`, set `baseUrl` on the handle, and handle `openApp` and `closeApp`. `platform` is required.
+- **Fixtures**: return members from the handle's `extend()` hook and describe them with `ContextBase` and `EngineExtensionOf`. They appear on `context`, `app`, and `screen`.
+- **Tabs and windows**: declare `screens: { list, focus, close, open? }` and read `call.screenId`.
+- **Types**: `EngineHandle` is gone. Use `Engine`, which `defineEngine()` returns unchanged.
+- **Data**: screenshots, videos, downloads, and storage are `Blob`s. Core reads screenshot size from the PNG, so drop `width`, `height`, and `maskedRegionCount`.
+- **Actions**: `SwipeAction` takes `distance` and `durationMs`. Mouse clicks from `click()` carry `pointer: 'mouse'`. `WebResponse` requires `ok` and `statusText`.
+- **Removed**: the out-of-process protocol (`connectEngine`, `serveEngine`, transports), `readPngSize`, `readStyle`, `expressionSelectors`, `ENGINE_ERROR_CODES`, `KEY_MODIFIERS`, and the `ProviderRecording*` types, which `@e2e-dev/web` and `@e2e-dev/mobile` now export.
+- **New**: `logs` and `errors` for `app.logs` and `app.errors`, `CallBudget`, `OperationQueue`, `validateOverrides()`, `redactions()`, `SemanticNode.childrenOutOfView`, and a `labels` option on `resolveExpression`.
 
-// After
-test('exports a report', async ({ screen, context }) => {
-  await screen.navigate('/reports');
-  await screen.locator('#export').tap();
-  await context.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
-});
+An engine can report an app it cannot reach with the `APP_UNREACHABLE` error code, and core adds the hint about starting it.
+
+```diff
+- import { defineEngine, type EngineHandle } from 'e2e/engine';
+- export interface KioskEngine extends EngineHandle<{}, 'kiosk'> {}
++ import { defineEngine, type Engine } from 'e2e/engine';
++ export interface KioskEngine extends Engine<undefined, 'kiosk'> {}
 ```
-
-```ts
-// Before: @e2e-dev/core launch()
-await launch(web(), { onNotice: (message) => console.log(message) });
-
-// After
-await launch(web(), {
-  onEvent: (event) => {
-    if (event.type === 'notice') console.log(event.message);
-  },
-});
-```
-
-- **`app.basicAuth`**: move `web({ basicAuth })` to `app: { url, basicAuth: { username, password } }` (type `EngineBasicAuth` replaces `WebBasicAuth`; plain passwords must be 6+ chars and are auto-redacted).
-- **Test-scoped fixtures**: `screen` and `context` are test-scoped on every engine (move mobile `beforeAll`/`afterAll`/worker setup to `beforeEach` or test fixtures keyed on `context.metadata.deviceId`).
-- **Downloads and sessions**: `waitForDownload()` returns an absolute `path` (unredacted test copy, cleaned on context close); recordings and saved sessions keyed on app identities miss once and must be re-recorded under `--strict-cache`.
-- **Report steps and errors**: step names move to `context.*` (`context.setLocale`, etc.), an open is `app.open`, and a navigation is `screen.navigate`; `UNSUPPORTED_ARTIFACT` is removed in favor of `UNSUPPORTED_CAPABILITY`.
-- **Additional capabilities**: the `launch` fixture works on mobile pools, `desktop({ attach: true })` works in test runs, `e2e run --device` sets `E2E_DEVICE`, `mobile()` exposes the agent `navigate` tool, standalone launches and MCP sessions can share an engine definition, `MobileMetadata`/`DesktopMetadata` drop redundant `platform` and type args, and `launch()` infers its types from the engine (`EngineContextOf`, `EngineOverridesOf`).
-
-#### Migration for engine authors (engine contract 2)
-
-Clean break from contract 1; see [Writing an engine](https://e2e.com/docs/writing-an-engine) and [Engine reference](https://e2e.com/docs/reference/engine):
-
-- Move the old `prepare()` allocation hook to `provision()`. Engines that still declare `prepare()` are rejected before allocation.
-- Call `start()` once per runtime and `runtime.launch({ overrides })` once per isolated context. Close each handle, then the runtime, with `dispose()`. Engines that need shared installation or allocation can implement `provision({ demand })` and return a `limit` or reserved `resources`. This removes `spiVersion`, `capabilities`, `init`, `startAttempt`, `settleAttempt`, `endAttempt`, `finish`, and the out-of-process engine protocol (`connectEngine`, `serveEngine`, transports, `engine-manifest-v1`).
-- Return device IDs in `reservedResources` from `provision()`. The runner rejects IDs already reserved by the same engine. Use `getReservedResources(signal)` from `start()` each time the runtime needs another device. A launch on another target gets its own runtime and passes `overrides` to `provision()` too. Temporary contention for a runtime slot allows a test retry.
-- Return plain objects for context, app and screen extensions. Set `domClasses: true` on the handle if locators read DOM class attributes, to enable `expect(locator).toHaveClass()`.
-- **Handle operations and extensions**: operations live on `EngineSessionHandle` with `EngineCall` last (`keyboard.*`, `screens.*`, `storage.*`, `artifacts.*`); `extend(step, screen)` replaces `fixtures`/`members`; `navigate({ url })` passes raw URLs (use `resolveNavigationUrl` with `EngineApp.base`); binary payloads (`screenshot`, `VideoSegment`, `storage`, `download`) use `Blob`; progress/unawaited errors use `onEvent`.

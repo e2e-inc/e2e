@@ -9,7 +9,7 @@ export const upgrade: SemanticNode = { ref: { id: 'n1', revision: 'r1' }, role: 
 export const email: SemanticNode = { ref: { id: 'n2', revision: 'r1' }, role: 'textbox', name: 'Email' };
 
 export function trace(actions: RecordedAction[]): ActionTrace {
-  return { actions, executor: { name: 'test' }, summary: 'done' };
+  return { actions, executor: { name: 'test' }, summary: 'done', verify: [{ text: 'Saved', check: 'visible' }] };
 }
 
 export const VIEWPORT = { width: 1280, height: 720 };
@@ -39,6 +39,10 @@ export function makeHost(options: {
     secondaryTap: (t) => act('secondaryTap', t),
     hover: (t) => act('hover', t),
     type: (t, value) => act('type', { t, value }),
+    typeParam: async (t, path) => {
+      await act('typeParam', { t, path });
+      return 'filled';
+    },
     typeSecret: (t, name) => act('typeSecret', { t, name }),
     press: (t, key) => act('press', { t, key }),
     select: (t, value) => act('select', { t, value }),

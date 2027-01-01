@@ -3,7 +3,6 @@ import type { Unique } from './params.ts';
 import type { RecordedAction } from './cache/trace.ts';
 import type { PROJECT_TOOL_EVENT_PREFIX } from './agent/action-names.ts';
 import type { StepCacheInfo } from './run/steps.ts';
-import type { EngineBasicAuth } from './engine/index.ts';
 import type { KeyModifier, ScrollDirection, ScrollEdge, SelectOption, ViewportPoint } from './engine/contract.ts';
 import type { CacheStore } from './cache/store.ts';
 import type { AgentConfig as CoreAgentConfig, AgentsConfig as CoreAgentsConfig } from './types/agent-config.ts';
@@ -107,7 +106,7 @@ export type AgentParams = Readonly<Record<string, AgentParam>>;
 
 /**
  * What evidence a judgment (`assert`, `waitFor`, `extract`) is given: the
- * semantic tree, a masked screenshot of the current observation, or both.
+ * semantic tree, a screenshot of the current observation, or both.
  *
  * - `false`: the tree.
  * - `true`: the tree and a screenshot, on every call.
@@ -121,7 +120,7 @@ export type AgentParams = Readonly<Record<string, AgentParam>>;
  * removes it. It also costs fewer input tokens than `true`, not more.
  *
  * In every mode that sends pixels but also the tree, pixel evidence degrades
- * away rather than failing the call when it cannot be proven redacted. `'only'`
+ * away rather than failing the call when the engine captures none. `'only'`
  * has nothing to degrade to, so it fails with `POLICY_DENIED` instead of
  * answering the wrong question from the tree.
  *
@@ -134,7 +133,7 @@ export type VisionMode = boolean | 'only';
 export interface VisionOption {
   /**
    * What the judge is shown; `false` by default. The tree, the tree with a
-   * masked screenshot, or the screenshot alone. A custom `StepExecutor`
+   * screenshot, or the screenshot alone. A custom `StepExecutor`
    * receives it as `step.vision` only when it declares `vision: true`;
    * otherwise the call fails with `UNSUPPORTED_CAPABILITY`, since the
    * executor decides what its model sees.
@@ -162,7 +161,7 @@ export interface AssertOptions extends VisionOption, AgentOption {
   params?: AgentParams;
   /** Deadline in milliseconds; defaults to the agent's `judgmentTimeout`, 30000. */
   timeout?: number;
-  /** Attach a redacted screenshot to the step; on by default. */
+  /** Attach a screenshot to the step; on by default. */
   screenshot?: boolean;
 }
 
@@ -317,6 +316,7 @@ export type AgentErrorCode =
   | 'ACTION_FAILED'
   | 'AUTOMATION_UNSUPPORTED'
   | 'POLICY_DENIED'
+  | 'INVALID_CONFIG'
   | 'STEP_BUDGET_EXHAUSTED'
   | 'STEP_TIMEOUT'
   | 'STEP_NO_CONCLUSION'
@@ -634,7 +634,7 @@ export interface Screen extends ScreenQueries {
   /** Keys sent to this screen, to whatever holds focus on it. */
   readonly keyboard: Keyboard;
   /**
-   * Captures a redacted evidence screenshot and returns its absolute path:
+   * Captures an evidence screenshot and returns its absolute path:
    * the viewport, the whole page with `fullPage`, or the part `clip` keeps.
    */
   screenshot(label?: string, options?: ScreenScreenshotOptions): Promise<string>;
@@ -824,7 +824,7 @@ export interface Locator extends ScreenQueries {
   /** Reads the current viewport-relative rectangle. */
   boundingBox(): Promise<{ x: number; y: number; width: number; height: number } | null>;
   /**
-   * Captures a redacted screenshot of the one match and returns its absolute
+   * Captures a screenshot of the one match and returns its absolute
    * path. The match is scrolled into view first; one larger than the viewport
    * keeps the part inside it.
    */
@@ -897,7 +897,7 @@ export interface App<OpenOptions extends AppOpenOptions = AppOpenOptions> {
   readonly errors: LogStream<AppError>;
 }
 
-/** A rectangle of a screenshot to keep, in CSS pixels from its top-left corner. */
+/** A rectangle of a screenshot, in CSS pixels from its top-left corner: the part `clip` keeps, or one of `maskRegions`. */
 export interface ScreenshotClip {
   x: number;
   y: number;
@@ -1105,7 +1105,15 @@ export interface ScreenshotOptions {
   scale?: ScreenshotScale;
   /** Locators painted over before comparing, for content that changes from run to run. */
   mask?: readonly Locator[];
-  /** Color of the `mask` boxes, `#rrggbb`. Default `#ff00ff`. */
+  /**
+   * Rectangles painted over before comparing, for content no locator reaches,
+   * such as a part of a canvas. Measured as `clip` is: in CSS pixels from the
+   * viewport's top-left corner, or the page's with `fullPage`, never from the
+   * clip's or the locator's box. Painted beside `mask`'s boxes; the part
+   * outside the screenshot is left out.
+   */
+  maskRegions?: readonly ScreenshotClip[];
+  /** Color of the `mask` boxes and `maskRegions`, `#rrggbb`. Default `#ff00ff`. */
   maskColor?: string;
   /** Assertion budget in milliseconds. */
   timeout?: number;
@@ -1132,81 +1140,6 @@ export type LaunchArgumentValue = string | number | boolean | readonly string[];
  * value, read from the environment, is the entry left out.
  */
 export type LaunchArguments = readonly string[] | Readonly<Record<string, LaunchArgumentValue | undefined>>;
-
-/** The app an engine drives. Each engine validates the fields it supports. */
-export interface AppConfig {
-  /**
-   * Base URL of an addressable app: `app.open()` opens it and relative
-   * navigation resolves against it. WHATWG-normalized; no userinfo, query, or
-   * fragment; a missing scheme becomes `https://`, or `http://` for a
-   * loopback host. Plain HTTP is accepted for loopback hosts only. A `file:`
-   * URL names one file on this machine, with no host, that a locally
-   * launched browser opens; navigation then stays in its directory. A loopback URL with port 0 requires a runner-managed server.
-   */
-  url?: string | undefined;
-  /**
-   * HTTP Basic credentials for the origin of `url`. The password is a plain
-   * string or `secrets.get(name)`; a plain string must be at least 6
-   * characters and is redacted as the secret `<target>.basicAuth.password`.
-   * The username takes no `:` (RFC 7617).
-   */
-  basicAuth?: EngineBasicAuth | undefined;
-  /**
-   * The installed app a device target launches: a bundle id, an Android
-   * package name, or a display name the device resolves (`Settings`).
-   */
-  bundleId?: string | undefined;
-  /**
-   * Where `screen.navigate(path)` opens on a device target: the link base a path
-   * joins, so `screen.navigate('/orders/42')` opens `https://shop.example.com/orders/42`
-   * (a universal or App Link) or, with `shopapp://`, `shopapp://orders/42`
-   * (a custom scheme), in the pinned app. The engine checks and joins it:
-   * `mobile()` takes it, and refuses `file:`, `data:`, `javascript:`,
-   * `view-source:`, `blob:`, and `filesystem:`; a browser target refuses it.
-   */
-  linkBase?: string | undefined;
-  /**
-   * The build a device target runs against, an iOS `.app` bundle or an
-   * Android `.apk`, resolved against the project root. Without `bundleId`,
-   * the app it installs is the one launched.
-   */
-  appPath?: string | undefined;
-  /**
-   * Stable logical identity of the app under test, keying replay cache and
-   * session entries. Defaults to the URL's origin and base path, else
-   * `bundleId`, else `appPath`, so an ephemeral per-deploy origin (a PR
-   * preview) cold-starts every entry; an explicit identity keys them by what
-   * the app *is* instead of where it is served this run. Never share one
-   * identity across genuinely different apps: recorded traces would replay
-   * across them.
-   */
-  identity?: string | undefined;
-  /**
-   * Separates replay recordings and sessions for the same app. Defaults to
-   * `test` for loopback, `.localhost` and `.test` hosts, a file URL or no URL,
-   * and `production` otherwise. The runner also shows it in the report.
-   */
-  environment?: 'test' | 'staging' | 'production' | undefined;
-  /**
-   * Arguments a device app is launched with on every fresh launch
-   * (`app.open()`, `app.open({ restart: true })`). Arguments that
-   * select a build mode change what the app is: give each mode its own
-   * `identity` so their recordings stay apart.
-   */
-  launchArguments?: LaunchArguments | undefined;
-  /**
-   * Permissions the app holds, by name. A device app has each granted,
-   * denied, or reset before every fresh launch. A browser target takes
-   * `grant` only and holds it on every page of the attempt; what it leaves
-   * out is the browser's default, which headless Chromium refuses. The
-   * engine checks the names its platform knows. `'all'` grants every
-   * permission the engine can grant on its platform. An `undefined` value is
-   * the permission left out.
-   */
-  permissions?: Readonly<Record<string, AppPermissionState | undefined>> | 'all' | undefined;
-  /** Request headers for engines that accept them on the app. */
-  headers?: Readonly<Record<string, string>> | undefined;
-}
 
 /**
  * A live AI SDK language model instance: `gateway('openai/gpt-6-luna-fast')`
@@ -1254,8 +1187,9 @@ export interface CacheConfig {
    * cache does not cover (never recorded, a `gap` or `truncated`
    * recording, an unreadable store) fails with `REPLAY_MISSING`. Retries
    * replay too, and the run never writes or deletes an entry, whatever
-   * the mode. `agent.assert`, `waitFor`, and `extract` still call their
-   * model. `--strict-cache` sets it for one run. Default `false`.
+   * the mode. `agent.assert` reuses a matching recording and calls its
+   * judge on a miss; `waitFor` and `extract` always call their model.
+   * `--strict-cache` sets it for one run. Default `false`.
    */
   strict?: boolean;
 }

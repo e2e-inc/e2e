@@ -1,16 +1,17 @@
 import { isKeyModifier, KEY_MODIFIERS, SCROLL_STEP, type KeyModifier } from '../engine/contract.ts';
 import type { LocatorAction, LocatorActionKind, SemanticNode, ViewportPoint, ViewportSize } from '../engine/surface.ts';
-import { asEngineError, ConfigurationError, MAX_STALE_RELOCATIONS, TestError } from '../internal/errors.ts';
+import { asEngineError, ConfigurationError, hasCause, MAX_STALE_RELOCATIONS, TestError } from '../internal/errors.ts';
 import { requireKey } from '../internal/keys.ts';
 import { SCROLL_INTO_VIEW_LIMIT_MS, scrollIntoViewGaveUp, SWIPE } from '../internal/swipe.ts';
 import { sleep } from '../internal/time.ts';
 import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare } from '../internal/geometry.ts';
 import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, ScrollDirection, Secret } from '../types.ts';
 import { PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName } from './action-names.ts';
-import { actionEvent, containerText, describeAction, describeTarget, withinKey, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
-import { describePosition, hasTwinsWithoutTestId, matchedTierRank, relocateDescriptor } from '../cache/relocate.ts';
+import { actionEvent, containerKey, describeAction, describeTarget, type FillSource, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
+import { describePosition, hasTwinsWithoutTestId, matchedTierRank, recordingIdScope, relocateDescriptor } from '../cache/relocate.ts';
 import type { CompletedToolCall } from '../cache/recorder.ts';
 import { jsonWords, plainToolOutput, sanitizeToolInput } from '../cache/tool-call.ts';
+import type { ParamTemplate } from '../cache/template.ts';
 import { appNavigation } from '../cache/route.ts';
 import { isTapActionName, type DerivedReason, type NodeActionName, type PointActionName, type PointPathActionName, type RecordedAction } from '../cache/trace.ts';
 import { derivedJoinReason, derivedReason } from './derived.ts';
@@ -25,14 +26,16 @@ import {
 } from './executor.ts';
 import type { AgentContext } from './invocation.ts';
 import type { ObservationFeed, Resolved } from './observation-feed.ts';
+import { ReplayTarget } from './replay.ts';
 import { resolveScrollTarget } from './scroll-target.ts';
 import type { OperationQueue } from '../internal/operation-queue.ts';
 import { instrumentPhase, recordPolicyEvent } from './phases.ts';
-import { describePointAction, describePointDrag, describePointHit, hitTest, POINT_VERBS, type PointProse } from './point-tap.ts';
+import { describePointAction, describePointDrag, describePointHit, hitTest, POINT_VERBS } from './point-tap.ts';
 import { nodeReading, normalizeReading, pageLanded, pageMoved, readPage, type PageReading } from './reading.ts';
-import { SETTLE_POLL_MS, type AgentObservation, type RedactedNode, type SemanticAgentObservation } from './observation.ts';
+import { isTransitionalObservation, SETTLE_POLL_MS, type AgentObservation, type ConfirmsChange, type RedactedNode, type SemanticAgentObservation } from './observation.ts';
+import { fillWithKeyboardRecovery } from './fill.ts';
 import { authorizeSecretFill } from './secrets.ts';
-import { changeWaitAfter, HELD_STILL_MS, SETTLE_AFTER } from './settle-policy.ts';
+import { changeWaitAfter, HELD_STILL_MS, SETTLE_AFTER, type SettleMode } from './settle-policy.ts';
 import type { StepAccounting } from './step-accounting.ts';
 import type { StepTraceSession } from './step-cache.ts';
 import { authorizeUploadPaths } from './upload-paths.ts';
@@ -98,6 +101,7 @@ export interface ActionDispatcherOptions {
   readonly instruction: string;
   readonly params: Readonly<Record<string, JsonValue>> | undefined;
   readonly secrets: ReadonlyMap<string, Secret>;
+  readonly templates?: readonly ParamTemplate[];
   readonly trace: () => StepTraceSession | undefined;
   readonly onAction?: ActionHook | undefined;
   readonly onBeforeAction?: BeforeActionHook | undefined;
@@ -134,8 +138,9 @@ export class ActionDispatcher {
       longPress: (target) => this.nodeVerb('longPress', target),
       secondaryTap: (target, click) => this.nodeVerb('secondaryTap', target, click),
       hover: (target) => this.nodeVerb('hover', target),
-      type: (target, value) => this.type(target, value),
-      typeSecret: (target, name) => this.typeSecret(target, name),
+      type: (target, value) => this.fill(target, { kind: 'literal', value }),
+      typeParam: (target, path) => this.typeParam(target, path),
+      typeSecret: async (target, name) => this.fill(target, { kind: 'secret', secret: this.declaredSecret(name) }),
       press: (target, key) => this.press(target, key),
       select: (target, value) => this.select(target, value),
       check: (target, checked) => this.check(target, checked),
@@ -195,7 +200,7 @@ export class ActionDispatcher {
         point: clamped,
         ...(hit.control === undefined ? {} : { control: { id: hit.control.ref.id } }),
         ...(hit.under === undefined ? {} : { under: { id: hit.under.ref.id } }),
-        summary: describePointHit({ point: clamped, control: hit.control, under: hit.under, ...this.prose(observation) }),
+        summary: describePointHit({ point: clamped, control: hit.control, under: hit.under, observation }),
       });
     });
   }
@@ -219,11 +224,11 @@ export class ActionDispatcher {
         control: hit.control,
         under: hit.under,
         byId: control !== undefined,
-        ...this.prose(observation),
+        observation,
       });
       if (control !== undefined) {
         const target = { id: control.ref.id };
-        await this.runActionNow(nodeVerb, () => this.targeted(this.feed.resolve(target), (node) => this.performNode(nodeVerb, node)));
+        await this.runActionNow(nodeVerb, () => this.targeted(target, (node) => this.performNode(nodeVerb, node)));
         return { point: clamped, target, summary };
       }
       if (!this.verbs.has(verb)) {
@@ -271,12 +276,12 @@ export class ActionDispatcher {
         fromUnder: fromHit.under,
         toUnder: toHit.under,
         byId,
-        ...this.prose(observation),
+        observation,
       });
       if (byId) {
         const source = { id: fromHit.control.ref.id };
         const destination = { id: toHit.control.ref.id };
-        await this.runActionNow('dragTo', () => this.targeted(this.feed.resolve(source), (node) => this.dragOnto(node, destination)));
+        await this.runActionNow('dragTo', () => this.targeted(source, (node) => this.dragOnto(node, destination)));
         return { from: start, to: end, source, destination, summary };
       }
       if (!this.verbs.has(verb)) {
@@ -320,6 +325,7 @@ export class ActionDispatcher {
         this.assertAllowed('tool');
         this.accounting.reserveAction();
         await this.before();
+        this.assertAllowed('tool');
         this.typedRun = [];
       }
       const trace = this.accounting.replayingTrace ? undefined : this.options.trace();
@@ -388,11 +394,8 @@ export class ActionDispatcher {
   }
 
   private get session() {
+    this.assertMutable('input');
     return this.runtime.engine.session;
-  }
-
-  private prose(observation: AgentObservation): PointProse {
-    return { observation };
   }
 
   private get verbs() {
@@ -471,13 +474,24 @@ export class ActionDispatcher {
     });
   }
 
-  private type(target: ExecutorTarget, value: string): Promise<void> {
-    if (typeof value !== 'string') {
+  private typeParam(target: ExecutorTarget, path: string): Promise<'filled' | 'keyboard'> {
+    const input = this.options.templates?.find(({ pointer }) => pointer === path);
+    if (input === undefined) throw new TestError('INVALID_ARGUMENT', 'typeParam requires a JSON Pointer listed in step.inputParams');
+    return fillWithKeyboardRecovery(
+      () => this.fill(target, { kind: 'param', ...input }),
+      this.actions, target, input.value, !this.accounting.replayingTrace && this.verbs.has('typeText'),
+    );
+  }
+
+  private fill(target: ExecutorTarget, source: FillSource): Promise<void> {
+    if (source.kind === 'literal' && typeof source.value !== 'string') {
       throw new TestError('INVALID_ARGUMENT', 'type value must be a string');
     }
-    return this.commitTargeted('type', target, async (node) => {
-      await this.session.perform(node.ref, { kind: 'fill', value, sensitive: false }, this.accounting.actionOperation());
-      return { name: 'type', node, value };
+    const name = source.kind === 'secret' ? 'typeSecret' : 'type';
+    return this.commitTargeted(name, target, async (node) => {
+      const value = source.kind === 'secret' ? await authorizeSecretFill(this.policyHost(), this.runtime, source.secret, node) : source.value;
+      await this.session.perform(node.ref, { kind: 'fill', value, sensitive: source.kind === 'secret' }, this.accounting.actionOperation());
+      return source.kind === 'secret' ? { name: 'typeSecret', node, secret: source.secret.name } : { name: 'type', node, source };
     });
   }
 
@@ -507,9 +521,9 @@ export class ActionDispatcher {
     };
     if (target === undefined) return this.runAction('scroll', viewport);
     await this.runAction('scroll', async () => {
-      const resolved = resolveScrollTarget(this.feed, target);
+      const resolved = target instanceof ReplayTarget ? this.feed.resolve(target) : resolveScrollTarget(this.feed, target);
       if (resolved === undefined) return viewport();
-      return this.targeted(resolved, async (node, observation) => {
+      return this.targeted(target, async (node, observation) => {
         await this.session.perform(
           node.ref,
           { kind: 'swipe', direction, ...SWIPE },
@@ -521,7 +535,7 @@ export class ActionDispatcher {
           node,
           ...(node.rect === undefined ? {} : { spans: viewportShare(node.rect, observation.viewport) }),
         };
-      });
+      }, resolved);
     });
   }
 
@@ -560,17 +574,17 @@ export class ActionDispatcher {
               const engineError = asEngineError(cause);
               if (engineError?.code === 'NODE_STALE' && engineError.retryable && stale < MAX_STALE_RELOCATIONS) {
                 stale += 1;
-                observation = await this.feed.look('raw');
+                observation = await this.lookInAction('raw');
                 continue;
               }
               if (!scrollIntoViewGaveUp(cause)) throw cause;
               intoViewGaveUp = true;
-              observation = await this.feed.look('raw');
+              observation = await this.lookInAction('raw');
               this.accounting.checkpoint();
               continue;
             }
             if (isInViewport(found.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };
-            observation = await this.feed.look('raw');
+            observation = await this.lookInAction('raw');
             const again = readFound(observation);
             if (again !== undefined && isInViewport(again.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };
           }
@@ -583,8 +597,10 @@ export class ActionDispatcher {
           within = undefined;
           still = 0;
         }
+        const continuation = this.accounting.replayingTrace && list === undefined && found === undefined &&
+          observation.kind === 'semantic' && !observation.truncated && previous !== undefined && reading !== undefined && pageLanded(previous, reading);
         previous = reading;
-        const turned = await this.page(direction, within);
+        const turned = await this.page(direction, within, continuation);
         paged = turned.paged;
         within = turned.within;
         observation = await this.readScrolledPage(previous);
@@ -593,18 +609,24 @@ export class ActionDispatcher {
     });
   }
 
+  private async lookInAction(mode: SettleMode, settledWhen?: (seen: AgentObservation) => boolean): Promise<AgentObservation> {
+    const observation = await this.feed.look(mode, settledWhen);
+    this.options.trace()?.observedInAction();
+    return observation;
+  }
+
   private async readScrolledPage(previous: PageReading | undefined): Promise<AgentObservation> {
     const landed = (seen: AgentObservation): boolean =>
       previous !== undefined && seen.kind === 'semantic' && pageLanded(previous, readPage(seen));
     const stillThere = (seen: AgentObservation): boolean =>
       previous !== undefined && seen.kind === 'semantic' && !pageMoved(previous, readPage(seen));
-    let observation = await this.feed.look('held-still', landed);
+    let observation = await this.lookInAction('held-still', landed);
     const beatEnds = Date.now() + HELD_STILL_MS;
     while (stillThere(observation) && this.accounting.remainingMs() > SETTLE_POLL_MS) {
       const pause = Math.min(SETTLE_POLL_MS, beatEnds - Date.now());
       if (pause <= 0) break;
       await sleep(pause, this.accounting.signal);
-      observation = await this.feed.look('raw');
+      observation = await this.lookInAction('raw');
     }
     return observation;
   }
@@ -612,14 +634,16 @@ export class ActionDispatcher {
   private async page(
     direction: ScrollDirection,
     list: ExecutorTarget | undefined,
+    continuation: boolean,
   ): Promise<{ paged: Pick<Extract<RecordableAction, { name: 'scrollUntil' }>, 'node' | 'spans'>; within: ExecutorTarget | undefined }> {
     const resolved = list === undefined ? undefined : this.scrollTargetOrLost(list);
+    const swipe = { kind: 'swipe', direction, ...SCROLL_STEP } as const;
     if (resolved === undefined) {
-      await this.session.swipe({ kind: 'swipe', direction, ...SCROLL_STEP }, this.accounting.actionOperation());
+      await this.session.swipe(continuation ? { ...swipe, continuation: true } : swipe, this.accounting.actionOperation());
       return { paged: {}, within: undefined };
     }
     const { node, observation } = resolved;
-    await this.session.perform(node.ref, { kind: 'swipe', direction, ...SCROLL_STEP }, this.accounting.actionOperation());
+    await this.session.perform(node.ref, swipe, this.accounting.actionOperation());
     return { paged: { node, ...(node.rect === undefined ? {} : { spans: viewportShare(node.rect, observation.viewport) }) }, within: list };
   }
 
@@ -640,39 +664,40 @@ export class ActionDispatcher {
     if (URL.canParse(trimmed, CREDENTIAL_PROBE_BASE)) {
       const parsed = new URL(trimmed, CREDENTIAL_PROBE_BASE);
       if (parsed.username !== '' || parsed.password !== '') {
-        throw new ConfigurationError('POLICY_DENIED', 'navigate refuses a URL with credentials; configure app.basicAuth instead');
+        throw new ConfigurationError('POLICY_DENIED', 'navigate refuses a URL with credentials');
       }
     }
     await this.runAction('navigate', async () => {
       await this.session.app.navigate(trimmed, this.accounting.operation());
-      return { name: 'navigate', url: appNavigation(trimmed, this.runtime.app.base?.origin) };
+      return { name: 'navigate', url: appNavigation(trimmed, this.runtime.engine.session.baseUrl?.origin) };
     });
   }
 
-  private async typeSecret(target: ExecutorTarget, name: string): Promise<void> {
+  private declaredSecret(name: string): Secret {
     const secret = this.options.secrets.get(name);
     if (secret === undefined) {
+      const declared = [...this.options.secrets.keys()].map((known) => `"${known}"`).join(', ');
       throw new AgentError(
         'POLICY_DENIED',
-        `secret "${name}" was not declared in this step's params; only declared secrets can be filled`,
+        `secret "${name}" was not declared in this step's params, which declare ${declared === '' ? 'no secrets' : declared}; ` +
+          'type a value the step gives in plain text as ordinary text',
       );
     }
-    await this.commitTargeted('typeSecret', target, async (node) => {
-      const plaintext = await authorizeSecretFill(this.policyHost(), this.runtime, secret, node);
-      await this.session.perform(
-        node.ref,
-        { kind: 'fill', value: plaintext, sensitive: true },
-        this.accounting.actionOperation(),
-      );
-      return { name: 'typeSecret', node, secret: name };
-    });
+    return secret;
   }
 
   private runAction(name: GrammarActionName, body: () => Promise<RecordableAction>): Promise<void> {
     return this.queue.run(() => this.runActionNow(name, body));
   }
 
+  private assertMutable(name: string): void {
+    if (this.options.trace()?.verifyOnly) {
+      throw this.accounting.fatalize(new AgentError('POLICY_DENIED', `replay verification cannot perform ${name}`));
+    }
+  }
+
   private assertAllowed(name: string): void {
+    this.assertMutable(name);
     if (this.options.readOnly === true && !ASSERTION_ACTIONS.has(name)) {
       throw this.accounting.fatalize(new AgentError('POLICY_DENIED', `agent.assert cannot perform ${name}`));
     }
@@ -682,7 +707,9 @@ export class ActionDispatcher {
     this.assertAllowed(name);
     this.accounting.reserveAction();
     await this.before();
-    const redaction = { redact: this.runtime.redact, redactCut: this.runtime.redactCut };
+    this.assertAllowed(name);
+    this.options.trace()?.beforeDispatch();
+    const { redact } = this.runtime;
     let action: RecordableAction;
     try {
       action = await this.inFlight(() =>
@@ -690,10 +717,13 @@ export class ActionDispatcher {
           this.runtime,
           { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name },
           body,
-          (committed) => ({ detail: describeAction(committed, redaction).summary }),
+          (committed) => ({ detail: describeAction(committed, redact).summary }),
         ),
       );
     } catch (cause) {
+      if (hasCause(cause, ({ code }) => code === 'ACTION_MAY_HAVE_COMMITTED' || code === 'ENGINE_FAILURE')) {
+        this.options.trace()?.markUnconfirmedAction();
+      }
       this.accounting.checkpoint(cause);
       throw cause;
     }
@@ -701,22 +731,27 @@ export class ActionDispatcher {
     else if (action.screens > 0) this.actedFrom = undefined;
     this.armAfter(action);
     this.recordTrace(action);
-    await this.notify(action.name, (fields) => actionEvent(action, { ...fields, summary: describeAction(action, redaction).summary }));
+    await this.notify(action.name, (fields) => actionEvent(action, { ...fields, summary: describeAction(action, redact).summary }));
   }
 
   private recordTrace(action: RecordableAction): void {
     const trace = this.options.trace();
     if (trace === undefined) return;
-    if (!this.accounting.replayingTrace && (action.name === 'type' || action.name === 'typeText')) {
+    let input: string | undefined;
+    if (action.name === 'type') input = action.source.value;
+    else if (action.name === 'typeText') input = action.value;
+    if ((action.name === 'press' || action.name === 'pressKey') && [...action.key].length === 1) input = action.key;
+    if (!this.accounting.replayingTrace && input !== undefined) {
       const focusedPurpose = this.feed.oneTimeCodeShown ? 'one-time-code' : undefined;
-      const derived = derivedReason(action.value, this.options.instruction, this.options.params, {
+      const purpose = action.name === 'type' || action.name === 'press' ? action.node.inputPurpose : focusedPurpose;
+      const derived = derivedReason(input, this.options.instruction, this.options.params, {
         ...this.feed.evidence(),
-        inputPurpose: action.name === 'type' ? action.node.inputPurpose : focusedPurpose,
+        inputPurpose: purpose,
       });
       const index = trace.recordedCount;
       if (derived === undefined) trace.record(action);
       else trace.recordDerivedGap(derived);
-      this.joinTyped(trace, index, action.value);
+      this.joinTyped(trace, index, input);
       return;
     }
     if (!keepsTypedRun(action)) this.typedRun = [];
@@ -751,6 +786,7 @@ export class ActionDispatcher {
     if (hook === undefined || this.accounting.closed) return;
     await this.invokeHook('onAction', async () => {
       await this.feed.settleNow(SETTLE_AFTER[kind].look);
+      this.options.trace()?.observedAfterAction();
       await hook(
         event({
           index: this.accounting.metrics.actionSteps,
@@ -787,9 +823,17 @@ export class ActionDispatcher {
     if (action.name === 'scrollUntil' && !this.verbs.has('scrollTo')) return;
     const replaying = this.options.trace()?.replaying === true;
     const changeWaitMs = changeWaitAfter(action, { replaying });
-    if (changeWaitMs !== undefined) {
-      this.feed.armChange(changeWaitMs, replaying && action.name === 'switchTab' ? action.tab + 1 : undefined);
+    if (changeWaitMs === undefined) return;
+    const before = this.feed.latest;
+    let confirmsChange: ConfirmsChange<AgentObservation> | undefined;
+    if (replaying && action.name === 'switchTab' && before?.tabs !== undefined && before.tabs.active !== action.tab + 1) {
+      const { count } = before.tabs;
+      const onTab = (seen: AgentObservation) => seen.tabs?.active === action.tab + 1 && seen.tabs.count === count;
+      confirmsChange = (previous, current) => onTab(previous) && onTab(current);
+    } else if (replaying && action.name === 'dismissKeyboard' && keyboardIsHidden(before)) {
+      confirmsChange = (previous, current, firstPair) => firstPair && keyboardIsHidden(previous) && keyboardIsHidden(current);
     }
+    this.feed.armChange(changeWaitMs, confirmsChange);
   }
 
   private commitTargeted(
@@ -797,12 +841,13 @@ export class ActionDispatcher {
     target: ExecutorTarget,
     perform: (node: RedactedNode) => Promise<RecordableAction>,
   ): Promise<void> {
-    return this.runAction(name, () => this.targeted(this.feed.resolve(target), perform));
+    return this.runAction(name, () => this.targeted(target, perform));
   }
 
   private async targeted(
-    resolved: Resolved,
+    target: ExecutorTarget,
     perform: (node: RedactedNode, observation: SemanticAgentObservation) => Promise<RecordableAction>,
+    resolved = this.feed.resolve(target),
   ): Promise<RecordableAction> {
     let { node, observation } = resolved;
     let sawSemanticTwins = false;
@@ -834,13 +879,14 @@ export class ActionDispatcher {
         const allowGlobalStrict = targetTestId === undefined ? !sawGlobalAmbiguity : !otherNodeTestIds.has(targetTestId);
         const relocated =
           relocations < MAX_STALE_RELOCATIONS
-            ? await this.feed.relocate(node, observation, retryPlacement, allowGlobalStrict)
+            ? await this.feed.relocate(node, target, observation, retryPlacement, allowGlobalStrict)
             : undefined;
         if (relocated === undefined) {
           throw new AgentError('LOCATOR_NOT_FOUND', 'the target node left the screen before the action reached it', {
             cause,
           });
         }
+        this.options.trace()?.beforeDispatch();
         node = relocated.node;
         observation = relocated.observation;
       }
@@ -848,13 +894,14 @@ export class ActionDispatcher {
   }
 
   private placementOf({ node, observation }: Resolved): Placement {
-    const whole = containerText(node.ref.id, observation.nodes, observation.parents);
-    const within = whole === undefined ? undefined : withinKey(whole);
+    const within = containerKey(node.ref.id, observation.nodes, observation.parents);
+    const idScope = recordingIdScope(node, within, observation.nodes, observation.parents);
     const position = describePosition(node, within, observation.nodes);
     const twinned = hasTwinsWithoutTestId(node, within, observation.nodes);
     const earlier = (position !== undefined || twinned) && observation === this.actedFrom;
     return {
-      ...(whole === undefined ? {} : { within: whole }),
+      ...(within === undefined ? {} : { within }),
+      ...(idScope === undefined ? {} : { idScope }),
       ...(position === undefined ? {} : { position }),
       ...(twinned ? { twinsWithoutTestId: true } : {}),
       ...(earlier ? { countedOnEarlierLook: true } : {}),
@@ -870,6 +917,10 @@ export class ActionDispatcher {
     return { recordPolicy: (policy: string, decision: 'allowed' | 'denied', code?: string) => recordPolicyEvent(this.runtime.steps, policy, decision, code) };
   }
 
+}
+
+function keyboardIsHidden(seen: AgentObservation | undefined): boolean {
+  return seen?.kind === 'semantic' && seen.keyboardVisible === false && !seen.truncated && !isTransitionalObservation(seen);
 }
 
 function isInViewport(rect: SemanticNode['rect'], viewport: { readonly width: number; readonly height: number }): boolean {

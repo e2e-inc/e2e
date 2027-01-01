@@ -2,15 +2,44 @@ import type { Report } from 'e2e';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { buildModel, formatDuration, formatTokens, loadWarnings, selectedTarget, statusTabs, stepDepths, timedVideos, verdictAttempt, videoName, videoPosition, type Artifact, type Step } from '../../app/data.ts';
+import {
+  attemptNetwork,
+  buildModel,
+  formatBytes,
+  formatDuration,
+  formatTokens,
+  loadWarnings,
+  prettyBody,
+  selectedTarget,
+  shortenLoopbackUrl,
+  statusTabs,
+  stepDepths,
+  timedVideos,
+  verdictAttempt,
+  videoName,
+  videoPosition,
+  type Artifact,
+  type Step,
+} from '../../app/data.ts';
 import { ListView } from '../../app/list.tsx';
 import { bindRouteListeners, replaceRoute, useRoute } from '../../app/route.ts';
 import { TestView } from '../../app/test.tsx';
+import { NetworkPanel } from '../../app/network.tsx';
 import fixture from '../../../e2e/schema/fixtures/report-v1.valid.json' with { type: 'json' };
 
 const REPORT = fixture as unknown as Report;
 
 describe('the run summary', () => {
+  const renderList = (run: typeof REPORT.run) =>
+    renderToStaticMarkup(
+      createElement(ListView, {
+        model: buildModel({ report: { ...REPORT, run }, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} }),
+        status: 'all',
+        search: '',
+        target: undefined,
+      }),
+    );
+
   it('shows the recorded run duration. For older reports the duration comes from the timestamps', () => {
     const report = { ...REPORT, run: { ...REPORT.run, durationMs: 765 } };
     const model = buildModel({ report, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
@@ -19,6 +48,24 @@ describe('the run summary', () => {
     expect(renderToStaticMarkup(page)).toContain('>765ms<');
     delete model.run.durationMs;
     expect(renderToStaticMarkup(page)).toContain('>1.0s<');
+  });
+
+  it('shows the flaky docs hint only for non-explore CI runs with flaky tests', () => {
+    const { ci, explore: _explore, merge, systemLoad: _load, ...local } = REPORT.run;
+    const [first, ...rest] = local.results;
+    const withFlaky = [{ ...first!, status: 'flaky' as const }, ...rest.map((r) => ({ ...r, status: 'passed' as const }))];
+    const allPassed = local.results.map((r) => ({ ...r, status: 'passed' as const }));
+
+    const directCi = renderList({ ...local, ci: ci!, results: withFlaky });
+    expect(directCi).toContain('aria-label="Flaky tests"');
+    expect(directCi).toContain('https://e2e.com/docs/debugging#flaky-tests');
+
+    const mergedCi = renderList({ ...local, results: withFlaky, merge: { ...merge!, shards: [{ ...merge!.shards[0]!, ci: ci! }] } });
+    expect(mergedCi).toContain('aria-label="Flaky tests"');
+
+    expect(renderList({ ...local, results: withFlaky })).not.toContain('aria-label="Flaky tests"');
+    expect(renderList({ ...local, ci: ci!, results: allPassed })).not.toContain('aria-label="Flaky tests"');
+    expect(renderList({ ...local, ci: ci!, results: withFlaky, explore: REPORT.run.explore })).not.toContain('aria-label="Flaky tests"');
   });
 });
 
@@ -410,5 +457,88 @@ describe("a failed step's code frame", () => {
   it('says under the line what the app showed, and the first line of an error that observed nothing', () => {
     expect(render(attempt.steps)).toContain('╰─ semantic capture timed out<');
     expect(render(attempt.steps.map((step) => (step.error === undefined ? step : { ...step, error: attempt.error! })))).toContain('╰─ received text &quot;1 remaining&quot;<');
+  });
+});
+
+describe('network tab data', () => {
+  it('flattens step network events in chronological order with severity, step numbers, and helpers', () => {
+    const model = buildModel({ report: REPORT, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
+    const attempt = model.attempts(model.results[0]!)[0]!;
+    const entries = attemptNetwork(attempt);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      stepNumber: 1,
+      method: 'POST',
+      url: 'https://example.test/api/orders',
+      shortUrl: 'https://example.test/api/orders',
+      status: 422,
+      durationMs: 42,
+      count: 1,
+      severity: 'warning',
+    });
+    expect(formatBytes(82)).toBe('82 B');
+    expect(formatBytes(2048)).toBe('2.0 KB');
+    expect(shortenLoopbackUrl('http://127.0.0.1:4299/api/cart')).toBe('/api/cart');
+    expect(prettyBody('{"a":1}')).toBe('{\n  "a": 1\n}');
+    expect(prettyBody('{"id":9007199254740993,"empty":{},"list":[]}')).toBe('{\n  "id": 9007199254740993,\n  "empty": {},\n  "list": []\n}');
+    expect(prettyBody('plain text')).toBe('plain text');
+    const html = renderToStaticMarkup(createElement(NetworkPanel, { entries }));
+    expect(html).toContain('POST');
+    expect(html).toContain('https://example.test/api/orders');
+    expect(html).toContain('42ms');
+
+    const multi: typeof attempt = {
+      ...attempt,
+      startedAt: '2026-01-01T00:00:00.000Z',
+      steps: [
+        {
+          ...attempt.steps[0]!,
+          index: 0,
+          events: [
+            {
+              kind: 'network',
+              startedAt: '2026-01-01T00:00:00.200Z',
+              durationMs: 20,
+              status: 'passed',
+              network: { method: 'POST', url: 'http://127.0.0.1:4299/api/warn', status: 422, responseBody: '{"err":"bad"}' },
+            },
+            {
+              kind: 'network',
+              startedAt: '2026-01-01T00:00:00.050Z',
+              durationMs: 5,
+              status: 'passed',
+              network: { method: 'GET', url: 'http://127.0.0.1:4299/api/ok', status: 200 },
+            },
+          ],
+        },
+        {
+          ...attempt.steps[0]!,
+          index: 1,
+          events: [
+            {
+              kind: 'network',
+              startedAt: '2026-01-01T00:00:00.100Z',
+              durationMs: 12,
+              status: 'failed',
+              network: { method: 'GET', url: 'http://127.0.0.1:4299/api/err', status: 500 },
+            },
+            {
+              kind: 'network',
+              startedAt: '2026-01-01T00:00:00.300Z',
+              durationMs: 3,
+              status: 'failed',
+              network: { method: 'GET', url: 'http://127.0.0.1:4299/api/down', error: 'net::ERR_FAILED' },
+            },
+          ],
+        },
+      ],
+    };
+    const sorted = attemptNetwork(multi);
+    expect(sorted.map((entry) => ({ url: entry.shortUrl, step: entry.stepNumber, severity: entry.severity, offsetMs: entry.offsetMs }))).toEqual([
+      { url: '/api/ok', step: 1, severity: 'ok', offsetMs: 50 },
+      { url: '/api/err', step: 2, severity: 'error', offsetMs: 100 },
+      { url: '/api/warn', step: 1, severity: 'warning', offsetMs: 200 },
+      { url: '/api/down', step: 2, severity: 'error', offsetMs: 300 },
+    ]);
   });
 });

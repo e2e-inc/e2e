@@ -1,6 +1,6 @@
 ---
-title: "@e2e-dev/core"
-sidebarTitle: Otomatisasi
+title: Otomatisasi browser dan perangkat
+sidebarTitle: Skrip otomatisasi
 description: "Otomatiskan browser, aplikasi iOS atau Android, atau aplikasi Mac dari skrip Anda sendiri dengan @e2e-dev/core, memakai engine e2e, screen, dan agent AI opsional, tanpa test runner."
 ---
 
@@ -50,7 +50,7 @@ bun add @e2e-dev/core @e2e-dev/web
 
 Pasang `@e2e-dev/mobile` sebagai pengganti atau bersama `@e2e-dev/web` untuk
 mengendalikan perangkat mobile, atau `@e2e-dev/desktop` untuk mengendalikan
-aplikasi Mac. `@e2e-dev/core` tidak memerlukan runner tes `e2e` dan berjalan
+aplikasi Mac dan Windows. `@e2e-dev/core` tidak memerlukan runner tes `e2e` dan berjalan
 pada Node.js 22.22.3+ atau 24.8+.
 
 <Note>
@@ -69,7 +69,7 @@ untuk bernavigasi, membaca halaman, dan berinteraksi dengannya.
 import { launch } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
-await using context = await launch(web(), { app: { url: 'https://shop.example.com' } });
+await using context = await launch(web({ app: { url: 'https://shop.example.com' } }));
 
 for (const sku of ['A-1001', 'B-2040']) {
   await context.screen.navigate(`/products/${sku}`);
@@ -87,7 +87,7 @@ Pada Node.js 24 atau Bun, `await using` menutup context di akhir blok. Pada
 Node.js 22, panggil `dispose()` di dalam blok `finally`.
 
 ```ts
-const context = await launch(web(), { app: { url: 'https://shop.example.com' } });
+const context = await launch(web({ app: { url: 'https://shop.example.com' } }));
 try {
   await context.screen.navigate('/products/A-1001');
 } finally {
@@ -111,23 +111,23 @@ Saat Ctrl-C ditekan, pemanggilan yang terputus menghasilkan `CANCELLED` dan
 const stop = new AbortController();
 process.once('SIGINT', () => stop.abort());
 process.once('SIGTERM', () => stop.abort());
-await using context = await launch(web(), { app: { url: 'https://shop.example.com' }, signal: stop.signal });
+await using context = await launch(web({ app: { url: 'https://shop.example.com' } }), { signal: stop.signal });
 await context.app.open();
 ```
 
 ### Bagikan satu browser
 
-Untuk mengendalikan dua pengguna di browser yang sama, teruskan aplikasi
-bersama ke `prepare(web(), { app })` satu kali. `launch()` pertama memulai
-Chromium. `launch()` kedua membuka context browser terpisah dengan storage
-sendiri. Anda juga dapat mengatur viewport yang berbeda untuk setiap pengguna.
+Untuk mengendalikan dua pengguna di browser yang sama, siapkan engine satu
+kali dengan `prepare(web({ app }))`. `launch()` pertama memulai Chromium.
+`launch()` kedua membuka context browser terpisah dengan storage sendiri. Anda
+juga dapat mengatur viewport yang berbeda untuk setiap pengguna.
 
 ```ts
 import { launch, prepare } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
 const app = { url: 'https://shop.example.com' };
-await using browser = prepare(web(), { app });
+await using browser = prepare(web({ app }));
 await using alice = await launch(browser, { name: 'alice' });
 await using bob = await launch(browser, {
   name: 'bob',
@@ -155,8 +155,11 @@ sesi itu milik peluncuran lain maupun worker dari `e2e run`.
 - Boot satu perangkat bebas untuk setiap peluncuran. Di dalam tes, worker
   eksekusi menggunakan perangkat lebih dulu: secara default, eksekusi lokal
   memakai sebanyak perangkat yang sudah boot seperti jumlah worker dan file
-  tes. Sisakan satu perangkat bebas dengan `--workers`, atau tentukan perangkat
-  eksekusi melalui opsi `device` pada target.
+  tes. Secara lokal, sisakan satu perangkat bebas dengan `--workers`, atau
+  sebutkan perangkat setiap target maupun peluncuran di `device`. Di CI
+  (`CI=true`), membiarkan perangkat boot tambahan yang tidak ditetapkan gagal
+  dengan `INVALID_CONFIG`, jadi atur `device` pada setiap target dan
+  peluncuran.
 - Tanpa opsi `device`, dua host yang dibuka bersamaan dapat menganggap perangkat
   boot yang sama masih bebas. Host yang kalah akan mencoba perangkat bebas
   berikutnya. Jika tidak ada perangkat tersisa, peluncurannya gagal. Target
@@ -198,9 +201,10 @@ browser maupun perangkat.
 import { launch } from '@e2e-dev/core';
 import { mobile } from '@e2e-dev/mobile/engine';
 
-await using context = await launch(mobile({ platform: 'ios' }), {
+await using context = await launch(mobile({
+  platform: 'ios',
   app: { bundleId: 'com.example.shop', linkBase: 'https://shop.example.com' },
-});
+}));
 await context.screen.navigate('/products/A-1001');
 ```
 
@@ -227,7 +231,7 @@ terpasang. Buka dengan `context.app.open()` dan tutup dengan
 import { launch } from '@e2e-dev/core';
 import { desktop } from '@e2e-dev/desktop/engine';
 
-await using context = await launch(desktop(), { app: { appPath: 'build/MyApp.app' } });
+await using context = await launch(desktop({ app: { appPath: 'build/MyApp.app' } }));
 await context.app.open();
 await context.screen.getByRole('textbox', 'Username').fill('ada');
 await context.screen.getByRole('button', 'Sign in').tap();
@@ -253,15 +257,26 @@ belakang, seperti aplikasi berbasis dokumen, memerlukan `headed: true` atau
 ## Simpan status masuk
 
 `context.storage.get()` membaca cookie dan local storage sebuah browser context
-sebagai satu `Blob`. Teruskan ke `launch()` agar sesi dimulai dalam keadaan
-masuk. `storage.set(blob)` mengganti storage context yang terbuka, sedangkan
-`storage.clear()` mengosongkannya. Engine yang tidak memiliki storage untuk
-dibaca, seperti `mobile()`, menghasilkan `UNSUPPORTED_CAPABILITY`.
+atau data persisten aplikasi mobile sebagai satu `Blob`. Teruskan ke
+`launch(engine, { app, storage })` pada eksekusi berikutnya agar dimulai dalam
+keadaan masuk. `storage.set(blob)` mengganti storage context yang terbuka.
+`storage.clear()` mengosongkan storage browser atau mereset aplikasi mobile. Di
+iOS, reset membiarkan item keychain tetap ada, sehingga aplikasi mungkin tetap
+dalam keadaan masuk. Engine yang tidak memiliki storage untuk dibaca
+menghasilkan `UNSUPPORTED_CAPABILITY`.
+
+Di browser, Anda juga dapat memakai ulang login di context kedua:
 
 ```ts
 const storage = await context.storage.get();
-await using next = await launch(web(), { app: { url: 'https://shop.example.com' }, storage });
+await using next = await launch(web({ app: { url: 'https://shop.example.com' } }), { storage });
 ```
+
+Di mobile, pasang aplikasi sebelum memulihkan dan panggil `app.open()`
+setelahnya. Peluncuran lokal kedua memerlukan perangkat bebas lain. Gunakan
+simulator iOS khusus karena snapshot mencakup seluruh keychain-nya. Di Android,
+membaca storage menghentikan aplikasi, dan kunci Keystore tetap berada di
+perangkat. Lihat [dukungan storage mobile](/mobile#what-differs-from-the-web).
 
 Blob tersebut memuat kredensial dalam bentuk teks biasa. Jangan simpan di log
 atau version control; enkripsi sendiri jika menulisnya ke disk. Blob hanya
@@ -285,8 +300,7 @@ Berikan nilai secret ke `launch`, lalu isi field dengan namanya melalui
 ```ts
 import { launch, secrets } from '@e2e-dev/core';
 
-await using context = await launch(web(), {
-  app: { url: 'https://shop.example.com' },
+await using context = await launch(web({ app: { url: 'https://shop.example.com' } }), {
   secrets: { SHOP_PASSWORD: process.env.SHOP_PASSWORD! },
 });
 await context.screen.navigate('/login');
@@ -345,9 +359,8 @@ import { web } from '@e2e-dev/web/engine';
 import { gateway } from 'ai';
 import { z } from 'zod';
 
-await using context = await launch(web(), {
+await using context = await launch(web({ app: { url: 'https://shop.example.com' } }), {
   name: 'best-coupon',
-  app: { url: 'https://shop.example.com' },
   agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
   // An explicit mode records in CI too, where a defaulted one only replays.
   cache: { dir: '.shop-bot/cache', mode: 'read-write' },
@@ -389,12 +402,16 @@ memutarnya kembali pada eksekusi berikutnya tanpa memanggil model. Berikan
 nama bawaan. Cache juga menggunakan aplikasi, pengaturan engine yang berlaku,
 nama agent, instruksi, params, dan urutan pemanggilan dalam context tersebut.
 
-Rekaman disimpan saat context ditutup, selama pemeriksaan seperti
-`locator.waitFor()`, `agent.assert()`, atau `agent.waitFor()` berhasil setelah
-langkah tersebut. Langkah agent yang gagal membuang rekaman yang belum
-dikonfirmasi, sedangkan kegagalan pada kode locator Anda sendiri (seperti
-`waitFor` yang melewati batas waktu) tidak membuang rekaman. Lihat
-[Caching](/cache) untuk cara kerja pemutaran ulang dan perbaikan otomatis.
+Untuk memutar ulang rekaman lokal pada host preview, teruskan
+[`appIdentity` dan `environment`](/reference/core#appidentity) yang sama ke
+`launch()` atau `prepare()` di kedua host, misalnya
+`{ appIdentity: 'shop', environment: 'test' }`. Atur `cache: 'read-only'` pada
+preview agar tidak dapat mengganti atau menghapus rekaman bersama.
+
+Rekaman disimpan saat context ditutup jika pemeriksaan replay langkah itu
+lolos. Langkah agent yang gagal membuang rekaman yang belum dikonfirmasi.
+Lihat [Caching](/cache) untuk cara kerja pemutaran ulang dan perbaikan
+otomatis.
 
 | Opsi | Bawaan | Keterangan |
 | --- | --- | --- |
@@ -421,7 +438,6 @@ baru untuk setiap tes.
     import { gateway } from 'ai';
 
     const settings = {
-      app: { url: 'http://127.0.0.1:3000' },
       agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
       cache: { dir: '.e2e/cache' },
     };
@@ -430,7 +446,7 @@ baru untuk setiap tes.
 
     export const test = base.extend<{ shop: Shop }, { engine: PreparedEngine<WebEngine> }>({
       engine: [async ({}, use) => {
-        await using engine = prepare(web(), settings);
+        await using engine = prepare(web({ app: { url: 'http://127.0.0.1:3000' } }), settings);
         await use(engine);
       }, { scope: 'worker' }],
 
@@ -467,14 +483,13 @@ baru untuk setiap tes.
     import { gateway } from 'ai';
 
     const settings = {
-      app: { url: 'http://127.0.0.1:3000' },
       agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
       cache: { dir: '.e2e/cache' },
     };
 
     const test = base.extend<{ engine: PreparedEngine<WebEngine> }>({
       engine: [async ({}, use) => {
-        await using engine = prepare(web(), settings);
+        await using engine = prepare(web({ app: { url: 'http://127.0.0.1:3000' } }), settings);
         await use(engine);
       }, { scope: 'file' }],
     });
@@ -493,10 +508,10 @@ baru untuk setiap tes.
 
 | Aturan | Alasannya |
 | --- | --- |
-| Pengaturan bersama | Atur `app`, agent, dan cache satu kali di `prepare()`. Setiap tes dapat memberikan `name`, `overrides`, `storage`, dan `signal` sendiri ke `launch()`. |
+| Pengaturan bersama | Teruskan engine beserta aplikasinya, lalu atur agent dan cache, satu kali di `prepare()`. Setiap tes dapat memberikan `name`, `overrides`, `storage`, dan `signal` sendiri ke `launch()`. |
 | Signal | `launch` tidak memasang handler signal, sehingga penanganan `SIGINT` dan `SIGTERM` serta teardown fixture milik runner Anda tetap berlaku. |
 | Pembatalan dan batas waktu | Berikan `AbortSignal` runner Anda, seperti `signal` dari Vitest, ke `launch()`. Di Playwright Test, hilangkan `signal` agar teardown fixture tetap punya batas waktu sendiri untuk mengambil screenshot kegagalan. Atur `timeout` di `prepare()` untuk batas waktu bawaan per operasi. |
-| Pastikan langkah cache tersimpan | Berikan nama context yang stabil pada setiap tes. Setelah `agent.act()`, lakukan pemeriksaan seperti `locator.waitFor()` agar `dispose()` menyimpan rekaman. |
+| Pastikan langkah cache tersimpan | Berikan nama context yang stabil pada setiap tes. Setelah `agent.act()`, lakukan pemeriksaan seperti `locator.waitFor()` agar kegagalan berikutnya tidak membuang rekamannya. |
 | Simpan artifact | Berikan `artifactsDir` ke `prepare()` agar screenshot dan rekaman tetap tersimpan setelah `dispose()`, atau lampirkan saat teardown tes sementara context masih terbuka. |
 
 ## Selanjutnya

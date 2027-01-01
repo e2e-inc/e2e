@@ -1,5 +1,6 @@
 import type { EngineCall, EngineScreen, EngineScreens } from '@e2e-dev/core/engine';
 import { NO_PAGE_OPEN } from '../tab-target.ts';
+import { translateCdpError } from './errors.ts';
 import { invalidState } from '../support.ts';
 import type { ChromiumSurface, ChromiumTab } from './surface.ts';
 
@@ -7,7 +8,7 @@ function readTab(surface: ChromiumSurface, call: EngineCall, field: 'title' | 'u
   return surface.guard(call, field, (operation) => {
     if (!surface.openTabs().some((tab) => surface.isOpen(tab))) throw invalidState(NO_PAGE_OPEN);
     return surface.onTab(operation, async ({ page }) => (field === 'title' ? page.title(operation) : page.url()));
-  });
+  }, translateCdpError, 'full');
 }
 
 async function describe(surface: ChromiumSurface, tab: ChromiumTab): Promise<EngineScreen> {
@@ -28,7 +29,7 @@ export function chromiumScreensOf(surface: ChromiumSurface): Required<EngineScre
           throw cause;
         }
       }));
-      if (call.screenId !== undefined && !listed.some(Boolean)) throw invalidState(NO_PAGE_OPEN);
+      if (surface.browserLost() || (call.screenId !== undefined && !listed.some(Boolean))) throw invalidState(NO_PAGE_OPEN);
       return {
         screens: listed.filter((screen) => screen !== undefined),
         primaryId: listed[tabs.findIndex((tab) => surface.isFirst(tab))]?.id,

@@ -1,35 +1,33 @@
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { EngineError, TestError, withTimeout, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
-import { CLOSED_SHADOW_ROOTS_KEY, REGISTRY_KEY } from '@e2e-dev/dom';
-import { chromium, firefox, webkit } from 'playwright-core';
+import { CLOSED_SHADOW_ROOTS_KEY, Ffmpeg, REGISTRY_KEY } from '@e2e-dev/dom';
+import type { Connection, Session } from '@e2e-dev/dom/cdp';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CdpPageLogTracker, installCdpAppLog } from '../../src/chromium/app-log.ts';
-import type { Connection, Session } from '../../src/chromium/cdp/connection.ts';
 import { clearCookies, getCookies, setCookies } from '../../src/chromium/cookies.ts';
 import { CdpDownloadManager, downloadCancelSignal } from '../../src/chromium/downloads.ts';
 import { isNavigationRaceError } from '../../src/chromium/errors.ts';
-import { Ffmpeg } from '../../src/chromium/ffmpeg.ts';
 import * as launch from '../../src/chromium/launch.ts';
-import { CdpNetworkManager } from '../../src/chromium/network.ts';
+import { CdpNetworkManager, NetworkWaiters } from '../../src/chromium/network.ts';
+import { CdpNetworkTrace } from '../../src/chromium/network-trace.ts';
+import { WORLD_NAME } from '../../src/chromium/page.ts';
 import { attachPersistentChromium } from '../../src/chromium/recovery.ts';
 import { exportStorageState, importStorageState } from '../../src/chromium/storage.ts';
 import { TargetRouter } from '../../src/chromium/targets.ts';
 import { VideoRecorder } from '../../src/chromium/video.ts';
-import { web } from '../../src/index.ts';
+import { web, type WebOptions } from '../../src/index.ts';
 import * as install from '../../src/install.ts';
-import { selectorNode } from '../../src/locators.ts';
-import { parseStorageState, restoreStorage, serializeStorageState } from '../../src/storage-state.ts';
+import { selectorNode } from '../helpers/locators.ts';
+import { parseStorageState, serializeStorageState } from '../../src/storage-state.ts';
 import { BackgroundHandlers } from '../../src/support.ts';
-import { appAt, chromiumOf, driverOf, openHandle, startWorker, testPage } from '../helpers/harness.ts';
+import { chromiumOf, driverOf, fakeChromium, openHandle, startWorker, testPage } from '../helpers/harness.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
-import { blobBytes, decodePng } from '../helpers/png.ts';
 
 async function listen() {
   const hits: string[] = [];
@@ -79,6 +77,9 @@ async function listen() {
       const body = gzipSync('żółw');
       res.writeHead(200, { 'Content-Encoding': 'gzip', 'Content-Length': body.length });
       res.end(body);
+    } else if (req.url === '/corrupt') {
+      res.writeHead(200, { 'Content-Encoding': 'gzip', 'Set-Cookie': 'session=renewed; Path=/' });
+      res.end('{"ok":true}');
     } else if (req.url === '/encoded') {
       res.writeHead(200, { 'Content-Encoding': 'custom' });
       res.write('opaque');
@@ -103,11 +104,14 @@ async function listen() {
       res.writeHead(200, { 'Content-Type': 'application/javascript' });
       res.end(`addEventListener('message', async (event) => {
         const { headers } = await fetch('/echo').then((response) => response.json());
-        event.source.postMessage([navigator.language, headers['user-agent'], headers['accept-language']]);
+        event.source.postMessage([navigator.language, headers['user-agent'], headers['accept-language'], Intl.DateTimeFormat().resolvedOptions().timeZone]);
       });`);
     } else if (req.url === '/cross') {
       const dest = req.headers.host === new URL(app.origin).host ? other : app;
       res.writeHead(302, { Location: dest.origin + '/echo' });
+      res.end();
+    } else if (req.url === '/cross-cors') {
+      res.writeHead(302, { Location: other.origin + '/cors-dynamic' });
       res.end();
     } else if (req.url === '/pending') {
       res.writeHead(200, { 'Content-Disposition': 'attachment; filename="pending.txt"' });
@@ -132,6 +136,9 @@ async function listen() {
     } else if (req.url === '/bad' || req.url === '/favicon.ico') {
       res.writeHead(404);
       res.end();
+    } else if (req.url === '/isolated') {
+      res.writeHead(200, { 'Content-Type': 'text/html', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' });
+      res.end('<html><body>isolated</body></html>');
     } else if (req.url === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end('<html><body>test</body></html>');
@@ -204,14 +211,15 @@ async function otherFrame(tab: Session) {
   return frameSession;
 }
 
-function network(protectedApp = false) {
+function network(protectedApp = false, headers: Record<string, string> = {}) {
   const errors: unknown[] = [];
   const manager = new CdpNetworkManager({
     handlers: new BackgroundHandlers((error) => errors.push(error)),
     resolveUrl, projectPath: (file) => path.join(dir, file), credentialScope: new Set([app.origin]),
-    ...(protectedApp ? { headers: { 'X-Gate': 'open' }, basicAuth: { username: 'a', password: 'b' } } : {}),
+    ...(protectedApp ? { headers: { 'X-Gate': 'open', ...headers }, basicAuth: { username: 'a', password: 'b' } } : {}),
     step: (_options, run) => (...args) => run(call(), ...args),
     onDisconnect: (handler) => connection.onClose(handler),
+    waiters: new NetworkWaiters(),
   });
   return { manager, errors };
 }
@@ -243,22 +251,20 @@ afterAll(async () => {
 });
 
 describe('direct Chromium services', () => {
-  it.each([false, '/headless-shell'] as const)('probes the build that failed to launch with shell %s', async (executable) => {
+  it('probes the headless build that failed to launch', async () => {
     const cause = new EngineError('ENGINE_FAILURE', 'Chromium exited before it answered', { retryable: false });
     using start = vi.spyOn(launch, 'launchChromium').mockRejectedValueOnce(cause);
-    using shell = vi.spyOn(install, 'installedExecutable').mockResolvedValue(executable);
-    using probe = vi.spyOn(install, 'missingBrowserLibraries').mockResolvedValueOnce(['libnss3.so']);
+    using probe = vi.spyOn(install, 'browserLibraryGaps').mockResolvedValueOnce({ missing: ['libnss3.so'], outdated: [] });
     await expect(startWorker()).rejects.toMatchObject({
       cause, code: 'ENGINE_FAILURE',
       message: expect.stringMatching(/libnss3\.so.*npx @e2e-dev\/web install chromium --with-deps.*\nlaunch error: Chromium exited/),
     });
     expect(start).toHaveBeenCalledOnce();
-    expect(shell).toHaveBeenCalledWith('chromium', process.env, false);
-    expect(probe).toHaveBeenCalledWith('chromium', process.env, !executable, expect.anything());
+    expect(probe).toHaveBeenCalledWith('chromium', process.env, false, expect.anything());
   });
 
   it('closes the remaining tabs even when the first close fails', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const surface = chromiumOf((await openHandle(worker)).handle);
       await testPage(surface);
@@ -273,7 +279,7 @@ describe('direct Chromium services', () => {
   });
 
   it('disposes the browser context even when a session never finishes detaching', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const opened = await openHandle(worker);
       const surface = chromiumOf(opened.handle);
@@ -296,6 +302,7 @@ describe('direct Chromium services', () => {
       throw new Error('lease release failed');
     });
     const engine = web({
+      app: { url: app.origin },
       browser: {
         name: 'test-provider',
         scope: 'attempt',
@@ -306,7 +313,6 @@ describe('direct Chromium services', () => {
     const prepared = await engine.provision!({
       runId: 'run-1',
       targetName: 'web',
-      app: appAt(app.origin),
       projectRoot: process.cwd(),
       headed: false,
       demand: 1,
@@ -314,10 +320,7 @@ describe('direct Chromium services', () => {
       onEvent() {},
     });
     const resource = prepared.resources?.[0];
-    const { worker } = await startWorker(engine, {
-      app: appAt(app.origin),
-      ...(resource === undefined ? {} : { resource }),
-    });
+    const { worker } = await startWorker(engine, resource === undefined ? {} : { resource });
     try {
       const opened = await openHandle(worker);
       const surface = chromiumOf(opened.handle);
@@ -338,91 +341,8 @@ describe('direct Chromium services', () => {
     }
   });
 
-  it('retries screenshot capture with fresh masks when a child iframe navigates inside the capture window, without retrying invalid clips', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
-    try {
-      const opened = await openHandle(worker);
-      const surface = chromiumOf(opened.handle);
-      const tab = await testPage(surface);
-      await tab.setContent('<style>body{margin:0;background:white}</style><iframe id="sub" style="display:block;width:300px;height:120px;border:0" srcdoc="<p>v1</p>"></iframe>');
-      const cdpPage = surface.target(undefined).page;
-      await vi.waitFor(() => expect(cdpPage.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2));
-      const childBefore = cdpPage.frames().find((frame) => frame.frameId !== cdpPage.mainFrame)!;
-      const beforeWorldId = childBefore.mainWorldId;
-      const origSend = cdpPage.session.send.bind(cdpPage.session) as (method: string, params?: unknown) => Promise<unknown>;
-      let captureCount = 0;
-      using sendSpy = vi.spyOn(cdpPage.session, 'send').mockImplementation((async (method: string, params?: unknown) => {
-        if (method === 'Page.captureScreenshot') {
-          captureCount += 1;
-          if (captureCount === 1) {
-            await tab.evaluate(
-              `document.getElementById('sub').srcdoc = '<body style="margin:0;background:white"><input type="password" value="topsecret" style="position:fixed;inset:0;width:100vw;height:100vh;border:0;margin:0;background:white"></body>'`,
-            );
-            await vi.waitFor(() => {
-              const world = cdpPage.frame(childBefore.frameId)?.mainWorldId;
-              if (world === undefined || world === beforeWorldId) throw new Error('the child frame has not entered a new main world');
-            });
-          }
-        }
-        return origSend(method, params);
-      }) as typeof cdpPage.session.send);
-      const image = await opened.handle.artifacts!.screenshot!({}, call());
-      expect(captureCount).toBe(2);
-      const png = decodePng(await blobBytes(image));
-      const [r, g, b] = png.pixelAt(150, 60);
-      expect([r, g, b]).toEqual([0, 0, 0]);
-      sendSpy.mockRestore();
-
-      let layoutMetricsCount = 0;
-      const worldBeforeClip = cdpPage.frame(childBefore.frameId)?.mainWorldId;
-      using clipSpy = vi.spyOn(cdpPage.session, 'send').mockImplementation((async (method: string, params?: unknown) => {
-        if (method === 'Page.getLayoutMetrics') {
-          layoutMetricsCount += 1;
-          if (layoutMetricsCount === 1) {
-            await tab.evaluate(`document.getElementById('sub').srcdoc = '<p>clip-nav</p>'`);
-            await vi.waitFor(() => {
-              const world = cdpPage.frame(childBefore.frameId)?.mainWorldId;
-              if (world === undefined || world === worldBeforeClip) throw new Error('the child frame has not entered a new main world');
-            });
-          }
-        }
-        return origSend(method, params);
-      }) as typeof cdpPage.session.send);
-      await expect(
-        opened.handle.artifacts!.screenshot!({ clip: { x: 99_999, y: 99_999, width: 10, height: 10 } }, call(2_000)),
-      ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-      expect(layoutMetricsCount).toBe(1);
-      clipSpy.mockRestore();
-
-      let timeoutAttempts = 0;
-      const worldBeforeTimeout = cdpPage.frame(childBefore.frameId)?.mainWorldId;
-      using timeoutSpy = vi.spyOn(cdpPage.session, 'send').mockImplementation((async (method: string, params?: unknown) => {
-        if (method === 'Page.captureScreenshot') {
-          timeoutAttempts += 1;
-          if (timeoutAttempts === 1) {
-            await tab.evaluate(`document.getElementById('sub').srcdoc = '<p>nav-before-timeout</p>'`);
-            await vi.waitFor(() => {
-              const world = cdpPage.frame(childBefore.frameId)?.mainWorldId;
-              if (world === undefined || world === worldBeforeTimeout) throw new Error('the child frame has not entered a new main world');
-            });
-          } else {
-            return new Promise(() => {});
-          }
-        }
-        return origSend(method, params);
-      }) as typeof cdpPage.session.send);
-      await expect(
-        opened.handle.artifacts!.screenshot!({}, call(2_000)),
-      ).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT', message: expect.stringContaining('withheld') });
-      expect(timeoutAttempts).toBe(2);
-      timeoutSpy.mockRestore();
-    } finally {
-      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
-    }
-  });
-
   it('lets a one-shot route replace itself during first-screen navigation', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const { handle, errors } = await openHandle(worker);
       const driver = driverOf(handle);
@@ -446,7 +366,7 @@ describe('direct Chromium services', () => {
   });
 
   it.each(['setup', 'route replay'])('keeps concurrent route changes during storage replacement: %s', async (phase) => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     let resume!: () => void;
     const held = new Promise<string>((resolve) => { resume = () => resolve(dir); });
     try {
@@ -481,7 +401,7 @@ describe('direct Chromium services', () => {
   });
 
   it('closes an app popup whose network setup failed', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const surface = chromiumOf((await openHandle(worker)).handle);
       const main = await testPage(surface);
@@ -496,7 +416,7 @@ describe('direct Chromium services', () => {
   });
 
   it('keeps applying scripts and clock changes when a background tab closes mid-call', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const surface = chromiumOf((await openHandle(worker)).handle);
       const main = await testPage(surface);
@@ -537,6 +457,9 @@ describe('direct Chromium services', () => {
     await manager.removeRoutes('/fixture');
     await manager.addRoute('/fixture', (route) => route.fulfill({ path: 'fixture.json' }), call());
     expect(await evaluate("fetch('/fixture').then(async r=>[r.headers.get('content-type'),await r.json()])")).toEqual(['application/json', [2]]);
+    await writeFile(path.join(dir, 'setup.exe'), 'MZ');
+    await manager.addRoute('/setup', (route) => route.fulfill({ path: 'setup.exe' }), call());
+    expect(await evaluate("fetch('/setup').then(r=>r.headers.get('content-type'))")).toBe('application/x-msdownload');
     await manager.addRoute('/rewrite', (route) => route.continue({
       url: '/echo', method: 'PUT', headers: { 'X-Keep': 'yes', 'X-Gate': 'wrong', 'x-drop': undefined }, postData: 'body',
     }), call());
@@ -565,7 +488,7 @@ describe('direct Chromium services', () => {
     expect(errors).toEqual([]);
   });
 
-  it('decodes supported route.fetch encodings with matching headers and preserves unsupported ones', async () => {
+  it('decodes supported route.fetch encodings, keeps the upstream encoding headers, and rejects an undecodable body after storing its cookies', async () => {
     const { manager, errors } = network();
     await manager.attachSession(session);
     await navigate(session);
@@ -583,8 +506,14 @@ describe('direct Chromium services', () => {
     }, call());
     expect(await evaluate(`fetch('/compressed').then(async r => [
       r.headers.get('content-encoding'), r.headers.get('content-length'), await r.text()
-    ])`)).toEqual([null, String(Buffer.byteLength('żółw')), 'żółw']);
+    ])`)).toEqual(['gzip', String(gzipSync('żółw').byteLength), 'żółw']);
     expect(await evaluate("fetch('/encoded').then(r => r.json())")).toEqual({ encoding: 'custom', length: null, body: 'opaque' });
+    await manager.addRoute('/corrupt', async (route) => {
+      const body = await route.fetch().then((response) => response.text(), (cause: unknown) => String(cause));
+      await route.fulfill({ body });
+    }, call());
+    expect(await evaluate("fetch('/corrupt').then(r => r.text())")).toContain("route.fetch failed: failed to decompress 'gzip' encoding: Error: incorrect header check");
+    expect(await evaluate('document.cookie')).toContain('session=renewed');
     expect(errors).toEqual([]);
   });
 
@@ -725,6 +654,7 @@ describe('direct Chromium services', () => {
       handlers: new BackgroundHandlers((cause) => errors.push(cause)),
       step: (_options, run) => (...args) => run(call(), ...args),
       onDisconnect: (handler) => connection.onClose(handler),
+      waiters: new NetworkWaiters(),
     });
     await scoped.attachSession(session);
     other.preflights.length = 0;
@@ -736,7 +666,7 @@ describe('direct Chromium services', () => {
     expect(errors).toEqual([]);
   });
 
-  it('retains configured request headers across redirects and routes only the first hop', async () => {
+  it('scopes configured request headers to each redirect hop and routes only the first', async () => {
     const { manager, errors } = network(true);
     await manager.attachSession(session);
     await navigate(session);
@@ -747,9 +677,28 @@ describe('direct Chromium services', () => {
     });
     await manager.addRoute('**/echo', (route) => route.fulfill({ json: { intercepted: true } }), call());
     await navigate(session, app.origin + '/cross');
-    expect(await evaluate('JSON.parse(document.body.innerText).headers["x-gate"]')).toBe('open');
-    await navigate(session, other.origin + '/cross');
     expect(await evaluate('JSON.parse(document.body.innerText).headers["x-gate"]')).toBeUndefined();
+    await navigate(session, other.origin + '/cross');
+    expect(await evaluate('JSON.parse(document.body.innerText).headers["x-gate"]')).toBe('open');
+    expect(errors).toEqual([]);
+  });
+
+  it('leaves the headers of the page and of a route on a redirect that drops the configured ones', async () => {
+    const { manager, errors } = network(true, { 'User-Agent': 'gatekeeper' });
+    await manager.attachSession(session);
+    await navigate(session);
+    const agent = await evaluate('navigator.userAgent');
+    const echoed = `fetch('/cross-cors', {headers:{'X-Gate':'page'}}).then(r=>r.json()).then(r=>r.headers)`;
+    const seen = manager.waitForRequest(other.origin + '/cors-dynamic', undefined, call());
+    expect(await evaluate(echoed)).toMatchObject({ 'x-gate': 'page', 'user-agent': agent });
+    expect((await seen).headers).toMatchObject({ 'x-gate': 'page', 'user-agent': agent });
+
+    await manager.addRoute('/cross-cors', (route) => route.continue({ headers: { ...route.request.headers, 'X-Added': 'yes' } }), call());
+    const copied = await evaluate(echoed) as Record<string, string>;
+    expect([copied['x-added'], copied['x-gate'], copied['user-agent']]).toEqual(['yes', undefined, agent]);
+    await manager.clearRoutes();
+    await manager.addRoute('/cross-cors', (route) => route.continue({ headers: { ...route.request.headers, 'X-Gate': 'route' } }), call());
+    expect(await evaluate(echoed)).toMatchObject({ 'x-gate': 'route' });
     expect(errors).toEqual([]);
   });
 
@@ -771,18 +720,19 @@ describe('direct Chromium services', () => {
   });
 
   it('recognizes a worker redirect when only the Network ID survives across origins', async () => {
-    const { manager } = network(true);
+    const { manager } = network(true, { 'Content-Location': '/orders' });
     const worker = connection.session('redirect-worker');
     await manager.attachSession(session);
     await manager.attachSession(worker, 'worker');
     const routed: string[] = [];
     await manager.addRoute(/\/(cross|echo)$/, (route) => {
       routed.push(route.request.url);
-      return route.continue();
+      return route.continue({ headers: { ...route.request.headers, 'Content-Language': 'fr' } });
     }, call());
     using send = vi.spyOn(connection, 'send').mockResolvedValue({});
-    const first = { url: resolveUrl('/cross'), method: 'GET', headers: {} };
-    const second = { ...first, url: other.origin + '/echo' };
+    const first = { url: resolveUrl('/cross'), method: 'POST', headers: { 'content-type': 'text/plain' } };
+    const second = { url: other.origin + '/cross', method: 'GET', headers: { 'x-gate': 'open' } };
+    const third = { url: resolveUrl('/echo'), method: 'GET', headers: {} };
     const requestId = 'worker-request';
     const initiator = { type: 'script' };
     worker.emit('Network.requestWillBeSent', { requestId, request: first, initiator });
@@ -791,13 +741,79 @@ describe('direct Chromium services', () => {
       requestId, request: second, initiator, redirectResponse: { url: first.url, status: 302, headers: {} },
     });
     session.emit('Fetch.requestPaused', { requestId: 'second', networkId: requestId, request: second });
+    worker.emit('Network.requestWillBeSent', {
+      requestId, request: third, initiator, redirectResponse: { url: second.url, status: 302, headers: {} },
+    });
+    session.emit('Fetch.requestPaused', { requestId: 'third', networkId: requestId, request: third });
     worker.emit('Network.loadingFinished', { requestId });
     expect(routed).toEqual([first.url]);
+    expect(send, 'The redirected GET must drop the copied Content-Type and the configured headers').toHaveBeenCalledWith('Fetch.continueRequest', {
+      requestId: 'second', headers: [{ name: 'content-language', value: 'fr' }],
+    }, session.sessionId);
     expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
-      requestId: 'second', headers: [{ name: 'x-gate', value: 'open' }],
+      requestId: 'third',
+      headers: [
+        { name: 'content-language', value: 'fr' },
+        { name: 'x-gate', value: 'open' },
+        { name: 'content-location', value: '/orders' },
+      ],
     }, session.sessionId);
     expect(manager['sessions'].get(session)?.redirects.size).toBe(0);
     connection.detachSession(worker.sessionId);
+  });
+
+  it('strips the configured headers a browser carries onto a cross-origin redirect hop', async () => {
+    const { manager } = network(true, { 'User-Agent': 'gatekeeper', Authorization: 'Basic gate' });
+    await manager.attachSession(session);
+    using send = vi.spyOn(connection, 'send').mockResolvedValue({});
+    const first = { url: resolveUrl('/sign-in'), method: 'GET', headers: { 'User-Agent': 'browser', Authorization: 'Bearer page' } };
+    const second = {
+      url: other.origin + '/authorize', method: 'GET',
+      headers: { Accept: '*/*', 'X-Gate': 'open', 'User-Agent': 'gatekeeper', Authorization: 'Basic gate' },
+    };
+    const requestId = 'carried-redirect';
+    session.emit('Network.requestWillBeSent', { requestId, request: first, initiator: { type: 'script' } });
+    session.emit('Fetch.requestPaused', { requestId: 'first', networkId: requestId, request: first });
+    session.emit('Fetch.requestPaused', { requestId: 'second', networkId: requestId, redirectedRequestId: 'first', request: second });
+    session.emit('Fetch.requestPaused', { requestId: 'third', networkId: requestId, redirectedRequestId: 'second', request: second });
+    session.emit('Network.loadingFinished', { requestId });
+    session.emit('Fetch.requestPaused', {
+      requestId: 'preflight', networkId: 'preflight',
+      request: { ...second, method: 'OPTIONS', headers: { Accept: '*/*', 'Access-Control-Request-Method': 'GET', 'User-Agent': 'gatekeeper' } },
+    });
+    for (const id of ['second', 'third']) {
+      expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
+        requestId: id, headers: [{ name: 'Accept', value: '*/*' }, { name: 'User-Agent', value: 'browser' }],
+      }, session.sessionId);
+    }
+    expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
+      requestId: 'preflight',
+      headers: expect.arrayContaining([{ name: 'access-control-request-method', value: 'GET' }, { name: 'user-agent', value: 'browser' }]),
+    }, session.sessionId);
+  });
+
+  it('continues a cross-origin redirect hop paused before Chromium announces it, without routing it', async () => {
+    const { manager } = network();
+    await manager.attachSession(session);
+    const routed: string[] = [];
+    await manager.addRoute('**/*', (route) => {
+      routed.push(route.request.url);
+      return route.continue();
+    }, call());
+    using send = vi.spyOn(connection, 'send').mockResolvedValue({});
+    const first = { url: resolveUrl('/orders'), method: 'POST', headers: {}, postData: 'sku=1' };
+    const second = { ...first, url: other.origin + '/eu/orders' };
+    const requestId = 'cross-origin-redirect';
+    const initiator = { type: 'script' };
+    session.emit('Network.requestWillBeSent', { requestId, request: first, initiator });
+    session.emit('Fetch.requestPaused', { requestId: 'first', networkId: requestId, request: first });
+    session.emit('Fetch.requestPaused', { requestId: 'second', networkId: requestId, request: second });
+    session.emit('Network.requestWillBeSent', {
+      requestId, request: second, initiator, redirectResponse: { url: first.url, status: 307, headers: {} },
+    });
+    session.emit('Network.loadingFinished', { requestId });
+    expect(routed).toEqual([first.url]);
+    expect(send).toHaveBeenCalledWith('Fetch.continueRequest', { requestId: 'second' }, session.sessionId);
   });
 
   it('reads and releases an iframe document that finishes in a different renderer', async () => {
@@ -869,14 +885,37 @@ describe('direct Chromium services', () => {
     await manager.addRoute('/twice', async (route) => { await route.abort(); await route.fallback(); }, call());
     for (const name of ['stop', 'forgot', 'throw', 'twice']) {
       expect(await evaluate(`fetch('/${name}').catch(()=>'failed')`)).toBe('failed');
-      expect(manager.wasRouteAborted(resolveUrl(name))).toBe(true);
     }
     await vi.waitFor(() => expect(errors).toHaveLength(3));
     expect(errors.map(String)).toEqual([expect.stringContaining('returned without'), expect.stringContaining('route failed'), expect.stringContaining('already decided')]);
     expect(abort).toHaveBeenCalledTimes(4);
     await manager.clearRoutes();
     expect(await evaluate("fetch('/stop').then(r=>r.status)")).toBe(200);
-    expect(manager.wasRouteAborted(resolveUrl('/stop'))).toBe(false);
+  });
+
+  it('drops the decision of a route that settles after its session detached', async () => {
+    const { manager, errors } = network();
+    await manager.attachSession(session);
+    await navigate(session);
+    let entered!: () => void;
+    const handling = new Promise<void>((resolve) => { entered = resolve; });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let fulfilled: Promise<void> | undefined;
+    await manager.addRoute('/late', async (route) => {
+      entered();
+      await held;
+      fulfilled = route.fulfill({ body: 'late' });
+      await fulfilled;
+    }, call());
+    const loading = evaluate("fetch('/late').then(r => r.status, () => 'failed')");
+    await handling;
+    await manager.detachSession(session);
+    release();
+    await vi.waitFor(() => expect(fulfilled).toBeDefined());
+    await fulfilled;
+    await loading;
+    expect(errors).toEqual([]);
   });
 
   it('matches other tabs, waits for streamed bodies, preserves predicate failures and applies offline state', async () => {
@@ -946,11 +985,20 @@ describe('direct Chromium services', () => {
     expect(await names('http://example.test/application')).toEqual(['host']);
     expect(await names('http://child.example.test/app/a')).toEqual(['scope']);
     expect(await names('https://example.test/app')).toEqual(['host', 'scope', 'secure']);
-    await clearCookies(root, contextId, { name: /token/g, domain: '127.0.0.1', path: /^\/admin/ });
-    expect(await getCookies(root, contextId, [resolveUrl('/admin/login')])).toEqual([expect.objectContaining({ value: 'other', sameSite: 'Lax' })]);
-    await clearCookies(root, contextId);
+    await clearCookies(root, session, contextId, { name: /token/g, domain: '127.0.0.1', path: /^\/admin/ });
+    expect(await getCookies(root, contextId, [resolveUrl('/admin/login')])).toEqual([expect.objectContaining({ value: 'other' })]);
+    await clearCookies(root, session, contextId);
     expect(await getCookies(root, contextId)).toEqual([]);
     expect(await getCookies(root, sibling)).toHaveLength(5);
+  });
+
+  it('clears filtered cookies after the page session it was given detaches', async () => {
+    await setCookies(root, contextId, [{ name: 'gone', value: '1', domain: 'example.test' }, { name: 'kept', value: '1', domain: 'example.test' }], () => app.origin, resolveUrl);
+    const closing = await page(contextId);
+    await root.send('Target.closeTarget', { targetId: closing.targetId });
+    await vi.waitFor(() => expect(closing.session.isDetached()).toBe(true));
+    await clearCookies(root, closing.session, contextId, { name: 'gone' });
+    expect((await getCookies(root, contextId)).map(({ name }) => name)).toEqual(['kept']);
   });
 
   it('round-trips cookies, local storage, compound indexes and encoded IndexedDB records without touching the network', async () => {
@@ -964,6 +1012,8 @@ describe('direct Chromium services', () => {
           const store = open.result.createObjectStore('notes', {keyPath: 'id', autoIncrement: true});
           store.createIndex('compound',['topic', 'title'],{unique:true});
           store.add({topic:'news', title:'one'});
+          store.add({topic:'news', title:'two'});
+          store.delete(2);
           open.result.createObjectStore('bytes').add({data: new Uint8Array([0,255]), at:new Date(123), labels:new Set(['a'])}, 'k');
         };
         open.onsuccess = () => { open.result.close(); resolve(); };
@@ -972,6 +1022,7 @@ describe('direct Chromium services', () => {
     })()`);
     const state = await exportStorageState(connection, contextId, [session, session]);
     expect(state.cookies).toMatchObject([{ name: 'test', value: 'yes' }]);
+    expect(state.cookies.map(({ sameSite }) => sameSite)).toEqual([undefined]);
     expect(state.origins).toMatchObject([{
       origin: app.origin, localStorage: [{ name: 'theme', value: 'dark' }],
       indexedDB: [{ name: 'notes', version: 2, stores: [
@@ -980,7 +1031,7 @@ describe('direct Chromium services', () => {
           { k: 'at', v: { d: new Date(123).toJSON() } },
           { k: 'labels', v: { id: 2, s: ['a'] } },
         ] } }] },
-        { name: 'notes', keyPath: 'id', indexes: [{ keyPathArray: ['topic', 'title'] }], records: [{ value: { topic: 'news', id: 1 } }] },
+        { name: 'notes', keyPath: 'id', nextKey: 3, indexes: [{ keyPathArray: ['topic', 'title'] }], records: [{ value: { topic: 'news', id: 1 } }] },
       ] }],
     }]);
     const restored = await context();
@@ -1133,77 +1184,6 @@ describe('direct Chromium services', () => {
     });
   });
 
-  it('restores Chromium-extended IndexedDB records (views, holes, invalid dates, literal hole entries) through Playwright restoreStorage()', async () => {
-    await navigate(session);
-    await evaluate(`new Promise((resolve, reject) => {
-      const open = indexedDB.open('pw-compat');
-      open.onupgradeneeded = () => {
-        const ab = new Uint8Array([10, 20, 30, 40]).buffer;
-        const slice = new Uint8Array(ab, 1, 2);
-        const sparse = new Array(3);
-        sparse[0] = 'a';
-        sparse[2] = 'c';
-        const when = new Date(1700000000000);
-        open.result.createObjectStore('views').add(
-          { ab, slice, same: slice, badDate: new Date(Number.NaN), status: 'hole', map: new Map([['kind', 'hole']]), sparse, when, byDate: new Map([[when, 'meeting']]) },
-          'key',
-        );
-      };
-      open.onsuccess = () => { open.result.close(); resolve(true); };
-      open.onerror = () => reject(open.error);
-    })`);
-    const pwSaved = await exportStorageState(connection, contextId, [session]);
-    const browserTypes = [
-      ...(existsSync(firefox.executablePath()) ? [firefox] : []),
-      ...(existsSync(webkit.executablePath()) ? [webkit] : []),
-      chromium,
-    ];
-    for (const browserType of browserTypes) {
-      const pwBrowser = await browserType.launch({ headless: true });
-      try {
-        const pwContext = await pwBrowser.newContext();
-        await restoreStorage(pwContext, parseStorageState(await serializeStorageState(pwSaved).text()));
-        const pwPage = await pwContext.newPage();
-        await pwPage.goto(app.origin);
-        const readBack = await pwPage.evaluate(() => new Promise((resolve, reject) => {
-          const open = indexedDB.open('pw-compat');
-          open.addEventListener('success', () => {
-            const req = open.result.transaction('views').objectStore('views').get('key');
-            req.addEventListener('success', () => {
-              const v = req.result;
-              resolve({
-                ab: [...new Uint8Array(v.ab)],
-                slice: [...v.slice],
-                same: [...v.same],
-                badDateIsNaN: v.badDate instanceof Date && Number.isNaN(v.badDate.getTime()),
-                status: v.status,
-                mapKind: v.map.get('kind'),
-                sparse: [v.sparse[0], v.sparse[1], v.sparse[2]],
-                sparseLen: v.sparse.length,
-                dateKey: [...v.byDate.keys()].map((key) => key instanceof Date && key.getTime() === v.when.getTime()),
-              });
-            });
-            req.addEventListener('error', () => reject(req.error));
-          });
-          open.addEventListener('error', () => reject(open.error));
-        }));
-        expect(readBack).toEqual({
-          ab: [10, 20, 30, 40],
-          slice: [20, 30],
-          same: [20, 30],
-          badDateIsNaN: true,
-          status: 'hole',
-          mapKind: 'hole',
-          sparse: ['a', undefined, 'c'],
-          sparseLen: 3,
-          dateKey: [true],
-        });
-      } finally {
-        await pwBrowser.close();
-      }
-    }
-  });
-
   it('rejects unsupported kinds without echoing snapshot text, invalid Base64, bad refs, null offsets, and misaligned lengths with SESSION_INVALID', async () => {
     const makeSnapshot = (valueEncoded: unknown) => parseStorageState(JSON.stringify({
       format: 'playwright-storage-state',
@@ -1241,24 +1221,10 @@ describe('direct Chromium services', () => {
     const target = await context();
     for (const snapshot of Object.values(cases)) {
       await expect(importStorageState(connection, target, snapshot)).rejects.toMatchObject({ code: 'SESSION_INVALID' });
-      const setStorageState = vi.fn();
-      await expect(restoreStorage({ setStorageState } as never, snapshot)).rejects.toMatchObject({ code: 'SESSION_INVALID' });
-      expect(setStorageState).not.toHaveBeenCalled();
     }
     const secretKind = makeSnapshot({ ta: { k: 'secret-kind-token', b: Buffer.from([1, 2]).toString('base64') } });
-    const dvSnap = makeSnapshot({ ta: { k: 'dv', b: Buffer.from([1, 2]).toString('base64') } });
-    const blobSnap = makeSnapshot({ id: 1, blob: { b: Buffer.from([1, 2]).toString('base64'), type: 'application/octet-stream' } });
-    for (const snapshot of [secretKind, dvSnap, blobSnap]) {
-      const setStorageState = vi.fn();
-      const err = await restoreStorage({ setStorageState } as never, snapshot).catch((caught: unknown) => caught);
-      expect(err).toMatchObject({ code: 'SESSION_INVALID' });
-      expect((err as Error).message).not.toContain('secret-kind-token');
-      expect(setStorageState).not.toHaveBeenCalled();
-    }
-    const largeSnapshot = makeSnapshot({ ab: { b: Buffer.alloc(8 * 1024 * 1024).toString('base64') } });
-    const forwardLarge = vi.fn(async () => undefined);
-    await expect(restoreStorage({ setStorageState: forwardLarge } as never, largeSnapshot)).resolves.toBeUndefined();
-    expect(forwardLarge).toHaveBeenCalledTimes(1);
+    const failure: unknown = await importStorageState(connection, target, secretKind).catch((caught: unknown) => caught);
+    expect(failure).toMatchObject({ code: 'SESSION_INVALID', message: expect.not.stringContaining('secret-kind-token') });
   });
 
   it('excludes third-party and unverified live frames from storage export while keeping first-party tabs', async () => {
@@ -1302,7 +1268,7 @@ describe('direct Chromium services', () => {
   });
 
   it('exports local storage and IndexedDB after closing the last tab and before reopening a restored origin', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const { handle, events } = await openHandle(worker);
       const tab = await testPage(handle);
@@ -1334,33 +1300,8 @@ describe('direct Chromium services', () => {
     }
   });
 
-  it.skipIf(process.platform === 'win32')('shares an async ffmpeg probe and lets one recording cancel independently', async () => {
-    const binaries = new Ffmpeg();
-    const env = { E2E_BROWSERS_PATH: dir };
-    const executable = path.join(dir, 'ffmpeg');
-    await writeFile(executable, `#!/bin/sh
-echo probe >> "$0.log"
-sleep 0.2
-echo libvpx-vp9
-`, { mode: 0o755 });
-    vi.stubEnv('PATH', dir + path.delimiter + process.env['PATH']);
-    try {
-      const cancelled = new AbortController();
-      const first = binaries.ensure(env, cancelled.signal);
-      const second = binaries.ensure(env, call().signal);
-      setImmediate(() => cancelled.abort());
-      await expect(first).rejects.toMatchObject({ code: 'CANCELLED' });
-      expect(await second).toBe('ffmpeg');
-      expect(await binaries.ensure(env, call().signal)).toBe('ffmpeg');
-      expect(await readFile(executable + '.log', 'utf8')).toBe('probe\n');
-    } finally {
-      binaries.dispose();
-      vi.unstubAllEnvs();
-    }
-  });
-
   it('rejects a failed encoder even if the output file contains bytes', async () => {
-    const binaries = new Ffmpeg();
+    const binaries = new Ffmpeg((message) => new Error(message));
     vi.spyOn(binaries, 'ensure').mockResolvedValue(process.execPath);
     const recorder = new VideoRecorder(dir, binaries);
     await navigate(session);
@@ -1369,8 +1310,29 @@ echo libvpx-vp9
     await expect(recorder.stop()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('could not be finalized') });
   });
 
+  it.skipIf(process.platform === 'win32')('sizes a default recording to the whole viewport when the page shows a scrollbar', async () => {
+    const binaries = new Ffmpeg((message) => new Error(message));
+    const fake = path.join(dir, 'fake-ffmpeg.mjs');
+    await writeFile(fake, `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+const out = process.argv.at(-1);
+writeFileSync(out + '.args', JSON.stringify(process.argv.slice(2)));
+process.stdin.resume();
+process.stdin.on('end', () => writeFileSync(out, 'webm-data'));
+`, { mode: 0o755 });
+    vi.spyOn(binaries, 'ensure').mockResolvedValue(fake);
+    await session.send('Emulation.setDeviceMetricsOverride', { width: 800, height: 600, deviceScaleFactor: 1, mobile: false });
+    await navigate(session, 'data:text/html,<style>::-webkit-scrollbar{width:16px}</style><body style="height:2000px">');
+    expect(await evaluate('innerWidth - document.documentElement.clientWidth')).toBe(16);
+    const recorder = new VideoRecorder(dir, binaries);
+    await recorder.arm(session);
+    await recorder.stop();
+    const args = JSON.parse(await readFile(path.join(dir, 'video.webm.args'), 'utf8')) as string[];
+    expect(args[args.indexOf('-vf') + 1]).toContain('pad=800:600:');
+  });
+
   it.skipIf(process.platform === 'win32')('feeds repeat frames before stop() while idle and gates idle ticks under stdin backpressure', async () => {
-    const binaries = new Ffmpeg();
+    const binaries = new Ffmpeg((message) => new Error(message));
     const fake = path.join(dir, 'fake-ffmpeg.mjs');
     await writeFile(fake, `#!/usr/bin/env node
 import { renameSync, writeFileSync } from 'node:fs';
@@ -1439,7 +1401,7 @@ process.stdin.on('end', () => {
   });
 
   it('sends upload bytes to a connected browser without exposing the local path', async () => {
-    const { worker } = await startWorker({ connect: { cdpEndpoint: () => chrome.endpoint } }, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin }, connect: { cdpEndpoint: () => chrome.endpoint } });
     try {
       const surface = chromiumOf((await openHandle(worker)).handle);
       const tab = await testPage(surface);
@@ -1456,8 +1418,69 @@ process.stdin.on('end', () => {
     }
   });
 
+  it('uploads through the directory a sandboxed browser shares and empties it even when the context does not close', async () => {
+    const shared = await mkdtemp(path.join(dir, 'shared-'));
+    const browser = await launch.launchChromium({ headed: false, chromiumSandbox: false, timeoutMs: 20_000 });
+    using start = vi.spyOn(launch, 'launchChromium').mockResolvedValueOnce({ ...browser, downloadRoot: shared });
+    const { worker } = await startWorker({ app: { url: app.origin } });
+    expect(start).toHaveBeenCalledOnce();
+    try {
+      const opened = await openHandle(worker);
+      const surface = chromiumOf(opened.handle);
+      const tab = await testPage(surface);
+      await tab.setContent('<input id="files" type="file" multiple><input id="folder" type="file" webkitdirectory>');
+      const source = await mkdtemp(path.join(dir, 'source-'));
+      for (const name of ['a', 'b']) {
+        await mkdir(path.join(source, name));
+        await writeFile(path.join(source, name, 'same.txt'), name);
+      }
+      const posix = process.platform !== 'win32';
+      if (posix) {
+        await symlink(path.join(source, 'b', 'same.txt'), path.join(source, 'a', 'linked.txt'));
+        await symlink(path.join(source, 'b'), path.join(source, 'a', 'linked-dir'));
+      }
+      using send = vi.spyOn(surface.target(undefined).page.session, 'send');
+      const upload = async (selector: string, paths: string[]) => {
+        const [input] = await surface.locate(selectorNode(selector), call());
+        await surface.perform(input!.ref, { kind: 'setInputFiles', paths }, call());
+        return tab.evaluate<string[][]>(`Promise.all([...document.querySelector('${selector}').files].map(async (file) => [file.webkitRelativePath || file.name, await file.text()])).then((files) => files.sort())`);
+      };
+      expect(await upload('#files', ['a', 'b'].map((name) => path.join(source, name, 'same.txt')))).toEqual([['same.txt', 'a'], ['same.txt', 'b']]);
+      expect(await upload('#folder', [path.join(source, 'a')])).toEqual(posix ? [['a/linked.txt', 'b'], ['a/same.txt', 'a']] : [['a/same.txt', 'a']]);
+      const sent = send.mock.calls.flatMap(([method, params]) => (method === 'DOM.setFileInputFiles' ? (params as { files: string[] }).files : []));
+      expect(sent).toHaveLength(3);
+      expect(sent.filter((file) => !file.startsWith(`${shared}${path.sep}`))).toEqual([]);
+
+      expect(await readdir(shared)).toHaveLength(2);
+      const original = browser.connection.send.bind(browser.connection);
+      using commands = vi.spyOn(browser.connection, 'send').mockImplementation((method, params, sessionId) => (
+        method === 'Target.disposeBrowserContext' ? Promise.reject(new Error('the context is stuck')) : original(method, params, sessionId)
+      ));
+      await opened.close();
+      expect(commands).toHaveBeenCalledWith('Target.disposeBrowserContext', expect.anything(), '');
+      expect(await readdir(shared)).toEqual([]);
+    } finally {
+      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+    }
+  });
+
+  it.each<[string, 'firefox' | 'webkit', Partial<WebOptions>, string]>([
+    ['touch emulation', 'firefox', { touchscreen: true }, 'the connected browser is Firefox'],
+    ['a time zone', 'webkit', { timezoneId: 'Europe/Berlin' }, 'the connected browser is WebKit'],
+    ['a permission it lacks', 'firefox', { app: { url: 'http://127.0.0.1', permissions: { camera: 'grant', midi: 'grant' } } }, 'the connected browser is Firefox, which cannot grant app.permissions midi;'],
+  ])('refuses %s once the connected browser turns out to be %s', async (_option, browser, options, message) => {
+    using connect = vi.spyOn(launch, 'connectChromium').mockResolvedValue({ ...fakeChromium('default'), browser });
+    const { worker } = await startWorker({ app: { url: app.origin }, connect: { cdpEndpoint: () => 'ws://127.0.0.1:1' }, ...options });
+    try {
+      await expect(openHandle(worker)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', category: 'configuration', message: expect.stringContaining(message) });
+      expect(connect).toHaveBeenCalledOnce();
+    } finally {
+      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+    }
+  });
+
   it('routes and observes dedicated worker fetches with the configured headers', async () => {
-    const { worker } = await startWorker({ headers: { 'X-Gate': 'open' } }, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin, headers: { 'X-Gate': 'open' } } });
     try {
       const surface = chromiumOf((await openHandle(worker)).handle);
       const tab = await testPage(surface);
@@ -1491,11 +1514,12 @@ process.stdin.on('end', () => {
     }
   });
 
-  it('gives a service worker the configured user agent and locale', async () => {
-    const { worker } = await startWorker({ userAgent: 'Dispatch/23', locale: 'de-DE' }, { app: appAt(app.origin) });
+  it('gives a service worker in another renderer the configured user agent, locale and time zone', async () => {
+    const { worker } = await startWorker({ userAgent: 'Dispatch/23', locale: 'de-DE', timezoneId: 'nz-chat', app: { url: app.origin } });
     try {
       const tab = await testPage((await openHandle(worker)).handle);
-      await tab.goto(app.origin);
+      await tab.goto(resolveUrl('/isolated'));
+      expect(await tab.evaluate(() => crossOriginIsolated)).toBe(true);
       expect(await tab.evaluate(async () => {
         const container = navigator.serviceWorker;
         await container.register('/identity.js');
@@ -1504,14 +1528,14 @@ process.stdin.on('end', () => {
           container.addEventListener('message', (event) => resolve(event.data), { once: true });
           active?.postMessage('identify', []);
         });
-      })).toEqual(['de-DE', 'Dispatch/23', 'de-DE']);
+      })).toEqual(['de-DE', 'Dispatch/23', 'de-DE', 'Pacific/Chatham']);
     } finally {
       await worker.dispose({ signal: AbortSignal.timeout(10_000) });
     }
   });
 
   it('records service-worker console output from the first script instruction', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const { handle, events } = await openHandle(worker);
       const tab = await testPage(handle);
@@ -1524,7 +1548,7 @@ process.stdin.on('end', () => {
   });
 
   it('keeps a page fetching through its service worker after an update restarts the old version', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const tab = await testPage((await openHandle(worker)).handle);
       await tab.goto(app.origin);
@@ -1540,17 +1564,22 @@ process.stdin.on('end', () => {
         if (next.state !== 'installed') {
           await new Promise<void>((resolve) => next.addEventListener('statechange', () => { if (next.state === 'installed') resolve(); }));
         }
+        const activated = new Promise<void>((resolve) => next.addEventListener('statechange', () => { if (next.state === 'activated') resolve(); }));
         next.postMessage('skip', []);
-        return (await fetch('/version')).text();
+        const during = await fetch('/version').then((response) => response.text(), (error: unknown) => String(error));
+        await activated;
+        return [during, await (await fetch('/version')).text()];
       });
-      expect(await withTimeout(fetched, 10_000, () => new Error('the fetch never settled'))).toMatch(/^v\d+$/);
+      const [during, after] = await withTimeout(fetched, 10_000, () => new Error('the fetch never settled'));
+      expect(during).toMatch(/^(v\d+|TypeError: Failed to fetch)$/);
+      expect(after).toMatch(/^v\d+$/);
     } finally {
       await worker.dispose({ signal: AbortSignal.timeout(10_000) });
     }
   });
 
   it('starts a shared worker that no handle sets up', async () => {
-    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    const { worker } = await startWorker({ app: { url: app.origin } });
     try {
       const tab = await testPage((await openHandle(worker)).handle);
       await tab.goto(app.origin);
@@ -1646,6 +1675,10 @@ process.stdin.on('end', () => {
     const failure = new Error('trigger');
     await expect(downloads.collectDownloads(async () => { throw failure; }, 1, 'context.waitForDownload', call())).rejects.toBe(failure);
     await expect(downloads.collectDownloads(async () => {}, 2, 'context.waitForDownloads', call(50))).rejects.toThrow('0 of 2 downloads');
+    await navigate(session);
+    await expect(downloads.collectDownloads(async () => {
+      await evaluate("const a = document.createElement('a'); a.href='/bad'; a.download='report.csv'; a.click()");
+    }, 1, 'context.waitForDownload', call())).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('canceled') });
   });
 
   it('gives concurrent waits distinct downloads from the same tab', async () => {
@@ -1755,8 +1788,8 @@ process.stdin.on('end', () => {
     tracker.hold(targetId);
     const events: EngineEvent[] = [];
     const off = installCdpAppLog(session, targetId, (event) => events.push(event), tracker, {
-      ownNavigation: () => false, testPage: () => targetId,
-    });
+      browser: 'chromium', ownNavigation: () => false, testPage: () => targetId,
+    }, new CdpNetworkTrace({ traced: false }));
     await Promise.all([session.send('Runtime.enable'), session.send('Network.enable')]);
     await navigate(session);
     await evaluate("console.warn('hello'); setTimeout(()=>{throw new Error('boom')},0); Promise.all([fetch('/bad'),fetch('/favicon.ico')]).then(()=>true)");
@@ -1780,7 +1813,7 @@ process.stdin.on('end', () => {
     const events: EngineEvent[] = [];
     const enableLog = async (tab: Session) => {
       installCdpAppLog(tab, targetId, (event) => events.push(event), tracker, {
-        ownNavigation: () => false, testPage: () => targetId,
+        browser: 'chromium', ownNavigation: () => false, testPage: () => targetId,
       });
       await tab.send('Runtime.enable');
     };
@@ -1805,27 +1838,44 @@ process.stdin.on('end', () => {
     await binding.browser.close();
     const tab = await page();
     await navigate(tab.session);
-    const key = JSON.stringify(CLOSED_SHADOW_ROOTS_KEY);
-    await evaluate(`globalThis[Symbol.for(${key})] = true; document.body.append(document.createElement('iframe')); true`, tab.session);
+    const engineWorlds = new Map<Session, number[]>();
+    const inEngineWorld = async (expression: string, tabSession: Session, world = 0): Promise<unknown> => {
+      const { result, exceptionDetails } = await tabSession.send('Runtime.evaluate', { expression, contextId: engineWorlds.get(tabSession)![world]!, returnByValue: true });
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+      return result.value;
+    };
+    const makeEngineWorlds = async (tabSession: Session): Promise<void> => {
+      const { frameTree } = await tabSession.send('Page.getFrameTree');
+      const frameIds = [frameTree, ...frameTree.childFrames ?? []].map(({ frame }) => frame.id);
+      const made = await Promise.all(frameIds.map((frameId) => tabSession.send('Page.createIsolatedWorld', { frameId, worldName: WORLD_NAME })));
+      engineWorlds.set(tabSession, made.map(({ executionContextId }) => executionContextId));
+    };
+    const track = `globalThis[Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)})] = true`;
+    await evaluate(`${track}; document.body.append(document.createElement('iframe')); true`, tab.session);
     const identity = { contextId: binding.contextId, target: { targetId: tab.targetId, browserContextId: binding.contextId } };
     await expect(attachPersistentChromium(endpoint, call(), identity)).rejects.toThrow('closed shadow root tracking is unavailable');
-    await evaluate(`frames[0][Symbol.for(${key})] = true`, tab.session);
+    await makeEngineWorlds(tab.session);
+    await inEngineWorld(track, tab.session);
+    await expect(attachPersistentChromium(endpoint, call(), identity)).rejects.toThrow('closed shadow root tracking is unavailable');
+    await inEngineWorld(track, tab.session, 1);
     const frame = await otherFrame(tab.session);
     await expect(attachPersistentChromium(endpoint, call(), identity)).rejects.toThrow('closed shadow root tracking is unavailable');
-    await evaluate(`globalThis[Symbol.for(${key})] = true`, frame);
+    await makeEngineWorlds(frame);
+    await inEngineWorld(track, frame);
     const background = await page();
     const both = { ...identity, otherTargetIds: [background.targetId] };
     await expect(attachPersistentChromium(endpoint, call(), both)).rejects.toThrow('closed shadow root tracking is unavailable');
-    await evaluate(`globalThis[Symbol.for(${key})] = true`, background.session);
+    await makeEngineWorlds(background.session);
+    await inEngineWorld(track, background.session);
     const registry = JSON.stringify(REGISTRY_KEY);
     for (const source of [tab.session, background.session, frame]) {
-      await evaluate(`document.body[Symbol.for('e2e.observation.ref')] = 'n1';
+      await inEngineWorld(`document.body[Symbol.for('e2e.observation.ref')] = 'n1';
         globalThis[Symbol.for(${registry})] = new Map([['n1', new WeakRef(document.body)]]); true`, source);
     }
     const recovered = await attachPersistentChromium(endpoint, call(), both);
     expect(recovered.identity).toEqual(identity);
     for (const source of [tab.session, background.session, frame]) {
-      expect(await evaluate(`[globalThis[Symbol.for(${registry})].size, Symbol.for('e2e.observation.ref') in document.body]`, source)).toEqual([0, false]);
+      expect(await inEngineWorld(`[globalThis[Symbol.for(${registry})].size, Symbol.for('e2e.observation.ref') in document.body]`, source)).toEqual([0, false]);
     }
     await recovered.browser.close();
     await root.send('Target.closeTarget', { targetId: background.targetId });

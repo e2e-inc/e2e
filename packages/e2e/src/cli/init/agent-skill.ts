@@ -282,7 +282,7 @@ function firstBlocker(cwd: string, target: string, wants: 'file' | 'directory'):
   return undefined;
 }
 
-function lstatOrUndefined(target: string): Stats | undefined {
+export function lstatOrUndefined(target: string): Stats | undefined {
   try {
     return lstatSync(target);
   } catch {

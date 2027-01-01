@@ -1,7 +1,7 @@
 import type { ToolExecutionOptions } from 'ai';
-import { isFileApp } from '../config/app.ts';
 import { diagnosticCall } from '../engine/surface.ts';
 import { plainToolOutput } from '../cache/tool-call.ts';
+import { appLogReaders, createAgentAppLogReader } from './app-log.ts';
 import { executorRedactors } from './redaction.ts';
 import { executeProjectTool, replayCheck, toolAppliesTo } from './tool.ts';
 import type { StepTurn } from '../run/steps.ts';
@@ -18,7 +18,8 @@ import { resolveBoundedBudget, resolveTimeout } from './call-options.ts';
 import { RUNTIME_CODES, type StepExecutorContext, type StepVerdict } from './executor.ts';
 import { requireLiveModel, type AgentContext, type AgentSelection } from './invocation.ts';
 import { projectPriorSteps, serializeLedger } from './ledger.ts';
-import { instantiateLanguageModel, isUnservedModelError, unservedModelError } from './model/sdk.ts';
+import { asSdkLanguageModel } from './ai-sdk.ts';
+import { isUnservedModelError, unservedModelError } from './model/sdk.ts';
 import type { AgentObservation } from './observation.ts';
 import type { ObservationFeed } from './observation-feed.ts';
 import type { ObservedScreen, ReplayToolCall, ReplayToolResult } from './replay.ts';
@@ -26,7 +27,7 @@ import { appLocation } from '../cache/route.ts';
 import type { StepAccounting } from './step-accounting.ts';
 import { createStepExecution, type StepExecutionBindings } from './step-execution.ts';
 import { failedStepOutcome, StepTraceSession, type StepCacheHost, type StepOutcome } from './step-cache.ts';
-import type { ParamTemplate } from '../cache/template.ts';
+import { templateParams, type ParamTemplate } from '../cache/template.ts';
 
 const EXPLORATION_MAX_ACTIONS = 10;
 const EXPLORATION_MAX_MODEL_CALLS = 6;
@@ -91,8 +92,9 @@ export async function runAssertStep(
   const normalized = validateInstruction(assertion, 'agent.assert');
   const { projected, templates } = validateParams(options?.params, 'agent.assert', runtime.config);
   const agent = runtime.select(options?.agent);
-  const vision = resolveVision(options?.vision);
-  if (options?.vision !== undefined && agent.executor.vision !== true) {
+  const requestedVision = options?.vision;
+  const vision = resolveVision(requestedVision);
+  if (requestedVision !== undefined && agent.executor.vision !== true) {
     throw new ConfigurationError(
       'UNSUPPORTED_CAPABILITY',
       `agent.assert vision (options.vision) is not supported with the executor ${JSON.stringify(agent.executor.name)}: the executor decides what its model sees`,
@@ -108,7 +110,7 @@ export async function runAssertStep(
     defaultFailureCode: 'ASSERTION_FAILED',
     ...assertionLimits(options, agent.config),
     ...(options?.screenshot === undefined ? {} : { screenshot: options.screenshot }),
-    ...(vision === false && agent.customExecutor ? {} : { vision }),
+    ...(vision === false && agent.customExecutor && requestedVision === undefined ? {} : { vision }),
   }, agent);
 }
 
@@ -166,6 +168,7 @@ class ActDispatch {
   private readonly stepCache: StepTraceSession | undefined;
   private readonly stepIndex: number;
   private explanation: string | undefined;
+  private verify: StepVerdict['verify'];
   private transcript: string | undefined;
   private turns: StepTurn[] | undefined;
   private sdkModel: ModelInstance | undefined;
@@ -185,7 +188,7 @@ class ActDispatch {
         contextBytes: new TextEncoder().encode(agent.agentContext ?? '').byteLength,
       },
       observation: {
-        pixelsAllowed: spec.vision !== false && !isFileApp(runtime.app),
+        pixelsAllowed: spec.vision !== false,
         maxObservationBytes: agent.config.maxObservationBytes,
         maxInputTokens: agent.config.maxInputTokens,
       },
@@ -194,6 +197,7 @@ class ActDispatch {
         instruction: spec.instruction,
         params: spec.params,
         secrets: spec.secrets,
+        templates: spec.templates,
         trace: () => this.stepCache,
         onAction: spec.onAction,
         onBeforeAction: spec.onBeforeAction,
@@ -203,16 +207,21 @@ class ActDispatch {
     this.accounting = accounting;
     this.feed = feed;
     this.bindings = bindings;
+    appLogReaders.set(this.bindings.budgets, createAgentAppLogReader(runtime));
     this.cutToolCalls = cutToolCalls;
     const step = runtime.steps.trackCompletion();
     if (step === undefined) throw new Error('agent step dispatched outside a recorded step');
     this.stepIndex = step.index;
     const cache = spec.kind === 'act' && agent.executor.cache !== 'off' ? runtime.cache : undefined;
+    if (spec.kind === 'act' && agent.executor.cache === 'off') {
+      runtime.cache?.claimKey('act', spec.instruction, templateParams(spec.params, spec.templates), { name: agent.name, context: agent.agentContext });
+    }
     this.stepCache =
       cache === undefined
         ? undefined
         : new StepTraceSession(this.cacheHost(), {
             cache,
+            assertionTimeout: runtime.config.assertionTimeout,
             instruction: spec.instruction,
             params: spec.params,
             templates: spec.templates,
@@ -222,7 +231,6 @@ class ActDispatch {
             },
             agent: { name: agent.name, context: agent.agentContext },
             redact: runtime.redact,
-            redactCut: runtime.redactCut,
             maxActions: this.accounting.maxActions,
             step,
           });
@@ -243,6 +251,9 @@ class ActDispatch {
         index: this.stepIndex,
         instruction: this.spec.instruction,
         params: this.spec.params,
+        ...(this.spec.kind === 'act' && this.spec.templates.length > 0
+          ? { inputParams: this.spec.templates.map(({ pointer }) => pointer) }
+          : {}),
         secrets: [...this.spec.secrets.values()].map((secret) => ({
           name: secret.name,
           purpose: secret.purpose,
@@ -261,6 +272,10 @@ class ActDispatch {
       ledger: ledger.text,
       agentContext: this.agent.agentContext,
       ...this.bindings,
+      ...(this.stepCache?.recording ? { recordChecks: this.stepCache.recordChecks.bind(this.stepCache) } : {}),
+      get verifyOnly() {
+        return dispatch.stepCache?.verifyOnly ?? false;
+      },
       attachTranscript: (text) => {
         if (this.runtime.debug?.enabled === true && typeof text === 'string' && text !== '') {
           this.transcript = text;
@@ -305,12 +320,12 @@ class ActDispatch {
   async conclude(outcome: StepOutcome): Promise<void> {
     this.cutToolCalls();
     const model = this.agent.config.model;
-    await this.stepCache?.conclude(outcome, this.explanation, model === undefined ? undefined : { provider: model.provider, model: model.id });
+    await this.stepCache?.conclude(outcome, this.explanation, model === undefined ? undefined : { provider: model.provider, model: model.id }, this.verify);
   }
 
   async captureEvidence(): Promise<string | undefined> {
     const { screenshot } = this.runtime.engine.session.artifacts;
-    if (this.spec.kind !== 'assert' || this.spec.screenshot === false || isFileApp(this.runtime.app) || screenshot === undefined) return undefined;
+    if (this.spec.kind !== 'assert' || this.spec.screenshot === false || screenshot === undefined) return undefined;
     const { signal } = this.accounting;
     if (signal.aborted) return undefined;
     try {
@@ -348,7 +363,10 @@ class ActDispatch {
       throw this.invented(settled.errorCode);
     }
     this.explanation = settled.summary;
-    if (settled.status === 'passed') return;
+    if (settled.status === 'passed') {
+      this.verify = settled.verify;
+      return;
+    }
     const code =
       isAgentErrorCode(settled.errorCode)
         ? settled.errorCode
@@ -424,7 +442,8 @@ class ActDispatch {
     const feed = this.feed;
     return {
       get traceEligible() { return feed.traceEligible; },
-      observe: async (mode) => screenOf(await this.feed.probe(mode), this.runtime.app.base?.origin),
+      latest: () => feed.latest && screenOf(feed.latest, this.runtime.engine.session.baseUrl?.origin),
+      observe: async (mode, _target, clock) => screenOf(await this.feed.probe(mode, clock), this.runtime.engine.session.baseUrl?.origin),
       actions: this.bindings.actions,
       callTool: (call: ReplayToolCall) => this.replayTool(call),
       signal: this.accounting.signal,
@@ -483,7 +502,7 @@ class ActDispatch {
   private resolveModel(): ModelInstance | undefined {
     if (!this.sdkModelResolved) {
       const resolved = this.agent.config.model;
-      this.sdkModel = resolved === undefined ? undefined : instantiateLanguageModel(resolved);
+      this.sdkModel = resolved === undefined ? undefined : asSdkLanguageModel(resolved.model);
       this.sdkModelResolved = true;
     }
     return this.sdkModel;

@@ -1,38 +1,70 @@
-import type { BrowserContext, Page } from 'playwright-core';
-import { ConfigurationError, rejectUnknownKeys, type Engine } from '@e2e-dev/core/engine';
-import { chromiumEngine } from './chromium/engine.ts';
-import { defineWebEngine } from './definition.ts';
+import { ConfigurationError, EngineError, rejectUnknownKeys, type Engine, type EngineService } from '@e2e-dev/core/engine';
+import type { Session } from '@e2e-dev/dom/cdp';
+import type { ChromiumSurface } from './chromium/surface.ts';
+import { isChromiumSurface, WEB_SURFACE } from './chromium/surface-symbol.ts';
+import { defineWebEngine, MISSING_APP_MESSAGE } from './definition.ts';
 import type { WebExtension } from './fixtures.ts';
-import { isPlainObject, validateContextOptions, validatePixelSize, type WebLaunchOptions, type WebOptions } from './options.ts';
+import { isPlainObject, validateContextOptions, validatePixelSize, type WebAppBaseOptions, type WebAppOptions, type WebLaunchOptions, type WebOptions } from './options.ts';
 import { asBrowserProvider, type BrowserProvider, type WebResource } from './provider.ts';
-import { PLAYWRIGHT_SURFACE, PlaywrightSurface } from './surface.ts';
 import { validateInitScripts } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaProblem } from './media.ts';
-import { FIELD_VALUE_CONTROL, headerProblem, originProblem } from './protected-app.ts';
+import { browserOwned, FIELD_VALUE_CONTROL, headerProblem, originProblem } from './protected-app.ts';
 import { BROWSER_NAMES, isBrowserName } from './browser-connection.ts';
-import { WebWorker, webSettings, type WebSettings } from './worker.ts';
+import { invalidState, isClassified, message, type BackgroundHandlers } from './support.ts';
+import { webSettings, type WebSettings } from './worker.ts';
 
 /**
- * The live browser objects behind a `web()` context, for code that drives
- * the page with its own Playwright tooling. Both accessors read the context
- * when they are called: the page exists from the first `screen.navigate()` or
- * `app.open()`. Either throws `INVALID_STATE` when the context has closed.
- * The harness remains the notary for what it witnesses; a caller here acts
- * out of band.
+ * One Chrome DevTools Protocol session: commands and events of a tab or of
+ * the browser. It is the session the engine itself uses, so disabling a
+ * domain or changing emulation through it also affects the engine. It ends
+ * with the context it was read from: its listeners stop, and every later call
+ * fails with `INVALID_STATE`.
  */
-export interface PlaywrightLiveSurface {
-  readonly page: () => Page;
-  readonly context: () => BrowserContext;
+export interface CdpSession {
+  readonly sessionId: string;
+  /** Sends one command, such as `Performance.getMetrics`, and resolves with its result. */
+  send<T = Record<string, unknown>>(method: string, params?: object): Promise<T>;
+  /** Listens to one event and returns the function that stops listening. An event whose domain is not enabled never arrives. An error the handler throws fails the test. */
+  // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- T lets a caller type the event in its handler
+  on<T = Record<string, unknown>>(event: string, handler: (params: T) => void): () => void;
+  /** Resolves with the next event the predicate accepts, and rejects when the session or the context ends first. */
+  once<T = Record<string, unknown>>(event: string, predicate?: (params: T) => boolean): Promise<T>;
 }
 
 /**
- * The live Playwright surface bound to a `web()` context or an open web
- * handle. Passing the engine itself is an error. Other unbound values
- * return `undefined`.
+ * The live browser behind a `web()` context, for code that drives it over
+ * the Chrome DevTools Protocol. Each accessor reads the context when it is
+ * called, so read `page` and `targetId` again after the shown tab changes:
+ * both exist from the first `screen.navigate()` or `app.open()`. Each throws
+ * `INVALID_STATE` when the context has closed. A caller here acts out of
+ * band: the runner records none of it.
  */
-export function surfaceOf(context: unknown): PlaywrightLiveSurface | undefined {
+export interface CdpLiveSurface {
+  /** The session of the shown tab. */
+  readonly page: () => CdpSession;
+  /** The session of the browser itself, for browser-wide domains such as `Target`. */
+  readonly browser: () => CdpSession;
+  /** The browser context's id. */
+  readonly contextId: () => string;
+  /** The shown tab's target id. */
+  readonly targetId: () => string;
+}
+
+/**
+ * The live CDP surface bound to a `web()` context or an open web handle.
+ * Passing the engine itself is an error. Other unbound values return
+ * `undefined`.
+ */
+export function surfaceOf(context: unknown): CdpLiveSurface | undefined {
   const surface = boundSurface(context);
-  if (surface) return { page: () => surface.requirePage(), context: () => surface.requireContext() };
+  if (surface) {
+    return {
+      page: () => liveSession(surface.requirePageSession(), surface),
+      browser: () => liveSession(surface.requireBrowserSession(), surface),
+      contextId: () => surface.requireContextId(),
+      targetId: () => surface.requireTargetId(),
+    };
+  }
   if (!isPlainObject(context) || !('name' in context) || context.name !== 'web') return undefined;
   if ('platform' in context && context.platform === 'web' && 'start' in context && typeof context.start === 'function') {
     throw new ConfigurationError('INVALID_CONFIG', 'Use surfaceOf(context) instead of surfaceOf(engine). One web() engine can serve multiple contexts.');
@@ -40,11 +72,56 @@ export function surfaceOf(context: unknown): PlaywrightLiveSurface | undefined {
   return undefined;
 }
 
-function boundSurface(value: unknown): PlaywrightSurface | undefined {
-  if (value instanceof PlaywrightSurface) return value;
-  if (typeof value !== 'object' || value === null || !Object.hasOwn(value, PLAYWRIGHT_SURFACE)) return undefined;
-  const surface = (value as { readonly [PLAYWRIGHT_SURFACE]?: unknown })[PLAYWRIGHT_SURFACE];
-  return surface instanceof PlaywrightSurface ? surface : undefined;
+interface UntypedSession extends CdpSession {
+  once<T>(event: string, predicate?: (params: T) => boolean, signal?: AbortSignal): Promise<T>;
+}
+
+function liveSession(session: Session, { closed, handlers }: ChromiumSurface): CdpSession {
+  const untyped = session as UntypedSession;
+  const ended = () => invalidState('the context this CDP session belongs to has closed');
+  return Object.freeze<CdpSession>({
+    sessionId: session.sessionId,
+    send: (method, params) => closed.aborted ? Promise.reject(ended()) : untyped.send(method, params),
+    on: (event, handler) => {
+      if (closed.aborted) throw ended();
+      const off = untyped.on<Parameters<typeof handler>[0]>(event, (params) => {
+        if (!closed.aborted) runListener(handlers, event, () => handler(params));
+      });
+      const stop = (): void => {
+        closed.removeEventListener('abort', stop);
+        off();
+      };
+      closed.addEventListener('abort', stop, { once: true });
+      return stop;
+    },
+    once: async (event, predicate) => {
+      if (closed.aborted) throw ended();
+      try {
+        return await untyped.once(event, predicate, closed);
+      } catch (cause) {
+        throw closed.aborted ? ended() : cause;
+      }
+    },
+  });
+}
+
+function runListener(handlers: BackgroundHandlers, event: string, listener: () => unknown): void {
+  const failed = (cause: unknown): void => handlers.fail(
+    isClassified(cause) ? cause : new EngineError('ENGINE_FAILURE', `${event} listener failed: ${message(cause)}`, { retryable: false, cause }),
+  );
+  try {
+    const running = listener();
+    if (running instanceof Promise) handlers.track('CDP event', running.then(() => undefined, failed));
+  } catch (cause) {
+    failed(cause);
+  }
+}
+
+function boundSurface(value: unknown): ChromiumSurface | undefined {
+  if (isChromiumSurface(value)) return value;
+  if (typeof value !== 'object' || value === null || !Object.hasOwn(value, WEB_SURFACE)) return undefined;
+  const surface = (value as { readonly [WEB_SURFACE]?: unknown })[WEB_SURFACE];
+  return isChromiumSurface(surface) ? surface : undefined;
 }
 
 /**
@@ -53,28 +130,42 @@ function boundSurface(value: unknown): PlaywrightSurface | undefined {
  * dependencies, and TypeScript cannot write that path in a declaration.
  */
 export interface WebEngine extends Engine<WebResource, 'web', WebExtension, WebLaunchOptions> {}
-
-/**
- * Creates a browser engine with a fresh browser context per launch:
- * Chromium driven over the DevTools protocol, Firefox and WebKit through
- * Playwright.
- */
-export function web(options: WebOptions = {}): WebEngine {
-  const settings = resolveWebSettings(options);
-  switch (settings.browserName) {
-    case 'chromium':
-      return chromiumEngine(settings);
-    case 'firefox':
-    case 'webkit':
-      return playwrightEngine(settings);
-  }
+/** A `web()` engine configured with `app: { service }`: `service` is required so `defineConfig` distinguishes it from a broadly-typed `WebEngine`. */
+export interface WebServedEngine<ServiceName extends string = string> extends WebEngine, EngineService<ServiceName, { readonly url: string }> {
+  readonly service: ServiceName;
 }
 
-function playwrightEngine(settings: WebSettings): WebEngine {
-  return defineWebEngine(settings, (startOptions) => WebWorker.start(settings, startOptions));
+/** Each `app` and `app.basicAuth` key `WebAppOptions` doesn't declare, refused as in a plain object literal. */
+type ExactApp<App> = App extends unknown
+  ? { readonly [Key in Exclude<keyof App, keyof WebAppBaseOptions | 'url' | 'service'>]: never } & ExactBasicAuth<App>
+  : never;
+
+type ExactBasicAuth<App> = App extends { readonly basicAuth?: infer Auth }
+  ? { readonly basicAuth?: { readonly [Key in Exclude<keyof NonNullable<Auth>, 'username' | 'password'>]: never } | undefined }
+  : unknown;
+
+/**
+ * The engine `web()` returns for each `app` a condition can give: one with
+ * `service` names it, so `defineConfig` checks it, and one with `url` has none.
+ * An `app` typed as broadly as `WebAppOptions` gives a broadly typed `WebEngine`.
+ */
+type WebEngineFor<App> = WebAppOptions extends App ? WebEngine : WebEngineOfApp<App>;
+
+type WebEngineOfApp<App> = App extends { readonly service: infer Name extends string }
+  ? WebServedEngine<Name>
+  : WebEngine & { readonly service?: undefined };
+
+/**
+ * Creates a browser engine with a fresh browser context per launch, driving
+ * Chromium, Firefox, or WebKit over the Chrome DevTools Protocol.
+ */
+export function web<const App extends WebAppOptions>(options: Omit<WebOptions, 'app'> & { readonly app: App & ExactApp<App> }): WebEngineFor<App>;
+export function web(options: WebOptions): WebEngine {
+  return defineWebEngine(resolveWebSettings(options), options);
 }
 
 function resolveWebSettings(options: WebOptions): WebSettings {
+  if (!isRecord(options)) throw new ConfigurationError('INVALID_CONFIG', MISSING_APP_MESSAGE);
   if ('allowedOrigins' in options) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
@@ -90,8 +181,12 @@ function resolveWebSettings(options: WebOptions): WebSettings {
   if ('basicAuth' in options) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      "web({ basicAuth }) moved to the target's app: app: { url, basicAuth: { username, password } }",
+      "use web({ app: { url, basicAuth: { username, password } } })",
     );
+  }
+  const appKey = ['headers', 'credentialOrigins'].find((key) => key in options);
+  if (appKey !== undefined) {
+    throw new ConfigurationError('INVALID_CONFIG', `web({ ${appKey} }) belongs on the app: web({ app: { url, ${appKey} } })`);
   }
   rejectUnknownKeys('web()', options, WEB_OPTION_KEYS);
   const provider = resolveBrowser(options.browser);
@@ -102,37 +197,41 @@ function resolveWebSettings(options: WebOptions): WebSettings {
     );
   }
   if (options.connect !== undefined) validateConnect(options.connect);
-  if (options.connect !== undefined && typeof options.browser === 'string' && options.browser !== 'chromium') {
+  const launched = typeof options.browser === 'string' ? options.browser : 'chromium';
+  if (options.connect !== undefined && launched !== 'chromium') {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      `web({ connect }) requires the chromium browser; CDP attach is chromium-only, got "${options.browser}"`,
+      `web({ browser, connect }) names two browser sources; connect drives whichever browser answers at cdpEndpoint, so remove browser: "${launched}"`,
     );
   }
-  if (options.touchscreen === true && typeof options.browser === 'string' && options.browser !== 'chromium') {
-    throw new ConfigurationError(
-      'UNSUPPORTED_CAPABILITY',
-      `web({ touchscreen: true }) is only supported on Chromium, got "${options.browser}". Use browser: 'chromium'`,
-    );
-  }
-  if (options.headers !== undefined) validateHeaders(options.headers);
-  if (options.credentialOrigins !== undefined) validateCredentialOrigins(options.credentialOrigins);
   if (options.testIdAttribute !== undefined) validateTestIdAttribute(options.testIdAttribute);
   if (options.chromiumSandbox !== undefined) validateChromiumSandbox(options.chromiumSandbox);
   if (options.touchscreen !== undefined && typeof options.touchscreen !== 'boolean') {
     throw new ConfigurationError('INVALID_CONFIG', `web({ touchscreen }) must be a boolean, got ${kindOf(options.touchscreen)}`);
   }
-  if (options.userAgent !== undefined) validateUserAgent(options.userAgent, options.headers);
+  if (options.touchscreen === true && launched !== 'chromium') {
+    throw new ConfigurationError(
+      'UNSUPPORTED_CAPABILITY',
+      `web({ touchscreen: true }) is only supported on Chromium, got "${launched}". Use browser: 'chromium'`,
+    );
+  }
   validateMedia(options);
   if (options.initScripts !== undefined) validateInitScripts(options.initScripts);
   if (options.deviceScaleFactor !== undefined) validateDeviceScaleFactor(options);
   if (options.screencast !== undefined) validateScreencast(options.screencast);
   if (options.webMcp !== undefined) validateWebMcp(options, provider);
-  const settings = webSettings(options, provider);
+  const app: WebAppBaseOptions = isPlainObject(options.app) ? options.app : {};
+  const { headers, credentialOrigins } = app;
+  if (headers !== undefined) validateHeaders(headers);
+  if (credentialOrigins !== undefined) validateCredentialOrigins(credentialOrigins);
+  if (options.userAgent !== undefined) validateUserAgent(options.userAgent, headers);
+  const settings = webSettings(options, app, provider);
   validateContextOptions(settings);
   return settings;
 }
 
 const WEB_OPTION_KEYS: readonly string[] = Object.keys({
+  app: true,
   browser: true,
   dedicatedProcess: true,
   chromiumSandbox: true,
@@ -140,8 +239,6 @@ const WEB_OPTION_KEYS: readonly string[] = Object.keys({
   deviceScaleFactor: true,
   screencast: true,
   connect: true,
-  headers: true,
-  credentialOrigins: true,
   testIdAttribute: true,
   touchscreen: true,
   userAgent: true,
@@ -188,21 +285,25 @@ function validateConnect(connect: unknown): void {
 
 function validateHeaders(headers: unknown): void {
   if (!isRecord(headers)) {
-    throw new ConfigurationError('INVALID_CONFIG', 'web({ headers }) must be an object of header name to value');
+    throw new ConfigurationError('INVALID_CONFIG', 'app.headers must be an object of header name to value');
   }
   for (const [name, value] of Object.entries(headers)) {
     const problem = headerProblem(name, value);
-    if (problem !== undefined) throw new ConfigurationError('INVALID_CONFIG', `web({ headers }) ${problem}`);
+    if (problem !== undefined) throw new ConfigurationError('INVALID_CONFIG', `app.headers ${problem}`);
+    const lower = name.toLowerCase();
+    if (browserOwned(lower) && lower !== 'accept-encoding') {
+      throw new ConfigurationError('INVALID_CONFIG', `app.headers cannot set "${name}": the browser sets it on each request and drops a configured value`);
+    }
   }
 }
 
 function validateCredentialOrigins(credentialOrigins: unknown): void {
   if (!Array.isArray(credentialOrigins)) {
-    throw new ConfigurationError('INVALID_CONFIG', 'web({ credentialOrigins }) must be an array of origins such as "https://preview.example.com"');
+    throw new ConfigurationError('INVALID_CONFIG', 'app.credentialOrigins must be an array of origins such as "https://preview.example.com"');
   }
   for (const [index, origin] of credentialOrigins.entries()) {
     const problem = originProblem(origin);
-    if (problem !== undefined) throw new ConfigurationError('INVALID_CONFIG', `web({ credentialOrigins })[${index}] ${problem}`);
+    if (problem !== undefined) throw new ConfigurationError('INVALID_CONFIG', `app.credentialOrigins[${index}] ${problem}`);
   }
 }
 
@@ -214,7 +315,7 @@ function validateUserAgent(userAgent: unknown, headers: Readonly<Record<string, 
     throw new ConfigurationError('INVALID_CONFIG', 'web({ userAgent }) must not contain a control character');
   }
   if (headers !== undefined && Object.keys(headers).some((name) => name.toLowerCase() === 'user-agent')) {
-    throw new ConfigurationError('INVALID_CONFIG', 'web({ userAgent }) and a user-agent header in web({ headers }) conflict; set userAgent only');
+    throw new ConfigurationError('INVALID_CONFIG', 'web({ userAgent }) and a user-agent header in app.headers conflict; set userAgent only');
   }
 }
 
@@ -230,8 +331,8 @@ function validateWebMcp(options: WebOptions, provider: BrowserProvider | undefin
       `web({ webMcp }) is a launch setting, and with ${elsewhere} the engine does not launch the browser; start that browser with --enable-features=WebMCP and remove webMcp`,
     );
   }
-  if (options.browser === 'webkit') {
-    throw new ConfigurationError('INVALID_CONFIG', 'web({ webMcp }) requires the chromium or firefox browser; WebKit does not implement WebMCP');
+  if (typeof options.browser === 'string' && options.browser !== 'chromium') {
+    throw new ConfigurationError('INVALID_CONFIG', `web({ webMcp }) launches Chromium with a flag of its own, got browser "${options.browser}". Use browser: 'chromium'`);
   }
 }
 

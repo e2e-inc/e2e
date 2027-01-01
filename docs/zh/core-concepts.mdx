@@ -20,8 +20,8 @@ description: "了解 e2e 中的三种测试步骤（智能体目标、AI 断言�
 ```ts title="tests/add-todo.e2e.ts"
 import { test, expect } from 'e2e';
 
-test('adds a todo', async ({ app, screen }) => {
-  await app.open('/todos');
+test('adds a todo', async ({ screen }) => {
+  await screen.navigate('/todos');
   await screen.getByLabel('New todo').fill('Buy milk');
   await screen.getByRole('button', 'Add').tap();
 
@@ -36,8 +36,8 @@ test('adds a todo', async ({ app, screen }) => {
 import { describe, test, expect } from 'e2e';
 
 describe('todos', () => {
-  test('the Done filter shows only completed todos', async ({ app, agent, screen }) => {
-    await app.open('/todos');
+  test('the Done filter shows only completed todos', async ({ agent, screen }) => {
+    await screen.navigate('/todos');
     await agent.act('add todos "Buy milk" and "Walk the dog"');
     await agent.act('complete "Buy milk"');
     await agent.waitFor('"Buy milk" is completed and "Walk the dog" is open');
@@ -57,15 +57,15 @@ describe('todos', () => {
 `agent.act` 接收一条自然语言指令，执行达成目标所需的交互，如果无法达成则抛出错误。你只需描述用户的意图（例如使用折扣码），智能体会自行判断该操作哪些控件：
 
 ```ts
-await app.open('/checkout');
+await screen.navigate('/checkout');
 await agent.act('apply the discount code SUMMER');
 ```
 
 当 UI 频繁变动迫使你不断更新选择器，或者某个流程包含大量交互但很容易用自然语言描述（例如填写并提交表单）时，适合使用目标。即使移动按钮位置或重新设计表单，智能体仍能根据屏幕内容完成意图。目标还让你可以使用真实数据监控预发或生产环境，而无需预先构造种子数据。在这种情况下请使用测试账号，因为模型能看到屏幕上的内容。参阅[安全](/security)。
 
-当测试中后续的检查通过后，e2e 会记录这些操作，并在下次运行时无需调用模型即可[回放](/cache)。当 UI 发生变化导致录制记录不再匹配时，智能体会[介入适应变化](/self-healing)。
+一旦步骤通过且包含能证明其生效的检查，e2e 就会记录这些操作，并在下次运行时无需调用模型即可[回放](/cache)。当 UI 发生变化导致录制记录不再匹配时，智能体会[介入适应变化](/self-healing)。
 
-一开始先为被测行为编写一次调用，并使用屏幕上显示的名称。当下一步需要已知状态时，[拆分流程](/agent-steps#split-a-long-flow-into-goals)。通过 `params` 传入测试数据：[`Secret`](/authentication) 可避免密码暴露给模型，[`unique()`](/cache#what-must-match) 可让每次运行都会变化的值依然能够回放。
+一开始先为被测行为编写一次调用，并使用屏幕上显示的名称。当下一步需要已知状态时，[拆分流程](/agent-steps#split-a-long-flow-into-goals)。通过 `params` 传入测试数据：[`Secret`](/authentication) 可避免密码暴露给模型，[`unique()`](/cache#what-must-match) 可让字段在回放时使用新的值。
 
 ## 断言
 
@@ -119,13 +119,14 @@ await expect(screen.getByRole('status')).toHaveText('10% off');
 或者用定位器填写并提交表单，再用 `agent.assert` 检查校验消息是否解释清楚了问题。
 
 - **目标会按你写的内容自适应。** 含糊的指令可能放行并非你本意的结果。如果具体路径很重要，请在目标中写明，或对这些操作使用定位器。在 `agent.act` 后紧跟 `expect` 可以捕获以错误方式通过的目标。
-- **模型调用会带来延迟、成本和偶发失误。** [回放缓存](/cache)能为 `agent.act` 消除绝大部分此类开销，而智能体断言始终实时运行。
+- **模型调用会带来延迟、成本和偶发失误。** 在屏幕未变化时，[回放缓存](/cache)可以为已录制的操作和断言跳过模型调用。
 
 ## 组织测试
 
 使用 `describe` 为测试分组，并在分组或测试上设置 `tags`、`retries` 或 `timeout`。[测试参考](/reference/test)列出了全部选项。
 
 - **从尽量接近被测屏幕的位置开始。** 每个测试都在各自的尝试中运行，因此可以在[测试夹具](/fixtures)中创建数据、恢复[已保存的会话](/authentication)、直接打开 URL，或在移动端使用[深度链接](/mobile#control-the-device)。
+- **由测试打开应用。** `app.open()` 会启动应用，`screen.navigate(url)` 会打开页面或深度链接。在这两者之前执行 `screen` 或 `agent` 步骤会因 `APP_NOT_OPEN` 而失败。`app.open({ restart: true })` 会重新启动应用，`context.storage.clear()` 会以空数据状态关闭应用。
 - **复用重复部分。** 重复使用的定位器存为 `const`，准备逻辑放进钩子或测试夹具，多个测试共同操作的屏幕则封装为[页面对象](/page-object-model)。
 - **串联有依赖关系的测试**：在 `describe` 上设置 [`{ serial: true }`](/reference/test#serial)，它们会在同一个工作进程中按顺序运行并一起重试。
 

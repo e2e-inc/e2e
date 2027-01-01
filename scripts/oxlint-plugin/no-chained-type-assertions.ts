@@ -3,9 +3,9 @@
 
 import { defineRule, type ESTree } from '@oxlint/plugins';
 
-type TypeAssertion = ESTree.TSAsExpression | ESTree.TSTypeAssertion;
+export type TypeAssertion = ESTree.TSAsExpression | ESTree.TSTypeAssertion;
 
-function isTypeAssertion(node: ESTree.Node): node is TypeAssertion {
+export function isTypeAssertion(node: ESTree.Node): node is TypeAssertion {
   return node.type === 'TSAsExpression' || node.type === 'TSTypeAssertion';
 }
 
@@ -15,7 +15,7 @@ function unwrapParentheses(expression: ESTree.Expression): ESTree.Expression {
   return current;
 }
 
-function isConstAssertion(node: TypeAssertion): boolean {
+export function isConstAssertion(node: TypeAssertion): boolean {
   const { typeAnnotation } = node;
   return (
     typeAnnotation.type === 'TSTypeReference' &&

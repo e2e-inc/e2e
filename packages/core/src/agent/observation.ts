@@ -1,12 +1,8 @@
 import { appLocation, appNavigation } from '../cache/route.ts';
-import { OBSERVED_NAME_LIMIT, OBSERVED_TEXT_LIMIT } from '../engine/contract.ts';
-import type { Observation, PixelsWithheld, SemanticNode, ViewportSize } from '../engine/surface.ts';
-import { CLOCK_TIME } from '../internal/dates.ts';
+import type { Observation, SemanticNode, ViewportSize } from '../engine/surface.ts';
 import { sha256Hex } from '../internal/ids.ts';
-import type { SecretLedger } from '../internal/redact.ts';
 import { collapseText } from '../internal/text.ts';
 import { sleep } from '../internal/time.ts';
-import type { VisionDegradation } from '../run/steps.ts';
 import type { ExecutorNode, ExecutorObservation, ExecutorPixels } from './executor.ts';
 import { sizeForModel } from './pixels.ts';
 import { TestError } from '../internal/errors.ts';
@@ -24,7 +20,6 @@ export type AgentObservation = AgentObservationMetadata & (
       readonly truncated: boolean;
       readonly keyboardVisible?: boolean | undefined;
       readonly pixels?: ExecutorPixels | undefined;
-      readonly pixelsWithheld?: PixelsWithheld | undefined;
     }
   | {
       readonly kind: 'pixels';
@@ -49,7 +44,6 @@ export function prepareObservation(
   observation: Observation,
   options: {
     redact: (text: string) => string;
-    redactCut: (text: string) => string;
     maxBytes: number;
     pixelsAllowed?: boolean;
     appOrigin?: string | undefined;
@@ -73,11 +67,11 @@ export function prepareObservation(
       kind: 'pixels',
       text: UNAVAILABLE_TREE_MARKER,
       bytes: Buffer.byteLength(UNAVAILABLE_TREE_MARKER),
-      pixels: { ...observation.pixels, maskedRegionCount: observation.redaction.maskedRegionCount },
+      pixels: observation.pixels,
     };
   }
-  const pixels = clearPixels(observation);
-  const tree = redactNode(observation.tree, options);
+  const pixels = options.pixelsAllowed === false ? undefined : observation.pixels;
+  const tree = redactNode(observation.tree, options.redact);
   const nodes = new Map<string, RedactedNode>();
   const parents = new Map<string, string>();
   indexNodes(tree, nodes, parents);
@@ -121,12 +115,9 @@ export function prepareObservation(
     tree,
     truncated,
     ...(observation.keyboardVisible === undefined ? {} : { keyboardVisible: observation.keyboardVisible }),
-    ...(pixels.cleared === undefined ? {} : { pixels: pixels.cleared }),
-    ...(pixels.withheld === undefined ? {} : { pixelsWithheld: pixels.withheld }),
+    ...(pixels === undefined ? {} : { pixels }),
   };
 }
-
-export type NodeRedaction = Pick<SecretLedger, 'redact' | 'redactCut'>;
 
 declare const REDACTED: unique symbol;
 
@@ -139,76 +130,54 @@ type NodeField = Exclude<keyof SemanticNode, 'children'>;
 
 type FieldRedaction<Field extends NodeField> = (
   value: NonNullable<SemanticNode[Field]>,
+  redact: (text: string) => string,
   node: SemanticNode,
-  redaction: NodeRedaction,
 ) => SemanticNode[Field] | undefined;
 
 const keep = <Value>(value: Value): Value => value;
 
 const NODE_FIELDS: { readonly [Field in NodeField]-?: FieldRedaction<Field> } = {
   ref: keep,
-  role: (role, _node, redaction) => redactText(role, redaction),
-  name: (name, _node, redaction) => redactText(name, redaction, OBSERVED_NAME_LIMIT),
-  text: (text, _node, redaction) => redactText(text, redaction, OBSERVED_TEXT_LIMIT),
-  value: (value, node, redaction) => (node.states?.secure === true ? undefined : redactText(value, redaction, OBSERVED_TEXT_LIMIT)),
-  selection: (selection, node, redaction) =>
-    node.states?.secure === true || selectionMayHoldSecret(node, selection, redaction)
-      ? undefined
-      : redactText(selection, redaction, OBSERVED_TEXT_LIMIT),
-  testId: (testId, _node, redaction) => redactText(testId, redaction),
+  role: redactText,
+  name: redactText,
+  text: redactText,
+  value: (value, redact, node) => (node.states?.secure === true ? undefined : redactText(value, redact)),
+  selection: (selection, redact, node) => (node.states?.secure === true || holdsSecret(node, redact) ? undefined : redactText(selection, redact)),
+  testId: redactText,
   inputPurpose: keep,
   states: keep,
   level: keep,
-  attributes: (attributes, _node, redaction) =>
-    Object.fromEntries(Object.entries(attributes).map(([key, value]) => [redactText(key, redaction), redactText(value, redaction)])),
+  attributes: (attributes, redact) =>
+    Object.fromEntries(Object.entries(attributes).map(([key, value]) => [redactText(key, redact), redactText(value, redact)])),
   rect: keep,
   origin: keep,
-  selector: (selector, _node, redaction) => redactText(selector, redaction),
-  framePath: (framePath, _node, redaction) => framePath.map((selector) => redactText(selector, redaction)),
+  selector: redactText,
+  framePath: (framePath, redact) => framePath.map((selector) => redactText(selector, redact)),
   childrenOutOfView: keep,
 };
 
-export function redactNode(node: SemanticNode, redaction: NodeRedaction): RedactedNode {
+export function redactNode(node: SemanticNode, redact: (text: string) => string): RedactedNode {
   const redacted: Record<string, unknown> = {};
   for (const [field, value] of Object.entries(node)) {
     if (field === 'children' || value === undefined || !Object.hasOwn(NODE_FIELDS, field)) continue;
     const redactValue = NODE_FIELDS[field as NodeField] as FieldRedaction<NodeField>;
-    const result = redactValue(value as never, node, redaction);
+    const result = redactValue(value as never, redact, node);
     if (result !== undefined) redacted[field] = result;
   }
-  if (node.children !== undefined) redacted['children'] = node.children.map((child) => redactNode(child, redaction));
+  if (node.children !== undefined) redacted['children'] = node.children.map((child) => redactNode(child, redact));
   // oxlint-disable-next-line e2e/no-chained-type-assertions -- mints the phantom REDACTED brand once every field passed NODE_FIELDS
   return redacted as unknown as RedactedNode;
 }
 
-export function redactNodesAgain(
-  nodes: ReadonlyMap<string, RedactedNode>,
-  redaction: NodeRedaction,
-): ReadonlyMap<string, RedactedNode> {
-  const again = new Map<string, { children?: readonly RedactedNode[] } & RedactedNode>();
-  for (const [id, { children: _children, ...fields }] of nodes) again.set(id, redactNode(fields, redaction));
-  for (const [id, { children }] of nodes) {
-    const node = again.get(id);
-    if (node === undefined || children === undefined) continue;
-    node.children = children.map((child) => again.get(child.ref.id)).filter((child) => child !== undefined);
-  }
-  return again;
-}
-
-function redactText(text: string, redaction: NodeRedaction, limit?: number): string {
-  const pass = text.length === limit ? redaction.redactCut : redaction.redact;
-  const redacted = pass(text);
+function redactText(text: string, redact: (text: string) => string): string {
+  const redacted = redact(text);
   const collapsed = collapseText(redacted);
-  if (collapsed === redacted) return redacted;
-  const read = pass(collapsed);
+  const read = redact(collapsed);
   return read === collapsed ? redacted : read;
 }
 
-function selectionMayHoldSecret(node: SemanticNode, selection: string, redaction: NodeRedaction): boolean {
-  const fields = [node.value, node.text].filter((text) => text !== undefined);
-  const cut = (text: string): boolean => text.length === OBSERVED_TEXT_LIMIT;
-  if (fields.some((text) => redactText(text, redaction, OBSERVED_TEXT_LIMIT) !== text)) return true;
-  return fields.some(cut) && !fields.some((text) => text.includes(selection));
+function holdsSecret(node: SemanticNode, redact: (text: string) => string): boolean {
+  return [node.value, node.text].some((text) => text !== undefined && redactText(text, redact) !== text);
 }
 
 function observationPath(location: string): string {
@@ -234,7 +203,7 @@ export function judgmentShape(observation: AgentObservation, options: { readonly
   const shape = observationShape(observation);
   const location = observation.judgedLocation;
   if (options.treeWithheld || location === undefined) return shape;
-  const where = location.url ? location.text : location.text.replaceAll(CLOCK_PATTERN, '<time>');
+  const where = location.url ? location.text : location.text.replaceAll(CLOCK_TIME, '<time>');
   return `${shape ?? ''}\n<location ${where}>`;
 }
 
@@ -248,21 +217,10 @@ export function observationDetail(observation: AgentObservation): { count?: numb
   return { bytes: observation.bytes, ...(observation.kind === 'semantic' ? { count: observation.nodes.size } : {}) };
 }
 
-function clearPixels(observation: Extract<Observation, { kind: 'semantic' }>): {
-  cleared?: ExecutorPixels;
-  withheld?: PixelsWithheld;
-} {
-  if (observation.pixelsWithheld !== undefined) return { withheld: observation.pixelsWithheld };
-  const pixels = observation.pixels;
-  return pixels === undefined ? {} : { cleared: { ...pixels, maskedRegionCount: observation.redaction.maskedRegionCount } };
-}
-
 export async function pixelsForModel(
   observation: AgentObservation,
-): Promise<{ readonly pixels: ExecutorPixels } | { readonly withheld: VisionDegradation }> {
-  if (observation.pixels === undefined) {
-    return { withheld: observation.kind === 'semantic' ? observation.pixelsWithheld ?? 'UNSUPPORTED_CAPABILITY' : 'UNSUPPORTED_CAPABILITY' };
-  }
+): Promise<{ readonly pixels: ExecutorPixels } | { readonly withheld: 'UNSUPPORTED_CAPABILITY' }> {
+  if (observation.pixels === undefined) return { withheld: 'UNSUPPORTED_CAPABILITY' };
   return { pixels: await sizeForModel(observation.pixels) };
 }
 
@@ -386,20 +344,16 @@ export function observationShape(observation: AgentObservation): string | undefi
       const stable = states.split(' ').filter((state) => state !== 'focused');
       return stable.length === 0 ? '' : ` [${stable.join(' ')}]`;
     })
-    .replaceAll(CLOCK_PATTERN, CLOCK_MASK);
+    .replaceAll(CLOCK_TIME, CLOCK_MASK);
   const pixels = observation.pixels;
-  return pixels === undefined ? text : `${text}\n<pixels ${pixelDigest(pixels.data)}>`;
+  return pixels === undefined ? text : `${text}\n<pixels ${sha256Hex(pixels.data)}>`;
 }
 
-export function pixelDigest(bytes: Uint8Array): string {
-  return sha256Hex(bytes);
-}
-
-const CLOCK_PATTERN = new RegExp(CLOCK_TIME.source, `${CLOCK_TIME.flags}g`);
+const CLOCK_TIME = /\b\d{1,2}:\d{2}(?::\d{2})?(?=\b|[ap]\.?m\b)/gi;
 const CLOCK_MASK = '<time>';
 
 export function maskClocks(text: string): string {
-  return text.replaceAll(CLOCK_PATTERN, CLOCK_MASK);
+  return text.replaceAll(CLOCK_TIME, CLOCK_MASK);
 }
 
 export function changeShape(observation: AgentObservation): string | undefined {
@@ -410,20 +364,22 @@ export function changeShape(observation: AgentObservation): string | undefined {
 
 export const SETTLE_POLL_MS = 75;
 
-interface SettleClock {
+export interface SettleClock {
   remainingMs(): number;
   readonly signal: AbortSignal;
 }
 
-export interface PendingChange {
+export type ConfirmsChange<T> = (previous: T, current: T, firstPair: boolean) => boolean;
+
+export interface PendingChange<T> {
   readonly shape: string;
   readonly deadlineMs: number;
+  readonly confirmsChange?: ConfirmsChange<T> | undefined;
 }
 
 export interface SettleOptions<T> {
-  readonly changedFrom?: PendingChange | undefined;
+  readonly changedFrom?: PendingChange<T> | undefined;
   readonly changeShapeOf?: ((value: T) => string | undefined) | undefined;
-  readonly confirmsChange?: ((previous: T, current: T) => boolean) | undefined;
   readonly transitional?: ((value: T) => boolean) | undefined;
   readonly stableWaitMs: number;
   readonly settledWhen?: ((value: T) => boolean) | undefined;
@@ -444,6 +400,7 @@ export async function settleObservation<T>(
   let held = false;
   if (options.changedFrom !== undefined) {
     const changeShapeOf = options.changeShapeOf ?? shapeOf;
+    let firstPair = true;
     while (
       (changeShapeOf(value) === options.changedFrom.shape || transitional(value)) &&
       Date.now() < options.changedFrom.deadlineMs &&
@@ -455,7 +412,8 @@ export async function settleObservation<T>(
       const next = shapeOf(value);
       if (next === undefined) return value;
       held = next === shape && !transitional(value);
-      if (held && options.confirmsChange?.(previous, value) === true) return value;
+      if (held && options.changedFrom.confirmsChange?.(previous, value, firstPair) === true) return value;
+      firstPair = false;
       shape = next;
     }
   }

@@ -1,35 +1,43 @@
-/** What the masks cover: how many elements, and where each one is. */
-export interface MaskState {
-  readonly count: number;
-  /** The masked elements' boxes in the viewport, as one comparable string. */
-  readonly boxes: string;
-  /** Whether the masks were in place, whole, on top, and over every element: false once their document is gone, or the page took one away. */
-  readonly placed: boolean;
-}
-
 /**
- * Paints a black box over every element `selector` matches in the document
- * and in each open shadow root, hides the text caret, and stops animations:
- * a finite one jumps to its end, an endless one to its start, so a field an
- * animation moves stays under the box measured for it.
+ * Holds the document and each shadow root in it still for a screenshot: hides
+ * the text caret and stops animations. A finite one jumps to its end. An
+ * endless one is drawn without the animation: a CSS one is cancelled, so the
+ * page sees `animationcancel` and not `animationend`, and any other holds
+ * before its start and delay. A scroll-driven one keeps the progress its
+ * scroller gives it. `removeMasks` lets an endless one go on from where it
+ * was, still under the page's `animation-play-state`.
  */
-export function placeMasks(selector: string): MaskState {
-  const earlier = (globalThis as { e2eRemoveMasks?: () => boolean }).e2eRemoveMasks;
+export function placeMasks(): void {
+  const earlier = (globalThis as { e2eRemoveMasks?: () => void }).e2eRemoveMasks;
   if (typeof earlier === 'function') earlier();
-  const elements: Element[] = [];
   const closed = (globalThis as Record<symbol, WeakMap<Element, ShadowRoot> | undefined>)[Symbol.for('e2e.closedShadowRoots')];
   const caret = new CSSStyleSheet();
-  caret.replaceSync([
-    '* { caret-color: transparent !important; } :is(*, #e2e#e2e#e2e) { caret-color: transparent !important; }',
-    '[data-e2e-mask]::backdrop { display: none !important; } [data-e2e-mask]:is(*, #e2e#e2e#e2e)::backdrop { display: none !important; }',
-  ].join(' '));
+  caret.replaceSync('* { caret-color: transparent !important; } :is(*, #e2e#e2e#e2e) { caret-color: transparent !important; }');
   const rawShadowRoot: ((this: Element) => ShadowRoot | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
-  const rawRect = Element.prototype.getBoundingClientRect;
+  const rawGetAttribute = Element.prototype.getAttribute;
+  const rawSetAttribute = Element.prototype.setAttribute;
   const shadowOf = (el: Element): ShadowRoot | null => (rawShadowRoot !== undefined ? rawShadowRoot.call(el) : el.shadowRoot) ?? closed?.get(el) ?? null;
+  const styleOf = (el: Element): CSSStyleDeclaration | undefined => {
+    for (let proto: object | null = Reflect.getPrototypeOf(el); proto !== null; proto = Reflect.getPrototypeOf(proto)) {
+      const get: ((this: Element) => CSSStyleDeclaration) | undefined = Object.getOwnPropertyDescriptor(proto, 'style')?.get;
+      if (get !== undefined) return get.call(el);
+    }
+    return undefined;
+  };
+  const cssPlayState = (animation: Animation): string | undefined => {
+    const { effect } = animation;
+    if (typeof CSSAnimation !== 'function' || !(animation instanceof CSSAnimation) || !(effect instanceof KeyframeEffect) || effect.target === null) return undefined;
+    const style = getComputedStyle(effect.target, effect.pseudoElement);
+    let box: Element | null = effect.target;
+    while (box !== null && getComputedStyle(box).display === 'contents') box = box.assignedSlot ?? box.parentElement ?? (box.parentNode instanceof ShadowRoot ? box.parentNode.host : null);
+    if (style.display === 'none' || (box !== null && !box.checkVisibility())) return undefined;
+    const index = style.animationName.split(', ').lastIndexOf(animation.animationName);
+    const states = style.animationPlayState.split(', ');
+    return index < 0 ? undefined : states[index % states.length];
+  };
   const adopted: (Document | ShadowRoot)[] = [];
   const visit = (root: Document | ShadowRoot): void => {
     adopted.push(root);
-    elements.push(...root.querySelectorAll(selector));
     for (const element of root.querySelectorAll('*')) {
       const shadow = shadowOf(element);
       if (shadow !== null) visit(shadow);
@@ -37,117 +45,92 @@ export function placeMasks(selector: string): MaskState {
   };
   visit(document);
 
-  const resume: Animation[] = [];
-  const layer = document.createElement('div');
+  const held: { readonly animation: Animation; readonly time: CSSNumberish | null; readonly rate: number; readonly fill?: { readonly effect: AnimationEffect; readonly mode: FillMode }; readonly cancelled?: { readonly state: string; readonly paused: boolean } }[] = [];
+  const inline: { readonly element: Element; readonly style: CSSStyleDeclaration; readonly value: string; readonly text: string; readonly written: string | null }[] = [];
   const undo = (): void => {
     for (const root of adopted) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((sheet) => sheet !== caret);
-    layer.remove();
-    for (const animation of resume) {
+    for (const { element, style, value, text, written } of inline) {
+      const untouched = rawGetAttribute.call(element, 'style') === written;
+      if (style.getPropertyValue('caret-color') === 'transparent' && style.getPropertyPriority('caret-color') === 'important') style.setProperty('caret-color', value, 'important');
+      if (untouched && rawGetAttribute.call(element, 'style') !== text) rawSetAttribute.call(element, 'style', text);
+    }
+    for (const { animation, time, rate, fill, cancelled } of held) {
       try {
-        animation.play();
+        if (fill !== undefined) fill.effect.updateTiming({ fill: fill.mode });
+        animation.playbackRate = rate;
+        if (cancelled === undefined) {
+          if (time !== null) animation.currentTime = time;
+        } else if (time !== null) {
+          const state = cssPlayState(animation);
+          if (state === undefined) continue;
+          const now = animation.timeline?.currentTime ?? null;
+          const scripted = animation.playState === 'idle' ? cancelled.paused : animation.playState === 'paused';
+          if ((state === cancelled.state ? scripted : state === 'paused') || now === null) animation.currentTime = time;
+          else animation.startTime = Number(now) - Number(time) / rate;
+        }
       } catch {
       }
     }
   };
   try {
     for (const root of adopted) root.adoptedStyleSheets = [...root.adoptedStyleSheets, caret];
+    for (const root of adopted) {
+      for (const element of root.querySelectorAll('[style]')) {
+        const style = styleOf(element);
+        if (style === undefined) continue;
+        const value = style.getPropertyValue('caret-color');
+        if (style.getPropertyPriority('caret-color') !== 'important' || value === 'transparent') continue;
+        const text = rawGetAttribute.call(element, 'style') ?? '';
+        style.setProperty('caret-color', 'transparent', 'important');
+        inline.push({ element, style, value, text, written: rawGetAttribute.call(element, 'style') });
+      }
+    }
     const animations = new Set<Animation>();
     for (const root of adopted) {
       for (const animation of root.getAnimations()) animations.add(animation);
     }
     for (const animation of animations) {
-      if (animation.effect === null || animation.playbackRate === 0 || animation.playState === 'paused') continue;
+      if (animation.effect === null || animation.playbackRate === 0) continue;
+      if (typeof ScrollTimeline === 'function' && animation.timeline instanceof ScrollTimeline) continue;
       const end = animation.effect.getComputedTiming().endTime;
       try {
         if (Number.isFinite(Number(end))) {
           animation.finish();
         } else {
-          animation.cancel();
-          resume.push(animation);
+          const time = animation.currentTime;
+          const start = animation.startTime;
+          if (animation.pending && start !== null && animation.playState !== 'paused') animation.startTime = start;
+          const state = time === null ? undefined : cssPlayState(animation);
+          if (state !== undefined) {
+            held.push({ animation, time, rate: animation.playbackRate, cancelled: { state, paused: animation.playState === 'paused' } });
+            animation.cancel();
+            continue;
+          }
+          const { effect } = animation;
+          const { delay = 0, fill = 'auto' } = effect.getTiming();
+          if (fill === 'backwards' || fill === 'both') {
+            held.push({ animation, time, rate: animation.playbackRate, fill: { effect, mode: fill } });
+            effect.updateTiming({ fill: 'none' });
+          } else {
+            held.push({ animation, time, rate: animation.playbackRate });
+          }
+          animation.currentTime = Math.min(0, delay) - 1;
+          animation.playbackRate = 0;
         }
       } catch {
       }
     }
-
-    const important = (declarations: readonly string[]): string => declarations.map((declaration) => `${declaration} !important;`).join(' ');
-    const popover = elements.length > 0 && typeof layer.showPopover === 'function';
-    if (popover) {
-      layer.popover = 'manual';
-      layer.setAttribute('data-e2e-mask', '');
-    }
-    layer.style.cssText = important([
-      'all: initial',
-      'display: block',
-      'position: fixed',
-      'inset: 0',
-      'width: 100%',
-      'height: 100%',
-      'margin: 0',
-      'border: 0',
-      'padding: 0',
-      'background: transparent',
-      'overflow: visible',
-      'opacity: 1',
-      'visibility: visible',
-      'z-index: 2147483647',
-      'pointer-events: none',
-    ]);
-    document.documentElement.append(layer);
-    let covered = true;
-    if (popover) {
-      layer.showPopover();
-    } else if (elements.length > 0) {
-      try {
-        covered = document.querySelector('dialog:modal, :fullscreen') === null;
-      } catch {
-        covered = false;
-      }
-    }
-    const zoom = (layer as { readonly currentCSSZoom?: number }).currentCSSZoom ?? 1;
-    const boxes: string[] = [];
-    for (const element of elements) {
-      const { x, y, width, height } = rawRect.call(element);
-      boxes.push([x, y, width, height].map(Math.round).join(','));
-      const box = document.createElement('div');
-      box.style.cssText = important(['all: initial', 'display: block', 'position: fixed', `left: ${x / zoom}px`, `top: ${y / zoom}px`, `width: ${width / zoom}px`, `height: ${height / zoom}px`, 'background: #000000', 'opacity: 1', 'visibility: visible']);
-      layer.append(box);
-      const drawn = box.getBoundingClientRect();
-      covered &&= drawn.left <= x + 1 && drawn.top <= y + 1 && drawn.right >= x + width - 1 && drawn.bottom >= y + height - 1;
-    }
-    const painted = layer.outerHTML;
-    Reflect.set(globalThis, 'e2eRemoveMasks', (): boolean => {
-      const whole = layer.parentNode === document.documentElement && (!popover || layer.matches(':popover-open')) && layer.outerHTML === painted;
-      undo();
+    Reflect.set(globalThis, 'e2eRemoveMasks', (): void => {
       Reflect.deleteProperty(globalThis, 'e2eRemoveMasks');
-      return whole;
+      undo();
     });
-    return { count: elements.length, boxes: boxes.join(';'), placed: covered };
   } catch (cause) {
     undo();
     throw cause;
   }
 }
 
-/** Takes the masks away, and says what `selector` matches now: an element that appeared or moved since was not under one. */
-export function removeMasks(selector: string): MaskState {
-  const remove = (globalThis as { e2eRemoveMasks?: () => boolean }).e2eRemoveMasks;
-  const placed = typeof remove === 'function' && remove() === true;
-  const boxes: string[] = [];
-  const closed = (globalThis as Record<symbol, WeakMap<Element, ShadowRoot> | undefined>)[Symbol.for('e2e.closedShadowRoots')];
-  const rawShadowRoot: ((this: Element) => ShadowRoot | null) | undefined = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
-  const rawRect = Element.prototype.getBoundingClientRect;
-  const shadowOf = (el: Element): ShadowRoot | null => (rawShadowRoot !== undefined ? rawShadowRoot.call(el) : el.shadowRoot) ?? closed?.get(el) ?? null;
-  const visit = (root: Document | ShadowRoot): void => {
-    for (const element of root.querySelectorAll(selector)) {
-      const { x, y, width, height } = rawRect.call(element);
-      boxes.push([x, y, width, height].map(Math.round).join(','));
-    }
-    for (const element of root.querySelectorAll('*')) {
-      const shadow = shadowOf(element);
-      if (shadow !== null) visit(shadow);
-    }
-  };
-  visit(document);
-  return { count: boxes.length, boxes: boxes.join(';'), placed };
+/** Undoes `placeMasks`: shows the caret again and lets the held animations go on. */
+export function removeMasks(): void {
+  (globalThis as { e2eRemoveMasks?: () => void }).e2eRemoveMasks?.();
 }
-

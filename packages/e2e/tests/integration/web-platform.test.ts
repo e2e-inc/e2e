@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { decodeSync } from '@swc/anyfiles-image';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
@@ -309,10 +310,15 @@ test('a viewport set before the first navigation holds through app.open', async 
   if (cleared !== 390) throw new Error('innerWidth after clearing storage ' + cleared);
 });
 
-test('record the viewport after a successful resize', async ({ context }) => {
+test('record the viewport after a successful resize', async ({ app, context, screen }) => {
   await context.setViewport({ width: 0, height: 480 });
   await context.setViewport({ width: 640, height: 480 });
-  await expect(context.setViewport({ width: -1, height: 480 })).rejects.toThrow('whole, non-negative pixels');
+  await expect(context.setViewport({ width: -1, height: 480 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  await app.open();
+  await expect(context.setViewport({ width: 20000000, height: 480 })).rejects.toThrow('setDeviceMetricsOverride');
+  expect(await screen.evaluate(() => innerWidth)).toBe(640);
+  await app.open({ restart: true });
+  expect(await screen.evaluate(() => innerWidth)).toBe(640);
 });
 
 test('a viewport set before the first navigation opens no page', async ({ screen, context }) => {
@@ -405,8 +411,18 @@ const CLASSES = `import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
 test('class assertions poll for a node that arrives late', async ({ context, screen }) => {
-  await screen.navigate('/classes');
-  await expect(screen.locator('#late-card')).toHaveClass('card late', { timeout: 1800 });
+  await screen.navigate('/about');
+  await Promise.all([
+    expect(screen.locator('#late-card')).toHaveClass('card late', { timeout: 5_000 }),
+    screen.evaluate(() => {
+      setTimeout(() => {
+        const card = document.createElement('div');
+        card.id = 'late-card';
+        card.className = 'card late';
+        document.body.append(card);
+      }, 600);
+    }),
+  ]);
 });
 
 test('reads wait for a node that arrives late', async ({ screen }) => {
@@ -466,6 +482,13 @@ test('waitForURL reads URL globs, and toHaveURL compares exactly, as in Playwrig
   await expect(screen).not.toHaveURL('**/classes?tab=a', { timeout: 300 });
   await screen.navigate('/classes?filter={"a":1}');
   await expect(screen).toHaveURL('/classes?filter={"a":1}');
+});
+
+test('toHaveURL reads the URL without its text fragment directive, as in Playwright', async ({ screen }) => {
+  await screen.navigate('/classes#cards:~:text=card');
+  await expect(screen).toHaveURL('/classes#cards');
+  await screen.navigate('/classes?tab=a#:~:text=card');
+  await expect(screen).toHaveURL('/classes?tab=a');
 });
 
 test('a URL glob prints as written', async ({ context, screen }) => {
@@ -603,6 +626,7 @@ describe('web platform integration', () => {
     'reads wait for a node that arrives late',
     'toHaveURL ignoreCase folds the comparison',
     'waitForURL reads URL globs, and toHaveURL compares exactly, as in Playwright',
+    'toHaveURL reads the URL without its text fragment directive, as in Playwright',
     'string and RegExp URL patterns match what they name',
     'toHaveRole compares the role the tree reads',
     'toBeEmpty reads an input or textarea by value and anything else by text content',
@@ -644,11 +668,12 @@ describe('web platform integration', () => {
 
   it('records the viewport only when the resize succeeds', () => {
     const result = resultByTitle(outcome, 'record the viewport after a successful resize');
-    expect(result.status).toBe('passed');
+    expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('passed');
     const resizes = result.attempts[0]!.steps.filter((step) => step.api === 'context.setViewport');
     expect(resizes.map(({ status, viewport }) => [status, viewport])).toEqual([
       ['passed', undefined],
       ['passed', { width: 640, height: 480, scale: 1 }],
+      ['failed', undefined],
       ['failed', undefined],
     ]);
   });
@@ -673,7 +698,7 @@ test('resize', async ({ app, context, screen }) => {
     }, {
       appUrl: app.url,
       configSource: `import { web } from '@e2e-dev/web';
-export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 }), app: { url: process.env.APP_URL } }] };`,
+export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2, app: { url: process.env.APP_URL } }) }] };`,
       runOptions: { updateSnapshots: true },
     });
     try {
@@ -699,6 +724,96 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
       expect(fullHeight).toBeGreaterThanOrEqual(960);
     } finally {
       scaled.project.cleanup();
+    }
+  });
+
+  it('masks a canvas area that repaints every frame with maskRegions at CSS and device scale', async () => {
+    const masked = await runProjectWithConfigFile({
+      'tests/regions.e2e.ts': `import { test } from '@e2e-dev/web';
+import { expect } from 'e2e';
+
+test('regions', async ({ screen }) => {
+  await screen.navigate('/about');
+  await screen.evaluate(() => {
+    document.documentElement.style.background = 'rgb(255, 255, 255)';
+    document.body.style.margin = '0';
+    document.body.innerHTML = '<canvas width="600" height="400" style="display: block; width: 300px; height: 200px"></canvas><div style="height: 1000px"></div><section data-testid="tall" style="width: 200px; height: 1500px; background: rgb(0, 0, 255)"></section>';
+    const canvas = document.querySelector('canvas')!.getContext('2d')!;
+    canvas.fillStyle = 'rgb(0, 0, 255)';
+    canvas.fillRect(0, 0, 600, 400);
+    let frame = 0;
+    const paint = () => {
+      frame += 1;
+      canvas.fillStyle = frame % 2 === 0 ? 'rgb(255, 0, 0)' : 'rgb(255, 255, 0)';
+      canvas.fillRect(44, 64, 90, 30);
+      requestAnimationFrame(paint);
+    };
+    paint();
+  });
+  const options = { maskRegions: [{ x: 20.5, y: 30.5, width: 50, height: 20 }], maskColor: '#00ff00' };
+  await expect(screen).toHaveScreenshot('css', options);
+  await expect(screen).toHaveScreenshot('device', { ...options, scale: 'device' });
+  await expect(screen).toHaveScreenshot('clip', { ...options, scale: 'device', clip: { x: 10, y: 10, width: 100, height: 100 } });
+  await expect(screen).toHaveScreenshot('page', { ...options, scale: 'device', fullPage: true });
+  await expect(screen.getByTestId('tall')).toHaveScreenshot('tall', { ...options, scale: 'device' });
+});`,
+    }, {
+      appUrl: app.url,
+      configSource: `import { web } from '@e2e-dev/web';
+export default { targets: [{ name: 'scaled', engine: web({ browser: 'chromium', deviceScaleFactor: 2, viewport: { width: 640, height: 480 }, app: { url: process.env.APP_URL } }) }] };`,
+      runOptions: { updateSnapshots: true },
+    });
+    try {
+      const result = resultByTitle(masked.outcome, 'regions');
+      expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('passed');
+      const painted = (name: string) => {
+        const file = path.join(masked.project.dir, 'tests', 'regions.e2e.ts-snapshots', `${name}-scaled-${process.platform}.png`);
+        const { width, height, data } = decodeSync(readFileSync(file), { formats: ['png'] });
+        const at: number[] = [];
+        for (let index = 0; index < width * height; index += 1) {
+          if (data[index * 4] === 0 && data[index * 4 + 1] === 255 && data[index * 4 + 2] === 0) at.push(index);
+        }
+        return { size: [width, height], corner: [at[0]! % width, Math.floor(at[0]! / width)], count: at.length };
+      };
+      expect(painted('css')).toEqual({ size: [640, 480], corner: [21, 31], count: 50 * 20 });
+      expect(painted('device')).toEqual({ size: [1280, 960], corner: [41, 61], count: 100 * 40 });
+      expect(painted('clip')).toEqual({ size: [200, 200], corner: [21, 41], count: 100 * 40 });
+      expect(painted('page')).toEqual({ size: [1280, 5400], corner: [41, 61], count: 100 * 40 });
+      expect(painted('tall')).toMatchObject({ size: [400, 3000], count: 100 * 40 });
+    } finally {
+      masked.project.cleanup();
+    }
+  }, 60_000);
+
+  it('scrolls a locator screenshot into view again once later content pushes it out of the viewport', async () => {
+    const pushed = await runProjectWithConfigFile({
+      'tests/pushed.e2e.ts': `import { test } from '@e2e-dev/web';
+import { expect } from 'e2e';
+
+test('pushed', async ({ app, screen }) => {
+  await app.open();
+  await screen.evaluate(() => {
+    document.documentElement.style.overflowAnchor = 'none';
+    document.body.innerHTML = '<div id="spacer" style="height: 2000px"></div><section data-testid="card" style="width: 200px; height: 100px; background: rgb(0, 0, 255)"></section>';
+    addEventListener('scroll', () => { document.getElementById('spacer')!.style.height = '4000px'; }, { once: true });
+  });
+  await expect(screen.getByTestId('card')).toHaveScreenshot('card.png');
+});`,
+    }, {
+      appUrl: app.url,
+      configSource: `import { web } from '@e2e-dev/web';
+export default { assertionTimeout: 4_000, targets: [{ name: 'chromium', engine: web({ browser: 'chromium', app: { url: process.env.APP_URL } }) }] };`,
+      runOptions: { updateSnapshots: true },
+    });
+    try {
+      const result = resultByTitle(pushed.outcome, 'pushed');
+      expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('passed');
+      const snapshotsDir = path.join(pushed.project.dir, 'tests', 'pushed.e2e.ts-snapshots');
+      const file = readdirSync(snapshotsDir).find((entry) => entry.startsWith('card-'));
+      const bytes = readFileSync(path.join(snapshotsDir, file!));
+      expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([200, 100]);
+    } finally {
+      pushed.project.cleanup();
     }
   });
 

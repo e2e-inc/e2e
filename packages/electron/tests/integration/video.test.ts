@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, inject, it, vi } from 'vitest';
 import type { RecordedVideo } from '@e2e-dev/core';
@@ -91,6 +91,46 @@ describe('video', () => {
     expect(last?.[2]).toBeGreaterThan(180);
   });
 
+  it('records a window larger than the first one as a new video at its own size', async () => {
+    await using context = await launchApp(`require('electron').Menu.setApplicationMenu(null);
+app.whenReady().then(async () => {
+  await new BrowserWindow({ show: ${SHOWN}, width: 200, height: 120, useContentSize: true }).loadURL(${page('Small', 'rgb(255,0,0)')});
+  await new BrowserWindow({ show: ${SHOWN}, width: 400, height: 300, useContentSize: true }).loadURL(${page('Large', 'rgb(0,0,255)')});
+});`);
+    await context.app.open();
+    const large = await context.waitForScreen({ title: 'Large' });
+
+    await context.screen.startRecording();
+    await record(400);
+    await large.activate();
+    await record(400);
+    const videos = await context.screen.stopRecording();
+    const sizes = videos.map((video) => {
+      if (!('path' in video)) throw new Error('the recording made no video file');
+      const { stderr } = spawnSync(FFMPEG, ['-i', video.path]);
+      return /Video:.*?, (\d+)x(\d+)/.exec(String(stderr))?.slice(1).map(Number);
+    });
+
+    expect(sizes).toEqual([[200, 120], [400, 300]]);
+  });
+
+  it('keeps one video when the next window is only a little larger', async () => {
+    await using context = await launchApp(`require('electron').Menu.setApplicationMenu(null);
+app.whenReady().then(async () => {
+  await new BrowserWindow({ show: ${SHOWN}, width: 400, height: 300, useContentSize: true }).loadURL(${page('First', 'rgb(255,0,0)')});
+  await new BrowserWindow({ show: ${SHOWN}, width: 440, height: 330, useContentSize: true }).loadURL(${page('Second', 'rgb(0,0,255)')});
+});`);
+    await context.app.open();
+    const second = await context.waitForScreen({ title: 'Second' });
+
+    await context.screen.startRecording();
+    await record(400);
+    await second.activate();
+    await record(400);
+
+    expect(await context.screen.stopRecording()).toHaveLength(1);
+  });
+
   it(SHOWN ? 'records a window the app showed and then hid' : 'records a window the app never showed', async () => {
     const blinking = '<body style="margin:0;background:rgb(255,0,0)"><script>let blue = false; setInterval(() => { blue = !blue; document.body.style.background = blue ? "rgb(0,0,255)" : "rgb(255,0,0)"; }, 100)</script>';
     await using context = await launchApp(`app.whenReady().then(async () => {
@@ -141,33 +181,6 @@ describe('video', () => {
     expect(existsSync(recordedOutput(stuck.pathFile))).toBe(false);
   });
 
-  it.skipIf(process.platform === 'win32')('fails a recording, and keeps no file, when only a window outside the app was shown', async () => {
-    const outside = path.join(tempFolder(), 'outside.html');
-    writeFileSync(outside, '<title>Outside</title><body style="margin:0;background:rgb(0,0,255)">');
-    const idle = encoder('exec cat > /dev/null');
-    vi.stubEnv('E2E_FFMPEG_PATH', idle.script);
-
-    await using context = await launchApp(`app.whenReady().then(async () => {
-  await new BrowserWindow({ show: ${SHOWN}, width: 300, height: 200 }).loadURL(${page('One', 'rgb(255,0,0)')});
-  await new BrowserWindow({ show: ${SHOWN}, width: 300, height: 200 }).loadFile(${JSON.stringify(outside)});
-});`);
-    await context.app.open();
-
-    await expect.poll(async () => (await context.screens()).length).toBe(2);
-    const [, outsideScreen] = await context.screens();
-
-    if (outsideScreen === undefined) {
-      throw new Error('the window outside the app is not listed');
-    }
-
-    await outsideScreen.activate();
-    await context.screen.startRecording();
-    await expect.poll(() => existsSync(idle.pathFile) && existsSync(readFileSync(idle.pathFile, 'utf8'))).toBe(true);
-
-    await expect(context.screen.stopRecording()).rejects.toThrow(/nothing was shown while recording/);
-    expect(existsSync(recordedOutput(idle.pathFile))).toBe(false);
-  });
-
   it('ends a recording with no video when the window\'s page never yields', async () => {
     await using context = await launchApp(TWO_WINDOWS);
     await context.app.open();
@@ -189,61 +202,37 @@ describe('video', () => {
   });
 
   it('stops a recording within seconds, and keeps its video, while the main process is busy', async () => {
-    const marker = path.join(tempFolder(), 'busy');
+    const output = tempFolder();
+    const marker = path.join(output, 'busy');
     await using context = await launchApp(`${TWO_WINDOWS}
 app.on('block', (marker) => {
-  require('node:fs').writeFileSync(marker, '');
+  const fs = require('node:fs');
+  fs.writeFileSync(marker, 'busy');
   const end = Date.now() + 15_000;
   while (Date.now() < end);
+  fs.writeFileSync(marker, 'done');
 });`);
     await context.app.open();
 
+    await context.screen.evaluate(() => {
+      document.documentElement.animate({ backgroundColor: ['red', 'blue'] }, { duration: 500, iterations: Infinity });
+    });
+
+    vi.stubEnv(process.platform === 'win32' ? 'TEMP' : 'TMPDIR', output);
     await context.screen.startRecording();
-    await record(500);
+    await expect.poll(() => globSync('**/*.webm', { cwd: output }), { timeout: 10_000 }).toHaveLength(1);
+    vi.unstubAllEnvs();
+
     void context.app.evaluate(({ app }, file) => {
       app.emit('block', file);
     }, marker).catch(() => undefined);
     await expect.poll(() => existsSync(marker)).toBe(true);
     const started = Date.now();
 
-    expect(fileOf(await context.screen.stopRecording())).toMatch(/\.webm$/);
+    const file = fileOf(await context.screen.stopRecording());
     expect(Date.now() - started).toBeLessThan(8000);
-  });
-
-  it('records nothing from a window that shows a file outside the app', async () => {
-    const outside = path.join(tempFolder(), 'outside.html');
-    writeFileSync(outside, '<title>Outside</title><body style="margin:0;background:rgb(0,0,255)">');
-    await using context = await launchApp(`app.whenReady().then(async () => {
-  await new BrowserWindow({ show: ${SHOWN}, width: 300, height: 200 }).loadURL(${page('One', 'rgb(255,0,0)')});
-  await new BrowserWindow({ show: ${SHOWN}, width: 300, height: 200 }).loadFile(${JSON.stringify(outside)});
-});`);
-    await context.app.open();
-
-    await expect.poll(async () => (await context.screens()).length).toBe(2);
-    const [, outsideScreen] = await context.screens();
-
-    if (outsideScreen === undefined) {
-      throw new Error('the window outside the app is not listed');
-    }
-
-    await outsideScreen.activate();
-    await context.screen.startRecording();
-    await record(300);
-
-    await expect(context.screen.stopRecording()).rejects.toThrow(/nothing was shown while recording/);
-
-    await context.screen.activate();
-    await context.screen.startRecording();
-    await record(300);
-    await outsideScreen.activate();
-    await record(300);
-    const frames = frameColours(fileOf(await context.screen.stopRecording()));
-
-    expect(frames.length).toBeGreaterThan(0);
-
-    for (const [red, , blue] of frames) {
-      expect(red).toBeGreaterThan(180);
-      expect(blue).toBeLessThan(80);
-    }
+    expect(readFileSync(marker, 'utf8')).toBe('busy');
+    expect(file).toMatch(/\.webm$/);
+    expect(frameColours(file).length).toBeGreaterThan(0);
   });
 });

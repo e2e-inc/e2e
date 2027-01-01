@@ -24,12 +24,14 @@ async function closeDialog(screen: ElectronScreen, id: string): Promise<void> {
 }
 
 describe('controls', () => {
-  it('refuses to tap a button when a disabled fieldset or an aria-disabled part of its component disables it', async () => {
+  it('refuses to tap a button when a disabled fieldset, its own disabled state, or an aria-disabled part of its component disables it', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title>
       <fieldset disabled><button onclick="document.querySelector('output').value++">In fieldset</button></fieldset>
       <span id="host"><button onclick="document.querySelector('output').value++">Slotted</button></span>
+      <x-button role="button" tabindex="0" disabled onclick="document.querySelector('output').value++">Custom</x-button>
       <output>0</output>
       <script>
+        customElements.define('x-button', class extends HTMLElement { static formAssociated = true; });
         document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<div aria-disabled="true"><slot></slot></div>';
       </script>`));
     await context.app.open();
@@ -37,6 +39,7 @@ describe('controls', () => {
 
     await expect(screen.getByRole('button', { name: 'In fieldset' }).tap(REFUSAL_WAIT)).rejects.toThrow('the element cannot take the action: it is disabled');
     await expect(screen.getByRole('button', { name: 'Slotted' }).tap(REFUSAL_WAIT)).rejects.toThrow('the element cannot take the action: it is disabled');
+    await expect(screen.getByRole('button', { name: 'Custom' }).tap(REFUSAL_WAIT)).rejects.toThrow('the element cannot take the action: it is disabled');
     await expect(screen.getByRole('status')).toHaveText('0');
   });
 
@@ -136,10 +139,11 @@ describe('controls', () => {
   it('sets nothing on a select or date field the app replaces on focus', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title>
       <select aria-label="Replaced"><option value="a">A</option><option value="b">B</option></select>
+      <label>Region <select aria-label="Region"><option value="a">A</option><option value="b">B</option></select></label>
       <input type="date" aria-label="Due" value="2026-01-02">
       <output>No change</output>
       <script>
-        for (const label of ['Replaced', 'Due']) {
+        for (const label of ['Replaced', 'Region', 'Due']) {
           const old = document.querySelector('[aria-label="' + label + '"]');
           old.addEventListener('change', () => (document.querySelector('output').value = label + ' changed after it was replaced'));
           old.addEventListener('focus', () => old.replaceWith(old.cloneNode(true)), { once: true });
@@ -149,11 +153,24 @@ describe('controls', () => {
     const { screen } = context;
 
     await expect(screen.getByRole('combobox', { name: 'Replaced' }).selectOption({ value: 'b' })).rejects.toThrow('selectOption: the node went away while the input was sent');
+    await expect(screen.locator('label').selectOption({ value: 'b' })).rejects.toThrow('selectOption: the node went away while the input was sent');
     await expect(screen.getByLabel('Due').fill('2026-03-04')).rejects.toThrow('fill: the node went away while the input was sent');
 
     await expect(screen.getByRole('combobox', { name: 'Replaced' })).toHaveValue('a');
+    await expect(screen.getByRole('combobox', { name: 'Region' })).toHaveValue('a');
     await expect(screen.getByLabel('Due')).toHaveValue('2026-01-02');
     await expect(screen.getByRole('status')).toHaveText('No change');
+  });
+
+  it('selects through a visible label the hidden select it names', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title>
+      <label>Size <select style="display: none"><option value="s">Small</option><option value="m">Medium</option></select></label>`));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.locator('label').selectOption({ value: 'm' }, REFUSAL_WAIT);
+
+    await expect(screen.locator('select')).toHaveValue('m');
   });
 
   it('suggests { value } for a select option named by its value', async () => {
@@ -162,6 +179,16 @@ describe('controls', () => {
     const { screen } = context;
 
     await expect(screen.getByRole('combobox', { name: 'Kind' }).selectOption('work', REFUSAL_WAIT)).rejects.toThrow('an option has the value "work": pass { value: "work" }');
+  });
+
+  it('chooses an option whose label holds a nonbreaking space when the label is written with a plain one', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title><select aria-label="Delivery"><option value="standard">Standard</option><option value="next">Next&nbsp;day</option></select>`));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.getByRole('combobox', { name: 'Delivery' }).selectOption('Next day', REFUSAL_WAIT);
+
+    await expect(screen.getByRole('combobox', { name: 'Delivery' })).toHaveValue('next');
   });
 
   it('fills an element inside an editing host, replacing only its own text, and refuses one inside a host marked read-only', async () => {
@@ -193,6 +220,34 @@ describe('controls', () => {
     await expect(screen.locator('#handing').fill('Typed', REFUSAL_WAIT)).rejects.toThrow('the element did not keep keyboard focus (the app moved it), so the input would reach another element');
     await expect(screen.locator('#handing')).toHaveText('Old');
     await expect(screen.getByRole('textbox', { name: 'Other' })).toHaveValue('');
+  });
+
+  it('appends pressSequentially text to a prefilled field it focuses, presses a key at the start of one, in a form with a control named focus, and in a part of a focused editor', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title>
+      <input aria-label="City" value="War">
+      <textarea aria-label="Note">Hello</textarea>
+      <div contenteditable role="textbox" aria-label="Rich">Hello <b>big</b></div>
+      <input aria-label="Code" value="23">
+      <form tabindex="0" aria-label="Preferences" onkeydown="this.dataset.key = event.key"><input name="focus" aria-label="Focus"></form>
+      <div contenteditable><p>Alpha</p><p data-testid="part">Beta</p></div>`));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.getByRole('textbox', { name: 'City' }).pressSequentially('saw');
+    await screen.getByRole('textbox', { name: 'Note' }).pressSequentially('saw');
+    await screen.getByRole('textbox', { name: 'Rich' }).pressSequentially('saw');
+    await screen.getByRole('textbox', { name: 'Code' }).press('1');
+    await screen.getByRole('form', { name: 'Preferences' }).press('Escape');
+    await screen.getByTestId('part').click();
+    await screen.getByTestId('part').press('End');
+    await screen.getByTestId('part').press('Y');
+
+    await expect(screen.getByRole('textbox', { name: 'City' })).toHaveValue('Warsaw');
+    await expect(screen.getByRole('textbox', { name: 'Note' })).toHaveValue('Hellosaw');
+    await expect(screen.getByRole('textbox', { name: 'Rich' })).toHaveText('Hello bigsaw');
+    await expect(screen.getByRole('textbox', { name: 'Code' })).toHaveValue('123');
+    await expect(screen.getByRole('form', { name: 'Preferences' })).toHaveAttribute('data-key', 'Escape');
+    await expect(screen.getByTestId('part')).toHaveText('BetaY');
   });
 });
 

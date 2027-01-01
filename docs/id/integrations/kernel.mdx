@@ -40,8 +40,7 @@ export default {
   targets: [
     {
       name: 'kernel',
-      engine: web({ browser: kernel() }),
-      app: { url: 'https://staging.example.com' },
+      engine: web({ browser: kernel(), app: { url: 'https://staging.example.com' } }),
     },
   ],
 } satisfies E2EConfig;
@@ -116,7 +115,7 @@ sebagai gantinya.
 
 ## Unduhan
 
-`browser.waitForDownload` bekerja seperti secara lokal, di kedua scope.
+`context.waitForDownload` bekerja seperti secara lokal, di kedua scope.
 Provider menyalin setiap file dari disk browser ke artefak percobaan.
 
 ## Pantau dan bersihkan browser

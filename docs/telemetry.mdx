@@ -82,8 +82,9 @@ session, and the `e2e session` daemon sends one `e2e_session` per session. `--he
 nothing, on any command. `run()` and `explore()` from `e2e/runner` send no
 session event, only one `e2e_run_completed` per call that returns a report.
 
-The events go in one request when the command, `run()`, or `explore()` ends, with a
-two-second deadline. `e2e mcp` and the `e2e session` daemon send each session event in its own request,
+The events go in one request from a detached background process with a
+five-second timeout when the command, `run()`, or `explore()` ends, so the
+caller exits without waiting on the network. `e2e mcp` and the `e2e session` daemon send each session event in its own request,
 and `e2e run --watch` sends each run's event when that run ends.
 
 Events hold only the properties below. An error code that isn't an upper-case
@@ -99,7 +100,7 @@ own tools count together as `tool`, and any other name as `other`.
 | Property | Value |
 | --- | --- |
 | `distinct_id` | A random id stored in the preferences file. CI uses `ci:<vendor>` instead, and a fleet uses `fleet:<name>` (see [In a fleet](#in-a-fleet)) |
-| `project_id` | A hash of the repository's root commit, shared across full clones. `null` outside git and in a shallow clone |
+| `project_id`, `project_id_source` | A SHA-256 hash of the repository's root commit (`root-commit`), shared across full clones. In a shallow clone or outside git, falls back to an unsalted SHA-256 hash of the canonicalized git remote (`git-remote`) or CI repository slug (`ci-env`), with credentials, queries, and local paths stripped. Because the fallback hash is unsalted so clones share an id, someone who knows or guesses a repository's host and slug can verify whether it matches a given `project_id`. Both are `null` when none is available |
 | `session_id` | A random id for this one invocation |
 | `first_run`, `days_since_first_run` | Whether this command created the preferences file, and whole days since then. `null` in CI, in a fleet, and for a preferences file from before the time was recorded |
 | `os`, `os_release`, `arch`, `cpu_count`, `memory_gb`, `docker`, `wsl`, `tty` | The machine class |
@@ -157,7 +158,7 @@ own tools count together as `tool`, and any other name as `other`.
 | `tests_failed_as_expected` | Tests whose failure `test.fail` covered, counted as passed |
 | `attempts_total`, `tests_retried` | How many attempts the run made across tests and serial groups, and how many of these needed more than one |
 | `filters_run`, `filters_timed_out`, `filters_failed`, `filters_skipped`, `filters_changed_files`, `tests_left_out_by_filters` | How many [test filters](/filters) the run applied, how many ran out of time, and how many failed, whether a run with `--changed-since` called none of them, such as when no file changed, how many files the change had, and how many tests the filters left out. Never a filter's name, reason, or note, a path, or a commit |
-| `targets`, `platforms`, `engines` | How many targets, on which platforms, and with which engines and versions: `web`, `ios`, `web@0.6.1`, or your own engine's name and version |
+| `targets`, `platforms`, `engines`, `browsers` | How many targets, on which platforms, with which engines and versions (`web`, `ios`, `web@0.6.1`, or your own engine's name and version), and which browsers (`chromium`, `firefox`, `webkit`, or `other`; empty for non-browser runs) |
 | `steps_total`, `steps_agent`, `steps_locator`, `steps_assertion`, `steps_screen`, `steps_app`, `steps_session`, `steps_resource`, `steps_step` | Step counts by kind |
 | `steps_agent_act`, `steps_agent_assert`, `steps_agent_extract`, `steps_agent_waitfor` | The agent steps by entry point |
 | `tests_with_agent_steps`, `tests_with_act` | How many executed tests ran any agent step, and how many ran `agent.act` |
@@ -171,7 +172,7 @@ own tools count together as `tool`, and any other name as `other`.
 | `artifact_bytes` | The size of the artifacts the run wrote |
 | `errors`, `error_codes` | How many run-level errors, and the distinct error codes seen anywhere in the run (`LOCATOR_NOT_FOUND`, `APP_UNREACHABLE`, ...), at most 20 |
 | `primary_error_code` | The first error that determined run status (run-level error, failed attempt verdict, or step error), or `null` for a clean run |
-| `error_kinds` | For `ENGINE_FAILURE`, `MODEL_PROVIDER_FAILED`, and `ERROR`: the code and a kind read off the message against a closed list (`auth`, `rate-limit`, `overloaded`, `timeout`, `network`, `server`, `bad-request`, `device`, `daemon`, `browser`, `permission`, `not-found`, `memory`, `other`), as `MODEL_PROVIDER_FAILED:rate-limit`. Only the kind's name leaves the machine, never the message |
+| `error_kinds` | For `ENGINE_FAILURE`, `MODEL_PROVIDER_FAILED`, and `ERROR`: the code and a kind read off the message against a closed list (`auth`, `rate-limit`, `overloaded`, `timeout`, `aborted`, `tls`, `network`, `server`, `bad-request`, `memory`, `filesystem`, `crash`, `disconnect`, `navigation`, `sandbox`, `not-installed`, `permission`, `device`, `daemon`, `browser`, `recording`, `runtime`, `process`, `module`, `not-found`, `assertion`, `type-error`, `reference-error`, `syntax-error`, `range-error`, `other`), as `MODEL_PROVIDER_FAILED:rate-limit`. Only the kind's name leaves the machine, never the message |
 
 Config features, absent when the config didn't load. Each is a count, a
 boolean, or one of the runner's own option values, never text you wrote:
@@ -185,7 +186,7 @@ boolean, or one of the runner's own option values, never text you wrote:
 | `config_reporters`, `config_custom_reporters`, `config_artifact_store` | The built-in reporter ids (`list`, `dot`, `line`, `json`, `junit`, `markdown`, `ctrf`), how many reporter objects the config adds, and whether an artifact store is set |
 | `config_filters` | How many test filters the config declares |
 | `config_trace_modes`, `config_video_modes` | The distinct recording modes across targets (`off`, `on`, `retain-on-failure`, `on-first-retry`, `on-all-retries`) |
-| `config_app_commands`, `config_environments` | How many targets start an app command, and the distinct app environments (`test`, `staging`, `production`) |
+| `config_services`, `config_environments` | How many services the config declares, and the distinct app environments (`test`, `staging`, `production`) |
 
 On `e2e explore` and `explore()` only, counts of what the exploration was given and found:
 
@@ -209,7 +210,7 @@ client kills the server isn't sent.
 | `client`, `client_version` | The name and version the MCP client gives itself (`claude-code`, `cursor-vscode`, ...). `null` before the client introduced itself |
 | `outcome`, `error_code` | `closed` for a session that opened, `open-failed` with the runner code of the failure (`APP_UNREACHABLE`, `ENGINE_FAILURE`, ...) |
 | `ended_by` | `agent` for `close_session`, `idle`, `step` when the session reaches its time limit or the held test resumes, `server` when the server shut down. `null` for a failed open |
-| `platform`, `engine`, `headed` | The target's platform and engine with its version, as for a run, and whether the UI was shown |
+| `platform`, `engine`, `browser`, `headed` | The target's platform, engine with its version, and browser (`chromium`, `firefox`, `webkit`, `other`, or `null`), as for a run, and whether the UI was shown |
 | `attached` | Whether the session attached to a held test |
 | `duration_ms`, `sessions_open` | How long the session lived, and how many other sessions were open when it opened |
 | `calls_total`, `calls_failed`, `calls` | Tool calls, failed calls, and calls by the session's own tool names: `{"observe": 4, "tap": 9, "locate": 2, "screenshot": 1}` |

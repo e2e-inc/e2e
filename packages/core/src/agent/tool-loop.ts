@@ -1,6 +1,5 @@
 import { executorRedactors, redactToolResult } from './redaction.ts';
 import { redactStepText } from './provider-keys.ts';
-import { maskToolDescriptions } from './tool-definitions.ts';
 import { RECORDED_BY_HARNESS } from './action-names.ts';
 import { toolGaps } from './step-execution.ts';
 import { processSecrets, redactProviderKeys } from '../run/secrecy.ts';
@@ -41,6 +40,8 @@ import {
   DEFAULT_LOOP_GUARD_THRESHOLDS,
   extractGuardCalls,
   extractToolResults,
+  type GuardSeenResult,
+  type LoopGuardVerdict,
   waitingToolNames,
   isFailedResult,
 } from './loop-guards.ts';
@@ -86,6 +87,9 @@ const SAME_TURN_VERDICT_RULE =
   'complete_step is not an action, so it may follow the submit or tap that ends a turn. This is the one case where you conclude before seeing the last result: write the summary from what you did, since the test checks the outcome itself, and short-lived feedback such as a toast is gone by the next turn. ' +
   'The runner takes that verdict only after the calls before it in the turn have run, and refuses it, with their results to read, when one of them failed or the last of them changed nothing. Calls after complete_step in a turn do not run. ' +
   'A step that names an outcome to reach or to see (sign in, find, confirm, check that) is not such a step: read the result and conclude on the next turn.';
+
+const RECORDING_RULE =
+  'Read the result of the last action before calling complete_step, even for an action-only step. Return verify based on that result. A verdict sent alongside an action cannot be recorded.';
 
 const SAME_TURN_VERDICT_HINT =
   ' On a step that only lists actions, send it in the same turn as the final action, after it; the runner checks those actions before it takes the verdict.';
@@ -206,10 +210,10 @@ class LoopRun {
   private guardStop: string | undefined;
   private noticedGuardReason: string | undefined;
   private readonly noticedWaits = new Set<string>();
-  private readonly looks = new Map<string, boolean>();
+  private readonly looks = new Map<string, GuardSeenResult>();
   private noticedLowClock = false;
   private noticedWindDown = false;
-  private narrowedTools = false;
+  private offeredTools: 'full' | 'verify' | 'forced' = 'full';
   private readonly turns: LoopTurn[] = [];
   private readonly preamble: string[] = [];
   private turnsUsed = 0;
@@ -226,7 +230,9 @@ class LoopRun {
   private readonly requestModel: SdkLanguageModel;
   private sentCalls: readonly SentCall[] = [];
   private readonly ranCalls = new Map<string, Promise<string | undefined>>();
+  private repeated = { call: '', times: 0 };
   private executorTools: ToolSet = {};
+  private readonly recordsChecks: boolean;
 
   constructor(
     private readonly ai: AiSdk,
@@ -234,7 +240,8 @@ class LoopRun {
     private readonly context: StepExecutorContext,
     private readonly model: SdkLanguageModel,
   ) {
-    this.conclusion = createVerdictTool(context.step.kind);
+    this.recordsChecks = context.recordChecks !== undefined && context.step.kind === 'act';
+    this.conclusion = createVerdictTool(context.step.kind, { checks: context.recordChecks ?? false });
     this.toolChoice = prefersAutoToolChoice(model, options.providerOptions ?? context.providerOptions)
       ? 'auto'
       : 'required';
@@ -253,7 +260,7 @@ class LoopRun {
         },
         transformParams: async ({ params }) => ({
           ...params,
-          ...(params.tools === undefined ? {} : { tools: maskToolDescriptions(params.tools, (text) => redactStepText(context, text)) }),
+          ...(params.tools === undefined ? {} : { tools: params.tools.map((tool) => (tool.type === 'function' && tool.description !== undefined ? { ...tool, description: redactStepText(context, tool.description) } : tool)) }),
           prompt: params.prompt.map((message) => {
             if (message.role === 'assistant') return redactAssistantText(message, executorRedactors.get(context));
             if (message.role !== 'tool') return message;
@@ -300,7 +307,7 @@ class LoopRun {
           prompt,
           abortSignal: this.context.signal,
           timeout: Math.max(1, this.context.budgets.remainingMs()),
-          onStepStart: tracker.onStepStart,
+          onStepStart: () => tracker.onStepStart(),
           onStepEnd: (step) => {
             this.lastStep = step;
             this.recordTurn(step);
@@ -381,6 +388,8 @@ class LoopRun {
 
   private inTurnOrder(tools: ToolSet): ToolSet {
     const recorded: Record<string, ToolSet[string]> = {};
+    const waiting = waitingToolNames(tools);
+    const limit = DEFAULT_LOOP_GUARD_THRESHOLDS.variedStop;
     for (const [name, tool] of Object.entries(tools)) {
       if (tool.execute === undefined) {
         recorded[name] = tool;
@@ -390,7 +399,12 @@ class LoopRun {
         ...tool,
         execute: (input: never, options: ToolExecutionOptions<unknown>) => {
           if (this.callsBefore(options.toolCallId).some((call) => call.toolName === 'complete_step')) {
-            return Promise.resolve(`${name} did not run: complete_step came before it in this turn, and nothing after a verdict runs.`);
+            throw new Error(`${name} did not run: complete_step came before it in this turn, and nothing after a verdict runs.`);
+          }
+          const call = `${name} ${JSON.stringify(input)}`;
+          this.repeated = { call, times: call === this.repeated.call ? this.repeated.times + 1 : 1 };
+          if (this.repeated.times > limit && !waiting.has(name)) {
+            throw new Error(`${name} did not run: the same call already ran ${String(limit)} times in a row. Call complete_step with your best verdict.`);
           }
           if ((tool as { readonly [RECORDED_BY_HARNESS]?: unknown })[RECORDED_BY_HARNESS] !== tool.execute) toolGaps.get(this.context.budgets)?.(name);
           let result: unknown;
@@ -419,7 +433,7 @@ class LoopRun {
     const execute = tool.execute!.bind(tool);
     return {
       ...tool,
-      description: (tool.description ?? '') + SAME_TURN_VERDICT_HINT,
+      description: (tool.description ?? '') + (this.recordsChecks ? '' : SAME_TURN_VERDICT_HINT),
       execute: async (input: never, options: ToolExecutionOptions<unknown>): Promise<unknown> => {
         const earlier = this.callsBefore(options.toolCallId).filter((call) => call.toolName !== 'complete_step');
         if (earlier.length === 0 || this.conclusion.concluded()) return execute(input, options);
@@ -436,7 +450,7 @@ class LoopRun {
           return `Rejected: ${name} ${problem} in this turn, so the verdict sent with it was not taken. ` +
             'Read its result above, then act again or call complete_step.';
         }
-        return execute(input, options);
+        return execute(withoutVerify(input), options);
       },
     } as Tool;
   }
@@ -650,14 +664,7 @@ class LoopRun {
         if (guard.key === undefined) this.noticedGuardReason = guard.reason;
         else this.noticedWaits.add(guard.key);
         this.note(`loop guard warned before turn ${String(stepNumber + 1)}: ${guard.reason}`);
-        prepared = appendNotice(
-          prepared,
-          guard.waiting === true
-            ? `[SYSTEM NOTICE] ${guard.reason}. Observe again only while the screen still shows the work in progress; ` +
-                'once it is done, do what the step still asks for, then call complete_step with your verdict.'
-            : `[SYSTEM NOTICE] You appear to be going in circles: ${guard.reason}. ` +
-                'Change approach, or call complete_step with your best verdict.',
-        );
+        prepared = appendNotice(prepared, guardNotice(guard));
       }
     }
     if (this.guardStop === undefined) {
@@ -700,13 +707,16 @@ class LoopRun {
     }
 
     const forced = turnsLeft <= FORCED_CONCLUSION_TURNS || this.guardStop !== undefined || lowClock;
-    if (forced && !this.narrowedTools) {
+    const normalTools = this.context.verifyOnly && this.recordsChecks ? 'verify' : 'full';
+    const offered = forced ? 'forced' : normalTools;
+    if (offered !== this.offeredTools) {
       const withoutReasoning = this.hints.afterEdit(prepared, 0);
       if (withoutReasoning !== prepared) {
-        this.note(`before turn ${String(stepNumber + 1)}: only complete_step is offered, so the earlier reasoning is not sent again`);
+        const change = forced ? 'only complete_step is offered' : 'the tool list changed';
+        this.note(`before turn ${String(stepNumber + 1)}: ${change}, so the earlier reasoning is not sent again`);
         prepared = withoutReasoning;
       }
-      this.narrowedTools = true;
+      this.offeredTools = offered;
     }
     const outgoing = this.hints.markLatest(prepared);
     this.lastRequest = outgoing;
@@ -719,7 +729,12 @@ class LoopRun {
             toolChoice:
               this.toolChoice === 'required' ? { type: 'tool' as const, toolName: 'complete_step' } : 'auto',
           }
-        : { toolChoice: this.toolChoice }),
+        : {
+            toolChoice: this.toolChoice,
+            ...(offered === 'verify'
+              ? { activeTools: ['complete_step', ...Object.keys(this.executorTools).filter((name) => name === 'observe' || name === 'screenshot')] }
+              : {}),
+          }),
     };
   }
 
@@ -741,7 +756,7 @@ class LoopRun {
     if (project !== undefined && project.trim() !== '') {
       parts.push(`Project context:\n${project}`);
     }
-    parts.push(`${VERDICT_RULES}\n- ${SAME_TURN_VERDICT_RULE}\n- ${TOOL_CALLS_ONLY_RULE}`);
+    parts.push(`${VERDICT_RULES}\n- ${this.recordsChecks ? RECORDING_RULE : SAME_TURN_VERDICT_RULE}\n- ${TOOL_CALLS_ONLY_RULE}`);
     return parts.join('\n\n');
   }
 
@@ -838,6 +853,12 @@ async function* relayOutputs(
   }
 }
 
+function withoutVerify(input: never): never {
+  if (typeof input !== 'object' || input === null || !('verify' in input)) return input;
+  const { verify: _verify, ...rest } = input as Record<string, unknown>;
+  return rest as never;
+}
+
 function callProblem(name: string, output: unknown): string | undefined {
   const text = isScreenOutput(output) ? output.text : output;
   if (typeof text !== 'string') return undefined;
@@ -848,6 +869,18 @@ function callProblem(name: string, output: unknown): string | undefined {
 
 function appendNotice(messages: ModelMessage[], content: string): ModelMessage[] {
   return [...messages, { role: 'user', content }];
+}
+
+function guardNotice(guard: Exclude<LoopGuardVerdict, { kind: 'clear' }>): string {
+  if (guard.waiting === true) {
+    return `[SYSTEM NOTICE] ${guard.reason}. Observe again only while the screen still shows the work in progress; ` +
+      'once it is done, do what the step still asks for, then call complete_step with your verdict.';
+  }
+  if (guard.varied === true) {
+    return `[SYSTEM NOTICE] ${guard.reason}. Carry on only if the step asks for this repetition and each call did its part; ` +
+      'otherwise change approach, or call complete_step with your best verdict.';
+  }
+  return `[SYSTEM NOTICE] You appear to be going in circles: ${guard.reason}. Change approach, or call complete_step with your best verdict.`;
 }
 
 const OVERFLOW_TEXT_CLIP_CHARS = 16_384;

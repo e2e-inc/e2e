@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { compileEvaluation, decodeEvaluation, pageFunctionSource, pageValueEncoder } from '../../src/evaluation.ts';
+import type { JsonValue } from '@e2e-dev/core';
+import { compileEvaluation, decodeEvaluation, encodeArgument, pageFunctionSource, pageValueEncoder } from '../../src/evaluation.ts';
 
-async function run(source: string, hasArgument: boolean, arg?: unknown): Promise<unknown> {
-  return decodeEvaluation(await compileEvaluation(source, hasArgument)(arg));
+async function run(source: string, hasArgument: boolean, arg?: JsonValue): Promise<unknown> {
+  return decodeEvaluation(await compileEvaluation(source, hasArgument)(encodeArgument(arg)));
 }
 
 describe('compileEvaluation', () => {
@@ -27,6 +28,18 @@ describe('compileEvaluation', () => {
     await expect(run('(input) => [arg, input]', true, 'test value')).resolves.toEqual(['page value', 'test value']);
   });
 
+  it('answers without a promise unless the source returns one or awaits, so a navigation it starts cannot discard the answer', async () => {
+    const answer = (source: string) => compileEvaluation(source, false)(undefined);
+    expect(answer('() => ({ then: 1 })')).toBe('{"ok":true,"value":[1,["then",1]]}');
+    expect(answer('() => undefined')).toBe('{"ok":true}');
+    for (const source of ['async () => 7', '() => ({ then: (resolve) => resolve(7) })', 'await Promise.resolve(7)', '() => { throw new Error("late") }']) {
+      expect(answer(source)).toBeInstanceOf(Promise);
+    }
+    await expect(run('await Promise.resolve(7)', false)).resolves.toBe(7);
+    await expect(run('() => ({ then: (resolve) => resolve(7) })', false)).resolves.toBe(7);
+    await expect(run('() => { throw new Error("late") }', false)).rejects.toMatchObject({ code: 'EVALUATE_FAILED', message: 'late' });
+  });
+
   it('reports a result that is not JSON by why', async () => {
     await expect(run('() => [1, undefined]', false)).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT',
@@ -37,14 +50,16 @@ describe('compileEvaluation', () => {
 
 describe('pageValueEncoder', () => {
   const encodePageValue = pageValueEncoder();
+  const roundTrip = (value: unknown) => decodeEvaluation(`{"ok":true,"value":${encodePageValue(value)!}}`);
 
   it.each([
     [{ a: [1, 'b', null, true], c: { d: -1.5 } }],
     ['tab\t "quoted" \\ \u0000 \u2028 \ud83d\ude00'],
     [[]],
     [{}],
-  ])('encodes JSON text that parses back to the value: %j', (value) => {
-    expect(JSON.parse(encodePageValue(value)!)).toEqual(value);
+    [JSON.parse('{"__proto__":{"admin":true}}') as JsonValue],
+  ])('encodes text that decodes back to the value: %j', (value) => {
+    expect(roundTrip(value)).toEqual(value);
   });
 
   it.each([
@@ -60,20 +75,47 @@ describe('pageValueEncoder', () => {
     expect(() => encodePageValue(value)).toThrow(expect.objectContaining({ invalid }));
   });
 
-  it('rejects a cycle but not a shared object', () => {
+  it('rejects a cycle and keeps a shared object shared', () => {
     const shared = { sku: 'a' };
-    expect(encodePageValue([shared, shared])).toBe('[{"sku":"a"},{"sku":"a"}]');
+    const [first, second] = roundTrip([shared, shared]) as JsonValue[];
+    expect(first).toEqual({ sku: 'a' });
+    expect(second).toBe(first);
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;
     expect(() => encodePageValue(cyclic)).toThrow(expect.objectContaining({ invalid: 'contains a cycle' }));
   });
 
+  it('rejects a shared result that would hold too many values once each object counts at every place it appears', () => {
+    let doubled: unknown = 0;
+    for (let level = 0; level < 40; level++) doubled = [doubled, doubled];
+    expect(() => roundTrip(doubled)).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
+  });
+
+  it('decodes a result nested deeper than the host stack allows recursion', () => {
+    const depth = 20_000;
+    const wire = `${'[1,["next",'.repeat(depth)}null${']]'.repeat(depth)}`;
+    let node = decodeEvaluation(`{"ok":true,"value":${wire}}`) as { next: unknown } | null;
+    let levels = 0;
+    for (; node !== null; node = node.next as { next: unknown } | null) levels += 1;
+    expect(levels).toBe(depth);
+  });
+
   it('encodes a null-prototype object', () => {
-    expect(encodePageValue(Object.assign(Object.create(null), { sku: 'a' }))).toBe('{"sku":"a"}');
+    expect(roundTrip(Object.assign(Object.create(null), { sku: 'a' }))).toEqual({ sku: 'a' });
   });
 
   it('returns no text for an undefined root', () => {
     expect(encodePageValue(undefined)).toBeUndefined();
+  });
+});
+
+describe('encodeArgument', () => {
+  it('rejects a Proxy that is a Secret only on its first read', () => {
+    let brandReads = 0;
+    const flipping = new Proxy({ token: 'value' }, {
+      get: (target, key) => (typeof key === 'symbol' && brandReads++ === 0 ? true : Reflect.get(target, key)),
+    });
+    expect(() => encodeArgument({ flipping })).toThrow(expect.objectContaining({ code: 'POLICY_DENIED' }));
   });
 });
 
