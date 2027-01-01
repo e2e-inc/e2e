@@ -447,8 +447,12 @@ What to expect:
   `chmod go-w` on it.
 - The session ends the app it started when it closes.
 - There is no home screen, lock, biometrics, clipboard, Wi-Fi or airplane mode,
-  locale, video, or saved app state, and no other app: a link that leaves the
-  app opens nothing. Every permission is granted, and none can be denied.
+  locale, or video, and no other app: a link that leaves the app opens nothing.
+  Every permission is granted, and none can be denied.
+- Saved app state (`context.storage.get()`, `set()`, and `session:`
+  persistence) works directly on the instance's app data directory and uses the
+  same format as Android emulators. Device-protected storage is cleared on
+  restore but not saved.
 
 ## Move from `@e2e-dev/mobile`
 

@@ -30,6 +30,7 @@ import { resolveExpression } from './locate.ts';
 import { ROOT_ID, screenRoot, screenTitle, withEmptyState } from './nodes.ts';
 import type { MobileOptions } from './options.ts';
 import { bindNode, readScreen, shownOnScreen, type Capture, type NodeBinding, type Screen, wasOn } from './screen.ts';
+import { createApksimStorageBackend } from './state/apksim.ts';
 import { createLocalStorageBackend, type StateCommandRunner } from './state/index.ts';
 import { isValidAppId, MobileStateLifecycle, receiptDirectory, type StorageBackend } from './state/lifecycle.ts';
 import { invalidState, screenLocation, shownViewport, sleep, unsupported, type InputBudget, type Operation } from './support.ts';
@@ -193,7 +194,22 @@ export class NativeMobileSurface {
     const { platform } = this.options;
     const { id, kind } = driver.session.device;
     const host = this.stateRunner?.hostPlatform ?? process.platform;
-    if (isApksimId(id) || (platform === 'ios' && (host !== 'darwin' || kind === 'device'))) return undefined;
+    if (isApksimId(id)) {
+      if (platform !== 'android' || host === 'win32') return undefined;
+      return createApksimStorageBackend({
+        deviceId: id,
+        env: process.env,
+        hasAppPath: this.appPath !== undefined,
+        onAppStopped: (appId) => this.apps.forget(appId, true),
+        closeApp: async (appId, call) => {
+          await this.command('close app for state', (active, bounded) => active.closeApp(appId, bounded), call);
+        },
+        clearAppData: async (appId, call) => {
+          await this.command('clear app state', (active, bounded) => active.clearAppData(appId, bounded), call);
+        },
+      });
+    }
+    if (platform === 'ios' && (host !== 'darwin' || kind === 'device')) return undefined;
     return createLocalStorageBackend({
       platform,
       deviceId: id,
