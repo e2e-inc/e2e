@@ -36,11 +36,11 @@ typedef struct {
 /// handled the touch, and otherwise once testmanagerd has torn the event down.
 + (BOOL)touch:(const E2EStroke *)strokes count:(NSInteger)count confirm:(BOOL)confirm error:(NSError **)error;
 
-/// Taps `count` times at `point`: `hold` seconds down, and `gap` seconds up before the next. testmanagerd plays the
+/// Taps each of `points` in turn: `hold` seconds down, and `gap` seconds up before the next. testmanagerd plays the
 /// fingers of an ordinary event back to back, so one touches in the instant the last one lifts, and it answers an event
 /// of one tap only 200 ms after the lift. This hands it one composed stream instead, which it plays with these times.
 /// Fails with `E2EFailureMissing` only when no stream went out.
-+ (BOOL)taps:(NSInteger)count at:(CGPoint)point hold:(double)hold gap:(double)gap error:(NSError **)error;
++ (BOOL)taps:(NSArray<NSValue *> *)points hold:(double)hold gap:(double)gap error:(NSError **)error;
 
 /// Types into whatever has the focus, `rate` characters a second. A backspace erases.
 + (BOOL)type:(NSString *)text rate:(NSUInteger)rate error:(NSError **)error;

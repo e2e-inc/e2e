@@ -86,8 +86,9 @@ A physical device takes text in two ways. The engine picks one for each
 
 **The keys on the screen.** The engine taps the keys of the keyboard as a
 finger does, and the keys that switch to capitals, digits, and symbols. The
-keyboard stays up, and the app gets each key as it does from a person. iOS
-takes one tap about every 0.28 s:
+keyboard stays up, and the app gets each key as it does from a person. Keys that
+need no other key before them go out together, 80 ms apart and for a second at
+most. A tap on its own takes about 0.28 s:
 
 | Character | Taps |
 | --- | --- |
@@ -96,6 +97,20 @@ takes one tap about every 0.28 s:
 | First digit after letters, first letter after digits or symbols | 2 |
 | Symbol next to the digits, such as `@` | 1 after a digit, 2 after a letter |
 | Symbol behind the digits, such as `#` | 2 after a digit, 3 after a letter |
+
+The engine taps these one at a time:
+
+- A secret, and any text in a password field. The engine checks the focus before
+  each key of a secret, and a recording shows no touches for it.
+- Text in a row of one-character boxes, and digits from `screen.keyboard.type()`
+  while another field is on the screen. The app may move the focus between two
+  keys there.
+- Enter, and the keys that switch to capitals, digits, and symbols.
+
+Keys that went out together cannot be called back. If the app closes its keyboard
+partway through them, the later taps can land on what was under it. The call
+then fails and says how many characters the field took, unless the app cleared or
+removed the field.
 
 **The runner's keys.** The test runner on the device types the text, 60
 characters a second. iOS takes these for the keys of a hardware keyboard: it
@@ -106,9 +121,8 @@ The call returns when the keyboard is back, and waits up to 2.5 s for it.
 A text goes on the keys on the screen when all of this holds, and to the
 runner when any of it does not:
 
-- It takes 20 taps or fewer. The runner is the faster one from about 7 taps,
-  and 20 keep a code, a name, or a short message on the keys that leave the
-  keyboard up.
+- It takes 20 taps or fewer, which keeps a code, a name, or a short message on
+  the keys that leave the keyboard up.
 - The taps fit the time that the call has left.
 - Every character has a key. `ï` has none on an English keyboard.
 - iOS will not correct it: the text has no letter, or the keyboard offers no
@@ -120,7 +134,7 @@ runner when any of it does not:
 A text never fails for its length. On an iPhone 16 `fill()` put 100 characters
 into an empty field in 6.5 s and 300 in 11.5 s with the runner's keys, and
 `i dont know` into a field with autocorrection on in 4.5 s. The 13 characters
-of `jane@shop.com` took 5.8 s on the keys on the screen.
+of `jane@shop.com` took 4.5 s on the keys on the screen.
 
 The keyboard of a field with autocorrection on offers words from before the
 first key. A field with it off, such as a React Native `TextInput` with

@@ -45,6 +45,11 @@ const MOVED_KEYS: usize = 2;
 /// What a tap on a key takes on a physical iPhone. testmanagerd answers an event some 230 ms after its lift and takes no
 /// other until then, which leaves the time to read the keys again after one that changed them.
 const KEY_TAP: Duration = Duration::from_millis(280);
+/// How far apart the keys of a stream are at least, which testmanagerd plays as one event. An app that puts a form of its
+/// own in the field after each key has that long to do it.
+const STREAMED_KEY: Duration = Duration::from_millis(80);
+/// The longest that a stream of keys plays. The runner cannot stop one, so this is how late a cancel ends it.
+const STREAM: Duration = Duration::from_secs(1);
 /// What a look at the screen is counted as on a physical iPhone. A secret has one before each of its keys. On a screen
 /// of two fields such a key took 0.29 s with its look, so this leaves room for a look at a fuller screen.
 const LOOK: Duration = Duration::from_millis(150);
@@ -175,6 +180,10 @@ pub struct Session {
     no_banner: Option<Instant>,
     /// Until when a list that this session set going may coast.
     coasts_until: Option<Instant>,
+    /// The runner can tap several keys as one event, as far as is known.
+    streams: bool,
+    /// The screen that the keys for a text were chosen on, until the next action.
+    chosen: Option<RawSnapshot>,
 }
 
 /// The keys that a text goes in by. iOS corrects what the keys of the screen type, as it does for a person, and leaves what
@@ -245,6 +254,8 @@ impl Session {
             behind: None,
             no_banner: None,
             coasts_until: None,
+            streams: true,
+            chosen: None,
         }
     }
 
@@ -289,6 +300,7 @@ impl Session {
 
     fn act(&mut self, request: Value, call: &Call) -> Outcome<Reply> {
         self.holds_text = None;
+        self.chosen = None;
         self.acted = Some(Instant::now());
         self.client.send(Effect::Act, request, call)
     }
@@ -720,6 +732,7 @@ impl Session {
             let before = in_focus(&screen).map_or("", |at| shown_text(&screen.nodes[at]));
             self.typing.by_runner = !keys::suit(&screen, text, before, if sensitive { fit } else { fit.min(SCREEN_TAPS) });
         }
+        self.chosen = (!sensitive && !self.typing.by_runner).then(|| screen.clone());
         Ok(screen)
     }
 
@@ -805,6 +818,31 @@ impl Session {
         self.act(request, call)?.read()
     }
 
+    /// Taps several keys of the keyboard as one event, `every` so often, and answers whether it did: not where the first is
+    /// not at its point any more. `None` when the runner cannot, which sent nothing. Any other failure may have come after
+    /// some of the keys, so nothing taps them again.
+    fn touch_keys(&mut self, run: &[Keycap], every: Duration, call: &Call) -> Outcome<Option<bool>> {
+        // The runner taps on after the call is over, under whatever the test does next.
+        let (needs, left) = (every * u32::try_from(run.len()).unwrap_or(u32::MAX) + KEY_TAP, call.remaining());
+        if needs > left {
+            let short = format!("{}: {} keys take {} ms, and {} ms of the timeout are left", call.label(), run.len(), needs.as_millis(), left.as_millis());
+            return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, short).with_hint("raise the timeout"));
+        }
+        let first = &run[0];
+        let points: Vec<f64> = run.iter().flat_map(|key| [key.at.x, key.at.y]).collect();
+        let request = json!({
+            "op": "tap_keys", "x": first.at.x, "y": first.at.y, "label": first.label, "identifier": first.identifier,
+            "points": points, "everyMs": every.as_millis() as u64, "sensitive": false,
+        });
+        match self.act(request, call) {
+            Err(failure) if failure.code == DriverErrorCode::UnsupportedCapability && !failure.delivered => {
+                self.streams = false;
+                Ok(None)
+            }
+            reply => after_input(reply?.read()).map(Some),
+        }
+    }
+
     /// Types with the keys of the keyboard on the screen, as a finger does, for as long as it has a key for the next
     /// character, and answers whether it tapped one. The runner types the rest, and whatever comes after it.
     ///
@@ -812,6 +850,9 @@ impl Session {
     /// brings it back a moment later, which an app sees as its keyboard closing.
     ///
     /// A keyboard that left while nothing has the focus any more ends the text: the app closed it, and no key reaches it.
+    ///
+    /// Keys that stay as they are go out together, 80 ms apart where a tap on its own takes 280 (`touch_keys`). Nothing looks
+    /// between two of those, so an app that closes its keyboard at one gets the rest as taps, and the look after them fails the text.
     ///
     /// A secret is for its `field` alone. Each key is a request of its own, which leaves an app the time to hand the focus
     /// on between two of them, and the keyboard of the next field has the same keys in the same places. So every key of
@@ -824,6 +865,11 @@ impl Session {
         let (mut rest, mut seen, mut planes, mut up, mut held) = (text, None, 0, false, true);
         let (mut tapped, mut moved) = (progress.tapped, 0);
         let mut last: Option<Instant> = None;
+        let every = gap.max(STREAMED_KEY);
+        let most = (STREAM.as_millis() / every.as_millis()) as usize;
+        if !sensitive {
+            seen = self.chosen.take();
+        }
         while let Some(wanted) = rest.chars().next() {
             let screen = match seen.take() {
                 Some(screen) => screen,
@@ -845,7 +891,23 @@ impl Session {
             if let (Press::Key(_), Some(last)) = (&press, last) {
                 after_input(call.wait(gap.saturating_sub(last.elapsed())))?;
             }
-            let touched = match after(sent, self.touch_key(key, among, sensitive, call)) {
+            let run = if self.streams && !sensitive && takes_stream(&screen, text, field.is_some()) { keys::run(&screen, rest, most) } else { Vec::new() };
+            let streamed = if run.len() > 1 { after(sent, self.touch_keys(&run, every, call))? } else { None };
+            if streamed == Some(true) {
+                self.settled = self.acted;
+                (sent, tapped, moved, planes, last) = (true, true, 0, 0, Some(Instant::now()));
+                let (typed, next) = rest.split_at(rest.chars().take(run.len()).map(char::len_utf8).sum());
+                let now = after_input(self.look(call))?;
+                (up, held) = (matches!(now.keyboard, KeyboardInfo::Visible { .. }), in_focus(&now).is_some());
+                if !up && let Some(took) = cut_short(&screen, &now, typed) {
+                    let keys = progress.keys + text[..text.len() - rest.len()].chars().count() + took;
+                    return Err(keyboard_left_midway(call, keys.saturating_sub(progress.erase), progress.of, run.len() - took));
+                }
+                rest = next;
+                seen = up.then_some(now);
+                continue;
+            }
+            let touched = match streamed.map_or_else(|| after(sent, self.touch_key(key, among, sensitive, call)), Ok) {
                 // The runner has no tap for a secret that leaves no trace, and its keys do: they type the rest.
                 Err(failure) if sensitive && failure.code == DriverErrorCode::UnsupportedCapability => break,
                 touched => touched?,
@@ -1554,6 +1616,28 @@ fn has_next_in_row(screen: &RawSnapshot, at: usize) -> bool {
     tree::takes_text(&screen.nodes[at].role) && first.width < first.height * 2.0 && screen.nodes.iter().any(beside)
 }
 
+/// Whether the keys of a text can go out with no look between them. Not where an app may hand the focus on at one of them,
+/// which the next key would come too early for: in a row of boxes, and with digits that are not for one field (`own`)
+/// while another is there, as the parts of a date or a card have. Nor where nothing could tell afterwards what arrived, as
+/// in a field that hides its text.
+fn takes_stream(screen: &RawSnapshot, text: &str, own: bool) -> bool {
+    let Some(at) = in_focus(screen) else { return false };
+    let others = || screen.nodes.iter().enumerate().any(|(other, node)| other != at && !node.on_keyboard && tree::takes_text(&node.role));
+    !screen.nodes[at].secure && !has_next_in_row(screen, at) && (own || has_words(text) || !others())
+}
+
+/// How many characters of `typed` the field took that had the focus `before`, when it took some and not all. One that
+/// shows nothing was sent off or cleared by the app, and one that is gone says nothing either.
+fn cut_short(before: &RawSnapshot, now: &RawSnapshot, typed: &str) -> Option<usize> {
+    let at = in_focus(before)?;
+    let field = Naming::of(before, at);
+    let found = (0..now.nodes.len()).find(|at| Naming::of(now, *at) == field)?;
+    let length = |node: &RawNode| shown_text(node).chars().count();
+    let (had, has) = (length(&before.nodes[at]), length(&now.nodes[found]));
+    let took = if typed.starts_with('\u{8}') { had.saturating_sub(has) } else { has.saturating_sub(had) };
+    (1..typed.chars().count()).contains(&took).then_some(took)
+}
+
 /// What has the focus, other than a key of the keyboard.
 fn in_focus(screen: &RawSnapshot) -> Option<usize> {
     screen.nodes.iter().rposition(|node| node.focused && !node.on_keyboard)
@@ -1689,6 +1773,14 @@ fn keyboard_left(call: &Call, sensitive: bool, typed: usize, of: usize) -> Drive
         (format!("after {typed} of {of} characters, and the rest was not typed"), "check what the app does once it has that much, such as submit the form")
     };
     DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the app closed the keyboard {when}", call.label())).with_hint(hint).delivered()
+}
+
+/// The same for an app that closed it under keys that were already on their way.
+fn keyboard_left_midway(call: &Call, typed: usize, of: usize, strays: usize) -> DriverFailure {
+    let why = format!("{}: the app closed the keyboard after {typed} of {of} characters, and the next {strays} taps may have reached the app", call.label());
+    DriverFailure::new(DriverErrorCode::ElementNotActionable, why)
+        .with_hint("type only as much as the field takes before the app closes the keyboard")
+        .delivered()
 }
 
 fn lost_focus(call: &Call) -> DriverFailure {
@@ -2087,6 +2179,7 @@ impl MobileSession for Session {
             _ => return self.act(json!({ "op": "press_key", "key": params.key }), call).map(drop),
         };
         self.need_focus(call)?;
+        self.chosen = None;
         self.send_keys(key, TYPING_RATE, false, None, Progress::default(), call).map(drop)
     }
 

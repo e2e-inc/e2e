@@ -34,15 +34,21 @@ struct Runner {
 }
 
 impl Runner {
-    /// Serves one client after another. `answer` gets each request and how many came before it.
-    fn start(mut answer: impl FnMut(&Value, usize) -> Answer + Send + 'static) -> Self {
+    /// Serves one client after another. `answer` gets each request and how many came before it. Its XCTest taps no keys as
+    /// one event, so a session taps them one at a time.
+    fn start(answer: impl FnMut(&Value, usize) -> Answer + Send + 'static) -> Self {
+        Self::with(false, answer)
+    }
+
+    /// The same, and `answer` gets the keys that come as one event when it `streams`.
+    fn with(streams: bool, mut answer: impl FnMut(&Value, usize) -> Answer + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (sender, seen) = channel();
         std::thread::spawn(move || {
             let mut count = 0;
             for stream in listener.incoming().flatten() {
-                serve(stream, &sender, &mut count, &mut answer);
+                serve(stream, streams, &sender, &mut count, &mut answer);
             }
         });
         Self { port, seen }
@@ -70,7 +76,7 @@ impl Runner {
     }
 }
 
-fn serve(mut stream: TcpStream, seen: &Sender<Value>, count: &mut usize, answer: &mut impl FnMut(&Value, usize) -> Answer) {
+fn serve(mut stream: TcpStream, streams: bool, seen: &Sender<Value>, count: &mut usize, answer: &mut impl FnMut(&Value, usize) -> Answer) {
     let mut first = [0; 4];
     while stream.read_exact(&mut first).is_ok() {
         let mut body = vec![0; u32::from_be_bytes(first) as usize];
@@ -84,6 +90,11 @@ fn serve(mut stream: TcpStream, seen: &Sender<Value>, count: &mut usize, answer:
             continue;
         }
         assert_eq!(token, Some(TOKEN.into()));
+        if request["op"] == "tap_keys" && !streams {
+            let refusal = json!({ "code": "UNSUPPORTED_CAPABILITY", "message": "no", "delivered": false });
+            stream.write_all(&reply_frame(false, &refusal.to_string(), b"")).unwrap();
+            continue;
+        }
         let _ = seen.send(request.clone());
         let frame = match answer(&request, *count) {
             Answer::Json(value) => reply_frame(true, &value.to_string(), b""),
@@ -162,7 +173,7 @@ fn a_busy_runner_is_waited_for_and_then_gets_the_input_once() {
     let link = Link { route: Route::Tcp { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port() }, token: TOKEN.into() };
     let (sender, seen) = channel();
     let taken = std::thread::spawn(move || {
-        serve(listener.accept().unwrap().0, &sender, &mut 0, &mut |_, _| Answer::Refuse("BUSY", false));
+        serve(listener.accept().unwrap().0, false, &sender, &mut 0, &mut |_, _| Answer::Refuse("BUSY", false));
         listener
     });
     let failure = Client::new(link, None).send(Effect::Act, tap(), &call(1500)).err().unwrap();
@@ -1784,7 +1795,7 @@ fn an_app_that_was_ended_is_not_brought_back_by_a_runner_that_starts_again() {
             _ => Answer::Json(Value::Null),
         };
         for stream in listener.incoming().flatten() {
-            serve(stream, &channel().0, &mut 0, &mut answer);
+            serve(stream, false, &channel().0, &mut 0, &mut answer);
             if leaves.load(Ordering::SeqCst) {
                 break;
             }
@@ -1843,7 +1854,7 @@ fn a_runner_that_is_started_again_brings_back_only_an_app_that_was_not_left() {
         std::thread::spawn(move || {
             let mut home = false;
             // This runner is gone once a request has no answer.
-            serve(listener.accept().unwrap().0, &channel().0, &mut 0, &mut |request, _| {
+            serve(listener.accept().unwrap().0, false, &channel().0, &mut 0, &mut |request, _| {
                 home |= request["op"] == "home";
                 if request["op"] == "set_location" { Answer::Hang } else { shows(home)(request) }
             });
@@ -1986,6 +1997,8 @@ enum Then {
     /// It leaves for the runner's keys while the field keeps the focus, and is back six looks after the last of them, as
     /// the keyboard of an iPhone is.
     Returns,
+    /// Its shift key takes two seconds to answer.
+    Drags,
 }
 
 fn keyboard_under_a_field() -> (Runner, Arc<Mutex<String>>) {
@@ -1996,13 +2009,18 @@ fn keyboard_under_a_field() -> (Runner, Arc<Mutex<String>>) {
 /// keys that do something else. The runner taps a key that is where the request says, and that key types what it shows.
 /// Four taps on the field select all it holds, and the runner's own keys type whatever they are.
 fn keyboard_over(old: &str, then: Then) -> (Runner, Arc<Mutex<String>>) {
+    keyboard_that(false, old, then)
+}
+
+/// The same on a runner that also taps several keys as one event when it `streams`, and looks for the first of them alone.
+fn keyboard_that(streams: bool, old: &str, then: Then) -> (Runner, Arc<Mutex<String>>) {
     let content = Arc::new(Mutex::new(old.to_owned()));
     let shared = Arc::clone(&content);
     // The keyboard starts with capitals in a field that is empty.
     let (mut capitals, mut digits, mut selected, mut typed, mut lowers) = (old.is_empty(), false, false, false, false);
     // How many looks ago the runner typed its last key, while the keyboard is away for it.
     let mut away: Option<usize> = None;
-    let runner = Runner::start(move |request, _| {
+    let runner = Runner::with(streams, move |request, _| {
         let mut text = shared.lock().unwrap();
         if request["op"] == "snapshot" {
             away = away.map(|looks| looks + 1).filter(|looks| *looks < 6);
@@ -2044,7 +2062,7 @@ fn keyboard_over(old: &str, then: Then) -> (Runner, Arc<Mutex<String>>) {
                 capitals &= !std::mem::take(&mut lowers);
                 return Answer::Json(screen("com.example.shop", rows));
             }
-            "tap_key" => {
+            op @ ("tap_key" | "tap_keys") => {
                 let has = |named: &Value| {
                     let x = named["x"].as_f64().unwrap();
                     let there = keys.iter().find(|key| (key[3].as_f64().unwrap()..key[3].as_f64().unwrap() + 30.0).contains(&x));
@@ -2053,34 +2071,50 @@ fn keyboard_over(old: &str, then: Then) -> (Runner, Arc<Mutex<String>>) {
                 let Some(hit) = has(request).filter(|_| request.get("among").is_none_or(|among| has(among).is_some())) else {
                     return Answer::Json(json!(false));
                 };
-                if std::mem::take(&mut selected) {
-                    text.clear();
-                }
-                match hit[8].as_str().unwrap() {
-                    "shift" => capitals = !capitals,
-                    "numbers" | "letters" => digits = !digits,
-                    "space" => {
-                        let word = text.rsplit(' ').next().unwrap_or_default();
-                        let corrected =
-                            [("ab", "ba"), ("a", "A")].into_iter().find(|(typed, _)| matches!(then, Then::Corrects | Then::Offers) && word == *typed);
-                        if let Some((typed, better)) = corrected {
-                            let kept = text.len() - typed.len();
-                            text.replace_range(kept.., better);
-                        }
-                        if then == Then::Rewrites && text.ends_with(' ') {
-                            text.pop();
-                            text.push('.');
-                        }
-                        text.push(' ');
+                // None of the keys of one event changes the keys before the last, so each still shows what it did at the first.
+                let at = |x: f64| keys.iter().find(|key| (key[3].as_f64().unwrap()..key[3].as_f64().unwrap() + 30.0).contains(&x));
+                let hits = match request["points"].as_array().filter(|_| op == "tap_keys") {
+                    Some(points) => points.chunks(2).map(|point| at(point[0].as_f64().unwrap()).unwrap()).collect(),
+                    None => vec![hit],
+                };
+                for shown in hits.into_iter().map(|hit| hit[8].as_str().unwrap()) {
+                    if typed && then == Then::Leaves {
+                        break;
                     }
-                    "delete" => drop(text.pop()),
-                    "go" => text.push('\n'),
-                    "'" => text.push('\u{2019}'),
-                    shown => {
-                        text.push_str(shown);
-                        lowers = capitals && !digits && then == Then::Lingers;
-                        capitals &= digits || lowers;
-                        typed = true;
+                    if std::mem::take(&mut selected) {
+                        text.clear();
+                    }
+                    match shown {
+                        "shift" => {
+                            capitals = !capitals;
+                            if then == Then::Drags {
+                                std::thread::sleep(Duration::from_secs(2));
+                            }
+                        }
+                        "numbers" | "letters" => digits = !digits,
+                        "space" => {
+                            let word = text.rsplit(' ').next().unwrap_or_default();
+                            let corrected =
+                                [("ab", "ba"), ("a", "A")].into_iter().find(|(typed, _)| matches!(then, Then::Corrects | Then::Offers) && word == *typed);
+                            if let Some((typed, better)) = corrected {
+                                let kept = text.len() - typed.len();
+                                text.replace_range(kept.., better);
+                            }
+                            if then == Then::Rewrites && text.ends_with(' ') {
+                                text.pop();
+                                text.push('.');
+                            }
+                            text.push(' ');
+                        }
+                        "delete" => drop(text.pop()),
+                        "go" => text.push('\n'),
+                        "'" => text.push('\u{2019}'),
+                        shown => {
+                            text.push_str(shown);
+                            lowers = capitals && !digits && then == Then::Lingers;
+                            capitals &= digits || lowers;
+                            typed = true;
+                        }
                     }
                 }
                 return Answer::Json(json!(true));
@@ -2166,6 +2200,209 @@ fn a_key_that_shows_other_keys_is_tapped_only_while_the_keys_are_the_ones_that_w
     let sent: Vec<(&str, &str)> = keys.iter().map(|key| (key["op"].as_str().unwrap(), key["label"].as_str().unwrap_or_default())).collect();
     assert_eq!(sent, [("tap_key", "A"), ("tap_key", "shift"), ("tap_key", "b")]);
     assert_eq!(keys[1]["among"]["label"], "A");
+}
+
+/// The keys that went out, each event with what its keys show, in the order of the letters, space and delete of
+/// `keyboard_over`.
+fn events(runner: &Runner) -> Vec<String> {
+    let sent = runner.requests().into_iter().filter(|request| matches!(request["op"].as_str(), Some("tap_key" | "tap_keys" | "type_text" | "multi_tap")));
+    sent.map(|request| match request["op"].as_str().unwrap() {
+        "tap_keys" => {
+            let keys = request["points"].as_array().unwrap().chunks(2);
+            format!("{} keys from {}", keys.count(), request["label"].as_str().unwrap())
+        }
+        "tap_key" => request["label"].as_str().unwrap().to_owned(),
+        op => op.to_owned(),
+    })
+    .collect()
+}
+
+#[test]
+fn keys_that_stay_as_they_are_go_out_as_one_event() {
+    // The keyboard of an empty field has its capitals up, and has to lower them first. The space ends an event, since it
+    // can raise them, and so does what is behind another key.
+    let (runner, content) = keyboard_that(true, "", Then::Stays);
+    runner.session().fill(&fill("abba ab1@a"), &call(20_000)).unwrap();
+    assert_eq!(*content.lock().unwrap(), "abba ab1@a");
+    assert_eq!(events(&runner), ["shift", "5 keys from a", "2 keys from a", "numbers", "2 keys from 1", "letters", "a"]);
+
+    // Typed text goes the same way, and a capital that the keyboard is slow to lower is not mistaken for the next key.
+    let (runner, content) = keyboard_that(true, "", Then::Lingers);
+    runner.session().type_text(&TypeParams { text: "Abab".into(), sensitive: false, key_delay_ms: None }, &call(20_000)).unwrap();
+    assert_eq!(*content.lock().unwrap(), "Abab");
+    assert_eq!(events(&runner).last().map(String::as_str), Some("3 keys from b"));
+
+    // Old text that is short enough to erase key by key goes in one event, and the new text in another.
+    let (runner, content) = keyboard_that(true, "abab", Then::Stays);
+    runner.session().fill(&fill("bab"), &call(20_000)).unwrap();
+    assert_eq!((content.lock().unwrap().as_str(), events(&runner)), ("bab", vec!["4 keys from delete".to_owned(), "3 keys from b".to_owned()]));
+}
+
+#[test]
+fn an_event_of_keys_plays_for_a_second_at_most_and_no_faster_than_the_text_may_go() {
+    let sent = |delay| {
+        let (runner, content) = keyboard_that(true, "b", Then::Stays);
+        runner.session().type_text(&TypeParams { text: "ab".repeat(8), sensitive: false, key_delay_ms: delay }, &call(20_000)).unwrap();
+        assert_eq!(*content.lock().unwrap(), format!("b{}", "ab".repeat(8)));
+        let requests = runner.requests().into_iter().filter(|request| matches!(request["op"].as_str(), Some("tap_key" | "tap_keys")));
+        requests.map(|request| (request["points"].as_array().map_or(1, |points| points.len() / 2), request["everyMs"].as_u64())).collect::<Vec<_>>()
+    };
+    assert_eq!(sent(None), [(12, Some(80)), (4, Some(80))]);
+    assert_eq!(sent(Some(200)), [(5, Some(200)), (5, Some(200)), (5, Some(200)), (1, None)]);
+    assert_eq!(sent(Some(600)), [(1, None); 16]);
+}
+
+#[test]
+fn a_secret_and_a_text_that_its_field_hides_never_go_out_as_one_event() {
+    let (runner, content) = keyboard_that(true, "", Then::Stays);
+    let mut session = runner.session();
+    session.fill(&FillParams { sensitive: true, ..fill("abab") }, &call(30_000)).unwrap();
+    session.type_text(&TypeParams { text: "abab".into(), sensitive: true, key_delay_ms: None }, &call(30_000)).unwrap();
+    assert_eq!(*content.lock().unwrap(), "abababab");
+    // Every key has a look at the focus right before it, and is one that a recording marks no finger on.
+    let requests = runner.requests();
+    let taps: Vec<usize> = (0..requests.len()).filter(|at| requests[*at]["op"].as_str().unwrap().starts_with("tap")).collect();
+    assert_eq!(taps.len(), 9);
+    for at in taps {
+        assert_eq!((&requests[at - 1]["op"], &requests[at]["op"], &requests[at]["sensitive"]), (&json!("snapshot"), &json!("tap_key"), &json!(true)));
+    }
+
+    // What arrived in a password field cannot be read, so a plain text goes there key by key too.
+    for sensitive in [true, false] {
+        let (runner, fields) = pin_before_a_name(9);
+        runner.session().fill(&FillParams { sensitive, ..fill("abab") }, &call(30_000)).unwrap();
+        assert_eq!((fields.lock().unwrap()[0].as_str(), events(&runner)), ("abab", ["a", "b", "a", "b"].map(str::to_owned).to_vec()));
+    }
+}
+
+#[test]
+fn keys_go_out_one_at_a_time_where_the_app_may_hand_the_focus_on_between_two() {
+    let typed = |widths: &[u32], text: &str, fills: bool| {
+        let (widths, mut value) = (widths.to_vec(), String::new());
+        let runner = Runner::with(true, move |request, _| match request["op"].as_str().unwrap() {
+            "snapshot" => {
+                let row = |at: usize| {
+                    let shown = if at == 0 { value.as_str() } else { "" };
+                    json!([2, 49, if at == 0 { 4 } else { 0 }, 20 + 190 * at, 100, widths[at], 40, format!("part-{at}"), "", shown])
+                };
+                let mut rows: Vec<Value> = (0..widths.len()).map(row).collect();
+                rows.push(json!([1, 19, 0, 0, 500, 400, 300, "", ""]));
+                rows.extend(["1", "2", "a", "b"].iter().enumerate().map(|(at, key)| json!([3, 20, 0, 40 * at, 700, 30, 40, "", key])));
+                Answer::Json(screen("com.example.shop", rows))
+            }
+            op @ ("tap_key" | "tap_keys") => {
+                let points = if op == "tap_keys" { request["points"].as_array().unwrap().clone() } else { vec![request["x"].clone(), request["y"].clone()] };
+                value.extend(points.chunks(2).map(|point| ['1', '2', 'a', 'b'][(point[0].as_f64().unwrap() / 40.0) as usize]));
+                Answer::Json(json!(true))
+            }
+            "screenshot" => Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+            _ => Answer::Json(Value::Null),
+        });
+        let mut session = runner.session();
+        if fills {
+            session.fill(&FillParams { point: Point { x: 30.0, y: 120.0 }, ..fill(text) }, &call(20_000)).unwrap();
+        } else {
+            session.type_text(&TypeParams { text: text.into(), sensitive: false, key_delay_ms: None }, &call(20_000)).unwrap();
+        }
+        events(&runner).len()
+    };
+    // Digits with another field beside theirs may be for both, as those of a date are, and for no other when they fill one.
+    assert_eq!([typed(&[170, 170], "1212", false), typed(&[170, 170], "1212", true), typed(&[170], "1212", false)], [4, 1, 1]);
+    // A word is for the field it is typed into.
+    assert_eq!(typed(&[170, 170], "abab", false), 1);
+    // The boxes of a code hand it on whatever they are typed.
+    assert_eq!(typed(&[40, 40], "ab", true), 2);
+}
+
+#[test]
+fn keys_that_the_app_closed_the_keyboard_under_are_a_failure_and_typed_no_second_time() {
+    let typing = TypeParams { text: "abab".into(), sensitive: false, key_delay_ms: None };
+    for fills in [true, false] {
+        let (runner, content) = keyboard_that(true, "", Then::Leaves);
+        let mut session = runner.session();
+        let failure = if fills { session.fill(&fill("abab"), &call(20_000)) } else { session.type_text(&typing, &call(20_000)) }.unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true));
+        assert!(failure.message.contains("closed the keyboard after 1 of 4 characters, and the next 3 taps"), "{}", failure.message);
+        assert_eq!((content.lock().unwrap().as_str(), events(&runner)), ("a", vec!["shift".to_owned(), "4 keys from a".to_owned()]));
+    }
+}
+
+#[test]
+fn keys_that_cannot_go_out_as_one_event_go_one_at_a_time_and_any_other_failure_ends_the_text() {
+    let refusing = |code: &'static str, delivered: bool| {
+        Runner::with(true, move |request, _| match request["op"].as_str().unwrap() {
+            "snapshot" => {
+                let key = |at: usize, label: &str| json!([3, 20, 0, 40 * at, 600, 30, 40, "", label]);
+                let rows = vec![field("x", true), json!([1, 19, 0, 0, 500, 400, 300, "", ""]), key(0, "a"), key(1, "b")];
+                Answer::Json(screen("com.example.shop", rows))
+            }
+            "tap_keys" => Answer::Refuse(code, delivered),
+            "tap_key" => Answer::Json(json!(true)),
+            "screenshot" => Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+            _ => Answer::Json(Value::Null),
+        })
+    };
+    let typing = TypeParams { text: "ab".into(), sensitive: false, key_delay_ms: None };
+    // Nothing went out, and the session does not ask again.
+    let runner = refusing("UNSUPPORTED_CAPABILITY", false);
+    let mut session = runner.session();
+    session.type_text(&typing, &call(20_000)).unwrap();
+    session.type_text(&typing, &call(20_000)).unwrap();
+    assert_eq!(events(&runner), ["2 keys from a", "a", "b", "a", "b"]);
+    // Some of the keys may have gone out.
+    for (code, delivered) in [("UNSUPPORTED_CAPABILITY", true), ("ENGINE_FAILURE", true), ("ENGINE_FAILURE", false)] {
+        let runner = refusing(code, delivered);
+        let failure = runner.session().type_text(&typing, &call(20_000)).unwrap_err();
+        assert_eq!((failure.delivered, events(&runner)), (delivered, vec!["2 keys from a".to_owned()]), "{code}");
+    }
+}
+
+#[test]
+fn keys_that_are_not_where_they_were_read_are_read_again_before_any_goes_out() {
+    let mut looks = 0;
+    let runner = Runner::with(true, move |request, _| {
+        // The keyboard moves down once it was read for the first key.
+        let y = if looks < 2 { 600 } else { 640 };
+        match request["op"].as_str().unwrap() {
+            "snapshot" => {
+                looks += 1;
+                let key = |at: usize, label: &str| json!([3, 20, 0, 40 * at, y, 30, 40, "", label]);
+                let rows = vec![field("x", true), json!([1, 19, 0, 0, 500, 400, 300, "", ""]), key(0, "a"), key(1, "b")];
+                Answer::Json(screen("com.example.shop", rows))
+            }
+            "tap_keys" => {
+                looks = looks.max(2);
+                Answer::Json(json!(request["y"] == 660.0))
+            }
+            "screenshot" => Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+            _ => Answer::Json(Value::Null),
+        }
+    });
+    runner.session().type_text(&TypeParams { text: "ab".into(), sensitive: false, key_delay_ms: None }, &call(20_000)).unwrap();
+    let asked: Vec<Value> = runner.requests().into_iter().filter(|request| request["op"] == "tap_keys").map(|request| request["y"].clone()).collect();
+    assert_eq!(asked.last(), Some(&json!(660.0)));
+    assert!(asked.len() <= 2, "{asked:?}");
+}
+
+#[test]
+fn an_event_of_keys_that_the_call_has_no_time_for_is_refused_before_the_first() {
+    // Shift is in, and took the time that the keys behind it need: three of them, a third of a second apart.
+    let (runner, content) = keyboard_that(true, "", Then::Drags);
+    let typing = TypeParams { text: "aba".into(), sensitive: false, key_delay_ms: Some(330) };
+    let failure = runner.session().type_text(&typing, &call(3300)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true));
+    assert!(failure.message.contains("3 keys take 1279 ms"), "{}", failure.message);
+    assert_eq!(failure.hint.as_deref(), Some("raise the timeout"));
+    assert_eq!((content.lock().unwrap().as_str(), events(&runner)), ("", vec!["shift".to_owned()]));
+}
+
+#[test]
+fn a_text_that_ios_corrected_under_one_event_is_typed_once_more_by_the_runner() {
+    let (runner, content) = keyboard_that(true, "", Then::Corrects);
+    runner.session().fill(&fill("ab b"), &call(20_000)).unwrap();
+    assert_eq!(*content.lock().unwrap(), "ab b");
+    let sent = events(&runner);
+    assert!(sent.contains(&"3 keys from a".to_owned()) && sent.contains(&"type_text".to_owned()), "{sent:?}");
 }
 
 /// What the runner's own keys typed, and how many times the key for `b` was tapped on the screen.
@@ -2668,12 +2905,12 @@ fn old_text_that_four_taps_select_a_word_of_is_erased_by_the_runner_after_them()
 }
 
 /// A password field that hands the focus to a plain one once it holds `full` characters, over a keyboard that both
-/// have: the keys are the same in the same places. Its `c` key takes no tap. The runner's own keys type whatever they
-/// are.
+/// have: the keys are the same in the same places. Its `c` key takes no tap, and its answer to several keys as one event
+/// is none that a session can read. The runner's own keys type whatever they are.
 fn pin_before_a_name(full: usize) -> (Runner, Arc<Mutex<[String; 2]>>) {
     let fields = Arc::new(Mutex::new([String::new(), String::new()]));
     let shared = Arc::clone(&fields);
-    let runner = Runner::start(move |request, _| {
+    let runner = Runner::with(true, move |request, _| {
         let mut fields = shared.lock().unwrap();
         let at = |fields: &[String; 2]| usize::from(fields[0].chars().count() >= full);
         let key = |at: usize, label: &str, identifier: &str| json!([3, 20, 0, 40 * at, 700, 30, 40, identifier, label]);

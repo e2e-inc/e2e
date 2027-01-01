@@ -158,12 +158,13 @@ static BOOL Send(XCSynthesizedEventRecord *record, NSString *_Nullable confirmat
   return Send(record, confirm ? @"TouchEventsCompleted" : nil, error);
 }
 
-+ (BOOL)taps:(NSInteger)count at:(CGPoint)point hold:(double)hold gap:(double)gap error:(NSError **)error {
++ (BOOL)taps:(NSArray<NSValue *> *)points hold:(double)hold gap:(double)gap error:(NSError **)error {
   __block XCSynthesizedEventRecord *record = nil;
   __block id daemon = nil;
   if (!Reach(^{
     id stream = [NSClassFromString(@"RCPSyntheticEventStream") eventStreamWithEventActions:^(id composer) {
-      for (NSInteger tap = 0; tap < count; tap++) {
+      for (NSUInteger tap = 0; tap < points.count; tap++) {
+        CGPoint point = points[tap].CGPointValue;
         if (tap > 0) [composer advanceTime:gap];
         [composer touchDown:point];
         [composer advanceTime:hold];
@@ -183,7 +184,7 @@ static BOOL Send(XCSynthesizedEventRecord *record, NSString *_Nullable confirmat
   // The daemon of iOS 27 plays it where it was composed, which is where it belongs.
   __block BOOL handed = NO;
   __block atomic_bool replied = false;
-  BOOL played = Play(count * (hold + gap) + 10, nil, ^(E2EReply reply) {
+  BOOL played = Play(points.count * (hold + gap) + 10, nil, ^(E2EReply reply) {
     [daemon _XCT_synthesizeEvent:record implicitConfirmationInterval:5 completion:^(NSError *failure) {
       atomic_store(&replied, true);
       reply(failure == nil, failure);

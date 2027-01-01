@@ -72,6 +72,23 @@ final class Device {
       let secret = r["sensitive"] as? Bool ?? true
       try touch([E2EStroke(from: at("x", "y"), to: at("x", "y"), start: 0, hold: 0, move: 0, lift: 0.03, slows: false)], secret: secret)
       return Response(json: "true")
+    case "tap_keys":
+      // Nothing looks at the screen between two of these, and a recording marks a finger on each, so none is a secret's.
+      guard r["sensitive"] as? Bool == false else { throw Failure("the keys of a secret are tapped one at a time", code: "INVALID_ARGUMENT") }
+      let unable = Failure("XCTest cannot tap several keys as one event here", code: "UNSUPPORTED_CAPABILITY")
+      guard fast.contains("taps") else { throw unable }
+      let turned = foreground().interfaceOrientation()
+      // The client names keys that it read together, and the first one shows that they are still the ones that are up.
+      guard try isKey(at: at("x", "y"), turned: turned, label: r["label"] as? String ?? "", identifier: r["identifier"] as? String ?? "") else {
+        return Response(json: "false")
+      }
+      let flat = (r["points"] as? [NSNumber] ?? []).map(\.doubleValue)
+      let strokes = stride(from: 0, to: flat.count - 1, by: 2).map { index in
+        let key = Self.portrait(CGPoint(x: flat[index], y: flat[index + 1]), turned)
+        return E2EStroke(from: key, to: key, start: 0, hold: 0, move: 0, lift: 0.03, slows: false)
+      }
+      guard try taps(strokes, every: n("everyMs") / 1000) else { throw unable }
+      return Response(json: "true")
     case "drag":
       let hold = n("holdMs") / 1000, move = max(n("durationMs"), 1) / 1000
       // A carried element is held where it lands, so that it drops there and is not flung. A finger that slows takes
@@ -228,7 +245,7 @@ final class Device {
         stroke.to = Self.portrait(stroke.to, front.interfaceOrientation())
         return stroke
       }
-      if times > 1, turned.count == 1, try taps(turned[0], times) { return }
+      if times > 1, turned.count == 1, try taps(Array(repeating: turned[0], count: times), every: turned[0].lift + Self.apart) { return }
       for left in (0..<times).reversed() {
         if !secret { fingers.sent(turned) }
         // The confirmation names no touch, so only a single one can wait for it. One that another follows waits for
@@ -275,16 +292,17 @@ final class Device {
   /// double tap takes that, as react-native-gesture-handler's does, and so does one that wants two touches 40 ms apart.
   private static let apart = 0.09
 
-  /// Taps `times` as one stream. False when XCTest cannot send one here, and nothing went out then.
-  private func taps(_ stroke: E2EStroke, _ times: Int) throws -> Bool {
-    guard fast.contains("taps") else { return false }
-    let mark = fingers.sent((0..<times).map { tap in
+  /// Plays taps as one stream, each down for as long as the first and `every` so many seconds after the one before. False
+  /// when XCTest cannot send a stream here, and nothing went out then.
+  private func taps(_ strokes: [E2EStroke], every: Double) throws -> Bool {
+    guard fast.contains("taps"), let hold = strokes.first?.lift else { return false }
+    let mark = fingers.sent(strokes.enumerated().map { tap, stroke in
       var one = stroke
-      one.start = Double(tap) * (stroke.lift + Self.apart)
+      one.start = Double(tap) * every
       return one
     })
     do {
-      try E2EPrivate.taps(times, at: stroke.from, hold: stroke.lift, gap: Self.apart)
+      try E2EPrivate.taps(strokes.map { NSValue(cgPoint: $0.from) }, hold: hold, gap: max(every - hold, 0))
     } catch let error as NSError where error.domain == "e2e" && error.code == E2EFailureMissing {
       fingers.drop(mark)
       fast.remove("taps")
