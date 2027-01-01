@@ -3,6 +3,8 @@ use super::agent::tests as server;
 #[cfg(unix)]
 use super::awake::tests::Settings;
 use super::protocol::tests::Wire;
+#[cfg(unix)]
+use super::video::touches::tests::Phone as TouchSetting;
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -3214,18 +3216,14 @@ fn a_recording_that_is_lost_fails_once_and_the_next_one_starts() {
     for (last_word, reason) in [(packet(3, &[0]), "no index"), (Vec::new(), "no index")] {
         let interrupted = AtomicBool::new(false);
         let service = move |asked: &str, stream: &mut TcpStream| {
-            if words(asked).as_deref() == Some("settings get system show_touches") {
-                return stream.write_all(b"0").is_ok();
-            }
             recorder(asked, stream, &interrupted, &last_word, || b"DATA\x08\0\0\0\0\0\0\x08ftypDONE\0\0\0\0".to_vec())
         };
-        let (adb, mut session) = phone(service, |_, _| Vec::new());
-        let params = video("lost", true);
+        let (_adb, mut session) = phone(service, |_, _| Vec::new());
+        let params = video("lost", false);
         session.start_video(&params, &call(5000)).unwrap();
         let failure = session.stop_video(&call(5000)).unwrap_err();
         assert!(failure.message.contains(reason), "{}", failure.message);
         assert!(failure.delivered && !failure.retryable, "the recording is gone");
-        assert_eq!(commands(&adb).last().unwrap(), "settings put system show_touches 0");
         assert_eq!(session.stop_video(&call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument, "it is over");
         session.start_video(&params, &call(5000)).unwrap();
         drop(session);
@@ -3410,28 +3408,54 @@ fn a_recorder_that_ended_before_its_interrupt_leaves_a_whole_recording() {
     let _ = std::fs::remove_file(&params.path);
 }
 
+/// The file of this recorder has one frame that lasts 2.5 s, which only a recording that lasted that long would have.
+#[test]
+fn a_video_lasts_as_long_as_its_recording_unless_that_lost_its_host() {
+    let index = video::mp4::tests::index(false, &[[1, 225_000]]);
+    let whole = [&b"DATA"[..], &(index.len() as u32).to_le_bytes(), &index, b"DONE\0\0\0\0"].concat();
+    for is_lost in [false, true] {
+        let (interrupted, whole) = (Arc::new(AtomicBool::new(false)), whole.clone());
+        let recorder_ends = interrupted.clone();
+        let last_word = if is_lost { Vec::new() } else { packet(3, &[0]) };
+        let (_adb, mut session) = phone(move |asked, stream| recorder(asked, stream, &interrupted, &last_word, || whole.clone()), |_, _| Vec::new());
+        let params = video(&format!("length-{is_lost}"), false);
+        let before = Instant::now();
+        session.start_video(&params, &call(5000)).unwrap();
+        let started = Instant::now();
+        if is_lost {
+            recorder_ends.store(true, Ordering::SeqCst);
+            while !session.recording.as_mut().unwrap().has_lost_stream() {
+                std::thread::yield_now();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let least = started.elapsed();
+        let lasts = session.stop_video(&call(5000)).unwrap().duration_ms;
+        let recorded = least.as_millis() as f64..=before.elapsed().as_secs_f64() * 1000.0;
+        assert!(if is_lost { lasts == 2500.0 } else { recorded.contains(&lasts) }, "{lasts} ms of {recorded:?}, lost: {is_lost}");
+        let _ = std::fs::remove_file(&params.path);
+    }
+}
+
 #[cfg(unix)]
 #[test]
-fn the_touch_setting_comes_back_although_the_answer_to_its_change_was_lost() {
-    let failures = AtomicUsize::new(0);
-    let service = move |asked: &str, stream: &mut TcpStream| match words(asked).as_deref() {
-        Some("settings get system show_touches") => stream.write_all(b"null").is_ok(),
-        Some("settings put system show_touches 1") => {
-            adb::tests::reset(stream);
-            true
-        }
-        // The first try to put it back fails too.
-        Some("settings delete system show_touches") if failures.fetch_add(1, Ordering::SeqCst) == 0 => {
-            adb::tests::reset(stream);
-            true
-        }
-        _ => false,
-    };
-    let (adb, mut session) = phone(service, |_, _| Vec::new());
-    assert!(session.start_video(&video("touches", true), &call(5000)).unwrap_err().delivered);
+fn touches_show_only_while_a_recording_that_asks_for_them_runs() {
+    let (interrupted, on_phone) = (AtomicBool::new(false), TouchSetting::new(Some("0")));
+    let settings = on_phone.clone();
+    let index = video::mp4::tests::index(false, &[[1, 225_000]]);
+    let whole = [&b"DATA"[..], &(index.len() as u32).to_le_bytes(), &index, b"DONE\0\0\0\0"].concat();
+    let service =
+        move |asked: &str, stream: &mut TcpStream| settings.serve(asked, stream) || recorder(asked, stream, &interrupted, &packet(3, &[0]), || whole.clone());
+    let (_adb, mut session) = phone(service, |_, _| Vec::new());
+    let params = video("touches", true);
+    session.start_video(&params, &call(5000)).unwrap();
+    assert_eq!(on_phone.value().as_deref(), Some("1"));
+    session.stop_video(&call(5000)).unwrap();
+    assert_eq!(on_phone.value().as_deref(), Some("0"));
+    session.start_video(&params, &call(5000)).unwrap();
     drop(session);
-    let restored = commands(&adb).into_iter().filter(|command| command == "settings delete system show_touches").count();
-    assert_eq!(restored, 2, "the end of the session tries again");
+    assert_eq!(on_phone.value().as_deref(), Some("0"), "the end of the session ends the recording");
+    let _ = std::fs::remove_file(&params.path);
 }
 
 #[cfg(unix)]

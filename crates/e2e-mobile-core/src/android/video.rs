@@ -5,9 +5,13 @@ use super::{CLEANUP, RECONNECTS};
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome, VideoStartParams, VideoStopResult};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+pub mod mp4;
+pub mod touches;
+
+pub use touches::Touches;
 
 const PID: &str = "e2e-pid=";
 /// Followed by the recorder's process id: two machines may record one device, and neither may touch the other's file.
@@ -19,8 +23,6 @@ const FIRST_FRAME: Duration = Duration::from_secs(10);
 const LAST_WORD: Duration = Duration::from_secs(1);
 /// How long a recorder may take to finish its file, which it does in a fraction of a second.
 const FINISHES: Duration = Duration::from_secs(5);
-/// The largest index an hour of video has, and far more than any test records.
-const MOST_INDEX: u64 = 64 << 20;
 
 /// How far the recorder's interrupt got. It takes only one: another while it is still at its file leaves that without an index.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,36 +44,12 @@ pub struct Recording {
     remote: String,
     path: PathBuf,
     interrupt: Interrupt,
+    /// The last time the file was seen without a frame. The first one comes within a few hundredths of a second of that.
+    started: Instant,
+    /// When the recorder got its interrupt. One that ended by itself did so at a time no one knows.
+    interrupted: Option<Instant>,
     /// The recorder's stream is gone. adbd then hangs up on the recorder, which ends it as an interrupt does.
     lost: bool,
-}
-
-/// The setting `show_touches` as it was before a recording changed it, until it is back.
-#[derive(Default)]
-pub struct Touches {
-    before: Option<String>,
-}
-
-impl Touches {
-    fn show(&mut self, device: &Device, call: &Call) -> Outcome<()> {
-        // One that is still to be put back is the user's; what the device has now is not.
-        if self.before.is_none() {
-            self.before = Some(device.ask(&["settings", "get", "system", "show_touches"], call)?);
-        }
-        device.cmd(&["settings", "put", "system", "show_touches", "1"], call).map(drop)
-    }
-
-    /// Puts the setting back, and keeps what it was when that fails, for the next time.
-    pub fn restore(&mut self, device: &Device, call: &Call) {
-        let restored = match self.before.as_deref() {
-            None => return,
-            Some("null") => device.cmd(&["settings", "delete", "system", "show_touches"], call),
-            Some(before) => device.cmd(&["settings", "put", "system", "show_touches", before], call),
-        };
-        if restored.is_ok() {
-            self.before = None;
-        }
-    }
 }
 
 impl Recording {
@@ -100,6 +78,8 @@ impl Recording {
             remote: format!("{REMOTE}{pid}.mp4"),
             path,
             interrupt: Interrupt::Unsent,
+            started: Instant::now(),
+            interrupted: None,
             lost: false,
         };
         match recording.wait_for_frames(call) {
@@ -112,10 +92,15 @@ impl Recording {
     }
 
     fn wait_for_frames(&mut self, call: &Call) -> Outcome<()> {
-        let started = std::time::Instant::now();
+        let began = Instant::now();
         let mut files = self.device.sync(call)?;
-        // The file has a header once the encoder has a frame.
-        while files.size(&self.remote, call)?.is_none_or(|size| size == 0) {
+        loop {
+            let asked = Instant::now();
+            // The file has a header once the encoder has a frame.
+            if files.size(&self.remote, call)?.is_some_and(|size| size > 0) {
+                return Ok(());
+            }
+            self.started = asked;
             if self.recorder.has_ended() {
                 let output = self.recorder.wait_end(call)?.text();
                 return Err(said(
@@ -124,12 +109,11 @@ impl Recording {
                     output.trim_start_matches(PID).trim_start_matches(|char: char| char.is_ascii_digit() || char == ':').trim(),
                 ));
             }
-            if started.elapsed() >= FIRST_FRAME {
+            if began.elapsed() >= FIRST_FRAME {
                 return Err(DriverFailure::engine(format!("{}: the recorder wrote no frame", call.label())));
             }
             call.wait(POLL)?;
         }
-        Ok(())
     }
 
     /// Lets the recorder finish its file, which it does on an interrupt alone, and brings the file here. A failure that is
@@ -163,7 +147,7 @@ impl Recording {
             self.wait_for_file(call)?;
         }
         self.device.sync(call).and_then(|mut files| files.pull(&self.remote, &self.path, call))?;
-        let duration = File::open(&self.path).and_then(|mut file| duration_ms(&mut file));
+        let duration = self.set_end().and_then(|()| mp4::duration_ms(&mut File::open(&self.path)?));
         let duration_ms = match duration {
             Ok(Some(duration)) => duration,
             Ok(None) => return Err(DriverFailure::engine(format!("{}: the recording has no index, so it does not play", call.label()))),
@@ -171,6 +155,12 @@ impl Recording {
         };
         self.clean(call);
         Ok(VideoStopResult { path: self.path.to_string_lossy().into_owned(), duration_ms })
+    }
+
+    /// Has the video end when the recording did. How long one went on after it lost its host is not known.
+    fn set_end(&self) -> std::io::Result<()> {
+        let Some(interrupted) = self.interrupted.filter(|_| !self.lost) else { return Ok(()) };
+        mp4::play_for(&mut File::options().read(true).write(true).open(&self.path)?, interrupted.duration_since(self.started))
     }
 
     /// Interrupts the recorder and waits until it ends, or its stream is lost.
@@ -222,13 +212,15 @@ impl Recording {
         let Self { pid, remote, .. } = &*self;
         let command = format!("grep -q {remote} /proc/{pid}/cmdline 2>/dev/null && kill -INT {pid} 2>/dev/null");
         if !self.is_over() {
+            let sent = Instant::now();
             match self.device.shell_change(&command, call) {
-                Ok(answer) if answer.code == 0 => {}
+                Ok(answer) if answer.code == 0 => self.interrupted = Some(Instant::now()),
                 Ok(_) => {
                     let ended = call.until(LAST_WORD, POLL, || Ok(self.recorder.has_ended().then_some(())))?;
                     ended.ok_or_else(|| DriverFailure::engine(format!("{}: the recorder took no interrupt and still records", call.label())).retryable())?;
                 }
                 Err(failure) if failure.delivered => {
+                    self.interrupted = Some(sent);
                     self.interrupt = Interrupt::Unsure(Instant::now() + FINISHES);
                     return call.check();
                 }
@@ -256,70 +248,5 @@ impl Recording {
 
     fn clean(&self, call: &Call) {
         let _ = self.device.shell(&format!("rm -f {}", self.remote), &call.cleanup(CLEANUP));
-    }
-}
-
-/// How long an MP4 plays, from the index at its end. `None` when it has none, as a recording that was cut off.
-fn duration_ms(file: &mut (impl Read + Seek)) -> std::io::Result<Option<f64>> {
-    let end = file.seek(SeekFrom::End(0))?;
-    let mut at = 0;
-    while at + 8 <= end {
-        file.seek(SeekFrom::Start(at))?;
-        let mut header = [0; 16];
-        file.read_exact(&mut header[..8])?;
-        let mut size = u64::from(u32::from_be_bytes([header[0], header[1], header[2], header[3]]));
-        let mut head = 8;
-        if size == 1 && at + 16 <= end {
-            file.read_exact(&mut header[8..])?;
-            size = u64::from_be_bytes([header[8], header[9], header[10], header[11], header[12], header[13], header[14], header[15]]);
-            head = 16;
-        } else if size == 0 {
-            size = end - at;
-        }
-        if size < head || size > end - at {
-            return Ok(None);
-        }
-        if &header[4..8] == b"moov" {
-            let mut index = vec![0; (size - head).min(MOST_INDEX) as usize];
-            file.read_exact(&mut index)?;
-            return Ok(movie_duration(&index));
-        }
-        at += size;
-    }
-    Ok(None)
-}
-
-/// Reads the `mvhd` box, whose times are twice as wide in its version 1.
-fn movie_duration(index: &[u8]) -> Option<f64> {
-    let start = index.windows(4).position(|name| name == b"mvhd")? + 4;
-    let header = &index[start..];
-    let word = |at: usize| header.get(at..at + 4).map(|bytes| u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
-    let (scale, duration) = match header.first()? {
-        0 => (word(12)?, u64::from(word(16)?)),
-        _ => (word(20)?, u64::from(word(24)?) << 32 | u64::from(word(28)?)),
-    };
-    (scale > 0).then(|| duration as f64 * 1000.0 / f64::from(scale))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Cursor;
-
-    fn atom(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
-        [&(body.len() as u32 + 8).to_be_bytes()[..], name, body].concat()
-    }
-
-    #[test]
-    fn a_recording_plays_only_with_its_index() {
-        // Version 0: flags, created, modified, 1000 units per second, 2500 of them.
-        let mvhd = atom(b"mvhd", &[[0; 4], [0; 4], [0; 4], 1000u32.to_be_bytes(), 2500u32.to_be_bytes()].concat());
-        let cut_off = [atom(b"ftyp", b"isom"), atom(b"mdat", &[7; 100])].concat();
-        let whole = [cut_off.clone(), atom(b"moov", &mvhd)].concat();
-        assert_eq!(duration_ms(&mut Cursor::new(&whole)).unwrap(), Some(2500.0));
-        assert_eq!(duration_ms(&mut Cursor::new(&cut_off)).unwrap(), None);
-        // The recorder reserves the size of its data and fills it in at the end.
-        let growing = [atom(b"ftyp", b"isom"), [&900u32.to_be_bytes()[..], b"mdat", &[7; 20]].concat()].concat();
-        assert_eq!(duration_ms(&mut Cursor::new(&growing)).unwrap(), None);
     }
 }
