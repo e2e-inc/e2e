@@ -252,6 +252,7 @@ class ActDispatch {
       tools,
       machine: this.machine,
       reusableSummary: spec.templates.length === 0,
+      hasExplicitTimeout: spec.timeout !== undefined,
     });
   }
 

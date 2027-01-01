@@ -14,7 +14,7 @@ import { typesIntoNode } from './keyboard.ts';
 import { resolveExpression } from './locate.ts';
 import { isWithin, mayTakeText, type ProjectedNode } from './nodes.ts';
 import { bindNode, samePlace, systemAlert, type Aim, type NodeBinding, type Screen } from './screen.ts';
-import { behindAnotherApp, notActionable, sleep, underKeyboard, underSystemAlert, unsupported, type InputBudget } from './support.ts';
+import { behindAnotherApp, inGestureStrip, notActionable, sleep, underKeyboard, underSystemAlert, unsupported, type InputBudget } from './support.ts';
 import { confirmChecked } from './surface-checked.ts';
 import { pressKey, type Reached } from './surface-press.ts';
 import type { SurfaceHost } from './surface-rest.ts';
@@ -47,6 +47,7 @@ export class NodeAction {
   private covered: { readonly cause: unknown; readonly locatedBy: LocatorExpression } | undefined;
   private tryStartedAt = 0;
   private steadyUntil = 0;
+  private leftGestureStrip = false;
 
   constructor(
     private readonly host: SurfaceHost,
@@ -101,8 +102,17 @@ export class NodeAction {
       if (kind === 'swipe' || kind === 'scrollIntoView') rest.noteGesture(this.operation);
       rest.markAction(this.before);
     }
-    if (covered === undefined || !input.hasSent) throw staleOr(refusal, label, where);
-    throw afterCover(staleOr(input.settle(refusal), label, where), staleOr(covered.cause, label, where));
+    if (covered === undefined || !input.hasSent) throw this.failure(refusal);
+    throw afterCover(this.failure(input.settle(refusal)), staleOr(covered.cause, label, where));
+  }
+
+  private failure(cause: unknown): Error {
+    const { entry, host: { link: { where } }, input, label, leftGestureStrip } = this;
+    const failure = staleOr(cause, label, where);
+    const isStale = failure instanceof EngineError && failure.code === 'NODE_STALE';
+    if (!isStale || !leftGestureStrip || !input.hasSent) return failure;
+    const text = `node ${entry.id} was scrolled out of the strip where a touch starts Android's Home or Recents gesture, and is not known to be the same since; locate it again`;
+    return new EngineError('NOT_ACTIONABLE', text, { retryable: false, cause: failure });
   }
 
   private waitsForCover(cause: unknown): boolean {
@@ -172,7 +182,7 @@ export class NodeAction {
   }
 
   private async tap(target: NodeBinding, control = false): Promise<unknown> {
-    const aim = await this.reach(target, control);
+    const { aim } = await this.reach(target, control);
     return this.input.send((call) => this.driver.tap(aim, call));
   }
 
@@ -183,19 +193,19 @@ export class NodeAction {
   }
 
   private async multiTap(target: NodeBinding, count: number): Promise<unknown> {
-    const aim = await this.reach(target);
+    const { aim } = await this.reach(target);
     return this.input.send((call) => this.driver.multiTap({ ...aim, count }, call));
   }
 
   private async longPress(target: NodeBinding, durationMs: number): Promise<unknown> {
-    const aim = await this.reach(target);
+    const { aim } = await this.reach(target);
     return this.input.send((call) => this.driver.longPress({ ...aim, durationMs }, call), durationMs);
   }
 
   private async fill(target: NodeBinding, text: string, marked: boolean): Promise<unknown> {
     const sensitive = target.node.states?.secure === true || marked;
     const paced = this.host.options.platform === 'ios' && !sensitive && /^\d{2,}$/.test(text);
-    const aim = await this.reach(target);
+    const { aim } = await this.reach(target);
     const params: FillParams = { point: aim.point, target: target.hidesText ? { ...aim.target, secure: true } : aim.target, text, sensitive, ...(paced ? { keyDelayMs: IOS_DIGIT_DELAY_MS } : {}) };
     // oxlint-disable-next-line unicorn/no-array-fill-with-reference-type -- `driver.fill` types into a field, it is no array
     return this.input.send((call) => this.driver.fill(params, call), paced ? (text.length - 1) * IOS_DIGIT_DELAY_MS : 0);
@@ -210,16 +220,16 @@ export class NodeAction {
     if (!wanted && target.node.role === 'radio') {
       throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
     }
-    const aim = await this.reach(target, true);
+    const { aim, found } = await this.reach(target, true);
     const pressed = host.rest.latest;
     await input.send((call) => this.driver.tap(aim, call));
     if (!this.deterministic) await host.rest.settleScreen(input, operation.signal);
     host.rest.markAction(this.before);
-    await confirmChecked(host.readScreen, target, wanted, pressed, operation, input);
+    await confirmChecked(host.readScreen, found, wanted, pressed, operation, input);
   }
 
   private async drag(target: NodeBinding, ref: NodeRef): Promise<unknown> {
-    const from = await this.reach(this.current(target));
+    const { aim: from } = await this.reach(this.current(target));
     const { aim: to, app, behind } = this.dropTarget(ref);
     if (behind) throw coveredRefusal(behindAnotherApp(`node ${ref.id}`, app));
     if (to === undefined) throw notActionable(`node ${ref.id} has no bounds to drop on`);
@@ -275,12 +285,12 @@ export class NodeAction {
 
   private async reach(target: NodeBinding, control = false): Promise<Reached> {
     const reread = this.covered === undefined && !(this.deterministic && this.entry.locatedBy !== undefined);
-    const { point, target: node } = await this.reachable(target, control, reread);
+    const { aim: { point, target: node }, found } = await this.reachable(target, control, reread);
     this.before = this.host.rest.latest;
-    return { point, target: node };
+    return { aim: { point, target: node }, found };
   }
 
-  private async reachable(entry: NodeBinding, control: boolean, reread: boolean): Promise<Aim> {
+  private async reachable(entry: NodeBinding, control: boolean, reread: boolean): Promise<{ readonly aim: Aim; readonly found: NodeBinding }> {
     const { action: { kind }, filling, host: { options, rest }, input, operation } = this;
     const menuGesture = kind === 'doubleTap' || kind === 'multiTap' || kind === 'longPress';
     const aimAt = (binding: NodeBinding): Aim => {
@@ -300,13 +310,27 @@ export class NodeAction {
         if (!gone || filling || aim.blocked !== undefined) throw cause;
       }
     }
+    const typesWithoutTap = filling && options.platform === 'android' && found.node.states?.focused === true;
+    if (typesWithoutTap && (aim.blocked === 'under the keyboard' || aim.inGestureStrip)) return { aim, found };
+    if (aim.inGestureStrip && kind !== 'dragTo' && !this.leftGestureStrip) {
+      this.leftGestureStrip = true;
+      found = await this.scrolledOutOfStrip(found);
+      aim = aimAt(found);
+    }
     if (aim.blocked === 'scrolled away') throw notActionable(`node ${entry.id} is off screen; scroll it into view first. Nothing was sent.`);
     if (aim.blocked === 'off screen') throw coveredRefusal(`node ${entry.id} is off screen, and nothing it is in scrolls it into view. Nothing was sent.`);
-    if (aim.blocked === 'under the keyboard' && filling && options.platform === 'android' && found.node.states?.focused === true) return aim;
     if (aim.blocked === 'under the keyboard') throw coveredRefusal(underKeyboard(`node ${entry.id}`));
     if (aim.blocked === 'covered' && aim.underAlert !== undefined) throw coveredRefusal(underSystemAlert(`node ${entry.id}`, aim.underAlert.title));
+    if (aim.inGestureStrip) throw coveredRefusal(`${inGestureStrip(`node ${entry.id}`)}, and nothing it is in scrolls it out. screen.tapAt() still taps there.`);
     if (aim.blocked === 'covered') throw coveredRefusal(`node ${entry.id} is covered where a tap would land, or scrolled out of view. Nothing was sent.`);
-    return aim;
+    return { aim, found };
+  }
+
+  private async scrolledOutOfStrip(target: NodeBinding): Promise<NodeBinding> {
+    const { filling, host: { rest }, input, operation, scroll } = this;
+    await scroll.centre(target, operation, input);
+    if (!input.hasSent) return target;
+    return rest.relocated(target, operation, input, filling, (index) => scroll.onlyPlaceOf(target, index));
   }
 
   private fieldFocus(field: NodeBinding): 'pending' | 'confirmed' | undefined {

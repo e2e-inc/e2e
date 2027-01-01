@@ -13,6 +13,8 @@ const FRAME_TIMEOUT_MS = 2_000;
 
 const FONTS_TIMEOUT_MS = 5_000;
 
+const PAINT_TIMEOUT_MS = 250;
+
 const MAX_PAINTED_PIXELS = 16_777_216;
 
 const MAX_PAINTED_SIDE = 32_768;
@@ -34,6 +36,8 @@ const HOLD_STILL = `(() => {
 })()`;
 
 const LET_GO = `(${removeMasks.toString()})()`;
+
+const FRAMES_PAINTED = `document.visibilityState === 'hidden' ? undefined : new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined))))`;
 
 interface Region {
   readonly fullPage: boolean;
@@ -151,6 +155,10 @@ async function captureStill(page: CdpPage, region: Region, scale: 'css' | 'devic
   const { signal } = budget.call;
   const children = childFrames(page);
   const childMs = Math.min(FRAME_TIMEOUT_MS, budget.deadline.remaining() / 2);
+  if (page.browser === 'chromium' && children.length > 0) {
+    await raceAbort(inFrame(page, page.mainFrame, FRAMES_PAINTED, Math.min(PAINT_TIMEOUT_MS, childMs)).catch(() => undefined), signal, 'screenshot');
+    budget.check();
+  }
   const main = inFrame<Viewport>(page, page.mainFrame, HOLD_STILL, showingFallback && page.navigating ? childMs : budget.deadline.remaining());
   let mainHeld = false;
   main.then(() => {

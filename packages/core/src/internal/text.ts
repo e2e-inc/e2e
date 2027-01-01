@@ -18,8 +18,13 @@ export function boundIsAmbiguous(text: string, maxChars: number): boolean {
   return text.length > maxChars || (text.length >= maxChars - 1 && text.endsWith('…'));
 }
 
+const NON_SINGLE_SPACE_WS = /\s\s|[^\S ]/u;
+
 export function normalizeText(text: string): string {
-  if (!/\s\s|[^\S ]/u.test(text)) return text.trim();
+  if (text.length === 0) return '';
+  if (!NON_SINGLE_SPACE_WS.test(text)) {
+    return text.charCodeAt(0) > 32 && text.charCodeAt(text.length - 1) > 32 ? text : text.trim();
+  }
   return text.replace(/\s+/gu, ' ').trim();
 }
 
@@ -67,13 +72,14 @@ const DEFAULT_MATCH_COMPARISON: TextComparison = { mode: 'equals', normalize: tr
  * expressions use ECMAScript semantics with lastIndex reset before every match.
  */
 export function matchesText(actual: string, pattern: TextPattern): boolean {
-  return compareText(actual, pattern, DEFAULT_MATCH_COMPARISON);
+  return compileTextMatcher(pattern)(actual);
 }
 
-export function compileTextMatcher(
-  pattern: TextPattern,
-  comparison: TextComparison = DEFAULT_MATCH_COMPARISON,
-): (actual: string) => boolean {
+export function compileTextMatcher(pattern: TextPattern): (actual: string) => boolean {
+  return compileComparison(pattern, DEFAULT_MATCH_COMPARISON);
+}
+
+function compileComparison(pattern: TextPattern, comparison: TextComparison): (actual: string) => boolean {
   const read = comparison.normalize ? normalizeText : (text: string): string => text;
   if (pattern.kind === 'regexp') {
     const { source, flags } = pattern;
@@ -87,15 +93,15 @@ export function compileTextMatcher(
     const needle = read(pattern.value).toLowerCase();
     return (actual) => read(actual).toLowerCase().includes(needle);
   }
-  const fold = comparison.ignoreCase === true ? (text: string): string => text.toLowerCase() : (text: string): string => text;
-  const expected = fold(read(pattern.value));
+  const fold = comparison.ignoreCase === true ? (text: string) => read(text).toLowerCase() : read;
+  const expected = fold(pattern.value);
   return comparison.mode === 'equals'
-    ? (actual) => fold(read(actual)) === expected
-    : (actual) => fold(read(actual)).includes(expected);
+    ? (actual) => fold(actual) === expected
+    : (actual) => fold(actual).includes(expected);
 }
 
 export function compareText(actual: string, pattern: TextPattern, comparison: TextComparison): boolean {
-  return compileTextMatcher(pattern, comparison)(actual);
+  return compileComparison(pattern, comparison)(actual);
 }
 
 export function withIgnoreCase(pattern: TextPattern, ignoreCase: boolean | undefined): TextPattern {

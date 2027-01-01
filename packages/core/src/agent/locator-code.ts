@@ -4,7 +4,8 @@ import { resolveExpression, type ResolveExpressionOptions } from '../engine/reso
 import { collapseText } from '../internal/text.ts';
 import { filterExpression, roleQuery, testIdQuery, textQuery } from '../locator/expression.ts';
 import type { Role } from '../types.ts';
-import { isPositionalLabel, type SeenScreen } from './find-again.ts';
+import type { SeenScreen } from './find-again.ts';
+import { isPositional } from './numbered-row.ts';
 import type { RedactedNode } from './observation.ts';
 
 const MAX_READ_MATCHES = 50;
@@ -368,7 +369,7 @@ function labelsIn(row: RedactedNode, skip: string, textOnly: boolean): readonly 
     if (node.ref.id === skip || node.states?.hidden === true) return;
     const into = byRole.get(node.role) ?? inside;
     const own = cleanText(node.text) ?? (textOnly ? undefined : cleanText(node.name));
-    if (own !== undefined && own.length < OBSERVED_NAME_LIMIT && !isPositionalLabel(own)) into.push(own);
+    if (own !== undefined && own.length < OBSERVED_NAME_LIMIT && !isPositional(own)) into.push(own);
     for (const child of node.children ?? []) visit(child, into);
   };
   for (const child of row.children ?? []) visit(child, texts);

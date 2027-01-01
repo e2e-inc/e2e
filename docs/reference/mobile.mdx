@@ -1046,9 +1046,10 @@ Every async method is a recorded step named `context.<method>`, bounded by
 `config.actionTimeout`. The methods that change the screen count as actions
 for the [`transition`](#transition) budget; that entry lists them. Device
 methods other than [`foregroundApp()`](#foregroundapp) can run before
-`app.open()` without launching an app; screen reads still require `app.open()`
-or `screen.navigate()`. After [`app.close()`](#close), methods that need an
-active session fail with `APP_NOT_OPEN` until an app opens again.
+`app.open()` and after [`app.close()`](#close) without launching an app.
+Screen reads still require `app.open()` or `screen.navigate()`, and
+`foregroundApp()` fails with `APP_NOT_OPEN` after `app.close()` until an app
+opens again.
 
 | Throws | When |
 | --- | --- |
@@ -1487,7 +1488,7 @@ To lock the screen for a time, as Appium's `lock(seconds)` does, wait between `l
 
 On an iPhone simulator with an always-on display, such as the iPhone 17 Pro, `unlock()` can leave the display off while the device reports it unlocked. Taps and screen reads still work, but a screenshot shows the last frame before the display went off, and on iOS 26.5 every later `fill` on that simulator fails its read-back for the rest of the run. An iPhone without an always-on display, such as the iPhone 16e, is not affected.
 
-The engine never unlocks the device for you. A test that fails while the screen is locked leaves it locked for the next test on that device, so unlock in a `finally` block or in `afterEach`. Both methods run on the app session: after [`app.close()`](#close) they fail with `APP_NOT_OPEN` until `app.open()` or `screen.navigate()` opens an app, so unlock before you close the app.
+The engine never unlocks the device for you. A test that fails while the screen is locked leaves it locked for the next test on that device, so unlock in a `finally` block or in `afterEach`.
 
 | Throws | When |
 | --- | --- |
@@ -1544,9 +1545,6 @@ expect(await context.isLocked()).toBe(false);
 - Returns `false` when no lock screen is up, including an Android device
   whose screen lock is set to None or an iOS simulator whose display turned
   off without locking.
-- Runs on the app session, like `lock` and `unlock`: after
-  [`app.close()`](#close) it fails with `APP_NOT_OPEN` until `app.open()` or
-  `screen.navigate()` opens an app.
 
 | Throws | When |
 | --- | --- |

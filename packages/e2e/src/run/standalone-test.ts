@@ -170,10 +170,10 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     ...(cache === undefined ? {} : { cache }),
     artifacts: testArtifacts(config, test.pair, new WrittenScreenshots(env.artifacts.dir), env.artifacts),
   };
-  const { fixtures: builtIns } = createFixtures({ ...environment, launch: createLaunch(environment, { ...hosting, recordings, failOnAppError: failsOnAppError(test.pair, target) }) });
+  const { fixtures: builtIns } = createFixtures({ ...environment, launch: createLaunch(environment, { ...hosting, cleanupSignal: hosting.engine.interruptSignal, recordings, failOnAppError: failsOnAppError(test.pair, target) }) });
   const runErrors: RunError[] = [];
   const { realms, workerFixtures, suiteHooks } = createTestScopes({
-    config, target, services: env.client.services, interruptSignal: env.signal, runErrors,
+    config, target, services: env.client.services, interruptSignal: env.signal, cleanupSignal: env.signal, runErrors,
   });
   let ran: Promise<Started | undefined> | undefined;
   let begun = false;

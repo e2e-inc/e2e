@@ -556,6 +556,39 @@ impl Session {
         if !asks_about(screen) {
             return Ok(Some(tap));
         }
+        // Where something is over the point that the app says, the tap goes where it would without one. What was found over the
+        // node then holds for that tap too, so a question that is left open does not send it there.
+        let mut under = under;
+        let is_elsewhere = |said: &Point| (said.x - tap.x).hypot(said.y - tap.y) >= 1.0;
+        if let Some(said) = self.said_point(screen, at, call)?.filter(is_elsewhere) {
+            if self.reached_at(target, screen, at, said, under, call)? == Some(said) {
+                return Ok(Some(said));
+            }
+            under = true;
+        }
+        self.reached_at(target, screen, at, tap, under, call)
+    }
+
+    /// Where the app says that a tap is for the node at `at`, when it says so and the node takes one there.
+    fn said_point(&mut self, screen: &RawSnapshot, at: usize, call: &Call) -> Outcome<Option<Point>> {
+        if !tree::says_where(&screen.nodes, at) {
+            return Ok(None);
+        }
+        let RawNode { rect: Rect { x, y, width, height }, identifier, label, .. } = &screen.nodes[at];
+        let types = tree::listed_types(&screen.nodes[at]);
+        let request = json!({
+            "op": "activation_point", "types": types, "x": x, "y": y, "width": width, "height": height, "identifier": identifier, "label": label,
+        });
+        // A runner that fails to answer leaves the tap where it goes without one.
+        let said = match self.read::<Option<(f64, f64)>>(request, call) {
+            Err(failure) if failure.code != DriverErrorCode::EngineFailure => return Err(failure),
+            answer => answer.ok().flatten(),
+        };
+        Ok(said.map(|(x, y)| Point { x, y }).filter(|said| tree::takes_said_point(screen, at, *said)))
+    }
+
+    /// The same as `reached`, for a tap that is meant to go to `tap`.
+    fn reached_at(&mut self, target: &NodeTarget, screen: &RawSnapshot, at: usize, tap: Point, under: bool, call: &Call) -> Outcome<Option<Point>> {
         let holder = target.holder(&screen.nodes, at);
         let mut is_open = false;
         let reached = tree::reached(&screen.nodes, at, holder, tap, screen.viewport, |points| {

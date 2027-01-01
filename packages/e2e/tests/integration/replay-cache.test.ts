@@ -1,9 +1,10 @@
 import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, aroundEach, describe, expect, it } from 'vitest';
+import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
 import type { StepCacheInfo } from '@e2e-dev/core/lib/run/steps';
 import type { CacheStore, E2EConfig } from '../../src/index.ts';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
+import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { onlyReplay, replayFiles } from '../helpers/replay-files.ts';
 import { counterTarget, createProject, runExisting, webTarget, type FixtureProject, type RunOutcome, type RunOptions } from '../helpers/run-project.ts';
 import { createScriptedInstance } from '../helpers/scripted-model.ts';
@@ -223,6 +224,61 @@ test('opens the cart', async ({ app, agent, screen }) => {
     }
   });
 });
+
+it('uses the explicit act timeout for a late reply in strict replay without sending again', async () => {
+  const REPLY_DELAY_MS = 22_000;
+  const STEP_TIMEOUT_MS = 30_000;
+  const SHORT_TIMEOUT_MS = 10_000;
+  const SLOW_READ_MS = 1_200;
+  const STALLED_READ_MS = 5_000;
+  const CHAT = 'Send once and wait for a reply';
+  const chat = (options: { readonly timeout?: number }): string => `import { test, expect } from 'e2e';
+test('chat', async ({ app, agent, screen }) => {
+  await app.open();
+  await agent.act('${CHAT}', ${JSON.stringify(options)});
+  await expect(screen.getByRole('status')).toHaveText('Received');
+});`;
+  const send = (strictCache: boolean, reply: string | undefined, { readMs = 0, stallAfterMs }: { readonly readMs?: number; readonly stallAfterMs?: number } = {}) => {
+    const sent = vi.fn();
+    let stallAt = Number.POSITIVE_INFINITY;
+    const { engine } = createFakeEngine({
+      async observe() {
+        const stalled = Date.now() >= stallAt;
+        if (stalled) stallAt = Number.POSITIVE_INFINITY;
+        const ms = stalled ? STALLED_READ_MS : readMs;
+        // oxlint-disable-next-line e2e/no-test-sleep -- a fake modeling a slow screen read on the accelerated clock
+        if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+      },
+      scene(stage) {
+        const status = { id: 'reply', role: 'status', name: 'Reply', text: 'Waiting' };
+        const on = (): void => {
+          sent();
+          if (stallAfterMs !== undefined) stallAt = Date.now() + stallAfterMs;
+          if (reply !== undefined) stage.after(strictCache ? REPLY_DELAY_MS : 0, () => { status.text = reply; });
+        };
+        return [{ id: 'send', role: 'button', name: 'Send', on }, status];
+      },
+    });
+    const script: StepScript = { turns: [[tap(/button "Send"/u)]], verify: [{ role: 'status', name: 'Reply', check: 'exact', expected: 'Received' }] };
+    return run({ strictCache, scripts: { [CHAT]: script }, config: { retries: 1, targets: [{ name: 'chat', engine }] } }).then((done) => ({ ...done, sent: sent.mock.calls.length }));
+  };
+  const ended = ({ calls, sent, outcome }: Awaited<ReturnType<typeof send>>) => ({ calls, sent, codes: outcome.results[0]?.attempts.map(({ error }) => error?.code) });
+  const passed = { calls: 0, sent: 1, codes: [undefined] };
+  const stale = { calls: 0, sent: 1, codes: ['REPLAY_STALE'] };
+
+  await withAcceleratedClock(async () => {
+    open(chat({ timeout: STEP_TIMEOUT_MS }));
+    expect((await send(false, 'Received')).exitCode).toBe(0);
+    expect(ended(await send(true, 'Received'))).toEqual(passed);
+    expect(ended(await send(true, 'Rejected', { readMs: SLOW_READ_MS })), 'wrong reply').toEqual(stale);
+    expect(ended(await send(true, 'Rejected', { stallAfterMs: 26_500 })), 'stalled read').toEqual(stale);
+    expect(ended(await send(true, undefined)), 'no reply').toEqual(stale);
+    write(chat({ timeout: SHORT_TIMEOUT_MS }));
+    expect(ended(await send(true, undefined, { stallAfterMs: 6_000 })), 'early stalled read').toEqual(stale);
+    write(chat({}));
+    expect(ended(await send(true, 'Received')), 'no explicit timeout').toEqual(stale);
+  });
+}, 60_000);
 
 describe('a cache store of the project', () => {
   aroundEach(withAcceleratedClock);

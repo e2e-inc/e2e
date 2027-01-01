@@ -189,7 +189,7 @@ export function describeAction(action: RecordableAction, redact: (text: string) 
   const target = describePlaced(targetPlace, redact);
   const destination = describePlaced(destinationPlace, redact);
   const where = describeForSummary(target);
-  const safe = (value: string) => quote(redact(sanitizeText(value)));
+  const safe = (value: string) => quote(redact(sanitizeText(redact(value))));
   const prose = (() => {
     if (isNodeAction(action)) {
       const said = NODE_ACTION_PROSE[action.name](where);

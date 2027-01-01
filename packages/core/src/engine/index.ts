@@ -2,7 +2,7 @@ import type { engineServiceType, engineSurfaceTypes } from '../internal/brands.t
 export { ConfigurationError, InfrastructureError, isE2EError, TestError } from '../internal/errors.ts';
 export { rejectUnknownKeys, rejectUnknownOptions, timeoutOption } from '../internal/options.ts';
 export { validateJsonValue, type JsonValueRules } from '../internal/json-value.ts';
-export { describePattern, matchesText, toTextPattern } from '../internal/text.ts';
+export { compileTextMatcher, describePattern, matchesText, toTextPattern } from '../internal/text.ts';
 export { resolveExpression, type ResolveExpressionOptions } from './resolve.ts';
 import type { ContextBase, WindowScreens } from '../types/context.ts';
 export type { ContextBase, WindowScreens } from '../types/context.ts';

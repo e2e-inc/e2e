@@ -15,6 +15,7 @@ import { EvaluateError } from './evaluate.ts';
 import { MainProcess } from './main-process.ts';
 import { REFUSED_ENV, type ElectronAppOptions, type LaunchExtra, type ResolvedElectronOptions } from './options.ts';
 import { PageTarget, retryWhileCommitting } from './page.ts';
+import { placementOf, rolesOf, type PageRole, type Placement } from './views.ts';
 import { screenId, type AppWindow, type Windows } from './windows.ts';
 
 const HELD_LOG_LIMIT = 500;
@@ -47,7 +48,13 @@ export interface LaunchSetup {
 
 const ANSWER_MS = 500;
 
+const WINDOW_PAGE_MS = 5_000;
+
 const QUIT_POLL_MS = 100;
+
+const UNLOAD_MS = 1_000;
+
+const QUIT_SETTLE_MS = 3_000;
 
 const EXIT_WAIT_MS = 2_000;
 
@@ -62,6 +69,8 @@ const DOWNLOADS_SETUP_MS = 2_000;
 const VISIBILITY_MS = 25;
 
 const TITLE_MS = 1_000;
+
+const PLACEMENT_MS = 250;
 
 const FIRST_FRAME_MS = 1_000;
 
@@ -78,9 +87,11 @@ interface RunningApp {
   readonly main: Promise<MainProcess | undefined>;
   readonly withoutMain: () => void;
   readonly pages: Map<string, PageTarget>;
+  readonly roles: Map<string, PageRole>;
   wakeLaunch?: () => void;
   readonly held: HeldInput;
   quitting: boolean;
+  settledAt: number;
 }
 
 interface AppReport {
@@ -120,14 +131,20 @@ export class AppProcess {
     await Promise.all(this.windows.open().map(({ page }) => closing(app, page, budget, exited)));
     while (this.app === app) {
       budget.check();
-      const probe = main.evaluate(() => new Promise<boolean>((resolve) => setImmediate(() => resolve(Reflect.get(globalThis, Symbol.for('e2e.quitting')) === true))), undefined).catch((cause: unknown) => {
+      const probe = main.evaluate((_electron, settleMs) => new Promise<{ quitting: boolean; settleMs: number }>((resolve) => setImmediate(() => {
+        const vetoed: unknown = Reflect.get(globalThis, Symbol.for('e2e.quitVetoed'));
+        resolve({ quitting: Reflect.get(globalThis, Symbol.for('e2e.quitting')) === true, settleMs: typeof vetoed === 'number' ? Math.max(0, vetoed + settleMs - Date.now()) : 0 });
+      })), QUIT_SETTLE_MS).catch((cause: unknown) => {
         if (!closedWindow(cause)) throw cause;
-        return true;
+        return { quitting: true, settleMs: 0 };
       });
       const answer = await answerWithin(Promise.race([probe, exited]), Math.min(ANSWER_MS, budget.deadline.remaining()));
       if (answer === 'exited') break;
-      if (answer !== undefined) app.quitting = answer;
-      if (!app.quitting) break;
+      if (answer !== undefined) {
+        app.quitting = answer.quitting;
+        app.settledAt = Math.max(app.settledAt, Date.now() + answer.settleMs);
+      }
+      if (!app.quitting && Date.now() >= app.settledAt) break;
       if ((await answerWithin(exited, Math.min(QUIT_POLL_MS, budget.deadline.remaining()))) === 'exited') break;
     }
     budget.check();
@@ -184,8 +201,10 @@ export class AppProcess {
       opened = true;
       const left = (): number => Math.max(1, budget.waits.remaining());
       await raceAbort(() => Promise.race([this.setUp(app, setup, left), quitEarly]), operation.signal, 'setting up the app');
+      const settled = (page: PageTarget): Promise<PageTarget> => raceAbort(() => Promise.race([windowPage(app, page, open, deadline, operation.signal), quitEarly]), operation.signal, 'waiting for the first window to load');
+      first = await settled(first);
       do {
-        while (first.isClosed()) first = await window();
+        while (first.isClosed()) first = await settled(await window());
         const shown = first;
         await raceAbort(() => Promise.race([inputReady(shown, deadline, left), quitEarly]), operation.signal, 'waiting for the first window to run its scripts and draw');
       } while (first.isClosed());
@@ -246,7 +265,7 @@ export class AppProcess {
     const main = Promise.race([connected, none]);
     process.onWaitingForInspector(() => void connected.then((client) => client?.release(ANSWER_MS)));
     void process.exited.then(() => connected.then((client) => client?.close()));
-    const app: RunningApp = { process, main, withoutMain, pages: new Map(), held: new HeldInput(), quitting: false };
+    const app: RunningApp = { process, main, withoutMain, pages: new Map(), roles: new Map(), held: new HeldInput(), quitting: false, settledAt: 0 };
     const watched = this.watch(app, setup.events, hold?.release);
     return { app, launched: watched.launched, attached: watched.attached };
   }
@@ -305,6 +324,7 @@ export class AppProcess {
       }
       const page = new PageTarget(info.targetId, session, info.url, info.openerId === undefined ? undefined : app.pages.get(info.openerId), app.held, this.options.touchscreen);
       app.pages.set(info.targetId, page);
+      page.placeWith(() => placement(app, page));
       if (current()) this.windows.attach(page);
       let window: AppWindow | undefined;
       try {
@@ -331,6 +351,7 @@ export class AppProcess {
     root.on('Target.targetDestroyed', ({ targetId }) => {
       app.pages.get(targetId)?.destroyed(() => staysOpen(app));
       app.pages.delete(targetId);
+      app.roles.delete(targetId);
     });
     void root.send('Target.setDiscoverTargets', { discover: true }).catch(() => undefined);
     const attached = holdNewWindows(root, releaseFile);
@@ -530,19 +551,36 @@ export class AppProcess {
   async closeWindow(page: PageTarget): Promise<void> {
     const app = this.app;
     if (app === undefined) throw this.notRunning();
-    const gone = page.isClosed() ? Promise.resolve() : page.next('close');
     const main = await answerWithin(app.main, ANSWER_MS);
     const guest = page.isGuest();
     const closed = await main
-      ?.evaluate(async ({ webContents }, { targetId, webview }) => {
+      ?.evaluate(async ({ BrowserWindow, webContents }, { targetId, webview, unloadMs }): Promise<boolean | 'kept'> => {
         const contents = webContents.fromDevToolsTargetId(targetId);
         if (contents === undefined || contents.isDestroyed()) return webview;
+        const window = BrowserWindow.fromWebContents(contents);
+        if (window !== null && window.webContents === contents && window.isClosable()) {
+          let prevented = (): boolean => false;
+          window.prependOnceListener('close', (event: { readonly defaultPrevented: boolean }) => {
+            prevented = () => event.defaultPrevented;
+          });
+          window.close();
+          if (prevented() && !window.isDestroyed()) return 'kept';
+          if (contents.isDestroyed()) return true;
+          contents.removeAllListeners('will-prevent-unload');
+          contents.on('will-prevent-unload', (unload) => unload.preventDefault());
+          setTimeout(() => {
+            if (!contents.isDestroyed()) contents.close({ waitForBeforeUnload: false });
+          }, unloadMs).unref();
+          return true;
+        }
         const destroyed = new Promise<void>((resolve) => contents.once('destroyed', () => resolve()));
         contents.close({ waitForBeforeUnload: false });
         if (webview) await destroyed;
         return true;
-      }, { targetId: page.targetId, webview: guest })
+      }, { targetId: page.targetId, webview: guest, unloadMs: UNLOAD_MS })
       .catch(() => false);
+    if (closed === 'kept') return;
+    const gone = page.isClosed() ? Promise.resolve() : page.next('close');
     if (closed !== true) await app.process.browser.root.send('Target.closeTarget', { targetId: page.targetId });
     else if (guest) page.emit('close');
     await gone;
@@ -619,6 +657,65 @@ async function loaded(app: RunningApp, pages: () => PageTarget[], deadline: Dead
   } finally {
     delete app.wakeLaunch;
   }
+}
+
+async function windowPage(app: RunningApp, view: PageTarget, open: () => PageTarget[], launch: Deadline, signal: AbortSignal): Promise<PageTarget> {
+  const deadline = new Deadline(Math.min(WINDOW_PAGE_MS, launch.remaining()));
+  const main = await answerWithin(app.main, Math.min(ANSWER_MS, deadline.remaining()));
+  if (main === undefined) return view;
+  try {
+    while (!signal.aborted && !deadline.expired() && app.process.ended === undefined) {
+      const changed = new Promise<void>((resolve) => {
+        app.wakeLaunch = resolve;
+      });
+      const settle = (): Promise<void | undefined> => answerWithin(changed, Math.min(100, deadline.remaining()));
+      const own = await answerWithin(main.evaluate(windowPageOf, { view: view.targetId, candidates: [...app.pages.keys()] }), Math.min(ANSWER_MS, deadline.remaining()));
+      if (own === null) return view;
+      if (own === undefined) {
+        await settle();
+        continue;
+      }
+      const page = own.targetId === undefined ? undefined : app.pages.get(own.targetId);
+      if (page?.isClosed() === true || page?.unreachableUrl !== undefined) return view;
+      const shown = open();
+      const pages = [page, ...own.windows.map((id) => app.pages.get(id))].filter((each): each is PageTarget => each !== undefined && each.unreachableUrl === undefined && shown.includes(each));
+      for (const each of pages) {
+        const ready = !each.isClosed() && (await parsed(each, app.process.browser.root, new Deadline(Math.min(ANSWER_MS, deadline.remaining()))));
+        if (ready && !each.isClosed() && each.unreachableUrl === undefined) return each;
+      }
+      if (!own.loading && (page === undefined || shown.includes(page))) return view;
+      await settle();
+    }
+    return view;
+  } finally {
+    delete app.wakeLaunch;
+  }
+}
+
+function windowPageOf({ BrowserWindow, webContents }: ElectronMainModule, { view, candidates }: { readonly view: string; readonly candidates: readonly string[] }): { readonly targetId: string | undefined; readonly loading: boolean; readonly windows: readonly string[] } | null {
+  const contents = webContents.fromDevToolsTargetId(view);
+  const window = contents === undefined ? null : BrowserWindow.fromWebContents(contents);
+  if (!(window instanceof BrowserWindow) || window.webContents === contents || window.webContents.isDestroyed()) return null;
+  const own = window.webContents;
+  if (own.getURL() === '' && !own.isLoading()) return null;
+  const windows = candidates.filter((id) => {
+    const each = webContents.fromDevToolsTargetId(id);
+    return each !== undefined && each !== own && !each.isDestroyed() && BrowserWindow.fromWebContents(each)?.webContents === each;
+  });
+  return { targetId: candidates.find((id) => webContents.fromDevToolsTargetId(id) === own), loading: own.isLoading(), windows };
+}
+
+async function placement(app: RunningApp, page: PageTarget): Promise<Placement | undefined> {
+  const main = await answerWithin(app.main, PLACEMENT_MS);
+  if (main === undefined) return undefined;
+  const unknown = [...app.pages.keys()].filter((id) => !app.roles.has(id));
+  if (unknown.length > 0) {
+    const roles = await answerWithin(main.evaluate(rolesOf, unknown), PLACEMENT_MS);
+    for (const [id, role] of Object.entries(roles ?? {})) app.roles.set(id, role);
+  }
+  if (![...app.pages.keys()].some((id) => app.roles.get(id) === 'view')) return undefined;
+  const answer = await answerWithin(main.evaluate(placementOf, { target: page.targetId, candidates: [...app.pages.keys()] }), PLACEMENT_MS);
+  return answer === undefined || answer === null ? undefined : { ...answer, above: answer.above.map((layer) => ({ ...layer, view: layer.view === undefined ? undefined : app.pages.get(layer.view) })) };
 }
 
 async function parsed(page: PageTarget, root: Session, deadline: Deadline): Promise<boolean> {
@@ -843,11 +940,13 @@ async function watchQuit(app: RunningApp, main: MainProcess, withinMs: number): 
   await answerWithin(
     (async () => {
       await main.bind(QUITTING_BINDING, (payload) => {
-        app.quitting = payload === 'true';
+        if (payload === 'vetoed') app.settledAt = Date.now() + QUIT_SETTLE_MS;
+        else app.quitting = payload === 'true';
       }).catch(() => undefined);
       await main.evaluate(({ app: electronApp, BrowserWindow }, binding) => {
         const quitting = Symbol.for('e2e.quitting');
-        const state = globalThis as { [quitting]?: boolean };
+        const vetoed = Symbol.for('e2e.quitVetoed');
+        const state = globalThis as { [quitting]?: boolean; [vetoed]?: number };
         const report = Reflect.get(globalThis, binding) as ((payload: string) => void) | undefined;
         const set = (value: boolean): void => {
           if (state[quitting] === value) return;
@@ -856,7 +955,14 @@ async function watchQuit(app: RunningApp, main: MainProcess, withinMs: number): 
         };
         state[quitting] = false;
         const veto = (event: { readonly defaultPrevented: boolean }): void => {
-          queueMicrotask(() => { if (event.defaultPrevented) set(false); });
+          queueMicrotask(() => {
+            if (!event.defaultPrevented) return;
+            if (state[quitting] === true) {
+              state[vetoed] = Date.now();
+              report?.('vetoed');
+            }
+            set(false);
+          });
         };
         electronApp.prependListener('before-quit', (event: Electron.Event) => {
           set(true);

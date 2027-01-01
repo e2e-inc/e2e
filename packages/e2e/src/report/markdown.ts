@@ -170,7 +170,7 @@ function agentTotals(steps: readonly ReportStep[]): { steps: number; replayed: n
 function modelInput(run: ReportRun): { input: number; cached: number } {
   const steps = [
     ...run.results.flatMap((result) => result.attempts.flatMap((attempt) => attempt.steps)),
-    ...run.serialGroups.flatMap((group) => group.attempts.flatMap((attempt) => attempt.members.flatMap((member) => member.steps))),
+    ...[...new Map(run.serialGroups.flatMap((group) => group.attempts).map((attempt) => [attempt.id, attempt])).values()].flatMap((attempt) => attempt.members.flatMap((member) => member.steps)),
   ];
   let input = 0;
   let cached = 0;

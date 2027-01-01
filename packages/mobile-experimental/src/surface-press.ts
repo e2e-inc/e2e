@@ -6,7 +6,10 @@ import { notActionable, sleep, unsupported, type InputBudget } from './support.t
 import type { SurfaceHost } from './surface-rest.ts';
 import type { SurfaceScroll } from './surface-scroll.ts';
 
-export type Reached = Pick<Aim, 'point' | 'target'>;
+export interface Reached {
+  readonly aim: Pick<Aim, 'point' | 'target'>;
+  readonly found: NodeBinding;
+}
 
 interface KeyTarget {
   readonly host: SurfaceHost;
@@ -33,10 +36,10 @@ export async function pressKey(target: KeyTarget, key: string): Promise<unknown>
     if (node.states?.disabled === true) {
       throw notActionable(`node ${entry.id} is ${describeField(node)}, which a tap does not focus, so the key would not reach it; nothing was sent. Wait until it is enabled (expect(locator).toBeEnabled()) before pressing`);
     }
-    const aim = await reach();
+    const { aim, found } = await reach();
     await input.send((call) => driver.tap(aim, call));
     if (operation.origin === 'agent') await rest.settleScreen(input, operation.signal);
-    await tookFocus(target, sent.kind === 'delete');
+    await tookFocus({ ...target, entry: found }, sent.kind === 'delete');
   }
   return input.send((call) => sendSoftKey(driver, sent, call));
 }

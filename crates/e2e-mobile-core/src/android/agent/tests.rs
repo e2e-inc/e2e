@@ -10,7 +10,7 @@ use std::sync::mpsc::channel;
 pub fn hello() -> Vec<u8> {
     let texts = ["16", "Pixel", "emulator", "osk", "en-US", "app_process"];
     let wire = texts.into_iter().fold(Wire::default().int(36), Wire::text);
-    [1080, 2400, 420, 0].into_iter().fold(wire, Wire::int).0
+    [1080, 2400, 420, 0, 0].into_iter().fold(wire, Wire::int).0
 }
 
 pub fn answer(stream: &mut TcpStream, id: u32, status: u8, delivered: bool, body: &[u8]) {

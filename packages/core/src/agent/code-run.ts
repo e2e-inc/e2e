@@ -152,7 +152,7 @@ export class CodeRunner {
     } catch (cause) {
       thrown = { cause };
       abort.abort(cause);
-      await withTimeout(this.fence.drain(block), DRAIN_MS, () => late).catch(() => undefined);
+      await withTimeout(this.fence.drain(block), Math.min(DRAIN_MS, this.options.host.deadline.remaining() / 2), () => late).catch(() => undefined);
     } finally {
       clearTimeout(timer);
       restore();

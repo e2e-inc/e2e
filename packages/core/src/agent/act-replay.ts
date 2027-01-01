@@ -43,6 +43,7 @@ export interface ActReplayOptions {
   readonly machine: ReplayMachine;
   readonly step: Readonly<RecordedStep>;
   readonly reusableSummary: boolean;
+  readonly hasExplicitTimeout: boolean;
 }
 
 export class ActReplay {
@@ -135,12 +136,20 @@ export class ActReplay {
     return Math.max(1, this.options.accounting.remainingMs());
   }
 
+  private get waitsForStep(): boolean {
+    return this.options.entry.cache.strict !== false && this.options.hasExplicitTimeout;
+  }
+
+  private get replayMs(): number {
+    return this.waitsForStep ? this.remainingMs - Math.min(END_WAIT_RESERVE_MS, this.remainingMs / 2) : this.remainingMs;
+  }
+
   private async replay({ recording, firstLine }: LoadedReplay): Promise<StepVerdict | undefined> {
     const { machine, entry, runtime } = this.options;
     const { config } = runtime;
     const total = recording.actions;
     const recordedBy = recording.recordedBy === undefined ? {} : { recordedBy: recording.recordedBy };
-    const timeouts: CodeTimeouts = { action: Math.min(config.actionTimeout, MAX_TARGETED_ACTION_MS), assertion: config.assertionTimeout };
+    const timeouts: CodeTimeouts = { action: Math.min(config.actionTimeout, MAX_TARGETED_ACTION_MS), assertion: this.waitsForStep ? this.replayMs : config.assertionTimeout };
     const statements = entry.edited || entry.cache.strict !== false ? [{ code: recording.body }] : statementsOf(recording.body);
     const ran = await this.ran(this.run(statements, timeouts));
     const { block, thrown } = ran;
@@ -176,7 +185,7 @@ export class ActReplay {
       };
       await code(scope, passed);
       passed(statements.length);
-    }, 'act', timeouts, this.remainingMs);
+    }, 'act', timeouts, this.replayMs);
     return { ...run, statements, ran, settled };
   }
 
@@ -244,6 +253,7 @@ export class ActReplay {
   }
 }
 
+const END_WAIT_RESERVE_MS = 250;
 const NOTHING_CHECKED = 'no expect ran after its last action, so nothing shows that the step worked';
 const REPLAY_NOTICE_START = 'replayed ';
 const RECORDED_VERDICT_SEPARATOR = '; recorded verdict: ';

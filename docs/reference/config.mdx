@@ -296,6 +296,10 @@ milliseconds.
 cleanupTimeout: 60_000, // default: 30000
 ```
 
+After Ctrl-C, [`--max-failures`](/reference/cli#e2e-run),
+[`--max-duration`](/reference/cli#e2e-run), or an app crash stops a run, the
+e2e calls in cleanup share one `cleanupTimeout`, counted from the stop.
+
 #### `retries`
 
 Retries per test.
@@ -1954,9 +1958,10 @@ export default defineConfig({
   process. Start it with matching values and fixed service ports.
 - `args` and `env` share one `startupTimeout` budget, and readiness polling
   gets its own.
-- The runner stops the process group after the engines stop.
-  `shutdownTimeout` is the grace period before it is force-killed. A second
-  Ctrl+C kills it at once.
+- After the engines stop, Windows cleanup force-stops the running server
+  launcher and its children. On other platforms, `shutdownTimeout` is the
+  grace period before the process group is force-killed. A second Ctrl+C
+  skips that grace period.
 - In `e2e run`, if a server exits after startup (even with code 0), unfinished
   targets that depend on it fail with `APP_UNREACHABLE` and skip their queued
   tests. In `e2e mcp` and `e2e session`, the exit logs a warning and the next
@@ -2550,6 +2555,10 @@ The step's cache detail names the reason. Things that limit a replay:
 - Replayed actions wait up to 15 seconds for their control. A replay doesn't
   repeat other waits the agent did between two actions, so split a step that
   waits for slow work, or wait in the test.
+- Replayed checks wait up to [`expect.timeout`](#expect-timeout). Under
+  `--strict-cache`, an explicit
+  [`timeout` on `agent.act`](/reference/agent#agent-act) replaces it, so a check
+  can use the remaining step time.
 - Compute dates like "tomorrow" in the test and pass them in `params`, so a
   new date records again instead of replaying the old one.
 - Under `--strict-cache`, only the built-in file store can tell a changed cache

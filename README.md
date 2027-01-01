@@ -30,6 +30,34 @@ test('a member upgrades to Pro', async ({ agent, screen }) => {
 });
 ```
 
+## When to use e2e
+
+- **UI changes keep breaking your tests.** Write the flow as a goal. When a
+  recorded step no longer matches the screen, the agent
+  [takes over from there](https://e2e.com/docs/self-healing) and tries to
+  finish the goal, so a renamed button doesn't have to mean a selector fix.
+  When the test passes, a local run can save the repaired recording.
+- **You already have a Playwright suite.** Keep it, and start with one flow
+  that changes often, such as a checkout. You don't have to switch runners:
+  [`@e2e-dev/core`](https://e2e.com/docs/core#use-in-another-test-runner) runs
+  agent steps inside a Playwright Test spec, in a browser of its own. You can
+  also run e2e beside Playwright in the same project. See the
+  [comparison](https://e2e.com/compare/playwright) and the
+  [migration guide](https://e2e.com/docs/migrate/playwright).
+- **You test the same flows on web, iOS, and Android.** One TypeScript API
+  and one runner cover all three.
+
+e2e does not fix failures that start outside the UI, such as bad test data,
+expired logins, API changes, or a slow backend. Stay with Playwright if you
+need component tests, an interactive trace viewer, or tests in Python, Java,
+or .NET.
+
+Agent steps depend on the model you pick. [e2e bench](https://e2e.com/bench)
+scores models on web app tests by the bugs they catch and their false alarms,
+and lists cost and speed.
+
+## Use the model access you have
+
 You can use Claude Code, Codex, GitHub Copilot or another subscription
 without a separate API key. Local models and API keys work too.
 
@@ -49,9 +77,14 @@ on a commit. e2e can run that suite with no model call:
   `.replay.md` file in `.e2e/cache/`, ending with the checks that proved the step
   worked. Commit the recordings and CI replays them with no model call. With
   `npx e2e run --strict-cache`, `agent.act` never calls a model: a step with no
-  recording, or one that no longer works, fails.
+  recording, or one that no longer works, fails. By default, the agent takes
+  over such a step instead. CI doesn't save the repair, so it calls the model on
+  every run until you commit an updated recording.
 - `expect(locator)` calls no model. `agent.assert`, `agent.waitFor`, and
   `agent.extract` always call the model.
+- A failed test leaves a [trace page](https://e2e.com/docs/debugging) with its
+  steps and, when available, a screenshot and the app log. An HTML report and
+  video are optional.
 
 See [Caching](https://e2e.com/docs/cache) for what replays and when.
 

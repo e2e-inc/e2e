@@ -2,6 +2,7 @@ import { unescape } from 'node:querystring';
 import { WebSocket } from 'ws';
 import { Connection, type Transport } from '@e2e-dev/dom/cdp';
 import type { CdpTarget } from '../../browser-connection.ts';
+import { isClassified, message as causeMessage } from '../../support.ts';
 
 export interface ConnectOptions {
   readonly timeoutMs: number;
@@ -24,9 +25,33 @@ function credentialsAsHeader(target: CdpTarget): CdpTarget {
   return { endpoint: url.href, headers: { authorization: `Basic ${Buffer.from(credentials).toString('base64')}`, ...headers } };
 }
 
-export function connectionFailure(target: CdpTarget, cause: unknown): unknown {
-  if (target.headers === undefined && endpointCredentials(target.endpoint) === undefined) return cause;
-  const error = new Error('CDP connection failed; check the endpoint, handshake headers, and connection timeout');
+const URL_IN_TEXT = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+const MIN_ENDPOINT_PART_CHARS = 8;
+
+function withoutEndpoint(text: string, endpoint: string): string {
+  const url = URL.parse(endpoint);
+  if (url === null) return text.replaceAll(endpoint, '<endpoint>');
+  const values = [...url.searchParams.values()];
+  const parts = [...values, ...values.map((value) => encodeURIComponent(value)), ...url.pathname.split('/')];
+  const hidden = parts.filter((part) => part.length >= MIN_ENDPOINT_PART_CHARS).toSorted((a, b) => b.length - a.length);
+  return hidden.reduce((shown, part) => shown.replaceAll(part, '<redacted>'), text);
+}
+
+function withoutEndpoints(text: string, endpoints: readonly string[]): string {
+  const origins = text.replace(URL_IN_TEXT, (found) => {
+    const parsed = URL.parse(found);
+    return parsed === null ? '<url>' : `${parsed.protocol}//${parsed.host}`;
+  });
+  return endpoints.reduce(withoutEndpoint, origins);
+}
+
+function connectionFailure(target: CdpTarget, discovered: URL | undefined, cause: unknown): unknown {
+  const authenticated = target.headers !== undefined || endpointCredentials(target.endpoint) !== undefined;
+  if (!authenticated && isClassified(cause)) return cause;
+  const endpoints = [target.endpoint, ...(discovered === undefined ? [] : [discovered.href])];
+  const error = new Error(
+    authenticated ? 'CDP connection failed; check the endpoint, handshake headers, and connection timeout' : withoutEndpoints(causeMessage(cause), endpoints),
+  );
   if (cause instanceof Error && (cause.name === 'TimeoutError' || cause.name === 'AbortError')) error.name = cause.name;
   return error;
 }
@@ -68,7 +93,9 @@ async function debuggerUrl({ endpoint, headers }: CdpTarget, signal: AbortSignal
     await response.body?.cancel();
     throw new Error(`CDP discovery failed with HTTP ${response.status}`);
   }
-  const body: unknown = await response.json();
+  const body: unknown = await response.json().catch((cause: unknown) => {
+    throw cause instanceof SyntaxError ? new Error('CDP discovery returned invalid JSON') : cause;
+  });
   const address: unknown = typeof body === 'object' && body !== null ? Reflect.get(body, 'webSocketDebuggerUrl') : undefined;
   if (typeof address !== 'string' || !/^wss?:\/\//i.test(address)) throw new Error('CDP discovery returned no webSocketDebuggerUrl');
   const socket = new URL(address);
@@ -128,16 +155,24 @@ function unwrapFetchFailure(cause: unknown): unknown {
   return cause;
 }
 
-export async function openCdpSocket(target: CdpTarget, options: ConnectOptions): Promise<{ connection: Connection; close(): void }> {
+export interface CdpSocket {
+  readonly connection: Connection;
+  readonly failure: (cause: unknown) => unknown;
+  close(): void;
+}
+
+export async function openCdpSocket(target: CdpTarget, options: ConnectOptions): Promise<CdpSocket> {
   const timeout = AbortSignal.timeout(options.timeoutMs);
   const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout]);
+  let discovered: URL | undefined;
+  const failure = (cause: unknown): unknown => connectionFailure(target, discovered, cause);
   try {
     signal.throwIfAborted();
     const resolved = credentialsAsHeader(target);
-    const url = await debuggerUrl(resolved, signal);
-    const connection = await handshake(url, resolved.headers, signal);
-    return { connection, close: () => connection.close() };
+    discovered = await debuggerUrl(resolved, signal);
+    const connection = await handshake(discovered, resolved.headers, signal);
+    return { connection, failure, close: () => connection.close() };
   } catch (cause) {
-    throw connectionFailure(target, unwrapFetchFailure(cause));
+    throw failure(unwrapFetchFailure(cause));
   }
 }

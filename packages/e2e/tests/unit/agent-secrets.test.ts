@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AgentContext } from '@e2e-dev/core/lib/agent/invocation';
+import { describeAction } from '@e2e-dev/core/lib/agent/actions';
 import { authorizeSecretFill } from '@e2e-dev/core/lib/agent/secrets';
 import type { ResolvedCredential, ResolvedSecret } from '@e2e-dev/core/lib/config/resolve';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { secretBrand } from '@e2e-dev/core/lib/internal/brands';
+import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import type { Secret } from '@e2e-dev/core/lib/types';
 import { credentials, secrets, setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 
@@ -142,5 +144,13 @@ describe('authorizeSecretFill', () => {
     });
     expect(recorder.decisions).toEqual(['secret.sink:denied:POLICY_DENIED']);
     expect(resolved).toEqual([]);
+  });
+});
+
+describe('describeAction', () => {
+  it('redacts a typed secret whose line breaks the summary would rewrite', () => {
+    const { redact } = new SecretLedger([['signingKey', 'first-line\r\nsecond-line']]);
+    const said = describeAction({ name: 'typeText', source: { kind: 'literal', value: 'first-line\r\nsecond-line' }, replace: false }, redact);
+    expect(said).toBe('type "<secret:signingKey>" into the focused field');
   });
 });

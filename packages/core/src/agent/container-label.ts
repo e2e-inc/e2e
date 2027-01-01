@@ -3,6 +3,16 @@ import type { RedactedNode } from './observation.ts';
 
 const MAX_ROW_BUTTONS = 6;
 
+export function withinParts(within: string): readonly string[] {
+  if (!within.startsWith('[')) return [within];
+  try {
+    const parts: unknown = JSON.parse(within);
+    return Array.isArray(parts) && parts.length > 0 && parts.every((part) => typeof part === 'string') ? parts : [within];
+  } catch {
+    return [within];
+  }
+}
+
 function firstLeaf(node: RedactedNode, skipButtons: boolean, except?: string): RedactedNode | undefined {
   for (const child of node.children ?? []) {
     if (child.states?.hidden || child.ref.id === except || (skipButtons && child.role === 'button')) continue;

@@ -213,8 +213,7 @@ export interface MobileContextMembers {
    * iPhone or iPad, a TV, a device a provider drives through a backend with no
    * lock-screen status support, or a daemon older than agent-device 0.21.47).
    * `ENGINE_FAILURE` when the device cannot report its lock state or reports
-   * an unexpected value. Runs on the app session: after `app.close()`, fails
-   * with `APP_NOT_OPEN` until `app.open()` opens an app.
+   * an unexpected value.
    */
   isLocked(): Promise<boolean>;
   /** Accepts or dismisses the visible system alert. */

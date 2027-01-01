@@ -5,7 +5,7 @@ import { BROWSER_TITLES } from '../browser-connection.ts';
 import { scrollTimeout } from '../scroll-to.ts';
 import { scrollDelta, scrollExtent } from '../support.ts';
 import { mimeTypeForPath, uploadMimeTypeForName } from './mime.ts';
-import { CLOSED_SHADOW_ROOTS_KEY, nextFrame, reportChecked, RETRY_ALIGNS, withoutIndexes, type NodeOps, type PressVerdict } from '@e2e-dev/dom';
+import { CLOSED_SHADOW_ROOTS_KEY, dragStartPoint, insideToward, nextFrame, RETRY_ALIGNS, withoutIndexes, type NodeOps, type PressVerdict } from '@e2e-dev/dom';
 import {
   CallBudget,
   EngineError,
@@ -31,11 +31,11 @@ import {
   withTimeout,
 } from '@e2e-dev/core/engine';
 import { checkedInAxTree, type Session } from '@e2e-dev/dom/cdp';
-import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, hundredths, missedUnderPointer, op, requireEditableFocus, toPage, waitFrames, waitFillable, waitFrameShown, waitReady, whole, type ActionableTarget, type Box, type LocatedCheck, type NodeTarget } from './actionability.ts';
+import { actionableTarget, beforeDeadline, confirmUnderPointer, ENDED, hundredths, missedUnderPointer, op, requireEditableFocus, toPage, waitFrames, waitFillable, waitFrameShown, waitReady, whole, type ActionableTarget, type Box, type LocatedCheck, type NodeTarget, type ProbeCheck } from './actionability.ts';
 import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, isDisconnectedError, isNavigationRaceError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale, translateCdpError } from './errors.ts';
 import { locate } from './locate.ts';
-import { newObjectGroup, WORLD_NAME, type CdpPage } from './page.ts';
+import { CHECKED_BINDING, newObjectGroup, WORLD_NAME, type CdpPage } from './page.ts';
 import { ROOT_NODE_ID, unchangedSinceLocate, type CdpRefRegistry, type RefHome } from './read.ts';
 
 export const WEB_ACTIONS: EngineActions = { kinds: [...LOCATOR_ACTION_KINDS, 'blur', 'setInputFilePayloads', 'multiTap', 'scrollTo'], modifiers: true };
@@ -56,7 +56,7 @@ const TOUCH_REST_MS = 60;
 const MAX_DRAG_SHARE = 0.65;
 const FRAME_SHOWN_ACTIONS: ReadonlySet<LocatorAction['kind']> = new Set(['tap', 'doubleTap', 'secondaryTap', 'multiTap', 'longPress', 'hover', 'check', 'uncheck', 'dragTo']);
 
-const TAP_ACTIONS: ReadonlySet<LocatorAction['kind']> = new Set(['tap', 'doubleTap', 'secondaryTap', 'multiTap']);
+const WATCHED_MAIN_ACTIONS: ReadonlySet<LocatorAction['kind']> = new Set(['tap', 'doubleTap', 'secondaryTap', 'multiTap', 'fill', 'clear', 'press', 'check', 'uncheck']);
 
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
 
@@ -73,6 +73,7 @@ interface Step extends NodeTarget {
   readonly remote: boolean;
   readonly touchscreen: boolean;
   readonly stageUpload: StageUpload | undefined;
+  readonly focusLanded: (() => void) | undefined;
   readonly located?: LocatedCheck;
 }
 
@@ -134,18 +135,18 @@ async function confirmMatch(page: CdpPage, registry: CdpRefRegistry, home: RefHo
   if (match.frameId !== home.frameId || match.registryId !== home.registryId) throw stale('the located element changed before the action ran');
 }
 
-export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef, action: LocatorAction, call: EngineCall, options?: { readonly remote?: boolean; readonly touchscreen?: boolean; readonly stageUpload?: StageUpload }): Promise<void> {
+export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef, action: LocatorAction, call: EngineCall, options?: { readonly remote?: boolean; readonly touchscreen?: boolean; readonly stageUpload?: StageUpload; readonly focusLanded?: () => void }): Promise<void> {
   const budget = new TabBudget(page, call, action.kind, (cause, _label, committed) => classifyCdpActionError(cause, action, committed));
   const touchscreen = options?.touchscreen === true;
   return budget.run(async () => {
     if (action.kind === 'swipe' && ref.id === ROOT_NODE_ID) return touchscreen ? touchSwipePage(page, budget, action) : swipeViewport(page, budget, action);
     const home = registry.lookup(ref);
-    const step: Step = { page, frameId: home.frameId, registryId: home.registryId, call: budget.call, deadline: budget.waits, registry, home, budget, remote: options?.remote === true, touchscreen, stageUpload: options?.stageUpload };
+    const step: Step = { page, frameId: home.frameId, registryId: home.registryId, call: budget.call, deadline: budget.waits, registry, home, budget, remote: options?.remote === true, touchscreen, stageUpload: options?.stageUpload, focusLanded: options?.focusLanded };
     if (action.kind === 'scrollTo' && ref.id === ROOT_NODE_ID) return scrollTo(step, action, true);
     if (FRAME_SHOWN_ACTIONS.has(action.kind) && home.frameId !== page.mainFrame) {
       await waitFrameShown(step, () => verifyUnique(page, registry, home, budget.waits, budget.call.signal));
     }
-    const watch = home.frameId === page.mainFrame && TAP_ACTIONS.has(action.kind) ? home.unique?.watch : undefined;
+    const watch = home.frameId === page.mainFrame && WATCHED_MAIN_ACTIONS.has(action.kind) ? home.unique?.watch : undefined;
     if (watch !== undefined) return act({ ...step, located: { watch, confirm: () => confirmMatch(page, registry, home, budget.waits, budget.call.signal) } }, action);
     await verifyUnique(page, registry, home, budget.waits, budget.call.signal);
     return act(step, action);
@@ -207,7 +208,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
       return scrollIntoView(step);
     case 'fill':
     case 'clear':
-      return fill(step, action.kind === 'fill' ? action.value : '');
+      return action.kind === 'fill' ? fill(step, action.value, action.sensitive) : fill(step, '', false);
     case 'check':
     case 'uncheck':
       return setChecked(step, action.kind === 'check');
@@ -290,13 +291,31 @@ async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondary
   const clickCount = action.kind === 'doubleTap' ? 2 : taps;
   const { modifiers } = action;
   if (step.touchscreen && action.kind !== 'secondaryTap' && action.pointer !== 'mouse') return touchTapNode(step, clickCount, modifiers);
-  await clickNode(step, await actionableTarget(step, true, { followFrame: true, located: step.located }), { clickCount, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
+  await clickNode(step, await actionableTarget(step, true, { followFrame: true, located: step.located, guard: modifiers === undefined }), { clickCount, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
 }
 
-async function primaryTap(step: Step, skip?: () => Promise<boolean>): Promise<void> {
+function releaseTargetHandles(step: Step, target: ActionableTarget): void {
+  if (target.guard !== undefined) void step.page.finishPressGuard(step.frameId, target.guard.id).catch(() => undefined);
+  if (target.watchId !== undefined) void step.page.unwatchChecked(step.frameId, target.watchId).catch(() => undefined);
+}
+
+async function primaryTap(
+  step: Step,
+  skip?: () => Promise<boolean>,
+  check?: ProbeCheck,
+  onTarget?: (target: ActionableTarget) => Promise<void>,
+): Promise<void> {
   if (step.touchscreen) return touchTapNode(step, 1, undefined, skip);
-  const target = await actionableTarget(step, true, { followFrame: true });
-  if (skip !== undefined && (await skip())) return;
+  const target = await actionableTarget(step, true, { followFrame: true, guard: true, check });
+  let handedOff = false;
+  try {
+    if (target.alreadyChecked === true) return;
+    if (target.alreadyChecked !== false && skip !== undefined && (await skip())) return;
+    if (onTarget !== undefined) await onTarget(target);
+    handedOff = true;
+  } finally {
+    if (!handedOff) releaseTargetHandles(step, target);
+  }
   await clickNode(step, target, {}, skip);
 }
 
@@ -312,12 +331,18 @@ const FOCUS_CUSTOM_ELEMENT = `function (resetSelection) {
   if (resetSelection && typeof this.setSelectionRange === 'function') {
     try { this.setSelectionRange(0, 0); } catch {}
   }
+  return this.matches(':focus-within');
 }`;
 
 async function focusNode(step: Step, resetSelection: boolean): Promise<void> {
   const outcome = await sendFocusOp(step, 'focus', resetSelection);
+  if (outcome === 'held') step.focusLanded?.();
   if (outcome !== 'custom' && outcome !== 'customReset') return;
-  await withHandle(step, (objectId) => step.page.callOnMainWorldNode(step.frameId, objectId, FOCUS_CUSTOM_ELEMENT, [outcome === 'customReset'], (send) => step.budget.send(send), { userGesture: true }));
+  let landed = false;
+  await withHandle(step, async (objectId) => {
+    landed = await step.page.callOnMainWorldNode<boolean>(step.frameId, objectId, FOCUS_CUSTOM_ELEMENT, [outcome === 'customReset'], (send) => step.budget.send(send), { userGesture: true }) === true;
+  });
+  if (landed) step.focusLanded?.();
 }
 
 async function sendFocusOp<K extends 'focus' | 'fillValue'>(step: Step, name: K, ...args: Parameters<NodeOps[K]>): Promise<Awaited<ReturnType<NodeOps[K]>>> {
@@ -373,22 +398,23 @@ async function scrollIntoView(step: Step): Promise<void> {
   });
 }
 
-async function fill(label: Step, value: string): Promise<void> {
-  const step = await waitFillable(label);
+async function fill(label: Step, value: string, sensitive: boolean): Promise<void> {
+  const step = await waitFillable(label, label.located);
   const { budget, page } = step;
   const inSubframe = step.frameId !== page.mainFrame;
   const first = !budget.sent;
-  const outcome = await sendFocusOp(step, 'fillValue', value);
+  const outcome = await sendFocusOp(step, 'fillValue', value, sensitive);
   if (outcome.kind === 'set') {
     if (!outcome.result.ok) throw notActionable(outcome.result.reason);
     return;
   }
   if (outcome.kind === 'lostFocus') throw lostFocus();
-  if (outcome.kind === 'replaced') await selectFocusedText(budget, page);
+  if (outcome.kind === 'replaced' && !outcome.passwordOnly) await selectFocusedText(budget, page);
   if (inSubframe) {
     const ancestor = await page.checkFrameAncestors(step.frameId);
     if (!ancestor.ok) throw notActionable(`the element cannot take the action: ${ancestor.reason}`);
   }
+  if (outcome.kind === 'replaced' && outcome.passwordOnly) return setFocusedPassword(budget, page, value);
   if (outcome.kind === 'applySet') {
     const committed = await sendOp(budget, step, 'commitSetValue', outcome.value);
     if (committed === 'replaced') throw replacedOnFocus(budget, first);
@@ -410,7 +436,15 @@ async function selectFocusedText(budget: CallBudget, page: CdpPage): Promise<voi
   }
 }
 
-const CHECKED_BINDING = '__e2e_checked';
+async function setFocusedPassword(budget: CallBudget, page: CdpPage, value: string): Promise<void> {
+  const objectGroup = newObjectGroup();
+  const focused = await requireEditableFocus(page, objectGroup, true);
+  try {
+    if (!(await sendOp(budget, { page, frameId: focused.frameId, objectId: focused.objectId }, 'setPassword', value))) throw notActionable('the app replaced the password field as it took focus, and the field that then had focus was not a password field, so the secret was not typed');
+  } finally {
+    page.releaseGroup(focused.frameId, objectGroup);
+  }
+}
 
 const checkedBindings = new WeakMap<Session, Promise<void>>();
 
@@ -428,65 +462,64 @@ function ensureCheckedBinding(session: Session, isolated: boolean): Promise<void
 
 let watches = 0;
 
-async function watchChecked(control: Step): Promise<{ readonly reported: () => boolean | undefined; readonly stop: () => void }> {
-  const { page, frameId } = control;
-  const frame = page.frame(frameId);
-  if (frame === undefined) throw stale('the frame the element is in went away');
-  const { session } = frame;
-  control.budget.check();
+interface CheckedWatchHandle {
+  readonly id: string;
+  readonly reported: () => boolean | undefined;
+  readonly attach: (slotId: number | null) => void;
+  readonly stop: () => void;
+}
+
+function createCheckedWatch(step: Step, session: Session): CheckedWatchHandle {
+  const { page, frameId } = step;
   const id = String(++watches);
   let reported: boolean | undefined;
-  let cleanupId: string | undefined;
+  let watchId: number | null = null;
   let stopped = false;
   const unsubscribe = session.on('Runtime.bindingCalled', (event) => {
     if (event.name !== CHECKED_BINDING) return;
     if (event.payload === `${id}:1`) reported = true;
     else if (event.payload === `${id}:0`) reported = false;
   });
-  const { signal } = control.call;
-  const tearDown = (handle: string): void => {
-    if (page.isClosed()) return;
-    if (reported !== undefined) {
-      page.releaseObject(session, handle);
-      return;
-    }
-    void session.send('Runtime.callFunctionOn', {
-      objectId: handle,
-      functionDeclaration: 'function() { this(); }',
-      returnByValue: true,
-    }).catch(() => undefined).finally(() => page.releaseObject(session, handle));
+  const { signal } = step.call;
+  const tearDown = (slotId: number): void => {
+    if (!page.isClosed()) void page.unwatchChecked(frameId, slotId).catch(() => undefined);
   };
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
     signal.removeEventListener('abort', stop);
     unsubscribe();
-    if (cleanupId === undefined) return;
-    const handle = cleanupId;
-    cleanupId = undefined;
-    tearDown(handle);
+    if (watchId === null) return;
+    const slotId = watchId;
+    watchId = null;
+    tearDown(slotId);
   };
   signal.addEventListener('abort', stop, { once: true });
-  const objectGroup = newObjectGroup();
+  return {
+    id,
+    reported: () => reported,
+    attach: (slotId) => {
+      if (stopped && slotId !== null) tearDown(slotId);
+      else watchId = slotId;
+    },
+    stop,
+  };
+}
+
+async function watchChecked(control: Step): Promise<{ readonly reported: () => boolean | undefined; readonly stop: () => void }> {
+  const frame = control.page.frame(control.frameId);
+  if (frame === undefined) throw stale('the frame the element is in went away');
+  control.budget.check();
+  const handle = createCheckedWatch(control, frame.session);
   try {
-    await ensureCheckedBinding(session, page.isolatedEngine);
-    const objectId = await page.resolveRegistryId(frameId, control.registryId, objectGroup);
+    await ensureCheckedBinding(frame.session, control.page.isolatedEngine);
     control.budget.check();
-    const cleanup = await page.callFunction(
-      frameId,
-      reportChecked.toString(),
-      [{ objectId }, { value: CHECKED_BINDING }, { value: id }, { value: Math.max(1, control.budget.deadline.remaining()) }],
-      { returnByValue: false },
-    );
-    if (stopped && cleanup.objectId !== undefined) tearDown(cleanup.objectId);
-    else cleanupId = cleanup.objectId;
+    handle.attach(await control.page.watchChecked(control.frameId, control.registryId, handle.id, Math.max(1, control.budget.deadline.remaining())));
   } catch (cause) {
-    stop();
+    handle.stop();
     throw cause;
-  } finally {
-    page.releaseGroup(frameId, objectGroup);
   }
-  return { reported: () => reported, stop };
+  return handle;
 }
 
 async function checkedInTree(control: Step): Promise<boolean | null> {
@@ -507,16 +540,25 @@ async function readChecked(control: Step): Promise<boolean | null> {
   return (await checkedInTree(control)) ?? (own === 'unstated' ? false : null);
 }
 
-async function checkState(control: Step, want: boolean): Promise<Exclude<ReturnType<NodeOps['checkState']>, { readonly kind: 'unstated' }>> {
-  const state = await op(control, 'checkState', want);
+async function checkState(
+  control: Step,
+  want: boolean,
+  initial?: ReturnType<NodeOps['checkState']>,
+): Promise<Exclude<ReturnType<NodeOps['checkState']>, { readonly kind: 'unstated' }>> {
+  const state = initial ?? (await op(control, 'checkState', want));
   if (state.kind !== 'none' && state.kind !== 'unstated') return state;
   const checked = (await checkedInTree(control)) ?? (state.kind === 'unstated' ? false : null);
   if (checked === null) return { kind: 'none' };
   return checked === want ? { kind: 'already' } : { kind: 'toggle', native: false };
 }
 
-async function toggleOf(control: Step, want: boolean, verb: string): Promise<{ readonly native: boolean } | undefined> {
-  const state = await checkState(control, want);
+async function toggleOf(
+  control: Step,
+  want: boolean,
+  verb: string,
+  initial?: ReturnType<NodeOps['checkState']>,
+): Promise<{ readonly native: boolean } | undefined> {
+  const state = await checkState(control, want, initial);
   if (state.kind === 'none') throw notActionable(`Not a checkbox or radio button: the element has no checked state to ${verb}`);
   if (state.kind === 'radio') throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
   return state.kind === 'already' ? undefined : state;
@@ -525,8 +567,26 @@ async function toggleOf(control: Step, want: boolean, verb: string): Promise<{ r
 async function setChecked(step: Step, want: boolean): Promise<void> {
   const { page, budget } = step;
   const verb = want ? 'check' : 'uncheck';
-  let control = await followLabel(step);
-  let toggle = await toggleOf(control, want, verb);
+  const mainFrame = step.frameId === page.mainFrame;
+  const mainSession = mainFrame ? page.frame(step.frameId)?.session : undefined;
+  const bindingReady = mainSession === undefined ? undefined : ensureCheckedBinding(mainSession, page.isolatedEngine);
+  bindingReady?.catch(() => undefined);
+  let control: Step;
+  let toggle: { readonly native: boolean } | undefined;
+  if (mainFrame) {
+    const prepared = await page.prepareCheck(step.frameId, step.registryId, step.located?.watch ?? null, want);
+    if (prepared.kind === 'changed') {
+      if (step.located !== undefined) await step.located.confirm();
+      control = await followLabel(step);
+      toggle = await toggleOf(control, want, verb);
+    } else {
+      control = prepared.controlId === null ? step : { ...step, registryId: prepared.controlId };
+      toggle = await toggleOf(control, want, verb, prepared.state);
+    }
+  } else {
+    control = await followLabel(step);
+    toggle = await toggleOf(control, want, verb);
+  }
   if (toggle === undefined) return;
   if (control !== step) {
     await waitReady(step, 'checkControlEnabled');
@@ -539,14 +599,38 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
   }
   const unchanged = (detail = ''): EngineError => notActionable(`${verb} clicked the control but its checked state did not change${detail}`);
   const earlier = await matchesBefore(step);
-  const watch = toggle.native ? await watchChecked(control) : undefined;
+  const inlineProbe = mainFrame && control === step && !step.touchscreen;
+  let watch: { readonly reported: () => boolean | undefined; readonly stop: () => void } | undefined;
+  let probeCheck: ProbeCheck | undefined;
+  let onTarget: ((target: ActionableTarget) => Promise<void>) | undefined;
+  if (inlineProbe) {
+    if (toggle.native && mainSession !== undefined) {
+      await bindingReady;
+      step.budget.check();
+      const handle = createCheckedWatch(step, mainSession);
+      watch = handle;
+      probeCheck = { want, watch: { id: handle.id, ms: Math.max(1, step.budget.deadline.remaining()) } };
+      onTarget = async (target) => {
+        if (target.watchId !== undefined) {
+          handle.attach(target.watchId);
+          return;
+        }
+        handle.stop();
+        watch = await watchChecked(control);
+      };
+    } else {
+      probeCheck = { want, watch: null };
+    }
+  } else if (toggle.native) {
+    watch = await watchChecked(control);
+  }
   const tabClosed = (): boolean => page.isClosed() && !page.connection.isClosed();
   const closedFailure = (): EngineError => watch?.reported() === undefined
     ? notActionable(`${verb} clicked the control, but its tab closed before its checked state could be read`)
     : unchanged(' before its tab closed');
   try {
     try {
-      await primaryTap(step, async () => (await checkState(control, want)).kind === 'already');
+      await primaryTap(step, async () => (await checkState(control, want)).kind === 'already', probeCheck, onTarget);
     } catch (cause) {
       if (!tabClosed() || !budget.sent) throw cause;
       if (watch?.reported() === want) return;
@@ -641,7 +725,12 @@ function isDetached(cause: unknown): boolean {
 }
 
 async function press(step: Step, key: string): Promise<void> {
-  await waitReady(step, 'checkConnected');
+  const { located } = step;
+  const ready = located !== undefined && (await step.page.preparePress(step.frameId, step.registryId, located.watch));
+  if (!ready) {
+    await located?.confirm();
+    await waitReady(step, 'checkConnected');
+  }
   await focusNode(step, true);
   await step.budget.send(() => step.page.afterAction(
     () => step.page.keyboard.press(key, gesture(step.budget)),
@@ -945,22 +1034,7 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
       unscrolled = localCenter === undefined || offset === undefined ? undefined : { x: localCenter.x + offset.x - source.point.x, y: localCenter.y + offset.y - source.point.y };
       htmlDrag = await op(step, 'startsHtmlDrag', source.local.x, source.local.y).catch(() => true);
       if (scrolled && htmlDrag) {
-        const viewport = await page.viewportSize();
-        const stepToward = (origin: number, delta: number, limit: number): number => {
-          const away = origin >= 10 ? -1 : 1;
-          const dir = delta === 0 ? away : Math.sign(delta);
-          const candidate = origin + dir * 10;
-          return candidate >= 0 && candidate < limit ? candidate : origin - dir * 10;
-        };
-        let start: ViewportPoint;
-        if (unscrolled !== undefined) {
-          const { x: dx, y: dy } = unscrolled;
-          start = Math.abs(dx) >= Math.abs(dy)
-            ? whole({ x: stepToward(source.point.x, dx, viewport.width), y: source.point.y })
-            : whole({ x: source.point.x, y: stepToward(source.point.y, dy, viewport.height) });
-        } else {
-          start = whole({ x: stepToward(source.point.x, 1, viewport.width), y: source.point.y });
-        }
+        const start = dragStartPoint(source.point, unscrolled, await page.viewportSize());
         await budget.send(() => page.mouse.move(start.x, start.y, gesture(budget)));
       }
       return target();
@@ -997,7 +1071,9 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   const found = await actionableTarget(step, { swipe: action.direction });
   const box: Box | null = found.ownBox;
   if (box === null) throw notActionable('the element has no box on screen to swipe');
-  await wheel(step.page, step.budget, action.direction === 'up' || action.direction === 'down' ? box.height : box.width, action, found.point);
+  const { snaps } = await step.page.evaluateEngineWorld<ReturnType<typeof scrollExtent>>(step.frameId, scrollExtent, [{ direction: action.direction, at: found.local, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY }]);
+  step.budget.check();
+  await wheel(step.page, step.budget, { extent: action.direction === 'up' || action.direction === 'down' ? box.height : box.width, snaps }, action, found.point);
 }
 
 async function scrollTo(step: Step, action: ActionOf<'scrollTo'>, page: boolean): Promise<void> {
@@ -1069,8 +1145,8 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
         if (!page.mouse.isAt(at.point.x, at.point.y)) missed = await moveOnto(step, at);
         missed ??= await missedUnderPointer(step, at, false, true);
       }
-      const settledBefore = page.mouse.pressInputsSettled;
-      const guarded = missed ?? await guardPress(step, inMainFrame ? at.point : undefined);
+      const settledBefore = at.guard?.settledBefore ?? page.mouse.pressInputsSettled;
+      const guarded = missed ?? await guardPress(step, at);
       if (typeof guarded === 'string') {
         missed = guarded;
       } else {
@@ -1094,16 +1170,36 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
         budget.withdraw();
       }
       if (step.deadline.expired()) throw notActionable(`the element cannot take the action: ${missed}`);
-      at = await actionableTarget(step, true, { followFrame: true, missed });
-      if (skip !== undefined && (await skip())) return;
+      at = await actionableTarget(step, true, { followFrame: true, missed, guard: modifiers === undefined });
+      if (skip !== undefined) {
+        let skipped = false;
+        try {
+          skipped = await skip();
+        } catch (cause) {
+          releaseTargetHandles(step, at);
+          throw cause;
+        }
+        if (skipped) {
+          releaseTargetHandles(step, at);
+          return;
+        }
+      }
     }
   };
   if (modifiers === undefined) return run();
   await page.keyboard.withModifiers(modifiers, gesture(budget), run, true);
 }
 
-async function guardPress(step: Step, at: ViewportPoint | undefined): Promise<string | (() => Promise<PressVerdict>)> {
+async function guardPress(step: Step, target: ActionableTarget): Promise<string | (() => Promise<PressVerdict>)> {
   const { page, frameId, registryId } = step;
+  const installed = target.guard;
+  if (installed !== undefined) {
+    return () => {
+      const read = page.finishPressGuard(frameId, installed.id).catch((): PressVerdict => ({ ok: true, blocked: 0 }));
+      return page.hasOpenDialog() ? Promise.resolve({ ok: true, blocked: 0 }) : read;
+    };
+  }
+  const at = frameId === page.mainFrame ? target.point : undefined;
   const group = newObjectGroup();
   const release = (): void => page.releaseGroup(frameId, group);
   const install = async (): Promise<string | { readonly objectId: string }> => {
@@ -1322,20 +1418,6 @@ async function pointerDrag(
   });
 }
 
-function insideToward(from: ViewportPoint, to: ViewportPoint, box: Box | null): ViewportPoint | undefined {
-  const length = Math.hypot(to.x - from.x, to.y - from.y);
-  if (box === null || length === 0) return undefined;
-  const unitX = (to.x - from.x) / length;
-  const unitY = (to.y - from.y) / length;
-  const room = (unit: number, at: number, low: number, high: number): number => {
-    if (unit > 0) return (high - 1 - at) / unit;
-    if (unit < 0) return (low + 1 - at) / unit;
-    return length;
-  };
-  const reach = Math.min(length / 2, room(unitX, from.x, box.x, box.x + box.width), room(unitY, from.y, box.y, box.y + box.height));
-  return reach < 1 ? undefined : whole({ x: from.x + unitX * reach, y: from.y + unitY * reach });
-}
-
 async function swipeViewport(page: CdpPage, budget: CallBudget, action: ActionOf<'swipe'>): Promise<void> {
   const viewport = await page.viewportSize();
   await swipeAt(page, budget, whole({ x: viewport.width / 2, y: viewport.height / 2 }), action);
@@ -1345,14 +1427,16 @@ async function swipeAt(page: CdpPage, budget: CallBudget, point: ViewportPoint, 
   if (!(action.continuation === true && page.mouse.isAt(point.x, point.y) && page.mouse.pressed().length === 0)) {
     await budget.send(() => page.mouse.move(point.x, point.y));
   }
-  const { extent } = await page.evaluateEngineWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, scrollExtent, [{ direction: action.direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY }]);
+  const scroller = await page.evaluateEngineWorld<ReturnType<typeof scrollExtent>>(page.mainFrame, scrollExtent, [{ direction: action.direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY }]);
   budget.check();
-  await wheel(page, budget, extent, action, point);
+  await wheel(page, budget, scroller, action, point);
 }
 
-async function wheel(page: CdpPage, budget: CallBudget, extent: number, action: { readonly direction: ScrollDirection; readonly distance: number }, point: ViewportPoint): Promise<void> {
+const SNAP_TIE_MARGIN = 0.05;
+
+async function wheel(page: CdpPage, budget: CallBudget, { extent, snaps = false }: { readonly extent: number; readonly snaps?: boolean | undefined }, action: { readonly direction: ScrollDirection; readonly distance: number }, point: ViewportPoint): Promise<void> {
   const { direction } = action;
-  const distance = Math.max(1, Math.round(extent * action.distance));
+  const distance = Math.max(1, Math.round(extent * action.distance)) + (snaps ? Math.max(1, Math.round(extent * SNAP_TIE_MARGIN)) : 0);
   const [deltaX, deltaY] = scrollDelta(direction, distance);
   await budget.send(() => page.mouse.wheelAt(point.x, point.y, deltaX, deltaY));
   await page.evaluateEngineWorld<void>(page.mainFrame, nextFrame).catch(() => undefined);

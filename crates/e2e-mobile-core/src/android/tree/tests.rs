@@ -1,6 +1,6 @@
 use super::*;
 
-const PHONE: Display = Display { width: 1080, height: 2400, density_dpi: 420, rotation: 0 };
+const PHONE: Display = Display { width: 1080, height: 2400, density_dpi: 420, rotation: 0, gesture_strip: 0 };
 const WHOLE: Bounds = Bounds { left: 0, top: 0, right: 1080, bottom: 2400 };
 const SHOWN: u32 = bits::VISIBLE | bits::ENABLED;
 
@@ -45,7 +45,7 @@ fn a_rotation_and_its_orientation_undo_each_other_on_phones_and_tablets() {
     for (width, height) in [(1080, 2400), (2560, 1600)] {
         for rotation in 0..4 {
             let (width, height) = if rotation % 2 == 0 { (width, height) } else { (height, width) };
-            let geometry = Geometry::new(Display { width, height, density_dpi: 420, rotation }, AndroidCoordinates::Dp);
+            let geometry = Geometry::new(Display { width, height, density_dpi: 420, rotation, gesture_strip: 0 }, AndroidCoordinates::Dp);
             let upright = matches!(geometry.orientation(), Orientation::Portrait | Orientation::PortraitUpsideDown);
             assert_eq!(upright, height > width, "{width}x{height} at {rotation}");
             assert_eq!(geometry.rotation_for(geometry.orientation()), rotation as usize, "{width}x{height} at {rotation}");
@@ -80,6 +80,41 @@ fn a_tap_goes_beside_what_lies_over_the_middle_of_a_view() {
     let beside = |tree: &Tree| shown_beside(tree, &Geometry::new(tree.display, AndroidCoordinates::Dp)).1;
     assert_eq!(beside(&drawer), [None, Some((994, 1200)), None]);
     assert_eq!(beside(&sheet), [None, None, None], "a view that nothing lies over takes the tap at its center, and one under a sheet takes none");
+}
+
+#[test]
+fn a_tap_stays_above_the_strip_where_a_touch_starts_a_gesture_of_android() {
+    let row = |view: u32, bits: u32, top: i32| Node { view, ..node(1, bits, [0, top, 1080, 2400]) };
+    let rows =
+        vec![node(0, 0, [0, 0, 1080, 2400]), row(1, bits::CLICKABLE, 2200), row(2, 0, 2290), row(3, 0, 2300), row(4, bits::EDITABLE | bits::FOCUSED, 2330)];
+    let mut screen = tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, rows)]);
+    let geometry = |tree: &Tree| Geometry::new(tree.display, AndroidCoordinates::Dp);
+    let taps = |tree: &Tree| {
+        let (nodes, beside) = shown_beside(tree, &geometry(tree));
+        nodes.iter().zip(beside).map(|(node, beside)| (node.hittable, beside)).collect::<Vec<_>>()
+    };
+    assert_eq!(taps(&screen), [(true, None); 5], "with navigation buttons and in apksim nothing changes");
+    assert_eq!(read(&screen, false).gesture_top, None);
+
+    screen.display.gesture_strip = 84;
+    let above = (true, Some((540, 2303)));
+    assert_eq!(taps(&screen), [(true, None), (true, None), above, (false, None), (false, None)], "one with too little above the strip takes none");
+    assert_eq!([2315, 2316].map(|y| is_covered_at(&screen, 1, (540, y))), [false, true]);
+    assert_eq!(clear_of_app(&screen, 4), Some((540, 2365)), "a field with the focus takes its text without a touch");
+    let shown = read(&screen, false);
+    assert_eq!((shown.gesture_top, shown.viewport.height), (Some(2316.0 / 2.625), 2400.0 / 2.625));
+    let kept_by_the_strip = |tree: &Tree| read(tree, false).nodes[..5].iter().map(|node| node.under_gestures).collect::<Vec<_>>();
+    assert_eq!(kept_by_the_strip(&screen), [false, false, false, true, true]);
+
+    let scrim = Node { drawing_order: 9, ..node(1, bits::CLICKABLE, [0, 0, 1080, 2400]) };
+    let dialog = window(APPLICATION, 2, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400])]);
+    let mut under_view = screen.clone();
+    under_view.windows[0].nodes.push(scrim);
+    let mut under_window = screen;
+    under_window.windows.push(dialog);
+    for covered in [under_view, under_window] {
+        assert_eq!(kept_by_the_strip(&covered), [false; 5], "a cover keeps the tap away as well");
+    }
 }
 
 #[test]

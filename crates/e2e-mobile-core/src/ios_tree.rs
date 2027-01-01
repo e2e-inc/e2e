@@ -36,6 +36,10 @@ element_types! {
 }
 
 impl ElementType {
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|kind| kind.name() == name).copied()
+    }
+
     /// `Other` for a value that XCTest has no name for.
     pub fn from_raw(raw: u32) -> Self {
         usize::try_from(raw).ok().and_then(|raw| Self::ALL.get(raw)).copied().unwrap_or(Self::Other)
@@ -149,6 +153,75 @@ pub fn subtree_ends<T: Nested>(nodes: &[T]) -> Vec<usize> {
         open.push(at);
     }
     ends
+}
+
+/// An element that has a place on the screen.
+pub trait Drawn: Nested {
+    fn role(&self) -> &str;
+    fn frame(&self) -> Rect;
+    fn has_value(&self) -> bool;
+}
+
+impl Drawn for RawNode {
+    fn role(&self) -> &str {
+        &self.role
+    }
+
+    fn frame(&self) -> Rect {
+        self.rect
+    }
+
+    fn has_value(&self) -> bool {
+        self.value.is_some()
+    }
+}
+
+/// The tallest that a compact date picker is. One that shows its calendar or its wheels in place is taller.
+const COMPACT_HEIGHT: f64 = 44.0;
+/// A compact date picker that is wider than this has room beside its date, which was measured at 80 to 134 points.
+const PILL_WIDTH: f64 = 160.0;
+/// How far a tap on the date is from the end of the picker that it is drawn at: the middle of the shortest one.
+const INTO_PILL: f64 = 40.0;
+
+/// Where a tap opens each compact date picker that is wider than the date it shows, for the picker and for the button in it.
+/// UIKit draws the date at the end of the picker and takes no touch beside it, and both elements say that they fill the
+/// picker and are tapped in its middle. While the calendar is open the button reads as a plain view.
+pub fn date_pills<T: Drawn>(nodes: &[T]) -> Vec<(usize, Point)> {
+    let pickers = (0..nodes.len()).filter(|at| nodes[*at].role() == ElementType::DatePicker.name());
+    pickers.filter_map(|at| Some((at, date_pill(nodes, at)?))).flat_map(|(at, pill)| [(at, pill), (at + 1, pill)]).collect()
+}
+
+fn date_pill<T: Drawn>(nodes: &[T], picker: usize) -> Option<Point> {
+    let (frame, depth) = (nodes[picker].frame(), nodes[picker].depth());
+    let mut held = nodes[picker + 1..].iter().take_while(|part| part.depth() > depth).filter(|part| part.depth() == depth + 1);
+    let (button, None) = (held.next()?, held.next()) else { return None };
+    let is_button = matches!(button.role(), "Button" | "Other") && button.has_value();
+    let other = button.frame();
+    let fills = [(frame.x, other.x), (frame.y, other.y), (frame.width, other.width), (frame.height, other.height)].iter().all(|(a, b)| (a - b).abs() < 1.0);
+    let is_wide = !frame.is_empty() && frame.height <= COMPACT_HEIGHT && frame.width > PILL_WIDTH;
+    let x = if is_right_to_left(nodes, picker) { frame.x + INTO_PILL } else { frame.x + frame.width - INTO_PILL };
+    (is_button && fills && is_wide).then_some(Point { x, y: frame.center().y })
+}
+
+/// Whether the row of a control is laid out from right to left, which no element says: the text beside the control is then
+/// on its right alone. The row is the view that holds the control itself. A text further out may be of another column.
+fn is_right_to_left<T: Drawn>(nodes: &[T], control: usize) -> bool {
+    let (frame, depth) = (nodes[control].frame(), nodes[control].depth());
+    let row = nodes[..control].iter().rposition(|node| node.depth() < depth).map_or(0, |holder| holder + 1);
+    let end = control + 1 + nodes[control + 1..].iter().take_while(|part| part.depth() > depth).count();
+    let held = nodes[row..]
+        .iter()
+        .enumerate()
+        .take_while(|(_, part)| part.depth() >= depth)
+        .filter(|(offset, _)| !(control..end).contains(&(row + offset)))
+        .map(|(_, part)| part);
+    let texts = held.filter(|part| part.role() == ElementType::StaticText.name()).map(Drawn::frame);
+    let (mut left, mut right) = (false, false);
+    for text in texts.filter(|text| !text.is_empty() && (frame.y..frame.y + frame.height).contains(&text.center().y)) {
+        left |= text.x + text.width <= frame.x + 1.0;
+        right |= text.x >= frame.x + frame.width - 1.0;
+    }
+    right && !left
 }
 
 /// Leaves the identifier of a view to the part of it that has the same one and the same frame, and its label too when that
@@ -355,6 +428,65 @@ mod tests {
         assert_eq!(aim([Other, Unread, Unread, Unread, Unread], &|point| right(point, Unread)), beside, "the element was found at some points");
         assert_eq!(aim([Other; 5], &|point| if point.x > 80.0 { Around } else { Unread }), None, "what it is in may not be all there is to find");
         assert_eq!(aim([Other; 5], &|point| if point.x > 80.0 { Around } else { Other }), beside, "every point has an answer");
+    }
+
+    /// Frames of a `UIDatePicker` in a row of UIKit, which its stack view stretches to fill what its label leaves.
+    #[test]
+    fn a_compact_date_picker_that_is_wider_than_its_date_is_tapped_on_the_date() {
+        let part = |depth: u32, role: &str, value: &str, [x, y, width, height]: [f64; 4]| RawNode {
+            value: Some(value.to_owned()).filter(|value| !value.is_empty()),
+            rect: Rect { x, y, width, height },
+            ..RawNode::new(0, depth, role)
+        };
+        let row = |label: [f64; 4], button: &str, frame: [f64; 4]| {
+            vec![
+                part(0, "Other", "", [0.0, 0.0, 393.0, 852.0]),
+                part(1, "StaticText", "", label),
+                part(1, "DatePicker", "", frame),
+                part(2, button, "Jan 1, 2026", frame),
+            ]
+        };
+        let (left, right) = ([20.0, 508.0, 31.0, 20.0], [342.0, 508.0, 31.0, 20.0]);
+        let wide = [63.0, 501.0, 310.0, 34.0];
+        let pill = |x: f64| vec![(2, Point { x, y: 518.0 }), (3, Point { x, y: 518.0 })];
+        assert_eq!(date_pills(&row(left, "Button", wide)), pill(333.0));
+        assert_eq!(date_pills(&row(left, "Other", wide)), pill(333.0), "its calendar is open");
+        assert_eq!(date_pills(&row(right, "Button", [20.0, 501.0, 310.0, 34.0])), pill(60.0), "from right to left");
+        assert_eq!(date_pills(&row([342.0, 560.0, 31.0, 20.0], "Button", wide)), pill(333.0), "a text of another row says nothing");
+
+        // Two columns of an iPad. The label of the picker is above it, and a label of the other column is as high as it is.
+        let columns = vec![
+            part(0, "Other", "", [0.0, 0.0, 1024.0, 768.0]),
+            part(1, "Other", "", [20.0, 470.0, 400.0, 70.0]),
+            part(2, "StaticText", "", [20.0, 470.0, 31.0, 20.0]),
+            part(2, "DatePicker", "", [20.0, 501.0, 400.0, 34.0]),
+            part(3, "Button", "Jan 1, 2026", [20.0, 501.0, 400.0, 34.0]),
+            part(1, "Other", "", [520.0, 470.0, 400.0, 70.0]),
+            part(2, "StaticText", "", [520.0, 508.0, 80.0, 20.0]),
+        ];
+        let date = Point { x: 380.0, y: 518.0 };
+        assert_eq!(date_pills(&columns), [(3, date), (4, date)], "a text beside its column says nothing");
+
+        // An RTL row whose label sits inside a sibling wrapper beside the picker.
+        let wrapped_rtl = vec![
+            part(0, "Other", "", [0.0, 490.0, 393.0, 60.0]),
+            part(1, "DatePicker", "", [20.0, 501.0, 180.0, 34.0]),
+            part(2, "Button", "Jan 1, 2026", [20.0, 501.0, 180.0, 34.0]),
+            part(1, "Other", "", [220.0, 501.0, 150.0, 34.0]),
+            part(2, "StaticText", "", [220.0, 508.0, 80.0, 20.0]),
+        ];
+        let rtl_date = Point { x: 60.0, y: 518.0 };
+        assert_eq!(date_pills(&wrapped_rtl), [(1, rtl_date), (2, rtl_date)], "a wrapped sibling label in the row still marks RTL");
+
+        let is_left = |nodes: Vec<RawNode>, why: &str| assert_eq!(date_pills(&nodes), [], "{why}");
+        is_left(row(left, "Button", [239.0, 501.0, 134.0, 34.0]), "no wider than its date");
+        is_left(row(left, "Other", [20.0, 501.0, 353.0, 330.0]), "a calendar in place");
+        is_left(row(left, "Other", [20.0, 501.0, 320.0, 216.0]), "wheels");
+        let both = [row(left, "Button", wide), vec![part(2, "Button", "9:00 AM", wide)]].concat();
+        is_left(both, "a date and a time");
+        let mut narrow = row(left, "Button", wide);
+        narrow[3].rect = Rect { x: 239.0, width: 134.0, ..narrow[3].rect };
+        is_left(narrow, "the button says where the date is");
     }
 
     #[test]

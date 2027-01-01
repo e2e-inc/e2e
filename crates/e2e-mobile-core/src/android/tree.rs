@@ -78,6 +78,11 @@ impl Geometry {
         Point { x: pixels.x / self.scale(), y: pixels.y / self.scale() }
     }
 
+    /// Where the strip starts, in the session's unit, in which a touch is the start of a gesture of Android's own.
+    pub fn gesture_top(&self) -> Option<f64> {
+        self.display.gestures().map(|strip| f64::from(strip.top) / self.scale())
+    }
+
     /// The order `Surface.ROTATION_*` turns a phone through. A tablet starts at landscape.
     const TURNS: [Orientation; 4] = [Orientation::Portrait, Orientation::LandscapeLeft, Orientation::PortraitUpsideDown, Orientation::LandscapeRight];
 
@@ -254,8 +259,9 @@ fn nodes(tree: &Tree, geometry: &Geometry, taps: &[Option<(i32, i32)>]) -> Vec<R
             nodes.push(raw(node, window, app, nodes.len() as u32, geometry));
         }
     }
-    for (node, tap) in nodes.iter_mut().zip(taps) {
+    for ((node, tap), under_gestures) in nodes.iter_mut().zip(taps).zip(under_gestures(tree, taps)) {
         node.hittable = tap.is_some();
+        node.under_gestures = under_gestures;
     }
     nodes
 }
@@ -479,6 +485,7 @@ pub fn snapshot(tree: &Tree, geometry: &Geometry, params: &SnapshotParams, app_n
         app_name: app.and_then(|app| app_names.get(app)?.clone()),
         app_bundle_id: app.map(str::to_owned),
         keyboard: keyboard(tree, geometry),
+        gesture_top: geometry.gesture_top(),
         truncated: !is_whole,
         warnings,
         capture_ms,
@@ -504,13 +511,29 @@ fn keyboard(tree: &Tree, geometry: &Geometry) -> KeyboardInfo {
 
 /// Where a tap reaches each node, at its center or on a part of it that nothing lies over, in the pixels of the screen and
 /// in the order of `nodes`. Nowhere for one that takes none. A window takes a touch only where it says it does, and a toast
-/// does nowhere: a tap on its text goes through to the app under it.
+/// does nowhere: a tap on its text goes through to the app under it. No tap goes to where Android's own gestures start: it
+/// starts Recents under the finger, and a busy device may never come back from that.
 fn taps(tree: &Tree) -> Vec<Option<(i32, i32)>> {
     let screen = Bounds { left: 0, top: 0, right: tree.display.width, bottom: tree.display.height };
     let mut answers = Vec::new();
     for window in back_to_front(tree) {
-        let front = Front::of(tree, window, |_| true);
+        let front = Front::of_touches(tree, window);
         answers.extend((0..window.nodes.len()).map(|at| front.tap(at, &screen).filter(|&point| contains(&window.touchable, point))));
+    }
+    answers
+}
+
+/// Whether the strip where Android's gestures start is all that keeps a tap from each node, in the order of `nodes`.
+fn under_gestures(tree: &Tree, taps: &[Option<(i32, i32)>]) -> Vec<bool> {
+    let screen = Bounds { left: 0, top: 0, right: tree.display.width, bottom: tree.display.height };
+    let Some(strip) = tree.display.gestures() else { return vec![false; taps.len()] };
+    let mut taps = taps.iter();
+    let mut answers = Vec::with_capacity(taps.len());
+    for window in back_to_front(tree) {
+        let front = Front::of(tree, window, |_| true);
+        answers.extend(window.nodes.iter().enumerate().zip(taps.by_ref()).map(|((at, node), tap)| {
+            tap.is_none() && node.bounds.bottom > strip.top && front.tap(at, &screen).is_some_and(|point| contains(&window.touchable, point))
+        }));
     }
     answers
 }
@@ -538,7 +561,7 @@ pub fn is_covered_at(tree: &Tree, index: u32, point: (i32, i32)) -> bool {
     let mut at = index as usize;
     for window in back_to_front(tree) {
         if at < window.nodes.len() {
-            return Front::of(tree, window, |_| true).covers_at(at, point);
+            return Front::of_touches(tree, window).covers_at(at, point);
         }
         at -= window.nodes.len();
     }
@@ -582,12 +605,13 @@ fn clear_part(mut bounds: Bounds, taken: &[&Bounds]) -> Option<Bounds> {
     Some(bounds)
 }
 
-/// What takes the touches meant for the views of a window: other windows, and views of its own.
+/// What takes the touches meant for the views of a window: other windows, views of its own, and the gestures of Android.
 struct Front<'a> {
     nodes: &'a [Node],
     parents: Vec<Option<usize>>,
     touched: Vec<usize>,
     above: Vec<&'a Window>,
+    gestures: Option<Bounds>,
 }
 
 impl<'a> Front<'a> {
@@ -598,7 +622,13 @@ impl<'a> Front<'a> {
             parents: parents(nodes),
             touched: (0..nodes.len()).filter(|at| blocks_touches(&nodes[*at]) && nodes[*at].has(bits::VISIBLE)).collect(),
             above: tree.windows.iter().filter(|other| other.layer > window.layer && counts(other)).collect(),
+            gestures: None,
         }
+    }
+
+    /// Everything that a touch may go to in place of the view it is meant for.
+    fn of_touches(tree: &'a Tree, window: &'a Window) -> Self {
+        Self { gestures: tree.display.gestures(), ..Self::of(tree, window, |_| true) }
     }
 
     /// Where a tap reaches the node at `at`: its center, or the middle of a part of it that no view lies over, as the
@@ -610,16 +640,17 @@ impl<'a> Front<'a> {
         self.clear(at, screen).filter(|_| is_shown)
     }
 
-    /// The center of the node at `at`, or the middle of a part of it on the screen, where no window and no view lies over it.
+    /// The center of the node at `at`, or the middle of a part of it on the screen, that nothing takes the touches of.
     fn clear(&self, at: usize, screen: &Bounds) -> Option<(i32, i32)> {
-        let Self { nodes, parents, touched, above } = self;
+        let Self { nodes, parents, touched, above, gestures } = self;
         let node = &nodes[at];
         let middle = center(&node.bounds);
         let under_window = |point: (i32, i32)| above.iter().any(|other| contains(&other.touchable, point));
         if under_window(middle) {
             return None;
         }
-        let over: Vec<&Bounds> = touched.iter().filter(|other| is_drawn_over(**other, at, nodes, parents)).map(|other| &nodes[*other].bounds).collect();
+        let views = touched.iter().filter(|other| is_drawn_over(**other, at, nodes, parents)).map(|other| &nodes[*other].bounds);
+        let over: Vec<&Bounds> = views.chain(gestures).collect();
         if !over.iter().any(|bounds| contains(bounds, middle)) {
             return Some(middle);
         }
@@ -666,10 +697,11 @@ fn is_drawn_over(a: usize, b: usize, nodes: &[Node], parents: &[Option<usize>]) 
 }
 
 impl Front<'_> {
-    /// Whether another window, or a view drawn over the node at `at`, takes a touch at `point`.
+    /// Whether another window, a view drawn over the node at `at`, or a gesture of Android takes a touch at `point`.
     fn covers_at(&self, at: usize, point: (i32, i32)) -> bool {
-        let Self { nodes, parents, touched, above } = self;
+        let Self { nodes, parents, touched, above, gestures } = self;
         above.iter().any(|other| contains(&other.touchable, point))
+            || gestures.is_some_and(|strip| contains(&strip, point))
             || touched.iter().any(|other| contains(&nodes[*other].bounds, point) && is_drawn_over(*other, at, nodes, parents))
     }
 }

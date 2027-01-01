@@ -153,6 +153,11 @@ hiddenBelow: boolean,
  */
 hittable: boolean,
 /**
+ * A tap would reach the node if the strip in which a touch starts a gesture of Android did not keep it away. Not so of
+ * one that something else covers as well.
+ */
+underGestures?: boolean,
+/**
  * Keeps a touch from what is behind it. Absent when the platform did not say; the role decides then.
  */
 touchable?: boolean,
@@ -190,6 +195,11 @@ hiddenSecure?: Array<Rect>, viewport: ViewportSize,
  * Screenshot pixels per unit of `rect`.
  */
 scale: number, unit: CoordinateUnit, orientation: Orientation, appName?: string, appBundleId?: string, keyboard: KeyboardInfo,
+/**
+ * Where the strip along the bottom starts in which a touch is the start of Android's Home or Recents gesture, and not
+ * the app's. Left out where the device has none.
+ */
+gestureTop?: number,
 /**
  * Nodes were left out, so one that is missing here may still be on screen.
  */

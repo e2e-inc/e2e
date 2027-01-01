@@ -639,9 +639,11 @@ describe('soft failure then skip', () => {
         'tests/invalid.e2e.ts': `import { test } from 'e2e';\n\ntest('no body', 'not a function' as never);\n`,
         'tests/duplicate.e2e.ts': `import { test } from 'e2e';\n\ntest('twice', async () => {});\ntest('twice', async () => {});\n`,
         'tests/unknown-target.e2e.ts': `import { test } from 'e2e';\n\ntest('pays', { targets: ['ios'] }, async () => {});\n`,
+        'tests/vault.e2e.ts': `throw new Error('vault refused import-key\\u001b[31m-7Qz41');\n`,
       };
       const notices: string[] = [];
       const narrowed = await runProject(files, {
+        config: { secrets: { key: 'import-key-7Qz41' } },
         runOptions: { files: ['tests/good.e2e.ts'], onEvent: (event) => { if (event.type === 'notice' && event.source.kind === 'collect') notices.push(`${event.level}: ${event.message}`); } },
       });
       expect(narrowed.outcome.exitCode).toBe(0);
@@ -651,6 +653,7 @@ describe('soft failure then skip', () => {
         expect.stringMatching(/^warning: skipped tests\/duplicate\.e2e\.ts, which no positional selected and which failed to collect: duplicate title path twice/),
         expect.stringMatching(/^warning: skipped tests\/invalid\.e2e\.ts, which no positional selected and which failed to collect: test body function is required$/),
         expect.stringMatching(/^warning: skipped tests\/unknown-target\.e2e\.ts, which no positional selected and which failed to collect: test "pays" in tests\/unknown-target\.e2e\.ts names target "ios", which targets does not define/),
+        expect.stringMatching(/^warning: skipped tests\/vault\.e2e\.ts, which no positional selected and which failed to collect: vault refused <secret:key>/),
       ]);
       narrowed.project.cleanup();
 
@@ -1257,6 +1260,27 @@ test('selected', async () => {});
       project.cleanup();
     }
   }, 120_000);
+
+  it('exits with the failure\'s own code when a worker fixture still waits on its teardown at --max-failures', async () => {
+    const { outcome, project } = await runProject({
+      'tests/limit.e2e.ts': `import { expect, test as base } from 'e2e';
+const test = base.extend({
+  tenant: [async ({}, use) => {
+    await use('tenant');
+    let polls = 0;
+    await expect.poll(() => ++polls, { intervals: [200] }).toBe(4);
+  }, { scope: 'worker' }],
+});
+test('fails', ({ tenant }) => { throw new Error('broken'); });
+`,
+    }, { runOptions: { maxFailures: 1 } });
+    try {
+      expect(outcome.report.run.errors).toEqual([]);
+      expect(outcome.exitCode).toBe(1);
+    } finally {
+      project.cleanup();
+    }
+  });
 
   it(
     'stops at --max-failures inside a serial group and reports each member once',
@@ -2135,6 +2159,89 @@ export default {
     expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(2);
     expect(standbyPid).toBeGreaterThan(0);
     expect(standbyAlive).toBe(false);
+  }, 60_000);
+
+  it.each([
+    {
+      need: 'the peak of setup and file units, before services start',
+      files: 1,
+      behavior: { storage: true },
+      setup: "test.setup('sign in', { sessions: ['admin'] }, async ({ session }) => { await session.save('admin'); });",
+      options: "{ session: 'admin' }, ",
+      killedAtStart: 3,
+    },
+    { need: 'the worker cap of the target, before the first test', files: 2, behavior: { preparedWorkers: 1 }, setup: '', options: '', killedAtStart: 2 },
+  ])('ends the standby workers beyond $need', async ({ files, behavior, setup, options, killedAtStart }) => {
+    vi.stubEnv('CI', '');
+    vi.stubEnv('NODE_OPTIONS', undefined);
+    vi.stubEnv('NODE_DEBUG', undefined);
+    vi.stubEnv('NODE_DEBUG_NATIVE', undefined);
+    const pool = `import { subscribe } from 'node:diagnostics_channel';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+
+const file = new URL('./processes.log', import.meta.url);
+const children = [];
+const isWorker = (child) => child.spawnargs?.some((arg) => arg.endsWith('entry.js')) === true;
+const exits = () => readFileSync(file, 'utf8').split('\\n').filter((line) => line.startsWith('exit ')).length;
+export const log = (line) => { if (existsSync(new URL('.', file))) appendFileSync(file, line + '\\n'); };
+export const killed = () => children.filter((child) => isWorker(child) && (child.killed || child.exitCode !== null || child.signalCode !== null)).length;
+export const trimmed = async () => {
+  const end = Date.now() + 10_000;
+  while (exits() < 3 && Date.now() < end) await new Promise((resolve) => setImmediate(resolve));
+};
+subscribe('child_process', ({ process: child }) => {
+  children.push(child);
+  child.once('spawn', () => { if (isWorker(child)) log('standby ' + child.pid); });
+  child.once('exit', () => { if (isWorker(child)) log('exit ' + child.pid); });
+});
+`;
+    const waits = `import { test } from 'e2e';
+import { log, trimmed } from '../processes.mjs';
+
+${setup}
+test('names its process', ${options}async () => {
+  await trimmed();
+  log('worker ' + process.pid);
+});
+`;
+    const { outcome, project } = await runProjectWithConfigFile(
+      { 'processes.mjs': pool, ...Object.fromEntries(Array.from({ length: files }, (_, index) => [`tests/probe-${index}.e2e.ts`, waits])) },
+      {
+        configSource: `import { defineService, type E2EConfig } from 'e2e';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
+import { killed, log } from './processes.mjs';
+
+const api = defineService({
+  async *start() {
+    log('killed ' + killed());
+    yield {};
+  },
+});
+
+export default {
+  services: { api },
+  targets: [{ name: 'fake', engine: createFakeEngine(${JSON.stringify(behavior)}).engine, needs: { api } }],
+  workers: 4,
+} satisfies E2EConfig;
+`,
+        runOptions: { env: process.env },
+      },
+    );
+    try {
+      const lines = readFileSync(path.join(project.dir, 'processes.log'), 'utf8').trim().split('\n');
+      const values = (kind: string, from: readonly string[] = lines): number[] => from.filter((line) => line.startsWith(`${kind} `)).map((line) => Number(line.split(' ')[1]));
+      const standbys = values('standby');
+      const ended = values('exit', lines.slice(0, lines.findIndex((line) => line.startsWith('worker '))));
+      expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(0);
+      expect(outcome.report.run.errors).toEqual([]);
+      expect(standbys).toHaveLength(4);
+      expect(values('killed')).toEqual([killedAtStart]);
+      expect(ended).toHaveLength(3);
+      expect(new Set(values('worker'))).toEqual(new Set(standbys.filter((pid) => !ended.includes(pid))));
+      expect(standbys.filter(isAlive)).toEqual([]);
+    } finally {
+      project.cleanup();
+    }
   }, 60_000);
 
   it('does not keep the CLI alive when a test file never finishes loading', () => {

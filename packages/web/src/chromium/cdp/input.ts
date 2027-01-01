@@ -179,6 +179,17 @@ export class Keyboard {
       for (const part of parts) this.describe(part);
     }
     const order = ++this.keyOrder;
+    if (!options.delay && parts.length === 1) {
+      const part = parts[0]!;
+      if (this.describe(part).code !== 'Escape') {
+        proceed(options);
+        const settled = await Promise.allSettled([this.down(part, order), this.up(part, order)]);
+        const failed = settled.find((result) => result.status === 'rejected');
+        if (failed !== undefined) throw failed.reason;
+        options.signal?.throwIfAborted();
+        return;
+      }
+    }
     const pressed: string[] = [];
     const failures: unknown[] = [];
     try {

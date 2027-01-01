@@ -2,7 +2,7 @@
 
 use super::device::{LinkPrompt, is_running};
 use crate::ios_tree::{
-    self, Asked, CLEAR_PART, ElementType, Found, NO_WAY_OUT, NO_WAY_OUT_HINT, Nested, Spoken, name_held_alone, spoken, subtree_ends, toggled,
+    self, Asked, CLEAR_PART, Drawn, ElementType, Found, NO_WAY_OUT, NO_WAY_OUT_HINT, Nested, Spoken, name_held_alone, spoken, subtree_ends, toggled,
 };
 use crate::settle::Seen;
 use crate::types::*;
@@ -252,6 +252,29 @@ impl Element {
 impl Nested for Element {
     fn depth(&self) -> u32 {
         self.depth
+    }
+}
+
+impl Drawn for Element {
+    fn role(&self) -> &str {
+        name(self.kind)
+    }
+
+    fn frame(&self) -> Rect {
+        self.frame
+    }
+
+    fn has_value(&self) -> bool {
+        !self.value.is_empty()
+    }
+}
+
+/// Has each compact date picker that is wider than its date take a tap on the date. UIKit says that it is tapped in its
+/// middle, where nothing is.
+pub fn aim_at_dates(elements: &mut [Element]) {
+    for (at, Point { x, y }) in ios_tree::date_pills(elements) {
+        let element = &mut elements[at];
+        element.activation = Some(Point { x: x - element.frame.x, y: y - element.frame.y });
     }
 }
 
@@ -2024,6 +2047,22 @@ mod tests {
         assert_eq!(at(&[], BUTTON), value);
         assert_eq!(at(&[el(2, POPOVER, "", [300.0, 150.0, 90.0, 100.0])], BUTTON), center);
         assert_eq!(at(&[], SLIDER), center, "the thumb of a slider");
+    }
+
+    /// UIKit says that the picker and its button are tapped in the middle, beside the date.
+    #[test]
+    fn a_wide_date_picker_is_tapped_on_its_date_and_so_is_its_button() {
+        let middle = Some(Point { x: 153.5, y: 17.0 });
+        let frame = [63.0, 501.0, 307.0, 34.0];
+        let picker = Element { activation: middle, ..el(2, ElementType::DatePicker as u16, "Due", frame) };
+        let button = Element { activation: middle, value: "Jan 1, 2026".into(), ..el(3, BUTTON, "Date Picker", frame) };
+        let mut elements = [app().as_slice(), &[el(2, STATIC_TEXT, "Due date", [20.0, 508.0, 31.0, 20.0]), picker, button]].concat();
+        aim_at_dates(&mut elements);
+        let tree = read(&elements, SCREEN, false);
+        let date = Point { x: 330.0, y: 518.0 };
+        assert_eq!((tap(&tree, "Due"), tap(&tree, "Date Picker")), (Some(date), Some(date)));
+        let node = tree.nodes.iter().position(|node| node.label.as_deref() == Some("Date Picker")).unwrap();
+        assert!(takes_tap_at(&elements, SCREEN, node, Point { x: 330.0, y: 525.0 }), "one that moves is touched ahead of where it was read");
     }
 
     #[test]

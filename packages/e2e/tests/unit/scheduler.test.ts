@@ -502,6 +502,7 @@ async function run(
     externalInterruptSignal?: AbortSignal;
     forceSignal?: AbortSignal;
     interruptGraceMs?: number;
+    interruptedCleanupMs?: number;
     forceGraceMs?: number;
     maxFailures?: number;
     timeLimit?: TimeLimit;
@@ -519,6 +520,7 @@ async function run(
     }),
     workers: overrides.workers ?? 2,
     interruptGraceMs: overrides.interruptGraceMs ?? 1_000,
+    interruptedCleanupMs: overrides.interruptedCleanupMs ?? 0,
     interruptSignal: overrides.interruptSignal ?? new AbortController().signal,
     ...(overrides.externalInterruptSignal === undefined ? {} : { externalInterruptSignal: overrides.externalInterruptSignal }),
     forceSignal: overrides.forceSignal ?? new AbortController().signal,
@@ -975,6 +977,107 @@ describe('scheduler disposal', () => {
     await running;
   });
 
+  it('passes a force on to a worker already shutting down in the final drain', async () => {
+    const target = makeTarget('web', 0);
+    const pair = makePair(makeTest('tests/a.e2e.ts', 'a'), target);
+    const force = new AbortController();
+    const fleet = new FakeFleet({
+      shutdownUntil: 'terminate',
+      onControl: (message) => { if (message.type === 'shutdown') queueMicrotask(() => force.abort()); },
+    });
+    await run(makeSelection([{ target, pairs: [pair] }]), makeCollection([pair.test.file], [pair]), fleet, { workers: 1, forceSignal: force.signal });
+    expect(fleet.killed).toEqual([]);
+    expect(fleet.controls.map(({ message }) => message.type)).toEqual(['shutdown', 'terminate']);
+  });
+
+  it('gives a worker already shutting down the interrupted cleanup time on top of its budget', async () => {
+    const target = makeTarget('web', 0);
+    const failing = makePair(makeTest('tests/a.e2e.ts', 'a'), target);
+    const next = makePair(makeTest('tests/b.e2e.ts', 'b'), target);
+    const fleet = new FakeFleet({ unitMs: 100, disposal: { delayMs: 450 }, status: { [failing.test.id]: 'failed' } });
+    const interrupt = new AbortController();
+
+    vi.useFakeTimers();
+    const running = run(
+      makeSelection([{ target, pairs: [failing, next] }]), makeCollection([failing.test.file, next.test.file], [failing, next]), fleet,
+      { workers: 1, interruptSignal: interrupt.signal, forceGraceMs: 300, interruptedCleanupMs: 200 },
+    );
+    await vi.advanceTimersByTimeAsync(150);
+    expect(fleet.controls).toMatchObject([{ worker: 0, message: { type: 'shutdown' } }]);
+    interrupt.abort();
+    await vi.runAllTimersAsync();
+    await running;
+
+    expect(fleet.killed).toEqual([]);
+    expect(fleet.completedDisposals).toContain(0);
+  });
+
+  it('counts the interrupted cleanup time from the first interrupt, not from a later one or the shutdown', async () => {
+    const target = makeTarget('web', 0);
+    const pair = makePair(makeTest('tests/a.e2e.ts', 'a'), target);
+    const fleet = new FakeFleet({ unitMs: 250, shutdownUntil: 'terminate' });
+    const interrupt = new AbortController();
+
+    vi.useFakeTimers();
+    const running = run(makeSelection([{ target, pairs: [pair] }]), makeCollection([pair.test.file], [pair]), fleet, {
+      workers: 1, interruptSignal: interrupt.signal, interruptGraceMs: 1_000, forceGraceMs: 300, interruptedCleanupMs: 200,
+      subscribeTargetFailures(receive) {
+        setTimeout(() => receive({ targetNames: ['web'], error: serializeError(classifyError(new Error('app exited'))) }), 1);
+        return () => undefined;
+      },
+    });
+    await vi.advanceTimersByTimeAsync(101);
+    interrupt.abort();
+    await vi.advanceTimersByTimeAsync(430);
+    expect(fleet.killed).toEqual([]);
+    await vi.advanceTimersByTimeAsync(40);
+    expect(fleet.killed).toEqual([0]);
+    await running;
+  });
+
+  it('keeps the extended kill of a stuck worker when a force follows the interrupt', async () => {
+    const target = makeTarget('web', 0);
+    const failing = makePair(makeTest('tests/a.e2e.ts', 'a'), target);
+    const next = makePair(makeTest('tests/b.e2e.ts', 'b'), target);
+    const fleet = new FakeFleet({ unitMs: 100, shutdownUntil: 'terminate', ignoreTerminate: true, status: { [failing.test.id]: 'failed' } });
+    const interrupt = new AbortController();
+    const force = new AbortController();
+
+    vi.useFakeTimers();
+    const running = run(
+      makeSelection([{ target, pairs: [failing, next] }]), makeCollection([failing.test.file, next.test.file], [failing, next]), fleet,
+      { workers: 1, interruptSignal: interrupt.signal, forceSignal: force.signal, forceGraceMs: 300, interruptedCleanupMs: 200 },
+    );
+    await vi.advanceTimersByTimeAsync(150);
+    interrupt.abort();
+    await vi.advanceTimersByTimeAsync(350);
+    force.abort();
+    await vi.advanceTimersByTimeAsync(80);
+    expect(fleet.killed).toEqual([]);
+    await vi.advanceTimersByTimeAsync(40);
+    expect(fleet.killed).toEqual([0]);
+    await vi.runAllTimersAsync();
+    await running;
+  });
+
+  it('does not push back the kill of a stuck worker when the force comes in the final drain', async () => {
+    vi.useFakeTimers();
+    const target = makeTarget('web', 0);
+    const pair = makePair(makeTest('tests/a.e2e.ts', 'a'), target);
+    const force = new AbortController();
+    const fleet = new FakeFleet({
+      shutdownUntil: 'terminate',
+      ignoreTerminate: true,
+      onControl: (message) => { if (message.type === 'shutdown') setTimeout(() => force.abort(), 6_000); },
+    });
+    const running = run(makeSelection([{ target, pairs: [pair] }]), makeCollection([pair.test.file], [pair]), fleet, {
+      workers: 1, forceSignal: force.signal, forceGraceMs: 7_000,
+    });
+    await vi.advanceTimersByTimeAsync(7_100);
+    expect(fleet.killed).toEqual([0]);
+    await running;
+  });
+
   it('kills a worker whose disposal outlasts its configured shutdown budget', async () => {
     const target = makeTarget('web', 0);
     const pair = makePair(makeTest('tests/a.e2e.ts', 'a'), target);
@@ -1141,6 +1244,52 @@ describe('scheduler capacity', () => {
 });
 
 describe('scheduler gating and dispatch', () => {
+  it('drops the locks of skipped dependents before choosing work for another worker', async () => {
+    const target = makeTarget('web', 0);
+    const files = ['tests/setup.e2e.ts', 'tests/holder.e2e.ts', 'tests/mixed.e2e.ts'];
+    const pairs = [
+      makePair(makeTest(files[0]!, 'login', { kind: 'setup', sessions: ['user'], id: 'setup::user' }), target),
+      makePair(makeTest(files[1]!, 'update', { locks: ['stock'] }), target),
+      makePair(makeTest(files[2]!, 'private', { locks: ['stock'] }), target, {
+        options: { ...defaultOptions, session: 'user' },
+      }),
+      makePair(makeTest(files[2]!, 'public'), target),
+    ];
+    const fleet = new FakeFleet({ status: { 'setup::user': 'failed' }, hangOn: ['file::web::tests/holder.e2e.ts'] });
+    const stop = new AbortController();
+    const running = run(makeSelection([{ target, pairs }]), makeCollection(files, pairs), fleet, {
+      workers: 3, interruptSignal: stop.signal, interruptGraceMs: 0,
+    });
+    await fleet.waitForHang();
+    stop.abort();
+    const { results } = await running;
+    expect(fleet.spawned).toHaveLength(3);
+    expect(results.find((result) => result.test.title === 'private')?.skip?.cause).toBe('setup-failed');
+  });
+
+  it.each([
+    { first: ['stock'], next: ['cart', 'stock'] },
+    { first: ['-exclusive-'], next: [] },
+    { first: [], next: ['-exclusive-'] },
+  ])('reserves $first before launching a worker for $next on another target', async ({ first, next }) => {
+    const files = ['tests/one.e2e.ts', 'tests/two.e2e.ts'];
+    const perTarget = [makeTarget('web', 0), makeTarget('mobile', 1)].map((target, index) => ({
+      target,
+      pairs: [makePair(makeTest(files[index]!, target.name, { locks: index === 0 ? first : next }), target)],
+    }));
+    const selection = makeSelection(perTarget);
+    const fleet = new FakeFleet({ hangOn: ['file::web::tests/one.e2e.ts'] });
+    const stop = new AbortController();
+    const running = run(selection, makeCollection(files, selection.pairs), fleet, {
+      workers: 2, interruptSignal: stop.signal, interruptGraceMs: 0,
+    });
+    await fleet.waitForHang();
+    stop.abort();
+    const { results } = await running;
+    expect(fleet.spawned.map((worker) => worker.targetName)).toEqual(['web']);
+    expect(results.find((result) => result.target.name === 'mobile')?.status).toBe('skipped');
+  });
+
   it('completes every setup before dispatching ordinary units', async () => {
     const target = makeTarget('web', 0);
     const setup = makePair(

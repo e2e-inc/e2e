@@ -92,6 +92,12 @@ const { summary, cache } = await agent.act('Sign in', {
 The same options apply to [launched contexts](/core#replay-recorded-steps).
 Pass `name` to `launch` to separate recordings by flow.
 
+Set `timeout` on `agent.act` when a chat reply or other result may arrive
+late. In [strict replay](/cache#fail-on-a-stale-recording), each recorded
+check can then wait for the remaining step time instead of `expect.timeout`.
+It stops waiting when the result appears. A mismatch can take nearly the full
+timeout to fail. The next assertion starts only after `agent.act` returns.
+
 `params` values come from your code, never from the model. They are
 JSON-safe, at most 64 KiB and 32 levels deep. Wrap a value that
 differs on every run in [`unique()`](#unique). The model sees a `Secret` as

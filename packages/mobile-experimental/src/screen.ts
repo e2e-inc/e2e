@@ -4,7 +4,7 @@ import { keyboardShownIn, typesIntoNode } from './keyboard.ts';
 import { isScrolledAway, isWithin, keyboardBand, mayTakeText, menuTriggerOf, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
 import { obj } from './objects.ts';
 import { clipTo } from './scroll-to.ts';
-import { centreOf, contains, sameRect } from './support.ts';
+import { centreOf, contains, sameRect, startsGesture } from './support.ts';
 import type { NodeTarget, Point, RawSnapshot, Rect } from './wire.ts';
 
 export interface Capture {
@@ -25,6 +25,7 @@ export interface ScreenRead {
   readonly stage: Stage | undefined;
   readonly keyboardVisible: boolean;
   readonly keyboardTop: number | undefined;
+  readonly gestureTop: number | undefined;
 }
 
 export interface Screen extends ProjectedSnapshot {
@@ -53,6 +54,7 @@ export function readScreen(capture: Capture, mintId: () => string): Screen {
       stage: stageOf(raw),
       keyboardVisible: keyboardShownIn(raw) === true,
       keyboardTop: drawn?.y,
+      gestureTop: raw.gestureTop,
     },
   };
 }
@@ -208,6 +210,7 @@ export interface Aim {
   readonly target: NodeTarget;
   readonly blocked: 'covered' | 'off screen' | 'scrolled away' | 'under the keyboard' | undefined;
   readonly underAlert?: { readonly title: string | undefined };
+  readonly inGestureStrip?: true;
 }
 
 const IOS_SYSTEM = 'com.apple.springboard';
@@ -296,7 +299,7 @@ function targetIdentity({ raw: { role, identifier, label } }: ProjectedNode): Pi
   return obj({ role, identifier, label });
 }
 
-function aimAt(entry: ProjectedNode, { index, viewport, keyboard }: Screen, parent?: NodeTarget['parent'], byIdentifier = false): Aim | undefined {
+function aimAt(entry: ProjectedNode, { index, viewport, keyboard, read: { gestureTop } }: Screen, parent?: NodeTarget['parent'], byIdentifier = false): Aim | undefined {
   const { raw } = entry;
   const rect = rectOf(raw);
   if (rect === undefined) return undefined;
@@ -310,6 +313,7 @@ function aimAt(entry: ProjectedNode, { index, viewport, keyboard }: Screen, pare
     target: obj({ ...targetIdentity(entry), rect: { ...rect }, parent, bundleId: entry.app, content: hasOwnTestId(entry, index) ? undefined : entry.content, byIdentifier: byIdentifier || undefined }),
     blocked,
     ...(under ? { underAlert: { title: alert.title } } : {}),
+    ...(blocked === 'covered' && raw.underGestures === true && startsGesture(point, gestureTop) ? { inGestureStrip: true } : {}),
   };
 }
 

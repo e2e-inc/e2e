@@ -549,7 +549,21 @@ impl AndroidSession {
         self.agent.request(Operation::Hover, &Arguments::default().float(at.x).float(at.y), call).map(drop)
     }
 
+    fn refresh_display(&mut self, call: &Call) -> Outcome<()> {
+        // The device may have turned or changed density since the last tree, and the strip then starts at another height.
+        let display = self.agent.request(Operation::Display, &Arguments::default(), call)?;
+        self.measure(Reader::new(&display).display()?);
+        Ok(())
+    }
+
     fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, past: f64, call: &Call) -> Outcome<()> {
+        if let Some(top) = self.geometry.gesture_top().filter(|top| self.geometry.units(from).y >= *top) {
+            return Err(DriverFailure::new(
+                DriverErrorCode::ElementNotActionable,
+                format!("{}: it starts in the strip at the bottom of the screen where Android takes a drag for Home or Recents", call.label()),
+            )
+            .with_hint(format!("start it above y = {}, or go to the home screen with context.home()", top.floor())));
+        }
         let to = self.geometry.pixels(to);
         let arguments =
             Arguments::default().float(from.x).float(from.y).float(to.x).float(to.y).count(hold).count(duration).count(rest).flag(slows).float(past);
@@ -557,14 +571,21 @@ impl AndroidSession {
     }
 
     pub(super) fn swipe_between(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
-        let from = self.current_geometry(call)?.pixels(params.from);
+        self.refresh_display(call)?;
+        let from = self.geometry.pixels(params.from);
         let is_step = params.duration_ms == STEP_MS;
         let duration = if is_step { STEP_PACE_MS } else { params.duration_ms };
         self.move_finger(from, params.to, [0, duration, 0], is_step, 0.0, call)
     }
 
     pub(super) fn drag_between(&mut self, params: &DragParams, call: &Call) -> Outcome<()> {
-        let from = self.aim(params.from, params.target.as_ref(), call)?;
+        let from = match params.target.as_ref() {
+            Some(target) => self.aim(params.from, Some(target), call)?,
+            None => {
+                self.refresh_display(call)?;
+                self.geometry.pixels(params.from)
+            }
+        };
         self.move_finger(from, params.to, [params.hold_ms, params.duration_ms, REST_BEFORE_DROP_MS], false, PAST_DROP, call)
     }
 
@@ -829,7 +850,7 @@ mod tests {
         };
         let whole = Bounds { left: 0, top: 0, right: 1080, bottom: 2400 };
         let shows = |row: Node| Tree {
-            display: Display { width: 1080, height: 2400, density_dpi: 420, rotation: 0 },
+            display: Display { width: 1080, height: 2400, density_dpi: 420, rotation: 0, gesture_strip: 0 },
             quiet_ms: None,
             unseen_ms: None,
             content_hidden: false,

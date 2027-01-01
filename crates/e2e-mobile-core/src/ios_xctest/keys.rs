@@ -201,6 +201,7 @@ mod tests {
             unit: CoordinateUnit::Pt,
             orientation: Orientation::Portrait,
             keyboard: KeyboardInfo::Visible { frame: Rect { x: 0.0, y: 500.0, width: 400.0, height: 300.0 } },
+            gesture_top: None,
             truncated: false,
             warnings: Vec::new(),
             capture_ms: 0.0,

@@ -13,6 +13,7 @@ export type { IsolatedReaderScripts } from './document-scripts.ts';
 export { urlPattern } from './url-glob.ts';
 export { unreachableReason } from './unreachable.ts';
 export { withoutIndexes } from './without-indexes.ts';
+export { dragStartPoint, insideToward } from './drag-geometry.ts';
 export { browserApp, type BrowserApp } from './browser-app.ts';
 export { browserCacheDirectory } from './browser-cache.ts';
 export { Ffmpeg } from './ffmpeg.ts';

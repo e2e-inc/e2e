@@ -27,6 +27,7 @@ import {
   errorMessage,
   exitCodeForCategory,
   InfrastructureError,
+  recordedText,
   serializeError,
   type ErrorPhase,
 } from '@e2e-dev/core/lib/internal/errors';
@@ -285,6 +286,8 @@ export interface RunOptions {
   hold?: RunHold | undefined;
   /** A second sink on the run's event spine, beside the list reporter. */
   onEvent?: RunEventSink | undefined;
+  /** Hears the absolute path of each reporter file just before the run writes it. */
+  onReportFile?: ((file: string) => void) | undefined;
   /** Budget for each reporter's `onRunFinished`, in ms. Only the test harness sets it; there is no flag. */
   reporterTimeout?: number | undefined;
   /** Budget for each test filter's call, in ms; 5 minutes unless set. Only the test harness sets it; there is no flag. */
@@ -471,7 +474,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   const engines = new EngineResources();
   const allocations = new Map<string, TargetAllocation>();
   const notice = ({ source, level, message }: RunNotice): void =>
-    emit({ type: 'notice', target: 'target' in source ? source.target : source.kind, message: processSecrets.redact(message), level, source });
+    emit({ type: 'notice', target: 'target' in source ? source.target : source.kind, message: recordedText(message, processSecrets.redact), level, source });
 
   const cli: CliOverrides = {};
   if (options.retries !== undefined) cli.retries = options.retries;
@@ -523,6 +526,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     quiet: options.quiet === true,
     redact: redactStaticSecrets(loaded.config?.allSecrets),
     onEvent: options.onEvent,
+    onReportFile: options.onReportFile,
     timeoutMs: options.reporterTimeout ?? REPORTER_TIMEOUT_MS,
     force: forceController.signal,
   });
@@ -858,7 +862,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     }
 
     const workerConfigPath = options.rawConfig === undefined && options.tests === undefined ? config.configPath : undefined;
-    if (workerConfigPath !== undefined) standby = StandbyWorker.start(config.projectRoot, env);
+    const standbyCount = options.files?.length === 1 ? 1 : config.workers;
+    if (workerConfigPath !== undefined) standby = StandbyWorker.start(config.projectRoot, env, standbyCount);
 
     const setupStep = async <T>(step: SetupStep, work: () => Promise<T>, outcomeOf: (result: T) => SetupOutcome | undefined = () => undefined): Promise<T> => {
       emit({ type: 'setup', step, state: 'started' });
@@ -952,6 +957,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     const inProcess = workerConfigPath === undefined;
     const runWorkers = inProcess ? 1 : config.workers;
     let plans = buildWorkPlans(selection, collection, config.projectRoot, runWorkers, options.tests?.file);
+    standby?.trim(plannedWorkers(plans, runWorkers));
     const previous = runWorkers > 1 ? await loadTimings(timingsPath(config), outputLayout(config.output).report) : undefined;
     const order: WorkOrder = {
       relevanceOf: (testId) => relevance.get(testId) ?? 0,
@@ -1023,6 +1029,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       services = started ?? NO_SERVICES;
       if (signal.aborted || !prepared) return;
       plans = orderWorkPlans(prepared, order);
+      standby?.trim(plannedWorkers(plans, runWorkers));
     }
 
     const targetViews = targetServiceViews(config, starting, services);
@@ -1134,7 +1141,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             show: pauses.show.bind(pauses),
           }),
         }),
-        interruptGraceMs: config.timeout + config.cleanupTimeout,
+        interruptGraceMs: config.timeout + 2 * config.cleanupTimeout,
+        interruptedCleanupMs: config.cleanupTimeout,
         interruptSignal: interrupted,
         externalInterruptSignal: externalInterruptController.signal,
         forceSignal: forceController.signal,
@@ -1253,6 +1261,10 @@ function skippedFileReason(file: string, tests: InMemoryTests | undefined, inclu
   if (tests !== undefined) return 'collected only for its setup tests';
   if (includedFiles?.has(file) === false) return 'which selection.include left out';
   return 'which no positional selected';
+}
+
+function plannedWorkers(plans: readonly TargetWorkPlan[], runWorkers: number): number {
+  return Math.min(runWorkers, plans.reduce((sum, plan) => sum + Math.min(Math.max(plan.setupUnits.length, plan.fileUnits.length), plan.workers ?? runWorkers), 0));
 }
 
 async function provisionEngines(

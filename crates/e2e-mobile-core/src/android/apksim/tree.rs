@@ -174,7 +174,13 @@ fn convert(dump: Dump) -> Views {
     let turning = windows.iter().any(|(_, window)| window.app_display.as_ref().map(size) != Some(size(&display)));
     let mut views = Views {
         tree: Tree {
-            display: Display { width: display.width, height: display.height, density_dpi: display.density_dpi, rotation: display.rotation.div_euclid(90) },
+            display: Display {
+                width: display.width,
+                height: display.height,
+                density_dpi: display.density_dpi,
+                rotation: display.rotation.div_euclid(90),
+                gesture_strip: 0,
+            },
             quiet_ms: None,
             unseen_ms: None,
             content_hidden: false,

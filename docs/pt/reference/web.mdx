@@ -362,7 +362,9 @@ O que sobrevive:
 - A recuperação limpa as referências antigas a nós. Chamadas `tapAt` e
   `doubleTapAt` derivadas de uma observação, gestos de deslizar na raiz da
   observação e a digitação da engine no elemento em foco precisam de uma nova
-  observação da engine antes de serem retomados.
+  observação da engine antes de serem retomados. Um localizador que põe o foco
+  no próprio campo, como `pressSequentially()` faz, também permite retomar a
+  digitação.
 - `screen.mouse` e `screen.keyboard` continuam disponíveis sem uma
   observação do agente. Leia a geometria e o foco atuais com
   `screen.evaluate` antes de agir.
@@ -1050,7 +1052,7 @@ await screen.mouse.up();
 `move(x, y)` move o ponteiro, `wheel(deltaX, deltaY)` faz rolagem, e `down` e
 `up` pressionam e soltam o botão principal. Pressionar `Escape` durante um
 arrasto HTML cancela o arrasto, como acontece com um usuário: a página recebe
-`dragend` e nenhum `keydown`, e `up` não solta nada.
+`dragend` e nenhum `keydown`, e `up` não solta nenhum elemento na página.
 
 | Lança | Quando |
 | --- | --- |

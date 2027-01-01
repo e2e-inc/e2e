@@ -602,8 +602,8 @@ describe('legacy checkout', { fail: 'old payment form' }, () => {}); // with a r
 
 #### `describe.configure`
 
-Sets [`parallel`](#parallel) on the scope it is called in: the enclosing
-`describe`, or the whole file at the top level.
+Sets [`parallel`](#parallel), adds [`lock` names](#lock), or both for the
+enclosing `describe` or the whole file at the top level.
 
 ```ts
 import { describe, test } from 'e2e';
@@ -615,14 +615,15 @@ test('lists invoices', async ({ screen }) => {});
 ```
 
 - The call can come before or after the tests of its scope.
+- You can add locks across multiple calls.
 - `{ parallel: false }` at the top level keeps the file in order under
   [`fullyParallel`](/reference/config#fullyparallel).
 
 | Throws | When |
 | --- | --- |
-| `COLLECTION_ERROR` | `parallel` is already set for the scope, by the `describe` option or an earlier call. |
-| `COLLECTION_ERROR` | A key other than `parallel`. |
-| `COLLECTION_ERROR` | Any case [`parallel`](#parallel) lists. |
+| `COLLECTION_ERROR` | The call sets `parallel` for a scope that already has it, from the `describe` option or an earlier call. |
+| `COLLECTION_ERROR` | A key other than `parallel` or `lock`. |
+| `COLLECTION_ERROR` | Any case [`parallel`](#parallel) or [`lock`](#lock) lists. |
 
 #### `describe.only`
 
@@ -770,7 +771,7 @@ to save, and takes no `session`, `only`, `skip`, or `fail`.
 
 Resolution order: test, nearest group, outer groups, config, built-in
 default. Inside a [serial group](#serial), the group's `retries`, `trace`, and
-`video` apply.
+`video` apply. [`lock`](#lock) combines names from all scopes.
 
 | Throws | When |
 | --- | --- |
@@ -783,6 +784,7 @@ default. Inside a [serial group](#serial), the group's `retries`, `trace`, and
 | [`timeout`](#timeout) | `number` | `config.timeout` |
 | [`retries`](#retries) | `number` | `config.retries` |
 | [`tags`](#tags) | `readonly string[]` | - |
+| [`lock`](#lock) | `string \| readonly string[]` | - |
 | [`skip`](#skip) | `boolean \| string` | - |
 | [`fail`](#fail) | `boolean \| string` | - |
 | [`only`](#only) | `boolean` | - |
@@ -830,6 +832,42 @@ describe('checkout', { tags: ['billing', 'smoke'] }, () => {});
 
 Tags are distinct names, none blank, with no comma and no leading or
 trailing whitespace.
+
+#### `lock`
+
+Use the same lock name for tests that share a resource and must not overlap,
+even across targets.
+
+```ts
+test('exports May', { lock: 'exports' }, async ({ request }) => {
+  expect(await request.post('/api/exports', { json: { month: 'May' } })).toBeOK();
+  const latest = await request.get('/api/exports/latest');
+  expect(await latest.json()).toMatchObject({ month: 'May' });
+});
+```
+
+- Pass one name or a list such as `{ lock: ['exports', 'billing'] }`. The runner
+  waits for all names at once. Waiting uses no worker slot or test timeout, so
+  other work can run.
+- A target's tests start only after all its setup tests finish, so a setup test
+  waiting for a lock delays them too.
+- Names are case-sensitive. `test`, `test.setup`, `describe`, and
+  `describe.configure` add names. Duplicate names count once. An empty list adds
+  nothing and keeps inherited names.
+- Locks cover the whole scheduled batch, usually a file. The runner holds the
+  batch's locks through hooks and retries, then releases them when the batch
+  finishes or its worker exits. A worker fixture can tear down later, outside
+  the lock. Releasing a lock does not undo changes to the resource.
+- Locks do not guarantee run order. The runner can start a later batch while an
+  earlier batch waits for a lock.
+- `{ lock: '-exclusive-' }` blocks all other batches from running at the same
+  time, even those without a lock.
+- Locks coordinate workers within one run only. Separate runs and CI shards do
+  not share them.
+
+| Throws | When |
+| --- | --- |
+| `COLLECTION_ERROR` | A name is blank, starts or ends with whitespace, or is not a string. |
 
 #### `skip`
 
