@@ -286,6 +286,18 @@ export class ScreenRest {
     return { quietMs: screen, notBefore: changedBy + afterChange };
   }
 
+  async waitBeforeBack(operation: EngineCall, budget: InputBudget): Promise<void> {
+    if (this.rest?.action === this.actions) return;
+    const latest = this.latestScreen?.read;
+    if (latest !== undefined && this.readsLastAction(latest) && this.layoutChangedAt === undefined && !this.isPresenting) return;
+    const { still, screen, afterChange } = this.timing;
+    const rest: RestCondition =
+      this.replaced !== 'unknown' && latest !== undefined && !this.isPresenting && this.readsLastAction(latest)
+        ? { quietMs: still, notBefore: 0 }
+        : { quietMs: screen, notBefore: Math.max(this.layoutChangedAt ?? 0, this.lastActionAt + SAME_SCREEN_READ_MS) + afterChange };
+    await this.waitOutTransition(operation, budget, this.settings.transitionMs, rest);
+  }
+
   private lateDialogWait(inDialog: boolean): number {
     const dropsTouches = this.platform === 'ios' && this.link.seesFrames && this.settings.transitionMs > 0;
     if (!dropsTouches || !inDialog || this.layoutChangedAt === undefined) return 0;

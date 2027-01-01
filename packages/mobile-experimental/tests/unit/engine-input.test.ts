@@ -1207,6 +1207,51 @@ describe('deterministic actions', () => {
     expect(Date.now() - closedAt).toBe(120);
   });
 
+  it('waits out the transition before screen.back() on Android unless a post-100 ms read saw no layout change, and skips the wait on iOS', async () => {
+    const h = harness({ platform: 'android', transition: 120 });
+    await openHandle(h);
+    await sleep(150);
+
+    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
+    const blindAt = Date.now();
+    await h.handle.back!(test());
+    expect(Date.now() - blindAt).toBe(120);
+
+    await sleep(150);
+    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
+    await observed(h, 'About');
+    const earlyReadAt = Date.now();
+    await h.handle.back!(test());
+    expect(Date.now() - earlyReadAt).toBe(120);
+
+    await sleep(150);
+    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
+    await sleep(100);
+    h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: SETTINGS_SNAPSHOT.nodes.slice(0, 2) }));
+    await h.handle.observe!({}, test());
+    const changedAt = Date.now();
+    await h.handle.back!(test());
+    expect(Date.now() - changedAt).toBe(20);
+    h.fake.respond('snapshot', () => SETTINGS_SNAPSHOT);
+
+    await sleep(150);
+    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
+    await sleep(100);
+    await observed(h, 'About');
+    const unchangedAt = Date.now();
+    await h.handle.back!(test());
+    expect(Date.now() - unchangedAt).toBe(0);
+    expect(h.fake.of('back')).toHaveLength(4);
+
+    const ios = harness({ platform: 'ios', transition: 120 });
+    await openHandle(ios);
+    await sleep(150);
+    await ios.handle.perform!((await observed(ios, 'About')).ref, { kind: 'tap' }, test());
+    const iosAt = Date.now();
+    await ios.handle.back!(test());
+    expect(Date.now() - iosAt).toBe(0);
+  });
+
   it('reads the screen again before acting at once when the only read since the last action started right after it, however long it took', async () => {
     const h = harness({ transition: 500 });
     await openHandle(h);
