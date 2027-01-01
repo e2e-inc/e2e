@@ -288,7 +288,7 @@ export function contextMembers(held: RevocableHandle<NativeMobileSurface>, step:
     }, (permission) => permission),
     setLocation: setting('setLocation', async (driver, call, coordinates: { latitude: number; longitude: number }) => driver.setLocation(requireCoordinates(coordinates), call)),
     clearLocation: setting('clearLocation', (driver, call) => driver.clearLocation(call)),
-    setAppearance: setting('setAppearance', (driver, call, mode: 'light' | 'dark') => driver.setAppearance(mode, call), (mode) => mode),
+    setAppearance: onScreen('setAppearance', (driver, call, mode: 'light' | 'dark') => driver.setAppearance(mode, call), (mode) => mode),
     setLocale: resource('setLocale', async (call, locale: string) => {
       await held.value.setLocale(locale, call);
     }, (locale) => (typeof locale === 'string' ? locale : typeof locale)),

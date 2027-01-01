@@ -232,13 +232,18 @@ export class ScreenRest {
 
   async changing<T>(work: () => Promise<T>): Promise<T> {
     const before = this.latestScreen;
+    const launchRest = this.launchRestUntil;
     this.unchangedScreen = undefined;
     try {
       const result = await work();
       this.markAction(before);
+      this.launchRestUntil = launchRest;
       return result;
     } catch (cause) {
-      if (driverFailure(cause)?.delivered !== false) this.markAction(before);
+      if (driverFailure(cause)?.delivered !== false) {
+        this.markAction(before);
+        this.launchRestUntil = launchRest;
+      }
       throw cause;
     }
   }
