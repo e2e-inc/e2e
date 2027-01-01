@@ -1,14 +1,14 @@
-//! Shared pointer-drag interpolation and release-guaranteed state machine.
+//! Shared pointer-drag orchestration backed by `mouse::MouseTracker` and `mouse::waypoints`.
 //!
-//! Both the macOS and Windows backends run their physical drags through `run_drag`,
-//! which guarantees that once the left mouse button is pressed it is always
-//! released before returning—even when the drag is cancelled, runs out of time,
-//! or an intermediate event fails.
+//! Both the macOS and Windows backends run their physical drags through `run_drag`, which reuses
+//! the `screen.mouse` tracker, monotonic event numbers, and waypoint interpolation. Once the left
+//! mouse button is pressed it is tracked under the caller's `holder` and released before returning
+//! (even on cancellation, timeout, or mid-drag error). If posting the release fails, the button
+//! stays tracked under `holder` so `releasePointer` can retry releasing it during recovery or
+//! test-end cleanup.
 
 use crate::failure::{Failure, Outcome, codes};
-
-/// Number of interpolated drag steps between start and end.
-pub const DRAG_STEPS: u32 = 10;
+use crate::mouse::{self, HeldButton, MouseButton};
 
 /// Phases of a pointer drag checked against the caller's guard (`proceed`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,33 +21,21 @@ pub enum DragPhase {
     Step(u32),
 }
 
-/// Interpolated points along the straight path from `from` to `to`, ending at `to`.
-pub(crate) fn drag_points(from: (f64, f64), to: (f64, f64)) -> Vec<(f64, f64)> {
-    (1..=DRAG_STEPS)
-        .map(|step| {
-            if step == DRAG_STEPS {
-                to
-            } else {
-                let t = f64::from(step) / f64::from(DRAG_STEPS);
-                (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)
-            }
-        })
-        .collect()
-}
-
-/// Integer mouse-event delta for one drag step so the sum of deltas across all steps
-/// equals the rounded total displacement rather than accumulating per-step rounding error.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn step_delta(prev: (f64, f64), at: (f64, f64)) -> (i64, i64) {
-    (at.0.round() as i64 - prev.0.round() as i64, at.1.round() as i64 - prev.1.round() as i64)
-}
-
 /// Validates that both endpoints of a drag are finite numbers before any window or pointer call runs.
 pub(crate) fn validate_points(from: (f64, f64), to: (f64, f64)) -> Outcome<()> {
     if !from.0.is_finite() || !from.1.is_finite() || !to.0.is_finite() || !to.1.is_finite() {
         return Err(Failure::refused(codes::INVALID_ARGS, "drag coordinates must be finite numbers"));
     }
     Ok(())
+}
+
+/// Clears `holder` from the shared mouse tracker if it holds no mouse buttons down.
+fn clear_if_idle(holder: u32) {
+    mouse::with_tracker(|tracker| {
+        if tracker.held_all(holder).0.is_empty() {
+            tracker.clear_holder(holder);
+        }
+    });
 }
 
 /// Combines a mid-drag failure with the outcome of the mandatory mouse-up cleanup,
@@ -67,131 +55,215 @@ fn finish_after_error(primary: Failure, release: Outcome<()>) -> Failure {
     }
 }
 
-/// Runs a smooth left-button drag from `from` to `to` over caller-supplied event emitters:
+/// Runs a left-button drag from `from` to `to` under `holder` over the backend's `screen.mouse`
+/// primitives (`mouse_move`, `post_mouse_down`/`button_down`, `post_mouse_up`/`button_up`):
 ///
 /// 1. `proceed(DragPhase::Move)` -> `emit_move(from)`
-/// 2. `proceed(DragPhase::Down)` -> `emit_down(from)`
-/// 3. For each interpolated point `(step, point)`:
-///    `proceed(DragPhase::Step(step))` -> `emit_drag(point, prev)`
-/// 4. `emit_up(last)`
-///
-/// Once `emit_down` succeeds, `emit_up(last)` is always called before returning—even when a later
-/// `proceed` or `emit_drag` fails—so the left mouse button is never left stuck pressed.
-/// Any failure after `emit_move` succeeded is marked `delivered()`.
+/// 2. `proceed(DragPhase::Down)` -> under tracker lock: `still_live`, `PressedGuard::try_enter`,
+///    `emit_down(from, event_number)`, and `tracker.press(holder, Left, event_number, from)`
+/// 3. `emit_drag_path(&points, held)` across `mouse::waypoints(Some(from), to, None, true)`
+/// 4. Under tracker lock: `emit_up(last_point, held)` and `tracker.release_one(...)` ONLY when
+///    `emit_up` succeeds; on failure the button stays tracked under `holder` for `releasePointer`.
+#[expect(clippy::too_many_arguments, reason = "holder, endpoints, guard callbacks, and backend mouse primitives")]
 pub(crate) fn run_drag(
+    holder: u32,
     from: (f64, f64),
     to: (f64, f64),
     proceed: &dyn Fn(DragPhase) -> Outcome<()>,
-    mut emit_move: impl FnMut((f64, f64)) -> Outcome<()>,
-    mut emit_down: impl FnMut((f64, f64)) -> Outcome<()>,
-    mut emit_drag: impl FnMut((f64, f64), (f64, f64)) -> Outcome<()>,
-    mut emit_up: impl FnMut((f64, f64)) -> Outcome<()>,
+    still_live: &dyn Fn() -> Outcome<()>,
+    emit_move: impl FnOnce((f64, f64)) -> Outcome<()>,
+    emit_down: impl FnOnce((f64, f64), i64) -> Outcome<()>,
+    emit_drag_path: impl FnOnce(&[(f64, f64)], HeldButton) -> Outcome<()>,
+    emit_up: impl FnOnce((f64, f64), HeldButton) -> Outcome<()>,
+    pause: impl Fn(),
 ) -> Outcome<()> {
     validate_points(from, to)?;
+    if mouse::is_held(holder, MouseButton::Left) {
+        return Err(Failure::refused(codes::ACTION_FAILED, "the left mouse button is already down; release it with screen.mouse.up() first"));
+    }
+    let points = mouse::waypoints(Some(from), to, None, true)?;
     proceed(DragPhase::Move)?;
     emit_move(from)?;
-    proceed(DragPhase::Down).map_err(Failure::delivered)?;
-    let Some(_pressed) = crate::runs::PressedGuard::try_enter() else {
-        return Err(Failure::delivered(Failure::refused(codes::TIMEOUT, "drag was cancelled")));
-    };
-    emit_down(from).map_err(Failure::delivered)?;
-    let mut last = from;
-    for (index, point) in drag_points(from, to).into_iter().enumerate() {
-        let step = (index + 1) as u32;
-        if let Err(failure) = proceed(DragPhase::Step(step)) {
-            // Always release at the last reached point so the mouse button is never stuck pressed.
-            return Err(finish_after_error(failure, emit_up(last)));
-        }
-        if let Err(failure) = emit_drag(point, last) {
-            return Err(finish_after_error(failure, emit_up(last)));
-        }
-        last = point;
+    if let Err(failure) = proceed(DragPhase::Down) {
+        clear_if_idle(holder);
+        return Err(failure.delivered());
     }
-    emit_up(last).map_err(|up_failure| Failure::unconfirmed(up_failure.code, up_failure.message).with_details(serde_json::json!({ "buttonStuck": true })))
+    let (held, _pressed) = mouse::with_tracker(|tracker| -> Outcome<(HeldButton, crate::runs::PressedGuard)> {
+        if tracker.is_held(holder, MouseButton::Left) {
+            return Err(Failure::delivered(Failure::refused(
+                codes::ACTION_FAILED,
+                "the left mouse button is already down; release it with screen.mouse.up() first",
+            )));
+        }
+        if let Err(failure) = still_live() {
+            if tracker.held_all(holder).0.is_empty() {
+                tracker.clear_holder(holder);
+            }
+            return Err(failure.delivered());
+        }
+        let Some(pressed) = crate::runs::PressedGuard::try_enter() else {
+            if tracker.held_all(holder).0.is_empty() {
+                tracker.clear_holder(holder);
+            }
+            return Err(Failure::delivered(Failure::refused(codes::TIMEOUT, "drag was cancelled")));
+        };
+        let event_number = tracker.alloc_event_number();
+        if let Err(failure) = emit_down(from, event_number) {
+            if tracker.held_all(holder).0.is_empty() {
+                tracker.clear_holder(holder);
+            }
+            return Err(failure.delivered());
+        }
+        tracker.press(holder, MouseButton::Left, event_number, from);
+        Ok((HeldButton { button: MouseButton::Left, event_number }, pressed))
+    })?;
+    pause();
+
+    let drag_outcome = emit_drag_path(&points, held);
+
+    let release_outcome = mouse::with_tracker(|tracker| -> Outcome<bool> {
+        let Some(current) = tracker.held_button(holder, MouseButton::Left) else {
+            return Ok(false);
+        };
+        if current != held {
+            return Ok(false);
+        }
+        let release_at = tracker.last_point(holder).unwrap_or(from);
+        emit_up(release_at, current)?;
+        tracker.release_one(holder, MouseButton::Left, Some(release_at));
+        if tracker.held_all(holder).0.is_empty() {
+            tracker.clear_holder(holder);
+        }
+        Ok(true)
+    });
+    if matches!(release_outcome, Ok(true)) {
+        pause();
+    }
+    let release = release_outcome.map(|_| ());
+
+    match drag_outcome {
+        Ok(()) => {
+            release.map_err(|up_failure| Failure::unconfirmed(up_failure.code, up_failure.message).with_details(serde_json::json!({ "buttonStuck": true })))
+        }
+        Err(primary) => Err(finish_after_error(primary, release)),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DRAG_STEPS, DragPhase, drag_points, run_drag};
-    use crate::failure::{Delivery, Failure, codes};
+    use super::{DragPhase, run_drag};
+    use crate::failure::{Delivery, Failure, Outcome, codes};
+    use crate::mouse::{self, HeldButton, MouseButton};
     use std::cell::RefCell;
 
     #[derive(Debug, PartialEq)]
     enum Event {
         Move(f64, f64),
-        Down(f64, f64),
-        Drag { to: (f64, f64), from: (f64, f64) },
-        Up(f64, f64),
+        Down((f64, f64), i64),
+        Drag((f64, f64), HeldButton),
+        Up((f64, f64), HeldButton),
+    }
+
+    fn next_holder() -> u32 {
+        crate::runs::next_input_id().saturating_add(500_000)
+    }
+
+    fn drive_path(
+        holder: u32,
+        points: &[(f64, f64)],
+        held: HeldButton,
+        proceed: &dyn Fn(DragPhase) -> Outcome<()>,
+        mut on_step: impl FnMut((f64, f64), HeldButton) -> Outcome<()>,
+    ) -> Outcome<()> {
+        for (index, &point) in points.iter().enumerate() {
+            proceed(DragPhase::Step((index + 1) as u32))?;
+            mouse::with_tracker(|tracker| -> Outcome<()> {
+                if tracker.active_drag(holder) != Some(held) {
+                    return Err(Failure::refused(codes::ACTION_FAILED, "released while dragging"));
+                }
+                on_step(point, held)?;
+                tracker.set_last_point(holder, point);
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     #[test]
-    fn interpolates_steps_ending_at_destination() {
-        let points = drag_points((0.0, 0.0), (100.0, 50.0));
-        assert_eq!(points.len(), DRAG_STEPS as usize);
-        assert_eq!(points[0], (10.0, 5.0));
-        assert_eq!(points[4], (50.0, 25.0));
-        assert_eq!(points.last(), Some(&(100.0, 50.0)));
-    }
-
-    #[test]
-    fn emits_move_down_interpolated_drags_and_up() {
+    fn emits_move_down_shared_waypoints_and_up_with_matching_event_number() {
+        let holder = next_holder();
         let log = RefCell::new(Vec::new());
+        let expected_points = mouse::waypoints(Some((10.0, 20.0)), (110.0, 120.0), None, true).unwrap();
+        let proceed = |_: DragPhase| Ok(());
         run_drag(
+            holder,
             (10.0, 20.0),
             (110.0, 120.0),
-            &|_| Ok(()),
-            |(x, y)| {
-                log.borrow_mut().push(Event::Move(x, y));
+            &proceed,
+            &|| Ok(()),
+            |point| {
+                mouse::with_tracker(|tracker| tracker.set_last_point(holder, point));
+                log.borrow_mut().push(Event::Move(point.0, point.1));
                 Ok(())
             },
-            |(x, y)| {
-                log.borrow_mut().push(Event::Down(x, y));
+            |point, event_number| {
+                log.borrow_mut().push(Event::Down(point, event_number));
                 Ok(())
             },
-            |to, from| {
-                log.borrow_mut().push(Event::Drag { to, from });
+            |points, held| {
+                drive_path(holder, points, held, &proceed, |point, held| {
+                    log.borrow_mut().push(Event::Drag(point, held));
+                    Ok(())
+                })
+            },
+            |point, held| {
+                log.borrow_mut().push(Event::Up(point, held));
                 Ok(())
             },
-            |(x, y)| {
-                log.borrow_mut().push(Event::Up(x, y));
-                Ok(())
-            },
+            || {},
         )
         .expect("drag succeeds");
 
         let events = log.borrow();
-        assert_eq!(events.len(), 3 + DRAG_STEPS as usize);
+        assert_eq!(events.len(), 3 + expected_points.len());
         assert_eq!(events[0], Event::Move(10.0, 20.0));
-        assert_eq!(events[1], Event::Down(10.0, 20.0));
-        assert_eq!(events[2], Event::Drag { to: (20.0, 30.0), from: (10.0, 20.0) });
-        assert_eq!(events[11], Event::Drag { to: (110.0, 120.0), from: (100.0, 110.0) });
-        assert_eq!(events[12], Event::Up(110.0, 120.0));
+        let Event::Down((10.0, 20.0), event_number) = events[1] else {
+            panic!("expected Down at (10, 20), got {:?}", events[1]);
+        };
+        let expected_held = HeldButton { button: MouseButton::Left, event_number };
+        for (index, &pt) in expected_points.iter().enumerate() {
+            assert_eq!(events[2 + index], Event::Drag(pt, expected_held));
+        }
+        assert_eq!(events.last(), Some(&Event::Up((110.0, 120.0), expected_held)));
+        assert!(!mouse::is_held(holder, MouseButton::Left));
+        assert_eq!(mouse::snapshot(holder), (None, None));
     }
 
     #[test]
     fn refuses_non_finite_coordinates_before_sending_anything() {
+        let holder = next_holder();
         let log = RefCell::new(Vec::new());
         for (from, to) in [((f64::NAN, 0.0), (10.0, 10.0)), ((0.0, 0.0), (f64::INFINITY, 10.0)), ((0.0, f64::NEG_INFINITY), (10.0, 10.0))] {
             let err = run_drag(
+                holder,
                 from,
                 to,
                 &|_| Ok(()),
+                &|| Ok(()),
                 |(x, y)| {
                     log.borrow_mut().push(Event::Move(x, y));
                     Ok(())
                 },
-                |(x, y)| {
-                    log.borrow_mut().push(Event::Down(x, y));
+                |pt, n| {
+                    log.borrow_mut().push(Event::Down(pt, n));
                     Ok(())
                 },
-                |to, from| {
-                    log.borrow_mut().push(Event::Drag { to, from });
+                |_, _| Ok(()),
+                |pt, held| {
+                    log.borrow_mut().push(Event::Up(pt, held));
                     Ok(())
                 },
-                |(x, y)| {
-                    log.borrow_mut().push(Event::Up(x, y));
-                    Ok(())
-                },
+                || {},
             )
             .expect_err("non-finite coordinates refused");
             assert_eq!((err.code, err.delivery), (codes::INVALID_ARGS, Delivery::NotDelivered));
@@ -201,158 +273,173 @@ mod tests {
 
     #[test]
     fn sends_nothing_when_cancelled_before_move_and_does_not_press_when_cancelled_before_down() {
+        let holder = next_holder();
         let log = RefCell::new(Vec::new());
         let before_move = run_drag(
+            holder,
             (0.0, 0.0),
             (10.0, 10.0),
             &|phase| if phase == DragPhase::Move { Err(Failure::refused(codes::TIMEOUT, "cancelled")) } else { Ok(()) },
+            &|| Ok(()),
             |(x, y)| {
                 log.borrow_mut().push(Event::Move(x, y));
                 Ok(())
             },
-            |(x, y)| {
-                log.borrow_mut().push(Event::Down(x, y));
+            |pt, n| {
+                log.borrow_mut().push(Event::Down(pt, n));
                 Ok(())
             },
             |_, _| Ok(()),
-            |(x, y)| {
-                log.borrow_mut().push(Event::Up(x, y));
+            |pt, held| {
+                log.borrow_mut().push(Event::Up(pt, held));
                 Ok(())
             },
+            || {},
         )
         .expect_err("cancelled before move");
         assert_eq!((before_move.code, before_move.delivery), (codes::TIMEOUT, Delivery::NotDelivered));
         assert!(log.borrow().is_empty());
 
         let before_down = run_drag(
+            holder,
             (5.0, 6.0),
             (15.0, 16.0),
             &|phase| if phase == DragPhase::Down { Err(Failure::refused(codes::TIMEOUT, "cancelled")) } else { Ok(()) },
+            &|| Ok(()),
             |(x, y)| {
+                mouse::with_tracker(|tracker| tracker.set_last_point(holder, (x, y)));
                 log.borrow_mut().push(Event::Move(x, y));
                 Ok(())
             },
-            |(x, y)| {
-                log.borrow_mut().push(Event::Down(x, y));
+            |pt, n| {
+                log.borrow_mut().push(Event::Down(pt, n));
                 Ok(())
             },
             |_, _| Ok(()),
-            |(x, y)| {
-                log.borrow_mut().push(Event::Up(x, y));
+            |pt, held| {
+                log.borrow_mut().push(Event::Up(pt, held));
                 Ok(())
             },
+            || {},
         )
         .expect_err("cancelled before down");
         assert_eq!((before_down.code, before_down.delivery), (codes::TIMEOUT, Delivery::Unknown));
         assert_eq!(*log.borrow(), vec![Event::Move(5.0, 6.0)]);
+        assert_eq!(mouse::snapshot(holder), (None, None));
     }
 
     #[test]
-    fn always_releases_mouse_up_when_cancelled_or_errored_mid_drag() {
+    fn always_releases_mouse_up_at_last_reached_point_when_cancelled_or_errored_mid_drag() {
+        let holder = next_holder();
         // Cancelled on step 1: releases at the start point.
         let log = RefCell::new(Vec::new());
+        let proceed_step1 = |phase: DragPhase| if phase == DragPhase::Step(1) { Err(Failure::refused(codes::TIMEOUT, "cancelled")) } else { Ok(()) };
         let err = run_drag(
+            holder,
             (10.0, 20.0),
             (110.0, 120.0),
-            &|phase| if phase == DragPhase::Step(1) { Err(Failure::refused(codes::TIMEOUT, "cancelled")) } else { Ok(()) },
+            &proceed_step1,
+            &|| Ok(()),
             |(x, y)| {
                 log.borrow_mut().push(Event::Move(x, y));
                 Ok(())
             },
-            |(x, y)| {
-                log.borrow_mut().push(Event::Down(x, y));
+            |pt, n| {
+                log.borrow_mut().push(Event::Down(pt, n));
                 Ok(())
             },
-            |to, from| {
-                log.borrow_mut().push(Event::Drag { to, from });
+            |points, held| {
+                drive_path(holder, points, held, &proceed_step1, |pt, held| {
+                    log.borrow_mut().push(Event::Drag(pt, held));
+                    Ok(())
+                })
+            },
+            |pt, held| {
+                log.borrow_mut().push(Event::Up(pt, held));
                 Ok(())
             },
-            |(x, y)| {
-                log.borrow_mut().push(Event::Up(x, y));
-                Ok(())
-            },
+            || {},
         )
         .expect_err("cancelled on step 1");
         assert_eq!((err.code, err.delivery), (codes::TIMEOUT, Delivery::Unknown));
-        assert_eq!(*log.borrow(), vec![Event::Move(10.0, 20.0), Event::Down(10.0, 20.0), Event::Up(10.0, 20.0)]);
+        let events = log.borrow();
+        let Event::Down((10.0, 20.0), n1) = events[1] else { panic!("expected Down") };
+        assert_eq!(
+            *events,
+            vec![Event::Move(10.0, 20.0), Event::Down((10.0, 20.0), n1), Event::Up((10.0, 20.0), HeldButton { button: MouseButton::Left, event_number: n1 })]
+        );
+        drop(events);
+        assert!(!mouse::is_held(holder, MouseButton::Left));
 
         // Cancelled on step 3: releases at step 2's reached position.
         log.borrow_mut().clear();
+        let expected = mouse::waypoints(Some((10.0, 20.0)), (210.0, 220.0), None, true).unwrap();
+        let proceed_step3 = |phase: DragPhase| if phase == DragPhase::Step(3) { Err(Failure::refused(codes::TIMEOUT, "timed out")) } else { Ok(()) };
         let err = run_drag(
+            holder,
             (10.0, 20.0),
-            (110.0, 120.0),
-            &|phase| if phase == DragPhase::Step(3) { Err(Failure::refused(codes::TIMEOUT, "timed out")) } else { Ok(()) },
+            (210.0, 220.0),
+            &proceed_step3,
+            &|| Ok(()),
             |(x, y)| {
                 log.borrow_mut().push(Event::Move(x, y));
                 Ok(())
             },
-            |(x, y)| {
-                log.borrow_mut().push(Event::Down(x, y));
+            |pt, n| {
+                log.borrow_mut().push(Event::Down(pt, n));
                 Ok(())
             },
-            |to, from| {
-                log.borrow_mut().push(Event::Drag { to, from });
+            |points, held| {
+                drive_path(holder, points, held, &proceed_step3, |pt, held| {
+                    log.borrow_mut().push(Event::Drag(pt, held));
+                    Ok(())
+                })
+            },
+            |pt, held| {
+                log.borrow_mut().push(Event::Up(pt, held));
                 Ok(())
             },
-            |(x, y)| {
-                log.borrow_mut().push(Event::Up(x, y));
-                Ok(())
-            },
+            || {},
         )
         .expect_err("cancelled on step 3");
         assert_eq!((err.code, err.delivery), (codes::TIMEOUT, Delivery::Unknown));
+        let events = log.borrow();
+        let Event::Down((10.0, 20.0), n2) = events[1] else { panic!("expected Down") };
+        let held2 = HeldButton { button: MouseButton::Left, event_number: n2 };
         assert_eq!(
-            *log.borrow(),
+            *events,
             vec![
                 Event::Move(10.0, 20.0),
-                Event::Down(10.0, 20.0),
-                Event::Drag { to: (20.0, 30.0), from: (10.0, 20.0) },
-                Event::Drag { to: (30.0, 40.0), from: (20.0, 30.0) },
-                Event::Up(30.0, 40.0),
+                Event::Down((10.0, 20.0), n2),
+                Event::Drag(expected[0], held2),
+                Event::Drag(expected[1], held2),
+                Event::Up(expected[1], held2)
             ]
         );
-
-        // Error in emit_drag on step 2: releases at step 1's reached position.
-        log.borrow_mut().clear();
-        let err = run_drag(
-            (0.0, 0.0),
-            (100.0, 0.0),
-            &|_| Ok(()),
-            |(x, y)| {
-                log.borrow_mut().push(Event::Move(x, y));
-                Ok(())
-            },
-            |(x, y)| {
-                log.borrow_mut().push(Event::Down(x, y));
-                Ok(())
-            },
-            |to, from| {
-                if to.0 > 15.0 {
-                    return Err(Failure::refused(codes::INTERNAL, "event failed"));
-                }
-                log.borrow_mut().push(Event::Drag { to, from });
-                Ok(())
-            },
-            |(x, y)| {
-                log.borrow_mut().push(Event::Up(x, y));
-                Ok(())
-            },
-        )
-        .expect_err("emit_drag failed");
-        assert_eq!((err.code, err.delivery), (codes::INTERNAL, Delivery::Unknown));
-        assert_eq!(*log.borrow(), vec![Event::Move(0.0, 0.0), Event::Down(0.0, 0.0), Event::Drag { to: (10.0, 0.0), from: (0.0, 0.0) }, Event::Up(10.0, 0.0)]);
+        assert!(!mouse::is_held(holder, MouseButton::Left));
     }
 
     #[test]
-    fn reports_mouse_up_failure_during_cleanup() {
+    fn keeps_stuck_button_in_mouse_tracker_when_release_fails_so_cleanup_can_retry() {
+        // Case 1: release fails during mid-drag cancel cleanup.
+        let holder1 = next_holder();
+        let proceed = |phase: DragPhase| if phase == DragPhase::Step(2) { Err(Failure::refused(codes::TIMEOUT, "cancelled")) } else { Ok(()) };
+        let expected = mouse::waypoints(Some((0.0, 0.0)), (100.0, 0.0), None, true).unwrap();
+        let captured_event_number = RefCell::new(None);
         let err = run_drag(
+            holder1,
             (0.0, 0.0),
-            (20.0, 0.0),
-            &|phase| if phase == DragPhase::Step(1) { Err(Failure::refused(codes::TIMEOUT, "cancelled")) } else { Ok(()) },
+            (100.0, 0.0),
+            &proceed,
+            &|| Ok(()),
             |_| Ok(()),
-            |_| Ok(()),
-            |_, _| Ok(()),
-            |_| Err(Failure::refused(codes::INTERNAL, "SendInput refused")),
+            |_, n| {
+                *captured_event_number.borrow_mut() = Some(n);
+                Ok(())
+            },
+            |points, held| drive_path(holder1, points, held, &proceed, |_, _| Ok(())),
+            |_, _| Err(Failure::refused(codes::INTERNAL, "SendInput refused")),
+            || {},
         )
         .expect_err("step cancel with failing mouse-up");
         assert_eq!((err.code, err.delivery), (codes::TIMEOUT, Delivery::Unknown));
@@ -360,106 +447,123 @@ mod tests {
         assert!(err.message.contains("SendInput refused"), "missing release failure: {}", err.message);
         assert_eq!(err.details, Some(serde_json::json!({ "buttonStuck": true })));
 
-        let err = run_drag(
-            (0.0, 0.0),
-            (20.0, 0.0),
-            &|_| Ok(()),
-            |_| Ok(()),
-            |_| Ok(()),
-            |_, _| Err(Failure::refused(codes::INTERNAL, "drag event failed")),
-            |_| Err(Failure::refused(codes::INTERNAL, "up event failed")),
-        )
-        .expect_err("emit_drag failure with failing mouse-up");
-        assert_eq!((err.code, err.delivery), (codes::INTERNAL, Delivery::Unknown));
-        assert!(err.message.contains("drag event failed"), "missing primary cause: {}", err.message);
-        assert!(err.message.contains("up event failed"), "missing release failure: {}", err.message);
-        assert_eq!(err.details, Some(serde_json::json!({ "buttonStuck": true })));
-    }
+        let event_number = captured_event_number.borrow().expect("down ran");
+        let (held, last_point) = mouse::with_tracker(|tracker| tracker.held_all(holder1));
+        assert_eq!(held, vec![HeldButton { button: MouseButton::Left, event_number }]);
+        assert_eq!(last_point, Some(expected[0]));
 
-    #[test]
-    fn step_deltas_sum_to_rounded_total_displacement() {
-        let from = (100.0, 100.0);
-        let to = (104.0, 115.0);
-        let points = drag_points(from, to);
-        let mut prev = from;
-        let mut total = (0i64, 0i64);
-        for point in points {
-            let (dx, dy) = super::step_delta(prev, point);
-            total.0 += dx;
-            total.1 += dy;
-            prev = point;
-        }
-        assert_eq!(total, (4, 15));
+        // Simulate release_pointer retry succeeding later: clears holder cleanly.
+        mouse::with_tracker(|tracker| {
+            assert_eq!(tracker.release_one(holder1, MouseButton::Left, last_point), Some(HeldButton { button: MouseButton::Left, event_number }));
+            tracker.clear_holder(holder1);
+        });
+        assert!(!mouse::is_held(holder1, MouseButton::Left));
+
+        // Case 2: release fails at the end of an otherwise completed drag.
+        let holder2 = next_holder();
+        let ok_proceed = |_: DragPhase| Ok(());
+        let err = run_drag(
+            holder2,
+            (10.0, 20.0),
+            (90.0, 40.0),
+            &ok_proceed,
+            &|| Ok(()),
+            |_| Ok(()),
+            |_, _| Ok(()),
+            |points, held| drive_path(holder2, points, held, &ok_proceed, |_, _| Ok(())),
+            |_, _| Err(Failure::refused(codes::INTERNAL, "up event failed")),
+            || {},
+        )
+        .expect_err("final mouse-up failed");
+        assert_eq!((err.code, err.delivery), (codes::INTERNAL, Delivery::Unknown));
+        assert_eq!(err.details, Some(serde_json::json!({ "buttonStuck": true })));
+        let (held2, last2) = mouse::with_tracker(|tracker| tracker.held_all(holder2));
+        assert_eq!(held2.len(), 1);
+        assert_eq!(held2[0].button, MouseButton::Left);
+        assert_eq!(last2, Some((90.0, 40.0)));
+        mouse::with_tracker(|tracker| tracker.clear_holder(holder2));
     }
 
     #[test]
     fn skips_mouse_down_when_cancelled_between_down_check_and_pressed_guard() {
+        let holder = next_holder();
         let id = 1_000_105;
         let _run = crate::runs::TypingRun::start(Some(id));
         let log = RefCell::new(Vec::new());
         let err = run_drag(
+            holder,
             (5.0, 6.0),
             (15.0, 16.0),
             &|phase| {
                 if phase == DragPhase::Down {
-                    // Simulate a cancel arriving right after proceed(Down) checked cancellation.
                     crate::runs::cancel_input(id);
                 }
                 Ok(())
             },
+            &|| Ok(()),
             |(x, y)| {
+                mouse::with_tracker(|tracker| tracker.set_last_point(holder, (x, y)));
                 log.borrow_mut().push(Event::Move(x, y));
                 Ok(())
             },
-            |(x, y)| {
-                log.borrow_mut().push(Event::Down(x, y));
+            |pt, n| {
+                log.borrow_mut().push(Event::Down(pt, n));
                 Ok(())
             },
-            |to, from| {
-                log.borrow_mut().push(Event::Drag { to, from });
+            |_, _| Ok(()),
+            |pt, held| {
+                log.borrow_mut().push(Event::Up(pt, held));
                 Ok(())
             },
-            |(x, y)| {
-                log.borrow_mut().push(Event::Up(x, y));
-                Ok(())
-            },
+            || {},
         )
         .expect_err("cancelled before entering pressed guard");
         assert_eq!((err.code, err.delivery), (codes::TIMEOUT, Delivery::Unknown));
         assert!(!crate::runs::input_pressed(id));
+        assert!(!mouse::is_held(holder, MouseButton::Left));
+        assert_eq!(mouse::snapshot(holder), (None, None));
         assert_eq!(*log.borrow(), vec![Event::Move(5.0, 6.0)]);
     }
 
     #[test]
-    fn handles_zero_distance_drag_cleanly() {
+    fn handles_zero_distance_drag_cleanly_using_single_waypoint() {
+        let holder = next_holder();
         let log = RefCell::new(Vec::new());
+        let proceed = |_: DragPhase| Ok(());
         run_drag(
+            holder,
             (25.0, 35.0),
             (25.0, 35.0),
-            &|_| Ok(()),
+            &proceed,
+            &|| Ok(()),
             |(x, y)| {
                 log.borrow_mut().push(Event::Move(x, y));
                 Ok(())
             },
-            |(x, y)| {
-                log.borrow_mut().push(Event::Down(x, y));
+            |pt, n| {
+                log.borrow_mut().push(Event::Down(pt, n));
                 Ok(())
             },
-            |to, from| {
-                log.borrow_mut().push(Event::Drag { to, from });
+            |points, held| {
+                drive_path(holder, points, held, &proceed, |pt, held| {
+                    log.borrow_mut().push(Event::Drag(pt, held));
+                    Ok(())
+                })
+            },
+            |pt, held| {
+                log.borrow_mut().push(Event::Up(pt, held));
                 Ok(())
             },
-            |(x, y)| {
-                log.borrow_mut().push(Event::Up(x, y));
-                Ok(())
-            },
+            || {},
         )
         .expect("zero-distance drag succeeds");
         let events = log.borrow();
-        assert_eq!(events.len(), 3 + DRAG_STEPS as usize);
+        assert_eq!(events.len(), 4);
         assert_eq!(events[0], Event::Move(25.0, 35.0));
-        assert_eq!(events[1], Event::Down(25.0, 35.0));
-        assert!(events[2..12].iter().all(|event| *event == Event::Drag { to: (25.0, 35.0), from: (25.0, 35.0) }));
-        assert_eq!(events[12], Event::Up(25.0, 35.0));
+        let Event::Down((25.0, 35.0), n) = events[1] else { panic!("expected Down") };
+        let held = HeldButton { button: MouseButton::Left, event_number: n };
+        assert_eq!(events[2], Event::Drag((25.0, 35.0), held));
+        assert_eq!(events[3], Event::Up((25.0, 35.0), held));
+        assert!(!mouse::is_held(holder, MouseButton::Left));
     }
 }

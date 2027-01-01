@@ -36,7 +36,7 @@ import { checkAppPath, inheritedEnv, sleep, sweepStateDirectories } from './laun
 import { launchArgumentList, type DesktopApp } from './app.ts';
 import type { WindowsRead } from './launch-report.ts';
 import { QUIT, STATUS_ITEMS_UNREAD, windowReadable } from './launch-wait.ts';
-import { ancestors, bounded, holds, pressable, sameNode, sameRect, sameRects, takesPress, wholeInReadWithItemsOutOfView } from './node-checks.ts';
+import { ancestors, bounded, holds, pressable, sameNode, sameRect, takesPress, wholeInReadWithItemsOutOfView } from './node-checks.ts';
 import { ROOT_ID, projectSnapshot, withStatusItems, withSubtreeText, type NodeBinding, type ProjectOptions, type ProjectedScreen, type RawSnapshot, type Rect } from './nodes.ts';
 import type { DesktopPlatform, ResolvedDesktopOptions } from './options.ts';
 import { describeCapture, windowPng } from './png.ts';
@@ -1076,7 +1076,7 @@ export class DesktopSurface {
     throw notActionable(`node ${binding.id} is not on screen, so a ${what} would reach a control the user cannot; scroll it into view first`);
   }
 
-  private async refCommand(action: string, binding: NodeBinding, operation: EngineCall, extra: Pick<ActOptions, 'value' | 'direction' | 'pages' | 'physical' | 'targetRef'> = {}): Promise<void> {
+  private async refCommand(action: string, binding: NodeBinding, operation: EngineCall, extra: Pick<ActOptions, 'value' | 'direction' | 'pages' | 'physical'> = {}): Promise<void> {
     try {
       await this.tryRef(action, binding, operation, extra);
     } catch (cause) {
@@ -1084,7 +1084,7 @@ export class DesktopSurface {
     }
   }
 
-  private async tryRef(action: string, binding: NodeBinding, operation: EngineCall, extra: Pick<ActOptions, 'value' | 'direction' | 'pages' | 'physical' | 'targetRef'> = {}): Promise<unknown> {
+  private async tryRef(action: string, binding: NodeBinding, operation: EngineCall, extra: Pick<ActOptions, 'value' | 'direction' | 'pages' | 'physical' | 'targetRef' | 'pointerHolder'> = {}): Promise<unknown> {
     const ref = this.refOf(binding, action);
     return await this.input(
       action,
@@ -1161,7 +1161,7 @@ export class DesktopSurface {
     let sourceRead: ProjectedScreen | undefined;
     let freshSource: NodeBinding | undefined;
     for (;;) {
-      sourceRead = await this.capture(operation, windowId, false, !source.interactive, source.offscreenItems);
+      sourceRead = await this.capture(operation, windowId, !source.interactive, source.offscreenItems);
       if (sourceRead?.cutShort === true) throw partialRead(`whether node ${source.id} is still on screen`, sourceRead.timedOut);
       if (sourceRead?.truncated === true) {
         throw new EngineError('NODE_STALE', `the window was read only in part (it is deeper than the ${this.options.maxDepth} levels a snapshot reads, which desktop({ maxDepth }) raises, or holds more than the ${MAX_SNAPSHOT_NODES} elements it reads), so what is at the center of node ${source.id} cannot be told`, { retryable: true });
@@ -1194,7 +1194,7 @@ export class DesktopSurface {
     );
     if (other !== undefined) throw notActionable(`a ${other.role ?? 'control'} is at the center of node ${source.id}, so a drag there would press it; act on that control instead`);
     const sameRead = source.interactive === target.interactive && source.offscreenItems === target.offscreenItems;
-    const targetRead = sameRead ? sourceRead : await this.capture(operation, windowId, false, !target.interactive, target.offscreenItems);
+    const targetRead = sameRead ? sourceRead : await this.capture(operation, windowId, !target.interactive, target.offscreenItems);
     if (targetRead?.cutShort === true) throw partialRead(`whether node ${target.id} is still on screen`, targetRead.timedOut);
     if (targetRead === undefined) throw new EngineError('NODE_STALE', `node ${target.id} (${target.role ?? 'unknown'}) is no longer on screen; observe again`, { retryable: true });
     const freshTarget = [...targetRead.bindings.values()].find((candidate) => sameNode(candidate, target));
@@ -1208,6 +1208,15 @@ export class DesktopSurface {
     return { from, to, sheet: targetRead.sheet ?? sourceRead.sheet, sourceRef, targetRef, sourceWindow: sourceRead.window, targetWindow: targetRead.window };
   }
 
+  private markDragReleasePending(holder: number, cause: unknown): void {
+    if (cause instanceof DriverFailure && cause.notDelivered) return;
+    this.pointerPosition = undefined;
+    this.pendingHeldHolders.add(holder);
+    if (this.pointerHolder === holder && this.driver !== undefined) {
+      this.pointerHolder = this.driver.inputId();
+    }
+  }
+
   private async dragNode(source: NodeBinding, targetRef: NodeRef, where: CallWindow, operation: EngineCall): Promise<void> {
     const target = this.binding(targetRef, where);
     await this.runPointer(async () => {
@@ -1215,7 +1224,13 @@ export class DesktopSurface {
       this.ensureNoHeldButtons('dragTo');
       if (source.ref !== undefined && target.ref !== undefined) {
         this.invalidatePointerPosition();
-        await this.refCommand('dragTo', source, operation, { targetRef: target.ref });
+        const holder = this.requirePointerHolder();
+        try {
+          await this.tryRef('dragTo', source, operation, { targetRef: target.ref, pointerHolder: holder });
+        } catch (cause) {
+          this.markDragReleasePending(holder, cause);
+          throw translate(cause, 'dragTo', true);
+        }
         return;
       }
       if (source.windowId === undefined) throw notActionable(`node ${source.id} (${source.role ?? 'unknown'}) has no box on screen to drag`);
@@ -1309,23 +1324,30 @@ export class DesktopSurface {
     const { pid, windowId, bounds, sheetNow } = resolved;
     const target = this.pointerTarget(pid, windowId, sheetNow, content);
     this.invalidatePointerPosition();
-    await this.input(
-      'dragTo',
-      operation,
-      (driver, inputId, timeoutMs) =>
-        driver.drag({
-          fromX: bounds.x + from.x,
-          fromY: bounds.y + from.y,
-          toX: bounds.x + to.x,
-          toY: bounds.y + to.y,
-          inputId,
-          timeoutMs,
-          target,
-          ...(sourceRef === undefined ? {} : { sourceRef }),
-          ...(targetRef === undefined ? {} : { targetRef }),
-        }),
-      true,
-    ).catch((cause: unknown) => Promise.reject(translate(cause, 'dragTo', true)));
+    const holder = this.requirePointerHolder();
+    try {
+      await this.input(
+        'dragTo',
+        operation,
+        (driver, inputId, timeoutMs) =>
+          driver.drag({
+            fromX: bounds.x + from.x,
+            fromY: bounds.y + from.y,
+            toX: bounds.x + to.x,
+            toY: bounds.y + to.y,
+            pointerHolder: holder,
+            inputId,
+            timeoutMs,
+            target,
+            ...(sourceRef === undefined ? {} : { sourceRef }),
+            ...(targetRef === undefined ? {} : { targetRef }),
+          }),
+        true,
+      );
+    } catch (cause) {
+      this.markDragReleasePending(holder, cause);
+      throw translate(cause, 'dragTo', true);
+    }
   }
 
   private async pointerAt(point: ViewportPoint, action: PointerAction, context: EngineCall, content: boolean): Promise<void> {

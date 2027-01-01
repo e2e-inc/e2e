@@ -307,6 +307,8 @@ pub struct ActOptions {
     pub physical: Option<bool>,
     /// The drop target's ref, for `dragTo`.
     pub target_ref: Option<String>,
+    /// Names the session holding the pointer (an id from `inputId`), for `dragTo`, so `releasePointer` can retry releasing a stuck button.
+    pub pointer_holder: Option<u32>,
     /// Names this action's run, so `cancelInput` can stop it before it sends input.
     pub input_id: Option<u32>,
     pub timeout_ms: f64,
@@ -335,6 +337,7 @@ pub async fn act(options: ActOptions) -> Value {
             "type" => actions::Action::Type { text: text()?, physical: options.physical.unwrap_or(false) },
             "dragTo" => actions::Action::DragTo {
                 target_ref: options.target_ref.clone().ok_or_else(|| Failure::refused(codes::INVALID_ARGS, "dragTo needs a targetRef"))?,
+                pointer_holder: options.pointer_holder.ok_or_else(|| Failure::refused(codes::INVALID_ARGS, "dragTo needs a pointerHolder"))?,
             },
             other => return Err(Failure::refused(codes::INVALID_ARGS, format!("no action \"{other}\""))),
         };
@@ -561,6 +564,8 @@ pub struct DragOptions {
     pub from_y: f64,
     pub to_x: f64,
     pub to_y: f64,
+    /// Names the session holding the pointer (an id from `inputId`), so `releasePointer` can retry releasing a stuck button.
+    pub pointer_holder: u32,
     /// Names this drag, so `cancelInput` stops it and releases the mouse button cleanly.
     pub input_id: Option<u32>,
     pub timeout_ms: f64,
@@ -573,8 +578,9 @@ pub struct DragOptions {
 }
 
 /// Physical pointer drag from `(fromX, fromY)` to `(toX, toY)` on screen. `inputId` names it, so `cancelInput` stops
-/// the drag and always releases the mouse button if it was already pressed. With `target`, no drag starts once another
-/// window, a new sheet, or another app took the focus from that window.
+/// the drag and always releases the mouse button if it was already pressed (or leaves it tracked under `pointerHolder`
+/// for `releasePointer` if posting the release fails). With `target`, no drag starts once another window, a new sheet,
+/// or another app took the focus from that window.
 #[napi(ts_return_type = "Promise<Envelope<unknown>>")]
 pub async fn drag(options: DragOptions) -> Value {
     let deadline = deadline(options.timeout_ms);
@@ -583,6 +589,7 @@ pub async fn drag(options: DragOptions) -> Value {
         actions::drag_at(
             (options.from_x, options.from_y),
             (options.to_x, options.to_y),
+            options.pointer_holder,
             options.input_id,
             deadline,
             target,

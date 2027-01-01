@@ -47,10 +47,9 @@ pub fn mouse_move(x: f64, y: f64, steps: Option<u32>, holder: u32, input_id: Opt
         }
         None => None,
     };
-    let last_index = points.len().saturating_sub(1);
-    let mut sent = false;
-    for (index, &(px, py)) in points.iter().enumerate() {
-        let ready = || -> Outcome<()> {
+    input::mouse_move(
+        &points,
+        |_, (px, py)| {
             if let Some((target, hwnd)) = &target {
                 if drag.is_some() {
                     app_over(px, py, target)?;
@@ -59,24 +58,21 @@ pub fn mouse_move(x: f64, y: f64, steps: Option<u32>, holder: u32, input_id: Opt
                 }
             }
             guard.go("mouse move")
-        };
-        ready().map_err(|failure| if sent { failure.delivered() } else { failure })?;
-        // Hold the tracker lock across the final cancel check, drag-state check, move post, and `last_point` update so
-        // a timed-out drag waypoint cannot run after `mouse_up` or race with reading `last_point`.
-        mouse::with_tracker(|tracker| -> Outcome<()> {
-            guard.go("mouse move")?;
-            if drag.is_some() && tracker.active_drag(holder) != drag {
-                return Err(Failure::refused(codes::ACTION_FAILED, "the held mouse button was released while dragging"));
-            }
-            input::move_to(px, py)?;
-            tracker.set_last_point(holder, (px, py));
-            Ok(())
-        })
-        .map_err(|failure| if sent { failure.delivered() } else { failure })?;
-        sent = true;
-        sleep(Duration::from_millis(if index == last_index { 20 } else { 8 }));
-    }
-    Ok(())
+        },
+        |point, post| {
+            // Hold the tracker lock across the final cancel check, drag-state check, move post, and `last_point` update so
+            // a timed-out drag waypoint cannot run after `mouse_up` or race with reading `last_point`.
+            mouse::with_tracker(|tracker| -> Outcome<()> {
+                guard.go("mouse move")?;
+                if drag.is_some() && tracker.active_drag(holder) != drag {
+                    return Err(Failure::refused(codes::ACTION_FAILED, "the held mouse button was released while dragging"));
+                }
+                post()?;
+                tracker.set_last_point(holder, point);
+                Ok(())
+            })
+        },
+    )
 }
 
 /// Presses `button` down at `(x, y)` without releasing it, recording the held button under `holder`.
@@ -234,9 +230,11 @@ fn wait_enabled(element: &Element, guard: &Guard, what: &str) -> Outcome<()> {
 /// Physical pointer drag between two points on screen. With `target`, the window the points were taken in is brought
 /// forward first, and no drag starts once another window covers either point. With `source_ref` or `target_ref`, the
 /// respective endpoint must also land on that control rather than an inner pressable child or a covering element.
+#[expect(clippy::too_many_arguments, reason = "endpoints, pointer holder, cancellation, target window, and optional source/target refs")]
 pub fn drag_at(
     from: (f64, f64),
     to: (f64, f64),
+    holder: u32,
     input_id: Option<u32>,
     deadline: Instant,
     target: Option<PointTarget>,
@@ -270,11 +268,11 @@ pub fn drag_at(
         dest_target: target_ref_pair,
         dest_element: target_entry.as_ref().map(|entry| &entry.element),
     };
-    drag_points_guarded(from, to, &guard, &checks)
+    drag_points_guarded(holder, from, to, &guard, &checks)
 }
 
 /// Drags from the center of `entry` to the center of `target_entry` with the real pointer.
-pub(super) fn drag_on(entry: &Entry, target_entry: &Entry, guard: &Guard) -> Outcome<()> {
+pub(super) fn drag_on(entry: &Entry, target_entry: &Entry, holder: u32, guard: &Guard) -> Outcome<()> {
     wait_enabled(&entry.element, guard, "drag")?;
     let hwnd = window_list::find(entry.pid, entry.home.window())?;
     let target_hwnd = window_list::find(target_entry.pid, target_entry.home.window())?;
@@ -295,7 +293,7 @@ pub(super) fn drag_on(entry: &Entry, target_entry: &Entry, guard: &Guard) -> Out
         dest_target: Some((&dest_target, target_hwnd)),
         dest_element: Some(&target_entry.element),
     };
-    drag_points_guarded(from, to, guard, &checks)
+    drag_points_guarded(holder, from, to, guard, &checks)
 }
 
 /// Verifies endpoint windows before and after potentially blocking UI Automation checks so a window covering either
@@ -309,8 +307,9 @@ fn verify_drag_endpoints(mut check_windows: impl FnMut() -> Outcome<()>, mut che
     Ok(())
 }
 
-/// Runs a physical drag while re-verifying source and destination windows and elements before moving and before pressing.
-fn drag_points_guarded(from: (f64, f64), to: (f64, f64), guard: &Guard, checks: &DragChecks<'_>) -> Outcome<()> {
+/// Runs a physical drag through the shared `screen.mouse` primitives while re-verifying source and destination windows
+/// and elements before moving and before pressing.
+fn drag_points_guarded(holder: u32, from: (f64, f64), to: (f64, f64), guard: &Guard, checks: &DragChecks<'_>) -> Outcome<()> {
     let verify = |when: &str| -> Outcome<()> {
         verify_drag_endpoints(
             || {
@@ -342,7 +341,7 @@ fn drag_points_guarded(from: (f64, f64), to: (f64, f64), guard: &Guard, checks: 
             },
         )
     };
-    input::drag(from, to, &|phase| match phase {
+    let proceed = |phase: crate::drag::DragPhase| match phase {
         crate::drag::DragPhase::Move => {
             verify("before the move")?;
             guard.go("drag")
@@ -353,7 +352,48 @@ fn drag_points_guarded(from: (f64, f64), to: (f64, f64), guard: &Guard, checks: 
             guard.go("drag")
         }
         crate::drag::DragPhase::Step(_) => guard.live("drag"),
-    })
+    };
+    crate::drag::run_drag(
+        holder,
+        from,
+        to,
+        &proceed,
+        &|| guard.live("drag"),
+        |start| {
+            input::mouse_move(
+                &[start],
+                |_, _| Ok(()),
+                |point, post| {
+                    mouse::with_tracker(|tracker| -> Outcome<()> {
+                        guard.go("drag")?;
+                        post()?;
+                        tracker.set_last_point(holder, point);
+                        Ok(())
+                    })
+                },
+            )
+        },
+        |_at, _event_number| input::button_down(MouseButton::Left),
+        |points, held| {
+            input::mouse_move(
+                points,
+                |index, _| proceed(crate::drag::DragPhase::Step((index + 1) as u32)),
+                |point, post| {
+                    mouse::with_tracker(|tracker| -> Outcome<()> {
+                        guard.live("drag")?;
+                        if tracker.active_drag(holder) != Some(held) {
+                            return Err(Failure::refused(codes::ACTION_FAILED, "the held mouse button was released while dragging"));
+                        }
+                        post()?;
+                        tracker.set_last_point(holder, point);
+                        Ok(())
+                    })
+                },
+            )
+        },
+        |_at, held| input::button_up(held.button),
+        || sleep(Duration::from_millis(20)),
+    )
 }
 
 fn point(x: f64, y: f64, kind: Pointer, guard: &Guard, target: Option<PointTarget>) -> Outcome<()> {

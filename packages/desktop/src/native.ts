@@ -16,6 +16,8 @@ export interface ActOptions {
   physical?: boolean
   /** The drop target's ref, for `dragTo`. */
   targetRef?: string
+  /** Names the session holding the pointer (an id from `inputId`), for `dragTo`, so `releasePointer` can retry releasing a stuck button. */
+  pointerHolder?: number
   /** Names this action's run, so `cancelInput` can stop it before it sends input. */
   inputId?: number
   timeoutMs: number
@@ -35,8 +37,9 @@ export declare function closeWindow(pid: number, windowIdText: string, inputId?:
 
 /**
  * Physical pointer drag from `(fromX, fromY)` to `(toX, toY)` on screen. `inputId` names it, so `cancelInput` stops
- * the drag and always releases the mouse button if it was already pressed. With `target`, no drag starts once another
- * window, a new sheet, or another app took the focus from that window.
+ * the drag and always releases the mouse button if it was already pressed (or leaves it tracked under `pointerHolder`
+ * for `releasePointer` if posting the release fails). With `target`, no drag starts once another window, a new sheet,
+ * or another app took the focus from that window.
  */
 export declare function drag(options: DragOptions): Promise<Envelope<unknown>>
 
@@ -46,6 +49,8 @@ export interface DragOptions {
   fromY: number
   toX: number
   toY: number
+  /** Names the session holding the pointer (an id from `inputId`), so `releasePointer` can retry releasing a stuck button. */
+  pointerHolder: number
   /** Names this drag, so `cancelInput` stops it and releases the mouse button cleanly. */
   inputId?: number
   timeoutMs: number

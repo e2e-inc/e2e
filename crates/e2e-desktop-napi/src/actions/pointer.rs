@@ -133,9 +133,59 @@ pub(super) fn physical(entry: &Entry, action: Pointer) -> Outcome<()> {
     })
 }
 
+/// Runs a physical left-button drag from `from` to `to` through the shared `screen.mouse` pipeline
+/// (`input::mouse_move`, `input::post_mouse_down`, `input::post_mouse_up`) tracked under `holder`.
+fn run_physical_drag(holder: u32, from: (f64, f64), to: (f64, f64), proceed: &dyn Fn(crate::drag::DragPhase) -> Outcome<()>) -> Outcome<()> {
+    crate::drag::run_drag(
+        holder,
+        from,
+        to,
+        proceed,
+        &|| go("drag"),
+        |start| {
+            input::mouse_move(
+                &[start],
+                None,
+                None,
+                |_, _| Ok(()),
+                |point, post| {
+                    mouse::with_tracker(|tracker| {
+                        go("drag")?;
+                        post();
+                        tracker.set_last_point(holder, point);
+                        Ok(())
+                    })
+                },
+            )
+        },
+        |at, event_number| input::post_mouse_down(at, MouseButton::Left, event_number),
+        |points, held| {
+            input::mouse_move(
+                points,
+                Some(from),
+                Some(held),
+                |index, _| proceed(crate::drag::DragPhase::Step((index + 1) as u32)),
+                |point, post| {
+                    mouse::with_tracker(|tracker| {
+                        go("drag")?;
+                        if tracker.active_drag(holder) != Some(held) {
+                            return Err(Failure::refused(codes::ACTION_FAILED, "the held mouse button was released while dragging"));
+                        }
+                        post();
+                        tracker.set_last_point(holder, point);
+                        Ok(())
+                    })
+                },
+            )
+        },
+        input::post_mouse_up,
+        || sleep(Duration::from_millis(20)),
+    )
+}
+
 /// Physical pointer drag from the center of `entry` to the center of `target_entry`, once the source window is
 /// forward and nothing covers either point.
-pub(super) fn drag_on(entry: &Entry, target_entry: &Entry) -> Outcome<()> {
+pub(super) fn drag_on(entry: &Entry, target_entry: &Entry, holder: u32) -> Outcome<()> {
     let source_window = window_of(entry, "dragging")?;
     let _target_window = window_of(target_entry, "dragging")?;
     go("drag")?;
@@ -144,16 +194,22 @@ pub(super) fn drag_on(entry: &Entry, target_entry: &Entry) -> Outcome<()> {
     let to = center(&target_entry.element)?;
     aimed(aim_at(&entry.element, from.0, from.1), true, "before the move", "drag")?;
     aimed(aim_at(&target_entry.element, to.0, to.1), false, "before the move", "drag")?;
-    input::drag(from, to, &|phase| match phase {
+    run_physical_drag(holder, from, to, &|phase| match phase {
         crate::drag::DragPhase::Move => go("drag"),
         crate::drag::DragPhase::Down => {
             go("drag")?;
             aimed(aim_at(&entry.element, from.0, from.1), true, "after the move", "drag")?;
             aimed(aim_at(&target_entry.element, to.0, to.1), false, "after the move", "drag")?;
-            go("drag")
+            go("drag")?;
+            record_entry_action(entry, Some(&entry.element));
+            Ok(())
         }
         crate::drag::DragPhase::Step(_) => go("drag"),
-    })
+    })?;
+    if matches!(entry.home, Home::Window(_)) {
+        windows::bind_open_menus(entry.pid);
+    }
+    Ok(())
 }
 
 /// Whether a click may go: the caller still wants it, the point still lands on the element, and the caller still
@@ -362,6 +418,8 @@ pub fn mouse_down(x: f64, y: f64, button: &str, holder: u32, input_id: Option<u3
         // Every new button press verifies target window and sheet ownership so a second button cannot land on an overlay window.
         if let Some(target) = target.as_ref() {
             window_takes_point(target, point.0, point.1, "press")?;
+            go("mouse down")?;
+            windows::record_window_action(target.pid, target.window, None);
         }
         // Hold the tracker lock across the final cancel check, HID post, and state update so a concurrent release never
         // observes an empty tracker right before a timed-out press posts.
@@ -435,10 +493,13 @@ pub fn release_pointer(holder: u32) -> Outcome<u32> {
 /// Physical pointer drag from `from` to `to` on screen, sent only while `input_id` is not cancelled and `deadline`
 /// has not passed. With `target`, the drag starts only while that window still takes input at `from` and shows at
 /// `to`. With `source_ref` or `target_ref`, the respective endpoint must also land on that element rather than a
-/// covering control. If cancelled or timed out mid-drag, `input::drag` always releases the left mouse button before returning.
+/// covering control. If cancelled or timed out mid-drag, the left mouse button is released before returning (or left
+/// tracked under `holder` for `release_pointer` if posting the release fails).
+#[expect(clippy::too_many_arguments, reason = "endpoints, pointer holder, cancellation, target window, and optional source/target refs")]
 pub fn drag_at(
     from: (f64, f64),
     to: (f64, f64),
+    holder: u32,
     input_id: Option<u32>,
     deadline: Instant,
     target: Option<PointTarget>,
@@ -466,7 +527,7 @@ pub fn drag_at(
         if let Some(target_entry) = target_entry.as_ref() {
             aimed(aim_at(&target_entry.element, to.0, to.1), false, "before the move", "drag")?;
         }
-        input::drag(from, to, &|phase| match phase {
+        run_physical_drag(holder, from, to, &|phase| match phase {
             crate::drag::DragPhase::Move => go("drag"),
             crate::drag::DragPhase::Down => {
                 go("drag")?;
@@ -483,9 +544,22 @@ pub fn drag_at(
                 if has_checks {
                     go("drag")?;
                 }
+                if let Some(target) = target.as_ref() {
+                    windows::record_window_action(target.pid, target.window, source_entry.as_ref().map(|entry| entry.element.clone()));
+                } else if let Some(source_entry) = source_entry.as_ref() {
+                    record_entry_action(source_entry, Some(&source_entry.element));
+                }
                 Ok(())
             }
             crate::drag::DragPhase::Step(_) => go("drag"),
-        })
+        })?;
+        if let Some(target) = target.as_ref() {
+            windows::bind_open_menus(target.pid);
+        } else if let Some(source_entry) = source_entry.as_ref()
+            && matches!(source_entry.home, Home::Window(_))
+        {
+            windows::bind_open_menus(source_entry.pid);
+        }
+        Ok(())
     })
 }

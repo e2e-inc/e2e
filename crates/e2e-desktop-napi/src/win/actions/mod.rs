@@ -51,7 +51,7 @@ pub enum Action {
     Select(String),
     Scroll { direction: String, pages: f64 },
     Type { text: String, physical: bool },
-    DragTo { target_ref: String },
+    DragTo { target_ref: String, pointer_holder: u32 },
 }
 
 /// A sheet on the window a point was taken in. Windows has none: a dialog is a window of its own, which the point's
@@ -216,9 +216,9 @@ pub fn act(reference: &str, action: Action, input_id: Option<u32>, deadline: Ins
         Action::Select(option) => select(element, &option, &guard),
         Action::Scroll { direction, pages } => scroll(element, &direction, pages, &guard),
         Action::Type { text, physical } => type_into(&entry, &text, physical, &guard),
-        Action::DragTo { target_ref } => {
+        Action::DragTo { target_ref, pointer_holder } => {
             let target_entry = resolve(&target_ref)?;
-            drag_on(&entry, &target_entry, &guard)
+            drag_on(&entry, &target_entry, pointer_holder, &guard)
         }
     }
 }

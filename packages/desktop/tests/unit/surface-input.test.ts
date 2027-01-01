@@ -1942,4 +1942,51 @@ describe('DesktopSurface: drag', () => {
       message: expect.stringMatching(/screen\.mouse\.move/),
     });
   });
+
+  it('tracks dragTo under pointerHolder and retries releasePointer on close or recovery when mouse-up fails', async () => {
+    const placed = windows(() => [{ id: 'w-8032', is_focused: true, bounds: { x: 100, y: 200, width: 400, height: 300 } }]);
+    const stuckError = failure('ACTION_FAILED', 'delivered_unverified', 'SendInput refused', { buttonStuck: true });
+
+    {
+      const { surface, fake } = await launched(
+        { listWindows: [placed], drag: [stuckError], releasePointer: [{ ok: true, data: { released: 1 } }] },
+        { observe: false, options: { physicalInput: true } },
+      );
+      await expect(surface.performAt({ x: 20, y: 20 }, { kind: 'dragTo', target: { x: 120, y: 80 } }, operation())).rejects.toMatchObject({
+        code: 'ACTION_MAY_HAVE_COMMITTED',
+        message: expect.stringContaining('SendInput refused'),
+      });
+      const holder = last<{ pointerHolder: number }>(fake, 'drag')?.pointerHolder;
+      expect(holder).toEqual(expect.any(Number));
+      await surface.close(signal);
+      expect(fake.of('releasePointer').map((call) => call.args[0])).toEqual([holder]);
+    }
+
+    {
+      const { surface, fake, byTestId } = await launched(
+        { listWindows: [placed], act: [stuckError], releasePointer: [{ ok: true, data: { released: 1 } }] },
+        { options: { physicalInput: true } },
+      );
+      await expect(surface.perform(byTestId('username'), { kind: 'dragTo', target: byTestId('sign-in') }, operation())).rejects.toMatchObject({
+        code: 'ACTION_MAY_HAVE_COMMITTED',
+        message: expect.stringContaining('SendInput refused'),
+      });
+      const holder = last<{ pointerHolder: number }>(fake, 'act')?.pointerHolder;
+      expect(holder).toEqual(expect.any(Number));
+      await surface.mouseUp('left', operation());
+      expect(fake.of('releasePointer').map((call) => call.args[0])).toEqual([holder]);
+    }
+
+    {
+      const { surface, fake } = await launched(
+        { listWindows: [placed], drag: [failure('ACTION_FAILED', 'not_delivered', 'another window is on top')] },
+        { observe: false, options: { physicalInput: true } },
+      );
+      await expect(surface.performAt({ x: 20, y: 20 }, { kind: 'dragTo', target: { x: 120, y: 80 } }, operation())).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+      });
+      await surface.close(signal);
+      expect(fake.of('releasePointer')).toHaveLength(0);
+    }
+  });
 });
