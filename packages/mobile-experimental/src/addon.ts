@@ -72,12 +72,12 @@ export function nativeDriver(load: () => NativeMobileDriver = loadNativeDriver):
   let loaded: NativeMobileDriver | undefined;
   const addon = (): NativeMobileDriver => (loaded ??= load());
 
-  async function cancellable<T>(sessionId: string | null, { signal, timeoutMs }: DriverCall, start: (options: native.CallOptions) => Promise<Envelope<T>>, args: readonly unknown[] = [], argName = 'params'): Promise<Envelope<T>> {
+  async function cancellable<T>(sessionId: string | null, { signal, timeoutMs }: DriverCall, start: (options: native.CallOptions) => Promise<Envelope<T>>, args: readonly unknown[] = []): Promise<Envelope<T>> {
     if (signal.aborted) return refused('CANCELLED', 'the call was cancelled before it was sent');
     const wiredTimeout = wireTimeout(timeoutMs);
     if (wiredTimeout === undefined) return refused('INVALID_ARGUMENT', 'timeoutMs must not be NaN');
     for (let i = 0; i < args.length; i += 1) {
-      const bad = findNonFiniteNumber(args[i], argName);
+      const bad = findNonFiniteNumber(args[i], 'params');
       if (bad !== undefined) return refused('INVALID_ARGUMENT', `${bad} must be a finite number`);
     }
     const requestId = randomUUID();
@@ -113,7 +113,7 @@ export function nativeDriver(load: () => NativeMobileDriver = loadNativeDriver):
       addon().releaseDevice(platform, deviceId);
     },
     openSession: async (config, call) => {
-      const opened = await cancellable(null, call, (options) => addon().openSession(config, options), [config], 'config');
+      const opened = await cancellable(null, call, (options) => addon().openSession(config, options));
       if (!opened.ok) return opened;
       if (!call.signal.aborted) return { ok: true, value: openDriver(opened.value) };
       await addon().closeSession(opened.value.sessionId, { timeoutMs: CLOSE_LATE_SESSION_MS });
