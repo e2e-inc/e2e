@@ -20,7 +20,10 @@ export function locateWatch(arm: boolean, token: number, closedKey: string, watc
   const collectRoots = (): (Document | ShadowRoot)[] => {
     const list: (Document | ShadowRoot)[] = [document];
     const tracked = closed !== undefined && typeof closed.anyCount === 'number' && closed.scannedDocs instanceof WeakSet;
-    if (tracked && closed.anyCount === 0 && closed.scannedDocs!.has(document)) return list;
+    if (tracked && closed.anyCount === 0 && closed.scannedDocs!.has(document)) {
+      if ((document.defaultView?.frames.length ?? 0) === 0) return list;
+      closed.anyCount = 1;
+    }
     let mayAcquireShadow = false;
     const checkTemplate = (fragment: DocumentFragment): boolean => {
       for (const el of fragment.querySelectorAll('*')) {

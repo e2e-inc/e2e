@@ -34,10 +34,20 @@ export const CLOSED_SHADOW_ROOTS_INIT_SCRIPT = `(() => {
   Object.defineProperty(roots, 'anyCount', { value: 0, enumerable: false, configurable: false, writable: true });
   Object.defineProperty(roots, 'scannedDocs', { value: scannedDocs, enumerable: false, configurable: false, writable: false });
   Object.defineProperty(globalThis, key, { value: roots, enumerable: false, configurable: false, writable: false });
+  const markAncestors = () => {
+    try {
+      for (let win = globalThis.parent; win && win !== globalThis; win = win.parent) {
+        const parentRoots = win[key];
+        if (parentRoots && typeof parentRoots.anyCount === 'number') parentRoots.anyCount += 1;
+        if (win === win.parent) break;
+      }
+    } catch {}
+  };
   const attachShadow = Element.prototype.attachShadow;
   Element.prototype.attachShadow = function (init) {
     const root = attachShadow.call(this, init);
     roots.anyCount += 1;
+    markAncestors();
     if (root.mode === 'closed') {
       roots.set(this, root);
       roots.count += 1;
@@ -352,12 +362,22 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
       if (internals !== undefined && apply(ariaCheckedOf, internals, []) === 'true') apply(preventDefault, event, []);
     }]);
   }
+  const markParentShadow = () => {
+    try {
+      for (let win = globalThis.parent; win && win !== globalThis; win = win.parent) {
+        const vp = win.visualViewport;
+        if (vp) apply(dispatchEvent, vp, [new FocusEvent(channel + ':shadow-root', { __proto__: null, cancelable: true, relatedTarget: null })]);
+        if (win === win.parent) break;
+      }
+    } catch {}
+  };
   const { attachShadow } = Element.prototype;
   const modeOf = getOwnPropertyDescriptor(ShadowRoot.prototype, 'mode').get;
   Element.prototype.attachShadow = function (init) {
     const root = apply(attachShadow, this, arguments);
     if (apply(modeOf, root, []) === 'closed') announce(':closed-root', root);
     else announce(':shadow-root', null);
+    markParentShadow();
     return root;
   };
   const markShadow = (owner, name) => {

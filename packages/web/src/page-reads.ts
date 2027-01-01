@@ -105,6 +105,7 @@ export function waitForUrlStep(
           }
         }
       } catch (cause) {
+        if (isMatched) return;
         if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw timeoutError();
         if (!isReset) throw cause;
         outcome = 'reset';

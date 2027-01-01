@@ -529,7 +529,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const tracker = closedRoots as (WeakMap<Element, ShadowRoot> & { anyCount?: number; scannedDocs?: WeakSet<Document> }) | undefined;
     if (tracker === undefined || typeof tracker.anyCount !== 'number' || !(tracker.scannedDocs instanceof WeakSet)) return true;
     if (tracker.anyCount > 0) return true;
-    if (tracker.scannedDocs.has(doc)) return false;
+    if (tracker.scannedDocs.has(doc)) {
+      if ((doc.defaultView?.frames.length ?? 0) === 0) return false;
+      tracker.anyCount += 1;
+      return true;
+    }
     const scanContainer = (container: Document | DocumentFragment): boolean => {
       const all = 'getElementsByTagName' in container && typeof container.getElementsByTagName === 'function'
         ? container.getElementsByTagName('*')
