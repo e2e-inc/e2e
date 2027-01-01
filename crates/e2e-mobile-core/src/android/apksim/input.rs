@@ -86,6 +86,8 @@ fn focused(views: &Views) -> Option<Focused> {
 
 /// Where the pieces of a text go.
 struct Goal {
+    /// When set, the fill stays bound to the exact view ID returned by `Operation::Focus`.
+    view: Option<u32>,
     field: Option<Field>,
     /// A fill is for this field alone. Typing goes along with the focus, as a keyboard does.
     is_fill: bool,
@@ -93,11 +95,35 @@ struct Goal {
 
 impl Goal {
     fn is_met_by(&self, now: Option<&Field>) -> bool {
+        if self.view.is_some() {
+            return now.is_some();
+        }
         match (&self.field, now) {
             (Some(field), Some(now)) => field.is_same(now),
             (field, now) => field.is_none() && now.is_none(),
         }
     }
+}
+
+/// Whether a field shows an empty value after `SetText("")`: truly empty, or a formatted zero such as "$0.00" (digits are
+/// all zero, and when unchanged it must carry formatting so an ignored clear of a plain "0" does not pass).
+fn is_cleared(shown: &str, old: &str) -> bool {
+    if shown.is_empty() {
+        return true;
+    }
+    let mut has_digit = false;
+    let mut has_format = false;
+    for ch in shown.chars() {
+        if ch.is_ascii_digit() {
+            if ch != '0' {
+                return false;
+            }
+            has_digit = true;
+        } else if !ch.is_whitespace() {
+            has_format = true;
+        }
+    }
+    has_digit && (shown != old || has_format)
 }
 
 /// What had the focus before a fill asked for it, and how often the keyboard had started by then.
@@ -299,12 +325,13 @@ impl ApksimSession {
         // A keyboard hands its text to the input connection of a field, which is where React Native hears each key, and the
         // engine's own `input text` does the same. So text goes that way to a field that is seen to be no password.
         if let (Some(old), Some(earlier)) = (before, earlier) {
-            // Confirm the clear before typing so an ignored clear never leaves old text ahead of the new keys.
+            // Confirm the clear before typing so an ignored or partial clear never leaves old text ahead of the new keys.
             let after_clear = if emptied_by_keys {
                 self.confirm_in_app(view, call, str::is_empty)?;
                 String::new()
             } else {
-                self.confirm_in_app(view, call, |shown| took(shown, old.as_deref().unwrap_or_default(), ""))?.unwrap_or_default()
+                let old = old.as_deref().unwrap_or_default();
+                self.confirm_in_app(view, call, |shown| is_cleared(shown, old))?.unwrap_or_default()
             };
             if params.text.is_empty() {
                 return Ok(());
@@ -345,7 +372,7 @@ impl ApksimSession {
             let is_of_field = earlier.views.contains(&view) || ime.starts > earlier.starts;
             if at.elapsed() >= LASTS && (is_of_field || ime.kind == 0) {
                 let is_plain = ime.kind != 0 && !is_secret(ime.kind);
-                return Ok(is_plain.then(|| Goal { field: focused(&views).map(|now| now.field), is_fill: true }));
+                return Ok(is_plain.then_some(Goal { view: Some(view), field: None, is_fill: true }));
             }
             if started.elapsed() >= FOCUS {
                 return Ok(None);
@@ -460,7 +487,7 @@ impl ApksimSession {
                 .with_hint("the app moved the focus on: take a snapshot, and fill the field that has it now"));
             }
         }
-        let goal = Goal { field: Some(field.field.clone()), is_fill: true };
+        let goal = Goal { view: None, field: Some(field.field.clone()), is_fill: true };
         let kind = self.send_text(&params.text, params.key_delay_ms, goal, call)?;
         let Some((after, whole)) = self.shown(SHOWS, call, |text| is_whole(text, &params.text))? else {
             // The app moved on by itself, as one does when a code is complete.
@@ -498,13 +525,26 @@ impl ApksimSession {
 
     /// Looks where the next piece of a text would go. The last one can have moved the focus on, be it to a password.
     fn look_again(&mut self, goal: &mut Goal, after_enter: bool, call: &Call) -> Outcome<()> {
-        let mut now = focused(&self.look(call)?).map(|now| now.field);
+        let current = |views: &Views| -> Option<Field> {
+            match goal.view {
+                Some(view) => views
+                    .fields
+                    .iter()
+                    .find(|field| {
+                        let node = &views.tree.windows[field.window].nodes[field.node];
+                        node.view == view && node.has(bits::FOCUSED) && node.has(bits::EDITABLE) && !node.has(bits::PASSWORD)
+                    })
+                    .cloned(),
+                None => focused(views).map(|now| now.field),
+            }
+        };
+        let mut now = current(&self.look(call)?);
         let has_moved = !goal.is_met_by(now.as_ref());
         // Enter is a character of a text that has lines. In any other field it can move the focus, and like the keyboard's side of
         // the move that shows some frames late.
         if !(has_moved && goal.is_fill) && (has_moved || after_enter && self.ime(call)?.kind & MULTI_LINE == 0) {
             call.wait(LASTS)?;
-            now = focused(&self.look(call)?).map(|now| now.field);
+            now = current(&self.look(call)?);
         }
         if goal.is_fill && !goal.is_met_by(now.as_ref()) {
             return Err(DriverFailure::new(
@@ -563,7 +603,7 @@ impl ApksimSession {
             }
             let field = now.as_ref().map(|now| now.field.clone());
             let at = since.filter(|(last, goal, _)| *last == ime && goal.is_met_by(field.as_ref())).map_or_else(Instant::now, |(_, _, at)| at);
-            since = Some((ime, Goal { field, is_fill: false }, at));
+            since = Some((ime, Goal { view: None, field, is_fill: false }, at));
             // A field with no name of its own, or one that hides, is never known, and there the keyboard alone tells.
             let is_nameless = now.as_ref().is_none_or(|now| now.field.key.is_none());
             // A field that the keyboard keeps for a password gets its keys from the server in the app, whatever else is known of it.
@@ -688,7 +728,7 @@ impl ApksimSession {
         } else {
             None
         };
-        let goal = Goal { field: before.as_ref().map(|before| before.field.clone()), is_fill: false };
+        let goal = Goal { view: None, field: before.as_ref().map(|before| before.field.clone()), is_fill: false };
         let kind = self.send_text(&params.text, params.key_delay_ms, goal, call)?;
         // With the in-app server, accessibility marks passwords directly on every read, so learning from readback is unused.
         if self.server.is_some() {

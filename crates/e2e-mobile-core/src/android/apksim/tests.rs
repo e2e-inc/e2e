@@ -1320,12 +1320,15 @@ fn keys_that_a_field_drops_are_no_fill() {
 
 #[test]
 fn fill_in_app_tracks_the_focused_view_id_and_allows_masked_empty_with_key_delay() {
-    // View 2 appears first and stays marked focused throughout; Focus returns view 4 (a currency field showing "$0.00" when cleared).
+    // View 2 (earlier) and view 6 (later) both stay marked focused; Focus returns view 4 (a currency field showing "$0.00" when cleared).
     let view4 = Arc::new(Mutex::new("$12.00".to_owned()));
     let digits = Arc::new(Mutex::new(String::new()));
-    let ignore_clear = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let clear_mode = Arc::new(Mutex::new(Option::<&'static str>::None));
     let drop_keys = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (typed_digits, typed_shown, dropping) = (digits.clone(), view4.clone(), drop_keys.clone());
+    let blur_v4_on_type = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let v4_focused = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (typed_digits, typed_shown, dropping, blur_on_type, v4_foc_type) =
+        (digits.clone(), view4.clone(), drop_keys.clone(), blur_v4_on_type.clone(), v4_focused.clone());
     let engine = FakeEngine::replying(move |command| match command {
         "ping" => ok("pong\n"),
         "dump-views" => WEB.to_vec(),
@@ -1339,26 +1342,33 @@ fn fill_in_app_tracks_the_focused_view_id_and_allows_masked_empty_with_key_delay
                 let cents: u64 = acc.parse().unwrap_or(0);
                 *typed_shown.lock().unwrap() = format!("${}.{:02}", cents / 100, cents % 100);
             }
+            if blur_on_type.load(Ordering::SeqCst) {
+                v4_foc_type.store(false, Ordering::SeqCst);
+            }
             ok("ok\n")
         }
         _ => ok("ok\n"),
     });
     let mut session = engine.session();
     let socket = engine.home.create("demo").server_socket();
-    let (shown, set_digits, ignoring) = (view4.clone(), digits.clone(), ignore_clear.clone());
+    let (shown, set_digits, mode, v4_foc_tree) = (view4.clone(), digits.clone(), clear_mode.clone(), v4_focused.clone());
     serve(&socket, move |operation, arguments| match operation {
         op if op == Operation::Tree as u8 => {
-            let wire = one_window("dev.app/dev.app.Main", 2);
+            let wire = one_window("dev.app/dev.app.Main", 3);
             let field = Some("android.widget.EditText");
+            let v4_bits = if v4_foc_tree.load(Ordering::SeqCst) { FIELD | bits::FOCUSED } else { FIELD };
             let wire = wire_node(wire, FIELD | bits::FOCUSED, 2, [0, 0, 1080, 100], [field, Some("other"), Some("unchanged"), None], 0);
-            wire_node(wire, FIELD | bits::FOCUSED, 4, [0, 200, 1080, 300], [field, Some("amount"), Some(&shown.lock().unwrap()), None], 0).0
+            let wire = wire_node(wire, v4_bits, 4, [0, 200, 1080, 300], [field, Some("amount"), Some(&shown.lock().unwrap()), None], 0);
+            wire_node(wire, FIELD | bits::FOCUSED, 6, [0, 400, 1080, 500], [field, Some("later"), Some("stays"), None], 0).0
         }
         op if op == Operation::Focus as u8 => answer_to(operation, 4),
         op if op == Operation::SetText as u8 => {
-            if !ignoring.load(Ordering::SeqCst) {
-                let text = std::str::from_utf8(&arguments[1..]).unwrap();
-                set_digits.lock().unwrap().clear();
-                *shown.lock().unwrap() = if text.is_empty() { "$0.00".to_owned() } else { text.to_owned() };
+            let text = std::str::from_utf8(&arguments[1..]).unwrap();
+            set_digits.lock().unwrap().clear();
+            match *mode.lock().unwrap() {
+                Some("ignore") => {}
+                Some("partial") => *shown.lock().unwrap() = "o".to_owned(),
+                _ => *shown.lock().unwrap() = if text.is_empty() { "$0.00".to_owned() } else { text.to_owned() },
             }
             Vec::new()
         }
@@ -1370,12 +1380,25 @@ fn fill_in_app_tracks_the_focused_view_id_and_allows_masked_empty_with_key_delay
     session.fill(&fill(0, "99", false), &call(5000)).unwrap();
     assert_eq!(*view4.lock().unwrap(), "99");
 
-    // Key-delayed fill keeps working with view 2 still focused, clears to "$0.00", types "42", and formats to "$0.42".
-    *view4.lock().unwrap() = "$12.00".to_owned();
+    // Key-delayed fill works both from "$12.00" and when the currency field already shows "$0.00".
     let mut delayed = fill(0, "42", false);
     delayed.key_delay_ms = Some(1);
-    session.fill(&delayed, &call(5000)).unwrap();
-    assert_eq!(*view4.lock().unwrap(), "$0.42");
+    for initial in ["$12.00", "$0.00"] {
+        *view4.lock().unwrap() = initial.to_owned();
+        session.fill(&delayed, &call(5000)).unwrap();
+        assert_eq!(*view4.lock().unwrap(), "$0.42", "initial {initial}");
+    }
+
+    // If view 4 loses focus after the first character while later view 6 stays focused, delayed typing stops before character 2.
+    engine.asked.lock().unwrap().clear();
+    *view4.lock().unwrap() = "$12.00".to_owned();
+    blur_v4_on_type.store(true, Ordering::SeqCst);
+    let lost = session.fill(&delayed, &call(5000)).unwrap_err();
+    assert_eq!(lost.code, DriverErrorCode::ElementNotActionable);
+    assert!(lost.message.contains("lost the focus"), "{lost:?}");
+    assert_eq!(engine.changes(), ["input text \"4\""]);
+    blur_v4_on_type.store(false, Ordering::SeqCst);
+    v4_focused.store(true, Ordering::SeqCst);
 
     // A key-delayed fill whose typed keys are dropped after clearing to "$0.00" must fail instead of passing on "$0.00".
     *view4.lock().unwrap() = "$12.00".to_owned();
@@ -1383,12 +1406,16 @@ fn fill_in_app_tracks_the_focused_view_id_and_allows_masked_empty_with_key_delay
     assert_eq!(session.fill(&delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
     drop_keys.store(false, Ordering::SeqCst);
 
-    // An ignored SetText("") clear with keyDelayMs fails for both empty and non-empty fills.
+    // Partial clears ("old" -> "o") and ignored clears ("old" -> "old", plain "0" -> "0") fail with keyDelayMs.
     *view4.lock().unwrap() = "old".to_owned();
-    ignore_clear.store(true, Ordering::SeqCst);
+    *clear_mode.lock().unwrap() = Some("partial");
+    assert_eq!(session.fill(&delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
+    *clear_mode.lock().unwrap() = Some("ignore");
     let mut empty_delayed = fill(0, "", false);
     empty_delayed.key_delay_ms = Some(1);
     assert_eq!(session.fill(&empty_delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
+    assert_eq!(session.fill(&delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
+    *view4.lock().unwrap() = "0".to_owned();
     assert_eq!(session.fill(&delayed, &call(5000)).unwrap_err().code, DriverErrorCode::ElementNotActionable);
 }
 
