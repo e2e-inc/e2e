@@ -285,7 +285,12 @@ impl Cli {
             };
         }
         let reason = said.verdict().unwrap_or("it gave no reason");
-        Err(DriverFailure::engine(format!("{}: apksim did not install {apk}: {reason}", call.label())).delivered())
+        let failure = DriverFailure::engine(format!("{}: apksim did not install {apk}: {reason}", call.label())).delivered();
+        if said.output.contains("INSTALL_FAILED_NO_MATCHING_ABIS") || said.errors.contains("INSTALL_FAILED_NO_MATCHING_ABIS") {
+            let abi = if cfg!(target_arch = "aarch64") { "arm64-v8a" } else { "x86_64" };
+            return Err(failure.with_hint(format!("build the APK with native libraries for this machine's ABI ({abi})")));
+        }
+        Err(failure)
     }
 
     pub fn uninstall(&self, package: &str, instance: &Instance, call: &Call) -> Outcome<()> {
@@ -565,6 +570,9 @@ pub mod tests {
         for odd in ["../..", "/", "/Users/me", "dev.app/../..", "-rf", "app"] {
             assert_eq!(install(odd), Err((DriverErrorCode::EngineFailure, true)), "{odd}");
         }
+        let wrong_abi = scripted(&directory, "echo 'Failure [INSTALL_FAILED_NO_MATCHING_ABIS: native code for [arm64-v8a]]' >&2; exit 1");
+        let failure = wrong_abi.install("arm.apk", &instance(&directory), &call(30_000)).unwrap_err();
+        assert!(failure.hint.as_deref().is_some_and(|hint| hint.contains("machine's ABI")), "{failure:?}");
         std::fs::remove_dir_all(directory).unwrap();
     }
 
