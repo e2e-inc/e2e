@@ -474,6 +474,129 @@ fn a_link_that_a_running_app_hands_to_a_browser_slow_to_draw_leaves_the_browser_
     assert!(!forward.load(Ordering::SeqCst));
 }
 
+fn single_window_tree(package: &str) -> Vec<u8> {
+    use protocol::bits;
+    let ints = |wire: Wire, values: [i32; 4]| values.into_iter().fold(wire, Wire::int);
+    let (null, whole) = (0xffff, [0, 0, 1080, 2400]);
+    let mut wire = ints(Wire::default(), [1080, 2400, 420, 0]).int(0).int(1000).int(-1).byte(0).short(1);
+    wire = ints(ints(wire.int(1).byte(1).byte(1).int(1), whole), whole).text("App").byte(1);
+    ints(wire.int((bits::VISIBLE | bits::ENABLED) as i32).int(1), whole)
+        .short(1)
+        .text("android.view.View")
+        .text(package)
+        .short(null)
+        .short(null)
+        .short(null)
+        .short(null)
+        .short(0)
+        .0
+}
+
+fn prompt_over_window_tree(under: &str, prompt: &str) -> Vec<u8> {
+    use protocol::bits;
+    let ints = |wire: Wire, values: [i32; 4]| values.into_iter().fold(wire, Wire::int);
+    let (null, whole) = (0xffff, [0, 0, 1080, 2400]);
+    let node = |wire: Wire, view: u16, package: &str| {
+        ints(wire.int((bits::VISIBLE | bits::ENABLED) as i32).int(view.into()), whole)
+            .short(view)
+            .text("android.view.View")
+            .text(package)
+            .short(null)
+            .short(null)
+            .short(null)
+            .short(null)
+            .short(0)
+    };
+    let mut wire = ints(Wire::default(), [1080, 2400, 420, 0]).int(0).int(1000).int(-1).byte(0).short(2);
+    wire = ints(ints(wire.int(1).byte(1).byte(0).int(1), whole), whole).text("Under").byte(1);
+    wire = node(wire, 1, under);
+    wire = ints(ints(wire.int(2).byte(1).byte(1).int(2), whole), whole).text("Chooser").byte(1);
+    node(wire, 2, prompt).0
+}
+
+#[test]
+fn a_warm_cross_app_link_waits_for_the_previous_app_window_to_leave() {
+    let make = |trees: Arc<dyn Fn(usize) -> Vec<u8> + Send + Sync>, before_fg: &'static str, after_fg: &'static str| {
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let fg_calls = Arc::new(AtomicUsize::new(0));
+        let service = move |asked: &str, stream: &mut TcpStream| {
+            let answer = match words(asked) {
+                Some(command) if command.starts_with("package path") => b"package:/data/app/dev.app/base.apk".to_vec(),
+                None if asked.contains("pidof 'dev.app'") => [packet(1, b"7"), packet(3, &[0])].concat(),
+                Some(command) if command.starts_with("activity start-activity") => {
+                    b"Starting: Intent { act=android.intent.action.VIEW }\nStatus: ok\nActivity: dev.app/.Trampoline".to_vec()
+                }
+                _ => return false,
+            };
+            stream.write_all(&answer).is_ok()
+        };
+        let (_adb, session) = phone(service, move |operation, _| {
+            if operation == Operation::Tree as u8 {
+                trees(seen.fetch_add(1, Ordering::SeqCst))
+            } else if operation == Operation::Foreground as u8 {
+                let pkg = if fg_calls.fetch_add(1, Ordering::SeqCst) == 0 { before_fg } else { after_fg };
+                front(pkg, 7, false)
+            } else {
+                Vec::new()
+            }
+        });
+        (count, session)
+    };
+    let link = AppOpenParams { url: Some("https://example.org".into()), relaunch: false, ..relaunch() };
+
+    // Cross-app warm link: 1st read sees settings, 2nd fails transiently (empty bytes), 3rd sees dev.app.
+    let (reads, mut session) = make(
+        Arc::new(|n| match n {
+            0 => single_window_tree("com.android.settings"),
+            1 => Vec::new(),
+            _ => single_window_tree("dev.app"),
+        }),
+        "com.android.settings",
+        "dev.app",
+    );
+    let opened = session.open_app(&link, &call(5000)).unwrap();
+    assert_eq!(opened.bundle_id, "dev.app");
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+
+    // Cross-app handoff to a third app stops waiting as soon as settings leaves.
+    let (reads, mut session) =
+        make(Arc::new(|n| single_window_tree(if n < 1 { "com.android.settings" } else { "dev.browser" })), "com.android.settings", "dev.browser");
+    session.open_app(&link, &call(5000)).unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+    // System chooser active over previous app stops waiting immediately instead of burning 2s.
+    let (reads, mut session) = make(Arc::new(|_| prompt_over_window_tree("com.android.settings", "android")), "com.android.settings", "android");
+    let unpinned = AppOpenParams { bundle_id: None, ..link.clone() };
+    session.open_app(&unpinned, &call(5000)).unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+    // Same-app warm link skips window polling completely (0 tree reads).
+    let (reads, mut session) = make(Arc::new(|_| single_window_tree("dev.app")), "dev.app", "dev.app");
+    session.open_app(&link, &call(5000)).unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+
+    // A link that never replaces the previous window still resolves Ok after polling when its cap expires.
+    let (reads, mut session) = make(Arc::new(|_| single_window_tree("com.android.settings")), "com.android.settings", "com.android.settings");
+    let opened = session.open_app(&link, &call(800)).unwrap();
+    assert_eq!(opened.bundle_id, "dev.app");
+    assert!(reads.load(Ordering::SeqCst) > 1);
+
+    // Caller cancellation during the post-link wait returns Cancelled (delivered: true).
+    let token = crate::call::CancelToken::default();
+    let cancel = token.clone();
+    let (_reads, mut session) = make(
+        Arc::new(move |_| {
+            cancel.cancel();
+            single_window_tree("com.android.settings")
+        }),
+        "com.android.settings",
+        "dev.app",
+    );
+    let err = session.open_app(&link, &Call::new("test", Duration::from_secs(5), token)).unwrap_err();
+    assert_eq!((err.code, err.delivered), (DriverErrorCode::Cancelled, true));
+}
+
 #[test]
 fn a_locked_screen_refuses_an_app_relaunch_before_stopping_the_app() {
     let (adb, mut session) = shows_after_a_start(true, |_| front("dev.app", 7, false));

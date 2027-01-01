@@ -5,7 +5,7 @@ use super::agent::unique_name;
 use super::console::{Console, Posture, port_of};
 use super::input::{Screen, keycode};
 use super::protocol::{Arguments, KeyGoal, LockState, Operation, Reader, Tree};
-use super::tree::PROMPTS;
+use super::tree::{PROMPTS, app_of};
 use super::{AndroidSession, CLEANUP, confirm};
 use crate::call::Call;
 use crate::types::*;
@@ -47,6 +47,9 @@ enum Lock {
     Asks,
     Stays,
 }
+
+/// How long a warm cross-app link may take for its UI window to replace the previous app's (for instance after a no-UI trampoline).
+const LINK_SHOWS: Duration = Duration::from_secs(2);
 
 /// How long an app may take to be in front once Android said that it started.
 const COMES_TO_FRONT: Duration = Duration::from_secs(5);
@@ -203,21 +206,90 @@ impl AndroidSession {
                 .with_hint("relaunch the app"));
         }
         let starts = ended.is_some() || bundle_id.is_some_and(|package| link.is_some() && self.is_gone(package, call));
+        let before_app = if params.url.is_some() && !starts {
+            let look = call.capped(Duration::from_millis(250));
+            match self.foreground(&look) {
+                Ok(front) => front.package,
+                Err(failure) if failure.code == DriverErrorCode::Cancelled => return Err(failure),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
         let started = self.start(&command, bundle_id.filter(|_| link.is_none()), call).and_then(|(answer, reclaimed)| {
-            let started = started_package(&answer).map_err(|reason| said(call, "Android did not open the app", &reason))?;
-            let package = bundle_id.or(started).map(str::to_owned);
-            package.map(|package| (package, reclaimed)).ok_or_else(|| said(call, "Android did not name the app it opened", &answer).delivered())
+            let opened = started_package(&answer).map_err(|reason| said(call, "Android did not open the app", &reason))?;
+            let package = bundle_id.or(opened).map(str::to_owned);
+            let package = package.ok_or_else(|| said(call, "Android did not name the app it opened", &answer).delivered())?;
+            Ok((package, opened.map(str::to_owned), reclaimed))
         });
-        let (package, reclaimed) = started.map_err(|failure| if ended.is_some() { failure.delivered() } else { failure })?;
+        let (package, opened, reclaimed) = started.map_err(|failure| if ended.is_some() { failure.delivered() } else { failure })?;
         // A link may leave an app that already ran for another one.
         if params.url.is_none() || starts {
             let front = self.wait_for_front(&package, link.is_none() && !reclaimed, call).map_err(DriverFailure::delivered)?;
             self.opened = Some(package);
             return Ok(front);
         }
+        let target = opened.as_deref().unwrap_or(&package);
+        if let Some(before) = before_app.filter(|before| before != target && !PROMPTS.contains(&target)) {
+            self.wait_link_window(&before, call)?;
+        }
         self.opened = Some(package.clone());
-        let front = self.front(call).ok().flatten().filter(|front| front.bundle_id == package);
+        let front_call = call.capped(Duration::from_millis(250));
+        let front = self.front(&front_call).ok().flatten().filter(|front| front.bundle_id == package);
         Ok(front.unwrap_or(ForegroundAppInfo { bundle_id: package, name: None, pid: None }))
+    }
+
+    /// Waits briefly after a warm cross-app link until the accessibility window stack leaves `previous`
+    /// or shows an active system prompt/chooser. Catches no-UI trampoline activities (such as ChromeLauncherActivity)
+    /// where `start-activity -W` returns before the target window renders, while allowing handoffs to a third app
+    /// and returning `Ok` when the cap expires.
+    fn wait_link_window(&mut self, previous: &str, call: &Call) -> Outcome<()> {
+        if let Err(failure) = call.check() {
+            return Err(failure.delivered());
+        }
+        let limit = LINK_SHOWS.min(call.remaining() / 2);
+        if limit.is_zero() {
+            return Ok(());
+        }
+        let capped = call.capped(limit);
+        let switched = capped.until(limit, POLL, || match self.read_tree(&capped) {
+            Ok(tree) => {
+                let left_previous = app_of(&tree.windows).is_some_and(|shown| shown != previous);
+                let prompt_active = tree
+                    .windows
+                    .iter()
+                    .any(|window| window.active && window.nodes.first().and_then(|node| node.package.as_deref()).is_some_and(|pkg| PROMPTS.contains(&pkg)));
+                Ok((left_previous || prompt_active).then_some(()))
+            }
+            Err(failure) if failure.code == DriverErrorCode::Cancelled => Err(failure),
+            Err(_) => {
+                if let Err(cancelled) = call.check()
+                    && cancelled.code == DriverErrorCode::Cancelled
+                {
+                    return Err(cancelled);
+                }
+                Ok(None)
+            }
+        });
+        match switched {
+            Ok(_) => {
+                if let Err(cancelled) = call.check()
+                    && cancelled.code == DriverErrorCode::Cancelled
+                {
+                    return Err(cancelled.delivered());
+                }
+                Ok(())
+            }
+            Err(failure) if failure.code == DriverErrorCode::Timeout => {
+                if let Err(cancelled) = call.check()
+                    && cancelled.code == DriverErrorCode::Cancelled
+                {
+                    return Err(cancelled.delivered());
+                }
+                Ok(())
+            }
+            Err(failure) => Err(failure.delivered()),
+        }
     }
 
     /// Runs the command that starts the app, and gives what Android said along with whether it already reclaimed the front.
