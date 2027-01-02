@@ -65,7 +65,7 @@ function portFlag(args: readonly string[]): string | undefined {
 }
 
 function withoutCommentsAndGlobs(text: string): string {
-  return text.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|(?<=^|\s)\/\/.*$/gmu, (_, quoted: string | undefined) => (quoted === undefined || /^["']\S*\/\*/u.test(quoted) ? ' ' : quoted));
+  return text.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|(?<=^|\s)\/\/.*$/gmu, (_, quoted: string | undefined) => (quoted === undefined || /^["']\S*\/\*/u.test(quoted) ? ' ' : quoted.replace(/\/\*[\s\S]*?\*\//gu, ' ')));
 }
 
 function namesOtherPort(code: string, port: number): boolean {

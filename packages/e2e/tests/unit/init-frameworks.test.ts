@@ -168,6 +168,8 @@ describe('detectFramework on a Vite app', () => {
     ['export default defineConfig({ server: { port: 5173, strictPort: true } });', 'vite', 5173],
     ["export default defineConfig({ server: { watch: { ignored: ['**/*/port/**/*'] }, port: 5173 } });", 'vite', 5173],
     ['export default defineConfig({ server: { port: 5173 }, test: { exclude: ["src/port/**"] } });', 'vite', 5173],
+    ["export default defineConfig({ define: { M: JSON.stringify('Use /* port: 3000 */ in development') } });", 'vite', 5173],
+    ["export default defineConfig({ base: `${process.env.BASE /* port: 3000 */ ?? '/'}` });", 'vite', 5173],
     ['export default defineConfig({ server: { port: 4100 } });', 'vite --port 4100', 4100],
     ['export default defineConfig({ server: { port: 3000 } });', 'vite --port 4100', 4100],
     ["export default defineConfig({\n  plugins: [react()],\n  // A fixed port, so e2e.config.ts knows where the app is.\n  server: { port: 5173, strictPort: true }, /* not the preview port */\n  base: 'http://cdn.example.com//assets',\n});", 'vite', 5173],
