@@ -13,12 +13,16 @@ fn header(name: &[u8; 4], wide: bool, before: &[u32], duration: u32) -> Vec<u8> 
     atom(name, &[&[u8::from(wide), 0, 0, 0][..], &vec![0; dates], &before, high, &duration.to_be_bytes(), &[9; 12]].concat())
 }
 
-fn track(wide: bool, kind: &[u8; 4], runs: &[[u32; 2]]) -> Vec<u8> {
+fn track_with(wide: bool, kind: &[u8; 4], runs: &[[u32; 2]], extra: &[u8]) -> Vec<u8> {
     let length: u32 = runs.iter().map(|[count, length]| count * length).sum();
     let runs = [&[0, runs.len() as u32][..], runs.as_flattened()].concat().into_iter().flat_map(u32::to_be_bytes).collect::<Vec<_>>();
     let table = atom(b"minf", &atom(b"stbl", &[atom(b"stts", &runs), atom(b"stsz", &[5; 12])].concat()));
     let media = [header(b"mdhd", wide, &[90_000], length), atom(b"hdlr", &[&[0; 8][..], kind, &[0; 12]].concat()), table].concat();
-    atom(b"trak", &[header(b"tkhd", wide, &[1, 0], length / 9), atom(b"mdia", &media)].concat())
+    atom(b"trak", &[header(b"tkhd", wide, &[1, 0], length / 9), extra.to_vec(), atom(b"mdia", &media)].concat())
+}
+
+fn track(wide: bool, kind: &[u8; 4], runs: &[[u32; 2]]) -> Vec<u8> {
+    track_with(wide, kind, runs, &[])
 }
 
 /// An index as the recorder writes it: 10000 units a second for the whole, 90000 for the frames, and a track with its notes.
@@ -107,6 +111,15 @@ fn a_file_that_cannot_end_then_is_left_as_it_is() {
     let whole = index(false, &[[1, 9000], [1, 900]]);
     let at = |name: &[u8; 4]| whole.windows(4).rposition(|found| found == name).unwrap() + 4;
     let with = |place: usize, bytes: &[u8]| [&whole[..place], bytes, &whole[place + bytes.len()..]].concat();
+    let with_edts = atom(
+        b"moov",
+        &[
+            header(b"mvhd", false, &[10_000], 9900 / 9),
+            track(false, b"meta", &[[1, 0]]),
+            track_with(false, b"vide", &[[1, 9000], [1, 900]], &atom(b"edts", &[0; 12])),
+        ]
+        .concat(),
+    );
     let cases = [
         ("the frame before it is as long", whole.clone(), Duration::from_millis(100)),
         ("no time passed", whole.clone(), Duration::ZERO),
@@ -118,7 +131,7 @@ fn a_file_that_cannot_end_then_is_left_as_it_is() {
         ("no units", with(at(b"mdhd") + 12, &[0; 4]), Duration::from_secs(5)),
         ("a version to come", with(at(b"tkhd"), &[2]), Duration::from_secs(5)),
         ("a box larger than the one it is in", with(at(b"stbl") - 8, &[0xff; 4]), Duration::from_secs(5)),
-        ("an edit list", with(at(b"hdlr") - 4, b"edts"), Duration::from_secs(5)),
+        ("an edit list", with_edts, Duration::from_secs(5)),
         ("sound alone", with(at(b"hdlr") + 8, b"soun"), Duration::from_secs(5)),
     ];
     for (reason, file, time) in cases {

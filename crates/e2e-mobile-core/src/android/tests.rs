@@ -3424,9 +3424,11 @@ fn a_video_lasts_as_long_as_its_recording_unless_that_lost_its_host() {
         let started = Instant::now();
         if is_lost {
             recorder_ends.store(true, Ordering::SeqCst);
-            while !session.recording.as_mut().unwrap().has_lost_stream() {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !session.recording.as_mut().unwrap().has_lost_stream() && Instant::now() < deadline {
                 std::thread::yield_now();
             }
+            assert!(session.recording.as_mut().unwrap().has_lost_stream(), "recorder stream did not close");
         }
         std::thread::sleep(Duration::from_millis(50));
         let least = started.elapsed();
