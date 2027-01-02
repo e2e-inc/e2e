@@ -115,6 +115,8 @@ const PAGE_DRAWN: Duration = Duration::from_secs(2);
 /// How long an app that just started may leave its first tree unanswered.
 const FIRST_ANSWER: Duration = Duration::from_secs(8);
 
+const FIRST_CONTENT: Duration = Duration::from_secs(3);
+
 /// How long after a hardware keyboard left iOS brings the software one back for a field with the focus, also when it was
 /// dismissed or called back before that. A key that dismisses it just then does nothing.
 const RESTORES_KEYBOARD: Duration = Duration::from_millis(1500);
@@ -1360,6 +1362,9 @@ impl State {
                 pid = launch(self)?;
                 self.wait_for_launch(pid, bundle_id, call)?;
             }
+            if first_link.is_none() {
+                wait_for_content(bundle_id, params.url.is_some(), call, |probe| self.has_content(pid, bundle_id, probe))?;
+            }
         }
         let info = ForegroundAppInfo { bundle_id: bundle_id.clone(), name: app.info.name };
         self.app = Some((pid, info.clone()));
@@ -1414,6 +1419,17 @@ impl State {
                 _ => failure,
             })?;
         }
+    }
+
+    fn has_content(&mut self, pid: i32, bundle_id: &str, call: &Call) -> Outcome<bool> {
+        if !is_running(pid) {
+            return Err(DriverFailure::engine(format!("{bundle_id} quit while it started")).with_hint("look for its crash report in Console"));
+        }
+        let Some(front) = self.accessibility.frontmost(call)? else { return Ok(false) };
+        if front.pid != pid {
+            return Ok(is_home(front.pid) && self.shows_alert(&front, call)?);
+        }
+        Ok(self.accessibility.elements(&front, call)?.is_some_and(|elements| tree::has_app_content(&elements.list)))
     }
 
     /// Whether the app that just started answers nothing, however long it gets. A web page in it may take long for its elements.
@@ -1724,6 +1740,16 @@ fn also(failure: DriverFailure, cleanup: Option<DriverFailure>) -> DriverFailure
 
 fn ms(duration: u32) -> Duration {
     Duration::from_millis(duration.into())
+}
+
+fn wait_for_content(bundle_id: &str, linking: bool, call: &Call, mut ready: impl FnMut(&Call) -> Outcome<bool>) -> Outcome<()> {
+    let probe = call.capped(FIRST_CONTENT);
+    let content = probe.until(FIRST_CONTENT, POLL, || Ok(ready(&probe)?.then_some(()))).or_else(|failure| timed_out(failure, call))?;
+    call.check()?;
+    if linking && content.is_none() {
+        return Err(DriverFailure::engine(format!("{bundle_id} did not show content in time, so the link was not opened")).delivered());
+    }
+    Ok(())
 }
 
 /// No answer, when it was only the shorter budget of one step that ran out, and not the call's.
@@ -2056,6 +2082,23 @@ fn shows_status_bar(frames: u64, quiet: Duration) -> bool {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn a_slow_first_tree_allows_a_plain_open_but_never_sends_a_link() {
+        let call = Call::new("open", Duration::from_secs(60), CancelToken::default());
+        let slow = |probe: &Call| {
+            assert!(probe.remaining() <= FIRST_CONTENT);
+            Err(DriverFailure::new(DriverErrorCode::Timeout, "reading app content"))
+        };
+        wait_for_content("dev.app", false, &call, slow).expect("a canvas may have no readable controls");
+        let failure = wait_for_content("dev.app", true, &call, slow).expect_err("the app is not ready for the link");
+        assert!(failure.message.contains("link was not opened"));
+        assert!(failure.delivered, "the app already launched");
+        call.token().cancel();
+        assert_eq!(wait_for_content("dev.app", false, &call, slow).unwrap_err().code, DriverErrorCode::Cancelled);
+        let expired = Call::new("open", Duration::ZERO, CancelToken::default());
+        assert_eq!(wait_for_content("dev.app", false, &expired, slow).unwrap_err().code, DriverErrorCode::Timeout);
+    }
 
     #[test]
     fn a_status_bar_is_shown_once_its_icons_are_in_place() {

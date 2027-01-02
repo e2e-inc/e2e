@@ -314,6 +314,18 @@ pub fn only_authenticates(springboard: &[Element]) -> bool {
     !springboard[at + 1..].iter().take_while(|element| element.depth > depth).any(|element| matches!(element.kind, kind::BUTTON | kind::ALERT))
 }
 
+pub fn has_app_content(elements: &[Element]) -> bool {
+    elements.iter().any(|element| {
+        !element.system
+            && !element.frame.is_empty()
+            && match element.kind {
+                APPLICATION | WINDOW | STATUS_BAR | KEYBOARD | KEY => false,
+                ANY | OTHER | GROUP => !element.label.is_empty() || !element.value.is_empty(),
+                _ => true,
+            }
+    })
+}
+
 /// Whether UIKit drops touches: from when it presents or pushes a view controller, or takes it away, until that is done. That
 /// takes about half a second, and the elements are where they end up all the while. What a tab bar switches to takes touches
 /// at once, though it is as long on its way.
@@ -1446,6 +1458,15 @@ mod tests {
 
     fn app() -> Vec<Element> {
         vec![el(0, APPLICATION, "App", [0.0, 0.0, 390.0, 844.0]), el(1, WINDOW, "", [0.0, 0.0, 390.0, 844.0])]
+    }
+
+    #[test]
+    fn a_named_application_with_only_launch_views_is_not_ready_for_a_link() {
+        let mut elements = app();
+        elements.push(el(2, OTHER, "", [0.0, 0.0, 390.0, 844.0]));
+        assert!(!has_app_content(&elements));
+        elements.push(el(3, STATIC_TEXT, "Orders", [20.0, 100.0, 200.0, 40.0]));
+        assert!(has_app_content(&elements));
     }
 
     #[test]
