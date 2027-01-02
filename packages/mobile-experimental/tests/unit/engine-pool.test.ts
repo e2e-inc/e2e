@@ -152,6 +152,27 @@ describe('prepare', () => {
     expect(driven((await both.prepare({ demand: 2 })).resources)).toEqual(['emulator-5556', 'emulator-5554']);
   });
 
+  it('matches a booted Android emulator by its Android Studio display name without loosening exact or punctuated names', async () => {
+    const booted = { id: 'emulator-5554', name: 'Television 1080p API 34', kind: 'tv', booted: true } as const;
+    const h = harness({ platform: 'android', device: 'Television (1080p) API 34' });
+    h.fake.list(booted);
+    expect(driven((await h.prepare()).resources)).toEqual(['emulator-5554']);
+
+    const exactStopped = { id: 'Television_1080p_API_34', name: 'Television (1080p) API 34', kind: 'tv', booted: false } as const;
+    const exactWins = harness({ platform: 'android', device: 'Television (1080p) API 34' });
+    exactWins.fake.list(booted, exactStopped);
+    expect(driven((await exactWins.prepare()).resources)).toEqual(['Television_1080p_API_34']);
+
+    for (const candidate of [
+      { id: 'emulator-5556', name: 'Galaxy S24', kind: 'emulator', booted: true } as const,
+      { id: 'R58M123', name: 'Galaxy S24', kind: 'device', booted: true } as const,
+    ]) {
+      const plus = harness({ platform: 'android', device: 'Galaxy S24+' });
+      plus.fake.list(candidate);
+      await expect(plus.prepare()).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
+    }
+  });
+
   it('with nothing booted boots the phone on the newest OS, before a tablet or a TV', async () => {
     const h = harness({ device: undefined });
     h.fake.list(
