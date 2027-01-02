@@ -12,7 +12,7 @@ import { createScreen, type ScreenContext } from '../locator/screen.ts';
 import type { ActionOptions, Agent, App, Keyboard, Screen, ScreenMatcher, WindowScreen } from '../types.ts';
 import type { Context, ContextStorage, WindowScreens } from '../types/context.ts';
 import type { AppLifecycle } from './app.ts';
-import { currentTrigger, letGo, readSignal, runCleanup, runWithin, type TriggerWait } from './operation-scope.ts';
+import { currentTrigger, letGo, readSignal, runWithin, type TriggerWait } from './operation-scope.ts';
 import { recordedPageEnding } from './recordings.ts';
 import { pinnedEngine, screenLifecycle } from './screen-lifecycle.ts';
 import { redactOpening } from './redact-opening.ts';
@@ -224,15 +224,15 @@ async function withTrigger<T>(trigger: () => Promise<void>, search: () => Promis
   const reading = readSignal();
   const outer = currentTrigger();
   const ends = waitDeadline(own.remaining());
-  const wait: TriggerWait = { deadline: outer?.deadline === undefined ? ends : Deadline.min(ends, outer.deadline), running: new Map(), stopped: stop.signal, reading, outer };
+  const wait: TriggerWait = { deadline: outer?.deadline === undefined ? ends : Deadline.min(ends, outer.deadline), running: new Map(), outer };
   const within = { readSignal: reading === undefined ? stop.signal : AbortSignal.any([reading, stop.signal]), trigger: wait };
   try {
     if (own.expired()) throw TRIGGER_EXPIRED;
-    await withTimeout(withAbort(() => runWithin(within, async () => trigger()), AbortSignal.any([signal, stop.signal]), cancelledError), own.remaining(), () => TRIGGER_EXPIRED);
+    await withTimeout(withAbort(() => runWithin(within, async () => trigger()), signal, cancelledError), own.remaining(), () => TRIGGER_EXPIRED);
     if (own.expired()) throw TRIGGER_EXPIRED;
     return await search();
   } catch (cause) {
-    const calls = [...wait.running.values()];
+    const calls = [...wait.running.values()].filter((name) => name !== undefined);
     stop.abort();
     if (!signal.aborted) {
       await waitAtMost(settled(wait.running), cleanupTimeout);
@@ -319,7 +319,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
             try {
               await opened.navigate(url);
             } catch (cause) {
-              await runCleanup(() => opened.close()).catch(() => undefined);
+              await opened.close().catch(() => undefined);
               throw cause;
             }
             return opened;

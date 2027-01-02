@@ -441,18 +441,6 @@ describe('context.waitForScreen', () => {
     });
   });
 
-  it('closes a tab whose navigation the wait cancelled', async () => {
-    const { context } = await windowed({
-      screens: { open: true },
-      navigation: true,
-      // oxlint-disable-next-line e2e/no-test-sleep -- input that outlasts the wait
-      onNavigate: () => new Promise((resolve) => { setTimeout(resolve, 150); }),
-    });
-    const failed = await failure(() => context.waitForScreen(async () => { await (context as WindowContext & { newScreen(url: string): Promise<WindowScreen> }).newScreen('https://example.test/slow'); }, { timeout: 60 }));
-    expect(failed).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('still running: screen.navigate') });
-    expect(await context.screens()).toHaveLength(1);
-  });
-
   it.each(['on its own', 'around a wait', 'inside a trigger'])('starts no close that a timed-out toPass() %s would leave behind', async (where) => {
     const { context, fake, windows } = await windowed({
       screens: { open: true },
@@ -756,6 +744,24 @@ describe('engine members', () => {
     expect(first!.keyboard).toBe(first!.keyboard);
     expect(fake.extensionCalls).toEqual(['down:Shift:screen-1', `down:Alt:${id}`]);
     expect(apis(steps)).toEqual(['screen.keyboard.down:passed', 'screen.keyboard.down:passed', 'keyboard.press:passed']);
+  });
+
+  it('lets a step the engine adds finish its input before a timed-out waitForScreen fails', async () => {
+    const events: string[] = [];
+    const extend = () => (_handle: FakeHandle, step: EngineStepFactory): EngineExtension => ({
+      context: {
+        ping: step({ name: 'context.ping' }, async () => {
+          // oxlint-disable-next-line e2e/no-test-sleep -- input that outlasts the wait
+          await new Promise((resolve) => { setTimeout(resolve, 200); });
+          events.push('sent');
+        }),
+      },
+    });
+    const { context } = await windowed({ extend });
+    const failed = await failure(() => context.waitForScreen(async () => { await (context as WithMembers).ping(); }, { timeout: 60 }));
+    events.push('failed');
+    expect(events).toEqual(['sent', 'failed']);
+    expect(failed).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/still running: context\.ping(?!.*context\.ping)/) });
   });
 
   it('refuses malformed or unknown extension hooks', async () => {

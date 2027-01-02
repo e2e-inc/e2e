@@ -5,6 +5,7 @@ import { stepTimeout, withAbort, withTimeout } from '../internal/time.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import type { ResolvedConfig } from '../config/resolve.ts';
 import type { ClientEnvironment } from './client.ts';
+import { heldByTrigger } from './operation-scope.ts';
 
 const STEP_NAME_PATTERN = /^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)*$/;
 
@@ -28,7 +29,7 @@ export function engineStepFactory(environment: StepEnvironment, engine: LocatorE
           const operation = engine.operation(timeoutMs === false ? undefined : timeoutMs);
           const { call, done } = engineCall(timeoutMs === false ? { ...operation, timeoutMs: environment.budget.deadline.remaining() } : operation);
           try {
-            const running = run(call, ...args);
+            const running = heldByTrigger(undefined, Promise.resolve(run(call, ...args)));
             const result = await (timeoutMs === false ? running : withTimeout(running, timeoutMs, () => new TestError('ACTION_FAILED', `${name} exceeded its timeout of ${timeoutMs}ms`)));
             if (viewport !== undefined) environment.steps.attachViewport(viewport);
             return result;

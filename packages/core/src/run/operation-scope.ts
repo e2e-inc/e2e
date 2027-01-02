@@ -1,20 +1,18 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { pollScopesBrand } from '../internal/brands.ts';
 import { realmSlot } from '../internal/realm-slot.ts';
-import { NEVER_ABORTS, type Deadline } from '../internal/time.ts';
+import type { Deadline } from '../internal/time.ts';
 
 export interface TriggerWait {
   deadline: Deadline | undefined;
-  readonly running: Map<Promise<unknown>, string>;
-  readonly stopped: AbortSignal;
-  readonly reading: AbortSignal | undefined;
+  readonly running: Map<Promise<unknown>, string | undefined>;
   readonly outer: TriggerWait | undefined;
 }
 
 export interface OperationScope {
   readonly scope: { readonly over: boolean } | undefined;
-  readonly readSignal?: AbortSignal;
-  readonly trigger?: TriggerWait;
+  readonly readSignal?: AbortSignal | undefined;
+  readonly trigger?: TriggerWait | undefined;
   readonly outlives?: true;
 }
 
@@ -36,9 +34,8 @@ export function runWithin<T>(within: Pick<OperationScope, 'readSignal' | 'trigge
 
 export function carryLimits(): <T>(run: () => T) => T {
   const owner = slot.get(globalThis)?.getStore();
-  const { readSignal: signal, trigger } = owner ?? {};
-  if (signal === undefined) return (run) => run();
-  return (run) => runWithin({ readSignal: signal, ...(trigger === undefined ? {} : { trigger }) }, run);
+  const within = { readSignal: owner?.readSignal, trigger: owner?.trigger };
+  return (run) => runWithin(within, run);
 }
 
 export function readSignal(): AbortSignal | undefined {
@@ -49,7 +46,7 @@ export function currentTrigger(): TriggerWait | undefined {
   return slot.get(globalThis)?.getStore()?.trigger;
 }
 
-export function heldByTrigger<T>(name: string, work: Promise<T>): Promise<T> {
+export function heldByTrigger<T>(name: string | undefined, work: Promise<T>): Promise<T> {
   for (let trigger = currentTrigger(); trigger !== undefined; trigger = trigger.outer) {
     const { running } = trigger;
     running.set(work, name);
@@ -61,22 +58,6 @@ export function heldByTrigger<T>(name: string, work: Promise<T>): Promise<T> {
 
 export function letGo(work: Promise<unknown>, from: TriggerWait | undefined): void {
   for (let trigger = from; trigger !== undefined; trigger = trigger.outer) trigger.running.delete(work);
-}
-
-function outermostStopped(from: TriggerWait): TriggerWait | undefined {
-  let stopped: TriggerWait | undefined;
-  for (let trigger: TriggerWait | undefined = from; trigger !== undefined; trigger = trigger.outer) {
-    if (trigger.stopped.aborted) stopped = trigger;
-  }
-  return stopped;
-}
-
-export function runCleanup<T>(run: () => T): T {
-  const trigger = currentTrigger();
-  if (trigger === undefined) return run();
-  const stopped = outermostStopped(trigger);
-  if (stopped === undefined && readSignal()?.aborted === true) return run();
-  return runWithin({ readSignal: (stopped ?? trigger).reading ?? NEVER_ABORTS, trigger: { ...trigger, deadline: undefined } }, run);
 }
 
 export function outlivedTest(): boolean {

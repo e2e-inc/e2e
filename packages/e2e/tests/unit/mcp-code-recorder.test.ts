@@ -2,6 +2,7 @@ import { queryObjects } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { KeptFailure, Recorder, type Outcome } from '../../src/session-tools/code-recorder.ts';
+import { currentTrigger, readSignal, runWithin } from '@e2e-dev/core/lib/run/operation-scope';
 
 function recording(count = { handles: 0 }): Recorder {
   return new Recorder((text) => text.replaceAll(SECRET, '<secret:apiKey>'), () => ++count.handles);
@@ -297,6 +298,14 @@ describe('run_code recorder', () => {
     setTimeout(() => stop.abort(), 20);
     expect(await recorder.end(stop.signal)).toEqual({ unawaited: 1, lost: undefined });
     expect(Date.now() - started).toBeLessThan(4_000);
+  });
+
+  it('gives a callback the limits of the call that runs it, not those of the failed wait that ran it first', () => {
+    const api = recording().wrap({ route: (run: () => unknown) => run() }, 'api');
+    const limits = (): unknown => [readSignal()?.aborted === true, currentTrigger() !== undefined];
+    const wait = { readSignal: AbortSignal.abort(), trigger: { deadline: undefined, running: new Map(), outer: undefined } };
+    expect(runWithin(wait, () => api.route(limits))).toEqual([true, true]);
+    expect(api.route(limits)).toEqual([false, false]);
   });
 
   it('calls a member under a symbol on the real object, and keeps a function of the code one handler with its own text', async () => {
