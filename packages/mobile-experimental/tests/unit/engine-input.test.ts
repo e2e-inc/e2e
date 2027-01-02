@@ -2483,6 +2483,38 @@ describe('deterministic actions', () => {
       expect(pans(h)).toEqual([{ from: { x: 195, y: 400 }, to: { x: 195, y: 200 }, durationMs: 400 }]);
     });
 
+    it('recomputes scrollTo swipe coordinates above the soft keyboard when it slides up mid-scroll', async () => {
+      const h = harness({ platform: 'android', settle: false, transition: 0 });
+      let swipes = 0;
+      h.fake.respond('swipe', () => {
+        swipes += 1;
+        return null;
+      });
+      h.fake.respond('snapshot', () => {
+        const kbUp = swipes >= 1;
+        const shift = Math.min(swipes, 2) * 200;
+        return {
+          ...LIST_SNAPSHOT,
+          keyboard: kbUp ? { state: 'visible' as const, frame: { x: 0, y: 500, width: 390, height: 344 } } : { state: 'absent' as const },
+          nodes: [
+            { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 390, height: 844 } },
+            { depth: 1, role: 'android.widget.ScrollView', hiddenAbove: swipes > 0, hiddenBelow: swipes < 2, rect: { x: 0, y: 100, width: 390, height: 700 } },
+            { depth: 2, role: 'android.widget.TextView', label: `Row ${shift}`, rect: { x: 20, y: 200, width: 200, height: 40 } },
+          ],
+        };
+      });
+      await openHandle(h);
+      const root = await screenRootOf(h);
+      const before = h.fake.calls.length;
+      await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+      const sent = h.fake.of('swipe', before) as { readonly from: { readonly y: number }; readonly to: { readonly y: number } }[];
+      expect(sent.length).toBeGreaterThanOrEqual(2);
+      expect(sent[0]!.from.y).toBeGreaterThan(500);
+      for (const followUp of sent.slice(1)) {
+        expect(followUp.from.y).toBeLessThan(500);
+      }
+    });
+
     it('reads the screen again for a screen swipe after waiting out a transition', async () => {
       const h = harness({ settle: false, transition: 120 });
       h.fake.respond('snapshot', () => LIST_SNAPSHOT);

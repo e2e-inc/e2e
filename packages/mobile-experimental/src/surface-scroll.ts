@@ -274,38 +274,47 @@ export class SurfaceScroll {
     const driver = link.requireDriver();
     const first = await this.host.readScreen(operation, input);
     const modal = entry === undefined ? modalWindow(first, platform) : undefined;
+    const label = entry === undefined ? 'the screen' : `node ${entry.id}`;
     const bounds = entry === undefined ? (modal?.rect ?? { x: 0, y: 0, ...first.viewport }) : edgeBounds(entry, first, recheck);
-    const region = scrollRegion(bounds, first.viewport, first.read, entry === undefined ? 'the screen' : `node ${entry.id}`);
-    const signature = ({ index, read }: Screen): string | undefined => (read.complete ? regionSignature(windowIndex(index, modal?.windowId), region) : undefined);
     const direction = EDGE_DIRECTION[edge];
-    const drag = dragWithin(region, direction, 0.5);
-    const firstScoped = windowIndex(first.index, modal?.windowId);
-    const scroller = entry === undefined ? scrollBoxAt(firstScoped, drag, direction)?.entry : refind(entry, first.index);
-    const shownPart = scroller?.node.rect === undefined ? region : above(clipTo(scroller.node.rect, first.viewport), first.read.keyboardTop);
-    const [clear = drag] = clearStarts(drag, shownPart, scroller, { index: firstScoped, read: first.read }, entry === undefined ? 'the screen' : `node ${entry.id}`);
-    const { x, y, dx, dy } = clear;
     const { seesFrames } = link;
     const { durationMs, gapMs } = seesFrames ? EDGE_DRAG[platform] : SLOW_EDGE_DRAG;
-    const swipe = { from: { x, y }, to: { x: x + dx, y: y + dy }, durationMs };
+    const planFor = (screen: Screen) => {
+      const nextRegion = scrollRegion(bounds, screen.viewport, screen.read, label);
+      const drag = dragWithin(nextRegion, direction, 0.5);
+      const scoped = windowIndex(screen.index, modal?.windowId);
+      const scroller = entry === undefined ? scrollBoxAt(scoped, drag, direction)?.entry : refind(entry, screen.index);
+      const shownPart = scroller?.node.rect === undefined ? nextRegion : above(clipTo(scroller.node.rect, screen.viewport), screen.read.keyboardTop);
+      const [clear = drag] = clearStarts(drag, shownPart, scroller, { index: scoped, read: screen.read }, label);
+      const { x, y, dx, dy } = clear;
+      return { region: nextRegion, swipe: { from: { x, y }, to: { x: x + dx, y: y + dy }, durationMs }, dx, dy };
+    };
+    let plan = planFor(first);
+    let lastKeyboardTop = first.read.keyboardTop;
+    const signature = ({ index, read }: Screen): string | undefined => (read.complete ? regionSignature(windowIndex(index, modal?.windowId), plan.region) : undefined);
     let shown = first;
     const frames = { cameToRest: (limitMs: number) => rest.cameToRestAtEdge(limitMs, input) };
     await dragToEdge({
       holdMs: durationMs + gapMs,
-      dragLength: Math.max(Math.abs(dx), Math.abs(dy)),
-      along: dy === 0 ? 'x' : 'y',
+      dragLength: Math.max(Math.abs(plan.dx), Math.abs(plan.dy)),
+      along: plan.dy === 0 ? 'x' : 'y',
       springs: platform === 'ios',
       drag: async (count) => {
         for (let sent = 0; sent < count; sent += 1) {
           if (signal.aborted) throw cancelled('scrollTo cancelled');
-          await input.swipe((call) => driver.swipe(swipe, call), durationMs);
+          await input.swipe((call) => driver.swipe(plan.swipe, call), durationMs);
           if (gapMs > 0) await sleep(gapMs, signal);
         }
       },
       read: async () => {
         shown = await this.host.readScreen(operation, input);
+        if (shown.read.keyboardTop !== lastKeyboardTop) {
+          lastKeyboardTop = shown.read.keyboardTop;
+          plan = planFor(shown);
+        }
         return signature(shown);
       },
-      showsEdge: () => showsEdge(windowIndex(shown.index, modal?.windowId), region, edge),
+      showsEdge: () => showsEdge(windowIndex(shown.index, modal?.windowId), plan.region, edge),
       ...(seesFrames ? { frames } : {}),
       remainingMs: () => input.remainingMs(),
       wait: (ms) => sleep(ms, signal),
