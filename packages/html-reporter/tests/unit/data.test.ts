@@ -10,6 +10,7 @@ import {
   formatDuration,
   formatTokens,
   loadWarnings,
+  matchesSearch,
   prettyBody,
   selectedTarget,
   shortenLoopbackUrl,
@@ -184,6 +185,18 @@ describe('serial members', () => {
       ['failed in afterAll', failure.message],
     ]);
   });
+  it('leaves out a folded attempt of other tests in the group, so a test does not show their failure', () => {
+    const [group] = REPORT.run.serialGroups;
+    const [attempt] = group!.attempts;
+    const [member] = attempt!.members;
+    const result = REPORT.run.results.find((candidate) => candidate.serialGroupId === group!.id)!;
+    const error = (message: string) => ({ ...REPORT.run.results.flatMap((each) => each.attempts).find((each) => each.error !== undefined)!.error!, message });
+    const own = { ...attempt!, error: error('own'), members: [{ ...member!, testId: result.testId, status: 'failed' as const, error: error('own') }] };
+    const sibling = { ...attempt!, index: 1, error: error('sibling'), members: [{ ...member!, testId: 'sibling', status: 'failed' as const, error: error('sibling') }] };
+    const report = { ...REPORT, run: { ...REPORT.run, results: [{ ...result, status: 'failed' as const }], serialGroups: [{ ...group!, attempts: [own, sibling] }] } };
+    const model = buildModel({ report, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
+    expect(model.attempts(model.results[0]!).map((each) => each.error?.message)).toEqual(['own']);
+  });
 });
 
 describe('a failed test whose retry the run interrupted', () => {
@@ -245,6 +258,34 @@ describe('formatTokens', () => {
     expect(formatTokens(999_949)).toBe('999.9k');
     expect(formatTokens(999_950)).toBe('1.0M');
     expect(formatTokens(2_500_000)).toBe('2.5M');
+  });
+});
+
+describe('matchesSearch', () => {
+  const finds = (title: string, search: string) =>
+    matchesSearch({ ...REPORT.run.results[0]!, titlePath: [title], file: 'tests/checkout.e2e.ts' }, search);
+
+  it.each([
+    ['ログイン', 'APIログイン'],
+    ['订单', '用户可以登录并查看订单'],
+    ['เข้าใช้', 'ผู้ใช้ลงชื่อเข้าใช้ได้'],
+    ['api', 'サーバーAPIが500を返す'],
+    ['/orders', 'GET /api/orders returns 200'],
+    ['ログイン /checkout .e2e.ts', 'ユーザーがログインできる'],
+  ])('finds "%s" right after a letter in "%s"', (search, title) => {
+    expect(finds(title, search)).toBe(true);
+  });
+
+  it('matches a spaced word only from its start, and every word of the search', () => {
+    expect(finds('submits the login Form', 'form LOGIN')).toBe(true);
+    expect(finds('measures performance', 'form')).toBe(false);
+    expect(finds('version2', '2')).toBe(false);
+    expect(finds('ユーザーがログインできる', 'ログイン /cart')).toBe(false);
+  });
+
+  it('takes punctuation in the search literally', () => {
+    expect(finds('pays as a guest (EUR)', '(eur')).toBe(true);
+    expect(finds('pays as a guest', '.*')).toBe(false);
   });
 });
 

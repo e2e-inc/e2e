@@ -957,6 +957,12 @@ test.runIf(true)('serial', { serial: true }, async () => {});
 // @ts-expect-error parallel is a describe option, not a test option
 test('parallel', { parallel: true }, async () => {});
 test.describe('parallel', { parallel: true }, () => {});
+test('reserve', { lock: ['stock', 'cart'] as const }, async () => {});
+test.describe('checkout', { lock: 'stock' }, () => {});
+test.describe.configure({ lock: 'cart', parallel: true });
+test.setup('seed', { sessions: ['buyer'], lock: 'stock' }, async () => {});
+// @ts-expect-error every lock name must be a string
+test('reserve', { lock: [1] }, async () => {});
 test.describe.configure({ parallel: true });
 test.extend<{ x: number }>().describe.configure({ parallel: false });
 // @ts-expect-error configure takes parallel, not the mode other runners take
@@ -1171,9 +1177,9 @@ if (locatorAction.kind === 'tap' || locatorAction.kind === 'doubleTap' || locato
 ({ kind: 'multiTap', count: 3, pointer: 'mouse' }) satisfies import('../../src/engine/index.ts').LocatorAction;
 // @ts-expect-error secondaryTap has no mouse-or-touch pointer choice.
 ({ kind: 'secondaryTap', pointer: 'mouse' }) satisfies import('../../src/engine/index.ts').LocatorAction;
-({ kind: 'tap', pointer: 'mouse' }) satisfies import('../../src/engine/index.ts').PointerAction;
-// @ts-expect-error PointerAction doubleTap has no mouse-or-touch pointer choice.
-({ kind: 'doubleTap', pointer: 'mouse' }) satisfies import('../../src/engine/index.ts').PointerAction;
+({ kind: 'tap', pointer: 'mouse', position: { x: 5, y: 6 } }) satisfies import('../../src/engine/index.ts').LocatorAction;
+// @ts-expect-error only tap takes a position.
+({ kind: 'doubleTap', position: { x: 5, y: 6 } }) satisfies import('../../src/engine/index.ts').LocatorAction;
 // @ts-expect-error a point has both coordinates.
 void screen.tapAt({ x: 1 });
 // @ts-expect-error a path swipe names both ends.

@@ -3,7 +3,7 @@ import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
 import { sameRoute } from '../cache/route.ts';
 import { keyContextChanges, type CacheAgentIdentity } from '../cache/identity.ts';
-import { recordedProvenance, TraceRecorder, type CompletedToolCall } from '../cache/recorder.ts';
+import { recordedProvenance, recordedSummary, TraceRecorder, type CompletedToolCall } from '../cache/recorder.ts';
 import { expandTrace, templateParams, templateText, templateTrace, type ParamTemplate } from '../cache/template.ts';
 import { holdsSecret } from '../cache/tool-call.ts';
 import { type ActionTrace, type DerivedReason, type RecordedAction, type RecordedModel, type TraceEntry, type TraceTargetDescriptor } from '../cache/trace.ts';
@@ -36,6 +36,9 @@ export interface StepCacheHost extends Omit<ReplayHost, 'commitReplayedTool' | '
   latest?(): ObservedScreen | undefined;
 }
 
+const END_WAIT_RESERVE_MS = 250;
+const END_SCREEN_UNREAD = 'every recorded action ran, but no complete screen could be read to check the result';
+
 export interface StepCacheOptions {
   readonly assertionTimeout: number;
   readonly cache: AgentCacheContext;
@@ -46,6 +49,7 @@ export interface StepCacheOptions {
   readonly agent: CacheAgentIdentity;
   readonly redact: (text: string) => string;
   readonly maxActions: number;
+  readonly hasExplicitTimeout: boolean;
   readonly step: Readonly<TraceStep>;
 }
 
@@ -96,6 +100,14 @@ const TOOL_STOPS: Readonly<Record<NonNullable<ReplayOutcome['toolStop']>['kind']
     what: (tool) => `the read-only tool ${tool} no longer replays: what it returns holds a secret or cannot be cached (gap)`,
     fix: 'make the tool return JSON that holds no secret, or leave this test out of the strict run',
   },
+  gap: {
+    what: (tool) => `the recording of this step stops at the tool ${tool}, which a replay does not run (gap)`,
+    fix: 'make the tool replayable (see https://e2e.com/docs/tools#cached-runs) and record the step again, or leave this test out of the strict run',
+  },
+  derived: {
+    what: (tool) => `the recording of this step stops at the tool ${tool}, whose input held a value that is not in the instruction or params (gap)`,
+    fix: 'pass that value in the instruction or params and record the step again, or leave this test out of the strict run',
+  },
 };
 
 const STRICT_HANDS_OFF_NOTHING = 'strict replay hands no step to the agent';
@@ -133,6 +145,7 @@ export class StepTraceSession {
   private seenInLastAction: SemanticScreen[] = [];
   private navigated = false;
   private edited = false;
+  private endScreenUnread = false;
 
   private correctingVerdict = false;
 
@@ -377,6 +390,9 @@ export class StepTraceSession {
       const hint = reason === 'no-entry' ? '. If a read-write run saved nothing, check its cache detail for an incomplete accessibility tree or missing checks' : '';
       throw new AgentError('REPLAY_MISSING', `${uncovered.what}, and ${STRICT_HANDS_OFF_NOTHING}; ${uncovered.fix ?? strict.recordAdvice}${hint}`);
     }
+    if (this.endScreenUnread) {
+      throw new AgentError('REPLAY_STALE', `${END_SCREEN_UNREAD}, and ${STRICT_HANDS_OFF_NOTHING}; check why the engine returned no complete screen in time, then rerun`);
+    }
     throw new AgentError(
       'REPLAY_STALE',
       `the recording of this step no longer replays (${reason}), and ${STRICT_HANDS_OFF_NOTHING}; ${this.edited ? 'review the edited YAML recording' : strict.advice}`,
@@ -570,7 +586,7 @@ export class StepTraceSession {
     const end = outcome.completed && start?.kind === 'semantic' ? await this.endStateMatches(destination, start, this.beforeAction ?? start) : undefined;
     if (outcome.completed && end?.matches === true) return this.selfFinalize(trace, outcome);
     const stopReason: HandOffReason = outcome.completed ? 'end-mismatch' : outcome.stopReason ?? 'action-failed';
-    const detail = stopDetail(outcome, stopReason, trace, end?.failure);
+    const detail = this.endScreenUnread ? END_SCREEN_UNREAD : stopDetail(outcome, stopReason, trace, end?.failure);
     if (!this.consumedReplay) {
       this.info = this.missed(stopReason, outcome.total, outcome.derived, detail);
       return undefined;
@@ -580,15 +596,18 @@ export class StepTraceSession {
   }
 
   private async endStateMatches(trace: Destination, start: SemanticScreen, last: SemanticScreen): Promise<EndStateCheck> {
+    this.endScreenUnread = true;
     if (!this.host.traceEligible) return { matches: false };
     const prior = [...last.nodes.values()];
     const opening = [...start.nodes.values()];
     const shown = this.takeShownToHook();
     if (shown && unexpectedAlert(trace.verify, prior, [...shown.nodes.values()])) {
+      this.endScreenUnread = false;
       return { matches: false, failure: 'unexpected-alert' };
     }
     let mismatch: string | undefined;
     const holds = (screen: SemanticScreen) => {
+      this.endScreenUnread = false;
       const after = [...screen.nodes.values()];
       if (unexpectedAlert(trace.verify, opening, after)) {
         mismatch = 'unexpected-alert';
@@ -611,8 +630,14 @@ export class StepTraceSession {
       return matched;
     };
     const settle = trace.verify.some(({ check }) => check === 'hidden' || check === 'count');
-    const matches = await verifyEndState(this.host, holds, this.options.assertionTimeout, settle, !!this.cache.strict);
+    const matches = await verifyEndState(this.host, holds, this.endWaitMs(), settle, !!this.cache.strict);
     return matches ? { matches } : { matches, ...(mismatch === undefined ? {} : { failure: mismatch }) };
+  }
+
+  private endWaitMs(): number {
+    if (!this.cache.strict || !this.options.hasExplicitTimeout) return this.options.assertionTimeout;
+    const remaining = this.host.remainingMs();
+    return remaining - Math.min(END_WAIT_RESERVE_MS, remaining / 2);
   }
 
   private selfFinalize(trace: ActionTrace, outcome: ReplayOutcome): StepVerdict {
@@ -623,7 +648,10 @@ export class StepTraceSession {
       totalActions: outcome.total,
       entry: this.keyHash,
     };
-    return { status: 'passed', summary: replaySummary(outcome.executed, this.reusableSummary(trace.summary)) };
+    return {
+      status: 'passed',
+      summary: replaySummary(outcome.executed, recordedSummary({ actions: trace.actions, summary: this.reusableSummary(trace.summary) })),
+    };
   }
 
   private reusableSummary(summary: string | undefined): string {

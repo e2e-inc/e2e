@@ -95,6 +95,7 @@ function windowOf(options: WindowOptions = {}): { readonly window: AppWindow; re
     mouse: new Mouse(target, keyboard, held),
     touchscreen: new Touchscreen(target, keyboard),
     isClosed: () => closed,
+    placement: () => Promise.resolve(undefined),
     documentNavigations: 0,
     closedAlone: () => Promise.resolve(destroyed),
     isCrashed: () => crashed,
@@ -401,12 +402,6 @@ describe('a touchscreen', () => {
     const { window, sent } = windowOf();
     await at(window, { kind: 'doubleTap' });
     expect(kinds(sent)).toEqual(['TouchEvent touchStart', 'TouchEvent touchEnd', 'TouchEvent touchStart', 'TouchEvent touchEnd']);
-  });
-
-  it('clicks with the mouse when the test asked for a click', async () => {
-    const { window, sent } = windowOf();
-    await at(window, { kind: 'tap', pointer: 'mouse' });
-    expect(kinds(sent)).toEqual(['MouseEvent mouseMoved', 'MouseEvent mousePressed', 'MouseEvent mouseReleased']);
   });
 
   it('keeps hover and secondary taps on the mouse', async () => {

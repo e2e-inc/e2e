@@ -2,15 +2,17 @@ import { z } from 'zod';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import type { SessionHost } from '../session/host.ts';
 import { OpenSessionArgsSchema } from '../session/open-options.ts';
-import { defineMcpTool, redacting, textResult, type McpToolSpec } from '../session-tools/tools.ts';
+import { defineMcpTool, redacting, textResult, type McpToolSpec } from '../session-tools/mcp-result.ts';
+
+export type McpSessionHost = Pick<SessionHost, 'open' | 'catalog' | 'call' | 'close'>;
 
 const SESSION_ARGUMENT = 'Session ID from open_session; optional while one session is open';
 
-export function mcpToolSpecs(host: SessionHost): readonly McpToolSpec[] {
+export function mcpToolSpecs(host: McpSessionHost): readonly McpToolSpec[] {
   return [openSpec(host), catalogSpec(host), callSpec(host), closeSpec(host)].map(redacting);
 }
 
-function openSpec(host: SessionHost): McpToolSpec {
+function openSpec(host: McpSessionHost): McpToolSpec {
   return defineMcpTool({
     name: 'open_session',
     description: [
@@ -27,7 +29,7 @@ function openSpec(host: SessionHost): McpToolSpec {
   });
 }
 
-function catalogSpec(host: SessionHost): McpToolSpec {
+function catalogSpec(host: McpSessionHost): McpToolSpec {
   return defineMcpTool({
     name: 'tools',
     description: "List the tools a session runs through call, one line each. With tool, shows that tool's full description and the JSON Schema of its arguments.",
@@ -41,7 +43,7 @@ function catalogSpec(host: SessionHost): McpToolSpec {
   });
 }
 
-function callSpec(host: SessionHost): McpToolSpec {
+function callSpec(host: McpSessionHost): McpToolSpec {
   return defineMcpTool({
     name: 'call',
     description:
@@ -62,7 +64,7 @@ function callSpec(host: SessionHost): McpToolSpec {
   });
 }
 
-function closeSpec(host: SessionHost): McpToolSpec {
+function closeSpec(host: McpSessionHost): McpToolSpec {
   return defineMcpTool({
     name: 'close_session',
     description: 'Close a session: saves a running recording and stops the engine and the services started for it. An attached session detaches and leaves its test held.',

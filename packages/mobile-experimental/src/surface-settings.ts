@@ -45,7 +45,7 @@ function oneOf(values: readonly string[]): string {
 }
 
 function transitionMs(transition: MobileOptions['transition']): number {
-  const budget = transition ?? DEFAULT_TRANSITION_MS;
+  const budget = transition === undefined ? DEFAULT_TRANSITION_MS : transition;
   if (!Number.isInteger(budget) || budget < 0) {
     throw new ConfigurationError('INVALID_CONFIG', 'mobile: `transition` must be a non-negative integer of milliseconds');
   }
@@ -54,7 +54,7 @@ function transitionMs(transition: MobileOptions['transition']): number {
 
 function settleQuietMs(settle: MobileOptions['settle']): number | undefined {
   if (settle === false) return undefined;
-  const quietMs = settle ?? DEFAULT_SETTLE_QUIET_MS;
+  const quietMs = settle === undefined ? DEFAULT_SETTLE_QUIET_MS : settle;
   if (!Number.isInteger(quietMs) || quietMs < 0) {
     throw new ConfigurationError('INVALID_CONFIG', 'mobile: `settle` must be a non-negative integer of milliseconds, or false');
   }

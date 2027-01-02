@@ -154,6 +154,57 @@ A `server()` service yields `{ url, port }`. Use [`request`](/reference/request)
 for the app your target opens, or read `services.api.url` to call a second
 server.
 
+## Protect a shared resource across workers
+
+If two tests create an export and read the latest one, one can read the other's
+export. Use the [`lock` option](/reference/test#lock) if you know the resource
+name when declaring the test. Use a service if you learn the name at runtime or
+only part of the test needs the lock.
+
+```ts title="services/locks.ts"
+import { defineService } from 'e2e';
+
+export const locks = defineService({
+  async *start() {
+    const owners = new Map<string, string>();
+
+    yield {
+      tryAcquire(name: string, owner: string) {
+        if (!owners.has(name)) owners.set(name, owner);
+        return owners.get(name) === owner;
+      },
+      release(name: string, owner: string) {
+        if (owners.get(name) === owner) owners.delete(name);
+      },
+    };
+  },
+});
+```
+
+Import `locks` in `e2e.config.ts` and add it to `services`. Use the same lock
+name in every test that touches the resource. In a test that takes
+`{ services, request }`, give each attempt its own owner ID so a test that times
+out waiting can't release another test's lock.
+
+```ts
+const owner = crypto.randomUUID();
+const { locks } = services;
+
+try {
+  await expect.poll(() => locks.tryAcquire('exports', owner), { timeout: 0 }).toBe(true);
+  expect(await request.post('/api/exports', { json: { month: 'May' } })).toBeOK();
+  const latest = await request.get('/api/exports/latest');
+  expect(await latest.json()).toMatchObject({ month: 'May' });
+} finally {
+  await locks.release('exports', owner);
+}
+```
+
+Tests with different lock names can run at the same time. A test uses a worker
+while waiting. With `timeout: 0`, `expect.poll` waits up to the test deadline.
+If a worker crashes or a timed-out test never reaches `finally`, the lock can
+stay held for the rest of the run. Separate runs and CI shards do not share locks.
+
 ## Open the app from your own service
 
 `web({ app: { service } })` works with any service that yields a string `url`

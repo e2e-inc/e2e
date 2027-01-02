@@ -4,10 +4,11 @@
  * page and cannot import this constant, so the literal is repeated inside it;
  * the two must agree.
  *
- * The record is a `WeakMap` from host to root with one own property beside
- * the map: `count`, the number of closed roots the document has attached. It
- * lets a selector engine answer for a document without closed roots without
- * walking it.
+ * The record is a `WeakMap` from host to root with own properties beside the
+ * map (`count` for closed roots, `anyCount` for any shadow-root creation or
+ * unsafe HTML/adoption call, and `scannedDocs` for parsed documents verified
+ * to have no shadow roots). It lets selectors and modal-dialog checks answer
+ * for a document without shadow roots without walking it.
  */
 export const CLOSED_SHADOW_ROOTS_KEY = 'e2e.closedShadowRoots';
 
@@ -28,17 +29,49 @@ export const CLOSED_SHADOW_ROOTS_INIT_SCRIPT = `(() => {
   const key = Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)});
   if (Object.prototype.hasOwnProperty.call(globalThis, key)) return;
   const roots = new WeakMap();
+  const scannedDocs = new WeakSet();
   Object.defineProperty(roots, 'count', { value: 0, enumerable: false, configurable: false, writable: true });
+  Object.defineProperty(roots, 'anyCount', { value: 0, enumerable: false, configurable: false, writable: true });
+  Object.defineProperty(roots, 'scannedDocs', { value: scannedDocs, enumerable: false, configurable: false, writable: false });
   Object.defineProperty(globalThis, key, { value: roots, enumerable: false, configurable: false, writable: false });
+  const markAncestors = () => {
+    try {
+      for (let win = globalThis.parent; win && win !== globalThis; win = win.parent) {
+        const parentRoots = win[key];
+        if (parentRoots && typeof parentRoots.anyCount === 'number') parentRoots.anyCount += 1;
+        if (win === win.parent) break;
+      }
+    } catch {}
+  };
   const attachShadow = Element.prototype.attachShadow;
   Element.prototype.attachShadow = function (init) {
     const root = attachShadow.call(this, init);
+    roots.anyCount += 1;
+    markAncestors();
     if (root.mode === 'closed') {
       roots.set(this, root);
       roots.count += 1;
     }
     return root;
   };
+  const mark = (owner, name) => {
+    const fn = owner && owner[name];
+    if (typeof fn !== 'function') return;
+    owner[name] = function (...args) {
+      roots.anyCount += 1;
+      return fn.apply(this, args);
+    };
+  };
+  mark(Element.prototype, 'setHTMLUnsafe');
+  if (typeof ShadowRoot !== 'undefined') mark(ShadowRoot.prototype, 'setHTMLUnsafe');
+  if (typeof Document !== 'undefined') {
+    mark(Document, 'parseHTMLUnsafe');
+    mark(Document.prototype, 'write');
+    mark(Document.prototype, 'writeln');
+    mark(Document.prototype, 'adoptNode');
+    mark(Document.prototype, 'importNode');
+  }
+  mark(globalThis, 'open');
 })();`;
 
 const MODAL_ORDER_KEY = 'e2e.modalDialogOrder';
@@ -46,6 +79,8 @@ const MODAL_ORDER_KEY = 'e2e.modalDialogOrder';
 const HAS_ONCLICK_KEY = 'e2e.hasOnclick';
 
 const HAS_CUSTOM_FOCUS_KEY = 'e2e.hasCustomFocus';
+
+const INTERNALS_CHECKED_KEY = 'e2e.internalsChecked';
 
 const ISOLATED_READER_KEY = 'e2e.isolatedReader';
 
@@ -143,7 +178,10 @@ export interface IsolatedReaderScripts {
  * place never runs, so it is not handed an element from a closed root. A
  * `focus()` the page defines on an element or its class is hidden the same way,
  * so `receiver` publishes a second function that asks `hook` whether there is
- * one, and `hook` looks for the property without reading it.
+ * one, and `hook` looks for the property without reading it. `hook` also wraps
+ * `attachInternals` to keep each element's `ElementInternals`, which no other
+ * world can reach, and a third function asks it whether their `ariaChecked` is
+ * `"true"`.
  *
  * An event is the one thing that carries a node between worlds: `hook`
  * dispatches a `FocusEvent` whose `relatedTarget` is that node.
@@ -182,11 +220,18 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
   }
   publish(${JSON.stringify(ISOLATED_READER_KEY)}, new Set([channel]));
   const roots = new WeakMap();
+  const scannedDocs = new WeakSet();
   Object.defineProperty(roots, 'count', { value: 0, enumerable: false, configurable: false, writable: true });
+  Object.defineProperty(roots, 'anyCount', { value: 0, enumerable: false, configurable: false, writable: true });
+  Object.defineProperty(roots, 'scannedDocs', { value: scannedDocs, enumerable: false, configurable: false, writable: false });
   on(':closed-root', (root) => {
     if (!(root instanceof ShadowRoot)) return;
     roots.set(root.host, root);
     roots.count += 1;
+    roots.anyCount += 1;
+  });
+  on(':shadow-root', () => {
+    roots.anyCount += 1;
   });
   const order = new WeakMap();
   const watched = new WeakSet();
@@ -239,17 +284,19 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
   });
   const hasOnclick = (el) => !visualViewport.dispatchEvent(new FocusEvent(channel + ':onclick', { cancelable: true, relatedTarget: el }));
   const hasCustomFocus = (el) => !visualViewport.dispatchEvent(new FocusEvent(channel + ':custom-focus', { cancelable: true, relatedTarget: el }));
+  const internalsChecked = (el) => !visualViewport.dispatchEvent(new FocusEvent(channel + ':internals-checked', { cancelable: true, relatedTarget: el }));
   on(':ready', () => {
     publish(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, roots);
     publish(${JSON.stringify(HAS_ONCLICK_KEY)}, hasOnclick);
     publish(${JSON.stringify(HAS_CUSTOM_FOCUS_KEY)}, hasCustomFocus);
+    publish(${JSON.stringify(INTERNALS_CHECKED_KEY)}, internalsChecked);
     if (typeof HTMLDialogElement === 'function' && typeof HTMLDialogElement.prototype.showModal === 'function') {
       publish(${JSON.stringify(MODAL_ORDER_KEY)}, order);
     }
   });
 })(${JSON.stringify(channel)});`,
     hook: `((channel) => {
-  const { visualViewport, FocusEvent, Element, ShadowRoot, HTMLElement, HTMLDialogElement, EventTarget, Event, Reflect, Object } = globalThis;
+  const { visualViewport, FocusEvent, Element, ShadowRoot, HTMLElement, HTMLDialogElement, ElementInternals, EventTarget, Event, Reflect, Object, WeakMap } = globalThis;
   const { apply, getPrototypeOf } = Reflect;
   const { getOwnPropertyDescriptor } = Object;
   const { addEventListener, dispatchEvent } = EventTarget.prototype;
@@ -299,13 +346,59 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
       }
     } catch {}
   }]);
+  const { attachInternals } = htmlProto;
+  const ariaCheckedOf = typeof ElementInternals === 'function' ? getOwnPropertyDescriptor(ElementInternals.prototype, 'ariaChecked')?.get : undefined;
+  if (typeof attachInternals === 'function' && ariaCheckedOf !== undefined) {
+    const { get: internalsGet, set: internalsSet } = WeakMap.prototype;
+    const internalsOf = new WeakMap();
+    htmlProto.attachInternals = function () {
+      const internals = apply(attachInternals, this, arguments);
+      apply(internalsSet, internalsOf, [this, internals]);
+      return internals;
+    };
+    apply(addEventListener, visualViewport, [channel + ':internals-checked', (event) => {
+      const target = apply(relatedTargetOf, event, []);
+      const internals = target === null ? undefined : apply(internalsGet, internalsOf, [target]);
+      if (internals !== undefined && apply(ariaCheckedOf, internals, []) === 'true') apply(preventDefault, event, []);
+    }]);
+  }
+  const markParentShadow = () => {
+    try {
+      for (let win = globalThis.parent; win && win !== globalThis; win = win.parent) {
+        const vp = win.visualViewport;
+        if (vp) apply(dispatchEvent, vp, [new FocusEvent(channel + ':shadow-root', { __proto__: null, cancelable: true, relatedTarget: null })]);
+        if (win === win.parent) break;
+      }
+    } catch {}
+  };
   const { attachShadow } = Element.prototype;
   const modeOf = getOwnPropertyDescriptor(ShadowRoot.prototype, 'mode').get;
   Element.prototype.attachShadow = function (init) {
     const root = apply(attachShadow, this, arguments);
     if (apply(modeOf, root, []) === 'closed') announce(':closed-root', root);
+    else announce(':shadow-root', null);
+    markParentShadow();
     return root;
   };
+  const markShadow = (owner, name) => {
+    const fn = owner && owner[name];
+    if (typeof fn !== 'function') return;
+    owner[name] = function () {
+      announce(':shadow-root', null);
+      return apply(fn, this, arguments);
+    };
+  };
+  markShadow(Element.prototype, 'setHTMLUnsafe');
+  if (typeof ShadowRoot === 'function') markShadow(ShadowRoot.prototype, 'setHTMLUnsafe');
+  const Doc = globalThis.Document;
+  if (typeof Doc === 'function') {
+    markShadow(Doc, 'parseHTMLUnsafe');
+    markShadow(Doc.prototype, 'write');
+    markShadow(Doc.prototype, 'writeln');
+    markShadow(Doc.prototype, 'adoptNode');
+    markShadow(Doc.prototype, 'importNode');
+  }
+  markShadow(globalThis, 'open');
   if (typeof HTMLDialogElement === 'function' && typeof HTMLDialogElement.prototype.showModal === 'function') {
     const { showModal } = HTMLDialogElement.prototype;
     const openOf = getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'open').get;

@@ -31,6 +31,7 @@ final class Nodes {
   private static final int PREFETCH =
       AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_DEPTH_FIRST | AccessibilityNodeInfo.FLAG_PREFETCH_UNINTERRUPTIBLE;
   private static final int HELPERS = 8;
+  private static final int MAX_IN_FLIGHT = HELPERS * 4;
   /** Android gives an app 5 s to answer for one node, so a child that takes longer never comes. */
   private static final long CHILD_SECONDS = 10;
   /** The most a read of the whole screen takes. The server answers one request at a time, and one stuck would end it. */
@@ -111,10 +112,14 @@ final class Nodes {
   /** The root of each window, in order, or null for one whose app does not answer. The apps are asked at the same time. */
   List<AccessibilityNodeInfo> roots(List<AccessibilityWindowInfo> windows) throws Exception {
     List<Future<AccessibilityNodeInfo>> asked = new ArrayList<>(windows.size());
-    for (AccessibilityWindowInfo window : windows) asked.add(helpers.submit(() -> root(window)));
-    List<AccessibilityNodeInfo> roots = new ArrayList<>(windows.size());
-    for (Future<AccessibilityNodeInfo> root : asked) roots.add(result(root, CHILD_SECONDS));
-    return roots;
+    try {
+      for (AccessibilityWindowInfo window : windows) asked.add(helpers.submit(() -> root(window)));
+      List<AccessibilityNodeInfo> roots = new ArrayList<>(windows.size());
+      for (Future<AccessibilityNodeInfo> root : asked) roots.add(result(root, CHILD_SECONDS));
+      return roots;
+    } finally {
+      for (Future<AccessibilityNodeInfo> root : asked) root.cancel(true);
+    }
   }
 
   /** The root and the nodes below it. A window's own `getRoot` goes around the cache, and so brings the root alone. */
@@ -142,7 +147,7 @@ final class Nodes {
       List<AccessibilityWindowInfo> focused = new ArrayList<>();
       for (AccessibilityWindowInfo window : windows()) if (window.isFocused()) focused.add(window);
       List<AccessibilityNodeInfo> fields = new ArrayList<>();
-      for (Branch tree : trees(roots(focused), Tree.DEEPEST, Integer.MAX_VALUE)) addFields(tree, fields);
+      for (Branch tree : trees(roots(focused))) addFields(tree, fields);
       return fields;
     });
   }
@@ -153,11 +158,6 @@ final class Nodes {
     for (Branch child : branch.children) addFields(child, fields);
   }
 
-  /** Runs `work` next to a read. */
-  <T> Future<T> aside(Callable<T> work) {
-    return helpers.submit(work);
-  }
-
   /** A node and the children it was read with, which are null where the app did not give one. */
   static final class Branch {
     final AccessibilityNodeInfo node;
@@ -166,6 +166,20 @@ final class Nodes {
     Branch(AccessibilityNodeInfo node, int wanted) {
       this.node = node;
       children = new Branch[wanted];
+    }
+  }
+
+  /** A child waiting to be requested once a worker slot opens. */
+  private static final class Pending {
+    final Branch parent;
+    final AccessibilityNodeInfo owner;
+    final int at, depth;
+
+    Pending(Branch parent, AccessibilityNodeInfo owner, int at, int depth) {
+      this.parent = parent;
+      this.owner = owner;
+      this.at = at;
+      this.depth = depth;
     }
   }
 
@@ -184,28 +198,45 @@ final class Nodes {
   }
 
   /** One tree for each root, which is null where the root is. */
-  List<Branch> trees(List<AccessibilityNodeInfo> roots, int maxDepth, int maxChildren) throws Exception {
-    ArrayDeque<Gap> gaps = new ArrayDeque<>();
+  List<Branch> trees(List<AccessibilityNodeInfo> roots) throws Exception {
+    ArrayDeque<Gap> inFlight = new ArrayDeque<>();
+    ArrayDeque<Pending> queued = new ArrayDeque<>();
     List<Branch> trees = new ArrayList<>(roots.size());
-    for (AccessibilityNodeInfo root : roots) trees.add(root == null ? null : grow(root, 0, maxDepth, maxChildren, gaps));
-    for (Gap gap; (gap = gaps.poll()) != null; ) {
-      AccessibilityNodeInfo node = result(gap.answer, CHILD_SECONDS);
-      if (node != null) gap.parent.children[gap.at] = grow(node, gap.depth, maxDepth, maxChildren, gaps);
+    try {
+      for (AccessibilityNodeInfo root : roots) trees.add(root == null ? null : grow(root, 0, inFlight, queued));
+      for (Gap gap; (gap = inFlight.peek()) != null; ) {
+        AccessibilityNodeInfo node = result(gap.answer, CHILD_SECONDS);
+        inFlight.poll();
+        refill(inFlight, queued);
+        if (node != null) gap.parent.children[gap.at] = grow(node, gap.depth, inFlight, queued);
+      }
+      return trees;
+    } finally {
+      for (Gap gap : inFlight) gap.answer.cancel(true);
     }
-    return trees;
+  }
+
+  private void refill(ArrayDeque<Gap> inFlight, ArrayDeque<Pending> queued) {
+    while (inFlight.size() < MAX_IN_FLIGHT) {
+      Pending next = queued.poll();
+      if (next == null) break;
+      inFlight.add(new Gap(next.parent, next.at, next.depth, helpers.submit(() -> child(next.owner, next.at))));
+    }
   }
 
   /**
-   * The part of a tree that is here already. What is missing is asked for on the way, all of it at once: an answer brings the
-   * nodes below the one it is for, and not the ones beside it.
+   * The part of a tree that is here already. What is missing is asked for on the way, up to `MAX_IN_FLIGHT` at a time: an
+   * answer brings the nodes below the one it is for, and not the ones beside it.
    */
-  private Branch grow(AccessibilityNodeInfo node, int depth, int maxDepth, int maxChildren, ArrayDeque<Gap> gaps) throws ReflectiveOperationException {
-    Branch branch = new Branch(node, depth >= maxDepth ? 0 : Math.min(node.getChildCount(), maxChildren));
+  private Branch grow(AccessibilityNodeInfo node, int depth, ArrayDeque<Gap> inFlight, ArrayDeque<Pending> queued)
+      throws ReflectiveOperationException {
+    Branch branch = new Branch(node, depth >= Tree.DEEPEST ? 0 : node.getChildCount());
     for (int i = 0; i < branch.children.length; i++) {
       int at = i;
       AccessibilityNodeInfo child = held == null ? null : (AccessibilityNodeInfo) held.invoke(cache, node.getWindowId(), childId.invoke(node, at));
-      if (child != null) branch.children[at] = grow(child, depth + 1, maxDepth, maxChildren, gaps);
-      else gaps.add(new Gap(branch, at, depth + 1, helpers.submit(() -> child(node, at))));
+      if (child != null) branch.children[at] = grow(child, depth + 1, inFlight, queued);
+      else if (inFlight.size() < MAX_IN_FLIGHT) inFlight.add(new Gap(branch, at, depth + 1, helpers.submit(() -> child(node, at))));
+      else queued.add(new Pending(branch, node, at, depth + 1));
     }
     return branch;
   }

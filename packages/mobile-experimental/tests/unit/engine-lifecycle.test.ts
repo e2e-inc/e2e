@@ -289,6 +289,29 @@ describe('lifecycle', () => {
     await leaving;
   });
 
+  it('keeps an extra context device reserved until its tracked command settles after dispose, and lets the next context wait for it', async () => {
+    const h = harness({ device: ['A', 'B'] });
+    h.fake.list('A', 'B');
+    await openHandle(h, { resource: { binding: { deviceId: 'A', device: 'A' }, session: 'e2e-run-1-0' } });
+    const second = await launchOn(h);
+    const finish = deferred();
+    h.fake.respond('foregroundApp', (_args, _call, device) => (device === 'B' ? finish.promise : undefined));
+    const controller = new AbortController();
+    const pending = surfaceOf(second)!.command('foregroundApp', (driver, call) => driver.foregroundApp(call), { signal: controller.signal, timeoutMs: 5_000 }).catch(() => undefined);
+    await vi.waitFor(() => expect(h.fake.calls.some(({ method, device }) => method === 'foregroundApp' && device === 'B')).toBe(true));
+    controller.abort();
+    await pending;
+    await second.dispose(cleanup());
+    expect(h.fake.reserved).toContain('B');
+    const reopened = h.worker.launch({ signal: new AbortController().signal, overrides: { device: 'B' } });
+    await new Promise(setImmediate);
+    expect(h.fake.reserved).toContain('B');
+    finish.resolve();
+    const third = await reopened;
+    expect(surfaceOf(third)!.boundDevice.deviceId).toBe('B');
+    await third.dispose(cleanup());
+  });
+
   it('refuses an open whose signal already aborted, taking neither the worker\'s device nor another one', async () => {
     const h = harness({ device: ['iPhone 17', 'iPhone 17 Pro'] });
     h.fake.list({ name: 'iPhone 17', id: IPHONE_ID }, 'iPhone 17 Pro');
@@ -333,7 +356,7 @@ describe('lifecycle', () => {
     const opening = launchOn(h);
     const refused = expect(opening).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'this mobile worker was disposed while a context opened on it' });
     await reached.promise;
-    await h.worker.dispose({ signal: AbortSignal.timeout(5_000), timeoutMs: 5_000 });
+    await h.worker.dispose({ signal: AbortSignal.timeout(5_000), timeoutMs: hung === 'bootDevice' ? 50 : 5_000 });
     if (answers) finish.resolve();
     await refused;
     const closed = () => h.fake.calls.filter(({ method }) => method === 'close').map(({ device }) => device);
@@ -431,7 +454,7 @@ describe('lifecycle', () => {
     taken.fake.list(...pool);
     taken.fake.holdElsewhere(...pool);
     await expect(taken.start({ resource: null })).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
+      code: 'DEVICE_BUSY',
       message: expect.stringContaining('no free ios device for this worker'),
     });
   });
@@ -471,8 +494,10 @@ describe('lifecycle', () => {
 
     expect(() => harness({ settle: -1 })).toThrow(/non-negative integer/);
     expect(() => harness({ settle: 1.5 })).toThrow(/non-negative integer/);
+    expect(() => harness({ settle: null as unknown as number })).toThrow(/non-negative integer/);
     expect(() => harness({ transition: -5 })).toThrow(/non-negative integer/);
     expect(() => harness({ transition: 0.5 })).toThrow(/non-negative integer/);
+    expect(() => harness({ transition: null as unknown as number })).toThrow(/non-negative integer/);
   });
 
   it.each([
@@ -563,7 +588,7 @@ describe('lifecycle', () => {
 
   it('unpins the installed build when uninstallApp is given its display name', async () => {
     const h = harness({ appPath: './build/App.app' }, false);
-    h.fake.respond('listApps', () => [{ bundleId: 'com.example.app', name: 'Example', system: false }]);
+    h.fake.respond('listApps', () => [{ bundleId: 'com.example.app', name: 'Example' }]);
     await h.start();
     await h.open();
     await h.surface.installApp(undefined, {}, operation());
@@ -575,7 +600,7 @@ describe('lifecycle', () => {
     const h = harness();
     await openHandle(h);
     h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, appBundleId: 'com.example.app' }));
-    h.fake.respond('listApps', () => [{ bundleId: 'com.example.app', name: 'Example', system: false }]);
+    h.fake.respond('listApps', () => [{ bundleId: 'com.example.app', name: 'Example' }]);
     const about = await observed(h, 'About');
     await h.surface.uninstallApp('Example', operation());
     await expect(h.handle.perform!(about.ref, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
@@ -583,7 +608,7 @@ describe('lifecycle', () => {
 
   it('pins the package an Android install reports, or the one the caller names', async () => {
     const h = harness({ appPath: './build/app.apk', platform: 'android' }, false);
-    h.fake.respond('installApp', ({ bundleId = 'dev.example.app' }) => ({ bundleId, system: false }));
+    h.fake.respond('installApp', ({ bundleId = 'dev.example.app' }) => ({ bundleId }));
     await h.start();
     await h.open();
     expect(await h.surface.installApp(undefined, {}, operation())).toEqual({ app: 'dev.example.app', bundleId: 'dev.example.app' });

@@ -8,8 +8,10 @@ use super::tool;
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
 use plist::Value;
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 const TEAM: &str = "E2E_IOS_TEAM_ID";
@@ -40,6 +42,11 @@ impl Signing {
 
     /// Takes what the environment says, and else the team that can sign for the phone.
     pub fn resolve(udid: Option<&str>, keys: &impl Keys) -> Outcome<Self> {
+        Self::resolve_with(udid, keys, &Teams::default())
+    }
+
+    /// `resolve` that asks the keychain only for a team it has not found before.
+    pub fn resolve_with(udid: Option<&str>, keys: &impl Keys, teams: &Teams) -> Outcome<Self> {
         let set = |name: &str| keys.variable(name).filter(|value| !value.is_empty());
         let prefix = set(BUNDLE_PREFIX);
         let update_profiles = match set(UPDATE_PROFILES).as_deref() {
@@ -49,7 +56,7 @@ impl Signing {
         };
         let team = match set(TEAM) {
             Some(team) => team,
-            None => detect(&keys.identities()?, || keys.profiles(), prefix.as_deref(), udid)?,
+            None => teams.find(prefix.as_deref(), udid, || detect(&keys.identities()?, || keys.profiles(), prefix.as_deref(), udid))?,
         };
         Self::new(&team, prefix.as_deref(), update_profiles)
     }
@@ -57,6 +64,43 @@ impl Signing {
     /// The bundle id of the runner on the phone.
     pub fn runner_id(&self) -> String {
         runner_id(&self.bundle_prefix)
+    }
+}
+
+#[derive(Debug, Default)]
+struct TeamsState {
+    entries: HashMap<[Option<String>; 2], String>,
+    generation: u64,
+}
+
+/// The teams found in the keychain, by what the choice among them depends on: the bundle prefix and the phone. To ask the
+/// keychain takes most of the time in which a session attaches to a runner that is up.
+#[derive(Debug, Default)]
+pub struct Teams(Mutex<TeamsState>);
+
+impl Teams {
+    fn find(&self, prefix: Option<&str>, udid: Option<&str>, detect: impl FnOnce() -> Outcome<String>) -> Outcome<String> {
+        let place = [prefix, udid].map(|part| part.map(str::to_owned));
+        let generation = {
+            let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(team) = state.entries.get(&place) {
+                return Ok(team.clone());
+            }
+            state.generation
+        };
+        let team = detect()?;
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.generation == generation {
+            state.entries.insert(place, team.clone());
+        }
+        Ok(team)
+    }
+
+    /// Has the keychain asked again, which may have changed since.
+    pub fn forget(&self) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.entries.clear();
+        state.generation = state.generation.wrapping_add(1);
     }
 }
 
@@ -117,7 +161,7 @@ impl Keys for ThisMac<'_> {
 pub struct Identity {
     pub team: String,
     /// When Apple issued it, as `YYYYMMDDHHMMSSZ`.
-    issued: String,
+    pub issued: String,
 }
 
 /// The SHA-1 hashes of the identities that sign for development, out of `find-identity -v`, which lists no expired one. The id
@@ -532,6 +576,48 @@ mod tests {
             assert_eq!(failure.code, DriverErrorCode::InvalidConfig);
             assert!(failure.message.contains(name) || failure.hint.unwrap().contains(name));
         }
+    }
+
+    /// A Mac that counts how often its keychain is asked, and is locked for the first question.
+    struct Locked {
+        mac: Fake,
+        asked: std::cell::Cell<u32>,
+    }
+
+    impl Keys for Locked {
+        fn variable(&self, name: &str) -> Option<String> {
+            self.mac.variable(name)
+        }
+
+        fn identities(&self) -> Outcome<Vec<Identity>> {
+            self.asked.set(self.asked.get() + 1);
+            if self.asked.get() == 1 { Err(DriverFailure::engine("the keychain could not be read")) } else { self.mac.identities() }
+        }
+
+        fn profiles(&self) -> Vec<Profile> {
+            self.mac.profiles()
+        }
+    }
+
+    #[test]
+    fn the_keychain_is_asked_once_for_what_it_answered_and_the_environment_every_time() {
+        const OTHER: &str = "00008150-00FFFFFF";
+        let profiles = vec![profile_of("OLDTEAM000", "*", Some(&[PHONE])), profile_of("NEWTEAM000", "*", Some(&[OTHER]))];
+        let mut keys = Locked { mac: Fake { identities: TWO.to_vec(), profiles, ..Default::default() }, asked: 0.into() };
+        let teams = Teams::default();
+        let team = |keys: &Locked, udid| Signing::resolve_with(Some(udid), keys, &teams).map(|signing| signing.team);
+        assert!(team(&keys, PHONE).is_err(), "a failure is no answer");
+        assert_eq!([team(&keys, PHONE), team(&keys, PHONE)], ["OLDTEAM000", "OLDTEAM000"].map(|team| Ok(team.into())));
+        assert_eq!(keys.asked.get(), 2);
+        assert_eq!((team(&keys, OTHER), keys.asked.get()), (Ok("NEWTEAM000".into()), 3), "another phone may need another team");
+        keys.mac.variables = vec![(TEAM, "ENVTEAM000")];
+        assert_eq!((team(&keys, PHONE), keys.asked.get()), (Ok("ENVTEAM000".into()), 3));
+        keys.mac.variables = vec![(UPDATE_PROFILES, "1")];
+        let changed = Signing::resolve_with(Some(PHONE), &keys, &teams).unwrap();
+        assert_eq!((changed.team.as_str(), changed.update_profiles, keys.asked.get()), ("OLDTEAM000", true, 3));
+        keys.mac.variables = vec![(BUNDLE_PREFIX, "com.example.env")];
+        let changed = Signing::resolve_with(Some(PHONE), &keys, &teams).unwrap();
+        assert_eq!((changed.bundle_prefix.as_str(), keys.asked.get()), ("com.example.env", 4), "the prefix takes part in the choice");
     }
 
     #[test]

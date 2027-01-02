@@ -5,5 +5,13 @@ type WithoutUndefined<T> = {
 };
 
 export function obj<T extends object>(value: T extends readonly unknown[] ? never : T): WithoutUndefined<T> {
-  return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)) as WithoutUndefined<T>;
+  const out: Record<string, unknown> = {};
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue;
+    const entry = (value as Record<string, unknown>)[key];
+    if (entry === undefined) continue;
+    if (key === '__proto__') Object.defineProperty(out, key, { value: entry, enumerable: true, writable: true, configurable: true });
+    else out[key] = entry;
+  }
+  return out as WithoutUndefined<T>;
 }

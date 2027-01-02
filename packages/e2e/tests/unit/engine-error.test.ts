@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ENGINE_ERROR_CODES, EngineError, RETRYABLE_ENGINE_ERROR_CODES } from '@e2e-dev/core/lib/engine/contract';
-import { asEngineError } from '@e2e-dev/core/lib/internal/errors';
+import { asEngineError, translateEngineError, translateProvisioningError } from '@e2e-dev/core/lib/internal/errors';
 
 function foreign(code: string, retryable: boolean): Error {
   const error = new Error(`foreign ${code}`);
@@ -54,5 +54,21 @@ describe('asEngineError', () => {
     expect(asEngineError(foreign('SOMETHING_ELSE', false))).toBeUndefined();
     expect(asEngineError(new Error('plain'))).toBeUndefined();
     expect(asEngineError('string')).toBeUndefined();
+  });
+});
+
+describe('DEVICE_BUSY translation', () => {
+  it('preserves DEVICE_BUSY as an infrastructure error across engine and provisioning boundaries', () => {
+    const busy = new EngineError('DEVICE_BUSY', 'device emulator-5554 is held by another session', { retryable: false });
+    expect(translateEngineError(busy)).toMatchObject({
+      category: 'infrastructure',
+      code: 'DEVICE_BUSY',
+      message: 'device emulator-5554 is held by another session',
+    });
+    expect(translateProvisioningError(busy, ' while preparing target "android"')).toMatchObject({
+      category: 'infrastructure',
+      code: 'DEVICE_BUSY',
+      message: 'device emulator-5554 is held by another session while preparing target "android"',
+    });
   });
 });

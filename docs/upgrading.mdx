@@ -1,0 +1,429 @@
+---
+title: Upgrade e2e from 0.26 to 0.27
+sidebarTitle: From e2e 0.26.1
+description: "Upgrade e2e from 0.26 to 0.27: update the packages, config, and tests, record the replay cache again, and check CI, reports, and screenshots."
+keywords: [upgrade, migration, breaking changes, changelog]
+---
+
+import { SetupPrompt } from './snippets/setup-prompt-card.jsx';
+
+export const upgradePrompt = `Upgrade e2e in this project from 0.26 to 0.27. Docs: \`https://e2e.com/docs/upgrading.md\`
+
+1. Run \`git status\`. If there are uncommitted changes, stop and ask me what to do with them.
+2. Run \`npx e2e upgrade\` (or the pnpm or bun equivalent), then read \`node_modules/e2e/docs/upgrading.mdx\`. Look up every API you change in \`node_modules/e2e/docs/reference/\`. Don't guess.
+3. Update \`e2e.config.ts\`: move the target's \`app\` into the engine, turn \`command\` into a \`server()\` service, and remove \`platform\` from targets. Set \`appIdentity\` and \`environment\` as the guide describes.
+4. Run \`npx e2e list\` and fix every \`INVALID_CONFIG\` error. A \`COLLECTION_ERROR\` that names a test file means the config loaded.
+5. Update the tests, fixtures, and page objects until \`npx e2e list\` prints every test. Run \`npx tsc --noEmit\` if the project type-checks them, and fix every error.
+6. Type checks miss the changes under "Changes that still compile". Search for each one by hand: popups and second windows, repeated \`app.open()\` calls, code that reads a page right after opening it, and \`response.headers\`.
+7. Update CI files, scripts, and custom reporters: browser cache paths, \`PLAYWRIGHT_*\` variables, removed flags, and renamed report fields.
+8. Recording the replay cache again calls the model and costs money. Ask me before you do it. Then run the suite once without \`--strict-cache\`.
+9. Fix failures until \`npx e2e run\` passes. Don't weaken or delete an assertion to get there. If a test fails because the app is broken, tell me.
+10. Show me any screenshot baseline that changed before you update it. List what you changed and what you couldn't verify, such as device or CI runs.`;
+
+`e2e` 0.27.0 changes how you configure the app under test, how tests reach tabs
+and devices, and how agent steps are cached. Most old code fails with an error
+that names the fix. Some calls still run but do something else, so read
+[Changes that still compile](#changes-that-still-compile) even if your suite
+passes.
+
+<SetupPrompt>
+
+<Prompt description={upgradePrompt} children={upgradePrompt} actions={["copy", "cursor"]} />
+
+</SetupPrompt>
+
+## Upgrade the packages together
+
+<CodeGroup>
+```bash npm
+npx e2e upgrade --dry-run   # show the plan
+npx e2e upgrade
+```
+
+```bash pnpm
+pnpm exec e2e upgrade --dry-run   # show the plan
+pnpm exec e2e upgrade
+```
+
+```bash bun
+bunx e2e upgrade --dry-run   # show the plan
+bunx e2e upgrade
+```
+</CodeGroup>
+
+This updates `e2e`, every `@e2e-dev/*` package in your `package.json`, and your
+copy of the agent skill. It also adds `@e2e-dev/core`, which the engines now
+need beside them. If you edit `package.json` by hand, use these versions:
+
+- `e2e` 0.27.0 and `@e2e-dev/core` 0.27.0
+- `@e2e-dev/web` 0.18.0
+- `@e2e-dev/mobile` 0.14.0
+- `@e2e-dev/desktop` 0.2.0
+- `@e2e-dev/electron` 0.2.0
+
+`e2e` and `@e2e-dev/core` must be the same version. If two versions of
+`@e2e-dev/core` load in one run, it stops with `INVALID_CONFIG` and names both
+copies. `npm ls e2e @e2e-dev/core` shows where the second one comes from. In a
+monorepo, upgrade every package that shares a config or fixtures at once.
+
+## Update your config
+
+The engine now takes the app, and the dev server is a [service](/services):
+
+```diff title="e2e.config.ts"
+- import type { E2EConfig } from 'e2e';
++ import { defineConfig, server } from 'e2e';
+  import { web } from '@e2e-dev/web';
+
++ const app = server({
++   executable: 'npm',
++   args: ['run', 'dev'],
++   host: 'localhost',
++   port: 3000,
++   readyPath: '/health',
++   reuseExisting: true,
++   autoStart: false,
++ });
++
+- export default {
++ export default defineConfig({
++   services: { app },
+    targets: [{
+      name: 'web',
+-     platform: 'web',
+-     engine: web(),
+-     app: {
+-       url: 'http://localhost:3000',
+-       identity: 'shop',
+-       readyUrl: 'http://localhost:3000/health',
+-       command: { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
+-     },
++     engine: web({ app: { service: 'app' } }),
++     appIdentity: 'shop',
+    }],
+- } satisfies E2EConfig;
++ });
+```
+
+If something else starts your app, skip the service and write
+`web({ app: { url } })`. `autoStart: false` starts the server only for targets
+that use it, as `command` did.
+
+- **`{port}` in `args` or `env` is now a function.** Write
+  `args: ({ port }) => ['dev', '--port', String(port)]`. See
+  [`server()`](/reference/config#server).
+- **If your app's URL has a path**, such as `http://localhost:3000/store/`, keep
+  it in `web({ app: { url } })` and add `needs: { app }` to the target. A
+  service's URL has no path.
+
+| In 0.26 | In 0.27 |
+| --- | --- |
+| `app` on a device, desktop, or Electron target | `mobile({ platform, app: { bundleId, appPath } })`, `desktop({ app: { bundleId } })`, `electron({ app: { appPath } })` |
+| `web({ basicAuth, headers, credentialOrigins })` | `web({ app: { url, basicAuth, headers, credentialOrigins } })`. The `basicAuth` password is a plain string, such as `process.env.STAGING_PASSWORD`, not `secrets.get()`. |
+| `app.identity`, `app.environment` | [`appIdentity`](/reference/config#appidentity) and [`environment`](/reference/config#environment) on the target |
+| `platform` on a target | Remove it. The engine sets the platform. |
+| A target with no `engine` | `engine` is required. For API tests, see [Without a browser](/api-testing#without-a-browser). |
+
+- **`environment` is always `'test'` by default.** It used to be `'production'`
+  for a deployed URL. If you relied on that, set `environment: 'production'`.
+- **Services start in parallel.** They used to start one at a time, in the order
+  you listed them. If one needs another to be ready first, add it to
+  [`needs`](/services#use-a-service-from-another-service-or-tool), like
+  `needs: { db }`.
+
+## Update your tests
+
+The `browser`, `device`, `electron`, and `desktop` fixtures are gone. Use
+`app` to open and close the app, `screen` for one tab or window, and `context`
+for everything they share:
+
+```diff title="tests/reports.e2e.ts"
+- test('exports a report', async ({ app, screen, browser }) => {
+-   await app.open('/reports');
+-   await browser.locator('#export').tap();
+-   await browser.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
++ test('exports a report', async ({ screen, context }) => {
++   await screen.navigate('/reports');
++   await screen.locator('#export').tap();
++   await context.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
+  });
+```
+
+Every test has to call `app.open()` or `screen.navigate()` before it uses the
+screen, or it fails with `APP_NOT_OPEN`. That now includes devices, where a test
+could start on whatever the last one left open. `app.open()` no longer takes a path.
+For `app.restart()`, `app.clearState()`, `app.back()`, and the other removed
+`app` methods, see the [`app` migration table](/reference/app#migration).
+
+| In 0.26 | In 0.27 |
+| --- | --- |
+| `browser.goto(path)`, `app.open(path)` | `screen.navigate(path)` |
+| `browser.locator()`, `evaluate()`, `url()`, `title()`, `reload()`, `keyboard`, `mouse` | The same name on `screen` |
+| `browser.route()`, `cookies()`, `onDialog()`, `waitForResponse()`, `clock` | The same name on `context` |
+| `expect(browser)`, `expect(electron)` | `expect(screen)`, but `toHaveClass(locator, value)` is now `expect(locator).toHaveClass(value)` |
+| `browser.waitForPopup()`, `waitForWindow()` on Electron and desktop | `context.waitForScreen()` |
+| `browser.tabs()`, `browser.newTab()` | `await context.screens()`, `context.newScreen()` |
+| `device.openLink(url)`, `device.dismissKeyboard()`, `device.viewport()` | `screen.navigate(url)`, `screen.keyboard.dismiss()`, `screen.viewport()` |
+| `device.openApp(id)`, `installApp()`, `closeApp()` | `app.open({ app: id })`, `app.install()`, `app.close()` |
+| Device settings, such as `device.setLocation()` | The same name on `context` |
+| `electron.launch(options)` | `app.open({ ...options, restart: true })`. The options apply to that launch only, so pass them again after a restart. |
+| `electron.evaluate()` | `app.evaluate()` |
+| `absolutePath` on a download | `path`, which is now absolute |
+| `Browser`, `Device`, `Electron`, `Desktop` types | `WebScreen`, `MobileScreen`, `ElectronScreen`, `DesktopScreen` for one tab or window, or `WebContext` and so on for the context |
+
+[What each engine has](/reference/context#what-each-engine-has) lists the
+members per platform. The changes below also need an edit:
+
+- **Swipes take `distance` and `duration`.** `momentum` is gone from `swipe()`
+  and `scrollUntilVisible()`. `distance` is the fraction of the container to
+  scroll, up to `1`. See [`screen.swipe`](/reference/screen#screen-swipe).
+- **`screen.back()` and `screen.forward()` fail in a browser with nowhere to
+  go.** They used to pass without moving. Remove the call or navigate first.
+- **Device tests can't use `app`, `screen`, or device settings in `beforeAll`
+  anymore.** Move that setup to `beforeEach` or a [fixture](/fixtures#run-a-fixture-for-every-test).
+- **`context` and `launch` are built-in fixtures.** Rename your own fixtures
+  with those names, because yours would replace the built-in one.
+
+## Changes that still compile
+
+e2e doesn't type-check your tests, so these run without an error and show up as
+a confusing failure, or as a test that passes for the wrong reason. Search your
+suite for each one.
+
+### `screen` stays on the first tab or window
+
+`screen` used to move to a popup after `waitForPopup()`, and on desktop to
+whichever window had focus. Now it never moves. Use the screen that
+`context.waitForScreen()` returns:
+
+```diff
+- await browser.waitForPopup(() => screen.getByRole('button', 'Pay').tap());
+- await screen.getByRole('button', 'Confirm').tap();
++ const popup = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
++ await popup.getByRole('button', 'Confirm').tap();
+```
+
+If you replace only the method name, `screen` looks for `Confirm` on the page
+behind the popup. The agent works in the active tab, so call
+`await popup.activate()` before an `agent.act()` that belongs in the popup. For a
+desktop dialog that opens on its own, use `context.waitForScreen({ title })`.
+
+### `app.open()` doesn't reset an open app
+
+A second `app.open()` in the same test used to load the app's URL again, or
+relaunch a mobile or desktop app. Now it leaves the app where it is:
+
+```diff
+- await app.open();
++ await screen.navigate(''); // on the web, to go back to the app's URL
+```
+
+```diff
+- await app.open();
++ await app.open({ restart: true }); // on any engine, to start fresh with data kept
+```
+
+### Opening a page doesn't wait for `load`
+
+`app.open()` and `screen.navigate()` return at `DOMContentLoaded`, so images and
+late scripts may still be loading. Locators wait on their own. Before
+`evaluate()` or a tap at coordinates, wait for the element you need, or ask for
+the old behavior:
+
+```diff
+- await browser.goto('/chart');
++ await screen.navigate('/chart', { waitUntil: 'load' });
+```
+
+### `request` returns a Fetch `Response`
+
+`headers` is a `Headers` object now, so `response.headers['x-total']` is
+`undefined`. A strict TypeScript project reports it, but a run doesn't:
+
+```diff
+  const response = await request.get('/api/orders');
+- const total = response.headers['x-total'];
+- const orders = await response.json<Order[]>();
++ const total = response.headers.get('x-total');
++ const orders = await response.json();
+```
+
+You can read the body only once. Save the result, or call `response.clone()`
+before the first read. `body()` is now `bytes()`, and `timeout` ends when the
+headers arrive, so it no longer covers a slow body. Responses from `context.waitForResponse()` still have
+plain-object headers. See [`Response`](/reference/request#response).
+
+## Record the replay cache again
+
+Agent steps are now saved as `.replay.yaml` files with checks that prove the step
+worked. Recordings from 0.26 are `.json` files and no longer replay, so the first
+run calls the model for every `agent.act()`.
+
+1. Settle test names, `appIdentity`, and `environment` first. Changing them later
+   means recording again.
+2. If you use them, check that `@e2e-dev/acp` 0.1.6 and `@e2e-dev/decision` 0.3.5
+   or newer are installed. With older versions, steps pass but are never saved.
+3. Run the suite once on your machine without `--strict-cache`. If your config
+   sets `cache.strict`, turn it off for this run.
+4. Delete the old `.json` files from `.e2e/cache/`. Don't use `e2e cache clear`,
+   which deletes the new recordings too.
+5. If you commit recordings, remove `.e2e/cache/` from `.gitignore` if it's
+   there, add these lines, and commit the new files:
+
+```text title=".gitignore"
+.e2e/cache/*
+!.e2e/cache/*.replay.yaml
+```
+
+Wrap text that changes on every run in [`unique()`](/reference/agent#unique).
+Those steps now replay only if they fill fields, pick fixed options, and end with
+at most one button tap. Split longer ones, or they call the model every time and
+fail under `--strict-cache`. Work out dates in the test, because "tomorrow" would
+replay the old date:
+
+```ts
+await agent.act('Schedule the delivery for {date}', { params: { date: tomorrow } });
+```
+
+`--strict-cache` is stricter too. An `agent.act()` with no recording now fails
+with `REPLAY_MISSING` instead of calling the model. Turn it back on in CI once
+you've committed the new files. See
+[Fail on a stale recording](/cache#fail-on-a-stale-recording).
+
+## Web without Playwright
+
+`@e2e-dev/web` drives browsers itself and no longer installs Playwright. It
+downloads its own browsers, so ones from a Playwright install or Docker image
+aren't used. Update the cache step in CI:
+
+```diff title=".github/workflows/e2e.yml fragment"
+- path: ~/.cache/ms-playwright
+- key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
++ path: ~/.cache/e2e/browsers
++ key: e2e-browsers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+```
+
+- **Environment variables.** Rename `PLAYWRIGHT_BROWSERS_PATH` to
+  `E2E_BROWSERS_PATH` and `PLAYWRIGHT_DOWNLOAD_HOST` to `E2E_DOWNLOAD_HOST`.
+  Your mirror has to serve [different archives](/reference/web#installing-browsers).
+  Behind a proxy, set `NODE_USE_ENV_PROXY=1` beside `HTTPS_PROXY`.
+- **Firefox and WebKit run headless only**, on macOS arm64, Linux, and Windows.
+  On Linux, Firefox needs glibc 2.39 or newer (Ubuntu 24.04), and WebKit needs a
+  non-root user with user namespaces. Neither opens a `file:` URL, and WebKit
+  doesn't support `timezoneId`. See
+  [Installing browsers](/reference/web#installing-browsers).
+- **`web({ webmcp })` is now `web({ webMcp })`.** In tests, `browser.webmcp` is
+  `screen.webMcp`, and its `tools()` is `listTools()`. See
+  [WebMCP](/reference/web#webmcp).
+- **`surfaceOf()` takes the test's `context`**, and its `page()` returns a CDP
+  session in place of a Playwright page. Use `screen` and `context` where you can. See
+  [`surfaceOf`](/reference/web#surfaceof).
+
+## Mobile, desktop, and Electron
+
+- **Android coordinates are in dp**, like points on iOS. Divide hard-coded points
+  and `clip` rectangles by the display density, and update Android screenshot
+  baselines. To keep pixels for now, set
+  [`coordinates: 'px'`](/reference/mobile#coordinates).
+- **Videos don't draw touches** unless you set `videoTouches: true`.
+- **CI fails with `INVALID_CONFIG` when more booted devices match than the run
+  needs.** Set `device` or pass `--device` to choose.
+- **The `swipe` tool is gone from `mobileTools()`.** The agent has a built-in
+  swipe that replays.
+- **Hosted devices need `@e2e-dev/mobile` 0.14.0.** Upgrade
+  `@e2e-dev/browserstack`, `@e2e-dev/e2b`, `@e2e-dev/limrun`, `@e2e-dev/revyl`,
+  and `@e2e-dev/testmu` with it. Revyl on Android also needs `coordinates: 'px'`.
+- **Desktop rows scrolled out of a macOS list have no content.** Call
+  `scrollUntilVisible()` before you use one. `toBeHidden()` passes on a row
+  that's only off screen. See [Visibility](/reference/desktop#visibility).
+- **`getByRole` on Electron follows the same naming rules as the web.** A `listitem`,
+  `status`, or `alert` no longer takes its name from its text, so use
+  `getByRole('listitem').filter({ hasText: 'Buy milk' })`. A `contenteditable`
+  element needs `role="textbox"` to match as one.
+
+## CLI, reports, and CI
+
+| In 0.26 | In 0.27 |
+| --- | --- |
+| `e2e mcp --headless` | Remove it. It does nothing now and prints a warning. |
+| `e2e run --ai-trace` | Install `@e2e-dev/otel` and `ai@^7.1.4` first. The file is now [OpenTelemetry JSON](/reference/cli#output), not the AI SDK devtools format. |
+| `e2e guide` | Read `node_modules/e2e/skills/e2e/SKILL.md` and `node_modules/e2e/docs/`. |
+| `openHost` from `e2e/runner` | `launch()` from [`@e2e-dev/core`](/core) |
+
+Scripts that read `report.json` or `ctrf.json` need the new field names:
+
+| In 0.26 | In 0.27 |
+| --- | --- |
+| `run.vcs` | `run.git` |
+| `run.environment.ci` | `run.ci`, an object that's missing outside CI |
+| `run.project.configDigest` | `run.project.digest` |
+| `run.merge.shards[].configDigest`, `configDigest` in CTRF | `projectDigest` |
+| `run.targets[].baseOrigin` | `run.targets[].appIdentity` |
+| `run.targets[].capabilities`, `artifactCapabilities`, `stateCapability` | Removed |
+
+Steps have new names too, such as `context.route` and `screen.navigate`.
+`e2e merge-reports` rejects reports from 0.26, so upgrade every shard in the same
+change. In a custom reporter, read `level` and `source` on a
+[notice](/reference/reporters#notices) instead of parsing its `message`.
+
+## Check screenshots and secrets
+
+<Warning>
+Password fields are no longer painted black in screenshots. Reports, baselines,
+MCP sessions, and images sent to your model provider show them as the app draws
+them, usually as dots. If your app can reveal a password, it's readable in the
+image. Use test credentials.
+</Warning>
+
+- **Paint over sensitive fields in baselines** with
+  `toHaveScreenshot('sign-in.png', { mask: [screen.getByLabel('Password')] })`.
+  `mask` covers that stored screenshot only, not what the model sees. Review the
+  baselines that changed, then run `e2e run --update-snapshots`.
+- **Only whole secret values are redacted.** Part of a value, its base64 form, or
+  different letter case stays readable. If your app shows part of a secret, add
+  that part to [`secrets`](/reference/config#secrets) too (at least 6 characters).
+  A `server()` `log` file is never redacted. See
+  [Redaction](/reference/security#redaction).
+- **`app.headers` stay on the app's origin.** A redirect to another origin, even
+  from `http:` to `https:` or to `www`, drops them. Use the final URL as
+  `app.url`, or list the other origins in
+  [`credentialOrigins`](/reference/web#credentialorigins).
+
+## Custom engines, tools, and scripts
+
+Skip this section if you only write tests.
+
+<Accordion title="What changed for extension authors">
+- **Engines** use a new contract. Allocation moved to `provision()`, each test
+  gets a handle from `runtime.launch()`, and every engine implements
+  `appIdentity()`. Start from [Writing an engine](/writing-an-engine).
+- **Engine imports.** Many helpers left `e2e/engine` and `@e2e-dev/core/engine`,
+  including `EngineHandle` and `readPngSize`. Recording types such as
+  `ProviderRecording` now come from the engine package.
+- **Scripts on `@e2e-dev/core`.** `launch()` returns one context, and
+  `newSession()` and `createAgent()` are gone. Pass `agents` and `cache` to
+  [`launch()`](/reference/core#launch), and share a browser with
+  [`prepare()`](/reference/core#prepare). Inside a test, use the `launch` fixture.
+- **Executors and tools.** `read()` is gone from their context. To have steps
+  replay, an executor returns `verify` with a passing [verdict](/executors#the-verdict).
+- **A custom `cache.store`** returns `trace-2` entries. Discard the old ones.
+- **Device providers.** Remove `daemonLifecycle: 'managed'`, `coordinateUnit`, and
+  `coordinateDensity` from the lease's `client`. A remote daemon needs an
+  `https://` URL. See [Write a provider](/reference/mobile#write-a-provider).
+
+The [changelog](https://github.com/e2e-inc/e2e/blob/main/packages/e2e/CHANGELOG.md)
+lists the exports removed from `e2e`, and ships in
+`node_modules/e2e/CHANGELOG.md`. For an engine or `@e2e-dev/core`, read the
+`CHANGELOG.md` in that package's folder on GitHub.
+</Accordion>
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="Test context" icon="window-restore" href="/reference/context">
+    Tabs, windows, and a second user in one test.
+  </Card>
+  <Card title="Debugging" icon="bug" href="/debugging">
+    Find out why a test fails after the upgrade.
+  </Card>
+</CardGroup>

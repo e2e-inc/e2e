@@ -1,22 +1,32 @@
 //! One open device behind a runner: every decision about where to tap, when to wait, and what a gesture means is here,
 //! and the runner only carries it out.
 
+use super::build::scratch;
 use super::client::{Client, Effect, Link, Restart};
+use super::keys::{self, Keycap, Press, Raises, Run};
 use super::protocol::Reply;
 use super::tree::{self, Capture, SPRINGBOARD};
 use crate::call::Call;
 use crate::driver::MobileSession;
 use crate::frames::{Thumbnail, wait_until_still};
-use crate::ios_tree::{alert_button, subtree_ends};
-use crate::settle::{BOUNDS_GAP, BoundsTracker, Seen, wait_until_in_place};
+use crate::ios_tree::{NO_WAY_OUT, NO_WAY_OUT_HINT, alert_button, alert_button_by_place, cancel_button, put_behind, subtree_ends};
+use crate::settle::{BOUNDS_GAP, BoundsTracker, Hold, Reach, Seen, covered, in_place, wait_until_in_place};
 use crate::types::*;
-use crate::typing::{Kept, incomplete, kept};
+use crate::typing::{CALLS_KEYBOARD, Kept, incomplete, kept, may_call_keyboard, reads_like};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::Cell;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// From this long on a swipe is a step through a list, not a fling: the finger slows to a stop, so that the list rests
+/// where it was dragged.
+const STEP_MS: u32 = 800;
+/// What a swipe of just that length takes, which is a step of `scrollUntilVisible` unless its caller chose another. The
+/// finger goes as far and stops as softly, so the list rests where it would after the full time.
+const STEP_PACE_MS: u32 = 300;
 /// How fast text is typed, in characters a second. Apps start to lose characters well above it.
 const TYPING_RATE: u32 = 60;
 /// The time between two keys for an app that lost some.
@@ -27,6 +37,38 @@ const ERASING_RATE: u32 = 250;
 const FEW_BACKSPACES: usize = 12;
 /// The most characters in one request. The runner cannot stop one it plays, so a cancel ends a long text within a second.
 const TYPING_CHUNK: usize = 60;
+/// How many backspaces are tapped on a keyboard on the screen. A selection takes any number of characters for the time
+/// of these.
+const TAPPED_BACKSPACES: usize = 4;
+/// The most keys a text is tapped with on the keyboard on the screen. The runner types a longer one in the time of these,
+/// the second or two that the keyboard is away for included, and an app sees that as its keyboard closing.
+const SCREEN_TAPS: u32 = 20;
+/// How often in a row a key may be somewhere else than the keyboard showed it before the runner types the rest.
+const MOVED_KEYS: usize = 2;
+/// What a tap on a key takes on a physical iPhone. testmanagerd answers an event some 230 ms after its lift and takes no
+/// other until then, which leaves the time to read the keys again after one that changed them.
+const KEY_TAP: Duration = Duration::from_millis(280);
+/// How far apart the keys of a stream are at least, which testmanagerd plays as one event. An app that puts a form of its
+/// own in the field after each key has that long to do it.
+const STREAMED_KEY: Duration = Duration::from_millis(80);
+/// How far apart the taps are that select a text and erase it as one event, which is what the runner has between several
+/// taps of one place.
+const CLEARING_TAP: Duration = Duration::from_millis(120);
+/// How many taps those are: four on the field, and one on the delete key.
+const CLEARING_TAPS: u32 = 5;
+/// The longest that a stream of keys plays. The runner cannot stop one, so this is how late a cancel ends it.
+const STREAM: Duration = Duration::from_secs(1);
+/// How far apart two taps on shift are at least. On the test iPhone a second one 240 ms behind the first did nothing, as
+/// if the two were a double tap, which made `Id` of `ID`. One 320 ms behind it raised the next capital every time.
+const SHIFTS_APART: Duration = Duration::from_millis(400);
+/// What a request for taps takes beside the taps, at least, which is as much time between the taps of two requests. It
+/// was 340 ms on the test iPhone for an event of several, and 250 for one tap.
+const AROUND_TAPS: Duration = Duration::from_millis(200);
+/// What a look at the screen is counted as on a physical iPhone. A secret has one before each of its keys. On a screen
+/// of two fields such a key took 0.29 s with its look, so this leaves room for a look at a fuller screen.
+const LOOK: Duration = Duration::from_millis(150);
+/// What tapped text takes beside its keys: the reads that show it arrived.
+const AROUND_KEYS: Duration = Duration::from_secs(1);
 /// How long a field may take to get the focus after a tap.
 const FOCUS: Duration = Duration::from_millis(1500);
 /// How long a field's value holds still once the app has taken every key.
@@ -49,6 +91,9 @@ const MOST_SELECTIONS: usize = 3;
 const LAUNCH: Duration = Duration::from_secs(20);
 /// How long an app may take to answer accessibility.
 const ACCESSIBLE: Duration = Duration::from_secs(15);
+/// What a read of an app that does not answer accessibility yet fails with: an error of accessibility, or the runner's own
+/// words for a read that gave no tree and no error.
+const NOT_ACCESSIBLE: [&str; 2] = ["kAXError", "snapshot came back empty"];
 /// How long WebKit takes to place a page on the screen after it was first asked about.
 const WEB_PAGE: Duration = Duration::from_millis(150);
 /// When to look for an alert over an app that started and is not in front.
@@ -60,23 +105,91 @@ const COME_IN: SettleParams = SettleParams { quiet_ms: 200, timeout_ms: 1000 };
 const ALERT: Duration = Duration::from_secs(2);
 /// How long a small change on the screen, such as a keyboard that leaves, may take.
 const CHANGE: Duration = Duration::from_millis(1500);
+/// How long the app in front may take to face another way once the phone was turned.
+const TURNS: Duration = Duration::from_secs(1);
+/// How far a touch that is to press nothing moves: too far for a tap, and too little to scroll.
+const NUDGE: f64 = 12.0;
+/// How long the keyboard of a field that has only just got the focus may take to show its keys.
+const KEYS: Duration = Duration::from_millis(500);
+/// How long a keyboard shows before it is surely where it stays. One slid up in half a second.
+const RISES: Duration = Duration::from_secs(1);
+/// How long a physical iPhone drops the runner's keys for, after the first one made it put its keyboard away.
+const PUTS_AWAY: Duration = Duration::from_millis(300);
+/// How long after the runner's last key a physical iPhone takes to bring its keyboard back. It took 1.4 s.
+const RETURNS: Duration = Duration::from_millis(2500);
+/// How long after the runner's last key four taps may still set out for a field that the keyboard covers when it is up.
+/// The runner plays the four as one request, with no look between them, so this is asked once, before the first. On the
+/// test iPhone a look was back within 0.1 s of that key, the four taps took 0.86 s, and the keyboard was back after
+/// 1.46 s. So taps that set out this late are done 0.45 s before it, which is the room for a phone that brings its
+/// keyboard back sooner or taps slower. A look that takes longer gets no taps, and the fill says what is in the way.
+const STAYS_AWAY: Duration = Duration::from_millis(150);
+/// The longest text that is typed as a code.
+const CODE_LENGTH: usize = 12;
+/// How long an app may take to give the focus to the next field of a code.
+const MOVES_ON: Duration = Duration::from_millis(500);
 /// What is good enough to compare two frames.
 const MOTION_QUALITY: f64 = 0.4;
+/// The most of a recording in one answer, so that neither side holds a long one in memory.
+const VIDEO_PART: usize = 4 << 20;
+/// How long the runner may take to drop a recording that was read.
+const DROPPED: Duration = Duration::from_secs(5);
+/// How far apart the taps of several land at most. The runner sends them as one stream, 120 ms apart, where XCTest
+/// can send one. Elsewhere each is an event of its own, which testmanagerd answers some 230 ms after its lift.
+const TAP_EVERY: Duration = Duration::from_millis(260);
+/// As long as a list goes on after a fling: one of UIKit's rests within about three seconds.
+const COASTS: Duration = Duration::from_secs(3);
+/// How long the banner of a notification that took a press may stay.
+const BANNER_LEAVES: Duration = Duration::from_secs(1);
+/// How long iOS may take to end an app that runs after one of its permissions was reset. It took up to 36 ms on the test
+/// iPhone, and an app that had no answer to forget is not ended.
+const PERMISSION_END: Duration = Duration::from_millis(250);
+/// How long a system alert gets to leave after a tap on it.
+const ALERT_LEAVES: Duration = Duration::from_secs(1);
+/// How long the app under a system alert gets to be in front again after the alert went.
+const FRONT_AGAIN: Duration = Duration::from_secs(1);
+/// How long SpringBoard is not asked for a banner again after it had none. Reading its tree takes as long as reading the app,
+/// a tenth of a second on an iPhone, and a banner stays for some five seconds.
+const BANNER_GAP: Duration = Duration::from_secs(1);
+/// How far down the screen of a phone without a home button the banner of a notification always is. It hangs next to the
+/// camera: an iPhone 16 has it from 56 to 122, and the others some 15 points higher or lower. Any higher up is the status
+/// bar, which is SpringBoard's too.
+const ON_BANNER: [f64; 2] = [70.0, 100.0];
 
 /// What Xcode's tools do on the Mac that holds the device, and the runner cannot.
 pub trait Host: Send + Sync {
-    /// Starts an app or brings it to the front.
-    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<()>;
-    /// Ends an app; one that does not run is left at that.
-    fn terminate(&self, bundle_id: &str, call: &Call) -> Outcome<()>;
+    /// Starts an app or brings it to the front. `true` when the app got the link of `params` to start with, so it is not
+    /// opened once more.
+    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<bool>;
+    /// Ends an app; one that does not run is left at that. `front` asks the runner for the process of the app while it is in
+    /// front, for tools that take long to find it.
+    fn terminate(&self, bundle_id: &str, front: &mut dyn FnMut() -> Option<u32>, call: &Call) -> Outcome<()>;
     fn install(&self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo>;
     fn uninstall(&self, bundle_id: &str, call: &Call) -> Outcome<bool>;
     fn list_apps(&self, call: &Call) -> Outcome<Vec<InstalledAppInfo>>;
+
+    /// `install`, and whether the device had this very build, so that the app was only ended.
+    fn install_once(&self, params: &AppInstallParams, call: &Call) -> Outcome<(InstalledAppInfo, bool)> {
+        Ok((self.install(params, call)?, false))
+    }
 
     fn is_locked(&self, call: &Call) -> Outcome<bool> {
         Err(unsupported(call, "a simulator has no lock state to read"))
     }
 }
+
+/// The permissions that XCTest has a protected resource for. It has none for notifications, motion, and Siri.
+const RESETTABLE: [Permission; 8] = [
+    Permission::Camera,
+    Permission::Microphone,
+    Permission::Photos,
+    Permission::Contacts,
+    Permission::Calendar,
+    Permission::Reminders,
+    Permission::Location,
+    Permission::MediaLibrary,
+];
+
+const ON_SIMULATOR: &str = "run this test on an iOS simulator";
 
 fn unsupported(call: &Call, why: &str) -> DriverFailure {
     DriverFailure::unsupported(format!("{}: {why}", call.label()))
@@ -89,9 +202,58 @@ pub struct Session {
     app: Option<String>,
     /// The last snapshot had a web page in it.
     web: bool,
+    /// What modal screens may hide.
+    firsts: tree::Firsts,
     /// Screen pixels per point.
     scale: f64,
+    /// The field that the last fill saw take text which reads like its placeholder, until the next action. iOS shows that
+    /// field as it shows an empty one.
+    holds_text: Option<Naming>,
+    /// Where the keyboard is, and since when while it may still be on its way there.
+    keys: Option<(Rect, Option<Instant>)>,
+    /// When the last input went out.
+    acted: Option<Instant>,
+    /// The input after which no keyboard comes that is not up already: a key, and a dismissal.
+    settled: Option<Instant>,
+    /// How the text that is being filled or typed goes in.
+    typing: Typing,
+    /// The recording that runs on the device.
+    video: Option<Recording>,
+    /// What the app that the session opened showed as it left the front, while another one is there.
+    behind: Option<Vec<RawNode>>,
+    /// When SpringBoard last had no banner.
+    no_banner: Option<Instant>,
+    /// Until when a list that this session set going may coast.
+    coasts_until: Option<Instant>,
+    /// The runner can tap several keys as one event, as far as is known.
+    streams: bool,
+    /// The screen as it was last read since the keys for a text were chosen on it, until the next action.
+    chosen: Option<RawSnapshot>,
+    /// When shift was last tapped.
+    shifted: Option<Instant>,
 }
+
+struct Recording {
+    /// Where it goes once it is stopped.
+    path: PathBuf,
+    /// The runner that records, which alone has it.
+    runner: Link,
+}
+
+/// The keys that a text goes in by. iOS corrects what the keys of the screen type, as it does for a person, and leaves what
+/// the runner's keys type as it is, since it takes those for a hardware keyboard's.
+#[derive(Clone, Copy, Debug, Default)]
+struct Typing {
+    /// The runner types what comes next: the keys of the screen do not suit the text, or the runner typed a part of it,
+    /// which the keyboard has left for already.
+    by_runner: bool,
+    /// The keys of the screen typed some of what the field holds, so it may hold something else than they typed.
+    tapped: bool,
+}
+
+/// A text that is typed again because the field did not come to hold it goes in by the runner's keys: the keys of the
+/// screen are no slower the second time, and what iOS made of them the first time it makes of them again.
+const AGAIN: Typing = Typing { by_runner: true, tapped: false };
 
 /// What an action does until the input goes out can be done again; what fails later cannot.
 fn after_input<T>(outcome: Outcome<T>) -> Outcome<T> {
@@ -112,8 +274,7 @@ struct Front {
 
 impl From<Front> for ForegroundAppInfo {
     fn from(front: Front) -> Self {
-        // The runner has no process id to give when it uses public XCTest alone.
-        Self { bundle_id: front.bundle_id, name: None, pid: u32::try_from(front.pid).ok().filter(|pid| *pid > 0) }
+        Self { bundle_id: front.bundle_id, name: None }
     }
 }
 
@@ -124,24 +285,94 @@ impl Session {
         let starter = Arc::clone(&host);
         let restart: Restart = Box::new(move |app, call| {
             let link = start(call)?;
-            if let Some(bundle_id) = app {
+            if let Some(bundle_id) = app.clone() {
                 let params = AppOpenParams { bundle_id: None, url: None, relaunch: false, arguments: Vec::new(), environment: Default::default() };
-                starter.launch(&params, bundle_id, call)?;
-                wait_for_front(&mut Client::new(link.clone(), None), bundle_id, call)?;
+                let brought = starter.launch(&params, &bundle_id, call).and_then(|_| wait_for_front(&mut Client::new(link.clone(), None), &bundle_id, call));
+                if let Err(failure) = brought {
+                    // An unlaunchable system surface seen as front must not wedge every later request, including home().
+                    if !matches!(failure.code, DriverErrorCode::Cancelled | DriverErrorCode::Timeout) {
+                        *app = None;
+                    }
+                    return Err(failure);
+                }
             }
             Ok(link)
         });
-        Self { client: Client::new(link, Some(restart)), host, app: None, web: false, scale }
+        Self {
+            client: Client::new(link, Some(restart)),
+            host,
+            app: None,
+            web: false,
+            firsts: tree::Firsts::default(),
+            scale,
+            holds_text: None,
+            keys: None,
+            acted: None,
+            settled: None,
+            typing: Typing::default(),
+            video: None,
+            behind: None,
+            no_banner: None,
+            coasts_until: None,
+            streams: true,
+            chosen: None,
+            shifted: None,
+        }
+    }
+
+    /// A session on a runner that may still record for a run that was killed. Nobody else ends that recording, and until
+    /// the runner ends it takes screenshots, which slows every read of this session.
+    pub fn open(link: Link, scale: f64, host: Arc<dyn Host>, start: impl FnMut(&Call) -> Outcome<Link> + Send + 'static, call: &Call) -> Outcome<Self> {
+        let mut session = Self::new(link, scale, host, start);
+        // Nothing changes when this is asked twice, so it is sent again when its answer is lost.
+        session.client.send(Effect::Read, json!({ "op": "video_discard" }), call)?;
+        Ok(session)
+    }
+
+    /// Asks the runner that records, and forgets the recording when that runner is gone.
+    fn ask_recorder(&mut self, request: Value, call: &Call) -> Outcome<Reply> {
+        let recording = self.video.as_ref().ok_or_else(|| DriverFailure::invalid_argument("no recording runs"))?;
+        let answer = self.client.read_from(&recording.runner, request, call)?;
+        answer.ok_or_else(|| {
+            self.video = None;
+            DriverFailure::engine(format!("{}: the XCTest runner ended while it recorded, and the recording is lost", call.label()))
+        })
+    }
+
+    /// Ends the recording on the device and drops its file.
+    fn discard_video(&mut self, call: &Call) {
+        if self.video.is_some() {
+            let _ = self.ask_recorder(json!({ "op": "video_discard" }), &call.cleanup(DROPPED));
+            self.video = None;
+        }
+    }
+
+    /// Notes the app in front as the one that a runner which starts again brings back. SpringBoard is in front of an app
+    /// under a system alert too, and is no app to bring back.
+    fn note_front(&mut self, app: Option<&str>) {
+        if let Some(app) = app.filter(|app| !app.is_empty() && *app != SPRINGBOARD) {
+            self.client.restore = Some(app.to_owned());
+        }
     }
 
     /// Forgets an app that was ended or removed, which a failure may have done all the same.
     fn forget<T>(&mut self, bundle_id: &str, outcome: Outcome<T>) -> Outcome<T> {
         let kept = outcome.as_ref().is_err_and(|failure| !failure.delivered);
-        if !kept && self.app.as_deref() == Some(bundle_id) {
-            self.app = None;
-            self.client.restore = None;
+        if !kept {
+            self.app.take_if(|app| app == bundle_id);
+            self.client.restore.take_if(|app| app == bundle_id);
         }
         outcome
+    }
+
+    /// Waits until an app that was ended is no longer the one in front. The device names it for a moment after its process
+    /// is gone, and what is asked of the app in front in that moment goes to no process at all.
+    fn wait_until_left(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
+        let left = call.until(CHANGE, BOUNDS_GAP, || {
+            let front: Front = self.read(json!({ "op": "foreground_app" }), call)?;
+            Ok((front.bundle_id != bundle_id).then_some(()))
+        });
+        after_input(left)?.ok_or_else(|| DriverFailure::engine(format!("{}: {bundle_id} was ended and stayed in front", call.label())).delivered())
     }
 
     fn read<T: serde::de::DeserializeOwned>(&mut self, request: Value, call: &Call) -> Outcome<T> {
@@ -149,6 +380,9 @@ impl Session {
     }
 
     fn act(&mut self, request: Value, call: &Call) -> Outcome<Reply> {
+        self.holds_text = None;
+        self.chosen = None;
+        self.acted = Some(Instant::now());
         self.client.send(Effect::Act, request, call)
     }
 
@@ -156,48 +390,223 @@ impl Session {
         self.read_tree(json!({ "op": "snapshot", "app": app }), call)
     }
 
+    /// Hides the nodes of the app in front that a view they are in cuts off whole, by what accessibility finds where they
+    /// lie. A runner that does not answer for each of them leaves the nodes as they were read: a node that shows in one that
+    /// something else was found on is told only by its own answer.
+    fn hide_cut_off(&mut self, screen: &mut RawSnapshot, call: &Call) {
+        let candidates = tree::outside_candidates(&screen.nodes, screen.viewport);
+        if candidates.is_empty() || !asks_about(screen) {
+            return;
+        }
+        let points: Vec<Point> = candidates.iter().map(|at| screen.nodes[*at].rect.center()).collect();
+        let answers = self.elements_at(&points, call).unwrap_or_default();
+        if let Some(hits) = answers.into_iter().collect::<Option<Vec<_>>>() {
+            tree::hide_cut_off(&mut screen.nodes, &candidates, &hits);
+        }
+    }
+
+    /// What accessibility finds at each point of the screen. No point has an answer when the runner cannot ask.
+    fn elements_at(&mut self, points: &[Point], call: &Call) -> Outcome<Vec<tree::Answer>> {
+        let flat: Vec<f64> = points.iter().flat_map(|point| [point.x, point.y]).collect();
+        Ok(self.read::<tree::Hits>(json!({ "op": "elements_at", "points": flat }), call)?.into_answers(points.len()))
+    }
+
     fn read_tree(&mut self, request: Value, call: &Call) -> Outcome<RawSnapshot> {
+        let capture = self.read_capture(request, call)?;
+        Ok(self.shown(capture))
+    }
+
+    /// A screen that was read, with what the session knows of it: the field that a fill saw take the words of its
+    /// placeholder holds them, and a keyboard that is new, or is somewhere else, may still be on its way from now.
+    fn note(&mut self, mut screen: RawSnapshot) -> RawSnapshot {
+        if self.holds_text.as_ref().is_some_and(|field| !keep_text(&mut screen, field)) {
+            self.holds_text = None;
+        }
+        let frame = match screen.keyboard {
+            KeyboardInfo::Visible { frame } => Some(frame),
+            _ => None,
+        };
+        if self.keys.map(|(frame, _)| frame) != frame {
+            self.keys = frame.map(|frame| (frame, Some(Instant::now())));
+        }
+        screen
+    }
+
+    /// A screen as the runner read it.
+    fn shown(&mut self, mut capture: Capture) -> RawSnapshot {
+        self.firsts.stand_in(&mut capture);
+        self.note(capture.into_snapshot())
+    }
+
+    fn read_capture(&mut self, request: Value, call: &Call) -> Outcome<Capture> {
         let started = Instant::now();
         loop {
-            match self.read::<Capture>(request.clone(), call) {
-                Ok(capture) => return Ok(capture.into_snapshot(started.elapsed().as_secs_f64() * 1000.0)),
-                // An app that just started, or is busy, does not answer accessibility yet.
-                Err(failure) if failure.message.contains("kAXError") && started.elapsed() < ACCESSIBLE => call.wait(BOUNDS_GAP)?,
+            let read = self.read::<Capture>(request.clone(), call);
+            match read.and_then(|capture| self.around_popover(capture, &request, call)) {
+                Ok(capture) => return Ok(capture),
+                // An app that just started, or is busy, does not answer accessibility yet: with an error, or with no tree at all.
+                Err(failure) if NOT_ACCESSIBLE.iter().any(|said| failure.message.contains(said)) && started.elapsed() < ACCESSIBLE => {
+                    call.wait(BOUNDS_GAP)?;
+                }
                 Err(failure) => return Err(failure),
             }
         }
     }
 
-    /// The screen as the user sees it. While a system alert is up, SpringBoard is the app in front, and its tree holds the
-    /// home screen instead of the app that the alert covers.
+    /// A popover hides the screen it opened on from VoiceOver, and the user still sees that screen around it. A second read
+    /// has all of it.
+    fn around_popover(&mut self, capture: Capture, request: &Value, call: &Call) -> Outcome<Capture> {
+        if !capture.has_popover_alone() {
+            return Ok(capture);
+        }
+        let mut everything = request.clone();
+        everything["behind"] = true.into();
+        Ok(capture.with_screen_behind_popover(self.read(everything, call)?))
+    }
+
+    /// The app in front. With it comes the app that the session opened, when `behind` asks for it and it is another one
+    /// that still answers.
+    fn front(&mut self, behind: bool, call: &Call) -> Outcome<(RawSnapshot, Option<Capture>)> {
+        let mut capture = self.read_capture(json!({ "op": "snapshot", "opened": self.app.as_ref().filter(|_| behind) }), call)?;
+        let opened = capture.take_opened();
+        Ok((self.shown(capture), opened))
+    }
+
+    /// The screen as the user sees it. The first key of a text goes by the newest one, since the focus may have moved on, and
+    /// by none where the keyboard did.
     fn look(&mut self, call: &Call) -> Outcome<RawSnapshot> {
-        let started = Instant::now();
-        let mut front = self.capture(None, call)?;
+        let chosen = self.chosen.take();
+        let screen = self.read_screen(call)?;
+        self.chosen = chosen.filter(|chosen| chosen.keyboard == screen.keyboard).map(|_| screen.clone());
+        Ok(screen)
+    }
+
+    /// While a system alert is up, SpringBoard is the app in front, and its tree holds the home screen instead of the app
+    /// that the alert covers.
+    fn read_screen(&mut self, call: &Call) -> Outcome<RawSnapshot> {
+        // An app that left the front is read once. iOS stops it a moment later, and a read that is out then gets no answer.
+        let asks = self.behind.is_none();
+        let (mut front, mut behind) = self.front(asks, call)?;
         let web = tree::has_web_content(&front.nodes);
         if web && !std::mem::replace(&mut self.web, web) {
             // The first read of a web page makes WebKit prepare it, and gives frames that start at the page and not the screen.
             call.wait(WEB_PAGE)?;
-            front = self.capture(None, call)?;
+            let (again, newer) = self.front(asks && behind.is_none(), call)?;
+            (front, behind) = (again, newer.or(behind));
         }
         self.web = web;
-        if front.app_bundle_id.as_deref() != Some(SPRINGBOARD) {
+        let alert = if front.app_bundle_id.as_deref() == Some(SPRINGBOARD) { tree::alert(&front.nodes) } else { None };
+        let Some(alert) = alert else {
+            self.note_front(front.app_bundle_id.as_deref());
+            if front.app_bundle_id == self.app {
+                self.behind = None;
+            } else if let Some(behind) = behind {
+                // It is listed as it answered. iOS stops it before a second read of what its popover hides could come back.
+                self.behind = Some(behind.into_snapshot().nodes);
+            }
+            self.hide_cut_off(&mut front, call);
             return Ok(front);
-        }
-        let Some(alert) = tree::alert(&front.nodes) else { return Ok(front) };
+        };
         let known = self.app.clone();
         let covered: Front = self.read(json!({ "op": "foreground_app", "app": known }), call)?;
-        let under = match known.filter(|known| *known == covered.bundle_id) {
-            Some(app) => Some(self.capture(Some(&app), call)?),
-            None => None,
+        self.note_front(Some(&covered.bundle_id));
+        let under = match (known.filter(|known| *known == covered.bundle_id), behind) {
+            // The app under an alert still runs, so it answers the second read that a popover of its own needs.
+            (Some(app), Some(behind)) => {
+                let behind = self.around_popover(behind, &json!({ "op": "snapshot", "app": app }), call)?;
+                Some(self.shown(behind))
+            }
+            (Some(app), None) => Some(self.capture(Some(&app), call)?),
+            // The alert is over another app or the home screen, and the app that the session opened is behind as before.
+            (None, Some(behind)) => {
+                self.behind = Some(behind.into_snapshot().nodes);
+                None
+            }
+            (None, None) => None,
         };
         let unread = under.is_none();
-        let mut shown = tree::over(under, front, alert);
-        if unread {
-            shown.truncated = true;
-            shown.warnings.push("a system alert covers the app, whose own elements were not read".into());
+        if !unread {
+            self.behind = None;
         }
-        shown.capture_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let mut shown = tree::over(under, front, alert);
+        shown.truncated |= unread;
         Ok(shown)
+    }
+
+    /// What the app that the session opened showed as it left the front, while another one is there.
+    fn behind(&self, front: &RawSnapshot) -> Option<(String, Vec<RawNode>)> {
+        let app = self.app.clone().filter(|app| front.app_bundle_id.as_deref() != Some(app))?;
+        self.behind.clone().map(|nodes| (app, nodes))
+    }
+
+    /// The banner of a notification, which SpringBoard draws over the app of `screen` and lists in its own tree.
+    fn banner(&mut self, screen: &RawSnapshot, call: &Call) -> Outcome<Option<Vec<RawNode>>> {
+        if self.no_banner.is_some_and(|at| at.elapsed() < BANNER_GAP) {
+            return Ok(None);
+        }
+        if self.shows_no_banner(screen, call)? {
+            self.no_banner = Some(Instant::now());
+            return Ok(None);
+        }
+        self.banner_now(call)
+    }
+
+    /// Whether something else than SpringBoard drew what is where a banner would be, which takes a fraction of the time that
+    /// reading its tree does. A banner that is still coming in, and takes no press yet, is not there by that.
+    fn shows_no_banner(&mut self, screen: &RawSnapshot, call: &Call) -> Outcome<bool> {
+        let ViewportSize { width, height } = screen.viewport;
+        // A phone with a home button and a tablet have their banners elsewhere.
+        if !asks_about(screen) || height < width * 2.0 {
+            return Ok(false);
+        }
+        let points: Vec<f64> = ON_BANNER.iter().flat_map(|y| [width / 2.0, *y]).collect();
+        let drew = self.read::<Option<Vec<Option<bool>>>>(json!({ "op": "springboard_at", "points": points }), call);
+        call.check()?;
+        Ok(drew.is_ok_and(|drew| drew.is_some_and(|drew| drew == [Some(false); ON_BANNER.len()])))
+    }
+
+    /// The same as SpringBoard lists it now, whatever it listed a moment ago.
+    fn banner_now(&mut self, call: &Call) -> Outcome<Option<Vec<RawNode>>> {
+        let home = self.read::<Capture>(json!({ "op": "snapshot", "app": SPRINGBOARD }), call);
+        call.check()?;
+        let banner = home.ok().and_then(|home| tree::banner(&home.into_snapshot().nodes));
+        self.no_banner = banner.is_none().then(Instant::now);
+        Ok(banner)
+    }
+
+    /// The screen, with such a banner over the app when `banner` asks for it. An alert of SpringBoard's is there already.
+    fn sight(&mut self, banner: bool, call: &Call) -> Outcome<RawSnapshot> {
+        let mut screen = self.look(call)?;
+        // The browser of a sign in session is a service's, and its elements name it. A banner comes down over that too.
+        let system = screen.app_bundle_id.as_deref() == Some(SPRINGBOARD) || screen.nodes.iter().any(|node| node.bundle_id.as_deref() == Some(SPRINGBOARD));
+        if banner
+            && !system
+            && let Some(banner) = self.banner(&screen, call)?
+        {
+            tree::under_banner(&mut screen.nodes, screen.viewport, banner);
+        }
+        Ok(screen)
+    }
+
+    /// Whether the banner under a press is still there a second later, and still the one that `asked` listed. Another
+    /// notification can take its place in the same frame, and a second press would open that one.
+    fn keeps_banner(&mut self, pressed: Point, asked: &RawSnapshot, call: &Call) -> Outcome<bool> {
+        let says = |banner: &[RawNode]| banner.iter().map(|node| node.label.clone()).collect::<Vec<_>>();
+        let before = tree::banner(&asked.nodes).map(|banner| says(&banner));
+        let gone = call.until(BANNER_LEAVES, BOUNDS_GAP, || {
+            let banner = self.banner_now(call)?;
+            let stays = banner.is_some_and(|banner| banner[0].rect.contains(pressed) && Some(says(&banner)) == before);
+            Ok((!stays).then_some(()))
+        })?;
+        Ok(gone.is_none())
+    }
+
+    /// Waits until what came in takes touches. The picture only says when, so one that cannot be read is no reason not to tap.
+    fn come_in(&mut self, call: &Call) -> Outcome<()> {
+        match self.settle(&COME_IN, call) {
+            Err(failure) if failure.code != DriverErrorCode::EngineFailure => Err(failure),
+            _ => Ok(()),
+        }
     }
 
     /// Where to act: the center the element has once it holds still, or the point as given.
@@ -205,24 +614,175 @@ impl Session {
         target.map_or(Ok(point), |target| self.place(target, call))
     }
 
-    /// The center of an element that holds still and that a tap reaches.
+    /// Where a tap reaches an element that holds still: its center, or the part of it that shows. One that something else
+    /// lies over is waited for, as one that reads as covered is.
     fn place(&mut self, target: &NodeTarget, call: &Call) -> Outcome<Point> {
-        let mut screen = self.look(call)?;
-        let mut read = true;
-        let rect = wait_until_in_place(BoundsTracker::new(screen.viewport), call, || {
-            if !std::mem::take(&mut read) {
-                screen = self.look(call)?;
+        self.placed(target, 1, call).map(|(point, ..)| point)
+    }
+
+    /// The same for `touches` in a row, with the screen that it was found on, and whether it never stopped.
+    fn placed(&mut self, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, RawSnapshot, bool)> {
+        // Where the element held still when accessibility last found something else all over it.
+        let mut under: Option<Rect> = None;
+        loop {
+            // The time may run out in a look at an element that is still under what was found over it, which is then why.
+            let still_under = |failure: DriverFailure| if failure.code == DriverErrorCode::Timeout { covered(call) } else { failure };
+            let again = match under.take() {
+                Some(rect) => self.placed_again(target, rect, call).map_err(still_under)?,
+                None => None,
+            };
+            let (reached, screen, moves) = match again {
+                Some((reached, screen)) => (reached, screen, false),
+                // It is new to this call, or no longer as it was: a look of its own tells why it takes no tap now.
+                None => self.placed_now(target, touches, call)?,
+            };
+            if let Some(point) = reached {
+                return Ok((point, screen, moves));
             }
-            Ok(target.find(&screen.nodes, screen.app_bundle_id.as_deref()).map(Seen::from))
-        })?;
-        if tree::is_presented(&screen.nodes, rect) {
-            // The picture only says when, so one that cannot be read is no reason not to tap.
-            match self.settle(&COME_IN, call) {
-                Err(failure) if failure.code != DriverErrorCode::EngineFailure => return Err(failure),
-                _ => {}
-            }
+            under = target.find(&screen.nodes, screen.app_bundle_id.as_deref()).map(|node| node.rect);
+            call.wait(BOUNDS_GAP).map_err(still_under)?;
         }
-        Ok(rect.center())
+    }
+
+    /// Where a tap reaches the element once it holds still, or nowhere when accessibility finds something else all over it,
+    /// with the screen that it was found on, and whether it never stopped.
+    fn placed_now(&mut self, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Option<Point>, RawSnapshot, bool)> {
+        let (hold, screen, at) = self.held(target, touches, call)?;
+        if hold.moves {
+            // One that never stops is ahead of where it was read, and what accessibility finds on it now says nothing of there.
+            return Ok((Some(ahead(&screen, at, hold.rect)), screen, true));
+        }
+        let reached = self.reached(target, &screen, at, false, call)?;
+        Ok((reached, screen, false))
+    }
+
+    /// One more look at an element that held still at `rect` under something that accessibility found all over it: one read
+    /// tells whether it is still there as it was, and then what is found on it now. Nothing when it is not, since why it
+    /// takes no tap then is for a look of its own to tell.
+    fn placed_again(&mut self, target: &NodeTarget, rect: Rect, call: &Call) -> Outcome<Option<(Option<Point>, RawSnapshot)>> {
+        let screen = self.sight(target.bundle_id.as_deref() == Some(SPRINGBOARD), call)?;
+        let is_as_it_was = |at: &usize| Seen::of(target, &screen.nodes, *at).reach == Reach::Open && in_place(&screen.nodes[*at].rect, &rect);
+        let Some(at) = listed(target, &screen).filter(is_as_it_was) else { return Ok(None) };
+        let reached = self.reached(target, &screen, at, true, call)?;
+        Ok(Some((reached, screen)))
+    }
+
+    /// Where a tap reaches the node at `at` of a screen, by what accessibility finds on it, or nowhere.
+    ///
+    /// A question that the runner leaves open, for a read that failed or ran out of time, sends the tap to the point of the
+    /// tree: that is all there is to go by on an Xcode that cannot ask. Not so for a node that is `under` something which
+    /// was found all over it a moment ago, in the place where it still is. Accessibility answered then, so an open question
+    /// says nothing of the cover, and the node stays under it until every question of a look is answered.
+    fn reached(&mut self, target: &NodeTarget, screen: &RawSnapshot, at: usize, under: bool, call: &Call) -> Outcome<Option<Point>> {
+        let tap = tree::tap_point(&screen.nodes, at, screen.viewport);
+        if !asks_about(screen) {
+            return Ok(Some(tap));
+        }
+        // Where something is over the point that the app says, the tap goes where it would without one. What was found over the
+        // node then holds for that tap too, so a question that is left open does not send it there.
+        let mut under = under;
+        let is_elsewhere = |said: &Point| (said.x - tap.x).hypot(said.y - tap.y) >= 1.0;
+        if let Some(said) = self.said_point(screen, at, call)?.filter(is_elsewhere) {
+            if self.reached_at(target, screen, at, said, under, call)? == Some(said) {
+                return Ok(Some(said));
+            }
+            under = true;
+        }
+        self.reached_at(target, screen, at, tap, under, call)
+    }
+
+    /// Where the app says that a tap is for the node at `at`, when it says so and the node takes one there.
+    fn said_point(&mut self, screen: &RawSnapshot, at: usize, call: &Call) -> Outcome<Option<Point>> {
+        if !tree::says_where(&screen.nodes, at) {
+            return Ok(None);
+        }
+        let RawNode { rect: Rect { x, y, width, height }, identifier, label, .. } = &screen.nodes[at];
+        let types = tree::listed_types(&screen.nodes[at]);
+        let request = json!({
+            "op": "activation_point", "types": types, "x": x, "y": y, "width": width, "height": height, "identifier": identifier, "label": label,
+        });
+        // A runner that fails to answer leaves the tap where it goes without one.
+        let said = match self.read::<Option<(f64, f64)>>(request, call) {
+            Err(failure) if failure.code != DriverErrorCode::EngineFailure => return Err(failure),
+            answer => answer.ok().flatten(),
+        };
+        Ok(said.map(|(x, y)| Point { x, y }).filter(|said| tree::takes_said_point(screen, at, *said)))
+    }
+
+    /// The same as `reached`, for a tap that is meant to go to `tap`.
+    fn reached_at(&mut self, target: &NodeTarget, screen: &RawSnapshot, at: usize, tap: Point, under: bool, call: &Call) -> Outcome<Option<Point>> {
+        let holder = target.holder(&screen.nodes, at);
+        let mut is_open = false;
+        let reached = tree::reached(&screen.nodes, at, holder, tap, screen.viewport, |points| {
+            let found = self.elements_at(points, call)?;
+            is_open |= found.contains(&None);
+            Ok(found)
+        })?;
+        Ok(reached.filter(|_| !(under && is_open)))
+    }
+
+    /// Where an element holds still or is heading, and whether it never stopped, with the screen that it was found on and
+    /// its place among the nodes of that. More than one of the `touches` wait for it to hold still.
+    fn held(&mut self, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Hold, RawSnapshot, usize)> {
+        let system = target.bundle_id.as_deref() == Some(SPRINGBOARD);
+        let mut screen = self.sight(system, call)?;
+        let mut read = true;
+        // A row of a list that this session flung slows down on a steady course, and a touch that met it on its way would
+        // only stop the list. So until a fling has ended no element is met on its way.
+        let coasts_until = self.coasts_until;
+        let tracker_of = |viewport| coasts_until.map_or_else(|| BoundsTracker::new(viewport), |end| BoundsTracker::after_fling(viewport, end));
+        let mut tracker = tracker_of(screen.viewport).for_touches(touches);
+        loop {
+            let (viewport, mut turned) = (screen.viewport, false);
+            let hold = wait_until_in_place(tracker, call, || {
+                if !std::mem::take(&mut read) {
+                    screen = self.sight(system, call)?;
+                }
+                turned = screen.viewport != viewport;
+                if turned {
+                    return Err(DriverFailure::engine("the device turned"));
+                }
+                // A touch goes to the part of it that shows, which is what has to stay on it while it moves.
+                let seen = |at: usize| Seen { at: Some(tree::tap_point(&screen.nodes, at, screen.viewport)), ..Seen::of(target, &screen.nodes, at) };
+                Ok(listed(target, &screen).map(seen))
+            });
+            if turned {
+                // What was seen of it on the screen as it was says nothing of where it is now, so that read is the first one.
+                (read, tracker) = (true, tracker_of(screen.viewport).for_touches(touches));
+                continue;
+            }
+            let hold = hold?;
+            let at = listed(target, &screen).expect("the wait ends on a read that lists the element");
+            // One that is met on its way is touched ahead of where it was read, and the read tells only of the point as read
+            // that nothing is over it. Where something is, it is read again.
+            if hold.moves && !tree::takes_tap_at(&screen, at, ahead(&screen, at, hold.rect)) {
+                tracker = tracker_of(screen.viewport).after_cover_ahead();
+                continue;
+            }
+            if !hold.moves && tree::is_presented(&screen.nodes, hold.rect) {
+                self.come_in(call)?;
+            }
+            return Ok((hold, screen, at));
+        }
+    }
+
+    /// Waits for a system alert that took a tap at `pressed` to go, and for the app under it to be in front again. An alert
+    /// that stays as it is, as after a tap on its text, costs the whole wait.
+    fn leave_alert(&mut self, asked: &RawSnapshot, pressed: Point, call: &Call) -> Outcome<()> {
+        let on_alert = |node: &RawNode| node.role == "Alert" && node.bundle_id.as_deref() == Some(SPRINGBOARD) && node.rect.contains(pressed);
+        if !asked.nodes.iter().any(on_alert) {
+            return Ok(());
+        }
+        let shown = alert_text(asked);
+        let left = self.watch(ALERT_LEAVES, call, |screen| (alert_text(screen) != shown).then_some(()))?;
+        if left.is_some() && asked.app_bundle_id == self.app { self.take_front_again(call) } else { Ok(()) }
+    }
+
+    /// SpringBoard stays in front for some 200 ms after an alert of its own went. A read finds the app behind it until
+    /// then, so what answered the alert waits for the app to be in front, or for the next alert.
+    fn take_front_again(&mut self, call: &Call) -> Outcome<()> {
+        let settled = |screen: &RawSnapshot| (screen.app_bundle_id.as_deref() != Some(SPRINGBOARD) || tree::alert(&screen.nodes).is_some()).then_some(());
+        self.watch(FRONT_AGAIN, call, settled).map(drop)
     }
 
     /// Reads the screen until `found` answers, for `limit` at most.
@@ -258,14 +818,349 @@ impl Session {
             parts.push((backspaces.as_str(), ERASING_RATE));
             parts.extend(split_text(text, chunk).into_iter().map(|part| (part, rate)));
         }
+        let mut progress = Progress { erase, of: text.chars().count(), ..Progress::default() };
+        // The keyboard left for the runner's keys, and is waited for once the last of them is in.
+        let mut left = false;
         for (position, (part, rate)) in parts.into_iter().filter(|(part, _)| !part.is_empty()).enumerate() {
-            if let Some(field) = field.filter(|_| position > 0) {
+            let sent = position > 0;
+            // The runner's keys look for the field of a secret themselves, right before each request.
+            let only = field.filter(|_| sensitive && self.typing.by_runner);
+            if let Some(field) = field.filter(|_| sent && only.is_none()) {
                 after_input(self.need_field(field, call))?;
             }
-            let typed = self.act(json!({ "op": "type_text", "text": part, "rate": rate, "sensitive": sensitive }), call);
-            after(position > 0, typed)?;
+            if self.typing.by_runner {
+                let up = matches!(after(sent, self.keyboard(call))?.keyboard, KeyboardInfo::Visible { .. });
+                after(sent, self.send_text(part, rate, sensitive, up, only, call))?;
+                left |= up;
+                continue;
+            }
+            progress.tapped = self.send_keys(part, rate, sensitive, field, Progress { sent, ..progress }, call)?;
+            progress.keys += part.chars().count();
+            self.typing.tapped |= progress.tapped;
+        }
+        if left { after_input(self.keyboard_back(call)) } else { Ok(()) }
+    }
+
+    /// Chooses the keys for a text before any of it is typed, and answers the screen it chose on. The keys of the screen
+    /// type what there is time to tap: no more than `SCREEN_TAPS`, and a secret as long as it fits what is left of the
+    /// call, since those keys look where the focus is before each one.
+    fn choose(&mut self, text: &str, sensitive: bool, key_delay_ms: Option<u32>, call: &Call) -> Outcome<RawSnapshot> {
+        let screen = self.keyboard(call)?;
+        if !self.typing.by_runner {
+            let tap = if sensitive { KEY_TAP + LOOK } else { KEY_TAP };
+            let key = tap.max(Duration::from_millis(key_delay_ms.unwrap_or_default().into()));
+            let fit = u32::try_from(call.remaining().saturating_sub(AROUND_KEYS).as_millis() / key.as_millis()).unwrap_or(u32::MAX);
+            let before = in_focus(&screen).map_or("", |at| shown_text(&screen.nodes[at]));
+            self.typing.by_runner = !keys::suit(&screen, text, before, if sensitive { fit } else { fit.min(SCREEN_TAPS) });
+        }
+        self.chosen = (!sensitive && !self.typing.by_runner).then(|| screen.clone());
+        Ok(screen)
+    }
+
+    /// Types the start of what may be a code into a field that has others beside it, and answers how much of it. An app
+    /// may have a field for each character and hand the focus on after every one: a key that comes before the next field
+    /// has it is lost. So each key waits for the focus to move, until one leaves it where it was.
+    ///
+    /// A focus that went nowhere, along with the keyboard whose keys typed the start, ends the text: the app closed the
+    /// keyboard, and the runner's keys would go on with nothing to take them.
+    fn enter_code(&mut self, text: &str, key_delay_ms: Option<u32>, call: &Call) -> Outcome<usize> {
+        let mut typed = 0;
+        for key in text.chars() {
+            let screen = after(typed > 0, self.look(call))?;
+            let Some(field) = in_focus(&screen).filter(|at| has_next_in_row(&screen, *at)).map(|at| Naming::of(&screen, at)) else {
+                let open = |screen: &RawSnapshot| (in_focus(screen).is_some() || matches!(screen.keyboard, KeyboardInfo::Visible { .. })).then_some(());
+                // The focus may be on its way to the next box, so it gets the time of a redraw to arrive.
+                if self.typing.tapped && open(&screen).is_none() && after_input(self.watch(REDRAWS, call, open))?.is_none() {
+                    return Err(keyboard_left(call, false, text[..typed].chars().count(), text.chars().count()));
+                }
+                break;
+            };
+            let end = typed + key.len_utf8();
+            after(typed > 0, self.enter_text(&text[typed..end], 0, false, key_delay_ms, None, call))?;
+            typed = end;
+            let moved = |screen: &RawSnapshot| in_focus(screen).is_none_or(|at| Naming::of(screen, at) != field).then_some(());
+            if typed == text.len() || after_input(self.watch(MOVES_ON, call, moved))?.is_none() {
+                break;
+            }
+        }
+        Ok(typed)
+    }
+
+    /// The screen with the keyboard that a text is typed on. One that a field has only just called is waited for, and so
+    /// is the end of its way up: accessibility says from its first frame that it is in place, and until it is, a tap on a
+    /// key goes to the app under it.
+    fn keyboard(&mut self, call: &Call) -> Outcome<RawSnapshot> {
+        let shown = |screen: &RawSnapshot| matches!(screen.keyboard, KeyboardInfo::Visible { .. });
+        let mut screen = self.look(call)?;
+        if !shown(&screen) {
+            // With a hardware keyboard attached none comes, and the keys that follow the first do not wait for one again.
+            if self.acted.is_some() && self.settled == self.acted {
+                return Ok(screen);
+            }
+            match self.watch(KEYS, call, |screen| shown(screen).then(|| screen.clone()))? {
+                Some(came) => screen = came,
+                None => {
+                    self.settled = self.acted;
+                    return Ok(screen);
+                }
+            }
+        }
+        let Some((frame, Some(_))) = self.keys.filter(|(_, since)| since.is_some_and(|since| since.elapsed() < RISES)) else { return Ok(screen) };
+        self.come_in(call)?;
+        let screen = self.look(call)?;
+        if let Some((now, since)) = &mut self.keys
+            && *now == frame
+        {
+            *since = None;
+        }
+        Ok(screen)
+    }
+
+    /// Taps a key of the keyboard, and answers whether it did. The runner looks at what is at the point first, and sends
+    /// nothing when that is not this key: a keyboard that left or changed since it was read has something else there, and
+    /// the tap would press it. A key that shows other keys is the same on all of them, so it goes with one from `among`
+    /// those that were read, which has to be there too.
+    ///
+    /// The key of a secret is `sensitive`, and so is any key for a field that hides its text: a recording marks no finger on
+    /// it, since the marks would spell the text, and a runner that can only tap in a way that the log of the test names
+    /// refuses it.
+    fn touch_key(&mut self, key: &Keycap, among: Option<&Keycap>, sensitive: bool, call: &Call) -> Outcome<bool> {
+        let named = |key: &Keycap| json!({ "x": key.at.x, "y": key.at.y, "label": key.label, "identifier": key.identifier });
+        let mut request = named(key);
+        request["op"] = json!("tap_key");
+        request["sensitive"] = json!(sensitive);
+        if let Some(among) = among {
+            request["among"] = named(among);
+        }
+        self.act(request, call)?.read()
+    }
+
+    /// Taps several keys of the keyboard as one event, `every` so often, and answers what `play` does. The key that the
+    /// request names is the one that shows what the keys are (`Run::proof`).
+    fn touch_keys(&mut self, run: &Run, every: Duration, call: &Call) -> Outcome<Option<bool>> {
+        let proof = run.proof();
+        let points: Vec<f64> = run.taps.iter().flat_map(|key| [key.at.x, key.at.y]).collect();
+        let request = json!({
+            "op": "tap_keys", "x": proof.at.x, "y": proof.at.y, "label": proof.label, "identifier": proof.identifier, "points": points, "sensitive": false,
+        });
+        let taps = run.taps.len();
+        self.play(request, &format!("{taps} keys take"), u32::try_from(taps).unwrap_or(u32::MAX), every, call)
+    }
+
+    /// Sends several taps as one event, `every` so often, and answers whether they went: not where the key that the request
+    /// names is not at its point any more. `None` when the runner cannot, which sent nothing. Any other failure may have
+    /// come after some of the taps, so nothing taps them again.
+    fn play(&mut self, mut request: Value, what: &str, taps: u32, every: Duration, call: &Call) -> Outcome<Option<bool>> {
+        // The runner taps on after the call is over, under whatever the test does next.
+        let left = call.require_budget(every * taps + KEY_TAP, what)?;
+        request["everyMs"] = json!(every.as_millis() as u64);
+        request["leftMs"] = json!(left.as_millis() as u64);
+        match self.act(request, call) {
+            Err(failure) if failure.code == DriverErrorCode::UnsupportedCapability && !failure.delivered => {
+                self.streams = false;
+                Ok(None)
+            }
+            reply => after_input(reply?.read()).map(Some),
+        }
+    }
+
+    /// Types with the keys of the keyboard on the screen, as a finger does, for as long as it has a key for the next
+    /// character, and answers whether it tapped one. The runner types the rest, and whatever comes after it.
+    ///
+    /// iOS takes the runner's keys for those of a hardware keyboard: a physical iPhone puts its own keyboard away for them and
+    /// brings it back a moment later, which an app sees as its keyboard closing.
+    ///
+    /// A keyboard that left while nothing has the focus any more ends the text: the app closed it, and no key reaches it.
+    ///
+    /// Keys that stay as they are go out together, 80 ms apart where a tap on its own takes 280 (`touch_keys`). Nothing looks
+    /// between two of those, so an app that closes its keyboard at one gets the rest as taps, and the look after them fails the text.
+    /// Shift is among them, and so is a space, as far as the keyboard showed when it raises its capitals itself (`Raises`).
+    ///
+    /// A secret is for its `field` alone. Each key is a request of its own, which leaves an app the time to hand the focus
+    /// on between two of them, and the keyboard of the next field has the same keys in the same places. So every key of
+    /// a secret looks first where the focus is.
+    fn send_keys(&mut self, text: &str, rate: u32, sensitive: bool, field: Option<&Filled>, progress: Progress, call: &Call) -> Outcome<bool> {
+        let mut sent = progress.sent;
+        let gap = Duration::from_millis(1000 / u64::from(rate.max(1)));
+        let labels =
+            |screen: &RawSnapshot| -> Vec<Option<String>> { screen.nodes.iter().filter(|node| node.on_keyboard).map(|node| node.label.clone()).collect() };
+        let (mut rest, mut seen, mut planes, mut up, mut held) = (text, None, 0, false, true);
+        let (mut tapped, mut moved) = (progress.tapped, 0);
+        let mut last: Option<Instant> = None;
+        // What is known of the capitals of this keyboard, the last character that went out, and whether a tap changed the
+        // keys since, which says nothing of when the keyboard changes them itself.
+        let (mut raises, mut typed_last, mut switched) = (Raises::default(), None, false);
+        // A field that shows the words of its placeholder may hold them as its text, which only a fill finds out.
+        let is_empty = |screen: &RawSnapshot| {
+            in_focus(screen).is_some_and(|at| {
+                let node = &screen.nodes[at];
+                shown_text(node).is_empty() && (field.is_some() || node.value.as_deref().is_none_or(str::is_empty))
+            })
+        };
+        let every = gap.max(STREAMED_KEY);
+        let most = (STREAM.as_millis() / every.as_millis()) as usize;
+        let apart = SHIFTS_APART.as_millis().div_ceil(every.as_millis()) as usize;
+        if !sensitive {
+            seen = self.chosen.take();
+        }
+        let mut is_new = true;
+        while let Some(wanted) = rest.chars().next() {
+            let screen = match seen.take() {
+                Some(screen) => screen,
+                None => {
+                    is_new = true;
+                    after(sent, self.keyboard(call))?
+                }
+            };
+            if std::mem::take(&mut is_new) && !switched {
+                raises = raises.learn(&screen, is_empty(&screen), typed_last);
+            }
+            (up, held) = (matches!(screen.keyboard, KeyboardInfo::Visible { .. }), in_focus(&screen).is_some());
+            if sensitive && field.is_some_and(|field| field.find(&screen).is_none()) {
+                // Nothing has the focus under a keyboard that left: the app closed it.
+                let closed = tapped && !up && !held;
+                return after(sent, Err(if closed { keyboard_left(call, true, 0, 0) } else { lost_focus(call) }));
+            }
+            let hides = sensitive || hides_text(&screen, field);
+            let press = keys::press(&screen, wanted);
+            let (key, among) = match &press {
+                Press::Key(key) => (key, None),
+                // The letters, the digits, and the marks behind them.
+                Press::Plane(key, among) if planes < 2 => (key, among.as_ref()),
+                Press::Plane(..) | Press::Missing => break,
+            };
+            if let (Press::Key(_), Some(last)) = (&press, last) {
+                after_input(call.wait(gap.saturating_sub(last.elapsed())))?;
+            }
+            let run = if self.streams && !hides && takes_stream(&screen, text, field.is_some()) {
+                keys::run(&screen, rest, most, apart, raises)
+            } else {
+                Run::default()
+            };
+            // The first tap on shift may be right behind one of an earlier request. The keys of a secret are never that
+            // close, and go right behind the look at the focus.
+            let shift = if run.taps.len() > 1 { run.shifts.first().copied() } else { (key.identifier == "shift").then_some(0) };
+            if let (Some(shift), Some(last)) = (shift.filter(|_| !hides), self.shifted) {
+                after(sent, call.wait(SHIFTS_APART.saturating_sub(AROUND_TAPS + last.elapsed() + every * shift as u32)))?;
+            }
+            let streamed = if run.taps.len() > 1 { after(sent, self.touch_keys(&run, every, call))? } else { None };
+            if streamed == Some(true) {
+                self.settled = self.acted;
+                (sent, tapped, moved, planes, last) = (true, true, 0, 0, Some(Instant::now()));
+                // The answer comes once the last key is up.
+                let shifted = run.shifts.last().and_then(|at| Instant::now().checked_sub(every * (run.taps.len() - at - 1) as u32));
+                self.shifted = shifted.or(self.shifted);
+                let (typed, next) = rest.split_at(rest.chars().take(run.typed()).map(char::len_utf8).sum());
+                let now = after_input(self.look(call))?;
+                (up, held) = (matches!(now.keyboard, KeyboardInfo::Visible { .. }), in_focus(&now).is_some());
+                if !up && let Some(took) = cut_short(&screen, &now, typed) {
+                    let keys = progress.keys + text[..text.len() - rest.len()].chars().count() + took;
+                    return Err(keyboard_left_midway(call, keys.saturating_sub(progress.erase), progress.of, run.after(took)));
+                }
+                rest = next;
+                (typed_last, switched, is_new) = (typed.chars().next_back().filter(|last| *last != '\u{8}'), false, true);
+                seen = up.then_some(now);
+                continue;
+            }
+            let touched = match streamed.map_or_else(|| after(sent, self.touch_key(key, among, hides, call)), Ok) {
+                // The runner has no tap that leaves no trace, and its keys do: they type the rest.
+                Err(failure) if hides && failure.code == DriverErrorCode::UnsupportedCapability => break,
+                touched => touched?,
+            };
+            if !touched {
+                // The keyboard is not as it was read, so it is read again. One that keeps a key under something else has
+                // none to tap. What that screen said of its capitals may be as wrong as where its keys were.
+                raises = Raises::Unknown;
+                moved += 1;
+                if moved > MOVED_KEYS {
+                    break;
+                }
+                continue;
+            }
+            self.settled = self.acted;
+            (sent, tapped, moved) = (true, true, 0);
+            if matches!(press, Press::Key(_)) {
+                (planes, last) = (0, Some(Instant::now()));
+                (typed_last, switched) = (Some(wanted).filter(|last| *last != '\u{8}'), false);
+                rest = &rest[wanted.len_utf8()..];
+                // The next key may be for a password field that got the focus at this one.
+                let by_another = screen.nodes.iter().any(|node| node.secure && !node.focused);
+                seen = (keys::keeps_keys(wanted) && !sensitive && !by_another).then_some(screen);
+            } else {
+                (planes, switched) = (planes + 1, true);
+                self.shifted = (key.identifier == "shift").then(Instant::now).or(self.shifted);
+                let before = labels(&screen);
+                let other = |screen: &RawSnapshot| (labels(screen) != before).then(|| screen.clone());
+                seen = after_input(self.watch(REDRAWS, call, other))?;
+                if seen.is_none() {
+                    break;
+                }
+            }
+        }
+        if rest.is_empty() {
+            return Ok(tapped);
+        }
+        if tapped && !up && !held {
+            let keys = progress.keys + text[..text.len() - rest.len()].chars().count();
+            return Err(keyboard_left(call, sensitive, keys.saturating_sub(progress.erase), progress.of));
+        }
+        self.typing.by_runner = true;
+        after(sent, self.send_text(rest, rate, sensitive, up, field.filter(|_| sensitive), call))?;
+        if up {
+            after_input(self.keyboard_back(call))?;
+        }
+        Ok(tapped)
+    }
+
+    /// Has the runner type, which iOS takes for a hardware keyboard. A physical iPhone whose own keyboard is `up` puts it
+    /// away at the first key, drops the keys that come while it does, and brings it back once no more come. So the first
+    /// key goes alone, and the text is done when the keyboard is back (`keyboard_back`).
+    ///
+    /// A secret is for `only` its field. An app may hand the focus on at any key, and a request plays all of its keys
+    /// whatever has the focus by then. So each character is a request of its own, and looks first where the focus is.
+    fn send_text(&mut self, text: &str, rate: u32, sensitive: bool, up: bool, only: Option<&Filled>, call: &Call) -> Outcome<()> {
+        let gap = Duration::from_millis(1000 / u64::from(rate.max(1)));
+        let mut last = Instant::now();
+        for (position, part) in key_requests(text, up, only.is_some()).into_iter().enumerate() {
+            let sent = position > 0;
+            if up && position == 1 {
+                after_input(call.wait(PUTS_AWAY))?;
+            }
+            if let Some(field) = only {
+                if sent {
+                    after_input(call.wait(gap.saturating_sub(last.elapsed())))?;
+                }
+                after(sent, self.need_field(field, call))?;
+            }
+            let typed = after(sent, self.act(json!({ "op": "type_text", "text": part, "rate": rate, "sensitive": sensitive }), call));
+            self.settled = self.acted;
+            typed?;
+            last = Instant::now();
         }
         Ok(())
+    }
+
+    /// Waits for the keyboard that left for the runner's keys, so that it is back where the next tap or dismissal expects
+    /// it. A field that lost the focus calls none.
+    fn keyboard_back(&mut self, call: &Call) -> Outcome<()> {
+        let back = |screen: &RawSnapshot| (matches!(screen.keyboard, KeyboardInfo::Visible { .. }) || in_focus(screen).is_none()).then_some(());
+        self.watch(RETURNS, call, back).map(drop)
+    }
+
+    /// Types a text that may come to read like the placeholder of its field, the first character alone, and answers whether
+    /// the field showed something else after that. Only a field that did holds the text when it shows those words.
+    fn enter_watched(&mut self, text: &str, sensitive: bool, key_delay_ms: Option<u32>, field: &Filled, sent: bool, call: &Call) -> Outcome<bool> {
+        let (first, rest) = text.split_at(text.chars().next().map_or(0, char::len_utf8));
+        let before = after(sent, self.look(call))?;
+        let before = field.find(&before).map(|found| found.value.clone());
+        after(sent, self.enter_text(first, 0, sensitive, key_delay_ms, Some(field), call))?;
+        let changed = |screen: &RawSnapshot| {
+            let now = field.find(screen).map(|found| found.value.clone());
+            (now != before).then_some(now.is_some())
+        };
+        let reacts = after_input(self.watch(FULL, call, changed))? == Some(true);
+        after_input(self.enter_text(rest, 0, sensitive, key_delay_ms, Some(field), call))?;
+        Ok(reacts)
     }
 
     fn need_field(&mut self, field: &Filled, call: &Call) -> Outcome<()> {
@@ -277,8 +1172,9 @@ impl Session {
     }
 
     /// Taps a field until it has the focus, and answers the screen then. An app that still loads loses the first tap, and a
-    /// second one on a field only moves its caret. A secret goes to the field at the point and to no other.
-    fn focus(&mut self, before: &RawSnapshot, point: Point, sensitive: bool, call: &Call) -> Outcome<RawSnapshot> {
+    /// second one on a field only moves its caret. `only` says why the text may go to the field at the point and to no
+    /// other, when it may not: it is a secret, or the field never stops, so that a neighbour may have taken its tap.
+    fn focus(&mut self, before: &RawSnapshot, point: Point, only: Option<&str>, call: &Call) -> Outcome<RawSnapshot> {
         let had = in_focus(before).map(|at| Naming::of(before, at));
         let aimed = app_of(before, before.nodes.iter().rposition(|node| node.rect.contains(point)));
         let wanted = field_at(before, point).map(|at| Naming::of(before, at));
@@ -307,8 +1203,8 @@ impl Session {
             found = after_input(self.watch(FOCUS, call, focused))?;
         }
         if let Some((right, screen)) = found {
-            if sensitive && !right {
-                let why = format!("{}: a tap on the element gave another field the focus, and a secret goes to no other field", call.label());
+            if let Some(only) = only.filter(|_| !right) {
+                let why = format!("{}: a tap on the element gave another field the focus, and {only}", call.label());
                 return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, why).with_hint("fill the field that takes the focus").delivered());
             }
             return Ok(screen);
@@ -318,41 +1214,160 @@ impl Session {
             .delivered())
     }
 
-    /// Empties the field that has the focus. Four taps select a paragraph, which is all that a field of one line has.
+    /// Empties the field that has the focus. Four taps select a paragraph, which is all that a field of one line has, and
+    /// the delete key takes it. That is for a field with a point above the keyboard: four taps on one that its keyboard
+    /// covers would press a key four times. They go with the key as one event where that is all there is to erase
+    /// (`erase_at_once`), and the ways below are for what that leaves.
+    ///
+    /// The runner's backspaces are the other way, and the one for text of more paragraphs, which would take a selection
+    /// for each. They go out once and take what is before the caret. `inside` says that they went already and left text,
+    /// which only a selection takes then. They also take what is left by the first selection in a field that draws its
+    /// own text: four taps select a word in a web page.
+    ///
+    /// A field that its keyboard covers has no point for the taps while the keyboard is up. A physical iPhone puts it away
+    /// for the runner's backspaces, so text that they left there is selected right behind them (`erase_by_runner`). Where
+    /// that did not happen the field keeps its text, and the failure says what is in the way.
     ///
     /// Command-A would select everything at once, but iOS takes it for a hardware keyboard's, hides its own keyboard for more
     /// than a second, and loses what is typed until then.
-    fn clear_field(&mut self, field: &Filled, call: &Call) -> Outcome<()> {
-        for left in (0..=MOST_PARAGRAPHS).rev() {
-            let erased = left < MOST_PARAGRAPHS;
-            let screen = after(erased, self.look(call))?;
+    ///
+    /// `seen` is the screen when nothing went out since it was read. `sensitive` is about the text to come, as in
+    /// `clear_secret`.
+    fn clear_field(&mut self, field: &Filled, mut seen: Option<RawSnapshot>, mut inside: bool, sensitive: bool, call: &Call) -> Outcome<()> {
+        let (mut selections, mut erased, mut at_once) = (MOST_PARAGRAPHS, false, true);
+        let covered = loop {
+            let screen = match seen.take() {
+                Some(screen) => screen,
+                // A keyboard that is still on its way back takes no tap on its keys.
+                None => after(erased, self.keyboard(call))?,
+            };
             let Some(found) = field.find(&screen) else { return after(erased, Err(lost_focus(call))) };
             let before = shown_text(found).to_owned();
             if before.is_empty() {
                 return Ok(());
             }
-            if left == 0 {
-                break;
-            }
-            after(erased, self.erase_paragraph(overlap_center(found.rect, &screen), call))?;
+            let length = before.chars().count();
+            let untried = selections == MOST_PARAGRAPHS && !before.contains('\n');
+            let selects = inside || length > MOST_BACKSPACES || untried;
             let changed = |screen: &RawSnapshot| field.find(screen).is_none_or(|found| shown_text(found) != before).then_some(());
-            if after_input(self.watch(CHANGE, call, changed))?.is_none() {
-                break;
+            let above = above_keys(found, &screen, screen.keyboard);
+            let covered = above.is_none() && matches!(screen.keyboard, KeyboardInfo::Visible { .. });
+            match above.filter(|_| selects) {
+                Some(at) if selections > 0 => {
+                    let hides = sensitive || hides_text(&screen, Some(field));
+                    let went = if at_once && !before.contains('\n') { after(erased, self.erase_at_once(at, &screen, hides, call))? } else { None };
+                    if went == Some(false) {
+                        // The keyboard is not as it was read, and may be over the field by now.
+                        at_once = false;
+                        continue;
+                    }
+                    if went.is_none() {
+                        after(erased, self.erase_paragraph(at, call))?;
+                    }
+                    selections -= 1;
+                    let emptied = |screen: &RawSnapshot| changed(screen).map(|()| field.find(screen).is_some_and(|found| shown_text(found).is_empty()));
+                    match after_input(self.watch(CHANGE, call, emptied))? {
+                        Some(true) => return Ok(()),
+                        Some(false) => {}
+                        None if went.is_none() => break covered,
+                        None => at_once = false,
+                    }
+                }
+                None if !inside || (covered && selections > 0) => {
+                    let under = (covered && selections > 0).then_some(field);
+                    let selected = self.erase_by_runner(length.min(MOST_BACKSPACES), &screen, under, erased, call)?;
+                    // Backspaces went before these and left text, and no selection took it this time either.
+                    if inside && !selected {
+                        break covered;
+                    }
+                    // A caret at the start of the text has nothing before it.
+                    let kept = after_input(self.watch(CHANGE, call, changed))?.is_none();
+                    if selected {
+                        selections -= 1;
+                        // A selection that takes nothing takes nothing the next time.
+                        if kept {
+                            break covered;
+                        }
+                    }
+                    // What a selection left has the caret behind it, where backspaces take it.
+                    inside = !selected && (kept || length <= MOST_BACKSPACES);
+                }
+                _ => break covered,
             }
+            erased = true;
+        };
+        let failure = DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the field kept the text it had", call.label()));
+        Err(if covered { failure.with_hint(UNDER_KEYS) } else { failure }.delivered())
+    }
+
+    /// Empties the field for a text that goes in once more, which the runner's keys type then (`AGAIN`).
+    fn start_over(&mut self, field: &Filled, sensitive: bool, call: &Call) -> Outcome<()> {
+        self.typing = AGAIN;
+        self.clear_field(field, None, false, sensitive, call)
+    }
+
+    /// Selects the one paragraph of the field at a point and taps the delete key, all as one event, and answers what `play`
+    /// does. `None` too when the `screen` has no such key. Only that key is looked for right before, so the point has to be
+    /// one that the keyboard leaves free.
+    ///
+    /// These taps spell nothing, so a password goes this way too, and a text that is typed never does. Where the field
+    /// `hides` its text, or gets a secret, a recording marks no finger on them.
+    fn erase_at_once(&mut self, at: Point, screen: &RawSnapshot, hides: bool, call: &Call) -> Outcome<Option<bool>> {
+        let Press::Key(key) = keys::press(screen, '\u{8}') else { return Ok(None) };
+        if !self.streams {
+            return Ok(None);
         }
-        Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the field kept the text it had", call.label())).delivered())
+        let key = json!({ "x": key.at.x, "y": key.at.y, "label": key.label, "identifier": key.identifier });
+        let request = json!({ "op": "clear_field", "x": at.x, "y": at.y, "key": key, "sensitive": hides });
+        let went = self.play(request, "to select the text and erase it takes", CLEARING_TAPS, CLEARING_TAP, call)?;
+        if went == Some(true) {
+            // The field has the focus already, so these taps call no keyboard.
+            self.settled = self.acted;
+        }
+        Ok(went)
     }
 
     fn erase_paragraph(&mut self, at: Point, call: &Call) -> Outcome<()> {
         self.act(json!({ "op": "multi_tap", "x": at.x, "y": at.y, "count": 4 }), call)?;
-        after_input(self.act(json!({ "op": "type_text", "text": "\u{8}", "rate": TYPING_RATE, "sensitive": false }), call)).map(drop)
+        // The field has the focus already, so these taps call no keyboard.
+        self.settled = self.acted;
+        self.send_keys("\u{8}", TYPING_RATE, false, None, Progress { sent: true, ..Progress::default() }, call).map(drop)
+    }
+
+    /// Erases with the runner's backspaces, which take what is before the caret. The keyboard on the `screen` leaves for
+    /// them, so the runner types what follows too.
+    ///
+    /// `under` is the field when that keyboard covers it. A caret inside its text leaves text behind the backspaces, which
+    /// only a selection takes, and four taps on the field press a key while the keyboard is up. It is away for a moment
+    /// after the runner's last key, so the taps go then, and only as long as they all land before it is back
+    /// (`STAYS_AWAY`). Answers whether they went.
+    fn erase_by_runner(&mut self, backspaces: usize, screen: &RawSnapshot, under: Option<&Filled>, sent: bool, call: &Call) -> Outcome<bool> {
+        let up = matches!(screen.keyboard, KeyboardInfo::Visible { .. });
+        self.typing.by_runner = true;
+        after(sent, self.send_text(&"\u{8}".repeat(backspaces), ERASING_RATE, false, up, None, call))?;
+        let last_key = Instant::now();
+        let mut selected = false;
+        if let Some(field) = under.filter(|_| up) {
+            let away = after_input(self.look(call))?;
+            let in_time = last_key.elapsed() < STAYS_AWAY;
+            let left = field.find(&away).filter(|left| in_time && !shown_text(left).is_empty());
+            // A keyboard that is still up, or up again, leaves the field no point.
+            if let Some(at) = left.and_then(|left| above_keys(left, &away, away.keyboard)) {
+                after_input(self.erase_paragraph(at, call))?;
+                selected = true;
+            }
+        }
+        if up {
+            after_input(self.keyboard_back(call))?;
+        }
+        Ok(selected)
     }
 
     /// How many characters the password field holds, and `None` once it has no focus.
     fn secret_length(&mut self, field: &Filled, call: &Call) -> Outcome<Option<usize>> {
         let capture: Capture = self.read(json!({ "op": "snapshot" }), call)?;
         let length = capture.secret_length(field.point);
-        Ok(length.filter(|_| field.find(&capture.into_snapshot(0.0)).is_some()))
+        Ok(length.filter(|_| field.find(&capture.into_snapshot()).is_some()))
     }
 
     /// Whether the password field empties while the app catches up with the keys.
@@ -364,29 +1379,53 @@ impl Session {
         Ok(gone.is_some())
     }
 
-    /// Empties the password field that has the focus, and makes sure of it before anything is typed. Backspaces do for a
-    /// caret at the end; one inside the text leaves what is after it, which only a selection takes along.
+    /// Empties the password field that has the focus, and makes sure of it before anything is typed. Four taps and the delete
+    /// key do it as one event, which leaves the keyboard up (`erase_at_once`). That is for a field with a point above the
+    /// keyboard, and one that tells how much it holds, since nothing else shows that they took it.
+    ///
+    /// Any other goes by the runner's backspaces, for as long as the field has the focus. They do for a caret at the end; one inside the text leaves what is after
+    /// it, which only a selection takes along.
     ///
     /// `sensitive` is about the text to come: a runner that cannot type it says so before the old one is gone.
     fn clear_secret(&mut self, field: &Filled, sensitive: bool, call: &Call) -> Outcome<()> {
-        let length = match self.secret_length(field, call)?.ok_or_else(|| lost_focus(call))? {
-            0 => LONGEST_SECRET,
-            length => length.min(MOST_BACKSPACES),
+        let held = self.secret_length(field, call)?.ok_or_else(|| lost_focus(call))?;
+        // A keyboard that is still on its way up takes no tap on its keys.
+        let screen = self.keyboard(call)?;
+        let above = field.find(&screen).filter(|found| found.secure && held > 0).and_then(|found| above_keys(found, &screen, screen.keyboard));
+        let went = match above {
+            Some(at) => self.erase_at_once(at, &screen, true, call)? == Some(true),
+            None => false,
         };
-        self.act(json!({ "op": "type_text", "text": "\u{8}".repeat(length), "rate": ERASING_RATE, "sensitive": sensitive }), call)?;
+        if went && after_input(self.secret_is_gone(field, call))? {
+            return Ok(());
+        }
+        let length = if held == 0 { LONGEST_SECRET } else { held.min(MOST_BACKSPACES) };
+        let up = matches!(screen.keyboard, KeyboardInfo::Visible { .. });
+        // Another field may have got the focus since, whose text these would erase, so each request looks for this one first.
+        after(went, self.send_text(&"\u{8}".repeat(length), ERASING_RATE, sensitive, up, Some(field), call))?;
+        let mut covered = false;
         after_input((|| {
+            if up {
+                self.keyboard_back(call)?;
+            }
             for _ in 0..MOST_SELECTIONS {
                 if self.secret_is_gone(field, call)? {
                     return Ok(());
                 }
                 let screen = self.look(call)?;
                 let Some(found) = field.find(&screen).filter(|found| found.secure) else { return Err(lost_focus(call)) };
-                self.erase_paragraph(overlap_center(found.rect, &screen), call)?;
+                // A field that its keyboard covers has nowhere to tap for a selection.
+                let Some(at) = above_keys(found, &screen, screen.keyboard) else {
+                    covered = matches!(screen.keyboard, KeyboardInfo::Visible { .. });
+                    break;
+                };
+                self.erase_paragraph(at, call)?;
             }
             if self.secret_is_gone(field, call)? {
                 return Ok(());
             }
-            Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the password field could not be emptied", call.label())))
+            let failure = DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the password field could not be emptied", call.label()));
+            Err(if covered { failure.with_hint(UNDER_KEYS) } else { failure })
         })())
     }
 
@@ -404,11 +1443,29 @@ impl Session {
         }
         // A field that shows the words of its placeholder may hold them. No key erases them unasked, since an app may leave a
         // field on a backspace that finds it empty. Text that is typed next to them shows that they were there.
+        // The field may have moved for its keyboard, which this waits for.
+        let shown = self.choose(text, *sensitive, *key_delay_ms, call)?;
+        let now = field.find(&shown).map(|now| (now, &shown)).or(found.map(|then| (then, screen)));
+        let above = now.and_then(|(field, on)| above_keys(field, on, shown.keyboard));
         if let Some(found) = found.filter(|found| found.hint_showing && text.is_empty()) {
-            // Avoid placeholder-length backspace bursts (and single-digit OTP boxes) when clearing a hint-showing field; one
-            // paragraph select+delete still clears a field whose real text equals a multi-character placeholder.
-            if found.value.as_deref().unwrap_or_default().chars().count() > 1 {
-                self.erase_paragraph(overlap_center(found.rect, screen), call)?;
+            // The field may hold these words as its text, so they are erased. A selection and one delete do that, where a
+            // backspace for each character would be that many on a field that may be empty. Only a field that its keyboard
+            // covers gets those backspaces, since no tap selects there. A box of one character, as a code has, gets no key.
+            // Ambiguous placeholder text stays off the one-event stream so a tap that leaves text unchanged cannot be misread as empty.
+            let length = found.value.as_deref().unwrap_or_default().chars().count();
+            if length > 1 {
+                let several = found.value.as_deref().is_some_and(|words| words.contains('\n'));
+                match above {
+                    Some(at) => self.erase_paragraph(at, call)?,
+                    // No tap selects in a field that its keyboard covers.
+                    None => drop(self.erase_by_runner(length.min(MOST_BACKSPACES), &shown, None, false, call)?),
+                }
+                // What is left of the words no longer reads like the placeholder, so it shows that the field held them. Of
+                // several paragraphs a selection leaves the others, which the app gets the time to show.
+                let left = |screen: &RawSnapshot| field.find(screen).is_some_and(|found| !shown_text(found).is_empty()).then_some(());
+                if after_input(self.watch(if several { FULL } else { Duration::ZERO }, call, left))?.is_some() {
+                    after_input(self.clear_field(&field, None, false, *sensitive, call))?;
+                }
             }
             return Ok(());
         }
@@ -417,22 +1474,47 @@ impl Session {
         let erase = if may_be_empty { 0 } else { old.chars().count() };
         let mut delay = *key_delay_ms;
         let mut unsure = None;
-        if erase <= MOST_BACKSPACES {
-            self.enter_text(text, erase, *sensitive, delay, Some(&field), call)?;
-            match after_input(self.typed(text, old, &field, call))? {
+        // Whether the field showed something else after a key, which tells text that reads like its placeholder from none.
+        let mut reacts = false;
+        let like_hint = found.and_then(|found| found.placeholder.as_deref()).is_some_and(|hint| reads_like(hint, text));
+        let up = matches!(shown.keyboard, KeyboardInfo::Visible { .. });
+        // A keyboard on the screen takes each backspace as a tap of its own, and a selection is over sooner than a few. Four
+        // taps select one paragraph, at a point of the field that the keyboard leaves free.
+        let few = (TAPPED_BACKSPACES + 1..=MOST_BACKSPACES).contains(&erase);
+        let selects = few && up && !self.typing.by_runner && !old.contains('\n') && above.is_some();
+        // Old text is erased on its own before such a text, so that the first key alone changes what the field shows.
+        let at_once = !selects && erase <= MOST_BACKSPACES && (erase == 0 || !like_hint);
+        // Whether text stayed behind the backspaces, which the caret was inside then.
+        let mut inside = false;
+        if at_once {
+            // Any other old text goes by the runner's backspaces, as it always did, and the text with them: the keyboard
+            // has left by then.
+            self.typing.by_runner |= few && up;
+            if like_hint {
+                reacts = self.enter_watched(text, *sensitive, delay, &field, false, call)?;
+            } else {
+                self.enter_text(text, erase, *sensitive, delay, Some(&field), call)?;
+            }
+            match after_input(self.typed(text, old, &field, reacts, call))? {
                 Typed::Whole => return Ok(()),
                 Typed::Start(held) => return after_input(self.complete(text, &held, &field, params, call)),
                 Typed::Nothing => return Err(takes_none(call).delivered()),
-                Typed::KeptOld => {}
+                Typed::KeptOld => inside = true,
                 Typed::LostKeys => delay = slowly,
                 Typed::Unsure(now) => (unsure, delay) = (Some(now), slowly),
             }
+            self.typing = AGAIN;
         }
-        after(erase <= MOST_BACKSPACES, self.clear_field(&field, call))?;
+        let seen = (!at_once && field.find(&shown).is_some()).then_some(shown);
+        after(at_once, self.clear_field(&field, seen, inside, *sensitive, call))?;
         after_input((|| {
             loop {
-                self.enter_text(text, 0, *sensitive, delay, Some(&field), call)?;
-                match self.typed(text, "", &field, call)? {
+                if like_hint && !reacts {
+                    reacts = self.enter_watched(text, *sensitive, delay, &field, true, call)?;
+                } else {
+                    self.enter_text(text, 0, *sensitive, delay, Some(&field), call)?;
+                }
+                match self.typed(text, "", &field, reacts, call)? {
                     Typed::Whole => return Ok(()),
                     Typed::Start(held) => return self.complete(text, &held, &field, params, call),
                     // The app shows the same again, so that is the form it gives the text.
@@ -442,16 +1524,60 @@ impl Session {
                     Typed::KeptOld | Typed::LostKeys if delay != slowly => delay = slowly,
                     Typed::KeptOld | Typed::LostKeys | Typed::Unsure(_) => return Err(incomplete(call.label())),
                 }
-                self.clear_field(&field, call)?;
+                self.start_over(&field, params.sensitive, call)?;
             }
         })())
+    }
+
+    /// Gives the field the focus and the text. Where iOS corrected what the keys of the screen typed, the field is emptied
+    /// and the text goes in once more by the runner's keys, which iOS leaves as they are. A keyboard that offers words
+    /// has such a text typed by the runner from the first key, so this is for the one that corrects and offers none.
+    fn fill_field(&mut self, screen: RawSnapshot, point: Point, only: Option<&str>, params: &FillParams, call: &Call) -> Outcome<()> {
+        let focused = field_at(&screen, point).is_some_and(|at| screen.nodes[at].focused);
+        let screen = if focused { screen } else { self.focus(&screen, point, only, call)? };
+        after(!focused, self.replace_text(&screen, point, params, call))?;
+        let field = Filled::of(&screen, point);
+        if after_input(self.is_corrected(&field, &params.text, call))? {
+            // Into the emptied field, so that a form the app gives the text is not taken for the text it held before.
+            after_input(self.start_over(&field, params.sensitive, call))?;
+            let screen = after_input(self.look(call))?;
+            after_input(self.replace_text(&screen, point, params, call))?;
+        }
+        Ok(())
+    }
+
+    /// Whether iOS made something else of what the keys of the screen typed into the field, or is about to: a word it
+    /// would correct at the end of the text goes in once the field loses the focus, which is after the fill. A text with
+    /// no letter has no word in it, only marks that iOS may write its own way (`has_smart_marks`).
+    fn is_corrected(&mut self, field: &Filled, text: &str, call: &Call) -> Outcome<bool> {
+        // A line break at the end sent the text off or left the field, so nothing is typed after it.
+        if !self.typing.tapped || !(has_words(text) || has_smart_marks(text)) || text.ends_with('\n') {
+            return Ok(false);
+        }
+        let ends_in_word = has_words(text) && text.chars().next_back().is_some_and(char::is_alphanumeric);
+        let corrected = |screen: &RawSnapshot| {
+            let Some(found) = field.find(screen).filter(|found| !found.secure) else { return Some(false) };
+            let value = found.value.as_deref().unwrap_or_default();
+            // The words of a placeholder that the text reads like are what the app makes of the text. The field was seen
+            // to take them, and reads as one that holds text since, so the placeholder itself is what tells here.
+            let is_form = found.placeholder.as_deref() == Some(value) && reads_like(value, text);
+            if value != text && !is_form {
+                return Some(true);
+            }
+            if ends_in_word { keys::replaces_last_word(screen, text) } else { Some(false) }
+        };
+        Ok(self.watch(REDRAWS, call, corrected)?.unwrap_or(false))
     }
 
     fn replace_secret(&mut self, field: &Filled, filled: bool, params: &FillParams, slowly: Option<u32>, call: &Call) -> Outcome<()> {
         let FillParams { text, sensitive, key_delay_ms, .. } = params;
         if filled {
             self.clear_secret(field, *sensitive, call)?;
+            if text.is_empty() {
+                return Ok(());
+            }
         }
+        after(filled, self.choose(text, *sensitive, *key_delay_ms, call))?;
         let typed = self.enter_text(text, 0, *sensitive, *key_delay_ms, Some(field), call);
         after(filled, typed)?;
         after_input((|| {
@@ -467,6 +1593,7 @@ impl Session {
                 }
                 if !last {
                     self.clear_secret(field, *sensitive, call)?;
+                    self.typing = AGAIN;
                     self.enter_text(text, 0, *sensitive, slowly, Some(field), call)?;
                 }
             }
@@ -485,17 +1612,17 @@ impl Session {
             return Ok(());
         }
         self.enter_text(rest, 0, params.sensitive, params.key_delay_ms, Some(field), call)?;
-        let Typed::Unsure(now) = (match self.typed(text, "", field, call)? {
+        let Typed::Unsure(now) = (match self.typed(text, "", field, false, call)? {
             Typed::Whole => return Ok(()),
             typed => typed,
         }) else {
             return Err(incomplete(call.label()));
         };
         // A key that was lost, or one of a kind that the field drops. All of the text typed anew tells.
-        self.clear_field(field, call)?;
+        self.start_over(field, params.sensitive, call)?;
         let slowly = Some(params.key_delay_ms.unwrap_or_default().max(SLOW_DELAY_MS));
         self.enter_text(text, 0, params.sensitive, slowly, Some(field), call)?;
-        match self.typed(text, "", field, call)? {
+        match self.typed(text, "", field, false, call)? {
             Typed::Whole => Ok(()),
             Typed::Unsure(again) if again == now => Ok(()),
             _ => Err(incomplete(call.label())),
@@ -504,13 +1631,22 @@ impl Session {
 
     /// What became of the text once the app caught up with the keys. An app may well show the new text in a form of its own,
     /// which is no reason to type it again.
-    fn typed(&mut self, text: &str, old: &str, field: &Filled, call: &Call) -> Outcome<Typed> {
+    ///
+    /// `reacts` says that the field showed something else after a key. One that shows the words of its placeholder then holds
+    /// them, as what the app made of the text, and is noted for the reads that follow.
+    fn typed(&mut self, text: &str, old: &str, field: &Filled, reacts: bool, call: &Call) -> Outcome<Typed> {
         let mut last: Option<(String, Instant)> = None;
+        let mut like_hint = None;
         let settled = |screen: &RawSnapshot| {
             let Some(found) = field.find(screen).filter(|found| !found.secure) else { return Some(Typed::Whole) };
             let now = shown_text(found);
+            let value = found.value.as_deref().unwrap_or_default();
+            if reacts && found.hint_showing && reads_like(value, text) {
+                like_hint = screen.nodes.iter().position(|node| std::ptr::eq(node, found)).map(|at| Naming::of(screen, at));
+                return Some(Typed::Whole);
+            }
             // The text may be the words of the placeholder.
-            if found.value.as_deref().unwrap_or_default() == text {
+            if value == text {
                 return Some(Typed::Whole);
             }
             match &last {
@@ -525,7 +1661,9 @@ impl Session {
                 }
             }
         };
-        Ok(self.watch(FOCUS + TAKES_NONE, call, settled)?.unwrap_or(Typed::Whole))
+        let typed = self.watch(FOCUS + TAKES_NONE, call, settled)?.unwrap_or(Typed::Whole);
+        self.holds_text = like_hint;
+        Ok(typed)
     }
 
     /// How many characters a password field holds when they are fewer than were typed. An empty one was sent off, or does
@@ -546,9 +1684,83 @@ impl Session {
         Ok(settled.flatten())
     }
 
+    /// The screen with the keyboard to put away, waited for while one may still be on its way. A field that has the focus
+    /// calls one. So may the last input while it is new: a screen that gives a field the focus as it comes in shows its
+    /// keyboard after that, and would cover what the caller goes on to tap. Typed text and a dismissal call none.
+    fn keyboard_to_dismiss(&mut self, call: &Call) -> Outcome<Option<RawSnapshot>> {
+        let settled = self.acted.is_some() && self.settled == self.acted;
+        let acted = self.acted.filter(|_| !settled);
+        let mut last: Option<RawSnapshot> = None;
+        let found = call.until(CALLS_KEYBOARD, BOUNDS_GAP, || {
+            let screen = self.look(call)?;
+            if matches!(screen.keyboard, KeyboardInfo::Visible { .. }) {
+                return Ok(Some(Some(screen)));
+            }
+            let fields = |node: &RawNode| tree::takes_text(&node.role) && !node.on_keyboard && !node.rect.is_empty();
+            let calls = !settled && in_focus(&screen).is_some_and(|at| fields(&screen.nodes[at]));
+            let quiet = last.as_ref().is_some_and(|last| last.nodes == screen.nodes);
+            let may_come = acted.is_some_and(|acted| may_call_keyboard(acted.elapsed(), false, quiet, screen.nodes.iter().any(fields)));
+            last = Some(screen);
+            Ok((!calls && !may_come).then_some(None))
+        })?;
+        Ok(found.flatten())
+    }
+
+    fn put_keyboard_away(&mut self, call: &Call) -> Outcome<()> {
+        let Some(screen) = self.keyboard_to_dismiss(call)? else { return Ok(()) };
+        let KeyboardInfo::Visible { frame } = screen.keyboard else { return Ok(()) };
+        let gone = |screen: &RawSnapshot| (!matches!(screen.keyboard, KeyboardInfo::Visible { .. })).then_some(());
+        let mut sent = false;
+        // In a web page the first press can go to a keyboard that already counts as hidden.
+        for _ in 0..2 {
+            match after(sent, self.act(json!({ "op": "toggle_keyboard" }), call)) {
+                Ok(_) if after_input(self.watch(CHANGE, call, gone))?.is_some() => return Ok(()),
+                Ok(_) => sent = true,
+                Err(failure) if failure.code == DriverErrorCode::UnsupportedCapability => break,
+                Err(failure) => return Err(failure),
+            }
+        }
+        let closes = |node: &&RawNode| {
+            let label = node.label.as_deref().unwrap_or_default().to_lowercase();
+            let hides = matches!(label.as_str(), "hide keyboard" | "dismiss keyboard");
+            // The return key can say "done" too, and submits a form.
+            let done = label == "done" && node.role == "Button" && !node.on_keyboard && (node.rect.y + node.rect.height - frame.y).abs() < 60.0;
+            node.enabled && !node.rect.is_empty() && (hides || done)
+        };
+        if let Some(button) = screen.nodes.iter().find(closes) {
+            after(sent, self.touch(button.rect.center(), call))?;
+            sent = true;
+            if after_input(self.watch(CHANGE, call, gone))?.is_some() {
+                return Ok(());
+            }
+        }
+        // React Native takes the focus from a field when a touch on the scroller around it ends on nothing that handles it.
+        if let Some(from) = nudge_start(&screen, frame) {
+            after(sent, self.stroke(from, Point { x: from.x - NUDGE, y: from.y }, 0, 100, call))?;
+            sent = true;
+            if after_input(self.watch(CHANGE, call, gone))?.is_some() {
+                return Ok(());
+            }
+        }
+        if let Some(from) = drag_start(&screen, frame) {
+            let to = Point { x: from.x, y: screen.viewport.height - 8.0 };
+            after(sent, self.stroke(from, to, 0, 300, call))?;
+            sent = true;
+            if after_input(self.watch(CHANGE, call, gone))?.is_some() {
+                return Ok(());
+            }
+        }
+        let failure = DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: this screen has no way to hide the keyboard", call.label()));
+        after(sent, Err(failure.with_hint("press Enter, or tap an empty part of the screen")))
+    }
+
     /// Swipes over the screen without a target.
     fn stroke(&mut self, from: Point, to: Point, hold_ms: u32, duration_ms: u32, call: &Call) -> Outcome<()> {
-        let request = json!({ "op": "drag", "x": from.x, "y": from.y, "toX": to.x, "toY": to.y, "holdMs": hold_ms, "durationMs": duration_ms.max(1) });
+        // A list that coasts goes further than the step, and a row can go past between two of them.
+        let slows = hold_ms == 0 && duration_ms >= STEP_MS;
+        let duration_ms = if slows && duration_ms == STEP_MS { STEP_PACE_MS } else { duration_ms };
+        let request =
+            json!({ "op": "drag", "x": from.x, "y": from.y, "toX": to.x, "toY": to.y, "holdMs": hold_ms, "durationMs": duration_ms.max(1), "slows": slows });
         self.act(request, call).map(drop)
     }
 
@@ -556,6 +1768,60 @@ impl Session {
     fn image(&mut self, jpeg: Option<f64>, call: &Call) -> Outcome<Vec<u8>> {
         Ok(self.client.send(Effect::Read, json!({ "op": "screenshot", "jpeg": jpeg }), call)?.blob)
     }
+
+    /// Ends the recording on the device and copies its file here, whole or not at all. The runner keeps the file until it
+    /// is told to drop it, so all of this can be asked again.
+    fn fetch_video(&mut self, path: &Path, call: &Call) -> Outcome<VideoStopResult> {
+        let recorded: Recorded = self.ask_recorder(json!({ "op": "video_stop" }), call)?.read()?;
+        let scratch = scratch(path);
+        let copied = (|| {
+            let mut file = std::fs::File::create(&scratch).map_err(|error| unwritable(path, &error))?;
+            let mut offset = 0;
+            while offset < recorded.bytes {
+                let request = json!({ "op": "video_read", "offset": offset, "length": VIDEO_PART.min(recorded.bytes - offset) });
+                let part = self.ask_recorder(request, call)?.blob;
+                if part.is_empty() {
+                    return Err(DriverFailure::engine(format!(
+                        "{}: the recording on the device ends after {offset} of {} bytes",
+                        call.label(),
+                        recorded.bytes
+                    )));
+                }
+                file.write_all(&part).map_err(|error| unwritable(path, &error))?;
+                offset += part.len();
+            }
+            drop(file);
+            std::fs::rename(&scratch, path).map_err(|error| unwritable(path, &error))
+        })();
+        if copied.is_err() {
+            let _ = std::fs::remove_file(&scratch);
+        }
+        copied.map(|()| VideoStopResult { path: path.to_string_lossy().into_owned(), duration_ms: recorded.duration_ms })
+    }
+}
+
+/// What the runner answers to `video_stop`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Recorded {
+    duration_ms: f64,
+    bytes: usize,
+}
+
+fn unwritable(path: &Path, error: &std::io::Error) -> DriverFailure {
+    DriverFailure::engine(format!("the recording could not be written to {}: {error}", path.display()))
+}
+
+/// Where a recording goes: a file of its own in a folder that is there.
+fn video_file(path: &str) -> Outcome<PathBuf> {
+    let path = PathBuf::from(path);
+    if !path.is_absolute() || !path.parent().is_some_and(Path::is_dir) {
+        return Err(DriverFailure::invalid_argument(format!("{} is not an absolute path in a directory that exists", path.display())));
+    }
+    if path.is_dir() {
+        return Err(DriverFailure::invalid_argument(format!("{} is a directory", path.display())));
+    }
+    Ok(path)
 }
 
 /// The text field at a point: the innermost, or the one with the focus around it.
@@ -566,6 +1832,82 @@ fn field_at(screen: &RawSnapshot, point: Point) -> Option<usize> {
     // Safari's address field has another inside it, which never gets the focus.
     let around = |outer: &usize| nodes[*outer].focused && tree::takes_text(&nodes[*outer].role) && at < ends[*outer];
     Some((0..at).rfind(around).unwrap_or(at))
+}
+
+/// Whether the field is one of a row of boxes that a code may be spread over: about as wide as it is high, which holds a
+/// character or two, with another text field beside it on its line.
+fn has_next_in_row(screen: &RawSnapshot, at: usize) -> bool {
+    let first = screen.nodes[at].rect;
+    let beside = |node: &RawNode| {
+        let rect = node.rect;
+        tree::takes_text(&node.role) && !rect.is_empty() && !rect.overlaps(&first) && (rect.center().y - first.center().y).abs() < first.height / 2.0
+    };
+    tree::takes_text(&screen.nodes[at].role) && first.width < first.height * 2.0 && screen.nodes.iter().any(beside)
+}
+
+/// Whether the keys of a text can go out with no look between them. Not where an app may hand the focus on at one of them,
+/// which the next key would come too early for: in a row of boxes, and with digits that are not for one field (`own`)
+/// while another is there, as the parts of a date or a card have.
+fn takes_stream(screen: &RawSnapshot, text: &str, own: bool) -> bool {
+    let Some(at) = in_focus(screen) else { return false };
+    let others = || screen.nodes.iter().enumerate().any(|(other, node)| other != at && !node.on_keyboard && tree::takes_text(&node.role));
+    !has_next_in_row(screen, at) && (own || has_words(text) || !others())
+}
+
+/// Whether the keys go into a field that hides its text: the one with the focus, whatever inside of it has that too, or
+/// the one that they are meant for. No finger is marked on them, and nothing could tell afterwards what arrived.
+fn hides_text(screen: &RawSnapshot, field: Option<&Filled>) -> bool {
+    screen.nodes.iter().any(|node| node.focused && node.secure) || field.and_then(|field| field.find(screen)).is_some_and(|field| field.secure)
+}
+
+/// How many of the keys of `typed` arrived in the field that had the focus `before`, where it does not show that all did.
+/// One that shows nothing was sent off or cleared by the app, and one that is gone says nothing either.
+fn cut_short(before: &RawSnapshot, now: &RawSnapshot, typed: &str) -> Option<usize> {
+    let at = in_focus(before)?;
+    let field = Naming::of(before, at);
+    let found = (0..now.nodes.len()).find(|at| Naming::of(now, *at) == field)?;
+    let (had, has) = (shown_text(&before.nodes[at]), shown_text(&now.nodes[found]));
+    if has.is_empty() {
+        return None;
+    }
+    let length = |text: &str| text.chars().count();
+    let took = if typed.starts_with('\u{8}') { length(had).saturating_sub(length(has)) } else { arrived(had, has, typed) };
+    (took < length(typed)).then_some(took)
+}
+
+/// How many of the keys of `typed` arrived in a field that showed `had` and now shows `has`: up to the last one that is in
+/// what it gained. What an app adds to give a text its form is no key, as in `12/34` for `1234`.
+fn arrived(had: &str, has: &str, typed: &str) -> usize {
+    let small = |char: char| char.to_lowercase().next().unwrap_or(char);
+    let keys: Vec<char> = typed.chars().map(small).collect();
+    let kept = |text: &str| text.chars().map(small).filter(|char| char.is_alphanumeric() || keys.contains(char)).collect::<Vec<_>>();
+    let (old, new) = (kept(had), kept(has));
+    // A field that draws dots for its text has one for each key.
+    if new.is_empty() {
+        return has.chars().count().saturating_sub(had.chars().count());
+    }
+    // The text took the place of a selection, which may have been like it.
+    if new == keys {
+        return keys.len();
+    }
+    let before = old.iter().zip(&new).take_while(|(old, new)| old == new).count();
+    let after = old[before..].iter().rev().zip(new[before..].iter().rev()).take_while(|(old, new)| old == new).count();
+    let edit_end = new.len() - after;
+    // A selection replacement can share prefix or suffix characters with the replaced slice (e.g. `abcd` -> `axcd` for `xc`).
+    if before + after < old.len() && !keys.is_empty() && new.len() >= keys.len() {
+        let start = before.saturating_sub(keys.len() - 1);
+        let stop = (edit_end + keys.len() - 1).min(new.len());
+        if new[start..stop].windows(keys.len()).any(|slice| slice == keys.as_slice()) {
+            return keys.len();
+        }
+    }
+    let (mut gained, mut last) = (&new[before..edit_end], 0);
+    for (at, key) in keys.iter().enumerate() {
+        if let Some(found) = gained.iter().position(|char| char == key) {
+            (gained, last) = (&gained[found + 1..], at + 1);
+        }
+    }
+    last
 }
 
 /// What has the focus, other than a key of the keyboard.
@@ -612,12 +1954,37 @@ impl Naming {
     }
 }
 
+/// Whether the label of a field without text is the one it has with text, and the words of its placeholder behind it.
+fn adds_hint(empty: Option<&str>, filled: Option<&str>) -> bool {
+    let hint = match filled {
+        Some(filled) => empty.and_then(|empty| empty.strip_prefix(filled)?.strip_prefix(' ')),
+        None => empty,
+    };
+    hint.is_some_and(|hint| !hint.is_empty())
+}
+
+/// What tells a field of several lines whose label changes as it is emptied or filled, which its `Naming` does not.
+struct Lines {
+    empty: bool,
+    /// Its place among the fields of several lines that its app gave the same identifier.
+    place: usize,
+}
+
+impl Lines {
+    fn of(screen: &RawSnapshot, at: usize) -> Option<Self> {
+        let node = &screen.nodes[at];
+        let alike = |other: &&RawNode| other.role == node.role && other.bundle_id == node.bundle_id && other.identifier == node.identifier;
+        let place = screen.nodes[..at].iter().filter(alike).count();
+        (node.role == "TextView").then(|| Self { empty: shown_text(node).is_empty(), place })
+    }
+}
+
 /// The field that a text goes into, told from every other one for as long as it keeps the focus.
-#[derive(PartialEq)]
 struct Filled {
     app: Option<String>,
     /// What had the focus when the text was typed: the field, or something around it.
     holder: Option<Naming>,
+    lines: Option<Lines>,
     point: Point,
 }
 
@@ -625,13 +1992,50 @@ impl Filled {
     fn of(screen: &RawSnapshot, point: Point) -> Self {
         let holder = in_focus(screen);
         let app = app_of(screen, holder.or_else(|| field_at(screen, point)));
-        Self { app: app.map(str::to_owned), holder: holder.map(|at| Naming::of(screen, at)), point }
+        let lines = holder.and_then(|at| Lines::of(screen, at));
+        Self { app: app.map(str::to_owned), holder: holder.map(|at| Naming::of(screen, at)), lines, point }
+    }
+
+    /// Whether the two are one field that got its first text or lost its last. React Native adds the placeholder of a field
+    /// of several lines to its label while it is empty, and iOS lists the placeholder nowhere else.
+    fn is_relabelled(&self, then: &Self) -> bool {
+        let (Some(now), Some(before)) = (&self.holder, &then.holder) else { return false };
+        let (Some(lines), Some(old)) = (&self.lines, &then.lines) else { return false };
+        let (empty, filled) = if lines.empty { (now, before) } else { (before, now) };
+        lines.empty != old.empty
+            && lines.place == old.place
+            && (&now.app, &now.identifier, &now.placeholder) == (&before.app, &before.identifier, &before.placeholder)
+            && adds_hint(empty.label.as_deref(), filled.label.as_deref())
+    }
+
+    /// Whether another multiline field on `screen` currently carries the relabelled (placeholder-appended or stripped) version
+    /// of this field's label, which can shift `Naming.nth` when focus jumps between same-named multiline fields.
+    fn has_relabelled_sibling(&self, screen: &RawSnapshot) -> bool {
+        let Some(before) = &self.holder else { return false };
+        screen.nodes.iter().enumerate().any(|(at, other)| {
+            other.role == "TextView"
+                && app_of(screen, Some(at)) == before.app.as_deref()
+                && other.identifier == before.identifier
+                && (adds_hint(other.label.as_deref(), before.label.as_deref()) || adds_hint(before.label.as_deref(), other.label.as_deref()))
+        })
     }
 
     /// The field on a later screen, and `None` once something else has the focus, or nothing.
     fn find<'a>(&self, screen: &'a RawSnapshot) -> Option<&'a RawNode> {
-        if Self::of(screen, self.point) == *self { active_field(screen, self.point) } else { None }
+        let now = Self::of(screen, self.point);
+        let same_place = now.lines.as_ref().map(|lines| lines.place) == self.lines.as_ref().map(|lines| lines.place);
+        let exact = now.holder == self.holder && (same_place || !self.has_relabelled_sibling(screen));
+        let same = now.app == self.app && (exact || now.is_relabelled(self));
+        if same { active_field(screen, self.point) } else { None }
     }
+}
+
+/// Marks the field that was seen to take the text it shows, and answers whether it still shows the words of its
+/// placeholder. One that shows other words, or is gone, may be empty the next time it shows them.
+fn keep_text(screen: &mut RawSnapshot, field: &Naming) -> bool {
+    let shows = |at: &usize| screen.nodes[*at].hint_showing && screen.nodes[*at].value.is_some() && Naming::of(screen, *at) == *field;
+    let found = (0..screen.nodes.len()).find(shows);
+    found.map(|at| screen.nodes[at].hint_showing = false).is_some()
 }
 
 fn takes_none(call: &Call) -> DriverFailure {
@@ -654,6 +2058,57 @@ fn is_meant(screen: &RawSnapshot, point: Point, params: &FillParams) -> bool {
     (is_same || !tree::takes_text(&target.role)) && (nodes[field].secure || target.role != "SecureTextField")
 }
 
+/// Where a part of a text stands in the whole of it, for a failure that says how much was typed.
+#[derive(Clone, Copy, Default)]
+struct Progress {
+    /// The keys that went out before this part, the backspaces among them.
+    keys: usize,
+    /// How many backspaces come before the text.
+    erase: usize,
+    /// How many characters the text has.
+    of: usize,
+    /// A key before this part was tapped on the keyboard on the screen.
+    tapped: bool,
+    /// Input went out before this part: a key of the text, or the taps that selected what it replaces.
+    sent: bool,
+}
+
+/// What helps a fill that could not empty a field under its keyboard: the caret is inside the old text there, and no
+/// tap selects what is behind it.
+const UNDER_KEYS: &str = "scroll the field out from under its keyboard first";
+
+/// Whether a text has anything in it that iOS corrects: it has a letter. A number, a date or a code has none.
+fn has_words(text: &str) -> bool {
+    text.chars().any(char::is_alphabetic)
+}
+
+/// Whether a text has marks that iOS writes another way when the keys of the screen type them, with a letter beside
+/// them or without: a straight quote becomes a typographic one, two spaces a full stop and a space, two hyphens a dash,
+/// and three full stops one character. The test iPhone did the first two in a field with autocorrection off as well,
+/// and what it made of them reads like the text that was typed.
+fn has_smart_marks(text: &str) -> bool {
+    text.contains(['\'', '"']) || ["  ", "--", "..."].iter().any(|marks| text.contains(marks))
+}
+
+/// The failure of a text that the app closed the keyboard on. How long a secret is, and how much of it the app took, is
+/// not for a report.
+fn keyboard_left(call: &Call, sensitive: bool, typed: usize, of: usize) -> DriverFailure {
+    let (when, hint) = if sensitive {
+        ("before all of the text was typed".to_owned(), "check what the app does with a part of the text, such as submit the form")
+    } else {
+        (format!("after {typed} of {of} characters, and the rest was not typed"), "check what the app does once it has that much, such as submit the form")
+    };
+    DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the app closed the keyboard {when}", call.label())).with_hint(hint).delivered()
+}
+
+/// The same for an app that closed it under keys that were already on their way.
+fn keyboard_left_midway(call: &Call, typed: usize, of: usize, strays: usize) -> DriverFailure {
+    let why = format!("{}: the app closed the keyboard after {typed} of {of} characters, and the next {strays} taps may have reached the app", call.label());
+    DriverFailure::new(DriverErrorCode::ElementNotActionable, why)
+        .with_hint("type only as much as the field takes before the app closes the keyboard")
+        .delivered()
+}
+
 fn lost_focus(call: &Call) -> DriverFailure {
     DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the field lost the focus while its text was replaced", call.label()))
 }
@@ -668,14 +2123,17 @@ fn shown_text(field: &RawNode) -> &str {
     field.value.as_deref().filter(|_| !field.hint_showing).unwrap_or_default()
 }
 
-/// The middle of the part of a field that is on the screen and above the keyboard.
-fn overlap_center(field: Rect, screen: &RawSnapshot) -> Point {
-    let bottom = match screen.keyboard {
-        KeyboardInfo::Visible { frame } if frame.y > field.y => frame.y,
-        _ => screen.viewport.height,
+/// The middle of the part of a field that shows above the `keyboard`, and `None` for a field that the keyboard covers:
+/// a tap there would press a key. What shows is what the screen that the field was read `on` and the scrollers around
+/// it there leave of it: the middle of a field that a scroller cuts off is beside the scroller, on something else.
+fn above_keys(field: &RawNode, on: &RawSnapshot, keyboard: KeyboardInfo) -> Option<Point> {
+    let shown = tree::shown_rect(&on.nodes, field.index as usize, on.viewport);
+    let bottom = match keyboard {
+        KeyboardInfo::Visible { frame } if frame.overlaps(&shown) => frame.y,
+        _ => shown.y + shown.height,
     };
-    let (top, bottom) = (field.y.max(0.0), (field.y + field.height).min(bottom));
-    Point { x: field.center().x, y: (top + bottom) / 2.0 }
+    let above = Rect { height: bottom - shown.y, ..shown };
+    (!above.is_empty()).then(|| above.center())
 }
 
 /// What a field that should hold `text` alone has in it.
@@ -718,8 +2176,27 @@ fn compare(now: &str, old: &str, text: &str) -> Typed {
 /// Everything the alert on the screen says, since the next one may have the same title. Empty when none is up.
 fn alert_text(screen: &RawSnapshot) -> Vec<(&str, Option<&str>)> {
     let nodes = &screen.nodes;
-    let alert = tree::alert(nodes).map(|at| &nodes[at..subtree_ends(nodes)[at]]).unwrap_or_default();
+    let alert = tree::question(nodes).map(|at| &nodes[at..subtree_ends(nodes)[at]]).unwrap_or_default();
     alert.iter().map(|node| (node.role.as_str(), node.label.as_deref())).collect()
+}
+
+/// Where the target is in the nodes of a screen.
+fn listed(target: &NodeTarget, screen: &RawSnapshot) -> Option<usize> {
+    let found = target.find(&screen.nodes, screen.app_bundle_id.as_deref())?;
+    screen.nodes.iter().position(|node| std::ptr::eq(node, found))
+}
+
+/// Where a touch goes on the node at `at` of a screen once it is at `there`: the point of it that a tap aims at, moved as
+/// the node has moved since it was read.
+fn ahead(screen: &RawSnapshot, at: usize, there: Rect) -> Point {
+    let (tap, read) = (tree::tap_point(&screen.nodes, at, screen.viewport), screen.nodes[at].rect);
+    Point { x: tap.x + there.x - read.x, y: tap.y + there.y - read.y }
+}
+
+/// Whether accessibility can be asked what lies at a point of this screen. A point is asked about as the app has it, which
+/// is as the screen has it only while it stands upright, and the frames of the home screen are turned once read.
+fn asks_about(screen: &RawSnapshot) -> bool {
+    screen.orientation == Orientation::Portrait && screen.app_bundle_id.as_deref() != Some(SPRINGBOARD)
 }
 
 fn has_focus(screen: &RawSnapshot) -> Option<()> {
@@ -742,13 +2219,32 @@ fn wait_for_front(client: &mut Client, bundle_id: &str, call: &Call) -> Outcome<
         // Neither may answer while the two change places, which is no alert.
         let screen = client.send(Effect::Read, json!({ "op": "snapshot" }), call).and_then(|reply| reply.read::<Capture>());
         let covered: Front = client.send(Effect::Read, json!({ "op": "foreground_app", "app": bundle_id }), call)?.read()?;
-        let alert = screen.is_ok_and(|screen| tree::alert(&screen.into_snapshot(0.0).nodes).is_some());
+        let alert = screen.is_ok_and(|screen| tree::alert(&screen.into_snapshot().nodes).is_some());
         Ok(Some(covered).filter(|covered| alert && covered.bundle_id == bundle_id))
     })?;
     front.ok_or_else(|| {
         DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: {bundle_id} started and did not come to the front", call.label()))
             .with_hint("the app may have crashed as it started")
     })
+}
+
+/// The requests that the runner types a text in. The first key goes `alone` for a keyboard that leaves at it. When there is
+/// a look before `each`, so does every character, and the backspaces before the text go as one: they spell nothing.
+fn key_requests(text: &str, alone: bool, each: bool) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while let Some(key) = rest.chars().next().map(char::len_utf8) {
+        let backspaces = rest.len() - rest.trim_start_matches('\u{8}').len();
+        let end = match (alone && parts.is_empty(), each) {
+            (true, _) => key,
+            (false, true) => key.max(backspaces),
+            (false, false) => rest.len(),
+        };
+        let (part, after) = rest.split_at(end);
+        parts.push(part);
+        rest = after;
+    }
+    parts
 }
 
 /// Splits text into parts of `most` characters or fewer, after a space when there is one, so that no accent or joined emoji
@@ -768,18 +2264,6 @@ fn split_text(text: &str, most: usize) -> Vec<&str> {
     parts
 }
 
-/// Which button of an alert to press. The label decides, since iOS puts the button that agrees on either side; in a
-/// language it does not know, the place that iOS gives it most often does.
-fn answer(labels: &[&str], action: AlertAction) -> Option<usize> {
-    let last = labels.len().checked_sub(1)?;
-    alert_button(labels, action).or(Some(match action {
-        // Two buttons are side by side, the one that agrees last. More are in a column, the one that cancels last.
-        AlertAction::Accept if last > 1 => 0,
-        AlertAction::Dismiss if last < 2 => 0,
-        AlertAction::Accept | AlertAction::Dismiss => last,
-    }))
-}
-
 /// The size of a PNG, from its header.
 fn image_size(data: &[u8]) -> Option<(u32, u32)> {
     if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -789,14 +2273,19 @@ fn image_size(data: &[u8]) -> Option<(u32, u32)> {
     Some((word(16)?, word(20)?))
 }
 
-/// A free point to start a drag from that pushes the keyboard down: in a scroller, above the keyboard, on no control.
-fn drag_start(screen: &RawSnapshot, keyboard: Rect) -> Option<Point> {
+/// Says whether a point is free for a touch that is to press nothing: in a scroller, on no control.
+fn free_points(screen: &RawSnapshot) -> impl Fn(Point) -> bool {
     let nodes = &screen.nodes;
     let scrollers: Vec<Rect> = nodes.iter().filter(|node| node.scrollable && !node.on_keyboard).map(|node| node.rect).collect();
     let control =
         |node: &&RawNode| !node.on_keyboard && (tree::takes_text(&node.role) || matches!(node.role.as_str(), "Button" | "Switch" | "Slider" | "Link"));
     let controls: Vec<Rect> = nodes.iter().filter(control).map(|node| node.rect).collect();
-    let free = |point: Point| scrollers.iter().any(|rect| rect.contains(point)) && !controls.iter().any(|rect| rect.contains(point));
+    move |point: Point| scrollers.iter().any(|rect| rect.contains(point)) && !controls.iter().any(|rect| rect.contains(point))
+}
+
+/// A free point to start a drag from that pushes the keyboard down, as near above it as there is one.
+fn drag_start(screen: &RawSnapshot, keyboard: Rect) -> Option<Point> {
+    let free = free_points(screen);
     (1..12)
         .map(|step| keyboard.y - 16.0 * f64::from(step))
         .take_while(|y| *y > screen.viewport.height * 0.15)
@@ -804,9 +2293,25 @@ fn drag_start(screen: &RawSnapshot, keyboard: Rect) -> Option<Point> {
         .find(|point| free(*point))
 }
 
+/// A free point for a short touch sideways, both ends of it, as near the middle of what shows above the keyboard as there
+/// is one: what rides on the keyboard, such as the field of a chat, is next to it.
+fn nudge_start(screen: &RawSnapshot, keyboard: Rect) -> Option<Point> {
+    let free = free_points(screen);
+    let (top, bottom) = (screen.viewport.height * 0.15, keyboard.y - 24.0);
+    let middle = (top + bottom) / 2.0;
+    (0..12)
+        .map(|step| 24.0 * f64::from(step))
+        .flat_map(|away| [middle - away, middle + away])
+        .filter(|y| (top..bottom).contains(y))
+        .flat_map(|y| [0.5, 0.35, 0.65, 0.2, 0.8].map(|x| Point { x: screen.viewport.width * x, y }))
+        .find(|point| free(*point) && free(Point { x: point.x - NUDGE, y: point.y }))
+}
+
 impl MobileSession for Session {
-    /// The runner stays, so the next session on the device starts in a millisecond; it ends itself when none comes.
-    fn close(&mut self, _call: &Call) -> Outcome<()> {
+    /// The runner stays, so the next session on the device starts in a millisecond; it ends itself when none comes. A
+    /// recording that nobody stopped would go on in it, and the next session ends one that is still there.
+    fn close(&mut self, call: &Call) -> Outcome<()> {
+        self.discard_video(call);
         Ok(())
     }
 
@@ -816,33 +2321,61 @@ impl MobileSession for Session {
             self.act(json!({ "op": "open_url", "url": url }), call)?;
             // The app that takes the link is not known before it is in front.
             let front: Front = after_input(self.read(json!({ "op": "foreground_app" }), call))?;
+            self.note_front(Some(&front.bundle_id));
             return Ok(front.into());
         };
         let fresh = params.relaunch || !params.arguments.is_empty() || !params.environment.is_empty();
         let mut acted = false;
+        let mut linked = false;
         if fresh || params.url.is_none() {
-            self.host.launch(params, bundle_id, call)?;
+            linked = self.host.launch(params, bundle_id, call)?;
             acted = true;
         }
-        if let Some(url) = params.url.as_deref() {
+        if let Some(url) = params.url.as_deref().filter(|_| !linked) {
             let opened = self.act(json!({ "op": "open_url", "url": url, "app": bundle_id }), call);
             after(acted, opened)?;
         }
         self.app = Some(bundle_id.to_owned());
+        self.behind = None;
         self.client.restore.clone_from(&self.app);
         let front = after_input(wait_for_front(&mut self.client, bundle_id, call))?;
         // An app answers accessibility once its first screen is up, and loses a tap that comes before.
-        after_input(self.read_tree(json!({ "op": "snapshot", "levels": 2 }), call))?;
+        // So short a look lists no screen whole, and says nothing of what a modal one hides.
+        let shallow = after_input(self.read_capture(json!({ "op": "snapshot", "levels": 2 }), call))?;
+        self.note(shallow.into_snapshot());
+        // A first screen may give a field the focus as it comes in, and its keyboard shows after that.
+        self.acted = Some(Instant::now());
         Ok(front.into())
     }
 
     fn close_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        let closed = self.host.terminate(bundle_id, call);
-        self.forget(bundle_id, closed)
+        // A runner that has to start again on the way would bring back the app it still has to restore.
+        let restore = self.client.restore.clone();
+        self.client.restore.take_if(|app| app == bundle_id);
+        let host = Arc::clone(&self.host);
+        let mut front = || {
+            let probe = call.capped(Duration::from_secs(1).min(call.remaining() / 2));
+            let front: Front = self.read(json!({ "op": "foreground_app", "app": bundle_id }), &probe).ok()?;
+            if front.bundle_id != bundle_id {
+                return None;
+            }
+            u32::try_from(front.pid).ok().filter(|pid| *pid > 0)
+        };
+        let ended = host.terminate(bundle_id, &mut front, call);
+        if ended.as_ref().is_err_and(|failure| !failure.delivered) {
+            self.client.restore = restore;
+        }
+        self.forget(bundle_id, ended)?;
+        self.wait_until_left(bundle_id, call)
     }
 
     fn install_app(&mut self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
-        self.host.install(params, call)
+        let (app, skipped) = self.host.install_once(params, call)?;
+        if skipped {
+            self.forget(&app.bundle_id, Ok(()))?;
+            self.wait_until_left(&app.bundle_id, call)?;
+        }
+        Ok(app)
     }
 
     fn uninstall_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<bool> {
@@ -876,9 +2409,16 @@ impl MobileSession for Session {
     }
 
     fn snapshot(&mut self, params: &SnapshotParams, call: &Call) -> Outcome<RawSnapshot> {
-        let mut screen = self.look(call)?;
+        let mut screen = self.sight(true, call)?;
+        let behind = self.behind(&screen);
         if params.interactive_only {
             tree::keep_interactive(&mut screen.nodes);
+        }
+        if let Some((app, mut nodes)) = behind {
+            if params.interactive_only {
+                tree::keep_interactive(&mut nodes);
+            }
+            put_behind(&mut screen.nodes, nodes, &app);
         }
         Ok(screen)
     }
@@ -895,13 +2435,29 @@ impl MobileSession for Session {
     }
 
     fn tap(&mut self, params: &TapParams, call: &Call) -> Outcome<()> {
-        let point = self.aim(params.point, params.target.as_ref(), call)?;
-        self.touch(point, call)
+        let Some(system) = params.target.as_ref().filter(|target| target.bundle_id.as_deref() == Some(SPRINGBOARD)) else {
+            let point = self.aim(params.point, params.target.as_ref(), call)?;
+            return self.touch(point, call);
+        };
+        let (point, asked, _) = self.placed(system, 1, call)?;
+        self.touch(point, call)?;
+        // iOS takes no press on a banner that is still coming in, so one that stayed where it was is pressed once more.
+        // Nothing else of SpringBoard's is asked about: an alert button would pay for a read of the home screen.
+        if tree::is_on_banner(&asked, point) && after_input(self.keeps_banner(point, &asked, call))? {
+            after_input(self.touch(point, call))?;
+        }
+        after_input(self.leave_alert(&asked, point, call))
     }
 
     fn multi_tap(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
-        let point = self.aim(params.point, params.target.as_ref(), call)?;
-        self.act(json!({ "op": "multi_tap", "x": point.x, "y": point.y, "count": params.count.max(1) }), call).map(drop)
+        let count = params.count.max(1);
+        let point = match &params.target {
+            Some(target) => self.placed(target, count, call)?.0,
+            None => params.point,
+        };
+        // The runner taps on after the call is over, under whatever the test does next, and answers nothing until it is done.
+        call.require_budget(TAP_EVERY * count, format!("{count} taps can take"))?;
+        self.act(json!({ "op": "multi_tap", "x": point.x, "y": point.y, "count": count }), call).map(drop)
     }
 
     fn long_press(&mut self, params: &LongPressParams, call: &Call) -> Outcome<()> {
@@ -910,28 +2466,38 @@ impl MobileSession for Session {
     }
 
     fn swipe(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
-        self.stroke(params.from, params.to, 0, params.duration_ms, call)
+        let outcome = self.stroke(params.from, params.to, 0, params.duration_ms, call);
+        self.coasts_until = Some(Instant::now() + COASTS);
+        outcome
     }
 
     fn drag(&mut self, params: &DragParams, call: &Call) -> Outcome<()> {
         let from = self.aim(params.from, params.target.as_ref(), call)?;
-        self.stroke(from, params.to, params.hold_ms, params.duration_ms, call)
+        let outcome = self.stroke(from, params.to, params.hold_ms, params.duration_ms, call);
+        self.coasts_until = Some(Instant::now() + COASTS);
+        outcome
     }
 
     fn fill(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
-        let point = self.aim(params.point, params.target.as_ref(), call)?;
+        let (point, moves) = match &params.target {
+            Some(target) => self.placed(target, 1, call).map(|(point, _, moves)| (point, moves))?,
+            None => (params.point, false),
+        };
+        let only = match (params.sensitive, moves) {
+            (true, _) => Some("a secret goes to no other field"),
+            (false, true) => Some("the element never stops, so the field that took the tap may not be it"),
+            (false, false) => None,
+        };
+        // What the element was found on is older than the questions about what lies over it, and the focus may have moved
+        // since. By that screen a fill would type with no tap, or take a field that got the focus on its own for one that the
+        // tap gave it to.
         let screen = self.look(call)?;
         if !is_meant(&screen, point, params) {
             let why = format!("{}: another element took the place of the field, or it no longer hides its text", call.label());
             return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, why).with_hint("wait until the form is ready before the fill"));
         }
-        if field_at(&screen, point).is_some_and(|at| screen.nodes[at].focused) {
-            self.replace_text(&screen, point, params, call)?;
-        } else {
-            let screen = self.focus(&screen, point, params.sensitive, call)?;
-            after_input(self.replace_text(&screen, point, params, call))?;
-        }
-        Ok(())
+        self.typing = Typing::default();
+        self.fill_field(screen, point, only, params, call)
     }
 
     fn type_text(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {
@@ -939,61 +2505,43 @@ impl MobileSession for Session {
             return Ok(());
         }
         self.need_focus(call)?;
-        self.enter_text(&params.text, 0, params.sensitive, params.key_delay_ms, None, call)
+        let TypeParams { text, sensitive, key_delay_ms } = params;
+        self.typing = Typing::default();
+        let screen = self.choose(text, *sensitive, *key_delay_ms, call)?;
+        // A secret is for the field that has the focus as its first key goes out.
+        let holds = |at: &usize| *sensitive && tree::takes_text(&screen.nodes[*at].role);
+        let field = in_focus(&screen).filter(holds).map(|at| Filled::of(&screen, screen.nodes[at].rect.center()));
+        let is_code = !sensitive && (2..=CODE_LENGTH).contains(&text.len()) && text.chars().all(|char| char.is_ascii_alphanumeric());
+        let typed = if is_code { self.enter_code(text, *key_delay_ms, call)? } else { 0 };
+        after(typed > 0, self.enter_text(&text[typed..], 0, *sensitive, *key_delay_ms, field.as_ref(), call))
     }
 
     fn press_key(&mut self, params: &PressKeyParams, call: &Call) -> Outcome<()> {
-        if matches!(params.key, Key::Enter | Key::Backspace) {
-            self.need_focus(call)?;
-        }
-        self.act(json!({ "op": "press_key", "key": params.key }), call).map(drop)
+        let key = match params.key {
+            Key::Enter => "\n",
+            Key::Backspace => "\u{8}",
+            _ => return self.act(json!({ "op": "press_key", "key": params.key }), call).map(drop),
+        };
+        self.need_focus(call)?;
+        self.chosen = None;
+        self.send_keys(key, TYPING_RATE, false, None, Progress::default(), call).map(drop)
     }
 
     fn dismiss_keyboard(&mut self, call: &Call) -> Outcome<()> {
-        let screen = self.look(call)?;
-        let KeyboardInfo::Visible { frame } = screen.keyboard else { return Ok(()) };
-        let gone = |screen: &RawSnapshot| (!matches!(screen.keyboard, KeyboardInfo::Visible { .. })).then_some(());
-        let mut sent = false;
-        // In a web page the first press can go to a keyboard that already counts as hidden.
-        for _ in 0..2 {
-            match after(sent, self.act(json!({ "op": "toggle_keyboard" }), call)) {
-                Ok(_) if after_input(self.watch(CHANGE, call, gone))?.is_some() => return Ok(()),
-                Ok(_) => sent = true,
-                Err(failure) if failure.code == DriverErrorCode::UnsupportedCapability => break,
-                Err(failure) => return Err(failure),
-            }
-        }
-        let closes = |node: &&RawNode| {
-            let label = node.label.as_deref().unwrap_or_default().to_lowercase();
-            let hides = matches!(label.as_str(), "hide keyboard" | "dismiss keyboard");
-            // The return key can say "done" too, and submits a form.
-            let done = label == "done" && node.role == "Button" && !node.on_keyboard && (node.rect.y + node.rect.height - frame.y).abs() < 60.0;
-            node.enabled && !node.rect.is_empty() && (hides || done)
-        };
-        if let Some(button) = screen.nodes.iter().find(closes) {
-            after(sent, self.touch(button.rect.center(), call))?;
-            sent = true;
-            if after_input(self.watch(CHANGE, call, gone))?.is_some() {
-                return Ok(());
-            }
-        }
-        if let Some(from) = drag_start(&screen, frame) {
-            let to = Point { x: from.x, y: screen.viewport.height - 8.0 };
-            after(sent, self.stroke(from, to, 0, 300, call))?;
-            sent = true;
-            if after_input(self.watch(CHANGE, call, gone))?.is_some() {
-                return Ok(());
-            }
-        }
-        let failure = DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: this screen has no way to hide the keyboard", call.label()));
-        after(sent, Err(failure.with_hint("press Enter, or tap an empty part of the screen")))
+        self.put_keyboard_away(call)?;
+        self.settled = self.acted;
+        Ok(())
     }
 
-    /// Presses the navigation bar's back button, or swipes from the left edge where there is none.
+    /// Presses the navigation bar's back button, or swipes from the left edge where there is none. A screen inside another
+    /// has a bar of its own, and the last one is of the screen in front.
     fn back(&mut self, call: &Call) -> Outcome<()> {
+        // UIKit drops a tap on the button, and a swipe from the edge, while an alert that was just answered still leaves or a
+        // screen still comes in. Accessibility lists the button all the while as if it took one.
+        self.come_in(call)?;
         let screen = self.look(call)?;
         let nodes = &screen.nodes;
-        let named = nodes.iter().find(|node| node.identifier.as_deref() == Some("BackButton") && node.hittable);
+        let named = nodes.iter().rfind(|node| node.identifier.as_deref() == Some("BackButton") && node.hittable);
         let leading = || {
             let bar = nodes.iter().rposition(|node| node.role == "NavigationBar" && !node.rect.is_empty())?;
             nodes[bar..subtree_ends(nodes)[bar]]
@@ -1024,56 +2572,126 @@ impl MobileSession for Session {
     }
 
     fn alert(&mut self, action: AlertAction, call: &Call) -> Outcome<()> {
-        let up = |screen: &RawSnapshot| tree::alert(&screen.nodes).map(|at| (at, screen.clone()));
+        let up = |screen: &RawSnapshot| tree::question(&screen.nodes).map(|at| (at, screen.clone()));
         let Some((at, screen)) = self.watch(ALERT, call, up)? else {
             return Err(DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: no alert is on the screen", call.label())).retryable());
         };
         let alert = &screen.nodes[at..subtree_ends(&screen.nodes)[at]];
         let buttons: Vec<&RawNode> = alert.iter().filter(|node| node.role == "Button" && node.enabled && !node.rect.is_empty()).collect();
         let labels: Vec<&str> = buttons.iter().map(|button| button.label.as_deref().unwrap_or_default()).collect();
-        let Some(chosen) = answer(&labels, action) else {
-            return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the alert has no button", call.label())));
-        };
-        let target = NodeTarget {
-            role: buttons[chosen].role.clone(),
-            identifier: buttons[chosen].identifier.clone(),
-            label: buttons[chosen].label.clone(),
-            rect: buttons[chosen].rect,
-            parent: None,
-            secure: false,
-            bundle_id: None,
-            content: None,
-        };
         let shown = alert_text(&screen);
-        // An alert grows as it appears, and a tap on its first frame misses the button.
-        let point = self.place(&target, call)?;
+        // Each button of a sheet is one of its actions unless it cancels it, so neither a name that refuses nor a place among
+        // them is what dismisses one. A tap beside it does, where there is room for one.
+        let sheet = action == AlertAction::Dismiss && (screen.nodes[at].role == "Sheet" || tree::beside_popover(&screen.nodes, at).is_some());
+        let named = if sheet { cancel_button(&labels) } else { alert_button(&labels, action) };
+        let (placed, tap) = if sheet && named.is_none() {
+            self.come_in(call)?;
+            (None, "a tap beside it".to_owned())
+        } else {
+            // The label decides, since iOS puts the button that agrees on either side. In a language that is not known here,
+            // the place of the button does.
+            let frames: Vec<Rect> = buttons.iter().map(|button| button.rect).collect();
+            let Some(chosen) = named.or_else(|| alert_button_by_place(&frames, action)) else {
+                return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the alert has no button", call.label())));
+            };
+            let target = NodeTarget::of(buttons[chosen]);
+            // An alert grows as it appears, and a tap on its first frame misses the button.
+            (Some(self.place(&target, call)?), format!("a tap on \"{}\"", labels[chosen]))
+        };
         // Another alert may offer the same button for something else.
-        if alert_text(&self.look(call)?) != shown {
-            let label = target.label.unwrap_or_default();
-            let why = format!("{}: the alert went away before \"{label}\" was tapped", call.label());
+        let now = self.look(call)?;
+        if alert_text(&now) != shown {
+            let why = format!("{}: the alert went away before {tap}", call.label());
             return Err(DriverFailure::new(DriverErrorCode::ElementNotFound, why).retryable());
         }
+        // A sheet grows as it appears too, so what is beside it is looked for where it is now.
+        let beside = || tree::question(&now.nodes).and_then(|at| tree::beside_popover(&now.nodes, at));
+        let Some(point) = placed.or_else(beside) else {
+            let why = format!("{}: {NO_WAY_OUT}", call.label());
+            return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, why).with_hint(NO_WAY_OUT_HINT));
+        };
         // iOS drops a touch on a system alert that has just come up, so one that stayed as it was is tapped once more.
         for again in [false, true] {
             after(again, self.touch(point, call))?;
             let gone = |screen: &RawSnapshot| (alert_text(screen) != shown).then_some(());
             if after_input(self.watch(CHANGE, call, gone))?.is_some() {
-                return Ok(());
+                let over_app = screen.nodes[at].bundle_id.as_deref() == Some(SPRINGBOARD) && screen.app_bundle_id == self.app;
+                return if over_app { after_input(self.take_front_again(call)) } else { Ok(()) };
             }
         }
-        let label = target.label.unwrap_or_default();
-        Err(DriverFailure::engine(format!("{}: the alert stayed after a tap on \"{label}\"", call.label())).delivered())
+        Err(DriverFailure::engine(format!("{}: the alert stayed after {tap}", call.label())).delivered())
     }
 
     fn is_locked(&mut self, call: &Call) -> Outcome<bool> {
         self.host.is_locked(call)
     }
 
-    fn set_permission(&mut self, _params: &PermissionParams, call: &Call) -> Outcome<()> {
-        Err(unsupported(call, "an iPhone's permissions change only in Settings, or by answering the prompt"))
+    /// XCTest can only make iOS forget what was answered, so that the app asks again.
+    fn set_permission(&mut self, params: &PermissionParams, call: &Call) -> Outcome<()> {
+        const ANSWER: &str = "let the app ask, and answer its prompt with context.alert('accept') or context.alert('dismiss')";
+        let PermissionParams { bundle_id, permission, state } = params;
+        if bundle_id.trim().is_empty() {
+            return Err(DriverFailure::invalid_argument(format!("{}: bundleId is empty", call.label())));
+        }
+        if *state != PermissionState::Reset {
+            return Err(unsupported(call, "a permission can only be reset on a physical iPhone or iPad, not granted or denied").with_hint(ANSWER));
+        }
+        let wanted = match permission {
+            Permission::All => &RESETTABLE[..],
+            one if RESETTABLE.contains(one) => std::slice::from_ref(one),
+            other => {
+                let why = format!("XCTest cannot reset the {} permission on a physical iPhone or iPad", json!(other).as_str().unwrap_or_default());
+                return Err(unsupported(call, &why).with_hint("reinstall the app, which resets it, or change it in Settings"));
+            }
+        };
+        for (count, one) in wanted.iter().enumerate() {
+            let ends = if count + 1 == wanted.len() { PERMISSION_END } else { Duration::ZERO };
+            let reset = self.act(json!({ "op": "reset_permission", "app": bundle_id, "permission": one, "endsMs": ends.as_millis() as u64 }), call);
+            after(count > 0, reset).map_err(|failure| match failure.code {
+                // The app and the permission are known to be valid here, so it is the operation that the runner does not know.
+                DriverErrorCode::InvalidArgument => DriverFailure { code: DriverErrorCode::UnsupportedCapability, ..failure }
+                    .with_hint("the XCTest runner on the device is an older one; end it, and open the session again"),
+                _ => failure,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn shake(&mut self, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "XCTest cannot shake a physical iPhone or iPad").with_hint(ON_SIMULATOR))
+    }
+
+    fn lock(&mut self, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "XCTest cannot press the lock button of a physical iPhone or iPad").with_hint(ON_SIMULATOR))
+    }
+
+    fn unlock(&mut self, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "XCTest cannot unlock a physical iPhone or iPad").with_hint("unlock it by hand, and turn Auto-Lock off"))
+    }
+
+    fn set_locale(&mut self, _locale: Option<&str>, call: &Call) -> Outcome<LocaleChange> {
+        Err(unsupported(call, "the language and region of a physical iPhone or iPad change only in Settings")
+            .with_hint("start the app in another language with the launch arguments AppleLanguages and AppleLocale"))
+    }
+
+    fn set_wifi(&mut self, _enabled: bool, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "XCTest cannot switch the Wi-Fi of a physical iPhone or iPad"))
+    }
+
+    fn set_airplane_mode(&mut self, _enabled: bool, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "XCTest cannot switch the airplane mode of a physical iPhone or iPad"))
+    }
+
+    fn biometric(&mut self, _params: &BiometricParams, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "Face ID and Touch ID of a physical iPhone or iPad take only a real face or finger").with_hint(ON_SIMULATOR))
+    }
+
+    fn enroll_biometric(&mut self, _params: &EnrollBiometricParams, call: &Call) -> Outcome<()> {
+        Err(unsupported(call, "a face or finger is enrolled on a physical iPhone or iPad only in Settings").with_hint(ON_SIMULATOR))
     }
 
     fn set_location(&mut self, params: &LocationParams, call: &Call) -> Outcome<()> {
+        params.validate(call.label())?;
         self.act(json!({ "op": "set_location", "latitude": params.latitude, "longitude": params.longitude }), call).map(drop)
     }
 
@@ -1092,11 +2710,18 @@ impl MobileSession for Session {
             Orientation::LandscapeLeft => 3,
             Orientation::LandscapeRight => 4,
         };
-        self.act(json!({ "op": "set_orientation", "orientation": raw }), call).map(drop)
+        let turns = self.look(call)?.orientation != orientation;
+        self.act(json!({ "op": "set_orientation", "orientation": raw }), call)?;
+        if !turns {
+            return Ok(());
+        }
+        // XCTest can answer before iOS has begun to turn. An app that allows only some orientations stays as it is.
+        let turned = self.watch(TURNS, call, |screen| (screen.orientation == orientation).then_some(()));
+        if after_input(turned)?.is_some() { after_input(self.come_in(call)) } else { Ok(()) }
     }
 
     fn clear_keychain(&mut self, call: &Call) -> Outcome<()> {
-        Err(unsupported(call, "an iPhone's keychain cannot be cleared"))
+        Err(unsupported(call, "a physical iPhone or iPad gives no access to its keychain").with_hint(ON_SIMULATOR))
     }
 
     fn read_clipboard(&mut self, call: &Call) -> Outcome<String> {
@@ -1106,11 +2731,48 @@ impl MobileSession for Session {
     fn write_clipboard(&mut self, text: &str, call: &Call) -> Outcome<()> {
         self.act(json!({ "op": "clipboard_write", "text": text }), call).map(drop)
     }
+
+    /// The runner records, since nothing on the Mac sees a phone's screen: it encodes screenshots as it takes them.
+    fn start_video(&mut self, params: &VideoStartParams, call: &Call) -> Outcome<()> {
+        if self.video.is_some() {
+            return Err(DriverFailure::invalid_argument("a recording already runs").with_hint("stop it first"));
+        }
+        let path = video_file(&params.path)?;
+        let started = self.act(json!({ "op": "video_start", "showTouches": params.show_touches }), call);
+        // One that may run is stopped like one that does.
+        if started.as_ref().map_or_else(|failure| failure.delivered, |_| true) {
+            self.video = Some(Recording { path, runner: self.client.link().clone() });
+        }
+        started.map(drop)
+    }
+
+    fn stop_video(&mut self, call: &Call) -> Outcome<VideoStopResult> {
+        let path = self.video.as_ref().map(|video| video.path.clone()).ok_or_else(|| DriverFailure::invalid_argument("no recording runs"))?;
+        match self.fetch_video(&path, call) {
+            // Its file can take longer than the call, and then the next one asks for it again.
+            Err(failure) if matches!(failure.code, DriverErrorCode::Timeout | DriverErrorCode::Cancelled) => Err(failure),
+            fetched => {
+                self.discard_video(call);
+                fetched.map_err(DriverFailure::delivered)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_with_a_look_before_each_key_is_a_request_for_each_character() {
+        assert_eq!(key_requests("\u{ef}ab", true, true), ["\u{ef}", "a", "b"]);
+        assert_eq!(key_requests("\u{ef}ab", false, true), ["\u{ef}", "a", "b"]);
+        assert_eq!(key_requests("\u{8}\u{8}\u{8}ab", true, true), ["\u{8}", "\u{8}\u{8}", "a", "b"]);
+        assert_eq!(key_requests("\u{8}\u{8}ab", false, true), ["\u{8}\u{8}", "a", "b"]);
+        assert_eq!(key_requests("abc", true, false), ["a", "bc"]);
+        assert_eq!(key_requests("abc", false, false), ["abc"]);
+        assert_eq!(key_requests("", true, true), [""; 0]);
+    }
 
     #[test]
     fn long_text_is_split_after_a_space_and_loses_nothing() {
@@ -1119,18 +2781,6 @@ mod tests {
         let family = "ab \u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}";
         assert_eq!(split_text(family, 6), ["ab ", &family[3..]]);
         assert_eq!(split_text("", 5), [""; 0]);
-    }
-
-    #[test]
-    fn an_alert_is_answered_by_its_labels_and_then_by_its_layout() {
-        let both = |labels: &[&str]| (answer(labels, AlertAction::Accept), answer(labels, AlertAction::Dismiss));
-        // The one a simulator's driver presses as well.
-        assert_eq!(both(&["Allow Once", "Allow While Using App", "Don\u{2019}t Allow"]), (Some(1), Some(2)));
-        assert_eq!(both(&["OK"]), (Some(0), Some(0)));
-        // Labels in a language it does not know.
-        assert_eq!(both(&["Abbrechen", "Weiter"]), (Some(1), Some(0)));
-        assert_eq!(both(&["Eins", "Zwei", "Abbrechen"]), (Some(0), Some(2)));
-        assert_eq!(both(&[]), (None, None));
     }
 
     #[test]

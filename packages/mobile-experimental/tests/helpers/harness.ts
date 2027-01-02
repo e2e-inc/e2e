@@ -78,7 +78,10 @@ const live = new Set<{ dispose(options: { readonly signal: AbortSignal }): Promi
 export async function disposeHarnesses(): Promise<void> {
   const left = [...live];
   live.clear();
-  await Promise.all(left.map((resource) => resource.dispose({ signal: AbortSignal.timeout(5_000) }).catch(() => undefined)));
+  const signal = AbortSignal.timeout(5_000);
+  for (const resource of left.toReversed()) {
+    await resource.dispose({ signal }).catch(() => undefined);
+  }
 }
 
 afterEach(disposeHarnesses);

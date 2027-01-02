@@ -1175,12 +1175,12 @@ describe('CdpPage regressions on real Chromium', () => {
     try {
       await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<input id="name" style="margin: 3000px 0">'`);
       const name = await onlyNode(own, '#name');
-      const stableUnchanged = own.stableUnchanged.bind(own);
+      const probeStableUnchanged = own.probeStableUnchanged.bind(own);
       let answered: Promise<unknown> | undefined;
       let stalled: Promise<unknown> | undefined;
-      own.stableUnchanged = (...args) => {
+      own.probeStableUnchanged = (...args) => {
         stalled = own.evaluateMainWorld(own.mainFrame, 'const end = Date.now() + 2_000; while (Date.now() < end);').catch(() => undefined);
-        const answer = stableUnchanged(...args);
+        const answer = probeStableUnchanged(...args);
         answered = answer;
         return answer;
       };
@@ -1222,7 +1222,8 @@ describe('CdpPage regressions on real Chromium', () => {
   it('names what took a refused press when the timeout ends while the tap aims again', async () => {
     const own = await tab('/flees-pointer');
     const node = own.callNodeOp.bind(own);
-    const registryOp = own.callRegistryOp.bind(own);
+    const finishGuard = own.finishPressGuard.bind(own);
+    const probe = own.probeStableUnchanged.bind(own);
     let refused = false;
 
     onTestFinished(() => void vi.useRealTimers());
@@ -1235,11 +1236,16 @@ describe('CdpPage regressions on real Chromium', () => {
         if (opName === 'pressGuarded' && !(result as { readonly ok: boolean }).ok) refused = true;
         return result;
       }) as typeof own.callNodeOp;
-      own.callRegistryOp = ((frameId, registryId, opName, args, dispatch) => {
-        if (!refused || opName !== 'stableBox') return registryOp(frameId, registryId, opName, args, dispatch);
+      own.finishPressGuard = (async (frameId, guardId) => {
+        const result = await finishGuard(frameId, guardId);
+        if (!result.ok) refused = true;
+        return result;
+      }) as typeof own.finishPressGuard;
+      own.probeStableUnchanged = (...args) => {
+        if (!refused) return probe(...args);
         queueMicrotask(() => vi.advanceTimersByTime(9_800));
         return new Promise<never>(() => undefined);
-      }) as typeof own.callRegistryOp;
+      };
 
       await expect(performOnNode(own, registry, button!.ref, { kind: 'tap' }, call(10_000))).rejects.toMatchObject({
         code: 'NOT_ACTIONABLE',
@@ -1316,6 +1322,7 @@ describe('CdpPage regressions on real Chromium', () => {
     const own = await tab('/uncovers-frame');
     const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
     const prepare = own.guardPressable.bind(own);
+    const probe = own.probeStableUnchanged.bind(own);
     let release = (): void => undefined;
     const held = new Promise<void>((resolve) => { release = resolve; });
     try {
@@ -1323,10 +1330,18 @@ describe('CdpPage regressions on real Chromium', () => {
 
       own.session.send = ((method: string, params?: unknown) => (method.startsWith('Input.') ? held.then(() => send(method, params)) : send(method, params))) as typeof own.session.send;
       let other = sent === 'before' ? own.mouse.click(500, 500) : undefined;
-      own.guardPressable = async (...args) => {
-        const result = await prepare(...args);
+      const fireOther = async (): Promise<void> => {
         release();
         await (other ??= own.mouse.click(500, 500));
+      };
+      own.guardPressable = async (...args) => {
+        const result = await prepare(...args);
+        await fireOther();
+        return result;
+      };
+      own.probeStableUnchanged = async (...args) => {
+        const result = await probe(...args);
+        if (result.kind === 'probed' && result.probe.guardId !== undefined) await fireOther();
         return result;
       };
 
@@ -1552,16 +1567,16 @@ describe('CdpPage regressions on real Chromium', () => {
     try {
       await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '${markup}'`);
       const label = (await onlyNode(own, 'label')).ref;
-      const registryOp = own.callRegistryOp.bind(own);
+      const probe = own.probeStableUnchanged.bind(own);
       let checked: (state: unknown) => void = () => undefined;
       const firstCheck = new Promise<unknown>((resolve) => {
         checked = resolve;
       });
-      own.callRegistryOp = (async (frameId, registryId, opName, args, dispatch) => {
-        const result = await registryOp(frameId, registryId, opName, args, dispatch);
-        if (opName === 'probeActionable') checked(result);
+      own.probeStableUnchanged = async (...args) => {
+        const result = await probe(...args);
+        if (result.kind === 'probed') checked(result.probe);
         return result;
-      }) as typeof own.callRegistryOp;
+      };
       const tapped = performOnNode(own, registry, label, { kind: 'tap' }, call());
       expect(await firstCheck).toMatchObject({ ok: false, reason: 'it is disabled' });
       await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#alerts').disabled = false`);
@@ -2333,6 +2348,22 @@ describe('CdpPage regressions on real Chromium', () => {
       })()`);
       await acted;
       expect(await own.evaluateMainWorld(own.mainFrame, read)).toBe(result);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it.each([
+    { rejected: 'a fill on a select', markup: '<select><option>Inline</option></select>', selector: 'select', later: '', action: { kind: 'fill', value: 'Inline', sensitive: false }, code: 'NOT_ACTIONABLE' },
+    { rejected: 'a press through a locator that now matches two inputs', markup: '<input>', selector: 'input', later: '<input>', action: { kind: 'press', key: 'Enter' }, code: 'NODE_STALE' },
+  ] as const)('rejects $rejected without giving the page user activation', async ({ markup, selector, later, action, code }) => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '${markup}'`);
+      const [node] = await nodesOn(own, selectorNode(selector));
+      await own.evaluateMainWorld(own.mainFrame, `document.body.insertAdjacentHTML('beforeend', '${later}')`);
+      await expect(performOnNode(own, registry, node!.ref, action, call())).rejects.toMatchObject({ code });
+      expect(await own.evaluateMainWorld(own.mainFrame, 'navigator.userActivation.hasBeenActive')).toBe(false);
     } finally {
       await own.close();
     }
@@ -4839,6 +4870,138 @@ describe('CdpPage regressions on real Chromium', () => {
       expect(await framesFor('#glow-btn')).toBe(1);
       expect(await framesFor('#geo-btn')).toBe(2);
     } finally {
+      await own.close();
+    }
+  });
+
+  it('releases the press guard of a probe when a tap aborts so a later tap on another button lands', async () => {
+    const own = await tab('/plain');
+    const probe = own.probeStableUnchanged.bind(own);
+    const finishGuard = own.finishPressGuard.bind(own);
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML = '<button id="a">A</button><button id="b" onclick="globalThis.bTaps += 1">B</button>'; globalThis.bTaps = 0;`,
+      );
+      const [buttonA] = await nodesOn(own, role('button', 'A'));
+      const [buttonB] = await nodesOn(own, role('button', 'B'));
+      const abort = new AbortController();
+      let cleaned!: () => void;
+      const guardCleaned = new Promise<void>((resolve) => { cleaned = resolve; });
+      own.finishPressGuard = (async (frameId, guardId) => {
+        try {
+          return await finishGuard(frameId, guardId);
+        } finally {
+          cleaned();
+        }
+      }) as typeof own.finishPressGuard;
+      own.probeStableUnchanged = async (...args) => {
+        const result = await probe(...args);
+        if (result.kind === 'probed' && result.probe.guardId !== undefined) abort.abort();
+        return result;
+      };
+
+      await expect(performOnNode(own, registry, buttonA!.ref, { kind: 'tap' }, { ...call(5_000), signal: abort.signal })).rejects.toThrow();
+      await guardCleaned;
+      own.probeStableUnchanged = probe;
+      own.finishPressGuard = finishGuard;
+
+      await performOnNode(own, registry, buttonB!.ref, { kind: 'tap' }, call(5_000));
+      expect(await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.bTaps')).toBe(1);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('keeps guarding a tap when the guard of an earlier aborted tap on the same button is released late', async () => {
+    const own = await tab('/plain');
+    const probe = own.probeStableUnchanged.bind(own);
+    const finishGuard = own.finishPressGuard.bind(own);
+    const prepare = own.guardPressable.bind(own);
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML = '<style>button { position: absolute; left: 0; top: 0; width: 200px; height: 60px }</style><button onclick="globalThis.deletes += 1">Delete</button><button id="save" onclick="globalThis.saves += 1">Save</button>'; globalThis.deletes = 0; globalThis.saves = 0;`,
+      );
+      const [save] = await nodesOn(own, role('button', 'Save'));
+      const abort = new AbortController();
+      const late = new Promise<number>((resolve) => {
+        own.finishPressGuard = (async (_frameId, guardId) => {
+          resolve(guardId);
+          return { ok: true, blocked: 0 };
+        }) as typeof own.finishPressGuard;
+      });
+      own.probeStableUnchanged = async (...args) => {
+        const result = await probe(...args);
+        if (result.kind === 'probed' && result.probe.guardId !== undefined) abort.abort();
+        return result;
+      };
+      await expect(performOnNode(own, registry, save!.ref, { kind: 'tap' }, { ...call(5_000), signal: abort.signal })).rejects.toThrow();
+      const lateGuard = await late;
+      own.probeStableUnchanged = probe;
+      own.finishPressGuard = finishGuard;
+
+      let moved = false;
+      own.guardPressable = async (...args) => {
+        const result = await prepare(...args);
+        if (!moved) {
+          moved = true;
+          await finishGuard(own.mainFrame, lateGuard);
+          await own.evaluateMainWorld(own.mainFrame, `document.getElementById('save').style.left = '300px'`);
+        }
+        return result;
+      };
+      await performOnNode(own, registry, save!.ref, { kind: 'tap', modifiers: ['Shift'] }, call(10_000));
+      expect(moved).toBe(true);
+      expect(await own.evaluateMainWorld(own.mainFrame, '[globalThis.saves, globalThis.deletes]')).toEqual([1, 0]);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('does not retry a fill when navigation loses the reply after the input event', async () => {
+    const own = await tab('/plain');
+    const invoke = own.callRegistryOp.bind(own);
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<input type="date" role="textbox" oninput="window.saved = this.value">';`);
+      const [field] = await nodesOn(own, role('textbox'));
+      own.callRegistryOp = (async (...args) => {
+        const result = await invoke(...args);
+        if (args[2] === 'commitSetValue') throw new Error('Execution context was destroyed');
+        return result;
+      }) as typeof own.callRegistryOp;
+      await expect(performOnNode(own, registry, field!.ref, { kind: 'fill', value: '2026-01-02', sensitive: false }, call())).rejects.toMatchObject({
+        code: 'ACTION_MAY_HAVE_COMMITTED',
+        retryable: false,
+      });
+      expect(await own.evaluateMainWorld(own.mainFrame, 'window.saved')).toBe('2026-01-02');
+    } finally {
+      own.callRegistryOp = invoke;
+      await own.close();
+    }
+  });
+
+  it('fails a main-frame fill as NODE_STALE when the document navigates away as the input takes focus', async () => {
+    const own = await tab('/plain');
+    const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
+    let navigated = false;
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<input aria-label="Name">';`);
+      const [field] = await nodesOn(own, role('textbox', 'Name'));
+      own.session.send = (async (method: string, params?: { readonly userGesture?: boolean; readonly arguments?: readonly { readonly value?: unknown }[] }) => {
+        if (!navigated && method === 'Runtime.callFunctionOn' && params?.userGesture === true && params.arguments?.[1]?.value === 'fillValue') {
+          navigated = true;
+          await own.navigate(new URL('/plain?next=1', own.url()).href, { timeoutMs: 5_000 });
+        }
+        return send(method, params);
+      }) as typeof own.session.send;
+      await expect(performOnNode(own, registry, field!.ref, { kind: 'fill', value: 'hello', sensitive: false }, call(5_000))).rejects.toMatchObject({
+        code: 'NODE_STALE',
+        retryable: true,
+      });
+      expect(navigated).toBe(true);
+    } finally {
+      own.session.send = send as typeof own.session.send;
       await own.close();
     }
   });

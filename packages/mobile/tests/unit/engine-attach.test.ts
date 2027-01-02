@@ -843,6 +843,6 @@ describe('held-device errors', () => {
   it('point at attaching when a worker without provision finds no free device', async () => {
     const h = harness();
     h.fake.respond('devices.list', () => [held('mine')]);
-    await expect(h.start({ resource: null })).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining(ATTACH) });
+    await expect(h.start({ resource: null })).rejects.toMatchObject({ code: 'DEVICE_BUSY', message: expect.stringContaining(ATTACH) });
   });
 });

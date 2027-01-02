@@ -44,13 +44,12 @@ export interface LedgerContext {
 }
 
 export function serializeLedger(steps: readonly PriorStep[], maxBytes: number): LedgerContext {
-  const encoder = new TextEncoder();
   const lines: string[] = [];
   let bytes = 0;
   let index = steps.length - 1;
   for (; index >= 0; index -= 1) {
     const line = formatEntry(steps[index]!, index + 1);
-    const size = encoder.encode(`${line}\n`).byteLength;
+    const size = Buffer.byteLength(line) + 1;
     if (bytes + size > maxBytes) break;
     bytes += size;
     lines.push(line);
@@ -59,7 +58,7 @@ export function serializeLedger(steps: readonly PriorStep[], maxBytes: number): 
   const dropped = index + 1;
   if (dropped > 0) lines.unshift(`[${dropped} earlier step(s) omitted]`);
   const text = lines.join('\n');
-  return { text, bytes: encoder.encode(text).byteLength };
+  return { text, bytes: Buffer.byteLength(text) };
 }
 
 function formatEntry(step: PriorStep, position: number): string {

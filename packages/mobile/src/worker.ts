@@ -115,7 +115,7 @@ async function startUnprepared(runtime: MobileRuntime, settings: WorkerSettings,
   if (primary === undefined) {
     const attach = runtime.pool.drivesLocalDevices ? '; to drive a device a session you opened holds, run inside it with `AGENT_DEVICE_SESSION=<name>`' : '';
     throw new EngineError(
-      'ENGINE_FAILURE',
+      runtime.pool.drivesLocalDevices ? 'DEVICE_BUSY' : 'ENGINE_FAILURE',
       `no free ${runtime.options.platform} device for this worker: every device the target may drive is held by another session, or a device provider leases only when the run prepares the target${attach}`,
       { retryable: false },
     );

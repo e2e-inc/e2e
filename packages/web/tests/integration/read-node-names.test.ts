@@ -327,6 +327,7 @@ describe('names from content and precedence', () => {
       <label for="destination" aria-labelledby="delivery">Delivery method</label><input id="destination" data-testid="label-referenced">
       <fieldset data-testid="legend-labelled"><legend aria-label="Account recovery">Backup settings</legend></fieldset>
       <label for="email" title="Email"></label><input id="email" data-testid="label-titled">
+      <label for="field" role="textbox">Shown<span hidden>Hidden</span></label><input id="field" data-testid="field">
       <fieldset id="address"><legend>Home address</legend><label>Street <input value="12 Ocean Dr"></label></fieldset>
       <button aria-labelledby="edit-label address" data-testid="fieldset-referenced"><span id="edit-label">Edit</span></button>
       <fieldset id="billing"><legend hidden>Billing address</legend><label>Street <input value="1 Bay Rd"></label></fieldset>
@@ -350,6 +351,7 @@ describe('names from content and precedence', () => {
     expect(await locatedTestIds('textbox', 'Recovery code delivery')).toEqual(['label-referenced']);
     expect(await locatedTestIds('group', 'Account recovery')).toEqual(['legend-labelled']);
     expect(await locatedTestIds('textbox', 'Email')).toEqual(['label-titled']);
+    expect(await locatedTestIds('textbox', 'Shown')).toContain('field');
     expect(await locatedTestIds('button', 'Edit Home address')).toEqual(['fieldset-referenced']);
     expect(await locatedTestIds('button', 'Billing address')).toEqual(['hidden-legend-referenced']);
     expect(await locatedTestIds('button', 'Contact Details')).toEqual(['labelled-fieldset-referenced']);

@@ -1000,6 +1000,9 @@ await expect(loadOrder(7)).resolves.not.toHaveProperty('error');
   promise se resolveu, e chama uma função, como no Jest. Qualquer outro valor conta
   como nada lançado.
 - `resolves.toMatchSchema(schema)` resolve para a saída do schema.
+- Com `resolves`, um passo que rejeita com um erro guardado para o próximo
+  passo, como um diálogo não tratado, falha com esse erro. Com `rejects`, o
+  matcher verifica esse erro como qualquer outra rejeição.
 - Um valor que não é uma promise nem um thenable é `INVALID_ARGUMENT`.
 - Uma chamada que o corpo do teste não aguarda faz o teste falhar com
   `STEP_NOT_AWAITED` quando o corpo retorna antes de a promise se resolver ou
@@ -1232,6 +1235,9 @@ Todos os matchers de valor estão disponíveis e retornam uma promise.
   `read` chame `test.skip()` ou `test.fixme()`; um `read` que trava é cortado
   no prazo. Qualquer uma dessas duas chamadas encerra o polling e marca o
   teste como pulado.
+- Um passo em `read` que falha com um erro guardado para o próximo passo, como um
+  diálogo não tratado ou um handler de `onDialog` que falha, encerra o polling
+  com esse erro, assim como o erro faz o teste falhar fora de um polling.
 - `toMatchSchema` resolve para a saída do schema na leitura que passou.
 - Quando a tentativa é cancelada, o loop é encerrado com `CANCELLED`. No
   prazo da tentativa, o teste falha com `TEST_TIMEOUT`.
@@ -1309,6 +1315,9 @@ Cada rodada chama o bloco e o aguarda.
   dessas duas chamadas encerra as novas tentativas e marca o teste como
   pulado. Se a rodada falha, o bloco é chamado de novo depois da próxima
   pausa.
+- Um passo no bloco que falha com um erro guardado para o próximo passo, como um
+  diálogo não tratado, encerra as novas tentativas com esse erro, mesmo com
+  `.not`.
 - `.not.toPass()` passa na primeira rodada que falha. Ele falha no prazo
   quando todas as rodadas passaram.
 - `expect.soft(fn).toPass()` guarda um tempo limite esgotado como falha

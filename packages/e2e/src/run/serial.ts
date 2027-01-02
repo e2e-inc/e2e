@@ -400,7 +400,7 @@ async function runSerialAttempt(
     record.artifacts.push(...memberAttempt.artifacts);
     if (memberAttempt.environment !== undefined) record.environment = memberAttempt.environment;
     if (isFailedStatus(memberAttempt.status)) skipRemaining = predecessorFailed(member);
-    const teardownFailure = await host.realms.leaveFinished(realm, members.slice(memberIndex + 1));
+    const teardownFailure = await host.realms.leaveFinished(realm, members, memberIndex + 1);
     if (teardownFailure !== undefined) {
       hookFailure = teardownFailure;
       skipRemaining ??= { cause: 'hook-failed', reason: teardownFailure.message };

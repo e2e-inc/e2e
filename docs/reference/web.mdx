@@ -340,7 +340,8 @@ What survives:
 - Operations already dispatched are never retried.
 - Recovery clears old node references. Observation-derived `tapAt` and
   `doubleTapAt` calls, observation-root swipes, and focused engine keyboard input need a fresh
-  engine observation before they resume.
+  engine observation before they resume. A locator that focuses its field, as
+  `pressSequentially()` does, also lets keyboard input resume.
 - `screen.mouse` and `screen.keyboard` stay available without an agent
   observation. Read current geometry and focus with `screen.evaluate`
   before acting.
@@ -506,10 +507,16 @@ web({ touchscreen: true }); // default: false
 - Touch actions on an element, including `tap()`, `doubleTap()`, `longPress()`,
   `check()`, `uncheck()`, `dragTo()`, and `swipe()`, wait for the element and
   any containing frame to stop moving on screen, and fail if another element
-  covers the target or its frame. `tap({ position })` still waits for its
-  element to appear and scrolls it into view, but `tap({ position })`,
-  `screen.tapAt()`, and `screen.doubleTapAt()` don't wait for movement to stop
-  or check for covering elements.
+  covers the target or its frame. `tap({ position })` and `click({ position })`
+  also scroll the element into view and skip enabled and covering checks,
+  without tapping through a hidden element or hidden frame. A touch
+  `tap({ position })` waits for the element and every containing frame to stop
+  moving, and refuses rotated or mirrored frames. `click({ position })` and
+  `tap({ position })` without a touchscreen wait only for the element to stop
+  moving inside its own frame, then follow the frame's current position like a
+  plain `click()`. `screen.tapAt()` and
+  `screen.doubleTapAt()` don't wait for movement to stop or check for covering
+  elements.
 - Touch taps and `click({ position })` both wait for a navigation they start.
 - For a touch `swipe()` or `screen.swipe({ direction })`, each drag covers at
   most `0.65` of the element (or of the scroll container under the screen's
@@ -543,7 +550,11 @@ reports, for an app that switches into a test mode on a marker in the agent
 string. A phone agent string does not make the page a mobile
 device: where the page has client hints (a secure context),
 `navigator.userAgentData.mobile` stays `false` and `Sec-CH-UA-Mobile` stays
-`?0`, as on Playwright without `isMobile`.
+`?0`, as on Playwright without `isMobile`. On a Chromium that e2e does not
+launch ([`connect`](#connect) or a [provider](#hosted-browsers)), or with a
+`userAgent` that has a non-ASCII character, shared and service workers
+report the browser's own `navigator.userAgent`; their requests still send
+`userAgent`.
 
 ```ts
 web({ userAgent: 'Mozilla/5.0 e2e' }); // default: the browser's own
@@ -721,14 +732,13 @@ const conditions = screen.locator(
 - `locator` stops at a closed shadow root, which `screen` queries reach into.
   See [Shadow DOM](#shadow-dom).
 
-An unnarrowed locator read that collects more than 50,000
-candidate elements (or an unfiltered scoped `:scope`/relative-XPath read on a
-document with more than 50,000 elements) fails without retrying as
-`ENGINE_FAILURE` instead of returning partial matches. Main-frame
-selector chains narrowed with `.first()`, `.last()`, `.nth()`, or
-`.filter({ hasText / hasNotText })` narrow in-page before the limit applies,
-also when the selector runs `within` a `locator()` of selectors only. On
-large pages, narrow other queries to at most 50,000 candidate elements.
+A locator that collects more than 50,000 candidates fails with
+`ENGINE_FAILURE` without retrying or returning partial matches. For main-frame
+selector chains, e2e applies `within` scopes made entirely of selectors
+and any trailing `.first()`, `.last()`, `.nth()`, or
+`.filter({ hasText / hasNotText })` before counting candidates.
+With other scopes, a `:scope` or relative XPath query can count the whole
+document toward the limit.
 
 Pass `within` to run the selector inside another locator, as Playwright's
 `within.locator(selector)` does:
@@ -1222,6 +1232,9 @@ unless the configured headers set one. Its `body()` is decoded, while
 - A route answers requests made after it is registered, also on an open
   page. Register it before the page opens to answer a request the page
   makes as it loads.
+- On Chromium, a shared worker that started before the first route, with no
+  [`headers`](#headers) or `basicAuth` configured, keeps sending its
+  requests to the network. `waitForRequest` and `trackRequests` still see them.
 - A route survives `app.close()`, `app.open({ restart: true })`,
   `context.storage.clear()`, and session restore.
 - Routes run newest first.
@@ -1346,8 +1359,8 @@ await context.unrouteAll();
 #### `waitForResponse`
 
 Waits for a response in any tab of the browser matching a [`route`](#route)
-pattern or a predicate. It hears page requests only, not a service worker's
-own fetches.
+pattern or a predicate. It hears page, frame, and worker requests, not a
+service worker's own fetches.
 
 ```ts
 const [created] = await Promise.all([
@@ -1424,8 +1437,8 @@ Upgrade `@e2e-dev/web` with `e2e`. Older engines may omit `ok` and `statusText`.
 
 Waits for a request from any tab of the browser matching a [`route`](#route)
 pattern or a predicate. It resolves when the page sends the request, before
-any response arrives. It hears page requests only, not a service worker's own
-fetches.
+any response arrives. It hears page, frame, and worker requests, not a service
+worker's own fetches.
 
 ```ts
 const [order] = await Promise.all([
@@ -1596,7 +1609,7 @@ await context.setCookies([{ url: 'http://localhost:3000', name: 'tz', value: 'UT
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | Not an array, a cookie the `Cookie` type does not allow (a wrong field type, neither or both of `url` and `domain`/`path`, a `domain` that is not a bare host, an `expires` that is not in seconds, an unknown key), or `sameSite: 'None'` without an effective `secure: true` (explicit `secure: true`, or an `https:` `url` with `secure` omitted). Nothing is set. |
+| `INVALID_ARGUMENT` | Not an array, a cookie the `Cookie` type does not allow (a wrong field type, neither or both of `url` and `domain`/`path`, a `domain` that is not a bare host, an `expires` that is not in seconds, an unknown key), a cookie the browser refuses, such as a `value` with a `;` or a `path` that does not start with `/`, or `sameSite: 'None'` without an effective `secure: true` (explicit `secure: true`, or an `https:` `url` with `secure` omitted). Nothing is set. |
 | `POLICY_DENIED` | An unparseable target or a forbidden scheme. Nothing is set. |
 
 ```ts
