@@ -53,6 +53,12 @@ your app, and prints what it wrote:
 Found Next.js: the web target starts npm run dev on http://localhost:3000, and npm run start in CI after npm run build
 ```
 
+If `dev` runs `next dev --experimental-https`, start the dev server yourself
+and set `APP_URL` to its `https://` URL. A `server()` service waits over HTTP.
+CI still builds and serves the production app when the project has a `build`
+script and `start` serves the same fixed port as `dev`. Otherwise, start the
+app yourself in CI too and set `APP_URL` there.
+
 ## Start the app from the config
 
 A [`server()`](/reference/config#server) service starts your app and waits until
@@ -85,7 +91,7 @@ export default {
   `reuseExisting`).
 - **Port matching:** Both `dev` and `start` need to listen on the service's
   `port` (3000 by default). If your `package.json` has no `start` script
-  or uses different ports, `init` falls back to `next dev` everywhere.
+  or uses different ports, `init` falls back to `next dev` for HTTP apps.
 
 Then run the tests:
 

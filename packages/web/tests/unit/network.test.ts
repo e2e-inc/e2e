@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EngineEvent } from '@e2e-dev/core/engine';
 import type { Session } from '@e2e-dev/dom/cdp';
+import { CdpNetworkManager, DEFAULT_NETWORK_BUFFERS, NetworkWaiters } from '../../src/chromium/network.ts';
 import { CdpNetworkTrace } from '../../src/chromium/network-trace.ts';
+import { BackgroundHandlers } from '../../src/support.ts';
+import { call } from '../helpers/harness.ts';
 
 type NetworkEvent = Extract<EngineEvent, { type: 'network' }>;
 
@@ -276,5 +279,73 @@ describe('CdpNetworkTrace', () => {
     expect(own.reads).toEqual([]);
     expect(events).toEqual([expect.objectContaining({ url: 'https://app.test/api/stream', status: 503, responseBytes: 50, durationMs: 50 })]);
     expect(events[0]!.responseBody).toBeUndefined();
+  });
+});
+
+describe('CdpNetworkManager lazy durable network buffers', () => {
+  function mockSession(holdEnable?: () => Promise<void>) {
+    const commands: { method: string; params: unknown }[] = [];
+    const session = {
+      on: () => () => undefined,
+      onDetach: () => () => undefined,
+      send: async (method: string, params?: unknown) => {
+        commands.push({ method, params });
+        if (method === 'Network.enable' && holdEnable !== undefined) await holdEnable();
+        return {};
+      },
+    };
+    return { session: session as unknown as Session, commands };
+  }
+
+  function makeManager(waiters: NetworkWaiters) {
+    return new CdpNetworkManager({
+      handlers: new BackgroundHandlers(),
+      resolveUrl: (raw) => new URL(raw, 'https://app.test').href,
+      projectPath: (file) => file,
+      credentialScope: new Set(['https://app.test']),
+      step: (_options, run) => (...args) => run(call(), ...args),
+      onDisconnect: () => () => undefined,
+      waiters,
+    });
+  }
+
+  it('enables durable buffers lazily for page and shared_worker sessions, shares in-flight promises, persists across replacements, and resets on detach', async () => {
+    const waiters = new NetworkWaiters();
+    const manager = makeManager(waiters);
+    let releaseEnable!: () => void;
+    const held = new Promise<void>((resolve) => { releaseEnable = resolve; });
+    const page = mockSession(() => held);
+    const serviceWorker = mockSession();
+    const dedicatedWorker = mockSession();
+    await Promise.all([
+      manager.attachSession(page.session, 'page'),
+      manager.attachSession(serviceWorker.session, 'service_worker'),
+      manager.attachSession(dedicatedWorker.session, 'worker'),
+    ]);
+
+    await expect(manager.waitForResponse('{unclosed', undefined, call())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(waiters.durableBodies).toBe(false);
+    expect(page.commands).toEqual([]);
+
+    let secondResolved = false;
+    const first = manager.enableDurableBodies();
+    const second = manager.enableDurableBodies().then(() => { secondResolved = true; });
+    await Promise.resolve();
+    expect(secondResolved).toBe(false);
+    expect(page.commands).toEqual([{ method: 'Network.enable', params: { maxTotalBufferSize: 200_000_000, enableDurableMessages: true } }]);
+    expect(serviceWorker.commands).toEqual([]);
+    expect(dedicatedWorker.commands).toEqual([]);
+
+    releaseEnable();
+    await Promise.all([first, second]);
+    expect(secondResolved).toBe(true);
+
+    const replacement = makeManager(waiters);
+    const sharedWorker = mockSession();
+    await replacement.attachSession(sharedWorker.session, 'shared_worker');
+    expect(sharedWorker.commands).toEqual([{ method: 'Network.enable', params: { maxTotalBufferSize: 200_000_000, enableDurableMessages: true } }]);
+
+    await manager.detachSession(page.session);
+    expect(page.commands.at(-1)).toEqual({ method: 'Network.enable', params: { ...DEFAULT_NETWORK_BUFFERS, enableDurableMessages: false } });
   });
 });

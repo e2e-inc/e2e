@@ -114,6 +114,19 @@ describe('context apps and settings', () => {
     expect(h.fake.of('foregroundApp', before)).toEqual([]);
   });
 
+  it('passes declared launch arguments again after a snapshot reports a crash', async () => {
+    const h = harness({ launchArguments: ['-Mode', 'audit'] });
+    const handle = await openHandle(h);
+    h.fake.respond('snapshot', () => {
+      throw new Refusal('APP_CRASHED', 'the app exited');
+    });
+    await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    h.fake.respond('foregroundApp', () => null);
+    h.fake.respond('snapshot', () => SETTINGS_SNAPSHOT);
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.lastArgs('openApp')).toMatchObject({ arguments: ['-Mode', 'audit'] });
+  });
+
   it('starts an app that crashed as a restart does, with its launch arguments and permissions', async () => {
     const h = harness({ platform: 'android', bundleId: ANDROID_APP_PACKAGE, launchArguments: { audit: true }, permissions: { camera: 'grant' } });
     const handle = await openHandle(h);
@@ -769,6 +782,8 @@ describe('context apps and settings', () => {
     await device.setNetwork('online');
     await device.setAirplaneMode(false);
     await expect(device.setNetwork('bogus' as 'online')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(device.setAirplaneMode('true' as unknown as boolean)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(device.setAirplaneMode(undefined as unknown as boolean)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(device.setClipboard(123 as unknown as string)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(ios.fake.calls).toHaveLength(before);
 
@@ -780,6 +795,7 @@ describe('context apps and settings', () => {
     await radios.setNetwork('online');
     await radios.setAirplaneMode(true);
     await radios.setAirplaneMode(false);
+    await expect(radios.setAirplaneMode(undefined as unknown as boolean)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(android.fake.sent(count)).toEqual([
       ['setWifi', false],
       ['setWifi', true],

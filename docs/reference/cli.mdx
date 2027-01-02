@@ -224,6 +224,14 @@ it wrote:
   [CI pipeline](#ci-pipeline) from `init` runs `build` before the tests.
   Otherwise, CI runs `dev` too.
 
+For `next dev --experimental-https`, start the dev server yourself and set
+`APP_URL` to its HTTPS address. The production build and start steps in CI
+still apply when the scripts above match. Otherwise, start the app in CI
+and set `APP_URL` there too. For HTTPS development with several servers, `init`
+looks for the first Next.js dev command and compares its port with the
+first Next.js start command. Set `APP_URL` explicitly for a custom host
+or a port that the wizard cannot determine.
+
 Without a `dev` script, or with a port that isn't a fixed number (such as
 `$PORT`) or that another command in the script sets, the target reads
 `APP_URL` as in any other project, and `init` says what to set.

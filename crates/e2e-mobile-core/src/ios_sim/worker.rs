@@ -3,16 +3,15 @@
 //! CoreSimulator can block for as long as the simulator is stuck, and none of its calls takes a deadline. On a thread of
 //! its own such a call cannot hold up the engine: the caller stops waiting when its `Call` ends.
 
-use super::device::TICK;
-use crate::call::Call;
+use crate::call::{Call, CancelToken};
 use crate::driver::panic_text;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
 use objc2::rc::autoreleasepool;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
+use std::time::Duration;
 
 /// How long a call that ended may still take to stop by itself, which it does at its next `check`.
 const GRACE: Duration = Duration::from_secs(1);
@@ -50,22 +49,22 @@ impl<S: 'static> Worker<S> {
         build: impl FnOnce(&Call) -> Outcome<S> + Send + 'static,
     ) -> Outcome<Self> {
         let (jobs, queue) = mpsc::channel::<Job<S>>();
-        let (built, answer) = mpsc::sync_channel(1);
+        let (built, answer) = reply(call);
         let (end, ended) = mpsc::sync_channel(1);
         let budget = call.clone();
         let run = move || {
             match autoreleasepool(|_| catch_unwind(AssertUnwindSafe(|| build(&budget)))) {
                 Ok(Ok(mut state)) => {
                     // The caller gave up: what was built is dropped, here.
-                    if built.send(Ok(Ok(()))).is_ok() {
+                    if built.send(Ok(Ok(()))) {
                         while let Ok(job) = queue.recv() {
                             autoreleasepool(|_| job(&mut state));
                         }
                     }
                     autoreleasepool(|_| drop(state));
                 }
-                Ok(Err(failure)) => drop(built.send(Ok(Err(failure)))),
-                Err(panic) => drop(built.send(Err(panic))),
+                Ok(Err(failure)) => _ = built.send(Ok(Err(failure))),
+                Err(panic) => _ = built.send(Err(panic)),
             }
             drop(hold);
             let _ = end.send(());
@@ -87,7 +86,7 @@ impl<S: 'static> Worker<S> {
 
     fn run<T: Send + 'static>(&self, call: &Call, acts: bool, work: impl FnOnce(&mut S, &Call) -> Outcome<T> + Send + 'static) -> Outcome<T> {
         call.check()?;
-        let (done, answer) = mpsc::sync_channel(1);
+        let (done, answer) = reply(call);
         let started = Arc::new(AtomicBool::new(false));
         let (touched, begun, budget) = (self.touched.clone(), started.clone(), call.clone());
         let job: Job<S> = Box::new(move |state| {
@@ -99,7 +98,7 @@ impl<S: 'static> Worker<S> {
             begun.store(true, SeqCst);
             let outcome = catch_unwind(AssertUnwindSafe(|| work(state, &budget)));
             let outcome = outcome.map(|outcome| outcome.map_err(|failure| if acts && touched.load(SeqCst) { failure.delivered() } else { failure }));
-            let _ = done.send(outcome);
+            done.send(outcome);
         });
         let gone = || DriverFailure::engine("the simulator's thread has ended").with_hint("open the session again");
         self.jobs.as_ref().ok_or_else(gone)?.send(job).map_err(|_| gone())?;
@@ -128,13 +127,39 @@ impl<S> Drop for Worker<S> {
 
 /// Runs a call that belongs to no session on a thread of its own, for the same reason.
 pub fn apart<T: Send + 'static>(call: &Call, work: impl FnOnce(&Call) -> Outcome<T> + Send + 'static) -> Outcome<T> {
-    let (done, answer) = mpsc::sync_channel(1);
+    let (done, answer) = reply(call);
     let budget = call.clone();
     let run = move || {
-        let _ = done.send(catch_unwind(AssertUnwindSafe(|| autoreleasepool(|_| work(&budget)))));
+        done.send(catch_unwind(AssertUnwindSafe(|| autoreleasepool(|_| work(&budget)))));
     };
     std::thread::Builder::new().name("ios-sim".into()).spawn(run).map_err(|error| DriverFailure::engine(format!("could not start a thread: {error}")))?;
     await_answer(call, &answer).map_err(|_| stopped(call))?
+}
+
+/// Where work puts its answer. Whoever waits for it is woken once it is there, and once it never will be.
+struct Reply<T> {
+    answer: Option<SyncSender<std::thread::Result<T>>>,
+    token: CancelToken,
+}
+
+fn reply<T>(call: &Call) -> (Reply<T>, Receiver<std::thread::Result<T>>) {
+    let (answer, receiver) = mpsc::sync_channel(1);
+    (Reply { answer: Some(answer), token: call.token().clone() }, receiver)
+}
+
+impl<T> Reply<T> {
+    /// Whether somebody still waited for it.
+    fn send(mut self, outcome: std::thread::Result<T>) -> bool {
+        self.answer.take().is_some_and(|answer| answer.send(outcome).is_ok())
+    }
+}
+
+impl<T> Drop for Reply<T> {
+    fn drop(&mut self) {
+        // The channel closes first, so the one who wakes sees that no answer comes.
+        self.answer = None;
+        self.token.wake();
+    }
 }
 
 struct Lost;
@@ -142,23 +167,15 @@ struct Lost;
 /// The answer, or `Lost` when the call ended and the work did not follow. A panic goes on in the caller, which is where the
 /// session manager catches it.
 fn await_answer<T>(call: &Call, answer: &Receiver<std::thread::Result<T>>) -> Result<T, Lost> {
-    let mut ended: Option<Instant> = None;
-    loop {
-        match answer.recv_timeout(TICK) {
-            Ok(Ok(value)) => return Ok(value),
-            Ok(Err(panic)) => {
-                eprintln!("the iOS simulator driver panicked in {}: {}", call.label(), panic_text(&*panic));
-                resume_unwind(panic)
-            }
-            Err(RecvTimeoutError::Disconnected) => return Err(Lost),
-            Err(RecvTimeoutError::Timeout) => {
-                if ended.is_some_and(|ended| ended.elapsed() > GRACE) {
-                    return Err(Lost);
-                }
-                if ended.is_none() && call.check().is_err() {
-                    ended = Some(Instant::now());
-                }
-            }
+    let in_time = call.wait_for(|| match answer.try_recv() {
+        Err(TryRecvError::Empty) => None,
+        received => Some(received.map_err(|_| Lost)),
+    });
+    match in_time.unwrap_or_else(|| answer.recv_timeout(GRACE).map_err(|_| Lost))? {
+        Ok(value) => Ok(value),
+        Err(panic) => {
+            eprintln!("the iOS simulator driver panicked in {}: {}", call.label(), panic_text(&*panic));
+            resume_unwind(panic)
         }
     }
 }
@@ -176,7 +193,7 @@ fn stopped(call: &Call) -> DriverFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::call::CancelToken;
+    use std::time::Instant;
 
     fn worker(touched: &Arc<AtomicBool>) -> Worker<Arc<AtomicBool>> {
         let state = touched.clone();
@@ -212,6 +229,38 @@ mod tests {
         assert_eq!((late.code, late.delivered), (DriverErrorCode::Timeout, false));
         release.send(()).expect("the first call still waits");
         worker.read(&call(5000), |_, _| Ok(())).expect("the thread is free again");
+    }
+
+    #[test]
+    fn an_answer_ends_the_wait_for_it_long_before_the_calls_time() {
+        let worker = worker(&Arc::default());
+        let long = Call::new("tap", Duration::from_secs(60), CancelToken::default());
+        let started = Instant::now();
+        worker.read(&long, |_, _| Ok(())).expect("it answers");
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_cancel_ends_the_wait_for_a_stuck_call_long_before_its_time() {
+        let worker = worker(&Arc::default());
+        let token = CancelToken::default();
+        let long = Call::new("tap", Duration::from_secs(60), token.clone());
+        let (begun, has_begun) = mpsc::channel::<()>();
+        let (release, stuck) = mpsc::channel::<()>();
+        let cancelling = std::thread::spawn(move || {
+            has_begun.recv().expect("the call begins");
+            token.cancel();
+        });
+        let started = Instant::now();
+        let work = move |_: &mut Arc<AtomicBool>, _: &Call| {
+            begun.send(()).expect("the test listens");
+            stuck.recv().map_err(|_| DriverFailure::engine("lost"))
+        };
+        let failure = worker.act(&long, work).expect_err("it was cancelled");
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::Cancelled, true));
+        assert!(started.elapsed() < Duration::from_secs(30));
+        cancelling.join().expect("the thread");
+        drop(release);
     }
 
     #[test]

@@ -2,6 +2,9 @@
 import type { EngineEvent } from '@e2e-dev/core/engine';
 
 const TRACED_RESOURCE_TYPES: ReadonlySet<string> = new Set(['fetch', 'xhr', 'document', 'eventsource', 'ping', 'beacon']);
+export function isTracedResourceType(resourceType: string): boolean {
+  return TRACED_RESOURCE_TYPES.has(resourceType);
+}
 export const NO_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
 export const BODY_READ_TIMEOUT_MS = 250;
 const OPEN_ERROR_RESPONSE_MS = 500;

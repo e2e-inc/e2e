@@ -34,12 +34,16 @@ export function launchedCommands(script: string): LaunchedCommand[] {
     for (const match of part.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/gu)) {
       const quoted = match[1] ?? match[2];
       if (quoted === undefined) outer.push(match[3] ?? '');
-      else if (RUNNERS.has(launched(outer).words[0] ?? '')) commands.push(launched(quoted.split(/\s+/u).filter((word) => word !== '')));
+      else if (launchesQuotedText(outer)) commands.push(launched(quoted.split(/\s+/u).filter((word) => word !== '')));
       else outer.push(quoted);
     }
     commands.push(launched(outer));
   }
   return commands.filter((command) => command.words.length > 0);
+}
+
+export function launchesQuotedText(command: string[]): boolean {
+  return RUNNERS.has(launched(command).words[0] ?? '');
 }
 
 function launched(command: string[]): LaunchedCommand {

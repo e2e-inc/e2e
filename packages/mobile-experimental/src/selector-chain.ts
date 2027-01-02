@@ -232,10 +232,16 @@ function rolesOf(entry: ProjectedNode, platform: MobilePlatform): readonly [stri
 
 const TEXT_ENTRY_KINDS: ReadonlySet<string> = new Set(['text-field', 'text-view', 'search', 'combobox']);
 
+const HEADING_LINK_DESCRIPTION = /^heading(?: [1-6])? link(?: visited)?$/;
+
 function kindOf(entry: ProjectedNode, platform: MobilePlatform): string {
   const node = entry.raw;
   const kind = classKind(entry, platform);
   if (node.editable === true) return kind !== undefined && TEXT_ENTRY_KINDS.has(kind) ? kind : 'text-field';
+  if (node.roleDescription !== undefined && HEADING_LINK_DESCRIPTION.test(normalize(node.roleDescription))) {
+    const parentDesc = entry.parent?.raw.roleDescription;
+    return parentDesc !== undefined && HEADING_LINK_DESCRIPTION.test(normalize(parentDesc)) ? 'link' : 'heading';
+  }
   if (node.heading) return 'heading';
   const described = node.roleDescription === undefined ? undefined : DESCRIBED_KINDS.get(normalize(node.roleDescription));
   return described ?? kind ?? plainSpelling(roleOrElement(node));
@@ -247,6 +253,7 @@ function classKind(entry: ProjectedNode, platform: MobilePlatform): string | und
   const node = entry.raw;
   const full = foldedRole(roleOrElement(node));
   const name = platform === 'android' ? full.slice(full.lastIndexOf('.') + 1) : full;
+  if (platform === 'android' && name === 'view' && node.roleDescription?.toLowerCase() === 'menu pop up button') return 'combobox';
   const kind = platform === 'android' && name === 'textview' ? 'text' : CLASS_KINDS.get(name);
   if (node.subrole === FLOATING_TAB_BAR) return 'tab-bar';
   if (node.subrole === FLOATING_TAB) return 'tab';
@@ -319,7 +326,7 @@ function kinds(names: Readonly<Record<string, readonly string[]>>): ReadonlyMap<
 }
 
 const DESCRIBED_KINDS: ReadonlyMap<string, string> = kinds({
-  link: ['link'],
+  link: ['link', 'link visited'],
   alert: ['alert'],
   checkbox: ['checkbox'],
   combobox: ['combo box'],
@@ -336,7 +343,7 @@ const DESCRIBED_KINDS: ReadonlyMap<string, string> = kinds({
   'tab-bar': ['tab list'],
   timer: ['timer'],
   toolbar: ['tool bar'],
-  heading: ['heading', 'header'],
+  heading: ['heading', 'heading 1', 'heading 2', 'heading 3', 'heading 4', 'heading 5', 'heading 6', 'header'],
 });
 
 const CLASS_KINDS: ReadonlyMap<string, string> = kinds({
@@ -346,16 +353,16 @@ const CLASS_KINDS: ReadonlyMap<string, string> = kinds({
   'text-view': ['textview', 'textarea'],
   search: ['searchfield', 'searchview', 'searchbox', 'search'],
   switch: ['switch', 'switchcompat', 'switchmaterial', 'togglebutton'],
-  checkbox: ['checkbox', 'materialcheckbox'],
+  checkbox: ['checkbox', 'materialcheckbox', 'compoundbutton'],
   radio: ['radio', 'radiobutton'],
-  slider: ['slider', 'seekbar', 'appcompatseekbar'],
+  slider: ['slider', 'seekbar', 'appcompatseekbar', 'ratingbar'],
   combobox: ['combobox', 'spinner'],
   spinbutton: ['spinbutton', 'stepper', 'numberpicker'],
   tab: ['tab', 'bottomnavigationitemview', 'tablayout$tabview'],
   'tab-bar': ['tabbar', 'tablist', 'tablayout', 'tabwidget', 'tabhost', 'bottomnavigationview'],
   'segmented-control': ['segmentedcontrol'],
   image: ['image', 'img', 'imageview'],
-  group: ['group', 'view', 'viewgroup', 'framelayout', 'linearlayout', 'relativelayout', 'constraintlayout'],
+  group: ['group', 'view', 'viewgroup', 'framelayout', 'linearlayout', 'linearlayoutcompat', 'relativelayout', 'constraintlayout'],
   list: ['list', 'listview', 'abslistview', 'recyclerview', 'gridview'],
   'list-item': ['listitem'],
   collection: ['collectionview'],

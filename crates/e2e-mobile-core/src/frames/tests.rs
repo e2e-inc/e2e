@@ -55,6 +55,27 @@ fn a_jpeg_reads_at_an_eighth_of_its_size() {
     assert_eq!(Thumbnail::from_jpeg(&jpeg[..jpeg.len() / 4]).expect_err("it is cut off").code, DriverErrorCode::EngineFailure);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_png_streams_the_same_brightness_cells_as_raw_pixels() {
+    let (width, height) = (36, 28);
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for x in 0..width {
+            rgba.extend_from_slice(&[((x * 7 + y * 3) % 256) as u8, ((x * 5 + y * 11) % 256) as u8, ((x * 13 + y) % 256) as u8, 255]);
+        }
+    }
+    let mut encoded = Vec::new();
+    let mut encoder = png::Encoder::new(&mut encoded, width as u32, height as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.write_header().expect("header").write_image_data(&rgba).expect("image");
+    let expected = Thumbnail::from_pixels(Pixels { data: &rgba, width, height, stride: width * 4, order: PixelOrder::Rgba }).unwrap();
+    assert_eq!(Thumbnail::from_png(&encoded).unwrap(), expected);
+    assert_eq!(Thumbnail::from_png(&encoded[..encoded.len() / 2]).expect_err("truncated").code, DriverErrorCode::EngineFailure);
+    // Drop the IEND chunk (12 bytes) and the last 2 bytes of the final IDAT CRC.
+    assert_eq!(Thumbnail::from_png(&encoded[..encoded.len() - 14]).expect_err("truncated IDAT CRC").code, DriverErrorCode::EngineFailure);
+}
+
 #[test]
 fn a_caret_and_a_spinner_are_not_motion_but_a_row_a_dim_and_a_rotation_are() {
     let still = screen(240, &[]);

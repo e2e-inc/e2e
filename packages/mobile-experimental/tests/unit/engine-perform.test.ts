@@ -148,7 +148,7 @@ describe('perform', () => {
     expect(h.fake.sent(before)).toEqual([['tap', 'Code']]);
   });
 
-  it('refuses Backspace on a control that is not a text field, so it cannot delete from the field that kept focus', async () => {
+  it('refuses keys on an iOS button while another field has focus', async () => {
     const h = harness();
     h.fake.respond('snapshot', () => ({
       nodes: [
@@ -160,11 +160,10 @@ describe('perform', () => {
     await openHandle(h);
     const done = await observed(h, 'Done');
     const before = h.fake.calls.length;
-    await expect(h.handle.perform!(done.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({
-      code: 'UNSUPPORTED_CAPABILITY',
-      message: expect.stringContaining('Backspace needs an enabled, editable field'),
-    });
-    expect(h.fake.steps(before)).not.toContain('typeText');
+    for (const key of ['Backspace', 'x', 'Enter']) {
+      await expect(h.handle.perform!(done.ref, { kind: 'press', key }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    }
+    expect(h.fake.sent(before)).toEqual([]);
   });
 
   it.each([
@@ -236,8 +235,8 @@ describe('perform', () => {
     expect(h.fake.steps(before)).toEqual([]);
   });
 
-  it('presses Enter on a picker combobox where focus already is, without tapping it open', async () => {
-    const h = harness();
+  it('presses Enter on an Android picker without tapping it open', async () => {
+    const h = harness({ platform: 'android' });
     h.fake.respond('snapshot', () => ({
       nodes: [
         { depth: 0, role: 'Application' },
@@ -249,6 +248,66 @@ describe('perform', () => {
     const before = h.fake.calls.length;
     await h.handle.perform!(country.ref, { kind: 'press', key: 'Enter' }, operation());
     expect(h.fake.steps(before)).toEqual(['pressKey']);
+  });
+
+  it('focuses editable comboboxes and searchboxes while refusing non-editable picker comboboxes', async () => {
+    const h = harness({ platform: 'android' });
+    h.fake.respond('snapshot', () => ({
+      nodes: [
+        { depth: 0, role: 'android.widget.FrameLayout' },
+        { depth: 1, role: 'android.widget.EditText', roleDescription: 'combo box', label: 'City', editable: true },
+        { depth: 1, role: 'searchbox', label: 'Find', editable: true },
+        { depth: 1, role: 'android.widget.Spinner', label: 'Country', value: 'Poland', editable: false },
+      ],
+    }));
+    await openHandle(h);
+    const city = await observed(h, 'City');
+    expect(city.role).toBe('combobox');
+    let before = h.fake.calls.length;
+    await h.handle.perform!(city.ref, { kind: 'focus' }, operation());
+    expect(h.fake.steps(before)).toEqual(['tap']);
+
+    const find = await observed(h, 'Find');
+    expect(find.role).toBe('searchbox');
+    before = h.fake.calls.length;
+    await h.handle.perform!(find.ref, { kind: 'focus' }, operation());
+    expect(h.fake.steps(before)).toEqual(['tap']);
+
+    const country = await observed(h, 'Country');
+    expect(country.role).toBe('combobox');
+    before = h.fake.calls.length;
+    await expect(h.handle.perform!(country.ref, { kind: 'focus' }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.fake.steps(before)).toEqual([]);
+  });
+
+  it.each([
+    ['fill', { kind: 'fill', value: 'Germany', sensitive: false }],
+    ['clear', { kind: 'clear' }],
+  ] as const)('refuses %s on an Android picker before the driver sees it, and sends it to an editable or still disabled combobox field', async (kind, action) => {
+    const h = harness({ platform: 'android' });
+    h.fake.respond('snapshot', () => ({
+      nodes: [
+        { depth: 0, role: 'android.webkit.WebView' },
+        { depth: 1, role: 'android.view.View', roleDescription: 'menu pop up button', label: 'Web country', touchable: true, editable: false },
+        { depth: 1, role: 'android.widget.Spinner', label: 'Native country', editable: false },
+        { depth: 1, role: 'android.widget.EditText', roleDescription: 'combo box', label: 'City', editable: true },
+        { depth: 1, role: 'android.widget.EditText', roleDescription: 'combo box', label: 'Street', editable: false, enabled: false },
+      ],
+    }));
+    await openHandle(h);
+    for (const name of ['Web country', 'Native country']) {
+      const picker = await observed(h, name);
+      expect(picker.role).toBe('combobox');
+      const before = h.fake.calls.length;
+      await expect(h.handle.perform!(picker.ref, action, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', retryable: false });
+      expect(h.fake.methods(before)).toEqual([]);
+    }
+    for (const name of ['City', 'Street']) {
+      const field = await observed(h, name);
+      expect(field.role).toBe('combobox');
+      await h.handle.perform!(field.ref, action, operation());
+      expect(h.fake.lastArgs('fill')).toMatchObject({ target: { label: name }, text: kind === 'fill' ? 'Germany' : '' });
+    }
   });
 
   it.each([
@@ -273,22 +332,6 @@ describe('perform', () => {
       });
     }
     expect(h.fake.steps(before)).toEqual([]);
-  });
-
-  it('sends Enter on a disabled button to the focused field, as before, since it is no field', async () => {
-    const h = harness();
-    h.fake.respond('snapshot', () => ({
-      nodes: [
-        { depth: 0, role: 'Application' },
-        { depth: 1, role: 'TextField', label: 'Search', value: 'abc', focused: true },
-        { depth: 1, role: 'Button', label: 'Done', enabled: false },
-      ],
-    }));
-    await openHandle(h);
-    const done = await observed(h, 'Done');
-    const before = h.fake.calls.length;
-    await h.handle.perform!(done.ref, { kind: 'press', key: 'Enter' }, operation());
-    expect(h.fake.steps(before)).toEqual(['pressKey']);
   });
 
   it('sends Enter to a disabled field that already holds focus, as before', async () => {
@@ -1134,5 +1177,54 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     const afterPair = h.fake.calls.length;
     await perform(located!.ref, { kind: 'tap', position: { x: 5, y: 6 } }, testCall());
     expect(h.fake.of('tap', afterPair)).toEqual([{ point: { x: 45, y: 416 } }]);
+  });
+
+  it('refuses hover and drop targets that are off screen or under the keyboard while allowing hover in the gesture strip', async () => {
+    const h = harness({ platform: 'android' });
+    let keyboard: { state: 'visible' | 'absent'; frame?: { x: number; y: number; width: number; height: number } } = {
+      state: 'visible',
+      frame: { x: 0, y: 560, width: 390, height: 284 },
+    };
+    h.fake.respond('snapshot', () => ({
+      viewport: { width: 390, height: 844 },
+      gestureTop: 810,
+      keyboard,
+      nodes: [
+        { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 390, height: 844 } },
+        { depth: 1, role: 'android.widget.Button', label: 'Source', rect: { x: 20, y: 100, width: 100, height: 48 } },
+        { depth: 1, role: 'android.widget.Button', label: 'Offscreen', rect: { x: 20, y: 920, width: 100, height: 48 } },
+        { depth: 1, role: 'android.widget.Button', label: 'UnderKB', hittable: false, rect: { x: 20, y: 620, width: 100, height: 48 } },
+        { depth: 1, role: 'android.widget.Button', label: 'Covered', hittable: false, rect: { x: 160, y: 100, width: 100, height: 48 } },
+        { depth: 1, role: 'android.widget.Button', label: 'BottomBar', hittable: false, underGestures: true, rect: { x: 20, y: 816, width: 100, height: 24 } },
+      ],
+    }));
+    await openHandle(h);
+    const { root } = await h.handle.observe!({}, operation());
+    const byName = (name: string) => root.children![0]!.children!.find((node) => node.name === name)!;
+    const source = byName('Source');
+    const offscreen = byName('Offscreen');
+    const underKb = byName('UnderKB');
+    const covered = byName('Covered');
+
+    let before = h.fake.calls.length;
+    await expect(h.handle.perform!(offscreen.ref, { kind: 'hover' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    await expect(h.handle.perform!(underKb.ref, { kind: 'hover' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    await expect(h.handle.perform!(source.ref, { kind: 'dragTo', target: offscreen.ref }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    await expect(h.handle.perform!(source.ref, { kind: 'dragTo', target: underKb.ref }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    await expect(h.handle.perform!(source.ref, { kind: 'dragTo', target: covered.ref }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('covered') });
+    expect(h.fake.of('hover', before)).toEqual([]);
+    expect(h.fake.of('drag', before)).toEqual([]);
+
+    keyboard = { state: 'absent' };
+    const { root: afterRoot } = await h.handle.observe!({}, operation());
+    const afterByName = (name: string) => afterRoot.children![0]!.children!.find((node) => node.name === name)!;
+    const bottomBar = afterByName('BottomBar');
+    const sourceAfter = afterByName('Source');
+    before = h.fake.calls.length;
+    await h.handle.perform!(bottomBar.ref, { kind: 'hover' }, operation());
+    await h.handle.perform!(sourceAfter.ref, { kind: 'dragTo', target: bottomBar.ref }, operation());
+    expect(h.fake.of('hover', before)).toHaveLength(1);
+    expect(h.fake.of('drag', before)).toHaveLength(1);
+    expect(h.fake.of('swipe', before)).toEqual([]);
   });
 });

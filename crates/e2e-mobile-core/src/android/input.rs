@@ -22,6 +22,11 @@ const UNSEEN: Duration = Duration::from_millis(200);
 /// Android tells where it ended up a few frames after the last one, so a wait cut short finds it where it was.
 const STOPS_DRAWING: SettleParams = SettleParams { quiet_ms: 64, timeout_ms: 1_000 };
 
+/// After a swipe, React Native's FlatList keeps a JS momentum-capture latch active for ~100-150 ms after visual frames stop
+/// (three 20 ms 60 Hz checks + 16 ms JS latch), and native scrollers can still creep sub-pixel. Settling once for 250 ms clears
+/// both without adding any wait to steady taps.
+const AFTER_SCROLL: SettleParams = SettleParams { quiet_ms: 250, timeout_ms: 1_000 };
+
 /// As long as a list goes on after a fling: Android's scrollers end the fastest one within about two and a half seconds.
 const COASTS: Duration = Duration::from_millis(2_500);
 
@@ -71,6 +76,14 @@ impl Drawing {
     fn goes_on(&self, now: Instant) -> bool {
         self.coasts_until.is_none_or(|end| now >= end) && self.frames.lasted(Self::LONGEST, now)
     }
+
+    fn may_coast(&self, now: Instant) -> bool {
+        self.coasts_until.is_some_and(|end| now < end)
+    }
+
+    fn rested(&mut self) {
+        self.coasts_until = None;
+    }
 }
 
 /// How long an element may be missing before it counts as gone. A window that comes in can drop its elements for a moment, and
@@ -106,7 +119,7 @@ pub(super) const FOCUS: Duration = Duration::from_secs(2);
 pub(super) const SHOWS: Duration = Duration::from_secs(1);
 
 /// The keys sent in one request, so a cancelled call stops inside a long text.
-pub(super) const KEYS_AT_ONCE: usize = 32;
+const KEYS_AT_ONCE: usize = 32;
 
 /// How long an app that redraws may have no focus for.
 pub(super) const FOCUS_MOVES: Duration = Duration::from_millis(300);
@@ -240,6 +253,25 @@ impl Sighting {
 pub(super) trait Screen {
     fn read_tree(&mut self, call: &Call) -> Outcome<Tree>;
 
+    /// Android takes the text for the field, and the app's own filter or watcher may still drop it or put the old one back.
+    /// `took` says whether the field shows what it should by now, returning the text that passed when the view is still up.
+    /// The text is in once this runs, so a screen that ends with `unavailable` says nothing against that.
+    fn confirm_text(&mut self, view: u32, poll: Duration, unavailable: DriverErrorCode, call: &Call, took: impl Fn(&str) -> bool) -> Outcome<Option<String>> {
+        let shows = call.until(SHOWS, poll, || match self.read_tree(call) {
+            Ok(tree) => Ok(match shown_in(&tree, view) {
+                None => Some(None),
+                Some(shown) if took(shown) => Some(Some(shown.to_owned())),
+                Some(_) => None,
+            }),
+            Err(failure) if failure.code == unavailable => Ok(Some(None)),
+            Err(failure) => Err(failure),
+        })?;
+        shows.ok_or_else(|| {
+            DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the field did not keep the text it was given", call.label()))
+                .with_hint("check what the field accepts, and fill it with that")
+        })
+    }
+
     /// The measures of the last tree.
     fn geometry(&self) -> Geometry;
 
@@ -273,6 +305,11 @@ pub(super) trait Screen {
         Ok(self.geometry())
     }
 
+    /// Converts an untargeted point to pixels.
+    fn point_pixels(&mut self, point: Point, call: &Call) -> Outcome<Point> {
+        Ok(self.current_geometry(call)?.pixels(point))
+    }
+
     /// Where to act, in pixels: where a tap reaches the target, or the point as given.
     fn aim(&mut self, point: Point, target: Option<&NodeTarget>, call: &Call) -> Outcome<Point> {
         self.aim_for(point, target, 1, call)
@@ -282,7 +319,7 @@ pub(super) trait Screen {
     fn aim_for(&mut self, point: Point, target: Option<&NodeTarget>, touches: u32, call: &Call) -> Outcome<Point> {
         match target {
             Some(target) => Ok(self.aim_at(target, touches, call)?.0),
-            None => Ok(self.current_geometry(call)?.pixels(point)),
+            None => self.point_pixels(point, call),
         }
     }
 
@@ -307,13 +344,27 @@ pub(super) trait Screen {
     }
 
     /// The same from a read that `began` just now. Answers with the last screen it read too.
-    fn aim_from(&mut self, mut read: Sighting, began: Instant, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, Option<Followed>, Tree)> {
+    fn aim_from(&mut self, mut read: Sighting, mut began: Instant, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, Option<Followed>, Tree)> {
         let viewport = self.geometry().viewport();
-        let now = Instant::now();
+        let mut now = Instant::now();
+        let may_coast = self.drawing().is_some_and(|drawing| drawing.may_coast(now));
         if read.quiet
             && let Placement::Still(rect) = BoundsTracker::new(viewport).observe(read.seen, now, now, true)
         {
-            return Ok((read.beside.unwrap_or_else(|| self.geometry().pixels(rect.center())), None, read.tree));
+            if !may_coast {
+                return Ok((read.beside.unwrap_or_else(|| self.geometry().pixels(rect.center())), None, read.tree));
+            }
+            if self.wait_still(&AFTER_SCROLL, call)?.settled
+                && let Some(drawing) = self.drawing()
+            {
+                drawing.rested();
+            }
+            began = Instant::now();
+            read = self.place_of(target, call)?;
+            now = Instant::now();
+            if read.seen.is_some_and(|seen| seen.reach == Reach::Open && in_place(&rect, &seen.rect)) {
+                return Ok((read.beside.unwrap_or_else(|| self.geometry().pixels(rect.center())), None, read.tree));
+            }
         }
         let mut missing: Option<Instant> = read.seen.is_none().then(Instant::now);
         // The read that found the screen in motion is the first of the two that tell whether the element is.
@@ -355,7 +406,14 @@ pub(super) trait Screen {
                 let at = read.beside.unwrap_or(center);
                 return Ok((at, followed(at), read.tree));
             }
-            self.wait_still(&STOPS_DRAWING, call)?;
+            let may_coast = self.drawing().is_some_and(|drawing| drawing.may_coast(Instant::now()));
+            let wait = if may_coast { &AFTER_SCROLL } else { &STOPS_DRAWING };
+            if self.wait_still(wait, call)?.settled
+                && may_coast
+                && let Some(drawing) = self.drawing()
+            {
+                drawing.rested();
+            }
             let now = self.place_of(target, call)?;
             if now.seen.is_some_and(|seen| seen.reach == Reach::Open && in_place(&held.rect, &seen.rect)) {
                 return Ok((now.beside.unwrap_or_else(|| self.geometry().pixels(held.rect.center())), None, now.tree));
@@ -472,7 +530,7 @@ pub(super) fn plain_field(tree: &Tree, view: u32) -> Option<&Node> {
 }
 
 /// What the field behind a view shows; a hint is nothing. `None` when it is gone, hides its text now, or leaves it to its children.
-pub(super) fn shown_in(tree: &Tree, view: u32) -> Option<&str> {
+fn shown_in(tree: &Tree, view: u32) -> Option<&str> {
     let nodes = tree.windows.iter().find_map(|window| window.nodes.iter().position(|node| node.view == view).map(|at| &window.nodes[at..]))?;
     let (field, others) = nodes.split_first()?;
     let shown = field.text.as_deref().filter(|_| !field.has(bits::HINT_SHOWING)).unwrap_or_default();
@@ -611,6 +669,13 @@ impl Screen for AndroidSession {
         }
         Ok(self.geometry)
     }
+
+    /// An app can turn the screen without a snapshot in between, so the point is held against the display as it is now.
+    fn point_pixels(&mut self, point: Point, call: &Call) -> Outcome<Point> {
+        self.refresh_display(call)?;
+        self.need_on_screen(point, call)?;
+        Ok(self.geometry.pixels(point))
+    }
 }
 
 impl AndroidSession {
@@ -655,17 +720,22 @@ impl AndroidSession {
     }
 
     /// A tap on a notification waits until System UI takes it, and aims again, since the notification leaves by itself.
-    pub(super) fn tap_at(&mut self, params: &TapParams, call: &Call) -> Outcome<()> {
-        let mut at = self.aim(params.point, params.target.as_ref(), call)?;
+    fn aim_past_notification(&mut self, point: Point, target: Option<&NodeTarget>, touches: u32, call: &Call) -> Outcome<Point> {
+        let mut at = self.aim_for(point, target, touches, call)?;
         if let Some(left) = self.notifications.drops_for(at, Instant::now()) {
             call.wait(left)?;
-            at = self.aim(params.point, params.target.as_ref(), call)?;
+            at = self.aim_for(point, target, touches, call)?;
         }
+        Ok(at)
+    }
+
+    pub(super) fn tap_at(&mut self, params: &TapParams, call: &Call) -> Outcome<()> {
+        let at = self.aim_past_notification(params.point, params.target.as_ref(), 1, call)?;
         self.touch(at, 1, 0, 0, call)
     }
 
     pub(super) fn tap_times(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
-        let at = self.aim_for(params.point, params.target.as_ref(), params.count, call)?;
+        let at = self.aim_past_notification(params.point, params.target.as_ref(), params.count, call)?;
         check_multi_tap_budget(params.count, call)?;
         self.touch(at, params.count, DOUBLE_TAP_MS, 0, call)
     }
@@ -676,7 +746,7 @@ impl AndroidSession {
     }
 
     pub(super) fn hover_at(&mut self, point: Point, call: &Call) -> Outcome<()> {
-        let at = self.current_geometry(call)?.pixels(point);
+        let at = self.point_pixels(point, call)?;
         self.agent.request(Operation::Hover, &Arguments::default().float(at.x).float(at.y), call).map(drop)
     }
 
@@ -687,8 +757,22 @@ impl AndroidSession {
         Ok(())
     }
 
+    /// Refuses a point outside the display as it was last measured.
+    fn need_on_screen(&self, point: Point, call: &Call) -> Outcome<()> {
+        let ViewportSize { width, height } = self.geometry.viewport();
+        let is_unmeasured = width <= 0.0 || height <= 0.0;
+        if is_unmeasured || (0.0..=width + 0.5).contains(&point.x) && (0.0..=height + 0.5).contains(&point.y) {
+            return Ok(());
+        }
+        let (x, y, width, height) = (point.x.round(), point.y.round(), width.round(), height.round());
+        Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: point ({x}, {y}) is outside the {width}x{height} screen", call.label())))
+    }
+
     fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, past: f64, call: &Call) -> Outcome<()> {
-        if let Some(top) = self.geometry.gesture_top().filter(|top| self.geometry.units(from).y >= *top) {
+        let from_units = self.geometry.units(from);
+        self.need_on_screen(from_units, call)?;
+        self.need_on_screen(to, call)?;
+        if let Some(top) = self.geometry.gesture_top().filter(|top| from_units.y >= *top) {
             return Err(DriverFailure::new(
                 DriverErrorCode::ElementNotActionable,
                 format!("{}: it starts in the strip at the bottom of the screen where Android takes a drag for Home or Recents", call.label()),
@@ -777,7 +861,10 @@ impl AndroidSession {
         let before = before.as_ref().and_then(|tree| plain_field(tree, view)).map(|field| field.text.as_deref().filter(|_| !field.has(bits::HINT_SHOWING)));
         match self.agent.attempt(Operation::SetText, &Arguments::default().flag(params.sensitive).text(whole), call)? {
             Ok(_) if params.key_delay_ms.is_none() => {
-                return before.map_or(Ok(()), |old| self.confirm_text(view, old.unwrap_or_default(), &params.text, call));
+                let Some(old) = before else { return Ok(()) };
+                return self
+                    .confirm_text(view, POLL, DriverErrorCode::EngineFailure, call, |shown| took(shown, old.unwrap_or_default(), &params.text))
+                    .map(drop);
             }
             Ok(_) => {}
             // Some fields take only what a keyboard sends. The keys that empty one go to whatever has the focus, so a secret stops.
@@ -789,20 +876,6 @@ impl AndroidSession {
         }
         let goal = if params.sensitive { KeyGoal::SecretField } else { KeyGoal::FilledApp };
         self.keys(&params.text, goal, params.key_delay_ms, call)
-    }
-
-    /// Android takes the text for the field, and the app's own filter or watcher may still drop it or put the old one back.
-    fn confirm_text(&mut self, view: u32, old: &str, text: &str, call: &Call) -> Outcome<()> {
-        let shows = call.until(SHOWS, POLL, || match self.read_tree(call) {
-            Ok(tree) => Ok(shown_in(&tree, view).is_none_or(|shown| took(shown, old, text)).then_some(())),
-            // The text is in, and a screen that cannot be read says nothing against that.
-            Err(failure) if failure.code == DriverErrorCode::EngineFailure => Ok(Some(())),
-            Err(failure) => Err(failure),
-        })?;
-        shows.ok_or_else(|| {
-            DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the field did not keep the text it was given", call.label()))
-                .with_hint("check what the field accepts, and fill it with that")
-        })
     }
 
     pub(super) fn type_into_focus(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {
@@ -837,22 +910,7 @@ impl AndroidSession {
     /// Types with keys, and pastes what no key types (including literal `\t`, which would otherwise move focus to the next field).
     /// A paste goes over the clipboard, which a secret must not.
     fn keys(&mut self, text: &str, goal: KeyGoal, delay_ms: Option<u32>, call: &Call) -> Outcome<()> {
-        let size = match delay_ms {
-            Some(_) => 1,
-            None if text.is_ascii() => KEYS_AT_ONCE,
-            None => usize::MAX,
-        };
-        let mut typed = false;
-        for (at, run) in tab_split_runs(text, size).into_iter().enumerate() {
-            let sent = match delay_ms {
-                Some(delay) if at > 0 => call.wait(Duration::from_millis(delay.into())),
-                _ => Ok(()),
-            };
-            let sent = sent.and_then(|()| self.type_or_paste(run, goal, call));
-            sent.map_err(|failure| if typed { failure.delivered() } else { failure })?;
-            typed = true;
-        }
-        Ok(())
+        send_paced(tab_split_runs(text, key_run_size(text, delay_ms)), delay_ms, call, |_, run| self.type_or_paste(run, goal, call))
     }
 
     fn type_or_paste(&mut self, text: &str, goal: KeyGoal, call: &Call) -> Outcome<()> {
@@ -905,10 +963,10 @@ impl AndroidSession {
         Reader::new(&answer).flag()
     }
 
-    /// Asks whether an app asked for the keyboard, which takes some hundred milliseconds from there to show a window. So does the
-    /// answer.
+    /// Asks whether an app asked for the keyboard, which takes some hundred milliseconds from there to show a window. So would a
+    /// whole dump, which also asks the app and its keyboard. Android 12 and later leave those out of a critical one.
     fn ask_for_request(&self, call: &Call) -> Outcome<Shell> {
-        self.device.start("dumpsys input_method | grep -m 1 -o 'mInputShown=true'", call)
+        self.device.start("dumpsys input_method --dump-priority CRITICAL | grep -m 1 -o 'mInputShown=true'", call)
     }
 
     /// Goes back once, which closes the keyboard and nothing else while it is up. If an autocomplete suggestion popup
@@ -967,6 +1025,25 @@ impl AndroidSession {
         let at = self.aim_at_alert(action, call)?;
         self.touch(at, 1, 0, 0, call)
     }
+}
+
+/// How many characters go out in one request.
+pub(super) fn key_run_size(text: &str, delay_ms: Option<u32>) -> usize {
+    match delay_ms {
+        Some(_) => 1,
+        None if text.is_ascii() => KEYS_AT_ONCE,
+        None => usize::MAX,
+    }
+}
+
+pub(super) fn send_paced<I: IntoIterator>(items: I, delay_ms: Option<u32>, call: &Call, mut send: impl FnMut(usize, I::Item) -> Outcome<()>) -> Outcome<()> {
+    for (at, item) in items.into_iter().enumerate() {
+        if let Some(delay) = delay_ms.filter(|_| at > 0) {
+            call.wait(Duration::from_millis(delay.into())).map_err(DriverFailure::delivered)?;
+        }
+        send(at, item).map_err(|failure| if at > 0 { failure.delivered() } else { failure })?;
+    }
+    Ok(())
 }
 
 /// Splits a text into runs of `size` characters.

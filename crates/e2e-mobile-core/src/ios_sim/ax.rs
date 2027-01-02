@@ -4,11 +4,11 @@
 //! `AXPAttributeUserTestingSnapshot`, makes the bridge take XCTest's own snapshot, so one request answers the whole tree
 //! and nothing has to be installed or started on the simulator.
 
-use super::device::{Device, SERVICE_STARTS, TICK, process_name};
+use super::device::{Device, PageWords, SERVICE_STARTS, TICK, process_name};
 use super::objc::*;
 use super::tree::{
-    Element, KEYBOARD_WINDOW, MAX_OVERFLOW_PROBES, Modals, element_kind, has_in_front_of_modal, kind, mark_cut_off, overflow_candidates, proves_overflow,
-    shows_what_is_behind,
+    Element, KEYBOARD_WINDOW, MAX_OVERFLOW_PROBES, Modals, PageFacts, element_kind, has_in_front_of_modal, kind, mark_cut_off, overflow_candidates,
+    proves_overflow, shows_what_is_behind,
 };
 use crate::call::Call;
 use crate::types::*;
@@ -17,10 +17,11 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Imp, Method, Sel};
 use objc2::{msg_send, sel};
 use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect, NSString, NSValue};
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, Once, PoisonError};
+use std::sync::{Mutex, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 const FRAMEWORK: &str = "/System/Library/PrivateFrameworks/AccessibilityPlatformTranslation.framework/AccessibilityPlatformTranslation";
@@ -57,6 +58,14 @@ mod attribute {
     pub const AUTOMATION_TYPE: i64 = 5058;
     pub const ALL: [i64; 12] =
         [ADDRESS, AUTOMATION_TYPE, BASE_TYPE, LABEL, VALUE, IDENTIFIER, FRAME, ACTIVATION_POINT, TRAITS, PLACEHOLDER, IN_TRANSITION, EXPANDED];
+    /// Whether an element of a page has `aria-pressed`.
+    pub const SUPPORTS_PRESSED: i64 = 2110;
+    /// A `UIAccessibilityContainerType`.
+    pub const CONTAINER: i64 = 2187;
+    /// Whether an element of a page has `aria-haspopup`. A `<select>` has none.
+    pub const HAS_POPUP: i64 = 2200;
+    /// What only a web page says of its elements.
+    pub const PAGE: [i64; 3] = [SUPPORTS_PRESSED, CONTAINER, HAS_POPUP];
     /// What tells one element from another, and what it is.
     pub const PLACE: [i64; 3] = [ADDRESS, AUTOMATION_TYPE, BASE_TYPE];
 }
@@ -92,6 +101,8 @@ pub struct Accessibility {
     /// The bridge was ended once on this boot. If that did not help, another time will not either.
     restarted: bool,
     modals: Modals,
+    /// Read from the runtime's files once a page has an element that may need them.
+    page_words: OnceLock<Vec<PageWords>>,
     /// The layout that was last probed with every answer in time, when it was probed, and the scrollers that overflow in
     /// it. A screen that is read again right away as it was is not probed again.
     overflow_cache: Mutex<Option<(u64, Instant, Vec<usize>)>>,
@@ -106,6 +117,19 @@ struct Keys {
 pub struct App {
     element: Id,
     pub pid: i32,
+    /// What its process is called, asked for once: one look at the screen wants to know several times.
+    process: OnceCell<Option<String>>,
+}
+
+impl App {
+    fn process(&self) -> Option<&str> {
+        self.process.get_or_init(|| process_name(self.pid)).as_deref()
+    }
+
+    /// Whether its process is the one that draws the home screen.
+    pub fn is_home(&self) -> bool {
+        self.process().is_some_and(draws_home)
+    }
 }
 
 pub struct Elements {
@@ -128,7 +152,8 @@ impl Accessibility {
             children: ns("UIAccessibilitySnapshotKeyChildren"),
             element: ns("UIAccessibilitySnapshotKeyElement"),
         };
-        Ok(Self { device: device.clone(), keys, restarted: false, modals: Modals::default(), overflow_cache: Mutex::new(None) })
+        let (modals, overflow_cache) = (Modals::default(), Mutex::new(None));
+        Ok(Self { device: device.clone(), keys, restarted: false, modals, page_words: OnceLock::new(), overflow_cache })
     }
 
     /// Asks the bridge, and answers `None` when it had nothing to say.
@@ -167,7 +192,7 @@ impl Accessibility {
         let display = NSNumber::new_u32(0);
         let element = self.request(request::FRONTMOST, 0, None, &dict(&[("displayId", &display)]), call)?;
         let front = element.map(app).transpose()?;
-        if front.as_ref().and_then(|app| process_name(app.pid)).is_some_and(|name| serves_the_dock(&name)) {
+        if front.as_ref().and_then(App::process).is_some_and(serves_the_dock) {
             return self.device.home_screen()?.map_or(Ok(None), |springboard| self.application(springboard, call));
         }
         Ok(front)
@@ -209,7 +234,7 @@ impl Accessibility {
 
     /// The whole tree of the app, web pages included. `None` when the app did not answer, as when its main thread is busy.
     pub fn elements(&mut self, app: &App, call: &Call) -> Outcome<Option<Elements>> {
-        let front = Extent::of_front(process_name(app.pid).as_deref());
+        let front = Extent::of_front(app.process());
         let Some(elements) = self.tree(&app.element, front, call)? else { return Ok(None) };
         if front.behind_modals {
             return self.whole(app, elements, front, call).map(Some);
@@ -245,26 +270,31 @@ impl Accessibility {
         }
     }
 
-    /// The element that accessibility finds at a point of the screen, as VoiceOver does for a finger there. It sees no view
-    /// that is not an element, so a plain view in front of the one it names goes unnoticed.
-    pub fn element_at(&self, point: Point, call: &Call) -> Outcome<Option<Element>> {
+    /// The address of the element that accessibility finds at a point of the screen held upright, as VoiceOver does for a
+    /// finger there, empty when it has none. It sees no view that is not an element, so a plain view in front of the one it
+    /// names goes unnoticed.
+    ///
+    /// Points are asked about one at a time. The bridge cannot take a request back, and the app answers them in turn, so
+    /// several at once would keep a slow app from answering the next read long after this call ran out of time.
+    pub fn address_at(&self, point: Point, call: &Call) -> Outcome<Option<String>> {
         let display = NSNumber::new_u32(0);
         let at: Id = guard("naming a point", || Ok(unsafe { msg_send![class(c"NSValue")?, valueWithPoint: NSPoint { x: point.x, y: point.y }] }))?;
         let Some(found) = self.request(request::HIT_TEST, 0, None, &dict(&[("displayId", &display), ("point", &at)]), call)? else { return Ok(None) };
-        let Some(root) = self.raw_tree(&found, &attribute::ALL, 0, Extent { max_children: 0, behind_modals: false }, call)? else { return Ok(None) };
+        let Some(root) = self.raw_tree(&found, &[attribute::ADDRESS], 0, Extent { max_children: 0, behind_modals: false }, call)? else { return Ok(None) };
         guard("reading the element at a point", || {
             let raw_attributes = as_dict(&root).and_then(|root| root.objectForKey(&self.keys.attributes));
-            Ok(raw_attributes.as_deref().and_then(as_dict).map(|attributes| element(attributes, 0)))
+            let attributes = raw_attributes.as_deref().and_then(as_dict);
+            Ok(attributes.map(|attributes| attributes.objectForKey(&NSNumber::new_i64(attribute::ADDRESS)).map(|value| text(&value)).unwrap_or_default()))
         })
     }
 
     /// Marks the elements that a view they are in cuts off whole, by what accessibility finds where they lie. It can only
-    /// be asked while `element_at` can: see where a tap asks. Once one does not answer, or `CUT_OFF_BUDGET` is spent, all
-    /// of them stay as they were read.
-    pub fn mark_cut_off(&self, list: &mut [Element], call: &Call) -> Outcome<()> {
+    /// be asked while `address_at` can: see where a tap asks. Once one does not answer, or `CUT_OFF_BUDGET` is spent, all
+    /// of them stay as they were read. `upright` turns a point of the interface to where it is on the screen held upright.
+    pub fn mark_cut_off(&self, list: &mut [Element], upright: impl Fn(Point) -> Point, call: &Call) -> Outcome<()> {
         let asking = call.capped(CUT_OFF_BUDGET);
         let mut is_open = false;
-        mark_cut_off(list, |point| self.element_at(point, &asking).map_err(|_| is_open = true).ok());
+        mark_cut_off(list, |point| self.address_at(upright(point), &asking).map_err(|_| is_open = true).ok());
         if is_open { call.check() } else { Ok(()) }
     }
 
@@ -314,6 +344,17 @@ impl Accessibility {
         self.read(element, &attribute::ALL, MAX_DEPTH, extent, call)
     }
 
+    /// The tree of what another process draws, as WebKit does a page.
+    fn remote_tree(&self, element: &AnyObject, extent: Extent, call: &Call) -> Outcome<Option<Elements>> {
+        self.read(element, &[&attribute::ALL[..], &attribute::PAGE].concat(), MAX_DEPTH, extent, call)
+    }
+
+    fn element(&self, attributes: &Dict, depth: u32) -> Element {
+        let mut element = element(attributes, depth);
+        element.name_in_page(|| self.page_words.get_or_init(|| self.device.page_words()));
+        element
+    }
+
     fn read(&self, element: &AnyObject, attributes: &[i64], max_depth: u32, extent: Extent, call: &Call) -> Outcome<Option<Elements>> {
         let Some(root) = self.raw_tree(element, attributes, max_depth, extent, call)? else { return Ok(None) };
         guard("reading the accessibility tree", || {
@@ -330,7 +371,7 @@ impl Accessibility {
         if let Some(attributes) = from.objectForKey(&self.keys.attributes)
             && let Some(attributes) = as_dict(&attributes)
         {
-            let element = element(attributes, depth);
+            let element = self.element(attributes, depth);
             in_keyboard |= element.class == KEYBOARD_WINDOW || element.kind == kind::KEYBOARD;
             into.list.push(element);
         }
@@ -483,7 +524,7 @@ impl Accessibility {
             let depth = element.depth;
             whole.list.push(element);
             let Some(reference) = is_remote.then(|| remotes.next()).flatten() else { continue };
-            let Some(mut inner) = self.tree(&reference, extent, call)? else {
+            let Some(mut inner) = self.remote_tree(&reference, extent, call)? else {
                 whole.truncated |= !process_name(process_of(&reference)?).is_some_and(|name| draws_drags(&name));
                 continue;
             };
@@ -496,7 +537,7 @@ impl Accessibility {
                     break;
                 }
                 call.wait(Duration::from_millis(30))?;
-                if let Some(again) = self.tree(&reference, extent, call)? {
+                if let Some(again) = self.remote_tree(&reference, extent, call)? {
                     inner = again;
                 }
             }
@@ -534,7 +575,7 @@ impl Accessibility {
             let automation = child.objectForKey(&self.keys.attributes);
             let automation =
                 automation.as_deref().and_then(as_dict).and_then(|attributes| attributes.objectForKey(&NSNumber::new_i64(attribute::AUTOMATION_TYPE)));
-            if automation.is_some_and(|automation| element_kind(whole(&automation) as u16, 0, "") == kind::REMOTE)
+            if automation.is_some_and(|automation| element_kind(whole(&automation) as u16, 0, "", PageFacts::default()) == kind::REMOTE)
                 && let Some(references) = references.filter(|references| at < references.len())
                 && let Some(reference) = as_dict(&references.objectAtIndex(at)).and_then(|reference| reference.objectForKey(&self.keys.element))
             {
@@ -598,7 +639,7 @@ fn is_remote(element: &Element) -> bool {
 
 fn app(element: Id) -> Outcome<App> {
     let pid = process_of(&element)?;
-    Ok(App { element, pid })
+    Ok(App { element, pid, process: OnceCell::new() })
 }
 
 fn process_of(element: &AnyObject) -> Outcome<i32> {
@@ -642,19 +683,25 @@ fn element(attributes: &Dict, depth: u32) -> Element {
     let read = |attribute| get(attribute).map(|value| text(&value)).unwrap_or_default();
     let traits = get(attribute::TRAITS).map_or(0, |value| whole(&value) as u64);
     let class = read(attribute::BASE_TYPE);
+    let value = read(attribute::VALUE);
+    let says = |attribute: i64| get(attribute).map_or(0, |value| whole(&value));
+    let page =
+        PageFacts { stays_pressed: says(attribute::SUPPORTS_PRESSED) == 1, has_popup: says(attribute::HAS_POPUP) == 1, container: says(attribute::CONTAINER) };
     let frame = get(attribute::FRAME).map(|value| rect(&value)).unwrap_or_default();
     // One that has none, such as a menu's button, says that it is at zero.
     let activation = get(attribute::ACTIVATION_POINT).and_then(|value| point(&value)).filter(|point| *point != Point::default() && frame.contains(*point));
     Element {
         depth,
-        kind: element_kind(get(attribute::AUTOMATION_TYPE).map_or(0, |value| whole(&value) as u16), traits, &class),
+        kind: element_kind(says(attribute::AUTOMATION_TYPE) as u16, traits, &class, page),
         traits,
         frame,
         activation: activation.map(|point| Point { x: point.x - frame.x, y: point.y - frame.y }),
         class,
         label: read(attribute::LABEL),
         identifier: read(attribute::IDENTIFIER),
-        value: read(attribute::VALUE),
+        value,
+        page,
+        described: None,
         placeholder: read(attribute::PLACEHOLDER),
         address: read(attribute::ADDRESS),
         in_transition: get(attribute::IN_TRANSITION).is_some_and(|value| whole(&value) == 1),
@@ -713,17 +760,82 @@ fn serves_the_dock(process: &str) -> bool {
 }
 
 /// Whether the process draws the home screen, and what the system shows over an app.
-pub fn draws_home(process: &str) -> bool {
+fn draws_home(process: &str) -> bool {
     matches!(process, "SpringBoard" | "PineBoard" | "HeadBoard")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use objc2::ClassType;
+    use crate::call::CancelToken;
+    use block2::DynBlock;
     use objc2::rc::{Weak, autoreleasepool};
     use objc2::runtime::AnyClass;
+    use objc2::{AnyThread, ClassType, DefinedClass, define_class};
     use objc2_foundation::{NSDictionary, NSObject, NSSize};
+    use std::cell::{Cell, RefCell};
+
+    type OnAnswer = dyn Fn(*mut AnyObject);
+
+    #[derive(Default)]
+    struct Asked {
+        answers: Cell<usize>,
+        /// The type of each request, and the attributes it reads.
+        requests: RefCell<Vec<(u64, Vec<i64>)>>,
+        pending: RefCell<Vec<RcBlock<OnAnswer>>>,
+    }
+
+    define_class!(
+        /// Stands in for CoreSimulator: finds the element at `0xbad` at every point, until it has given all its answers.
+        #[unsafe(super(NSObject))]
+        #[ivars = Asked]
+        struct Simulator;
+
+        impl Simulator {
+            #[unsafe(method(sendAccessibilityRequestAsync:completionQueue:completionHandler:))]
+            fn send(&self, request: &AnyObject, _: *mut AnyObject, on_answer: &DynBlock<OnAnswer>) {
+                let kind: u64 = unsafe { msg_send![request, requestType] };
+                let parameters: Id = unsafe { msg_send![request, parameters] };
+                let options = entry(as_dict(&parameters).expect("parameters"), "parameter");
+                let wanted = options.as_deref().and_then(as_dict).and_then(|options| entry(options, "attributes"));
+                let wanted = wanted.as_deref().and_then(|wanted| wanted.downcast_ref::<NSArray>());
+                self.ivars().requests.borrow_mut().push((kind, wanted.map_or_else(Vec::new, |wanted| wanted.iter().map(|attribute| whole(&attribute)).collect())));
+                let Some(left) = self.ivars().answers.get().checked_sub(1) else { return self.ivars().pending.borrow_mut().push(on_answer.copy()) };
+                self.ivars().answers.set(left);
+                let attributes = NSDictionary::from_slices(&[&*NSNumber::new_i64(attribute::ADDRESS)], &[&*ns("0xbad")]);
+                let result = dict(&[("UIAccessibilitySnapshotKeyAttributes", &attributes)]);
+                let response: Id = unsafe { msg_send![class(c"AXPTranslatorResponse").expect("a class"), new] };
+                let _: () = unsafe { msg_send![&*response, setResultData: &*result] };
+                on_answer.call((Retained::as_ptr(&response).cast_mut(),));
+            }
+        }
+    );
+
+    #[test]
+    fn what_is_cut_off_is_told_by_addresses_alone_and_not_at_all_when_one_is_missing() {
+        let named = |depth, label: &str, y: f64, height: f64| Element {
+            depth,
+            kind: kind::BUTTON,
+            label: label.into(),
+            address: label.into(),
+            frame: Rect { x: 0.0, y, width: 100.0, height },
+            ..Default::default()
+        };
+        let cut_off = |answers: usize| {
+            let simulator = Simulator::alloc().set_ivars(Asked { answers: Cell::new(answers), ..Asked::default() });
+            let simulator: Retained<Simulator> = unsafe { msg_send![super(simulator), init] };
+            let accessibility = Accessibility::connect(&Device::new(Id::from(simulator.clone()))).expect("it takes requests");
+            let mut list = [named(0, "App", 0.0, 800.0), named(1, "Frame", 0.0, 100.0), named(2, "One", 200.0, 50.0), named(2, "Two", 300.0, 50.0)];
+            list[3].address = "0xbad".into();
+            let call = Call::new("snapshot", Duration::from_secs(60), CancelToken::default());
+            accessibility.mark_cut_off(&mut list, |point| point, &call).expect("the call has time left");
+            (list.map(|element| (element.cut_off, element.in_place)), simulator.ivars().requests.take())
+        };
+        let asks: Vec<_> = [(request::HIT_TEST, vec![]), (request::ATTRIBUTE, vec![attribute::ADDRESS])].into_iter().cycle().take(4).collect();
+        let nothing = (false, false);
+        assert_eq!(cut_off(4), ([nothing, nothing, (true, false), (false, true)], asks.clone()));
+        assert_eq!(cut_off(3), ([nothing; 4], asks), "the last answer never comes");
+    }
 
     #[test]
     fn a_notification_of_the_simulator_is_not_kept_for_a_main_queue_that_never_runs() {

@@ -513,15 +513,64 @@ impl Listed {
     }
 }
 
+const ADB_STATES: &[&str] =
+    &["device", "offline", "unauthorized", "authorizing", "connecting", "bootloader", "recovery", "rescue", "sideload", "host", "unknown"];
+
+fn split_state(rest: &str) -> Option<(String, &str)> {
+    let trimmed = rest.trim_start();
+    if let Some(after) = trimmed.strip_prefix("no permissions")
+        && (after.is_empty() || after.starts_with(char::is_whitespace) || after.starts_with('('))
+    {
+        return Some(("no permissions".to_owned(), after));
+    }
+    let end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+    (end > 0).then(|| (trimmed[..end].to_owned(), &trimmed[end..]))
+}
+
+fn split_serial_and_rest(line: &str) -> Option<(&str, &str)> {
+    if let Some((serial, rest)) = line.split_once('\t') {
+        let serial = serial.trim();
+        return (!serial.is_empty()).then_some((serial, rest));
+    }
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // `host:devices-l` pads serials with spaces; split before the first known ADB state word so serials containing
+    // spaces (such as mDNS wireless debugging names) are preserved intact.
+    let mut index = 0;
+    let bytes = trimmed.as_bytes();
+    while index < bytes.len() {
+        if bytes[index].is_ascii_whitespace() {
+            let serial = trimmed[..index].trim_end();
+            let rest = trimmed[index..].trim_start();
+            if !serial.is_empty() {
+                if rest.starts_with("no permissions") {
+                    return Some((serial, rest));
+                }
+                let word = rest.split_whitespace().next().unwrap_or("");
+                if ADB_STATES.contains(&word) {
+                    return Some((serial, rest));
+                }
+            }
+            while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+                index += 1;
+            }
+            continue;
+        }
+        index += 1;
+    }
+    let cut = trimmed.find(char::is_whitespace)?;
+    Some((&trimmed[..cut], trimmed[cut..].trim_start()))
+}
+
 fn parse_devices(list: &str) -> Vec<Listed> {
     list.lines()
         .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            let serial = words.next()?.to_owned();
-            // `no permissions (...)` is a state of several words, and `host:track-devices` ends a line after the state.
-            let state = words.next()?.to_owned();
-            let model = words.find_map(|word| word.strip_prefix("model:")).map(|model| model.replace('_', " "));
-            Some(Listed { serial, state, model })
+            let (serial, rest) = split_serial_and_rest(line)?;
+            let (state, tail) = split_state(rest)?;
+            let model = tail.split_whitespace().find_map(|word| word.strip_prefix("model:")).map(|model| model.replace('_', " "));
+            Some(Listed { serial: serial.to_owned(), state, model })
         })
         .collect()
 }
@@ -656,7 +705,9 @@ impl Device {
     /// Starts a system service's command, whose end is a packet of its own. `sent` marks a failure of one that may have run.
     fn start_cmd(&self, arguments: &[&str], sent: fn(DriverFailure) -> DriverFailure, call: &Call) -> Outcome<Shell> {
         let shell = format!("shell,v2,raw:{}", cmd_line(arguments, call)?);
-        let service = if self.abb { format!("abb:{}", arguments.join("\0")) } else { shell };
+        // abb drops empty arguments.
+        let has_empty = arguments.iter().any(|argument| argument.is_empty());
+        let service = if self.abb && !has_empty { format!("abb:{}", arguments.join("\0")) } else { shell };
         self.send_cmd(&service, sent, call)
     }
 
@@ -671,7 +722,8 @@ impl Device {
     /// Runs a command that reads a file from its input, such as an install that streams its APK.
     pub fn cmd_with_file(&self, arguments: &[&str], mut file: impl Read, size: u64, call: &Call) -> Outcome<String> {
         let line = cmd_line(arguments, call)?;
-        let service = if self.abb_exec { format!("abb_exec:{}", arguments.join("\0")) } else { format!("exec:{line}") };
+        let has_empty = arguments.iter().any(|argument| argument.is_empty());
+        let service = if self.abb_exec && !has_empty { format!("abb_exec:{}", arguments.join("\0")) } else { format!("exec:{line}") };
         let mut socket = self.open(&service, call)?;
         let mut chunk = vec![0; SYNC_CHUNK];
         let mut left = size;

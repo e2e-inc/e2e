@@ -33,7 +33,18 @@ function contains(node: RedactedNode, id: string): boolean {
   return node.ref.id === id || (node.children?.some((child) => contains(child, id)) ?? false);
 }
 
-export function sectionHeading(node: RedactedNode, except?: string): string | undefined {
+const headings = new WeakMap<RedactedNode, { readonly text: string | undefined }>();
+
+export function sectionHeading(node: RedactedNode): string | undefined {
+  let heading = headings.get(node);
+  if (heading === undefined) {
+    heading = { text: findHeading(node) };
+    headings.set(node, heading);
+  }
+  return heading.text;
+}
+
+function findHeading(node: RedactedNode, except?: string): string | undefined {
   for (const child of node.children ?? []) {
     if (child.states?.hidden) continue;
     if (child.role === 'heading') {
@@ -41,7 +52,7 @@ export function sectionHeading(node: RedactedNode, except?: string): string | un
       return ownLabel(child) ?? firstLeafText(child);
     }
     if (!child.role || child.role === 'generic' || child.role === 'other') {
-      const heading = sectionHeading(child, except);
+      const heading = findHeading(child, except);
       if (heading) return heading;
     }
   }
@@ -82,11 +93,11 @@ function identifyingButtons(buttons: readonly RowButton[]): string[] {
 }
 
 function identifiedByTitle(row: RedactedNode, buttons: readonly string[], except?: string): boolean {
-  return buttons.length > MAX_ROW_BUTTONS || (row.role === 'article' && sectionHeading(row, except) !== undefined);
+  return buttons.length > MAX_ROW_BUTTONS || (row.role === 'article' && findHeading(row, except) !== undefined);
 }
 
 export function rowTitle(row: RedactedNode, except?: string): string | undefined {
-  const heading = row.role === 'article' ? sectionHeading(row, except) : undefined;
+  const heading = row.role === 'article' ? findHeading(row, except) : undefined;
   return heading ?? firstLeafText(row, true, except);
 }
 

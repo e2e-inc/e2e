@@ -5,6 +5,19 @@ export function cancelled(text: string): EngineError {
   return new EngineError('CANCELLED', text, { retryable: false });
 }
 
+export function sessionInvalid(text: string, cause?: unknown): ConfigurationError {
+  return new ConfigurationError('SESSION_INVALID', text, { cause });
+}
+
+export async function checkSnapshot<T>(check: Promise<T>): Promise<T> {
+  try {
+    return await check;
+  } catch (cause) {
+    if (cause instanceof EngineError && cause.code === 'INVALID_STATE') throw sessionInvalid(cause.message, cause);
+    throw cause;
+  }
+}
+
 export class DriverCallError extends Error {
   constructor(readonly failure: DriverFailure) {
     super(failure.message);

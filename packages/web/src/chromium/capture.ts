@@ -27,6 +27,8 @@ interface Viewport {
   readonly ratio: number;
 }
 
+const READ_VIEWPORT = `({ width: innerWidth, height: innerHeight, x: scrollX, y: scrollY, ratio: devicePixelRatio })`;
+
 const HOLD_STILL = `(() => {
   const viewport = { width: innerWidth, height: innerHeight, x: scrollX, y: scrollY, ratio: devicePixelRatio };
   try {
@@ -72,6 +74,7 @@ function inFrame<T>(page: CdpPage, frameId: string, source: string, timeoutMs: n
 
 const FONTS_SETTLED = `(async () => {
   const fonts = document.fonts;
+  if (fonts.size === 0) return;
   const loading = () => {
     document.documentElement?.getBoundingClientRect();
     return [...fonts].filter((face) => face.status === 'loading');
@@ -85,6 +88,7 @@ const FONTS_SETTLED = `(async () => {
 })()`;
 
 const FONTS_LOADING = `(() => {
+  if (document.fonts.size === 0) return false;
   document.documentElement?.getBoundingClientRect();
   return [...document.fonts].some((face) => face.status === 'loading');
 })()`;
@@ -146,7 +150,7 @@ async function captureShowing(page: CdpPage, budget: CallBudget): Promise<Uint8A
   }
 }
 
-async function captureStill(page: CdpPage, region: Region, scale: 'css' | 'device', budget: CallBudget, wholeFontWait: boolean, showingFallback: boolean): Promise<Shot & { readonly generation: number }> {
+async function captureStill(page: CdpPage, region: Region, scale: 'css' | 'device', budget: CallBudget, wholeFontWait: boolean, showingFallback: boolean, mask: boolean): Promise<Shot & { readonly generation: number }> {
   const generation = page.generation;
   const loader = page.frame(page.mainFrame)?.loaderId;
   await settleFonts(page, budget, wholeFontWait);
@@ -158,6 +162,17 @@ async function captureStill(page: CdpPage, region: Region, scale: 'css' | 'devic
   if (page.browser === 'chromium' && children.length > 0) {
     await raceAbort(inFrame(page, page.mainFrame, FRAMES_PAINTED, Math.min(PAINT_TIMEOUT_MS, childMs)).catch(() => undefined), signal, 'screenshot');
     budget.check();
+  }
+  if (!mask) {
+    const viewport = await raceAbort(inFrame<Viewport>(page, page.mainFrame, READ_VIEWPORT, budget.deadline.remaining()), signal, 'screenshot');
+    budget.check();
+    const shotAbort = new AbortController();
+    try {
+      const shot = await unlessReplaced(page, loader, takeShot(page, region, scale, viewport, shotAbort.signal), budget, shotAbort.signal);
+      return { ...shot, generation };
+    } finally {
+      shotAbort.abort();
+    }
   }
   const main = inFrame<Viewport>(page, page.mainFrame, HOLD_STILL, showingFallback && page.navigating ? childMs : budget.deadline.remaining());
   let mainHeld = false;
@@ -245,11 +260,12 @@ export function capturePixels(
     fullPage = false,
     scale = 'css',
     deviceScaleFactor,
-  }: { readonly fullPage?: boolean; readonly scale?: ScreenshotScale; readonly deviceScaleFactor?: number | undefined } = {},
+    mask = false,
+  }: { readonly fullPage?: boolean; readonly scale?: ScreenshotScale; readonly deviceScaleFactor?: number | undefined; readonly mask?: boolean } = {},
 ): Promise<PixelCapture> {
   const budget = new CallBudget({ ...call, timeoutMs: Math.max(1, Math.min(call.timeoutMs, PIXEL_CAPTURE_TIMEOUT_MS)) }, 'observation screenshot', translateCdpError);
   return budget.run(async () => {
-    const shot = await inTurn(page, budget, () => captureStill(page, { fullPage }, scale, budget, false, false));
+    const shot = await inTurn(page, budget, () => captureStill(page, { fullPage }, scale, budget, false, false, mask));
     return {
       pixels: {
         data: shot.image,
@@ -271,7 +287,7 @@ export function captureScreenshot(page: CdpPage, options: EngineScreenshotOption
       const showingFallback = !region.fullPage;
       const generation = page.generation;
       try {
-        return (await captureStill(page, region, 'device', budget, true, showingFallback)).image;
+        return (await captureStill(page, region, 'device', budget, true, showingFallback, true)).image;
       } catch (cause) {
         if (!showingFallback || !(cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT')) throw cause;
         if (page.generation !== generation) throw stale('the page loaded another document while the screenshot was taken', cause);

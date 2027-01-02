@@ -494,8 +494,10 @@ describe('lifecycle', () => {
 
     expect(() => harness({ settle: -1 })).toThrow(/non-negative integer/);
     expect(() => harness({ settle: 1.5 })).toThrow(/non-negative integer/);
+    expect(() => harness({ settle: null as unknown as number })).toThrow(/non-negative integer/);
     expect(() => harness({ transition: -5 })).toThrow(/non-negative integer/);
     expect(() => harness({ transition: 0.5 })).toThrow(/non-negative integer/);
+    expect(() => harness({ transition: null as unknown as number })).toThrow(/non-negative integer/);
   });
 
   it.each([
@@ -553,7 +555,7 @@ describe('lifecycle', () => {
     await h.open();
     expect(h.fake.methods()).toEqual(['openSession']);
 
-    expect(await h.surface.installApp(undefined, {}, operation())).toEqual({ app: 'com.example.app', bundleId: 'com.example.app' });
+    expect(await h.surface.apps.installApp(undefined, {}, operation())).toEqual({ app: 'com.example.app', bundleId: 'com.example.app' });
     expect(h.fake.lastArgs('installApp')).toEqual({ path: '/project/build/App.app', reinstall: false });
     await h.handle.openApp!({ restart: true }, operation());
     expect(h.fake.lastArgs('openApp')).toEqual(start('com.example.app'));
@@ -561,22 +563,22 @@ describe('lifecycle', () => {
     expect(h.fake.lastArgs('clearAppData')).toBe('com.example.app');
     expect(h.fake.of('installApp')).toHaveLength(1);
 
-    await h.surface.installApp('build/App.app', {}, operation());
+    await h.surface.apps.installApp('build/App.app', {}, operation());
     expect(h.fake.lastArgs('installApp')).toEqual({ path: '/project/build/App.app', reinstall: false });
-    await h.surface.installApp('other/Other.app', {}, operation());
+    await h.surface.apps.installApp('other/Other.app', {}, operation());
     expect(h.fake.lastArgs('installApp')).toEqual({ path: '/project/other/Other.app', reinstall: false });
-    expect(h.surface.pinnedApp).toBe('com.example.app');
+    expect(h.surface.apps.pinnedApp).toBe('com.example.app');
   });
 
   it('unpins the build installApp pinned once uninstallApp removes it', async () => {
     const h = harness({ appPath: './build/App.app' }, false);
     await h.start();
     await h.open();
-    await h.surface.installApp(undefined, {}, operation());
-    expect(h.surface.pinnedApp).toBe('com.example.app');
-    expect(await h.surface.uninstallApp(undefined, operation())).toBe(true);
+    await h.surface.apps.installApp(undefined, {}, operation());
+    expect(h.surface.apps.pinnedApp).toBe('com.example.app');
+    expect(await h.surface.apps.uninstallApp(undefined, operation())).toBe(true);
     expect(h.fake.lastArgs('uninstallApp')).toBe('com.example.app');
-    expect(h.surface.pinnedApp).toBeUndefined();
+    expect(h.surface.apps.pinnedApp).toBeUndefined();
     await expect(h.handle.openApp!({ restart: true }, operation())).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
       message: expect.stringContaining('app.install()'),
@@ -589,9 +591,9 @@ describe('lifecycle', () => {
     h.fake.respond('listApps', () => [{ bundleId: 'com.example.app', name: 'Example' }]);
     await h.start();
     await h.open();
-    await h.surface.installApp(undefined, {}, operation());
-    expect(await h.surface.uninstallApp('Example', operation())).toBe(true);
-    expect(h.surface.pinnedApp).toBeUndefined();
+    await h.surface.apps.installApp(undefined, {}, operation());
+    expect(await h.surface.apps.uninstallApp('Example', operation())).toBe(true);
+    expect(h.surface.apps.pinnedApp).toBeUndefined();
   });
 
   it('drops a handle located before uninstallApp', async () => {
@@ -600,7 +602,7 @@ describe('lifecycle', () => {
     h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, appBundleId: 'com.example.app' }));
     h.fake.respond('listApps', () => [{ bundleId: 'com.example.app', name: 'Example' }]);
     const about = await observed(h, 'About');
-    await h.surface.uninstallApp('Example', operation());
+    await h.surface.apps.uninstallApp('Example', operation());
     await expect(h.handle.perform!(about.ref, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
   });
 
@@ -609,19 +611,19 @@ describe('lifecycle', () => {
     h.fake.respond('installApp', ({ bundleId = 'dev.example.app' }) => ({ bundleId }));
     await h.start();
     await h.open();
-    expect(await h.surface.installApp(undefined, {}, operation())).toEqual({ app: 'dev.example.app', bundleId: 'dev.example.app' });
+    expect(await h.surface.apps.installApp(undefined, {}, operation())).toEqual({ app: 'dev.example.app', bundleId: 'dev.example.app' });
     await h.handle.openApp!({ restart: true }, operation());
     expect(h.fake.lastArgs('openApp')).toEqual(start('dev.example.app'));
-    await h.surface.installApp(undefined, { app: 'dev.example.named' }, operation());
+    await h.surface.apps.installApp(undefined, { app: 'dev.example.named' }, operation());
     expect(h.fake.lastArgs('installApp')).toEqual({ path: '/project/build/app.apk', reinstall: false, bundleId: 'dev.example.named' });
-    expect(h.surface.pinnedApp).toBe('dev.example.named');
+    expect(h.surface.apps.pinnedApp).toBe('dev.example.named');
   });
 
   it('installs the engine build under the pinned app, and keeps opening the pinned app', async () => {
     const h = harness({ bundleId: 'com.example.app', appPath: '/builds/app.apk', platform: 'android' });
     await openHandle(h);
     expect(h.fake.methods()).toEqual(['openSession', 'openApp', 'snapshot']);
-    await h.surface.installApp(undefined, {}, operation());
+    await h.surface.apps.installApp(undefined, {}, operation());
     expect(h.fake.lastArgs('installApp')).toEqual({ path: '/builds/app.apk', reinstall: false, bundleId: 'com.example.app' });
     expect(h.fake.lastArgs('openApp')).toEqual(start('com.example.app'));
   });
@@ -629,13 +631,13 @@ describe('lifecycle', () => {
   it('refuses installApp() without a build, and reports a build that does not install as the install step', async () => {
     const none = harness();
     await openHandle(none);
-    await expect(none.surface.installApp(undefined, {}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await expect(none.surface.apps.installApp(undefined, {}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     const h = harness({ appPath: './missing.app' }, false);
     h.fake.respond('installApp', () => {
       throw new Error('no such file: missing.app');
     });
     await h.start();
-    await expect(h.surface.installApp(undefined, {}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(h.surface.apps.installApp(undefined, {}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     expect(h.fake.methods()).toEqual(['openSession', 'installApp']);
   });
 
@@ -904,5 +906,160 @@ describe('lifecycle', () => {
     await cancelledCheck;
     await vi.advanceTimersByTimeAsync(1_000);
     expect(snapshots).toBe(1);
+  });
+
+  const sysBack = { index: 2, role: 'android.widget.ImageView', label: 'Back', touchable: true, bundleId: 'com.android.systemui', rect: { x: 0, y: 860, width: 100, height: 54 }, depth: 0 };
+  const shell = {
+    ...SETTINGS_SNAPSHOT,
+    appBundleId: 'com.google.android.contacts',
+    nodes: [
+      { index: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 411, height: 914 }, depth: 0 },
+      { index: 1, role: 'android.widget.LinearLayout', identifier: 'android:id/content', rect: { x: 0, y: 0, width: 411, height: 914 }, depth: 1 },
+      sysBack,
+    ],
+  };
+  const drawn = {
+    ...shell,
+    nodes: [
+      ...shell.nodes,
+      { index: 3, role: 'android.widget.TextView', label: 'Search contacts', rect: { x: 16, y: 60, width: 300, height: 48 }, depth: 2 },
+    ],
+  };
+
+  it('waits for Android app content when openApp lands on a blank shell, retries unreadable reads, respects disposal, and caps permanently bare screens', async () => {
+    vi.useFakeTimers();
+    const h = harness({ platform: 'android', bundleId: 'com.google.android.contacts' });
+    let fullCalls = 0;
+    h.fake.respond('snapshot', (params) => {
+      if (params?.interactiveOnly === true) return { ...shell, nodes: [sysBack] };
+      fullCalls += 1;
+      if (fullCalls === 1) throw unreadable();
+      return fullCalls < 3 ? shell : drawn;
+    });
+    const opening = openHandle(h);
+    await vi.advanceTimersByTimeAsync(500);
+    await opening;
+    expect(fullCalls).toBe(3);
+
+    const bareShell = { ...shell, appBundleId: 'com.example.canvas' };
+    const bare = harness({ platform: 'android', bundleId: 'com.example.canvas' });
+    let bareCalls = 0;
+    bare.fake.respond('snapshot', (params) => {
+      if (params?.interactiveOnly === true) return { ...bareShell, nodes: [] };
+      bareCalls += 1;
+      return bareShell;
+    });
+    const bareStarted = Date.now();
+    let bareDoneAt = 0;
+    const bareOpening = openHandle(bare).then(() => {
+      bareDoneAt = Date.now();
+    });
+    await vi.advanceTimersByTimeAsync(3_500);
+    await bareOpening;
+    expect(bareDoneAt - bareStarted).toBeLessThanOrEqual(3_000);
+    expect(bareCalls).toBeGreaterThanOrEqual(20);
+
+    const closing = harness({ platform: 'android', bundleId: 'com.google.android.contacts' });
+    const waitRead = deferred();
+    const reachedFull = deferred();
+    closing.fake.respond('snapshot', async (params) => {
+      if (params?.interactiveOnly === true) return { ...shell, nodes: [] };
+      reachedFull.resolve();
+      await waitRead.promise;
+      return shell;
+    });
+    await closing.start();
+    await closing.open();
+    const pendingOpen = closing.handle.openApp!(undefined, operation());
+    const rejected = expect(pendingOpen).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await reachedFull.promise;
+    const disposing = closing.handle.dispose(cleanup());
+    waitRead.resolve();
+    await Promise.all([rejected, disposing]);
+
+    const ios = harness({ platform: 'ios' });
+    let iosFullCalls = 0;
+    ios.fake.respond('snapshot', (params) => {
+      if (params?.interactiveOnly !== true) iosFullCalls += 1;
+      return { ...SETTINGS_SNAPSHOT, nodes: [] };
+    });
+    await openHandle(ios);
+    expect(iosFullCalls).toBe(0);
+  });
+
+  it('app.open() cancels a stalled full read of a blank Android screen after 3 s and reads again', async () => {
+    vi.useFakeTimers();
+    const h = harness({ platform: 'android', bundleId: 'com.google.android.contacts' });
+    await h.start();
+    await h.open();
+    const stalled: AbortSignal[] = [];
+    let retried = false;
+    h.fake.respond('snapshot', (params, call) => {
+      if (params?.interactiveOnly === true) return { ...shell, nodes: [sysBack] };
+      if (stalled.length > 0) {
+        retried = true;
+        return drawn;
+      }
+      stalled.push(call.signal);
+      return new Promise(() => undefined);
+    });
+    const opening = h.handle.openApp!(undefined, { ...operation(), timeoutMs: 10_000 });
+    await vi.advanceTimersByTimeAsync(2_900);
+    expect(stalled.map((signal) => signal.aborted)).toEqual([false]);
+    await vi.advanceTimersByTimeAsync(600);
+    await opening;
+    expect(stalled.map((signal) => signal.aborted)).toEqual([true]);
+    expect(retried).toBe(true);
+  });
+
+  it('app.open() fails with the last read failure when no full read of a blank Android screen is answered', async () => {
+    vi.useFakeTimers();
+    const h = harness({ platform: 'android', bundleId: 'com.google.android.contacts' });
+    await h.start();
+    await h.open();
+    h.fake.respond('snapshot', (params) => {
+      if (params?.interactiveOnly === true) return { ...shell, nodes: [sysBack] };
+      throw unreadable();
+    });
+    const started = Date.now();
+    const rejected = expect(h.handle.openApp!(undefined, { ...operation(), timeoutMs: 10_000 })).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringMatching(/its screen stayed unreadable: .*no content to read yet/),
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await rejected;
+    expect(Date.now() - started).toBeLessThanOrEqual(10_000);
+  });
+
+  it('app.open() keeps an earlier full read failure when a slow read of a blank Android screen leaves no time for another', async () => {
+    vi.useFakeTimers();
+    const h = harness({ platform: 'android', bundleId: 'com.google.android.contacts' });
+    await h.start();
+    await h.open();
+    const slow = deferred();
+    let fullReads = 0;
+    let slowRead: AbortSignal | undefined;
+    h.fake.respond('snapshot', async (params, call) => {
+      if (params?.interactiveOnly === true) {
+        if (fullReads > 0) {
+          slowRead = call.signal;
+          await slow.promise;
+        }
+        return { ...shell, nodes: [sysBack] };
+      }
+      fullReads += 1;
+      throw unreadable();
+    });
+    const rejected = expect(h.handle.openApp!(undefined, { ...operation(), timeoutMs: 10_000 })).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringMatching(/its screen stayed unreadable: .*no content to read yet/),
+    });
+    await vi.advanceTimersByTimeAsync(9_749);
+    const readsBefore = fullReads;
+    slow.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await rejected;
+    expect(slowRead?.aborted).toBe(false);
+    expect(fullReads).toBe(readsBefore);
   });
 });

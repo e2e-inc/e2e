@@ -37,6 +37,18 @@ pub enum Operation {
     Stop = 27,
 }
 
+impl Operation {
+    /// Whether it changes the device or the app, so that it must not be sent twice.
+    pub(super) fn changes(self) -> bool {
+        use Operation::*;
+        match self {
+            Hello | Tree | Shot | Settle | ReadClipboard | LockState | ReadLocale | Foreground | App | Apps | Permissions | Keyboard | NewestApp | Bind
+            | HasCrashed | Display | Stop => false,
+            Touch | Drag | Hover | Key | Type | Focus | SetText | Paste | WriteClipboard | WriteLocale => true,
+        }
+    }
+}
+
 /// The status of a refusal, when it is one the driver acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -136,6 +148,24 @@ pub struct Reply {
     /// Input reached the device, whether or not the operation succeeded.
     pub delivered: bool,
     pub outcome: Result<Vec<u8>, (Refusal, String)>,
+}
+
+impl Reply {
+    pub(super) fn into_outcome(self, label: &str) -> Result<Vec<u8>, (Refusal, DriverFailure)> {
+        self.outcome.map_err(|(refusal, message)| {
+            let failure = refusal.failure(format!("{label}: {message}"));
+            (refusal, if self.delivered { failure.delivered() } else { failure })
+        })
+    }
+}
+
+pub(super) fn take_reply(inbox: &mut Vec<u8>, id: u32) -> Outcome<Option<Reply>> {
+    while let Some(reply) = reply(inbox)? {
+        if reply.id == id {
+            return Ok(Some(reply));
+        }
+    }
+    Ok(None)
 }
 
 /// Larger than any uncompressed screen is as a PNG.

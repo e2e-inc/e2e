@@ -379,8 +379,9 @@ A swipe of 800 ms, the default for scrolling, takes 400 ms there. It ends just
 as slowly, so the content stops where it would have. This is timing only and
 changes no setting.
 
-On a physical iPhone or iPad a swipe of 800 ms or longer takes its full time
-and slows to a stop the same way, so a list rests where it was dragged.
+On a physical iPhone or iPad a swipe of 800 ms takes 300 ms and a longer one its
+full time. Both slow to a stop the same way, so a list rests where it was
+dragged.
 
 ### Drags on Android
 
@@ -536,9 +537,10 @@ covers them. These parts differ:
   it lies itself: a row of a menu shows also when a badge lies over the middle
   of the menu. Up to 16 such nodes are asked about in one read.
 - **Landscape and the home screen on iOS:** the engine asks accessibility what
-  lies at a point only in an app in portrait. In landscape and on the home
-  screen, a tap on a node that lies under another view can press that view, and
-  a node that a view cuts off whole reads as visible.
+  lies at a point of an app, but not on the home screen, on an iPad held upside
+  down, or on a physical iPhone or iPad in landscape. There, a tap on a node that
+  lies under another view can press that view, and a node that a view cuts off
+  whole reads as visible.
 - **Replay cache:** recordings carry over. Re-record an Android step that taps
   something the keyboard now covers.
 - **Touches at a point:** `screen.swipe({ from, to })` waits for the screen to

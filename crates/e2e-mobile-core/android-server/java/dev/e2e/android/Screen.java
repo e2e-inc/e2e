@@ -3,7 +3,9 @@ package dev.e2e.android;
 import android.app.UiAutomation;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.hardware.HardwareBuffer;
+import android.hardware.SyncFence;
 import android.hardware.display.DisplayManager;
 import android.media.Image;
 import android.media.ImageReader;
@@ -19,6 +21,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.function.Consumer;
 
 /** The pixels of the default display: captures of it, and whether it holds still. */
 final class Screen {
@@ -42,7 +45,9 @@ final class Screen {
 
   private final UiAutomation ui;
   private final Object lock = new Object();
+  private final Png encoder = new Png();
   private ImageReader reader;
+  private Frames framesReader;
   private Object mirror;
   private boolean mirrorMissing;
   private int frames;
@@ -168,6 +173,13 @@ final class Screen {
       Method create = DisplayManager.class.getMethod("createVirtualDisplay", String.class, int.class, int.class, int.class, Surface.class);
       thread.start();
       opened = ImageReader.newInstance(MIRROR_WIDTH, MIRROR_HEIGHT, PixelFormat.RGBA_8888, 3);
+      if (Build.VERSION.SDK_INT >= 33 && ("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
+        try {
+          framesReader = new Frames();
+        } catch (ReflectiveOperationException ignored) {
+          framesReader = null;
+        }
+      }
       opened.setOnImageAvailableListener(this::frame, new Handler(thread.getLooper()));
       mirror = create.invoke(null, "e2e-mirror", MIRROR_WIDTH, MIRROR_HEIGHT, 0, opened.getSurface());
       if (mirror == null) throw new IOException("no virtual display");
@@ -182,19 +194,68 @@ final class Screen {
   }
 
   private void frame(ImageReader source) {
-    byte[] cells;
-    boolean seen;
+    byte[][] cellsBox = new byte[1][];
+    boolean[] seenBox = new boolean[1];
     try (Image image = source.acquireLatestImage()) {
       if (image == null) return;
-      Image.Plane plane = image.getPlanes()[0];
-      cells = cells(plane.getBuffer(), plane.getRowStride(), MIRROR_WIDTH, MIRROR_HEIGHT);
-      seen = differs(plane.getBuffer(), plane.getRowStride());
+      Consumer<Image.Plane> scan = plane -> {
+        cellsBox[0] = cells(plane.getBuffer(), plane.getRowStride(), MIRROR_WIDTH, MIRROR_HEIGHT);
+        seenBox[0] = differs(plane.getBuffer(), plane.getRowStride());
+      };
+      if (framesReader != null) {
+        try {
+          framesReader.read(image, scan);
+        } catch (ReflectiveOperationException | IOException | RuntimeException ignored) {
+          framesReader = null;
+          scan.accept(image.getPlanes()[0]);
+        }
+      } else {
+        scan.accept(image.getPlanes()[0]);
+      }
     }
+    byte[] cells = cellsBox[0];
+    if (cells == null) return;
+    boolean seen = seenBox[0];
     synchronized (lock) {
       compare(cells);
       changedAt = SystemClock.uptimeMillis();
       if (seen) seenAt = changedAt;
       lock.notifyAll();
+    }
+  }
+
+  /** Locks a frame without a fence: the emulator's Gralloc5 mapper (`mapper.ranchu.so`) never closes the one `Image.getPlanes()` hands it. */
+  private static final class Frames {
+    private final Method wrap, destroy, lock, unlock;
+
+    Frames() throws ReflectiveOperationException {
+      Class<?> graphic = Class.forName("android.graphics.GraphicBuffer");
+      wrap = graphic.getMethod("createFromHardwareBuffer", HardwareBuffer.class);
+      destroy = graphic.getMethod("destroy");
+      lock = ImageReader.class.getMethod("initializeImagePlanes", int.class, graphic, int.class, int.class,
+          long.class, int.class, int.class, Rect.class);
+      unlock = ImageReader.class.getMethod("unlockGraphicBuffer", graphic);
+    }
+
+    void read(Image image, Consumer<Image.Plane> use) throws ReflectiveOperationException, IOException {
+      try (SyncFence drawn = image.getFence()) {
+        drawn.awaitForever();
+      }
+      try (HardwareBuffer hardware = image.getHardwareBuffer()) {
+        Object graphic = wrap.invoke(null, hardware);
+        try {
+          Rect all = new Rect(0, 0, image.getWidth(), image.getHeight());
+          Image.Plane[] planes =
+              (Image.Plane[]) lock.invoke(null, 1, graphic, -1, PixelFormat.RGBA_8888, 0L, 0, 0, all);
+          try {
+            use.accept(planes[0]);
+          } finally {
+            unlock.invoke(null, graphic);
+          }
+        } finally {
+          destroy.invoke(graphic);
+        }
+      }
     }
   }
 
@@ -265,7 +326,8 @@ final class Screen {
   void shot(Writer reply, boolean png, int quality) throws Exception {
     Bitmap bitmap = capture();
     try {
-      if (!bitmap.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, quality, reply.out)) {
+      boolean written = png && encoder.write(bitmap, reply.out);
+      if (!written && !bitmap.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, quality, reply.begin().out)) {
         throw new Refusal(Refusal.FAILED, "Android could not encode the screenshot");
       }
       reply.number(bitmap.getWidth()).number(bitmap.getHeight());

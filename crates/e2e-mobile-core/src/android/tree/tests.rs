@@ -88,13 +88,15 @@ fn a_rotation_and_its_orientation_undo_each_other_on_phones_and_tablets() {
 #[test]
 fn a_prompt_over_an_app_does_not_take_its_place() {
     let app = window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400])]);
-    let mut prompt = window(APPLICATION, 2, "com.android.permissioncontroller", WHOLE, vec![node(0, 0, [0, 900, 1080, 1500])]);
-    prompt.active = true;
-    let both = read(&tree(vec![prompt.clone(), app]), false);
-    assert_eq!(both.app_bundle_id.as_deref(), Some("dev.app"));
-    let owners: Vec<_> = both.nodes.iter().map(|node| node.bundle_id.as_deref()).collect();
-    assert_eq!(owners, [None, Some("com.android.permissioncontroller")], "the app's window comes first and needs no name");
-    assert_eq!(read(&tree(vec![prompt]), false).app_bundle_id.as_deref(), Some("com.android.permissioncontroller"));
+    for package in ["com.android.permissioncontroller", "com.android.intentresolver"] {
+        let mut prompt = window(APPLICATION, 2, package, WHOLE, vec![node(0, 0, [0, 900, 1080, 1500])]);
+        prompt.active = true;
+        let both = read(&tree(vec![prompt.clone(), app.clone()]), false);
+        assert_eq!(both.app_bundle_id.as_deref(), Some("dev.app"));
+        let owners: Vec<_> = both.nodes.iter().map(|node| node.bundle_id.as_deref()).collect();
+        assert_eq!(owners, [None, Some(package)], "the app's window comes first and needs no name");
+        assert_eq!(read(&tree(vec![prompt]), false).app_bundle_id.as_deref(), Some(package));
+    }
 }
 
 /// A sheet that rests over the last row of a list takes no click, and a screen reader stops at it. The panel of an open
@@ -476,6 +478,11 @@ fn a_control_named_by_its_content_keeps_it_among_the_interactive_nodes() {
         [8, 10, 12].map(|at| full[at].clone()),
         "no hidden part of a control, a control with a name, and a view with no role that its content names"
     );
+
+    let visited = Node { role_description: Some("link visited".into()), ..view(1, bits::CLICKABLE) };
+    let visited_read = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![view(0, bits::SCROLLABLE), visited, text(2, "Unix-like")])]), true);
+    let visited_labels: Vec<_> = visited_read.nodes.iter().filter_map(|node| node.label.as_deref()).collect();
+    assert_eq!(visited_labels, ["Unix-like"]);
 }
 
 #[test]
@@ -691,4 +698,31 @@ fn a_row_that_its_list_can_still_scroll_to_is_not_tapped_outside_of_it() {
     assert!(!hittable(bits::MORE_ABOVE, above));
     assert!(hittable(bits::MORE_ABOVE, below), "the list ends above it, so it is placed there on purpose");
     assert!(hittable(bits::MORE_BELOW, [40, 750, 700, 900]), "a part of it shows");
+}
+
+#[test]
+fn chrome_indeterminate_checkbox_state_description_maps_to_mixed() {
+    let mut cb = node(1, bits::CLICKABLE, [40, 200, 120, 280]);
+    cb.class = Some("android.widget.CheckBox".into());
+    cb.text = Some("Select all".into());
+    cb.state = Some("Partially Checked".into());
+    let t = tree(vec![window(APPLICATION, 1, "com.android.chrome", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), cb])]);
+    assert_eq!(read(&t, false).nodes[1].checked, Some(Checked::Mixed(Mixed::Mixed)));
+}
+
+#[test]
+fn chrome_range_slider_strips_restated_value_prefix_from_label() {
+    let slider = |text: &str| {
+        let mut s = node(1, bits::CLICKABLE, [40, 200, 900, 280]);
+        s.class = Some("android.widget.SeekBar".into());
+        s.text = Some(text.into());
+        s.range = Some(Range { min: 0.0, max: 100.0, current: 40.0 });
+        let t = tree(vec![window(APPLICATION, 1, "com.android.chrome", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), s])]);
+        let nodes = read(&t, false).nodes;
+        (nodes[1].label.clone(), nodes[1].value.clone())
+    };
+    assert_eq!(slider("40, Volume"), (Some("Volume".into()), Some("40".into())));
+    assert_eq!(slider("40%, Brightness"), (Some("Brightness".into()), Some("40".into())));
+    assert_eq!(slider("100,000, Budget"), (Some("100,000, Budget".into()), Some("40".into())));
+    assert_eq!(slider("Volume"), (Some("Volume".into()), Some("40".into())));
 }

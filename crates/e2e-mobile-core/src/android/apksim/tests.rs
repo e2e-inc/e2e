@@ -931,18 +931,25 @@ fn wait_until_filled_waits_for_app_content_beyond_wrapper_views() {
     assert!(!super::tree::has_content(&tree_of(1, vec![node_of(bits::VISIBLE, Some("android:id/content"), None)])), "Android wrappers ignored");
     assert!(super::tree::has_content(&tree_of(1, vec![node_of(bits::VISIBLE, Some("content"), None)])), "bare testID counts as content");
 
-    // Cancellation propagates promptly instead of waiting FILLS, and a closed server returns AppNotOpen.
+    assert_eq!(session.wait_until_filled(&call(0)).unwrap_err().code, DriverErrorCode::Timeout);
     let token = CancelToken::default();
     token.cancel();
     assert_eq!(session.wait_until_filled(&Call::new("test", Duration::from_secs(5), token)).unwrap_err().code, DriverErrorCode::Cancelled);
+    let silent = engine.home.create("silent").server_socket();
+    let _listener = UnixListener::bind(&silent).unwrap();
+    session.server = Some(Server::connect(&silent, &call(5000)).unwrap().unwrap());
+    session.wait_until_filled(&call(5000)).unwrap();
     let gone = engine.home.create("gone").server_socket();
     let listener = UnixListener::bind(&gone).unwrap();
     let closer = std::thread::spawn(move || {
-        let _ = listener.accept();
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut head = [0; 9];
+        stream.read_exact(&mut head).unwrap();
+        head[8]
     });
-    session.server = Server::connect(&gone, &call(5000)).unwrap();
-    closer.join().unwrap();
+    session.server = Some(Server::connect(&gone, &call(5000)).unwrap().unwrap());
     assert_eq!(session.wait_until_filled(&call(5000)).unwrap_err().code, DriverErrorCode::AppNotOpen);
+    assert_eq!(closer.join().unwrap(), Operation::Tree as u8);
 }
 
 #[test]

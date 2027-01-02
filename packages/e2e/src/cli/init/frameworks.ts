@@ -18,6 +18,7 @@ export interface FrameworkApp {
   readonly docs: string;
   readonly url: string;
   readonly dev: string;
+  readonly manualDevUrl?: string;
   readonly production?: ProductionScripts;
 }
 
@@ -26,6 +27,7 @@ interface UnsupportedFramework {
   readonly framework: string;
   readonly docs: string;
   readonly reason: string;
+  readonly url?: string;
 }
 
 export type Detection = FrameworkApp | UnsupportedFramework;

@@ -228,9 +228,18 @@ function coordinate(given: Record<string, unknown>, name: 'latitude' | 'longitud
   throw new TestError('INVALID_ARGUMENT', `context.setLocation: ${name} must be a finite number from -${limit} to ${limit}, got ${coordinateLabel(value)}`);
 }
 
+function stringLabel(value: unknown): string {
+  return typeof value === 'string' ? value : typeof value;
+}
+
 function requireNetworkState(state: unknown): 'online' | 'offline' {
   if (state === 'online' || state === 'offline') return state;
   throw new TestError('INVALID_ARGUMENT', `context.setNetwork: state must be "online" or "offline", got ${coordinateLabel(state)}`);
+}
+
+function requireAirplaneMode(enabled: unknown): boolean {
+  if (typeof enabled === 'boolean') return enabled;
+  throw new TestError('INVALID_ARGUMENT', `context.setAirplaneMode: enabled must be a boolean, got ${coordinateLabel(enabled)}`);
 }
 
 function requireClipboardText(text: unknown): string {
@@ -292,22 +301,23 @@ export function contextMembers(held: RevocableHandle<NativeMobileSurface>, step:
       const checked = requireNetworkState(state);
       if (android()) await held.value.command('context.setNetwork', (driver, bounded) => driver.setWifi(checked !== 'offline', bounded), call);
       else if (checked === 'offline') throw unsupported(`context.setNetwork('offline') turns off an Android device's Wi-Fi; ${IOS_OFFLINE}`);
-    }, (state: unknown) => (typeof state === 'string' ? state : typeof state)),
+    }, stringLabel),
     setAirplaneMode: resource('setAirplaneMode', async (call, enabled: boolean) => {
-      if (android()) await held.value.command('context.setAirplaneMode', (driver, bounded) => driver.setAirplaneMode(enabled, bounded), call);
-      else if (enabled) throw unsupported(`context.setAirplaneMode(true) cuts an Android device's radios; ${IOS_OFFLINE}`);
-    }),
+      const checked = requireAirplaneMode(enabled);
+      if (android()) await held.value.command('context.setAirplaneMode', (driver, bounded) => driver.setAirplaneMode(checked, bounded), call);
+      else if (checked) throw unsupported(`context.setAirplaneMode(true) cuts an Android device's radios; ${IOS_OFFLINE}`);
+    }, (enabled: unknown) => (typeof enabled === 'boolean' ? String(enabled) : typeof enabled)),
     setPermission: resource('setPermission', async (call, permission: DevicePermission, state: PermissionState) => {
-      await held.value.setPermission(permission, state, call);
+      await held.value.apps.setPermission(permission, state, call);
     }, (permission) => permission),
     setLocation: setting('setLocation', async (driver, call, coordinates: { latitude: number; longitude: number }) => driver.setLocation(requireCoordinates(coordinates), call)),
     clearLocation: setting('clearLocation', (driver, call) => driver.clearLocation(call)),
-    setAppearance: onScreen('setAppearance', (driver, call, mode: 'light' | 'dark') => driver.setAppearance(mode, call), (mode) => mode),
+    setAppearance: onScreen('setAppearance', (driver, call, mode: 'light' | 'dark') => driver.setAppearance(mode, call), stringLabel),
     setLocale: resource('setLocale', async (call, locale: string) => {
       await held.value.setLocale(locale, call);
-    }, (locale) => (typeof locale === 'string' ? locale : typeof locale)),
-    setOrientation: onScreen('setOrientation', (driver, call, orientation: DeviceOrientation) => driver.setOrientation(orientation, call), (orientation) => orientation),
-    fold: onScreen('fold', (driver, call, pose: FoldPose) => driver.fold(pose, call), (pose) => pose),
+    }, stringLabel),
+    setOrientation: onScreen('setOrientation', (driver, call, orientation: DeviceOrientation) => driver.setOrientation(orientation, call), stringLabel),
+    fold: onScreen('fold', (driver, call, pose: FoldPose) => driver.fold(pose, call), stringLabel),
     setBiometrics: setting('setBiometrics', (driver, call, sensor: BiometricSensor, result: 'match' | 'nonmatch') => driver.biometric({ sensor, result }, call)),
     enrollBiometrics: setting('enrollBiometrics', (driver, call, sensor: 'faceid' | 'touchid', enrolled: boolean) => driver.enrollBiometric({ sensor, enrolled }, call)),
     clearKeychain: resource('clearKeychain', async (call) => {
@@ -332,7 +342,7 @@ export function contextMembers(held: RevocableHandle<NativeMobileSurface>, step:
     lock: onScreen('lock', (driver, call) => driver.lock(call)),
     unlock: onScreen('unlock', (driver, call) => driver.unlock(call)),
     isLocked: reading('isLocked', (call) => held.value.command('context.isLocked', (driver, bounded) => driver.isLocked(bounded), call)),
-    alert: onScreen('alert', (driver, call, action: 'accept' | 'dismiss') => driver.alert(action, call), (action) => action),
+    alert: onScreen('alert', (driver, call, action: 'accept' | 'dismiss') => driver.alert(action, call), stringLabel),
     clipboard: reading('clipboard', (call) => held.value.command('context.clipboard', (driver, bounded) => driver.readClipboard(bounded), call)),
     setClipboard: setting('setClipboard', (driver, call, text: string) => driver.writeClipboard(requireClipboardText(text), call), (text: unknown) => (typeof text === 'string' ? `${text.length} chars` : typeof text)),
   };

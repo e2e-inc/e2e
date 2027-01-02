@@ -44,6 +44,33 @@ fn a_device_says_all_about_itself_in_one_answer_or_keeps_the_name_adb_has() {
 }
 
 #[test]
+fn close_and_drop_share_one_bounded_cleanup_budget_on_a_hung_device() {
+    let hang = Arc::new(AtomicBool::new(false));
+    let stuck = hang.clone();
+    let (_adb, mut session) = phone(
+        move |asked, _stream| {
+            if stuck.load(Ordering::SeqCst) && (asked.starts_with("abb_exec:") || asked.starts_with("shell")) {
+                std::thread::sleep(Duration::from_secs(2));
+                return true;
+            }
+            false
+        },
+        |_, _| Vec::new(),
+    );
+    session.locale_to_restore = Some("en-US".into());
+    session.location_was_off = true;
+    session.airplane_disabled_wifi = true;
+    session.wifi_on_flights = Some("1".into());
+    hang.store(true, Ordering::SeqCst);
+
+    let started = Instant::now();
+    session.ending = Some(Call::new("closeSession", Duration::from_millis(200), crate::call::CancelToken::default()));
+    session.close(&call(5000)).unwrap();
+    drop(session);
+    assert!(started.elapsed() < Duration::from_millis(1200), "close+drop exceeded shared budget: {:?}", started.elapsed());
+}
+
+#[test]
 fn virtual_devices_are_listed_with_the_reason_why_no_other_is() {
     let adb = FakeAdb::refusing(|_| Some("protocol fault"), |_, _| {});
     let avd = emulator::Avd { name: "Pixel_9".into(), directory: None };
@@ -51,6 +78,23 @@ fn virtual_devices_are_listed_with_the_reason_why_no_other_is() {
     assert_eq!(list.devices.iter().map(|device| device.id.as_str()).collect::<Vec<_>>(), ["Pixel_9"]);
     assert!(matches!(&list.warnings[..], [warning] if warning.contains("protocol fault")), "{:?}", list.warnings);
     assert_eq!(list_all(&adb.server, &[], &call(5000)).unwrap_err().code, DriverErrorCode::EngineFailure);
+
+    // A failure carrying a hint preserves that hint in the returned device-list warning.
+    let locked = FakeAdb::refusing(|_| Some("device unauthorized"), |_, _| {});
+    let warned = list_all(&locked.server, &[emulator::Avd { name: "Pixel_9".into(), directory: None }], &call(5000)).unwrap();
+    assert!(matches!(&warned.warnings[..], [warning] if warning.contains("Hint: unlock the device")), "{:?}", warned.warnings);
+}
+
+#[test]
+fn booting_an_unknown_serial_fails_as_invalid_config() {
+    let adb = FakeAdb::new(|asked, stream| {
+        if asked == "host:devices-l" {
+            let _ = stream.write_all(b"0000");
+        }
+    });
+    let err = boot_on(&adb.server, &[], "emulator-9999", &call(5000)).unwrap_err();
+    assert_eq!(err.code, DriverErrorCode::InvalidConfig);
+    assert!(err.message.contains("emulator-9999 is neither a connected device nor a virtual device"), "{}", err.message);
 }
 
 fn config(serial: &str) -> DeviceSessionConfig {
@@ -241,6 +285,23 @@ fn a_relaunch_that_ended_the_app_and_did_not_start_it_is_delivered() {
     assert!(commands(&adb).contains(&"activity force-stop --user 0 dev.app".into()));
     let bring_back = AppOpenParams { relaunch: false, ..relaunch() };
     assert!(!session.open_app(&bring_back, &call(5000)).unwrap_err().delivered, "nothing was ended");
+}
+
+#[test]
+fn a_link_that_nothing_opens_is_no_failure_of_the_engine() {
+    for bundle_id in [None, Some("dev.app".to_owned())] {
+        let (_adb, mut session) = printing(|command| match command {
+            command if command.starts_with("package path") => Some("package:/data/app/dev.app/base.apk"),
+            command if command.starts_with("activity start-activity") => {
+                Some("Starting: Intent { dat=nope://secret }\nError: Activity not started, unable to resolve Intent { dat=nope://secret flg=0x10000000 }")
+            }
+            _ => None,
+        });
+        let link = AppOpenParams { bundle_id, url: Some("nope://secret".into()), relaunch: false, ..relaunch() };
+        let failure = session.open_app(&link, &call(5000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+        assert!(!failure.message.contains("secret"), "{}", failure.message);
+    }
 }
 
 /// What the server says is in front.
@@ -617,6 +678,48 @@ fn an_app_at_its_crash_dialog_is_left_for_a_relaunch_with_the_options_it_starts_
 }
 
 #[test]
+fn an_app_that_crashed_without_a_dialog_behind_another_app_is_left_for_a_relaunch() {
+    let crashed = Arc::new(AtomicBool::new(false));
+    let shown = Arc::new(Mutex::new("dev.app"));
+    let (gone, started) = (crashed.clone(), shown.clone());
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        let app = if asked.contains("com.android.settings") { "com.android.settings" } else { "dev.app" };
+        let printed = |text: &str| [packet(1, text.as_bytes()), packet(3, &[0])].concat();
+        let answer = match words(asked) {
+            Some(command) if command.starts_with("package resolve-activity") => format!("{app}/.Main").into_bytes(),
+            Some(command) if command.starts_with("activity start-activity") => {
+                *started.lock().unwrap() = app;
+                format!("Status: ok\nActivity: {app}/.Main").into_bytes()
+            }
+            Some(command) if command.starts_with("activity force-stop") => {
+                gone.store(false, Ordering::SeqCst);
+                return false;
+            }
+            None if asked.contains("pidof") => printed(if app == "dev.app" && gone.load(Ordering::SeqCst) { "" } else { "4242" }),
+            None if asked.contains("dumpsys activity exit-info 'dev.app'") => {
+                printed("ApplicationExitInfo #0:\n  pid=4242 user=0\n  process=dev.app reason=4 (APP CRASH(EXCEPTION)) status=0\n")
+            }
+            _ => return false,
+        };
+        stream.write_all(&answer).is_ok()
+    };
+    let (_adb, mut session) = phone(service, move |operation, _| match operation {
+        value if value == Operation::Foreground as u8 => front(*shown.lock().unwrap(), 7, false),
+        _ => Vec::new(),
+    });
+    let bring_forward = |app: &str| AppOpenParams { bundle_id: Some(app.into()), relaunch: false, ..relaunch() };
+    session.open_app(&relaunch(), &call(5000)).unwrap();
+    session.open_app(&bring_forward("com.android.settings"), &call(5000)).unwrap();
+    crashed.store(true, Ordering::SeqCst);
+    assert_eq!(session.open_app(&bring_forward("dev.app"), &call(5000)).unwrap_err().code, DriverErrorCode::AppCrashed);
+
+    session.open_app(&relaunch(), &call(5000)).unwrap();
+    session.stop_app("dev.app", &call(5000)).unwrap();
+    crashed.store(true, Ordering::SeqCst);
+    assert_eq!(session.open_app(&bring_forward("dev.app"), &call(5000)).map(|front| front.bundle_id), Ok("dev.app".into()));
+}
+
+#[test]
 fn an_app_that_crashes_as_it_starts_is_not_open_under_its_crash_dialog() {
     let service = |asked: &str, stream: &mut TcpStream| {
         words(asked).is_some_and(|command| command.starts_with("package resolve-activity")) && stream.write_all(b"dev.app/.Main").is_ok()
@@ -758,6 +861,11 @@ fn a_dismissal_that_the_lock_screen_missed_is_sent_again() {
     let (_, dismissals, _adb, mut session) = locks("R58M123", |_, _| [true, true, true]);
     assert_eq!(session.unlock(&call(5000)).unwrap_err().code, DriverErrorCode::UnsupportedCapability);
     assert_eq!(dismissals.load(Ordering::SeqCst), 0, "a PIN is asked for");
+
+    // A screen that is asleep without a lock retries WAKEUP if the first wake is missed instead of stalling.
+    let (_, dismissals, _adb, mut session) = locks("R58M123", |_, dismissals| [false, dismissals >= 2, false]);
+    session.unlock(&call(5000)).unwrap();
+    assert_eq!(dismissals.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -939,6 +1047,25 @@ fn a_read_that_a_change_of_the_screen_tore_is_done_again_and_a_gap_that_stays_is
     }
 }
 
+#[test]
+fn a_screen_left_by_an_app_that_crashed_is_refused() {
+    for (opened, crashed, refused) in [(Some("dev.shop"), true, true), (Some("dev.shop"), false, false), (Some("dev.app"), true, false), (None, true, false)] {
+        let (_adb, mut session) = phone(
+            |_, _| false,
+            move |operation, _| match operation {
+                _ if operation == Operation::Tree as u8 => screen(420, &[]),
+                _ if operation == Operation::App as u8 => Wire::default().text("dev.app").text("App").text("1").byte(0).0,
+                _ if operation == Operation::HasCrashed as u8 => vec![crashed.into()],
+                _ => Vec::new(),
+            },
+        );
+        session.opened = opened.map(str::to_owned);
+        let failure = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).err();
+        let expected = refused.then_some((DriverErrorCode::AppCrashed, false, false));
+        assert_eq!(failure.map(|failure| (failure.code, failure.delivered, failure.retryable)), expected, "{opened:?}, {crashed}");
+    }
+}
+
 /// The opcode and the body of every request the device server got.
 type Asked = Arc<Mutex<Vec<(u8, Vec<u8>)>>>;
 
@@ -953,6 +1080,10 @@ fn fills(status: impl Fn(u8) -> u8 + Send + Sync + 'static) -> (Asked, FakeAdb, 
             while let Some((id, operation, arguments)) = server::request(stream) {
                 if operation == Operation::Hello as u8 {
                     server::answer(stream, id, 0, false, &server::hello());
+                    continue;
+                }
+                if operation == Operation::Display as u8 {
+                    server::answer(stream, id, 0, false, &display([1080, 2400, 420, 0, 0]));
                     continue;
                 }
                 log.lock().unwrap().push((operation, arguments));
@@ -1564,6 +1695,37 @@ fn a_reinstall_from_something_that_is_no_apk_removes_nothing() {
 }
 
 #[test]
+fn reinstall_without_bundle_id_installs_cleanly_on_a_fresh_device() {
+    let apk = std::env::temp_dir().join(format!("e2e-reinstall-fresh-{}.apk", std::process::id()));
+    let mut payload = b"PK\x03\x04PK\x05\x06".to_vec();
+    payload.extend_from_slice(&[0u8; 18]);
+    std::fs::write(&apk, &payload).unwrap();
+    let expected = payload.clone();
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        let Some(command) = words(asked) else { return false };
+        let answer = match command.as_str() {
+            command if command.starts_with("package install") => {
+                assert_eq!(read_exact(stream, expected.len()), expected);
+                "Success"
+            }
+            _ => return false,
+        };
+        stream.write_all(answer.as_bytes()).is_ok()
+    };
+    let (adb, mut session) = phone(service, |operation, _| match operation {
+        op if op == Operation::NewestApp as u8 => Wire::default().text("com.acme.shop").0,
+        op if op == Operation::App as u8 => Wire::default().text("com.acme.shop").text("Acme Shop").text("1.0").byte(0).0,
+        _ => Vec::new(),
+    });
+    let info = session.install_app(&AppInstallParams { path: apk.display().to_string(), bundle_id: None, reinstall: true }, &call(5000)).unwrap();
+    let _ = std::fs::remove_file(&apk);
+    assert_eq!(info.bundle_id, "com.acme.shop");
+    let ran = commands(&adb);
+    assert!(!ran.iter().any(|command| command.starts_with("package uninstall")));
+    assert!(ran.iter().any(|command| command.starts_with("package install -R -t ")), "{ran:?}");
+}
+
+#[test]
 fn a_failed_install_is_delivered_once_it_removed_or_stopped_the_app() {
     let apk = std::env::temp_dir().join(format!("e2e-reinstall-{}.apk", std::process::id()));
     let mut payload = b"PK\x03\x04PK\x05\x06".to_vec();
@@ -1630,7 +1792,7 @@ fn only_an_install_of_the_very_build_that_is_there_is_skipped() {
                 "package path --user 10 dev.app" => path,
                 "package list packages -e --user 10 dev.app" => enabled,
                 "package uninstall --user 10 dev.app" => "Success",
-                "package install -r -t --user 10 -S 26" => {
+                "package install -r -t --user 10 -S 26" | "package install -r -t --user 10 -S 26 --pkg dev.app" => {
                     assert_eq!(read_exact(stream, expected.len()), expected);
                     "Success"
                 }
@@ -1657,9 +1819,53 @@ fn only_an_install_of_the_very_build_that_is_there_is_skipped() {
             (_, true) => Some("package uninstall --user 10 dev.app"),
             (_, false) => Some("activity force-stop --user 10 dev.app"),
         };
-        let expected: Vec<_> = first.into_iter().chain(installs.then_some("package install -r -t --user 10 -S 26")).collect();
+        let install_cmd = if bundle_id.is_some() { "package install -r -t --user 10 -S 26 --pkg dev.app" } else { "package install -r -t --user 10 -S 26" };
+        let expected: Vec<_> = first.into_iter().chain(installs.then_some(install_cmd)).collect();
         assert_eq!(changes, expected, "{case}");
     }
+    std::fs::remove_file(&apk).unwrap();
+}
+
+#[test]
+fn install_passes_pkg_for_a_named_bundle_id_and_rejects_a_mismatched_apk() {
+    let apk = std::env::temp_dir().join(format!("e2e-pkg-check-{}.apk", std::process::id()));
+    let mut payload = b"PK\x03\x04PK\x05\x06".to_vec();
+    payload.resize(26, 0);
+    std::fs::write(&apk, &payload).unwrap();
+
+    let expected = payload.clone();
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        let Some(command) = words(asked) else { return false };
+        if !command.starts_with("package install") {
+            return false;
+        }
+        assert_eq!(read_exact(stream, expected.len()), expected);
+        let answer = if command.contains("--pkg dev.app") {
+            "Failure [INSTALL_FAILED_INVALID_APK: specified package dev.app inconsistent with dev.other]"
+        } else {
+            "Success"
+        };
+        stream.write_all(answer.as_bytes()).is_ok()
+    };
+    let (adb, mut session) = phone(service, |operation, _| match operation {
+        op if op == Operation::NewestApp as u8 => Wire::default().text("dev.other").0,
+        op if op == Operation::App as u8 => Wire::default().text("dev.other").text("Other").text("1.0").byte(0).0,
+        _ => Vec::new(),
+    });
+
+    let mismatched = AppInstallParams { path: apk.to_string_lossy().into_owned(), bundle_id: Some("dev.app".into()), reinstall: false };
+    let failure = session.install_app(&mismatched, &call(5000)).unwrap_err();
+    assert!(failure.delivered);
+    assert!(failure.hint.as_deref().unwrap_or("").contains("check its bundle id"), "{:?}", failure.hint);
+
+    let unnamed = AppInstallParams { path: apk.to_string_lossy().into_owned(), bundle_id: None, reinstall: false };
+    let installed = session.install_app(&unnamed, &call(5000)).unwrap();
+    assert_eq!(installed.bundle_id, "dev.other");
+
+    let installs: Vec<_> = commands(&adb).into_iter().filter(|c| c.starts_with("package install")).collect();
+    assert_eq!(installs.len(), 2);
+    assert!(installs[0].contains("--pkg dev.app"), "{}", installs[0]);
+    assert!(!installs[1].contains("--pkg"), "{}", installs[1]);
     std::fs::remove_file(&apk).unwrap();
 }
 
@@ -1734,41 +1940,47 @@ fn screen_with_notification(title: &str) -> Vec<u8> {
 /// System UI drops the touches on a notification that came in less than 700 ms ago, and tells nobody.
 #[test]
 fn a_tap_on_a_notification_that_just_came_in_waits_until_android_takes_it() {
-    let came_in = Arc::new(Mutex::new(None::<Instant>));
-    let touched_after = Arc::new(Mutex::new(Vec::new()));
-    let (shown, touched) = (came_in.clone(), touched_after.clone());
-    let (_adb, mut session) = phone(
-        |_, _| false,
-        move |operation, _| match operation {
-            _ if operation == Operation::Tree as u8 => {
-                shown.lock().unwrap().get_or_insert_with(Instant::now);
-                screen_with_notification("Order 9 is ready")
-            }
-            _ if operation == Operation::Settle as u8 => Wire::default().byte(1).int(1).0,
-            _ if operation == Operation::Touch as u8 => {
-                touched.lock().unwrap().push(shown.lock().unwrap().unwrap().elapsed());
-                Vec::new()
-            }
-            _ => Vec::new(),
-        },
-    );
-    let tree = session.agent.tree(&call(5000)).unwrap();
-    let nodes = tree::shown_nodes(&tree, &session.geometry);
-    let title = nodes.iter().find(|node| node.identifier.as_deref() == Some("android:id/title")).unwrap();
-    let target = NodeTarget {
-        role: title.role.clone(),
-        identifier: title.identifier.clone(),
-        label: title.label.clone(),
-        rect: title.rect,
-        parent: None,
-        secure: false,
-        bundle_id: title.bundle_id.clone(),
-        content: None,
-        by_identifier: false,
-    };
-    session.tap(&TapParams { point: title.rect.center(), target: Some(target) }, &call(5000)).unwrap();
-    let touched = touched_after.lock().unwrap();
-    assert!(matches!(touched[..], [after] if after >= Duration::from_millis(700)), "{touched:?}");
+    for double in [false, true] {
+        let came_in = Arc::new(Mutex::new(None::<Instant>));
+        let touched_after = Arc::new(Mutex::new(Vec::new()));
+        let (shown, touched) = (came_in.clone(), touched_after.clone());
+        let (_adb, mut session) = phone(
+            |_, _| false,
+            move |operation, _| match operation {
+                _ if operation == Operation::Tree as u8 => {
+                    shown.lock().unwrap().get_or_insert_with(Instant::now);
+                    screen_with_notification("Order 9 is ready")
+                }
+                _ if operation == Operation::Settle as u8 => Wire::default().byte(1).int(1).0,
+                _ if operation == Operation::Touch as u8 => {
+                    touched.lock().unwrap().push(shown.lock().unwrap().unwrap().elapsed());
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+        );
+        let tree = session.agent.tree(&call(5000)).unwrap();
+        let nodes = tree::shown_nodes(&tree, &session.geometry);
+        let title = nodes.iter().find(|node| node.identifier.as_deref() == Some("android:id/title")).unwrap();
+        let target = NodeTarget {
+            role: title.role.clone(),
+            identifier: title.identifier.clone(),
+            label: title.label.clone(),
+            rect: title.rect,
+            parent: None,
+            secure: false,
+            bundle_id: title.bundle_id.clone(),
+            content: None,
+            by_identifier: false,
+        };
+        if double {
+            session.multi_tap(&MultiTapParams { point: title.rect.center(), target: Some(target), count: 2 }, &call(5000)).unwrap();
+        } else {
+            session.tap(&TapParams { point: title.rect.center(), target: Some(target) }, &call(5000)).unwrap();
+        }
+        let touched = touched_after.lock().unwrap();
+        assert!(matches!(touched[..], [after] if after >= Duration::from_millis(700)), "double={double}: {touched:?}");
+    }
 }
 
 /// A header that draws a button twice in the same place, and fades one of them out.
@@ -2021,6 +2233,52 @@ fn a_screen_that_draws_after_a_swipe_holds_a_tap_until_a_fling_has_ended() {
     watched(&mut session, &tree);
     session.tap(&tap, &call(5000)).unwrap();
     assert_eq!(waits.load(Ordering::SeqCst), 1, "no fling goes on for three seconds");
+}
+
+#[test]
+fn the_first_tap_after_a_swipe_settles_for_momentum_even_when_the_screen_looks_quiet() {
+    let settles = Arc::new(Mutex::new(Vec::<i32>::new()));
+    let logged = settles.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, arguments| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                let mut tree = screen(420, &[("Row 512", [0, 1000, 1080, 1100])]);
+                // Reports 150 ms of visual quiet (>= STILL = 100 ms), where React Native's FlatList JS momentum latch may still be active.
+                tree[20..28].copy_from_slice(&[150i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
+                tree
+            }
+            _ if operation == Operation::Settle as u8 => {
+                let quiet_ms = i32::from_be_bytes(arguments[0..4].try_into().unwrap());
+                logged.lock().unwrap().push(quiet_ms);
+                Wire::default().byte(1).int(1).0
+            }
+            _ => Vec::new(),
+        },
+    );
+    let tree = session.agent.tree(&call(5000)).unwrap();
+    let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Row 512")).unwrap();
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let tap = TapParams { point: node.rect.center(), target: Some(target) };
+    let swipe = SwipeParams { from: Point { x: 200.0, y: 600.0 }, to: Point { x: 200.0, y: 200.0 }, duration_ms: 800 };
+    session.swipe(&swipe, &call(5000)).unwrap();
+    // Simulate 150 ms elapsed since swipe so `is_quiet` returns true on the first read.
+    session.changed_at = Instant::now() - Duration::from_millis(150);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(*settles.lock().unwrap(), [250], "first tap after a swipe must settle for 250 ms quiet");
+    session.changed_at = Instant::now() - Duration::from_millis(150);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(*settles.lock().unwrap(), [250], "subsequent steady tap skips settle once coasting has rested");
 }
 
 /// A row of a list that a swipe flung goes on at a steady pace for a while, as a control does that glides by itself, and a
@@ -2549,16 +2807,20 @@ fn a_field_that_is_found_by_its_view_is_tapped_as_far_from_its_center_as_its_cle
 fn a_point_after_a_fold_is_measured_on_the_display_that_came_on() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
+    let folded = Arc::new(AtomicBool::new(false));
+    let is_folded = folded.clone();
     let (_adb, mut session) = phone(
         |_, _| false,
         move |operation, arguments| {
             log.lock().unwrap().push((operation, arguments.to_vec()));
-            if operation == Operation::Tree as u8 { screen(320, &[]) } else { Vec::new() }
+            let density = if is_folded.load(Ordering::SeqCst) { 320 } else { 420 };
+            if operation == Operation::Display as u8 { display([1080, 2400, density, 0, 0]) } else { Vec::new() }
         },
     );
     let tap = TapParams { point: Point { x: 100.0, y: 200.0 }, target: None };
     session.tap(&tap, &call(5000)).unwrap();
     session.display_switched = true;
+    folded.store(true, Ordering::SeqCst);
     session.tap(&tap, &call(5000)).unwrap();
     session.tap(&tap, &call(5000)).unwrap();
     let seen = seen.lock().unwrap();
@@ -2568,7 +2830,7 @@ fn a_point_after_a_fold_is_measured_on_the_display_that_came_on() {
         .map(|(_, arguments)| [0, 4].map(|at| f32::from_be_bytes(arguments[at..at + 4].try_into().unwrap())))
         .collect();
     assert_eq!(touches, [[262.5, 525.0], [200.0, 400.0], [200.0, 400.0]]);
-    assert_eq!(seen.iter().filter(|(operation, _)| *operation == Operation::Tree as u8).count(), 1, "one look at the new display does");
+    assert!(seen.iter().all(|(operation, _)| *operation != Operation::Tree as u8), "the display alone tells its measures");
 }
 
 #[test]
@@ -2685,6 +2947,90 @@ fn a_swipe_after_a_turn_starts_above_the_strip_of_the_display_as_it_is_now() {
 }
 
 #[test]
+fn swipe_reports_out_of_bounds_before_the_bottom_gesture_strip() {
+    let portrait = [1080, 2400, 420, 0, 84];
+    let drags = Arc::new(AtomicU32::new(0));
+    let sent = drags.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            _ if operation == Operation::Display as u8 => display(portrait),
+            _ => {
+                sent.fetch_add(u32::from(operation == Operation::Drag as u8), Ordering::SeqCst);
+                Vec::new()
+            }
+        },
+    );
+    // Start point well below the 411x914 dp screen reports out-of-bounds, not the gesture strip.
+    let err = session.swipe(&SwipeParams { from: Point { x: 200.0, y: 1200.0 }, to: Point { x: 200.0, y: 100.0 }, duration_ms: 300 }, &call(5000)).unwrap_err();
+    assert_eq!((err.code, err.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(err.message.contains("outside the 411x914 screen"), "{err:?}");
+
+    // End point below the screen is also rejected before sending a drag.
+    let err_to =
+        session.swipe(&SwipeParams { from: Point { x: 200.0, y: 400.0 }, to: Point { x: 200.0, y: 1200.0 }, duration_ms: 300 }, &call(5000)).unwrap_err();
+    assert_eq!((err_to.code, err_to.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(err_to.message.contains("outside the 411x914 screen"), "{err_to:?}");
+    assert_eq!(drags.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn untargeted_tap_multi_tap_long_press_and_hover_refuse_offscreen_points_after_display_refresh() {
+    let portrait = [1080, 2400, 420, 0, 84];
+    let landscape = [2400, 1080, 420, 1, 84];
+    let rotated = Arc::new(AtomicBool::new(false));
+    let is_landscape = rotated.clone();
+    let touches = Arc::new(AtomicU32::new(0));
+    let sent = touches.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                let mut tree = screen(420, &[]);
+                tree[..20].copy_from_slice(&display(portrait));
+                tree
+            }
+            _ if operation == Operation::Display as u8 => display(if is_landscape.load(Ordering::SeqCst) { landscape } else { portrait }),
+            op if op == Operation::Touch as u8 || op == Operation::Hover as u8 => {
+                sent.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+    );
+    session.read_tree(&call(5000)).unwrap();
+    let off = Point { x: 600.0, y: 200.0 };
+    let actions: [fn(&mut AndroidSession, Point) -> Outcome<()>; 4] = [
+        |session, point| session.tap(&TapParams { point, target: None }, &call(5000)),
+        |session, point| session.multi_tap(&MultiTapParams { point, target: None, count: 2 }, &call(5000)),
+        |session, point| session.long_press(&LongPressParams { point, target: None, duration_ms: 500 }, &call(5000)),
+        |session, point| session.hover(point, &call(5000)),
+    ];
+    for act in actions {
+        let failure = act(&mut session, off).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false), "{failure:?}");
+        assert!(failure.message.contains("outside the 411x914 screen"), "{failure:?}");
+    }
+    assert_eq!(touches.load(Ordering::SeqCst), 0);
+
+    // The app turns to landscape (914x411 dp) by itself. A point that only the last portrait tree holds is refused.
+    let stale = session.geometry.units(Point { x: 500.0, y: 2000.0 });
+    rotated.store(true, Ordering::SeqCst);
+    for act in actions {
+        session.read_tree(&call(5000)).unwrap();
+        let failure = act(&mut session, stale).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false), "{failure:?}");
+        assert!(failure.message.contains("outside the 914x411 screen"), "{failure:?}");
+    }
+    assert_eq!(touches.load(Ordering::SeqCst), 0);
+
+    // One that only the landscape screen holds goes through.
+    session.read_tree(&call(5000)).unwrap();
+    session.tap(&TapParams { point: off, target: None }, &call(5000)).unwrap();
+    assert_eq!(touches.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn only_the_first_slice_of_a_wait_starts_to_look_anew() {
     let anew = Arc::new(Mutex::new(Vec::new()));
     let log = anew.clone();
@@ -2715,7 +3061,7 @@ fn a_denied_permission_is_denied_for_good_and_a_reset_one_may_be_asked_for() {
     };
     assert_eq!(flags(PermissionState::Deny), "package set-permission-flags --user 0 dev.app android.permission.CAMERA user-set user-fixed");
     assert_eq!(flags(PermissionState::Reset), "package clear-permission-flags --user 0 dev.app android.permission.CAMERA user-set user-fixed");
-    assert_eq!(flags(PermissionState::Grant), "package grant --user 0 dev.app android.permission.CAMERA");
+    assert_eq!(flags(PermissionState::Grant), "package clear-permission-flags --user 0 dev.app android.permission.CAMERA user-set user-fixed");
 }
 
 #[test]
@@ -2742,8 +3088,15 @@ fn deny_and_reset_include_group_siblings_without_widening_grant_or_failing_on_fi
         commands(&adb)[before..].iter().filter(|c| c.starts_with("package ")).cloned().collect::<Vec<_>>()
     };
 
-    // Grant stays narrow: background location is not granted.
-    assert_eq!(run(Permission::Location, PermissionState::Grant), ["package grant --user 0 dev.app android.permission.ACCESS_FINE_LOCATION"]);
+    // Grant stays narrow (background location is not granted) while clearing user-set/user-fixed on both primary and sibling.
+    assert_eq!(
+        run(Permission::Location, PermissionState::Grant),
+        [
+            "package grant --user 0 dev.app android.permission.ACCESS_FINE_LOCATION",
+            "package clear-permission-flags --user 0 dev.app android.permission.ACCESS_FINE_LOCATION user-set user-fixed",
+            "package clear-permission-flags --user 0 dev.app android.permission.ACCESS_BACKGROUND_LOCATION user-set user-fixed",
+        ]
+    );
 
     // Deny revokes and flags both primary and changeable sibling.
     assert_eq!(
@@ -2999,6 +3352,108 @@ fn a_turn_ends_once_the_screen_settled_and_no_later_than_its_call() {
     session.hello.sdk = 36;
     session.set_orientation(Orientation::LandscapeLeft, &call(5000)).unwrap();
     assert_eq!(waits.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn set_appearance_skips_noop_and_settles_transitions() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Ends {
+        Settled,
+        Cancelled,
+        OutOfTime,
+    }
+    for ends in [Ends::Settled, Ends::Cancelled, Ends::OutOfTime] {
+        let dark = Arc::new(AtomicBool::new(false));
+        let waits = Arc::new(AtomicU32::new(0));
+        let (mode, waited) = (dark.clone(), waits.clone());
+        let token = crate::call::CancelToken::default();
+        let cancel = token.clone();
+        let (adb, mut session) = phone(
+            move |asked, stream| match words(asked).as_deref() {
+                Some("uimode night") => {
+                    let reply = if mode.load(Ordering::SeqCst) { "Night mode: yes\n" } else { "Night mode: no\n" };
+                    stream.write_all(reply.as_bytes()).is_ok()
+                }
+                Some("uimode night yes") => {
+                    mode.store(true, Ordering::SeqCst);
+                    stream.write_all(b"Night mode: yes\n").is_ok()
+                }
+                Some("uimode night no") => {
+                    mode.store(false, Ordering::SeqCst);
+                    stream.write_all(b"Night mode: no\n").is_ok()
+                }
+                _ => false,
+            },
+            move |operation, _| match operation {
+                _ if operation == Operation::Settle as u8 => {
+                    let looks = waited.fetch_add(1, Ordering::SeqCst) + 1;
+                    if ends == Ends::Cancelled {
+                        cancel.cancel();
+                    }
+                    Wire::default().byte((ends == Ends::Settled && looks == 3).into()).int(1).0
+                }
+                _ => Vec::new(),
+            },
+        );
+        // Already light: no mutation command and zero settles.
+        session.set_appearance(Appearance::Light, &call(5000)).unwrap();
+        assert_eq!(waits.load(Ordering::SeqCst), 0);
+        assert!(!commands(&adb).iter().any(|command| command == "uimode night no"));
+
+        let limit = Duration::from_millis(if ends == Ends::OutOfTime { 300 } else { 5000 });
+        let outcome = session.set_appearance(Appearance::Dark, &Call::new("setAppearance", limit, token));
+        let code = outcome.map_err(|failure| (failure.code, failure.delivered));
+        match ends {
+            Ends::Settled => {
+                assert_eq!((code, waits.load(Ordering::SeqCst)), (Ok(()), 3));
+                // Already dark after switching: second call is a fast no-op with zero extra settles.
+                session.set_appearance(Appearance::Dark, &call(5000)).unwrap();
+                assert_eq!(waits.load(Ordering::SeqCst), 3);
+            }
+            Ends::Cancelled => assert_eq!((code, waits.load(Ordering::SeqCst)), (Err((DriverErrorCode::Cancelled, true)), 1)),
+            Ends::OutOfTime => assert_eq!(code, Err((DriverErrorCode::Timeout, true))),
+        }
+    }
+
+    // If the first settle returns immediately with zero frames during the pre-redraw pause, set_appearance settles once more.
+    let waits = Arc::new(AtomicU32::new(0));
+    let waited = waits.clone();
+    let (_adb, mut session) = phone(
+        move |asked, stream| match words(asked).as_deref() {
+            Some("uimode night") => stream.write_all(b"Night mode: no\n").is_ok(),
+            Some("uimode night yes") => stream.write_all(b"Night mode: yes\n").is_ok(),
+            _ => false,
+        },
+        move |operation, _| match operation {
+            _ if operation == Operation::Settle as u8 => {
+                let n = waited.fetch_add(1, Ordering::SeqCst);
+                Wire::default().byte(1).int(if n == 0 { 0 } else { 10 }).0
+            }
+            _ => Vec::new(),
+        },
+    );
+    session.set_appearance(Appearance::Dark, &call(5000)).unwrap();
+    assert_eq!(waits.load(Ordering::SeqCst), 2);
+
+    // Unexpected response from `cmd uimode night <mode>` fails without waiting for frames.
+    let waits = Arc::new(AtomicU32::new(0));
+    let waited = waits.clone();
+    let (_adb, mut session) = phone(
+        move |asked, stream| match words(asked).as_deref() {
+            Some("uimode night") => stream.write_all(b"Night mode: no\n").is_ok(),
+            Some("uimode night yes") => stream.write_all(b"SecurityException: denied\n").is_ok(),
+            _ => false,
+        },
+        move |operation, _| {
+            if operation == Operation::Settle as u8 {
+                waited.fetch_add(1, Ordering::SeqCst);
+            }
+            Vec::new()
+        },
+    );
+    let err = session.set_appearance(Appearance::Dark, &call(5000)).unwrap_err();
+    assert_eq!(err.code, DriverErrorCode::EngineFailure);
+    assert_eq!(waits.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -3833,7 +4288,8 @@ fn dismiss_keyboard_checks_dumpsys_once_after_wait_for_late_autofocus() {
     let keys = Arc::new(AtomicU32::new(0));
     let (asked_count, pressed_count) = (asks.clone(), keys.clone());
     let service = move |asked: &str, stream: &mut TcpStream| {
-        if !asked.contains("dumpsys input_method") {
+        // A whole dump also asks the app and its keyboard, which takes some hundred milliseconds.
+        if !asked.contains("dumpsys input_method --dump-priority CRITICAL |") {
             return false;
         }
         asked_count.fetch_add(1, Ordering::SeqCst);

@@ -105,3 +105,31 @@ it('hides the caret on a page whose style-src policy blocks style elements', asy
     expect(await caretColor()).toBe('rgb(0, 0, 0)');
   });
 });
+
+it('masks carets on comparable pixel observations and skips masks on non-comparable vision observations', async () => {
+  const opened = await openHandle(worker);
+  try {
+    const page = await testPage(opened.handle);
+    await page.goto(`${app.url}/caret`);
+    const cdp = opened.handle.target(undefined).page;
+    const readCaret = async () => (await cdp.callFunction(cdp.mainFrame, caretColors.toString(), [])).value as ReturnType<typeof caretColors>;
+    const before = await readCaret();
+    let duringVision: ReturnType<typeof caretColors> | undefined;
+    let duringComparable: ReturnType<typeof caretColors> | undefined;
+
+    duringCapture(cdp, async () => { duringVision = await readCaret(); });
+    await opened.handle.observe({ pixels: true }, operation);
+    vi.restoreAllMocks();
+
+    duringCapture(cdp, async () => { duringComparable = await readCaret(); });
+    await opened.handle.observe({ pixels: true, comparable: true }, operation);
+
+    expect(duringVision?.colors).toEqual(VISIBLE);
+    expect(duringVision?.adopted).toEqual([0, 0, 0, 0]);
+    expect(duringComparable?.colors).toEqual(Object.fromEntries(Object.keys(VISIBLE).map((id) => [id, HIDDEN])));
+    expect(await readCaret()).toEqual(before);
+  } finally {
+    vi.restoreAllMocks();
+    await opened.close();
+  }
+});

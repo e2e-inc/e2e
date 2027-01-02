@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import { call, openHandle, startWorker, testPage, type AnySurface, type AnyWorker, type OpenedHandle } from '../helpers/harness.ts';
 import { flatten, openDomPage, testIdSelector, type DomPage } from '../helpers/dom-page.ts';
-import { roleNode, testIdNode } from '../helpers/locators.ts';
+import { roleNode, selectorNode, testIdNode } from '../helpers/locators.ts';
 
 let page: DomPage;
 
@@ -854,7 +854,7 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
 
   it('filters testId candidates by value and positions a selector within another in-page past 50000 elements, and fails broad queries with at most 50000', async () => {
     const tab = await testPage(handle);
-    await tab.setContent('<div id="root"></div><section data-testid="sec"><div class="wrapper"><div class="inner"><button>Go</button></div></div></section>');
+    await tab.setContent('<div id="root"></div><section data-testid="sec"><div class="wrapper"><div class="inner"><button>Go</button></div></div><span data-testid="a"></span><span data-testid="b"></span></section>');
     await tab.evaluate(() => {
       const root = document.getElementById('root')!;
       const frag = document.createDocumentFragment();
@@ -869,7 +869,10 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     expect(exact.map((node) => node.testId)).toEqual(['r1234']);
     const regex = await handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'regexp', source: '^r1234$', flags: '' } } }, op);
     expect(regex.map((node) => node.testId)).toEqual(['r1234']);
-    const within: LocatorExpression = { kind: 'custom', type: 'selector', value: 'span', scope: { kind: 'custom', type: 'selector', value: '#root' } };
+    const scoped = await handle.locate(selectorNode('span', selectorNode('section')), op);
+    expect(scoped.map((node) => node.testId)).toEqual(['a', 'b']);
+    const within = selectorNode('span', selectorNode('#root'));
+    await expect(handle.locate(within, op)).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('at most 50000 candidates') });
     const last = await handle.locate({ kind: 'index', source: within, index: 'last' }, op);
     expect(last.map((node) => node.testId)).toEqual(['r50000']);
     const light: LocatorExpression = { kind: 'custom', type: 'selector', value: 'css:light=[data-testid="r1234"]', scope: { kind: 'custom', type: 'selector', value: '#root' } };

@@ -39,7 +39,15 @@ describe('detectFramework', () => {
     ['PORT=4650 concurrently "npm run web" "PORT=4000 node api.js"', 4650],
     ['concurrently -n "next" "npm run web -- -p 4700" "tsc --watch"', 4700],
     ['next dev -p 4400 && echo ready', 4400],
+    ['next dev -p 3100 # --experimental-https', 3100],
+    ['concurrently "next dev -p 3100" "next dev auth -p 3200 --experimental-https"', 3100],
+    ['concurrently "next ./web -p 3100" "next dev auth -p 3200 --experimental-https"', 3100],
     ['node scripts/preflight.js && next dev --port 4500', 4500],
+    ['concurrently -n "web,api" "next dev -p 4600" "node scripts/next-api.js --experimental-https"', 4600],
+    ['next dev -p 4700 --experimental-https-key ./key.pem --experimental-https-cert ./cert.pem', 4700],
+    ['echo "Use next dev --experimental-https for HTTPS" && next dev', 3000],
+    ['echo Use next dev --experimental-https for HTTPS && next dev', 3000],
+    ['HELP="Use next dev --experimental-https" sh -c "next dev -p 4800"', 4800],
     ['next dev', 3000],
     ['turbo run dev', 3000],
   ])('reads the port of %j as %d', (dev, port) => {
@@ -66,6 +74,37 @@ describe('detectFramework', () => {
     },
   );
 
+  it.each([
+    ['next dev --experimental-https', 3000],
+    ['cross-env NODE_ENV=development next dev -p 3100 --experimental-https --experimental-https-key ./key.pem --experimental-https-cert ./cert.pem', 3100],
+    ['concurrently "next dev --experimental-https" "tsc --watch"', 3000],
+    ['concurrently "cd web && next dev --experimental-https" "tsc --watch"', 3000],
+    ['concurrently "cd apps/next && next dev -p 3100 --experimental-https" "npm run api"', 3100],
+    ['concurrently "json-server --port 4000 db.json" "next dev -p 3100 --experimental-https"', 3100],
+    ['concurrently "PORT=4000 node scripts/api.js" "next dev --experimental-https"', 3000],
+    ['PORT=3100 node_modules/.bin/next dev --experimental-https', 3100],
+    ['next dev --port "3100" --experimental-https', 3100],
+    ['next dev -H "0.0.0.0" --experimental-https -p "3100"', 3100],
+    ['concurrently -n "api,web" "json-server --port 4000 db.json" "next dev -p 3100 --experimental-https"', 3100],
+    [`sh -c 'concurrently "json-server --port 4000 db.json" "next dev -p 3100 --experimental-https"'`, 3100],
+    ['concurrently "(cd web && next dev -p 3100 --experimental-https)" "tsc --watch"', 3100],
+    ['npx next@latest dev -p 3100 --experimental-https', 3100],
+    ["PORT=3100 NODE_OPTIONS='--inspect' next dev --experimental-https", 3100],
+    ['next dev -p $PORT --experimental-https', 3000],
+    ['npm exec -- concurrently "next dev -p 3100 --experimental-https" "tsc --watch"', 3100],
+    ['npx --yes concurrently "next dev -p 3100 --experimental-https" "tsc --watch"', 3100],
+    ['PORT=3100 concurrently "next dev --experimental-https" "tsc --watch"', 3100],
+    ['PORT=4000 concurrently "PORT=3100 next dev --experimental-https" "tsc --watch"', 3100],
+  ])('cannot start an app whose dev script is %j, and suggests https on port %d', (dev, port) => {
+    expect(detectIn({ dependencies: { next: '*' }, scripts: { dev } })).toEqual({
+      kind: 'unsupported',
+      framework: 'Next.js',
+      docs: '/frameworks/nextjs',
+      reason: 'the dev script serves the app over HTTPS',
+      url: `https://localhost:${port}`,
+    });
+  });
+
   it('cannot start an app with no dev script', () => {
     expect(detectIn({ dependencies: { next: '*' }, scripts: { build: 'next build' } })).toMatchObject({
       kind: 'unsupported',
@@ -77,6 +116,19 @@ describe('detectFramework', () => {
     const production = (scripts: Record<string, string>) =>
       (detectIn({ dependencies: { next: '*' }, scripts }) as { production?: unknown }).production;
     expect(production({ dev: 'next dev -p 3100', build: 'next build', start: 'next start -p 3100' })).toEqual({ build: 'build', start: 'start' });
+    expect(production({ dev: 'concurrently "json-server --port 4000 db.json" "next dev -p 3100 --experimental-https"', build: 'next build', start: 'next start -p 3100' })).toEqual({ build: 'build', start: 'start' });
+    expect(production({ dev: 'next dev -p $PORT --experimental-https', build: 'next build', start: 'next start' })).toBeUndefined();
+    expect(production({ ...NEXT_SCRIPTS, dev: 'export PORT=3100 && next dev --experimental-https' })).toBeUndefined();
+    const scripts = {
+      dev: 'concurrently "json-server --port 4000 db.json" "next dev -p 3100 --experimental-https"',
+      build: 'next build',
+      start: 'concurrently "json-server --port 4000 db.json" "next start -p 3100"',
+    };
+    expect(detectIn({ dependencies: { next: '*' }, scripts })).toMatchObject({
+      url: 'http://localhost:3100',
+      manualDevUrl: 'https://localhost:3100',
+      production: { build: 'build', start: 'start' },
+    });
     expect(production({ dev: 'next dev -p 3100', build: 'next build', start: 'next start' })).toBeUndefined();
     expect(production({ dev: 'next dev', build: 'next build', start: 'next start -p $PORT' })).toBeUndefined();
     expect(production({ dev: 'next dev', start: 'next start' })).toBeUndefined();
@@ -171,10 +223,16 @@ describe('detectFramework on a Vite app', () => {
 
   it.each([
     'export default defineConfig({ server: { port: 3000 } });',
+    "export default defineConfig({ server: { 'port': 3000 } });",
     'const port = 3000;\nexport default defineConfig({ server: { port } });',
     'export default defineConfig({ server: { port: Number(process.env.APP_PORT) } });',
     'export default defineConfig({ server: { port: 5173 }, preview: { port: 4173 } });',
     "export default defineConfig({ base: '//cdn.example.com/', server: { port: 3000 } });",
+    "export default defineConfig({ server: { watch: { ignored: ['**/dist/**'] }, port: 3000 }, test: { include: ['**/*.test.ts'] } });",
+    "const pattern = /'.*/; export default { server: { port: 3000 }, base: '/app' };",
+    "const pattern = /'.*/; export default { /* dev */ server: { port: 3000 }, base: '/app' };",
+    "const label = 'hello \\\nworld';/* note */ export default { server: { port: 3000 }, base: '/app' };",
+    "const label = 'hello \\\r\nworld';/* note */ export default { server: { port: 3000 }, base: '/app' };",
   ])('cannot start an app whose Vite config names a port other than the dev port, or one init cannot read: %j', (text) => {
     expect(vite(VITE_SCRIPTS, (name) => (name === 'vite.config.ts' ? text : undefined))).toMatchObject({
       kind: 'unsupported',
@@ -184,7 +242,13 @@ describe('detectFramework on a Vite app', () => {
 
   it.each([
     ['export default defineConfig({ plugins: [react()] });', 'vite', 5173],
+    ["// don't move the port\nexport default defineConfig({\n  /* it's fixed */\n  server: { port: 5173 },\n});", 'vite', 5173],
     ['export default defineConfig({ server: { port: 5173, strictPort: true } });', 'vite', 5173],
+    ["export default defineConfig({ server: { watch: { ignored: ['**/*/port/**/*'] }, port: 5173 } });", 'vite', 5173],
+    ['export default defineConfig({ server: { port: 5173 }, test: { exclude: ["src/port/**"] } });', 'vite', 5173],
+    ["export default defineConfig({ define: { M: JSON.stringify('Use // https: true for TLS') } });", 'vite', 5173],
+    ["export default defineConfig({ define: { M: JSON.stringify('Use /* port: 3000 */ in development') } });", 'vite', 5173],
+    ["export default defineConfig({ base: `${process.env.BASE /* port: 3000 */ ?? '/'}` });", 'vite', 5173],
     ['export default defineConfig({ server: { port: 4100 } });', 'vite --port 4100', 4100],
     ['export default defineConfig({ server: { port: 3000 } });', 'vite --port 4100', 4100],
     ["export default defineConfig({\n  plugins: [react()],\n  // A fixed port, so e2e.config.ts knows where the app is.\n  server: { port: 5173, strictPort: true }, /* not the preview port */\n  base: 'http://cdn.example.com//assets',\n});", 'vite', 5173],

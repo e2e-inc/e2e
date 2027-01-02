@@ -387,7 +387,7 @@ impl SessionManager {
                     list.warnings.extend(more.warnings);
                 }
                 Err(failure) => {
-                    list.warnings.push(failure.message.clone());
+                    list.warnings.push(failure.warning());
                     refused.get_or_insert(failure);
                 }
             }

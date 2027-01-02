@@ -77,6 +77,7 @@ fn install_hints_explain_common_android_package_manager_failures() {
         ("Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]", "storage"),
         ("Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES]", "sign"),
         ("Failure [INSTALL_PARSE_FAILED_NOT_APK]", "incomplete or damaged"),
+        ("Failure [INSTALL_FAILED_INVALID_APK: specified package com.a inconsistent with com.b]", "check its bundle id"),
     ] {
         let hint = install_hint(answer).unwrap_or_else(|| panic!("missing hint for {answer}"));
         assert!(hint.contains(expected), "{answer} -> {hint}");
@@ -92,4 +93,42 @@ fn has_zip_eocd_handles_concurrent_truncation_without_panicking() {
     // Simulate a file that shrank to 4 bytes after metadata().len() reported 100 bytes.
     assert!(!has_zip_eocd(&mut file, 100).unwrap());
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn newest_exit_was_crash_matches_only_newest_main_process_crash_for_active_user() {
+    let crash = "\
+ACTIVITY MANAGER PROCESS EXIT INFO (dumpsys activity exit-info)
+  package: com.google.android.contacts
+    Historical Process Exit for uid=10171
+        ApplicationExitInfo #0:
+          timestamp=2027-01-02 01:54:19.150 pid=12109 user=0
+          process=com.google.android.contacts reason=4 (APP CRASH(EXCEPTION)) subreason=0 (UNKNOWN) status=0
+        ApplicationExitInfo #1:
+          timestamp=2027-01-02 01:54:17.305 pid=11692 user=0
+          process=com.google.android.contacts reason=10 (USER REQUESTED) subreason=21 (FORCE STOP) status=0
+";
+    assert!(newest_exit_was_crash(crash, "com.google.android.contacts", "0"));
+    assert!(!newest_exit_was_crash(crash, "com.google.android.contacts", "10"));
+    assert!(!newest_exit_was_crash(crash, "com.google.android.contacts.extra", "0"));
+
+    let force_stop_after_crash = "\
+        ApplicationExitInfo #0:
+          timestamp=2027-01-02 01:54:21.171 pid=12210 user=0
+          process=com.google.android.contacts reason=10 (USER REQUESTED) subreason=21 (FORCE STOP) status=0
+        ApplicationExitInfo #1:
+          timestamp=2027-01-02 01:54:19.150 pid=12109 user=0
+          process=com.google.android.contacts reason=4 (APP CRASH(EXCEPTION)) subreason=0 (UNKNOWN) status=0
+";
+    assert!(!newest_exit_was_crash(force_stop_after_crash, "com.google.android.contacts", "0"));
+
+    let native_crash_after_helper = "\
+        ApplicationExitInfo #0:
+          timestamp=2027-01-02 01:54:21.171 pid=12211 user=0
+          process=com.google.android.contacts:remote reason=10 (USER REQUESTED) status=0
+        ApplicationExitInfo #1:
+          timestamp=2027-01-02 01:54:19.150 pid=12109 user=0
+          process=com.google.android.contacts reason=5 (APP CRASH(NATIVE)) status=11
+";
+    assert!(newest_exit_was_crash(native_crash_after_helper, "com.google.android.contacts", "0"));
 }

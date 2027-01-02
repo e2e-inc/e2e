@@ -1016,6 +1016,13 @@ impl DriverFailure {
         self
     }
 
+    pub fn warning(&self) -> String {
+        match self.hint.as_deref().filter(|hint| !hint.is_empty()) {
+            Some(hint) => format!("{}. Hint: {hint}", self.message.trim_end_matches('.')),
+            None => self.message.clone(),
+        }
+    }
+
     /// The same failure after input may have reached the device.
     pub fn delivered(mut self) -> Self {
         self.delivered = true;
@@ -1037,14 +1044,6 @@ impl std::fmt::Display for DriverFailure {
 }
 
 impl std::error::Error for DriverFailure {}
-
-/// What every call answers: `{ ok: true, value }` or `{ ok: false, error }`.
-pub fn envelope<T: Serialize>(outcome: Outcome<T>) -> serde_json::Value {
-    match outcome {
-        Ok(value) => serde_json::json!({ "ok": true, "value": value }),
-        Err(error) => serde_json::json!({ "ok": false, "error": error }),
-    }
-}
 
 #[cfg(test)]
 mod tests;

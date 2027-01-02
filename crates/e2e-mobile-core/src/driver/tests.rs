@@ -52,7 +52,7 @@ impl MobileBackend for Fake {
             call.wait(LONG)?;
         }
         if self.devices.is_empty() {
-            return Err(DriverFailure::engine(format!("{} found no tools", backend_name(self.backend))));
+            return Err(DriverFailure::engine(format!("{} found no tools", backend_name(self.backend))).with_hint("install them"));
         }
         Ok(self.devices.iter().map(|id| device(id, self.backend)).collect::<Vec<_>>().into())
     }
@@ -655,9 +655,9 @@ fn a_backend_that_cannot_list_hides_no_devices_of_another() {
     let rig = rig();
     let list = rig.manager.list_devices(Platform::Ios, &rig.ticket(None)).unwrap();
     assert_eq!(list.devices.iter().map(|device| device.id.as_str()).collect::<Vec<_>>(), [SIM, "slow"]);
-    assert_eq!(list.warnings, ["ios-xctest found no tools"]);
+    assert_eq!(list.warnings, ["ios-xctest found no tools. Hint: install them"]);
     let android = rig.manager.list_devices(Platform::Android, &rig.ticket(None)).unwrap();
-    assert_eq!((android.devices[0].id.as_str(), &android.warnings[..]), ("apksim:demo", &["android found no tools".to_owned()][..]));
+    assert_eq!((android.devices[0].id.as_str(), &android.warnings[..]), ("apksim:demo", &["android found no tools. Hint: install them".to_owned()][..]));
     // Nothing listed by one is no answer for the other.
     let listed = |android: &[&'static str], apksim: &[&'static str], timeout| {
         let fake = |backend, devices: &[&'static str]| Box::new(Fake { backend, devices: devices.to_vec(), journal: Journal::default() });

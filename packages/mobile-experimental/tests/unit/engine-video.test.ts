@@ -112,7 +112,7 @@ describe('video', () => {
     const h = harness();
     recorder(h);
     await openHandle(h);
-    await h.surface.closeApp(operation());
+    await h.surface.apps.closeApp(operation());
     await h.handle.dispose(cleanup());
     await h.open();
     await h.handle.artifacts!.startVideo!(operation());

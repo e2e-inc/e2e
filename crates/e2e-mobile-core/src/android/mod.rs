@@ -5,6 +5,39 @@
 //! is what the device's tree means. The device's side is in `android-server`. `apksim` is a backend of its own, which runs an app
 //! with no device at all and shares the tree and the way to aim.
 
+macro_rules! shared_session_methods {
+    () => {
+        shared_session_methods! {
+            @changing
+            open_app(params: &AppOpenParams) -> ForegroundAppInfo => launch_app;
+            close_app(bundle_id: &str) -> () => stop_app;
+            clear_app_data(bundle_id: &str) -> () => clear_data;
+            tap(params: &TapParams) -> () => tap_at;
+            multi_tap(params: &MultiTapParams) -> () => tap_times;
+            long_press(params: &LongPressParams) -> () => press_at;
+            hover(point: Point) -> () => hover_at;
+            press_button(button: HardwareButton) -> () => press_hardware;
+            alert(action: AlertAction) -> () => answer_alert;
+            set_orientation(orientation: Orientation) -> () => turn;
+        }
+
+        fn list_apps(&mut self, call: &Call) -> Outcome<Vec<InstalledAppInfo>> {
+            self.installed_apps(call)
+        }
+
+        fn foreground_app(&mut self, call: &Call) -> Outcome<Option<ForegroundAppInfo>> {
+            self.front(call)
+        }
+    };
+    (@changing $($name:ident($arg:ident: $ty:ty) -> $result:ty => $action:ident;)*) => {
+        $(
+            fn $name(&mut self, $arg: $ty, call: &Call) -> Outcome<$result> {
+                self.changing(|session| session.$action($arg, call))
+            }
+        )*
+    };
+}
+
 mod adb;
 mod agent;
 mod apksim;
@@ -30,7 +63,7 @@ pub(crate) use apksim::Apksim;
 use control::StandIn;
 use input::{Drawing, Notifications, Screen, keycode};
 use protocol::{Arguments, Hello, KeyGoal, Operation, Tree};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use tree::{Gap, Geometry};
 use video::{Recording, Touches};
@@ -43,6 +76,15 @@ const DESCRIBE: Duration = Duration::from_secs(5);
 
 /// Enough to put a device back as it was after a call that has no time left.
 const CLEANUP: Duration = Duration::from_secs(5);
+
+/// All of a session's cleanup, its retry on drop included: stays inside the engine's 10 s close wait.
+const RELEASE: Duration = Duration::from_secs(8);
+
+/// Minimum cleanup budget when a caller closes with little or no budget left.
+const RELEASE_LEAST: Duration = Duration::from_secs(4);
+
+/// Per-step cap during session release so one hung step cannot starve remaining restores.
+const RELEASE_STEP: Duration = Duration::from_secs(2);
 
 /// How long a phone that dropped off ADB may take to come back. A cable that slipped or a hub that reset takes one to three
 /// seconds, and one that was pulled for good should not hold its test up for long.
@@ -144,7 +186,7 @@ fn list_all(server: &Server, avds: &[emulator::Avd], call: &Call) -> Outcome<Dev
         Ok(listed) => DeviceList::from(describe_all(server, &listed, call)),
         // The virtual devices of this machine are there to boot although no ADB server is.
         Err(failure) if avds.is_empty() || failure.code != DriverErrorCode::EngineFailure => return Err(failure),
-        Err(failure) => DeviceList { devices: Vec::new(), warnings: vec![failure.message] },
+        Err(failure) => DeviceList { devices: Vec::new(), warnings: vec![failure.warning()] },
     };
     call.check()?;
     for avd in avds {
@@ -157,6 +199,27 @@ fn list_all(server: &Server, avds: &[emulator::Avd], call: &Call) -> Outcome<Dev
     Ok(list)
 }
 
+fn boot_on(server: &Server, avds: &[emulator::Avd], device_id: &str, call: &Call) -> Outcome<DeviceInfo> {
+    let listed = server.devices(call)?;
+    refuse_droidsim(server, &listed, device_id, call)?;
+    if listed.iter().any(|device| device.serial == device_id) {
+        return emulator::wait_until_booted(server, device_id, None, call);
+    }
+    let avd = avds.iter().find(|avd| avd.name == device_id);
+    let avd = avd.ok_or_else(|| {
+        DriverFailure::invalid_config(format!("{}: {device_id} is neither a connected device nor a virtual device of this machine", call.label()))
+            .with_hint("name a serial from `adb devices` or a virtual device from `emulator -list-avds`")
+    })?;
+    let described = describe_all(server, &listed, call);
+    let running = described.into_iter().find(|device| device.kind != DeviceKind::Device && device.name == avd.name.replace('_', " "));
+    // While one starts, only its console knows its name. Android runs no second one.
+    let starting = || listed.iter().find(|device| emulator::avd_of(&device.serial, call).as_ref() == Some(&avd.name)).map(|device| device.serial.clone());
+    match running.map(|device| device.id).or_else(starting) {
+        Some(serial) => emulator::wait_until_booted(server, &serial, None, call),
+        None => emulator::boot(server, &avd.name, call),
+    }
+}
+
 impl MobileBackend for Android {
     fn list_devices(&self, call: &Call) -> Outcome<DeviceList> {
         let server = Server::new();
@@ -166,24 +229,8 @@ impl MobileBackend for Android {
 
     fn boot(&self, device_id: &str, call: &Call) -> Outcome<DeviceInfo> {
         let server = Server::new();
-        let listed = server.devices(call)?;
-        refuse_droidsim(&server, &listed, device_id, call)?;
-        if listed.iter().any(|device| device.serial == device_id) {
-            return emulator::wait_until_booted(&server, device_id, None, call);
-        }
-        let avd = emulator::avds().into_iter().find(|avd| avd.name == device_id && server.is_local());
-        let avd = avd.ok_or_else(|| {
-            DriverFailure::invalid_argument(format!("{}: {device_id} is neither a connected device nor a virtual device of this machine", call.label()))
-                .with_hint("name a serial from `adb devices` or a virtual device from `emulator -list-avds`")
-        })?;
-        let described = describe_all(&server, &listed, call);
-        let running = described.into_iter().find(|device| device.kind != DeviceKind::Device && device.name == avd.name.replace('_', " "));
-        // While one starts, only its console knows its name. Android runs no second one.
-        let starting = || listed.iter().find(|device| emulator::avd_of(&device.serial, call).as_ref() == Some(&avd.name)).map(|device| device.serial.clone());
-        match running.map(|device| device.id).or_else(starting) {
-            Some(serial) => emulator::wait_until_booted(&server, &serial, None, call),
-            None => emulator::boot(&server, &avd.name, call),
-        }
+        let avds = if server.is_local() { emulator::avds() } else { Vec::new() };
+        boot_on(&server, &avds, device_id, call)
     }
 
     fn booted_from(&self, device_id: &str, call: &Call) -> Vec<String> {
@@ -223,6 +270,8 @@ struct AndroidSession {
     app_names: HashMap<String, Option<String>>,
     /// The app this session opened and did not end since.
     opened: Option<String>,
+    /// Every app this session opened and did not end since. One that another app covers may still crash.
+    not_ended: HashSet<String>,
     /// The notifications on the screen, which Android takes no touch on at first.
     notifications: Notifications,
     /// The Android user in front, whom packages belong to.
@@ -238,6 +287,8 @@ struct AndroidSession {
     wifi_on_flights: Option<String>,
     /// Original device language list armed before dispatch so a lost write reply still rolls back.
     locale_to_restore: Option<String>,
+    /// Shared cleanup deadline across `close()` and `Drop` so a hung device cannot stall teardown for 45-75 s.
+    ending: Option<Call>,
 }
 
 impl AndroidSession {
@@ -287,6 +338,7 @@ impl AndroidSession {
             drawing: Drawing::default(),
             app_names: HashMap::new(),
             opened: None,
+            not_ended: HashSet::new(),
             notifications: Notifications::default(),
             user: None,
             recording: None,
@@ -296,6 +348,7 @@ impl AndroidSession {
             airplane_disabled_wifi: false,
             wifi_on_flights: None,
             locale_to_restore: None,
+            ending: None,
         })
     }
 
@@ -316,40 +369,38 @@ impl AndroidSession {
         Ok(ScreenshotResult { data, width, height, scale })
     }
 
-    /// Gives back what outlives the server on the device.
+    /// Gives back what outlives the server on the device, sharing one bounded deadline across `close()` and `Drop`.
+    /// ADB-only restores run ahead of agent-dependent locale rollback so a hung device agent cannot starve them.
     fn release(&mut self, call: &Call) {
-        self.agent.let_sleep(&call.cleanup(CLEANUP));
+        let limit = call.remaining().clamp(RELEASE_LEAST, RELEASE);
+        let ending = self.ending.get_or_insert_with(|| call.cleanup(limit)).clone();
+        let step = || ending.capped(RELEASE_STEP);
+        let _ = self.stop_standing_in(&step());
+        let _ = self.give_back_location(&step());
+        let _ = self.give_back_wifi(&step());
+        self.restore_wifi_on_flights(&step());
+        self.touches.restore(&self.device, &step());
+        let _ = self.restore_locale(&step());
         if let Some(mut recording) = self.recording.take() {
-            recording.discard(call);
+            recording.discard_within(&step());
         }
-        self.touches.restore(&self.device, &call.cleanup(CLEANUP));
-        let _ = self.restore_locale(&call.cleanup(CLEANUP));
-        let _ = self.stop_standing_in(&call.cleanup(CLEANUP));
-        let _ = self.give_back_location(&call.cleanup(CLEANUP));
-        let _ = self.give_back_wifi(&call.cleanup(CLEANUP));
-        self.restore_wifi_on_flights(&call.cleanup(CLEANUP));
+        self.agent.let_sleep(&step());
     }
 }
 
 impl Drop for AndroidSession {
     /// The server on the device ends by itself when its connection closes.
     fn drop(&mut self) {
-        self.release(&Call::new("closeSession", CLEANUP, crate::call::CancelToken::default()));
+        self.release(&Call::new("closeSession", RELEASE_LEAST, crate::call::CancelToken::default()));
     }
 }
 
 impl MobileSession for AndroidSession {
+    shared_session_methods!();
+
     fn close(&mut self, call: &Call) -> Outcome<()> {
         self.release(call);
         Ok(())
-    }
-
-    fn open_app(&mut self, params: &AppOpenParams, call: &Call) -> Outcome<ForegroundAppInfo> {
-        self.changing(|session| session.launch_app(params, call))
-    }
-
-    fn close_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.stop_app(bundle_id, call))
     }
 
     fn install_app(&mut self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
@@ -360,18 +411,6 @@ impl MobileSession for AndroidSession {
     fn uninstall_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<bool> {
         self.app_names.clear();
         self.changing(|session| session.remove_app(bundle_id, call))
-    }
-
-    fn list_apps(&mut self, call: &Call) -> Outcome<Vec<InstalledAppInfo>> {
-        self.installed_apps(call)
-    }
-
-    fn clear_app_data(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.clear_data(bundle_id, call))
-    }
-
-    fn foreground_app(&mut self, call: &Call) -> Outcome<Option<ForegroundAppInfo>> {
-        self.front(call)
     }
 
     fn snapshot(&mut self, params: &SnapshotParams, call: &Call) -> Outcome<RawSnapshot> {
@@ -387,6 +426,7 @@ impl MobileSession for AndroidSession {
             self.learn_name(&app, call)?;
             snapshot.app_name = self.app_names.get(&app).cloned().flatten();
         }
+        self.refuse_crashed(snapshot.app_bundle_id.as_deref(), call)?;
         Ok(snapshot)
     }
 
@@ -399,22 +439,6 @@ impl MobileSession for AndroidSession {
 
     fn settle(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
         self.wait_still(params, call)
-    }
-
-    fn tap(&mut self, params: &TapParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.tap_at(params, call))
-    }
-
-    fn multi_tap(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.tap_times(params, call))
-    }
-
-    fn long_press(&mut self, params: &LongPressParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.press_at(params, call))
-    }
-
-    fn hover(&mut self, point: Point, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.hover_at(point, call))
     }
 
     fn swipe(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
@@ -459,16 +483,8 @@ impl MobileSession for AndroidSession {
         self.changing(|session| session.go_home(call))
     }
 
-    fn press_button(&mut self, button: HardwareButton, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.press_hardware(button, call))
-    }
-
     fn press_remote(&mut self, key: RemoteKey, call: &Call) -> Outcome<()> {
         self.changing(|session| session.press_on_remote(key, call))
-    }
-
-    fn alert(&mut self, action: AlertAction, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.answer_alert(action, call))
     }
 
     fn shake(&mut self, call: &Call) -> Outcome<()> {
@@ -507,10 +523,6 @@ impl MobileSession for AndroidSession {
     fn set_locale(&mut self, locale: Option<&str>, call: &Call) -> Outcome<LocaleChange> {
         self.app_names.clear();
         self.changing(|session| session.change_locale(locale, call))
-    }
-
-    fn set_orientation(&mut self, orientation: Orientation, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.turn(orientation, call))
     }
 
     fn set_wifi(&mut self, enabled: bool, call: &Call) -> Outcome<()> {

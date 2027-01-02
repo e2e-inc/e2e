@@ -22,7 +22,16 @@ final class Runner: XCTestCase {
     }
     let done = expectation(description: "nobody asks any more")
     Thread.detachNewThread {
-      server.serve { request in DispatchQueue.main.sync { self.answer(request, device) } }
+      server.serve(
+        { request in DispatchQueue.main.sync { self.answer(request, device) } },
+        onAbandoned: { stillAbandoned, sync in
+          let cleanup = {
+            guard stillAbandoned() else { return }
+            device.discardAbandonedRecording()
+          }
+          if sync { DispatchQueue.main.sync(execute: cleanup) } else { DispatchQueue.main.async(execute: cleanup) }
+        }
+      )
       done.fulfill()
     }
     // The waiter turns the main run loop, which drains the main queue.

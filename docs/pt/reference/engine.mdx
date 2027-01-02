@@ -441,7 +441,8 @@ As APIs voltadas aos testes que cada membro do handle sustenta. Um método de
 | Ações de `screen` e de `Locator` | `perform`, cada uma só para um tipo listado em `actions.kinds` |
 | `screen.swipe()` | `perform` com `swipe` na raiz da observação |
 | `modifiers` em um toque (`row.click({ modifiers: ['Shift'] })`) | `actions.modifiers: true`; as teclas ficam pressionadas durante o clique |
-| `screen.tapAt`, `tap({ position })` | `performAt` com o tipo de ponteiro `tap` |
+| `tap({ position })` | `actions.position: true`; `perform` com `tap` recebe `position` |
+| `screen.tapAt` | `performAt` com o tipo de ponteiro `tap` |
 | `screen.doubleTapAt` | `performAt` com o tipo de ponteiro `doubleTap` |
 | `screen.swipe({ from, to })` | `performAt` com o tipo de ponteiro `swipeTo` |
 | `locator.pressSequentially` | a ação `focus` e `keyboard`; o harness compõe `focus` e depois `keyboard.type` |
@@ -1151,6 +1152,7 @@ em `actions.kinds` e `pointerActions.kinds`.
 export interface EngineActions {
   readonly kinds: readonly LocatorActionKind[];
   readonly modifiers?: boolean;
+  readonly position?: boolean;
 }
 
 export interface EnginePointerActions {
@@ -1159,12 +1161,21 @@ export interface EnginePointerActions {
 ```
 
 `actions.modifiers` diz que os tipos de toque (`tap`, `doubleTap`, `multiTap`,
-`secondaryTap`) respeitam `modifiers`. O harness recusa `modifiers` antes do
-despacho em um handle sem esse campo.
+`secondaryTap`) respeitam `modifiers`. `actions.position` diz que `tap`
+respeita `position`. O harness recusa qualquer um dos dois antes do despacho em
+um handle que não o declara. Quando `actions.position` é true,
+`tap({ position })` envia `{ kind: 'tap', position }` para `perform`, e
+`click({ position })` também acrescenta `pointer: 'mouse'`. O harness só rola
+até o nó ficar visível quando o handle declara `scrollIntoView`, e sempre
+espera antes por uma caixa visível. Ele nunca combina `position` com
+`modifiers`. Seu handle precisa esperar o nó parar de se mover, ou pelo menos
+fazer as mesmas esperas de transição e pós-ação de um `tap` comum, e depois
+tocar em `SemanticNode.origin`, ou no canto superior esquerdo de `rect`, somado
+a esse deslocamento, sem verificar se o nó está habilitado ou coberto.
 
 | Tipo | Campos | `actions.kinds` | `pointerActions.kinds` |
 | --- | --- | --- | --- |
-| `tap` | `modifiers?` em um nó, `pointer?: 'mouse'` vindo de `click()` | sim | sim |
+| `tap` | `modifiers?` em um nó, `pointer?: 'mouse'` em um nó vindo de `click()`, `position?` em um nó | sim | sim |
 | `doubleTap` | `modifiers?` em um nó, `pointer?: 'mouse'` em um nó vindo de `dblclick()` ou de `click({ count: 2 })` | sim | sim |
 | `multiTap` | `count` (3 ou mais), `modifiers?`, `pointer?: 'mouse'` vindo de `click({ count })` | sim | - |
 | `secondaryTap` | `modifiers?` em um nó | sim | sim |
@@ -1244,7 +1255,13 @@ async perform(ref, action, call) {
 ```ts
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap';
+      readonly kind: 'tap';
+      readonly modifiers?: readonly KeyModifier[];
+      readonly pointer?: 'mouse';
+      readonly position?: ViewportPoint;
+    }
+  | {
+      readonly kind: 'doubleTap';
       readonly modifiers?: readonly KeyModifier[];
       readonly pointer?: 'mouse';
     }
@@ -1352,10 +1369,6 @@ As ações de ponteiro usam coordenadas do viewport quando não há nó semânti
 disponível.
 
 - `dragTo` termina em outro ponto.
-- `click({ position })` envia `pointer: 'mouse'` em `tap`, enquanto
-  `tap({ position })` e `screen.tapAt()` o omitem. Uma engine que emula uma
-  tela sensível ao toque envia um clique de mouse nesse caso; qualquer outra
-  engine pode ignorar o campo.
 - `swipe` inicia um gesto de rolagem no ponto dado.
 - `swipeTo` é o único tipo sem forma de nó: o caminho do dedo do ponto até
   `target`, um gesto de deslizar por toque em um dispositivo e um arrasto de
@@ -1370,8 +1383,7 @@ disponível.
 
 ```ts
 export type PointerAction =
-  | { readonly kind: 'tap'; readonly pointer?: 'mouse' }
-  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
+  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
   | Omit<SwipeAction, 'continuation'>

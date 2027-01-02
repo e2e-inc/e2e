@@ -66,7 +66,8 @@ function resolve(
           ? collectMatches(ranges, index, compileQueryMatcher(expression.query, true))
           : matches;
       if (expression.query.kind === 'placeholder') return deduplicatePlaceholders(resolved);
-      return ECHOED_QUERY_KINDS.has(expression.query.kind) ? innermostOnly(resolved) : resolved;
+      const narrowed = ECHOED_QUERY_KINDS.has(expression.query.kind) ? innermostOnly(resolved) : resolved;
+      return expression.query.kind === 'label' ? dropWebLabels(narrowed) : narrowed;
     }
     case 'filter': {
       const source = resolve(expression.source, index, start, end, platform);
@@ -156,6 +157,50 @@ const ANDROID_RESOURCE_ID = /^([A-Za-z][\w.]*):id\/(.+)$/;
 
 const ECHOED_QUERY_KINDS: ReadonlySet<SemanticQuery['kind']> = new Set(['text', 'label']);
 
+const WEB_FORM_CONTROL_ROLES: ReadonlySet<string> = new Set([
+  'textbox',
+  'searchbox',
+  'combobox',
+  'checkbox',
+  'radio',
+  'switch',
+  'slider',
+  'spinbutton',
+]);
+
+const WEB_LABEL_ROLES: ReadonlySet<string> = new Set(['group', 'text']);
+
+function webViewOf(entry: ProjectedNode): ProjectedNode | undefined {
+  for (let parent = entry.parent; parent !== undefined; parent = parent.parent) {
+    if (parent.raw.role === 'android.webkit.WebView') return parent;
+  }
+  return undefined;
+}
+
+function isAsReachable(control: ProjectedNode, label: ProjectedNode): boolean {
+  if (control.raw.behind === true && label.raw.behind !== true) return false;
+  if (control.node.states?.hidden === true && label.node.states?.hidden !== true) return false;
+  return true;
+}
+
+function dropWebLabels(matches: ProjectedNode[]): ProjectedNode[] {
+  if (matches.length <= 1) return matches;
+  const controls = matches
+    .map((entry) => ({ entry, webView: webViewOf(entry) }))
+    .filter((item): item is { readonly entry: ProjectedNode; readonly webView: ProjectedNode } =>
+      item.webView !== undefined && WEB_FORM_CONTROL_ROLES.has(item.entry.node.role ?? ''),
+    );
+  if (controls.length === 0) return matches;
+  return matches.filter((entry) => {
+    if (!WEB_LABEL_ROLES.has(entry.node.role ?? '') || entry.subtreeEnd !== entry.pos + 1) return true;
+    const webView = webViewOf(entry);
+    if (webView === undefined) return true;
+    return !controls.some((control) =>
+      control.webView === webView && control.entry.node.name === entry.node.name && isAsReachable(control.entry, entry),
+    );
+  });
+}
+
 function innermostOnly(matches: ProjectedNode[]): ProjectedNode[] {
   if (matches.length <= 1) return matches;
   return matches.filter((entry, i) => {
@@ -203,6 +248,10 @@ function subtreeHasText(
 
 const STATE_KEYS = ['checked', 'disabled', 'selected', 'expanded', 'pressed'] as const;
 
+function isMixed({ node, raw }: ProjectedNode, key: (typeof STATE_KEYS)[number]): boolean {
+  return (key === 'checked' || key === 'pressed') && node.states?.[key] === undefined && raw.checked === 'mixed';
+}
+
 function roleState(node: SemanticNode, key: (typeof STATE_KEYS)[number]): boolean | undefined {
   return key === 'expanded' ? node.states?.expanded : (node.states?.[key] ?? false);
 }
@@ -234,7 +283,7 @@ function compileQueryMatcher(query: SemanticQuery, withoutPackage: boolean): (en
         if (nameMatcher !== undefined && !nameMatcher(node.name ?? '')) return false;
         for (let i = 0; i < stateChecks.length; i += 1) {
           const [key, expected] = stateChecks[i]!;
-          if (roleState(node, key) !== expected || (key === 'checked' && node.states?.checked === undefined && entry.raw.checked === 'mixed')) return false;
+          if (roleState(node, key) !== expected || isMixed(entry, key)) return false;
         }
         return wantedLevel === undefined || node.level === wantedLevel;
       };

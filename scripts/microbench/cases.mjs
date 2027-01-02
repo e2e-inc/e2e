@@ -203,4 +203,58 @@ export const CASES = [
       };
     },
   },
+  {
+    name: 'mobile-experimental/bind-screen',
+    description: 'readScreen and bindNode of every node on a 600-node screen of covered switches, checkboxes and buttons',
+    warmup: 15,
+    iterations: 20,
+    async load(root) {
+      const { bindNode, readScreen } = await load(root, 'packages/mobile-experimental/dist/screen.js');
+      const viewport = { width: 390, height: 844 };
+      const rows = Array.from({ length: 120 }, (_, i) => {
+        const rect = { x: 12, y: i * 6, width: 300, height: 44 };
+        return [
+          { depth: 1, role: 'Switch', label: `Alert ${i}`, rect },
+          { depth: 2, role: 'Switch', rect },
+          { depth: 1, role: 'Other', roleDescription: 'checkbox', checked: false, label: `Topic ${i}`, rect },
+          { depth: 2, role: 'Other', rect: { x: 12, y: i * 6 + 10, width: 24, height: 24 } },
+          { depth: 1, role: 'Button', label: `Details ${i}`, rect },
+        ];
+      });
+      const nodes = rows.flat().map((node, index) => ({
+        index,
+        enabled: true,
+        selected: false,
+        focused: false,
+        secure: false,
+        hintShowing: false,
+        heading: false,
+        scrollable: false,
+        hiddenAbove: false,
+        hiddenBelow: false,
+        hittable: false,
+        invisible: false,
+        onKeyboard: false,
+        ...node,
+      }));
+      const capture = {
+        raw: { nodes, viewport, scale: 3, unit: 'pt', orientation: 'portrait', keyboard: { state: 'absent' }, truncated: false },
+        startedAt: 0,
+        durationMs: 0,
+        action: 0,
+      };
+      return {
+        run: () => {
+          let id = 0;
+          const screen = readScreen(capture, () => String((id += 1)));
+          return screen.index.map((entry) => bindNode(entry, screen));
+        },
+        check: (bindings) => {
+          assert.equal(bindings.length, 600);
+          assert.equal(bindings.filter(({ aim }) => aim.blocked === 'covered').length, 600);
+          assert.equal(bindings.filter(({ aim }) => aim.target.parent !== undefined).length, 120);
+        },
+      };
+    },
+  },
 ];

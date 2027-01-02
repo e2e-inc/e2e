@@ -1,11 +1,11 @@
-import { EngineError, SCROLL_STEP, type EngineCall, type LocatorAction, type ScrollEdge, type ViewportSize } from '@e2e-dev/core/engine';
+import { EngineError, SCROLL_STEP, type EngineCall, type LocatorAction, type ScrollDirection, type ScrollEdge, type ViewportSize } from '@e2e-dev/core/engine';
 import { cancelled } from './errors.ts';
 import { picksByPosition, resolveExpression } from './locate.ts';
 import { scrollBoxAt, scrollBoxOf, scrollerBeside, startClear, type ProjectedNode } from './nodes.ts';
 import type { MobileOptions } from './options.ts';
 import { bindNode, looksLike, refind, scrolledTo, type NodeBinding, type Screen, type ScreenRead } from './screen.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature, showsEdge } from './scroll-to.ts';
-import { centreOf, centringDrags, contains, dragWithin, measuresInDp, notActionable, sameRect, sleep, startAboveGestures, swipeDrags, underKeyboard, type Drag, type InputBudget } from './support.ts';
+import { centreOf, centringDrags, contains, dragWithin, measuresInDp, notActionable, sameRect, sleep, startAboveGestures, startInsideBackEdges, swipeDrags, underKeyboard, type Drag, type InputBudget } from './support.ts';
 import type { SurfaceHost } from './surface-rest.ts';
 import type { Point, Rect } from './wire.ts';
 
@@ -47,8 +47,20 @@ function edgeBounds(entry: NodeBinding, { index, read }: Screen, recheck: boolea
   return found.node.rect;
 }
 
-function clearStarts(drag: Drag, region: Rect, scroller: ProjectedNode | undefined, { index, read: { gestureTop } }: Pick<Screen, 'index' | 'read'>, what: string): Drag[] {
-  const start = startAboveGestures(drag, region, gestureTop, what);
+function edgeScroller(index: readonly ProjectedNode[], region: Rect, whole: Drag, edge: ScrollEdge, direction: ScrollDirection): ProjectedNode | undefined {
+  const atStart = scrollBoxAt(index, whole, direction);
+  if (edge === 'left' || edge === 'right') return atStart?.entry;
+  const atStartHasMore = atStart !== undefined && (edge === 'top' ? atStart.hiddenAbove : atStart.hiddenBelow);
+  if (atStartHasMore) return atStart.entry;
+  const atCentre = scrollBoxAt(index, centreOf(region), direction);
+  if (atCentre === undefined || atCentre.height < region.height / 2) return atStart?.entry;
+  const atCentreHasMore = edge === 'top' ? atCentre.hiddenAbove : atCentre.hiddenBelow;
+  const wrapperToScroller = atStart !== undefined && !atStart.entry.raw.scrollable && atCentre.entry.raw.scrollable;
+  return atStart === undefined || atCentreHasMore || wrapperToScroller ? atCentre.entry : atStart.entry;
+}
+
+function clearStarts(drag: Drag, region: Rect, scroller: ProjectedNode | undefined, { index, read: { gestureTop, backEdgeSpan } }: Pick<Screen, 'index' | 'read'>, what: string): Drag[] {
+  const start = startInsideBackEdges(startAboveGestures(drag, region, gestureTop, what), region, backEdgeSpan);
   return scroller === undefined ? [start] : startClear(start, above(region, gestureTop), scroller, index);
 }
 
@@ -97,6 +109,7 @@ const MODAL_MIN_SIDE = 40;
 const MODAL_MAX_SHARE = 0.9;
 const MODAL_INSET_WIDTH = 0.95;
 const MODAL_TOP_INSET = 0.1;
+const TASKBAR_MAX_SHARE = 0.2;
 
 interface ModalWindow {
   readonly windowId: string;
@@ -106,12 +119,12 @@ interface ModalWindow {
 function modalWindow(screen: Screen, platform: MobileOptions['platform']): ModalWindow | undefined {
   if (platform !== 'android') return undefined;
   const { viewport, capture: { raw } } = screen;
-  const windows = new Map<string, { minX: number; minY: number; maxX: number; maxY: number; hittable: boolean }>();
+  const windows = new Map<string, { minX: number; minY: number; maxX: number; maxY: number; hittable: boolean; foreign: boolean }>();
   for (const node of raw.nodes) {
     if (node.onKeyboard || node.behind || node.bundleId === ANDROID_SYSTEM_UI || node.windowId === undefined) continue;
     let entry = windows.get(node.windowId);
     if (entry === undefined) {
-      entry = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, hittable: false };
+      entry = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, hittable: false, foreign: node.bundleId !== undefined && node.bundleId !== raw.appBundleId };
       windows.set(node.windowId, entry);
     }
     if (node.invisible) continue;
@@ -123,6 +136,12 @@ function modalWindow(screen: Screen, platform: MobileOptions['platform']): Modal
       if (x + width > entry.maxX) entry.maxX = x + width;
       if (y + height > entry.maxY) entry.maxY = y + height;
     }
+  }
+  const edgeX = viewport.width * TASKBAR_MAX_SHARE;
+  const edgeY = viewport.height * TASKBAR_MAX_SHARE;
+  for (const [id, { foreign, minX, minY, maxX }] of windows) {
+    const atEdge = minY >= viewport.height - edgeY || minX >= viewport.width - edgeX || maxX <= edgeX;
+    if (foreign && Number.isFinite(minX) && atEdge) windows.delete(id);
   }
   const hittable = [...windows.entries()].filter(([, w]) => w.hittable && Number.isFinite(w.minX));
   if (hittable.length !== 1) return undefined;
@@ -205,10 +224,10 @@ export class SurfaceScroll {
       if (last - Math.abs(offset) < region.width * LEAST_PROGRESS) return;
       last = Math.abs(offset);
       const drags = swipeDrags(region, offset > 0 ? 'right' : 'left', Math.min(last / region.width, 1))
-        .map((drag) => startAboveGestures(drag, region, screen.read.gestureTop, `the container of node ${target.id}`));
+        .map((drag) => startInsideBackEdges(startAboveGestures(drag, region, screen.read.gestureTop, `the container of node ${target.id}`), region, screen.read.backEdgeSpan));
       await this.pan(drags, SCROLL_STEP.durationMs, input, operation.signal);
       rest.noteGesture(operation);
-      await rest.settleScreen(input, operation.signal);
+      await rest.settleScreen(input, operation.signal, target.inWebPage);
     }
   }
 
@@ -225,6 +244,7 @@ export class SurfaceScroll {
     }
     if (centring.drags.length === 0 && isInView(found, centring.region)) return;
     let left = isInView(found, centring.region) ? fromMiddle(found, centring.region) : Infinity;
+    let finishing = false;
     for (;;) {
       const current: Centring = centring;
       const { region, drags } = current;
@@ -232,18 +252,27 @@ export class SurfaceScroll {
       if (drags.length > 0) {
         await this.pan(drags, SCROLL_STEP.durationMs, input, operation.signal);
         rest.noteGesture(operation);
-        await rest.settleScreen(input, operation.signal);
+        await rest.settleScreen(input, operation.signal, entry.inWebPage);
         screen = await this.fullScreen(operation, input);
       }
       const places = this.placesOf(entry, screen);
       const shown = places.filter((place) => isInView(place, region));
       if (shown[0] !== undefined) {
-        if (!clearCover) return;
-        const last = left;
-        left = fromMiddle(shown[0], region);
-        const next: Centring | undefined = last - left < region.height * LEAST_PROGRESS ? undefined : this.uncovering(shown, screen);
-        if (next === undefined) return;
-        centring = next;
+        if (clearCover) {
+          const last = left;
+          left = fromMiddle(shown[0], region);
+          const next: Centring | undefined = last - left < region.height * LEAST_PROGRESS ? undefined : this.uncovering(shown, screen);
+          if (next !== undefined) {
+            centring = next;
+            continue;
+          }
+        }
+        if (finishing || drags.length === 0 || regionSignature(screen.index, region) === before) return;
+        const more = this.centring(shown[0], screen);
+        const neededMs = more === undefined ? 0 : more.drags.length * SCROLL_STEP.durationMs + 500;
+        if (more === undefined || more.covered || more.drags.length === 0 || input.remainingMs() <= neededMs) return;
+        finishing = true;
+        centring = more;
         continue;
       }
       [found] = places;
@@ -312,38 +341,50 @@ export class SurfaceScroll {
     const driver = link.requireDriver();
     const first = await this.host.readScreen(operation, input);
     const modal = entry === undefined ? modalWindow(first, platform) : undefined;
+    const label = entry === undefined ? 'the screen' : `node ${entry.id}`;
     const bounds = entry === undefined ? (modal?.rect ?? { x: 0, y: 0, ...first.viewport }) : edgeBounds(entry, first, recheck);
-    const region = scrollRegion(bounds, first.viewport, first.read, entry === undefined ? 'the screen' : `node ${entry.id}`);
-    const signature = ({ index, read }: Screen): string | undefined => (read.complete ? regionSignature(windowIndex(index, modal?.windowId), region) : undefined);
     const direction = EDGE_DIRECTION[edge];
-    const drag = dragWithin(region, direction, 0.5);
-    const firstScoped = windowIndex(first.index, modal?.windowId);
-    const scroller = entry === undefined ? scrollBoxAt(firstScoped, drag, direction)?.entry : refind(entry, first.index);
-    const shownPart = scroller?.node.rect === undefined ? region : above(clipTo(scroller.node.rect, first.viewport), first.read.keyboardTop);
-    const [clear = drag] = clearStarts(drag, shownPart, scroller, { index: firstScoped, read: first.read }, entry === undefined ? 'the screen' : `node ${entry.id}`);
-    const { x, y, dx, dy } = clear;
     const { seesFrames } = link;
     const { durationMs, gapMs } = seesFrames ? EDGE_DRAG[platform] : SLOW_EDGE_DRAG;
-    const swipe = { from: { x, y }, to: { x: x + dx, y: y + dy }, durationMs };
+    const planFor = (screen: Screen) => {
+      const nextRegion = scrollRegion(bounds, screen.viewport, screen.read, label);
+      const whole = dragWithin(nextRegion, direction, 0.5);
+      const scoped = windowIndex(screen.index, modal?.windowId);
+      const scroller = entry === undefined ? edgeScroller(scoped, nextRegion, whole, edge, direction) : refind(entry, screen.index);
+      const shownPart = scroller?.node.rect === undefined ? nextRegion : above(clipTo(scroller.node.rect, screen.viewport), screen.read.keyboardTop);
+      const drag = entry === undefined && !contains(shownPart, whole) && shownPart.width >= 1 && shownPart.height >= 1
+        ? dragWithin(shownPart, direction, 0.5)
+        : whole;
+      const [clear = drag] = clearStarts(drag, shownPart, scroller, { index: scoped, read: screen.read }, label);
+      const { x, y, dx, dy } = clear;
+      return { region: nextRegion, swipe: { from: { x, y }, to: { x: x + dx, y: y + dy }, durationMs }, dx, dy };
+    };
+    let plan = planFor(first);
+    let lastKeyboardTop = first.read.keyboardTop;
+    const signature = ({ index, read }: Screen): string | undefined => (read.complete ? regionSignature(windowIndex(index, modal?.windowId), plan.region) : undefined);
     let shown = first;
     const frames = { cameToRest: (limitMs: number) => rest.cameToRestAtEdge(limitMs, input) };
     await dragToEdge({
       holdMs: durationMs + gapMs,
-      dragLength: Math.max(Math.abs(dx), Math.abs(dy)),
-      along: dy === 0 ? 'x' : 'y',
+      dragLength: Math.max(Math.abs(plan.dx), Math.abs(plan.dy)),
+      along: plan.dy === 0 ? 'x' : 'y',
       springs: platform === 'ios',
       drag: async (count) => {
         for (let sent = 0; sent < count; sent += 1) {
           if (signal.aborted) throw cancelled('scrollTo cancelled');
-          await input.swipe((call) => driver.swipe(swipe, call), durationMs);
+          await input.swipe((call) => driver.swipe(plan.swipe, call), durationMs);
           if (gapMs > 0) await sleep(gapMs, signal);
         }
       },
       read: async () => {
         shown = await this.host.readScreen(operation, input);
+        if (shown.read.keyboardTop !== lastKeyboardTop) {
+          lastKeyboardTop = shown.read.keyboardTop;
+          plan = planFor(shown);
+        }
         return signature(shown);
       },
-      showsEdge: () => showsEdge(windowIndex(shown.index, modal?.windowId), region, edge),
+      showsEdge: () => showsEdge(windowIndex(shown.index, modal?.windowId), plan.region, edge),
       ...(seesFrames ? { frames } : {}),
       remainingMs: () => input.remainingMs(),
       wait: (ms) => sleep(ms, signal),

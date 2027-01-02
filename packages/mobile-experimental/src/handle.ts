@@ -5,6 +5,7 @@ import type { MobileExtension } from './engine.ts';
 import { appLabel, navigationLink, screenLink } from './links.ts';
 import type { MobileNavigateOptions } from './fixtures.ts';
 import { navigateOptions, openOptions } from './launch-options.ts';
+import { ROOT_ID } from './nodes.ts';
 import type { NativeMobileSurface, InstallAppOptions } from './surface.ts';
 import type { InputBudget } from './support.ts';
 
@@ -33,33 +34,44 @@ async function operate<T>(
   }
 }
 
+function inApp<T>(
+  held: RevocableHandle<NativeMobileSurface>,
+  label: string,
+  call: EngineCall,
+  run: (surface: NativeMobileSurface, budget: InputBudget) => Promise<T>,
+): Promise<T> {
+  return operate(held, label, call, (surface, budget) => {
+    surface.apps.requireApp();
+    return run(surface, budget);
+  });
+}
+
 export function sessionHandle(held: RevocableHandle<NativeMobileSurface>): MobileHandle {
   const handle: MobileHandle = {
     observe: (options, call) => operate(held, 'observe', call, (surface, budget) => surface.observe(call, options, budget)),
     locate: (expression, call) => operate(held, 'locate', call, (surface, budget) => surface.locate(expression, call, budget)),
     measureViewportIntersection: (ref, call) => operate(held, 'viewport intersection', call, (surface) => surface.viewportIntersection(ref)),
-    perform: (ref, action, call) => operate(held, action.kind, call, (surface, budget) => surface.perform(ref, action, call, budget)),
+    perform: (ref, action, call) =>
+      inApp(held, action.kind, call, ({ actions }, budget) => (ref.id === ROOT_ID ? actions.onScreen(action, call, budget) : actions.onNode(ref, action, call, budget))),
     actions: { kinds: DEVICE_ACTIONS, position: true },
-    performAt: (point, action, call) => operate(held, action.kind, call, (surface, budget) => surface.performAt(point, action, call, budget)),
+    performAt: (point, action, call) => inApp(held, action.kind, call, (surface, budget) => surface.actions.atPoint(point, action, call, budget)),
     pointerActions: { kinds: DEVICE_POINTER_ACTIONS },
     info: async () => held.value.info(),
     navigate: async ({ url, options }, call) => {
       const checked = navigateOptions(options as MobileNavigateOptions | undefined);
-      if (call.origin === 'agent') {
-        await operate(held, 'open link', call, (surface, budget) => surface.navigate(navigationLink(url, surface.linkBase), checked.app, call, budget));
-        return;
-      }
-      await operate(held, 'screen.navigate', call, (surface, budget) => surface.navigate(screenLink(url, surface.linkBase), checked.app, call, budget));
+      const agent = call.origin === 'agent';
+      await operate(held, agent ? 'open link' : 'screen.navigate', call, ({ apps }, budget) =>
+        apps.navigate((agent ? navigationLink : screenLink)(url, apps.declared.linkBase), checked.app, call, budget));
     },
-    back: (call) => operate(held, 'back', call, (surface, budget) => surface.back(call, budget)),
-    openApp: (options, call) => operate(held, 'app.open', call, (surface) => surface.openRequestedApp(openOptions(options), call), true),
-    reset: (call) => operate(held, 'reset', call, (surface) => surface.reset(call), true),
-    closeApp: (call) => operate(held, 'close', call, (surface) => surface.closeApp(call), true),
+    back: (call) => inApp(held, 'back', call, (surface, budget) => surface.actions.back(call, budget)),
+    openApp: (options, call) => operate(held, 'app.open', call, (surface) => surface.apps.openRequestedApp(openOptions(options), call), true),
+    reset: (call) => operate(held, 'reset', call, (surface) => surface.apps.reset(call), true),
+    closeApp: (call) => operate(held, 'close', call, (surface) => surface.apps.closeApp(call), true),
     keyboard: {
-      type: ({ text, replace }, call) => operate(held, 'type', call, (surface, budget) => surface.typeText(text, { replace: replace === true }, call, budget)),
+      type: ({ text, replace }, call) => inApp(held, 'type', call, (surface, budget) => surface.actions.typeText(text, { replace: replace === true }, call, budget)),
       press: ({ key, modifiers }, call) =>
-        operate(held, 'press', call, (surface, budget) => surface.pressFocusedKey(modifiers === undefined || modifiers.length === 0 ? key : `${modifiers.join('+')}+${key}`, call, budget)),
-      dismiss: (call) => operate(held, 'keyboard dismiss', call, (surface, budget) => surface.dismissKeyboard(call, budget)),
+        inApp(held, 'press', call, (surface, budget) => surface.actions.pressFocusedKey(modifiers === undefined || modifiers.length === 0 ? key : `${modifiers.join('+')}+${key}`, call, budget)),
+      dismiss: (call) => inApp(held, 'keyboard dismiss', call, (surface, budget) => surface.actions.dismissKeyboard(call, budget)),
     },
     artifacts: {
       screenshot: (options, call) => operate(held, 'screenshot', call, (surface, budget) => surface.screenshot(options, call, budget)),
@@ -69,24 +81,24 @@ export function sessionHandle(held: RevocableHandle<NativeMobileSurface>): Mobil
     ...(held.value.supportsStorage
       ? {
           storage: {
-            get: (call: EngineCall) => operate(held, 'storage read', call, (surface) => surface.captureState(call)),
+            get: (call: EngineCall) => operate(held, 'storage read', call, (surface) => surface.stateLifecycle.capture(call)),
             set: (storage: EngineStorageData, call: EngineCall) =>
-              operate(held, 'storage write', call, (surface) => surface.restoreState(storage, call), true),
+              operate(held, 'storage write', call, (surface) => surface.stateLifecycle.restore(storage, call), true),
           },
         }
       : {}),
     extend: (step) => {
-      const appId = (app?: string): string => appLabel(app ?? held.current?.pinnedApp ?? 'app');
+      const appId = (app?: string): string => appLabel(app ?? held.current?.apps.pinnedApp ?? 'app');
       return {
         context: contextMembers(held, step),
         metadata: deviceMetadata(held),
         app: {
           install: step(
-            { name: 'app.install', label: (appPath?: string) => appPath ?? held.current?.appPath ?? 'appPath' },
-            (call, appPath?: string, options?: InstallAppOptions) => held.value.installApp(appPath, options ?? {}, call),
+            { name: 'app.install', label: (appPath?: string) => appPath ?? held.current?.apps.declared.appPath ?? 'appPath' },
+            (call, appPath?: string, options?: InstallAppOptions) => held.value.apps.installApp(appPath, options ?? {}, call),
           ),
-          uninstall: step({ name: 'app.uninstall', label: appId }, (call, app?: string) => held.value.uninstallApp(app, call)),
-          isInstalled: step({ name: 'app.isInstalled', reads: true, label: appId }, (call, app?: string) => held.value.isAppInstalled(app, call)),
+          uninstall: step({ name: 'app.uninstall', label: appId }, (call, app?: string) => held.value.apps.uninstallApp(app, call)),
+          isInstalled: step({ name: 'app.isInstalled', reads: true, label: appId }, (call, app?: string) => held.value.apps.isAppInstalled(app, call)),
         },
         screen: (own, screenStep) => ({
           viewport: screenStep({ name: 'screen.viewport', reads: true }, (call) => held.value.viewport(call, held.value.inputBudget('screen.viewport', call))),

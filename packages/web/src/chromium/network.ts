@@ -79,6 +79,7 @@ type WorkerTarget = 'service_worker' | 'shared_worker';
 interface SessionState {
   readonly worker: boolean;
   readonly serviceWorker: boolean;
+  readonly supportsDurable: boolean;
   readonly requests: Map<string, InFlight>;
   readonly paused: Map<string, Interception>;
   readonly redirects: Map<string, RedirectHeaders>;
@@ -92,8 +93,12 @@ interface SessionState {
   fetchFixed?: boolean;
   bypassing: boolean;
   cacheDisabled: boolean;
+  durable?: Promise<void> | undefined;
   configuring?: Promise<void>;
 }
+
+const DURABLE_NETWORK_BUFFERS = { maxTotalBufferSize: 200_000_000, enableDurableMessages: true };
+export const DEFAULT_NETWORK_BUFFERS = { maxTotalBufferSize: 2 * 1024 * 1024, maxResourceBufferSize: 256 * 1024 };
 
 interface Candidate<T> {
   readonly view: T;
@@ -105,6 +110,7 @@ type Listener<T> = (request: WebRequest, make: (signal: AbortSignal) => Candidat
 export class NetworkWaiters {
   readonly requests = new Set<Listener<WebRequest>>();
   readonly responses = new Set<Listener<PageResponse>>();
+  durableBodies = false;
 }
 
 const POST_DATA_TIMEOUT_MS = 1_000;
@@ -358,11 +364,13 @@ async function waitFor<T>(
   call: EngineCall,
   base: () => string,
   onDisconnect: Settings['onDisconnect'],
+  onStart?: () => void,
 ): Promise<T> {
   rejectUnknownOptions(`context.${api}`, options, ['timeout']);
   const timeout = timeoutOption(options);
   const wanted = toWaitPattern(`context.${api}`, pattern);
   const url = typeof wanted === 'function' ? undefined : urlPattern(wanted.url, base);
+  onStart?.();
   const scope = new AbortController();
   const signal = AbortSignal.any([scope.signal, call.signal]);
   let listener!: Listener<T>;
@@ -571,6 +579,7 @@ export class CdpNetworkManager {
   private readonly order = new EventOrder();
   private readonly requests: Set<Listener<WebRequest>>;
   private readonly responses: Set<Listener<PageResponse>>;
+  private readonly waiters: NetworkWaiters;
   private readonly abortListeners = new Set<AbortListener>();
   private readonly heldDocuments = new Map<string, { readonly count: number; readonly url: string }>();
   private readonly readBody: ReadBody;
@@ -580,6 +589,7 @@ export class CdpNetworkManager {
 
   constructor(private readonly settings: Settings) {
     this.headers = settings.headers === undefined ? undefined : lowercaseNames(settings.headers);
+    this.waiters = settings.waiters;
     this.requests = settings.waiters.requests;
     this.responses = settings.waiters.responses;
     this.readBody = settings.step({ name: 'context.waitForResponse.body', reads: true }, readWithBudget);
@@ -617,7 +627,7 @@ export class CdpNetworkManager {
   async attachSession(session: Session, type: 'page' | 'worker' | WorkerTarget = 'page'): Promise<void> {
     if (this.sessions.has(session)) return;
     const state: SessionState = {
-      worker: type === 'worker', serviceWorker: type === 'service_worker', requests: new Map(), paused: new Map(), redirects: new Map(), fetchIds: new Map(), authAttempts: new Set(),
+      worker: type === 'worker', serviceWorker: type === 'service_worker', supportsDurable: type === 'page' || type === 'shared_worker', requests: new Map(), paused: new Map(), redirects: new Map(), fetchIds: new Map(), authAttempts: new Set(),
       off: [], activeRoutes: 0, intercepting: false, bypassing: false, cacheDisabled: false,
     };
     this.sessions.set(session, state);
@@ -751,6 +761,7 @@ export class CdpNetworkManager {
       if (type !== 'worker' && (this.offline || this.settings.persistent === true)) setup.push(this.emulate(session));
       else if (this.offline) setup.push(this.emulate(session).catch(() => undefined));
       if (type === 'page' && this.headers !== undefined) setup.push(this.blockRegistration(session, state));
+      if (state.supportsDurable && this.waiters.durableBodies) setup.push(this.enableDurableOn(session, state));
       await Promise.all(setup);
       state.off.push(session.onDetach(() => void this.detachSession(session).catch(() => undefined)));
     } catch (cause) {
@@ -810,10 +821,28 @@ export class CdpNetworkManager {
     state.fetchIds.clear();
     const reset: Promise<void>[] = [];
     if (state.registrationBlock !== undefined) reset.push(session.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: state.registrationBlock }));
+    if (state.durable !== undefined) {
+      reset.push(session.send('Network.enable', { ...DEFAULT_NETWORK_BUFFERS, enableDurableMessages: false }).then(() => undefined, () => undefined));
+    }
     reset.push(this.configure(session, state, true));
     if (this.offline) reset.push(this.emulate(session, false));
     await Promise.allSettled(reset);
     await this.reapplyOffline();
+  }
+
+  private enableDurableOn(session: Session, state: SessionState): Promise<void> {
+    if (!state.supportsDurable) return Promise.resolve();
+    if (state.durable !== undefined) return state.durable;
+    const enabling = session.send('Network.enable', DURABLE_NETWORK_BUFFERS).then(() => undefined, () => {
+      if (state.durable === enabling) state.durable = undefined;
+    });
+    state.durable = enabling;
+    return enabling;
+  }
+
+  async enableDurableBodies(): Promise<void> {
+    this.waiters.durableBodies = true;
+    await Promise.all(Array.from(this.sessions, ([session, state]) => this.enableDurableOn(session, state)));
   }
 
   waitForRequest(pattern: Parameters<BrowserMembers['waitForRequest']>[0], options: WaitOptions, call: EngineCall): Promise<WebRequest> {
@@ -821,7 +850,7 @@ export class CdpNetworkManager {
   }
 
   waitForResponse(pattern: Parameters<BrowserMembers['waitForResponse']>[0], options: WaitOptions, call: EngineCall): Promise<PageResponse> {
-    return waitFor('waitForResponse', this.responses, pattern, options, call, () => this.settings.resolveUrl(''), this.settings.onDisconnect);
+    return waitFor('waitForResponse', this.responses, pattern, options, call, () => this.settings.resolveUrl(''), this.settings.onDisconnect, () => void this.enableDurableBodies());
   }
 
   private response(session: Session, requestId: string, sent: InFlight, response: Protocol.Network.Response, listeners: readonly Listener<PageResponse>[]): void {

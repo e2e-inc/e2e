@@ -117,6 +117,57 @@ describe('snapshot projection', () => {
     expect(project(nodes, { width: 1080, height: 1800 }).roots).toHaveLength(1);
   });
 
+  it('filters landscape side-edge system bars and launcher-hosted 3-button nav bars while keeping app sidebars', () => {
+    const landscape = { width: 914, height: 411 };
+    const launcher = 'com.google.android.apps.nexuslauncher';
+    let counter = 0;
+    const projected = projectSnapshot(
+      rawNodes(
+        [
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 914, height: 411 } },
+          { depth: 1, role: 'android.widget.Button', label: 'Back', rect: { x: 16, y: 16, width: 48, height: 48 } },
+          { depth: 0, role: 'android.widget.FrameLayout', bundleId: 'com.android.systemui', rect: { x: 0, y: 0, width: 48, height: 411 } },
+          { depth: 1, role: 'android.widget.ImageView', bundleId: 'com.android.systemui', label: 'Home', rect: { x: 0, y: 165, width: 48, height: 80 } },
+          { depth: 0, role: 'android.widget.FrameLayout', bundleId: launcher, windowTitle: 'Pasek nawigacji', rect: { x: 866, y: 0, width: 48, height: 411 } },
+          { depth: 1, role: 'android.widget.ImageView', bundleId: launcher, identifier: `${launcher}:id/recent_apps`, label: 'Recents', rect: { x: 868, y: 62, width: 44, height: 71 } },
+          { depth: 1, role: 'android.widget.ImageView', bundleId: launcher, identifier: `${launcher}:id/back`, label: 'Back', rect: { x: 868, y: 276, width: 44, height: 71 } },
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 80, height: 411 } },
+          { depth: 1, role: 'android.widget.Button', label: 'Rail', rect: { x: 16, y: 80, width: 48, height: 48 } },
+        ],
+        landscape,
+      ),
+      {
+        mintId: () => `n${++counter}`,
+        viewport: landscape,
+        app: 'com.android.settings',
+      },
+    );
+    const names = projected.index.map((entry) => entry.node.name).filter((name) => name !== undefined);
+    expect(names).toEqual(['Back', 'Rail']);
+  });
+
+  it.each([
+    { owner: 'the Pixel launcher', app: 'com.google.android.apps.nexuslauncher', names: ['Content'] },
+    { owner: 'the AOSP launcher', app: 'com.android.launcher3', names: ['Content'] },
+    { owner: 'an ordinary app', app: 'com.example.switcher', names: ['Content', 'Recents'] },
+  ])('projects $names when an edge strip with a recent_apps button belongs to $owner under test', ({ app, names }) => {
+    const landscape = { width: 914, height: 411 };
+    let counter = 0;
+    const { index } = projectSnapshot(
+      rawNodes(
+        [
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 914, height: 411 } },
+          { depth: 1, role: 'android.widget.TextView', label: 'Content', rect: { x: 100, y: 100, width: 100, height: 100 } },
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 866, y: 0, width: 48, height: 411 } },
+          { depth: 1, role: 'android.widget.ImageView', identifier: `${app}:id/recent_apps`, label: 'Recents', rect: { x: 868, y: 62, width: 44, height: 71 } },
+        ],
+        landscape,
+      ),
+      { mintId: () => `n${++counter}`, viewport: landscape, app },
+    );
+    expect(index.map((entry) => entry.node.name).filter((name) => name !== undefined)).toEqual(names);
+  });
+
   it('normalizes XCTest PascalCase element types onto the role vocabulary', () => {
     const projected = project([
       { depth: 0, role: 'Application', label: 'Settings', rect: { x: 0, y: 0, width: 390, height: 844 } },
@@ -188,6 +239,14 @@ describe('snapshot projection', () => {
       { depth: 2, role: 'android.widget.TextView', label: 'Airplane mode', identifier: 'android:id/title' },
       { depth: 2, role: 'android.widget.EditText', label: 'Search', value: 'wifi' },
       { depth: 2, role: 'android.widget.ImageButton', label: 'Back' },
+      { depth: 1, role: 'android.widget.CompoundButton', label: 'Pinned' },
+      { depth: 1, role: 'android.widget.RatingBar', label: 'Score' },
+      { depth: 1, role: 'androidx.appcompat.widget.LinearLayoutCompat' },
+      { depth: 1, role: 'android.app.AlertDialog', label: 'Confirm' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'disclosure triangle', label: 'More info' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'navigation', label: 'Main Nav' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'main', label: 'Content' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'status', label: 'Saved' },
       { depth: 1, role: 'com.example.CustomWidget' },
     ]);
     expect(projected.index.map((entry) => [entry.kind, entry.node.role])).toEqual([
@@ -198,6 +257,14 @@ describe('snapshot projection', () => {
       ['text-view', 'text'],
       ['edit-text', 'textbox'],
       ['image-button', 'button'],
+      ['compound-button', 'checkbox'],
+      ['rating-bar', 'slider'],
+      ['linear-layout-compat', 'group'],
+      ['alert-dialog', 'dialog'],
+      ['view', 'button'],
+      ['view', 'navigation'],
+      ['view', 'main'],
+      ['view', 'status'],
       ['custom-widget', 'custom-widget'],
     ]);
     expect(projected.index[4]?.node.testId).toBe('android:id/title');
@@ -297,6 +364,7 @@ describe('snapshot projection', () => {
     const projected = project([
       { depth: 0, role: 'android.widget.FrameLayout' },
       { depth: 1, role: 'android.view.View', label: 'Add note', roleDescription: 'Link' },
+      { depth: 1, role: 'android.view.View', label: 'Unix-like', roleDescription: 'link visited' },
       { depth: 1, role: 'android.view.View', label: 'Go to home screen', roleDescription: 'Link' },
       { depth: 2, role: 'android.widget.Button', label: 'Go to home screen', roleDescription: 'Link' },
       { depth: 1, role: 'android.widget.TextView', label: 'Read the terms' },
@@ -323,6 +391,7 @@ describe('snapshot projection', () => {
     const nodes = projected.index.slice(1).map((entry) => `${entry.node.role} ${entry.node.name ?? ''}`.trim());
     expect(nodes).toEqual([
       'link Add note',
+      'link Unix-like',
       'group Go to home screen',
       'link Go to home screen',
       'text Read the terms',
@@ -474,6 +543,30 @@ describe('snapshot projection', () => {
     }
   });
 
+  it('projects what an iOS web page says of its selects, dialogs, alerts, pressed buttons, and heading levels', () => {
+    const { index } = project([
+      { depth: 0, role: 'WebView' },
+      { depth: 1, role: 'ComboBox', label: 'Color', value: 'One' },
+      { depth: 1, role: 'Dialog', label: 'Delete item' },
+      { depth: 1, role: 'Other', roleDescription: 'alert', label: 'Card' },
+      { depth: 1, role: 'Dialog', roleDescription: 'alert dialog', label: 'Warning' },
+      { depth: 1, role: 'Button', label: 'Bold', checked: false },
+      { depth: 1, role: 'Button', label: 'Some', checked: 'mixed' },
+      { depth: 1, role: 'Other', roleDescription: 'heading level 2', label: 'Payment failed', heading: true },
+      { depth: 0, role: 'Button', label: 'Native toggle', checked: true },
+    ]);
+    expect(index.slice(1).map(({ node: { role, name, value, states, level } }) => ({ role, name, value, states, level }))).toEqual([
+      { role: 'combobox', name: 'Color', value: 'One' },
+      { role: 'dialog', name: 'Delete item' },
+      { role: 'alert', name: 'Card' },
+      { role: 'alertdialog', name: 'Warning' },
+      { role: 'button', name: 'Bold', states: { pressed: false } },
+      { role: 'button', name: 'Some' },
+      { role: 'heading', name: 'Payment failed', level: 2 },
+      { role: 'button', name: 'Native toggle', states: { checked: true } },
+    ]);
+  });
+
   it('keeps the value of an iOS field whose text is also its label, and drops only the Android text view echo', () => {
     const projected = project([
       { depth: 0, role: 'Application', label: 'Benchmark' },
@@ -612,6 +705,48 @@ describe('snapshot projection', () => {
       { depth: 1, role: 'android.widget.TextView', label: 'Details' },
     ]))).toBe('Details');
     expect(screenTitle(project([{ role: 'android.view.ViewGroup', identifier: 'com.example:id/toolbar' }]))).toBeUndefined();
+  });
+
+  it('projects nested Android web heading links as outer heading and inner link across Chromium description variants', () => {
+    const { index } = project([
+      { depth: 0, role: 'android.webkit.WebView' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'heading link', heading: false, label: 'News' },
+      { depth: 2, role: 'android.view.View', roleDescription: 'heading link', heading: false, label: 'News', touchable: true },
+      { depth: 1, role: 'android.view.View', roleDescription: 'heading 2 link visited', heading: true, label: 'Docs' },
+      { depth: 2, role: 'android.view.View', roleDescription: 'heading 2 link visited', heading: true, label: 'Docs', touchable: true },
+    ]);
+    expect(index.slice(1).map((entry) => [entry.node.name, entry.node.role])).toEqual([
+      ['News', 'heading'],
+      ['News', 'link'],
+      ['Docs', 'heading'],
+      ['Docs', 'link'],
+    ]);
+  });
+
+  it('projects Android nodes with heading roleDescription as heading even when raw.heading is false', () => {
+    const { index } = project([
+      { depth: 0, role: 'android.webkit.WebView' },
+      { depth: 1, role: 'android.widget.TextView', roleDescription: 'heading', heading: false, label: 'Stress Heading' },
+      { depth: 1, role: 'android.widget.TextView', roleDescription: 'heading 2', heading: false, label: 'Section' },
+      { depth: 1, role: 'android.widget.TextView', roleDescription: 'subheading', heading: false, label: 'Note' },
+    ]);
+    expect(index.slice(1).map((entry) => [entry.node.name, entry.node.role])).toEqual([
+      ['Stress Heading', 'heading'],
+      ['Section', 'heading'],
+      ['Note', 'text'],
+    ]);
+  });
+
+  it('projects Android web select dropdowns as combobox while keeping menu buttons as button', () => {
+    const { index } = project([
+      { depth: 0, role: 'android.webkit.WebView' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'menu pop up button', label: 'Poland', touchable: true },
+      { depth: 1, role: 'android.widget.Button', roleDescription: 'menu pop up button', label: 'Actions', touchable: true },
+    ]);
+    expect(index.slice(1).map((entry) => [entry.node.name, entry.node.role])).toEqual([
+      ['Poland', 'combobox'],
+      ['Actions', 'button'],
+    ]);
   });
 
 });

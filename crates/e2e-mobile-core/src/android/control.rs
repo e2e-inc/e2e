@@ -220,10 +220,10 @@ impl AndroidSession {
         // A link may leave an app that already ran for another one.
         if params.url.is_none() || starts {
             let front = self.wait_for_front(&package, link.is_none() && !reclaimed, began, call).map_err(DriverFailure::delivered)?;
-            self.opened = Some(package);
+            self.has_opened(package);
             return Ok(front);
         }
-        self.opened = Some(package.clone());
+        self.has_opened(package.clone());
         let front = self.front(call).ok().flatten().filter(|front| front.bundle_id == package);
         Ok(front.unwrap_or(ForegroundAppInfo { bundle_id: package, name: None }))
     }
@@ -234,7 +234,17 @@ impl AndroidSession {
     /// over whatever came to the front meanwhile. The app is then asked forward once more, without the wait. A link has no
     /// `package` to hold in front: the app may hand it to another one, which is then where the link went.
     fn start(&mut self, command: &[&str], package: Option<&str>, call: &Call) -> Outcome<(String, bool)> {
-        let Some(package) = package else { return Ok((self.device.cmd(command, call)?, false)) };
+        let Some(package) = package else {
+            let answer = self.device.cmd(command, call)?;
+            if answer.contains("unable to resolve Intent") {
+                return Err(DriverFailure::new(
+                    DriverErrorCode::ElementNotActionable,
+                    format!("{}: Android found no screen that opens the link", call.label()),
+                )
+                .with_hint("check the intent filters of the app that the link is for"));
+            }
+            return Ok((answer, false));
+        };
         let (agent, mut away) = (&mut self.agent, None::<Instant>);
         let answer = self.device.cmd_while(command, FRONT_LOOK, call, || {
             let front = Reader::new(&agent.request(Operation::Foreground, &Arguments::default(), call)?).foreground()?.package;
@@ -377,10 +387,23 @@ impl AndroidSession {
         Ok(())
     }
 
-    /// Whether the app sits at its crash dialog, where bringing it to the front does nothing. A device that cannot tell, as for
-    /// an app of another user, does not keep the app from opening.
+    /// Whether the app sits at its crash dialog, where bringing it to the front does nothing, or exited silently with a
+    /// crash after this session opened it. A device that cannot tell, as for an app of another user, does not keep the
+    /// app from opening.
     fn has_crashed(&mut self, package: &str, call: &Call) -> Outcome<bool> {
-        self.agent.attempt(Operation::HasCrashed, &Arguments::default().text(package), call)?.map_or(Ok(false), |answer| Reader::new(&answer).flag())
+        if self.agent.attempt(Operation::HasCrashed, &Arguments::default().text(package), call)?.map_or(Ok(false), |answer| Reader::new(&answer).flag())? {
+            return Ok(true);
+        }
+        if self.hello.sdk < 30 || !self.not_ended.contains(package) || !self.is_gone(package, call) {
+            return Ok(false);
+        }
+        let Ok(user) = self.user(call) else {
+            return Ok(false);
+        };
+        let Ok(output) = self.device.shell(&format!("dumpsys activity exit-info {}", quote(package)), call) else {
+            return Ok(false);
+        };
+        Ok(newest_exit_was_crash(&output.text(), package, &user))
     }
 
     /// Whether the app does not run, as after a permission was taken from it, so that a link starts it.
@@ -388,7 +411,13 @@ impl AndroidSession {
         self.device.shell(&format!("pidof {}", quote(package)), call).is_ok_and(|answer| answer.text().is_empty())
     }
 
+    fn has_opened(&mut self, package: String) {
+        self.not_ended.insert(package.clone());
+        self.opened = Some(package);
+    }
+
     fn has_ended(&mut self, package: &str) {
+        self.not_ended.remove(package);
         self.opened.take_if(|opened| opened == package);
     }
 
@@ -427,9 +456,9 @@ impl AndroidSession {
         let user = self.user(call)?;
         let mut changed = false;
         if params.reinstall {
-            let package = params.bundle_id.as_deref();
-            let package = package.ok_or_else(|| DriverFailure::invalid_argument(format!("{}: name the app a reinstall removes", call.label())))?;
-            changed = self.remove_app(package, call)?;
+            if let Some(package) = params.bundle_id.as_deref() {
+                changed = self.remove_app(package, call)?;
+            }
         } else if let Some(package) = &params.bundle_id {
             match self.has_same_build(package, &file, size, &user, call) {
                 Ok(true) => {
@@ -446,7 +475,9 @@ impl AndroidSession {
             self.stop_app(package, call)?;
             changed = true;
         }
-        self.install_file(params, file, size, &user, call).map_err(|failure| if changed { failure.delivered() } else { failure })
+        let info = self.install_file(params, file, size, &user, call).map_err(|failure| if changed { failure.delivered() } else { failure })?;
+        self.has_ended(&info.bundle_id);
+        Ok(info)
     }
 
     /// Whether the user has exactly this APK, so that installing it changes nothing. An install also enables an app that was
@@ -466,7 +497,14 @@ impl AndroidSession {
 
     fn install_file(&mut self, params: &AppInstallParams, file: File, size: u64, user: &str, call: &Call) -> Outcome<InstalledAppInfo> {
         let bytes = size.to_string();
-        let command = ["package", "install", "-r", "-t", "--user", user, "-S", &bytes];
+        // When `reinstall` has no `bundle_id`, pass `-R` (disabling Android's default replace) so a fresh device
+        // installs cleanly while an app already installed under a different display label fails closed instead of
+        // silently retaining old data.
+        let replace = if params.reinstall && params.bundle_id.is_none() { "-R" } else { "-r" };
+        let mut command = vec!["package", "install", replace, "-t", "--user", user, "-S", &bytes];
+        if let Some(package) = params.bundle_id.as_deref() {
+            command.extend(["--pkg", package]);
+        }
         let answer = self.device.cmd_with_file(&command, file, size, call)?;
         if !answer.contains("Success") {
             let failure = said(call, "Android did not install the app", &answer);
@@ -565,6 +603,17 @@ impl AndroidSession {
         Ok(front.package.filter(|_| !leftover).map(|bundle_id| ForegroundAppInfo { bundle_id, name: front.label }))
     }
 
+    /// Fails once the app this session opened crashed and another one shows. What a test looks for is then gone for no reason
+    /// of the app's own, and a check that it is hidden would pass on the home screen.
+    pub(super) fn refuse_crashed(&mut self, shown: Option<&str>, call: &Call) -> Outcome<()> {
+        let Some(opened) = self.opened.clone().filter(|opened| shown != Some(opened.as_str())) else { return Ok(()) };
+        if !self.has_crashed(&opened, call)? {
+            return Ok(());
+        }
+        Err(DriverFailure::new(DriverErrorCode::AppCrashed, format!("{}: {opened} crashed, and the screen shows what was behind it", call.label()))
+            .with_hint("relaunch the app, or look for its crash in logcat"))
+    }
+
     /// Android goes home a moment after it took the key, and the app stays in front until then.
     pub(super) fn go_home(&mut self, call: &Call) -> Outcome<()> {
         self.agent.key(keycode::HOME, 0, KeyGoal::Focus, call)?;
@@ -598,31 +647,39 @@ impl AndroidSession {
             Permission::All => None,
             named => Some(android_permissions(named).ok_or_else(|| DriverFailure::unsupported(format!("{}: Android has no Siri permission", call.label())))?),
         };
-        let related = if params.state == PermissionState::Grant { &[][..] } else { related_permissions(params.permission) };
+        let related = related_permissions(params.permission);
         let answer = self.agent.request(Operation::Permissions, &Arguments::default().text(package), call)?;
         let declared = Reader::new(&answer).list(|reader| Ok(reader.text()?.unwrap_or_default()))?;
-        let mut targets: Vec<&str> =
-            declared.iter().map(String::as_str).filter(|name| wanted.is_none_or(|wanted| wanted.contains(name) || related.contains(name))).collect();
+        let mut primaries: Vec<&str> = declared.iter().map(String::as_str).filter(|name| wanted.is_none_or(|wanted| wanted.contains(name))).collect();
         if !asks_to_notify {
-            targets.retain(|name| *name != NOTIFICATIONS);
+            primaries.retain(|name| *name != NOTIFICATIONS);
         }
-        if let (Some(wanted), true, PermissionState::Grant) = (wanted, targets.is_empty(), params.state) {
+        if let (Some(wanted), true, PermissionState::Grant) = (wanted, primaries.is_empty(), params.state) {
             return Err(DriverFailure::invalid_argument(format!("{}: {package} asks for none of {}", call.label(), wanted.join(", ")))
                 .with_hint("declare the permission in the app's manifest"));
         }
-        if params.state == PermissionState::Reset && self.hello.sdk < 33 {
-            let primary: Vec<&str> = targets.iter().copied().filter(|name| wanted.is_none_or(|wanted| wanted.contains(name))).collect();
-            if !primary.is_empty() {
-                self.require_forgettable(package, &primary, call)?;
-            }
+        if params.state == PermissionState::Reset && self.hello.sdk < 33 && !primaries.is_empty() {
+            self.require_forgettable(package, &primaries, call)?;
         }
+        let siblings: Vec<&str> = declared.iter().map(String::as_str).filter(|name| related.contains(name) && !primaries.contains(name)).collect();
         let mut mutated = false;
+        let targets: Vec<&str> = if params.state == PermissionState::Grant {
+            primaries.clone()
+        } else {
+            declared.iter().map(String::as_str).filter(|name| primaries.contains(name) || siblings.contains(name)).collect()
+        };
         for permission in &targets {
-            let skip_fixed = wanted.is_none() || related.contains(permission);
+            let skip_fixed = wanted.is_none() || siblings.contains(permission);
             let changed = self.change_one(package, permission, params.state, skip_fixed, call);
             match changed {
                 Ok(did_change) => mutated |= did_change,
                 Err(failure) => return Err(if mutated { failure.delivered() } else { failure }),
+            }
+        }
+        if params.state == PermissionState::Grant && self.hello.sdk >= 33 {
+            let user = self.user(call).map_err(|failure| if mutated { failure.delivered() } else { failure })?;
+            for sibling in &siblings {
+                self.clear_flags(package, sibling, &user, true, call).map_err(|failure| if mutated { failure.delivered() } else { failure })?;
             }
         }
         Ok(())
@@ -661,22 +718,30 @@ impl AndroidSession {
             return Err(said(call, &format!("Android did not {verb} {permission}"), &answer));
         }
         // Android asks again only once it forgot that the user was asked, and stops asking once the user said no for good.
-        let verb = match state {
-            // Before Android 13 there is no command that says either.
-            _ if self.hello.sdk < 33 => return Ok(true),
-            PermissionState::Reset => "clear-permission-flags",
-            PermissionState::Deny => "set-permission-flags",
-            PermissionState::Grant => return Ok(true),
-        };
-        let command = ["package", verb, "--user", &user, package, permission, "user-set", "user-fixed"];
+        if self.hello.sdk < 33 {
+            return Ok(true);
+        }
+        match state {
+            PermissionState::Deny => self.update_flags("set-permission-flags", package, permission, &user, skip_fixed, call)?,
+            PermissionState::Reset | PermissionState::Grant => self.clear_flags(package, permission, &user, skip_fixed, call)?,
+        }
+        Ok(true)
+    }
+
+    fn clear_flags(&self, package: &str, permission: &str, user: &str, skip_fixed: bool, call: &Call) -> Outcome<()> {
+        self.update_flags("clear-permission-flags", package, permission, user, skip_fixed, call)
+    }
+
+    fn update_flags(&self, verb: &str, package: &str, permission: &str, user: &str, skip_fixed: bool, call: &Call) -> Outcome<()> {
+        let command = ["package", verb, "--user", user, package, permission, "user-set", "user-fixed"];
         let flag_answer = self.device.cmd(&command, call).map_err(DriverFailure::delivered)?;
         if skip_fixed && FIXED.iter().any(|reason| flag_answer.contains(reason)) {
-            return Ok(true);
+            return Ok(());
         }
         if is_complaint(&flag_answer) {
             return Err(said(call, &format!("Android refused `cmd {}`", command.join(" ")), &flag_answer).delivered());
         }
-        Ok(true)
+        Ok(())
     }
 
     // Radios, looks, and place
@@ -769,8 +834,15 @@ impl AndroidSession {
 
     pub(super) fn switch_appearance(&mut self, appearance: Appearance, call: &Call) -> Outcome<()> {
         let mode = if appearance == Appearance::Dark { "yes" } else { "no" };
+        let wanted = format!("Night mode: {mode}");
+        if self.device.ask(&["uimode", "night"], call)?.contains(&wanted) {
+            return Ok(());
+        }
         let answer = self.device.cmd(&["uimode", "night", mode], call)?;
-        if answer.contains(&format!("Night mode: {mode}")) { Ok(()) } else { Err(said(call, "Android did not change its appearance", &answer)) }
+        if !answer.contains(&wanted) {
+            return Err(said(call, "Android did not change its appearance", &answer));
+        }
+        self.settle_visual_change(call)
     }
 
     /// The emulator's console, which listens on the machine the emulator runs on alone.
@@ -931,25 +1003,31 @@ impl AndroidSession {
         });
         if turned.map_err(DriverFailure::delivered)?.is_some() && turns {
             // The display reports its new rotation before the turn is animated, and until that ends a tree has boxes of neither.
-            // A short quiet window can pass during the pre-animation pause before SurfaceFlinger emits rotation frames, and cold
-            // browser redraws can exceed 1 s, so wait for 150 ms of quiet up to 2 s and retry once if the first settle saw no frames.
-            self.changed_at = Instant::now();
-            let capped = call.capped(Duration::from_secs(2));
-            let finish = |session: &mut Self| match session.wait_still_counted(&SettleParams { quiet_ms: 150, timeout_ms: 2000 }, &capped) {
-                Ok(result) => call.check().map(|()| Some(result)).map_err(DriverFailure::delivered),
-                Err(failure) if failure.code == DriverErrorCode::Timeout && !call.remaining().is_zero() => {
-                    call.check().map(|()| None).map_err(DriverFailure::delivered)
-                }
-                Err(failure) => Err(failure.delivered()),
-            };
-            if let Some((first, frames, elapsed)) = finish(self)?
-                && frames == 0
-                && first.settled
-                && elapsed < Duration::from_millis(250)
-            {
-                self.changed_at = Instant::now();
-                let _ = finish(self)?;
+            self.settle_visual_change(call)?;
+        }
+        Ok(())
+    }
+
+    /// Waits for a system visual transition (such as rotation or light/dark mode) to redraw and settle.
+    /// A short quiet window can pass during the pre-animation pause before SurfaceFlinger emits transition frames, and cold
+    /// redraws can exceed 1 s, so wait for 150 ms of quiet up to 2 s and retry once if the first settle saw no frames.
+    fn settle_visual_change(&mut self, call: &Call) -> Outcome<()> {
+        self.changed_at = Instant::now();
+        let capped = call.capped(Duration::from_secs(2));
+        let finish = |session: &mut Self| match session.wait_still_counted(&SettleParams { quiet_ms: 150, timeout_ms: 2000 }, &capped) {
+            Ok(result) => call.check().map(|()| Some(result)).map_err(DriverFailure::delivered),
+            Err(failure) if failure.code == DriverErrorCode::Timeout && !call.remaining().is_zero() => {
+                call.check().map(|()| None).map_err(DriverFailure::delivered)
             }
+            Err(failure) => Err(failure.delivered()),
+        };
+        if let Some((first, frames, elapsed)) = finish(self)?
+            && frames == 0
+            && first.settled
+            && elapsed < Duration::from_millis(250)
+        {
+            self.changed_at = Instant::now();
+            let _ = finish(self)?;
         }
         Ok(())
     }
@@ -1042,10 +1120,11 @@ impl AndroidSession {
     /// look that finds the lock sends another.
     fn dismiss_lock(&mut self, call: &Call) -> Outcome<bool> {
         let state = self.lock_state(call)?;
-        if state.locked && !state.credential {
+        let open = state.awake && !state.locked;
+        if !open && !(state.locked && state.credential) {
             self.wake(call)?;
         }
-        Ok(state.awake && !state.locked)
+        Ok(open)
     }
 
     /// Turns the display on and leaves a lock screen that asks for nothing, as a swipe does. One that asks for a PIN, a
@@ -1461,6 +1540,31 @@ fn sha256(mut file: &File, call: &Call) -> Outcome<String> {
     }
 }
 
+/// Checks the newest `ApplicationExitInfo` block for the main process and active user in `dumpsys activity exit-info`.
+/// Returns true only for Java crash (reason 4) or native crash (reason 5).
+pub(super) fn newest_exit_was_crash(output: &str, package: &str, user: &str) -> bool {
+    let want_user = format!("user={user}");
+    let want_process = format!("process={package}");
+    for block in output.split("ApplicationExitInfo #").skip(1) {
+        let mut has_user = false;
+        let mut has_process = false;
+        let mut is_crash = false;
+        for token in block.split_whitespace() {
+            if token == want_user {
+                has_user = true;
+            } else if token == want_process {
+                has_process = true;
+            } else if token == "reason=4" || token == "reason=5" {
+                is_crash = true;
+            }
+        }
+        if has_user && has_process {
+            return is_crash;
+        }
+    }
+    false
+}
+
 /// Actionable hint for common `pm install` failure codes.
 fn install_hint(answer: &str) -> Option<&'static str> {
     if answer.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") || answer.contains("INSTALL_FAILED_VERSION_DOWNGRADE") {
@@ -1477,6 +1581,8 @@ fn install_hint(answer: &str) -> Option<&'static str> {
         Some("sign the APK (v2 or later) before installing")
     } else if answer.contains("INSTALL_PARSE_FAILED_NOT_APK") {
         Some("the APK is incomplete or damaged: build or download it again")
+    } else if answer.contains("specified package") && answer.contains("inconsistent with") {
+        Some("the APK holds another app: check its bundle id")
     } else {
         None
     }

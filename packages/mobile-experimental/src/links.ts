@@ -75,10 +75,14 @@ export function appLabel(app: string): string {
 }
 
 const HAS_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const HOST_AND_PORT = /^(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):\d{1,5}(?:\/|$)/i;
 
 export function checkLinkBase(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'string' || value.trim() === '') throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase must be a non-empty string');
+  if (HOST_AND_PORT.test(value.trim())) {
+    throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase names a host and port with no scheme; write it with one, such as http://localhost:8081');
+  }
   let url: URL;
   try {
     url = new URL(value);
@@ -93,10 +97,12 @@ export function checkLinkBase(value: unknown): string | undefined {
   return value;
 }
 
+const OPAQUE_SCHEMES: ReadonlySet<string> = new Set(['tel:', 'mailto:', 'sms:', 'geo:', 'urn:']);
+
 export function joinLink(linkBase: string, link: string): string {
   if (HAS_SCHEME.test(link)) return link;
   const tail = link.replace(/^\/+/, '');
-  if (linkBase.endsWith('://')) return `${linkBase}${tail}`;
+  if (linkBase.endsWith('://') || OPAQUE_SCHEMES.has(linkBase.toLowerCase())) return `${linkBase}${tail}`;
   return `${linkBase.replace(/\/+$/, '')}/${tail}`;
 }
 

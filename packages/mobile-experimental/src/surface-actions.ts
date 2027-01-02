@@ -43,6 +43,7 @@ export class SurfaceActions {
     const before = rest.latest;
     try {
       await raceAbort(() => link.track(this.scroll.toEdge(undefined, action.edge, operation, input)), operation.signal, 'perform scrollTo');
+      if (input.hasSent) rest.noteEdge();
     } catch (cause) {
       throw staleOr(cause, 'perform scrollTo', link.where);
     } finally {

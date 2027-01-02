@@ -56,7 +56,7 @@ describe('observation', () => {
     h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.app' }));
     await h.start();
     await h.open();
-    await h.surface.installApp(undefined, {}, operation());
+    await h.surface.apps.installApp(undefined, {}, operation());
     await h.handle.openApp!(undefined, operation());
     expect((await h.handle.observe!({}, operation())).location).toBe('app / General');
   });
@@ -127,7 +127,7 @@ describe('observation', () => {
     await expect(free.handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     expect(free.fake.methods()).not.toContain('snapshot');
 
-    await free.surface.openApp('Settings', {}, operation());
+    await free.surface.apps.openApp('Settings', {}, operation());
     free.fake.respond('snapshot', gone);
     await expect(free.handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
@@ -617,7 +617,7 @@ describe('a screen the driver cannot read yet', () => {
 
     const uninstalled = harness();
     await openHandle(uninstalled);
-    await uninstalled.surface.uninstallApp('com.example.app', operation());
+    await uninstalled.surface.apps.uninstallApp('com.example.app', operation());
     uninstalled.fake.respond('snapshot', notRunning);
     await expect(uninstalled.handle.locate!(ABOUT, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
@@ -644,5 +644,16 @@ describe('the trace', () => {
     await openHandle(untraced);
     await untraced.handle.locate!({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } }, operation());
     expect(untraced.events).toEqual([]);
+  });
+
+  it('reports settleScreen waits as mobile.wait.stability in onTiming', async () => {
+    const phases: string[] = [];
+    const h = harness({ platform: 'android', settle: 150 });
+    await h.start();
+    await h.open({ onTiming: (phase) => phases.push(phase) });
+    await h.handle.openApp!(undefined, operation());
+    h.fake.respond('settle', () => ({ settled: true, waitedMs: 150, frames: 0 }));
+    await h.handle.back!({ ...operation(), origin: 'agent' });
+    expect(phases).toContain('mobile.wait.stability');
   });
 });

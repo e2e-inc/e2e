@@ -488,6 +488,7 @@ interface Collected {
   readonly serialGroups: SerialGroupRecord[];
   readonly runErrors: RunError[];
   readonly failureLimits: [number, number][];
+  readonly activeWorkers: number[];
   timeLimits: number;
 }
 
@@ -509,7 +510,7 @@ async function run(
     subscribeTargetFailures?: RunUnitsOptions['subscribeTargetFailures'];
   } = {},
 ): Promise<Collected> {
-  const collected: Collected = { results: [], serialGroups: [], runErrors: [], failureLimits: [], timeLimits: 0 };
+  const collected: Collected = { results: [], serialGroups: [], runErrors: [], failureLimits: [], activeWorkers: [], timeLimits: 0 };
   await runUnits({
     ...(overrides.maxFailures === undefined ? {} : { maxFailures: overrides.maxFailures }),
     ...(overrides.timeLimit === undefined ? {} : { timeLimit: overrides.timeLimit }),
@@ -534,6 +535,9 @@ async function run(
       onFailureLimit: (failures, limit) => collected.failureLimits.push([failures, limit]),
       onTimeLimit: () => {
         collected.timeLimits += 1;
+      },
+      onActiveWorkers: (count) => {
+        collected.activeWorkers.push(count);
       },
     },
   });
@@ -2244,5 +2248,21 @@ describe('scheduler fault handling', () => {
     const collected = await running;
     expect(collected.results.map((result) => result.status)).toEqual(['passed', 'passed', 'passed', 'passed']);
     expect(collected.runErrors).toEqual([]);
+  });
+
+  it('does not flap onActiveWorkers to zero between sequential files on one worker', async () => {
+    const target = makeTarget('web', 0);
+    const pairs = ['a', 'b', 'c'].map((name) => makePair(makeTest(`tests/${name}.e2e.ts`, name), target));
+    const fleet = new FakeFleet();
+
+    const collected = await run(
+      makeSelection([{ target, pairs }]),
+      makeCollection(pairs.map((pair) => pair.test.file), pairs),
+      fleet,
+      { workers: 1 },
+    );
+
+    expect(collected.results.map((result) => result.status)).toEqual(['passed', 'passed', 'passed']);
+    expect(collected.activeWorkers).toEqual([1, 0]);
   });
 });

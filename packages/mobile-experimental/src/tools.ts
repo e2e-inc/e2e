@@ -53,7 +53,7 @@ export function unstable_deviceSession(...engines: readonly [Engine, ...Engine[]
 }
 
 function appUnderTest(surface: NativeMobileSurface): string {
-  const app = surface.pinnedApp;
+  const app = surface.apps.pinnedApp;
   if (app === undefined) {
     throw new EngineError(
       'INVALID_STATE',
@@ -104,7 +104,7 @@ export function mobileTools(
           const surface = active();
           const target = app ?? appUnderTest(surface);
           try {
-            await surface.openApp(target, { relaunch: relaunch === true }, toolCall(options));
+            await surface.apps.openApp(target, { relaunch: relaunch === true }, toolCall(options));
           } catch (error) {
             if (app === undefined || !isAppNotInstalled(error)) throw error;
             throw new TestError(

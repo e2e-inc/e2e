@@ -67,7 +67,8 @@ async function driverChecks(driver: MobileDriver, platform: MobilePlatform, devi
 function engineCheck({ name, status, detail, hint, onDevice }: DoctorCheck, device: string | undefined): EngineDoctorCheck {
   const id = name.toLowerCase().replaceAll(/[^a-z0-9]+/g, '-').replaceAll(/^-+|-+$/g, '');
   const text = status === 'pass' || hint === undefined ? detail : `${detail.replace(/[.\s]+$/, '')}. ${hint}`;
-  return { id, status, message: device === undefined || onDevice !== true ? text : `"${device}": ${text}` };
+  const prefixed = device !== undefined && onDevice === true && !text.startsWith(`${device} `);
+  return { id, status, message: prefixed ? `"${device}": ${text}` : text };
 }
 
 type IosTargetKind = 'simulator' | 'device';

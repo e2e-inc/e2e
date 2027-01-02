@@ -25,6 +25,7 @@ export interface ProjectedSnapshot {
 
 const ROLE_MAP: Readonly<Record<string, string>> = {
   'pop-up-button': 'button',
+  'combo-box': 'combobox',
   'disclosure-triangle': 'button',
   'text-field': 'textbox',
   'search-field': 'textbox',
@@ -61,6 +62,11 @@ export function mayTakeText(node: SemanticNode): boolean {
   if (node.value !== undefined) return true;
   const children = node.children ?? [];
   return children.length > 0 && children.every((child) => child.role === 'text' && child.children === undefined);
+}
+
+export function isPicker({ kind, node: { role, states } }: ProjectedNode): boolean {
+  if (role !== 'combobox' || states?.readonly === false) return false;
+  return states?.disabled !== true || ANDROID_ROLE_MAP[kind] !== 'textbox';
 }
 
 const FIELD_ROLES: ReadonlySet<string> = new Set(['textbox', 'searchbox']);
@@ -107,21 +113,35 @@ export function keyboardBand(nodes: readonly RawNode[], screen: ViewportSize): R
 
 const REACT_NATIVE_ROLE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   alert: 'alert',
+  'alert dialog': 'alertdialog',
+  article: 'article',
+  banner: 'banner',
   checkbox: 'checkbox',
   'combo box': 'combobox',
+  complementary: 'complementary',
+  'content information': 'contentinfo',
+  'disclosure triangle': 'button',
+  form: 'form',
+  main: 'main',
   menu: 'menu',
   'menu bar': 'menubar',
   'menu item': 'menuitem',
+  navigation: 'navigation',
   'progress bar': 'progressbar',
   'radio button': 'radio',
   'radio group': 'radiogroup',
+  region: 'region',
   'scroll bar': 'scrollbar',
   'spin button': 'spinbutton',
+  status: 'status',
   switch: 'switch',
   tab: 'tab',
   'tab list': 'tablist',
+  'tab panel': 'tabpanel',
   timer: 'timer',
   'tool bar': 'toolbar',
+  toolbar: 'toolbar',
+  'tree item': 'treeitem',
 };
 
 const REACT_NATIVE_STATE_WORDS: ReadonlySet<string> = new Set(['checked', 'unchecked', 'expanded', 'collapsed']);
@@ -161,14 +181,17 @@ const ANDROID_ROLE_MAP: Readonly<Record<string, string>> = {
   'toggle-button': 'switch',
   'check-box': 'checkbox',
   'material-check-box': 'checkbox',
+  'compound-button': 'checkbox',
   'radio-button': 'radio',
   'seek-bar': 'slider',
+  'rating-bar': 'slider',
   slider: 'slider',
   spinner: 'combobox',
   'progress-bar': 'progressbar',
   'radio-group': 'radiogroup',
   'number-picker': 'spinbutton',
   toolbar: 'toolbar',
+  'alert-dialog': 'dialog',
   'tab-layout': 'tablist',
   'tab-widget': 'tablist',
   'bottom-navigation-view': 'tablist',
@@ -181,6 +204,7 @@ const ANDROID_ROLE_MAP: Readonly<Record<string, string>> = {
   'grid-view': 'list',
   'scroll-view': 'group',
   'view-group': 'group',
+  'linear-layout-compat': 'group',
   view: 'group',
   'compose-view': 'group',
   'view-factory-holder': 'group',
@@ -240,7 +264,9 @@ function roleOf(kind: string, android: boolean, subrole: string | undefined, par
 }
 
 function pressedRole(source: RawNode, kind: string, android: boolean, role: string | undefined): string | undefined {
-  return android && kind === 'image-view' && source.touchable === true ? 'button' : role;
+  if (android && kind === 'image-view' && source.touchable === true) return 'button';
+  if (android && kind === 'view' && source.roleDescription?.toLowerCase() === 'menu pop up button') return 'combobox';
+  return role;
 }
 
 function containerKind(parent: ProjectedNode | undefined): string | undefined {
@@ -249,15 +275,20 @@ function containerKind(parent: ProjectedNode | undefined): string | undefined {
   return node?.kind;
 }
 
+const HEADING_DESCRIPTION = /^heading(?: [1-6])?$/;
+
 function describedRole(source: RawNode, echoesLink: boolean): string | undefined {
   if (source.heading) return 'heading';
   if (source.roleDescription === undefined) return undefined;
   if (describesLink(source)) return echoesLink ? undefined : 'link';
-  return REACT_NATIVE_ROLE_DESCRIPTIONS[source.roleDescription.toLowerCase()];
+  const lower = source.roleDescription.toLowerCase();
+  if (HEADING_DESCRIPTION.test(lower)) return 'heading';
+  return REACT_NATIVE_ROLE_DESCRIPTIONS[lower];
 }
 
 function describesLink(node: RawNode): boolean {
-  return node.roleDescription?.toLowerCase() === 'link';
+  const described = node.roleDescription?.toLowerCase();
+  return described === 'link' || described === 'link visited';
 }
 
 function echoedLinks(raw: readonly RawNode[], parents: readonly (number | undefined)[]): ReadonlyMap<number, number> {
@@ -289,6 +320,31 @@ export function menuTriggerOf(entry: ProjectedNode, index: readonly ProjectedNod
     if (isMenuTrigger(candidate.raw, entry) && candidate.raw.rect.width > 0 && candidate.raw.rect.height > 0) return candidate;
   }
   return undefined;
+}
+
+const HEADING_LINK_DESCRIPTION = /^heading(?: [1-6])? link(?: visited)?$/;
+
+function isHeadingLinkDescription(description: string | undefined): boolean {
+  return description !== undefined && HEADING_LINK_DESCRIPTION.test(description.toLowerCase());
+}
+
+function webHeadingLinkRole(source: RawNode, parent: ProjectedNode | undefined): string | undefined {
+  if (!isHeadingLinkDescription(source.roleDescription)) return undefined;
+  return isHeadingLinkDescription(parent?.raw.roleDescription) ? 'link' : 'heading';
+}
+
+function resolveProjectedRole(
+  source: RawNode,
+  parent: ProjectedNode | undefined,
+  kind: string,
+  android: boolean,
+  echoesLink: boolean,
+  nativeRole: string | undefined,
+): string | undefined {
+  return editableRole(
+    webHeadingLinkRole(source, parent) ?? describedRole(source, echoesLink) ?? pressedRole(source, kind, android, nativeRole),
+    source.editable,
+  );
 }
 
 function foldedPlaceholder(
@@ -368,20 +424,43 @@ function parentPositions(raw: readonly RawNode[]): (number | undefined)[] {
 
 const SYSTEM_UI_PACKAGE = 'com.android.systemui';
 const SYSTEM_BAR_MAX_SHARE = 0.25;
-const SYSTEM_BAR_MIN_WIDTH_SHARE = 0.9;
+const SYSTEM_BAR_MIN_SPAN_SHARE = 0.9;
 const STATUS_ICON_BAND_SHARE = 0.08;
 const STATUS_ICON_MAX_WIDTH_SHARE = 0.5;
 const STATUS_ICON_KINDS: ReadonlySet<string> = new Set(['text-view', 'image-view', 'frame-layout', 'linear-layout', 'view', 'view-group']);
+const LAUNCHER_PACKAGES: ReadonlySet<string> = new Set(['com.google.android.apps.nexuslauncher', 'com.android.launcher3']);
+const NAV_BAR_TITLES: ReadonlySet<string> = new Set(['Navigation bar', 'Taskbar']);
+const NAV_BAR_IDS = [':id/navbuttons_view', ':id/navigation_bar_frame', ':id/recent_apps'] as const;
 
-function isSystemBar(node: RawNode, screen: ViewportSize, displayOnly: () => boolean): boolean {
+function isEdgeBarStrip(rect: Rect, screen: ViewportSize): boolean {
+  const { x, y, width, height } = rect;
+  const horizontal = height < screen.height * SYSTEM_BAR_MAX_SHARE && width >= screen.width * SYSTEM_BAR_MIN_SPAN_SHARE;
+  if (horizontal && (y <= 0 || y + height >= screen.height - 1e-6)) return true;
+  const vertical = width < screen.width * SYSTEM_BAR_MAX_SHARE && height >= screen.height * SYSTEM_BAR_MIN_SPAN_SHARE;
+  return vertical && (x <= 0 || x + width >= screen.width - 1e-6);
+}
+
+function isSystemBar(
+  node: RawNode,
+  screen: ViewportSize,
+  appBundleId: string | undefined,
+  displayOnly: () => boolean,
+  hasNavChrome: () => boolean,
+): boolean {
   const rect = rectOf(node);
-  if (node.bundleId !== SYSTEM_UI_PACKAGE || rect === undefined) return false;
-  const { y, width, height } = rect;
-  const band = screen.height * STATUS_ICON_BAND_SHARE;
-  const inEdgeBand = y + height <= band || y >= screen.height - band;
-  if (inEdgeBand && width < screen.width * STATUS_ICON_MAX_WIDTH_SHARE && displayOnly()) return true;
-  if (height >= screen.height * SYSTEM_BAR_MAX_SHARE || width < screen.width * SYSTEM_BAR_MIN_WIDTH_SHARE) return false;
-  return y <= 0 || y + height >= screen.height - 1e-6;
+  if (rect === undefined) return false;
+  if (node.bundleId === SYSTEM_UI_PACKAGE) {
+    const { y, width, height } = rect;
+    const band = screen.height * STATUS_ICON_BAND_SHARE;
+    const inEdgeBand = y + height <= band || y >= screen.height - band;
+    if (inEdgeBand && width < screen.width * STATUS_ICON_MAX_WIDTH_SHARE && displayOnly()) return true;
+    return isEdgeBarStrip(rect, screen);
+  }
+  if (!isEdgeBarStrip(rect, screen)) return false;
+  const owner = node.bundleId ?? appBundleId;
+  const isForeign = owner !== appBundleId;
+  if (isForeign && NAV_BAR_TITLES.has(node.windowTitle ?? '')) return true;
+  return (isForeign || (owner !== undefined && LAUNCHER_PACKAGES.has(owner))) && hasNavChrome();
 }
 
 function isBehind(keyboard: Rect | undefined, rect: Rect | undefined, screen: ViewportSize, android: boolean): boolean {
@@ -395,6 +474,25 @@ function isBehind(keyboard: Rect | undefined, rect: Rect | undefined, screen: Vi
 type MutableNode = { -readonly [Key in keyof SemanticNode]: SemanticNode[Key] };
 type NodeStates = NonNullable<SemanticNode['states']>;
 type MutableStates = { -readonly [Key in keyof NodeStates]: NodeStates[Key] };
+
+function isWebToggle(source: RawNode, parent: ProjectedNode | undefined): boolean {
+  if (source.role !== 'Button' || source.checked === undefined) return false;
+  for (let ancestor = parent; ancestor !== undefined; ancestor = ancestor.parent) {
+    if (ancestor.kind === 'web-view') return true;
+  }
+  return false;
+}
+
+function applyToggleState(states: MutableStates, checked: boolean | undefined, webToggle: boolean): void {
+  if (checked === undefined) return;
+  if (webToggle) states.pressed = checked;
+  else states.checked = checked;
+}
+
+function headingLevel({ heading, roleDescription }: RawNode): number | undefined {
+  const level = heading ? /^heading level (\d+)$/.exec(roleDescription ?? '')?.[1] : undefined;
+  return level === undefined ? undefined : Number(level);
+}
 
 export function projectSnapshot(
   raw: readonly RawNode[],
@@ -446,7 +544,7 @@ export function projectSnapshot(
     const android = isAndroidClass(source.role);
     const spelled = android || (kind !== 'other' && kind !== 'button') ? undefined : reactNativeValue(source);
     const nativeRole = isMenuTrigger(source, parent) ? 'group' : roleOf(kind, android, source.subrole, containerKind(parent));
-    const role = editableRole(describedRole(source, echoedTexts.has(position)) ?? pressedRole(source, kind, android, nativeRole), source.editable);
+    const role = resolveProjectedRole(source, parent, kind, android, echoedTexts.has(position), nativeRole);
     const editable = source.editable === true || (role !== undefined && TEXT_INPUT_ROLES.has(role));
     const fieldValue = spelled === undefined ? source.value : spelled.value;
     const value = source.hintShowing ? '' : fieldValue;
@@ -501,7 +599,7 @@ export function projectSnapshot(
     if (source.focused) states.focused = true;
     if (source.invisible || projected.behindKeyboard) states.hidden = true;
     if (secure) states.secure = true;
-    if (checked !== undefined) states.checked = checked;
+    applyToggleState(states, checked, isWebToggle(source, parent));
     const expanded = source.expanded ?? spelled?.expanded;
     if (expanded !== undefined) states.expanded = expanded;
     const readonly = readOnlyState(role, source.editable);
@@ -515,6 +613,8 @@ export function projectSnapshot(
     if (secure) node.inputPurpose = 'password';
     if (Object.keys(states).length > 0) node.states = states;
     if (attributes !== undefined) node.attributes = attributes;
+    const level = headingLevel(source);
+    if (level !== undefined) node.level = level;
     if (identifier !== undefined) node.testId = identifier;
     if (rect !== undefined) node.rect = { ...rect };
     if (identifier !== undefined) node.selector = `id=${quoteTerm(identifier)}`;
@@ -527,8 +627,13 @@ export function projectSnapshot(
     if (node.editable === true || !STATUS_ICON_KINDS.has(kindOf(node))) return false;
     return (children.get(position) ?? []).every(displayOnly);
   };
+  const hasNavChrome = (position: number): boolean => {
+    const id = (raw[position] as RawNode).identifier;
+    if (id !== undefined && NAV_BAR_IDS.some((suffix) => id.endsWith(suffix))) return true;
+    return (children.get(position) ?? []).some(hasNavChrome);
+  };
   const rootNodes = roots
-    .filter((position) => !isSystemBar(raw[position] as RawNode, viewport, () => displayOnly(position)))
+    .filter((position) => !isSystemBar(raw[position] as RawNode, viewport, options.app, () => displayOnly(position), () => hasNavChrome(position)))
     .map((position) => build(position, undefined, false));
   return { roots: rootNodes, index, viewport };
 }

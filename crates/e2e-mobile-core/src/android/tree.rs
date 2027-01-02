@@ -12,12 +12,13 @@ const INPUT_METHOD: u8 = 2;
 const BASELINE_DPI: f64 = 160.0;
 
 /// The packages whose windows ask something on top of an app, and are not the app.
-pub const PROMPTS: [&str; 6] = [
+pub const PROMPTS: [&str; 7] = [
     "android",
     "com.android.permissioncontroller",
     "com.google.android.permissioncontroller",
     "com.android.packageinstaller",
     "com.google.android.packageinstaller",
+    "com.android.intentresolver",
     "com.android.systemui",
 ];
 
@@ -454,7 +455,12 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
     let editable = node.has(bits::EDITABLE);
     let hint_showing = node.has(bits::HINT_SHOWING);
     let (description, state) = spoken(node);
-    let label = node.text.clone().or_else(|| description.clone());
+    // Chrome writes `<value>, <aria-label>` (such as `"40, Volume"`) into `text` on `<input type="range">`.
+    let text = match (node.range, node.text.as_deref().and_then(|text| text.split_once(", "))) {
+        (Some(range), Some((head, tail))) if !tail.is_empty() && range.is_restated_by(head) => Some(tail.to_owned()),
+        _ => node.text.clone(),
+    };
+    let label = text.or_else(|| description.clone());
     let is_field = editable || node.class.as_deref().is_some_and(is_field);
     let value = match () {
         () if secure => None,
@@ -465,7 +471,14 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
     let is_repeat = |description: &String| {
         if is_field { node.text.is_none() && node.hint.as_ref() == Some(description) } else { node.text.as_ref() == Some(description) }
     };
-    let checked = if node.has(bits::MIXED) { Checked::Mixed(Mixed::Mixed) } else { Checked::State(node.has(bits::CHECKED)) };
+    let is_toggle = node.has(bits::CHECKABLE)
+        || node.class.as_deref().is_some_and(|c| {
+            c.ends_with("CheckBox") || c.ends_with("Switch") || c.ends_with("ToggleButton") || c.ends_with("RadioButton") || c.ends_with("CompoundButton")
+        })
+        || node.role_description.as_deref().is_some_and(|r| r.eq_ignore_ascii_case("checkbox") || r.eq_ignore_ascii_case("switch"));
+    let is_mixed = node.has(bits::MIXED)
+        || (is_toggle && value.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("partially checked") || v.eq_ignore_ascii_case("indeterminate")));
+    let checked = if is_mixed { Some(Checked::Mixed(Mixed::Mixed)) } else { node.has(bits::CHECKABLE).then_some(Checked::State(node.has(bits::CHECKED))) };
     RawNode {
         role_description: node.role_description.clone(),
         content_description: description.filter(|description| !is_repeat(description)),
@@ -476,7 +489,7 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
         rect: geometry.rect(node.bounds),
         enabled: node.has(bits::ENABLED),
         selected: node.has(bits::SELECTED),
-        checked: node.has(bits::CHECKABLE).then_some(checked),
+        checked,
         expanded: node.has(bits::EXPANDED).then_some(true).or_else(|| node.has(bits::COLLAPSED).then_some(false)),
         focused: node.has(bits::FOCUSED),
         secure,
@@ -935,7 +948,7 @@ impl Front<'_> {
 /// Whether the engine names a node by what is in it, which are the roles in its `NAMED_BY_CONTENT`.
 fn is_named_by_content(node: &RawNode) -> bool {
     const CONTROLS: [&str; 8] = ["Button", "CheckBox", "Switch", "SwitchCompat", "SwitchMaterial", "Spinner", "TabView", "BottomNavigationItemView"];
-    const IN_WORDS: [&str; 7] = ["checkbox", "combo box", "link", "menu item", "radio button", "switch", "tab"];
+    const IN_WORDS: [&str; 8] = ["checkbox", "combo box", "link", "link visited", "menu item", "radio button", "switch", "tab"];
     let is_empty = |text: &Option<String>| text.as_deref().unwrap_or_default().is_empty();
     let words = node.role_description.as_deref().unwrap_or_default();
     is_empty(&node.label)

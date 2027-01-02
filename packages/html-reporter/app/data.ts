@@ -8,7 +8,12 @@ export type Step = Attempt['steps'][number];
 export type Artifact = Attempt['artifacts'][number];
 export type ReportError = NonNullable<Attempt['error']>;
 export type ResultStatus = Result['status'];
-type SerialGroup = Run['serialGroups'][number];
+type SerialAttempt = Run['serialGroups'][number]['attempts'][number];
+type SerialMember = SerialAttempt['members'][number];
+type IndexedAttempt = {
+  readonly attempt: SerialAttempt;
+  readonly members: ReadonlyMap<string, SerialMember>;
+};
 
 export interface AttemptView {
   readonly index: number;
@@ -41,9 +46,17 @@ export function readPayload(): ReportPayload | undefined {
   return typeof embedded === 'object' && embedded !== null ? (embedded as ReportPayload) : undefined;
 }
 
+function indexAttempt(attempt: SerialAttempt): IndexedAttempt {
+  const members = new Map<string, SerialMember>();
+  for (const member of attempt.members) {
+    if (!members.has(member.testId)) members.set(member.testId, member);
+  }
+  return { attempt, members };
+}
+
 export function buildModel(payload: ReportPayload): ReportModel {
   const { run } = payload.report;
-  const groups = new Map(run.serialGroups.map((group) => [group.id, group]));
+  const groups = new Map(run.serialGroups.map((group) => [group.id, group.attempts.map(indexAttempt)]));
   const results = run.results.filter((result) => result.selected || result.skip?.filter !== undefined);
   return {
     run,
@@ -57,7 +70,7 @@ export function buildModel(payload: ReportPayload): ReportModel {
   };
 }
 
-function attemptViews(result: Result, groups: ReadonlyMap<string, SerialGroup>): AttemptView[] {
+function attemptViews(result: Result, groups: ReadonlyMap<string, readonly IndexedAttempt[]>): AttemptView[] {
   if (result.serialGroupId === undefined) {
     return result.attempts.map((attempt) => ({
       index: attempt.index,
@@ -73,26 +86,27 @@ function attemptViews(result: Result, groups: ReadonlyMap<string, SerialGroup>):
       environment: attempt.environment,
     }));
   }
-  const attempts = groups.get(result.serialGroupId)?.attempts ?? [];
-  const mine = attempts.filter((attempt) => attempt.members.some((candidate) => candidate.testId === result.testId));
-  return mine.map((attempt) => {
-    const member = attempt.members.find((candidate) => candidate.testId === result.testId);
-    const hideGroupError = member?.status === 'passed' || (member?.status === 'skipped' && member.skip?.cause !== 'hook-failed');
-    return {
+  const views: AttemptView[] = [];
+  for (const { attempt, members } of groups.get(result.serialGroupId) ?? []) {
+    const member = members.get(result.testId);
+    if (member === undefined) continue;
+    const hideGroupError = member.status === 'passed' || (member.status === 'skipped' && member.skip?.cause !== 'hook-failed');
+    views.push({
       index: attempt.index,
       cutRetry: attempt.cutRetry ?? (attempt.index > 0 && attempt.status === 'interrupted'),
-      status: member?.status ?? attempt.status,
-      durationMs: member?.durationMs ?? 0,
-      startedAt: member?.startedAt ?? attempt.startedAt,
-      error: member?.error ?? (hideGroupError ? undefined : attempt.error),
-      secondaryErrors: [...(member?.secondaryErrors ?? []), ...attempt.secondaryErrors],
-      steps: member?.steps ?? [],
-      appLog: member?.appLog ?? [],
-      failure: member?.failure,
+      status: member.status,
+      durationMs: member.durationMs,
+      startedAt: member.startedAt,
+      error: member.error ?? (hideGroupError ? undefined : attempt.error),
+      secondaryErrors: [...member.secondaryErrors, ...attempt.secondaryErrors],
+      steps: member.steps,
+      appLog: member.appLog ?? [],
+      failure: member.failure,
       artifacts: attempt.artifacts,
       environment: attempt.environment,
-    };
-  });
+    });
+  }
+  return views;
 }
 
 export function verdictAttempt(result: Result, attempts: readonly AttemptView[]): AttemptView | undefined {
@@ -134,12 +148,21 @@ const UNSPACED_SCRIPTS = ['Han', 'Hiragana', 'Katakana', 'Thai', 'Lao', 'Khmer',
 const SPACED_CHAR = `[[\\p{L}\\p{N}]--[${UNSPACED_SCRIPTS}]]`;
 const WORD_START = `(?:(?<!${SPACED_CHAR})|(?!${SPACED_CHAR}))`;
 
-export function matchesSearch(result: Result, search: string): boolean {
+const searchText = new WeakMap<Result, string>();
+
+export function compileSearch(search: string): (result: Result) => boolean {
   const words = search.toLowerCase().split(/\s+/u).filter((word) => word !== '');
-  if (words.length === 0) return true;
-  const agent = result.agent === 'default' ? [] : [result.agent];
-  const haystack = [testTitle(result), result.file, result.targetId, ...agent, ...result.tags].join(' ').toLowerCase();
-  return words.every((word) => new RegExp(`${WORD_START}${word.replaceAll(/[\\^$.*+?()[\]{}|/]/gu, '\\$&')}`, 'v').test(haystack));
+  if (words.length === 0) return () => true;
+  const patterns = words.map((word) => new RegExp(`${WORD_START}${word.replaceAll(/[\\^$.*+?()[\]{}|/]/gu, '\\$&')}`, 'v'));
+  return (result) => {
+    let text = searchText.get(result);
+    if (text === undefined) {
+      const agent = result.agent === 'default' ? [] : [result.agent];
+      text = [testTitle(result), result.file, result.targetId, ...agent, ...result.tags].join(' ').toLowerCase();
+      searchText.set(result, text);
+    }
+    return patterns.every((pattern) => pattern.test(text));
+  };
 }
 
 export function onTarget(results: readonly Result[], target: string | undefined): readonly Result[] {

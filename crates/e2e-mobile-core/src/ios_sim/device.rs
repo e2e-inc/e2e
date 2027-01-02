@@ -111,7 +111,7 @@ pub struct App {
 pub struct Device(Shared<Id>);
 
 impl Device {
-    fn new(object: Id) -> Self {
+    pub(super) fn new(object: Id) -> Self {
         Self(Shared(object))
     }
 
@@ -159,6 +159,13 @@ impl Device {
         let framework = self.runtime_root().map(|root| root.join("System/Library/Frameworks/CoreServices.framework"));
         let languages = framework.and_then(|framework| std::fs::read_dir(framework).ok()).into_iter().flatten().flatten();
         languages.filter_map(|language| plist::from_file(language.path().join("SchemeApproval.strings")).ok()).chain([LinkPrompt::english()]).collect()
+    }
+
+    /// What WebKit calls the elements of a page that it has no trait for, in every language it knows.
+    pub fn page_words(&self) -> Vec<PageWords> {
+        let framework = self.runtime_root().map(|root| root.join("System/Library/PrivateFrameworks/WebCore.framework"));
+        let languages = framework.and_then(|framework| std::fs::read_dir(framework).ok()).into_iter().flatten().flatten();
+        languages.filter_map(|language| plist::from_file(language.path().join("Localizable.strings")).ok()).chain([PageWords::english()]).collect()
     }
 
     pub fn family(&self) -> Option<Family> {
@@ -419,13 +426,10 @@ impl Device {
     pub fn clear_data(&self, app: &App, call: &Call) -> Outcome<()> {
         let data = app.data.as_ref().ok_or_else(|| DriverFailure::unsupported(format!("{} keeps its data where it cannot be cleared", app.info.bundle_id)))?;
         for container in std::iter::once(data).chain(&app.groups) {
-            let preferences = container.join("Library/Preferences");
-            for file in children(&preferences)? {
-                if file.extension().is_some_and(|extension| extension == "plist") {
-                    // A file with no keys is refused, and removed with the others.
-                    let _ = self.run_tool(DEFAULTS, &["delete", &file.to_string_lossy()], call);
-                    call.check()?;
-                }
+            for file in preference_files(container)? {
+                // A file with no keys is refused, and removed with the others.
+                let _ = self.run_tool(DEFAULTS, &["delete", &file.to_string_lossy()], call);
+                call.check()?;
             }
             for entry in children(container)? {
                 if entry.file_name().is_none_or(|name| !KEPT_IN_CONTAINER.iter().any(|kept| name == *kept)) {
@@ -732,6 +736,28 @@ fn remove(path: &Path) -> Outcome<()> {
     }
 }
 
+/// Returns regular `.plist` files inside `container/Library/Preferences` safe to pass to `defaults delete`, skipping
+/// symlinks at the container root, `Library`, `Preferences`, and file levels.
+fn preference_files(container: &Path) -> Outcome<Vec<PathBuf>> {
+    let library = container.join("Library");
+    let preferences = library.join("Preferences");
+    for directory in [container, library.as_path(), preferences.as_path()] {
+        match std::fs::symlink_metadata(directory) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Ok(Vec::new()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(DriverFailure::engine(format!("{}: {error}", directory.display()))),
+        }
+    }
+    let mut files = Vec::new();
+    for file in children(&preferences)? {
+        if file.extension().is_some_and(|extension| extension == "plist") && std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
+            files.push(file);
+        }
+    }
+    Ok(files)
+}
+
 fn app(bundle_id: &str, info: &Dict) -> App {
     let text = |key| entry_text(info, key).filter(|text| !text.is_empty());
     let path = |value: Id| path_of(&value).map(PathBuf::from);
@@ -759,6 +785,22 @@ pub struct LinkPrompt {
 impl LinkPrompt {
     pub fn english() -> Self {
         Self { title: "Open in “%@”?".into(), title_with_source: "“%@” wants to open “%@”".into(), open: "Open".into() }
+    }
+}
+
+/// The words of one language that WebKit puts at the end of the label of an element whose role has no trait.
+#[derive(serde::Deserialize)]
+pub struct PageWords {
+    pub alert: String,
+    #[serde(rename = "web dialog")]
+    pub dialog: String,
+    #[serde(rename = "web alert dialog")]
+    pub alert_dialog: String,
+}
+
+impl PageWords {
+    pub fn english() -> Self {
+        Self { alert: "alert".into(), dialog: "web dialog".into(), alert_dialog: "web alert dialog".into() }
     }
 }
 
@@ -1218,5 +1260,37 @@ mod tests {
         let kept = outside.join("kept").exists();
         std::fs::remove_dir_all(&root).expect("removed");
         assert!(kept);
+    }
+
+    #[test]
+    fn preference_files_skip_symlinks_at_every_level() {
+        let root = std::env::temp_dir().join(format!("e2e-prefs-{}", uptime_ns()));
+        let (container, outside) = (root.join("container"), root.join("outside"));
+        let prefs = container.join("Library/Preferences");
+        std::fs::create_dir_all(&prefs).expect("prefs");
+        std::fs::create_dir_all(outside.join("Preferences")).expect("outside");
+        let regular = prefs.join("app.plist");
+        let outside_plist = outside.join("Preferences/secret.plist");
+        std::fs::write(&regular, "").expect("regular");
+        std::fs::write(&outside_plist, "").expect("outside");
+        std::os::unix::fs::symlink(&outside_plist, prefs.join("linked.plist")).expect("link plist");
+
+        assert_eq!(preference_files(&container).expect("regular only"), vec![regular]);
+
+        let linked_prefs = root.join("linked-prefs");
+        std::fs::create_dir_all(linked_prefs.join("Library")).expect("lib");
+        std::os::unix::fs::symlink(outside.join("Preferences"), linked_prefs.join("Library/Preferences")).expect("link prefs");
+        assert!(preference_files(&linked_prefs).expect("linked prefs").is_empty());
+
+        let linked_lib = root.join("linked-lib");
+        std::fs::create_dir_all(&linked_lib).expect("container");
+        std::os::unix::fs::symlink(&outside, linked_lib.join("Library")).expect("link lib");
+        assert!(preference_files(&linked_lib).expect("linked lib").is_empty());
+
+        let linked_root = root.join("linked-root");
+        std::os::unix::fs::symlink(&container, &linked_root).expect("link root");
+        assert!(preference_files(&linked_root).expect("linked root").is_empty());
+
+        std::fs::remove_dir_all(&root).expect("removed");
     }
 }

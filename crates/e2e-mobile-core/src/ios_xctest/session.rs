@@ -24,6 +24,9 @@ use std::time::{Duration, Instant};
 /// From this long on a swipe is a step through a list, not a fling: the finger slows to a stop, so that the list rests
 /// where it was dragged.
 const STEP_MS: u32 = 800;
+/// What a swipe of just that length takes, which is a step of `scrollUntilVisible` unless its caller chose another. The
+/// finger goes as far and stops as softly, so the list rests where it would after the full time.
+const STEP_PACE_MS: u32 = 300;
 /// How fast text is typed, in characters a second. Apps start to lose characters well above it.
 const TYPING_RATE: u32 = 60;
 /// The time between two keys for an app that lost some.
@@ -1755,14 +1758,16 @@ impl Session {
     fn stroke(&mut self, from: Point, to: Point, hold_ms: u32, duration_ms: u32, call: &Call) -> Outcome<()> {
         // A list that coasts goes further than the step, and a row can go past between two of them.
         let slows = hold_ms == 0 && duration_ms >= STEP_MS;
+        let duration_ms = if slows && duration_ms == STEP_MS { STEP_PACE_MS } else { duration_ms };
         let request =
             json!({ "op": "drag", "x": from.x, "y": from.y, "toX": to.x, "toY": to.y, "holdMs": hold_ms, "durationMs": duration_ms.max(1), "slows": slows });
         self.act(request, call).map(drop)
     }
 
     /// The screen as a PNG, or as a JPEG of a quality from 0 to 1.
-    fn image(&mut self, jpeg: Option<f64>, call: &Call) -> Outcome<Vec<u8>> {
-        Ok(self.client.send(Effect::Read, json!({ "op": "screenshot", "jpeg": jpeg }), call)?.blob)
+    fn image(&mut self, jpeg: Option<f64>, upright: bool, call: &Call) -> Outcome<Vec<u8>> {
+        let request = if upright { json!({ "op": "screenshot", "jpeg": jpeg }) } else { json!({ "op": "screenshot", "jpeg": jpeg, "upright": false }) };
+        Ok(self.client.send(Effect::Read, request, call)?.blob)
     }
 
     /// Ends the recording on the device and copies its file here, whole or not at all. The runner keeps the file until it
@@ -2421,13 +2426,13 @@ impl MobileSession for Session {
 
     /// An iPhone has no way to fix its status bar, and shows its own.
     fn screenshot(&mut self, _params: &ScreenshotParams, call: &Call) -> Outcome<ScreenshotResult> {
-        let data = self.image(None, call)?;
+        let data = self.image(None, true, call)?;
         let (width, height) = image_size(&data).ok_or_else(|| DriverFailure::engine(format!("{}: the runner sent no image", call.label())))?;
         Ok(ScreenshotResult { data, width, height, scale: self.scale })
     }
 
     fn settle(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
-        wait_until_still(params, call, || Thumbnail::from_jpeg(&self.image(Some(MOTION_QUALITY), call)?))
+        wait_until_still(params, call, || Thumbnail::from_jpeg(&self.image(Some(MOTION_QUALITY), false, call)?))
     }
 
     fn tap(&mut self, params: &TapParams, call: &Call) -> Outcome<()> {

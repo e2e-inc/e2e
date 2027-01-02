@@ -212,7 +212,8 @@ fn the_device_list_keeps_devices_that_cannot_be_used() {
     let list = "emulator-5554          device product:sdk_gphone64 model:sdk_gphone64_arm64 device:emu64a transport_id:2\n\
                 R58M123                unauthorized usb:1-1 transport_id:3\n\
                 10.0.0.2:5555          offline\n\
-                8XV7N18\tno permissions (missing udev rules?); see [http://developer.android.com/tools/device.html]\n";
+                8XV7N18\tno permissions (missing udev rules?); see [http://developer.android.com/tools/device.html]\n\
+                adb-R58M123-9tP4nl (2)._adb-tls-connect._tcp device product:husky model:Pixel_8_Pro\n";
     let listed = parse_devices(list);
     let read: Vec<_> = listed.iter().map(|device| (device.serial.as_str(), device.state.as_str(), device.model.as_deref(), device.is_ready())).collect();
     assert_eq!(
@@ -221,7 +222,8 @@ fn the_device_list_keeps_devices_that_cannot_be_used() {
             ("emulator-5554", "device", Some("sdk gphone64 arm64"), true),
             ("R58M123", "unauthorized", None, false),
             ("10.0.0.2:5555", "offline", None, false),
-            ("8XV7N18", "no", None, false),
+            ("8XV7N18", "no permissions", None, false),
+            ("adb-R58M123-9tP4nl (2)._adb-tls-connect._tcp", "device", Some("Pixel 8 Pro"), true),
         ]
     );
 }
@@ -296,12 +298,28 @@ fn arguments_reach_a_service_as_they_are() {
     let asked = |features| {
         let adb = FakeAdb::on_the_wire(features, |_| None, done);
         assert_eq!(adb.device().ask(&["activity", "it's; rm -rf $HOME"], &call(5000)).unwrap(), "done");
+        adb.device().ask(&["activity", "--es", "a", "", "--es", "b", "it's; $HOME"], &call(5000)).unwrap();
+        adb.device().ask(&["activity", "--es", "empty", ""], &call(5000)).unwrap();
         assert_eq!(adb.device().ask(&["a\0b"], &call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument);
         adb.services_on_the_wire()
     };
-    assert_eq!(asked("shell_v2,abb,abb_exec"), ["abb:activity\0it's; rm -rf $HOME"]);
+    assert_eq!(
+        asked("shell_v2,abb,abb_exec"),
+        [
+            "abb:activity\0it's; rm -rf $HOME",
+            r"shell,v2,raw:cmd 'activity' '--es' 'a' '' '--es' 'b' 'it'\''s; $HOME' 2>&1",
+            "shell,v2,raw:cmd 'activity' '--es' 'empty' '' 2>&1",
+        ]
+    );
     // Without `abb` a shell reads the words.
-    assert_eq!(asked("shell_v2"), [r"shell,v2,raw:cmd 'activity' 'it'\''s; rm -rf $HOME' 2>&1"]);
+    assert_eq!(
+        asked("shell_v2"),
+        [
+            r"shell,v2,raw:cmd 'activity' 'it'\''s; rm -rf $HOME' 2>&1",
+            r"shell,v2,raw:cmd 'activity' '--es' 'a' '' '--es' 'b' 'it'\''s; $HOME' 2>&1",
+            "shell,v2,raw:cmd 'activity' '--es' 'empty' '' 2>&1",
+        ]
+    );
 }
 
 #[test]

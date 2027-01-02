@@ -49,7 +49,7 @@ final class Device {
       let types = (r["types"] as? [NSNumber] ?? []).map(\.uintValue)
       return activationPoint(types: types, frame: frame, identifier: r["identifier"] as? String ?? "", label: r["label"] as? String ?? "")
     case "screenshot":
-      return Response(json: "null", blob: try screenshot(jpeg: (r["jpeg"] as? NSNumber)?.doubleValue))
+      return Response(json: "null", blob: try screenshot(jpeg: (r["jpeg"] as? NSNumber)?.doubleValue, upright: r["upright"] as? Bool ?? true))
 
     case "tap", "multi_tap", "long_press":
       // Several taps go as one stream that keeps the time between them. As fingers of one ordinary event they land back
@@ -417,19 +417,26 @@ final class Device {
 
   // MARK: Screen
 
-  private func screenshot(jpeg quality: Double?) throws -> Data {
+  private func screenshot(jpeg quality: Double?, upright: Bool = true) throws -> Data {
     let data = try prefer("screenshot") { try E2EPrivate.screenshot(quality == nil ? "public.png" : "public.jpeg", quality: quality ?? 1) } else: {
       let image = XCUIScreen.main.screenshot().image
       return (quality.map { image.jpegData(compressionQuality: $0) } ?? image.pngData()) ?? Data()
     }
     // The pixels are portrait, with a tag that says how to turn them, which most decoders ignore.
-    guard let image = UIImage(data: data), image.imageOrientation != .up else { return data }
+    guard upright, let image = UIImage(data: data), image.imageOrientation != .up else { return data }
     let format = UIGraphicsImageRendererFormat()
     format.scale = image.scale
     format.opaque = true
-    let upright = UIGraphicsImageRenderer(size: image.size, format: format)
+    let renderer = UIGraphicsImageRenderer(size: image.size, format: format)
     let draw = { (_: UIGraphicsImageRendererContext) in image.draw(at: .zero) }
-    return quality.map { upright.jpegData(withCompressionQuality: $0, actions: draw) } ?? upright.pngData(actions: draw)
+    return quality.map { renderer.jpegData(withCompressionQuality: $0, actions: draw) } ?? renderer.pngData(actions: draw)
+  }
+
+  /// Stops an active recording if the client vanished, while preserving finished recordings for retryable downloads.
+  func discardAbandonedRecording() {
+    guard let active = recorder, !active.isFinished else { return }
+    active.discard()
+    recorder = nil
   }
 
   /// Starts a recording in the place of one that nobody stopped. Its frames come from a thread of its own, so which

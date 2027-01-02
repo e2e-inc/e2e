@@ -155,6 +155,28 @@ fn a_taken_uiautomation_place_is_waited_for() {
         _ => {}
     });
     assert_eq!(Agent::start(adb.device(), &call(5000)).unwrap().0.hosting, Hosting::AppProcess);
+
+    // A slow first launch that outlasts `place_frees` before hitting PLACE_TAKEN still gets its retry window.
+    let slow_starts = AtomicUsize::new(0);
+    let slow_adb = FakeAdb::new(move |service, stream| match service {
+        "sync:" => take_push(stream),
+        shell if shell.starts_with("shell") => {
+            if slow_starts.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::thread::sleep(Duration::from_millis(90));
+                let _ = stream.write_all(&[packet(1, b"UiAutomationService already registered!\n"), packet(3, &[1])].concat());
+            } else {
+                host_until_closed(stream);
+            }
+        }
+        other if other.starts_with("localabstract:") => {
+            while let Some((id, ..)) = request(stream) {
+                answer(stream, id, 0, false, &hello());
+            }
+        }
+        _ => {}
+    });
+    let mut agent = Agent { device: slow_adb.device(), hosting: Hosting::AppProcess, link: None, requests: Default::default() };
+    assert!(agent.launch_with(&call(5000), Duration::from_millis(60)).is_ok());
 }
 
 /// A device that says of its user in front what `says` gives for each look, and whose server starts.

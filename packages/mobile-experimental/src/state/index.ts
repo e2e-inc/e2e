@@ -1,5 +1,6 @@
-import type { EngineStorageData } from '@e2e-dev/core/engine';
+import { ConfigurationError, type EngineStorageData } from '@e2e-dev/core/engine';
 import { z } from 'zod';
+import { checkSnapshot } from '../errors.ts';
 import type { MobilePlatform } from '../options.ts';
 import { invalidState, unsupported } from '../support.ts';
 import { captureAndroidState, clearAndroidState, restoreAndroidState, type AndroidAppStateData } from './android.ts';
@@ -35,44 +36,32 @@ export function createLocalStorageBackend(options: {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly runner?: StateCommandRunner | undefined;
 }): StorageBackend {
-  const context = ({ appId, onMutate }: StateBackendCall): MobileStateContext => ({
-    ...options,
-    appId,
-    ...(onMutate === undefined ? {} : { onMutate }),
-  });
+  const { runner = defaultStateCommandRunner, ...device } = options;
+  const ios = device.platform === 'ios';
+  const capture = ios ? captureIosState : captureAndroidState;
+  const clear = ios ? clearIosState : clearAndroidState;
+  const context = ({ appId, onMutate }: StateBackendCall): MobileStateContext => {
+    assertSafeAppId(appId);
+    return { ...device, appId, ...(onMutate === undefined ? {} : { onMutate }) };
+  };
   return {
-    get: (call) => captureMobileState(context(call), call.signal),
-    set: (storage, call) => restoreMobileState(storage, context(call), call.signal),
-    clear: (call) => clearMobileState(context(call), call.signal),
+    get: async (call) => capture(context(call), runner, call.signal),
+    async set(storage, call) {
+      const target = context(call);
+      const data = await parseMobileAppState(storage, target.platform, target.appId);
+      return data.platform === 'ios'
+        ? restoreIosState(data, target, runner, call.signal)
+        : restoreAndroidState(data, target, runner, call.signal);
+    },
+    clear: async (call) => clear(context(call), runner, call.signal),
   };
 }
 
-async function captureMobileState(context: MobileStateContext, signal: AbortSignal): Promise<EngineStorageData> {
-  const runner = context.runner ?? defaultStateCommandRunner;
-  assertSafeAppId(context.appId);
-  return context.platform === 'ios'
-    ? captureIosState(context, runner, signal)
-    : captureAndroidState(context, runner, signal);
+export function parseMobileAppState(...args: Parameters<typeof readMobileAppState>): ReturnType<typeof readMobileAppState> {
+  return checkSnapshot(readMobileAppState(...args));
 }
 
-async function restoreMobileState(storage: EngineStorageData, context: MobileStateContext, signal: AbortSignal): Promise<void> {
-  const runner = context.runner ?? defaultStateCommandRunner;
-  assertSafeAppId(context.appId);
-  const data = await parseMobileAppState(storage, context.platform, context.appId);
-  return data.platform === 'ios'
-    ? restoreIosState(data, context, runner, signal)
-    : restoreAndroidState(data, context, runner, signal);
-}
-
-async function clearMobileState(context: MobileStateContext, signal: AbortSignal): Promise<void> {
-  const runner = context.runner ?? defaultStateCommandRunner;
-  assertSafeAppId(context.appId);
-  return context.platform === 'ios'
-    ? clearIosState(context, runner, signal)
-    : clearAndroidState(context, runner, signal);
-}
-
-export async function parseMobileAppState(
+async function readMobileAppState(
   storage: EngineStorageData,
   expectedPlatform: MobilePlatform,
   expectedAppId: string,
@@ -92,10 +81,10 @@ export async function parseMobileAppState(
   }
   const manifest = parsed.data;
   if (manifest.platform !== expectedPlatform) {
-    throw invalidState(`saved session is for platform "${manifest.platform}", not "${expectedPlatform}"`);
+    throw new ConfigurationError('SESSION_MISMATCH', `saved session is for platform "${manifest.platform}", not "${expectedPlatform}"`);
   }
   if (manifest.appId !== expectedAppId) {
-    throw invalidState(`saved session is for a different app than "${expectedAppId}"`);
+    throw new ConfigurationError('SESSION_MISMATCH', `saved session is for a different app than "${expectedAppId}"`);
   }
 
   if (manifest.platform === 'android') {

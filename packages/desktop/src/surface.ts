@@ -39,7 +39,6 @@ import { QUIT, STATUS_ITEMS_UNREAD, windowReadable } from './launch-wait.ts';
 import { ancestors, bounded, holds, looksAlike, pressable, sameNode, sameRect, wholeInReadWithItemsOutOfView } from './node-checks.ts';
 import { ROOT_ID, projectSnapshot, withStatusItems, withSubtreeText, type NodeBinding, type ProjectOptions, type ProjectedScreen, type RawSnapshot, type Rect } from './nodes.ts';
 import type { DesktopPlatform, ResolvedDesktopOptions } from './options.ts';
-import { describeCapture, windowPng } from './png.ts';
 import { AppProcess, NOT_SENT, type LaunchTarget } from './app-process.ts';
 import { OpenWindows, PointWindows, UNKNOWN_SHEET, UNREADABLE, byPreference, closedWindow, lockedScreen, pointIn, sheetChange, sheetKey, type CallWindow, type WindowListing } from './windows.ts';
 
@@ -1626,6 +1625,7 @@ export class DesktopSurface {
       const raw = new Uint8Array(await readFile(file));
       const expected = { width: Math.round(viewport.width * scale), height: Math.round(viewport.height * scale) };
       const scaledClip = clip === undefined ? undefined : { x: clip.x * scale, y: clip.y * scale, width: clip.width * scale, height: clip.height * scale };
+      const { windowPng, describeCapture } = await import('./png.ts');
       const result = await windowPng(raw, expected, scaledClip);
       if (result.kind === 'mismatch') {
         throw new EngineError('ENGINE_FAILURE', `the window capture (${await describeCapture(raw)}) does not match the window's ${expected.width}x${expected.height} pixels`, { retryable: false });
