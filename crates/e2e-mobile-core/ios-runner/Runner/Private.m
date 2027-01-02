@@ -446,10 +446,12 @@ static NSValue *_Nullable PointOf(id<XCUIElementSnapshot> node, NSString *key, N
   if (!NSThread.isMainThread && Has(daemon, @[@"sharedSession", @"requestScreenshotWithRequest:withReply:"])
       && Has(wanted, @[@"initWithScreenID:rect:encoding:"]) && Has(XCUIScreen.class, @[@"displayID"])) {
     Reach(^{
+      id session = [daemon sharedSession];
       id encoding = [[NSClassFromString(@"XCTImageEncoding") alloc] initWithUniformTypeIdentifier:@"public.jpeg" compressionQuality:quality];
-      id request = [[wanted alloc] initWithScreenID:[(id)XCUIScreen.mainScreen displayID] rect:CGRectNull encoding:encoding];
+      id request = encoding ? [[wanted alloc] initWithScreenID:[(id)XCUIScreen.mainScreen displayID] rect:CGRectNull encoding:encoding] : nil;
+      if (!session || !request) return;
       data = [Answer(seconds, &late, ^(void (^reply)(id)) {
-        [[daemon sharedSession] requestScreenshotWithRequest:request withReply:^(id image, NSError *failure) { reply(image); }];
+        [session requestScreenshotWithRequest:request withReply:^(id image, NSError *failure) { reply(failure ? nil : image); }];
       }) data];
     }, nil);
   }
