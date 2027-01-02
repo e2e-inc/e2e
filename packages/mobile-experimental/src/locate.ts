@@ -66,7 +66,8 @@ function resolve(
           ? collectMatches(ranges, index, compileQueryMatcher(expression.query, true))
           : matches;
       if (expression.query.kind === 'placeholder') return deduplicatePlaceholders(resolved);
-      return ECHOED_QUERY_KINDS.has(expression.query.kind) ? innermostOnly(resolved) : resolved;
+      const narrowed = ECHOED_QUERY_KINDS.has(expression.query.kind) ? innermostOnly(resolved) : resolved;
+      return expression.query.kind === 'label' ? dropWebLabels(narrowed) : narrowed;
     }
     case 'filter': {
       const source = resolve(expression.source, index, start, end, platform);
@@ -155,6 +156,50 @@ export function picksByPosition(expression: LocatorExpression): boolean {
 const ANDROID_RESOURCE_ID = /^([A-Za-z][\w.]*):id\/(.+)$/;
 
 const ECHOED_QUERY_KINDS: ReadonlySet<SemanticQuery['kind']> = new Set(['text', 'label']);
+
+const WEB_FORM_CONTROL_ROLES: ReadonlySet<string> = new Set([
+  'textbox',
+  'searchbox',
+  'combobox',
+  'checkbox',
+  'radio',
+  'switch',
+  'slider',
+  'spinbutton',
+]);
+
+const WEB_LABEL_ROLES: ReadonlySet<string> = new Set(['group', 'text']);
+
+function webViewOf(entry: ProjectedNode): ProjectedNode | undefined {
+  for (let parent = entry.parent; parent !== undefined; parent = parent.parent) {
+    if (parent.raw.role === 'android.webkit.WebView') return parent;
+  }
+  return undefined;
+}
+
+function isAsReachable(control: ProjectedNode, label: ProjectedNode): boolean {
+  if (control.raw.behind === true && label.raw.behind !== true) return false;
+  if (control.node.states?.hidden === true && label.node.states?.hidden !== true) return false;
+  return true;
+}
+
+function dropWebLabels(matches: ProjectedNode[]): ProjectedNode[] {
+  if (matches.length <= 1) return matches;
+  const controls = matches
+    .map((entry) => ({ entry, webView: webViewOf(entry) }))
+    .filter((item): item is { readonly entry: ProjectedNode; readonly webView: ProjectedNode } =>
+      item.webView !== undefined && WEB_FORM_CONTROL_ROLES.has(item.entry.node.role ?? ''),
+    );
+  if (controls.length === 0) return matches;
+  return matches.filter((entry) => {
+    if (!WEB_LABEL_ROLES.has(entry.node.role ?? '')) return true;
+    const webView = webViewOf(entry);
+    if (webView === undefined) return true;
+    return !controls.some((control) =>
+      control.webView === webView && control.entry.node.name === entry.node.name && isAsReachable(control.entry, entry),
+    );
+  });
+}
 
 function innermostOnly(matches: ProjectedNode[]): ProjectedNode[] {
   if (matches.length <= 1) return matches;
