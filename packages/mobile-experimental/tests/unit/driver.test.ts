@@ -131,6 +131,14 @@ it('returns an INVALID_ARGUMENT envelope instead of calling native for non-finit
     ok: false,
     error: { code: 'INVALID_ARGUMENT', delivered: false },
   });
+  expect(await session.value.setAppearance(undefined as unknown as 'dark', call(new AbortController().signal))).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENT', delivered: false },
+  });
+  expect(await session.value.fold((() => undefined) as unknown as 'open', call(new AbortController().signal))).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENT', delivered: false },
+  });
   expect(await session.value.swipe!({ from: { x: 0, y: 0 }, to: { x: Number.POSITIVE_INFINITY, y: 10 }, durationMs: 100 }, call(new AbortController().signal))).toMatchObject({
     ok: false,
     error: { code: 'INVALID_ARGUMENT', delivered: false },
