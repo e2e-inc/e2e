@@ -662,6 +662,18 @@ describe('snapshot projection', () => {
     ]);
   });
 
+  it('projects Android web select dropdowns as combobox while keeping menu buttons as button', () => {
+    const { index } = project([
+      { depth: 0, role: 'android.webkit.WebView' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'menu pop up button', label: 'Poland', touchable: true },
+      { depth: 1, role: 'android.widget.Button', roleDescription: 'menu pop up button', label: 'Actions', touchable: true },
+    ]);
+    expect(index.slice(1).map((entry) => [entry.node.name, entry.node.role])).toEqual([
+      ['Poland', 'combobox'],
+      ['Actions', 'button'],
+    ]);
+  });
+
 });
 
 describe('nodes under the soft keyboard', () => {

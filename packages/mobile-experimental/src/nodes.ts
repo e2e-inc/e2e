@@ -258,7 +258,9 @@ function roleOf(kind: string, android: boolean, subrole: string | undefined, par
 }
 
 function pressedRole(source: RawNode, kind: string, android: boolean, role: string | undefined): string | undefined {
-  return android && kind === 'image-view' && source.touchable === true ? 'button' : role;
+  if (android && kind === 'image-view' && source.touchable === true) return 'button';
+  if (android && kind === 'view' && source.roleDescription?.toLowerCase() === 'menu pop up button') return 'combobox';
+  return role;
 }
 
 function containerKind(parent: ProjectedNode | undefined): string | undefined {
