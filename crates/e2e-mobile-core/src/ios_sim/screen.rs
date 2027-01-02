@@ -144,13 +144,7 @@ impl Screen {
 
     /// Copies the screen into rows of another length.
     pub fn copy_to(&self, target: &mut [u8], target_stride: usize) -> Outcome<()> {
-        self.pixels(|Pixels { data, width, stride, .. }| {
-            for (row, target) in data.chunks_exact(stride).zip(target.chunks_exact_mut(target_stride)) {
-                let bytes = (width * 4).min(target_stride);
-                target[..bytes].copy_from_slice(&row[..bytes]);
-            }
-            Ok(())
-        })
+        self.pixels(|pixels| copy_rows(&pixels, target, target_stride))
     }
 
     /// Whether anything is drawn in one of the areas, each between two corners in points of the upright screen.
@@ -182,7 +176,7 @@ impl Screen {
         self.settle_unless(params, still, || Ok(Duration::ZERO), call)
     }
 
-    /// The same, but starts over, with that much more time, whenever `held_up` tells how long nothing could be drawn.
+    /// The same, but starts over, with up to `HELD_UP_LIMIT` extra time, whenever `held_up` tells how long nothing could be drawn.
     pub fn settle_unless(&self, params: &SettleParams, still: Duration, mut held_up: impl FnMut() -> Outcome<Duration>, call: &Call) -> Outcome<SettleResult> {
         let started = Instant::now();
         let (quiet, mut limit) = (Duration::from_millis(params.quiet_ms.into()), Duration::from_millis(params.timeout_ms.into()));
@@ -191,6 +185,7 @@ impl Screen {
             return Ok(SettleResult { settled: true });
         }
         let mut tracker = FrameTracker::new(quiet);
+        let mut granted = Duration::ZERO;
         let mut taken = started.checked_sub(still).unwrap_or(started);
         // The simulator says when it draws, so a screen that did not change is not read again.
         let mut last: Option<(u64, Thumbnail)> = None;
@@ -209,7 +204,7 @@ impl Screen {
             call.wait(FRAME.min(limit - waited))?;
             let held = held_up()?;
             if !held.is_zero() {
-                limit += held;
+                limit += grant_held(&mut granted, held);
                 tracker = FrameTracker::new(quiet);
             }
             taken = Instant::now();
@@ -259,12 +254,34 @@ fn main_display(device: &Device) -> Outcome<Option<Id>> {
         if responds(&display, sel!(screenProperties)) && property(&display, sel!(screenType)).is_some_and(|kind| kind != 0) {
             continue;
         }
-        let area = unsafe { IOSurfaceGetWidth(raw(&surface)) * IOSurfaceGetHeight(raw(&surface)) };
+        let Some(area) = (unsafe { IOSurfaceGetWidth(raw(&surface)).checked_mul(IOSurfaceGetHeight(raw(&surface))) }).filter(|&area| area > 0) else {
+            continue;
+        };
         if largest.as_ref().is_none_or(|(known, _)| area > *known) {
             largest = Some((area, display));
         }
     }
     Ok(largest.map(|(_, display)| display))
+}
+
+/// Maximum extra time `settle_unless` grants for `backboardd` stalls so sustained jitter cannot overrun `timeout_ms` unboundedly.
+const HELD_UP_LIMIT: Duration = Duration::from_secs(3);
+
+fn grant_held(granted: &mut Duration, held: Duration) -> Duration {
+    let added = held.min(HELD_UP_LIMIT.saturating_sub(*granted));
+    *granted += added;
+    added
+}
+
+fn copy_rows(screen: &Pixels<'_>, target: &mut [u8], target_stride: usize) -> Outcome<()> {
+    if screen.stride == 0 || target_stride == 0 {
+        return Err(DriverFailure::engine("a video frame has zero stride"));
+    }
+    for (row, target) in screen.data.chunks_exact(screen.stride).zip(target.chunks_exact_mut(target_stride)) {
+        let bytes = (screen.width * 4).min(target_stride);
+        target[..bytes].copy_from_slice(&row[..bytes]);
+    }
+    Ok(())
 }
 
 impl Frame {
@@ -383,5 +400,20 @@ mod tests {
         let mut pixels = vec![0; reader.output_buffer_size().expect("a size")];
         let info = reader.next_frame(&mut pixels).expect("pixels");
         assert_eq!((info.width, info.height, &pixels[..3]), (16, 8, &[255, 0, 0][..]));
+    }
+
+    #[test]
+    fn settle_stall_extensions_stay_bounded_and_copy_rows_refuses_zero_stride() {
+        let mut granted = Duration::ZERO;
+        let mut total = Duration::ZERO;
+        for _ in 0..250 {
+            total += grant_held(&mut granted, Duration::from_millis(20));
+        }
+        assert_eq!(total, HELD_UP_LIMIT);
+
+        let data = vec![0u8; 16];
+        let screen = Pixels { data: &data, width: 2, height: 2, stride: 8, order: PixelOrder::Bgra };
+        let mut out = vec![0u8; 16];
+        assert!(copy_rows(&screen, &mut out, 0).is_err());
     }
 }
