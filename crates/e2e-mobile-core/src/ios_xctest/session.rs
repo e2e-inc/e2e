@@ -9,7 +9,7 @@ use super::tree::{self, Capture, SPRINGBOARD};
 use crate::call::Call;
 use crate::driver::MobileSession;
 use crate::frames::{Thumbnail, wait_until_still};
-use crate::ios_tree::{NO_WAY_OUT, NO_WAY_OUT_HINT, alert_button, alert_button_by_place, cancel_button, put_behind, subtree_ends};
+use crate::ios_tree::{NO_WAY_OUT, NO_WAY_OUT_HINT, NONE_ACCEPTS, NONE_ACCEPTS_HINT, alert_choice, cancel_button, put_behind, subtree_ends};
 use crate::settle::{BOUNDS_GAP, BoundsTracker, Hold, Reach, Seen, covered, in_place, wait_until_in_place};
 use crate::types::*;
 use crate::typing::{CALLS_KEYBOARD, Kept, incomplete, kept, may_call_keyboard, reads_like};
@@ -2573,22 +2573,25 @@ impl MobileSession for Session {
             return Err(DriverFailure::new(DriverErrorCode::ElementNotFound, format!("{}: no alert is on the screen", call.label())).retryable());
         };
         let alert = &screen.nodes[at..subtree_ends(&screen.nodes)[at]];
-        let buttons: Vec<&RawNode> = alert.iter().filter(|node| node.role == "Button" && node.enabled && !node.rect.is_empty()).collect();
+        let shown_buttons = || alert.iter().filter(|node| node.role == "Button" && !node.rect.is_empty());
+        let buttons: Vec<&RawNode> = shown_buttons().filter(|node| node.enabled).collect();
         let labels: Vec<&str> = buttons.iter().map(|button| button.label.as_deref().unwrap_or_default()).collect();
         let shown = alert_text(&screen);
         // Each button of a sheet is one of its actions unless it cancels it, so neither a name that refuses nor a place among
         // them is what dismisses one. A tap beside it does, where there is room for one.
-        let sheet = action == AlertAction::Dismiss && (screen.nodes[at].role == "Sheet" || tree::beside_popover(&screen.nodes, at).is_some());
-        let named = if sheet { cancel_button(&labels) } else { alert_button(&labels, action) };
-        let (placed, tap) = if sheet && named.is_none() {
+        let is_sheet = screen.nodes[at].role == "Sheet" || tree::beside_popover(&screen.nodes, at).is_some();
+        let cancels = action == AlertAction::Dismiss && is_sheet;
+        let frames: Vec<Rect> = buttons.iter().map(|button| button.rect).collect();
+        // The label decides, since iOS puts the button that agrees on either side. In a language that is not known here,
+        // the place of the button does.
+        let chosen = if cancels { cancel_button(&labels) } else { alert_choice(&labels, &frames, action, is_sheet, shown_buttons().count() == 1) };
+        let (placed, tap) = if cancels && chosen.is_none() {
             self.come_in(call)?;
             (None, "a tap beside it".to_owned())
         } else {
-            // The label decides, since iOS puts the button that agrees on either side. In a language that is not known here,
-            // the place of the button does.
-            let frames: Vec<Rect> = buttons.iter().map(|button| button.rect).collect();
-            let Some(chosen) = named.or_else(|| alert_button_by_place(&frames, action)) else {
-                return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the alert has no button", call.label())));
+            let Some(chosen) = chosen else {
+                let refused = |why: &str| DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: {why}", call.label()));
+                return Err(if buttons.is_empty() { refused("the alert has no button") } else { refused(NONE_ACCEPTS).with_hint(NONE_ACCEPTS_HINT) });
             };
             let target = NodeTarget::of(buttons[chosen]);
             // An alert grows as it appears, and a tap on its first frame misses the button.
