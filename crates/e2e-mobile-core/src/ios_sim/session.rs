@@ -647,8 +647,11 @@ impl State {
         tree::aim_at_dates(&mut elements.list);
         if is_home(app.pid) {
             tree::face_user(&mut elements.list, orientation, self.size);
-        } else if let Some(banner) = self.banner(drawn, orientation, call)? {
-            elements.list.extend(banner);
+        } else {
+            tree::turn_keyboard(&mut elements.list, orientation, self.size);
+            if let Some(banner) = self.banner(drawn, orientation, call)? {
+                elements.list.extend(banner);
+            }
         }
         if let Some((_, address)) = self.holds_text.as_ref().filter(|(pid, _)| *pid == app.pid)
             && !tree::keep_text(&mut elements.list, address)
@@ -778,6 +781,7 @@ impl State {
         let brief = call.capped(UNDER_ALERT);
         let Some(app) = self.accessibility.application(pid, &brief).or_else(|failure| timed_out(failure, call))? else { return Ok(None) };
         let Some(mut elements) = self.accessibility.elements(&app, &brief).or_else(|failure| timed_out(failure, call))? else { return Ok(None) };
+        tree::turn_keyboard(&mut elements.list, look.orientation, self.size);
         elements.list.extend(alert);
         Ok(Some((app, elements)))
     }

@@ -1197,6 +1197,20 @@ pub fn face_user(elements: &mut [Element], orientation: Orientation, upright: Vi
     crate::facing::face_user(elements.iter_mut().map(|element| (element.depth, &mut element.frame)), orientation, upright);
 }
 
+/// Turns the software keyboard's frames into the interface's. While an app is in landscape, iOS lists the window of the
+/// keyboard, and all in it, as on the screen held upright.
+pub fn turn_keyboard(elements: &mut [Element], orientation: Orientation, upright: ViewportSize) {
+    if !matches!(orientation, Orientation::LandscapeLeft | Orientation::LandscapeRight) {
+        return;
+    }
+    let ends = subtree_ends(elements);
+    for at in 0..elements.len() {
+        if elements[at].kind == WINDOW && elements[at].class == KEYBOARD_WINDOW {
+            face_user(&mut elements[at..ends[at]], orientation, upright);
+        }
+    }
+}
+
 /// The banner of a notification among the elements of the home screen, to be listed in the window of the app that it is
 /// drawn over. The home screen lists a banner, and the platter in it, more than once.
 pub fn banner(home: &[Element]) -> Option<Vec<Element>> {
@@ -2705,6 +2719,39 @@ mod tests {
         let gone = with(888.0);
         assert_eq!(gone.keyboard, KeyboardInfo::Absent);
         assert!(node(&gone, "submit").hittable);
+    }
+
+    /// Frames of a form in landscape on an iPhone 17 with iOS 26.5.
+    #[test]
+    fn a_keyboard_in_landscape_covers_the_bottom_of_the_screen() {
+        let (upright, sideways) = (ViewportSize { width: 402.0, height: 874.0 }, ViewportSize { width: 874.0, height: 402.0 });
+        let listed = |window: [f64; 4], board: [f64; 4], key: [f64; 4]| {
+            vec![
+                el(0, APPLICATION, "App", [0.0, 0.0, 874.0, 402.0]),
+                el(1, WINDOW, "", [0.0, 0.0, 874.0, 402.0]),
+                el(2, BUTTON, "Back", [78.0, 24.0, 140.0, 44.0]),
+                el(2, BUTTON, "Log in", [24.0, 286.0, 826.0, 43.0]),
+                Element { class: KEYBOARD_WINDOW.into(), ..el(1, WINDOW, "", window) },
+                el(2, KEYBOARD, "", board),
+                el(3, KEY, "q", key),
+            ]
+        };
+        let on_its_side = |orientation, board, key| {
+            let mut elements = listed([0.0, 0.0, 402.0, 874.0], board, key);
+            turn_keyboard(&mut elements, orientation, upright);
+            elements
+        };
+        let turned = listed([0.0, 0.0, 874.0, 402.0], [75.0, 238.0, 724.0, 162.0], [75.0, 238.0, 66.0, 40.0]);
+        let left = on_its_side(Orientation::LandscapeLeft, [2.0, 75.0, 162.0, 724.0], [124.0, 75.0, 40.0, 66.0]);
+        let right = on_its_side(Orientation::LandscapeRight, [238.0, 75.0, 162.0, 724.0], [238.0, 733.0, 40.0, 66.0]);
+        let mut already = turned.clone();
+        turn_keyboard(&mut already, Orientation::LandscapeLeft, upright);
+        for elements in [left, right, already] {
+            assert_eq!(elements, turned);
+            let tree = read(&elements, sideways, false);
+            assert_eq!(tree.keyboard, KeyboardInfo::Visible { frame: Rect { x: 75.0, y: 238.0, width: 724.0, height: 162.0 } });
+            assert!(node(&tree, "Back").hittable && !node(&tree, "Log in").hittable);
+        }
     }
 
     #[test]
