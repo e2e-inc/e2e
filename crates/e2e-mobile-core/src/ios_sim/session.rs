@@ -1373,7 +1373,7 @@ impl State {
         let Some(bundle_id) = &params.bundle_id else {
             let url = params.url.as_deref().ok_or_else(|| DriverFailure::invalid_argument("openApp takes an app, a url, or both"))?;
             let before = self.accessibility.front(call)?.pid;
-            self.open_url(url, None, call)?;
+            self.open_url(url, None, None, call)?;
             // The app that is in front may handle the link itself, so no change is an answer too.
             self.until(Duration::from_secs(2), call, |state, call| Ok(state.accessibility.frontmost(call)?.is_some_and(|front| front.pid != before)))?;
             return self.foreground_app(call)?.ok_or_else(|| {
@@ -1407,7 +1407,7 @@ impl State {
         self.app = Some((pid, info.clone()));
         self.opened = Some(Opened { pid, bundle_id: bundle_id.clone(), behind: Behind::default() });
         if let Some(url) = params.url.as_deref().filter(|_| first_link.is_none()) {
-            self.open_url(url, None, call).map_err(DriverFailure::delivered)?;
+            self.open_url(url, None, Some(bundle_id), call).map_err(DriverFailure::delivered)?;
         }
         Ok(info)
     }
@@ -1421,7 +1421,7 @@ impl State {
                 return Err(DriverFailure::engine(format!("{bundle_id} did not end, so the link was not opened")).delivered());
             }
         }
-        self.open_url(url, Some(bundle_id), call)?;
+        self.open_url(url, Some(bundle_id), None, call)?;
         call.until(LINK_STARTS, POLL, || self.device.app_pid(bundle_id, call))?.ok_or_else(|| {
             DriverFailure::new(DriverErrorCode::AppNotOpen, format!("the link did not start {bundle_id}"))
                 .delivered()
@@ -1482,9 +1482,12 @@ impl State {
 
     /// Opens a link, and answers the question whether to leave the app in front for the one that handles it. An app the link
     /// `starts` is up only after that question, so it ends the wait for one, also when it asks for a permission first.
-    fn open_url(&mut self, url: &str, starts: Option<&str>, call: &Call) -> Outcome<()> {
+    fn open_url(&mut self, url: &str, starts: Option<&str>, in_front: Option<&str>, call: &Call) -> Outcome<()> {
+        let web = url.split_once(':').is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"));
+        // Read before opening: LaunchServices writes an approval only after a prompt is answered.
+        let unasked = !web && starts.is_none() && self.opens_unasked(url, in_front);
         change(&self.touched, call, || self.device.open_url(url))?;
-        if url.starts_with("https:") || url.starts_with("http:") {
+        if web || unasked {
             return Ok(());
         }
         let mut found = None;
@@ -1500,6 +1503,25 @@ impl State {
             Ok(found.is_some() || (alert && starts.map_or(Ok(None), |app| state.device.app_pid(app, call))?.is_some()))
         })?;
         found.map_or(Ok(()), |(button, asked)| self.answer(&Answer::Button(Box::new(button)), &asked, call))
+    }
+
+    fn opens_unasked(&self, url: &str, in_front: Option<&str>) -> bool {
+        let Some(approved) = self.device.approved_app(url) else { return false };
+        if in_front.is_some_and(|front| front != approved) {
+            return false;
+        }
+        let Ok(apps) = self.device.apps() else { return false };
+        let mut approved_claims = false;
+        for app in apps {
+            if app.bundle.as_deref().is_some_and(|bundle| claims_link(bundle, url)) {
+                if app.info.bundle_id == approved {
+                    approved_claims = true;
+                } else {
+                    return false;
+                }
+            }
+        }
+        approved_claims
     }
 
     fn link_prompts(&mut self) -> &[LinkPrompt] {
