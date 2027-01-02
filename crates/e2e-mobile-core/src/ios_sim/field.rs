@@ -560,7 +560,7 @@ pub trait Keyboard: Sized {
             if pastes {
                 return state.paste(text, Some(target), call);
             }
-            state.fill_focused(text, params, on, call)
+            state.fill_focused(text, params, on, in_page, call)
         };
         if in_page && filled {
             return self.with_hardware_keys(Some(target), call, fill);
@@ -578,7 +578,7 @@ pub trait Keyboard: Sized {
         })
     }
 
-    fn fill_focused(&mut self, text: &str, params: &FillParams, on: &Focused, call: &Call) -> Outcome<()> {
+    fn fill_focused(&mut self, text: &str, params: &FillParams, on: &Focused, in_page: bool, call: &Call) -> Outcome<()> {
         let (field, target) = (on.field.as_ref(), &on.target);
         let pace = Duration::from_millis(params.key_delay_ms.unwrap_or(0).into());
         // While the keyboard slides in, the app is busy, and one that sets the field's text on each key, as React Native
@@ -597,8 +597,18 @@ pub trait Keyboard: Sized {
             }
             Target::Named(named) if like_hint => {
                 let mut rest = text.chars();
-                reacts = matches!(self.takes_more(rest.by_ref().take(1), named, pace, call)?, More::Taken);
-                self.enter(rest.as_str(), target, params.sensitive, busy_until, pace, call)?
+                match self.takes_more(rest.by_ref().take(1), named, pace, call)? {
+                    More::Taken => {
+                        reacts = true;
+                        self.enter(rest.as_str(), target, params.sensitive, busy_until, pace, call)?
+                    }
+                    More::Full => self.enter(rest.as_str(), target, params.sensitive, busy_until, pace, call)?,
+                    More::Left if params.sensitive && !rest.as_str().is_empty() => return Err(lost_focus(call)),
+                    More::Left => {
+                        unsent = rest.as_str();
+                        true
+                    }
+                }
             }
             _ => self.enter(text, target, params.sensitive, busy_until, pace, call)?,
         };
@@ -662,17 +672,26 @@ pub trait Keyboard: Sized {
                 Typed::Garbled | Typed::Nothing | Typed::Unsure(_) if slowly => return Err(incomplete(call.label())),
                 Typed::Garbled | Typed::Nothing | Typed::Unsure(_) => {}
             }
-            (slowly, unsent) = (true, "");
+            slowly = true;
             let again = |state: &mut Self| {
                 state.need_front(call)?;
                 state.select_all(call)?;
                 let left = state.empty(named, call)?;
                 let mut rest = text.chars();
-                let reacts = reacts || (like_hint && matches!(state.takes_more(rest.by_ref().take(1), named, pace.max(SLOW_PACE), call)?, More::Taken));
-                Ok((left, state.enter(rest.as_str(), target, params.sensitive, Instant::now(), pace.max(SLOW_PACE), call)?, reacts))
+                let (entered, reacted, skipped) = if like_hint {
+                    match state.takes_more(rest.by_ref().take(1), named, pace.max(SLOW_PACE), call)? {
+                        More::Taken => (state.enter(rest.as_str(), target, params.sensitive, Instant::now(), pace.max(SLOW_PACE), call)?, true, ""),
+                        More::Full => (state.enter(rest.as_str(), target, params.sensitive, Instant::now(), pace.max(SLOW_PACE), call)?, false, ""),
+                        More::Left if params.sensitive && !rest.as_str().is_empty() => return Err(lost_focus(call)),
+                        More::Left => (true, false, rest.as_str()),
+                    }
+                } else {
+                    (state.enter(rest.as_str(), target, params.sensitive, Instant::now(), pace.max(SLOW_PACE), call)?, false, "")
+                };
+                Ok((left, entered, reacts || reacted, skipped))
             };
-            (old, may_leave, reacts) =
-                if surely { self.with_hardware_keys(Some(target), call, again)? } else { self.with_shift(true, Some(target), call, again)? };
+            (old, may_leave, reacts, unsent) =
+                if surely || in_page { self.with_hardware_keys(Some(target), call, again)? } else { self.with_shift(true, Some(target), call, again)? };
         }
     }
 
@@ -1276,6 +1295,27 @@ mod tests {
             form.fill(text).expect("the page takes Command+A");
             assert_eq!(form.values[0], text);
         }
+        // Retry inside a WebView when `drops_shift` is false (iOS 27): the initial fill starts empty and drops a key, so
+        // `fill_focused` must attach hardware keys on the first retry round (without needing a second retry).
+        let mut retry = Form { drops_shift: false, in_page: true, full: 12, loses: Some(2), ..Form::holding("") };
+        retry.fill("abcde").expect("the retry attaches hardware keys for WebView Cmd+A");
+        assert_eq!((retry.values[0].as_str(), retry.switches, retry.keys), ("abcde", 1, 10));
+    }
+
+    #[test]
+    fn a_placeholder_like_fill_stops_when_the_first_key_moves_focus_away() {
+        let mut plain = Form { placeholder: "Name", full: 1, ..Form::holding("") };
+        let failure = plain.fill("Name").expect_err("focus moved after the first key");
+        assert_eq!(failure.code, DriverErrorCode::ElementNotActionable);
+        assert_eq!(plain.values, ["N".to_owned(), String::new()], "remaining keys must not land in the next field");
+
+        let mut left = Form { placeholder: "Name", leaves_after: Some(1), ..Form::holding("") };
+        assert_eq!(left.fill("Name").expect_err("app left with unsent suffix").code, DriverErrorCode::EngineFailure);
+        assert_eq!(left.values, ["N".to_owned(), String::new()]);
+
+        let mut one = Form { placeholder: "a", full: 1, sensitive: true, ..Form::holding("") };
+        one.fill("a").expect("a single-character secret that filled the field and moved focus succeeds");
+        assert_eq!(one.values, ["a".to_owned(), String::new()]);
     }
 
     #[test]

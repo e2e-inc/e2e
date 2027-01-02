@@ -544,7 +544,7 @@ function blockedAt(point: Point, entry: ProjectedNode, index: readonly Projected
   if (isScrolledOut(entry)) return 'scrolled away';
   const centre = centreOf(raw.rect);
   if (!contains(screen, centre)) return outside(centre);
-  const position = lookalikesIn(index).places.get(entry)?.position ?? index.length;
+  const position = index[entry.pos] === entry ? entry.pos : index.length;
   for (let at = position + 1; at < index.length; at += 1) {
     const inside = (index[at] as ProjectedNode).raw;
     if (inside.depth <= raw.depth) break;
@@ -565,7 +565,7 @@ function depthBelow(entry: ProjectedNode, ancestor: ProjectedNode): number {
 function controlOf(entry: ProjectedNode, index: readonly ProjectedNode[]): ProjectedNode {
   const { role } = entry.node;
   if (role !== 'switch' && role !== 'checkbox') return entry;
-  const position = lookalikesIn(index).places.get(entry)?.position;
+  const position = index[entry.pos] === entry ? entry.pos : undefined;
   if (position === undefined) return entry;
   let control = entry;
   let depth = 0;
@@ -586,7 +586,7 @@ function controlOf(entry: ProjectedNode, index: readonly ProjectedNode[]): Proje
 function boxOf(entry: ProjectedNode, index: readonly ProjectedNode[]): ProjectedNode | undefined {
   const row = rectOf(entry.raw);
   if (entry.node.role !== 'checkbox' || row === undefined) return undefined;
-  const position = lookalikesIn(index).places.get(entry)?.position;
+  const position = index[entry.pos] === entry ? entry.pos : undefined;
   if (position === undefined) return undefined;
   const rootDepth = entry.raw.depth;
   let found: ProjectedNode | undefined;
@@ -619,7 +619,6 @@ export function sameInputPolicy(before: SemanticNode, after: SemanticNode): bool
 }
 
 interface Place {
-  readonly position: number;
   readonly ordinal: number;
   readonly group: readonly ProjectedNode[];
 }
@@ -640,15 +639,14 @@ function lookalikeKey({ app, node: { role, testId, name, text } }: Pick<Projecte
 function groupEntries(index: readonly ProjectedNode[], keyOf: (entry: Pick<ProjectedNode, 'app' | 'node' | 'content'>) => string): Lookalikes {
   const groups = new Map<string, ProjectedNode[]>();
   const places = new Map<ProjectedNode, Place>();
-  for (let position = 0; position < index.length; position += 1) {
-    const entry = index[position]!;
+  for (const entry of index) {
     const key = keyOf(entry);
     let group = groups.get(key);
     if (group === undefined) {
       group = [];
       groups.set(key, group);
     }
-    places.set(entry, { position, ordinal: group.length, group });
+    places.set(entry, { ordinal: group.length, group });
     group.push(entry);
   }
   return { groups, places };
