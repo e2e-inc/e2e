@@ -559,6 +559,7 @@ impl AndroidSession {
         let started = Instant::now();
         let limit = Duration::from_millis(params.timeout_ms.into());
         let mut first = true;
+        let mut frames = 0u32;
         loop {
             let left = limit.saturating_sub(started.elapsed()).min(call.remaining());
             let idle = self.changed_at.elapsed().as_millis().min(i32::MAX as u128) as u32;
@@ -568,11 +569,12 @@ impl AndroidSession {
             first = false;
             let answer = self.agent.request(Operation::Settle, &arguments, call)?;
             let step = Reader::new(&answer).settled()?;
+            frames = frames.saturating_add(step.frames);
             let elapsed = started.elapsed();
             if step.settled || elapsed >= limit {
                 let result = SettleResult { settled: step.settled };
                 self.drawing.waited(!result.settled, started);
-                return Ok((result, step.frames, elapsed));
+                return Ok((result, frames, elapsed));
             }
             call.check()?;
         }
