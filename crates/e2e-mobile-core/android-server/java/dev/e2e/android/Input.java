@@ -30,6 +30,11 @@ final class Input {
    * touch over at the first one, so one that jumps to the end scrolls nothing.
    */
   private static final int LEAST_MOVES = 4;
+  /**
+   * How long a finger that carries something stays past the place of its drop: 2 frames of a 60 Hz screen. An app gets the
+   * moves of a frame as one, with only the last of their places, and a finger that came back within the frame was never past.
+   */
+  private static final int PAST_MS = 40;
   /** A field restarts its input connection when its text is replaced, and loses keys that arrive before that is done. */
   private static final long AFTER_EDIT_MS = 50;
   private static final long PASTE_MS = 500;
@@ -179,21 +184,25 @@ final class Input {
     finger(down, MotionEvent.ACTION_MOVE, x2, y2);
     float length = (float) Math.hypot(x2 - x1, y2 - y1);
     if (past > 0 && length > 0) {
+      float pastX = x2 + (x2 - x1) * past / length, pastY = y2 + (y2 - y1) * past / length;
       SystemClock.sleep(MOVE_MS);
       requireWanted();
-      finger(down, MotionEvent.ACTION_MOVE, x2 + (x2 - x1) * past / length, y2 + (y2 - y1) * past / length);
-      SystemClock.sleep(MOVE_MS);
-      requireWanted();
+      finger(down, MotionEvent.ACTION_MOVE, pastX, pastY);
+      rest(down, pastX, pastY, PAST_MS);
       finger(down, MotionEvent.ACTION_MOVE, x2, y2);
     }
-    // An app guesses where a finger goes on to, until the finger is seen to rest.
-    for (long lift = SystemClock.uptimeMillis() + rest; SystemClock.uptimeMillis() < lift; ) {
-      SystemClock.sleep(Math.min(MOVE_MS, rest));
-      requireWanted();
-      finger(down, MotionEvent.ACTION_MOVE, x2, y2);
-    }
+    rest(down, x2, y2, rest);
     requireWanted();
     finger(down, MotionEvent.ACTION_UP, x2, y2);
+  }
+
+  /** An app guesses where a finger goes on to, until the finger is seen to rest. */
+  private void rest(long down, float x, float y, int time) throws Exception {
+    for (long end = SystemClock.uptimeMillis() + time; SystemClock.uptimeMillis() < end; ) {
+      SystemClock.sleep(Math.min(MOVE_MS, time));
+      requireWanted();
+      finger(down, MotionEvent.ACTION_MOVE, x, y);
+    }
   }
 
   /** How far along a finger is that keeps one speed for the first half of the time and then slows down to a stop. */
