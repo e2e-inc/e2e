@@ -259,6 +259,10 @@ with `accessibilityRole="link"`.
 A button that iOS also marks as a heading is a `button`, such as the header of
 a SwiftUI `DisclosureGroup`.
 
+On an iOS simulator, a screen read fails with `ENGINE_FAILURE` if any element
+has more than 4,096 direct children. This includes offscreen rows. A partial
+list could make `toBeHidden()` pass for a visible control.
+
 `toBeEditable()` reads from UIKit whether a native field takes text. A text
 field is editable unless it is disabled, and a text view that cannot be edited
 is read-only. A field of a web view has no read-only state, and neither has a

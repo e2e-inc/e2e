@@ -62,7 +62,7 @@ mod attribute {
 }
 
 /// UIKit builds an element for every row of a table, on screen or not, so a very long list needs an end.
-const MAX_CHILDREN: u32 = 1000;
+const MAX_CHILDREN: u32 = 4096;
 const MAX_DEPTH: u32 = 250;
 /// How many levels a read has that ends with what each window of an app holds.
 const WINDOWS_DEPTH: u32 = 3;
@@ -103,6 +103,16 @@ struct Keys {
     element: Retained<NSString>,
 }
 
+impl Keys {
+    fn new() -> Self {
+        Self {
+            attributes: ns("UIAccessibilitySnapshotKeyAttributes"),
+            children: ns("UIAccessibilitySnapshotKeyChildren"),
+            element: ns("UIAccessibilitySnapshotKeyElement"),
+        }
+    }
+}
+
 pub struct App {
     element: Id,
     pub pid: i32,
@@ -110,7 +120,6 @@ pub struct App {
 
 pub struct Elements {
     pub list: Vec<Element>,
-    /// Some element had more children, or was deeper, than was read.
     pub truncated: bool,
     pub keyboard_truncated: bool,
 }
@@ -123,12 +132,7 @@ impl Accessibility {
         if !responds(device.object(), sel!(sendAccessibilityRequestAsync:completionQueue:completionHandler:)) {
             return Err(DriverFailure::engine("this version of CoreSimulator cannot read the accessibility tree").with_hint("install Xcode 26 or later"));
         }
-        let keys = Keys {
-            attributes: ns("UIAccessibilitySnapshotKeyAttributes"),
-            children: ns("UIAccessibilitySnapshotKeyChildren"),
-            element: ns("UIAccessibilitySnapshotKeyElement"),
-        };
-        Ok(Self { device: device.clone(), keys, restarted: false, modals: Modals::default(), overflow_cache: Mutex::new(None) })
+        Ok(Self { device: device.clone(), keys: Keys::new(), restarted: false, modals: Modals::default(), overflow_cache: Mutex::new(None) })
     }
 
     /// Asks the bridge, and answers `None` when it had nothing to say.
@@ -216,7 +220,6 @@ impl Accessibility {
         }
         let all = Extent { behind_modals: true, ..front };
         if !shows_what_is_behind(&elements.list) {
-            // A long list that was cut says as much of the presentations. One that was cut above them does not.
             if !elements.keyboard_truncated {
                 self.modals.note(app.pid, &elements.list);
             }
@@ -319,32 +322,36 @@ impl Accessibility {
         guard("reading the accessibility tree", || {
             let mut read = Elements { list: Vec::with_capacity(256), truncated: false, keyboard_truncated: false };
             if let Some(root) = as_dict(&root) {
-                self.flatten(root, 0, false, &mut read);
+                Self::flatten(&self.keys, root, 0, false, &mut read)?;
             }
             Ok(Some(read).filter(|read| !read.list.is_empty()))
         })
     }
 
-    fn flatten(&self, from: &Dict, depth: u32, in_keyboard: bool, into: &mut Elements) {
+    fn flatten(keys: &Keys, from: &Dict, depth: u32, in_keyboard: bool, into: &mut Elements) -> Outcome<()> {
         let mut in_keyboard = in_keyboard;
-        if let Some(attributes) = from.objectForKey(&self.keys.attributes)
+        if let Some(attributes) = from.objectForKey(&keys.attributes)
             && let Some(attributes) = as_dict(&attributes)
         {
             let element = element(attributes, depth);
             in_keyboard |= element.class == KEYBOARD_WINDOW || element.kind == kind::KEYBOARD;
             into.list.push(element);
         }
-        let children = from.objectForKey(&self.keys.children);
+        let children = from.objectForKey(&keys.children);
         let children = children.as_ref().and_then(|children| children.downcast_ref::<NSArray>());
-        let cut = depth + 1 >= MAX_DEPTH || children.is_some_and(|children| children.len() > MAX_CHILDREN as usize);
+        let cut = depth + 1 >= MAX_DEPTH;
         into.truncated |= cut;
         into.keyboard_truncated |= cut && (depth <= 1 || in_keyboard);
-        let Some(children) = children else { return };
-        for child in children.iter().take(MAX_CHILDREN as usize) {
+        let Some(children) = children else { return Ok(()) };
+        if children.len() > MAX_CHILDREN as usize {
+            return Err(DriverFailure::engine(format!("incomplete iOS accessibility tree: an element has more than {MAX_CHILDREN} children")));
+        }
+        for child in children.iter() {
             if let Some(child) = as_dict(&child) {
-                self.flatten(child, depth + 1, in_keyboard, into);
+                Self::flatten(keys, child, depth + 1, in_keyboard, into)?;
             }
         }
+        Ok(())
     }
 
     /// Marks the scroll views that do not clip to their bounds: UIKit says where a control outside one's frame can be
@@ -749,6 +756,27 @@ mod tests {
     fn only_the_home_screen_is_read_with_what_is_behind_a_modal_screen() {
         assert!(Extent::of_front(Some("SpringBoard")).behind_modals, "the sheet of Face ID is among it");
         assert!(![Some("Preferences"), None].into_iter().any(|process| Extent::of_front(process).behind_modals));
+    }
+
+    #[test]
+    fn a_long_page_includes_its_last_child_or_fails_the_read() {
+        let keys = Keys::new();
+        let labelled = |label: &str| {
+            let attributes = NSDictionary::from_retained_objects(&[&*NSNumber::new_i64(attribute::LABEL)], &[ns(label)]);
+            dict(&[("UIAccessibilitySnapshotKeyAttributes", &attributes)])
+        };
+        let row = labelled("Item");
+        let button = labelled("Checkout");
+        let read = |rows| -> Outcome<String> {
+            let mut items = vec![&*row; rows];
+            items.push(&*button);
+            let page = dict(&[("UIAccessibilitySnapshotKeyChildren", &NSArray::from_slice(&items))]);
+            let mut elements = Elements { list: Vec::new(), truncated: false, keyboard_truncated: false };
+            Accessibility::flatten(&keys, as_dict(&page).unwrap(), 0, false, &mut elements)?;
+            Ok(elements.list.pop().unwrap().label)
+        };
+        assert_eq!(read(1200).unwrap(), "Checkout");
+        assert_eq!(read(4096).unwrap_err().code, DriverErrorCode::EngineFailure);
     }
 
     #[test]
