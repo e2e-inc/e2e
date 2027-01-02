@@ -25,6 +25,12 @@ const STOPS_DRAWING: SettleParams = SettleParams { quiet_ms: 64, timeout_ms: 1_0
 /// As long as a list goes on after a fling: Android's scrollers end the fastest one within about two and a half seconds.
 const COASTS: Duration = Duration::from_millis(2_500);
 
+/// How long typed text may stay unchanged when a field reformats or filters it before `type_into_focus` returns.
+const TYPED_SETTLES: Duration = Duration::from_millis(150);
+
+/// Maximum wait for asynchronously committed keystrokes to reach the accessibility tree.
+const TYPED_WAIT: Duration = Duration::from_secs(1);
+
 /// Since when every look at the screen found it drawing, with the same windows on it and the same views in them. One that
 /// draws on for longer than any transition has an animation of its own, and a touch that waited for it to stop would wait as
 /// long every time.
@@ -750,7 +756,64 @@ impl AndroidSession {
             return Ok(());
         }
         self.need_focus(call)?;
-        self.keys(&params.text, KeyGoal::Focus, params.key_delay_ms, call)
+        let before = self.focused_field_text(call);
+        self.keys(&params.text, KeyGoal::Focus, params.key_delay_ms, call)?;
+        self.wait_for_typed_text(&params.text, before.as_deref(), call)
+    }
+
+    fn focused_field_text(&mut self, call: &Call) -> Option<String> {
+        let tree = self.read_tree(&call.capped(TYPED_WAIT)).ok()?;
+        let field = tree.windows.iter().flat_map(|window| &window.nodes).find(|node| node.has(bits::FOCUSED) && node.has(bits::EDITABLE))?;
+        if field.has(bits::PASSWORD) {
+            return None;
+        }
+        Some(if field.has(bits::HINT_SHOWING) { String::new() } else { field.text.clone().unwrap_or_default() })
+    }
+
+    /// Waits briefly for asynchronously committed keystrokes (such as Chrome/WebView textareas) to reach the
+    /// accessibility tree without failing when a field reformats, filters, or moves focus.
+    fn wait_for_typed_text(&mut self, typed: &str, before: Option<&str>, call: &Call) -> Outcome<()> {
+        let wait = call.capped(TYPED_WAIT);
+        let mut baseline = before.map(str::to_owned);
+        let mut last_seen: Option<String> = None;
+        let mut unchanged_since: Option<Instant> = None;
+        let outcome = wait.until(TYPED_WAIT, POLL, || {
+            let tree = match self.read_tree(&wait) {
+                Ok(tree) => tree,
+                Err(failure) if failure.code == DriverErrorCode::Cancelled => return Err(failure.delivered()),
+                Err(_) => return Ok(Some(())),
+            };
+            let Some(field) = tree.windows.iter().flat_map(|window| &window.nodes).find(|node| node.has(bits::FOCUSED) && node.has(bits::EDITABLE)) else {
+                return Ok(Some(()));
+            };
+            if field.has(bits::PASSWORD) {
+                return Ok(Some(()));
+            }
+            let text = if field.has(bits::HINT_SHOWING) { "" } else { field.text.as_deref().unwrap_or("") };
+            let Some(prev) = baseline.as_deref() else {
+                baseline = Some(text.to_owned());
+                last_seen = Some(text.to_owned());
+                return Ok(None);
+            };
+            if text.matches(typed).count() > prev.matches(typed).count() {
+                return Ok(Some(()));
+            }
+            let changed = prev != text;
+            if changed && last_seen.as_deref() == Some(text) {
+                if unchanged_since.is_some_and(|since| since.elapsed() >= TYPED_SETTLES) {
+                    return Ok(Some(()));
+                }
+            } else {
+                last_seen = Some(text.to_owned());
+                unchanged_since = changed.then(Instant::now);
+            }
+            Ok(None)
+        });
+        match outcome {
+            Ok(_) => Ok(()),
+            Err(failure) if failure.code == DriverErrorCode::Timeout => Ok(()),
+            Err(failure) => Err(failure.delivered()),
+        }
     }
 
     /// Refuses to type when nothing would take the keys, which Android drops without a word. A field that hides from
