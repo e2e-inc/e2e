@@ -9,8 +9,14 @@ export function sameNode(candidate: NodeBinding, binding: NodeBinding): boolean 
 
 const SELECTED_BY_CLICK = new Set(['row', 'cell', 'treeitem', 'option', 'tab']);
 
+const PRESSABLE_ROLES = new Set(['button', 'checkbox', 'switch', 'radio', 'combobox', 'link', 'slider', 'spinbutton', 'textbox', 'searchbox', 'menuitem']);
+
 export function pressable(binding: NodeBinding): boolean {
   return binding.actions.includes('Click') && !SELECTED_BY_CLICK.has(binding.role ?? '');
+}
+
+export function takesPress(binding: NodeBinding): boolean {
+  return pressable(binding) || (binding.role !== undefined && PRESSABLE_ROLES.has(binding.role));
 }
 
 export function ancestors(root: SemanticNode, id: string): string[] {
@@ -45,7 +51,7 @@ export function bounded(node: SemanticNode): SemanticNode {
   };
 }
 
-function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
+export function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
   return a !== undefined && b !== undefined && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 

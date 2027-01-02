@@ -36,8 +36,8 @@ import { checkAppPath, inheritedEnv, sleep, sweepStateDirectories } from './laun
 import { launchArgumentList, type DesktopApp } from './app.ts';
 import type { WindowsRead } from './launch-report.ts';
 import { QUIT, STATUS_ITEMS_UNREAD, windowReadable } from './launch-wait.ts';
-import { ancestors, bounded, holds, pressable, sameNode, wholeInReadWithItemsOutOfView } from './node-checks.ts';
-import { ROOT_ID, projectSnapshot, withStatusItems, withSubtreeText, type NodeBinding, type ProjectOptions, type ProjectedScreen, type RawSnapshot } from './nodes.ts';
+import { ancestors, bounded, holds, pressable, sameNode, sameRect, takesPress, wholeInReadWithItemsOutOfView } from './node-checks.ts';
+import { ROOT_ID, projectSnapshot, withStatusItems, withSubtreeText, type NodeBinding, type ProjectOptions, type ProjectedScreen, type RawSnapshot, type Rect } from './nodes.ts';
 import type { DesktopPlatform, ResolvedDesktopOptions } from './options.ts';
 import { describeCapture, windowPng } from './png.ts';
 import { AppProcess, NOT_SENT, type LaunchTarget } from './app-process.ts';
@@ -54,6 +54,10 @@ const STATUS_ITEMS = 'status-items';
 const NO_WINDOW_CODES = new Set(['APP_NOT_FOUND', 'WINDOW_NOT_FOUND']);
 
 const QUIT_CEILING_MS = 30_000;
+
+const DRAG_RELEASE_WAIT_MS = 500;
+
+const ENABLED_POLL_MS = 30;
 
 interface OpenHandle {
   readonly traced: boolean;
@@ -85,6 +89,16 @@ function unsupported(text: string): EngineError {
 
 function invalidState(text: string): EngineError {
   return new EngineError('INVALID_STATE', text, { retryable: false });
+}
+
+function checkPointsInWindow(points: readonly ViewportPoint[], bounds: Rect, what: 'click' | 'drag'): void {
+  for (const point of points) {
+    const finite = Number.isFinite(point.x) && Number.isFinite(point.y);
+    const inside = point.x >= 0 && point.y >= 0 && point.x < bounds.width && point.y < bounds.height;
+    if (!finite || !inside) {
+      throw notActionable(`(${point.x}, ${point.y}) is outside the ${bounds.width}x${bounds.height} window; a ${what} there would land on another app`);
+    }
+  }
 }
 
 function withDeadline(operation: EngineCall): EngineCall {
@@ -1035,13 +1049,15 @@ export class DesktopSurface {
       case 'swipe':
         await this.scroll(binding, action, operation);
         break;
+      case 'dragTo':
+        await this.dragNode(binding, action.target, where, operation);
+        break;
       case 'blur':
       case 'multiTap':
       case 'scrollTo':
       case 'longPress':
       case 'setInputFiles':
       case 'setInputFilePayloads':
-      case 'dragTo':
         throw unsupported(`the desktop engine cannot perform ${action.kind}`);
     }
     await this.settle(operation);
@@ -1060,7 +1076,7 @@ export class DesktopSurface {
     throw notActionable(`node ${binding.id} is not on screen, so a ${what} would reach a control the user cannot; scroll it into view first`);
   }
 
-  private async refCommand(action: string, binding: NodeBinding, operation: EngineCall, extra: { value?: string; direction?: string; pages?: number; physical?: boolean } = {}): Promise<void> {
+  private async refCommand(action: string, binding: NodeBinding, operation: EngineCall, extra: Pick<ActOptions, 'value' | 'direction' | 'pages' | 'physical'> = {}): Promise<void> {
     try {
       await this.tryRef(action, binding, operation, extra);
     } catch (cause) {
@@ -1068,9 +1084,14 @@ export class DesktopSurface {
     }
   }
 
-  private async tryRef(action: string, binding: NodeBinding, operation: EngineCall, extra: Pick<ActOptions, 'value' | 'direction' | 'pages' | 'physical'> = {}): Promise<unknown> {
+  private async tryRef(action: string, binding: NodeBinding, operation: EngineCall, extra: Pick<ActOptions, 'value' | 'direction' | 'pages' | 'physical' | 'targetRef' | 'pointerHolder'> = {}): Promise<unknown> {
     const ref = this.refOf(binding, action);
-    return await this.input(action, operation, (driver, inputId, timeoutMs) => driver.act({ ref, action, inputId, timeoutMs, ...extra }));
+    return await this.input(
+      action,
+      operation,
+      (driver, inputId, timeoutMs) => driver.act({ ref, action, inputId, timeoutMs, ...extra }),
+      action === 'dragTo',
+    );
   }
 
   private async select(binding: NodeBinding, label: string, operation: EngineCall): Promise<void> {
@@ -1123,9 +1144,210 @@ export class DesktopSurface {
     await this.pointerAt(center, { kind }, operation, kind === 'doubleTap');
   }
 
+  private async measureDragEndpoints(
+    source: NodeBinding,
+    target: NodeBinding,
+    windowId: string,
+    operation: EngineCall,
+  ): Promise<{
+    readonly from: ViewportPoint;
+    readonly to: ViewportPoint;
+    readonly sheet: string | undefined;
+    readonly sourceRef: string | undefined;
+    readonly targetRef: string | undefined;
+    readonly sourceWindow: Rect;
+    readonly targetWindow: Rect;
+  }> {
+    let sourceRead: ProjectedScreen | undefined;
+    let freshSource: NodeBinding | undefined;
+    for (;;) {
+      sourceRead = await this.capture(operation, windowId, !source.interactive, source.offscreenItems);
+      if (sourceRead?.cutShort === true) throw partialRead(`whether node ${source.id} is still on screen`, sourceRead.timedOut);
+      if (sourceRead?.truncated === true) {
+        throw new EngineError('NODE_STALE', `the window was read only in part (it is deeper than the ${this.options.maxDepth} levels a snapshot reads, which desktop({ maxDepth }) raises, or holds more than the ${MAX_SNAPSHOT_NODES} elements it reads), so what is at the center of node ${source.id} cannot be told`, { retryable: true });
+      }
+      if (sourceRead === undefined) throw new EngineError('NODE_STALE', `node ${source.id} (${source.role ?? 'unknown'}) is no longer on screen; observe again`, { retryable: true });
+      freshSource = [...sourceRead.bindings.values()].find((candidate) => sameNode(candidate, source));
+      if (freshSource === undefined) throw new EngineError('NODE_STALE', `node ${source.id} (${source.role ?? 'unknown'}) is no longer on screen; observe again`, { retryable: true });
+      if (freshSource.states?.hidden === true) throw notActionable(`node ${source.id} is not on screen; scroll it into view first`);
+      if (source.ref !== undefined || freshSource.states?.disabled !== true) break;
+      if (operation.signal.aborted) throw abortError(operation.signal, 'dragTo');
+      if (operation.timeoutMs <= READ_ANSWER_MARGIN_MS + ENABLED_POLL_MS) {
+        throw notActionable(`node ${source.id} is disabled and cannot be dragged`);
+      }
+      await sleep(ENABLED_POLL_MS, operation.signal);
+      if (operation.signal.aborted) throw abortError(operation.signal, 'dragTo');
+    }
+    const fromRect = freshSource.rect;
+    if (fromRect === undefined || fromRect.width <= 0 || fromRect.height <= 0) throw notActionable(`node ${source.id} (${source.role ?? 'unknown'}) has no box on screen to drag`);
+    const from = { x: fromRect.x + fromRect.width / 2, y: fromRect.y + fromRect.height / 2 };
+    const around = new Set(ancestors(sourceRead.root, freshSource.id));
+    const other = [...sourceRead.bindings.values()].find(
+      (candidate) =>
+        candidate.id !== freshSource.id &&
+        (!around.has(candidate.id) || (source.ref === undefined && pressable(candidate))) &&
+        candidate.ref !== undefined &&
+        takesPress(candidate) &&
+        candidate.states?.hidden !== true &&
+        candidate.rect !== undefined &&
+        holds(candidate.rect, from),
+    );
+    if (other !== undefined) throw notActionable(`a ${other.role ?? 'control'} is at the center of node ${source.id}, so a drag there would press it; act on that control instead`);
+    const sameRead = source.interactive === target.interactive && source.offscreenItems === target.offscreenItems;
+    const targetRead = sameRead ? sourceRead : await this.capture(operation, windowId, !target.interactive, target.offscreenItems);
+    if (targetRead?.cutShort === true) throw partialRead(`whether node ${target.id} is still on screen`, targetRead.timedOut);
+    if (targetRead === undefined) throw new EngineError('NODE_STALE', `node ${target.id} (${target.role ?? 'unknown'}) is no longer on screen; observe again`, { retryable: true });
+    const freshTarget = [...targetRead.bindings.values()].find((candidate) => sameNode(candidate, target));
+    if (freshTarget === undefined) throw new EngineError('NODE_STALE', `node ${target.id} (${target.role ?? 'unknown'}) is no longer on screen; observe again`, { retryable: true });
+    if (freshTarget.states?.hidden === true) throw notActionable(`node ${target.id} is not on screen; scroll it into view first`);
+    const toRect = freshTarget.rect;
+    if (toRect === undefined || toRect.width <= 0 || toRect.height <= 0) throw notActionable(`node ${target.id} (${target.role ?? 'unknown'}) has no box on screen to drop onto`);
+    const to = { x: toRect.x + toRect.width / 2, y: toRect.y + toRect.height / 2 };
+    const sourceRef = source.ref === undefined ? undefined : (freshSource.ref ?? source.ref);
+    const targetRef = freshTarget.ref ?? target.ref;
+    return { from, to, sheet: targetRead.sheet ?? sourceRead.sheet, sourceRef, targetRef, sourceWindow: sourceRead.window, targetWindow: targetRead.window };
+  }
+
+  private markDragReleasePending(holder: number, cause: unknown): void {
+    if (cause instanceof DriverFailure && cause.notDelivered) return;
+    this.pointerPosition = undefined;
+    this.pendingHeldHolders.add(holder);
+    if (this.pointerHolder === holder && this.driver !== undefined) {
+      this.pointerHolder = this.driver.inputId();
+    }
+  }
+
+  private async dragNode(source: NodeBinding, targetRef: NodeRef, where: CallWindow, operation: EngineCall): Promise<void> {
+    const target = this.binding(targetRef, where);
+    await this.runPointer(async () => {
+      await this.drainPendingHeld(operation.signal, operation.timeoutMs);
+      this.ensureNoHeldButtons('dragTo');
+      if (source.ref !== undefined && target.ref !== undefined) {
+        this.invalidatePointerPosition();
+        const holder = this.requirePointerHolder();
+        try {
+          await this.tryRef('dragTo', source, operation, { targetRef: target.ref, pointerHolder: holder });
+        } catch (cause) {
+          this.markDragReleasePending(holder, cause);
+          throw translate(cause, 'dragTo', true);
+        }
+        return;
+      }
+      if (source.windowId === undefined) throw notActionable(`node ${source.id} (${source.role ?? 'unknown'}) has no box on screen to drag`);
+      if (target.windowId === undefined) throw notActionable(`node ${target.id} (${target.role ?? 'unknown'}) has no box on screen to drop onto`);
+      if (source.windowId !== target.windowId) throw notActionable('cannot drag between nodes in different windows when one has no control reference');
+      if (source.states?.hidden === true) throw notActionable(`node ${source.id} is not on screen; scroll it into view first`);
+      if (target.states?.hidden === true) throw notActionable(`node ${target.id} is not on screen; scroll it into view first`);
+      let measured = await this.measureDragEndpoints(source, target, source.windowId, operation);
+      this.points.taken(where, { id: source.windowId, sheet: measured.sheet });
+      const resolved = await this.resolvePointWindow(undefined, 'drag', operation);
+      const geometryChanged = !sameRect(measured.sourceWindow, resolved.bounds) || !sameRect(measured.targetWindow, resolved.bounds);
+      if (resolved.refocused || geometryChanged) {
+        measured = await this.measureDragEndpoints(source, target, source.windowId, operation);
+        const change = sheetChange(resolved.sheetNow, measured.sheet);
+        if (change !== undefined) {
+          throw notActionable(`${change} while re-measuring the drag, and the drag could land on something else; observe again`);
+        }
+        if (!sameRect(measured.sourceWindow, resolved.bounds) || !sameRect(measured.targetWindow, resolved.bounds)) {
+          throw new EngineError('NODE_STALE', 'the window moved or changed size while re-measuring the drag; observe again', { retryable: true });
+        }
+      }
+      checkPointsInWindow([measured.from, measured.to], resolved.bounds, 'drag');
+      await this.dispatchDrag(measured.from, measured.to, resolved, operation, measured.sourceRef === undefined, measured.sourceRef, measured.targetRef);
+    }, operation.signal, 'dragTo');
+  }
+
   async performAt(point: ViewportPoint, action: PointerAction, context: EngineCall): Promise<void> {
     this.requireApp();
+    if (action.kind === 'dragTo') {
+      const operation = withDeadline(context);
+      await this.runPointer(async () => {
+        await this.drainPendingHeld(operation.signal, operation.timeoutMs);
+        this.ensureNoHeldButtons(action.kind);
+        const resolved = await this.resolvePointWindow([point, action.target], 'drag', operation);
+        await this.dispatchDrag(point, action.target, resolved, operation, false);
+        await this.settle(operation);
+      }, operation.signal, action.kind);
+      return;
+    }
     await this.pointerAt(point, action, context, false);
+  }
+
+  private async resolvePointWindow(
+    points: readonly ViewportPoint[] | undefined,
+    what: 'click' | 'drag',
+    operation: EngineCall,
+  ): Promise<{ readonly pid: number; readonly windowId: string; readonly bounds: Rect; readonly sheetNow: string | undefined; readonly refocused: boolean }> {
+    const windows = await this.ownWindows(operation, operation.screenId === undefined ? 'lenient' : 'appMustRun');
+    const where = this.named(operation, windows);
+    const observed = this.points.observed(where);
+    const measured = where.kind === 'window' ? where.id : observed?.id;
+    const target = where.kind === 'active' && measured === undefined ? this.activeWindow(windows) : windows.find((candidate) => candidate.id === measured);
+    const window = target?.bounds;
+    if (target === undefined || window === undefined) throw notActionable('the window the point was taken from is no longer on screen; observe again');
+    if (points !== undefined) checkPointsInWindow(points, window, what);
+    const pid = this.appProcess.pid;
+    if (pid === undefined) throw invalidState('the app is not running; open it with app.open()');
+    await this.raise(pid, target.id, operation);
+    const forward = (await this.ownWindows(operation)).find((candidate) => candidate.id === target.id);
+    const focused = forward?.bounds;
+    if (forward === undefined || focused === undefined) throw notActionable('the window the point was taken from closed as it was brought forward; observe again');
+    if (forward.is_focused !== true) throw notActionable('another window took focus as the window the point was taken from was brought forward, and could be under the point; observe again');
+    const sheetThen = observed === undefined ? sheetKey(target) : observed.sheet;
+    const sheetNow = sheetKey(forward);
+    const change = sheetChange(sheetThen, sheetNow);
+    if (change !== undefined) throw notActionable(`${change} since the point was taken, and the ${what} could land on something else; observe again`);
+    if (points !== undefined) checkPointsInWindow(points, focused, what);
+    const refocused = target.is_focused !== true || !sameRect(focused, window);
+    return { pid, windowId: target.id, bounds: focused, sheetNow, refocused };
+  }
+
+  private pointerTarget(pid: number, windowId: string, sheetNow: string | undefined, content: boolean): PointerTarget {
+    return {
+      pid,
+      windowId,
+      sheet: sheetNow !== undefined,
+      ...((sheetNow === undefined || sheetNow === UNKNOWN_SHEET ? {} : { sheetId: sheetNow }) satisfies Partial<PointerTarget>),
+      ...((content ? { content } : {}) satisfies Partial<PointerTarget>),
+    };
+  }
+
+  private async dispatchDrag(
+    from: ViewportPoint,
+    to: ViewportPoint,
+    resolved: { readonly pid: number; readonly windowId: string; readonly bounds: Rect; readonly sheetNow: string | undefined },
+    operation: EngineCall,
+    content: boolean,
+    sourceRef?: string,
+    targetRef?: string,
+  ): Promise<void> {
+    const { pid, windowId, bounds, sheetNow } = resolved;
+    const target = this.pointerTarget(pid, windowId, sheetNow, content);
+    this.invalidatePointerPosition();
+    const holder = this.requirePointerHolder();
+    try {
+      await this.input(
+        'dragTo',
+        operation,
+        (driver, inputId, timeoutMs) =>
+          driver.drag({
+            fromX: bounds.x + from.x,
+            fromY: bounds.y + from.y,
+            toX: bounds.x + to.x,
+            toY: bounds.y + to.y,
+            pointerHolder: holder,
+            inputId,
+            timeoutMs,
+            target,
+            ...(sourceRef === undefined ? {} : { sourceRef }),
+            ...(targetRef === undefined ? {} : { targetRef }),
+          }),
+        true,
+      );
+    } catch (cause) {
+      this.markDragReleasePending(holder, cause);
+      throw translate(cause, 'dragTo', true);
+    }
   }
 
   private async pointerAt(point: ViewportPoint, action: PointerAction, context: EngineCall, content: boolean): Promise<void> {
@@ -1136,40 +1358,11 @@ export class DesktopSurface {
     await this.runPointer(async () => {
       await this.drainPendingHeld(operation.signal, operation.timeoutMs);
       this.ensureNoHeldButtons(action.kind);
-      const windows = await this.ownWindows(operation, operation.screenId === undefined ? 'lenient' : 'appMustRun');
-      const where = this.named(operation, windows);
-      const observed = this.points.observed(where);
-      const measured = where.kind === 'window' ? where.id : observed?.id;
-      const target = where.kind === 'active' && measured === undefined ? this.activeWindow(windows) : windows.find((candidate) => candidate.id === measured);
-      const window = target?.bounds;
-      if (target === undefined || window === undefined) throw notActionable('the window the point was taken from is no longer on screen; observe again');
-      if (point.x < 0 || point.y < 0 || point.x >= window.width || point.y >= window.height) {
-        throw notActionable(`(${point.x}, ${point.y}) is outside the ${window.width}x${window.height} window; a click there would land on another app`);
-      }
-      const pid = this.appProcess.pid;
-      if (pid === undefined) throw invalidState('the app is not running; open it with app.open()');
-      await this.raise(pid, target.id, operation);
-      const forward = (await this.ownWindows(operation)).find((candidate) => candidate.id === target.id);
-      const focused = forward?.bounds;
-      if (forward === undefined || focused === undefined) throw notActionable('the window the point was taken from closed as it was brought forward; observe again');
-      if (forward.is_focused !== true) throw notActionable('another window took focus as the window the point was taken from was brought forward, and could be under the point; observe again');
-      const sheetThen = observed === undefined ? sheetKey(target) : observed.sheet;
-      const sheetNow = sheetKey(forward);
-      const change = sheetChange(sheetThen, sheetNow);
-      if (change !== undefined) throw notActionable(`${change} since the point was taken, and the click could land on something else; observe again`);
-      if (point.x >= focused.width || point.y >= focused.height) {
-        throw notActionable(`(${point.x}, ${point.y}) is outside the ${focused.width}x${focused.height} window; a click there would land on another app`);
-      }
+      const { pid, windowId, bounds, sheetNow } = await this.resolvePointWindow([point], 'click', operation);
       const kind = action.kind;
-      const takes = {
-        pid,
-        windowId: target.id,
-        sheet: sheetNow !== undefined,
-        ...((sheetNow === undefined || sheetNow === UNKNOWN_SHEET ? {} : { sheetId: sheetNow }) satisfies Partial<PointerTarget>),
-        ...((content ? { content } : {}) satisfies Partial<PointerTarget>),
-      };
+      const takes = this.pointerTarget(pid, windowId, sheetNow, content);
       this.invalidatePointerPosition();
-      await this.input(kind, operation, (driver, inputId, timeoutMs) => driver.pointer(focused.x + point.x, focused.y + point.y, kind, inputId, timeoutMs, takes)).catch((cause: unknown) => Promise.reject(translate(cause, kind, true)));
+      await this.input(kind, operation, (driver, inputId, timeoutMs) => driver.pointer(bounds.x + point.x, bounds.y + point.y, kind, inputId, timeoutMs, takes)).catch((cause: unknown) => Promise.reject(translate(cause, kind, true)));
       await this.settle(operation);
     }, operation.signal, action.kind);
   }
@@ -1258,12 +1451,7 @@ export class DesktopSurface {
       const change = sheetChange(resolved.expectedSheet.sheet, sheetNow);
       if (change !== undefined) throw notActionable(`${change} since the point was taken; observe again`);
     }
-    const takes: PointerTarget = {
-      pid,
-      windowId: target.id,
-      sheet: sheetNow !== undefined,
-      ...((sheetNow === undefined || sheetNow === UNKNOWN_SHEET ? {} : { sheetId: sheetNow }) satisfies Partial<PointerTarget>),
-    };
+    const takes = this.pointerTarget(pid, target.id, sheetNow, false);
     return { windowId: target.id, point: resolved.point, screenX: bounds.x + x, screenY: bounds.y + y, sheet: sheetNow, takes };
   }
 
@@ -1590,7 +1778,12 @@ export class DesktopSurface {
     return this.driverCall(start, { label, input: false, signal: operation.signal, timeoutMs: operation.timeoutMs });
   }
 
-  private input<T>(label: string, operation: EngineCall, start: (driver: DesktopDriver, inputId: number, timeoutMs: number) => Promise<Envelope<T>>): Promise<T> {
+  private input<T>(
+    label: string,
+    operation: EngineCall,
+    start: (driver: DesktopDriver, inputId: number, timeoutMs: number) => Promise<Envelope<T>>,
+    waitForRelease = false,
+  ): Promise<T> {
     const inputId = this.requireDriver().inputId();
     return this.driverCall((driver, timeoutMs) => start(driver, inputId, timeoutMs), {
       label,
@@ -1598,6 +1791,7 @@ export class DesktopSurface {
       signal: operation.signal,
       timeoutMs: operation.timeoutMs,
       onCutOff: () => this.driver?.cancelInput(inputId),
+      ...(waitForRelease ? { settleOnCutOffMs: DRAG_RELEASE_WAIT_MS, isCleanupPending: () => this.driver?.inputPressed(inputId) === true } : {}),
     });
   }
 

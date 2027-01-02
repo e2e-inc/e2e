@@ -16,7 +16,7 @@ export interface Answer {
 
 export type Scripted = Answer | ((fake: FakeDriver, args: readonly unknown[]) => Answer);
 
-type AsyncMethod = 'launch' | 'runningCopies' | 'reopen' | 'listWindows' | 'snapshot' | 'statusItems' | 'act' | 'typeText' | 'press' | 'releaseClipboard' | 'releasePointer' | 'focusWindow' | 'closeWindow' | 'pointer' | 'mouseMove' | 'mouseDown' | 'mouseUp' | 'screenshot';
+type AsyncMethod = 'launch' | 'runningCopies' | 'reopen' | 'listWindows' | 'snapshot' | 'statusItems' | 'act' | 'typeText' | 'press' | 'releaseClipboard' | 'releasePointer' | 'focusWindow' | 'closeWindow' | 'pointer' | 'drag' | 'mouseMove' | 'mouseDown' | 'mouseUp' | 'screenshot';
 
 export type Scenario = Partial<Record<AsyncMethod, readonly Scripted[]>>;
 
@@ -160,6 +160,10 @@ export class FakeDriver implements DesktopDriver {
     this.calls.push({ method: 'cancelInput', args: [inputId] });
   }
 
+  inputPressed(_inputId: number): boolean {
+    return false;
+  }
+
   readonly untypable = new Set<string>();
 
   checkCombo(combo: string): Promise<Envelope<unknown>> {
@@ -191,6 +195,10 @@ export class FakeDriver implements DesktopDriver {
   pointer(x: number, y: number, kind: string, inputId?: number | null, timeoutMs?: number | null, target?: PointerTarget | null): Promise<Envelope<unknown>> {
     this.pointerOptions.push({ inputId: inputId ?? undefined, timeoutMs: timeoutMs ?? undefined, target: target ?? undefined });
     return this.answer('pointer', [x, y, kind], ok({}));
+  }
+
+  drag(options: Parameters<DesktopDriver['drag']>[0]): Promise<Envelope<unknown>> {
+    return this.answer('drag', [options], ok({}));
   }
 
   mouseMove(options: Parameters<DesktopDriver['mouseMove']>[0]): Promise<Envelope<unknown>> {

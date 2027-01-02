@@ -564,6 +564,25 @@ pub fn button_up(button: MouseButton) -> Outcome<()> {
     send(&[mouse(up)])
 }
 
+/// Moves the real pointer through `points`, in physical pixels. `before` runs outside the tracker lock before each
+/// waypoint; `commit` runs the final cancellation check, move post, and `last_point` update atomically under the
+/// tracker lock so a concurrent `mouse_up` or `release_pointer` never races with a timed-out drag waypoint.
+pub fn mouse_move(
+    points: &[(f64, f64)],
+    before: impl Fn(usize, (f64, f64)) -> Outcome<()>,
+    commit: impl Fn((f64, f64), &dyn Fn() -> Outcome<()>) -> Outcome<()>,
+) -> Outcome<()> {
+    let last_index = points.len().saturating_sub(1);
+    let mut sent = false;
+    for (index, &(px, py)) in points.iter().enumerate() {
+        before(index, (px, py)).map_err(|failure| if sent { failure.delivered() } else { failure })?;
+        commit((px, py), &|| move_to(px, py)).map_err(|failure| if sent { failure.delivered() } else { failure })?;
+        sent = true;
+        sleep(Duration::from_millis(if index == last_index { 20 } else { 8 }));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Modifier, Piece, Route, parse_combo, pieces, posted_key_for_scan, type_text};

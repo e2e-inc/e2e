@@ -156,6 +156,43 @@ export interface DriverCall {
   readonly timeoutMs: number;
   readonly label: string;
   readonly onCutOff?: () => void;
+  readonly settleOnCutOffMs?: number;
+  readonly isCleanupPending?: () => boolean;
+}
+
+const MAX_PRESSED_CLEANUP_MS = 5_000;
+
+async function awaitCutOffCleanup<T>(
+  pending: Promise<Envelope<T>>,
+  settleMs: number,
+  isCleanupPending?: () => boolean,
+): Promise<Envelope<T> | undefined> {
+  const settled = pending.then(
+    (env) => ({ done: true as const, env }),
+    () => ({ done: true as const, env: undefined }),
+  );
+  const start = Date.now();
+  let remaining = settleMs;
+  while (remaining > 0) {
+    let graceTimer: NodeJS.Timeout | undefined;
+    let result: { readonly done: true; readonly env: Envelope<T> | undefined } | { readonly done: false };
+    try {
+      result = await Promise.race([
+        settled,
+        new Promise<{ readonly done: false }>((resolve) => {
+          graceTimer = setTimeout(() => resolve({ done: false }), remaining);
+        }),
+      ]);
+    } finally {
+      clearTimeout(graceTimer);
+    }
+    if (result.done) return result.env;
+    if (isCleanupPending?.() !== true) return undefined;
+    const elapsed = Date.now() - start;
+    if (elapsed >= MAX_PRESSED_CLEANUP_MS) return undefined;
+    remaining = Math.min(50, MAX_PRESSED_CLEANUP_MS - elapsed);
+  }
+  return undefined;
 }
 
 export async function call<T>(start: () => Promise<Envelope<T>>, options: DriverCall): Promise<T> {
@@ -167,16 +204,30 @@ export async function call<T>(start: () => Promise<Envelope<T>>, options: Driver
     onAbort = () => resolve('aborted');
     options.signal.addEventListener('abort', onAbort, { once: true });
   });
+  let pending: Promise<Envelope<T>>;
   let outcome: Envelope<T> | 'timeout' | 'aborted';
   try {
-    outcome = await Promise.race([start(), cutOff]);
+    pending = start();
+    pending.catch(() => undefined);
+    outcome = await Promise.race([pending, cutOff]);
   } catch (cause) {
     throw new EngineError('ENGINE_FAILURE', `${options.label}: the native driver failed: ${(cause as Error).message}`, { retryable: false, cause });
   } finally {
     clearTimeout(timer);
     if (onAbort !== undefined) options.signal.removeEventListener('abort', onAbort);
   }
-  if (outcome === 'aborted' || outcome === 'timeout') options.onCutOff?.();
+  if (outcome === 'aborted' || outcome === 'timeout') {
+    options.onCutOff?.();
+    if (options.settleOnCutOffMs !== undefined && options.settleOnCutOffMs > 0) {
+      const settled = await awaitCutOffCleanup(pending, options.settleOnCutOffMs, options.isCleanupPending);
+      if (settled !== undefined && !settled.ok && settled.error.details?.buttonStuck === true) {
+        throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `${options.label}: ${settled.error.message}`, {
+          retryable: false,
+          cause: new DriverFailure(settled.error),
+        });
+      }
+    }
+  }
   if (outcome === 'aborted') throw abortError(options.signal, options.label, options.input);
   if (outcome === 'timeout') {
     throw options.input
