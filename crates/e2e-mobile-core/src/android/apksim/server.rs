@@ -34,12 +34,14 @@ impl Server {
     }
 
     /// Waits for an earlier request whose call gave up, so later engine input cannot overlap a gesture still in flight.
-    pub fn finish_pending(&mut self, call: &Call) -> Outcome<()> {
+    /// Returns `true` when a pending request was actually drained.
+    pub fn finish_pending(&mut self, call: &Call) -> Outcome<bool> {
         if let Some(id) = self.unanswered {
             self.receive(id, call)?;
             self.unanswered = None;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Runs one operation, and keeps a refusal of the server apart from a failure to reach it.

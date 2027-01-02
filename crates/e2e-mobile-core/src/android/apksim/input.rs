@@ -123,8 +123,10 @@ fn is_whole(shown: &str, text: &str) -> bool {
 
 impl ApksimSession {
     pub(super) fn finish_server(&mut self, call: &Call) -> Outcome<()> {
-        if let Some(server) = &mut self.server {
-            server.finish_pending(call)?;
+        if let Some(server) = &mut self.server
+            && server.finish_pending(call)?
+        {
+            self.changed_at = Instant::now();
         }
         Ok(())
     }

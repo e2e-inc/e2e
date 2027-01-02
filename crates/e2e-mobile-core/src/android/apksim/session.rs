@@ -164,7 +164,7 @@ pub struct ApksimSession {
     coordinates: AndroidCoordinates,
     pub(super) geometry: Geometry,
     /// When this session last changed something, by whatever way.
-    changed_at: Instant,
+    pub(super) changed_at: Instant,
     /// The frames drawn so far, and since when there are no more.
     pub(super) frames: Option<(Frames, Instant)>,
     pub(super) watcher: Option<FrameWatcher>,
@@ -242,13 +242,11 @@ impl ApksimSession {
     /// Reads the screen as it is. What comes back still has the text of every password in it.
     pub(super) fn look(&mut self, call: &Call) -> Outcome<Views> {
         // Finish any timed-out server gesture before sampling `layers` so drain time does not count as quiet time.
-        if let Some(server) = &mut self.server {
-            server.finish_pending(call)?;
-        }
+        self.finish_server(call)?;
         let started = Instant::now();
         let (mut views, quiet_ms) = loop {
             let (frames, since) = self.watch(call)?;
-            let quiet_ms = if frames.pending { 0 } else { since.elapsed().min(Duration::from_millis(u32::MAX as u64)).as_millis() as u32 };
+            let quiet_ms = if frames.pending { 0 } else { since.max(self.changed_at).elapsed().min(Duration::from_millis(u32::MAX as u64)).as_millis() as u32 };
             let views = match &mut self.server {
                 Some(server) => tree::seen(server.tree(call)?),
                 None => tree::read(&self.control.read("dump-views", call)?, call)?,
