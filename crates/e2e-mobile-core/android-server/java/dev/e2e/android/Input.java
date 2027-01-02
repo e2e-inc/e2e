@@ -69,9 +69,11 @@ final class Input {
    * elsewhere for a part of the old touch. Without a finger on the screen Android drops this, and no app hears of it.
    */
   void liftLeftover() {
-    long down = SystemClock.uptimeMillis();
+    long now = SystemClock.uptimeMillis();
+    long down = now;
     try {
-      down = Long.parseLong(Device.property(FINGER));
+      long saved = Long.parseLong(Device.property(FINGER));
+      if (saved > 0 && saved <= now) down = saved;
     } catch (ReflectiveOperationException | RuntimeException unknown) {
       // Android itself takes any time.
     }
@@ -173,12 +175,15 @@ final class Input {
     }
     long early = start + duration - SystemClock.uptimeMillis();
     if (early > 0) SystemClock.sleep(early);
+    requireWanted();
     finger(down, MotionEvent.ACTION_MOVE, x2, y2);
     float length = (float) Math.hypot(x2 - x1, y2 - y1);
     if (past > 0 && length > 0) {
       SystemClock.sleep(MOVE_MS);
+      requireWanted();
       finger(down, MotionEvent.ACTION_MOVE, x2 + (x2 - x1) * past / length, y2 + (y2 - y1) * past / length);
       SystemClock.sleep(MOVE_MS);
+      requireWanted();
       finger(down, MotionEvent.ACTION_MOVE, x2, y2);
     }
     // An app guesses where a finger goes on to, until the finger is seen to rest.
@@ -187,6 +192,7 @@ final class Input {
       requireWanted();
       finger(down, MotionEvent.ACTION_MOVE, x2, y2);
     }
+    requireWanted();
     finger(down, MotionEvent.ACTION_UP, x2, y2);
   }
 
