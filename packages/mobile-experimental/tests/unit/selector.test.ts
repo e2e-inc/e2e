@@ -174,12 +174,15 @@ describe('the selector grammar', () => {
       node('Other', undefined, { editable: true }),
       node('TextView', undefined, { editable: false }),
       node('android.view.View', 'Unix-like', { roleDescription: 'link visited' }),
+      node('android.view.View', 'Poland', { roleDescription: 'menu pop up button', editable: false }),
+      node('android.widget.Button', 'Actions', { roleDescription: 'menu pop up button', editable: false }),
     ];
     expect(found('role=radio', nodes)).toEqual([0]);
     expect(found('role=heading', nodes)).toEqual([1]);
     expect(found('role=text-field', nodes)).toEqual([2]);
     expect(found('editable', nodes)).toEqual([2]);
     expect(found('role=link', nodes)).toEqual([4]);
+    expect(found('role=combobox', nodes, 'android')).toEqual([5]);
   });
 
   it.each(["profile's-save", 'save "all"', 'a||b', 'back\\slash', 'com.example:id/save'])('finds the node with the identifier %s by the selector projected for it', (identifier) => {

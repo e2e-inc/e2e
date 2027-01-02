@@ -220,10 +220,10 @@ impl AndroidSession {
         // A link may leave an app that already ran for another one.
         if params.url.is_none() || starts {
             let front = self.wait_for_front(&package, link.is_none() && !reclaimed, began, call).map_err(DriverFailure::delivered)?;
-            self.opened = Some(package);
+            self.has_opened(package);
             return Ok(front);
         }
-        self.opened = Some(package.clone());
+        self.has_opened(package.clone());
         let front = self.front(call).ok().flatten().filter(|front| front.bundle_id == package);
         Ok(front.unwrap_or(ForegroundAppInfo { bundle_id: package, name: None }))
     }
@@ -387,10 +387,23 @@ impl AndroidSession {
         Ok(())
     }
 
-    /// Whether the app sits at its crash dialog, where bringing it to the front does nothing. A device that cannot tell, as for
-    /// an app of another user, does not keep the app from opening.
+    /// Whether the app sits at its crash dialog, where bringing it to the front does nothing, or exited silently with a
+    /// crash after this session opened it. A device that cannot tell, as for an app of another user, does not keep the
+    /// app from opening.
     fn has_crashed(&mut self, package: &str, call: &Call) -> Outcome<bool> {
-        self.agent.attempt(Operation::HasCrashed, &Arguments::default().text(package), call)?.map_or(Ok(false), |answer| Reader::new(&answer).flag())
+        if self.agent.attempt(Operation::HasCrashed, &Arguments::default().text(package), call)?.map_or(Ok(false), |answer| Reader::new(&answer).flag())? {
+            return Ok(true);
+        }
+        if self.hello.sdk < 30 || !self.not_ended.contains(package) || !self.is_gone(package, call) {
+            return Ok(false);
+        }
+        let Ok(user) = self.user(call) else {
+            return Ok(false);
+        };
+        let Ok(output) = self.device.shell(&format!("dumpsys activity exit-info {}", quote(package)), call) else {
+            return Ok(false);
+        };
+        Ok(newest_exit_was_crash(&output.text(), package, &user))
     }
 
     /// Whether the app does not run, as after a permission was taken from it, so that a link starts it.
@@ -398,7 +411,13 @@ impl AndroidSession {
         self.device.shell(&format!("pidof {}", quote(package)), call).is_ok_and(|answer| answer.text().is_empty())
     }
 
+    fn has_opened(&mut self, package: String) {
+        self.not_ended.insert(package.clone());
+        self.opened = Some(package);
+    }
+
     fn has_ended(&mut self, package: &str) {
+        self.not_ended.remove(package);
         self.opened.take_if(|opened| opened == package);
     }
 
@@ -456,7 +475,9 @@ impl AndroidSession {
             self.stop_app(package, call)?;
             changed = true;
         }
-        self.install_file(params, file, size, &user, call).map_err(|failure| if changed { failure.delivered() } else { failure })
+        let info = self.install_file(params, file, size, &user, call).map_err(|failure| if changed { failure.delivered() } else { failure })?;
+        self.has_ended(&info.bundle_id);
+        Ok(info)
     }
 
     /// Whether the user has exactly this APK, so that installing it changes nothing. An install also enables an app that was
@@ -580,6 +601,17 @@ impl AndroidSession {
         let front = self.foreground(call)?;
         let leftover = front.is_home && self.opened.is_none();
         Ok(front.package.filter(|_| !leftover).map(|bundle_id| ForegroundAppInfo { bundle_id, name: front.label }))
+    }
+
+    /// Fails once the app this session opened crashed and another one shows. What a test looks for is then gone for no reason
+    /// of the app's own, and a check that it is hidden would pass on the home screen.
+    pub(super) fn refuse_crashed(&mut self, shown: Option<&str>, call: &Call) -> Outcome<()> {
+        let Some(opened) = self.opened.clone().filter(|opened| shown != Some(opened.as_str())) else { return Ok(()) };
+        if !self.has_crashed(&opened, call)? {
+            return Ok(());
+        }
+        Err(DriverFailure::new(DriverErrorCode::AppCrashed, format!("{}: {opened} crashed, and the screen shows what was behind it", call.label()))
+            .with_hint("relaunch the app, or look for its crash in logcat"))
     }
 
     /// Android goes home a moment after it took the key, and the app stays in front until then.
@@ -1506,6 +1538,31 @@ fn sha256(mut file: &File, call: &Call) -> Outcome<String> {
             Err(error) => return Err(DriverFailure::engine(format!("{}: could not hash APK: {error}", call.label()))),
         }
     }
+}
+
+/// Checks the newest `ApplicationExitInfo` block for the main process and active user in `dumpsys activity exit-info`.
+/// Returns true only for Java crash (reason 4) or native crash (reason 5).
+pub(super) fn newest_exit_was_crash(output: &str, package: &str, user: &str) -> bool {
+    let want_user = format!("user={user}");
+    let want_process = format!("process={package}");
+    for block in output.split("ApplicationExitInfo #").skip(1) {
+        let mut has_user = false;
+        let mut has_process = false;
+        let mut is_crash = false;
+        for token in block.split_whitespace() {
+            if token == want_user {
+                has_user = true;
+            } else if token == want_process {
+                has_process = true;
+            } else if token == "reason=4" || token == "reason=5" {
+                is_crash = true;
+            }
+        }
+        if has_user && has_process {
+            return is_crash;
+        }
+    }
+    false
 }
 
 /// Actionable hint for common `pm install` failure codes.

@@ -5,12 +5,12 @@ import { describe, expect, it } from 'vitest';
 import {
   attemptNetwork,
   buildModel,
+  compileSearch,
   formatBytes,
   formatCost,
   formatDuration,
   formatTokens,
   loadWarnings,
-  matchesSearch,
   prettyBody,
   selectedTarget,
   shortenLoopbackUrl,
@@ -32,12 +32,12 @@ import fixture from '../../../e2e/schema/fixtures/report-v1.valid.json' with { t
 const REPORT = fixture as unknown as Report;
 
 describe('the run summary', () => {
-  const renderList = (run: typeof REPORT.run) =>
+  const renderList = (run: typeof REPORT.run, search = '') =>
     renderToStaticMarkup(
       createElement(ListView, {
         model: buildModel({ report: { ...REPORT, run }, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} }),
         status: 'all',
-        search: '',
+        search,
         target: undefined,
       }),
     );
@@ -46,10 +46,18 @@ describe('the run summary', () => {
     const usage = { ...REPORT.run.usage };
     delete usage.modelCalls;
     delete usage.pricedModelCalls;
-    const report = { ...REPORT, run: { ...REPORT.run, usage } };
-    const model = buildModel({ report, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
-    const page = createElement(ListView, { model, status: 'all', search: '', target: undefined });
-    expect(renderToStaticMarkup(page)).toContain('$0.25 (partial)');
+    expect(renderList({ ...REPORT.run, usage })).toContain('$0.25 (partial)');
+  });
+
+  it('orders files by the worst visible result, including failures in nested suites', () => {
+    const [passed, skipped, failed] = REPORT.run.results;
+    const run = { ...REPORT.run, results: [
+      { ...passed!, file: 'profile.ts', titlePath: ['opens profile'] },
+      { ...skipped!, file: 'checkout.ts', titlePath: ['opens cart'] },
+      { ...failed!, file: 'checkout.ts', titlePath: ['checkout', 'pays'] },
+    ] };
+    expect(renderList(run)).toMatch(/checkout\.ts.*profile\.ts/su);
+    expect(renderList(run, 'opens')).toMatch(/profile\.ts.*checkout\.ts/su);
   });
 
   it('shows the recorded run duration. For older reports the duration comes from the timestamps', () => {
@@ -261,9 +269,9 @@ describe('formatTokens', () => {
   });
 });
 
-describe('matchesSearch', () => {
+describe('compileSearch', () => {
   const finds = (title: string, search: string) =>
-    matchesSearch({ ...REPORT.run.results[0]!, titlePath: [title], file: 'tests/checkout.e2e.ts' }, search);
+    compileSearch(search)({ ...REPORT.run.results[0]!, titlePath: [title], file: 'tests/checkout.e2e.ts' });
 
   it.each([
     ['ログイン', 'APIログイン'],

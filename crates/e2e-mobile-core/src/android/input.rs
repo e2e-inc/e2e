@@ -22,6 +22,11 @@ const UNSEEN: Duration = Duration::from_millis(200);
 /// Android tells where it ended up a few frames after the last one, so a wait cut short finds it where it was.
 const STOPS_DRAWING: SettleParams = SettleParams { quiet_ms: 64, timeout_ms: 1_000 };
 
+/// After a swipe, React Native's FlatList keeps a JS momentum-capture latch active for ~100-150 ms after visual frames stop
+/// (three 20 ms 60 Hz checks + 16 ms JS latch), and native scrollers can still creep sub-pixel. Settling once for 250 ms clears
+/// both without adding any wait to steady taps.
+const AFTER_SCROLL: SettleParams = SettleParams { quiet_ms: 250, timeout_ms: 1_000 };
+
 /// As long as a list goes on after a fling: Android's scrollers end the fastest one within about two and a half seconds.
 const COASTS: Duration = Duration::from_millis(2_500);
 
@@ -70,6 +75,14 @@ impl Drawing {
 
     fn goes_on(&self, now: Instant) -> bool {
         self.coasts_until.is_none_or(|end| now >= end) && self.frames.lasted(Self::LONGEST, now)
+    }
+
+    fn may_coast(&self, now: Instant) -> bool {
+        self.coasts_until.is_some_and(|end| now < end)
+    }
+
+    fn rested(&mut self) {
+        self.coasts_until = None;
     }
 }
 
@@ -273,6 +286,11 @@ pub(super) trait Screen {
         Ok(self.geometry())
     }
 
+    /// Converts an untargeted point to pixels.
+    fn point_pixels(&mut self, point: Point, call: &Call) -> Outcome<Point> {
+        Ok(self.current_geometry(call)?.pixels(point))
+    }
+
     /// Where to act, in pixels: where a tap reaches the target, or the point as given.
     fn aim(&mut self, point: Point, target: Option<&NodeTarget>, call: &Call) -> Outcome<Point> {
         self.aim_for(point, target, 1, call)
@@ -282,7 +300,7 @@ pub(super) trait Screen {
     fn aim_for(&mut self, point: Point, target: Option<&NodeTarget>, touches: u32, call: &Call) -> Outcome<Point> {
         match target {
             Some(target) => Ok(self.aim_at(target, touches, call)?.0),
-            None => Ok(self.current_geometry(call)?.pixels(point)),
+            None => self.point_pixels(point, call),
         }
     }
 
@@ -307,13 +325,27 @@ pub(super) trait Screen {
     }
 
     /// The same from a read that `began` just now. Answers with the last screen it read too.
-    fn aim_from(&mut self, mut read: Sighting, began: Instant, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, Option<Followed>, Tree)> {
+    fn aim_from(&mut self, mut read: Sighting, mut began: Instant, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, Option<Followed>, Tree)> {
         let viewport = self.geometry().viewport();
-        let now = Instant::now();
+        let mut now = Instant::now();
+        let may_coast = self.drawing().is_some_and(|drawing| drawing.may_coast(now));
         if read.quiet
             && let Placement::Still(rect) = BoundsTracker::new(viewport).observe(read.seen, now, now, true)
         {
-            return Ok((read.beside.unwrap_or_else(|| self.geometry().pixels(rect.center())), None, read.tree));
+            if !may_coast {
+                return Ok((read.beside.unwrap_or_else(|| self.geometry().pixels(rect.center())), None, read.tree));
+            }
+            if self.wait_still(&AFTER_SCROLL, call)?.settled
+                && let Some(drawing) = self.drawing()
+            {
+                drawing.rested();
+            }
+            began = Instant::now();
+            read = self.place_of(target, call)?;
+            now = Instant::now();
+            if read.seen.is_some_and(|seen| seen.reach == Reach::Open && in_place(&rect, &seen.rect)) {
+                return Ok((read.beside.unwrap_or_else(|| self.geometry().pixels(rect.center())), None, read.tree));
+            }
         }
         let mut missing: Option<Instant> = read.seen.is_none().then(Instant::now);
         // The read that found the screen in motion is the first of the two that tell whether the element is.
@@ -355,7 +387,14 @@ pub(super) trait Screen {
                 let at = read.beside.unwrap_or(center);
                 return Ok((at, followed(at), read.tree));
             }
-            self.wait_still(&STOPS_DRAWING, call)?;
+            let may_coast = self.drawing().is_some_and(|drawing| drawing.may_coast(Instant::now()));
+            let wait = if may_coast { &AFTER_SCROLL } else { &STOPS_DRAWING };
+            if self.wait_still(wait, call)?.settled
+                && may_coast
+                && let Some(drawing) = self.drawing()
+            {
+                drawing.rested();
+            }
             let now = self.place_of(target, call)?;
             if now.seen.is_some_and(|seen| seen.reach == Reach::Open && in_place(&held.rect, &seen.rect)) {
                 return Ok((now.beside.unwrap_or_else(|| self.geometry().pixels(held.rect.center())), None, now.tree));
@@ -611,6 +650,13 @@ impl Screen for AndroidSession {
         }
         Ok(self.geometry)
     }
+
+    /// An app can turn the screen without a snapshot in between, so the point is held against the display as it is now.
+    fn point_pixels(&mut self, point: Point, call: &Call) -> Outcome<Point> {
+        self.refresh_display(call)?;
+        self.need_on_screen(point, call)?;
+        Ok(self.geometry.pixels(point))
+    }
 }
 
 impl AndroidSession {
@@ -681,7 +727,7 @@ impl AndroidSession {
     }
 
     pub(super) fn hover_at(&mut self, point: Point, call: &Call) -> Outcome<()> {
-        let at = self.current_geometry(call)?.pixels(point);
+        let at = self.point_pixels(point, call)?;
         self.agent.request(Operation::Hover, &Arguments::default().float(at.x).float(at.y), call).map(drop)
     }
 
@@ -692,27 +738,21 @@ impl AndroidSession {
         Ok(())
     }
 
-    fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, past: f64, call: &Call) -> Outcome<()> {
-        let viewport = self.geometry.viewport();
-        let from_units = self.geometry.units(from);
-        if viewport.width > 0.0 && viewport.height > 0.0 {
-            for point in [from_units, to] {
-                let inside = (0.0..=viewport.width + 0.5).contains(&point.x) && (0.0..=viewport.height + 0.5).contains(&point.y);
-                if !inside {
-                    return Err(DriverFailure::new(
-                        DriverErrorCode::ElementNotActionable,
-                        format!(
-                            "{}: point ({}, {}) is outside the {}x{} screen",
-                            call.label(),
-                            point.x.round(),
-                            point.y.round(),
-                            viewport.width.round(),
-                            viewport.height.round()
-                        ),
-                    ));
-                }
-            }
+    /// Refuses a point outside the display as it was last measured.
+    fn need_on_screen(&self, point: Point, call: &Call) -> Outcome<()> {
+        let ViewportSize { width, height } = self.geometry.viewport();
+        let is_unmeasured = width <= 0.0 || height <= 0.0;
+        if is_unmeasured || (0.0..=width + 0.5).contains(&point.x) && (0.0..=height + 0.5).contains(&point.y) {
+            return Ok(());
         }
+        let (x, y, width, height) = (point.x.round(), point.y.round(), width.round(), height.round());
+        Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: point ({x}, {y}) is outside the {width}x{height} screen", call.label())))
+    }
+
+    fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, past: f64, call: &Call) -> Outcome<()> {
+        let from_units = self.geometry.units(from);
+        self.need_on_screen(from_units, call)?;
+        self.need_on_screen(to, call)?;
         if let Some(top) = self.geometry.gesture_top().filter(|top| from_units.y >= *top) {
             return Err(DriverFailure::new(
                 DriverErrorCode::ElementNotActionable,

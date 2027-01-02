@@ -143,11 +143,11 @@ describe('storage receipts', () => {
       }));
       for (const bundleId of ['com.example.a', 'com.example.b']) {
         original.fake.respond('installApp', () => ({ bundleId }));
-        await original.surface.installApp(build, {}, call);
+        await original.surface.apps.installApp(build, {}, call);
         await handle.storage!.set(snapshot, call);
       }
       const aborted = new AbortController();
-      const opening = original.surface.openApp('com.example.b', {}, { ...call, signal: aborted.signal });
+      const opening = original.surface.apps.openApp('com.example.b', {}, { ...call, signal: aborted.signal });
       await vi.waitFor(() => expect(original.fake.methods()).toContain('openApp'));
       aborted.abort();
       await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });

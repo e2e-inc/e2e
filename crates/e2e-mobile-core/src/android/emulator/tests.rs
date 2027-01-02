@@ -1,5 +1,6 @@
 use super::super::adb::tests::{FakeAdb, call, packet};
 use super::*;
+use std::cell::Cell;
 use std::io::Write;
 use std::process::Command;
 use std::sync::Arc;
@@ -92,6 +93,16 @@ fn boot_failures_surface_tail_lines_and_actionable_hints() {
     let empty = boot_failure(DriverErrorCode::EngineFailure, "boot", "the emulator ended with exit status: 1", "   \n", None, None);
     assert_eq!(empty.message, "boot: the emulator ended with exit status: 1");
     assert_eq!(empty.hint, None);
+
+    for (output, expected) in [
+        ("FATAL | Cannot find AVD system path. Please define ANDROID_SDK_ROOT", "system image"),
+        ("ERROR | Broken AVD system path. Check your ANDROID_SDK_ROOT value", "ANDROID_HOME"),
+        ("ERROR | Avd's CPU Architecture 'arm64' is not supported by the QEMU2 emulator on x86_64 host.", "CPU architecture"),
+        ("ERROR | Running multiple emulators with the same AVD", "already-running emulator"),
+    ] {
+        let failure = boot_failure(DriverErrorCode::EngineFailure, "boot", "the emulator ended with exit status: 1", output, None, None);
+        assert!(failure.hint.as_deref().unwrap_or("").contains(expected), "{output} -> {:?}", failure.hint);
+    }
 
     let disk = boot_failure(
         DriverErrorCode::EngineFailure,
@@ -238,4 +249,47 @@ fn an_emulator_that_booted_leaves_a_lock_screen_unless_it_has_a_credential() {
         let device = adb.server.device("emulator-5554", &call(5000)).unwrap();
         assert_eq!((leave_lock_screen(&device, &call(5000)), sent.load(Ordering::SeqCst)), (Ok(left), dismissals));
     }
+}
+
+/// A clock that stands still, except that the whole grace of a refused phone passes right after it is first read.
+fn grace_passes_after_the_first_look() -> impl Fn() -> Instant {
+    let (began, looked) = (Instant::now(), Cell::new(false));
+    move || if looked.replace(true) { began + UNTRUSTED_GRACE } else { began }
+}
+
+#[test]
+fn wait_until_booted_fails_fast_on_unauthorized_or_no_permissions_phones() {
+    for (state, expected_hint) in [("unauthorized", "USB debugging"), ("no permissions", "USB permissions")] {
+        let listing = format!("R58M123\t{state}\n");
+        let adb = FakeAdb::new(move |asked, stream| {
+            if asked == "host:track-devices" {
+                let _ = write!(stream, "{:04x}{listing}", listing.len());
+            }
+        });
+        let failure = wait_until_booted_with(&adb.server, "R58M123", None, &call(10_000), grace_passes_after_the_first_look()).unwrap_err();
+        assert_eq!(failure.code, DriverErrorCode::EngineFailure, "{failure:?}");
+        assert!(failure.message.contains(state), "{failure:?}");
+        assert!(failure.hint.as_deref().unwrap_or("").contains(expected_hint), "{failure:?}");
+    }
+}
+
+#[test]
+fn a_phone_that_reconnects_within_one_look_gets_the_whole_grace_again() {
+    let tracked = AtomicUsize::new(0);
+    let adb = FakeAdb::new(move |asked, stream| {
+        let answer = if asked == "host:track-devices" {
+            let states: &[&str] = if tracked.fetch_add(1, Ordering::SeqCst) == 0 { &["unauthorized", "offline", "unauthorized"] } else { &["device"] };
+            let updates = states.iter().map(|state| format!("R58M123\t{state}\n"));
+            updates.map(|update| format!("{:04x}{update}", update.len())).collect::<String>().into_bytes()
+        } else if asked.contains("getprop sys.boot_completed") {
+            [packet(1, b"1\n"), packet(3, &[0])].concat()
+        } else if asked.contains("package\0path") {
+            b"package:/system/framework/framework-res.apk\n".to_vec()
+        } else {
+            packet(3, &[0])
+        };
+        let _ = stream.write_all(&answer);
+    });
+    let booted = wait_until_booted_with(&adb.server, "R58M123", None, &call(10_000), grace_passes_after_the_first_look());
+    assert_eq!(booted.map(|device| device.id), Ok("R58M123".into()));
 }

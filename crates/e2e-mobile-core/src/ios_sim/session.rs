@@ -237,6 +237,19 @@ struct Opened {
     behind: Behind,
 }
 
+impl Opened {
+    fn keep_tracking(&self, front_pid: i32, home_in_front: bool) -> Outcome<bool> {
+        if front_pid == self.pid || is_running(self.pid) {
+            return Ok(true);
+        }
+        if !home_in_front {
+            return Ok(false);
+        }
+        Err(DriverFailure::new(DriverErrorCode::AppCrashed, format!("{} is no longer running", self.bundle_id))
+            .with_hint("the app may have crashed; check its crash report in Console"))
+    }
+}
+
 /// What the app that the session opened last said while it was not in front, and whether it still says anything.
 #[derive(Default)]
 struct Behind {
@@ -648,7 +661,7 @@ impl State {
             |facing| {
                 let (app, mut elements) = self.elements(call)?;
                 if asks_about_points(facing, &app) {
-                    self.accessibility.mark_cut_off(&mut elements.list, call)?;
+                    self.accessibility.mark_cut_off(&mut elements.list, |point| hid::upright(point, facing, self.size), call)?;
                 }
                 Ok(Some((app, elements)))
             },
@@ -751,10 +764,15 @@ impl State {
     /// of it. iOS stops an app a moment after it left the front: from then on it answers nothing, and nothing in it changes.
     fn behind(&mut self, look: &Look, call: &Call) -> Outcome<Option<(String, Vec<Element>)>> {
         let Some(opened) = self.opened.as_mut() else { return Ok(None) };
+        let home = look.app.is_home();
+        if !opened.keep_tracking(look.app.pid, home)? {
+            self.opened = None;
+            return Ok(None);
+        }
         let pid = opened.pid;
         // Under a system alert the app still shows, and is the one that is open.
-        let under_alert = || look.app.is_home() && look.list.iter().any(|element| element.kind == tree::kind::ALERT);
-        if pid == look.app.pid || !is_running(pid) || under_alert() {
+        let under_alert = || home && look.list.iter().any(|element| element.kind == tree::kind::ALERT);
+        if pid == look.app.pid || under_alert() {
             opened.behind = Behind::default();
             return Ok(None);
         }
@@ -774,7 +792,7 @@ impl State {
         }
         // The home screen is in front for a moment after a system alert was answered, and as the app gives way to another
         // one. It still shows the app then, so the app is behind nothing yet, and is only read for what it says as it leaves.
-        if look.app.is_home() && tree::shows_app(&look.list, &opened.bundle_id) {
+        if home && tree::shows_app(&look.list, &opened.bundle_id) {
             return Ok(None);
         }
         Ok(opened.behind.said.clone().map(|elements| (opened.bundle_id.clone(), elements)))
@@ -944,7 +962,8 @@ impl State {
             {
                 let source = tree.sources[node.index as usize];
                 let holder = target.holder(&tree.nodes, node.index as usize).map(|holder| tree.sources[holder]);
-                match tree::reached(&look.list, source, holder, at, viewport.rect(), |point| state.accessibility.element_at(point, call))? {
+                let find = |point| state.accessibility.element_at(hid::upright(point, look.orientation, state.size), call);
+                match tree::reached(&look.list, source, holder, at, viewport.rect(), find)? {
                     Some(point) => (tap, open.at) = (Some((point, node.rect)), Some(point)),
                     None => open.reach = Reach::Covered,
                 }
@@ -1525,6 +1544,7 @@ impl State {
             self.uninstall_app(old, call)?;
         }
         change(&self.touched, call, || self.device.install(&build.bundle))?;
+        self.forget_opened(&build.bundle_id);
         Ok(self.device.app(&build.bundle_id)?.info)
     }
 
@@ -1534,12 +1554,19 @@ impl State {
             found => found?,
         };
         change(&self.touched, call, || self.device.uninstall(bundle_id))?;
+        self.forget_opened(bundle_id);
         Ok(true)
     }
 
     fn close_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
         self.device.app(bundle_id)?;
-        change(&self.touched, call, || self.device.terminate(bundle_id))
+        change(&self.touched, call, || self.device.terminate(bundle_id))?;
+        self.forget_opened(bundle_id);
+        Ok(())
+    }
+
+    fn forget_opened(&mut self, bundle_id: &str) {
+        self.opened.take_if(|opened| opened.bundle_id == bundle_id);
     }
 
     fn clear_app_data(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
@@ -1563,8 +1590,10 @@ impl State {
             opened => opened,
         };
         services.iter().try_for_each(|service| change(&self.touched, call, || self.device.set_privacy(service, bundle_id, *state, call)))?;
-        if let Some(pid) = running {
-            ends_within(pid, PERMISSION_END, call)?;
+        if let Some(pid) = running
+            && ends_within(pid, PERMISSION_END, call)?
+        {
+            self.forget_opened(bundle_id);
         }
         Ok(())
     }
@@ -1801,11 +1830,10 @@ fn drops_shift(os_version: &str) -> bool {
     os_version.split('.').next().and_then(|major| major.parse::<u32>().ok()).is_some_and(|major| major < 27)
 }
 
-/// Whether accessibility can be asked what lies at a point of the screen of this app. A point is asked about as the app has
-/// it, which is as the screen has it only while it stands upright: turned on its side, nothing is found where an element
-/// plainly is. The frames of the home screen are turned once read.
+/// Whether accessibility can be asked what lies at a point of the screen of this app. The home screen draws over the apps,
+/// and how it finds its elements while the device is turned was not seen. Nor was how an iPad held upside down finds any.
 fn asks_about_points(facing: Orientation, app: &App) -> bool {
-    facing == Orientation::Portrait && !app.is_home()
+    facing != Orientation::PortraitUpsideDown && !app.is_home()
 }
 
 /// Runs `read` until the interface faces the same way before and after it, since frames that were read while the device
@@ -2269,6 +2297,20 @@ mod tests {
         assert!(put_back.try_recv().is_err(), "the stuck call still has the device");
         release.send(()).expect("it still waits");
         assert_eq!(put_back.recv_timeout(Duration::from_secs(5)), Ok(1), "the claim is held meanwhile");
+    }
+
+    #[test]
+    fn an_app_exit_only_fails_snapshots_of_the_home_screen() {
+        let mut app = std::process::Command::new("/bin/cat").stdin(std::process::Stdio::piped()).spawn().expect("start the app");
+        let opened = Opened { pid: app.id() as i32, bundle_id: "dev.e2e.notes".into(), behind: Behind::default() };
+        let other_pid = std::process::id() as i32;
+        assert!(opened.keep_tracking(other_pid, true).expect("a live app can be behind the home screen"));
+        app.wait().expect("the app exits when stdin closes");
+        assert!(opened.keep_tracking(opened.pid, false).expect("the snapshot captured the app just before it exited"));
+        let failure = opened.keep_tracking(other_pid, true).expect_err("the home screen cannot stand in for an app that exited");
+        assert_eq!(failure.code, DriverErrorCode::AppCrashed);
+        assert!(failure.message.contains("dev.e2e.notes"));
+        assert!(!opened.keep_tracking(other_pid, false).expect("Settings stays readable when a permission change ends the app"));
     }
 
     #[test]

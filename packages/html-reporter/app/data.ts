@@ -148,12 +148,21 @@ const UNSPACED_SCRIPTS = ['Han', 'Hiragana', 'Katakana', 'Thai', 'Lao', 'Khmer',
 const SPACED_CHAR = `[[\\p{L}\\p{N}]--[${UNSPACED_SCRIPTS}]]`;
 const WORD_START = `(?:(?<!${SPACED_CHAR})|(?!${SPACED_CHAR}))`;
 
-export function matchesSearch(result: Result, search: string): boolean {
+const searchText = new WeakMap<Result, string>();
+
+export function compileSearch(search: string): (result: Result) => boolean {
   const words = search.toLowerCase().split(/\s+/u).filter((word) => word !== '');
-  if (words.length === 0) return true;
-  const agent = result.agent === 'default' ? [] : [result.agent];
-  const haystack = [testTitle(result), result.file, result.targetId, ...agent, ...result.tags].join(' ').toLowerCase();
-  return words.every((word) => new RegExp(`${WORD_START}${word.replaceAll(/[\\^$.*+?()[\]{}|/]/gu, '\\$&')}`, 'v').test(haystack));
+  if (words.length === 0) return () => true;
+  const patterns = words.map((word) => new RegExp(`${WORD_START}${word.replaceAll(/[\\^$.*+?()[\]{}|/]/gu, '\\$&')}`, 'v'));
+  return (result) => {
+    let text = searchText.get(result);
+    if (text === undefined) {
+      const agent = result.agent === 'default' ? [] : [result.agent];
+      text = [testTitle(result), result.file, result.targetId, ...agent, ...result.tags].join(' ').toLowerCase();
+      searchText.set(result, text);
+    }
+    return patterns.every((pattern) => pattern.test(text));
+  };
 }
 
 export function onTarget(results: readonly Result[], target: string | undefined): readonly Result[] {
