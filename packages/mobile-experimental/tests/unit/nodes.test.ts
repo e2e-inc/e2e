@@ -648,6 +648,20 @@ describe('snapshot projection', () => {
     ]);
   });
 
+  it('projects Android nodes with heading roleDescription as heading even when raw.heading is false', () => {
+    const { index } = project([
+      { depth: 0, role: 'android.webkit.WebView' },
+      { depth: 1, role: 'android.widget.TextView', roleDescription: 'heading', heading: false, label: 'Stress Heading' },
+      { depth: 1, role: 'android.widget.TextView', roleDescription: 'heading 2', heading: false, label: 'Section' },
+      { depth: 1, role: 'android.widget.TextView', roleDescription: 'subheading', heading: false, label: 'Note' },
+    ]);
+    expect(index.slice(1).map((entry) => [entry.node.name, entry.node.role])).toEqual([
+      ['Stress Heading', 'heading'],
+      ['Section', 'heading'],
+      ['Note', 'text'],
+    ]);
+  });
+
 });
 
 describe('nodes under the soft keyboard', () => {

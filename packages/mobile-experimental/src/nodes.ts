@@ -267,11 +267,15 @@ function containerKind(parent: ProjectedNode | undefined): string | undefined {
   return node?.kind;
 }
 
+const HEADING_DESCRIPTION = /^heading(?: [1-6])?$/;
+
 function describedRole(source: RawNode, echoesLink: boolean): string | undefined {
   if (source.heading) return 'heading';
   if (source.roleDescription === undefined) return undefined;
   if (describesLink(source)) return echoesLink ? undefined : 'link';
-  return REACT_NATIVE_ROLE_DESCRIPTIONS[source.roleDescription.toLowerCase()];
+  const lower = source.roleDescription.toLowerCase();
+  if (HEADING_DESCRIPTION.test(lower)) return 'heading';
+  return REACT_NATIVE_ROLE_DESCRIPTIONS[lower];
 }
 
 function describesLink(node: RawNode): boolean {
