@@ -986,6 +986,43 @@ fn a_text_and_backspace_go_only_where_a_field_or_its_keyboard_takes_them() {
     }
 }
 
+#[test]
+fn typing_into_focus_waits_for_asynchronously_committed_text_and_skips_passwords() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let seen = reads.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            op if op == Operation::Keyboard as u8 => vec![0],
+            op if op == Operation::Tree as u8 => {
+                let n = seen.fetch_add(1, Ordering::SeqCst);
+                // Read 0 is need_focus; reads 1..2 simulate async commit lag before full text appears on read 3.
+                form(0, if n < 3 { "line1\nline2" } else { "line1\nline2\nline3" })
+            }
+            _ => Vec::new(),
+        },
+    );
+    session.type_text(&TypeParams { text: "line1\nline2\nline3".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+
+    // Password fields return immediately after one read without waiting for masked text to match.
+    let pw_reads = Arc::new(AtomicUsize::new(0));
+    let pw_seen = pw_reads.clone();
+    let (_adb, mut pw_session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            op if op == Operation::Keyboard as u8 => vec![0],
+            op if op == Operation::Tree as u8 => {
+                pw_seen.fetch_add(1, Ordering::SeqCst);
+                form(protocol::bits::PASSWORD, "••••")
+            }
+            _ => Vec::new(),
+        },
+    );
+    pw_session.type_text(&TypeParams { text: "abc".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+    assert_eq!(pw_reads.load(Ordering::SeqCst), 2);
+}
+
 /// A screen with one field in it, which has the focus.
 fn form(bits: u32, text: &str) -> Vec<u8> {
     let shown = protocol::bits::EDITABLE | protocol::bits::FOCUSED | bits;
