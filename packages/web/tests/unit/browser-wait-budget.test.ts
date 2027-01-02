@@ -127,6 +127,25 @@ describe('context waits on Chromium', () => {
       );
       await expect(fatalWait('/done', { timeout: 2_000 })).rejects.toMatchObject({ code: 'INVALID_STATE' });
       expect(reads).toBe(1);
+
+      let initialSignal: AbortSignal | undefined;
+      let emitEarly!: (url: string) => void;
+      const slowReadWait = waitForUrlStep(
+        (readCall) => {
+          initialSignal = readCall.signal;
+          return new Promise<string>(() => undefined);
+        },
+        step,
+        (raw) => new URL(raw, 'http://localhost/').href,
+        (_call, seen) => {
+          emitEarly = seen;
+          return () => undefined;
+        },
+      );
+      const earlyPending = slowReadWait('/early-match', { timeout: 2_000 });
+      emitEarly('http://localhost/early-match');
+      await expect(earlyPending).resolves.toBeUndefined();
+      expect(initialSignal?.aborted).toBe(true);
     } finally {
       vi.useRealTimers();
     }

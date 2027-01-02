@@ -84,11 +84,19 @@ export function waitForUrlStep(
         if (matches(current)) matched();
       }, reset);
       if (unwatch === undefined) return polled(call);
+      const stopInitial = new AbortController();
+      const initialSignal = AbortSignal.any([call.signal, stopInitial.signal]);
+      const initialRead = readUrl({ ...call, signal: initialSignal, timeoutMs: Math.max(1, deadline.remaining()) });
+      initialRead.catch(() => undefined);
       let outcome: 'matched' | 'reset' = 'matched';
       try {
-        const initial = await readUrl({ ...call, timeoutMs: Math.max(1, deadline.remaining()) });
-        observed ??= initial;
-        if (matches(initial) || isMatched) return;
+        const first = await Promise.race([
+          initialRead.then((value) => ({ kind: 'initial' as const, value })),
+          seen.then(() => ({ kind: 'matched' as const })),
+        ]);
+        if (first.kind === 'matched' || isMatched) return;
+        observed ??= first.value;
+        if (matches(first.value)) return;
         if (isReset) {
           outcome = 'reset';
         } else {
@@ -110,6 +118,7 @@ export function waitForUrlStep(
         if (!isReset) throw cause;
         outcome = 'reset';
       } finally {
+        stopInitial.abort();
         unwatch();
       }
       if (outcome === 'reset') {
