@@ -43,14 +43,14 @@ fn pool(devices: &[Listed], can_boot: bool) -> DoctorCheck {
             Some("boot an emulator, or connect a phone with USB debugging on"),
         ),
         (ready, all) if ready < all => {
-            let refused: Vec<String> =
-                devices.iter().filter(|device| !device.is_ready()).map(|device| format!("{} is {}", device.serial, device.state)).collect();
-            check(
-                "android devices",
-                Warn,
-                format!("{ready} of {all} are ready: {}", refused.join(", ")),
-                Some("unlock the phone and accept its debugging prompt, or reconnect it"),
-            )
+            let unready: Vec<&Listed> = devices.iter().filter(|device| !device.is_ready()).collect();
+            let refused: Vec<String> = unready.iter().map(|device| format!("{} is {}", device.serial, device.state)).collect();
+            let hint = if unready.iter().all(|device| device.state == "no permissions") {
+                "check USB permissions for the device (on Linux, configure udev rules and replug the cable)"
+            } else {
+                "unlock the phone and accept its debugging prompt, or reconnect it"
+            };
+            check("android devices", Warn, format!("{ready} of {all} are ready: {}", refused.join(", ")), Some(hint))
         }
         (ready, _) => check("android devices", Pass, format!("ready: {ready}"), None),
     }
@@ -235,7 +235,12 @@ fn examine_with(
         }
         None => check("android device", Fail, format!("{serial} is not connected"), Some("list the connected devices with `adb devices`")),
         Some(device) if !device.is_ready() => {
-            check("android device", Fail, format!("{serial} is {}", device.state), Some("unlock the device and accept its debugging prompt, or reconnect it"))
+            let hint = if device.state == "no permissions" {
+                "check USB permissions for the device (on Linux, configure udev rules and replug the cable)"
+            } else {
+                "unlock the device and accept its debugging prompt, or reconnect it"
+            };
+            check("android device", Fail, format!("{serial} is {}", device.state), Some(hint))
         }
         Some(_) => {
             let limited = call.capped(DEVICE);

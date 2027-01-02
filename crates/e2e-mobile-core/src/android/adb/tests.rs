@@ -158,7 +158,8 @@ fn the_device_list_keeps_devices_that_cannot_be_used() {
     let list = "emulator-5554          device product:sdk_gphone64 model:sdk_gphone64_arm64 device:emu64a transport_id:2\n\
                 R58M123                unauthorized usb:1-1 transport_id:3\n\
                 10.0.0.2:5555          offline\n\
-                8XV7N18\tno permissions (missing udev rules?); see [http://developer.android.com/tools/device.html]\n";
+                8XV7N18\tno permissions (missing udev rules?); see [http://developer.android.com/tools/device.html]\n\
+                adb-R58M123-9tP4nl (2)._adb-tls-connect._tcp device product:husky model:Pixel_8_Pro\n";
     let listed = parse_devices(list);
     let read: Vec<_> = listed.iter().map(|device| (device.serial.as_str(), device.state.as_str(), device.model.as_deref(), device.is_ready())).collect();
     assert_eq!(
@@ -167,7 +168,8 @@ fn the_device_list_keeps_devices_that_cannot_be_used() {
             ("emulator-5554", "device", Some("sdk gphone64 arm64"), true),
             ("R58M123", "unauthorized", None, false),
             ("10.0.0.2:5555", "offline", None, false),
-            ("8XV7N18", "no", None, false),
+            ("8XV7N18", "no permissions", None, false),
+            ("adb-R58M123-9tP4nl (2)._adb-tls-connect._tcp", "device", Some("Pixel 8 Pro"), true),
         ]
     );
 }
