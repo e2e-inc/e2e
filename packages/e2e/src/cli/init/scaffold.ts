@@ -47,6 +47,14 @@ function scriptServer(manager: PackageManager, script: string, url: URL, reuse: 
 
 function appServices({ app, manager }: ScaffoldApp): string {
   const url = new URL(app.url);
+  if (app.manualDevUrl !== undefined && app.production !== undefined) {
+    return [
+      '  services: {',
+      `    // CI serves the production build: run \`${manager} run ${app.production.build}\` before \`e2e run\`.`,
+      `    ${APP_SERVICE}: server(${scriptServer(manager, app.production.start, url, false)}),`,
+      '  },',
+    ].join('\n');
+  }
   const dev = scriptServer(manager, app.dev, url, true);
   const service = app.production === undefined
     ? [
@@ -67,8 +75,21 @@ function indentTail(text: string, prefix: string): string {
   return text.replaceAll('\n', `\n${prefix}`);
 }
 
-function targetsConfig(engines: NonEmpty<EnginePreset>, app: ScaffoldApp | undefined): string {
-  const target = (preset: EnginePreset): string => (preset.id === 'web' && app !== undefined ? APP_TARGET : preset.target);
+function targetsConfig(engines: NonEmpty<EnginePreset>, app: ScaffoldApp | undefined, manualUrl?: string): string {
+  const target = (preset: EnginePreset): string => {
+    if (preset.id !== 'web') return preset.target;
+    if (app === undefined) {
+      if (manualUrl === undefined) return preset.target;
+      return `{
+  engine: web({ app: { url: process.env.APP_URL ?? '${manualUrl}' } }),
+}`;
+    }
+    if (app.app.manualDevUrl === undefined) return APP_TARGET;
+    return `{
+  appIdentity: 'service:${APP_SERVICE}',
+  engine: web({ app: ci ? { service: '${APP_SERVICE}' } : { url: process.env.APP_URL ?? '${app.app.manualDevUrl}' } }),
+}`;
+  };
   const [engine, ...others] = engines;
   const settings = [...new Set(engines.flatMap((preset) => preset.settings))];
   if (others.length === 0) {
@@ -117,7 +138,7 @@ export function runnerDependency(): Readonly<Record<string, string>> {
   return { e2e: dependencyRange(packageVersion(import.meta.url, '../../../package.json', '0.0.0')) };
 }
 
-export function createScaffold(engineIds: NonEmpty<EngineId>, model: ScaffoldModel | undefined, app?: ScaffoldApp, observability?: ObservabilityPreset) {
+export function createScaffold(engineIds: NonEmpty<EngineId>, model: ScaffoldModel | undefined, app?: ScaffoldApp, observability?: ObservabilityPreset, manualUrl?: string) {
   const [first, ...rest] = engineIds;
   const engines: NonEmpty<EnginePreset> = [getEnginePreset(first), ...rest.map(getEnginePreset)];
   const gateway = model?.gateway;
@@ -131,7 +152,7 @@ export function createScaffold(engineIds: NonEmpty<EngineId>, model: ScaffoldMod
   const configFields = [
     ...(model === undefined ? [] : [agentConfig(model)]),
     ...(webApp === undefined ? [] : [appServices(webApp)]),
-    targetsConfig(engines, webApp),
+    targetsConfig(engines, webApp, manualUrl),
     ...(observability === undefined ? [] : [`  // ${observability.comment}\n  reporters: ['list', ${observability.expression}],`]),
   ];
   const preamble = webApp?.app.production === undefined ? '' : `${CI_CONSTANT}\n\n`;
