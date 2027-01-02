@@ -1,5 +1,5 @@
 import type { ResolvedConfig } from '../config/resolve.ts';
-import { MIN_SECRET_LENGTH, secretLength, validateRedactionValue } from '../config/secrets.ts';
+import { MIN_SECRET_LENGTH, secretLength, type SecretProvider, validateRedactionValue } from '../config/secrets.ts';
 import type { Engine } from '../engine/index.ts';
 import type { TargetSession } from '../engine/surface.ts';
 import { sharedSecretsBrand } from '../internal/brands.ts';
@@ -313,10 +313,11 @@ export async function resolveSecretValue(
   secret: Secret,
   store: Pick<ResolvedConfig, 'credentials' | 'secrets' | 'allSecrets'>,
   ledger: SecretLedger,
+  callProvider: (provider: SecretProvider) => string | Promise<string> = (provider) => provider(),
 ): Promise<string> {
   const registered = requireSecret(secret, store);
   const value = registered.value;
-  const plaintext = typeof value === 'function' ? await value() : value;
+  const plaintext = typeof value === 'function' ? await callProvider(value) : value;
   if (typeof plaintext !== 'string' || secretLength(plaintext) < MIN_SECRET_LENGTH) {
     throw new ConfigurationError(
       unavailableCode(secret),

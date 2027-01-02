@@ -47,14 +47,13 @@ export async function* runServer(
     resolveSecret: (secret) => {
       if (secrets === undefined) throw new ConfigurationError('SECRET_UNAVAILABLE', 'server() env needs the original service start context to resolve secrets.get()');
       return withTimeout(
-        withAbort(async () => {
+        withAbort(() => resolveSecretValue(secret, secrets, processSecrets, async (provider) => {
           try {
-            return await resolveSecretValue(secret, secrets, processSecrets);
-          } catch (cause) {
-            if (typeof secrets.secrets.get(secret.name)?.value !== 'function') throw cause;
+            return await provider();
+          } catch {
             throw new ConfigurationError('SECRET_UNAVAILABLE', `server() env could not resolve secret "${secret.name}" from its provider`);
           }
-        }, signal, cancelledError),
+        }), signal, cancelledError),
         Math.max(deadline - Date.now(), 0),
         () => new InfrastructureError('APP_UNREACHABLE', `server() env didn't resolve secret "${secret.name}" within ${timeoutMs} ms`),
       );

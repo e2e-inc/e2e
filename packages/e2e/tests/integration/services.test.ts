@@ -1097,14 +1097,27 @@ test('serves the app', async () => {
     expect(JSON.stringify(outcome.report)).not.toContain(value);
   });
 
-  it('keeps a failed secret provider message out of the startup error', async () => {
+  it.each([
+    ['ordinary error', new Error('private provider detail')],
+    ['configuration error', new ConfigurationError('SECRET_UNAVAILABLE', 'private provider detail')],
+  ])('keeps a failed secret provider message out of the startup error (%s)', async (_kind, failure) => {
     const app = appServer({ TOKEN: secrets.get('apiKey') }, {}, await freePort());
     const outcome = await runInProcess({ 'tests/a.e2e.ts': PASSING_TEST }, {
-      secrets: { apiKey: () => { throw new Error('private provider detail'); } },
+      secrets: { apiKey: () => { throw failure; } },
       services: { app },
     });
     expect(runErrors(outcome)).toEqual([{ code: 'SECRET_UNAVAILABLE', message: expect.stringContaining('apiKey') }]);
     expect(JSON.stringify(outcome.report)).not.toContain('private provider detail');
+  });
+
+  it('explains the minimum length when a server secret provider returns a short value', async () => {
+    const app = appServer({ TOKEN: secrets.get('apiKey') }, {}, await freePort());
+    const outcome = await runInProcess({ 'tests/a.e2e.ts': PASSING_TEST }, {
+      secrets: { apiKey: () => 'tiny' },
+      services: { app },
+    });
+    expect(runErrors(outcome)).toEqual([{ code: 'SECRET_UNAVAILABLE', message: expect.stringContaining('at least 6 characters') }]);
+    expect(JSON.stringify(outcome.report)).not.toContain('tiny');
   });
 
   it('names a missing server secret before spawning the process', async () => {
