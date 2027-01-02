@@ -4241,6 +4241,21 @@ fn an_alert_that_the_app_has_only_just_asked_for_is_waited_for() {
 }
 
 #[test]
+fn an_alert_whose_accepting_button_is_disabled_is_not_declined_instead() {
+    let runner = Runner::start(move |_, _| {
+        let rows = vec![
+            json!([2, 7, 0, 60, 300, 280, 180, "", "Terms"]),
+            json!([3, 9, 0, 70, 430, 120, 40, "", "Decline"]),
+            json!([3, 9, 1, 210, 430, 120, 40, "", "Accept"]),
+        ];
+        Answer::Json(screen("com.example.shop", rows))
+    });
+    let failure = runner.session().alert(AlertAction::Accept, &call(20_000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(!runner.ops().contains(&"tap".into()));
+}
+
+#[test]
 fn an_alert_is_answered_only_once_it_is_gone_or_another_one_is_up() {
     // iOS drops the taps on an alert that has just come up.
     let answered = |next: Option<&'static str>, dropped: usize| {
