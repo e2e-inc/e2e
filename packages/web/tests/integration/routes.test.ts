@@ -1006,14 +1006,15 @@ describe('browser route and waitForResponse decisions', () => {
     await posted;
   });
 
-  it('labels a method-narrowed pattern with its method and URL', async () => {
+  it('labels a string pattern bare and a method-narrowed pattern with its method and URL', async () => {
     const cyclic: { method: string; url?: unknown } = { method: 'POST' };
     cyclic.url = cyclic;
-    const patterns: unknown[] = [{ method: 'post', url: '**/api/orders' }, { method: 'POST', url: /orders$/ }, { method: 'POST', url: Object.create(null) }, cyclic];
+    const patterns: unknown[] = ['**/api/orders', { method: 'post', url: '**/api/orders' }, { method: 'POST', url: /orders$/ }, { method: 'POST', url: Object.create(null) }, cyclic];
     for (const pattern of patterns) {
       await Promise.resolve().then(() => untyped(browser.route, pattern, () => undefined)).catch(() => undefined);
     }
     expect(steps.filter((step) => step.name === 'context.route').map((step) => step.label)).toEqual([
+      '**/api/orders',
       'POST "**/api/orders"',
       'POST /orders$/',
       'POST an object',

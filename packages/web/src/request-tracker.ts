@@ -260,12 +260,19 @@ export function trackPatternLabel(pattern: unknown): string {
   return patternLabel(pattern);
 }
 
+export function trackStepLabel(pattern: unknown): string {
+  if (pattern === undefined) return '**/*';
+  if (typeof pattern === 'string') return maskPatternString(pattern);
+  return trackPatternLabel(pattern);
+}
+
 export function compileTrackPattern(
   pattern: TrackRequestsPattern | undefined,
   baseHref: () => string,
-): { readonly matches: (request: WebRequest) => boolean; readonly label: string } {
+): { readonly matches: (request: WebRequest) => boolean; readonly label: string; readonly stepLabel: string } {
+  const stepLabel = trackStepLabel(pattern);
   if (pattern === undefined) {
-    return { matches: () => true, label: '"**/*"' };
+    return { matches: () => true, label: '"**/*"', stepLabel };
   }
   const normalized = toWaitPattern('context.trackRequests', pattern);
   const label = trackPatternLabel(pattern);
@@ -283,6 +290,7 @@ export function compileTrackPattern(
         return Boolean(result);
       },
       label,
+      stepLabel,
     };
   }
   let compiled: ReturnType<typeof urlPattern>;
@@ -296,6 +304,7 @@ export function compileTrackPattern(
   return {
     matches: (request) => compiled.matches(request.url) && routeMethodMatches(normalized, request.method),
     label,
+    stepLabel,
   };
 }
 
@@ -392,7 +401,7 @@ function responseView(base: Pick<WebResponse, 'url' | 'status' | 'statusText' | 
 export function createRequestTracker(
   hub: RequestTrackerHub,
   step: EngineStepFactory,
-  pattern: { readonly matches: (request: WebRequest) => boolean; readonly label: string },
+  pattern: { readonly matches: (request: WebRequest) => boolean; readonly label: string; readonly stepLabel: string },
   trackerOptions: { readonly captureBodies: boolean },
 ): RequestTracker {
   const entries: InternalEntry[] = [];
@@ -604,7 +613,7 @@ export function createRequestTracker(
   >(
     {
       name: 'context.trackRequests.waitFor',
-      label: (first) => (typeof first === 'function' ? 'predicate' : pattern.label),
+      label: (first) => (typeof first === 'function' ? 'predicate' : pattern.stepLabel),
       verifies: true,
       timeout: (first, second) => {
         const opts = typeof first === 'function' ? second : first;
@@ -790,7 +799,7 @@ export function createRequestTracker(
     },
   );
 
-  const stopStep = step({ name: 'context.trackRequests.stop', label: () => pattern.label }, async () => undefined);
+  const stopStep = step({ name: 'context.trackRequests.stop', label: () => pattern.stepLabel }, async () => undefined);
   const stop = (): Promise<void> => {
     stopTracking();
     return stopStep();

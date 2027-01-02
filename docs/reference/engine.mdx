@@ -2477,6 +2477,7 @@ export interface EngineStepOptions<Args extends unknown[]> {
   readonly name: string;
   readonly kind?: 'resource' | 'assertion';
   readonly label?: (...args: Args) => string;
+  readonly errorLabel?: (...args: Args) => string;
   readonly viewport?: (...args: Args) => { readonly width: number; readonly height: number; readonly scale: number } | undefined;
   readonly timeout?: EngineStepBudget | ((...args: Args) => EngineStepBudget | undefined);
   readonly verifies?: boolean;
@@ -2488,6 +2489,7 @@ export interface EngineStepOptions<Args extends unknown[]> {
 | `name` | dotted lower-camel identifiers, such as `screen.navigate` | required |
 | `kind` | `'resource'` or `'assertion'` | `'resource'` |
 | `label` | `(...args) => string` | none |
+| `errorLabel` | `(...args) => string`, the text that names the call in an error an `EngineError` maps to, such as `operation timed out in context.waitForRequest "foo.css"` | `label` |
 | `viewport` | A function of the arguments that returns the viewport to record after success, or `undefined` | none |
 | `timeout` | `'action'`, `'assertion'`, `'lifecycle'` (`launch(engine, { timeout })` or the config timeout, capped by the test), `'navigation'` (defaults to lifecycle), `'test'` (the time left in the test, or the action timeout in a session with no deadline, such as one from `launch(engine)`), milliseconds, `false`, or a function of the arguments returning one, such as `(url, options) => options?.timeout ?? 'navigation'` | `'action'` |
 | `verifies` | `boolean` | `true` for assertions |

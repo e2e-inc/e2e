@@ -20,6 +20,7 @@ export function engineStepFactory(environment: StepEnvironment, engine: LocatorE
     const kind = options.kind ?? 'resource';
     return (...args: Args): Promise<Result> => {
       const label = options.label?.(...args) ?? '';
+      const errorLabel = options.errorLabel?.(...args) ?? label;
       const viewport = snapshotViewport(options, args);
       return environment.steps.run(kind, name, label, () => {
         const body = async (): Promise<Result> => {
@@ -36,7 +37,7 @@ export function engineStepFactory(environment: StepEnvironment, engine: LocatorE
             done();
           }
         };
-        return withAbort(() => translated(label === '' ? name : `${name} ${label}`, body), environment.budget.signal, () => new TestError('CANCELLED', `${name} cancelled`));
+        return withAbort(() => translated(errorLabel === '' ? name : `${name} ${errorLabel}`, body), environment.budget.signal, () => new TestError('CANCELLED', `${name} cancelled`));
       }, { verifies: options.verifies ?? kind === 'assertion' });
     };
   };

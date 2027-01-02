@@ -333,6 +333,10 @@ describe('context.trackRequests and route times', () => {
     const fifth = await tracker.waitFor();
     expect(fifth.url).toBe(`${origin}/api/orders?seq=5`);
     expect(tracker.count).toBe(1);
+    await tracker.stop();
+
+    const labels = steps.filter((s) => s.name.startsWith('context.trackRequests')).map((s) => s.label);
+    expect(new Set(labels)).toEqual(new Set(['**/api/orders*']));
   });
 
   it('supports RegExp, omitted pattern, sync filter predicates, and async waitFor predicates', async () => {

@@ -22,11 +22,12 @@ import {
   createRequestTracker,
   parseTrackRequestsOptions,
   trackPatternLabel,
+  trackStepLabel,
   type RequestTracker,
   type TrackRequestsOptions,
   type TrackRequestsPattern,
 } from '../request-tracker.ts';
-import { patternLabel, routeTimes, toRoutePattern } from '../route-pattern.ts';
+import { patternLabel, patternStepLabel, routeTimes, toRoutePattern } from '../route-pattern.ts';
 import { clearCookies, getCookies, setCookies } from './cookies.ts';
 import type { DownloadWait } from './downloads.ts';
 import { isDisconnectedError, translateCdpError } from './errors.ts';
@@ -94,7 +95,7 @@ export function createChromiumBrowser(surface: ChromiumSurface, step: EngineStep
       await surface.guard(call, 'addInitScript', () => surface.addInitScript(source));
     }) as BrowserMembers['addInitScript'],
     route: step<[pattern: Pattern, handler: (route: WebRoute) => void | Promise<void>, options?: RouteOptions], void>(
-      { name: 'context.route', label: (pattern) => patternLabel(pattern) },
+      { name: 'context.route', label: (pattern) => patternStepLabel(pattern), errorLabel: (pattern) => patternLabel(pattern) },
       (call, pattern, handler, options) => {
         urlPattern(toRoutePattern('context.route', pattern).url, baseHref);
         const times = routeTimes(options);
@@ -102,7 +103,7 @@ export function createChromiumBrowser(surface: ChromiumSurface, step: EngineStep
       },
     ),
     trackRequests: step<[pattern?: TrackRequestsPattern, options?: TrackRequestsOptions], RequestTracker>(
-      { name: 'context.trackRequests', label: (pattern) => trackPatternLabel(pattern) },
+      { name: 'context.trackRequests', label: (pattern) => trackStepLabel(pattern), errorLabel: (pattern) => trackPatternLabel(pattern) },
       (call, pattern, options) => {
         const parsed = parseTrackRequestsOptions(options);
         const compiled = compileTrackPattern(pattern, baseHref);
@@ -112,11 +113,11 @@ export function createChromiumBrowser(surface: ChromiumSurface, step: EngineStep
         });
       },
     ),
-    unroute: step({ name: 'context.unroute', label: (pattern) => patternLabel(pattern) }, (call, pattern: Pattern) =>
+    unroute: step({ name: 'context.unroute', label: (pattern) => patternStepLabel(pattern), errorLabel: (pattern) => patternLabel(pattern) }, (call, pattern: Pattern) =>
       surface.guard(call, 'unroute', (current) => surface.unroute(pattern, current.signal))),
     unrouteAll: step({ name: 'context.unrouteAll' }, (call) => surface.guard(call, 'unrouteAll', (current) => surface.unrouteAll(current.signal))),
     waitForResponse: step<[pattern: Pattern | ((response: PageResponse) => boolean | Promise<boolean>), options?: Options], PageResponse>(
-      { name: 'context.waitForResponse', label: (pattern) => patternLabel(pattern), timeout: (_pattern, options) => timeoutOption(options) },
+      { name: 'context.waitForResponse', label: (pattern) => patternStepLabel(pattern), errorLabel: (pattern) => patternLabel(pattern), timeout: (_pattern, options) => timeoutOption(options) },
       (call, pattern, options) => {
         rejectUnknownOptions('context.waitForResponse', options, ['timeout']);
         const wrapped = typeof pattern === 'function' ? wrapUserCallback(pattern) : pattern;
@@ -124,7 +125,7 @@ export function createChromiumBrowser(surface: ChromiumSurface, step: EngineStep
       },
     ),
     waitForRequest: step<[pattern: Pattern | ((request: WebRequest) => boolean | Promise<boolean>), options?: Options], WebRequest>(
-      { name: 'context.waitForRequest', label: (pattern) => patternLabel(pattern), timeout: (_pattern, options) => timeoutOption(options) },
+      { name: 'context.waitForRequest', label: (pattern) => patternStepLabel(pattern), errorLabel: (pattern) => patternLabel(pattern), timeout: (_pattern, options) => timeoutOption(options) },
       (call, pattern, options) => {
         rejectUnknownOptions('context.waitForRequest', options, ['timeout']);
         const wrapped = typeof pattern === 'function' ? wrapUserCallback(pattern) : pattern;

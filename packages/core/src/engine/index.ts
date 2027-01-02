@@ -893,6 +893,8 @@ export interface EngineStepOptions<Args extends unknown[]> {
   readonly kind?: 'resource' | 'assertion';
   /** The step's label in reports and traces. */
   readonly label?: (...args: Args) => string;
+  /** Replaces `label` in the message of an `EngineError` the step throws; `label` by default. */
+  readonly errorLabel?: (...args: Args) => string;
   /** Read at invocation. A successful step records positive integer dimensions and a finite positive scale. */
   readonly viewport?: (...args: Args) => { readonly width: number; readonly height: number; readonly scale: number } | undefined;
   /**

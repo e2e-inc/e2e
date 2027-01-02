@@ -296,18 +296,19 @@ describe('engine extension members', () => {
       gadget: {
         lost: step({ name: 'gadget.lost' }, async () => { throw new EngineError('INVALID_STATE', 'appstate requires an active session', { retryable: false }); }),
         slow: step({ name: 'gadget.slow' }, async () => { throw new EngineError('OPERATION_TIMEOUT', 'appstate timed out', { retryable: false }); }),
-        wait: step({ name: 'gadget.wait', label: (pattern: string) => JSON.stringify(pattern) }, async (_call, _pattern: string) => {
+        wait: step({ name: 'gadget.wait', label: (pattern: string) => pattern, errorLabel: (pattern: string) => JSON.stringify(pattern) }, async (_call, _pattern: string) => {
           throw new EngineError('OPERATION_TIMEOUT', 'wait timed out', { retryable: false });
         }),
         denied: step({ name: 'gadget.denied' }, async () => { throw new TestError('POLICY_DENIED', 'no'); }),
         plain: step({ name: 'gadget.plain' }, async () => { throw new Error('plain failure'); }),
       },
     }));
-    const { fixtures } = await runtime(engine);
+    const { fixtures, steps } = await runtime(engine);
     const { gadget } = fixtures.context as unknown as { gadget: Record<'lost' | 'slow' | 'denied' | 'plain', () => Promise<void>> & { wait(pattern: string): Promise<void> } };
     await expect(gadget.lost()).rejects.toMatchObject({ code: 'APP_NOT_OPEN', category: 'test', message: 'appstate requires an active session' });
     await expect(gadget.slow()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'operation timed out in gadget.slow' });
     await expect(gadget.wait('foo.css')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'operation timed out in gadget.wait "foo.css"' });
+    expect(steps.all().at(-1)).toMatchObject({ api: 'gadget.wait', label: 'foo.css' });
     await expect(gadget.denied()).rejects.toMatchObject({ code: 'POLICY_DENIED' });
     await expect(gadget.plain()).rejects.toThrow('plain failure');
   });

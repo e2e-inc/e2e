@@ -1387,6 +1387,13 @@ describe('ListReporter', () => {
       expect(visibleWidth(narrow)).toBeLessThanOrEqual(71);
       expect(stepLine(plain, { ...step, outcome }, { maxWidth: 120 })).toBe('✓ agent.act "Add a note to the first row of the table" 9.41s · 3 model calls · not replayed: truncated');
     });
+
+    it('keeps the quotes a label holds on the step line', () => {
+      const plain = picocolors.createColors(false);
+      const outcome = { status: 'passed', durationMs: 5, modelCalls: 0 } as const;
+      expect(stepLine(plain, { api: 'agent.act', label: '"Save"', kind: 'agent', actor: undefined, outcome }, { maxWidth: 120 })).toBe('✓ agent.act ""Save"" 5ms');
+      expect(stepLine(plain, { api: 'app.install', label: '"build.apk"', kind: 'resource', actor: undefined, outcome }, { maxWidth: 120 })).toBe('✓ app.install ""build.apk"" 5ms');
+    });
   });
 
   describe('live window', () => {
