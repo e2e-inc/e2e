@@ -2260,6 +2260,44 @@ describe('deterministic actions', () => {
       expect(pans(scrollable)).toEqual([{ from: { x: 195, y: 762 }, to: { x: 195, y: 701 }, durationMs: 800 }]);
     });
 
+    const PINNED_BAR: NodeFixture = { depth: 1, role: 'View', label: 'Bar', rect: { x: 0, y: 560, width: 390, height: 140 } };
+
+    async function underFront(front: readonly NodeFixture[], rowAfter: (drags: number) => Partial<NodeFixture>, phone: boolean): Promise<Harness> {
+      const h = harness({ settle: false, transition: 0 });
+      if (phone) h.fake.list({ id: deviceInfo('ios').id, kind: 'device' });
+      h.fake.respond('snapshot', () => ({
+        ...LIST_SNAPSHOT,
+        nodes: [
+          { depth: 0, role: 'application', label: 'Settings', rect: { x: 0, y: 0, width: 390, height: 844 } },
+          { depth: 1, role: 'ScrollView', rect: { x: 0, y: 100, width: 390, height: 600 } },
+          { depth: 2, role: 'button', label: 'Row', rect: { x: 0, y: 640, width: 390, height: 40 }, ...rowAfter(pans(h).length) },
+          ...front,
+          ...['Toolbar', 'Other'].map((role) => ({ depth: 1, role, rect: { x: 0, y: 0, width: 390, height: 844 } })),
+        ],
+      }));
+      await openHandle(h);
+      await h.handle.perform!((await observed(h, 'Row')).ref, { kind: 'scrollIntoView' }, operation());
+      return h;
+    }
+
+    const placed = (y: number, hittable = true): Partial<NodeFixture> => ({ rect: { x: 0, y, width: 390, height: 40 }, hittable });
+
+    it.each([
+      { device: 'a simulator, which says what covers the row', phone: false },
+      { device: 'an iPhone, which says a tap reaches the row', phone: true },
+    ])('scrolls on while a pinned bar still covers the row after a drag on $device', async ({ phone }) => {
+      const h = await underFront([PINNED_BAR], (drags) => placed([640, 590][drags] ?? 450, phone || drags > 1), phone);
+      expect(pans(h)).toHaveLength(2);
+    });
+
+    it.each<{ readonly what: string; readonly front?: readonly NodeFixture[]; readonly row: Partial<NodeFixture>; readonly drags: number }>([
+      { what: 'a row that the end of the list leaves under the bar', row: placed(640), drags: 1 },
+      { what: 'a disabled row that nothing covers', row: { ...placed(480, false), enabled: false }, drags: 0 },
+      { what: 'a row behind a modal in a window of its own', front: [{ depth: 1, role: 'Window', rect: { x: 0, y: 0, width: 390, height: 844 } }, { ...PINNED_BAR, depth: 2 }], row: placed(640), drags: 0 },
+    ])('stops at $what on an iPhone', async ({ front = [PINNED_BAR], row, drags }) => {
+      expect(pans(await underFront(front, () => row, true))).toHaveLength(drags);
+    });
+
     it("drags a node that reaches past its scroll container's edge to the middle", async () => {
       const h = await listHarness();
       await h.handle.perform!((await observed(h, 'Row 13')).ref, { kind: 'scrollIntoView' }, operation());

@@ -5,9 +5,9 @@ import { scrollBoxAt, scrollBoxOf, scrollerBeside, startClear, type ProjectedNod
 import type { MobileOptions } from './options.ts';
 import { bindNode, looksLike, refind, scrolledTo, type NodeBinding, type Screen, type ScreenRead } from './screen.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature, showsEdge } from './scroll-to.ts';
-import { centreOf, centringDrags, dragWithin, measuresInDp, notActionable, sameRect, sleep, startAboveGestures, swipeDrags, underKeyboard, type Drag, type InputBudget } from './support.ts';
+import { centreOf, centringDrags, contains, dragWithin, measuresInDp, notActionable, sameRect, sleep, startAboveGestures, swipeDrags, underKeyboard, type Drag, type InputBudget } from './support.ts';
 import type { SurfaceHost } from './surface-rest.ts';
-import type { Rect } from './wire.ts';
+import type { Point, Rect } from './wire.ts';
 
 const LEAST_PROGRESS = 0.05;
 
@@ -55,10 +55,22 @@ function clearStarts(drag: Drag, region: Rect, scroller: ProjectedNode | undefin
 interface Centring {
   readonly region: Rect;
   readonly drags: readonly Drag[];
+  readonly covered: boolean;
 }
 
 function isInView({ node: { rect } }: ProjectedNode, region: Rect): boolean {
   return rect !== undefined && rect.y + rect.height > region.y && rect.y < region.y + region.height;
+}
+
+function fromMiddle({ node: { rect } }: ProjectedNode, region: Rect): number {
+  return rect === undefined ? Infinity : Math.abs(centreOf(rect).y - centreOf(region).y);
+}
+
+function isBehindPart(point: Point, region: Rect, scroller: ProjectedNode, index: readonly ProjectedNode[]): boolean {
+  const middle = centreOf(region);
+  const isModal = ({ kind, raw }: ProjectedNode): boolean => MODAL_KINDS.has(kind) && !raw.onKeyboard && !raw.invisible && contains(raw.rect, middle);
+  if (index.slice(scroller.subtreeEnd).some(isModal)) return false;
+  return [-1, 1].some((dy) => startClear({ ...point, dx: 0, dy }, region, scroller, index)[0]?.y !== point.y);
 }
 
 function clearOfKeyboard(box: Rect, target: Rect, viewport: ViewportSize, keyboard: Rect | undefined, keyboardTop: number | undefined): Rect {
@@ -76,6 +88,8 @@ function clearOfKeyboard(box: Rect, target: Rect, viewport: ViewportSize, keyboa
   }
   return above(box, keyboardTop);
 }
+
+const MODAL_KINDS: ReadonlySet<string> = new Set(['window', 'alert', 'sheet', 'dialog', 'popover']);
 
 const ANDROID_SYSTEM_UI = 'com.android.systemui';
 const MODAL_MIN_SIDE = 40;
@@ -209,8 +223,10 @@ export class SurfaceScroll {
       return;
     }
     if (centring.drags.length === 0 && isInView(found, centring.region)) return;
+    let left = isInView(found, centring.region) ? fromMiddle(found, centring.region) : Infinity;
     for (;;) {
-      const { region, drags } = centring;
+      const current: Centring = centring;
+      const { region, drags } = current;
       const before = regionSignature(screen.index, region);
       if (drags.length > 0) {
         await this.pan(drags, SCROLL_STEP.durationMs, input, operation.signal);
@@ -219,7 +235,15 @@ export class SurfaceScroll {
         screen = await this.fullScreen(operation, input);
       }
       const places = this.placesOf(entry, screen);
-      if (places.some((place) => isInView(place, region))) return;
+      const shown = places.filter((place) => isInView(place, region));
+      if (shown[0] !== undefined) {
+        const last = left;
+        left = fromMiddle(shown[0], region);
+        const next: Centring | undefined = last - left < region.height * LEAST_PROGRESS ? undefined : this.uncovering(shown, screen);
+        if (next === undefined) return;
+        centring = next;
+        continue;
+      }
       [found] = places;
       if (found === undefined && !screen.read.complete) return;
       centring = found === undefined ? undefined : this.centring(found, screen);
@@ -263,9 +287,21 @@ export class SurfaceScroll {
       hiddenBelow: container.hiddenBelow || region.y + region.height < container.y + container.height - 1,
     };
     const androidUnit = measuresInDp(options) ? 'dp' : 'px';
-    const covered = container.hittable && bindNode(found, screen).aim?.blocked === 'covered';
+    const covered = container.hittable && this.isCovered(found, region, container.entry, screen);
     const drags = centringDrags(rect, visible, options.platform === 'ios' ? 'points' : androidUnit, covered);
-    return { region, drags: drags.flatMap((drag) => clearStarts(drag, region, container.entry, screen, 'the container of the node')) };
+    return { region, covered, drags: drags.flatMap((drag) => clearStarts(drag, region, container.entry, screen, 'the container of the node')) };
+  }
+
+  private uncovering(places: readonly ProjectedNode[], screen: Screen): Centring | undefined {
+    const centrings = places.map((place) => this.centring(place, screen));
+    return centrings.every((centring) => centring?.covered === true && centring.drags.length > 0) ? centrings[0] : undefined;
+  }
+
+  private isCovered(found: ProjectedNode, region: Rect, scroller: ProjectedNode, screen: Screen): boolean {
+    const { aim } = bindNode(found, screen);
+    if (aim === undefined || aim.blocked !== undefined) return aim?.blocked === 'covered';
+    const { kind, platform } = this.host.link.requireDriver().session.device;
+    return platform === 'ios' && kind === 'device' && contains(region, aim.point) && isBehindPart(aim.point, region, scroller, screen.index);
   }
 
   async toEdge(entry: NodeBinding | undefined, edge: ScrollEdge, operation: EngineCall, input: InputBudget, recheck = false): Promise<void> {
