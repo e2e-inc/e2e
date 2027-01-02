@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'vitest';
+import { secrets } from '@e2e-dev/core';
 import { expect } from 'e2e';
 import { dataUrl, launchApp, oneWindow, REFUSAL_WAIT, tempFolder } from './app.ts';
 
@@ -287,6 +288,26 @@ describe('fill()', () => {
     await context.screen.getByTestId('part').clear();
 
     expect(await editorText()).toBe('Before  after');
+  });
+
+  it('sets a password secret in one step, so a page that moves focus as the field is selected gets none of it in a plain field', async () => {
+    const page = '<body><input id="search"><input id="password" type="password" value="old" maxlength="13" onselect="search.focus()" oninput="this.dataset.events += \' input\'" onchange="this.dataset.events += \' change\'" data-events=""><input id="retyped" type="password" onfocus="this.type = \'text\'"><input id="locked" type="password" value="old" onfocus="this.readOnly = true"><input id="pin" type="number" maxlength="4" autocomplete="current-password"><input id="due" type="date" autocomplete="current-password"><input id="emoji" type="password" maxlength="6"></body>';
+    await using context = await launchApp(oneWindow(page), { secrets: { PIN: 'select-secret-4821', CODE: ' 482193 ', DUE: ' 2026-03-04 ', EMOJI: 'abcde\u{1F4A1}' } });
+    await context.app.open();
+
+    await context.screen.locator('#password').fill(secrets.get('PIN'));
+
+    expect(await context.screen.evaluate(() => {
+      const [search, password] = document.querySelectorAll('input');
+      return [search?.value ?? null, password?.value ?? null, password?.dataset['events'] ?? null];
+    })).toEqual(['', 'select-secret', ' input change']);
+    for (const field of ['retyped', 'locked', 'due']) {
+      await expect(context.screen.locator(`#${field}`).fill(secrets.get('PIN'), REFUSAL_WAIT), field).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    }
+    await context.screen.locator('#pin').fill(secrets.get('CODE'));
+    await context.screen.locator('#due').fill(secrets.get('DUE'));
+    await context.screen.locator('#emoji').fill(secrets.get('EMOJI'));
+    expect(await context.screen.evaluate(() => [...document.querySelectorAll('input')].slice(2).map((input) => input.value))).toEqual(['', 'old', '482193', '2026-03-04', 'abcde']);
   });
 
   it('refuses to fill a field behind a modal through a label inside the modal', async () => {

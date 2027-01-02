@@ -1,10 +1,14 @@
+import type * as Dom from '@e2e-dev/dom';
 import type { NodeOps as SharedNodeOps, Readiness } from '@e2e-dev/dom';
+
+declare const readSemanticsFunction: typeof Dom.readSemanticsFunction;
+declare const SECURE_FIELD_SELECTOR: typeof Dom.SECURE_FIELD_SELECTOR;
 
 export interface OwnNodeOps {
   ownTreePoint(box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }): { readonly x: number; readonly y: number } | null;
   ownTreeHit(x: number, y: number): boolean;
   checkEditable(): Readiness;
-  setValue(value: string): Readiness | null;
+  setValue(value: string, sensitive: boolean): Readiness | null;
   selectContents(): 'selected' | 'empty' | 'moved';
 }
 
@@ -106,12 +110,27 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
       if (!Element.prototype.checkVisibility.call(element, { visibilityProperty: true })) return { ok: false, reason: 'it is not visible' };
       return { ok: true };
     },
-    setValue(value) {
+    setValue(value, sensitive) {
       const element = live();
       if (!(element instanceof HTMLInputElement)) return null;
       const type = typeOf(element);
       const refused: Readiness = { ok: false, reason: `the ${type} input does not take ${JSON.stringify(value)}` };
       if (type === 'number' && value.trim() !== '' && Number.isNaN(Number(value))) return refused;
+      const isPasswordField = (): boolean => readSemanticsFunction(element, { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } }).inputPurpose === 'password';
+      if (sensitive && !SET_VALUE_TYPES.has(type) && isPasswordField()) {
+        HTMLElement.prototype.focus.call(element);
+        stillThere(element);
+        if (!holdsFocus(element)) return { ok: false, reason: 'the password field did not keep focus (the app moved it), so the secret was not filled' };
+        if (!isPasswordField()) return { ok: false, reason: 'the app turned the password field into a field that is not one as it took focus, so the secret was not filled' };
+        const editable = ops.checkEditable();
+        if (!editable.ok) return editable;
+        const text = type === 'number' ? value.trim() : value;
+        const limit = type === 'number' ? -1 : element.maxLength;
+        const splitsPair = (text.charCodeAt(limit - 1) & 0xfc00) === 0xd800 && (text.charCodeAt(limit) & 0xfc00) === 0xdc00;
+        Reflect.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(element, limit >= 0 ? text.slice(0, splitsPair ? limit - 1 : limit) : text);
+        fire(element);
+        return { ok: true };
+      }
       if (!SET_VALUE_TYPES.has(type)) return null;
       const set = type === 'color' ? value.trim().toLowerCase() : value.trim();
       if (type === 'range') {
