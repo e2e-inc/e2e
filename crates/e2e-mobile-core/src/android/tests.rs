@@ -1415,6 +1415,38 @@ fn a_text_that_the_app_drops_or_takes_back_is_a_failure() {
     }
 }
 
+/// A field for digits drops the keys of letters, and a page may take Enter to send its text off.
+#[test]
+fn a_text_that_a_field_takes_only_from_a_keyboard_is_read_back_and_presses_no_enter() {
+    use Operation::{Key, Paste, SetText, Type};
+    let cases = [("abc", "", Type, false), ("1234", "1234", Type, true), ("Hi\nAda", "Hi\nAda", Paste, true)];
+    for (text, shows, way, is_kept) in cases {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = sent.clone();
+        let (_adb, mut session) = served(
+            "R58M123",
+            |_, _| false,
+            move |operation, _| {
+                let mut log = log.lock().unwrap();
+                if [SetText, Key, Type, Paste].iter().any(|noted| *noted as u8 == operation) {
+                    log.push(operation);
+                }
+                let is_in = log.contains(&(way as u8));
+                match operation {
+                    _ if operation == Operation::Tree as u8 => Ok(form(0, if is_in { shows } else { "old" })),
+                    // `Refusal.TEXT_REFUSED`
+                    _ if operation == SetText as u8 => Err(4),
+                    _ => Ok(Vec::new()),
+                }
+            },
+        );
+        let fill = FillParams { point: Point { x: 100.0, y: 95.0 }, target: None, text: text.into(), sensitive: false, key_delay_ms: None };
+        let failure = session.fill(&fill, &call(5000)).err().map(|failure| (failure.code, failure.delivered));
+        assert_eq!(failure, (!is_kept).then_some((DriverErrorCode::ElementNotActionable, true)), "{text:?}");
+        assert_eq!(*sent.lock().unwrap(), [SetText, Key, Key, way].map(|operation| operation as u8), "{text:?}");
+    }
+}
+
 /// A read of the whole screen takes some 40 ms on a phone, so a fill does none that tells it nothing new. An app may change what
 /// a field holds as it gets the focus, and then the screen before the tap does not tell a refused text from one in another form.
 #[test]

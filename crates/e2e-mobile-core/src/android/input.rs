@@ -121,6 +121,10 @@ pub(super) const SHOWS: Duration = Duration::from_secs(1);
 /// The keys sent in one request, so a cancelled call stops inside a long text.
 const KEYS_AT_ONCE: usize = 32;
 
+/// Longest non-secret fill (in bytes) typed via individual keystrokes after `SetText` is refused; longer fills paste
+/// cleanly via `KEYCODE_PASTE` (keeping `maxlength` and DOM `input` events intact while avoiding 10-35 s typing delays).
+const PASTED_FROM: usize = 2 * KEYS_AT_ONCE;
+
 /// How long an app that redraws may have no focus for.
 pub(super) const FOCUS_MOVES: Duration = Duration::from_millis(300);
 const KEYBOARD_OPENS: Duration = Duration::from_secs(5);
@@ -859,23 +863,27 @@ impl AndroidSession {
         // A secret is bound to its field by the device, and what it shows is never read.
         let before = if params.sensitive || params.key_delay_ms.is_some() { None } else { seen.or_else(|| self.read_tree(call).ok()) };
         let before = before.as_ref().and_then(|tree| plain_field(tree, view)).map(|field| field.text.as_deref().filter(|_| !field.has(bits::HINT_SHOWING)));
-        match self.agent.attempt(Operation::SetText, &Arguments::default().flag(params.sensitive).text(whole), call)? {
-            Ok(_) if params.key_delay_ms.is_none() => {
-                let Some(old) = before else { return Ok(()) };
-                return self
-                    .confirm_text(view, POLL, DriverErrorCode::EngineFailure, call, |shown| took(shown, old.unwrap_or_default(), &params.text))
-                    .map(drop);
-            }
-            Ok(_) => {}
+        let is_set = match self.agent.attempt(Operation::SetText, &Arguments::default().flag(params.sensitive).text(whole), call)? {
+            Ok(_) => true,
             // Some fields take only what a keyboard sends. The keys that empty one go to whatever has the focus, so a secret stops.
             Err((Refusal::TextRefused, _)) if !params.sensitive => {
                 self.agent.key(keycode::A, CTRL, KeyGoal::FilledApp, call)?;
                 self.agent.key(keycode::DEL, 0, KeyGoal::FilledApp, call)?;
+                false
             }
             Err((_, failure)) => return Err(failure),
+        };
+        let is_long = params.text.len() > PASTED_FROM;
+        if !is_set && params.key_delay_ms.is_none() && (is_long || params.text.contains(['\n', '\t'])) {
+            // Enter may send a form or a message off, Tab leaves the field, and long prose fills are 40x faster via paste.
+            self.paste(&params.text, KeyGoal::FilledApp, call)?;
+        } else if !is_set || params.key_delay_ms.is_some() {
+            let goal = if params.sensitive { KeyGoal::SecretField } else { KeyGoal::FilledApp };
+            self.keys(&params.text, goal, params.key_delay_ms, call)?;
         }
-        let goal = if params.sensitive { KeyGoal::SecretField } else { KeyGoal::FilledApp };
-        self.keys(&params.text, goal, params.key_delay_ms, call)
+        before.map_or(Ok(()), |old| {
+            self.confirm_text(view, POLL, DriverErrorCode::EngineFailure, call, |shown| took(shown, old.unwrap_or_default(), &params.text)).map(drop)
+        })
     }
 
     pub(super) fn type_into_focus(&mut self, params: &TypeParams, call: &Call) -> Outcome<()> {
@@ -931,9 +939,13 @@ impl AndroidSession {
                 call.label()
             ))
             .with_hint("fill the field instead of typing into it")),
-            Err((Refusal::Unspellable, _)) => self.agent.request(Operation::Paste, &Arguments::default().int(goal as i32).text(text), call).map(drop),
+            Err((Refusal::Unspellable, _)) => self.paste(text, goal, call),
             Err((_, failure)) => Err(failure),
         }
+    }
+
+    fn paste(&mut self, text: &str, goal: KeyGoal, call: &Call) -> Outcome<()> {
+        self.agent.request(Operation::Paste, &Arguments::default().int(goal as i32).text(text), call).map(drop)
     }
 
     /// Enter also presses a button that has the focus, as on a TV, and an app may listen for it with no field on the screen.

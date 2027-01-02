@@ -22,6 +22,8 @@ import android.os.PersistableBundle;
 import android.os.PowerManager;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.InputMethodSubtype;
 import java.lang.reflect.Method;
 import java.util.List;
 
@@ -194,6 +196,20 @@ final class Device {
     extras.putBoolean(NO_CLIPBOARD_PANEL, true);
     clip.getDescription().setExtras(extras);
     clipboard().setPrimaryClip(clip);
+  }
+
+  // Keyboard
+
+  /** Whether the keyboard is for a language that it writes by making words out of several keys. One that does not say is not. */
+  boolean composes() {
+    try {
+      InputMethodSubtype keyboard = ((InputMethodManager) host.context().getSystemService(Context.INPUT_METHOD_SERVICE)).getCurrentInputMethodSubtype();
+      if (keyboard == null) return false;
+      String language = keyboard.getLanguageTag().isEmpty() ? keyboard.getLocale() : keyboard.getLanguageTag();
+      return language.matches("(ja|ko|zh)([-_].*)?");
+    } catch (Exception unknown) {
+      return false;
+    }
   }
 
   // Locale
