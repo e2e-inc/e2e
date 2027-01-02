@@ -265,10 +265,16 @@ impl Session {
         let starter = Arc::clone(&host);
         let restart: Restart = Box::new(move |app, call| {
             let link = start(call)?;
-            if let Some(bundle_id) = app {
+            if let Some(bundle_id) = app.clone() {
                 let params = AppOpenParams { bundle_id: None, url: None, relaunch: false, arguments: Vec::new(), environment: Default::default() };
-                starter.launch(&params, bundle_id, call)?;
-                wait_for_front(&mut Client::new(link.clone(), None), bundle_id, call)?;
+                let brought = starter.launch(&params, &bundle_id, call).and_then(|_| wait_for_front(&mut Client::new(link.clone(), None), &bundle_id, call));
+                if let Err(failure) = brought {
+                    // An unlaunchable system surface seen as front must not wedge every later request, including home().
+                    if !matches!(failure.code, DriverErrorCode::Cancelled | DriverErrorCode::Timeout) {
+                        *app = None;
+                    }
+                    return Err(failure);
+                }
             }
             Ok(link)
         });

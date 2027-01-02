@@ -199,7 +199,7 @@ fn a_runner_that_is_gone_is_started_again_before_the_input() {
 fn input_is_not_out_when_the_app_does_not_come_back_with_its_runner() {
     let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let link = Link { route: Route::Tcp { host: "127.0.0.1".into(), port: gone }, token: TOKEN.into() };
-    let restart = |_: Option<&str>, _: &Call| Err(DriverFailure::engine("the app did not start").delivered());
+    let restart = |_: &mut Option<String>, _: &Call| Err(DriverFailure::engine("the app did not start").delivered());
     let failure = Client::new(link, Some(Box::new(restart))).send(Effect::Act, tap(), &call(5000)).err().unwrap();
     assert_eq!((failure.message.as_str(), failure.delivered), ("the app did not start", false));
 }
@@ -706,7 +706,7 @@ fn input_cancelled_while_its_runner_starts_is_never_sent() {
     let token = CancelToken::default();
     let cancelled = Call::new("tap", Duration::from_secs(60), token.clone());
     let started = runner.link();
-    let restart = move |_: Option<&str>, _: &Call| {
+    let restart = move |_: &mut Option<String>, _: &Call| {
         token.cancel();
         Ok(started.clone())
     };

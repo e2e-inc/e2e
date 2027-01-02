@@ -93,7 +93,7 @@ pub struct Link {
 }
 
 /// Starts the runner again, brings the named app back to the front, and says where the runner is now.
-pub type Restart = Box<dyn FnMut(Option<&str>, &Call) -> Outcome<Link> + Send>;
+pub type Restart = Box<dyn FnMut(&mut Option<String>, &Call) -> Outcome<Link> + Send>;
 
 /// Whether a request can be sent again when its answer was lost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,14 +219,7 @@ impl Client {
         call.check()?;
         let Some(restart) = self.restart.as_mut() else { return Err(unreachable) };
         // Bringing the app back changes the device, but nothing of this request went out.
-        let link = restart(self.restore.as_deref(), call).map_err(|failure| {
-            // An unlaunchable system surface seen as front must not wedge every later request, including home().
-            if !matches!(failure.code, DriverErrorCode::Cancelled | DriverErrorCode::Timeout) {
-                self.restore = None;
-            }
-            DriverFailure { delivered: false, ..failure }
-        })?;
-        self.link = link;
+        self.link = restart(&mut self.restore, call).map_err(|failure| DriverFailure { delivered: false, ..failure })?;
         self.reach(call)
     }
 
