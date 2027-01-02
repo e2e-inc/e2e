@@ -11,6 +11,7 @@ use super::tree::{
     proves_overflow, shows_what_is_behind,
 };
 use crate::call::Call;
+use crate::ios_tree::subtree_ends;
 use crate::types::*;
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -21,7 +22,7 @@ use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, Once, OnceLock, PoisonError};
+use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 
 const FRAMEWORK: &str = "/System/Library/PrivateFrameworks/AccessibilityPlatformTranslation.framework/AccessibilityPlatformTranslation";
@@ -103,9 +104,11 @@ pub struct Accessibility {
     modals: Modals,
     /// Read from the runtime's files once a page has an element that may need them.
     page_words: OnceLock<Vec<PageWords>>,
+    /// Current interface orientation when known; direct `HIT_TEST` overflow probes run only in `Portrait`.
+    facing: Option<Orientation>,
     /// The layout that was last probed with every answer in time, when it was probed, and the scrollers that overflow in
     /// it. A screen that is read again right away as it was is not probed again.
-    overflow_cache: Mutex<Option<(u64, Instant, Vec<usize>)>>,
+    overflow_cache: Option<(u64, Instant, Vec<usize>)>,
 }
 
 struct Keys {
@@ -152,8 +155,11 @@ impl Accessibility {
             children: ns("UIAccessibilitySnapshotKeyChildren"),
             element: ns("UIAccessibilitySnapshotKeyElement"),
         };
-        let (modals, overflow_cache) = (Modals::default(), Mutex::new(None));
-        Ok(Self { device: device.clone(), keys, restarted: false, modals, page_words: OnceLock::new(), overflow_cache })
+        Ok(Self { device: device.clone(), keys, restarted: false, modals: Modals::default(), page_words: OnceLock::new(), facing: None, overflow_cache: None })
+    }
+
+    pub fn set_facing(&mut self, facing: Orientation) {
+        self.facing = Some(facing);
     }
 
     /// Asks the bridge, and answers `None` when it had nothing to say.
@@ -298,7 +304,7 @@ impl Accessibility {
         if is_open { call.check() } else { Ok(()) }
     }
 
-    fn whole(&self, app: &App, mut elements: Elements, extent: Extent, call: &Call) -> Outcome<Elements> {
+    fn whole(&mut self, app: &App, mut elements: Elements, extent: Extent, call: &Call) -> Outcome<Elements> {
         // One tree of references serves both the probes and the pages.
         let has_remote = elements.list.iter().any(is_remote);
         let references = if has_remote { self.references(&app.element, extent, call)? } else { None };
@@ -388,19 +394,20 @@ impl Accessibility {
         }
     }
 
-    /// Marks the scroll views that do not clip to their bounds: UIKit says where a control outside one's frame can be
-    /// seen, if anywhere. `references` is the tree of references when it was read already.
-    fn mark_overflows(&self, app: &App, list: &mut [Element], references: Option<&AnyObject>, extent: Extent, call: &Call) -> Outcome<()> {
+    /// Marks the scroll views that do not clip to their bounds: UIKit says whether a control outside a scroller's frame is
+    /// visible, via direct portrait `HIT_TEST` probes when conclusive or `VISIBLE_POINT` fallback otherwise.
+    fn mark_overflows(&mut self, app: &App, list: &mut [Element], references: Option<&AnyObject>, extent: Extent, call: &Call) -> Outcome<()> {
         let screen = root_screen(list);
         let candidates = overflow_candidates(list, screen);
         if candidates.is_empty() {
             return Ok(());
         }
         let layout = layout_hash(app.pid, list, &candidates);
-        let cached =
-            self.overflow_cache.lock().unwrap_or_else(PoisonError::into_inner).clone().filter(|(of, at, _)| *of == layout && at.elapsed() < OVERFLOW_CACHE_TTL);
-        if let Some((.., overflowing)) = cached {
-            for scroller in overflowing {
+        if let Some((of, at, overflowing)) = &self.overflow_cache
+            && *of == layout
+            && at.elapsed() < OVERFLOW_CACHE_TTL
+        {
+            for &scroller in overflowing {
                 if let Some(scroller) = list.get_mut(scroller) {
                     scroller.overflows = true;
                 }
@@ -408,6 +415,27 @@ impl Accessibility {
             return Ok(());
         }
         let probe_call = call.capped(OVERFLOW_BUDGET);
+        let mut overflowing = Vec::new();
+        let mut unresolved = candidates;
+        // When we do not already need a reference tree for web views, direct portrait `HIT_TEST` probes avoid re-reading a
+        // large accessibility tree just to check a handful of overflow candidates. Ambiguous or capped candidates fall back
+        // to `VISIBLE_POINT` with its own probe allowance inside the same `OVERFLOW_BUDGET`.
+        if references.is_none() && can_hit_test_overflow(self.facing, process_name(app.pid).as_deref()) {
+            let (found, next_unresolved, complete) =
+                probe_overflow_hits(list, screen, unresolved, MAX_OVERFLOW_PROBES, |point| in_budget(self.address_at(point, &probe_call), call))?;
+            for scroller in found {
+                list[scroller].overflows = true;
+                overflowing.push(scroller);
+            }
+            if !complete {
+                return Ok(());
+            }
+            unresolved = next_unresolved;
+            if unresolved.is_empty() {
+                self.overflow_cache = Some((layout, Instant::now(), overflowing));
+                return Ok(());
+            }
+        }
         let read;
         let references = match references {
             Some(references) => references,
@@ -418,7 +446,7 @@ impl Accessibility {
                 &*read
             }
         };
-        let wanted: HashSet<usize> = candidates.iter().flat_map(|(_, descendants)| descendants.iter().copied()).collect();
+        let wanted: HashSet<usize> = unresolved.iter().flat_map(|(_, descendants)| descendants.iter().copied()).collect();
         let mut by_position: HashMap<usize, Id> = HashMap::with_capacity(wanted.len());
         let mut visited = 0usize;
         guard("reading overflow element references", || {
@@ -433,13 +461,16 @@ impl Accessibility {
         }
         let mut remaining = MAX_OVERFLOW_PROBES;
         let mut points: HashMap<usize, Option<Point>> = HashMap::with_capacity(by_position.len());
-        let (mut overflowing, mut answered) = (Vec::new(), true);
-        for (scroller, descendants) in candidates {
+        let mut answered = true;
+        for (scroller, descendants) in unresolved {
             for descendant in descendants {
                 let visible = match points.get(&descendant) {
                     Some(probed) => *probed,
                     None => {
-                        let Some(reference) = by_position.get(&descendant).filter(|_| remaining > 0) else { continue };
+                        let Some(reference) = by_position.get(&descendant).filter(|_| remaining > 0) else {
+                            answered = false;
+                            continue;
+                        };
                         remaining -= 1;
                         let Some(probed) = in_budget(self.visible_point(reference, &probe_call), call)? else { return Ok(()) };
                         // A control that cannot be seen is at -1, so no point at all is no answer.
@@ -456,7 +487,7 @@ impl Accessibility {
             }
         }
         if answered {
-            *self.overflow_cache.lock().unwrap_or_else(PoisonError::into_inner) = Some((layout, Instant::now(), overflowing));
+            self.overflow_cache = Some((layout, Instant::now(), overflowing));
         }
         Ok(())
     }
@@ -739,6 +770,93 @@ fn layout_hash(pid: i32, list: &[Element], candidates: &[(usize, Vec<usize>)]) -
     hasher.finish()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum HitOverflow {
+    Overflows,
+    Clipped,
+    Ambiguous,
+}
+
+fn can_hit_test_overflow(facing: Option<Orientation>, process: Option<&str>) -> bool {
+    facing == Some(Orientation::Portrait) && process.is_none_or(|name| !draws_home(name))
+}
+
+type OverflowHits = (Vec<usize>, Vec<(usize, Vec<usize>)>, bool);
+
+/// Probes portrait overflow candidates with direct hit tests up to `limit`, returning confirmed overflowing scrollers,
+/// ambiguous or unprobed descendants for `VISIBLE_POINT` fallback, and whether `OVERFLOW_BUDGET` stayed intact.
+fn probe_overflow_hits(
+    list: &[Element],
+    screen: Rect,
+    candidates: Vec<(usize, Vec<usize>)>,
+    mut limit: usize,
+    mut probe: impl FnMut(Point) -> Outcome<Option<Option<String>>>,
+) -> Outcome<OverflowHits> {
+    let ends = subtree_ends(list);
+    let mut probed: HashMap<usize, Option<String>> = HashMap::new();
+    let mut overflowing = Vec::new();
+    let mut unresolved = Vec::new();
+    for (scroller, descendants) in candidates {
+        let mut scroller_overflows = false;
+        let mut pending = Vec::new();
+        for descendant in descendants {
+            let point = list[descendant].frame.clip(&screen).center();
+            if !proves_overflow(list[scroller].frame, list[descendant].frame, screen, point) {
+                continue;
+            }
+            let hit = match probed.get(&descendant) {
+                Some(hit) => hit.as_deref(),
+                None => {
+                    if limit == 0 {
+                        pending.push(descendant);
+                        continue;
+                    }
+                    limit -= 1;
+                    let Some(hit) = probe(point)? else { return Ok((overflowing, unresolved, false)) };
+                    probed.insert(descendant, hit);
+                    probed.get(&descendant).and_then(Option::as_deref)
+                }
+            };
+            match classify_overflow_hit(list, &ends, scroller, hit) {
+                HitOverflow::Overflows => {
+                    scroller_overflows = true;
+                    break;
+                }
+                HitOverflow::Clipped => {}
+                HitOverflow::Ambiguous => pending.push(descendant),
+            }
+        }
+        if scroller_overflows {
+            overflowing.push(scroller);
+        } else if !pending.is_empty() {
+            unresolved.push((scroller, pending));
+        }
+    }
+    Ok((overflowing, unresolved, true))
+}
+
+/// Classifies a portrait `HIT_TEST` at a point outside `scroller`'s frame:
+/// - Any hit inside `scroller`'s own subtree proves overflow (`clipsToBounds == false`).
+/// - A hit on an unrelated element outside `scroller` (and not an ancestor of `scroller`) proves the point is clipped/covered.
+/// - `None`, empty address, or an ancestor/unknown address is ambiguous and falls back to `VISIBLE_POINT`.
+fn classify_overflow_hit(list: &[Element], ends: &[usize], scroller: usize, hit: Option<&str>) -> HitOverflow {
+    let Some(hit) = hit.filter(|address| !address.is_empty()) else { return HitOverflow::Ambiguous };
+    if list[scroller + 1..ends[scroller]].iter().any(|el| el.address == hit) {
+        return HitOverflow::Overflows;
+    }
+    let mut matched = false;
+    for (place, el) in list.iter().enumerate() {
+        if el.address != hit {
+            continue;
+        }
+        matched = true;
+        if place <= scroller && ends[place] > scroller {
+            return HitOverflow::Ambiguous;
+        }
+    }
+    if matched { HitOverflow::Clipped } else { HitOverflow::Ambiguous }
+}
+
 fn root_screen(list: &[Element]) -> Rect {
     let mut screen = Rect::default();
     for element in list {
@@ -880,6 +998,66 @@ mod tests {
     fn only_the_layer_of_a_drag_may_have_no_tree() {
         assert!(draws_drags("druid"));
         assert!(!["com.apple.WebKit.WebContent", "WidgetRenderer_Default"].into_iter().any(draws_drags));
+    }
+
+    #[test]
+    fn an_overflow_hit_test_proves_overflow_or_clipping_and_falls_back_when_ambiguous() {
+        let el = |depth, address: &str| Element { depth, address: address.into(), ..Default::default() };
+        let list = [el(0, "app"), el(1, "scroller"), el(2, "cell"), el(3, "button"), el(4, "button-label"), el(1, "below")];
+        let ends = subtree_ends(&list);
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("button")), HitOverflow::Overflows);
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("button-label")), HitOverflow::Overflows);
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("cell")), HitOverflow::Overflows, "enclosing cell inside scroller still proves overflow");
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("below")), HitOverflow::Clipped, "unrelated sibling proves clipping");
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("app")), HitOverflow::Ambiguous, "ancestor of scroller falls back");
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("scroller")), HitOverflow::Ambiguous);
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("unknown")), HitOverflow::Ambiguous);
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("")), HitOverflow::Ambiguous);
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, None), HitOverflow::Ambiguous);
+        assert!(can_hit_test_overflow(Some(Orientation::Portrait), Some("e2eBenchmark")));
+        assert!(!can_hit_test_overflow(Some(Orientation::PortraitUpsideDown), Some("e2eBenchmark")));
+        assert!(!can_hit_test_overflow(Some(Orientation::LandscapeLeft), Some("e2eBenchmark")));
+        assert!(!can_hit_test_overflow(Some(Orientation::Portrait), Some("SpringBoard")));
+        assert!(!can_hit_test_overflow(None, Some("e2eBenchmark")));
+    }
+
+    #[test]
+    fn overflow_hit_test_budget_carries_forward_only_ambiguous_and_unprobed_candidates() {
+        let rect = |y| Rect { x: 0.0, y, width: 100.0, height: 20.0 };
+        let screen = Rect { x: 0.0, y: 0.0, width: 390.0, height: 844.0 };
+        let el = |depth, address: &str, y| Element { depth, address: address.into(), frame: rect(y), ..Default::default() };
+        let list = [
+            Element { depth: 0, address: "app".into(), frame: screen, ..Default::default() },
+            el(1, "s1", 0.0),
+            el(2, "c1", 100.0),
+            el(2, "c2", 140.0),
+            el(1, "s2", 200.0),
+            el(2, "c3", 300.0),
+            el(2, "c4", 340.0),
+            el(1, "s3", 400.0),
+            el(2, "c5", 500.0),
+            el(1, "below", 600.0),
+        ];
+        let candidates = vec![(1, vec![2, 3]), (4, vec![5, 6]), (7, vec![8])];
+        let mut calls = 0;
+        let (overflowing, unresolved, complete) = probe_overflow_hits(&list, screen, candidates, 3, |point| {
+            calls += 1;
+            // c1 (y=110) hits unrelated sibling -> clipped; c2 (y=150) & c3 (y=310) return None -> ambiguous.
+            let hit = if (point.y - 110.0).abs() < 1.0 { Some("below".into()) } else { None };
+            Ok(Some(hit))
+        })
+        .unwrap();
+        assert!(complete);
+        assert_eq!(calls, 3, "respects hit-test cap");
+        assert!(overflowing.is_empty());
+        assert_eq!(unresolved, vec![(1, vec![3]), (4, vec![5, 6]), (7, vec![8])], "drops clipped c1, carries ambiguous c2/c3 and capped c4/c5");
+
+        let (partial, _, complete) = probe_overflow_hits(&list, screen, vec![(1, vec![2]), (4, vec![5])], 3, |point| {
+            if (point.y - 110.0).abs() < 1.0 { Ok(Some(Some("c1".into()))) } else { Ok(None) }
+        })
+        .unwrap();
+        assert!(!complete);
+        assert_eq!(partial, vec![1], "confirmed overflow mark survives a later budget timeout");
     }
 
     #[test]
