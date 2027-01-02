@@ -623,7 +623,8 @@ fn tap_aim_clips_to_scrollable_ancestors_when_overlapping_and_preserves_fixed_de
     // Fixed-position descendant completely outside scroller keeps its own center.
     let fixed = node(2, bits::CLICKABLE, [40, 1200, 700, 1300]);
     let t = tree(vec![window(APPLICATION, 1, "com.android.chrome", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), scroller, clipped, fixed])]);
-    let (_, beside) = shown_beside(&t, &Geometry::new(t.display, AndroidCoordinates::Px));
+    let (nodes, beside) = shown_beside(&t, &Geometry::new(t.display, AndroidCoordinates::Px));
     assert_eq!(beside[2], Some((370, 775)));
     assert_eq!(beside[3], None);
+    assert!(nodes[3].hittable);
 }
