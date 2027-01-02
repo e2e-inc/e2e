@@ -300,8 +300,15 @@ fn remove_unused(cache: &Path, key: &str) {
     if !running_builds(cache).is_ok_and(|running| running.iter().all(|used| used != key)) {
         return;
     }
+    if !std::fs::symlink_metadata(&build.dir).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    let plan = build.plan();
+    if std::fs::symlink_metadata(&plan).is_ok_and(|meta| !meta.is_file()) {
+        return;
+    }
     // With no plan, what is left of it when this process is killed is never taken for a build.
-    let unplanned = std::fs::remove_file(build.plan());
+    let unplanned = std::fs::remove_file(&plan);
     if unplanned.map_or_else(|error| error.kind() == ErrorKind::NotFound, |()| true) {
         let _ = std::fs::remove_dir_all(&build.dir);
     }
@@ -318,7 +325,10 @@ fn running_builds(cache: &Path) -> std::io::Result<Vec<String>> {
     for entry in sessions {
         let path = entry?.path();
         if path.extension().is_some_and(|extension| extension == "json") {
-            let saved = serde_json::from_slice::<serde_json::Value>(&std::fs::read(path)?).unwrap_or_default();
+            let mut bytes = Vec::new();
+            let mut file = File::options().read(true).custom_flags(libc::O_NOFOLLOW).open(&path)?;
+            std::io::Read::read_to_end(&mut file, &mut bytes)?;
+            let saved = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default();
             keys.extend(saved["key"].as_str().map(str::to_owned));
         }
     }
@@ -331,7 +341,7 @@ pub fn lock(path: &Path, call: &Call) -> Outcome<File> {
 }
 
 fn lock_file(path: &Path) -> Outcome<File> {
-    File::options().create(true).truncate(false).write(true).mode(0o600).open(path).map_err(failed("cannot open", path))
+    File::options().create(true).truncate(false).write(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path).map_err(failed("cannot open", path))
 }
 
 fn lock_as(path: &Path, try_lock: fn(&File) -> Result<(), TryLockError>, call: &Call) -> Outcome<File> {

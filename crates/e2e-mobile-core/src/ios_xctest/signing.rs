@@ -67,26 +67,40 @@ impl Signing {
     }
 }
 
+#[derive(Debug, Default)]
+struct TeamsState {
+    entries: HashMap<[Option<String>; 2], String>,
+    generation: u64,
+}
+
 /// The teams found in the keychain, by what the choice among them depends on: the bundle prefix and the phone. To ask the
 /// keychain takes most of the time in which a session attaches to a runner that is up.
 #[derive(Debug, Default)]
-pub struct Teams(Mutex<HashMap<[Option<String>; 2], String>>);
+pub struct Teams(Mutex<TeamsState>);
 
 impl Teams {
     fn find(&self, prefix: Option<&str>, udid: Option<&str>, detect: impl FnOnce() -> Outcome<String>) -> Outcome<String> {
         let place = [prefix, udid].map(|part| part.map(str::to_owned));
-        let known = self.0.lock().unwrap_or_else(PoisonError::into_inner).get(&place).cloned();
-        if let Some(team) = known {
-            return Ok(team);
-        }
+        let generation = {
+            let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(team) = state.entries.get(&place) {
+                return Ok(team.clone());
+            }
+            state.generation
+        };
         let team = detect()?;
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(place, team.clone());
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.generation == generation {
+            state.entries.insert(place, team.clone());
+        }
         Ok(team)
     }
 
     /// Has the keychain asked again, which may have changed since.
     pub fn forget(&self) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.entries.clear();
+        state.generation = state.generation.wrapping_add(1);
     }
 }
 

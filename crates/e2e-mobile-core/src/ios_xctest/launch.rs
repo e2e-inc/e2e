@@ -308,6 +308,7 @@ fn at_once<A, B: Send>(first: impl FnOnce(&Call) -> Outcome<A>, second: impl FnO
             while !second.is_finished() {
                 call.wait(Duration::from_millis(5))?;
             }
+            call.check()?;
             Ok(first)
         });
         if first.is_err() {
