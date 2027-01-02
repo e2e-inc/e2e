@@ -24,6 +24,7 @@ final class Core {
   private static final int HELLO = 1, TREE = 2, TOUCH = 3, DRAG = 4, HOVER = 5, KEY = 6, TYPE = 7, FOCUS = 8, SET_TEXT = 9, PASTE = 10;
   private static final int SHOT = 11, SETTLE = 12, CLIP_GET = 13, CLIP_SET = 14, LOCK_STATE = 15, LOCALE_GET = 16, LOCALE_SET = 17;
   private static final int FOREGROUND = 18, APP = 19, APPS = 20, PERMISSIONS = 21, KEYBOARD = 22, NEWEST_APP = 23, BIND = 24, HAS_CRASHED = 25, DISPLAY = 26, STOP = 27;
+  private static final int CARET_TO_END = 28;
 
   private static final int MOST_REQUEST_BYTES = 16 << 20;
   /** The driver connects right after it reads that the server is ready. */
@@ -153,6 +154,9 @@ final class Core {
         return;
       case SET_TEXT:
         input.setText(in.readBoolean(), text(in));
+        return;
+      case CARET_TO_END:
+        input.caretToEnd();
         return;
       case PASTE:
         input.paste(in.readInt(), text(in));

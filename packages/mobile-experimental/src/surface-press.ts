@@ -52,7 +52,9 @@ export async function focusField(target: KeyTarget): Promise<void> {
   if (platform === 'android' && await keepsFocus(target)) return;
   const { aim, found } = await reach();
   await input.send((call) => link.requireDriver().tap(aim, call));
-  if (platform === 'android' && operation.origin === 'test') await tookFocus({ ...target, entry: found }, false, true);
+  if (platform !== 'android' || operation.origin !== 'test') return;
+  await tookFocus({ ...target, entry: found }, false, true);
+  await input.send((call) => link.requireDriver().caretToEnd(call));
 }
 
 async function keepsFocus({ scroll, entry, operation, input }: KeyTarget): Promise<boolean> {

@@ -99,10 +99,15 @@ describe('perform', () => {
   it('skips tapping an already-focused Android field on focus() and waits for focus when switching fields', async () => {
     autoAdvanceTimers();
     let readsAfterTap = 0;
+    let readsBeforeCaret = 0;
     let tapped = false;
     const h = harness({ platform: 'android', settle: false, transition: 0 });
     h.fake.respond('tap', () => {
       tapped = true;
+      return null;
+    });
+    h.fake.respond('caretToEnd', () => {
+      readsBeforeCaret = readsAfterTap;
       return null;
     });
     h.fake.respond('snapshot', () => {
@@ -122,12 +127,14 @@ describe('perform', () => {
     let before = h.fake.calls.length;
     await h.handle.perform!(first.ref, { kind: 'focus' }, testCall);
     expect(h.fake.of('tap', before)).toEqual([]);
+    expect(h.fake.of('caretToEnd', before)).toEqual([]);
 
     const second = await observed(h, 'Second');
     before = h.fake.calls.length;
     await h.handle.perform!(second.ref, { kind: 'focus' }, testCall);
     expect(h.fake.of('tap', before)).toHaveLength(1);
-    expect(readsAfterTap).toBeGreaterThanOrEqual(3);
+    expect(h.fake.of('caretToEnd', before)).toHaveLength(1);
+    expect(readsBeforeCaret).toBeGreaterThanOrEqual(3);
 
     h.fake.respond('snapshot', () => ({
       nodes: [

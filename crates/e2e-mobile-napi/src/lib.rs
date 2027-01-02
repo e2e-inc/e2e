@@ -271,6 +271,8 @@ operations! {
     fn type_text = "typeText" "sessionId: string, params: TypeParams, call: CallOptions" -> "Promise<Envelope<null>>" |session, call, params: TypeParams| session.type_text(&params, call);
     #[doc = "Presses a key that has a name of its own."]
     fn press_key = "pressKey" "sessionId: string, params: PressKeyParams, call: CallOptions" -> "Promise<Envelope<null>>" |session, call, params: PressKeyParams| session.press_key(&params, call);
+    #[doc = "Puts the caret behind the text of the field that has the focus."]
+    fn caret_to_end = "caretToEnd" "sessionId: string, call: CallOptions" -> "Promise<Envelope<null>>" |session, call| session.caret_to_end(call);
     #[doc = "Hides the software keyboard."]
     fn dismiss_keyboard = "dismissKeyboard" "sessionId: string, call: CallOptions" -> "Promise<Envelope<null>>" |session, call| session.dismiss_keyboard(call);
     #[doc = "Goes back one screen."]

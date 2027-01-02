@@ -275,7 +275,7 @@ impl ApksimSession {
     }
 
     /// Asks this driver's server in the app.
-    fn ask(&mut self, operation: Operation, arguments: &Arguments, call: &Call) -> Outcome<Result<Vec<u8>, (Refusal, DriverFailure)>> {
+    pub(super) fn ask(&mut self, operation: Operation, arguments: &Arguments, call: &Call) -> Outcome<Result<Vec<u8>, (Refusal, DriverFailure)>> {
         match &mut self.server {
             Some(server) => server.attempt(operation, arguments, call),
             None => Err(DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: no app of this session runs in the apksim instance", call.label()))),
