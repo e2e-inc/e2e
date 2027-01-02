@@ -152,31 +152,46 @@ export async function exportIosContainerPreferences(
   const exported = new Map<string, Buffer>();
   const resolved = resolveSafeIosPrefsDir(containerDir);
   if (resolved === undefined) return exported;
-  const names = listContainerPlists(resolved, primaryPlistName);
+  const names = [...listContainerPlists(resolved, primaryPlistName)];
   let remaining = limits?.maxUncompressedBytes ?? MAX_STATE_UNCOMPRESSED_BYTES;
   let exportedBytes = 0;
-  for (const name of names) {
-    const plistPath = path.join(resolved.prefsDir, name);
-    if (!isSafeIosPlistFile(plistPath)) continue;
-    const result = await runner.execBuffer(
-      'xcrun',
-      ['simctl', 'spawn', udid, 'defaults', 'export', plistPath, '-'],
-      { ...options, maxBytes: Math.max(1024, remaining) },
+  for (let offset = 0; offset < names.length; offset += MAX_PLIST_CONCURRENCY) {
+    const batch = names.slice(offset, offset + MAX_PLIST_CONCURRENCY);
+    const maxPerRead = Math.max(1024, remaining);
+    const fetched: Array<Buffer | undefined> = Array.from({ length: batch.length }, () => undefined);
+    await runBounded(
+      batch.map((name, index) => ({ name, index })),
+      MAX_PLIST_CONCURRENCY,
+      async ({ name, index }) => {
+        const plistPath = path.join(resolved.prefsDir, name);
+        if (!isSafeIosPlistFile(plistPath)) return;
+        const result = await runner.execBuffer(
+          'xcrun',
+          ['simctl', 'spawn', udid, 'defaults', 'export', plistPath, '-'],
+          { ...options, maxBytes: maxPerRead },
+        );
+        if (result.exitCode !== 0) {
+          const detail = result.stderr.trim();
+          if (/does not exist|not found/i.test(detail)) return;
+          throw commandFailure(`could not export iOS preferences "${name}" on simulator ${udid}`, result.stderr);
+        }
+        if (result.stdout.length === 0 || EMPTY_PLIST.test(result.stdout.toString('utf8'))) return;
+        fetched[index] = result.stdout;
+      },
     );
-    if (result.exitCode !== 0) {
-      const detail = result.stderr.trim();
-      if (/does not exist|not found/i.test(detail)) continue;
-      throw commandFailure(`could not export iOS preferences "${name}" on simulator ${udid}`, result.stderr);
+    for (let index = 0; index < batch.length; index += 1) {
+      const stdout = fetched[index];
+      if (stdout === undefined) continue;
+      const name = batch[index]!;
+      if (stdout.length > remaining) {
+        throw new EngineError('ENGINE_FAILURE', `iOS preferences (${name}) exceeds the session state limit`, {
+          retryable: false,
+        });
+      }
+      exported.set(name, stdout);
+      remaining -= stdout.length;
+      exportedBytes += stdout.length;
     }
-    if (result.stdout.length === 0 || EMPTY_PLIST.test(result.stdout.toString('utf8'))) continue;
-    if (result.stdout.length > remaining) {
-      throw new EngineError('ENGINE_FAILURE', `iOS preferences (${name}) exceeds the session state limit`, {
-        retryable: false,
-      });
-    }
-    exported.set(name, result.stdout);
-    remaining -= result.stdout.length;
-    exportedBytes += result.stdout.length;
   }
   limits?.onUncompressedBytes?.(exportedBytes);
   return exported;
@@ -232,7 +247,7 @@ export async function importIosContainerPreferences(
     }
   }
   const prefsDir = resolved.prefsDir;
-  for (const [name, plist] of capturedPlists) {
+  await runBounded([...capturedPlists], MAX_PLIST_CONCURRENCY, async ([name, plist]) => {
     const plistPath = path.join(prefsDir, name);
     if (!isSafeIosPlistFile(plistPath)) {
       throw invalidState(`iOS preference target "${name}" is not a regular file`);
@@ -241,7 +256,7 @@ export async function importIosContainerPreferences(
     if (imported.exitCode !== 0) {
       throw commandFailure(`could not restore iOS preferences "${name}" on simulator ${udid}`, imported.stderr);
     }
-  }
+  });
 }
 
 export async function clearIosContainerPreferences(

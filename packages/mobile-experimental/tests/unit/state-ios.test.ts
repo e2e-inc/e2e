@@ -252,11 +252,13 @@ describe('iOS simulator state capture and restore', () => {
     const hB = await bootStateHarness({ platform: 'ios', bundleId: 'com.example.app', deviceId: 'UDID-B', slot: 1, runner: good.runner });
     await expect(hB.handle.storage!.set(captured, stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringContaining(groupId) });
 
+    writeFileSync(simA.keychainPath, makeFakeSqlite('kc-other'));
     const fb = createIosRunner(new Map([['UDID-A', { dataDir: simA.dataDir, keychainPath: simA.keychainPath, groups: new Map([[groupId, simA.groupDir!]]) }]]), { kickstartFgFails: true });
     const hFb = await bootStateHarness({ platform: 'ios', bundleId: 'com.example.app', deviceId: 'UDID-A', runner: fb.runner });
     await hFb.handle.storage!.set(captured, stateCall());
     expect(fb.calls.some((c) => c.includes('launchctl kickstart -k system/com.apple.securityd'))).toBe(true);
 
+    writeFileSync(simA.keychainPath, makeFakeSqlite('kc-other-2'));
     const bothFail = createIosRunner(new Map([['UDID-A', { dataDir: simA.dataDir, keychainPath: simA.keychainPath, groups: new Map([[groupId, simA.groupDir!]]) }]]), { kickstartFgFails: true, kickstartSysFails: true });
     const hBoth = await bootStateHarness({ platform: 'ios', bundleId: 'com.example.app', deviceId: 'UDID-A', runner: bothFail.runner });
     await expect(hBoth.handle.storage!.set(captured, stateCall())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
@@ -481,5 +483,52 @@ describe('iOS simulator state capture and restore', () => {
     };
     await expect(clearIosContainerPreferences('UDID-CONC', sim.dataDir, 'com.example.app.plist', swapRunner, opts))
       .rejects.toThrow('is not a regular file');
+  });
+
+  it('skips keychain file swap and securityd kickstart when the live keychain already matches the snapshot', async () => {
+    const sim = makeSimulatorLayout('UDID-KC', 'APP-KC');
+    writeFileSync(sim.keychainPath, makeFakeSqlite('kc-same'));
+    writeFileSync(path.join(sim.dataDir, 'Documents', 'doc.txt'), 'v1');
+    const { runner, calls } = createIosRunner(new Map([['UDID-KC', { dataDir: sim.dataDir, keychainPath: sim.keychainPath }]]));
+    const ctx = {
+      platform: 'ios' as const,
+      deviceId: 'UDID-KC',
+      appId: 'com.example.app',
+      isSimulator: true,
+      env: {},
+    };
+    const signal = new AbortController().signal;
+    const captured = await captureIosState(ctx, runner, signal);
+    const parsed = (await parseMobileAppState(captured, 'ios', 'com.example.app')) as IosAppStateData;
+    calls.length = 0;
+
+    await restoreIosState(parsed, ctx, runner, signal);
+    expect(calls.some((c) => c.includes('kickstart'))).toBe(false);
+
+    writeFileSync(sim.keychainPath, makeFakeSqlite('kc-changed'));
+    calls.length = 0;
+    await restoreIosState(parsed, ctx, runner, signal);
+    expect(calls.some((c) => c.includes('kickstart'))).toBe(true);
+
+    writeFileSync(sim.keychainPath, makeFakeSqlite('kc-fail-restart'));
+    const failKickstart = createIosRunner(
+      new Map([['UDID-KC', { dataDir: sim.dataDir, keychainPath: sim.keychainPath }]]),
+      { kickstartFgFails: true, kickstartSysFails: true },
+    );
+    await expect(restoreIosState(parsed, ctx, failKickstart.runner, signal)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+
+    calls.length = 0;
+    await restoreIosState(parsed, ctx, runner, signal);
+    expect(calls.some((c) => c.includes('kickstart'))).toBe(true);
+
+    const oversizedRunner: StateCommandRunner = {
+      ...runner,
+      async backupSqlite() {
+        throw new Error('SQLite database exceeds the session state size limit');
+      },
+    };
+    calls.length = 0;
+    await restoreIosState(parsed, ctx, oversizedRunner, signal);
+    expect(calls.some((c) => c.includes('kickstart'))).toBe(true);
   });
 });
