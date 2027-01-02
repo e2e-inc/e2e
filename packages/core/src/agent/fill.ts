@@ -7,6 +7,7 @@ export async function fillWithKeyboardRecovery(
   target: ExecutorTarget,
   value: string,
   keyboard: boolean,
+  onKeyboardFallback?: (stage: 'before-tap' | 'after-tap') => void,
 ): Promise<'filled' | 'keyboard'> {
   try {
     await fill();
@@ -14,7 +15,9 @@ export async function fillWithKeyboardRecovery(
   } catch (cause) {
     if (!keyboard || isRuntimeHardStop(cause) || !isNotFillable(cause)) throw cause;
   }
+  onKeyboardFallback?.('before-tap');
   await actions.tap(target);
+  onKeyboardFallback?.('after-tap');
   await actions.typeText(value, { replace: false });
   return 'keyboard';
 }

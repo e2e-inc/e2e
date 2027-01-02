@@ -839,7 +839,7 @@ describe('DesktopSurface: typing', () => {
 describe('DesktopSurface: points', () => {
   const button = (id: string, x: number) => screen(id, { name: id, bounds: { x, y: 0, width: 200, height: 100 }, children: [{ role: 'button', name: 'OK', ref_id: `@${id}:e1`, bounds: { x: x + 10, y: 10, width: 40, height: 20 } }] }, { snapshot_id: id });
 
-  it('measures points in the newest observation window even when that observation had no image', async () => {
+  it('invalidates agent coordinate eligibility when a text-only or failed-capture observe switches windows, while keeping same-window and test-run coordinates', async () => {
     const agent = await launched(
       {
         listWindows: [windows(() => [{ id: 'w-a', bounds: { x: 100, y: 0, width: 200, height: 100 } }, { id: 'w-b', is_focused: true, bounds: { x: 500, y: 0, width: 200, height: 100 } }])],
@@ -850,10 +850,33 @@ describe('DesktopSurface: points', () => {
     );
     expect((await agent.surface.observe(operation('agent'), { pixels: true })).pixels).toBeDefined();
     expect((await agent.surface.observe(operation('agent'), { pixels: true })).pixels).toBeUndefined();
-    await agent.surface.performAt({ x: 20, y: 30 }, { kind: 'tap' }, operation('agent'));
-    expect(agent.fake.of('pointer').at(-1)?.args).toEqual([520, 30, 'tap']);
+    await expect(agent.surface.performAt({ x: 20, y: 30 }, { kind: 'tap' }, operation('agent'))).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: expect.stringMatching(/no fresh screenshot/),
+    });
+    expect(agent.fake.of('pointer')).toHaveLength(0);
+    expect(agent.fake.of('focusWindow')).toHaveLength(0);
 
     const both = (focused: string) => windows(() => [{ id: 'w-a', is_focused: focused === 'w-a', bounds: { x: 100, y: 0, width: 200, height: 100 } }, { id: 'w-b', is_focused: focused === 'w-b', bounds: { x: 500, y: 0, width: 200, height: 100 } }]);
+    const agentTextOnly = await launched(
+      {
+        listWindows: [both('w-a'), both('w-a'), both('w-a'), both('w-a'), both('w-a'), both('w-b')],
+        snapshot: [button('w-a', 100), button('w-a', 100), button('w-a', 100), button('w-b', 500)],
+        screenshot: [{ ok: true, writePng: { width: 200, height: 100 }, data: { scale_factor: 1 } }],
+      },
+      { observe: false, options: { physicalInput: true } },
+    );
+    expect((await agentTextOnly.surface.observe(operation('agent'), { pixels: true })).pixels).toBeDefined();
+    expect((await agentTextOnly.surface.observe(operation('agent'), { pixels: false })).pixels).toBeUndefined();
+    await agentTextOnly.surface.performAt({ x: 20, y: 30 }, { kind: 'tap' }, operation('agent'));
+    expect(agentTextOnly.fake.of('pointer').at(-1)?.args).toEqual([120, 30, 'tap']);
+    expect((await agentTextOnly.surface.observe(operation('agent'), { pixels: false })).pixels).toBeUndefined();
+    await expect(agentTextOnly.surface.performAt({ x: 20, y: 30 }, { kind: 'tap' }, operation('agent'))).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: expect.stringMatching(/no fresh screenshot/),
+    });
+    expect(agentTextOnly.fake.of('pointer')).toHaveLength(1);
+
     const testRun = await launched({ listWindows: [both('w-a'), both('w-a'), both('w-b')], snapshot: [button('w-a', 100), button('w-a', 100), button('w-b', 500)] }, { observe: false, options: { physicalInput: true } });
     await testRun.surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } }, operation());
     await testRun.surface.observe(operation(), undefined);

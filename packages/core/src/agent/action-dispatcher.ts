@@ -232,9 +232,10 @@ export class ActionDispatcher {
         return { point: clamped, target, summary };
       }
       if (!this.verbs.has(verb)) {
+        const hint = this.session.pointerActionHint?.(nodeVerb);
         throw new TestError(
           'UNSUPPORTED_CAPABILITY',
-          `the point (${String(clamped.x)}, ${String(clamped.y)}) is on nothing the screen lists and this engine ${nodeVerb}s listed nodes only; ${nodeVerb} a node by id instead`,
+          `the point (${String(clamped.x)}, ${String(clamped.y)}) is on nothing the screen lists and this engine ${nodeVerb}s listed nodes only; ${nodeVerb} a node by id instead${hint === undefined ? '' : `, or ${hint}`}`,
         );
       }
       const handle = this.traceHandle(observation, hit.under);
@@ -286,11 +287,13 @@ export class ActionDispatcher {
       }
       if (!this.verbs.has(verb)) {
         const path = `from (${String(start.x)}, ${String(start.y)}) to (${String(end.x)}, ${String(end.y)})`;
+        const hint = this.session.pointerActionHint?.(verb === 'dragAt' ? 'dragTo' : 'swipeTo');
+        const suffix = hint === undefined ? '' : `, or ${hint}`;
         throw new TestError(
           'UNSUPPORTED_CAPABILITY',
           verb === 'dragAt'
-            ? `the drag ${path} does not join two different controls the screen lists and this engine drags listed nodes only; drag a node onto another by id instead`
-            : `this engine takes no swipe between two points, so the swipe ${path} was not sent; scroll the viewport or a listed node instead`,
+            ? `the drag ${path} does not join two different controls the screen lists and this engine drags listed nodes only; drag a node onto another by id instead${suffix}`
+            : `this engine takes no swipe between two points, so the swipe ${path} was not sent; scroll the viewport or a listed node instead${suffix}`,
         );
       }
       const fromHandle = this.traceHandle(observation, fromHit.under);
@@ -353,10 +356,14 @@ export class ActionDispatcher {
         const output = input === undefined || overlapped ? undefined : plainToolOutput(value, redact);
         if (input !== undefined && output !== undefined) completed = { tool: call.name, input, output };
         if (call.mutates) {
+          this.feed.noteCommitted();
           this.armAfter({ name: 'tool' });
           await this.notify('tool', (fields) => ({ ...fields, action: `${PROJECT_TOOL_EVENT_PREFIX}${call.name}`, summary: `ran ${call.name}` }));
         }
         return value;
+      } catch (cause) {
+        if (call.mutates) this.feed.noteCommitted();
+        throw cause;
       } finally {
         if (queued !== undefined) {
           queued.ended = { completed };
@@ -583,6 +590,7 @@ export class ActionDispatcher {
               this.accounting.checkpoint();
               continue;
             }
+            this.feed.noteCommitted();
             if (isInViewport(found.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };
             observation = await this.lookInAction('raw');
             const again = readFound(observation);
@@ -601,6 +609,7 @@ export class ActionDispatcher {
           observation.kind === 'semantic' && !observation.truncated && previous !== undefined && reading !== undefined && pageLanded(previous, reading);
         previous = reading;
         const turned = await this.page(direction, within, continuation);
+        this.feed.noteCommitted();
         paged = turned.paged;
         within = turned.within;
         observation = await this.readScrolledPage(previous);
@@ -724,9 +733,11 @@ export class ActionDispatcher {
       if (hasCause(cause, ({ code }) => code === 'ACTION_MAY_HAVE_COMMITTED' || code === 'ENGINE_FAILURE')) {
         this.options.trace()?.markUnconfirmedAction();
       }
+      if (!isPreDispatchRefusal(cause)) this.feed.noteCommitted();
       this.accounting.checkpoint(cause);
       throw cause;
     }
+    this.feed.noteCommitted();
     if (action.name !== 'scrollUntil' || this.verbs.has('scrollTo')) this.actedFrom = this.feed.latest;
     else if (action.screens > 0) this.actedFrom = undefined;
     this.armAfter(action);
@@ -926,5 +937,18 @@ function keyboardIsHidden(seen: AgentObservation | undefined): boolean {
 function isInViewport(rect: SemanticNode['rect'], viewport: { readonly width: number; readonly height: number }): boolean {
   if (rect === undefined) return true;
   return rect.x < viewport.width && rect.y < viewport.height && rect.x + rect.width > 0 && rect.y + rect.height > 0;
+}
+
+function isPreDispatchRefusal(cause: unknown): boolean {
+  if (hasCause(cause, ({ code }) => code === 'ACTION_MAY_HAVE_COMMITTED')) return false;
+  return hasCause(
+    cause,
+    ({ code }) =>
+      code === 'UNSUPPORTED_CAPABILITY' ||
+      code === 'INVALID_ARGUMENT' ||
+      code === 'POLICY_DENIED' ||
+      code === 'LOCATOR_NOT_FOUND' ||
+      code === 'LOCATOR_AMBIGUOUS',
+  );
 }
 

@@ -2,6 +2,7 @@ import { diagnosticCall, EngineError, type SemanticNode } from '../engine/surfac
 import { hasTwinsWithoutTestId, matchedTierRank, relocateDescriptor } from '../cache/relocate.ts';
 import { withAbort } from '../internal/time.ts';
 import { TestError } from '../internal/errors.ts';
+import { sha256Hex } from '../internal/ids.ts';
 import { takesText } from '../internal/roles.ts';
 import type { StepAgentDetails, VisionDegradation } from '../run/steps.ts';
 import type { TraceTargetDescriptor } from '../cache/trace.ts';
@@ -13,6 +14,7 @@ import type { AgentContext } from './invocation.ts';
 import { isPositional, isSameNumberedRow, numberedRow, remintsTestIds } from './numbered-row.ts';
 import {
   changeShape,
+  interactiveNodeCount,
   isTransitionalObservation,
   observationShape,
   pixelsForModel,
@@ -63,7 +65,18 @@ export class ObservationFeed {
   private semanticHistory = true;
   private readonly shown = new Set<string>();
   private readonly recent: PastScreen[] = [];
-  private pendingChange: PendingChange<AgentObservation> | undefined;
+  private pendingChange: (PendingChange<AgentObservation> & { readonly pixelShape: string | undefined }) | undefined;
+  private lastPixelBaseline:
+    | {
+        readonly textShape: string;
+        readonly path: string | undefined;
+        readonly tabs: ExecutorObservation['tabs'];
+        readonly viewport: AgentObservation['viewport'];
+        readonly digest: string;
+        readonly committedActions: number;
+      }
+    | undefined;
+  private committedActions = 0;
   private pixelsDecided: string | undefined;
   private visionDegraded: VisionDegradation | undefined;
   private pixelsSent = false;
@@ -153,11 +166,28 @@ export class ObservationFeed {
     };
   }
 
+  noteCommitted(): void {
+    this.committedActions += 1;
+  }
+
   armChange(waitMs: number, confirmsChange?: ConfirmsChange<AgentObservation>): void {
     if (this.newest === undefined) return;
-    const shape = changeShape(this.newest);
-    this.pendingChange = shape === undefined ? undefined : {
-      shape,
+    const textShape = textChangeShape(this.newest);
+    if (textShape === undefined) {
+      this.pendingChange = undefined;
+      return;
+    }
+    let pixelShape: string | undefined;
+    if (this.newest.kind === 'semantic' && interactiveNodeCount(this.newest) === 0) {
+      if (this.newest.pixels !== undefined) {
+        pixelShape = changeShape(this.newest);
+      } else if (this.lastPixelBaseline !== undefined && this.lastPixelBaseline.textShape === textShape) {
+        pixelShape = `${textShape}\n<pixels ${this.lastPixelBaseline.digest}>`;
+      }
+    }
+    this.pendingChange = {
+      shape: textShape,
+      pixelShape,
       deadlineMs: Date.now() + waitMs,
       confirmsChange: this.pendingChange === undefined ? confirmsChange : undefined,
     };
@@ -332,8 +362,14 @@ export class ObservationFeed {
     clock?: SettleClock,
   ): Promise<AgentObservation> {
     if (mode === 'raw') return this.capture(pixels, diagnostic, clock);
-    const changedFrom = this.pendingChange;
+    const pending = this.pendingChange;
     this.pendingChange = undefined;
+    const pixelShape = pixels ? pending?.pixelShape : undefined;
+    let changedFrom: PendingChange<AgentObservation> | undefined;
+    if (pending !== undefined) {
+      changedFrom = pixelShape === undefined ? pending : { ...pending, shape: pixelShape };
+    }
+    const changeShapeOf = pixelShape === undefined ? textChangeShape : changeShape;
     return settleObservation(
       () => this.capture(pixels, diagnostic, clock),
       observationShape,
@@ -345,7 +381,7 @@ export class ObservationFeed {
         changedFrom,
         stableWaitMs: mode === 'held-still' ? HELD_STILL_MS : 0,
         ...(mode === 'held-still' && settledWhen !== undefined ? { settledWhen } : {}),
-        changeShapeOf: changeShape,
+        changeShapeOf,
         transitional: isTransitionalObservation,
       },
     );
@@ -353,6 +389,26 @@ export class ObservationFeed {
 
   private publish(observation: AgentObservation): void {
     this.newest = observation;
+    if (observation.kind === 'pixels') {
+      this.lastPixelBaseline = undefined;
+    } else {
+      const textShape = textChangeShape(observation);
+      if (observation.pixels !== undefined && textShape !== undefined) {
+        this.lastPixelBaseline = {
+          textShape,
+          path: observation.path,
+          tabs: observation.tabs,
+          viewport: observation.viewport,
+          digest: sha256Hex(observation.pixels.data),
+          committedActions: this.committedActions,
+        };
+      } else if (
+        this.lastPixelBaseline !== undefined &&
+        !this.matchesPixelBaseline(this.lastPixelBaseline, observation, textShape)
+      ) {
+        this.lastPixelBaseline = undefined;
+      }
+    }
     if (observation.kind === 'semantic' && observation.truncated) {
       this.observationTruncated = true;
     }
@@ -363,6 +419,17 @@ export class ObservationFeed {
     const metrics = this.accounting.metrics;
     metrics.observationBytes = Math.max(metrics.observationBytes, observation.bytes);
     this.runtime.steps.attachAgentDetails({ observationRevision: observation.revision });
+  }
+
+  private matchesPixelBaseline(
+    baseline: NonNullable<ObservationFeed['lastPixelBaseline']>,
+    observation: SemanticAgentObservation,
+    textShape: string | undefined,
+  ): boolean {
+    if (baseline.textShape !== textShape || baseline.committedActions !== this.committedActions) return false;
+    if (baseline.path !== observation.path) return false;
+    if (baseline.tabs?.count !== observation.tabs?.count || baseline.tabs?.active !== observation.tabs?.active) return false;
+    return baseline.viewport.width === observation.viewport.width && baseline.viewport.height === observation.viewport.height;
   }
 
   private noteShown(observation: SemanticAgentObservation): void {
@@ -449,6 +516,10 @@ export class ObservationFeed {
     return relocated.kind === 'found' ? latest.nodes.get(relocated.id) : undefined;
   }
 
+}
+
+function textChangeShape(observation: AgentObservation): string | undefined {
+  return observation.kind === 'pixels' ? undefined : observationShape({ ...observation, pixels: undefined });
 }
 
 function echoesInput(node: SemanticNode): boolean {

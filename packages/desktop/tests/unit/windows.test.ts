@@ -139,4 +139,30 @@ describe('PointWindows', () => {
     expect(points.observed(ACTIVE)).toBeUndefined();
     expect(points.observed(window('102'))).toBeUndefined();
   });
+
+  it('invalidates agent coordinate eligibility when a text-only observe switches window, sheet, or viewport', () => {
+    const points = new PointWindows();
+    const wA = { id: '101', sheet: undefined, viewport: { width: 400, height: 300 } };
+    const wB = { id: '102', sheet: undefined, viewport: { width: 400, height: 300 } };
+    points.observeAgent(ACTIVE, wA, true);
+    expect(points.imaged(ACTIVE)).toEqual(wA);
+    points.observeAgent(ACTIVE, wA, false);
+    expect(points.imaged(ACTIVE)).toEqual(wA);
+    points.observeAgent(ACTIVE, wB, false);
+    expect(points.imaged(ACTIVE)).toBeUndefined();
+    expect(points.observed(ACTIVE)).toBeUndefined();
+
+    points.observeAgent(ACTIVE, wA, true);
+    points.observeAgent(ACTIVE, { ...wA, sheet: 'sheet-1' }, false);
+    expect(points.imaged(ACTIVE)).toBeUndefined();
+
+    points.observeAgent(ACTIVE, wA, true);
+    points.observeAgent(ACTIVE, { ...wA, viewport: { width: 600, height: 300 } }, false);
+    expect(points.imaged(ACTIVE)).toBeUndefined();
+
+    points.observeAgent(window('102'), wB, true);
+    expect(points.imaged(window('102'))).toEqual(wB);
+    points.keep(new Set(['101']));
+    expect(points.imaged(window('102'))).toBeUndefined();
+  });
 });

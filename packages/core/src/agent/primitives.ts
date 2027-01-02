@@ -6,7 +6,7 @@ import { fillWithKeyboardRecovery } from './fill.ts';
 import { isTapActionName, type NodeActionName, type PointActionName } from '../cache/trace.ts';
 import { KEY_MODIFIERS, type KeyModifier } from '../engine/contract.ts';
 import type { ViewportPoint } from '../engine/surface.ts';
-import { codedMessage, TestError } from '../internal/errors.ts';
+import { codedMessage, hasCause, TestError } from '../internal/errors.ts';
 import { VIEWPORT_LIMITS } from '../internal/geometry.ts';
 import { isPlainObject } from '../internal/options.ts';
 import type { AgentErrorCode } from '../types.ts';
@@ -645,7 +645,7 @@ export function grammarTools(
     });
   }
   const description =
-    'Attach a screenshot of the current viewport. Use it when the screen lists too little to act on (a canvas, a map, an image, a game, a system sheet) or contradicts what you expect. From then on every action result carries a fresh screenshot too, so you can see what each action did.';
+    'Attach a screenshot of the current viewport. Use it when the screen lists too little to act on (a canvas, a map, an image, a game, a system sheet) or contradicts what you expect. From then on action results carry a fresh screenshot too, except point tools resolved by id to a listed control or refused before acting; call screenshot again if the screen may have redrawn or shifted before aiming another point action.';
   const look = async (): Promise<ScreenOutput> => screen.present(await context.observe({ pixels: true }));
   const save = options.saveScreenshot;
   tools['screenshot'] =
@@ -703,6 +703,7 @@ async function typeIntoNode(
   value: string,
   label: string,
   replace?: boolean,
+  onKeyboardFallback?: (stage: 'action' | 'dispatched') => void,
 ): Promise<ActionOutcome | undefined> {
   if (replace === false) {
     if (!context.target.verbs.has('typeText') || !context.target.verbs.has('tap')) {
@@ -712,6 +713,7 @@ async function typeIntoNode(
       );
     }
     await context.actions.tap(target);
+    onKeyboardFallback?.('dispatched');
     await context.actions.typeText(value, { replace: false });
     const line = screen.listedLine(target.id);
     if (line !== undefined && !hasListedEditableValue(line)) {
@@ -725,6 +727,11 @@ async function typeIntoNode(
     target,
     value,
     context.target.verbs.has('typeText') && context.target.verbs.has('tap'),
+    onKeyboardFallback === undefined
+      ? undefined
+      : (stage) => {
+          onKeyboardFallback(stage === 'before-tap' ? 'action' : 'dispatched');
+        },
   );
   return result === 'keyboard' ? keyboardOutcome(label) : undefined;
 }
@@ -750,6 +757,22 @@ export function typedThroughKeyboard(result: string): boolean {
   return (result.split('\n', 1)[0] ?? '').includes(TYPED_THROUGH_KEYBOARD);
 }
 
+function mayHaveCommitted(cause: unknown): boolean {
+  return hasCause(cause, ({ code }) => code === 'ACTION_MAY_HAVE_COMMITTED');
+}
+
+function isPreDispatchPointRefusal(cause: unknown): boolean {
+  if (mayHaveCommitted(cause)) return false;
+  return hasCause(
+    cause,
+    ({ code }) =>
+      code === 'UNSUPPORTED_CAPABILITY' ||
+      code === 'INVALID_ARGUMENT' ||
+      code === 'POLICY_DENIED' ||
+      code === 'LOCATOR_NOT_FOUND' ||
+      code === 'LOCATOR_AMBIGUOUS',
+  );
+}
 function createPointTools(
   context: ActionContext,
   kit: Pick<ReturnType<typeof verbKit>, 'screen' | 'inOrder' | 'perform'>,
@@ -764,7 +787,9 @@ function createPointTools(
   const pointOf = (px: number, py: number, verb: string): ViewportPoint | string => {
     const shot = screen.latestScreenshot;
     if (shot === undefined) {
-      return `No screenshot has been taken in this step: ${verb} coordinates are pixels of the latest screenshot. Call screenshot first, or act on a listed node by id.`;
+      return screen.showingPixels
+        ? `The latest screenshot is no longer valid for the current screen: ${verb} coordinates are pixels of the latest screenshot. Call screenshot first, or act on a listed node by id.`
+        : `No screenshot has been taken in this step: ${verb} coordinates are pixels of the latest screenshot. Call screenshot first, or act on a listed node by id.`;
     }
     return imagePointToViewport({ x: px, y: py }, shot.pixels, shot.viewport);
   };
@@ -773,12 +798,26 @@ function createPointTools(
     verb: string,
     px: number,
     py: number,
-    action: (point: ViewportPoint) => Promise<string | ActionOutcome | void>,
+    action: (point: ViewportPoint, mark: (phase: 'action' | 'dispatched') => void) => Promise<string | ActionOutcome | void>,
   ): Promise<ScreenOutput | string> =>
     inOrder(() => {
       const point = pointOf(px, py, verb);
       if (typeof point === 'string') return Promise.resolve(point);
-      return perform(pointAttempt(verb, at(px, py)), () => action(point));
+      let phase: 'before-action' | 'action' | 'dispatched' = 'before-action';
+      return perform(
+        pointAttempt(verb, at(px, py)),
+        () =>
+          action(point, (next) => {
+            if (next === 'dispatched') phase = 'dispatched';
+            else if (phase === 'before-action') phase = next;
+          }),
+        {
+          pixelsOnFailure: (cause) =>
+            mayHaveCommitted(cause) ||
+            phase === 'dispatched' ||
+            (phase === 'action' && !isPreDispatchPointRefusal(cause)),
+        },
+      );
     });
 
   const controlAt = async (point: ViewportPoint, verb: string) => {
@@ -789,13 +828,21 @@ function createPointTools(
     return { control: hit.control, summary: hit.summary };
   };
 
-  const focusAt = async (point: ViewportPoint, px: number, py: number, verb: string) => {
+  const focusAt = async (
+    point: ViewportPoint,
+    px: number,
+    py: number,
+    verb: string,
+    mark: (phase: 'action' | 'dispatched') => void,
+  ) => {
     const hit = await context.actions.hitTest(point);
     if (hit.control !== undefined) return { kind: 'control' as const, control: hit.control, summary: hit.summary };
     if (!keyboard) {
       throw new Error(`${hit.summary}; ${verb} needs a control the screen lists. Tap the target first, or aim at the control itself.`);
     }
+    mark('action');
     await context.actions.tapAt(point);
+    mark('dispatched');
     return { kind: 'focused' as const, summary: `the field at ${at(px, py)} (tapped to focus it; ${hit.summary})` };
   };
 
@@ -811,20 +858,35 @@ function createPointTools(
           ? ' If the keyboard blocks the tap by id and you cannot dismiss it or scroll the target clear, tap an exposed part only if you can clearly see it in a fresh screenshot.'
           : ''),
       inputSchema: z.object({ x, y }),
-      execute: ({ x: px, y: py }) => atPoint(tool, px, py, async (point) => (await context.actions[verb](point)).summary),
+      execute: ({ x: px, y: py }) =>
+        atPoint(tool, px, py, async (point, mark) => {
+          mark('action');
+          const result = await context.actions[verb](point);
+          return { lead: result.summary, pixels: verbs.has(verb) || result.target === undefined };
+        }),
     });
   }
   const between = (
     verb: string,
     { x: px, y: py, to_x: qx, to_y: qy }: { x: number; y: number; to_x: number; to_y: number },
     action: (from: ViewportPoint, to: ViewportPoint) => Promise<PointDragResult>,
+    attachPixels: (result: PointDragResult) => boolean,
   ): Promise<ScreenOutput | string> =>
     inOrder(() => {
       const from = pointOf(px, py, verb);
       if (typeof from === 'string') return Promise.resolve(from);
       const to = pointOf(qx, qy, verb);
       if (typeof to === 'string') return Promise.resolve(to);
-      return perform(pointAttempt(verb, `${at(px, py)} to ${at(qx, qy)}`), async () => (await action(from, to)).summary);
+      return perform(
+        pointAttempt(verb, `${at(px, py)} to ${at(qx, qy)}`),
+        async () => {
+          const result = await action(from, to);
+          return { lead: result.summary, pixels: attachPixels(result) };
+        },
+        {
+          pixelsOnFailure: (cause) => mayHaveCommitted(cause) || !isPreDispatchPointRefusal(cause),
+        },
+      );
     });
   if (verbs.has('drag') || verbs.has('dragAt')) {
     tools['drag_at'] = screenTool({
@@ -838,7 +900,13 @@ function createPointTools(
         to_x: z.number().describe('x of the drop point in the latest screenshot, pixels from the left edge'),
         to_y: z.number().describe('y of the drop point in the latest screenshot, pixels from the top edge'),
       }),
-      execute: (input) => between('drag_at', input, (from, to) => context.actions.dragAt(from, to)),
+      execute: (input) =>
+        between(
+          'drag_at',
+          input,
+          (from, to) => context.actions.dragAt(from, to),
+          (result) => verbs.has('dragAt') || result.source === undefined || result.destination === undefined,
+        ),
     });
   }
   if (verbs.has('swipeAt') && !verbs.has('dragAt')) {
@@ -851,7 +919,7 @@ function createPointTools(
         to_x: z.number().describe('x of the point the swipe ends on in the latest screenshot, pixels from the left edge'),
         to_y: z.number().describe('y of the point the swipe ends on in the latest screenshot, pixels from the top edge'),
       }),
-      execute: (input) => between('swipe_at', input, (from, to) => context.actions.swipeAt(from, to)),
+      execute: (input) => between('swipe_at', input, (from, to) => context.actions.swipeAt(from, to), () => true),
     });
   }
   if (verbs.has('type') || keyboard) {
@@ -876,16 +944,17 @@ function createPointTools(
           : {}),
       }),
       execute: ({ x: px, y: py, value, ...rest }) =>
-        atPoint('type_at', px, py, async (point) => {
+        atPoint('type_at', px, py, async (point, mark) => {
           const replace = (rest as { replace?: boolean }).replace;
-          const found = await focusAt(point, px, py, 'type_at');
+          const found = await focusAt(point, px, py, 'type_at', mark);
           if (found.kind === 'control') {
-            const note = await typeIntoNode(context, screen, found.control, value, found.summary, replace);
-            if (note !== undefined) return note;
-          } else {
-            await context.actions.typeText(value, { replace: replace === true });
+            mark('action');
+            const note = await typeIntoNode(context, screen, found.control, value, found.summary, replace, mark);
+            if (note !== undefined) return { ...note, pixels: true };
+            return { lead: `Typed into ${found.summary}.`, pixels: false };
           }
-          return `Typed into ${found.summary}.`;
+          await context.actions.typeText(value, { replace: replace === true });
+          return { lead: `Typed into ${found.summary}.`, pixels: true };
         }),
     });
   }
@@ -897,11 +966,15 @@ function createPointTools(
         ' Last resort: when the screen lists the control, press by id.',
       inputSchema: z.object({ x, y, key: z.string().min(1).max(64) }),
       execute: ({ x: px, y: py, key }) =>
-        atPoint('press_at', px, py, async (point) => {
-          const found = await focusAt(point, px, py, 'press_at');
-          if (found.kind === 'control') await context.actions.press(found.control, key);
-          else await context.actions.pressKey(key);
-          return `Pressed ${key} on ${found.summary}.`;
+        atPoint('press_at', px, py, async (point, mark) => {
+          const found = await focusAt(point, px, py, 'press_at', mark);
+          if (found.kind === 'control') {
+            mark('action');
+            await context.actions.press(found.control, key);
+            return { lead: `Pressed ${key} on ${found.summary}.`, pixels: false };
+          }
+          await context.actions.pressKey(key);
+          return { lead: `Pressed ${key} on ${found.summary}.`, pixels: true };
         }),
     });
   }
@@ -911,10 +984,11 @@ function createPointTools(
         'Pick one option, by its visible label, from the select-like control at a point in the latest screenshot. Last resort: when the screen lists the select, use select by id.',
       inputSchema: z.object({ x, y, value: z.string().min(1) }),
       execute: ({ x: px, y: py, value }) =>
-        atPoint('select_at', px, py, async (point) => {
+        atPoint('select_at', px, py, async (point, mark) => {
           const hit = await controlAt(point, 'select_at');
+          mark('action');
           await context.actions.select(hit.control, value);
-          return `Selected "${value}" in ${hit.summary}.`;
+          return { lead: `Selected "${value}" in ${hit.summary}.`, pixels: false };
         }),
     });
   }
@@ -926,31 +1000,49 @@ function verbKit(context: ActionContext, options: GrammarToolSetup) {
   const screen: ScreenPresenter = options.screen ?? new ScreenPresenter();
   const queue = new OperationQueue();
   const inOrder = <T>(body: () => Promise<T>): Promise<T> => queue.run(body);
-  const present = async (lead: string, update: ScreenUpdate = {}): Promise<ScreenOutput> =>
-    screen.present(await context.observe({ pixels: screen.showingPixels }), { lead: redactToolResult(context, lead), ...update });
+  const present = async (lead: string, { pixels, ...update }: PresentOptions = {}): Promise<ScreenOutput> =>
+    screen.present(
+      await context.observe({ pixels: (pixels ?? true) && screen.showingPixels }),
+      { lead: redactToolResult(context, lead), ...update },
+    );
   const perform = (
     label: ActionLabel,
     action: () => Promise<string | ActionOutcome | void>,
-    { expectChange = true, ...update }: ScreenUpdate = {},
+    { expectChange = true, pixels, pixelsOnFailure, ...update }: PerformOptions = {},
   ): Promise<ScreenOutput | string> =>
     guard(async () => {
-      let outcome: ActionOutcome = { lead: label.done, expectChange };
+      let outcome: ActionOutcome = { lead: label.done, expectChange, pixels };
       try {
         const returned = await action();
-        if (typeof returned === 'string') outcome = { lead: returned, expectChange };
-        else if (returned !== undefined) outcome = { lead: returned.lead, expectChange: returned.expectChange ?? expectChange };
+        if (typeof returned === 'string') {
+          outcome = { lead: returned, expectChange, pixels };
+        } else if (returned !== undefined) {
+          outcome = {
+            lead: returned.lead,
+            expectChange: returned.expectChange ?? expectChange,
+            pixels: returned.pixels ?? pixels,
+          };
+        }
       } catch (cause) {
         if (isRuntimeHardStop(cause)) throw cause;
-        const failed = await present(failureLead(label, cause));
+        const failurePixels = typeof pixelsOnFailure === 'function' ? pixelsOnFailure(cause) : pixelsOnFailure;
+        const failed = await present(
+          failureLead(label, cause),
+          failurePixels === undefined ? {} : { pixels: failurePixels },
+        );
         options.onActionFailed?.(cause);
         return failed;
       }
-      return present(outcome.lead, { expectChange: outcome.expectChange, ...update });
+      return present(outcome.lead, {
+        expectChange: outcome.expectChange,
+        ...(outcome.pixels === undefined ? {} : { pixels: outcome.pixels }),
+        ...update,
+      });
     });
   const acting = (
     label: ActionLabel,
     action: () => Promise<string | ActionOutcome | void>,
-    update: ScreenUpdate = {},
+    update: PerformOptions = {},
   ): Promise<ScreenOutput | string> => inOrder(() => perform(label, action, update));
   return { guard, screen, verbs: context.target.verbs, inOrder, present, perform, acting };
 }
@@ -974,9 +1066,17 @@ function listed(files: readonly string[]): string {
 
 type ScreenUpdate = Omit<ScreenUpdateOptions, 'lead'>;
 
+interface PresentOptions extends ScreenUpdate {
+  readonly pixels?: boolean | undefined;
+}
+
+interface PerformOptions extends PresentOptions {
+  readonly pixelsOnFailure?: boolean | ((cause: unknown) => boolean) | undefined;
+}
 interface ActionOutcome {
   readonly lead: string;
   readonly expectChange?: boolean | undefined;
+  readonly pixels?: boolean | undefined;
 }
 
 export interface ModelCallTracker {

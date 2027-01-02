@@ -283,6 +283,7 @@ describe('agent.act pixel verbs', () => {
     expect(actions.map((event) => event.name)).toEqual(['tapAt']);
     const [, , third] = turnsOf('press the reset button');
     expect(third!.lastToolResult).toMatch(/Tapped the point \(50, 275\) inside #\S+ button \\"Reset\\"/);
+    expect(third!.lastToolResult).toContain('"type":"file"');
   });
 
   it('taps the bare point, not the center, of a control something else covers', () => {
@@ -292,6 +293,7 @@ describe('agent.act pixel verbs', () => {
     expect(actions.map((event) => event.name)).toEqual(['tapAt']);
     const [, , third] = turnsOf('dismiss the calendar popover');
     expect(third!.lastToolResult).toMatch(/Tapped the point \(100, 100\) inside #\S+ button \\"Dismiss popover\\"/);
+    expect(third!.lastToolResult).toContain('"type":"file"');
   });
 
   it('drags between two bare points through the engine when no listed controls hold them', () => {
@@ -313,6 +315,7 @@ describe('agent.act pixel verbs', () => {
     expect(actions[0]!.detail).toBe('drag from the point (50, 275) on button "Reset" to the point (100, 315) on textbox "Note"');
     const [, , third] = turnsOf('drag the reset button onto the note field');
     expect(third!.lastToolResult).toMatch(/Dragged from the point \(50, 275\) inside #\S+ button \\"Reset\\" to the point \(100, 315\) inside #\S+ textbox \\"Note\\"\./);
+    expect(third!.lastToolResult).toContain('"type":"file"');
   });
 
   it('attaches a screenshot to the opening prompt of a screen with nothing to tap by id', () => {
@@ -361,9 +364,10 @@ describe('agent.act pixel verbs', () => {
     expect(actions[1]!.detail).toBe('press "Enter" on textbox "Note"');
     expect(actions[2]!.detail).toBe('select "warm" in combobox "Tint"');
     const [, , third, fourth, fifth] = turnsOf('write a note');
-    expect(third!.lastToolResult).toMatch(/Typed into #\S+ textbox \\"Note\\", the control at \(100, 315\)\./);
-    expect(fourth!.lastToolResult).toMatch(/Pressed Enter on #\S+ textbox \\"Note\\"[^,]*, the control at \(100, 315\)\./);
-    expect(fifth!.lastToolResult).toMatch(/Selected \\"warm\\" in #\S+ combobox \\"Tint\\"[^,]*, the control at \(100, 355\)\./);
+    expect(third!.lastToolResult).toMatch(/Typed into #\S+ textbox "Note", the control at \(100, 315\)\./);
+    expect(fourth!.lastToolResult).toMatch(/Pressed Enter on #\S+ textbox "Note"[^,]*, the control at \(100, 315\)\./);
+    expect(fifth!.lastToolResult).toMatch(/Selected "warm" in #\S+ combobox "Tint"[^,]*, the control at \(100, 355\)\./);
+    for (const turn of [third, fourth, fifth]) expect(turn!.lastToolResult).not.toContain('"type":"file"');
   });
 
   it('reports a point with nothing selectable under it as an action failure the model can read', () => {
@@ -427,7 +431,7 @@ describe('agent.act pixel verbs', () => {
     expect(step.metrics!.modelCalls).toBeLessThanOrEqual(8);
     const turns = turnsOf('pick options off the empty map margin');
     expect(turns[2]!.lastToolResult).toContain('select_at (400, 190) failed: nothing the screen lists is at');
-    expect(turns[2]!.lastToolResult).toContain('"type":"file"');
+    expect(turns[2]!.lastToolResult).not.toContain('"type":"file"');
     expect(turns.some((turn) => turn.lastPrompt.includes('the last 3 actions failed in a row'))).toBe(true);
     const last = turns.at(-1)!;
     expect(last.toolNames).toEqual(['complete_step']);

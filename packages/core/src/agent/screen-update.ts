@@ -37,6 +37,12 @@ export interface ShownScreenshot {
   readonly viewport: ExecutorObservation['viewport'];
 }
 
+interface ScreenshotTarget {
+  readonly tabs: ExecutorObservation['tabs'];
+  readonly path: string | undefined;
+  readonly viewport: ExecutorObservation['viewport'];
+}
+
 /**
  * A rendered screen: text alone, or text with the screenshot the model
  * receives alongside it. The image rides the tool result (or the opening
@@ -90,7 +96,9 @@ export class ScreenPresenter {
   private shown: ShownScreen | undefined;
   private readonly earlier: ShownScreen[] = [];
   private screenshot: ShownScreenshot | undefined;
+  private screenshotTarget: ScreenshotTarget | undefined;
   private screenshotDigest: string | undefined;
+  private pixelMode = false;
   private pixelsDenied = false;
   private seen: { readonly tabs: ExecutorObservation['tabs']; readonly path: string | undefined } | undefined;
 
@@ -99,7 +107,7 @@ export class ScreenPresenter {
   }
 
   get showingPixels(): boolean {
-    return this.screenshot !== undefined;
+    return this.pixelMode;
   }
 
   get latestScreenshot(): ShownScreenshot | undefined {
@@ -225,12 +233,22 @@ export class ScreenPresenter {
 
   private attach(observation: ExecutorObservation): PixelEvidence {
     if (observation.pixelsWithheld === 'UNSUPPORTED_CAPABILITY') this.pixelsDenied = true;
-    if (observation.pixels === undefined) return 'none';
+    if (observation.pixels === undefined) {
+      this.screenshotDigest = undefined;
+      if (this.screenshotTarget !== undefined && targetChanged(this.screenshotTarget, observation)) {
+        this.screenshot = undefined;
+        this.screenshotTarget = undefined;
+      }
+      return 'none';
+    }
     const digest = sha256Hex(observation.pixels.data);
     const previous = this.screenshotDigest;
+    const hadScreenshot = this.pixelMode;
+    this.pixelMode = true;
     this.screenshot = { pixels: observation.pixels, viewport: observation.viewport };
+    this.screenshotTarget = { tabs: observation.tabs, path: observation.path, viewport: observation.viewport };
     this.screenshotDigest = digest;
-    if (previous === undefined) return 'none';
+    if (previous === undefined) return hadScreenshot ? 'uncompared' : 'none';
     return digest === previous ? 'unchanged' : 'changed';
   }
 
@@ -263,7 +281,7 @@ function describeScreen(observation: ExecutorObservation): string {
   return `revision ${observation.revision}${describeLocation(observation)}, ${listed}`;
 }
 
-type PixelEvidence = 'changed' | 'unchanged' | 'none' | 'unavailable';
+type PixelEvidence = 'changed' | 'unchanged' | 'uncompared' | 'none' | 'unavailable';
 
 const SCREEN_DID_NOT_CHANGE = 'The screen did not change within the wait after this action';
 const NO_LISTED_NODE_CHANGED = 'No listed node changed within the wait after this action';
@@ -273,12 +291,17 @@ function renderUnchanged(since: string, observation: ExecutorObservation, expect
   if (pixels === 'changed') {
     return `Since revision ${since} (${looked}): listed nodes unchanged; the screenshot changed. Read the effect off the image (a focus ring alone is no effect); the ids you have stay valid.`;
   }
+  if (pixels === 'uncompared' && !expectedChange) {
+    return `Since revision ${since} (${looked}): listed nodes unchanged; no prior screenshot baseline was available to compare against. Read the attached screenshot to verify any drawn change; the ids you have stay valid.`;
+  }
   if (!expectedChange) return `Screen unchanged since revision ${since} (${looked}); the ids you have stay valid.`;
   switch (pixels) {
     case 'unchanged':
       return `${SCREEN_DID_NOT_CHANGE} (${looked}); the ids you have stay valid. If a change was expected and the control commits something (a save, a submit), it may still have gone through: check before you commit again by any route. Otherwise, if a change was expected, the control had no visible effect here: look for another way rather than repeating it.`;
     case 'unavailable':
       return `${NO_LISTED_NODE_CHANGED} (${looked}); the ids you have stay valid. No screenshot can be taken in this step, so the listing is the only evidence. If a change was expected and the control commits something (a save, a submit), it may still have gone through: check before you commit again by any route. Otherwise, if a change was expected, look for another way rather than repeating it.`;
+    case 'uncompared':
+      return `${NO_LISTED_NODE_CHANGED} (${looked}); the ids you have stay valid. No prior screenshot baseline was available to compare against: read the attached screenshot to verify any drawn change.`;
     case 'none':
       return `${NO_LISTED_NODE_CHANGED} (${looked}); the ids you have stay valid. The listing shows only what the tree describes: a drawn change needs a screenshot to see.`;
   }
@@ -314,6 +337,16 @@ function tabNote(previous: ShownScreen['tabs'], next: ShownScreen['tabs']): { re
   }
   if (next === undefined) return { note: `${TABS_CLOSED}${before.count > 2 ? 's' : ''} closed; the screen shows the one tab still open.`, moved: true };
   return { note: `${TAB_SHOWN}${String(after.active)} of ${String(after.count)} now.`, moved: true };
+}
+
+function targetChanged(previous: ScreenshotTarget, observation: ExecutorObservation): boolean {
+  if (observation.treeUnavailable === true) return true;
+  if (tabNote(previous.tabs, observation.tabs)?.moved === true) return true;
+  if (previous.path !== observation.path) return true;
+  return (
+    previous.viewport.width !== observation.viewport.width ||
+    previous.viewport.height !== observation.viewport.height
+  );
 }
 
 function lineId(line: string): string | undefined {
