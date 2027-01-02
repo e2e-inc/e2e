@@ -256,6 +256,13 @@ export function screenLocation(app: string | undefined, title: string | undefine
   return parts.length === 0 ? undefined : parts.join(' / ');
 }
 
+export function bufferToUint8Array(data: Buffer): Uint8Array<ArrayBuffer> {
+  if (data.buffer instanceof ArrayBuffer && data.byteLength * 2 >= data.buffer.byteLength) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  }
+  return new Uint8Array(data);
+}
+
 export function sleep(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve();
   return new Promise((resolve) => {

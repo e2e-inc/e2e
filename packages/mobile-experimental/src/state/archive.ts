@@ -387,8 +387,10 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
       if (totalBytes > maxUncompressed) {
         throw invalidState('session state archive exceeds the session state limit');
       }
-      const bytes = await entry.bytes();
-      androidEntries?.push(androidTarEntry(rel, entry, bytes));
+      if (androidEntries !== undefined) {
+        const bytes = await entry.bytes();
+        androidEntries.push(androidTarEntry(rel, entry, bytes));
+      }
     }
   } catch (cause) {
     if (cause instanceof EngineError) throw cause;

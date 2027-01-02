@@ -141,6 +141,8 @@ function spawnCollect(
     const kill = (error: Error): void => {
       if (failure !== undefined) return;
       failure = error;
+      stdoutChunks.length = 0;
+      stderrChunks.length = 0;
       child.kill('SIGKILL');
     };
     const onAbort = (): void => kill(abortReason(options.signal));
