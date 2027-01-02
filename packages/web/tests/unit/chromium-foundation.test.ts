@@ -53,7 +53,10 @@ describe('Chromium debugging pipe', () => {
     try {
       const { arguments: args } = await browser.connection.root.send('Browser.getBrowserCommandLine');
       expect(args).toContain('--remote-debugging-pipe=cbor');
+      expect(args).not.toContain('about:blank');
       expect(args.some((arg) => arg.startsWith('--remote-debugging-port'))).toBe(false);
+      const { targetInfos } = await browser.connection.root.send('Target.getTargets');
+      expect(targetInfos.filter((target) => target.type === 'page')).toEqual([]);
       const disabled = args.filter((arg) => arg.startsWith('--disable-features='));
       expect(disabled).toHaveLength(1);
       const features = disabled[0]!.slice('--disable-features='.length).split(',');
