@@ -455,7 +455,12 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
     let editable = node.has(bits::EDITABLE);
     let hint_showing = node.has(bits::HINT_SHOWING);
     let (description, state) = spoken(node);
-    let label = node.text.clone().or_else(|| description.clone());
+    // Chrome writes `<value>, <aria-label>` (such as `"40, Volume"`) into `text` on `<input type="range">`.
+    let text = match (node.range, node.text.as_deref().and_then(|text| text.split_once(", "))) {
+        (Some(range), Some((head, tail))) if !tail.is_empty() && range.is_restated_by(head) => Some(tail.to_owned()),
+        _ => node.text.clone(),
+    };
+    let label = text.or_else(|| description.clone());
     let is_field = editable || node.class.as_deref().is_some_and(is_field);
     let value = match () {
         () if secure => None,
