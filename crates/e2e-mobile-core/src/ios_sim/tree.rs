@@ -483,9 +483,8 @@ pub fn overflow_candidates(elements: &[Element], screen: Rect) -> Vec<(usize, Ve
 /// screen the ones behind it. One with no size says nothing itself, so it goes with what holds it.
 ///
 /// Beside them the elements that take a tap themselves, each with the part of it that its scrollers show.
-fn on_screen(elements: &[Element], screen: Rect) -> (Vec<bool>, Vec<(usize, Rect)>) {
+fn on_screen(elements: &[Element], screen: Rect, cut_off: &[bool]) -> (Vec<bool>, Vec<(usize, Rect)>) {
     let (mut shown, mut controls) = (vec![false; elements.len()], Vec::new());
-    let cut_off = cut_off(elements);
     // Per open ancestor: its position, and what it clips its content to.
     let mut open: Vec<(usize, Rect)> = Vec::new();
     for (at, element) in elements.iter().enumerate() {
@@ -588,8 +587,8 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
     let screen = viewport.rect();
     let on_keyboard = keyboard_parts(elements, &ends, &screen);
     let keyboard = keyboard(elements, &on_keyboard, &screen);
-    let (on_screen, controls) = on_screen(elements, screen);
     let cut_off = cut_off(elements);
+    let (on_screen, controls) = on_screen(elements, screen, &cut_off);
     let presentation_ends = presentation_ends(elements, &ends);
     let covers = covers(elements, &ends, &presentation_ends, viewport, &keyboard);
     let front = Front { elements, ends: &ends, covers, presentation_ends: &presentation_ends, controls };
@@ -834,7 +833,7 @@ fn presentations<'a>(elements: &'a [Element], ends: &'a [usize]) -> impl Iterato
 /// Whether the user sees nothing of what a presentation holds. The rows that a list has scrolled away do not count, though
 /// they can be where the screen is.
 fn has_left(parts: &[Element], screen: Rect) -> bool {
-    let (shown, _) = on_screen(parts, screen);
+    let (shown, _) = on_screen(parts, screen, &cut_off(parts));
     parts.iter().zip(shown).all(|(part, shown)| part.class == DIMMING || part.frame.is_empty() || !shown)
 }
 
@@ -916,7 +915,7 @@ impl Modals {
     pub fn leave_out_what_is_behind(&self, pid: i32, elements: &mut Vec<Element>) {
         let (Some(windows), Some(screen)) = (self.0.get(&pid), elements.first().map(|app| app.frame)) else { return };
         let ends = subtree_ends(elements);
-        let (shown, _) = on_screen(elements, screen);
+        let (shown, _) = on_screen(elements, screen, &cut_off(elements));
         let mut behind = vec![false; elements.len()];
         let mut in_view = Vec::new();
         for (window, held) in presentations(elements, &ends) {

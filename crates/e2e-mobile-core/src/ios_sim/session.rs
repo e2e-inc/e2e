@@ -659,6 +659,7 @@ impl State {
             call,
             || screen.orientation(),
             |facing| {
+                self.accessibility.set_facing(facing);
                 let (app, mut elements) = self.elements(call)?;
                 if asks_about_points(facing, &app) {
                     self.accessibility.mark_cut_off(&mut elements.list, |point| hid::upright(point, facing, self.size), call)?;
