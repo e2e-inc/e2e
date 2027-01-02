@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { LocatorExpression, SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
 import { keyboardShownIn, typesIntoNode } from './keyboard.ts';
-import { isScrolledAway, isScrolledOut, isWithin, keyboardBand, mayTakeText, menuTriggerOf, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
+import { isPicker, isScrolledAway, isScrolledOut, isWithin, keyboardBand, mayTakeText, menuTriggerOf, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
 import { obj } from './objects.ts';
 import { clipTo } from './scroll-to.ts';
 import { centreOf, clearOfBackEdges, contains, sameRect, startsGesture, type HorizontalSpan } from './support.ts';
@@ -360,7 +360,7 @@ export function bindNode(entry: ProjectedNode, screen: Screen, locatedBy?: Locat
     aim,
     controlAim: control === entry ? aim : aimAt(control, screen, trigger === undefined ? undefined : targetIdentity(entry)),
     viewport: screen.viewport,
-    takesText: mayTakeText(entry.node),
+    takesText: mayTakeText(entry.node) && !isPicker(entry),
     hidesText: entry.raw.secure,
     inDialog: isInDialog(entry),
     ordinal: place?.ordinal ?? -1,
