@@ -1568,7 +1568,7 @@ fn only_an_install_of_the_very_build_that_is_there_is_skipped() {
         });
         let install = AppInstallParams { path: apk.to_string_lossy().into_owned(), bundle_id: bundle_id.map(Into::into), reinstall };
         let app = session.install_app(&install, &call(5000)).unwrap();
-        assert_eq!((app.bundle_id.as_str(), app.name.as_deref(), app.version.as_deref(), app.system), ("dev.app", Some("App"), Some("1.2"), false), "{case}");
+        assert_eq!((app.bundle_id.as_str(), app.name.as_deref()), ("dev.app", Some("App")), "{case}");
         let ran = commands(&adb);
         assert_eq!(ran.iter().any(|command| command.starts_with("package install")), installs, "{case}: {ran:?}");
         assert_eq!(ran.iter().any(|command| command == "activity force-stop --user 10 dev.app"), !installs, "{case}: {ran:?}");

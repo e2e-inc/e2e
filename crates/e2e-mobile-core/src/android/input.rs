@@ -1,7 +1,7 @@
 //! Touches, keys, and text.
 
 use super::adb::Shell;
-use super::protocol::{Arguments, Bounds, KeyGoal, Node, Operation, Reader, Refusal, Tree, bits};
+use super::protocol::{Arguments, Bounds, KeyGoal, Node, Operation, Reader, Refusal, Settled, Tree, bits};
 use super::tree::{Geometry, alert_button, app_of, clear_of_app, is_covered_at, notifications, prompt_around, shown_beside, shown_nodes};
 use super::{AndroidSession, SETTLE_SLICE, confirm};
 use crate::call::Call;
@@ -539,25 +539,7 @@ impl Screen for AndroidSession {
     }
 
     fn wait_still(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
-        let started = Instant::now();
-        let limit = Duration::from_millis(params.timeout_ms.into());
-        let mut first = true;
-        loop {
-            let left = limit.saturating_sub(started.elapsed()).min(call.remaining());
-            let idle = self.changed_at.elapsed().as_millis().min(i32::MAX as u128) as u32;
-            let arguments = Arguments::default().count(params.quiet_ms).count(left.min(SETTLE_SLICE).as_millis() as u32).count(idle);
-            // Only the first slice starts to look anew.
-            let arguments = arguments.flag(first);
-            first = false;
-            let answer = self.agent.request(Operation::Settle, &arguments, call)?;
-            let step = Reader::new(&answer).settled()?;
-            if step.settled || started.elapsed() >= limit {
-                let result = SettleResult { settled: step.settled };
-                self.drawing.waited(!result.settled, started);
-                return Ok(result);
-            }
-            call.check()?;
-        }
+        Ok(SettleResult { settled: self.wait_for_frames(params, call)?.settled })
     }
 
     fn changed_at(&mut self) -> &mut Instant {
@@ -583,6 +565,29 @@ pub(super) fn drag_arguments(from: Point, to: Point, [hold, duration, rest]: [u3
 }
 
 impl AndroidSession {
+    pub(super) fn wait_for_frames(&mut self, params: &SettleParams, call: &Call) -> Outcome<Settled> {
+        let started = Instant::now();
+        let limit = Duration::from_millis(params.timeout_ms.into());
+        let mut first = true;
+        let mut frames = 0u32;
+        loop {
+            let left = limit.saturating_sub(started.elapsed()).min(call.remaining());
+            let idle = self.changed_at.elapsed().as_millis().min(i32::MAX as u128) as u32;
+            let arguments = Arguments::default().count(params.quiet_ms).count(left.min(SETTLE_SLICE).as_millis() as u32).count(idle);
+            // Only the first slice starts to look anew.
+            let arguments = arguments.flag(first);
+            first = false;
+            let answer = self.agent.request(Operation::Settle, &arguments, call)?;
+            let step = Reader::new(&answer).settled()?;
+            frames = frames.saturating_add(step.frames);
+            if step.settled || started.elapsed() >= limit {
+                self.drawing.waited(!step.settled, started);
+                return Ok(Settled { settled: step.settled, frames });
+            }
+            call.check()?;
+        }
+    }
+
     fn touch(&mut self, at: Point, count: u32, interval_ms: u32, hold_ms: u32, call: &Call) -> Outcome<()> {
         let limit = millis(Duration::MAX, call);
         let arguments = Arguments::default().float(at.x).float(at.y).count(count).count(interval_ms).count(hold_ms).count(limit);
