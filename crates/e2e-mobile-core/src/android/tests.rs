@@ -1630,7 +1630,7 @@ fn only_an_install_of_the_very_build_that_is_there_is_skipped() {
                 "package path --user 10 dev.app" => path,
                 "package list packages -e --user 10 dev.app" => enabled,
                 "package uninstall --user 10 dev.app" => "Success",
-                "package install -r -t --user 10 -S 26" => {
+                "package install -r -t --user 10 -S 26" | "package install -r -t --user 10 -S 26 --pkg dev.app" => {
                     assert_eq!(read_exact(stream, expected.len()), expected);
                     "Success"
                 }
