@@ -699,3 +699,13 @@ fn a_row_that_its_list_can_still_scroll_to_is_not_tapped_outside_of_it() {
     assert!(hittable(bits::MORE_ABOVE, below), "the list ends above it, so it is placed there on purpose");
     assert!(hittable(bits::MORE_BELOW, [40, 750, 700, 900]), "a part of it shows");
 }
+
+#[test]
+fn chrome_indeterminate_checkbox_state_description_maps_to_mixed() {
+    let mut cb = node(1, bits::CLICKABLE, [40, 200, 120, 280]);
+    cb.class = Some("android.widget.CheckBox".into());
+    cb.text = Some("Select all".into());
+    cb.state = Some("Partially Checked".into());
+    let t = tree(vec![window(APPLICATION, 1, "com.android.chrome", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), cb])]);
+    assert_eq!(read(&t, false).nodes[1].checked, Some(Checked::Mixed(Mixed::Mixed)));
+}

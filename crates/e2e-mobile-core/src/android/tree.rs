@@ -466,7 +466,14 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
     let is_repeat = |description: &String| {
         if is_field { node.text.is_none() && node.hint.as_ref() == Some(description) } else { node.text.as_ref() == Some(description) }
     };
-    let checked = if node.has(bits::MIXED) { Checked::Mixed(Mixed::Mixed) } else { Checked::State(node.has(bits::CHECKED)) };
+    let is_toggle = node.has(bits::CHECKABLE)
+        || node.class.as_deref().is_some_and(|c| {
+            c.ends_with("CheckBox") || c.ends_with("Switch") || c.ends_with("ToggleButton") || c.ends_with("RadioButton") || c.ends_with("CompoundButton")
+        })
+        || node.role_description.as_deref().is_some_and(|r| r.eq_ignore_ascii_case("checkbox") || r.eq_ignore_ascii_case("switch"));
+    let is_mixed = node.has(bits::MIXED)
+        || (is_toggle && value.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("partially checked") || v.eq_ignore_ascii_case("indeterminate")));
+    let checked = if is_mixed { Some(Checked::Mixed(Mixed::Mixed)) } else { node.has(bits::CHECKABLE).then_some(Checked::State(node.has(bits::CHECKED))) };
     RawNode {
         role_description: node.role_description.clone(),
         content_description: description.filter(|description| !is_repeat(description)),
@@ -477,7 +484,7 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
         rect: geometry.rect(node.bounds),
         enabled: node.has(bits::ENABLED),
         selected: node.has(bits::SELECTED),
-        checked: node.has(bits::CHECKABLE).then_some(checked),
+        checked,
         expanded: node.has(bits::EXPANDED).then_some(true).or_else(|| node.has(bits::COLLAPSED).then_some(false)),
         focused: node.has(bits::FOCUSED),
         secure,
