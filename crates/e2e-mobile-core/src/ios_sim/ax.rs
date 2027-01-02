@@ -17,6 +17,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Imp, Method, Sel};
 use objc2::{msg_send, sel};
 use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect, NSString, NSValue};
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -106,6 +107,19 @@ struct Keys {
 pub struct App {
     element: Id,
     pub pid: i32,
+    /// What its process is called, asked for once: one look at the screen wants to know several times.
+    process: OnceCell<Option<String>>,
+}
+
+impl App {
+    fn process(&self) -> Option<&str> {
+        self.process.get_or_init(|| process_name(self.pid)).as_deref()
+    }
+
+    /// Whether its process is the one that draws the home screen.
+    pub fn is_home(&self) -> bool {
+        self.process().is_some_and(draws_home)
+    }
 }
 
 pub struct Elements {
@@ -167,7 +181,7 @@ impl Accessibility {
         let display = NSNumber::new_u32(0);
         let element = self.request(request::FRONTMOST, 0, None, &dict(&[("displayId", &display)]), call)?;
         let front = element.map(app).transpose()?;
-        if front.as_ref().and_then(|app| process_name(app.pid)).is_some_and(|name| serves_the_dock(&name)) {
+        if front.as_ref().and_then(App::process).is_some_and(serves_the_dock) {
             return self.device.home_screen()?.map_or(Ok(None), |springboard| self.application(springboard, call));
         }
         Ok(front)
@@ -209,7 +223,7 @@ impl Accessibility {
 
     /// The whole tree of the app, web pages included. `None` when the app did not answer, as when its main thread is busy.
     pub fn elements(&mut self, app: &App, call: &Call) -> Outcome<Option<Elements>> {
-        let front = Extent::of_front(process_name(app.pid).as_deref());
+        let front = Extent::of_front(app.process());
         let Some(elements) = self.tree(&app.element, front, call)? else { return Ok(None) };
         if front.behind_modals {
             return self.whole(app, elements, front, call).map(Some);
@@ -598,7 +612,7 @@ fn is_remote(element: &Element) -> bool {
 
 fn app(element: Id) -> Outcome<App> {
     let pid = process_of(&element)?;
-    Ok(App { element, pid })
+    Ok(App { element, pid, process: OnceCell::new() })
 }
 
 fn process_of(element: &AnyObject) -> Outcome<i32> {
@@ -713,7 +727,7 @@ fn serves_the_dock(process: &str) -> bool {
 }
 
 /// Whether the process draws the home screen, and what the system shows over an app.
-pub fn draws_home(process: &str) -> bool {
+fn draws_home(process: &str) -> bool {
     matches!(process, "SpringBoard" | "PineBoard" | "HeadBoard")
 }
 

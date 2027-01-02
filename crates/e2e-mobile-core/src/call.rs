@@ -28,6 +28,29 @@ impl CancelToken {
         let cancelled = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
         drop(self.0.1.wait_timeout_while(cancelled, duration, |cancelled| !*cancelled));
     }
+
+    /// Lets whoever is in `Call::wait_for` look again. Taking the lock first means a waiter between its look and its sleep
+    /// is not missed.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn wake(&self) {
+        drop(self.0.0.lock().unwrap_or_else(PoisonError::into_inner));
+        self.0.1.notify_all();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn wait_for<T>(&self, deadline: Instant, mut look: impl FnMut() -> Option<T>) -> Option<T> {
+        let mut cancelled = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(found) = look() {
+                return Some(found);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if *cancelled || left.is_zero() {
+                return None;
+            }
+            cancelled = self.0.1.wait_timeout(cancelled, left).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
 }
 
 /// One call: what it is, when it must end, and whether the engine still wants it.
@@ -84,6 +107,14 @@ impl Call {
     pub fn wait(&self, duration: Duration) -> Outcome<()> {
         self.token.wait(duration.min(self.remaining()));
         self.check()
+    }
+
+    /// Sleeps until `look` finds what another thread brings, and `None` once the call ended first. That thread calls `wake`
+    /// on the call's token after it brought it, so nothing is polled. `look` runs under the token's lock: it must not block,
+    /// nor ask the call anything.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn wait_for<T>(&self, look: impl FnMut() -> Option<T>) -> Option<T> {
+        self.token.wait_for(self.deadline, look)
     }
 
     /// Looks until there is an answer, for `limit` at most and with `gap` between two looks. `None` when none came. It always
