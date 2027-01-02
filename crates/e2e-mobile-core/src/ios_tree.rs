@@ -252,10 +252,19 @@ fn is_right_to_left<T: Drawn>(nodes: &[T], control: usize) -> bool {
 pub fn name_held_alone(nodes: &mut [RawNode], ends: &[usize]) {
     for at in 0..nodes.len() {
         let holder = &nodes[at];
+        let parts = &nodes[at + 1..ends[at]];
+        if holder.heading
+            && holder.role == ElementType::Cell.name()
+            && holder.label.is_none()
+            && parts.iter().any(|part| part.heading && part.label.is_some() && part.rect == holder.rect)
+        {
+            nodes[at].heading = false;
+            continue;
+        }
         if holder.role != ElementType::Other.name() || holder.identifier.is_none() {
             continue;
         }
-        let held = nodes[at + 1..ends[at]].iter().find(|part| part.identifier == holder.identifier && part.rect == holder.rect);
+        let held = parts.iter().find(|part| part.identifier == holder.identifier && part.rect == holder.rect);
         let Some(same_label) = held.map(|held| held.label == holder.label) else { continue };
         nodes[at].identifier = None;
         if same_label {
