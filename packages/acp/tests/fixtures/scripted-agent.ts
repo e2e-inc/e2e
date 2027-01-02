@@ -48,6 +48,7 @@ type Move =
       readonly name?: string;
       readonly kind?: string;
       readonly rawInput?: Record<string, unknown>;
+      readonly rawOutput?: unknown;
       readonly meta?: Record<string, unknown>;
       readonly requestMeta?: Record<string, unknown>;
       readonly startsBeforePermission?: boolean;
@@ -56,9 +57,11 @@ type Move =
   /** `in_progress` leaves the tool running for the rest of the turn. */
   | {
       readonly ran: string;
+      readonly name?: string;
       readonly kind?: string;
       readonly status?: 'completed' | 'failed' | 'in_progress';
       readonly rawInput?: unknown;
+      readonly rawOutput?: unknown;
       readonly meta?: Record<string, unknown>;
       readonly updateMeta?: Record<string, unknown>;
     }
@@ -224,6 +227,7 @@ if (exitDelayMs > 0) {
 }
 
 let mcp: Client | undefined;
+const sessionId = process.env['ACP_SESSION_ID'] ?? 's1';
 /** The screen lines the agent read this turn, newest first: each tool result's changes, then the prompt's screen. */
 let screen = '';
 let turn = 0;
@@ -288,7 +292,7 @@ agent()
       }]),
     ];
     return {
-      sessionId: 's1',
+      sessionId,
       configOptions: sessionConfigOptions,
       modes: {
         currentModeId: 'default',
@@ -368,7 +372,7 @@ agent()
     cancelRequested = false;
     for (const move of movesFor(text, turn++)) {
       if ('say' in move) {
-        await client.notify(methods.client.session.update, { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: move.say } } });
+        await client.notify(methods.client.session.update, { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: move.say } } });
       } else if ('fail' in move) {
         throw RequestError.internalError({ message: move.fail });
       } else if ('crash' in move) {
@@ -385,11 +389,11 @@ agent()
           ...(move.meta === undefined ? {} : { _meta: move.meta }),
         };
         await client.notify(methods.client.session.update, {
-          sessionId: 's1',
+          sessionId,
           update: { sessionUpdate: 'tool_call', ...toolCall, ...(move.startsBeforePermission === true ? { status: 'in_progress' } : {}) },
         });
         const answer: RequestPermissionResponse = await client.request(methods.client.session.requestPermission, {
-          sessionId: 's1',
+          sessionId,
           toolCall: { ...toolCall, ...(move.startsBeforePermission === true ? { status: 'pending' } : {}) },
           ...(move.requestMeta === undefined ? {} : { _meta: move.requestMeta }),
           options: [
@@ -399,27 +403,43 @@ agent()
         });
         log({ permission: title, outcome: answer.outcome });
         if (move.status !== undefined) {
-          await client.notify(methods.client.session.update, { sessionId: 's1', update: { sessionUpdate: 'tool_call_update', toolCallId: toolCall.toolCallId, status: move.status } });
+          await client.notify(methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: toolCall.toolCallId,
+              status: move.status,
+              ...(move.rawOutput === undefined ? {} : { rawOutput: move.rawOutput }),
+            },
+          });
         }
       } else if ('ran' in move) {
         // A tool that runs without asking. It can report a failure in its first update.
         const toolCallId = `ran-${turn}-${move.ran}`;
         await client.notify(methods.client.session.update, {
-          sessionId: 's1',
+          sessionId,
           update: {
             sessionUpdate: 'tool_call',
             toolCallId,
             title: move.ran,
+            ...(move.name === undefined ? {} : { name: move.name }),
             kind: (move.kind ?? 'read') as 'read',
             status: move.status === 'failed' ? 'failed' : 'in_progress',
             ...(move.rawInput === undefined ? {} : { rawInput: move.rawInput }),
             ...(move.meta === undefined ? {} : { _meta: move.meta }),
+            ...(move.status !== undefined && move.status !== 'completed' && move.rawOutput !== undefined ? { rawOutput: move.rawOutput } : {}),
           },
         });
         if (move.status === undefined || move.status === 'completed') {
           await client.notify(methods.client.session.update, {
-            sessionId: 's1',
-            update: { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', ...(move.updateMeta === undefined ? {} : { _meta: move.updateMeta }) },
+            sessionId,
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId,
+              status: 'completed',
+              ...(move.updateMeta === undefined ? {} : { _meta: move.updateMeta }),
+              ...(move.rawOutput === undefined ? {} : { rawOutput: move.rawOutput }),
+            },
           });
         }
         log({ ran: move.ran });
@@ -432,7 +452,7 @@ agent()
         process.once('SIGUSR2', () => {
           log({ ran: title });
           void client.notify(methods.client.session.update, {
-            sessionId: 's1',
+            sessionId,
             update: { sessionUpdate: 'tool_call', toolCallId: `ran-late-${title}`, title, kind: 'execute', status: 'in_progress' },
           });
         });
@@ -450,7 +470,7 @@ agent()
           // Logged first: the executor stops this agent as soon as it reports the tool.
           log({ ran: move.thenRan });
           await client.notify(methods.client.session.update, {
-            sessionId: 's1',
+            sessionId,
             update: { sessionUpdate: 'tool_call', toolCallId: `ran-${turn}-${move.thenRan}`, title: move.thenRan, kind: 'read', status: 'in_progress' },
           });
         }
@@ -464,7 +484,7 @@ agent()
       }
     }
     await client.notify(methods.client.session.update, {
-      sessionId: 's1',
+      sessionId,
       update: { sessionUpdate: 'usage_update', used: 100, size: 1000, cost: { amount: 0.01 * turn, currency: 'USD' } },
     });
     return { stopReason: 'end_turn', usage: JSON.parse(process.env['ACP_USAGE'] ?? '{"totalTokens":15,"inputTokens":10,"outputTokens":5,"cachedReadTokens":4}') as Usage };
