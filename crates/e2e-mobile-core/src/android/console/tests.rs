@@ -177,12 +177,20 @@ fn reads_the_token_from_the_announced_path_and_rejects_symlinks_and_untrusted_pa
         Console::open_with(port, Some(&fallback), &call(5000)).unwrap();
         assert_eq!(*heard.lock().unwrap(), ["auth from-home"]);
 
-        // Unreadable announced token falls back to $HOME instead of sending an empty auth.
-        std::fs::set_permissions(&announced, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Unreadable announced token falls back to $HOME (root bypasses mode 000 in containers).
+        if unsafe { libc::geteuid() } != 0 {
+            std::fs::set_permissions(&announced, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let (port, heard) = console(greet(&announced.display().to_string()), |line| Some(if line == "auth from-home" { "OK" } else { "KO: bad" }));
+            let res = Console::open_with(port, Some(&fallback), &call(5000));
+            std::fs::set_permissions(&announced, std::fs::Permissions::from_mode(0o600)).unwrap();
+            res.unwrap();
+            assert_eq!(*heard.lock().unwrap(), ["auth from-home"]);
+        }
+
+        // Missing announced token file falls back to $HOME under all users (including root).
+        std::fs::remove_file(&announced).unwrap();
         let (port, heard) = console(greet(&announced.display().to_string()), |line| Some(if line == "auth from-home" { "OK" } else { "KO: bad" }));
-        let res = Console::open_with(port, Some(&fallback), &call(5000));
-        std::fs::set_permissions(&announced, std::fs::Permissions::from_mode(0o600)).unwrap();
-        res.unwrap();
+        Console::open_with(port, Some(&fallback), &call(5000)).unwrap();
         assert_eq!(*heard.lock().unwrap(), ["auth from-home"]);
     }
 
