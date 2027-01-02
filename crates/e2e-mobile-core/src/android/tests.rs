@@ -1603,6 +1603,37 @@ fn a_reinstall_from_something_that_is_no_apk_removes_nothing() {
 }
 
 #[test]
+fn reinstall_without_bundle_id_installs_cleanly_on_a_fresh_device() {
+    let apk = std::env::temp_dir().join(format!("e2e-reinstall-fresh-{}.apk", std::process::id()));
+    let mut payload = b"PK\x03\x04PK\x05\x06".to_vec();
+    payload.extend_from_slice(&[0u8; 18]);
+    std::fs::write(&apk, &payload).unwrap();
+    let expected = payload.clone();
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        let Some(command) = words(asked) else { return false };
+        let answer = match command.as_str() {
+            command if command.starts_with("package install") => {
+                assert_eq!(read_exact(stream, expected.len()), expected);
+                "Success"
+            }
+            _ => return false,
+        };
+        stream.write_all(answer.as_bytes()).is_ok()
+    };
+    let (adb, mut session) = phone(service, |operation, _| match operation {
+        op if op == Operation::NewestApp as u8 => Wire::default().text("com.acme.shop").0,
+        op if op == Operation::App as u8 => Wire::default().text("com.acme.shop").text("Acme Shop").text("1.0").byte(0).0,
+        _ => Vec::new(),
+    });
+    let info = session.install_app(&AppInstallParams { path: apk.display().to_string(), bundle_id: None, reinstall: true }, &call(5000)).unwrap();
+    let _ = std::fs::remove_file(&apk);
+    assert_eq!(info.bundle_id, "com.acme.shop");
+    let ran = commands(&adb);
+    assert!(!ran.iter().any(|command| command.starts_with("package uninstall")));
+    assert!(ran.iter().any(|command| command.starts_with("package install -R -t ")), "{ran:?}");
+}
+
+#[test]
 fn a_failed_install_is_delivered_once_it_removed_or_stopped_the_app() {
     let apk = std::env::temp_dir().join(format!("e2e-reinstall-{}.apk", std::process::id()));
     let mut payload = b"PK\x03\x04PK\x05\x06".to_vec();

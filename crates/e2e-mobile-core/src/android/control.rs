@@ -437,9 +437,9 @@ impl AndroidSession {
         let user = self.user(call)?;
         let mut changed = false;
         if params.reinstall {
-            let package = params.bundle_id.as_deref();
-            let package = package.ok_or_else(|| DriverFailure::invalid_argument(format!("{}: name the app a reinstall removes", call.label())))?;
-            changed = self.remove_app(package, call)?;
+            if let Some(package) = params.bundle_id.as_deref() {
+                changed = self.remove_app(package, call)?;
+            }
         } else if let Some(package) = &params.bundle_id {
             match self.has_same_build(package, &file, size, &user, call) {
                 Ok(true) => {
@@ -476,7 +476,11 @@ impl AndroidSession {
 
     fn install_file(&mut self, params: &AppInstallParams, file: File, size: u64, user: &str, call: &Call) -> Outcome<InstalledAppInfo> {
         let bytes = size.to_string();
-        let mut command = vec!["package", "install", "-r", "-t", "--user", user, "-S", &bytes];
+        // When `reinstall` has no `bundle_id`, pass `-R` (disabling Android's default replace) so a fresh device
+        // installs cleanly while an app already installed under a different display label fails closed instead of
+        // silently retaining old data.
+        let replace = if params.reinstall && params.bundle_id.is_none() { "-R" } else { "-r" };
+        let mut command = vec!["package", "install", replace, "-t", "--user", user, "-S", &bytes];
         if let Some(package) = params.bundle_id.as_deref() {
             command.extend(["--pkg", package]);
         }
