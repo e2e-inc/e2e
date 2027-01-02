@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
 import { querySelectorAllDeep, queryXPath } from '@e2e-dev/dom';
 import { call, openHandle, startWorker, testPage, type AnySurface, type AnyWorker, type OpenedHandle } from '../helpers/harness.ts';
+import { selectorNode } from '../helpers/locators.ts';
 
 const op = call({ timeoutMs: 15_000 });
 
@@ -834,6 +835,8 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectIds('button:is(:above(#exit))', ['2a', '1a']);
     await expectIds(':is(button:above(#exit), span)', ['1a', '2a']);
     await expectIds(':is(:is(button:above(#exit), span))', ['1a', '2a']);
+    await (await testPage(handle)).evaluate(() => document.body.prepend(document.getElementById('exit')!));
+    await expectIds('button:above(#exit)', []);
   });
 
   it("evaluates :nth-match and layout anchors in a :scope selector after >> from the scope's parent, not once per scope", async () => {
@@ -873,6 +876,7 @@ describe('Chromium CDP selector and role-query parity', () => {
       <article data-testid="art">First</article>
       <time data-testid="date">2026-12-03</time>
       <div id="box" data-testid="box"><span data-testid="box-span">Hi</span></div>
+      <section id="inside"></section><div id="outside"></div>
       <section data-testid="sec-a"><button>A</button></section>
       <section data-testid="sec-b"><button>B</button></section>
       <button id='"ok"' data-testid="quoted">Yes</button>
@@ -885,6 +889,8 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectIds('#absent >> role=button[bogus=1]', []);
     await expectIds('#absent >> text=/[/', []);
     await expectIds('#absent >> :nth-match(span, 0)', []);
+    await expect(handle.locate(selectorNode(':nth-match(span, 0)', rawSelector('#absent')), op)).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+    await expect(handle.locate(selectorNode('#outside >> :nth-match(span, 0)', rawSelector('#inside')), op)).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
     await expectIds('id="ok"', ['quoted']);
     await expectIds('id=ok', ['plain']);
     await expectIds('article:VISIBLE', ['art']);
