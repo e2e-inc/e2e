@@ -3803,7 +3803,8 @@ fn dismiss_keyboard_checks_dumpsys_once_after_wait_for_late_autofocus() {
     let keys = Arc::new(AtomicU32::new(0));
     let (asked_count, pressed_count) = (asks.clone(), keys.clone());
     let service = move |asked: &str, stream: &mut TcpStream| {
-        if !asked.contains("dumpsys input_method") {
+        // A whole dump also asks the app and its keyboard, which takes some hundred milliseconds.
+        if !asked.contains("dumpsys input_method --dump-priority CRITICAL |") {
             return false;
         }
         asked_count.fetch_add(1, Ordering::SeqCst);

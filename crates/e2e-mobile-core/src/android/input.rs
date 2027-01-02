@@ -833,10 +833,10 @@ impl AndroidSession {
         Reader::new(&answer).flag()
     }
 
-    /// Asks whether an app asked for the keyboard, which takes some hundred milliseconds from there to show a window. So does the
-    /// answer.
+    /// Asks whether an app asked for the keyboard, which takes some hundred milliseconds from there to show a window. So would a
+    /// whole dump, which also asks the app and its keyboard. Android 12 and later leave those out of a critical one.
     fn ask_for_request(&self, call: &Call) -> Outcome<Shell> {
-        self.device.start("dumpsys input_method | grep -m 1 -o 'mInputShown=true'", call)
+        self.device.start("dumpsys input_method --dump-priority CRITICAL | grep -m 1 -o 'mInputShown=true'", call)
     }
 
     /// Goes back once, which closes the keyboard and nothing else while it is up. If an autocomplete suggestion popup
