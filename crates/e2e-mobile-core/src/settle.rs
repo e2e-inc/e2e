@@ -169,7 +169,8 @@ impl BoundsTracker {
     fn follow(&mut self, from: Rect, then: Instant, (rect, at): (Rect, Option<Point>), began: Instant, ended: Instant) -> Placement {
         let took = ended.saturating_duration_since(then).as_secs_f64().max(f64::EPSILON);
         let moved = (rect.center().x - from.center().x, rect.center().y - from.center().y);
-        let stays = moved.0.abs() <= BOUNDS_DRIFT && moved.1.abs() <= BOUNDS_DRIFT;
+        let anchored = is_anchored(&from, &rect);
+        let stays = anchored || moved.0.abs() <= BOUNDS_DRIFT && moved.1.abs() <= BOUNDS_DRIFT;
         let speed = if stays { (0.0, 0.0) } else { (moved.0 / took, moved.1 / took) };
         let (since, last) = self.moves.unwrap_or((began, None));
         self.moves = Some((since, Some(speed)));
@@ -187,7 +188,7 @@ impl BoundsTracker {
         // was read reaches it whether it stopped there or went twice as far, and one that leaves it may reach something else.
         let touch = at.unwrap_or(rect.center());
         let lands = Point { x: touch.x + there.x - rect.x, y: touch.y + there.y - rect.y };
-        let reaches = there.is_finite() && rect.contains(lands) && self.viewport.contains(lands);
+        let reaches = there.is_finite() && rect.contains(lands) && self.viewport.contains(lands) && (!anchored || from.contains(lands));
         if reaches { Placement::Passing(there) } else { Placement::Moving }
     }
 }
@@ -235,6 +236,17 @@ impl<K> GoingOn<K> {
 /// Whether two reads of an element's bounds agree.
 pub fn in_place(a: &Rect, b: &Rect) -> bool {
     [(a.x, b.x), (a.y, b.y), (a.width, b.width), (a.height, b.height)].iter().all(|(a, b)| (a - b).abs() <= BOUNDS_DRIFT)
+}
+
+/// Whether an element keeps an edge or its middle in place on both axes, as one does that is as wide as a text that keeps
+/// changing. One that slides in from behind an edge does so as well, since Android cuts it off there. So this alone does not
+/// say that an element came to rest.
+fn is_anchored(was: &Rect, is: &Rect) -> bool {
+    let holds = |was: f64, was_size: f64, is: f64, is_size: f64| {
+        let (start, size) = (is - was, is_size - was_size);
+        [start, start + size / 2.0, start + size].iter().any(|moved| moved.abs() <= BOUNDS_DRIFT)
+    };
+    holds(was.x, was.width, is.x, is.width) && holds(was.y, was.height, is.y, is.height)
 }
 
 /// Reads an element's bounds until they hold still, or until it is plain that they never will, and answers where a tap

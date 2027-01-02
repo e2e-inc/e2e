@@ -255,6 +255,22 @@ fn an_element_that_changes_its_size_is_met_where_its_center_goes() {
     assert!((met.center().x - (60.0 + 8.0 * 22.0 + 3.36)).abs() < 0.01 && met.width == 148.0, "{met:?}");
 }
 
+/// A button as wide as its text, which shows another number at each read, and keeps its left edge.
+#[test]
+fn an_element_whose_text_keeps_changing_its_width_is_met_once_that_outlasts_a_slide() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let meet = |width: fn(u64) -> f64| {
+        let mut tracker = BoundsTracker::new(VIEWPORT);
+        (0..30).map(|read| tracker.observe(open(Rect { width: width(read), ..button(10.0) }), at(read * 50), at(read * 50 + 10), false)).collect::<Vec<_>>()
+    };
+    let ticks = meet(|read| [90.0, 100.0, 96.0][read as usize % 3]);
+    assert!(ticks[..21].iter().all(|placement| *placement == Placement::Moving), "one that slides in behind an edge grows too: {ticks:?}");
+    assert!(matches!(ticks[22], Placement::Passing(met) if met.x == 10.0 && met.width == 100.0), "{:?}", ticks[22]);
+    let halves = meet(|read| if read % 2 == 0 { 200.0 } else { 40.0 });
+    assert!(halves[22..].iter().step_by(2).all(|placement| *placement == Placement::Moving), "its center was off it a read ago: {halves:?}");
+}
+
 #[test]
 fn what_goes_on_does_so_only_through_looks_that_come_close_together_and_find_the_same_on_the_screen() {
     let start = Instant::now();
