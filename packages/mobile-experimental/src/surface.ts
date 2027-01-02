@@ -430,7 +430,7 @@ export class NativeMobileSurface {
     return {
       root: screenRoot(screen.roots, viewport),
       viewport,
-      ...(scale > 0 ? { screenshotScale: scale } : {}),
+      ...(this.options.platform === 'android' && scale > 0 ? { screenshotScale: scale } : {}),
       ...(screen.capture.raw.truncated ? { truncated: true } : {}),
       ...(location === undefined ? {} : { location }),
     };
