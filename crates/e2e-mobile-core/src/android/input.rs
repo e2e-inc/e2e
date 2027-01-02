@@ -756,17 +756,29 @@ impl AndroidSession {
             return Ok(());
         }
         self.need_focus(call)?;
+        let before = self.focused_field_text(call);
         self.keys(&params.text, KeyGoal::Focus, params.key_delay_ms, call)?;
-        self.wait_for_typed_text(&params.text, call)
+        self.wait_for_typed_text(&params.text, before.as_deref(), call)
+    }
+
+    fn focused_field_text(&mut self, call: &Call) -> Option<String> {
+        let tree = self.read_tree(&call.capped(POLL)).ok()?;
+        let field = tree.windows.iter().flat_map(|window| &window.nodes).find(|node| node.has(bits::FOCUSED) && node.has(bits::EDITABLE))?;
+        if field.has(bits::PASSWORD) {
+            return None;
+        }
+        Some(if field.has(bits::HINT_SHOWING) { String::new() } else { field.text.clone().unwrap_or_default() })
     }
 
     /// Waits briefly for asynchronously committed keystrokes (such as Chrome/WebView textareas) to reach the
     /// accessibility tree without failing when a field reformats, filters, or moves focus.
-    fn wait_for_typed_text(&mut self, typed: &str, call: &Call) -> Outcome<()> {
+    fn wait_for_typed_text(&mut self, typed: &str, before: Option<&str>, call: &Call) -> Outcome<()> {
+        let wait = call.capped(TYPED_WAIT);
+        let before_hits = before.map_or(0, |text| text.matches(typed).count());
         let mut last_seen: Option<String> = None;
         let mut unchanged_since: Option<Instant> = None;
-        let _ = call.until(TYPED_WAIT, POLL, || {
-            let tree = match self.read_tree(call) {
+        let outcome = wait.until(TYPED_WAIT, POLL, || {
+            let tree = match self.read_tree(&wait) {
                 Ok(tree) => tree,
                 Err(failure) if failure.code == DriverErrorCode::Cancelled => return Err(failure.delivered()),
                 Err(_) => return Ok(Some(())),
@@ -778,20 +790,25 @@ impl AndroidSession {
                 return Ok(Some(()));
             }
             let text = if field.has(bits::HINT_SHOWING) { "" } else { field.text.as_deref().unwrap_or("") };
-            if text.contains(typed) {
+            if text.matches(typed).count() > before_hits {
                 return Ok(Some(()));
             }
-            if last_seen.as_deref() == Some(text) {
+            let changed = before.is_none_or(|prev| prev != text);
+            if changed && last_seen.as_deref() == Some(text) {
                 if unchanged_since.is_some_and(|since| since.elapsed() >= TYPED_SETTLES) {
                     return Ok(Some(()));
                 }
             } else {
                 last_seen = Some(text.to_owned());
-                unchanged_since = Some(Instant::now());
+                unchanged_since = changed.then(Instant::now);
             }
             Ok(None)
-        })?;
-        Ok(())
+        });
+        match outcome {
+            Ok(_) => Ok(()),
+            Err(failure) if failure.code == DriverErrorCode::Timeout => Ok(()),
+            Err(failure) => Err(failure.delivered()),
+        }
     }
 
     /// Refuses to type when nothing would take the keys, which Android drops without a word. A field that hides from

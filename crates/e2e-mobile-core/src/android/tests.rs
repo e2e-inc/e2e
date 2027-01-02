@@ -996,16 +996,16 @@ fn typing_into_focus_waits_for_asynchronously_committed_text_and_skips_passwords
             op if op == Operation::Keyboard as u8 => vec![0],
             op if op == Operation::Tree as u8 => {
                 let n = seen.fetch_add(1, Ordering::SeqCst);
-                // Read 0 is need_focus; reads 1..2 simulate async commit lag before full text appears on read 3.
-                form(0, if n < 3 { "line1\nline2" } else { "line1\nline2\nline3" })
+                // Read 0: need_focus, read 1: baseline ("banana"), read 2: still "banana", read 3: "bananaa".
+                form(0, if n < 3 { "banana" } else { "bananaa" })
             }
             _ => Vec::new(),
         },
     );
-    session.type_text(&TypeParams { text: "line1\nline2\nline3".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
+    session.type_text(&TypeParams { text: "a".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
     assert_eq!(reads.load(Ordering::SeqCst), 4);
 
-    // Password fields return immediately after one read without waiting for masked text to match.
+    // Password fields return immediately after one post-type read without waiting for masked text to match.
     let pw_reads = Arc::new(AtomicUsize::new(0));
     let pw_seen = pw_reads.clone();
     let (_adb, mut pw_session) = phone(
@@ -1020,7 +1020,7 @@ fn typing_into_focus_waits_for_asynchronously_committed_text_and_skips_passwords
         },
     );
     pw_session.type_text(&TypeParams { text: "abc".into(), sensitive: false, key_delay_ms: None }, &call(5000)).unwrap();
-    assert_eq!(pw_reads.load(Ordering::SeqCst), 2);
+    assert_eq!(pw_reads.load(Ordering::SeqCst), 3);
 }
 
 /// A screen with one field in it, which has the focus.
