@@ -908,10 +908,11 @@ impl AndroidSession {
     /// look that finds the lock sends another.
     fn dismiss_lock(&mut self, call: &Call) -> Outcome<bool> {
         let state = self.lock_state(call)?;
-        if state.locked && !state.credential {
+        let open = state.awake && !state.locked;
+        if !open && !(state.locked && state.credential) {
             self.wake(call)?;
         }
-        Ok(state.awake && !state.locked)
+        Ok(open)
     }
 
     /// Turns the display on and leaves a lock screen that asks for nothing, as a swipe does. One that asks for a PIN, a

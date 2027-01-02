@@ -679,6 +679,11 @@ fn a_dismissal_that_the_lock_screen_missed_is_sent_again() {
     let (_, dismissals, _adb, mut session) = locks("R58M123", |_, _| [true, true, true]);
     assert_eq!(session.unlock(&call(5000)).unwrap_err().code, DriverErrorCode::UnsupportedCapability);
     assert_eq!(dismissals.load(Ordering::SeqCst), 0, "a PIN is asked for");
+
+    // A screen that is asleep without a lock retries WAKEUP if the first wake is missed instead of stalling.
+    let (_, dismissals, _adb, mut session) = locks("R58M123", |_, dismissals| [false, dismissals >= 2, false]);
+    session.unlock(&call(5000)).unwrap();
+    assert_eq!(dismissals.load(Ordering::SeqCst), 2);
 }
 
 #[test]
