@@ -3,12 +3,13 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSy
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EngineStorageData } from '@e2e-dev/core/engine';
-import { packMobileStateBlob } from '../../src/state/codec.ts';
+import { packMobileStateBlob, unpackMobileStateBlob } from '../../src/state/codec.ts';
 import {
   bootStateHarness,
   cleanupTempDirs,
   createAndroidRunner,
   endAttempt,
+  listTarPaths,
   makeTar,
   makeTempDir,
   stateCall,
@@ -225,5 +226,35 @@ describe('Android state capture and restore', () => {
     });
     await endAttempt(hCorrupt);
     expect(corrupt.calls.filter((call) => call.includes('rm -rf'))).toHaveLength(1);
+  });
+
+  it('tolerates toybox tar exit 1 when stderr contains only Unix socket warnings, and still fails on other tar errors', async () => {
+    const sampleTar = await makeTar([{ name: './files/ok.txt', mode: 0o600, content: 'ok' }]);
+    const withCapture = async (stdout: Buffer, stderr: string) => {
+      const base = createAndroidRunner({}).runner;
+      const runner: typeof base = {
+        ...base,
+        execBuffer: async () => ({ exitCode: 1, stdout, stderr }),
+      };
+      return bootStateHarness({ platform: 'android', bundleId: 'com.example.app', runner });
+    };
+
+    const hSock = await withCapture(sampleTar, "tar: unknown file type '140000'\ntar: had errors\n");
+    const saved = await hSock.handle.storage!.get(stateCall());
+    const unpacked = await unpackMobileStateBlob(saved);
+    expect(await listTarPaths(unpacked.files.get('data.tar')!)).toEqual(['files/ok.txt']);
+
+    const hSockOnly = await withCapture(Buffer.alloc(1024), "tar: unknown file type '140000'\ntar: had errors\n");
+    const savedEmpty = await hSockOnly.handle.storage!.get(stateCall());
+    expect((await unpackMobileStateBlob(savedEmpty)).files.size).toBe(0);
+
+    const hMixed = await withCapture(sampleTar, "tar: unknown file type '140000'\ntar: files/secret: Permission denied\ntar: had errors\n");
+    await expect(hMixed.handle.storage!.get(stateCall())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+
+    const hHadErrorsOnly = await withCapture(sampleTar, 'tar: had errors\n');
+    await expect(hHadErrorsOnly.handle.storage!.get(stateCall())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+
+    const hEmptyStdout = await withCapture(Buffer.alloc(0), "tar: unknown file type '140000'\ntar: had errors\n");
+    await expect(hEmptyStdout.handle.storage!.get(stateCall())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
   });
 });

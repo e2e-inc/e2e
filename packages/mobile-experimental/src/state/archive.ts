@@ -52,7 +52,7 @@ interface UnpackDirectoryOptions {
 const ANDROID_PROTECTED_PATHS: ReadonlySet<string> = new Set(['lib']);
 const ALLOWED_TAR_TYPES: ReadonlySet<string> = new Set(['File', 'Directory', 'SymbolicLink']);
 const TOYBOX_USTAR_MAX_BYTES = 100;
-const USTAR_PREFIX_BYTES = 155;
+const POSIX_NAME_MAX_BYTES = 255;
 const USTAR_MAX_MTIME_SECONDS = 0o77777777777;
 const strictTar = new UnpackBase({ cwd: '/container', fs: {}, strict: true });
 
@@ -85,7 +85,7 @@ function normalizeEntryPath(rawPath: string): string {
 
 function isSafeRelativePath(relPath: string): boolean {
   if (relPath.length === 0 || relPath.includes('\0') || relPath.includes('\\') || relPath.startsWith('/')) return false;
-  return !relPath.split('/').some((seg) => seg === '' || seg === '.' || seg === '..');
+  return !relPath.split('/').some((seg) => seg === '' || seg === '.' || seg === '..' || Buffer.byteLength(seg, 'utf8') > POSIX_NAME_MAX_BYTES);
 }
 
 function canExtract(entry: EntryData): boolean {
@@ -486,22 +486,35 @@ function androidTarEntry(rel: string, entry: EntryData, bytes: Uint8Array): Writ
   return file;
 }
 
+function truncateUtf8(value: string, maxBytes: number): string {
+  let bytes = 0;
+  let end = 0;
+  for (const ch of value) {
+    const width = Buffer.byteLength(ch, 'utf8');
+    if (bytes + width > maxBytes) break;
+    bytes += width;
+    end += ch.length;
+  }
+  return value.slice(0, end);
+}
+
 async function packAndroidTar(cleanEntries: WriteEntry[]): Promise<Buffer> {
   if (cleanEntries.length === 0) return Buffer.alloc(0);
+  const packed: WriteEntry[] = [];
   for (const entry of cleanEntries) {
-    if (Buffer.byteLength(entry.path) <= TOYBOX_USTAR_MAX_BYTES) continue;
-    const name = Buffer.from(entry.path);
-    const split = name.lastIndexOf('/', USTAR_PREFIX_BYTES);
-    if (split < 0 || name.length - split - 1 > TOYBOX_USTAR_MAX_BYTES) {
-      throw invalidState('session state archive path exceeds Android ustar length limit');
+    if (Buffer.byteLength(entry.path, 'utf8') >= TOYBOX_USTAR_MAX_BYTES) {
+      packed.push(new WriteEntry({ path: '././@LongLink', type: 'NextFileHasLongPath', mode: 0o644 }, Buffer.from(`${entry.path}\0`, 'utf8')));
+      const fallback = truncateUtf8(entry.path, TOYBOX_USTAR_MAX_BYTES - 1);
+      entry.path = entry.type === 'Directory' ? fallback : fallback.replace(/\/+$/, '') || 'x';
     }
+    packed.push(entry);
   }
-  const stream = create({ noPax: true, preservePaths: true }, cleanEntries);
+  const stream = create({ noPax: true, preservePaths: true }, packed);
   return readStreamToBuffer(stream, MAX_STATE_UNCOMPRESSED_BYTES, 'Android app data');
 }
 
 export async function canonicalizeAndroidTar(rawTar: Buffer): Promise<Buffer> {
-  if (rawTar.length === 0) return Buffer.alloc(0);
+  if (rawTar.every((byte) => byte === 0)) return Buffer.alloc(0);
   assertRawTar(rawTar);
   const protectedKeys = buildKeySet(ANDROID_PROTECTED_PATHS, false);
   const cleanEntries: WriteEntry[] = [];
@@ -514,6 +527,7 @@ export async function canonicalizeAndroidTar(rawTar: Buffer): Promise<Buffer> {
     const rel = normalizeEntryPath(entry.path);
     const bytes = await entry.bytes();
     if (rel === '' && entry.type === 'Directory') continue;
+    if (entry.type === 'FIFO') continue;
     const type = entry.type === 'Link' ? 'File' : entry.type;
     if (!ALLOWED_TAR_TYPES.has(type) || !isSafeRelativePath(rel) || matchesPrefix(rel, protectedKeys, false)) {
       throw invalidState('Android tar contains an invalid entry');

@@ -141,7 +141,9 @@ describe('archive validation and extraction', () => {
       [[{ name: '../escape', content: 'x' }], /invalid path/i],
       [[{ name: '/data/evil', content: 'x' }], /invalid path/i],
       [[{ name: 'lib/arm64/evil.so', content: 'x' }], /protected/i],
-      [[{ name: `files/${'x'.repeat(101)}`, content: 'x' }], /ustar/i],
+      [[{ name: `files/${'x'.repeat(256)}`, content: 'x' }], /invalid path/i],
+      [[{ name: 'files/live.fifo', type: 'fifo', mode: 0o600 }], /unsupported entry type/i],
+      [[{ name: `files/${'x'.repeat(101)}`, type: 'symlink', linkname: 'target' }], /ustar/i],
       [[{ name: 'files/hard', type: 'link', linkname: 'files/a' }], /unsupported entry type/i],
       [[{ name: 'files/link', type: 'symlink', linkname: '../../etc/hosts' }], /symlink/i],
       [[{ name: 'files/link', type: 'symlink', linkname: '../lib' }], /symlink/i],
@@ -164,9 +166,16 @@ describe('archive validation and extraction', () => {
     }
 
     const longFile = `files/${'nested_dir_segment_'.repeat(5)}end/target.json`;
+    const longDir = `files/${'dir_segment_'.repeat(9)}long`;
+    const longBasename = `files/PersistedInstallation.${'A'.repeat(90)}.json`;
+    const longCjk = `${'日'.repeat(26)}/${'日'.repeat(30)}.xml`;
     const goodTar = await makeTar([
       { name: './files', type: 'directory', mode: 0o755 },
       { name: './files/a.txt', mode: 0o660, content: 'ok' },
+      { name: `./${longDir}/`, type: 'directory', mode: 0o755 },
+      { name: `./${longDir}/child.txt`, mode: 0o600, content: 'dir-child' },
+      { name: `./${longBasename}`, mode: 0o600, content: 'firebase' },
+      { name: `./${longCjk}`, mode: 0o600, content: 'cjk' },
       { name: 'files/rel-link', type: 'symlink', linkname: 'a.txt' },
       { name: 'files/chain', type: 'symlink', linkname: 'rel-link' },
       { name: longFile, content: 'long-ok' },
@@ -176,11 +185,25 @@ describe('archive validation and extraction', () => {
     const validated = await validateAndroidTar(Buffer.concat([canonical, trailing]));
     expect(validated.includes('unvalidated')).toBe(false);
     expect(await listTarPaths(validated)).toContain(longFile);
+    expect(await listTarPaths(validated)).toContain(longDir);
+    expect(await listTarPaths(validated)).toContain(`${longDir}/child.txt`);
+    expect(await listTarPaths(validated)).toContain(longBasename);
+    expect(await listTarPaths(validated)).toContain(longCjk);
     const destination = makeTempDir('e2e-android-restore-');
     await unpackDirectory(destination, validated);
     expect(readFileSync(path.join(destination, 'files/rel-link'), 'utf8')).toBe('ok');
+    expect(readFileSync(path.join(destination, `${longDir}/child.txt`), 'utf8')).toBe('dir-child');
+    expect(readFileSync(path.join(destination, longBasename), 'utf8')).toBe('firebase');
+    expect(readFileSync(path.join(destination, longCjk), 'utf8')).toBe('cjk');
     expect(lstatSync(path.join(destination, 'files/a.txt')).mode & 0o777).toBe(0o660);
     expect(await validateAndroidTar(await makeTar([{ name: '.', type: 'directory' }]))).toEqual(Buffer.alloc(0));
+    expect(await canonicalizeAndroidTar(Buffer.alloc(1024))).toEqual(Buffer.alloc(0));
+
+    const fifoTar = await makeTar([
+      { name: './files/live.fifo', type: 'fifo', mode: 0o600 },
+      { name: './files/keep.txt', mode: 0o600, content: 'kept' },
+    ]);
+    expect(await listTarPaths(await canonicalizeAndroidTar(fifoTar))).toEqual(['files/keep.txt']);
 
     const longLinkTar = await makeTar([
       { name: 'files/long-link', type: 'symlink', linkname: `${'a_very_long_segment_name_'.repeat(4)}data.json` },
