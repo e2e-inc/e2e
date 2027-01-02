@@ -5,7 +5,7 @@ import { buildPrompt, EXTRACT_REQUEST, JUDGMENT_REQUEST } from '@e2e-dev/core/li
 
 const REDACT = (text: string): string => text.replaceAll('hunter2', '<secret:token>');
 
-function capture(location: string | undefined) {
+function capture(location: string | undefined, status?: string) {
   const root = { id: 'root', revision: 'r1' };
   const raw: Observation = {
     kind: 'semantic',
@@ -13,7 +13,13 @@ function capture(location: string | undefined) {
     truncated: false,
     revision: 'r1',
     capturedAt: '2026-01-01T00:00:00.000Z',
-    tree: { ref: root, role: 'document' },
+    tree: {
+      ref: root,
+      role: 'document',
+      ...(status === undefined
+        ? {}
+        : { children: [{ ref: { id: 'status', revision: 'r1' }, role: 'status', text: status }] }),
+    },
     viewport: { width: 800, height: 600 },
     ...(location === undefined ? {} : { location }),
   };
@@ -24,8 +30,8 @@ function promptAt(location: string | undefined, options: { withholdTree?: boolea
   return buildPrompt({ request: JUDGMENT_REQUEST, instruction: 'the URL path is /tasks', observation: capture(location), ...options });
 }
 
-function shapeAt(location: string, treeWithheld = false): string | undefined {
-  return judgmentShape(capture(location), { treeWithheld });
+function shapeAt(location: string, treeWithheld = false, status?: string): string | undefined {
+  return judgmentShape(capture(location, status), { treeWithheld });
 }
 
 describe('buildPrompt', () => {
@@ -94,6 +100,10 @@ describe('judgmentShape', () => {
   it('ignores a clock in a device title, as the screen shape does', () => {
     expect(shapeAt('com.example / Recording 00:12')).toBe(shapeAt('com.example / Recording 00:13'));
     expect(shapeAt('Timer: 00:12')).toBe(shapeAt('Timer: 00:13'));
+  });
+
+  it('sees a clock in the screen tree change', () => {
+    expect(shapeAt('https://app.test/a', false, '0:12')).not.toBe(shapeAt('https://app.test/a', false, '0:13'));
   });
 
   it('tells two addresses apart', () => {

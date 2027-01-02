@@ -201,7 +201,7 @@ function judgeLocation(location: string, appOrigin: string | undefined): JudgedL
 }
 
 export function judgmentShape(observation: AgentObservation, options: { readonly treeWithheld: boolean }): string | undefined {
-  const shape = observationShape(observation);
+  const shape = contentShape(observation, false);
   const location = observation.judgedLocation;
   if (options.treeWithheld || location === undefined) return shape;
   const where = location.url ? location.text : location.text.replaceAll(CLOCK_TIME, '<time>');
@@ -338,16 +338,20 @@ function boundHref(href: string): string {
 }
 
 export function observationShape(observation: AgentObservation): string | undefined {
+  return contentShape(observation, true);
+}
+
+function contentShape(observation: AgentObservation, maskClockTimes: boolean): string | undefined {
   if (observation.kind === 'pixels') return undefined;
   const text = observation.text
     .replaceAll(/(^|\n)(\s*)#\S+/g, '$1$2')
     .replaceAll(/ \[([^\]]*)\]/g, (_match, states: string) => {
       const stable = states.split(' ').filter((state) => state !== 'focused');
       return stable.length === 0 ? '' : ` [${stable.join(' ')}]`;
-    })
-    .replaceAll(CLOCK_TIME, CLOCK_MASK);
+    });
+  const content = maskClockTimes ? text.replaceAll(CLOCK_TIME, CLOCK_MASK) : text;
   const pixels = observation.pixels;
-  return pixels === undefined ? text : `${text}\n<pixels ${sha256Hex(pixels.data)}>`;
+  return pixels === undefined ? content : `${content}\n<pixels ${sha256Hex(pixels.data)}>`;
 }
 
 const CLOCK_TIME = /\b\d{1,2}:\d{2}(?::\d{2})?(?=\b|[ap]\.?m\b)/gi;

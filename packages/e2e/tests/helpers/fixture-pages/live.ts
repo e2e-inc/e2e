@@ -31,12 +31,12 @@ export const LIVE_PAGES: Record<string, PageRenderer> = {
   '/ticking': constant(`<!doctype html>
 <title>Ticking</title>
 <h1>Ticking</h1>
-<output role="status" aria-label="Clock">0</output>
+<output role="status" aria-label="Clock">0:00</output>
 <script>
   let ticks = 0;
   setInterval(() => {
     ticks += 1;
-    document.querySelector('output').textContent = String(ticks);
+    document.querySelector('output').textContent = '0:' + String(ticks).padStart(2, '0');
   }, 200);
 </script>`),
   '/drift': constant(`<!doctype html>
