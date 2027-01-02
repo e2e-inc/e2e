@@ -2,6 +2,7 @@
 
 use super::adb::{Device, Shell, quote, said};
 use super::agent::unique_name;
+use super::chrome;
 use super::console::{Console, Posture, port_of};
 use super::input::{Screen, keycode};
 use super::protocol::{Arguments, KeyGoal, LockState, Operation, Reader, Tree};
@@ -202,6 +203,7 @@ impl AndroidSession {
             return Err(DriverFailure::new(DriverErrorCode::AppCrashed, format!("{}: {package} crashed, and its crash dialog is up", call.label()))
                 .with_hint("relaunch the app"));
         }
+        let _switch = bundle_id.filter(|package| chrome::is_chrome(package)).and_then(|package| chrome::Switch::arm(&self.device, package, call));
         let starts = ended.is_some() || bundle_id.is_some_and(|package| link.is_some() && self.is_gone(package, call));
         let started = self.start(&command, bundle_id.filter(|_| link.is_none()), call).and_then(|(answer, reclaimed)| {
             let started = started_package(&answer).map_err(|reason| said(call, "Android did not open the app", &reason))?;

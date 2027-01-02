@@ -10,6 +10,7 @@ mod agent;
 mod apksim;
 mod artifacts;
 mod awake;
+mod chrome;
 mod console;
 mod control;
 mod doctor;
