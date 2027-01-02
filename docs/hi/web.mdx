@@ -19,6 +19,8 @@ macOS arm64, Linux x64, Linux arm64, या Windows x64 पर हेडले�
 और CI सेटअप के लिए [ब्राउज़र इंस्टॉल करना](/reference/web#installing-browsers)
 देखें।
 
+<ExampleBanner slug="stripe" />
+
 ## अपना ऐप शुरू करना
 
 अपने ऐप का URL `web()` को `app.url` में पास करें। `screen.navigate('/path')` इसी
@@ -128,10 +130,10 @@ HTTP basic ऑथेंटिकेशन के लिए `app.basicAuth` स�
 बाहर रखता है:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [
     {
       engine: web({
@@ -142,7 +144,7 @@ export default {
       }),
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 ## व्यूपोर्ट
@@ -157,18 +159,18 @@ export default {
 720 है। हर साइज़ के लिए एक टारगेट जोड़ें:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 const app = { url: 'http://localhost:3000' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'desktop', engine: web({ app }) },
     { name: 'tablet', engine: web({ app, viewport: { width: 820, height: 1180 } }) },
     { name: 'phone', engine: web({ app, viewport: { width: 390, height: 844 } }) },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 हर टेस्ट हर टारगेट पर चलता है, और हर टारगेट नाम के लिए अलग नतीजा आता है, जब तक

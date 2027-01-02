@@ -10,6 +10,8 @@ keywords: [browser, Chromium, Chrome, Firefox, WebKit, CDP]
 
 `web()` 默认使用 Chromium，支持无头模式和有头模式。设置 `web({ browser: 'firefox' })` 或 `web({ browser: 'webkit' })` 可在 macOS arm64、Linux x64、Linux arm64 或 Windows x64 上以无头模式运行。e2e 会在首次运行时下载配置的浏览器。平台支持、下载来源和 CI 配置请参阅[安装浏览器](/reference/web#installing-browsers)。
 
+<ExampleBanner slug="stripe" />
+
 ## 启动应用
 
 在 `app.url` 中将应用的 URL 传给 `web()`。`screen.navigate('/path')` 会基于它解析路径：
@@ -96,10 +98,10 @@ engine: web({
 对于 HTTP 基本身份验证，设置 `app.basicAuth`。它会响应来自 `app.url` 以及 `app.credentialOrigins` 中任意源的 `401`。密码是普通字符串，`web()` 会自行避免它出现在报告、日志和模型输入中：
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [
     {
       engine: web({
@@ -110,7 +112,7 @@ export default {
       }),
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 ## 视口
@@ -122,18 +124,18 @@ export default {
 `viewport` 设置每次尝试的初始尺寸，单位为像素。默认为 1280 × 720。为每种尺寸添加一个测试目标：
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 const app = { url: 'http://localhost:3000' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'desktop', engine: web({ app }) },
     { name: 'tablet', engine: web({ app, viewport: { width: 820, height: 1180 } }) },
     { name: 'phone', engine: web({ app, viewport: { width: 390, height: 844 } }) },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 每个测试都会在每个测试目标上运行，每个测试目标名称对应独立结果，除非它的 [`targets`](#scoping-a-test-to-one-size) 选项指定了部分测试目标，或测试目标指定了各自的 [`tests`](/reference/config#targets)、`grep` 或 `grepInvert`。每次重试都从测试目标设定的尺寸开始。

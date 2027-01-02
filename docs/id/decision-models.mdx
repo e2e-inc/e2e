@@ -5,24 +5,22 @@ description: "Jalankan agent.act dan agent.assert melalui model keputusan dan mo
 "twitter:image": "https://e2e.com/docs/images/og/decision-models.png?v=bc0d69c206"
 ---
 
-`@e2e-dev/decision` menjalankan `agent.act` dan `agent.assert` melalui model
-keputusan sebagai pengganti agent LLM. Untuk setiap tindakan, model keputusan
-memilih operasi, lalu elemen, berdasarkan tujuan, tindakan terbaru, dan pohon
-semantik terbaru. Model ini tidak pernah menulis teks bebas: model teks kecil
-yang menulis nilai field. Runner tetap mengotorisasi setiap tindakan.
+`@e2e-dev/decision` menjalankan `agent.act` dan `agent.assert` dengan model
+keputusan sebagai pengganti agent LLM penuh. Di setiap langkah, model keputusan
+memilih tindakan dan elemen target dari pohon layar, sementara model teks kecil
+memilih teks yang akan diketik.
 
 Model keputusan AI SDK apa pun yang menjawab pertanyaan `choice` dengan
-probabilitas dapat dipakai, seperti TypeSafe Jev atau OpenAI `gpt-6-luna`
-(termasuk instance `evaluationModel()`). Memberikan string biasa atau language
-model standar membuat validasi konfigurasi gagal.
+probabilitas dapat dipakai (seperti TypeSafe Jev atau OpenAI `gpt-6-luna`).
+Paket yang sama juga menyediakan `decisionFilter()` untuk hanya menjalankan tes
+yang terdampak pada pull request ([Filter tes](/filters)).
 
-`decisionFilter()` dari paket yang sama hanya menjalankan tes yang dapat
-terpengaruh oleh sebuah pull request. Lihat [Filter tes](/filters).
+<ExampleBanner slug="system-one" />
 
 ## Pasang dan konfigurasikan
 
-Pasang paketnya, provider model keputusan, dan provider model teks. Model
-keputusan memerlukan `ai` 7.0.134 atau yang lebih baru.
+Pasang `@e2e-dev/decision` bersama provider model keputusan dan provider model
+teks (memerlukan `ai` 7.0.134 atau lebih baru):
 
 <CodeGroup>
 ```bash npm
@@ -38,16 +36,16 @@ bun add -d @e2e-dev/decision @ai-sdk/typesafe-ai @openrouter/ai-sdk-provider
 ```
 </CodeGroup>
 
-Atur executor pada entri agents:
+Konfigurasikan `decisionExecutor` di `e2e.config.ts`:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { decisionExecutor } from '@e2e-dev/decision';
 import { typeSafeAi } from '@ai-sdk/typesafe-ai';
 import { openrouter } from '@openrouter/ai-sdk-provider';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: {
@@ -57,10 +55,10 @@ export default {
       }),
     },
   },
-} satisfies E2EConfig;
+});
 ```
 
-Tes berupa panggilan `agent.act` dan `agent.assert` biasa:
+Tes tetap berupa panggilan `agent.act` dan `agent.assert` biasa:
 
 ```ts title="tests/todos.e2e.ts"
 import { test } from '@e2e-dev/web';
@@ -76,8 +74,7 @@ test('adds a todo', async ({ screen, agent }) => {
 
 <Accordion title="Gunakan OpenAI gpt-6-luna">
 
-Gunakan `@ai-sdk/openai` 4.0.90 atau yang lebih baru, yang menerima
-screenshot [vision](#vision). Atur `OPENAI_API_KEY`.
+Gunakan `@ai-sdk/openai` 4.0.90 atau lebih baru dengan `OPENAI_API_KEY`:
 
 <CodeGroup>
 ```bash npm
@@ -105,92 +102,50 @@ const executor = decisionExecutor({
 
 </Accordion>
 
-## Yang dapat dilakukan model
+## Cara langkah dijalankan
 
-Setiap giliran menawarkan operasi yang didukung engine pada elemen di layar
-terbaru: `tap`, `type`, `typeSecret`, `submit`, `select`, `check`, `upload`,
-`hover`, `secondary_tap` (klik kanan), `double_tap`, `long_press`, `drag`,
-`scroll_to`, `scroll_up`, `scroll_down`, dan `back`. Hover, klik kanan, drag,
-dan scroll-to juga menjangkau node berlabel yang bukan kontrol, seperti kartu
-yang membuka menu saat di-hover, dan drag dapat dijatuhkan ke salah satunya.
-`tap` juga menjangkau field teks, untuk membuka pemilih tanggal atau daftar
-saran. `upload` juga menjangkau tombol dan tautan, untuk tombol unggah yang
-membuka pemilih file. Selama keyboard di layar tampil pada engine yang dapat
-menutupnya, seperti engine mobile, executor juga menawarkan
-`dismiss_keyboard`, bahkan ketika keyboard tidak ada di pohon. Jika penutupan
-oleh agent atau replay mungkin telah menggeser layar sebelum gagal, Decision
-menahan penutupan lain pada langkah itu sampai engine melaporkan keyboard
-sudah tertutup dan muncul kembali.
+- **Tindakan:** setiap giliran memilih dari operasi yang didukung engine (`tap`,
+  `type`, `typeSecret`, `submit`, `select`, `check`, `upload`, `hover`,
+  `secondary_tap`, `double_tap`, `long_press`, `drag`, scrolling, `back`, dan
+  `dismiss_keyboard` di mobile).
+- **Teks dan secret:** `textModel` (atau `agents.<name>.model`) menyediakan
+  nilai untuk `type`, jalur `upload`, `waitFor`, dan `extract` (termasuk input
+  baru [`unique()`](/reference/agent#unique)). Tanda titik di akhir instruksi
+  tidak ikut diketik; beri tanda kutip atau teruskan di `params` bila tanda
+  baca penting. Secret hanya diisi melalui `typeSecret` dari handle `Secret`,
+  dan field kata sandi tidak pernah sampai ke model teks kecuali skrip halaman
+  menyembunyikannya
+  ([di mana penyamaran berhenti](/reference/security#where-redaction-stops)).
+- **Pemeriksaan penyelesaian:** sebelum mengakhiri langkah sebagai `done` atau
+  `failed`, executor memeriksa ulang layar yang segar satu kali untuk
+  mengonfirmasi hasilnya.
 
-Setiap operasi yang bertindak pada elemen menanyakan targetnya, bahkan ketika
-hanya satu elemen yang cocok. Setiap pertanyaan target memiliki opsi `none`,
-sehingga provider yang tidak menemukan target yang cocok menjawab `none`
-alih-alih menolak. `none` memblokir langkah.
+## Gate kepercayaan
 
-## Cara teks diketik
-
-Ketika model keputusan memilih `type`, model teks menggunakan tujuan, param,
-label field, dan teks halaman untuk memilih apa yang akan dimasukkan. Model
-dapat mengembalikan string literal atau merujuk ke
-[input baru](/reference/agent#unique) agar replay mengisi field dengan nilai
-saat ini. Jika tujuan tidak memberikan nilai, model keputusan memilih lagi.
-
-Tanda titik yang mengakhiri instruksi tidak ikut diketik, sehingga
-`Add a todo named Buy coffee.` mengetik `Buy coffee`. Untuk mengetik nilai
-yang diakhiri titik, beri tanda kutip, seperti
-`Type "Done." into the note field`, letakkan setelah titik dua dan spasi,
-seperti `Type exactly: Done.`, atau teruskan di `params`. Titik dua lebar
-penuh (`：`) tidak memerlukan spasi.
-
-Untuk `upload`, model teks mencantumkan jalur relatif terhadap proyek yang
-disebut tujuan atau param, dan runner mengotorisasi masing-masing. Output
-model tidak pernah menjadi selector, URL, atau key.
-
-Field kata sandi tidak pernah sampai ke model teks, kecuali skrip halaman
-menyembunyikannya dari e2e. Dalam kasus itu model teks melihat nilainya, dan
-`type` dapat mengisinya
-([di mana penyamaran berhenti](/reference/security#where-redaction-stops)).
-Hanya `typeSecret` yang mengisi secret terkonfigurasi, dari handle yang
-dideklarasikannya.
-
-Model teks juga menjawab `waitFor` dan `extract`. Sebagai pengganti
-`textModel`, Anda dapat mengatur `model` pada entri agents. Tanpa keduanya,
-executor tidak pernah menawarkan `type`, `upload`, `tap_at`, atau `type_at`.
-
-## Menyelesaikan langkah
-
-Ketika model keputusan menyatakan `done` atau `failed`, executor memeriksa
-ulang pada layar yang segar apakah tugas benar-benar selesai (tanpa melihat
-penalaran model atau secret). Hasil yang terkonfirmasi menyelesaikan langkah;
-klaim yang tidak terkonfirmasi dikembalikan ke model sekali sebelum langkah
-gagal atau diblokir.
-
-## Gate
-
-Kedua gate nonaktif secara bawaan, sehingga executor mengikuti pilihan yang
-paling mungkin. Atur `minProbability` atau `minConfidence` untuk memblokir
-tindakan yang lebih lemah, menolak pemeriksaan penyelesaian yang lebih lemah,
-dan menggagalkan assertion yang lebih lemah sebagai tidak meyakinkan:
+Secara bawaan, executor mengambil pilihan yang paling mungkin. Atur
+`minProbability` atau `minConfidence` untuk memblokir tindakan yang ragu-ragu
+dan menandai assertion lemah sebagai tidak meyakinkan:
 
 ```ts title="Executor setup"
 const executor = decisionExecutor({ model, minProbability: 0.9, minConfidence: 0.8 });
 ```
 
-Probabilitas adalah porsi opsi terpilih dalam distribusi jawaban. Confidence
-adalah statistik milik provider sendiri, 0 bila provider tidak melaporkannya.
-OpenAI membulatkan keduanya hingga dua desimal. Ukur akurasi pada tes Anda
-sendiri sebelum menetapkan ambang batas.
+Ukur akurasi pada rangkaian tes Anda sebelum menaikkan ambang batas
+(`confidence` dilaporkan oleh provider dan bernilai bawaan `0` jika tidak
+disertakan).
 
 ## Vision
 
-`vision: true` menambahkan screenshot pada setiap observasi. Assertion dan pemeriksaan penyelesaian melihatnya, sehingga model dapat
-menilai konten yang digambar yang tidak ditampilkan pohon. Pertanyaan operasi
-dan target hanya membaca pohon. `agent.assert(..., { vision: true })` dan
-`vision: 'only'` juga berfungsi.
+Atur `vision: true` untuk menyertakan screenshot pada assertion, pemeriksaan
+penyelesaian, dan tindakan piksel (`tap_at` / `type_at` untuk kontrol yang
+tidak ada di pohon). `agent.assert(..., { vision: true })` dan `vision: 'only'`
+juga berfungsi.
 
-Model harus menerima gambar dan menjawab pertanyaan `score`. TypeSafe Jev
-melakukannya dengan `@ai-sdk/typesafe-ai` 3.0.19 atau yang lebih baru dan API
-key TypeSafe di `TYPESAFE_AI_API_KEY`:
+Vision memerlukan model keputusan yang menerima gambar dan pertanyaan `score`
+(seperti TypeSafe Jev dengan `@ai-sdk/typesafe-ai` 3.0.19+ dan
+`TYPESAFE_AI_API_KEY`, atau `openai.decisionModel('gpt-6-luna')`). Biarkan
+`vision` nonaktif di Vercel AI Gateway, yang menolak screenshot untuk model
+keputusan.
 
 ```ts title="e2e.config.ts"
 import { typeSafeAi } from '@ai-sdk/typesafe-ai';
@@ -203,38 +158,11 @@ const executor = decisionExecutor({
 });
 ```
 
-`openai.decisionModel('gpt-6-luna')` juga menerima gambar. Vercel AI Gateway
-menolak screenshot untuk setiap model keputusan, jadi biarkan `vision` mati di
-sana.
-
-Dengan model teks, vision juga menawarkan `tap_at` untuk kontrol yang tidak
-dicantumkan pohon. Model teks menyebut kontrolnya, seperti "tombol 3 pada
-keypad", dan model keputusan menemukannya di screenshot, lalu di dua potongan
-yang diperbesar. Satu ketukan titik memerlukan empat panggilan decide dan satu panggilan teks,
-atau masing-masing satu untuk mengulang ketukan pada halaman yang sama.
-
-Jika keyboard menghalangi ketukan berdasarkan id dan penutupan atau scroll
-tidak dapat menampakkan kontrol, Decision dapat menarget bagian kontrol yang
-terlihat jelas. Selama keyboard tampil, Decision menemukan setiap titik pada
-screenshot saat ini. Titik yang tersimpan dibuang karena kontrol dapat
-berpindah saat keyboard dibuka atau ditutup. Jika tindakan titik gagal,
-Decision menemukan target itu lagi sebelum mencoba ulang, meskipun screenshot
-berubah.
-
-Ketika engine dapat mengetik ke apa pun yang sedang fokus, vision juga
-menawarkan `type_at` untuk field yang digambar. Model teks menyebut field dan
-nilainya dari tujuan, model keputusan menemukan field di screenshot, dan
-executor mengetuknya lalu mengetik nilai di posisi caret, setelah teks yang
-sudah ada. Biayanya dua panggilan decide dan satu panggilan teks. Ketukan yang
-berhasil tidak dapat memastikan field gambar mana yang fokus. Jika tata letak
-dapat bergeser, utamakan field yang tercantum di pohon dan `type` berdasarkan
-id.
-
 ## Opsi provider
 
-`providerOptions` milik executor menyertai setiap panggilan decide, termasuk
-pemeriksaan penyelesaian, dan hanya sampai ke model keputusan. Gunakan untuk
-opsi seperti zero data retention di Vercel AI Gateway:
+`decisionExecutor({ providerOptions })` hanya berlaku untuk panggilan decide
+(misalnya, zero data retention atau fallback model bersyarat di Vercel AI
+Gateway), sedangkan `agents.<name>.providerOptions` berlaku untuk model teks:
 
 ```ts title="Executor setup"
 import { gateway } from 'ai';
@@ -242,50 +170,31 @@ import { gateway } from 'ai';
 const executor = decisionExecutor({
   model: gateway.decisionModel('typesafe-ai/jev'),
   textModel: gateway('openai/gpt-6-luna-fast'),
-  providerOptions: { gateway: { zeroDataRetention: true } },
-});
-```
-
-Model teks memakai `providerOptions` milik entri agents, sehingga pengaturan
-untuk satu model, seperti daftar fallback gateway, tidak pernah sampai ke
-model lainnya.
-
-AI Gateway dapat menjalankan ulang keputusan yang tidak pasti pada model lain.
-Tambahkan entri bersyarat ke `gateway.models`; entri itu berlaku pada setiap
-panggilan decide, dan fallback yang terpicu menagih kedua model:
-
-```ts title="Executor setup"
-const executor = decisionExecutor({
-  model: gateway.decisionModel('typesafe-ai/jev'),
-  textModel: gateway('openai/gpt-6-luna-fast'),
   providerOptions: {
-    gateway: { models: [{ model: 'openai/gpt-6-luna-decisions', when: { confidenceBelow: 0.6 } }] },
+    gateway: {
+      zeroDataRetention: true,
+      models: [{ model: 'openai/gpt-6-luna-decisions', when: { confidenceBelow: 0.6 } }],
+    },
   },
 });
 ```
 
-Fallback model keputusan mempertahankan gate: executor membaca probabilitas
-dan confidence dari model fallback. Fallback language model, seperti
-`openai/gpt-6-luna-fast`, menjawab dengan pilihan tanpa distribusi. Executor
-menerima pilihan itu dengan probabilitas 1 dan confidence 0, sehingga gate
-`minConfidence` memblokir setiap jawaban yang dieskalasi.
+Perlu diketahui bahwa fallback language model mengembalikan confidence `0`,
+sehingga gate `minConfidence` akan memblokir jawaban yang dieskalasi dari
+fallback non-decision.
 
 ## Batasan
 
-- Tidak ada tool `navigate`: klik tautan di dalam aplikasi, dan tulis URL di
-  kode tes (`screen.navigate`).
-- Tidak ada `listbox` multi-pilih atau `scrollUntil`, dan `type_at` tidak
-  pernah mengosongkan field yang digambar lebih dulu (cocok untuk field
-  kosong).
-- Model teks tidak melihat screenshot, sehingga tidak dapat membaca instruksi
-  yang hanya ada sebagai piksel yang digambar (seperti prompt di canvas).
-- Setiap panggilan decide dan panggilan teks dihitung terhadap
-  `maxModelCalls`.
-- Tiga tindakan berturut-turut yang gagal atau tidak mengubah apa pun
-  memblokir langkah.
-- Setiap pertanyaan dibatasi 255 opsi (batas TypeSafe); pada halaman yang
-  sangat besar, elemen yang terlihat didahulukan agar model dapat men-scroll
-  untuk menjangkau sisanya.
+- Tidak ada tool `navigate`: bernavigasi dengan `screen.navigate()` di kode tes
+  atau klik tautan di dalam aplikasi.
+- Tidak ada `listbox` multi-pilih atau `scrollUntil`, dan `type_at` menambahkan
+  teks tanpa mengosongkan field yang digambar lebih dulu.
+- Model teks tidak melihat screenshot, sehingga tidak dapat membaca prompt yang
+  hanya ada di canvas.
+- Setiap panggilan decide dan teks dihitung terhadap `maxModelCalls`, dan tiga
+  tindakan berturut-turut yang gagal atau tidak mengubah apa pun memblokir
+  langkah.
+- Pertanyaan dibatasi 255 opsi (elemen yang terlihat didahulukan).
 
 ## Selanjutnya
 

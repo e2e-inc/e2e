@@ -192,13 +192,18 @@ Una sesión puede permanecer abierta durante `e2e run` salvo que ambas
 [colisionen en un puerto o un dispositivo móvil](/reference/mcp#running-tests-beside-a-session).
 Cada agente, incluidos los subagentes, abre [su propia sesión](/reference/mcp#several-sessions).
 
+<ExampleBanner slug="software-factory" />
+
 ## Cómo lee un fallo un agente
 
 El terminal imprime la ruta de una [página de traza](/debugging#traces) bajo
 cada fallo (`❯ trace .e2e/results/<test>/trace.md`). El agente lee `trace.md`
 en lugar del `report.json` sin procesar: tiene la línea que falla, el destino
 y resultado de cada paso, errores de consola, solicitudes de red fallidas,
-los últimos turnos del agente y la pantalla en el momento del fallo.
+los últimos turnos del agente y la pantalla en el momento del fallo. La página
+de un test se escribe cuando termina el test, así que durante una ejecución
+larga el agente puede leer un fallo desde `.e2e/results/` antes de que la
+ejecución acabe.
 
 - **Una pantalla que no está en la traza.** El agente abre esa URL en una
   sesión en lugar de volver a recorrer el flujo.

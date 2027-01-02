@@ -76,6 +76,8 @@ export default {
 
 ## रेफ़रेंस
 
+<Fold>
+
 ### defineEngine
 
 इंजन को उसके इनफ़र्ड `Resource`, `Platform`, `Extension`, और `Options` टाइप के
@@ -436,7 +438,8 @@ export interface ViewportIntersection {
 | `screen` और `Locator` एक्शन | `perform`, हर एक सिर्फ़ `actions.kinds` में लिस्ट काइंड के लिए |
 | `screen.swipe()` | ऑब्ज़र्वेशन रूट पर `swipe` के साथ `perform` |
 | टैप पर `modifiers` (`row.click({ modifiers: ['Shift'] })`) | `actions.modifiers: true`; क्लिक के दौरान बटन दबाए रखे जाते हैं |
-| `screen.tapAt`, `tap({ position })` | `tap` पॉइंटर काइंड के साथ `performAt` |
+| `tap({ position })` | `actions.position: true`; `tap` के साथ `perform` को `position` मिलता है |
+| `screen.tapAt` | `tap` पॉइंटर काइंड के साथ `performAt` |
 | `screen.doubleTapAt` | `doubleTap` पॉइंटर काइंड के साथ `performAt` |
 | `screen.swipe({ from, to })` | `swipeTo` पॉइंटर काइंड के साथ `performAt` |
 | `locator.pressSequentially` | `focus` एक्शन और `keyboard`; हार्नेस पहले `focus` फिर `keyboard.type` जोड़ता है |
@@ -565,6 +568,7 @@ async provision({ demand, signal, onEvent }) {
 | --- | --- |
 | रनर एरर क्लास, जैसे ऐसे ऑप्शन के लिए `ConfigurationError` जिसे इंजन मान नहीं सकता | वही कोड। |
 | `CANCELLED` कोड वाला `EngineError` | कैंसलेशन। |
+| `DEVICE_BUSY` कोड वाला `EngineError` | इन्फ़्रास्ट्रक्चर `DEVICE_BUSY`। |
 | कोई और `EngineError`, या सादा `Error` | इन्फ़्रास्ट्रक्चर `ENGINE_FAILURE`। |
 | इनवैलिड रिज़ल्ट, या शेड्यूल्ड काम के लिए कोई क्षमता न होना (`limit: 0` या खाली `resources`) | इन्फ़्रास्ट्रक्चर `ENGINE_FAILURE`। |
 | उसी इंजन के लिए पहले से रिज़र्व ID, या `limit: 0` के साथ डेडिकेटेड लॉन्च | कॉन्फ़िगरेशन `UNSUPPORTED_CAPABILITY`। |
@@ -845,7 +849,7 @@ export interface LogLocation {
 | `pageError` | ऐप का अनकॉट एरर। जब हैंडल `errors` डिक्लेयर करे तो `app.errors` और `screen.errors` को फ़ीड करता है। |
 | `network` | ऑब्ज़र्व की गई नेटवर्क रिक्वेस्ट: फ़ेल हुई (`error`), एरर स्टेटस से जवाब मिली, या (`traced` होने पर) पूरी हुई API/डॉक्यूमेंट रिक्वेस्ट, ऑप्शनल `resourceType`, `durationMs`, `startedAt`, `contentType`, और `responseBytes` के साथ, और सिर्फ़ 4xx/5xx रिस्पॉन्स पर रॉ `responseBody` (कोर 2xx/3xx और बिना स्टेटस वाले एरर पर `responseBody` हटा देता है); सफल स्टैटिक रिसोर्स और नेटवर्क कोटा के बाद के इवेंट छोड़ दिए जाते हैं। लगातार एक जैसे रिपीट एक साथ फ़ोल्ड हो जाते हैं, और कोर क्लिप करने से पहले URL userinfo, क्वेरी स्ट्रिंग, और फ़्रैगमेंट हटाकर सीक्रेट लेजर से `method`, URL, `statusText`, `error`, `resourceType`, `contentType`, और `responseBody` छिपाता है; रिपोर्ट हुए फ़ेलियर और 4xx/5xx रिस्पॉन्स अपने कोटा के तहत अटेम्प्ट के `appLog` में भी जाते हैं (मौजूद होने पर `statusText` समेत)। |
 | `system` | वह सिस्टम जिस पर ऐप चलता है, जैसे कोई क्रैश या OS लॉग। |
-| `navigation` | ऐप अपने आप कहाँ गया, एक लाइन के रूप में जैसे `navigated to /login`: ऐसा नेविगेशन जिसे इंजन ने शुरू नहीं किया, कोई टैब, कोई फ़्रेम। चल रहे स्टेप के नीचे दिखता है। |
+| `navigation` | ऐप अपने आप कहाँ गया, एक लाइन के रूप में जैसे `navigated to /login`: ऐसा नेविगेशन जिसे इंजन ने शुरू नहीं किया, कोई टैब, कोई फ़्रेम। चल रहे स्टेप के नीचे दिखता है, जहाँ कोर इसके URL से userinfo, क्वेरी स्ट्रिंग, और `#/settings` जैसे हैश रूट को छोड़कर बाकी फ़्रैगमेंट हटा देता है। |
 | `download` | ऐप की डाउनलोड की हुई फ़ाइल, `Blob` के रूप में। कोर इसे अटेम्प्ट के फ़ोल्डर में लिखता है, टेक्स्ट फ़ाइल को पहले छिपाकर; [रेडैक्शन](#redaction) देखें। `node:fs` का `openAsBlob(file)` डिस्क की फ़ाइल को मेमोरी में पढ़े बिना सौंप देता है; हैंडल डिस्पोज़ होने तक फ़ाइल बनाए रखें। कोर `suggestedFilename` का सिर्फ़ जाना-पहचाना एक्सटेंशन रखता है। |
 | `snapshot` | ट्रेस के लिए स्क्रीन: वह कैप्चर जिस पर `locate` मैच हुआ, या किसी एक्शन के ठीक बाद पढ़ा गया। वह रीड एक्शन के पाथ पर होता है, इसलिए उसे सीमित रखें और जहाँ महँगा हो वहाँ स्किप करें; यह कभी एक्शन को फ़ेल नहीं करता। इसके रेफ़ `perform` के लिए मान्य नहीं होते। सिर्फ़ `traced` सेट होने पर। |
 | `error` | ऐसे पाथ पर फ़ेलियर जिसका किसी स्टेप ने इंतज़ार नहीं किया। [`flush`](#flush) देखें। |
@@ -1085,8 +1089,8 @@ return {
 
 `SemanticNode` में `ref` होता है, और जब प्लेटफ़ॉर्म के पास हों तो `role`, `name`,
 `text`, `value`, `selection`, `testId`, `inputPurpose`, `states`, `level`,
-`attributes`, `rect`, `origin`, `selector`, `framePath`, `childrenOutOfView`,
-और `children`। `states` में वे फ़्लैग रहते हैं जिन्हें प्लेटफ़ॉर्म रिपोर्ट करता
+`attributes`, `rect`, `origin`, `unclippedRect`, `selector`, `framePath`,
+`childrenOutOfView`, और `children`। `states` में वे फ़्लैग रहते हैं जिन्हें प्लेटफ़ॉर्म रिपोर्ट करता
 है: `checked`, `disabled`, `selected`, `expanded`, `pressed`, `focused`,
 `hidden`, `secure`, `readonly`, और `empty` में से।
 
@@ -1106,6 +1110,7 @@ return {
 | `attributes` | प्लेटफ़ॉर्म ऐट्रिब्यूट: जिसे `getAttribute` पढ़ता है। जिसे प्लेटफ़ॉर्म किसी भी लेटर केस में पढ़े (जैसे HTML ऐट्रिब्यूट), उस नाम को लोअर केस में रिपोर्ट करें: `getAttribute` पहले लिखे गए रूप में, फिर लोअर केस में देखता है। |
 | `rect` | हर नोड के लिए टॉप-लेवल व्यूपोर्ट की लॉजिकल यूनिट में नोड का बॉक्स, `ViewportPoint` वाले ही स्पेस में। जो इंजन चाइल्ड डॉक्यूमेंट को उसके अपने व्यूपोर्ट के हिसाब से मापता है, वह रिपोर्ट करने से पहले बाउंड्री एलिमेंट के हिसाब से बॉक्स खिसका लेता है। |
 | `origin` | `rect` के स्पेस में वह पॉइंट जिससे नोड के अंदर ऑफ़सेट मापा जाता है, जब वह `rect` का ऊपरी-बायाँ कोना न हो: डॉक्यूमेंट एलिमेंट का पैडिंग बॉक्स (बॉर्डर के अंदर), या उस बॉक्स का कोना जिससे फ़्रेम ने `rect` क्लिप किया। `tap({ position })` इसमें ऑफ़सेट जोड़ता है। |
+| `unclippedRect` | `rect` के स्पेस में नोड का पूरा बॉक्स, जब कोई फ़्रेम उससे `rect` क्लिप कर दे या बॉक्स फ़्रेम के बाहर होने के कारण कोई `rect` न छोड़े। जब `rect` ही पूरा बॉक्स हो तब नहीं होता। `boundingBox()` इसे रिपोर्ट करता है। |
 | `selector` | प्लेटफ़ॉर्म होने पर अपने डॉक्यूमेंट के अंदर नोड को एड्रेस करने वाला प्लेटफ़ॉर्म सेलेक्टर। यह स्ट्रक्चरल है, सिमैंटिक नहीं: यह नोड का नाम बदलने वाले कंटेंट बदलावों के पार टिकता है, और रनर बाद के रन में नोड दोबारा ढूँढने के लिए इसे स्टोर कर सकता है। यह कभी नोड की पहचान का हिस्सा नहीं होता, इसलिए इस्तेमाल से पहले यह जिस पर रिज़ॉल्व हो उसे फिर भी जाँचा जाता है। इसे नोड या उसके किसी एन्सेस्टर का नाम लेने वाले ऐट्रिब्यूट पर एंकर करें। इसे डॉक्यूमेंट रूट तक पूरा पोज़िशनल बनाने के बजाय छोड़ दें, क्योंकि नोड के ऊपर कुछ भी जुड़ने से ऐसा पाथ खिसक जाता है। |
 | `framePath` | घेरने वाली नेस्टेड-डॉक्यूमेंट चेन, हर बाउंड्री नोड के सेलेक्टर के रूप में, सबसे बाहरी पहले। मेन डॉक्यूमेंट के नोड के लिए नहीं होता। |
 | `childrenOutOfView` | पूरी तरह व्यू से बाहर होने के कारण इंजन ने कितने चाइल्ड `children` से छोड़े, जैसे स्क्रॉल होकर दूर जा चुकी लंबी लिस्ट की रो; स्क्रॉल उन्हें बाद के ऑब्ज़र्वेशन में ले आता है। जब हर पढ़ा गया चाइल्ड लिस्ट हो तो नहीं होता। हार्नेस इसे नोड की लाइन पर `(1125 more out of view)` दिखाता है, ताकि मॉडल लिस्ट की गई रो को पूरी लिस्ट न समझ ले। |
@@ -1130,6 +1135,7 @@ return {
 export interface EngineActions {
   readonly kinds: readonly LocatorActionKind[];
   readonly modifiers?: boolean;
+  readonly position?: boolean;
 }
 
 export interface EnginePointerActions {
@@ -1138,12 +1144,21 @@ export interface EnginePointerActions {
 ```
 
 `actions.modifiers` बताता है कि टैप काइंड (`tap`, `doubleTap`, `multiTap`,
-`secondaryTap`) `modifiers` मानते हैं। इसके बिना हैंडल पर हार्नेस डिस्पैच से
-पहले ही `modifiers` मना कर देता है।
+`secondaryTap`) `modifiers` मानते हैं। `actions.position` बताता है कि `tap`
+`position` मानता है। जो हैंडल इनमें से कोई डिक्लेयर न करे, उस पर हार्नेस डिस्पैच
+से पहले ही उसे मना कर देता है। जब `actions.position` true हो, तो
+`tap({ position })` `perform` को `{ kind: 'tap', position }` भेजता है, और
+`click({ position })` उसमें `pointer: 'mouse'` भी जोड़ता है। हार्नेस नोड को
+व्यू में तभी स्क्रॉल करता है जब हैंडल `scrollIntoView` डिक्लेयर करे, और पहले
+हमेशा एक दिखने वाले बॉक्स का इंतज़ार करता है। यह कभी `position` को `modifiers`
+के साथ नहीं जोड़ता। आपके हैंडल को नोड के हिलना बंद होने का इंतज़ार करना चाहिए,
+या कम से कम एक सादे `tap` जैसे ही ट्रांज़िशन और पोस्ट-एक्शन इंतज़ार चलाने
+चाहिए, फिर इनेबल्ड या कवरिंग जाँच के बिना `SemanticNode.origin` (या `rect` के
+ऊपरी-बाएँ कोने) में वह ऑफ़सेट जोड़कर टैप करना चाहिए।
 
 | काइंड | फ़ील्ड | `actions.kinds` | `pointerActions.kinds` |
 | --- | --- | --- | --- |
-| `tap` | नोड पर `modifiers?`, `click()` से `pointer?: 'mouse'` | हाँ | हाँ |
+| `tap` | नोड पर `modifiers?`, `click()` से नोड पर `pointer?: 'mouse'`, नोड पर `position?` | हाँ | हाँ |
 | `doubleTap` | नोड पर `modifiers?`, `dblclick()` या `click({ count: 2 })` से नोड पर `pointer?: 'mouse'` | हाँ | हाँ |
 | `multiTap` | `count` (3 या ज़्यादा), `modifiers?`, `click({ count })` से `pointer?: 'mouse'` | हाँ | - |
 | `secondaryTap` | नोड पर `modifiers?` | हाँ | हाँ |
@@ -1220,7 +1235,13 @@ async perform(ref, action, call) {
 ```ts
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap';
+      readonly kind: 'tap';
+      readonly modifiers?: readonly KeyModifier[];
+      readonly pointer?: 'mouse';
+      readonly position?: ViewportPoint;
+    }
+  | {
+      readonly kind: 'doubleTap';
       readonly modifiers?: readonly KeyModifier[];
       readonly pointer?: 'mouse';
     }
@@ -1325,10 +1346,6 @@ export const LOCATOR_ACTION_KINDS = [
 करते हैं।
 
 - `dragTo` किसी दूसरे पॉइंट पर खत्म होता है।
-- `click({ position })` `tap` पर `pointer: 'mouse'` भेजता है, जबकि
-  `tap({ position })` और `screen.tapAt()` इसे छोड़ देते हैं। टचस्क्रीन एम्युलेट
-  करने वाला इंजन इसके लिए माउस क्लिक भेजता है; कोई भी दूसरा इंजन इस फ़ील्ड को
-  अनदेखा कर सकता है।
 - `swipe` दिए गए पॉइंट से स्क्रॉल जेस्चर शुरू करता है।
 - `swipeTo` इकलौता काइंड है जिसका कोई नोड रूप नहीं है: पॉइंट से `target` तक उँगली
   का पाथ — डिवाइस पर टच स्वाइप और डॉक्यूमेंट प्लेटफ़ॉर्म पर पॉइंटर ड्रैग। यह
@@ -1342,8 +1359,7 @@ export const LOCATOR_ACTION_KINDS = [
 
 ```ts
 export type PointerAction =
-  | { readonly kind: 'tap'; readonly pointer?: 'mouse' }
-  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
+  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
   | Omit<SwipeAction, 'continuation'>
@@ -1658,6 +1674,7 @@ export interface EngineScreens {
 | `UNSUPPORTED_CAPABILITY` | कॉन्फ़िगरेशन `UNSUPPORTED_CAPABILITY` | नहीं |
 | `INVALID_STATE` | `APP_NOT_OPEN` | नहीं |
 | `APP_UNREACHABLE` | इन्फ़्रास्ट्रक्चर `APP_UNREACHABLE` (कोर ऐप की सर्विस का नाम लेने वाला, या एक शुरू करने का तरीका बताने वाला हिंट जोड़ता है) | नहीं |
+| `DEVICE_BUSY` | इन्फ़्रास्ट्रक्चर `DEVICE_BUSY` (डिवाइस पहले से किसी दूसरे सेशन या रन के पास है) | नहीं |
 | `ENGINE_FAILURE`, कोई भी नॉन-`EngineError` | इन्फ़्रास्ट्रक्चर `ENGINE_FAILURE` | नहीं |
 
 #### `EngineError`
@@ -1684,6 +1701,7 @@ export type EngineErrorCode =
   | 'UNSUPPORTED_CAPABILITY'
   | 'INVALID_STATE'
   | 'APP_UNREACHABLE'
+  | 'DEVICE_BUSY'
   | 'ENGINE_FAILURE';
 ```
 
@@ -1764,7 +1782,7 @@ if (isE2EError(error) && error.category === 'configuration') throw error;
 
 | एक्सपोर्ट | रिटर्न |
 | --- | --- |
-| [`matchesText`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `TextPattern`, `string` |
+| [`matchesText`, `compileTextMatcher`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `(actual: string) => boolean`, `TextPattern`, `string` |
 | [`resolveExpression`](#resolveexpression) | `SemanticNode[]` |
 | [`urlMatches`](#urlmatches) | `boolean` |
 | [`normalizeBaseUrl`, `resolveNavigationUrl`](#resolvenavigationurl) | `NormalizedBaseUrl`, `{ url }` |
@@ -1784,17 +1802,21 @@ if (isE2EError(error) && error.category === 'configuration') throw error;
 
 #### टेक्स्ट पैटर्न
 
-`locate` और टेक्स्ट मैचर के लिए `TextPattern` मैचिंग।
+एक वैल्यू के लिए `matchesText` इस्तेमाल करें। एक ही पैटर्न के खिलाफ़ कई वैल्यू
+जाँचने के लिए `compileTextMatcher` एक बार कॉल करें और लौटाया गया प्रेडिकेट
+दोबारा इस्तेमाल करें।
 
 ```ts
 export function toTextPattern(match: TextMatch, options?: { exact?: boolean }): TextPattern;
 export function matchesText(actual: string, pattern: TextPattern): boolean;
+export function compileTextMatcher(pattern: TextPattern): (actual: string) => boolean;
 export function describePattern(pattern: TextPattern): string;
 ```
 
 ```ts
 const pattern = toTextPattern(/total/i);
 matchesText('Order total', pattern); // true
+const totals = ['Tax', 'Order total'].filter(compileTextMatcher(pattern));
 describePattern(pattern); // '/total/i'
 ```
 
@@ -2609,6 +2631,8 @@ extend() {
   return { agentTools: { open_app: openAppTool(session) } };
 },
 ```
+
+</Fold>
 
 ## संबंधित
 

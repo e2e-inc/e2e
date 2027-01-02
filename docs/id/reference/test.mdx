@@ -622,8 +622,8 @@ describe('legacy checkout', { fail: 'old payment form' }, () => {}); // with a r
 
 #### `describe.configure`
 
-Mengatur [`parallel`](#parallel) pada cakupan tempat ia dipanggil: `describe`
-yang melingkupinya, atau seluruh file di tingkat atas.
+Mengatur [`parallel`](#parallel), menambahkan nama [`lock`](#lock), atau
+keduanya untuk `describe` yang melingkupinya atau seluruh file di tingkat atas.
 
 ```ts
 import { describe, test } from 'e2e';
@@ -635,14 +635,15 @@ test('lists invoices', async ({ screen }) => {});
 ```
 
 - Panggilan dapat berada sebelum atau sesudah tes dalam cakupannya.
+- Anda dapat menambahkan lock di beberapa panggilan.
 - `{ parallel: false }` di tingkat atas menjaga file tetap berurutan di bawah
   [`fullyParallel`](/reference/config#fullyparallel).
 
 | Melempar | Kapan |
 | --- | --- |
-| `COLLECTION_ERROR` | `parallel` sudah diatur untuk cakupan itu, oleh opsi `describe` atau panggilan sebelumnya. |
-| `COLLECTION_ERROR` | Key selain `parallel`. |
-| `COLLECTION_ERROR` | Kasus apa pun yang dicantumkan [`parallel`](#parallel). |
+| `COLLECTION_ERROR` | Panggilan menyetel `parallel` untuk cakupan yang sudah memilikinya, dari opsi `describe` atau panggilan sebelumnya. |
+| `COLLECTION_ERROR` | Key selain `parallel` atau `lock`. |
+| `COLLECTION_ERROR` | Kasus apa pun yang dicantumkan [`parallel`](#parallel) atau [`lock`](#lock). |
 
 #### `describe.only`
 
@@ -796,7 +797,7 @@ disimpan, dan tidak menerima `session`, `only`, `skip`, atau `fail`.
 
 Urutan penyelesaian: tes, grup terdekat, grup di luarnya, konfigurasi, nilai
 bawaan. Di dalam [grup serial](#serial), `retries`, `trace`, dan `video` milik
-grup yang berlaku.
+grup yang berlaku. [`lock`](#lock) menggabungkan nama dari semua cakupan.
 
 | Melempar | Kapan |
 | --- | --- |
@@ -809,6 +810,7 @@ grup yang berlaku.
 | [`timeout`](#timeout) | `number` | `config.timeout` |
 | [`retries`](#retries) | `number` | `config.retries` |
 | [`tags`](#tags) | `readonly string[]` | - |
+| [`lock`](#lock) | `string \| readonly string[]` | - |
 | [`skip`](#skip) | `boolean \| string` | - |
 | [`fail`](#fail) | `boolean \| string` | - |
 | [`only`](#only) | `boolean` | - |
@@ -857,6 +859,43 @@ describe('checkout', { tags: ['billing', 'smoke'] }, () => {});
 
 Tag adalah nama yang berbeda-beda, tidak ada yang kosong, tanpa koma dan tanpa
 spasi di awal atau akhir.
+
+#### `lock`
+
+Gunakan nama lock yang sama untuk tes yang berbagi sumber daya dan tidak boleh
+berjalan bersamaan, bahkan lintas target.
+
+```ts
+test('exports May', { lock: 'exports' }, async ({ request }) => {
+  expect(await request.post('/api/exports', { json: { month: 'May' } })).toBeOK();
+  const latest = await request.get('/api/exports/latest');
+  expect(await latest.json()).toMatchObject({ month: 'May' });
+});
+```
+
+- Teruskan satu nama atau daftar seperti `{ lock: ['exports', 'billing'] }`.
+  Runner menunggu semua nama sekaligus. Menunggu tidak memakai slot worker atau
+  batas waktu tes, sehingga pekerjaan lain tetap dapat berjalan.
+- Tes pada suatu target baru dimulai setelah semua tes penyiapannya selesai,
+  sehingga tes penyiapan yang menunggu lock juga menundanya.
+- Nama peka huruf besar-kecil. `test`, `test.setup`, `describe`, dan
+  `describe.configure` menambahkan nama. Nama duplikat dihitung sekali. Daftar
+  kosong tidak menambahkan apa pun dan mempertahankan nama yang diwarisi.
+- Lock mencakup seluruh batch terjadwal, biasanya satu file. Runner memegang
+  lock batch melewati hook dan percobaan ulang, lalu melepaskannya saat batch
+  selesai atau worker-nya keluar. Fixture worker dapat melakukan teardown
+  belakangan, di luar lock. Melepaskan lock tidak membatalkan perubahan pada
+  sumber daya.
+- Lock tidak menjamin urutan eksekusi. Runner dapat memulai batch berikutnya
+  sementara batch sebelumnya menunggu lock.
+- `{ lock: '-exclusive-' }` memblokir semua batch lain agar tidak berjalan pada
+  waktu yang sama, termasuk yang tidak memiliki lock.
+- Lock hanya mengoordinasikan worker dalam satu eksekusi. Eksekusi terpisah dan
+  shard CI tidak membaginya.
+
+| Melempar | Kapan |
+| --- | --- |
+| `COLLECTION_ERROR` | Nama kosong, diawali atau diakhiri spasi, atau bukan string. |
 
 #### `skip`
 
@@ -1388,14 +1427,21 @@ export const test = base.extend<{}, { database: Database }>({
   berbagi setiap fixture yang disebutnya berbagi satu instance.
 - Di Node.js, impor modul ES yang sama dengan query atau fragmen URL berbeda
   mendapat instance fixture masing-masing.
-- Di Node.js, hook `resolve` dari modul lain yang mengubah URL modul secara
-  berbeda pada setiap pemuatan dapat menyiapkan fixture lagi saat instance
-  sebelumnya masih aktif. Setiap fixture worker yang menyebutnya juga disiapkan
-  lagi. Runner menambahkan parameter query sendiri saat memuat ulang modul,
-  jadi hook yang didaftarkan setelah loader runner dan menambahkan `?name=1`
-  pada URL tanpa query serta `&name=1` pada URL dengan query dapat mengubah
-  fragmen `./db.ts#primary` antar pemuatan. Atur parameter melalui
-  `URL.searchParams` agar tetap berada sebelum fragmen.
+- Di Node.js, hook `resolve` yang mengubah URL modul di antara pemuatan dapat
+  memulai fixture worker kedua saat yang pertama masih aktif. Perubahan itu
+  juga memulai ulang fixture dependen. Untuk impor khusus fragmen seperti
+  `./db.ts#primary`, hook yang didaftarkan konfigurasi dengan
+  `module.registerHooks()` dapat menambahkan parameter query yang sama sebelum
+  runner menambahkan query reload-nya. Untuk impor ini, hook `load` Anda
+  menerima URL yang dikembalikan hook `resolve` Anda, tanpa query reload yang
+  mungkin ada pada `import.meta.url`. Jika Anda men-cache sumber yang
+  dihasilkan, pastikan kunci cache menyertakan setiap input yang dapat
+  memengaruhi output, atau invalidasi entri cache saat ada input yang berubah.
+  Jika hook `resolve` Anda mengalihkan impor tersebut ke file di `node_modules`
+  atau ke URL selain `file:`, tes dan hook suite yang dideklarasikan di sana
+  hanya dikumpulkan untuk file tes pertama yang mengimpornya. Fragmen hasil
+  resolusi yang berbeda tetap mempertahankan fixture terpisah. Gunakan
+  `URL.searchParams` untuk meletakkan parameter query sebelum fragmen.
 - Di Bun, deklarasikan fixture worker di helper yang diimpor. Fixture worker
   yang dideklarasikan dalam file tes mendapat instance baru setiap kali Bun
   memuat ulang file, dan instance lama tetap disiapkan sampai worker berakhir.

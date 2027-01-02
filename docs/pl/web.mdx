@@ -21,6 +21,8 @@ lub Windows x64. e2e pobiera skonfigurowaną przeglądarkę przy pierwszym
 przebiegu. Platformy, źródła pobierania i konfigurację CI opisuje sekcja
 [Instalowanie przeglądarek](/reference/web#installing-browsers).
 
+<ExampleBanner slug="stripe" />
+
 ## Uruchamianie aplikacji
 
 Przekaż URL swojej aplikacji do `web()` w `app.url`. `screen.navigate('/path')`
@@ -131,10 +133,10 @@ zwykłym stringiem, a `web()` samo utrzymuje je poza raportami, logami i
 danymi wejściowymi dla modelu:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [
     {
       engine: web({
@@ -145,7 +147,7 @@ export default {
       }),
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 ## Viewporty
@@ -160,18 +162,18 @@ viewportu narzędziem [`resize_viewport`](/reference/agent#action-tools).
 to 1280 na 720. Dodaj osobny target dla każdego rozmiaru:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 const app = { url: 'http://localhost:3000' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'desktop', engine: web({ app }) },
     { name: 'tablet', engine: web({ app, viewport: { width: 820, height: 1180 } }) },
     { name: 'phone', engine: web({ app, viewport: { width: 390, height: 844 } }) },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 Każdy test uruchamia się na każdym targecie, z osobnym wynikiem dla każdej

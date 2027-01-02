@@ -9,6 +9,8 @@ description: "e2e 运行器对模型输入、工具调用、机密值、脱敏�
 
 ## 参考
 
+<Fold>
+
 | 章节 | 涵盖内容 |
 | --- | --- |
 | [模型输入](#model-input) | 模型在每个步骤中读取的内容 |
@@ -74,6 +76,7 @@ description: "e2e 运行器对模型输入、工具调用、机密值、脱敏�
 | 会修改状态的项目工具请求观测 | 请单独调用观测。 |
 | 没有像素时使用 `vision: 'only'` | 没有可回退的内容。 |
 | `context.setCookies` 使用既非 `http:` 也非 `https:` 的 Cookie URL | 只有网页源可以存储 Cookie。 |
+| 进程一旦声明或获知了应用机密值后调用 `toPassVideoReview()`，即使该会话已关闭 | 录像未经遮盖，无法证明其中不包含该机密值。 |
 | 智能体、执行器或 MCP `upload` 上传项目根目录外的文件、隐藏文件或隐藏目录下的文件 | 只有项目文件和 e2e 附带的示例文件（`sample:photo.png` 等）可以通过表单离开计算机。 |
 | MCP `screenshot` 的 `path` 位于项目根目录外、是隐藏路径或位于隐藏目录下 | 会话只写入项目文件，绝不覆盖 `.git` 或 `.e2e`。 |
 
@@ -113,7 +116,7 @@ description: "e2e 运行器对模型输入、工具调用、机密值、脱敏�
 
 ### 站点检查
 
-观测会排除其他站点的子框架和 `data:` 框架。浏览器引擎在不使用公共后缀列表的情况下比较主机名，因此 `vercel.app` 等共享托管域会被视为同一个站点。在 `app.url` 为文件的测试目标上（没有站点概念），只读取浏览器显示为空白或 `srcdoc` 的框架，包括页面向其中写入内容的空白框架。该检查会同时作用于引擎读取的文档以及读取后框架的 URL，因此在读取期间跳转到其他文件的框架仍会被排除。
+观测会排除其他站点的子框架和 `data:` 框架。`blob:` 框架属于创建它的页面所在的站点。浏览器引擎在不使用公共后缀列表的情况下比较主机名，因此 `vercel.app` 等共享托管域会被视为同一个站点。在 `app.url` 为文件的测试目标上（没有站点概念），只读取浏览器显示为空白或 `srcdoc` 的框架，包括页面向其中写入内容的空白框架。该检查会同时作用于引擎读取的文档以及读取后框架的 URL，因此在读取期间跳转到其他文件的框架仍会被排除。
 
 ### 填入机密值
 
@@ -134,7 +137,7 @@ test('connect Stripe', async ({ app, screen, agent }) => {
 | 填入方式 | 解析值之前的检查 |
 | --- | --- |
 | 模型指示的填入（`type_secret`） | 步骤声明了机密值。机密值已配置。目标是最新观测中已启用、可编辑的输入框。密码填入密码字段。回放时重复这些检查。 |
-| 确定性 `fill(secret)` | 不检查字段：测试代码已选择字段。仍会注册该值以进行脱敏。 |
+| 确定性 `fill(secret)` | 不检查字段：测试代码已选择字段。网页端有一个例外：如果填入从密码字段开始，而聚焦操作将其切换或替换为非密码字段，则会以 `ACTION_FAILED` 失败。仍会注册该值以进行脱敏。 |
 
 模型从不会看到或选择实际值。
 
@@ -185,7 +188,7 @@ export default {
 
 | 规则 | 详情 |
 | --- | --- |
-| 匹配形式 | 完整的值：原始形式、JSON 转义或 URL 编码。匹配区分大小写。 |
+| 匹配形式 | 完整的值：原始形式、JSON 转义或 URL 编码。如果值带有前导或尾随空白（例如文件末尾的换行符），去除这些空白后至少保留 6 个字符时也会匹配。匹配区分大小写。 |
 | 脱敏时机 | 文本在捕获时使用当时已知的值脱敏一次。机密值提供方稍后返回的值不会在已记录的文本中被遮盖。 |
 | 观测到的屏幕 | 每个字符串（名称、文本、值、测试 ID、属性、选择器、框架路径）都会在模型、执行器的树、回放缓存描述符或回放检查读取之前脱敏一次。 |
 | 标题 | 运行器收集测试文件时脱敏。测试 ID、`--grep`、报告器，以及产物和失败页面的文件名看到的都是 `<secret:name>`。两个只在机密值上不同的标题会形成重复的标题路径。 |
@@ -203,7 +206,7 @@ e2e 会在终端、报告、追踪记录页面和模型输入中将下方列出�
 
 | 来源 | 标记中的名称 |
 | --- | --- |
-| 每个[模型提供方](/models)的密钥变量，例如 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`AI_GATEWAY_API_KEY` 和 `OPENROUTER_API_KEY`，以及运行环境或 `acp()` 智能体环境中的 `ANTHROPIC_AUTH_TOKEN`、`CLAUDE_CODE_OAUTH_TOKEN`、`CODEX_API_KEY`、`GEMINI_API_KEY`、`LLM_API_KEY`、`OPENCODE_API_KEY`、`VERCEL_OIDC_TOKEN` 和 `WINDSURF_API_KEY` | 该变量名 |
+| 每个[模型提供方](/models)的密钥变量，例如 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`AI_GATEWAY_API_KEY` 和 `OPENROUTER_API_KEY`，以及运行环境或 `acp()` 智能体环境中的 `ANTHROPIC_AUTH_TOKEN`、`CLAUDE_CODE_OAUTH_TOKEN`、`CODEX_API_KEY`、`E2E_API_KEY`、`GEMINI_API_KEY`、`LLM_API_KEY`、`OPENCODE_API_KEY`、`VERCEL_OIDC_TOKEN` 和 `WINDSURF_API_KEY` | 该变量名 |
 | 运行发送的[订阅登录](/subscriptions) | `<provider>.access-token`、`<provider>.refresh-token` |
 | `codex()` 在智能体的 `CODEX_HOME` 或主目录的 `.codex` 下的 `auth.json` 中找到的登录信息 | `codex.api-key`、`codex.id-token`、`codex.access-token`、`codex.refresh-token` |
 | `codex()` 发送给适配器的显式 `DEFAULT_AUTH_REQUEST` 中的 API 密钥 | `codex.api-key` |
@@ -244,10 +247,11 @@ e2e 会在终端、报告、追踪记录页面和模型输入中将下方列出�
 - 分散在多个节点中的值，例如 PIN 键盘上每个单元格一个字符，
 - 关于某个值的“是”或“否”：`e2e mcp` 的 `locate` 计数会说明屏幕是否匹配智能体传入的文本，包括 `exact: false`，就像测试中的断言一样，
 - 机密值提供方返回的值，如果出现在标题或标签、测试过滤器读取或发送的内容，以及 `e2e explore --changed-since` 简报中，因为这些内容都在任何提供方运行之前脱敏，
+- 机密值提供方返回的值，如果出现在工作进程首次填入该值之前应用显示的屏幕上，或出现在其他工作进程中。运行器在填入时获知该值；该工作进程后续的测试会继续对每个提供方最后一次返回的值脱敏，但不会脱敏每次填入都返回新值的提供方此前返回的值，
 - 嵌入宿主在内存中传入配置或测试时，在运行器自身进程中运行的测试的控制台输出，
 - 在 [Moli](/integrations/moli) 和 Electron 上，被页面脚本对 e2e 隐藏的密码字段（例如通过替换 `Element.prototype.matches`）。e2e 在那里与页面自身脚本处于同一个 JavaScript 世界中读取页面，因此会将其视为普通字段读取：观测到的屏幕和 `inputValue` 会显示其值，失败的 `toHaveValue` 也会将其打印出来。当 HTML 的 `value` 属性保存该值时，`getAttribute` 和 `toHaveAttribute` 也是如此。已配置的机密值仍会显示为 `<secret:name>`。Chromium、Firefox、WebKit 和 [Lightpanda](/integrations/lightpanda) 从隔离世界中读取，这类替换无法触及它们，
 - 截图，包括发送给模型的截图：不遮盖任何内容，因此应用显示的任何值都会出现在图像中。其标记为 `redaction: "incomplete"`，
-- 视频：不遮盖任何内容，并标记为 `redaction: "incomplete"`。托管浏览器或设备服务保存的录制留在该服务中，报告只包含其 URL，
+- 视频：不遮盖任何内容，并标记为 `redaction: "incomplete"`。托管浏览器或设备服务保存的录制留在该服务中，报告只包含其 URL。实验性的 [`toPassVideoReview`](/reference/expect#video-assertions-experimental) 会上传未经遮盖的视频、让 `ffmpeg` 和 `ffprobe` 读取完整录像，并将模型给出的一句话原因写入失败信息中。仅可在含测试数据的测试应用上使用，绝不要在驱动真实账号的运行中使用，
 - `e2e explore --changed-since` 简报以及[测试过滤器](/filters)读取的差异中的多行值，因为 git 会在每一行开头加上 `+`、`-` 或空格，
 - `server()` 的 `log`：运行器原样捕获应用输出，
 - [项目工具](/tools)的名称和输入 schema，以及 [`agent.extract`](/reference/agent#agent-extract) schema 中的描述。这些内容由你编写，因此 e2e 不会对其进行脱敏。
@@ -286,7 +290,7 @@ e2e 会在终端、报告、追踪记录页面和模型输入中将下方列出�
 | 验证 | 每个条目在使用前都会验证。无效条目视为未命中。 |
 | 文件名 | 测试文件和标题加上预期键的短哈希。拒绝大于 1 MiB 的文件。 |
 | 键 | 仅以脱敏文本的哈希形式包含智能体上下文。 |
-| 内容 | 操作、回放检查和脱敏后的摘要。本地 YAML 文件还会将脱敏后的指令显示在 `prompt` 中，并保留参数占位符。回放只执行记录的操作和只读工具调用。非机密值的输入内容原样存储，包括智能体根据只读工具输出键入的值。只读[项目工具](/tools#cached-runs)调用会存储工具名称、输入，以及其输出未经加盐的 SHA-256 哈希（而非输出本身）。由于哈希未加盐，六位验证码等较短输出可以通过穷举所有可能值从已提交条目中还原。包含可回放项目工具调用的步骤会省略智能体摘要（其中可能引用工具输出），并在回放时报告通用摘要。如果 e2e 在工具运行前在其输入中，或在调用结束时在其输出中发现已知机密值，只读工具调用会以缺口结束录制，仅保留此前的操作。 |
+| 内容 | 操作、回放检查和脱敏后的摘要。本地 YAML 文件还会将脱敏后的指令显示在 `prompt` 中，并保留参数占位符。回放只执行记录的操作和只读工具调用。非机密值的输入内容原样存储，包括智能体根据只读工具输出键入的值。只读[项目工具](/tools#cached-runs)调用会存储工具名称、输入，以及其输出未经加盐的 SHA-256 哈希（而非输出本身）。由于哈希未加盐，六位验证码等较短输出可以通过穷举所有可能值从已提交条目中还原。包含可回放项目工具调用的步骤会省略智能体摘要（其中可能引用工具输出），并在回放时报告包含该工具名称的通用摘要。如果 e2e 在工具运行前在其输入中，或在调用结束时在其输出中发现已知机密值，只读工具调用会以缺口结束录制，仅保留此前的操作。 |
 | 项目工具 | 回放仅运行步骤仍然定义的、没有 `needsApproval` 且没有 `toModelOutput` 的只读工具。调用前会按工具的 schema 检查输入。如果调用的输入或输出包含已配置的机密值，e2e 不会存储它，并在该处将步骤交还给智能体。其余细节参阅[缓存运行](/tools#cached-runs)。 |
 | 工具输入 | 在调用 `execute` 之前，e2e 会按工具的 `inputSchema` 检查存储的输入并原样传入。任何编辑缓存条目的人都可以选择 schema 接受的任意输入，且交还时工具的输出会到达智能体。请像审查测试代码一样审查已提交缓存条目的变更。 |
 | 填入机密值 | 存储名称，并在回放时重新授权填入。 |
@@ -309,7 +313,7 @@ e2e 会在终端、报告、追踪记录页面和模型输入中将下方列出�
 | `results/.../downloads/*` | 应用提供的文件。参阅[下载](#downloads)。 | 完整或不完整 |
 | `results/.../screen-at-failure.txt` | 失败时经过脱敏的树。 | 完整 |
 | `results/.../logs/*.jsonl` | 保留追踪记录的尝试中，[`app.logs`](/reference/app#logs) 和 [`app.errors`](/reference/app#errors) 保留的内容。每条记录到达时脱敏。 | 完整 |
-| `ai-trace.json` | 除测试过滤器之外的每次模型调用，通过 `--ai-trace` 启用。提示词是模型看到的脱敏版本。内联图像字节，以及调用输出或工具结果中的 `Buffer`、`Uint8Array` 等二进制值，均替换为其大小。 | 与提示词相同 |
+| `ai-trace.json` | 除测试过滤器和 `toPassVideoReview` 审查之外的每次模型调用，通过 `--ai-trace` 启用。提示词是模型看到的脱敏版本。内联图像字节，以及调用输出或工具结果中的 `Buffer`、`Uint8Array` 等二进制值，均替换为其大小。 | 与提示词相同 |
 | `sessions/<runId>/` | 加密会话，在清理时删除。 | 已加密 |
 | `videos/<session>/*.webm`、`*.mp4` | `e2e mcp` 会话通过 `start_recording` 录制的视频，保留到你删除为止。绝不交给 `artifacts.store`。 | 无 |
 | `cache.dir`（默认 `.e2e/cache/`） | 回放缓存条目。 | 录制时已知的机密值 |
@@ -323,6 +327,7 @@ e2e 会在终端、报告、追踪记录页面和模型输入中将下方列出�
 | --- | --- |
 | `eu.i.posthog.com` | 每次 CLI 调用，或 `e2e/runner` 中每次返回报告的 `run()` 或 `explore()`，发送一次遥测请求；此外 `e2e mcp` 或 `e2e session` 守护进程提供的每个会话最多发送一次，除非你选择退出（[遥测](/telemetry)）。每次发送 `e2e feedback` 报告时发送一次请求；使用 `--dry-run` 或 `E2E_TELEMETRY_DEBUG`、报告缺少 `--repro` 的 Bug，或设置 `E2E_TELEMETRY_DISABLED` 或 `DO_NOT_TRACK` 时不发送。 |
 | 你的模型提供方 | 调用模型的智能体步骤。确定性测试和完全回放的步骤不会调用模型。 |
+| 你的视频审查提供方 | 仅当测试导入 `e2e/experimental/video-review` 并在 `allowUnredactedUpload: true` 下调用 [`toPassVideoReview`](/reference/expect#video-assertions-experimental) 时连接。仅限用于含测试数据的测试应用，切勿用于真实账号。提供方会收到提示词，以及一段将两段未经遮盖的录像窗口并排拼接的无声 MP4。此调用可能产生费用。该匹配器会请求 `store: false`、1 小时文件过期时间并在审查后删除文件，同时将该调用排除在 `--ai-trace` 之外。如果上传或进程中断，可能会在提供方留下文件。 |
 | 订阅提供方的登录和模型列表端点 | `e2e login` 和 `e2e models`（[订阅](/subscriptions)）。返回重定向的令牌请求会失败而不再跟随重定向，且 `opencodeConsole()` 仅通过 `https:` 向 `opencode.ai` 及其子域名发送登录请求。 |
 | `server()` 服务的就绪 URL | 对运行器启动的服务器进行就绪探测。 |
 | `storage.googleapis.com`（Chrome for Testing 下载） | 固定版本的 Chromium 构建缺失时下载。版本已固定，但下载不会对照哈希校验。 |
@@ -371,3 +376,5 @@ e2e 会在终端、报告、追踪记录页面和模型输入中将下方列出�
 | 启动参数 | 正在运行的副本无法接收测试目标的 `launchArguments`，因此启动它会以 `INVALID_STATE` 失败，而不会驱动配置不一致的副本。 |
 | 模型输入 | 与启动的应用相同：脱敏后的树，以及截图。副本显示的内容（例如你的消息和文档）会发送给你的模型提供方。 |
 | 填入机密值 | 与任何会话一样进行授权。参阅[填入机密值](#secret-fills)。 |
+
+</Fold>

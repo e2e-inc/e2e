@@ -258,7 +258,7 @@ test('the agent opens General', async ({ app, agent, screen }) => {
 
   Her test ilk adımından önce uygulamayı sıfırdan başlatır; böylece bir
   öncekinin kaldığı yerden devam etmek yerine temiz bir durumdan başlar.
-  `screen.locator` [agent-device selector'larını](/mobile#control-the-device)
+  `screen.locator` [agent-device selector'larını](/reference/mobile#locator)
   kabul eder.
   </Tab>
 </Tabs>
@@ -301,11 +301,11 @@ worker'lar, kayıt ve reporter'lar gibi tüm anahtarları listeler.
 
 <Accordion title="Yaygın seçeneklerle örnek yapılandırma">
 ```ts title="e2e.config.ts"
-import { server, type E2EConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
-export default {
+export default defineConfig({
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
   // One dev server for both targets, reused when one already runs on the port.
   services: { app: server({ executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost', reuseExisting: true }) },
@@ -317,7 +317,7 @@ export default {
   workers: 4,
   reporters: ['list', 'junit'],
   video: 'retain-on-failure',
-} satisfies E2EConfig;
+});
 ```
 
 `--target phone` tek bir target'ı çalıştırır. İki target da aynı `app` servisini

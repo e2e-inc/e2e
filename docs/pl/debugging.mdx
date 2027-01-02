@@ -45,7 +45,8 @@ został przerwany albo okazał się niestabilny (flaky), dostaje stronę
 trace'a, `trace.md`, w swoim katalogu w `.e2e/results/`. Otwórz ją
 w podglądzie Markdown w edytorze, żeby działały linki. Strona wymienia
 każdy krok wraz z tym, co zrobił, a potem log aplikacji, ostatnie tury
-agenta i ekran w chwili błędu.
+agenta i ekran w chwili błędu. e2e zapisuje tę stronę od razu po
+zakończeniu testu, więc nie musisz czekać na koniec długiego przebiegu.
 
 <Accordion title="Przykładowa strona trace'a">
 
@@ -246,13 +247,42 @@ bunx e2e run tests/todos.e2e.ts --no-cache --debug --ai-trace
 trwania, wywołania modelu, tokeny, udział prompt cache'u i koszt, jeśli
 dostawca go podaje. Zobacz [Wyjście trybu debug](/reference/cli#debug-output).
 
-`--ai-trace` zapisuje każde wywołanie modelu do `.e2e/ai-trace.json` jako
-span OpenTelemetry. Wyślij ten plik do backendu OpenTelemetry, jak pokazuje
+`--ai-trace` zapisuje każde wywołanie modelu, z wyjątkiem wywołań filtra
+testów i oceny `toPassVideoReview`, do `.e2e/ai-trace.json` jako span
+OpenTelemetry. Wyślij ten plik do backendu OpenTelemetry, jak pokazuje
 sekcja [Wyjście](/reference/cli#output), żeby zobaczyć prompty i wywołania
 narzędzi. Odtworzony krok nie wywołuje modelu i nie zostawia AI trace'a,
 więc `--no-cache` zapisuje trace całego scenariusza i wyklucza nieaktualne
 [nagranie](/cache). Strona [Jak działają kroki agenta](/agent-steps)
 wyjaśnia, co model widzi i co może zrobić.
+
+## Niestabilne testy
+
+Test, który najpierw kończy się błędem, a potem przechodzi przy ponownej
+próbie, otrzymuje status `flaky`. W CI e2e domyślnie ponawia nieudane
+testy, więc test może przejść w jobie, mimo że jest niestabilny.
+
+Aby odtworzyć niestabilność lokalnie, uruchom test kilka razy z rzędu:
+
+<CodeGroup>
+```bash npm
+npx e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+
+```bash pnpm
+pnpm exec e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+
+```bash bun
+bunx e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+</CodeGroup>
+
+Dodaj `--no-cache`, jeśli test ma kroki `agent.act` i chcesz, żeby model
+uruchamiał się w każdym powtórzeniu zamiast odtwarzać pierwsze, oraz
+`--video on`, żeby nagrać każde powtórzenie i móc porównać nieudany
+przebieg z udanym. W CI `video: 'on-first-retry'` nagrywa ponowne próby
+bez nagrywania pierwszych przebiegów, które przeszły.
 
 ## Co dalej
 

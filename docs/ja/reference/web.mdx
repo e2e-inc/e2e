@@ -188,7 +188,7 @@ web({ screencast: { size: { width: 800, height: 450 }, quality: 60 } });
 - `quality` は各フレームの JPEG 品質で、0〜100 の整数です。デフォルトは 90 です。
 - [録画に対応する](#recording-on-the-provider)プロバイダーは、スクリーンキャストの代わりに録画を行い、これらのオプションを無視します。
 - どの試行を録画するかは、設定の [`video`](/reference/config#video) モードで決まります。
-- `.webm` をエンコードするには VP9（`libvpx-vp9`）対応の `ffmpeg` が必要です。e2e は `E2E_FFMPEG_PATH`、キャッシュ済みのピン留めビルド、`PATH` 上の `ffmpeg` の順に探し、見つからなければ初回録画時に SHA-256 検証済みのピン留めビルドを GitHub Releases からダウンロードします。ダウンロードに失敗すると録画は `BROWSER_INSTALL_FAILED` で失敗します。オフライン環境やピン留めビルドのないプラットフォームでは、`E2E_FFMPEG_PATH` を設定するか VP9 対応の `ffmpeg` を `PATH` に置いてください。
+- `.webm` をエンコードするには VP9（`libvpx-vp9`）対応の `ffmpeg` が必要です。e2e は `E2E_FFMPEG_PATH`、キャッシュ済みのピン留めビルド、`PATH` 上の `ffmpeg` の順に探し、見つからなければ初回録画時に SHA-256 検証済みのピン留めビルドを GitHub Releases からダウンロードします。ダウンロードが失敗するか 5 分を超えると録画は `BROWSER_INSTALL_FAILED` で失敗し、次の録画で再試行します。デフォルトの 60 秒の [`launchTimeout`](/reference/config#launchtimeout) では、先に録画の開始待機が打ち切られます。オフライン環境やピン留めビルドのないプラットフォームでは、`E2E_FFMPEG_PATH` を設定するか VP9 対応の `ffmpeg` を `PATH` に置いてください。
 
 ```ts
 export interface WebScreencastOptions {
@@ -260,7 +260,7 @@ interface WebConnectOptions {
 - ページの未保存の状態、ストレージ、エージェントの台帳は維持します。ダイアログとルートのハンドラーを再登録します。
 - 動画の記録を再開します。切断中に失われた部分は復元しません。
 - 送信済みの操作は再実行しません。
-- 古いノード参照は消去します。観測結果に基づく `tapAt` と `doubleTapAt`、観測のルートを対象とするスワイプ、フォーカス先へのエンジンのキーボード入力は、新しい観測を取得するまで再開できません。
+- 古いノード参照は消去します。観測結果に基づく `tapAt` と `doubleTapAt`、観測のルートを対象とするスワイプ、フォーカス先へのエンジンのキーボード入力は、新しい観測を取得するまで再開できません。`pressSequentially()` のようにフィールドにフォーカスするロケーターからも、キーボード入力を再開できます。
 - `screen.mouse` と `screen.keyboard` は、エージェントの観測なしで引き続き使えます。操作前に `screen.evaluate` で現在の位置やフォーカスを確認してください。
 - [`app.logs`](/reference/app#logs)、[`app.errors`](/reference/app#errors)、および各 screen の `logs` と `errors` は、再接続前に記録されたエントリーを重複させることなく保持します。タブからの新しいエントリーは引き続き同じ screen に現れます。
 
@@ -370,22 +370,23 @@ web({ touchscreen: true }); // default: false
 - `click()`、`dblclick()`、`hover()`、`secondaryTap()`、`screen.mouse` はマウス入力のままなので、1 つのテストで両方を混在できます。
 - `@media (hover: hover)` の下でのみ表示されるメニューは、`hover()` でマウスを動かしても非表示のままです。
 - タッチイベントには `screen.keyboard.down()` で押下中の修飾キーが含まれます。タップに `modifiers` を渡すと、そのタップの間だけ他の押下中の修飾キーを一時的に置き換え、完了後に元に戻します（`click({ modifiers })` と同じ挙動です）。
-- `tap()`、`doubleTap()`、`longPress()`、`check()`、`uncheck()`、`dragTo()`、`swipe()` を含む要素へのタッチアクションは、要素とそれを含むフレームが画面上で静止するまで待機し、別の要素が対象やそのフレームを覆っていれば失敗します。`tap({ position })` も要素の出現を待って表示範囲へスクロールしますが、`tap({ position })`、`screen.tapAt()`、`screen.doubleTapAt()` は動きの停止待機や被覆チェックを行いません。
+- `tap()`、`doubleTap()`、`longPress()`、`check()`、`uncheck()`、`dragTo()`、`swipe()` を含む要素へのタッチアクションは、要素とそれを含むフレームが画面上で静止するまで待機し、別の要素が対象やそのフレームを覆っていれば失敗します。`tap({ position })` と `click({ position })` も要素を表示範囲へスクロールし、非表示の要素やフレームを突き抜けてタップすることなく有効状態と被覆のチェックを省略します。タッチの `tap({ position })` は要素とそれを含むすべてのフレームの動きが止まるのを待ち、回転または反転したフレームを拒否します。`click({ position })` とタッチスクリーン無効時の `tap({ position })` は、要素自身のフレーム内で動きが止まるのだけを待ったあと、通常の `click()` と同様にフレームの現在位置に追従します。`screen.tapAt()` と `screen.doubleTapAt()` は動きの停止待機や被覆チェックを行いません。
 - タッチタップと `click({ position })` はどちらも、それによって開始されたページ遷移を待機します。
 - タッチの `swipe()` や `screen.swipe({ direction })` では、1 回のドラッグがカバーする範囲は要素（または画面中央の下にあるスクロールコンテナ、なければビューポート）の最大 `0.65` であるため、より大きい `distance` は等しい長さの複数回のドラッグに分割されます。各ドラッグはビューポートの端で止まるため、ビューポートより背の高い要素ではドラッグ回数が増えます。各ドラッグには `duration` かかり、コンテンツは慣性で `distance` を超えて進むことがあり、`duration` が短いほど大きくスクロールします。残りのタイムアウトにすべてのドラッグが収まらない場合、画面に触れる前にスワイプは失敗します。ドラッグによってスワイプ対象が削除・移動・被覆されたり、次のドラッグを開始できる空いた点がページ上になくなったりした場合は、残りのドラッグを行わずにそこで終了します。
 - タッチの `dragTo()` はタッチイベントを送信するため、`draggable="true"` 要素での HTML ドラッグ＆ドロップは発火しません。
+- タッチの `longPress()` は指を下ろして `duration` の間待機し、指を離します。ヘッドレス Chromium はこれに対して長押しジェスチャーを実行しないため、押下はタップとして終了します。ページは `click` を受け取り `contextmenu` は受け取らず、リンク上の長押しはリンクをたどります。
 
 | エラー | 発生条件 |
 | --- | --- |
 | `INVALID_CONFIG` | `touchscreen` が真偽値ではない場合、または `connect.reconnectEndpoint` や `scope: 'attempt'` のプロバイダーなどの永続コンテキストで `touchscreen: true` を設定した場合。 |
 | `UNSUPPORTED_CAPABILITY` | Firefox または WebKit で `touchscreen: true` を設定した場合。 |
 | `ACTION_FAILED` | タッチスワイプがパンするには短すぎる、可視の余白が足りない、または要素上のスワイプが別要素の下から始まる場合。2 点間のスワイプは距離のみを確認します。 |
-| `ACTION_FAILED` | `dragTo()` はターゲットまでスクロールしないため、ソースを表示範囲に入れた時点でターゲットが画面外または覆われているタッチ `dragTo()` の場合。 |
+| `ACTION_FAILED` | `dragTo()` は指を下ろしたあとはスクロールしないため、ターゲットが覆われているか、ソースと一緒に画面内に収まらないタッチ `dragTo()` の場合。 |
 | `ACTION_FAILED` | アクションの `timeout` によってタップ、長押し、ドラッグ、またはスワイプが途中で打ち切られた場合。失敗する前に進行中のタッチはキャンセルされます。 |
 
 #### `userAgent`
 
-各試行のコンテキストが送信し、`navigator.userAgent` が返す `User-Agent` です。ユーザーエージェント文字列の識別子でテストモードに切り替えるアプリなどに使います。スマートフォンのユーザーエージェント文字列を指定してもページがモバイルデバイス扱いになるわけではありません。クライアントヒントが使えるページ（セキュアコンテキスト）では、`isMobile` なしの Playwright と同様に、`navigator.userAgentData.mobile` は `false`、`Sec-CH-UA-Mobile` は `?0` のままです。
+各試行のコンテキストが送信し、`navigator.userAgent` が返す `User-Agent` です。ユーザーエージェント文字列の識別子でテストモードに切り替えるアプリなどに使います。スマートフォンのユーザーエージェント文字列を指定してもページがモバイルデバイス扱いになるわけではありません。クライアントヒントが使えるページ（セキュアコンテキスト）では、`isMobile` なしの Playwright と同様に、`navigator.userAgentData.mobile` は `false`、`Sec-CH-UA-Mobile` は `?0` のままです。e2e が起動しない Chromium（[`connect`](#connect) または[プロバイダー](#hosted-browsers)）、または非 ASCII 文字を含む `userAgent` では、Shared Worker と Service Worker はブラウザ自身の `navigator.userAgent` を報告しますが、それらのリクエストは引き続き `userAgent` を送信します。
 
 ```ts
 web({ userAgent: 'Mozilla/5.0 e2e' }); // default: the browser's own
@@ -410,6 +411,8 @@ web({ timezoneId: 'Europe/Berlin' }); // default: the machine's
 タイムゾーン名は大文字・小文字を区別せず一致し、`US/Pacific` のような別名は正規のゾーンとして動作します。
 
 `e2e-browser` の WebKit が完全なタイムゾーンエミュレーションに対応するまで、`web({ browser: 'webkit', timezoneId })` は `UNSUPPORTED_CAPABILITY` で失敗します。
+
+<ExampleBanner slug="calendar" />
 
 #### メディアのエミュレーション
 
@@ -522,7 +525,7 @@ const conditions = screen.locator(
 - セレクターは、ロール、ラベル、テスト ID クエリで要素を見つけられない場合にだけ使ってください。非表示の重複要素によって一致があいまいになる場合は、まず `{ visible: true }` を試してください。
 - `locator` は閉じたシャドウルートで止まります（`screen` クエリはその内部まで到達します）。[シャドウ DOM](#shadow-dom)を参照してください。
 
-50,000 個を超える候補要素を集める絞り込みなしのロケーター読み取り（または 50,000 個を超える要素を持つドキュメント上でのフィルターなしのスコープ付き `:scope`/相対 XPath 読み取り）は、部分的な一致を返す代わりにリトライせず `ENGINE_FAILURE` で失敗します。`.first()`、`.last()`、`.nth()`、または `.filter({ hasText / hasNotText })` で絞り込まれたメインフレームのセレクターチェーンは、上限が適用される前にページ内で絞り込まれます（セレクターのみからなる `locator()` の `within` で実行する場合も同様です）。大規模なページでは、その他のクエリも候補要素が 50,000 個以下になるよう絞り込んでください。
+50,000 個を超える候補を集めるロケーターは、リトライも部分的な一致の返却もせず `ENGINE_FAILURE` で失敗します。メインフレームのセレクターチェーンでは、候補を数える前に、セレクターのみで構成された `within` スコープと、末尾の `.first()`、`.last()`、`.nth()`、または `.filter({ hasText / hasNotText })` が適用されます。その他のスコープでは、`:scope` や相対 XPath クエリがドキュメント全体を上限の対象として数える場合があります。
 
 Playwright の `within.locator(selector)` と同様に、別のロケーターの中でセレクターを実行するには `within` を渡します。
 
@@ -587,6 +590,8 @@ export interface FrameScreen extends ScreenQueries {
 | `INVALID_LOCATOR` | セレクターが 1 つの要素に一致し、それが `<iframe>` でもフレームセットの `<frame>` でもない場合（iframe の id を持つプレースホルダーの `<div>` など）。`toHaveCount(0)` であっても即座に失敗します。 |
 | `LOCATOR_NOT_FOUND` | 一致するフレームがない場合。 |
 | `LOCATOR_AMBIGUOUS` | 複数の要素が一致した場合（そのうち iframe が 1 つだけでも該当します）。 |
+
+<ExampleBanner slug="iframes" />
 
 <a id="goto" />
 
@@ -683,7 +688,7 @@ await screen.forward({ timeout: 10_000 }); // default: the config's timeout
 
 新しいタブの履歴には `about:blank` が残るため、最初に読み込んだページから `back` を呼ぶと失敗せずにそこへ戻ります。`target="_blank"` や `window.open(url)` で URL を指定して開いたタブでは残りません。
 
-タブのレンダラーがクラッシュすると、`screen.reload()` または `screen.navigate()` で新しいページを読み込むまで、そのタブへの呼び出しは即座に `ENGINE_FAILURE` で失敗します。すでに入力が送信されたアクションは、アプリに届いた可能性があるため `ACTION_FAILED` で失敗します。レンダラーがクラッシュしたクロスサイト iframe への `frameLocator()` 経由の呼び出しも、そのフレームまたはページが新しいドキュメントを読み込むまで即座に `ENGINE_FAILURE` で失敗します。
+タブのレンダラーがクラッシュすると、`screen.reload()` または `screen.navigate()` で新しいページを読み込むまで、そのタブへの呼び出しは即座に `ENGINE_FAILURE` で失敗します。すでに入力が送信されたアクションは、アプリに届いた可能性があるため `ACTION_FAILED` で失敗します。いずれかのタブがクラッシュしている間は、`context.route()`、`context.unroute()`、`context.unrouteAll()`、`context.emulateMedia()`、`context.addInitScript()`、`context.clock`、`context.setNetwork()`、`context.storage.get()` も同様に失敗します。レンダラーがクラッシュしたクロスサイト iframe への `frameLocator()` 経由の呼び出しも、そのフレームまたはページが新しいドキュメントを読み込むまで即座に `ENGINE_FAILURE` で失敗します。
 
 | エラー | 発生条件 |
 | --- | --- |
@@ -798,7 +803,7 @@ Web ターゲットの `context` は、そのタブ間で共有される操作�
 - ブラウザ全体に属する操作は、すべてのタブに適用します。`cookies`、`setCookies`、`clearCookies`、`route`、`unroute`、`unrouteAll`、`trackRequests`、`onDialog`、`addInitScript`、[`clock`](#clock) が対象です。
 - `setViewport` は、アクティブなタブとそれ以降に開くタブのサイズを設定します。
 - [`emulateMedia`](#media-emulation) は、すべての既存タブと今後のタブのメディア特性を変更します。
-- [`setNetwork`](#setnetwork) は、すべてのタブと Service Worker をオフラインにします。
+- [`setNetwork`](#setnetwork) は、すべてのタブ、Shared Worker、および Service Worker をオフラインにします。
 - アプリが開くタブは、その screen の `activate` でアクティブにするまでバックグラウンドにとどまります。[タブ](#tabs)を参照してください。
 - すべての呼び出しは、`context.route` のように `context.<method>` ステップとして記録します。
 - 相対 URL はエンジンの `app.url` を基準に解決します。なければ `APP_URL_REQUIRED` です。
@@ -874,6 +879,7 @@ await context.route({ method: 'POST', url: '**/api/orders' }, async (route) => {
 - メソッドが一致しないルートは、それより前に登録したルート、次にネットワークへ処理を渡します。URL が一致しなかった場合と同じ扱いです。
 - メソッドパターンはそのメソッドだけに一致します。`GET` のルートは `HEAD` に応答しません。
 - ルートは登録後に行われたリクエストに応答します（すでに開いているページでも同様です）。ページの読み込み時のリクエストに応答させるには、ページを開く前に登録してください。
+- Chromium では、[`headers`](#headers) や `basicAuth` を設定せずに最初のルートより前に開始した Shared Worker は、引き続きネットワークへリクエストを送信します。`waitForRequest` と `trackRequests` には引き続き見えます。
 - ルートは `app.close()`、`app.open({ restart: true })`、`context.storage.clear()`、セッションの復元をまたいでも残ります。
 - 新しく登録したルートから順に実行します。
 - ハンドラーは `fulfill`、`continue`、`fallback`、`abort` のいずれかで、必ず 1 回だけ処理を決定します。
@@ -941,7 +947,7 @@ export interface WebRoute {
 | --- | --- |
 | `method` | ページが送信したままの HTTP メソッド。 |
 | `headers` | 小文字化されたヘッダー名。ブラウザが自動的に付加する Cookie ヘッダーはルートがリクエストをインターセプトしたときのみ含まれるため、`route.request` には常に含まれます。 |
-| `postData` | テキストとしてのリクエスト本文。本文がない場合は省略されます。 |
+| `postData` | テキストとしてのリクエスト本文。本文がない場合は省略されます。Chromium では、`setInputFiles()` で設定したものなどディスクから読み込んだファイルの内容はマルチパート本文から省かれ、そのようなファイルだけの本文はルートがリクエストをインターセプトしない限り省略されます。 |
 
 #### `unroute`
 
@@ -966,7 +972,7 @@ await context.unrouteAll();
 
 #### `waitForResponse`
 
-ブラウザの任意のタブで、[`route`](#route) パターンまたは述語に一致するレスポンスを待ちます。ページのリクエストだけを対象とし、Service Worker 自身のフェッチは含みません。
+ブラウザの任意のタブで、[`route`](#route) パターンまたは述語に一致するレスポンスを待ちます。ページ、フレーム、ワーカーのリクエストを対象とし、Service Worker 自身のフェッチは含みません。
 
 ```ts
 const [created] = await Promise.all([
@@ -1030,7 +1036,7 @@ export interface PageResponse extends WebResponse {
 
 #### `waitForRequest`
 
-ブラウザの任意のタブから、[`route`](#route) パターンまたは述語に一致するリクエストを待ちます。レスポンスが届く前、ページがリクエストを送信した時点で解決します。ページのリクエストだけを対象とし、Service Worker 自身のフェッチは含みません。
+ブラウザの任意のタブから、[`route`](#route) パターンまたは述語に一致するリクエストを待ちます。レスポンスが届く前、ページがリクエストを送信した時点で解決します。ページ、フレーム、ワーカーのリクエストを対象とし、Service Worker 自身のフェッチは含みません。
 
 ```ts
 const [order] = await Promise.all([
@@ -1166,7 +1172,7 @@ await context.setCookies([{ url: 'http://localhost:3000', name: 'tz', value: 'UT
 
 | エラー | 発生条件 |
 | --- | --- |
-| `INVALID_ARGUMENT` | 配列でない場合、`Cookie` 型が許可しない Cookie がある場合（フィールドの型の誤り、`url` と `domain`/`path` が両方ないか両方ある、ホスト名だけでない `domain`、秒単位でない `expires`、未知のキー）、または実質的な `secure: true`（明示的な `secure: true`、または `secure` を省略した `https:` の `url`）なしに `sameSite: 'None'` を指定した場合。何も設定しません。 |
+| `INVALID_ARGUMENT` | 配列でない場合、`Cookie` 型が許可しない Cookie がある場合（フィールドの型の誤り、`url` と `domain`/`path` が両方ないか両方ある、ホスト名だけでない `domain`、秒単位でない `expires`、未知のキー）、`;` を含む `value` や `/` で始まらない `path` などブラウザが拒否する Cookie がある場合、または実質的な `secure: true`（明示的な `secure: true`、または `secure` を省略した `https:` の `url`）なしに `sameSite: 'None'` を指定した場合。何も設定しません。 |
 | `POLICY_DENIED` | 対象をパースできないか、禁止スキームの場合。何も設定しません。 |
 
 ```ts
@@ -1214,6 +1220,10 @@ await screen.navigate('/');
 - 最初のページ遷移前にも使えるため、次の `screen.navigate` はそのサイズで読み込みます。
 - サイズは、`app.open({ restart: true })` と `context.storage.clear()` をまたいで、試行の残りの期間維持します。
 
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | 0 以上の整数ピクセルによる `{ width, height }` でないサイズを指定した場合。 |
+
 #### `setNetwork`
 
 試行の残りの期間、ブラウザをオフラインにするかオンラインに戻します。
@@ -1227,7 +1237,7 @@ await context.setNetwork('online');
 ```
 
 - オフライン中、ネットワークへ到達するリクエストは接続なしと同じように失敗し、`navigator.onLine` は `false` になります。開いているページには `offline` イベントが届きます。
-- すべてのタブ、後から開くすべてのタブ、およびページの Service Worker に適用されます。Service Worker はキャッシュから応答できるため、`screen.reload()` はキャッシュ済みのページを読み込みます。
+- すべてのタブ、後から開くすべてのタブ、およびページの Shared Worker と Service Worker に適用されます。Service Worker はキャッシュから応答できるため、`screen.reload()` はキャッシュ済みのページを読み込みます。
 - ブラウザの HTTP キャッシュも、鮮度が保たれているレスポンスで応答を続けます。どのキャッシュにもないページへの遷移は失敗します。
 - イベントストリームなど、すでに開いている接続は開いたままになります。
 - 遷移が失敗した後、Chromium は独自のエラーページを表示し、そのページへの `reload()` は解決します。画面上でアサーションしてください。
@@ -1325,6 +1335,8 @@ expect(csv).toContain('Invoice');
 
 タイムアウト時にトリガーがまだ動いていれば、ステップのタイムアウトになります。トリガーが例外をスローした場合は、そのエラーで失敗します。
 
+<ExampleBanner slug="file-upload" />
+
 #### `waitForDownloads`
 
 `waitForDownloads(trigger, { count })` はトリガーを 1 回呼び、同じタイムアウトの範囲内で、開始順に `count` 個のファイルを返します。それぞれが独立したアーティファクトです。時間内に開始した数が足りなければ、期待数と実際の数をエラーに表示します。余分なダウンロードは無視します。
@@ -1354,6 +1366,7 @@ await context.clock.fastForward('30:00'); // jumps 30 minutes, firing each due t
 - `time` にはエポックミリ秒、ランナーのプロセスで `new Date()` がパースできる文字列、または `Date` を指定します。`ticks` にはミリ秒、または `'ss'`、`'mm:ss'`、`'hh:mm:ss'` を指定します。
 - 他のメソッドは、Playwright と同じくクロックが未インストールであれば先にインストールします。その場合の開始時刻は Unix エポック（1970-01-01）になるため、次の呼び出しで時刻を設定しない限り先に `install({ time })` を呼んでください。ページ読み込み時に適用するには `screen.navigate` より前にインストールします。すでに開いているページにも直ちに適用されます。
 - クロックはアプリが開くタブを含め、すべてのタブとフレームに適用されます。ナビゲーション、`app.open({ restart: true })`、`context.storage.clear()` をまたいで維持され、試行の終了とともに終わります。
+- `setFixedTime` のあとに `pauseAt` を呼ぶと、すでに開いているページでは固定時刻が維持されますが、後から読み込んだページでは固定時刻が外れ、Playwright と同様に一時停止したクロックの時刻が表示されます。
 - `context.storage.clear()` やセッション復元の後、停止中または固定中のクロックは元の状態に戻ります。動作中のクロックは、クリア前に経過した実時間を失います。
 - 動くのはページの時刻だけです。テストのタイムアウト、`expect` のポーリング、エージェントの待機は実時間のままなので、停止したクロックがステップを止めることはありません。
 - 試行がクロックを使った後に [CDP 接続の復旧](#recovering-a-cdp-transport)が発生すると、試行は `ENGINE_FAILURE` で失敗します。
@@ -1619,7 +1632,7 @@ export default {
 
 `record` は `ProviderRecording` を返します。試行が動画を回収するとき、`stop` は次のいずれかを行います。
 
-- 渡されたディレクトリにファイルを書き込み、`{ file }` を返します。e2e は試行の他のアーティファクトの隣に `video/<file>` として保存します。
+- 渡されたディレクトリにファイルを書き込み、`{ file }` を返します。e2e は試行の他のアーティファクトの隣に `video/001.mp4` のような連番ファイルとして保存します。
 - サービスが保持する録画の `{ url, mediaType }` を返します。レポートにそのリンクを掲載します。
 
 ```ts

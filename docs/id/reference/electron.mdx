@@ -216,9 +216,10 @@ terhubung, jendela itu membaca `1`, dan jendela yang dibuka setelahnya membaca
 - Tindakan sentuh pada elemen menunggu elemen berhenti bergerak, seperti drawer
   atau carousel beranimasi yang menenang, dan memeriksa bahwa elemen tidak
   tertutup. Ketukan, centang, tekan-lama, dan sumber seretan juga mengharuskan
-  elemen aktif. Input mouse dan tindakan koordinat, termasuk
-  `tap({ position })` dan tindakan sentuh `screen`, tidak menunggu gerakan
-  berhenti.
+  elemen aktif. `tap({ position })` dan `click({ position })` juga menunggu
+  elemen berhenti bergerak baik dengan sentuhan maupun mouse, sambil melewati
+  pemeriksaan aktif dan penutupan. Klik mouse biasa dan tindakan titik `screen`
+  seperti `screen.tapAt()` tetap tidak menunggu gerakan berhenti.
 - Untuk sentuh `swipe()` atau `screen.swipe({ direction })`, setiap tarikan
   mencakup paling banyak `0.65` dari elemen target (atau kontainer gulir di
   bawah pusat layar, atau jendela jika tidak ada), sehingga nilai `distance`
@@ -263,12 +264,17 @@ export default {
 - Tidak ada yang meluncurkan aplikasi secara otomatis: tes memanggil
   [`app.open()`](#open) terlebih dahulu. Engine menunggu jendela selesai dimuat.
   Jendela mana pun dihitung, sehingga splash screen mungkin menutup lebih dulu.
-  `screen` lalu membaca jendela yang dimuat, dan tetap berada di sana selama
-  seluruh tes. Siapkan `userDataDir` dan `onDialog` sebelum peluncuran.
+  `WebContentsView` milik jendela tidak dihitung selama halaman jendela itu
+  sendiri masih memuat, hingga paling lama 5 detik. `screen` lalu membaca
+  jendela yang dimuat, dan tetap berada di sana selama seluruh tes. Siapkan
+  `userDataDir` dan `onDialog` sebelum peluncuran.
 - Setiap tes dimulai dengan direktori data pengguna kosong sendiri dan berakhir
   dengan menutup aplikasi. [`app.open({ restart: true })`](#open) meluncurkan
   ulang pada data yang sama, dan `context.storage.clear()` mengosongkannya lalu
   membiarkan aplikasi tertutup.
+- Di macOS dan Linux, engine mengakhiri instance yang dimulai aplikasi dengan
+  `app.relaunch()` milik Electron saat instance lama berhenti. Panggil
+  `app.open()` untuk meluncurkan aplikasi lagi.
 - [`screen.back()`](/reference/screen#screen-back) menunggu halaman sebelumnya
   dalam riwayat jendela itu. Gagal dengan `ACTION_FAILED` jika tidak ada halaman
   sebelumnya atau halaman tidak termuat. `screen.navigate()` ditolak dengan
@@ -279,7 +285,7 @@ export default {
 | `INVALID_CONFIG` | Saat pemuatan konfigurasi: ada `app.url`, `app.bundleId`, atau `app.permissions`; tidak ada `app.appPath` maupun `executablePath`; atau ada entri `app.launchArguments` yang dimiliki engine (lihat [Argumen peluncuran](#launch-arguments)). |
 | `INVALID_CONFIG` | Saat worker dimulai: `app.appPath` tidak menyebut aplikasi yang dapat dijalankan biner. Pesan menjelaskan apa yang salah dengan jalur tersebut. |
 | `APP_NOT_OPEN` | Aplikasi berhenti sebelum membuka jendela, atau tepat setelah membuka jendela pertamanya. Pesan mengutip baris terakhir yang ditulis aplikasi ke stderr; baris lebih dari 500 karakter hanya menampilkan panjangnya, begitu pula baris terakhir tanpa baris baru saat proses lain masih menahan stderr tetap terbuka. |
-| `APP_NOT_OPEN` | Tidak ada jendela yang memuat halaman dalam waktu peluncuran: aplikasi tidak membuka jendela, jendelanya tidak memuat apa pun, atau Electron tidak pernah siap. Pesan menyebut penyebabnya, dan di macOS menyarankan `--use-mock-keychain` untuk aplikasi yang menunggu prompt keychain. |
+| `APP_NOT_OPEN` | Tidak ada jendela yang memuat halaman dalam waktu peluncuran: aplikasi tidak membuka jendela, jendelanya tidak memuat apa pun atau tidak dapat memuat halamannya, atau Electron tidak pernah siap. Pesan menyebut penyebabnya dan menyebut halaman yang gagal dimuat, serta di macOS menyarankan `--use-mock-keychain` untuk aplikasi yang menunggu prompt keychain. |
 | `ENGINE_FAILURE` | Sistem operasi menolak menjalankan biner. |
 
 #### Argumen peluncuran
@@ -336,7 +342,7 @@ Tidak ada lapisan yang boleh menyetel `ELECTRON_RUN_AS_NODE` atau
 | `locate` | Setiap kueri `screen`, dan selektor CSS melalui [`screen.locator()`](/reference/context#screen-locator). |
 | `measureViewportIntersection` | [`toBeInViewport`](/reference/expect#tobeinviewport). |
 | `back`, `openApp`, `closeApp`, `reset` | `app.open()` meluncurkan aplikasi. `app.open({ restart: true })` meluncurkan dari awal. `app.close()` menutup aplikasi. Agent dapat berpindah jendela dan menutup semua kecuali yang terakhir. |
-| `artifacts` | Screenshot jendela, atau dengan `fullPage` seluruh halaman, serta video sebagai `video/video.webm`. Rekaman yang dimulai tes kemudian pada percobaan yang sama adalah `video/video-part<n>.webm`. |
+| `artifacts` | Screenshot jendela, atau dengan `fullPage` seluruh halaman, serta video sebagai `video/001.webm`. Rekaman yang dibuat dengan [`screen.startRecording()`](/reference/screen#screen-startrecording) disimpan ke `recordings/001-<name>.webm`, `recordings/002-<name>.webm`, dan seterusnya. Saat video berpindah ke jendela yang jauh lebih besar, bagian berikutnya memakai nomor berikutnya, atau berakhiran `-part<n>.webm` untuk rekaman. |
 | `storage` | Tidak dideklarasikan. `test.setup` dan `session:` tidak tersedia. |
 
 </Fold>
@@ -391,7 +397,12 @@ Setiap anggota asinkron adalah langkah terekam bernama `app.<method>`.
 Meluncurkan aplikasi saat belum berjalan, dengan argumen dan variabel milik tes
 sendiri ditambahkan ke milik target. Engine menunggu jendela selesai dimuat.
 Aplikasi yang sedang berjalan dibiarkan apa adanya; `restart: true` menutupnya
-lalu meluncurkannya dari awal pada direktori data pengguna yang sama.
+lalu meluncurkannya dari awal pada direktori data pengguna yang sama. Aplikasi
+yang sedang berhenti dianggap tertutup: jika proses utama membuka inspector-nya,
+`app.open()` menunggu aplikasi keluar lalu meluncurkannya lagi. Saat aplikasi
+memanggil `event.preventDefault()` saat keluar, misalnya untuk membersihkan
+lebih dulu, `app.open()` menunggu hingga 3 detik setelah pemanggilan itu agar
+aplikasi keluar, lalu membiarkan aplikasi tetap berjalan jika belum keluar.
 
 ```ts
 open(options?: ElectronAppOpenOptions): Promise<void>;
@@ -496,13 +507,18 @@ await app.evaluate(({ dialog }, filePath) => {
   seperti pada `evaluate` di engine web.
 - Promise akan ditunggu. Hasil kembali sebagai data polos: fungsi atau simbol
   dihilangkan, begitu pula referensi balik ke objek induknya dan apa pun yang
-  bersarang lebih dari 32 tingkat. `bigint` kembali sebagai string dan `Date`
-  sebagai string JSON-nya.
+  bersarang lebih dari 32 tingkat. `bigint` kembali sebagai string. Nilai yang
+  memiliki metode `toJSON()`, seperti `Date`, `URL`, atau `DOMRect`, kembali
+  sesuai nilai kembalian `toJSON()`. `Map`, `Set`, `Error`, atau instance kelas
+  lain yang akan kembali tanpa field, seperti elemen DOM atau `NodeList`,
+  ditolak: salin field yang Anda perlukan ke objek polos, atau jangan
+  mengembalikan apa pun. Instance kelas lain kembali sebagai field enumerable
+  miliknya sendiri, sambil membuang nilai di dalamnya yang akan ditolak.
 
 | Melempar | Kapan |
 | --- | --- |
 | `POLICY_DENIED` | `arg` adalah atau memuat secret. |
-| `INVALID_ARGUMENT` | `arg` bukan JSON, `fn` bukan fungsi, atau `fn` tidak dapat dikirim sebagai teks sumber. Teruskan arrow function atau function expression. |
+| `INVALID_ARGUMENT` | `arg` bukan JSON, hasilnya memuat `Map`, `Set`, `Error`, atau instance kelas tanpa field dan tanpa `toJSON()`, `fn` bukan fungsi, atau `fn` tidak dapat dikirim sebagai teks sumber. Teruskan arrow function atau function expression. |
 | `EVALUATE_FAILED` | `fn` melempar error. Error membawa pesannya. |
 | `UNSUPPORTED_CAPABILITY` | Proses utama tidak membuka inspector, seperti aplikasi yang dipaketkan dengan fuse `EnableNodeCliInspectArguments` dimatikan. |
 | `APP_NOT_OPEN` | Aplikasi tidak berjalan, atau berhenti saat `fn` dijalankan. |
@@ -613,8 +629,8 @@ expect(file.suggestedFilename).toBe('report.csv');
 | Melempar | Kapan |
 | --- | --- |
 | `INVALID_ARGUMENT` | `trigger` bukan fungsi. |
-| `ACTION_FAILED` | Tidak ada unduhan yang selesai tepat waktu. Pesannya adalah `no download finished within <n>ms; the trigger resolved after <m>ms`, `context.waitForDownload exceeded its timeout of <n>ms while its trigger ran`, atau `no download finished within <n>ms: the app's main process did not answer` saat terlalu sibuk. |
-| `ENGINE_FAILURE` | Unduhan berakhir tanpa selesai, seperti unduhan yang dibatalkan aplikasi. |
+| `ACTION_FAILED` | Tidak ada unduhan yang selesai tepat waktu. Pesannya adalah `no download finished within <n>ms; the trigger resolved after <m>ms`, `context.waitForDownload exceeded its timeout of <n>ms while its trigger ran`, atau `no download finished within <n>ms: the app's main process did not answer` saat terlalu sibuk. Juga saat Electron menginterupsi unduhan, seperti saat server merespons dengan status error: `download failed: Electron interrupted the download of <name> before it finished`. |
+| `ENGINE_FAILURE` | Aplikasi membatalkan unduhan. |
 | `UNSUPPORTED_CAPABILITY` | Proses utama tidak membuka inspector, seperti aplikasi yang dipaketkan dengan fuse `EnableNodeCliInspectArguments` dimatikan: engine membaca unduhan aplikasi di sana. |
 
 #### `onDialog`
@@ -805,10 +821,13 @@ await screen.mouse.up();
   atau lambat mengonfirmasi visibilitas, engine juga menjaga jendela tetap
   menggambar untuk gestur itu. Batas frame rate Chromium tetap berlaku.
 - `button` adalah `'left'`, `'right'`, atau `'middle'`. Bawaan: `'left'`.
+- Menekan `Escape` selama seretan HTML membatalkan seretan tersebut, sama
+  seperti pada pengguna: halaman menerima `dragend` dan tanpa `keydown`, serta
+  `up` tidak menjatuhkan apa pun.
 
 | Melempar | Kapan |
 | --- | --- |
-| `INVALID_ARGUMENT` | `move` atau `wheel` diberi selain dua angka hingga, atau `button` bukan salah satu dari ketiga nama tersebut. |
+| `INVALID_ARGUMENT` | `move` atau `wheel` diberi selain dua angka hingga, `button` bukan salah satu dari ketiga nama tersebut, atau `down` atau `up` menerima opsi selain `button`, seperti `clickCount` milik Playwright. |
 
 #### `waitForURL`
 
@@ -913,8 +932,11 @@ await settings.reload();
   termuat, misalnya saat server memutus koneksi. Guard `beforeunload` yang
   membatalkan unload tidak dilewati, dan `reload()` melewati batas waktu dengan
   `ACTION_FAILED`.
-- `close()` menutup jendela melewati guard `beforeunload` mana pun, termasuk
-  jendela terakhir aplikasi. Menutup jendela yang sudah tertutup tidak
+- `close()` menutup jendela seperti tombol tutupnya, melewati guard
+  `beforeunload` mana pun, termasuk jendela terakhir aplikasi. Event `close`
+  jendela berjalan lebih dahulu: jika handler aplikasi memanggil
+  `event.preventDefault()`, misalnya untuk menyembunyikan jendela, `close()`
+  kembali dan jendela tetap terbuka. Menutup jendela yang sudah tertutup tidak
   melakukan apa pun.
 - Ketika jendela aktif ditutup, jendela yang membukanya kembali aktif, jika
   tidak jendela yang aktif sebelumnya yang masih terbuka, jika tidak jendela
@@ -943,7 +965,7 @@ await settings.reload();
 | --- | --- |
 | `ACTION_FAILED` | `activate`, `evaluate`, atau `reload` pada jendela yang sudah tertutup, atau `reload` yang halamannya tidak termuat. |
 | `POLICY_DENIED` | `evaluate` dengan `arg` yang merupakan atau memuat secret. |
-| `INVALID_ARGUMENT` | `evaluate` dengan `arg` yang bukan JSON, atau `fn` yang bukan fungsi atau tidak dapat dikirim sebagai teks sumber. |
+| `INVALID_ARGUMENT` | `evaluate` dengan `arg` yang bukan JSON, hasil yang memuat `Map`, `Set`, `Error`, atau instance kelas tanpa field dan tanpa `toJSON()`, atau `fn` yang bukan fungsi atau tidak dapat dikirim sebagai teks sumber. |
 | `EVALUATE_FAILED` | Fungsi yang dijalankan `evaluate` melempar error. |
 
 </Fold>
@@ -961,9 +983,13 @@ Hal berikut berlaku pada target Electron dan berbeda dari target web.
 | Tema dan locale | `prefers-color-scheme` mengikuti `nativeTheme` dan OS. String UI Chromium mengikuti locale OS; tambahkan `--lang=en-US` ke `app.launchArguments` untuk menyematkan bahasa Inggris. |
 | Tekan-lama | Menahan selama 800 ms secara bawaan, dibandingkan 500 ms di web. |
 | Unggah | `setInputFiles` melampirkan file berdasarkan jalur, diselesaikan dari root proyek, atau dari memori, dengan file mempertahankan `name` dan `mimeType` yang Anda berikan. File dari memori tidak memiliki jalur di disk, sehingga `webUtils.getPathForFile()` mengembalikan string kosong untuknya: gunakan jalur file bila aplikasi Electron memerlukan file di disk. Berfungsi pada `<input>` file dan tombol yang membuka pemilih file, dan `[]` mengosongkan input. Input dengan `webkitdirectory` menerima satu direktori saja dan mengambil file di bawahnya. Jalur yang tidak menyebut file, direktori untuk input lain atau di samping jalur lain, file untuk input dengan `webkitdirectory`, atau jalur yang tidak dapat dicari sistem file (nama terlalu panjang, loop tautan) menghasilkan `INVALID_ARGUMENT`, begitu pula beberapa file untuk pemilih yang hanya menerima satu. |
+| Skrip preload | Skrip `webPreferences.preload` setiap jendela juga berjalan satu kali pada halaman `about:blank` pertama jendela, sebelum halaman yang dimuat jendela, sehingga efek samping dan baris `app.logs`-nya terjadi dua kali. Lewati efek sampingnya ketika `location.href` bernilai `'about:blank'`, kecuali jendela memang memuat `about:blank` secara sengaja. |
 | Renderer crash | Jendela yang crash menggagalkan pembacaan dan input dengan `APP_NOT_OPEN` sampai Anda memuat ulang dengan `screen.reload()` atau memulai ulang aplikasi. Crash juga menambahkan error ke `app.errors` dan `screen.errors` jendela itu. Lihat [Log konsol dan error](#console-logs-and-errors). |
-| Video | Rekaman mengikuti jendela aktif, melewati `app.open({ restart: true })` juga, dan disimpan sebagai satu `.webm`. Encoding memerlukan ffmpeg dengan VP9: yang disebut `E2E_FFMPEG_PATH`, jika tidak yang sebelumnya diunduh engine dan disimpan di cache e2e, jika tidak yang ada di `PATH` Anda, jika tidak engine mengunduhnya pada perekaman pertama. Unduhan yang gagal, atau lebih dari 5 menit, menggagalkan perekaman dengan `ELECTRON_INSTALL_FAILED`, dan perekaman berikutnya mencoba lagi. Pada platform tanpa build untuk diunduh, perekaman gagal dengan `UNSUPPORTED_CAPABILITY` sampai Anda menyetel `E2E_FFMPEG_PATH`. |
+| Video | Rekaman mengikuti jendela aktif, melewati `app.open({ restart: true })` juga, dan disimpan sebagai satu `.webm`. Saat berpindah ke jendela yang lebih lebar atau lebih tinggi lebih dari seperempat ukuran video, rekaman berlanjut pada `.webm` baru yang cukup besar untuk kedua jendela, sehingga splash screen tidak memperkecil jendela utama. Encoding memerlukan ffmpeg dengan VP9: yang disebut `E2E_FFMPEG_PATH`, jika tidak yang sebelumnya diunduh engine dan disimpan di cache e2e, jika tidak yang ada di `PATH` Anda, jika tidak engine mengunduhnya pada perekaman pertama. Unduhan yang gagal, atau lebih dari 5 menit, menggagalkan perekaman dengan `ELECTRON_INSTALL_FAILED`, dan perekaman berikutnya mencoba lagi. Pada platform tanpa build untuk diunduh, perekaman gagal dengan `UNSUPPORTED_CAPABILITY` sampai Anda menyetel `E2E_FFMPEG_PATH`. |
 | Mode headless | Electron selalu membuka jendela kecuali aplikasi Anda menyembunyikannya, dan `--headed` tidak berpengaruh. Di CI Linux, jalankan di bawah `xvfb-run`. |
+| Jendela tersembunyi | Engine menjaga setiap jendela tetap menggambar, sehingga screenshot dan video tetap berfungsi setelah aplikasi menyembunyikan jendela. Oleh karena itu, halaman jendela tersembunyi tetap melaporkan `document.visibilityState` sebagai `'visible'` dan tidak menerima event `visibilitychange`. Untuk menguji apa yang terjadi saat jendela disembunyikan, periksa jendela dari proses utama, misalnya `isVisible()` pada jendela di [`app.evaluate()`](#evaluate). Pada build dengan fuse `EnableNodeCliInspectArguments` dimatikan, engine tidak dapat menjaga jendela tetap menggambar, sehingga di Windows dan Linux screenshot atau video jendela tersembunyi gagal kecuali aplikasi Anda menyetel `backgroundThrottling: false` untuk jendela itu. |
+| View | Setiap `WebContentsView` adalah screen tersendiri. Selama aplikasi menyembunyikan view atau menyimpannya di luar jendela, halamannya terbaca tersembunyi, dan tindakan pada elemennya, seperti ketukan, pengisian, penekanan tombol, dan gesekan, gagal dengan `ACTION_FAILED`. Ketukan, gesekan, atau tindakan pointer lain, maupun `tapAt()` pada titik, gagal dengan `ACTION_FAILED` bila view lain di jendela menutupi targetnya, kecuali di dalam guest `<webview>`. Screenshot halaman jendela menyertakan view yang digambar di atasnya, kecuali view yang tidak menggambar dalam 2 detik; screenshot `fullPage` hanya menampilkan halamannya saja. Pada Electron 33 dan yang lebih lama, view yang disembunyikan dengan `setVisible(false)` tetap terbaca tampil. Pada build dengan fuse `EnableNodeCliInspectArguments` dimatikan, engine tidak dapat melihat view. |
+| Halaman sangat panjang | Screenshot `fullPage` yang lebih besar dari 16.384 piksel gambar per sisi ditolak, karena Chromium mengulang bagian atas halaman melewati ukuran tersebut. Ambil `clip` sebagai gantinya. |
 
 ### Belum didukung
 
@@ -974,7 +1000,9 @@ Hal berikut berlaku pada target Electron dan berbeda dari target web.
   elemen tersebut tidak dapat menerima fokus. Pada aplikasi yang dipaketkan
   dengan fuse `EnableNodeCliInspectArguments` dimatikan, engine menemukan
   elemen berdasarkan URL guest, sehingga input juga gagal jika dua elemen
-  `<webview>` dalam satu jendela menampilkan URL yang sama.
+  `<webview>` dalam satu jendela menampilkan URL yang sama. Input keyboard ke
+  jendela host saat `<webview>`-nya fokus, misalnya setelah `tapAt()` ke dalam
+  guest, diteruskan ke guest.
 - Rute dan cookie. Gunakan `session.defaultSession` di dalam
   [`app.evaluate()`](#evaluate) sebagai gantinya.
 - Penyimpanan dan pemulihan sesi.

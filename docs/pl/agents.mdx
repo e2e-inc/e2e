@@ -15,13 +15,13 @@ jako kilka person.
 ## Zdefiniuj nazwanych agentów
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
 const vocabulary = 'Plans are called tiers. Billing lives under Settings. "Approve" on an order refunds it.';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: { model: gateway('openai/gpt-6-luna-fast'), context: vocabulary },
@@ -33,7 +33,7 @@ export default {
     buyer: { model: gateway('openai/gpt-6-luna-fast'), system: 'You are a first-time buyer.', context: vocabulary },
     admin: { model: gateway('openai/gpt-6-luna-fast'), system: 'You manage orders and approve refunds.', context: vocabulary },
   },
-} satisfies E2EConfig;
+});
 ```
 
 Wpis zawiera `model`, opcjonalny [`judge`](/models#a-judge-of-its-own),
@@ -175,6 +175,12 @@ agenta `admin`, a zmieniony `agentContext` powoduje ponowne nagranie.
 Agent to nie zalogowany użytkownik. Dla zalogowanych person połącz każdego
 agenta z `session` w osobnym bloku describe. Zobacz
 [Uwierzytelnianie](/authentication#several-signed-in-users).
+
+<ExampleBanner
+  slug="i18n"
+  title="Przetestuj jedną stronę w trzech językach za pomocą person"
+  description="Formularz kontaktowy w Nuxt po angielsku, niemiecku i hiszpańsku, testowany przez jeden angielski zestaw testów z jedną personą na język."
+/>
 
 ## Dostosuj agenta do swoich potrzeb
 

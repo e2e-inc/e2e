@@ -255,7 +255,7 @@ test('the agent opens General', async ({ app, agent, screen }) => {
 ```
 
   各テストは最初のステップの前にアプリを新しく起動するため、前のテストが終了した状態を引き継がずクリーンに開始されます。
-  `screen.locator` には [agent-device のセレクター](/mobile#control-the-device) を指定します。
+  `screen.locator` には [agent-device のセレクター](/reference/mobile#locator) を指定します。
   </Tab>
 </Tabs>
 
@@ -293,11 +293,11 @@ Chromium テストの実行を画面で見るには `--headed` を、キャッ�
 
 <Accordion title="よく使う設定の例">
 ```ts title="e2e.config.ts"
-import { server, type E2EConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
-export default {
+export default defineConfig({
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
   // One dev server for both targets, reused when one already runs on the port.
   services: { app: server({ executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost', reuseExisting: true }) },
@@ -309,7 +309,7 @@ export default {
   workers: 4,
   reporters: ['list', 'junit'],
   video: 'retain-on-failure',
-} satisfies E2EConfig;
+});
 ```
 
 `--target phone` で実行すると、そのターゲットだけが対象になります。両方のターゲットが同じ `app` サービスを開くため、1 つのサーバープロセスを共有します。Firefox や WebKit で実行するには、ターゲットに [`web({ browser })`](/reference/web#browser) を設定してください。

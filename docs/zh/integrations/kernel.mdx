@@ -8,6 +8,8 @@ description: 使用 @e2e-dev/kernel 的 kernel() 浏览器提供方，在 Kernel
 
 `@e2e-dev/kernel` 中的 `kernel()` 是 [Kernel](https://kernel.sh) 的[浏览器提供方](/reference/web#hosted-browsers)。每个工作进程槽位或每次尝试都会获得独立的托管 Chromium。测试无需更改，只需修改测试目标的 `browser`。
 
+<ExampleBanner slug="kernel" />
+
 ## 配置
 
 安装提供方和 Kernel SDK：
@@ -77,7 +79,7 @@ web({
 
 ## 录制
 
-录制[视频](/reference/config#video)的尝试会获得浏览器屏幕的 Kernel 回放，保存为产物目录中的 `video/replay.mp4`。回放按 Kernel 的 `viewport` 设置的尺寸显示整个窗口，包括标签页和地址栏。
+录制[视频](/reference/config#video)的尝试会获得浏览器屏幕的 Kernel 回放，保存为产物目录中的 `video/001.mp4`。回放按 Kernel 的 `viewport` 设置的尺寸显示整个窗口，包括标签页和地址栏。
 
 回放使用 Kernel 默认的 10 fps。要更改帧率，传入 Kernel 的开始回放请求体（`framerate`、`max_duration_in_seconds`、`record_audio`）：`kernel({ replay: { framerate: 20 } })`。如果 `framerate` 大于 20，浏览器需要设置 `gpu: true`。
 

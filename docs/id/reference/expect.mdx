@@ -31,6 +31,7 @@ test('checkout summary', async ({ app, screen }) => {
 | --- | --- |
 | [`expect(locator, message?)`](#locator-matchers) | `AsyncExpectation` |
 | [`expect(screen, message?)`](#screenshot-matchers) | `ScreenExpectation`, ditambah [matcher jendela dan browser](#browser-matchers) |
+| [`expect(candidate).toPassVideoReview(options)`](#video-assertions-experimental) | `Promise<void>` |
 | [`expect(value, message?)`](#value-matchers) | `ValueExpectation<T>` |
 | [`expect.poll(read, options?)`](#polling-a-value) | `PollExpectation<T>` |
 | [`expect(fn).toPass(options?)`](#retrying-a-block) | `Promise<void>` |
@@ -42,6 +43,8 @@ test('checkout summary', async ({ app, screen }) => {
 - `screen` mendapat matcher screenshot. Layar berjendela (desktop, Electron, dan
   browser) juga mendapat `toHaveTitle`, dan layar dengan URL (web dan Electron)
   juga mendapat `toHaveURL` ([matcher jendela dan browser](#browser-matchers)).
+- Jendela rekaman juga mendapat [`toPassVideoReview`](#video-assertions-experimental),
+  setelah file tes mengimpor `e2e/experimental/video-review`.
 - Setiap argumen lain mendapat matcher nilai, termasuk promise. `await` promise
   sebelum meneruskan hasilnya ke `expect`, atau periksa hasil penyelesaiannya
   melalui [`resolves` dan `rejects`](#resolves-and-rejects).
@@ -163,7 +166,9 @@ yang diterapkan browser, bukan atributnya saja, seperti di Playwright:
 - Kontrol di dalam `<fieldset disabled>` nonaktif kecuali berada di
   `<legend>` pertama fieldset itu.
 - `aria-disabled="true"` pada leluhur menonaktifkan widget di bawahnya sampai
-  `aria-disabled="false"` memutus rantainya.
+  `aria-disabled="false"` memutus rantainya. Berbeda dari Playwright, rantainya
+  mengikuti slot, sehingga kontrol yang dimasukkan ke slot dalam pembungkus
+  `aria-disabled` milik komponen juga dinonaktifkan.
 - `aria-disabled` hanya diperhitungkan pada role yang mendukungnya, seperti
   `button`, `link`, `textbox`, atau `option`. `<div>`, `<li>`, atau `<a>`
   tanpa `href` tetap aktif.
@@ -301,7 +306,9 @@ await expect(screen.getByLabel('Search')).toHaveValue('');
 - Tanpa normalisasi: baris baru dan spasi di akhir dihitung, dan pesan
   kegagalan mencetak nilai dengan cara itu.
 - Nilai editor `contenteditable` adalah teks yang dirender, dipertahankan
-  dengan cara yang sama. Editor kosong terbaca sebagai `''`.
+  dengan cara yang sama. Editor kosong terbaca sebagai `''`. Di Chromium, baris
+  kosong yang diketik ke dalam editor `white-space: pre-wrap` dapat terbaca
+  sebagai dua baris baru.
 - Kontrol yang dilaporkan platform tanpa nilai, seperti field yang dikosongkan
   di perangkat, terbaca sebagai `''`.
 - Di web, `slider`, `spinbutton`, `progressbar`, `meter`, atau `scrollbar`
@@ -317,9 +324,9 @@ await expect(screen.getByLabel('Search')).toHaveValue('');
 - Pada perangkat, node membaca nilai aksesibilitas yang dilaporkan platform.
   Android membuang nilai node yang tidak dapat diedit bila nilainya sama
   dengan label node itu.
-- Node lain tanpa nilai, seperti heading atau tautan, tidak pernah memenuhi
-  `toHaveValue`, dinegasikan atau tidak. Pesannya berbunyi
-  `no value (not a form control)`.
+- Node lain tanpa nilai, seperti heading, tautan, atau label field aman, tidak
+  pernah memenuhi `toHaveValue`, dinegasikan atau tidak. Pesannya berbunyi
+  `no value (not a form control, or a label of a secure field whose value is withheld)`.
 
 #### `toHaveAttribute`
 
@@ -428,7 +435,8 @@ Kedua bentuk menerima [Opsi screenshot](#screenshot-options). `fullPage` dan
 Kecocokan yang lebih besar daripada viewport dibandingkan secara utuh pada
 engine yang menangkap `fullPage`, dan hanya bagiannya di dalam viewport pada
 engine lain atau ketika halaman melewati ukuran yang ditangkap browser dalam
-satu screenshot (16.384 piksel per sisi di Electron).
+satu screenshot (16.384 piksel per sisi di Electron, 16.777.216 piksel
+keseluruhan atau 32.768 per sisi di Firefox dan WebKit).
 
 | Properti | Nilai |
 | --- | --- |
@@ -440,13 +448,14 @@ satu screenshot (16.384 piksel per sisi di Electron).
 | `--update-snapshots`, `-u` | Screenshot tersimpan yang belum ada atau berbeda ditulis dari layar yang diam, dan matcher lolos |
 | `.not` | Lolos begitu layar berbeda; bila tidak ada yang tersimpan adalah `ASSERTION_FAILED` |
 | Toleransi | `maxDiffPixels` dan `maxDiffPixelRatio` keduanya diatur: yang lebih kecil menang |
+| Kecocokan atau mask beranimasi | Di web, pengambilan gambar menahan animasi, tetapi e2e membaca kotak kecocokan dan setiap kotak `mask` dari halaman yang sedang berjalan. Karena itu, e2e tidak dapat memotong atau menutupi elemen yang digerakkan oleh animasi. Kecocokan yang tidak pernah diam di tampilan gagal dengan `ASSERTION_FAILED`. Ketika screenshot tidak pernah cocok dengan yang tersimpan maupun satu sama lain, pesan kegagalan menyebut kecocokan atau mask yang bergerak di antara dua tangkapan terakhir. Bandingkan kontainer yang diam, tutupi area elemen dengan `maskRegions`, atau hentikan animasi terlebih dahulu |
 | [`ignoreSnapshots`](/reference/config#ignoresnapshots), `--ignore-snapshots` | Matcher dan `.not`-nya memeriksa argumennya lalu lolos tanpa membaca layar atau screenshot tersimpan |
 
 | Melempar | Kapan |
 | --- | --- |
 | `INVALID_ARGUMENT` | Sebelum layar dibaca: nama dengan pemisah jalur, opsi yang tidak diterima matcher (`animations`, `caret` milik Playwright), `fullPage` atau `clip` pada locator, atau nilai di luar rentang. Setelah pembacaan pertama: `clip` yang tidak memiliki apa pun dari viewport di dalamnya |
 | `UNSUPPORTED_CAPABILITY` | `fullPage` pada engine yang tidak dapat mengambil gambar di luar viewport, seperti mobile dan desktop |
-| `ASSERTION_FAILED` | Screenshot tersimpan yang belum ada, berbeda, atau berasal dari eksekusi yang sama, seperti pada tabel di atas |
+| `ASSERTION_FAILED` | Screenshot tersimpan yang belum ada, berbeda, atau berasal dari eksekusi yang sama, layar yang tidak pernah diam, atau kecocokan beranimasi, seperti pada tabel di atas |
 
 #### Opsi screenshot
 
@@ -517,6 +526,139 @@ Tipe opsinya adalah `ScreenshotOptions`.
   sebagaimana aplikasi menggambarnya.
 
 </Fold>
+
+### Assertion video (eksperimental)
+
+`await expect(candidate).toPassVideoReview({ reference, duration, native })`
+meminta model OpenAI yang dapat membaca video untuk memeriksa apakah tindakan
+yang direkam memenuhi prompt. Fitur ini berfungsi dengan rekaman dari engine
+web (Chromium, Firefox, dan WebKit). Fitur ini tidak berfungsi dengan rekaman
+Electron atau mobile, maupun rekaman browser cloud yang hanya berupa tautan.
+
+Impor `e2e/experimental/video-review` di setiap file tes yang memakai matcher
+ini. Tanpanya, TypeScript menolak pemanggilan, dan menjalankannya melempar
+`UNSUPPORTED_CAPABILITY`. Impor ini juga mengekspor tipe `VideoWindow`,
+`VideoAssertionOptions`, dan `VideoExpectation`. Suatu rilis dapat mengubah
+atau menghapus impor ini.
+
+```ts
+import { openai } from '@ai-sdk/openai';
+import { expect } from 'e2e';
+import 'e2e/experimental/video-review';
+
+await expect(candidate).toPassVideoReview({
+  reference,
+  duration: 2800,
+  native: {
+    provider: openai,
+    model: 'gpt-6.3-astra',
+    prompt: 'The checkout panel stays visible throughout the transition.',
+    allowUnredactedUpload: true,
+  },
+});
+```
+
+| Opsi | Nilai |
+| --- | --- |
+| `candidate`, `reference` | `{ videos, start }`. `videos` adalah array yang dikembalikan [`screen.stopRecording()`](/reference/screen#screen-stoprecording) pada proses ini, tanpa diubah. `start` adalah waktu dimulainya tindakan pada rekaman itu, dalam milidetik utuh |
+| `duration` | Durasi kedua rekaman yang dibandingkan, dalam milidetik: 200 sampai 10000 dalam kelipatan 40 |
+| `native.provider` | Provider dari `@ai-sdk/openai` |
+| `native.model` | Model yang dapat membaca video, seperti `gpt-6.3-astra` |
+| `native.prompt` | Hal yang harus dilakukan kandidat |
+| `native.allowUnredactedUpload` | Harus bernilai `true` |
+
+<Warning>
+Provider menerima prompt dan kedua jendela tanpa penyamaran, dan pemanggilan
+dapat dikenai biaya. Gunakan matcher ini hanya pada aplikasi uji dengan data
+uji. Jangan gunakan dalam eksekusi yang menggerakkan akun sungguhan, seperti
+sesi MCP pada login Anda sendiri: rekaman dapat menampilkan data pengguna
+sungguhan yang tidak dapat dikenali e2e. Lihat
+[koneksi keluar](/reference/security#outbound-connections).
+</Warning>
+
+| Verdict | `toPassVideoReview` | `not.toPassVideoReview` |
+| --- | --- | --- |
+| Tanpa cacat | Lolos | `ASSERTION_FAILED` |
+| Ada cacat | `ASSERTION_FAILED` beserta waktu atau rentang waktu setelah `start` | Lolos |
+| Tidak pasti | `ASSERTION_INCONCLUSIVE` | `ASSERTION_INCONCLUSIVE` |
+
+Setiap kegagalan menyertakan alasan satu kalimat dari model.
+
+Sebelum eksekusi pertama:
+
+- Pasang `@ai-sdk/openai` 4.0.134 atau lebih baru dan `ai` 7.0.89 atau lebih
+  baru, lalu setel `OPENAI_API_KEY`.
+- Setel `E2E_FFMPEG_PATH` ke jalur absolut `ffmpeg` tepercaya dengan `libx264`
+  dan `libvpx-vp9`, karena perekam juga menggunakannya. Taruh `ffprobe` di
+  direktori yang sama. Matcher tidak pernah mencari di `PATH`. Kedua program
+  membaca rekaman penuh tanpa penyamaran.
+- Jalankan tes dalam prosesnya sendiri, dengan konfigurasi tanpa `secrets` atau
+  kata sandi aplikasi: `e2e run --config video.config.ts tests/motion.e2e.ts`.
+  Begitu konfigurasi mendeklarasikan secret aplikasi atau e2e mempelajarinya,
+  dipakai maupun tidak, e2e menolak unggahan sampai proses berakhir. Nilai yang
+  hanya diteruskan lewat `env` milik `server()` atau `app.headers` tidak
+  dihitung sebagai secret aplikasi. Deklarasikan juga di bawah `secrets`.
+
+<Accordion title="Batas, error, dan pembersihan assertion video">
+
+**Batas**
+
+- Setiap jendela harus berakhir sebelum Anda memanggil `screen.stopRecording()`
+  atau menutup halaman yang direkam. Matcher tidak mendeteksi halaman yang
+  menutup dirinya sendiri.
+- Setiap rekaman berupa satu WebM lokal dari aplikasi HTTP atau HTTPS, paling
+  besar 1280 kali 720 dan 32 MiB. Untuk viewport yang lebih lebar atau lebih
+  tinggi, rekam pada ukuran lebih kecil dengan
+  `web({ screencast: { size } })`. Kedua rekaman memerlukan dimensi yang sama.
+- Setiap rekaman memuat paling banyak 500 frame, sekitar 19 detik, termasuk
+  waktu di luar jendela.
+- Setiap jendela memerlukan tepat satu frame terekam setiap 40 ms, sesuai cara
+  engine web merekam. Matcher menolak rekaman dengan frame hilang atau
+  berlebih di sana, seperti rekaman browser cloud dengan frame rate lain,
+  sebelum mengunggah apa pun.
+- Jendela dimulai pada frame pertama yang direkam pada atau setelah `start`,
+  sehingga waktu yang dilaporkan dapat lebih awal hingga 39 ms.
+- Ketika browser tidak mengirim gambar baru, perekam mengulang gambar terakhir.
+  Matcher tidak dapat membedakan jeda perekaman itu dari aplikasi yang macet.
+  Matcher tidak mengelola baseline.
+- Verdict hanya dihitung jika model membaca frame tanpa pemotongan setiap 40 ms
+  di sepanjang jendela.
+
+| Melempar | Kapan |
+| --- | --- |
+| `INVALID_ARGUMENT` | Opsi atau rekaman berada di luar batas, atau pemanggilan berada di dalam callback `toPass` atau `expect.poll`, yang menghentikan percobaan ulang |
+| `UNSUPPORTED_CAPABILITY` | Impor `e2e/experimental/video-review`, `E2E_FFMPEG_PATH`, atau `ffprobe` tidak ada |
+| `ACTION_FAILED` | `ffmpeg` atau `ffprobe` gagal atau berjalan lebih dari 15 detik |
+| `POLICY_DENIED` | Proses telah mendeklarasikan atau mempelajari secret aplikasi |
+| `MODEL_UNAVAILABLE` | SDK atau model tidak mendukung video, atau API key tidak disetel |
+| `MODEL_PROVIDER_FAILED` | Unggahan atau peninjauan gagal, atau provider tidak mengonfirmasi penghapusannya |
+| `MODEL_OUTPUT_INVALID`, `MODEL_REFUSED` | Model melewati frame, tidak memberikan verdict yang valid, atau menolak |
+
+`expect.soft` hanya menahan `ASSERTION_FAILED` hingga tes berakhir.
+
+**Menjalankan**
+
+- Sediakan waktu di dalam tes untuk penyiapan media, ditambah hingga 15 detik
+  untuk unggahan, 60 detik untuk peninjauan, dan 15 detik untuk penghapusan.
+- Mencoba ulang tes dapat mengulang unggahan dan biayanya. Setel `--retries 0`
+  untuk mencegahnya.
+
+**Pembersihan**
+
+- Matcher menghapus unggahan setelah peninjauan. Saat tes melewati batas waktu
+  atau dibatalkan, runner menunggu penghapusan tersebut. Jika penghapusan gagal,
+  runner menambahkan kegagalan itu ke error tes di laporan. `e2e mcp` atau
+  `e2e session` yang dibatalkan melaporkannya saat sesi ditutup. Proses yang
+  dihentikan paksa tidak dapat menghapusnya. Matcher meminta provider membuat
+  unggahan kedaluwarsa setelah satu jam.
+- Jika unggahan gagal tanpa respons yang dapat digunakan, error menyebut nama
+  file yang dikirim kalau-kalau provider menyimpannya.
+- Jika penghapusan tidak terkonfirmasi, error juga memberikan hash SHA-256 dari
+  ID file yang diunggah. Provider dapat mengganti nama file, jadi hash setiap
+  kemungkinan ID file sebagai UTF-8 tanpa baris baru di akhir untuk menemukan
+  klipnya.
+
+</Accordion>
 
 ### Matcher browser
 
@@ -852,6 +994,9 @@ await expect(loadOrder(7)).resolves.not.toHaveProperty('error');
   secara langsung, dan memanggil fungsi, seperti di Jest. Nilai lain dianggap
   tidak melempar apa pun.
 - `resolves.toMatchSchema(schema)` selesai dengan output skema.
+- Di bawah `resolves`, langkah yang ditolak dengan error yang ditahan untuk
+  langkah berikutnya, seperti dialog tak tertangani, gagal dengan error itu. Di
+  bawah `rejects`, matcher memeriksanya seperti penolakan lainnya.
 - Nilai yang bukan promise atau thenable menghasilkan `INVALID_ARGUMENT`.
 - Panggilan yang tidak di-`await` oleh isi tes menggagalkan tes dengan
   `STEP_NOT_AWAITED` jika isi tes selesai sebelum promise.
@@ -1081,6 +1226,10 @@ Setiap matcher nilai tersedia, mengembalikan promise.
   atau `read` yang melempar adalah satu sampel gagal kecuali `read` memanggil
   `test.skip()` atau `test.fixme()`; `read` yang menggantung dipotong pada
   tenggat. Kedua panggilan itu mengakhiri polling dan menandai tes dilewati.
+- Langkah di dalam `read` yang gagal dengan error yang ditahan untuk langkah
+  berikutnya, seperti dialog tak tertangani atau handler `onDialog` yang gagal,
+  mengakhiri polling dengan error itu, sebagaimana ia menggagalkan tes di luar
+  polling.
 - `toMatchSchema` diselesaikan dengan output skema untuk pembacaan yang lolos.
 - Ketika percobaan dibatalkan, perulangan berhenti dengan `CANCELLED`. Pada
   tenggat percobaan, tes gagal dengan `TEST_TIMEOUT`. Jika sebuah sampel gagal,
@@ -1157,6 +1306,9 @@ Setiap percobaan memanggil blok dan meng-await-nya.
   memanggil `test.skip()` atau `test.fixme()`. Kedua panggilan itu mengakhiri
   percobaan ulang dan menandai tes dilewati. Blok dipanggil lagi setelah jeda
   berikutnya bila percobaan gagal.
+- Langkah di dalam blok yang gagal dengan error yang ditahan untuk langkah
+  berikutnya, seperti dialog tak tertangani, mengakhiri percobaan ulang dengan
+  error itu, bahkan di bawah `.not`.
 - `.not.toPass()` lolos pada percobaan pertama yang gagal. Fungsi ini gagal
   pada tenggat bila setiap percobaan lolos.
 - `expect.soft(fn).toPass()` menyimpan batas waktu sebagai kegagalan soft, dan

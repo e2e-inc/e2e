@@ -13,7 +13,7 @@ description: "Три види кроків у тестах e2e (цілі аге�
 | --- | --- | --- |
 | [Ціль](#goals) | `agent.act` | Так, якщо крок не [закешовано](/cache) |
 | [Перевірка](#assertions) | `agent.assert`, `agent.waitFor`, `agent.extract` | Так |
-| [Локатор](#locators) | `screen` і `expect` | Ні |
+| [Локатор](#locators) | `screen` і `expect` | Ні, окрім експериментального [`toPassVideoReview`](/reference/expect#video-assertions-experimental) |
 
 Тест може бути повністю детермінованим: написаний лише на локаторах, він не
 викликає модель і не потребує ключа API. Він також може бути повністю агентним
@@ -115,6 +115,12 @@ await agent.assert('the error message explains that an email address is required
 [локатор](#locators). Для графіка чи верстки передайте
 [`vision: true`](/reference/agent#vision). Що бачить модель і які витрати має
 кожен виклик агента, описано на сторінці [Як працює агент](/agent-steps).
+
+<ExampleBanner
+  slug="ai-chat"
+  title="Перевіряйте зміст у застосунку з AI-чатом"
+  description="Чат підтримки на Next.js, який відповідає за допомогою реальної моделі через AI SDK і перевіряється агентними перевірками замість крихкого порівняння тексту."
+/>
 
 ## Локатори
 

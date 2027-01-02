@@ -214,7 +214,7 @@ macOS 系统自带应用、Mac App Store 应用以及带有 `restrict` 签名标
 | 契约成员 | 在桌面端测试目标上的支持情况 |
 | --- | --- |
 | `observe` | 单个窗口的辅助功能树，包含工作表（sheet）以及已打开的上下文菜单或弹出菜单：`screen` 读取首个窗口，智能体读取活动窗口。详见[读取窗口](#reading-a-window)。 |
-| `perform` | `tap`、`secondaryTap`、`fill`、`clear`、`check`、`uncheck`、`focus`、`scrollIntoView`、`selectOption`、`swipe` 和 `press`。开启 [`physicalInput`](#physicalinput) 时还支持 `doubleTap` 和 `hover`。不声明 `blur`、`longPress`、`dragTo`、`setInputFiles` 和点击 `modifiers`。 |
+| `perform` | `tap`、`secondaryTap`、`fill`、`clear`、`check`、`uncheck`、`focus`、`scrollIntoView`、`selectOption`、`swipe` 和 `press`。开启 [`physicalInput`](#physicalinput) 时还支持 `doubleTap` 和 `hover`。带位置的点击需要 `physicalInput`，否则会以 `UNSUPPORTED_CAPABILITY` 失败。不声明 `blur`、`longPress`、`dragTo`、`setInputFiles` 和点击 `modifiers`。 |
 | `performAt` | 仅在开启 `physicalInput` 时支持：按坐标执行 `tap`、`doubleTap`、`secondaryTap` 和 `hover`。 |
 | `keyboard` | 向当前获得焦点的控件发送 `type` 和 `press`。[`screen.keyboard`](/reference/screen#keyboard) 会先将该屏幕的窗口设为应用的主键窗口（key window）。详见[按键](#keys)。 |
 | `screens` | 每个窗口都是测试 [`context`](/reference/context) 的一个屏幕：提供 `context.screens()` 和 `context.waitForScreen()`，以及每个屏幕上的 `title`、`isClosed`、`isActive`、`activate` 和 `close`。桌面端没有 `newScreen`，且每个测试只运行一个应用。如需[启动另一个客户端](/reference/context#launch)，请指定不同的测试目标。 |
@@ -412,6 +412,7 @@ await expect(main).toHaveTitle('My App');
 
 - 如果在移动指针前或移动后，指针下方是其他窗口（无论是本应用还是其他应用的）或目标元素内部的子控件（例如行内的按钮或文本框），点击将被拒绝。
 - 如果目标位置上方被其他窗口遮挡，坐标点击或悬停将被拒绝。
+- `tap({ position })` 和 `click({ position })` 会先等待元素的边界框保持 50 毫秒不变再点击，如果元素在超时前一直移动，则会以 `ACTION_FAILED` 失败。当没有稳定标识的元素在等待期间离开原位置时，引擎会在同一个最近的可识别容器内，按角色、名称、测试 ID 和结构检查候选项。如果匹配到两个或更多候选项，会立即以 `ACTION_FAILED` 失败。只有当中间所有不可识别的容器都保持相同的角色、名称、ID 以及在相同同级中的顺序时，才会跟随唯一的匹配项。否则，或者窗口读取被截断时，运行器会重新解析定位器。
 - 双击的第一次点击发出后，无论第一次点击打开了什么，第二次点击都会立即跟进。
 - 两个桌面端测试目标会同时运行。如果开启 `physicalInput: true`，它们会争用指针和键盘，因此请设置 `workers: 1`。
 
@@ -464,6 +465,7 @@ await expect(main).toHaveTitle('My App');
 单次读取是单个窗口的一份快照：`screen` 对应首个窗口，其他屏幕对应各自窗口，智能体对应活动窗口。其中包含工作表（sheet）以及已打开的上下文菜单或弹出菜单（包括用 `tap()` 打开的工具栏菜单按钮），因此 `getByRole('menuitem', 'Copy')` 可以找到菜单项。窗口边框控件（关闭、最小化、缩放）会被排除。
 
 - 只有应用没有任何打开窗口、且在 macOS 上也没有[状态栏项](#status-items)时，才会读取为空。无法读取的窗口永远不会视为空，因此 `not.toBeVisible()` 不会在其上误通过。
+- 行、单元格、表格、列表、分组、面板或窗口的文本（即 `toHaveText()`、`toContainText()` 和 `textContent()` 所读取的内容）是其中显示的文本：包括静态文本、标题和文本框的值，不包含密码字段或隐藏节点。
 - 在 [`app.close()`](#close) 之后，定位器会立即以 `APP_NOT_OPEN` 失败，因此反向断言不会在未运行的应用上误通过。
 - 单次读取最多向下遍历 [`maxDepth`](#maxdepth) 层，最多采集 8,000 个元素。
 - 如果读取时发现屏幕处于锁定状态，会立即以 `ENGINE_FAILURE` 失败，绝不会返回空屏幕。请解锁后重试。

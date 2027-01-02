@@ -13,7 +13,7 @@ přesně to, co jsi napsal.
 | --- | --- | --- |
 | [Úkol](#goals) | `agent.act` | Ano, pokud ho nepřehraje [cache](/cache) |
 | [Aserce](#assertions) | `agent.assert`, `agent.waitFor`, `agent.extract` | Ano |
-| [Lokátor](#locators) | `screen` a `expect` | Ne |
+| [Lokátor](#locators) | `screen` a `expect` | Ne, kromě experimentálního [`toPassVideoReview`](/reference/expect#video-assertions-experimental) |
 
 Test může být plně deterministický: napsaný jen pomocí lokátorů nikdy nevolá
 model a nepotřebuje API klíč. Může být také plně agentní, nebo kombinovat
@@ -113,6 +113,12 @@ Ověřuj význam a když záleží na přesném znění, použij [lokátor](#loc
 Pro graf nebo rozvržení předej [`vision: true`](/reference/agent#vision).
 Co model vidí a kolik krok stojí, popisuje
 [Jak fungují agentní kroky](/agent-steps).
+
+<ExampleBanner
+  slug="ai-chat"
+  title="Ověřuj význam v AI chatovací aplikaci"
+  description="Chat podpory v Next.js odpovídající skutečným modelem přes AI SDK, ověřený agentními asercemi místo křehkých kontrol textu."
+/>
 
 ## Lokátory
 

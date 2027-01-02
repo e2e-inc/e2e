@@ -3,32 +3,23 @@ title: Service
 description: "Jalankan dependensi yang dibutuhkan aplikasi Anda, seperti API email, provider OAuth, atau database, sebelum aplikasi berjalan, lalu gunakan di tes Anda."
 ---
 
-Service memulai sesuatu yang dibutuhkan tes Anda, seperti API email, database,
-provider OAuth, tunnel, atau aplikasi Anda sendiri. Bangun sendiri dengan
-`defineService`, atau gunakan [`server()`](/reference/config#server) untuk
-server yang Anda mulai dengan perintah.
+Service memulai sesuatu yang dibutuhkan tes Anda sebelum engine membuka
+aplikasi Anda, lalu menghentikannya setelah engine menutupnya. Gunakan
+[`server()`](/reference/config#server) untuk proses yang Anda mulai dengan
+perintah, atau `defineService` untuk penyiapan kustom seperti mock API,
+database, atau tunnel.
 
-Service dimulai sebelum engine membuka aplikasi Anda dan berhenti setelah
-engine menutupnya. Anda dapat menggunakannya di `e2e run`, `e2e explore`, dan
-[sesi langsung](#services-in-e2e-mcp) dengan `e2e mcp` atau `e2e session`.
+Service bekerja di `e2e run`, `e2e explore`, `e2e mcp`, dan `e2e session`.
 
 ## Definisikan service
 
-Di `defineService`, gunakan async generator untuk `start`. Mulai dependensi
-sebelum `yield`, hasilkan objek yang dibutuhkan konfigurasi dan tes, lalu
-letakkan proses pembersihan setelah `yield`. `start` menerima objek dengan:
+Di `defineService`, tulis `start` sebagai async generator: mulai dependensi
+sebelum `yield`, hasilkan objek biasa yang dibutuhkan konfigurasi dan tes Anda,
+lalu lakukan pembersihan setelah `yield`.
 
-- `signal`: teruskan ke apa pun yang Anda mulai atau hentikan agar berhenti
-  menunggu saat startup dibatalkan atau [batas waktu](#timeouts-and-cancellation)
-  habis.
-- `services`: nilai dari service yang
-  [dibutuhkan](#use-a-service-in-another-service) service ini.
-- `projectRoot`: jalur absolut root proyek Anda. Selesaikan jalur relatif,
-  seperti file fixture atau direktori kerja, terhadap jalur ini.
-- `env`: variabel environment runner, seperti token API yang dibutuhkan
-  dependensi.
-- `notice(message)`: mencetak satu baris progres. Jauhkan secret darinya.
-- `fail(cause)`: melaporkan crash tak terduga setelah `yield`.
+`start` menerima `{ signal, services, projectRoot, env, notice, fail }`.
+Teruskan `signal` ke apa pun yang Anda mulai agar startup dibatalkan dengan
+bersih saat Ctrl-C atau batas waktu habis.
 
 ```ts title="services/email.ts" expandable
 import { randomUUID } from 'node:crypto';
@@ -92,10 +83,9 @@ export const email = defineService({
 
 ## Teruskan service ke aplikasi
 
-Tambahkan service di bawah `services` pada konfigurasi Anda. Jika Anda memulai
-aplikasi dengan perintah, tambahkan di sana juga dengan
-[`server()`](/reference/config#server). Cantumkan service email di `needs`
-milik aplikasi, lalu teruskan alamatnya ke aplikasi:
+Tambahkan service di bawah `services` di `e2e.config.ts`. Untuk memulai
+aplikasi Anda setelah dependensi siap, cantumkan dependensi itu di `needs` dan
+baca nilai yang di-yield di dalam `args` atau `env`:
 
 ```ts title="e2e.config.ts"
 import { defineConfig, server } from 'e2e';
@@ -121,27 +111,111 @@ export default defineConfig({
 });
 ```
 
-Jika Anda tidak mengatur `port`, e2e memilih port kosong untuk setiap eksekusi
-dan `web({ app: { service: 'app' } })` membukanya di sana.
+Tanpa `port` tetap, e2e memilih port kosong pada setiap eksekusi dan membuka
+`web({ app: { service: 'app' } })` di sana. Service independen dimulai secara
+paralel dan berhenti dalam urutan dependensi terbalik.
 
-`args` dan `env` sama-sama dapat berupa fungsi atas `{ port, services }`,
-sehingga Anda dapat meneruskan port dan alamat dependensi mana pun sebagai flag
-CLI atau variabel environment. Keduanya berjalan sekali per eksekusi setelah
-service di `needs` siap, dengan tipe `services` yang diambil dari `needs`.
+## Gunakan service di tes
 
-Service independen dimulai secara paralel, dan masing-masing hanya menunggu
-[kebutuhannya](#use-a-service-in-another-service). Saat eksekusi berakhir,
-service berhenti setelah engine dan sebelum service apa pun yang
-dibutuhkannya. Untuk opsi dan aturan lainnya, lihat
-[`server()`](/reference/config#server) di referensi konfigurasi.
+Teruskan konfigurasi Anda ke [`createTest`](/reference/test#createtest) untuk
+memberi tipe pada fixture `services` (rangkai `.extend(...)` untuk menambahkan
+[fixture](/fixtures) Anda sendiri):
+
+```ts title="tests/fixtures.ts"
+import { createTest } from 'e2e';
+import config from '../e2e.config.ts';
+
+export const test = createTest(config);
+```
+
+Lalu baca `services` di tes, hook, atau fixture mana pun:
+
+```ts title="tests/signup.e2e.ts"
+import { expect } from 'e2e';
+import { test } from './fixtures.ts';
+
+test('signing up sends one welcome email', async ({ screen, services }) => {
+  const inbox = await services.email.createInbox();
+
+  await screen.navigate('/');
+  await screen.getByRole('textbox', { name: 'Email' }).fill(inbox.address);
+  await screen.getByRole('button', { name: 'Sign up' }).click();
+
+  const email = await services.email.waitForEmail(inbox.address, { subject: /welcome/i });
+
+  expect(email.subject).toContain('Welcome');
+  expect(await services.email.received(inbox.address)).toHaveLength(1);
+});
+```
+
+Setiap fungsi yang Anda yield menjadi fungsi async di tes, dan semua worker
+berbagi satu instance service. Jaga agar tes paralel tetap terisolasi dengan
+memberi setiap tes ID tersendiri (seperti `createInbox()` di atas) alih-alih
+menghapus state bersama di `afterEach`.
+
+Service `server()` men-yield `{ url, port }`. Gunakan
+[`request`](/reference/request) untuk aplikasi yang dibuka target Anda, atau
+baca `services.api.url` untuk memanggil server kedua.
+
+## Lindungi resource bersama antar-worker
+
+Jika dua tes membuat ekspor lalu membaca ekspor terbaru, satu tes dapat membaca
+ekspor milik tes lain. Gunakan [opsi `lock`](/reference/test#lock) jika Anda
+mengetahui nama resource saat mendeklarasikan tes. Gunakan service jika Anda
+baru mengetahui namanya saat runtime atau hanya sebagian tes yang memerlukan
+lock.
+
+```ts title="services/locks.ts"
+import { defineService } from 'e2e';
+
+export const locks = defineService({
+  async *start() {
+    const owners = new Map<string, string>();
+
+    yield {
+      tryAcquire(name: string, owner: string) {
+        if (!owners.has(name)) owners.set(name, owner);
+        return owners.get(name) === owner;
+      },
+      release(name: string, owner: string) {
+        if (owners.get(name) === owner) owners.delete(name);
+      },
+    };
+  },
+});
+```
+
+Impor `locks` di `e2e.config.ts` dan tambahkan ke `services`. Gunakan nama lock
+yang sama di setiap tes yang menyentuh resource tersebut. Dalam tes yang
+menerima `{ services, request }`, beri setiap percobaan ID pemilik sendiri agar
+tes yang melewati batas waktu saat menunggu tidak dapat melepas lock milik tes
+lain.
+
+```ts
+const owner = crypto.randomUUID();
+const { locks } = services;
+
+try {
+  await expect.poll(() => locks.tryAcquire('exports', owner), { timeout: 0 }).toBe(true);
+  expect(await request.post('/api/exports', { json: { month: 'May' } })).toBeOK();
+  const latest = await request.get('/api/exports/latest');
+  expect(await latest.json()).toMatchObject({ month: 'May' });
+} finally {
+  await locks.release('exports', owner);
+}
+```
+
+Tes dengan nama lock berbeda dapat berjalan bersamaan. Tes tetap memakai satu
+worker saat menunggu. Dengan `timeout: 0`, `expect.poll` menunggu hingga batas
+waktu tes. Jika worker crash atau tes yang melewati batas waktu tidak pernah
+mencapai `finally`, lock dapat tetap tertahan selama sisa eksekusi. Eksekusi
+terpisah dan shard CI tidak berbagi lock.
 
 ## Buka aplikasi dari service Anda sendiri
 
 `web({ app: { service } })` bekerja dengan service apa pun yang men-yield
-string `url`, tidak hanya `server()`. Gunakan `defineService` bila penyiapan
-aplikasi Anda melampaui satu perintah dan port, seperti reverse proxy, tunnel,
-atau deployment preview. Anda dapat men-yield fungsi di samping `url` untuk
-dipanggil oleh tes:
+string `url` (HTTPS, atau HTTP pada loopback), seperti tunnel atau deployment
+preview:
 
 ```ts title="e2e.config.ts"
 import { defineConfig, defineService } from 'e2e';
@@ -169,81 +243,15 @@ export default defineConfig({
 });
 ```
 
-`url` harus memakai HTTPS, atau HTTP pada host loopback seperti `127.0.0.1`.
-
 Entri [cache replay](/cache) menggunakan `service:preview` sebagai kunci
-alih-alih URL, sehingga rekaman tetap cocok ketika port atau seluruh alamat
-berubah antar-eksekusi. Jika target mengatur
-[`appIdentity`](/reference/config#appidentity), kuncinya menggunakan nilai itu.
+alih-alih URL, kecuali target mengatur
+[`appIdentity`](/reference/config#appidentity).
 
-## Gunakan service di tes
+## Mulai service hanya untuk target yang membutuhkannya
 
-Teruskan konfigurasi Anda ke [`createTest`](/reference/test#createtest) untuk
-memberi tipe pada fixture `services`:
-
-```ts title="tests/fixtures.ts"
-import { createTest } from 'e2e';
-import config from '../e2e.config.ts';
-
-export const test = createTest(config);
-```
-
-Untuk menambahkan [fixture](/fixtures) Anda sendiri, rangkai `.extend(...)`
-pada hasilnya.
-
-Anda dapat memakai `services` di tes, hook, dan fixture dengan scope apa pun:
-
-```ts title="tests/signup.e2e.ts"
-import { expect } from 'e2e';
-import { test } from './fixtures.ts';
-
-test('signing up sends one welcome email', async ({ screen, services }) => {
-  const inbox = await services.email.createInbox();
-
-  await screen.navigate('/');
-  await screen.getByRole('textbox', { name: 'Email' }).fill(inbox.address);
-  await screen.getByRole('button', { name: 'Sign up' }).click();
-
-  const email = await services.email.waitForEmail(inbox.address, { subject: /welcome/i });
-
-  expect(email.subject).toContain('Welcome');
-  expect(await services.email.received(inbox.address)).toHaveLength(1);
-});
-```
-
-Setiap worker mendapat salinan data yang di-yield. Fungsi apa pun yang Anda
-yield menjadi fungsi async di tes, sehingga `services.email.createInbox()`
-mengembalikan promise.
-
-Service `server()` men-yield `{ url, port }`. Anda tidak memerlukannya untuk
-memanggil aplikasi yang dibuka target, karena [`request`](/reference/request)
-sudah menyelesaikan jalur terhadap URL-nya. Baca nilainya untuk menjangkau
-server kedua, seperti service `api` yang berjalan di samping aplikasi Anda:
-
-```ts
-const response = await request.get(`${services.api.url}/users`);
-```
-
-Anda juga dapat membacanya di [tool agent](#use-a-service-in-agent-tools) atau
-di [service lain](#use-a-service-in-another-service).
-
-Di `e2e run` dan `e2e explore`, semua worker berbagi instance service yang
-sama, sehingga satu tes dapat melihat email yang dikirim oleh tes lain. Jika
-Anda mereset service bersama di antara tes (misalnya menghapus semua email di
-`afterEach`), Anda juga menghapus data untuk tes yang berjalan di worker lain
-pada saat yang sama. Sebagai gantinya, minta service memberi setiap tes ID
-unik dan pisahkan data setiap tes berdasarkan ID itu. Pada tes di atas,
-`createInbox()` mengembalikan inbox dengan alamat unik, dan tes hanya membaca
-email yang dikirim ke alamat tersebut.
-
-## Mulai service untuk target tertentu
-
-Jika hanya beberapa target yang menggunakan suatu service, atur
-`autoStart: false` pada service tersebut. Dengan begitu, service hanya dimulai
-ketika suatu target membukanya dengan `app: { service }`, mencantumkannya di
-[`needs`](/reference/config#needs), atau ketika
-[service lain](#use-a-service-in-another-service) yang dimulai bergantung
-padanya:
+Atur `autoStart: false` agar service hanya dimulai ketika suatu target
+memakainya di `app: { service }` atau `needs`, atau ketika service lain yang
+sedang berjalan mencantumkannya di `needs`:
 
 ```ts title="e2e.config.ts"
 import { defineConfig, defineService, server } from 'e2e';
@@ -280,240 +288,29 @@ export default defineConfig({
 });
 ```
 
-Di sini, `chromium` dan `firefox` berbagi satu server `app` pada satu port, dan
-`e2e run --target ios` tidak memulai salah satu dari kedua service tersebut.
+Di sini, `e2e run --target ios` tidak memulai salah satu dari kedua service
+tersebut, dan pada `firefox`, `services.payments` bernilai `undefined`.
 
-Target melihat setiap service dengan `autoStart: true` ditambah service yang
-dibutuhkan engine atau `needs`-nya. Pada `firefox`, `services.payments`
-bernilai `undefined`, bahkan ketika tes `chromium` berjalan bersamaan dengannya.
-
-## Gunakan service di service lain
-
-Jika suatu service bergantung pada service lain, cantumkan service tersebut di
-`needs`-nya. Karena service independen dimulai secara paralel, `needs` memberi
-tahu e2e untuk menunggu sampai setiap dependensi siap sebelum memulai service
-ini, bahkan bila dependensi itu memiliki `autoStart: false` atau Anda tidak
-membaca nilainya. e2e menghentikan dependensi tersebut setelah service yang
-membutuhkannya. Baca nilainya dari `services` di `start`, atau pada fungsi
-`args` dan `env` milik `server()`:
-
-```ts title="e2e.config.ts"
-import { defineConfig, defineService, server } from 'e2e';
-import { web } from '@e2e-dev/web';
-
-const api = server({
-  executable: 'node',
-  args: ['api/server.mjs'],
-  env: ({ port }) => ({ PORT: String(port) }),
-});
-
-const seed = defineService({
-  needs: { api },
-
-  async *start({ signal, services }) {
-    const response = await fetch(`${services.api.url}/users`, { method: 'POST', body: 'ada', signal });
-
-    yield { userId: await response.text() };
-  },
-});
-
-const frontend = server({
-  executable: 'node',
-  needs: { api },
-  args: ({ port, services }) => ['web/server.mjs', '--port', String(port), '--api-url', services.api.url],
-});
-
-export default defineConfig({
-  services: { api, seed, frontend },
-  targets: [{ name: 'web', engine: web({ app: { service: 'frontend' } }) }],
-});
-```
-
-`start`, `args`, dan `env` menerima salinan nilai yang sama seperti tes. Jika
-service yang Anda butuhkan men-yield fungsi, fungsi itu juga bersifat async di
-sana.
-
-Jika Anda mengatur `autoStart: false` pada `api`, ia tetap dimulai untuk `seed`
-dan `frontend`, tetapi tes membaca `services.api` sebagai `undefined`. Untuk
-memakainya di tes, tambahkan juga ke `needs` milik target.
-
-## Gunakan service pada tool agent
-
-Tool agent juga dapat memanggil service. Jadikan entri `tools` sebagai fungsi
-yang menerima `{ services }`, seperti dijelaskan
-di bagian [Gunakan service dari tool](/tools#use-a-service-from-a-tool).
-
-## Apa yang dapat di-yield service
-
-Yield objek biasa dengan bentuk apa pun. Data di dalamnya disalin dengan
-[`v8.serialize`](https://nodejs.org/api/v8.html#v8serializevalue). Yang
-berfungsi di dalamnya:
-
-- Objek biasa, array, map, dan set dapat bersarang pada kedalaman berapa pun.
-- String, angka, boolean, bigint, `null`, `undefined`, tanggal, ekspresi
-  reguler, error bawaan (seperti `TypeError`), `ArrayBuffer`, dan typed array
-  (seperti `Buffer`) mempertahankan tipenya.
-- Fungsi dapat muncul pada kedalaman berapa pun di objek biasa dan array,
-  tetapi tidak di dalam map atau set.
-
-Nilai lain ditolak. Jika Anda memiliki instance class kustom, ambil data dan
-fungsi yang dibutuhkan tes ke dalam objek biasa.
-
-Dengan `defineService`, sebagian besar nilai yang ditolak berupa error tipe
-(seperti `URL`, `Promise`, fungsi yang menerima callback, atau fungsi di dalam
-`Map` atau `Set`). Instance class yang hanya memiliki field data atau instance
-subclass `Error` buatan Anda tetap lolos pemeriksaan tipe (TypeScript
-membandingkan bentuk, bukan class), tetapi eksekusi gagal dengan
-`INVALID_SERVICE_VALUE` saat dimulai.
-
-Fungsi yang di-yield berjalan dengan `this` bernilai `undefined`. Jika sebuah
-metode bergantung pada `this`, bungkus dalam arrow function (seperti
-`sent: () => inbox.sent()`). Saat Anda memanggil fungsi service di tes,
-argumen dan nilai kembaliannya dapat berupa tipe data apa pun di atas, tetapi
-tidak boleh berisi fungsi.
-
-## Batas waktu dan pembatalan
-
-Service yang lambat saat dimulai atau dihentikan mungkin memerlukan waktu lebih
-lama. Atur batas waktu dalam milidetik pada objek yang diberikan ke
-`defineService`:
-
-- `startupTimeout`: waktu maksimum bagi `start` untuk mencapai `yield`, diukur
-  sejak `needs`-nya siap. Bawaannya 60 detik.
-- `shutdownTimeout`: waktu maksimum bagi kode setelah `yield` untuk selesai.
-  Bawaannya 10 detik.
-
-`signal` yang diteruskan ke `start` dibatalkan ketika:
-
-- `start` tidak mencapai `yield` dalam `startupTimeout`.
-- Service lain gagal dimulai saat service ini masih dimulai.
-- Ctrl+C ditekan selama startup di `e2e run`, `e2e explore`, atau `e2e mcp`.
-- Panggilan `open_session` atau `e2e session open` dibatalkan selama startup,
-  dan tidak ada sesi lain yang menunggu service yang sama.
-- Kode setelah `yield` tidak selesai dalam `shutdownTimeout`.
-- Ctrl+C ditekan untuk kedua kalinya di `e2e run` atau `e2e explore`, selama
-  tes atau saat service sedang berhenti.
-
-`server()` juga menerima kedua batas waktu tersebut, dengan
-[aturannya sendiri](/reference/config#server) tentang apa yang dicakup.
-
-## Saat service gagal
-
-[Referensi error](/reference/errors) mencantumkan kode kegagalan:
-
-- `SERVICE_START_FAILED`: `start` melempar error atau tidak mencapai `yield`
-  tepat waktu.
-- `INVALID_SERVICE_VALUE`: lihat [apa yang dapat di-yield service](#what-a-service-can-yield).
-- `APP_UNREACHABLE`: proses `server()` tidak dimulai, tidak siap tepat waktu,
-  atau keluar sendiri, atau fungsi `args` maupun `env`-nya tidak kembali tepat
-  waktu. Atur [`log`](/reference/config#server) padanya untuk melihat output
-  proses.
-- `APP_ALREADY_RUNNING`: sesuatu sudah menjawab pada alamat `server()` dengan
-  `port` tetap. Hentikan, atau atur `reuseExisting: true` untuk memakainya di
-  eksekusi lokal.
-- `SERVICE_STOP_FAILED`: eksekusi gagal dengan error pembersihan. Pada sesi
-  langsung, ringkasan penutupan sesi terakhir menyertakannya sebagai baris
-  pembersihan.
-- `UNCAUGHT_ERROR`: service meninggalkan uncaught exception atau unhandled
-  rejection. `e2e run` menghentikan tes dan semua service, lalu keluar dengan
-  kode 3.
-
-Saat sebuah service gagal dimulai dalam eksekusi, e2e membatalkan service yang
-masih dimulai, menghentikan yang sudah dimulai, dan menggagalkan eksekusi. Pada
-sesi langsung, sesi tidak dibuka, dan e2e membatalkan atau menghentikan service
-yang dimulai untuk sesi itu sementara service yang dipakai sesi terbuka lain
-tetap berjalan.
-
-Service juga dapat crash setelah `yield`, ketika proses `server()` keluar atau
-Anda memanggil `fail(cause)`. `e2e run` lalu mencatat error eksekusi,
-menghentikan target yang belum selesai yang bergantung pada service itu, dan
-melewati tes mereka yang masih antre. Kode error-nya adalah `APP_UNREACHABLE`,
-kecuali Anda meneruskan error e2e yang bukan
-[error tes](/reference/errors#exit-codes) ke `fail`, yang mempertahankan
-kodenya sendiri. Di `e2e mcp` dan `e2e session`, e2e mencatat peringatan
-sebagai gantinya, dan sesi berikutnya memulai service lagi.
-
+<a id="use-a-service-in-another-service" />
+<a id="use-a-service-in-agent-tools" />
 <a id="services-in-e2e-mcp" />
+<a id="what-a-service-can-yield" />
+<a id="timeouts-and-cancellation" />
 
-## Service di e2e mcp dan e2e session
+## Gunakan service dari service atau tool lain
 
-Sesi pada server `e2e mcp` atau daemon `e2e session` yang sama berbagi service
-dari satu file konfigurasi. Setiap service dimulai saat sesi pertama yang
-menggunakannya dibuka dan berhenti saat sesi terakhir ditutup. Server atau
-daemon terpisah memulai miliknya sendiri. Lihat
-[`services`](/reference/config#services) untuk aturan siklus hidup lengkapnya.
+- **Di service lain:** tambahkan `needs: { api }` ke `defineService` atau
+  `server()` agar `api` dimulai lebih dulu, berhenti paling akhir, dan muncul
+  pada `services` di `start`, `args`, dan `env`.
+- **Di tool agent:** teruskan fungsi `({ services }) => [...]` ke `tools`.
+  Lihat [Gunakan service dari tool](/tools#use-a-service-from-a-tool).
+- **Di `e2e mcp` dan `e2e session`:** sesi pada server atau daemon yang sama
+  berbagi service yang sedang berjalan dan dapat memanggilnya dari
+  [`run_code`](/reference/mcp#run_code).
 
-Coding agent Anda juga dapat memakainya. [`run_code`](/reference/mcp#run_code)
-memiliki `services` yang sama seperti tes Anda, dan tool sesi menyertakan
-[tool proyek yang memanggil service](/tools#use-a-service-from-a-tool).
-
-Jika Anda mengedit konfigurasi saat sesi masih terbuka, service yang berjalan
-tidak berubah. Sesi baru bergabung ke setiap service yang berjalan apa adanya,
-dan perubahan Anda berlaku setelah sesi terakhir yang menggunakannya ditutup
-dan sesi baru dibuka.
-
-## Yang dapat Anda bangun dengan service
-
-Di luar mock dasar atau dev server, Anda dapat membungkus dependensi,
-lingkungan, atau helper tes apa pun ke dalam service.
-
-<AccordionGroup>
-<Accordion title="Stack aplikasi dan lingkungan">
-
-- **Boot full-stack di port bebas**: Rangkaikan database, `server()` API, dan
-  `server()` web dengan `needs`, lalu bagikan satu frontend `autoStart: false`
-  di Chromium, Firefox, dan WebKit tanpa tabrakan port.
-- **Tunnel dan pergantian preview**: Yield `{ url }` HTTPS dari service tunnel
-  atau deployment preview ke `web({ app: { service } })` untuk browser cloud,
-  yang secara bawaan memakai `service:<name>` sebagai kunci cache. Atau
-  berpindah antara `app.url` dan `app.service` di eksekusi lokal dan CI dengan
-  [`appIdentity`](/reference/config#appidentity) tetap agar rekaman tetap
-  cocok.
-- **Stack dua pengguna dan lintas platform**: Bagikan satu service `api` di
-  target web, mobile, desktop, dan Electron, dengan meneruskan URL ke aplikasi
-  mobile atau Electron lewat `app.open()` dan memakai `port` tetap untuk
-  desktop. Atau jalankan aplikasi web pelanggan dan admin bersamaan dalam satu
-  tes dengan `launch({ name, target })`.
-
-</Accordion>
-<Accordion title="Data tes, mock, dan injeksi kegagalan">
-
-- **Isolasi database per tes**: Simpan satu pool koneksi database di dalam
-  service dan yield helper `createTenant()`, `seed()`, dan `deleteTenant()`
-  yang dibungkus [fixture](/fixtures) ber-scope tes agar worker paralel tidak
-  saling bertabrakan.
-- **Emulasi API pihak ketiga**: Jalankan [emulate](/integrations/emulate) untuk
-  Resend, GitHub, Stripe, Google, Twilio, Slack, atau provider AI, atau jalankan
-  mock HTTP Anda sendiri yang disambungkan ke `env` milik `server()`, lalu
-  lakukan assertion pada permintaan yang tertangkap.
-- **Injeksi gangguan sisi server**: Letakkan service proxy yang dapat diprogram
-  di antara aplikasi dan API, atau di balik `app: { service }`, dengan metode
-  `failNext()` dan `delay()` per tenant untuk menguji percobaan ulang sisi
-  server yang tidak dapat dicegat mock browser.
-- **Webhook dua arah dan antrean job**: Buat secret penandatanganan per
-  eksekusi di dalam service, tandatangani payload webhook masuk lewat helper
-  service lalu kirim dengan `request`, tangkap webhook keluar, dan sediakan
-  `drain()` untuk mengosongkan job latar belakang tanpa sleep.
-
-</Accordion>
-<Accordion title="Kontrol runtime, observabilitas, dan agent AI">
-
-- **Jam virtual dan feature flag**: Sambungkan service jam lokal atau flag ke
-  aplikasi Anda agar worker paralel dapat memajukan waktu atau mengubah rollout
-  per tenant.
-- **Observabilitas backend dan gerbang error**: Jalankan penerima OpenTelemetry
-  lokal di dalam service, tandai permintaan dengan ID per tes, dan gagalkan tes
-  di `afterEach` bila terjadi 500 senyap atau lonjakan kueri database tak
-  terduga.
-- **Tool agent AI dan sandbox coding langsung**: Ekspos metode service
-  hanya-baca yang sempit sebagai [tool agent](/tools#use-a-service-from-a-tool)
-  untuk `e2e explore` dan `agent.act`. Di dalam satu
-  [server `e2e mcp` atau daemon `e2e session`](#services-in-e2e-mcp), sesi
-  langsung berbagi service yang sedang berjalan dan memanggilnya lewat
-  `run_code`.
-
-</Accordion>
-</AccordionGroup>
+Untuk aturan nilai yang di-yield, batas waktu, pembatalan, kode error, dan
+perilaku reload MCP, lihat
+[referensi konfigurasi `services`](/reference/config#services).
 
 ## Selanjutnya
 
@@ -522,6 +319,6 @@ lingkungan, atau helper tes apa pun ke dalam service.
     Siapkan data tes sebelum setiap tes dan bersihkan setelahnya.
   </Card>
   <Card title="Referensi konfigurasi" icon="code" href="/reference/config#services">
-    Key `services`, `server()`, dan `needs`.
+    Nilai yang di-yield, batas waktu, kode error, `server()`, dan `needs`.
   </Card>
 </CardGroup>

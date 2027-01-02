@@ -1,6 +1,6 @@
 ---
 title: Pengantar
-description: "e2e adalah kerangka kerja pengujian AI sumber terbuka untuk aplikasi web, iOS, dan Android, tempat Anda menulis tes end-to-end dengan locator yang presisi, langkah agent berbahasa alami, atau keduanya."
+description: "e2e adalah kerangka kerja pengujian end-to-end sumber terbuka untuk web, iOS, dan Android. Padukan locator yang presisi dengan langkah agent yang beradaptasi saat UI berubah, secara mandiri atau berdampingan dengan rangkaian tes Playwright yang sudah ada."
 ---
 
 import { VideoCard } from '../snippets/video-card.jsx';
@@ -40,6 +40,25 @@ test('a member upgrades to Pro', async ({ agent, screen }) => {
   [menyimpan aksi yang direkam ke cache](/cache). Eksekusi berikutnya memutar
   ulangnya tanpa pemanggilan model dan kembali menggunakan agent hanya saat
   aplikasi berubah.
+
+## Kapan menggunakan e2e
+
+Mulailah dari alur yang UI-nya sering berubah, seperti checkout atau wizard.
+e2e juga cocok untuk:
+
+- **Berdampingan dengan rangkaian tes Playwright yang sudah ada.** e2e dan
+  Playwright dapat berjalan dalam satu proyek. Pindahkan tes yang terus Anda
+  perbaiki. Biarkan tes yang stabil di tempatnya. Agar Playwright Test tetap
+  menjadi satu-satunya runner Anda, panggil agent dari spec dengan
+  [`@e2e-dev/core`](/core). Lihat [Dari Playwright](/migrate/playwright) dan
+  [perbandingannya](https://e2e.com/compare/playwright).
+- **Alur yang sama di web, iOS, dan Android.** Satu API TypeScript dan satu
+  runner mencakup ketiganya.
+
+e2e tidak memperbaiki kegagalan yang berawal di luar UI, seperti data tes
+yang salah, sesi masuk yang kedaluwarsa, perubahan API, atau backend yang
+lambat. Tetap gunakan Playwright jika Anda memerlukan tes komponen, penampil
+trace interaktif, atau tes dalam Python, Java, atau .NET.
 
 ## Cara kerjanya
 

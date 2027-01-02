@@ -120,14 +120,14 @@ mobile({ platform: 'ios', app, device: ['iPhone 17', 'iPhone 17 Pro'] });
 
 - 名称按模拟器名称、iOS 模拟器 UDID 或 Android 模拟器序列号（`emulator-5554`）选择模拟器，或按名称或 `agent-device devices --platform <platform>` 列出的 ID（iOS 为 UDID，Android 为 adb 序列号）选择已连接的手机。
 - 列表是一个设备池：引擎为每项声明一个工作进程，槽位 `n` 驱动第 `n` 台设备，因此当 `workers` 大于或等于设备池大小时，测试目标的文件会在所有设备上并行运行。
-- 未指定 `device` 时，设备池为[预备](#boot-and-prepare)阶段该平台上所有已启动且未被其他 agent-device 会话占用的设备，数量不超过本次运行的槽位数。通过 USB 或网络可访问的已配对 iPhone 或 iPad 也计为已启动。如果所有已启动设备均被占用，预备会失败。预备阶段会记录每台选中的设备（当其 ID 与名称不同时一并列出 ID），并在已启动的空闲设备数多于本次运行槽位数时列出其余空闲设备。在 CI（`CI=true`）中，如果匹配的空闲已启动设备数量超过本次运行所需（`min(workers, runnable work units)`，因此可执行工作单元较少的运行——例如未开启 `fullyParallel` 的单文件运行、小分片、`--last-failed` 重试或独立 `launch()`——使用的槽位数少于 `workers`），且未设置 `device` 或 `--device`（`E2E_DEVICE`），预备会以 `INVALID_CONFIG` 失败并列出匹配的设备。
+- 未指定 `device` 时，设备池为[预备](#boot-and-prepare)阶段该平台上所有已启动且未被其他 agent-device 会话占用的设备，数量不超过本次运行的槽位数。通过 USB 或网络可访问的已配对 iPhone 或 iPad 也计为已启动。如果所有已启动设备均被占用，预备会以 `DEVICE_BUSY` 失败。预备阶段会记录每台选中的设备（当其 ID 与名称不同时一并列出 ID），并在已启动的空闲设备数多于本次运行槽位数时列出其余空闲设备。在 CI（`CI=true`）中，如果匹配的空闲已启动设备数量超过本次运行所需（`min(workers, runnable work units)`，因此可执行工作单元较少的运行——例如未开启 `fullyParallel` 的单文件运行、小分片、`--last-failed` 重试或独立 `launch()`——使用的槽位数少于 `workers`），且未设置 `device` 或 `--device`（`E2E_DEVICE`），预备会以 `INVALID_CONFIG` 失败并列出匹配的设备。
 - 如果没有任何已启动设备，agent-device 会启动一台已关闭的设备：iOS 优先选择 iPhone、其次 iPad、再次 Apple TV；Android 优先选择手机或平板、其次电视；然后按最新操作系统版本、最后按名称排序。已停止的 Android 模拟器不报告系统版本，因此按名称决定。
 - `DeviceProvider` 改为租用托管设备：在预备阶段为每个工作进程槽位租用一台，并在运行结束前一直持有租约。在另一测试目标上的启动会单独租用一台设备直至释放。如果预备中途失败，会关闭已预热的会话并释放已获取的租约。
 - `app.close()` 会结束 agent-device 会话，从而允许其他会话接管该设备。
 - 只要 `device` 中的每一项指向不同设备，两个工作进程绝不会驱动同一台设备。
 - 未指定 `device` 时，任何未被占用的已启动设备（例如你正在手动使用的设备）都会进入设备池：请显式指定设备名以免测试运行占用它。
 - 如果设备池中的某台设备在运行准备期间被另一个 agent-device 会话抢占，会被替换为下一台空闲设备。若没有空闲设备，多工作进程运行会减少一个工作进程继续执行。显式命名的设备或提供方的租约绝不会被替换。
-- [托管设备](/mobile#hosted-devices)介绍了 `DeviceProvider` 契约及示例提供方。
+- [托管设备](#hosted-devices)介绍了 `DeviceProvider` 契约及示例提供方。
 
 [`launch` 测试夹具](/reference/context#launch)可以按名称、模拟器 UDID 或 Android 序列号选择另一台本地设备。该覆盖项仅对当前客户端优先于 `--device`。
 
@@ -239,11 +239,12 @@ mobile({ platform: 'ios', transition: 800 }); // default: 500
 - `fill`、`clear` 以及针对控件的滑动在操作前始终会重新检查屏幕。
 - 在 iOS 上，`focus()` 和 `pressSequentially()` 在焦点稳定期间可能会等待剩余的过渡时间，即使是在同一个未移动的文本框上也是如此。
 - 在 Android 上，`app.open()` 或 `screen.navigate()` 之后对控件的首次操作会等待最多约 2 秒直至屏幕停止移动；若仍在移动，则基于最新屏幕状态继续执行。如果先执行了其他操作（包括 `fill`、`clear`、屏幕滑动或坐标点击），则会跳过此检查。
-- 在可能使屏幕持续滚动的手势之后，下一次对控件的操作会运行相同的检查（最多约 2 秒）。这适用于 `screen.swipe({ direction })`、`screen.swipe({ from, to })`、`locator.swipe({ direction })`、`screen.scrollUntilVisible()`、实际发生滚动的 `locator.scrollIntoView()`，以及将目标滚入视图时的 `tap({ position })`、`click({ position })` 或定位器截图。`screen.scrollTo()` 和 `locator.scrollTo()` 不会触发此检查。
+- 在可能使屏幕持续滚动的手势之后，下一次对控件的操作会运行相同的检查（最多约 2 秒）。这适用于 `screen.swipe({ direction })`、`screen.swipe({ from, to })`、`locator.swipe({ direction })`、`screen.scrollUntilVisible()`、实际发生滚动的 `locator.scrollIntoView()`，以及将目标滚入视图时的定位器截图。当 `tap({ position })` 或 `click({ position })` 将目标滚入视图时，该检查会在点击内部、实际点击前执行。`screen.scrollTo()` 和 `locator.scrollTo()` 不会触发此检查。
 - 由模型驱动的智能体步骤使用 [`settle`](#settle)。回放的操作使用与测试操作相同的 `transition` 等待。
 - 测试中的屏幕滑动会等待完剩余预算。在 `screen.scrollUntilVisible()` 内部，重复滑动会将该等待上限设为 500 ms。回放的 `scroll_to({ text })` 在屏幕显示新的一页内容时使用相同上限。针对特定列表的滑动和随后的点击仍使用 `transition`。
 - 如果自上次操作后没有任何步骤读取过屏幕，测试中的屏幕坐标操作（`screen.tapAt`、`screen.doubleTapAt`、`screen.swipe({ from, to })`）也会等待完剩余预算：因为测试是盲选坐标，且坐标点没有可供检查是否移动的控件，所以连续的盲点操作即使在静止屏幕上也会在彼此之间等待。
-- 基于上次操作之后的读取结果定位的坐标则会立即执行：百分比坐标（会读取视口）、`tap({ position })`、`click({ position })`，以及回放的 `tap_at` 或 `swipe_at`。除非在上一次操作之后启动了屏幕读取，否则坐标操作会等待完 `transition`。`screen.keyboard.isShown()` 不计为屏幕读取，且坐标操作不会比较布局。
+- 基于上次操作之后的读取结果定位的坐标则会立即执行：百分比坐标（会读取视口）以及回放的 `tap_at` 或 `swipe_at`。除非在上一次操作之后启动了屏幕读取，否则坐标操作会等待完 `transition`。`screen.keyboard.isShown()` 不计为屏幕读取，且坐标操作不会比较布局。
+- `locator.tap({ position })` 和 `locator.click({ position })` 会像普通 `tap()` 一样，先等待屏幕过渡完成和控件停止移动，再点击该点。它们不会等待自行持续播放动画的控件，因此点击可能在移动途中落下。如果可见控件变为隐藏状态，点击会以 `ACTION_FAILED` 失败且不发送任何点击。
 - 该等待计入操作的超时时间。如果超时时间不足以容纳剩余预算，或不足以容纳其后的滑动 `duration`，操作会以 `ACTION_FAILED` 失败且不发送任何输入。
 
 如果控件在等待期间发生变化，操作会在超时内重新查找它再执行。
@@ -363,13 +364,13 @@ export default {
 
 | 契约成员 | 在设备上 |
 | --- | --- |
-| `observe` | 带边界框的无障碍树。元素类型映射到[角色](#roles)；iOS 无障碍标识符和 Android 资源 ID 映射到 `testId`，节点通过 [`getAttribute`](/reference/screen#getattribute) 暴露 `label`、`placeholder`、`resource-id`、`class` 和 Android `content-desc`。在 Android 上，坐标默认使用 dp（与 iOS 点一致），配置 [`coordinates: 'px'`](#coordinates) 时使用物理像素。 |
-| `perform` | `tap`、`doubleTap`、`multiTap`（最多 `count: 200`）、`longPress`（默认 1 秒）、`fill`、`clear`、`hover`、`check`、`uncheck`（要求节点报告 `checked` 状态，否则抛出 `UNSUPPORTED_CAPABILITY`；点击后会确认新状态，参阅 [`check`](/reference/screen#check)）、`press`（`Enter`、`Space`、`Backspace` 或单个字符）、`swipe`（定时拖拽）、`scrollTo`、`scrollIntoView`（参阅[滚动](#scrolling)）、`dragTo`，以及可编辑字段上的 `focus`。不支持：`blur`、`selectOption`、`setInputFiles`、`secondaryTap` 和按键 `modifiers`。 |
-| `performAt` | 在屏幕坐标上执行 `tap`、`doubleTap`、`longPress` 和 `swipeTo`（`screen.tapAt`、`screen.doubleTapAt`、`tap({ position })`、`screen.swipe({ from, to })`）。在 Android 上，除非设置了 [`coordinates: 'px'`](#coordinates)，否则坐标单位为 dp。不支持在裸坐标点执行 `hover`、`secondaryTap` 或 `dragTo`。 |
+| `observe` | 带边界框的无障碍树。元素类型映射到[角色](#roles)；iOS 无障碍标识符和 Android 资源 ID 映射到 `testId`（参阅[各框架的测试 ID](#test-ids-by-framework)），节点通过 [`getAttribute`](/reference/screen#getattribute) 暴露 `label`、`placeholder`、`resource-id`、`class` 和 Android `content-desc`。在 Android 上，坐标默认使用 dp（与 iOS 点一致），配置 [`coordinates: 'px'`](#coordinates) 时使用物理像素。 |
+| `perform` | `tap`（包括 `position`）、`doubleTap`、`multiTap`（最多 `count: 200`）、`longPress`（默认 1 秒）、`fill`、`clear`、`hover`、`check`、`uncheck`（要求节点报告 `checked` 状态，否则抛出 `UNSUPPORTED_CAPABILITY`；点击后会确认新状态，参阅 [`check`](/reference/screen#check)）、`press`（`Enter`、`Space`、`Backspace` 或单个字符）、`swipe`（定时拖拽）、`scrollTo`、`scrollIntoView`（参阅[滚动](#scrolling)）、`dragTo`，以及可编辑字段上的 `focus`。不支持：`blur`、`selectOption`、`setInputFiles`、`secondaryTap` 和按键 `modifiers`。 |
+| `performAt` | 在屏幕坐标上执行 `tap`、`doubleTap`、`longPress` 和 `swipeTo`（`screen.tapAt`、`screen.doubleTapAt`、`screen.swipe({ from, to })`）。在 Android 上，除非设置了 [`coordinates: 'px'`](#coordinates)，否则坐标单位为 dp。不支持在裸坐标点执行 `hover`、`secondaryTap` 或 `dragTo`。 |
 | `keyboard` | 向当前获得焦点的字段执行 `type` 和 `press`（对应智能体无目标的 `type`、`press` 以及 `type_at`、`press_at` 的回退），以及 `dismiss`（对应智能体的 `dismiss_keyboard`）。 |
 | `locate` | 所有 `screen` 查询。文本和标签查询返回最内层匹配。在 Android 上，当屏幕上没有任何元素匹配完整 ID 时，字符串或正则表达式的 test id 查询也会匹配去掉 `<package>:id/` 前缀的资源 ID（框架自身的 `android` 包除外）。`screen.locator('id=…')` 是 agent-device 的选择器，接受完整 ID。 |
 | `navigate`, `back`, `openApp`, `closeApp`, `reset` | `navigate` 在固定应用中打开链接。`openApp` 启动或将其切至前台；传入 `{ restart: true }` 会启动全新进程。`closeApp` 退出应用并保留其存储。`reset` 清除存储。 |
-| `artifacts` | 截图保存在 `screenshots/NNN-<label>.png`。当尝试的[视频模式](/reference/config#video)启用录制时，视频保存为 `video/video.mp4`，或使用设备提供方自带的录制。 |
+| `artifacts` | 截图保存在 `screenshots/NNN-<label>.png`。当尝试的[视频模式](/reference/config#video)启用录制时，视频保存为 `video/001.mp4`，或使用设备提供方自带的录制。 |
 | `location` | 被测应用为 `app / <screen title>`，其他应用为 `<bundle id> / <screen title>`。回放以此值作为锚点。iOS 使用导航栏标题；没有导航栏时，取首个起始于屏幕顶部三分之一区域的标题。Android 使用工具栏标题。 |
 | `storage` | 在受支持的本地设备上内置。托管提供方可通过 `DeviceProvider.storage`（`get`、`set`、`clear`）启用。 |
 
@@ -380,7 +381,7 @@ export default {
 本地快照使用内存中的 `.tar.gz` Blob，负载上限为 128 MiB，外加 1 MiB 用于清单和 tar 开销，压缩后上限为 64 MiB。iOS 真机、非 macOS 的 iOS 宿主、由 `AGENT_DEVICE_DAEMON_BASE_URL` 指定的远程守护进程，以及未实现存储的提供方不包含此能力。[附加的 agent-device 会话](#session)同样省略保存和恢复，因为清理会抹掉你已打开设备上的数据。
 
 - **iOS：** 请使用专用模拟器。捕获会读取实时应用容器、App Groups 和偏好设置，并对数据库使用 `sqlite3 .backup`。恢复会替换**整个模拟器钥匙串**，清理则会重置它。请在清理完成前保持应用已安装；如果卸载了它，工作进程将无法验证 App Group 清理并阻止设备复用。重试清理前请重新安装同一构建产物。
-- **Android：** 必须激活 User 0。捕获会停止应用并通过 `run-as` 或 root 读取 `/data/data/<package>`，排除 `cache`、`code_cache` 和 `lib`。请在最后保存，或保存后重新调用 `app.open()`。恢复和清理会替换除 `lib` 外的所有顶层条目而不执行 `pm clear`。权限和 Keystore 密钥保留在设备上；使用 Keystore 加密时请设 `workers: 1`。外部存储、`/data/user_de/0/<package>` 和 `AccountManager` 账户既不捕获也不清理。
+- **Android：** 必须激活 User 0。捕获会停止应用并通过 `run-as` 或 root 读取 `/data/data/<package>`，排除 `cache`、`code_cache` 和 `lib`。请在最后保存，或保存后重新调用 `app.open()`。恢复和清理会替换除 `lib` 外的所有顶层条目而不执行 `pm clear`。权限和 Keystore 密钥保留在设备上；使用 Keystore 加密（`expo-secure-store`、`EncryptedSharedPreferences`、`react-native-keychain`）时请设 `workers: 1`，因为这些密钥只能在同一台模拟器上解密。外部存储、`/data/user_de/0/<package>` 和 `AccountManager` 账户既不捕获也不清理。
 
 </Fold>
 
@@ -425,7 +426,7 @@ await app.open(); // return to the pinned app
 - `launchArguments` 和 `permissions` 会在全新启动时替换测试目标的 `app.launchArguments` 和 `app.permissions`。如果应用已在运行，需要同时传入 `restart: true`。
 - `timeout` 限制启动以及在 `app.open()` 返回前确认应用可读的首次无障碍快照。未提供时使用 [`timeout`](/reference/config#timeout)。如果应用屏幕在该预算内无法读取，`app.open()` 会失败；连续出现“未运行”错误会在 10 秒后停止重试，以便崩溃的应用快速失败。
 - 要打开路径或深度链接，请使用 `screen.navigate(path)`。向 `app.open()` 传入字符串会抛出 `INVALID_ARGUMENT`。
-- 要以清空数据的状态启动，请先调用 `await context.storage.clear()`，再调用 `await app.open()`。在本地 iOS 模拟器上，这还会清空应用的 App Groups，共享同一分组的其他应用也会丢失这些数据。租用和远程 iOS 模拟器可能会保留 App Group 数据。在任何 iOS 模拟器上，应用在调用前刚刚写入的 `UserDefaults` 值都可能保留下来。
+- 要以清空数据的状态启动，请先调用 `await context.storage.clear()`，再调用 `await app.open()`。在本地 iOS 模拟器上，这还会清空应用的 App Groups，共享同一分组的其他应用也会丢失这些数据。租用和远程 iOS 模拟器可能会保留 App Group 数据以及应用在调用前刚刚写入的 `UserDefaults` 值。
 - 将 `app` 设为 bundle id、包名或显示名称即可在本次调用中打开另一个已安装应用。同样的重启规则适用于该应用，且它只接收你本次传入的参数和权限。`app.close()`、`context.storage.clear()`、`app.install()` 和无参数的 `app.open()` 仍作用于固定应用。
 
 | 抛出错误 | 发生条件 |
@@ -563,7 +564,7 @@ await expect(screen.getByText('Order #42')).toBeVisible();
 
 - 打开任意协议的深度链接（`myapp://orders/42`）、网页链接（`https://...`），或与 [`app.linkBase`](/reference/config#linkbase) 拼接的路径，目标为 `app` 选项指定的应用（默认为固定应用）。在 Android 上未指定应用时由操作系统路由该链接。
 - 受 `timeout` 限制；未提供时使用 [`timeout`](/reference/config#timeout)。
-- 如果当前测试尚未启动固定应用，会先使用测试目标的权限和启动参数全新启动它，然后再打开链接。
+- 如果当前测试尚未启动固定应用，该链接会带上测试目标的权限直接全新启动应用，以便应用在链接目标页面背后构建返回栈中的其他页面。配置了启动参数的测试目标仍会先启动应用，再打开链接。
 - iOS 打开网页链接时会先启动应用再打开 URL。若该应用未声明接管此网页链接，链接会在 Safari 中打开，下一次观察时再切回应用。Android 则直接在该包上启动链接。
 - 报告中展示的链接会去除用户信息（`user:password@` 或 `token@`）、查询参数和片段，以免泄露登录信息或魔法链接令牌。
 - 智能体的 `navigate` 动作仅接受 `http:`、`https:` 以及 `linkBase` 自身的协议。
@@ -575,6 +576,8 @@ await expect(screen.getByText('Order #42')).toBeVisible();
 | `INVALID_ARGUMENT` | 无法解析为 URL 的字符串。错误消息不会包含任何输入内容，以防泄露魔法链接令牌。 |
 | `TEST_SETUP_FAILED` | 设备报告为该链接选定的应用缺失。在 iOS 模拟器上由操作系统处理自定义协议，因此打开链接本身不会检查应用是否缺失；在 iPhone 真机上按显示名称启动时会进行检查。 |
 | `ENGINE_FAILURE` | 在 Android、iOS 模拟器（网页链接）或 iPhone 真机上，链接绑定到了缺失的带点号包名或 bundle id。 |
+
+<ExampleBanner slug="deep-links" />
 
 #### `back`
 
@@ -724,7 +727,7 @@ test('offline banner', { platforms: ['android'] }, async ({ app, screen, context
 });
 ```
 
-每个异步方法都是一个名为 `context.<method>` 的记录步骤，受 `config.actionTimeout` 限制。会改变屏幕的方法会计入 [`transition`](#transition) 预算的触发操作，对应小节列出了这些方法。除 [`foregroundApp()`](#foregroundapp) 之外的设备方法都可以在 `app.open()` 之前运行而无需启动应用；屏幕读取仍需要 `app.open()` 或 `screen.navigate()`。在调用 [`app.close()`](#close) 之后，需要活动会话的方法会以 `APP_NOT_OPEN` 失败，直至再次打开应用。
+每个异步方法都是一个名为 `context.<method>` 的记录步骤，受 `config.actionTimeout` 限制。会改变屏幕的方法会计入 [`transition`](#transition) 预算的触发操作，对应小节列出了这些方法。除 [`foregroundApp()`](#foregroundapp) 之外的设备方法都可以在 `app.open()` 之前以及 [`app.close()`](#close) 之后运行而无需启动应用。屏幕读取仍需要 `app.open()` 或 `screen.navigate()`，且 `foregroundApp()` 在 `app.close()` 之后会以 `APP_NOT_OPEN` 失败，直至再次打开应用。
 
 | 抛出错误 | 发生条件 |
 | --- | --- |
@@ -852,6 +855,8 @@ await context.setLocation({ latitude: 52.23, longitude: 21.01 });
 | --- | --- |
 | `INVALID_ARGUMENT` | 纬度超出 -90 到 90、经度超出 -180 到 180，或任一值不是有限数字。会在执行任何设备命令前失败。 |
 
+<ExampleBanner slug="location" />
+
 #### `clearLocation`
 
 ```ts
@@ -893,6 +898,8 @@ await screen.getByText('Réglages').waitFor();
 - 恢复时仅恢复单个语言区域。在 iOS 上会恢复原先的地区设置（`AppleLocale`），并将其同时设为唯一语言（因此原本的 `AppleLanguages` `['en-GB']` 搭配 `AppleLocale` `en_US` 会恢复为 `en-US`）。在 Android 上则恢复为系统列表中的首个语言区域。
 - 恢复失败会被记为该测试的清理失败。e2e 会在该设备上的下一个测试开始前再次重试恢复；若再次失败，该测试将无法启动。如果工作进程改为停止，e2e 会再试一次，此时失败记为运行错误。
 - 应用只会显示其内置支持的语言；对于其他语言区域，会回退到其开发语言。
+- 在 iOS 上，启动参数可以为单次应用启动设置语言而不影响设备本身（包括在 iPhone 真机上）：`app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`。Android 没有此类参数，在 Android 测试目标上设置 `AppleLanguages` 或 `AppleLocale` 会在加载配置时失败。
+- 在托管设备上，请在 `browserstack()` 或 `testmu()` 上设置 `language` 和 `locale`。
 
 | 抛出错误 | 发生条件 |
 | --- | --- |
@@ -922,9 +929,10 @@ await context.fold('half-open');
 ```
 
 - 适用于折叠屏模拟器。`closed` 点亮外屏；`half-open` 和 `open` 点亮内屏。
-- 在 iPhone Duo 上通常需要 10 到 16 秒完成，且 `half-open` 为 130° 书本形态。
-- 在折叠屏 Android 模拟器上通常几秒内完成，`half-open` 采用设备配置文件自身的角度（Pixel 折叠屏为 90°）。折叠到外屏时会自动关闭触发的锁屏界面。
+- 在 iPhone Duo 上通常需要 10 到 16 秒完成，因此请将 `actionTimeout` 设为 20 秒或以上；在该设备上 `half-open` 为 130° 书本形态。
+- 在折叠屏 Android 模拟器（例如 Pixel Fold 配置文件或通用的“7.6in Foldable”）上通常几秒内完成，`half-open` 采用设备配置文件自身的角度（Pixel 折叠屏为 90°）。折叠到外屏时会自动关闭触发的锁屏界面。
 - 应用窗口尺寸会随之变化，因此下一次观察将读取新的屏幕。
+- 引擎绝不会重置折叠形态，因此请在 `afterEach` 中折回原状，以便重试和后续测试从已知状态开始。
 
 | 抛出错误 | 发生条件 |
 | --- | --- |
@@ -947,6 +955,8 @@ await context.setBiometrics('faceid', 'nonmatch');
 | 抛出错误 | 发生条件 |
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | 在 iOS 上使用 `fingerprint`，在 Android 或 iOS 真机上使用 `faceid`/`touchid`，或在没有 `cmd fingerprint` 的 Android 手机上使用 `fingerprint`。 |
+
+<ExampleBanner slug="biometrics" />
 
 #### `enrollBiometrics`
 
@@ -1086,7 +1096,7 @@ await expect(screen.getByText('Welcome back')).toBeVisible();
 
 在带有全天候显示（always-on display）的 iPhone 模拟器（例如 iPhone 17 Pro）上，`unlock()` 可能会在设备报告已解锁的情况下仍让屏幕保持熄灭。点击和屏幕读取仍可正常工作，但截图会显示熄屏前的最后一帧，并且在 iOS 26.5 上该模拟器后续每次 `fill` 都会在本次运行剩余期间回读失败。没有全天候显示的 iPhone（例如 iPhone 16e）不受影响。
 
-引擎绝不会替你解锁设备。在锁屏状态下失败的测试会把锁定状态留给该设备上的下一个测试，因此请务必在 `finally` 块或 `afterEach` 中解锁。这两个方法都在应用会话上运行：在调用 [`app.close()`](#close) 之后，它们会以 `APP_NOT_OPEN` 失败，直至通过 `app.open()` 或 `screen.navigate()` 重新打开应用，因此请在关闭应用前解锁。
+引擎绝不会替你解锁设备。在锁屏状态下失败的测试会把锁定状态留给该设备上的下一个测试，因此请务必在 `finally` 块或 `afterEach` 中解锁。
 
 | 抛出错误 | 发生条件 |
 | --- | --- |
@@ -1135,7 +1145,6 @@ expect(await context.isLocked()).toBe(false);
 - 屏幕锁定时返回 `true`，未锁定时返回 `false`：在 Android 手机或平板上读取 keyguard 状态，在 iOS 模拟器上读取 SpringBoard 锁定状态。
 - 不会改变设备状态，也不计入 [`transition`](#transition) 预算的触发操作。
 - 没有锁屏界面时返回 `false`，包括屏幕锁定设为“无”的 Android 设备，或未锁定但屏幕熄灭的 iOS 模拟器。
-- 与 `lock` 和 `unlock` 一样在应用会话上运行：在调用 [`app.close()`](#close) 后会以 `APP_NOT_OPEN` 失败，直至通过 `app.open()` 或 `screen.navigate()` 重新打开应用。
 
 | 抛出错误 | 发生条件 |
 | --- | --- |
@@ -1335,6 +1344,27 @@ React Native 会按设备当前语言写入 Android 角色描述，因此在对�
 
 iOS 上的 `StaticText`、`Text` 以及 Android 上的 `TextView` 映射为 `text`，Android 的 `WebView` 映射为 `document`。它们都不是 `getByRole` 角色：查找文本请使用 `getByText`。
 
+## 各框架的测试 ID
+
+`getByTestId` 在 iOS 上读取无障碍标识符，在 Android 上读取资源 ID。各 UI 框架有自己的设置方式：
+
+| 框架 | 设置 ID 的方式 | 示例 |
+| --- | --- | --- |
+| React Native | `testID` | [with-expo](https://github.com/e2e-inc/e2e/tree/main/examples/with-expo) |
+| SwiftUI | `.accessibilityIdentifier()` | [with-swiftui](https://github.com/e2e-inc/e2e/tree/main/examples/with-swiftui) |
+| UIKit | `view.accessibilityIdentifier`，或 Interface Builder 的 Identity 检查器中的 Identifier | - |
+| Jetpack Compose | `Modifier.testTag()` | [with-compose](https://github.com/e2e-inc/e2e/tree/main/examples/with-compose) |
+| Compose Multiplatform | `Modifier.testTag()` | [with-kotlin-multiplatform](https://github.com/e2e-inc/e2e/tree/main/examples/with-kotlin-multiplatform) |
+| Flutter | `Semantics(identifier:)` | [with-flutter](https://github.com/e2e-inc/e2e/tree/main/examples/with-flutter) |
+| .NET MAUI | `AutomationId` | [with-maui](https://github.com/e2e-inc/e2e/tree/main/examples/with-maui) |
+| NativeScript | `testID` | [Norrix 指南](https://docs.norrix.net/guides/e2e-testing/#3-write-a-first-test) |
+
+- 在 Android 上，原生 `android:id` 和 .NET MAUI 的 `AutomationId` 会读取为 `<package>:id/<id>`。与 iOS 一样，`getByTestId('greet')` 无需应用包名就能找到它们。`android:id/content` 等框架 ID 只能完整匹配。
+- 在 Android 上，Compose 会隐藏测试标签，直到根可组合项设置 `Modifier.semantics { testTagsAsResourceId = true }`。没有它，`getByTestId` 将找不到它们。（iOS 会原样读取 Compose Multiplatform 标签，因此只有你的 Android Activity 需要该标志。）
+- 在 SwiftUI 中，在 `VStack` 等容器上设置 `.accessibilityIdentifier()` 会覆盖其子元素的标识符，导致匹配歧义。在标识符之前添加 `.accessibilityElement(children: .contain)` 即可同时保留两者。
+- 在 Flutter 中，用 `MergeSemantics` 包装按钮的 `Semantics`，使 ID 和按钮角色落在同一个节点上。
+- 在 NativeScript 中，`testID` 和 `accessibilityIdentifier` 设置相同的 ID：`getByTestId('login-button')` 在两个平台上都能找到 `<Button text="Login" testID="login-button" />`。`accessibilityLabel` 设置的是名称，而非 ID。在 Android 上，NativeScript 会将它放在文本之前，因此 `<Button text="Help" accessibilityLabel="Open help" />` 的名称为 `Open help. Help`。使用 `getByRole('button', /^Open help/)` 匹配。
+
 ## 可见性
 
 当平台报告设备节点位于屏幕之外时，该节点会被视为隐藏。当软键盘在 iOS 上遮住控件在屏幕上的全部可见部分，或在 Android 上遮住其中心点时，也会将其隐藏。`toBeVisible()`、`scrollUntilVisible` 和 `getByRole` 会把隐藏的输入框当作滚动出视口的输入框处理。键盘自身的按键、候选词条和停靠栏保持可见，当前获得焦点的输入框也保持可见。
@@ -1370,8 +1400,6 @@ iOS 上的 `StaticText`、`Text` 以及 Android 上的 `TextView` 映射为 `tex
 
 每个缓存步骤都以设备的 [`location`](#capabilities) 作为锚点，且只在录制时所在的屏幕上回放。例如，来自 `app / General` 的步骤只在应用回到 General 界面时回放。在 [Revyl](/integrations/revyl) 模拟器上没有导航栏，因此屏幕标题改为取自标题文本。
 
-当操作打开新屏幕时，[回放检查](/cache#replay-checks)（例如 `Order #{integer}`）可以在标题和可见标签中匹配新生成的编号。应用身份仍须一致。
-
 ```ts
 await screen.getByText('General').tap();
 await agent.act('Open About and read the iOS version');
@@ -1382,6 +1410,273 @@ await agent.act('Open About and read the iOS version');
 - 请在步骤之间切换应用。
 - 在 [`screen.navigate(url)`](#navigate) 之后录制的步骤，在链接再次打开同一屏幕时会正常回放。
 - 要在 bundle id 不同的构建产物（例如 `com.example.app.pr123`）上回放录制，请为两个构建设置相同的测试目标 [`appIdentity`](/reference/config#appidentity)。
+
+## 托管设备
+
+将 `DeviceProvider` 传给 `mobile({ device })`，可从托管服务租用模拟器或手机。每个工作进程槽位在预备阶段各自租用一台设备，并在运行结束时释放。
+
+### 编写提供方
+
+```ts
+export interface DeviceProvider {
+  /** Label in progress lines and error messages. */
+  readonly name: string;
+  acquire(request: DeviceRequest): Promise<DeviceLease>;
+  release(lease: DeviceLease, context: DeviceReleaseContext): Promise<void>;
+  record?(lease: DeviceLease, context: ProviderRecordContext): Promise<ProviderRecording>;
+  readonly storage?: DeviceProviderStorage;
+}
+
+export interface DeviceLease {
+  /** The provider's handle (a session id), handed back to `release`. */
+  readonly id: string;
+  /** The agent-device daemon the worker connects to; a lease names this, `client`, or both. */
+  readonly daemon?: { readonly baseUrl: string; readonly authToken?: string };
+  /** agent-device client configuration the worker's client is created with: a lease scope, a `stateDir`. */
+  readonly client?: DeviceClientConfig;
+  /** Device to select inside that daemon, when it hosts more than one. */
+  readonly device?: string;
+  /** Device to select inside that daemon by the id agent-device lists it under: a simulator UDID or an Android serial. */
+  readonly deviceId?: string;
+  /** Bundle id or package the provider installed itself; skips the engine's `app.appPath`. */
+  readonly installedApp?: string;
+}
+```
+
+**`acquire`** 会在运行器进程中为所有工作进程槽位同时执行。请求包含 `platform`、`runId`、`targetName`、`slot`、`slots`、`app`（引擎的 `app.bundleId`）、解析后的 `appPath`、`agentDeviceVersion`（用于启动指定版本守护进程的服务）、`projectRoot`、`env`、中断 `signal`，以及会传给报告器的 `log`。
+
+- 从 `request.env` 读取令牌，而非 `process.env`。从 `request.projectRoot` 下读取项目文件，而非 `process.cwd()`。
+- 没有内容需要运行的测试目标不会租用设备。
+- 只有请求包含 `appPath` 时才设置 `installedApp`。否则运行会失败。
+- 要通过租约的守护进程安装请求的 `appPath`，请返回 `@e2e-dev/mobile/lease` 中的 `installLeasedApp(request, lease)`。
+
+**`release`** 会在最后一个工作进程退出后，或专用客户端释放时，在 `cleanupTimeout` 内执行。失败或中断时也会执行，包括 `provision()` 抛出异常时。它接收 `acquire` 返回的对象（因此提供方可以在该对象上保留自己的字段），以及带有 `timeoutMs`（`release` 开始时剩余的清理预算，单位为毫秒）的 `context`。只有 `DeviceLease` 字段会传给工作进程。当某个槽位租用失败时，运行会在任何测试开始前结束：引擎会中止仍在租用的槽位的 `signal`，并释放已经获取的所有租约（包括在中止之后才授予的租约）。如果 `acquire` 或 `release` 抛出 `e2e/engine` 中的 `ConfigurationError`（例如缺少 API 密钥），运行会以配置错误及提供方的错误码（例如 `INVALID_CONFIG`，退出码 2）失败；其他错误均为 `ENGINE_FAILURE`（退出码 3）。
+
+对于包含 `storage` 的提供方，`release` 必须在擦除应用数据之前撤销旧租约的访问权限。工作进程可能未能清除凭据，或者仍有正在进行的写入操作。在擦除成功之前不要复用该设备。
+
+**`client`** 是 JSON 格式的 agent-device 客户端配置，会叠加到会话名称和 `daemon` 地址之上。如果租约设置了 `session`、`daemonBaseUrl`、`daemonAuthToken`、`daemonTransport`、`coordinateUnit` 或 `coordinateDensity`，就会被拒绝。对于 agent-device 自身的设备云运行时，`client` 包含 `leases.allocate` 返回的租约作用域：`tenant`、`runId`、`leaseId`、`leaseBackend` 和 `leaseProvider`。没有作用域的命令会回退到本地设备。不含 `daemon` 的租约会附加到本地守护进程（位于 `client.stateDir`，省略 `stateDir` 时位于 agent-device 的默认状态目录）。工作进程绝不会启动提供方的守护进程：请将引擎对应版本的 `agent-device` 添加为依赖项，并在 `acquire` 返回前调用 `ensureDaemon(stateDir ? { stateDir } : undefined)`，就像 `agentDeviceLeases()` 所做的那样。
+
+**`daemon.baseUrl`** 必须使用 https，或在回环地址上使用 http。工作进程会拒绝向其他主机发送明文 http，确保守护进程令牌绝不以未加密方式在网络上传输。访问远程守护进程请使用 https、SSH 隧道或 Tailscale Serve，或设置 `AGENT_DEVICE_ALLOW_INSECURE_TRANSPORT=1` 以允许明文 http。
+
+**`record`** 是可选的。当一次尝试录制视频时，工作进程会调用它来代替 agent-device 的屏幕录制。工作进程可能是另一个进程，因此 `record` 只接收租约字段，不接收 `acquire` 保留的状态。它返回 `ProviderRecording`，其 `stop` 要么将文件写入收到的目录并返回 `{ file }`，以编号文件（例如 `video/001.mp4`）的形式保存；要么为服务保管的录制返回 `{ url, mediaType }`，由报告链接。`record` 失败会使尝试的启动失败。`stop` 失败时，会在尝试结束时再试一次。从 `@e2e-dev/mobile` 导入 `ProviderRecording` 和 `ProviderRecordContext`。
+
+**`storage`** 是可选的（`DeviceProviderStorage`：`{ get, set, clear }`）。提供该属性后，在提供方租用的设备上打开的句柄会声明 `storage`（`EngineStorageData`：`{ data: Blob, expiresAt?: string }`），从而支持 `test.setup`、`session.save()`、`{ session }`，以及 `@e2e-dev/core` 中的 `context.storage.get()` / `launch(engine, { app, storage })`。与 `record` 类似，这些钩子在工作进程中运行，仅接收跨进程传递的 `DeviceLease` 字段，以及携带 `platform`、`appId`、`runId`、`targetName`、`env`、`timeoutMs`、`signal` 和 `onMutate` 的 `DeviceStorageContext`。一旦引擎调用了提供方的 `get()` 或 `set()`，在句柄关闭时就会调用 `clear()`，即使钩子失败也是如此。如果清理失败，引擎会在下一次启动或工作进程释放时重试。在更改应用数据前请调用 `context.onMutate?.()`，以便引擎立即使过期的屏幕引用失效。`set()` 必须整体替换应用的持久化存储并保持应用关闭。提供方必须将 `EngineStorageData` 视为凭据：绝不要持久化、缓存、记录它，或在错误消息中回显存储字节。省略 `storage` 则不会在该提供方的租约上声明 `storage`。
+
+<Accordion title="示例：会话 API 的提供方">
+典型的会话 API 需要三个请求：创建会话、轮询直到守护进程可访问，以及停止会话。
+
+```ts title="device-provider.ts" expandable
+import { setTimeout as delay } from 'node:timers/promises';
+import type { DeviceProvider } from '@e2e-dev/mobile';
+
+/**
+ * Leases devices from a service that starts an agent-device daemon per
+ * session. Replace the three requests with your service's API.
+ */
+export function hostedDevices(options: { serviceUrl: string; image: string }): DeviceProvider {
+  async function stop(id: string, token: string, signal: AbortSignal) {
+    const response = await fetch(`${options.serviceUrl}/sessions/${id}/stop`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    });
+    if (!response.ok) throw new Error(`could not stop session ${id}: HTTP ${response.status}`);
+  }
+
+  return {
+    name: 'hosted-devices',
+    async acquire(request) {
+      const token = request.env['DEVICE_SERVICE_TOKEN'];
+      if (token === undefined || token === '') throw new Error('DEVICE_SERVICE_TOKEN is not set');
+      const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+      // If the run is cancelled during creation, we still need the session ID to stop it.
+      request.signal.throwIfAborted();
+      const created = await fetch(`${options.serviceUrl}/sessions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          platform: request.platform,
+          image: options.image,
+          name: `e2e ${request.runId} ${request.targetName} ${request.slot + 1}/${request.slots}`,
+        }),
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!created.ok) throw new Error(`device service: HTTP ${created.status}`);
+      const { id } = (await created.json()) as { id: string };
+      try {
+        for (;;) {
+          request.signal.throwIfAborted();
+          const response = await fetch(`${options.serviceUrl}/sessions/${id}`, { headers, signal: request.signal });
+          if (!response.ok) throw new Error(`device service: HTTP ${response.status}`);
+          const session = (await response.json()) as { status: string; daemonUrl?: string; daemonToken?: string; viewerUrl?: string };
+          if (session.status === 'ready' && session.daemonUrl !== undefined) {
+            if (session.viewerUrl !== undefined) request.log(`watch at ${session.viewerUrl}`);
+            const auth = session.daemonToken === undefined ? {} : { authToken: session.daemonToken };
+            return { id, daemon: { baseUrl: session.daemonUrl, ...auth } };
+          }
+          if (session.status !== 'starting') throw new Error(`device service: session ${id} is ${session.status}`);
+          await delay(5_000, undefined, { signal: request.signal });
+        }
+      } catch (cause) {
+        // Until acquire returns a lease, the engine cannot call release for this session.
+        await stop(id, token, AbortSignal.timeout(30_000)).catch((cleanup: unknown) => {
+          throw new AggregateError([cause, cleanup], `${String(cause)}\n${String(cleanup)}`, { cause });
+        });
+        throw cause;
+      }
+    },
+    async release(lease, context) {
+      await stop(lease.id, context.env['DEVICE_SERVICE_TOKEN'] ?? '', context.signal);
+    },
+  };
+}
+```
+</Accordion>
+
+<Accordion title="示例：agent-device 支持的设备云">
+对于 agent-device 本身支持的设备云，无需自建会话 API。`@e2e-dev/mobile/lease` 的 `agentDeviceLeases()` 会为每个工作进程槽位启动一个 agent-device 守护进程，使用 `env` 中的凭据，根据 `selectors` 分配租约，在运行持有租约期间保持其存活，并在释放时要求 agent-device 确认会话已结束，否则报错。`@e2e-dev/testmu` 的 `testmu()` 对 [TestMu AI](/integrations/testmu) 采用此方式，`@e2e-dev/browserstack` 的 `browserstack()` 对 [BrowserStack](/integrations/browserstack) 也是如此，`@e2e-dev/revyl` 的 `revyl()` 对 [Revyl](/integrations/revyl) 同样如此。
+
+当设备云需要 agent-device 提供方插件时，请添加其依赖并传入 `agentDevicePlugin(import.meta.resolve('@agent-device/<plugin>'))`：在 `acquire` 中调用它的 `assertVersion(request.agentDeviceVersion)`，并将它的 `prepareHome` 随租约传入，以便在守护进程的主目录中注册该插件。
+
+```ts title="device-cloud-provider.ts" expandable
+import type { DeviceProvider } from '@e2e-dev/mobile';
+import { agentDeviceLeases, agentDevicePlugin } from '@e2e-dev/mobile/lease';
+
+/**
+ * Leases devices from a device cloud agent-device itself speaks to. Each
+ * worker slot gets its own agent-device daemon, whose runtime for the cloud
+ * starts the session when the lease is allocated and ends it on release.
+ * `provider` is agent-device's name for the cloud, and `plugin` the entry of
+ * its agent-device plugin: `import.meta.resolve('@agent-device/<plugin>')`.
+ */
+export function cloudDevices(options: { provider: string; plugin: string; device: string; osVersion: string; app: string }): DeviceProvider {
+  const leases = agentDeviceLeases({ provider: options.provider, label: options.provider });
+  const plugin = agentDevicePlugin(options.plugin);
+  return {
+    name: options.provider,
+    async acquire(request) {
+      plugin.assertVersion(request.agentDeviceVersion);
+      const token = request.env['CLOUD_TOKEN'];
+      if (token === undefined || token === '') throw new Error('CLOUD_TOKEN is not set');
+      return leases.acquire(request, {
+        // The daemon's runtime reads the credentials from its environment.
+        env: { CLOUD_TOKEN: token },
+        selectors: { device: options.device, providerOsVersion: options.osVersion, providerApp: options.app },
+        summary: `${options.device}, ${request.platform} ${options.osVersion}`,
+        // The daemon loads the plugin from a home of its own.
+        prepareHome: plugin.prepareHome,
+      });
+    },
+    release: (lease, context) => leases.release(lease, context),
+  };
+}
+```
+</Accordion>
+
+## 真机限制
+
+某些设备控制需要模拟器。在手机上，它们会失败并返回 agent-device 的消息。
+
+- 在 iPhone 上，所有设备设置都仅限模拟器：`app.permissions`、`context.setPermission`、`context.storage.clear()`、`context.setLocation`、`context.clearLocation`、`context.setAppearance`、`context.setLocale`、生物识别方法和 `context.clearKeychain`。`context.clipboard`、`context.setClipboard`、`context.fold`、`context.lock`、`context.unlock` 和 `context.isLocked` 也是如此。
+- 要在 iPhone 上从全新状态开始，请使用 `app.install(path, { reinstall: true })` 重新安装。设置 `app.bundleId` 或 `app` 选项，让 agent-device 知道要移除哪个应用。
+- 当 `xcrun devicectl list devices` 未列出较旧的 iPhone 时，agent-device 会在不使用 CoreDevice 的情况下操作它。点按、输入和屏幕读取可以使用。安装、`--video`、通过 `screen.navigate()` 打开链接和 `app.launchArguments` 会失败。请通过 Xcode 安装构建并固定 `app.bundleId`。
+- 在 Android 手机上，`context.setLocation` 仅限模拟器。`context.setBiometrics('fingerprint', ...)` 仅在手机提供 `cmd fingerprint` 时可用。
+- iPhone 上的 `--video` 由每秒约 15 帧的截图组成，并会丢帧。
+
+## 已知设备限制
+
+- 设备节点仅通过 `getAttribute()` 暴露 `label`、`resource-id`、`class`、`placeholder` 以及 Android 的 `content-desc`。参阅 [`getAttribute`](/reference/screen#getattribute)。
+- iOS 上的 React Native 标签页（`accessibilityRole="tab"`）角色为 `other`。请按测试 ID 或标签查询，并用 `toBeSelected` 断言。复选框、单选按钮和 `toBeChecked` 在两个平台上都可用。
+- 在 iOS 上，普通 React Native `View` 在树中没有子节点，因此对其使用 `filter({ has })` 和限定在其中的查询都匹配不到内容，而 `filter({ hasNot })` 会保留所有此类行，包括你想排除的行。将作用域限定为屏幕的 `ScrollView`（`screen.locator('role=scroll-area')`），或为子元素设置测试 ID。
+- 小于 48dp 的 Jetpack Compose 可点击控件会在树中显示为两个按钮，点按会以 `has no parent-owned touch point` 失败。请将控件设为至少 48dp，即 Android 的最小触摸目标尺寸。
+- 通过 `display: none` 隐藏的元素不会出现在树中，因此 `toBeAttached` 会失败。请断言 `toHaveCount(0)` 或 `toBeHidden`。
+- iOS 上的 `doubleTap()` 和 `screen.doubleTapAt()` 是间隔约 285 到 335 毫秒的两次点按。请为双击检测器设置至少 350 毫秒的时间窗口。
+- 在 iOS 上，调用 `context.home()` 后，`context.foregroundApp()` 仍会返回会话的应用。请改为检查屏幕。
+- 对于没有剪贴板服务 shell 命令的 Android 构建（例如 Android 16 模拟器），`context.clipboard()` 和 `context.setClipboard()` 会抛出 `UNSUPPORTED_CAPABILITY`。要检查复制结果，请粘贴到字段中再读取该字段。
+- 在 iPhone Duo 上，`--video` 录制的是开始录制时点亮的屏幕。`context.fold` 将应用移到另一块屏幕后，后续视频会变黑。
+- 关于键盘遮挡和屏幕外可见性，参阅[可见性](#visibility)。关于 `test.setup` / `{ session }` 存储限制（模拟器钥匙串、Android Keystore、远程守护进程），参阅[会话存储](#session-storage)。
+
+## 实用方案
+
+<Accordion title="字体大小与动画">
+`device` 没有提供设置系统字体大小或动画的方法，因此请通过 `unstable_raw` 设置。请在启动应用之前更改字体大小。正在运行的应用在重新启动前可能会保持旧尺寸，因此在测试中途更改后请调用 `app.open({ restart: true })`：
+
+```ts
+import { afterEach, test } from '@e2e-dev/mobile';
+import { expect } from 'e2e';
+
+afterEach(async ({ context }) => {
+  const { client, selection } = context.unstable_raw;
+  await client.settings.update({ ...selection, setting: 'text-size', state: 'large' });
+});
+
+test('the checkout button shows at the largest text size', async ({ app, screen, context }) => {
+  const { client, selection } = context.unstable_raw;
+  await client.settings.update({ ...selection, setting: 'text-size', state: 'accessibility-extra-extra-extra-large' });
+  await app.open();
+  await expect(screen.getByRole('button', 'Checkout')).toBeVisible();
+});
+```
+
+`text-size` 适用于 iOS 模拟器和 Android；两者的默认值均为 `large`。`setting: 'animations'`（`state` 为 `'off'` 或 `'on'`）仅支持 Android，在 iOS 上会失败。在 Android 上，它会将窗口、过渡和动画缩放比例设为 0 或 1。这两项设置都会在测试结束后保留，因此请在 `afterEach` 中将它们恢复。下一个测试会全新启动应用，因此只需恢复设置即可。
+</Accordion>
+
+<Accordion title="用于图片选择器测试的照片">
+`device` 无法向相册添加照片，因此请在应用启动前从宿主机添加。在 iOS 模拟器上，使用 `xcrun simctl addmedia`，其中 `deviceId` 是模拟器的 UDID。每次调用 `addmedia` 都会添加一份副本，而智能体步骤无法区分完全相同的照片，因此该示例在模拟器自身的数据目录中留下一份标记文件，仅添加一次照片。抹掉模拟器时，该标记会随相册一并清除：
+
+```ts
+import { execFileSync } from 'node:child_process';
+import { existsSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { test } from '@e2e-dev/mobile';
+import { expect } from 'e2e';
+
+// Put a JPEG named receipt.jpg beside this test.
+const receipt = resolve(import.meta.dirname, 'receipt.jpg');
+
+function addPhotoOnce(deviceId: string, file: string): void {
+  const listing = execFileSync('xcrun', ['simctl', 'list', 'devices', '-j'], { encoding: 'utf8' });
+  const { devices } = JSON.parse(listing) as {
+    devices: Record<string, { udid: string; dataPath: string }[]>;
+  };
+  const simulator = Object.values(devices).flat().find((d) => d.udid === deviceId);
+  if (!simulator) throw new Error(`No simulator ${deviceId}`);
+  const marker = resolve(simulator.dataPath, 'tmp', 'receipt-photo-added');
+  if (existsSync(marker)) return;
+  execFileSync('xcrun', ['simctl', 'addmedia', deviceId, file]);
+  writeFileSync(marker, file);
+}
+
+test('attaches the receipt from the photo library', { platforms: ['ios'] }, async ({ app, screen, context }) => {
+  addPhotoOnce(context.metadata.deviceId, receipt);
+  await app.open();
+  await screen.getByLabel('Choose photo').tap();
+  await screen.getByRole('image', /^Photo, /).first().tap();
+  await expect(screen.getByText(/^Receipt attached/)).toBeVisible();
+});
+```
+
+系统选择器在应用之外运行，但其中的照片会出现在屏幕树中，每张都是一个 `image`，名称为 `Photo, ` 加上拍摄日期。选择器按该日期从新到旧排序，即照片 EXIF 数据中的日期，而不是你添加照片的日期。
+
+Android 模拟器需要通过 `adb` 推送文件并触发媒体扫描，且其选择器是另一个拥有自身名称的应用。本页尚未在 Android 上验证此方案，因此在编写该定位器之前，请先在追踪记录中查看选择器的语义树。
+</Accordion>
+
+<Accordion title="录制过渡过程">
+[`screen.startRecording()` 和 `screen.stopRecording()`](/reference/screen#screen-startrecording) 会将屏幕的某一段过程录制为 `.mp4`。定位器的 `boundingBox()` 在 iOS 上以点为单位返回元素的位置和尺寸，在 Android 上默认以[密度无关像素（dp）](#coordinates)为单位返回。
+
+```ts
+test('the sheet slides up', { video: 'off' }, async ({ app, screen }) => {
+  await app.open();
+  await expect(screen.getByRole('button', 'Open sheet')).toBeVisible();
+  await screen.startRecording({ name: 'sheet' });
+  await screen.getByRole('button', 'Open sheet').tap();
+  await expect(screen.getByText('Sheet title')).toBeVisible();
+  const [video] = await screen.stopRecording();
+});
+```
+
+请在应用打开后再启动录制。在 `app.close()` 之后启动的录制会在停止时结束设备会话，因此结束后请再次打开应用。当 [`videoTouches`](#videotouches) 为 `true` 时会显示点击位置，但设备提供方自带的录制除外。
+</Accordion>
 
 ## 相关内容
 

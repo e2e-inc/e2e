@@ -27,6 +27,10 @@ Playwright, sehingga versi `@playwright/test` Anda tetap milik Anda. e2e
 membaca `e2e.config.ts` dan secara bawaan menemukan `tests/**/*.e2e.ts`, jadi
 jaga kedua pola file tetap terpisah.
 
+Agar Playwright Test tetap menjadi satu-satunya runner Anda, panggil e2e dari
+spec dengan [`@e2e-dev/core`](/core). Paket ini membuka browser-nya sendiri,
+sehingga tidak dapat bertindak pada `page` milik Playwright.
+
 <SetupPrompt>
 
 <Prompt description={migrationPrompt} children={migrationPrompt} actions={["copy", "cursor"]} />
@@ -184,6 +188,7 @@ hanya berjalan di browser, jadi tes yang memakainya mendeklarasikan
 | Playwright | e2e |
 | --- | --- |
 | `page.goto(path)` | `screen.navigate(path)`, atau `screen.navigate(url, { timeout })` |
+| `page.goto('file://...')` | URL `file:` sebagai `app.url`, lalu `screen.navigate('about.html')` untuk file di foldernya. Lihat [file sebagai aplikasi](/reference/config#a-file-as-the-app) |
 | `page.goBack()`, `goForward()`, `reload()`, `url()`, `title()`, `setViewportSize()` | `screen.back()`, `forward()`, `reload()`, `url()`, `title()`; `context.setViewport()` |
 | `page.waitForURL(url)` | `screen.waitForURL(url)` dengan glob, `RegExp`, atau URL persis |
 | `page.screenshot({ fullPage, clip })` | `screen.screenshot(label, { fullPage, clip })`, dilampirkan ke laporan; `fullPage` hanya di web dan Electron |
@@ -225,6 +230,7 @@ hanya berjalan di browser, jadi tes yang memakainya mendeklarasikan
 | `test.slow()`, `test.slow(condition, description)` | sama di dalam isi tes atau `beforeEach`: menjadikan batas waktu tes yang berlaku tiga kali lipat; di `beforeAll`, batas waktu hook itu sendiri. Sekali per percobaan, seperti di Playwright. Di tingkat describe (bentuk apa pun) hasilnya `COLLECTION_ERROR`: panggil di `beforeEach` |
 | `beforeEach`, `afterEach`, `beforeAll`, `afterAll` | sama, tanpa judul; `beforeAll` dan `afterAll` mendapat fixture worker, bukan `context` atau `screen` |
 | `test.describe.skip`, `test.describe.serial`, `describe.configure({ mode: 'serial', retries, timeout })` | `test.describe(title, { skip, serial, retries, timeout }, fn)` |
+| `lock` pada tes, grup, atau `describe.configure` | [Sama](/reference/test#lock). Tes yang dijadwalkan bersama menahan seluruh lock-nya sampai batch berakhir. |
 | `fullyParallel` di konfigurasi atau project, `--fully-parallel` | sama, di konfigurasi atau pada target |
 | `describe.configure({ mode: 'parallel' })`, `test.describe.parallel` | `describe.configure({ parallel: true })`, atau `{ parallel: true }` pada `describe`, lihat [`parallel`](/reference/test#parallel) |
 | `describe.configure({ mode: 'default' })` | `describe.configure({ parallel: false })`, atau `{ parallel: false }` pada `describe` |
@@ -375,13 +381,13 @@ Playwright.
 | `--only-changed` | `--changed-since <ref>` dengan [filter tes](/filters) di `filters` |
 | `page.$()`, `$eval()`, `elementHandle()`, nilai `evaluate` non-JSON, `locator.page()` | Locator, dan `screen.evaluate` dengan JSON masuk dan keluar, yang dicatat dan disamarkan laporan. Berikan `screen` ke page object |
 | Dialog tanpa handler, ditutup secara senyap | `context.onDialog('dismiss')`. `alert`, `confirm`, atau `prompt` tanpa handler menggagalkan langkah berikutnya |
-| `page.goto('data:...')`, `'file://...'` | `route.fulfill({ body, contentType: 'text/html' })` pada URL aplikasi. Hanya `http` dan `https` yang dibuka |
+| `page.goto('data:...')` | `route.fulfill({ body, contentType: 'text/html' })` pada URL aplikasi. URL `data:` tidak dapat dibuka |
 | `getByRole(role, { includeHidden })` | `screen.locator('role=button[include-hidden=true]')`. Query role mengikuti pohon aksesibilitas |
 | `--grep @smoke` untuk tag, regex posisional, `file:line:column` | `--tag smoke`; glob atau nama saja; `file:line` |
 | `getByTitle()` | `screen.locator('[title="Close"]')`. Title adalah atribut DOM, jadi tidak punya query `screen` |
 | `page.waitForLoadState()` | Assertion pada apa yang ditampilkan halaman berikutnya. Navigasi menunggu `load`, dan setiap tindakan dan assertion menunggu node-nya |
 | `npx playwright codegen`, Inspector | [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) membiarkan coding agent menggerakkan aplikasi selagi menulis tes; `screen.debug()` mencetak pohon |
-| `{ force: true }`, `{ trial: true }` | `click({ position })` melewati pemeriksaan actionability; `toBeVisible()` dan `toBeEnabled()` untuk trial |
+| `{ force: true }`, `{ trial: true }` | `click({ position })` melewati pemeriksaan aktif dan tertutup, meski tetap menunggu elemen berhenti bergerak. Gunakan `toBeVisible()` dan `toBeEnabled()` untuk trial |
 | `ariaSnapshot()`, `toMatchAriaSnapshot()`, `toMatchSnapshot()` | `expect(await screen.tree()).toContain(...)`; file fixture dan `toEqual` |
 | `keyboard.insertText()`, `inputValue()` pada `<label>` | `fill()`; kontrol itu sendiri, dicari dengan `getByLabel` |
 | `use.connectOptions`, mode trace `retain-on-first-failure` dan `retain-on-failure-and-retries` | `web({ connect })` lewat CDP dan `trace: 'retain-on-failure'` |
@@ -437,6 +443,11 @@ Playwright.
 | Percobaan ulang | 0 | 1 di CI, 0 secara lokal |
 | Worker | setengah dari inti CPU | 1 di CI, setengah dari inti CPU secara lokal |
 | Trace | `off` (`on-first-retry` di konfigurasi scaffold) | `retain-on-failure` |
+
+Percobaan ulang menjalankan ulang seluruh tes. Di CI, tes yang membuat pesanan
+atau mengirim email dapat melakukannya dua kali. Bersihkan data yang dibuat di
+[fixture](/fixtures). Jika efeknya tidak dapat dibatalkan, atur `retries: 0`
+pada tes. Di grup serial, atur pada grup, bukan pada tes di dalamnya.
 
 ## Aplikasi Electron
 

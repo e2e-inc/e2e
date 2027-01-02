@@ -73,8 +73,8 @@ const { summary, cache } = await agent.act('Sign in', {
 | Field `cache` | Deskripsi |
 | --- | --- |
 | `mode` | `self-finalized`: seluruh trace diputar ulang dan langkah lolos dengan nol panggilan model. `agent-concluded`: awalan yang diputar ulang menyerahkan langkah ke executor. `missed`: executor menjalankan langkah dari awal, atau di bawah [`cache.strict`](/reference/config#strict) langkah gagal tanpa mencapai executor. |
-| `reason` | Alasan miss atau penyerahan, tidak ada pada `self-finalized`. Masing-masing dijelaskan pada [Mengapa langkah tidak diputar ulang](/cache#why-a-step-was-not-replayed). |
-| `derived` | Hadir pada `gap` di nilai yang diketik, atau pada [tool proyek](/tools#cached-runs) read-only yang inputnya berasal dari layar, screenshot, atau tanggal saat ini. Menyebut aturan (`pixels`, `whole-node`, `minted-token`, atau `date`) yang menandai nilai itu sebagai khusus untuk eksekusi ini. |
+| `reason` | Alasan miss atau penyerahan, tidak ada pada `self-finalized`. Masing-masing dijelaskan pada [Mengapa langkah tidak diputar ulang](/reference/config#why-a-step-was-not-replayed). |
+| `derived` | Hadir pada `gap` di nilai yang diketik, atau pada [tool proyek](/tools#cached-runs) read-only yang inputnya berasal dari layar atau screenshot. Menyebut aturan (`pixels`, `whole-node`, atau `minted-token`) yang menandai nilai itu sebagai khusus untuk eksekusi ini. |
 | `notRecorded` | `param-collision` saat input baru tumpang tindih dengan param lain atau e2e tidak dapat mengaitkan pengisian atau konfirmasinya dengan input tersebut secara aman. |
 | `replayedActions` | Berapa banyak tindakan terekam yang dijalankan replay sebelum selesai atau menyerahkan kendali. |
 | `totalActions` | Berapa banyak tindakan terekam yang disimpan entri cache yang dirujuk. |
@@ -95,6 +95,14 @@ const { summary, cache } = await agent.act('Sign in', {
 
 Opsi yang sama berlaku untuk [konteks yang diluncurkan](/core#replay-recorded-steps).
 Teruskan `name` ke `launch` untuk memisahkan rekaman berdasarkan alur.
+
+Setel `timeout` pada `agent.act` saat balasan chat atau hasil lain mungkin
+muncul terlambat di layar yang diharapkan. Setelah
+[strict replay](/cache#fail-on-a-stale-recording) mencapai layar tersebut,
+e2e dapat menggunakan sisa waktu langkah untuk memeriksa perubahan yang
+direkam. e2e berhenti begitu perubahan itu muncul. Ketidakcocokan dapat
+memakan hampir seluruh batas waktu sebelum gagal. Assertion berikutnya baru
+dimulai setelah `agent.act` selesai.
 
 Nilai `params` berasal dari kode Anda, tidak pernah dari model. Nilainya aman
 untuk JSON, paling besar 64 KiB dan sedalam 32 tingkat. Bungkus nilai yang

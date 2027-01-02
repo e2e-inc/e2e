@@ -1,0 +1,315 @@
+---
+title: 将 e2e 从 0.26 升级到 0.27
+sidebarTitle: 从 e2e 0.26.1 升级
+description: "将 e2e 从 0.26 升级到 0.27：更新包、配置和测试，重新录制回放缓存，并检查 CI、报告和截图。"
+keywords: [upgrade, migration, breaking changes, changelog]
+---
+
+import { SetupPrompt } from '../snippets/setup-prompt-card.jsx';
+
+export const upgradePrompt = `将这个项目中的 e2e 从 0.26 升级到 0.27。文档：\`https://e2e.com/docs/upgrading.md\`
+
+1. 运行 \`git status\`。如果有未提交的更改，停下来询问我该如何处理。
+2. 运行 \`npx e2e upgrade\`（或对应的 pnpm 或 bun 命令），然后阅读 \`node_modules/e2e/docs/upgrading.mdx\`。在 \`node_modules/e2e/docs/reference/\` 中查阅你修改的每个 API，不要猜测。
+3. 更新 \`e2e.config.ts\`：将测试目标的 \`app\` 移入引擎中，将 \`command\` 改为 \`server()\` 服务，并从测试目标中移除 \`platform\`。按照指南设置 \`appIdentity\` 和 \`environment\`。
+4. 运行 \`npx e2e list\` 并修复所有 \`INVALID_CONFIG\` 错误。如果出现指向某个测试文件的 \`COLLECTION_ERROR\`，说明配置已成功加载。
+5. 更新测试、测试夹具和页面对象，直到 \`npx e2e list\` 打印出所有测试。如果项目对它们进行类型检查，运行 \`npx tsc --noEmit\` 并修复所有错误。
+6. 类型检查会遗漏“仍能通过编译的变更”下的改动。手动搜索每一项：弹窗和第二个窗口、重复调用 \`app.open()\`、打开页面后立即读取页面的代码，以及 \`response.headers\`。
+7. 更新 CI 文件、脚本和自定义报告器：浏览器缓存路径、\`PLAYWRIGHT_*\` 变量、已移除的标志以及重命名的报告字段。
+8. 重新录制回放缓存会调用模型并产生费用。执行前先征询我的同意，然后不带 \`--strict-cache\` 运行一次测试套件。
+9. 修复失败项直到 \`npx e2e run\` 通过。不要为了通过而削弱或删除断言。如果某个测试是因为应用本身存在问题而失败，请告诉我。
+10. 在更新发生变化的截图基线前先向我展示。列出你做了哪些改动，以及有哪些内容无法验证（例如真机或 CI 运行）。`;
+
+`e2e` 0.27.0 改变了配置被测应用的方式、测试访问标签页和设备的方式，以及缓存智能体步骤的方式。大多数旧代码会直接报错并指明修复方式。部分调用仍能继续运行但行为已改变，因此即使你的测试套件已经通过，也请阅读[仍能通过编译的变更](#changes-that-still-compile)。
+
+<SetupPrompt>
+
+<Prompt description={upgradePrompt} children={upgradePrompt} actions={["copy", "cursor"]} />
+
+</SetupPrompt>
+
+## 一起升级相关包
+
+<CodeGroup>
+```bash npm
+npx e2e upgrade --dry-run   # show the plan
+npx e2e upgrade
+```
+
+```bash pnpm
+pnpm exec e2e upgrade --dry-run   # show the plan
+pnpm exec e2e upgrade
+```
+
+```bash bun
+bunx e2e upgrade --dry-run   # show the plan
+bunx e2e upgrade
+```
+</CodeGroup>
+
+这会更新 `e2e`、`package.json` 中的每一个 `@e2e-dev/*` 包，以及你本地的智能体技能副本。它还会添加引擎现在所需的配套包 `@e2e-dev/core`。如果你手动编辑 `package.json`，请使用以下版本：
+
+- `e2e` 0.27.0 和 `@e2e-dev/core` 0.27.0
+- `@e2e-dev/web` 0.18.0
+- `@e2e-dev/mobile` 0.14.0
+- `@e2e-dev/desktop` 0.2.0
+- `@e2e-dev/electron` 0.2.0
+
+`e2e` 和 `@e2e-dev/core` 必须保持相同版本。如果在一次运行中加载了两个版本的 `@e2e-dev/core`，运行会以 `INVALID_CONFIG` 停止并列出两份副本的路径。运行 `npm ls e2e @e2e-dev/core` 可查看第二份副本的来源。在 monorepo 中，请同时升级共享配置或测试夹具的所有包。
+
+## 更新配置
+
+现在由引擎接收 `app`，开发服务器改为通过[服务](/services)配置：
+
+```diff title="e2e.config.ts"
+- import type { E2EConfig } from 'e2e';
++ import { defineConfig, server } from 'e2e';
+  import { web } from '@e2e-dev/web';
+
++ const app = server({
++   executable: 'npm',
++   args: ['run', 'dev'],
++   host: 'localhost',
++   port: 3000,
++   readyPath: '/health',
++   reuseExisting: true,
++   autoStart: false,
++ });
++
+- export default {
++ export default defineConfig({
++   services: { app },
+    targets: [{
+      name: 'web',
+-     platform: 'web',
+-     engine: web(),
+-     app: {
+-       url: 'http://localhost:3000',
+-       identity: 'shop',
+-       readyUrl: 'http://localhost:3000/health',
+-       command: { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
+-     },
++     engine: web({ app: { service: 'app' } }),
++     appIdentity: 'shop',
+    }],
+- } satisfies E2EConfig;
++ });
+```
+
+如果有其他方式启动你的应用，可以跳过服务，直接写 `web({ app: { url } })`。与之前的 `command` 一样，`autoStart: false` 只在有测试目标使用该服务器时才启动它。
+
+- **`args` 或 `env` 中的 `{port}` 现在改为函数。** 请写作 `args: ({ port }) => ['dev', '--port', String(port)]`。参阅 [`server()`](/reference/config#server)。
+- **如果你的应用 URL 包含路径**（例如 `http://localhost:3000/store/`），请在 `web({ app: { url } })` 中保留它，并在测试目标上添加 `needs: { app }`。服务的 URL 不包含路径。
+
+| 0.26 中的写法 | 0.27 中的写法 |
+| --- | --- |
+| 移动端、桌面端或 Electron 测试目标上的 `app` | `mobile({ platform, app: { bundleId, appPath } })`、`desktop({ app: { bundleId } })`、`electron({ app: { appPath } })` |
+| `web({ basicAuth, headers, credentialOrigins })` | `web({ app: { url, basicAuth, headers, credentialOrigins } })`。`basicAuth` 密码使用普通字符串（例如 `process.env.STAGING_PASSWORD`），不再使用 `secrets.get()`。 |
+| `app.identity`、`app.environment` | 测试目标上的 [`appIdentity`](/reference/config#appidentity) 和 [`environment`](/reference/config#environment) |
+| 测试目标上的 `platform` | 直接移除。平台由引擎确定。 |
+| 未设置 `engine` 的测试目标 | `engine` 为必填项。接口测试请参阅[无需浏览器](/api-testing#without-a-browser)。 |
+
+- **`environment` 现在默认始终为 `'test'`。** 过去对于已部署的 URL 它默认为 `'production'`。如果你依赖了该默认行为，请显式设置 `environment: 'production'`。
+- **服务现在并行启动。** 过去服务会按你列出的顺序逐一启动。如果某个服务需要等待另一个服务先就绪，请将其添加到 [`needs`](/services#use-a-service-from-another-service-or-tool)，例如 `needs: { db }`。
+
+## 更新测试
+
+`browser`、`device`、`electron` 和 `desktop` 测试夹具已移除。现在使用 `app` 打开和关闭应用，`screen` 操作单个标签页或窗口，`context` 处理它们共享的一切状态：
+
+```diff title="tests/reports.e2e.ts"
+- test('exports a report', async ({ app, screen, browser }) => {
+-   await app.open('/reports');
+-   await browser.locator('#export').tap();
+-   await browser.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
++ test('exports a report', async ({ screen, context }) => {
++   await screen.navigate('/reports');
++   await screen.locator('#export').tap();
++   await context.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
+  });
+```
+
+每个测试在使用 `screen` 之前都必须先调用 `app.open()` 或 `screen.navigate()`，否则会以 `APP_NOT_OPEN` 失败。这现在也适用于移动设备（过去测试可能会直接从上一个测试停留的界面开始）。`app.open()` 不再接受路径参数。关于 `app.restart()`、`app.clearState()`、`app.back()` 以及其他已移除的 `app` 方法，请参阅 [`app` 迁移表](/reference/app#migration)。
+
+| 0.26 中的写法 | 0.27 中的写法 |
+| --- | --- |
+| `browser.goto(path)`、`app.open(path)` | `screen.navigate(path)` |
+| `browser.locator()`、`evaluate()`、`url()`、`title()`、`reload()`、`keyboard`、`mouse` | 移至 `screen` 上的同名成员 |
+| `browser.route()`、`cookies()`、`onDialog()`、`waitForResponse()`、`clock` | 移至 `context` 上的同名成员 |
+| `expect(browser)`、`expect(electron)` | `expect(screen)`，其中 `toHaveClass(locator, value)` 改为 `expect(locator).toHaveClass(value)` |
+| `browser.waitForPopup()`，以及 Electron 和桌面端的 `waitForWindow()` | `context.waitForScreen()` |
+| `browser.tabs()`、`browser.newTab()` | `await context.screens()`、`context.newScreen()` |
+| `device.openLink(url)`、`device.dismissKeyboard()`、`device.viewport()` | `screen.navigate(url)`、`screen.keyboard.dismiss()`、`screen.viewport()` |
+| `device.openApp(id)`、`installApp()`、`closeApp()` | `app.open({ app: id })`、`app.install()`、`app.close()` |
+| 设备设置，例如 `device.setLocation()` | 移至 `context` 上的同名方法 |
+| `electron.launch(options)` | `app.open({ ...options, restart: true })`。选项仅对该次启动生效，重启后如需保留请再次传入。 |
+| `electron.evaluate()` | `app.evaluate()` |
+| 下载对象上的 `absolutePath` | `path`（现在本身就是绝对路径） |
+| `Browser`、`Device`、`Electron`、`Desktop` 类型 | 单个标签页或窗口使用 `WebScreen`、`MobileScreen`、`ElectronScreen`、`DesktopScreen`，上下文使用 `WebContext` 等 |
+
+[各引擎提供的成员](/reference/context#what-each-engine-has)列出了每个平台的全部成员。以下改动同样需要修改代码：
+
+- **滑动使用 `distance` 和 `duration`。** `swipe()` 和 `scrollUntilVisible()` 中移除了 `momentum`。`distance` 表示要滚动容器的比例，最大为 `1`。参阅 [`screen.swipe`](/reference/screen#screen-swipe)。
+- **在浏览器中没有可跳转的历史记录时，`screen.back()` 和 `screen.forward()` 会失败。** 过去它们会在不跳转的情况下直接通过。请移除该调用，或先执行导航。
+- **移动端测试不能再在 `beforeAll` 中使用 `app`、`screen` 或设备设置。** 请将这些准备逻辑移至 `beforeEach` 或[测试夹具](/fixtures#run-a-fixture-for-every-test)中。
+- **`context` 和 `launch` 是内置测试夹具。** 如果你定义了同名的自定义测试夹具，请将其重命名，否则会覆盖内置测试夹具。
+
+## 仍能通过编译的变更
+
+e2e 不会对测试进行类型检查，因此以下改动不会触发编译报错，而是表现为令人困惑的失败，或测试出于错误原因通过。请逐项在测试套件中搜索排查。
+
+### `screen` 始终停留在第一个标签页或窗口
+
+过去调用 `waitForPopup()` 后，`screen` 会切换到弹窗；在桌面端则会跟随当前获得焦点的窗口。现在它绝不会切换。请使用 `context.waitForScreen()` 返回的屏幕对象：
+
+```diff
+- await browser.waitForPopup(() => screen.getByRole('button', 'Pay').tap());
+- await screen.getByRole('button', 'Confirm').tap();
++ const popup = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
++ await popup.getByRole('button', 'Confirm').tap();
+```
+
+如果你只替换了方法名，`screen` 会在弹窗背后的原页面上查找 `Confirm`。智能体作用于当前活动标签页，因此在弹窗中执行 `agent.act()` 之前请先调用 `await popup.activate()`。对于应用自行打开的桌面端对话框，请使用 `context.waitForScreen({ title })`。
+
+### `app.open()` 不会重置已打开的应用
+
+过去在同一个测试中第二次调用 `app.open()` 会重新加载应用 URL，或重启移动端/桌面端应用。现在它会让应用保持在当前位置：
+
+```diff
+- await app.open();
++ await screen.navigate(''); // on the web, to go back to the app's URL
+```
+
+```diff
+- await app.open();
++ await app.open({ restart: true }); // on any engine, to start fresh with data kept
+```
+
+### 打开页面不再等待 `load` 事件
+
+`app.open()` 和 `screen.navigate()` 现在会在 `DOMContentLoaded` 时返回，因此图片和延迟加载的脚本可能仍在加载。定位器本身会自动等待。在执行 `evaluate()` 或按坐标点按之前，请先等待所需元素就绪，或者显式请求旧行为：
+
+```diff
+- await browser.goto('/chart');
++ await screen.navigate('/chart', { waitUntil: 'load' });
+```
+
+### `request` 返回标准的 Fetch `Response`
+
+`headers` 现在是 `Headers` 对象，因此 `response.headers['x-total']` 会得到 `undefined`。开启严格检查的 TypeScript 项目会报出此问题，但运行时不会报错：
+
+```diff
+  const response = await request.get('/api/orders');
+- const total = response.headers['x-total'];
+- const orders = await response.json<Order[]>();
++ const total = response.headers.get('x-total');
++ const orders = await response.json();
+```
+
+响应体只能读取一次。请保存读取结果，或在首次读取前调用 `response.clone()`。`body()` 现已改名为 `bytes()`，且 `timeout` 在收到响应头时即结束计时，不再覆盖缓慢传输的响应体。`context.waitForResponse()` 返回的响应依然使用普通对象形式的 `headers`。参阅 [`Response`](/reference/request#response)。
+
+## 重新录制回放缓存
+
+智能体步骤现在保存为 `.replay.yaml` 文件，其中附带证明步骤生效的检查。0.26 版本的录制记录是 `.json` 文件且已不再回放，因此首次运行会为每个 `agent.act()` 调用模型。
+
+1. 先确定好测试名称、`appIdentity` 和 `environment`。之后再修改它们会导致需要重新录制。
+2. 如果你使用了 `@e2e-dev/acp` 或 `@e2e-dev/decision`，请确认已安装 `@e2e-dev/acp` 0.1.6 和 `@e2e-dev/decision` 0.3.5 或更高版本。旧版本下步骤虽然可以通过，但不会被保存。
+3. 在本机不带 `--strict-cache` 运行一次测试套件。如果配置中设置了 `cache.strict`，请先在本次运行中将其关闭。
+4. 删除 `.e2e/cache/` 中的旧 `.json` 文件。不要使用 `e2e cache clear`，因为它会把新的录制记录一并删掉。
+5. 如果你把录制记录提交到 Git，先从 `.gitignore` 中移除 `.e2e/cache/`（如果有），然后添加以下规则并提交新文件：
+
+```text title=".gitignore"
+.e2e/cache/*
+!.e2e/cache/*.replay.yaml
+```
+
+将每次运行都会变化的文本用 [`unique()`](/reference/agent#unique) 包裹起来。此类步骤现在只有在仅填写字段、选择固定选项且最多以一次按钮点击结束时才会回放。请拆分更长的步骤，否则它们每次都会调用模型并在 `--strict-cache` 下失败。在测试代码中提前算好日期，因为像“tomorrow”这样的表述会回放旧日期：
+
+```ts
+await agent.act('Schedule the delivery for {date}', { params: { date: tomorrow } });
+```
+
+`--strict-cache` 也变得更严格。没有录制记录的 `agent.act()` 现在会以 `REPLAY_MISSING` 失败，而不再调用模型。提交新文件后即可在 CI 中重新开启它。参阅[录制记录过期时使测试失败](/cache#fail-on-a-stale-recording)。
+
+## 不再依赖 Playwright 的网页端引擎
+
+`@e2e-dev/web` 现在自行驱动浏览器，不再安装 Playwright。它会下载自己的浏览器，因此通过 Playwright 安装或 Docker 镜像自带的浏览器不会被使用。请更新 CI 中的缓存步骤：
+
+```diff title=".github/workflows/e2e.yml fragment"
+- path: ~/.cache/ms-playwright
+- key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
++ path: ~/.cache/e2e/browsers
++ key: e2e-browsers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+```
+
+- **环境变量。** 将 `PLAYWRIGHT_BROWSERS_PATH` 重命名为 `E2E_BROWSERS_PATH`，将 `PLAYWRIGHT_DOWNLOAD_HOST` 重命名为 `E2E_DOWNLOAD_HOST`。你的镜像站需要提供[新的压缩包格式](/reference/web#installing-browsers)。在代理环境下，请在 `HTTPS_PROXY` 之外一并设置 `NODE_USE_ENV_PROXY=1`。
+- **Firefox 和 WebKit 仅支持无头模式**，支持 macOS arm64、Linux 和 Windows。在 Linux 上，Firefox 需要 glibc 2.39 或更高版本（Ubuntu 24.04），WebKit 需要启用了用户命名空间的非 root 用户。两者均不支持打开 `file:` URL，且 WebKit 不支持 `timezoneId`。参阅[安装浏览器](/reference/web#installing-browsers)。
+- **`web({ webmcp })` 现已改为 `web({ webMcp })`。** 在测试中，`browser.webmcp` 改为 `screen.webMcp`，其 `tools()` 改为 `listTools()`。参阅 [WebMCP](/reference/web#webmcp)。
+- **`surfaceOf()` 现在接收测试的 `context`**，且其 `page()` 返回 CDP 会话而非 Playwright Page。请尽量使用 `screen` 和 `context`。参阅 [`surfaceOf`](/reference/web#surfaceof)。
+
+## 移动端、桌面端与 Electron
+
+- **Android 坐标现在使用 dp**，与 iOS 上的点（pt）一致。请将硬编码的坐标点和 `clip` 矩形除以屏幕像素密度，并更新 Android 截图基线。如果暂时需要继续使用像素，可设置 [`coordinates: 'px'`](/reference/mobile#coordinates)。
+- **视频默认不再绘制点按轨迹**，除非显式设置 `videoTouches: true`。
+- **当匹配的已启动设备数量超过本次运行所需时，CI 会以 `INVALID_CONFIG` 失败。** 请设置 `device` 或传入 `--device` 指定设备。
+- **`mobileTools()` 中移除了 `swipe` 工具。** 智能体已内置支持回放的滑动能力。
+- **托管设备需要 `@e2e-dev/mobile` 0.14.0。** 请一并升级 `@e2e-dev/browserstack`、`@e2e-dev/e2b`、`@e2e-dev/limrun`、`@e2e-dev/revyl` 和 `@e2e-dev/testmu`。Android 上的 Revyl 还需要设置 `coordinates: 'px'`。
+- **macOS 桌面端列表中滚出视口的行没有内容。** 使用前请先调用 `scrollUntilVisible()`。仅位于屏幕外的行会让 `toBeHidden()` 通过。参阅[可见性](/reference/desktop#visibility)。
+- **Electron 上的 `getByRole` 遵循与网页端相同的命名规则。** `listitem`、`status` 和 `alert` 不再从文本内容获取名称，请改用 `getByRole('listitem').filter({ hasText: 'Buy milk' })`。`contenteditable` 元素需要设置 `role="textbox"` 才能按文本框匹配。
+
+## CLI、报告与 CI
+
+| 0.26 中的写法 | 0.27 中的写法 |
+| --- | --- |
+| `e2e mcp --headless` | 直接移除。现在它不产生任何效果并会打印警告。 |
+| `e2e run --ai-trace` | 请先安装 `@e2e-dev/otel` 和 `ai@^7.1.4`。输出文件现在为 [OpenTelemetry JSON](/reference/cli#output)，不再是 AI SDK devtools 格式。 |
+| `e2e guide` | 改为阅读 `node_modules/e2e/skills/e2e/SKILL.md` 和 `node_modules/e2e/docs/`。 |
+| 来自 `e2e/runner` 的 `openHost` | 改用 [`@e2e-dev/core`](/core) 中的 `launch()` |
+
+读取 `report.json` 或 `ctrf.json` 的脚本需要更新为新的字段名：
+
+| 0.26 中的字段 | 0.27 中的字段 |
+| --- | --- |
+| `run.vcs` | `run.git` |
+| `run.environment.ci` | `run.ci`（一个对象，在非 CI 环境中不存在） |
+| `run.project.configDigest` | `run.project.digest` |
+| `run.merge.shards[].configDigest`、CTRF 中的 `configDigest` | `projectDigest` |
+| `run.targets[].baseOrigin` | `run.targets[].appIdentity` |
+| `run.targets[].capabilities`、`artifactCapabilities`、`stateCapability` | 已移除 |
+
+步骤名称也有所更新，例如 `context.route` 和 `screen.navigate`。`e2e merge-reports` 会拒绝 0.26 生成的报告，因此请在同一次更改中升级所有分片。在自定义报告器中，请直接读取[通知](/reference/reporters#notices)上的 `level` 和 `source`，而不要解析其 `message`。
+
+## 检查截图与机密值
+
+<Warning>
+截图中不再将密码字段涂黑。报告、基线、MCP 会话以及发给模型提供方的图像都会按应用绘制的样子显示密码字段，通常显示为圆点。如果你的应用支持显示明文密码，图像中就会直接可见。请使用测试凭据。
+</Warning>
+
+- **在基线中遮盖敏感字段：** 使用 `toHaveScreenshot('sign-in.png', { mask: [screen.getByLabel('Password')] })`。`mask` 仅作用于保存的截图文件，不影响模型看到的内容。审查发生变化的基线后，运行 `e2e run --update-snapshots`。
+- **仅对完整的机密值执行脱敏。** 机密值的部分子串、Base64 编码形式或大小写变化仍保持可读。如果你的应用会展示机密值的一部分，请也将该部分加入 [`secrets`](/reference/config#secrets)（至少 6 个字符）。`server()` 的 `log` 文件绝不会脱敏。参阅[脱敏](/reference/security#redaction)。
+- **`app.headers` 仅保留在应用的同源请求上。** 重定向到其他源（哪怕只是 `http:` 跳转到 `https:` 或跳转到 `www`）都会丢弃这些请求头。请将最终 URL 设为 `app.url`，或在 [`credentialOrigins`](/reference/web#credentialorigins) 中列出其他源。
+
+## 自定义引擎、工具与脚本
+
+如果你只编写测试，可以跳过此节。
+
+<Accordion title="面向扩展作者的变更">
+- **引擎**采用新契约。资源分配移至 `provision()`，每个测试从 `runtime.launch()` 获取句柄，且每个引擎都需要实现 `appIdentity()`。从[编写引擎](/writing-an-engine)开始了解。
+- **引擎导入。** 许多辅助项已从 `e2e/engine` 和 `@e2e-dev/core/engine` 中移除，包括 `EngineHandle` 和 `readPngSize`。`ProviderRecording` 等录制类型现改由对应的引擎包导出。
+- **基于 `@e2e-dev/core` 的脚本。** `launch()` 返回单个上下文，`newSession()` 和 `createAgent()` 已移除。通过 [`launch()`](/reference/core#launch) 传入 `agents` 和 `cache`，并通过 [`prepare()`](/reference/core#prepare) 共享浏览器。在测试内部请使用 `launch` 测试夹具。
+- **执行器与工具。** 其上下文中移除了 `read()`。要让步骤可回放，执行器需要在通过的[判定结果](/executors#the-verdict)中返回 `verify`。
+- **自定义 `cache.store`** 现在返回 `trace-2` 条目。请丢弃旧条目。
+- **设备提供方。** 从租约的 `client` 中移除 `daemonLifecycle: 'managed'`、`coordinateUnit` 和 `coordinateDensity`。远程守护进程需要使用 `https://` URL。参阅[编写提供方](/reference/mobile#write-a-provider)。
+
+[变更日志](https://github.com/e2e-inc/e2e/blob/main/packages/e2e/CHANGELOG.md)列出了从 `e2e` 中移除的所有导出，并随包安装在 `node_modules/e2e/CHANGELOG.md`。如需查看某个引擎或 `@e2e-dev/core` 的变更，请阅读 GitHub 上对应包目录中的 `CHANGELOG.md`。
+</Accordion>
+
+## 下一步
+
+<CardGroup cols={2}>
+  <Card title="测试上下文" icon="window-restore" href="/reference/context">
+    在一个测试中使用多标签页、多窗口和第二个用户。
+  </Card>
+  <Card title="调试" icon="bug" href="/debugging">
+    排查升级后测试失败的原因。
+  </Card>
+</CardGroup>

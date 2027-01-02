@@ -1085,7 +1085,7 @@ substitui esse valor em uma execução.
 | `ai-trace.json` | `--ai-trace` |
 | `timings.json` | Quanto tempo cada arquivo levou, o que define a [ordem de início](#workers); veja [Faça cache do histórico de tempos](/ci#cache-the-timings-history) |
 | `report-with-reruns.json` | Escrito por uma reexecução com `--last-failed`: a primeira execução e todas as reexecuções desde então como um só relatório, com o mesmo id de execução de `report.json`. Uma execução sem `--last-failed` remove esse arquivo |
-| `results/` | Um diretório por teste: a [página de trace](/debugging#traces) dele, `trace.md`, quando o modo [`trace`](#trace) mantém uma, e as capturas de tela, os vídeos, os downloads e os logs dele, com um `attempt-<n>/` por tentativa. É esvaziado assim que os testes de uma execução começam. Uma reexecução com `--last-failed` mantém os arquivos que as execuções anteriores citam e escreve as próprias tentativas no `rerun-<n>/` de cada teste |
+| `results/` | Um diretório por teste: a [página de trace](/debugging#traces) dele, `trace.md`, quando o modo [`trace`](#trace) mantém uma, e as capturas de tela, os vídeos, os downloads e os logs dele, com um `attempt-<n>/` por tentativa. Cada diretório é criado quando o primeiro arquivo é escrito nele. É esvaziado assim que os testes de uma execução começam. Uma reexecução com `--last-failed` mantém os arquivos que as execuções anteriores citam e escreve as próprias tentativas no `rerun-<n>/` de cada teste |
 | `sessions/` | As sessões `test.setup` criptografadas da execução, apagadas quando ela termina |
 | `since-last-run.json` | Escrito por uma execução com [`--since-last-run`](/reference/cli#since-last-run), mesmo quando ela deixa todos os testes de fora: todo teste que passou ou pulou a si mesmo, com a árvore de trabalho com que fez isso. Uma execução sem a flag retira os testes que viu falhar, que não alcançou ou cuja limpeza falhou |
 | `videos/<session>/` | Gravações de sessões do [`e2e mcp`](/reference/mcp#recording) |
@@ -1222,9 +1222,10 @@ async putLink(link, { signal }) {
 
 #### O que uma execução captura
 
-Cada teste ganha um diretório em [`<output>`](#output)`/results/`, com a
-página de trace dele e um `attempt-<n>` por tentativa. Os testes de um grupo
-serial compartilham um diretório.
+Os arquivos de um teste ficam em um diretório em [`<output>`](#output)`/results/`:
+a página de trace dele e um `attempt-<n>` por tentativa. Cada diretório é criado
+quando o primeiro arquivo é escrito nele, então um teste que não escreve nenhum
+não tem diretório. Os testes de um grupo serial compartilham um diretório.
 
 ```text
 .e2e/results/todos-adds-a-todo-1a2b3c4d5e6f7a8b/trace.md

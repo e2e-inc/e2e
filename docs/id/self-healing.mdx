@@ -1,6 +1,6 @@
 ---
 title: Tes yang memperbaiki dirinya sendiri
-description: "Pelajari cara kerja tes yang memperbaiki dirinya sendiri di e2e, saat langkah agent yang diputar ulang pulih ketika UI berubah dan rekamannya memperbaiki dirinya untuk eksekusi berikutnya."
+description: "Tes yang memperbaiki dirinya sendiri di e2e mengurangi pemeliharaan selector. Saat UI berubah, agent mengambil alih langkah yang direkam, dan eksekusi lokal yang lolos dapat menyimpan rekaman yang telah diperbaiki."
 ---
 
 Tes yang memperbaiki dirinya sendiri tetap lolos meskipun UI berubah di bawah
@@ -45,7 +45,8 @@ test('applies a discount code', async ({ agent, screen }) => {
 
 Replay tidak pernah menebak. Kontrol yang direkam dan tidak lagi cocok adalah
 penyerahan, tidak pernah ketukan pada kontrol yang paling mirip. Lihat
-[Cara kerja replay](/cache#how-a-replay-works) untuk cara kontrol dicocokkan.
+[Tinjau dan edit rekaman](/reference/config#review-and-edit-recordings) untuk
+cara kontrol dicocokkan.
 
 ## Apa yang diberitahukan kepada agent
 
@@ -63,7 +64,7 @@ Prompt memberi tahu agent agar tidak mengulang tindakan itu, seperti
 pengiriman yang sudah berhasil. Dua alasan berhenti menambahkan peringatan:
 
 - `end-mismatch`: hasilnya sudah tampak sebelum tindakan, alert tak terduga
-  muncul, atau [pemeriksaan replay](/cache#replay-checks) akhir gagal. Sebelum
+  muncul, atau [pemeriksaan replay](/reference/config#replay-checks) akhir gagal. Sebelum
   replay dimulai, rekaman otomatis membiarkan agent bertindak secara normal.
   Pada rekaman yang diedit atau setelah tindakan yang diputar ulang, agent
   hanya membaca layar untuk memutuskan apakah langkah itu sudah berefek. Agent
@@ -74,7 +75,7 @@ pengiriman yang sudah berhasil. Dua alasan berhenti menambahkan peringatan:
 
 Tindakan yang diputar ulang dan penantiannya dihitung terhadap
 [anggaran](/reference/agent#budgets) dan tenggat langkah.
-[Halaman cache](/cache#why-a-step-was-not-replayed) mencantumkan setiap alasan
+[Halaman cache](/reference/config#why-a-step-was-not-replayed) mencantumkan setiap alasan
 berhenti. Ketika replay berhenti sebelum tindakan pertamanya, langkah itu
 adalah miss, bukan penyerahan: agent menjalankannya dari awal tanpa
 pemberitahuan.
@@ -82,10 +83,10 @@ pemberitahuan.
 ## Bagaimana rekaman memperbaiki dirinya
 
 Langkah yang pulih menyimpan rekaman baru dalam mode `read-write` ketika
-[pemeriksaan replay](/cache#replay-checks)-nya lolos dan tes lolos. Jika
+[pemeriksaan replay](/reference/config#replay-checks)-nya lolos dan tes lolos. Jika
 tidak, entri yang usang dihapus, misalnya bila langkah gagal atau tidak
 memiliki pemeriksaan yang valid. Rekaman yang Anda
-[edit sendiri](/cache#review-and-edit-recordings) tidak pernah ditimpa atau
+[edit sendiri](/reference/config#review-and-edit-recordings) tidak pernah ditimpa atau
 dihapus.
 
 Jika eksekusi dibatalkan atau model tidak dapat dijangkau, entri yang ada

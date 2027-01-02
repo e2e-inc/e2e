@@ -138,7 +138,7 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 
 Next.js または Vite アプリでは、Web ターゲットがアプリを起動します。[Next.js アプリ](#nextjs-apps)と[Vite アプリ](#vite-apps)を参照してください。
 
-モデルに関する 2 つの質問はネットワークを参照します。リリース後に追加されたプロバイダーも提示できるようにプロバイダー一覧を `raw.githubusercontent.com` から、モデル一覧を `ai-gateway.vercel.sh` または `openrouter.ai` から取得します。オフライン環境やファイアウォール内では、ウィザードに同梱されているプロバイダーを提示し、デフォルトモデルを書き込みます。`--gateway` は 1 つ目の取得を、`--model` は 2 つ目の取得を、`--yes` は両方を省略します。
+モデルに関する 2 つの質問はネットワークを参照します。リリース後に追加されたプロバイダーも提示できるようにプロバイダー一覧を `raw.githubusercontent.com` から、モデル一覧を `ai-gateway.vercel.sh` または `openrouter.ai` から取得します。プロバイダー一覧にオブザーバビリティレポーターが挙げられている場合、ウィザードはモデルのあとにそれを尋ね、選択したものを [`reporters`](/reference/config#reporters) に追加します。オフライン環境やファイアウォール内では、ウィザードに同梱されているプロバイダーを提示し、デフォルトモデルを書き込みます。`--model` は 2 つ目の取得を、`--yes` は両方を省略します。
 
 ファイルの変更を確認すると、ウィザードは選択した依存関係をインストールするか尋ねます。インストーラーは、プロジェクト（ワークスペースメンバーの場合はワークスペースルート）の `packageManager` フィールドまたはロックファイルに従います。フォールバックは呼び出し元のパッケージマネージャー、次に npm です。インストールによってロックファイルが変更される場合があり、CI でも同様です。
 
@@ -615,7 +615,7 @@ e2e run [files...]
 
 | オプション | 説明 |
 | --- | --- |
-| `--config <path>` | 設定パスを明示します。デフォルトは最も近い `e2e.config.ts`、`.mts`、`.js`、`.mjs` です（[読み込み](/reference/config#loading)を参照）。ファイルがなければ `CONFIG_NOT_FOUND` です。 |
+| `--config <path>` | 設定パスを明示します。デフォルトは最も近い `e2e.config.ts`、`.mts`、`.js`、`.mjs` です（[読み込み](/reference/config#loading)を参照）。ファイルがない、またはディレクトリの場合は `CONFIG_NOT_FOUND` です。 |
 | `--target <ids>` | ターゲット名をカンマ区切りまたは繰り返し指定します。デフォルトは設定済みの全ターゲットです。`autoStart: false` のサービスは、それを指定する選択済みターゲットに対してのみ起動します。未知の ID は `UNKNOWN_TARGET` です。 |
 | `--selection <file>` | パッケージ内の `schema/selection-v1.schema.json` で定義された [UTF-8 JSON の選択ファイル](/filters#use-a-selection-from-ci)に実行を絞り込みます。ドキュメントのパスとその `include` エントリーはプロジェクトルートから解決します。各エントリーは、大文字小文字とスラッシュを含め、検出された `file` と完全に一致する必要があります。ドキュメントの欠落や不正、余分なキー、未知のファイルは `INVALID_CONFIG` です。空の配列はテストを 1 件も選択しません。ファイル引数やほかのフィルターは選択をさらに絞り込みます。必要なセットアップテストは引き続き実行します。 |
 | `--tag <tags>` | 指定タグを持つテストだけを選びます。カンマ区切りまたは繰り返し指定します。いずれかのタグに一致すれば対象となり、`--tag-mode all` ではすべての一致が必要です。 |
@@ -643,7 +643,7 @@ e2e run [files...]
 | `--assertion-timeout <ms>` | この実行の [`expect.timeout`](/reference/config#expect-timeout) を置き換えます。1〜2147483647 の整数で、それ以外は終了コード 2 の使い方のエラーです。デフォルトは設定値、なければ `5000` です。マッチャー自身の `timeout` が引き続き優先されます。 |
 | `--max-failures <n>` | 指定数（1 以上）のテストが失敗またはタイムアウトした時点で実行を停止します。ほかのワーカーで実行中のテストは `interrupted` で終了します。上限に達したテストと同じファイルの残りも含め、未開始のテストは cause `failure-limit`、理由 `run stopped after 3 failures (--max-failures 3)` でスキップします。130 ではなく、失敗自身のコードである 1 で終了します。 |
 | `--max-duration <ms>` | 1 回の実行の [`maxDuration`](/reference/config#maxduration) を上書きします。1〜2147483647 の整数で、デフォルトは設定値です。130 ではなく 1 で終了します。 |
-| `--repeat-each <n>` | 選択した各テストを指定回数実行します。1 以上で、デフォルトは `1` です。各実行は独立した結果となり、`repeat` が 0〜`n - 1`、`id` も固有です。list レポーターは 2 回目以降のタイトルに `(repeat #1)`、`(repeat #2)` を付け、成果物を `repeat-<n>` ディレクトリに保存します。セットアップテストは 1 回だけ実行します。リプレイキャッシュが有効なら初回を記録し、以後はリプレイします。毎回モデルを呼ぶには `--no-cache` を追加してください。`list` のサマリーには `Repeats` 行（`1 of 2 tests passed all 5 runs`）と、全回成功しなかったテストごとに失敗した回を示す行を追加します。`markdown` ページにも同じ集計を表示します。 |
+| `--repeat-each <n>` | 選択した各テストを指定回数実行します。1 以上で、デフォルトは `1` です。各実行は独立した結果となり、`repeat` が 0〜`n - 1`、`id` も固有です。list レポーターは 2 回目以降のタイトルに `(repeat #1)`、`(repeat #2)` を付けます。各リピートには別々の[結果ディレクトリ](/reference/config#what-a-run-captures)が割り当てられます。直列グループのテストはリピートごとに 1 つのアーティファクトディレクトリを共有します。セットアップテストは 1 回だけ実行します。リプレイキャッシュが有効なら初回を記録し、以後はリプレイします。毎回モデルを呼ぶには `--no-cache` を追加してください。`list` のサマリーには `Repeats` 行（`1 of 2 tests passed all 5 runs`）と、全回成功しなかったテストごとに失敗した回を示す行を追加します。`markdown` ページにも同じ集計を表示します。 |
 | `--ignore-snapshots` | この実行で [`ignoreSnapshots`](/reference/config#ignoresnapshots) を有効にします。すべての [`toHaveScreenshot`](/reference/expect#screenshot-matchers) が比較せずに成功し、ファイルも書き込みません。 |
 | `--no-cache` | `config.cache` にかかわらず、この実行のリプレイキャッシュを無効にします。 |
 | `--strict-cache` | この実行で `cache.strict` を有効にします。`agent.act` はモデルを呼び出さず、リプレイできなくなった記録は `REPLAY_STALE` で失敗し、リプレイ可能な記録がないステップは `REPLAY_MISSING` で失敗します。リトライもリプレイし、キャッシュには書き込みません。`--no-cache` との併用は `INVALID_CONFIG` です。[古くなった記録で失敗させる](/cache#fail-on-a-stale-recording)を参照してください。 |
@@ -660,7 +660,7 @@ e2e run [files...]
 | `--cache-dir <dir>` | [`E2E_CACHE_DIR`](/reference/environment#replay-cache) と [`cache.dir`](/reference/config#cache) より優先する、この実行のリプレイキャッシュディレクトリです。デフォルトは `E2E_CACHE_DIR`、次に `cache.dir`、なければ `.e2e/cache` です。プロジェクトルートから解決し、`~` または先頭の `~/` はホームディレクトリです。キャッシュモードは設定のままです。独自の `cache.store` との併用は `INVALID_CONFIG` です。 |
 | `--timings <file>` | 実行終了時に更新する[所要時間の履歴](/ci#cache-the-timings-history)です。`<output>/timings.json` より優先します。複数ワーカーでは、時間の記録がないファイルを先に、残りを所要時間の長い順に開始します。プロジェクトルートから解決します。ファイルがない、または不正な場合は履歴なしとして扱い、エラーにはしません。 |
 | `--debug` | 実行後、stderr にフェーズ別の時間とエージェントステップの表を出力します。[デバッグ出力](#debug-output)を参照してください。 |
-| `--ai-trace` | すべてのモデル呼び出しを `<output>/ai-trace.json` に記録します。[出力](#output)を参照してください。 |
+| `--ai-trace` | テストフィルターと [`toPassVideoReview`](/reference/expect#video-assertions-experimental) レビューの呼び出しを除くすべてのモデル呼び出しを `<output>/ai-trace.json` に記録します。[出力](#output)を参照してください。 |
 | `--trace [mode]` | トレースページ（`<output>/results/<test>/trace.md`）を残すテストを指定します。`off`、`on`、`retain-on-failure`、`on-first-retry`、`on-all-retries` を使えます。デフォルトは設定値です。`--trace off` は、独自の `trace` 指定のないテストのページを書きません。[trace](/reference/config#trace) を参照してください。 |
 | `--video [mode]` | 動画を録画する試行を指定します（ブラウザエンジンは WebM、デバイスエンジンは MP4）。モードは `--trace` と同じで、デフォルトは設定値です。録画可能なエンジンのターゲットだけが対象となり、それ以外の各ターゲットごとに 1 つの通知を表示します。[video](/reference/config#video) を参照してください。 |
 
@@ -985,9 +985,11 @@ Next: e2e run --step next to run it, e2e run --step rest to run the rest, or e2e
 
 シグナルは回数に応じて停止を強めます。
 
-1. 最初の `SIGINT`、`SIGTERM`、または `SIGHUP`（ターミナルを閉じたとき）は中断です。実行中のテストは `interrupted` で終わり、`afterEach` フックとセッションのクローズをクリーンアップの予算内で実行します。未開始のテストは cause `infrastructure-unavailable`、理由 `run interrupted before execution` でスキップします。レポートには予定した全テストを載せ、`--last-failed` は中断したものと未開始のものを再実行します。ランナーはレポートを書いて 130 で終了します。テスト開始前（収集中、エンジンの `start`、アプリの起動中）の中断ではレポートを書かず、前回のものを残します。
-2. 2 回目の `SIGINT` または `SIGTERM` は強制停止です。ターミナルを閉じるときシェルが 2 回送るため、重複した `SIGHUP` は無視されます。ワーカーはすぐエンジンを破棄し、クリーンアップの予算を使い切ると強制終了します。`server()` プロセスは `shutdownTimeout` を待たずに強制終了します。レポートは引き続き書き込み、`junit`、`markdown`、`ctrf` レポーターが有効なら `junit.xml`、`summary.md`、`ctrf.json` も書きます。レポーターファイルと `onRunFinished` は合計であと 5 秒を共有し、それを超えて実行中のレポーター呼び出しは打ち切られ、返していなかったファイルは書き込まれません。
+1. 最初の `SIGINT`、`SIGTERM`、または `SIGHUP`（ターミナルを閉じたとき）は中断です。実行中のテストは `interrupted` で終わり、`afterEach` フック、`afterAll` フック、フィクスチャの終了処理、セッションのクローズは引き続き実行します。その中の e2e 呼び出しは 1 つの [`cleanupTimeout`](/reference/config#cleanuptimeout) を共有し、それを超えた呼び出しはキャンセルされます。未開始のテストは cause `infrastructure-unavailable`、理由 `run interrupted before execution` でスキップします。レポートには予定した全テストを載せ、`--last-failed` は中断したものと未開始のものを再実行します。ランナーはレポートを書いて 130 で終了します。テスト開始前（収集中、エンジンの `start`、アプリの起動中）の中断ではレポートを書かず、前回のものを残します。
+2. 2 回目の `SIGINT` または `SIGTERM` は強制停止です。ターミナルを閉じるときシェルが 2 回送るため、重複した `SIGHUP` は無視されます。クリーンアップ内で実行中の e2e 呼び出しはキャンセルされます。ワーカーはすぐエンジンを破棄し、クリーンアップの予算を使い切ると強制終了します。`server()` プロセスは `shutdownTimeout` を待たずに強制終了します。レポートは引き続き書き込み、`junit`、`markdown`、`ctrf` レポーターが有効なら `junit.xml`、`summary.md`、`ctrf.json` も書きます。レポーターファイルと `onRunFinished` は合計であと 5 秒を共有し、それを超えて実行中のレポーター呼び出しは打ち切られ、返していなかったファイルは書き込まれません。
 3. 3 回目の `SIGINT` または `SIGTERM` は、実行が起動した全 `server()` のプロセスグループを強制終了して、直ちに終了します。`reuseExisting` で接続したプロセスには触れません。
+
+Node.js では、設定、テスト、またはそれらのパッケージが追加したシグナルリスナーはこの終了処理のあとに実行されるため、プロセスを終了するリスナーによって終了処理が打ち切られることはありません。
 
 #### `e2e explore`
 
@@ -1270,7 +1272,7 @@ $ npm install
 ...
 Upgraded: e2e 0.21.2, @e2e-dev/web 0.15.2, @e2e-dev/kernel 0.2.1
 Release notes: https://github.com/e2e-inc/e2e/releases/tag/e2e%400.21.2
-Updated the agent skill in .agents/skills/e2e/ (12 files)
+Updated the agent skill in .agents/skills/e2e/ (1 file)
 ```
 
 | オプション | 説明 |

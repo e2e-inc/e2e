@@ -45,7 +45,9 @@ Secara bawaan, setiap tes yang gagal, melewati batas waktu, terputus, atau
 flaky mendapat halaman trace, `trace.md`, di direktorinya di bawah
 `.e2e/results/`. Buka di pratinjau markdown editor agar tautannya berfungsi.
 Halaman itu mencantumkan setiap langkah beserta apa yang dilakukannya, lalu
-log aplikasi, giliran terakhir agent, dan layar saat gagal.
+log aplikasi, giliran terakhir agent, dan layar saat gagal. e2e menulis
+halaman itu segera setelah tes selesai, sehingga Anda tidak perlu menunggu
+eksekusi yang panjang berakhir.
 
 <Accordion title="Contoh halaman trace">
 
@@ -244,13 +246,36 @@ bunx e2e run tests/todos.e2e.ts --no-cache --debug --ai-trace
 model, token, porsi prompt-cache, dan biaya bila provider melaporkannya. Lihat
 [Output debug](/reference/cli#debug-output).
 
-`--ai-trace` menulis setiap panggilan model ke `.e2e/ai-trace.json` sebagai
-span OpenTelemetry. Kirim file tersebut ke backend OpenTelemetry, seperti
+`--ai-trace` menulis setiap panggilan model, kecuali milik filter tes atau
+peninjauan `toPassVideoReview`, ke `.e2e/ai-trace.json` sebagai span
+OpenTelemetry. Kirim file tersebut ke backend OpenTelemetry, seperti
 ditunjukkan [Output](/reference/cli#output), untuk melihat prompt dan panggilan
 tool. Langkah yang diputar ulang tidak memanggil model dan tidak meninggalkan
 trace AI, jadi `--no-cache` men-trace seluruh alur dan menyingkirkan
 [rekaman](/cache) yang usang. [Langkah agent](/agent-steps) menjelaskan apa
 yang dilihat model dan apa yang boleh dilakukannya.
+
+## Tes yang tidak stabil
+
+Tes yang gagal lalu lolos pada percobaan ulang ditandai `flaky`. Di CI, e2e mencoba ulang tes yang gagal secara bawaan, sehingga tes dapat lolos job meski masih tidak andal.
+
+Untuk mereproduksi ketidakstabilan secara lokal, jalankan tes beberapa kali berturut-turut:
+
+<CodeGroup>
+```bash npm
+npx e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+
+```bash pnpm
+pnpm exec e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+
+```bash bun
+bunx e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+</CodeGroup>
+
+Tambahkan `--no-cache` jika tes memiliki langkah `agent.act` dan Anda ingin model dijalankan pada setiap pengulangan alih-alih memutar ulang yang pertama, serta `--video on` untuk merekam setiap pengulangan agar Anda bisa membandingkan eksekusi yang gagal dengan yang lolos. Di CI, `video: 'on-first-retry'` merekam percobaan yang diulang tanpa merekam eksekusi pertama yang lolos.
 
 ## Selanjutnya
 

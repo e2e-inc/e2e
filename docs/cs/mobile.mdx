@@ -8,21 +8,19 @@ keywords: [iOS, Android, iPhone, iPad, simulator, emulator]
 
 import { Video } from '../snippets/video.jsx';
 
-`@e2e-dev/mobile` spouští testy na simulátorech iOS, emulátorech Androidu a
-telefonech připojených k tvému počítači. Je postavený na
+`@e2e-dev/mobile` testuje aplikace pro iOS a Android na simulátorech,
+emulátorech a připojených telefonech pomocí
 [agent-device](https://github.com/callstack/agent-device). Testy používají
-stejná API `agent`, `screen` a `expect` jako testy v prohlížeči.
+stejná API `agent`, `screen` a `expect` jako webové testy.
 
 ## Nastavení
 
 Nainstaluj Xcode s runtimem simulátoru iOS, nebo Android SDK s emulátorem.
 Pak postupuj podle [rychlého startu](/quickstart) a zvol **Mobile**. Průvodce
-na macOS vybere iOS a jinde Android a jako cíl nastaví aplikaci Nastavení s
-jedním workerem, takže test proběhne dřív, než ho nasměruješ na svou aplikaci.
-Zařízení se spouští ještě před začátkem měření času testu a do `launchTimeout`
-se nepočítá. Hotová nastavení najdeš v [ukázkových projektech](/example-projects).
+připraví funkční test aplikace Nastavení, takže si ověříš, že zařízení
+funguje, ještě než nasměruješ e2e na vlastní aplikaci.
 
-Ověř si nastavení:
+Zkontroluj si prostředí:
 
 <CodeGroup>
 ```bash npm
@@ -38,19 +36,14 @@ bunx e2e doctor
 ```
 </CodeGroup>
 
-Zkontroluje agent-device, Xcode nebo Android SDK, každé zařízení, které cíl
-uvádí, a sestavení v `appPath`. Bez `appPath` ověří, že je nainstalované
-`bundleId`, pokud je spuštěné jedno zařízení. Viz
-[`e2e doctor`](/reference/cli#e2e-doctor).
+`e2e doctor` ověří agent-device, Xcode nebo Android SDK, tvá nakonfigurovaná
+zařízení i sestavení aplikace. Viz [`e2e doctor`](/reference/cli#e2e-doctor).
 
 ## Nasměrování na tvou aplikaci
 
-Předej bundle id nebo název balíčku své aplikace do `mobile()` v
-`app.bundleId`. Test ji spustí pomocí `app.open()` a
-`app.open({ restart: true })` ji spustí znovu.
-
-Přidej `appPath`, chceš-li určit sestavení: bundle `.app` pro iOS, nebo `.apk`
-pro Android:
+Aktualizuj mobilní cíl v `e2e.config.ts` o bundle id (iOS) nebo název balíčku
+(Android) své aplikace a volitelně přidej `appPath` pro sestavení `.app`
+nebo `.apk`:
 
 ```ts
 {
@@ -59,105 +52,35 @@ pro Android:
     platform: 'ios',
     app: {
       bundleId: 'com.example.app',
-      appPath: './build/MyApp.app', // the iOS .app bundle
+      appPath: './build/MyApp.app', // .app on iOS, .apk on Android
     },
   }),
 }
 ```
 
-`mobile()` potřebuje `app.bundleId`, `app.appPath`, nebo obojí. Engine sám nic
-neinstaluje. Zavolej `app.install()` jednou pro každé zařízení ve fixture s
-[`auto: true`](/fixtures#run-a-fixture-for-every-test), která si pamatuje
-zařízení, na která už instalovala (`context.metadata.deviceId`). Bez cesty
-nainstaluje `app.appPath`. Bez `bundleId` se spustí aplikace, kterou sestavení
-nainstalovalo.
+- Nastav `app.bundleId`, `app.appPath`, nebo obojí.
+- e2e sestavení neinstaluje automaticky. Zavolej `app.install()` jednou pro
+  každé zařízení, například ve [fixture s `auto: true`](/fixtures#run-a-fixture-for-every-test)
+  s klíčem `context.metadata.deviceId`.
+- Předej `app.launchArguments` nebo `app.permissions` (mapu jako
+  `{ camera: 'grant', notifications: 'deny' }`, případně `'all'`) pro
+  konfiguraci každého čistého spuštění, nebo je přepiš pro konkrétní test v
+  `app.open({ launchArguments, permissions })`. Viz
+  [Spouštěcí argumenty a oprávnění](/reference/mobile#launch-arguments-and-permissions).
 
-Spouštění sady testů v CI popisuje [Mobilní joby](/ci#mobile-jobs).
-
-### Spouštěcí argumenty a oprávnění
-
-`app.launchArguments` a `app.permissions` platí pro každé nové spuštění.
-
-```ts
-engine: mobile({
-  platform: 'ios',
-  app: {
-    bundleId: 'com.example.app',
-    launchArguments: ['-e2e', 'YES'],
-    permissions: { camera: 'grant', notifications: 'deny', location: 'reset' },
-  },
-}),
-```
-
-- Spouštěcí argumenty jsou na iOS argumenty procesu a na Androidu argumenty
-  `am start`. Objekt pojmenovává každý argument, takže `{ e2e: true }` je
-  `-e2e YES` na iOS a `--ez e2e true` na Androidu. Viz
-  [referenci](/reference/mobile#launch-arguments-and-permissions).
-- Oprávnění se nastaví před spuštěním, takže se neobjeví žádný systémový
-  dotaz. Po `context.storage.clear()` nastaví další `app.open()`
-  nakonfigurovaná oprávnění znovu.
-- `deny` na iOS aplikaci odmítne bez dotazu. Na Androidu oprávnění odebere,
-  takže se systém zeptá znovu.
-- `permissions: 'all'` udělí každé oprávnění, které platforma umí nastavit:
-  každé běhové oprávnění, které aplikace deklaruje na Androidu, a každou
-  službu ochrany soukromí, kterou runtime umí nastavit na simulátoru iOS, s
-  polohou `always`. Android přeskočí oprávnění udělovaná při instalaci,
-  například `INTERNET`. Simulátor odmítá nastavit notifikace, takže tento
-  dotaz potvrď pomocí `context.alert('accept')`.
-- Každý test začni voláním `app.open()`, které předá obojí.
-- Argumenty, které volí režim sestavení, mění, čím aplikace je. Dej každému
-  režimu vlastní cílové `appIdentity`, aby se jeho nahrávky držely odděleně.
-
-Chceš-li spustit jeden test s vlastními hodnotami, předej je do `app.open()`.
-Každá předaná volba nahradí celou hodnotu cíle:
-`permissions: { camera: 'deny' }` zahodí ostatní oprávnění cíle. Volby, které
-nepředáš, si ponechají hodnoty cíle:
-
-```ts
-await app.open({ permissions: { camera: 'deny' } });
-```
-
-### Spuštění aplikace v jiném jazyce
-
-`context.setLocale` nastaví jazyk a region zařízení na simulátoru iOS nebo na
-zařízení Android a e2e po skončení testu vrátí původní nastavení. Zavolej ho
-před `app.open()`, protože aplikace pro iOS čte locale při svém spuštění.
-
-```ts
-test('opens Settings in French', async ({ app, screen, context }) => {
-  await context.setLocale('fr-FR');
-  await app.open();
-  await expect(screen.getByText('Réglages')).toBeVisible();
-});
-```
-
-- Změní se celé zařízení, takže nový jazyk zobrazí každá aplikace na něm.
-  Přijímané tagy a obnovení popisuje [`setLocale`](/reference/mobile#setlocale).
-- Aplikace musí daný jazyk obsahovat. Pokud ho neobsahuje, zobrazí svůj
-  vývojový jazyk.
-- Na iOS nastaví spouštěcí argumenty jazyk pro spuštění jedné aplikace a
-  zařízení nechají beze změny: `app.launchArguments: { AppleLanguages: ['fr'],
-  AppleLocale: 'fr_FR' }`. Android takový argument nemá a `AppleLanguages`
-  nebo `AppleLocale` na cíli Android způsobí selhání při načítání konfigurace.
-- Na hostovaném zařízení nastav `language` a `locale` v `browserstack()` nebo
-  `testmu()`.
-
-### Vývojová sestavení Expo
-
-Vývojové sestavení (`expo-dev-client`) se otevře v dev launcheru a svůj
-JavaScript načítá z vývojového serveru. Na simulátoru iOS tyto spouštěcí
-argumenty otevřou server přímo a vypnou vývojářské menu, jeho úvodní panel
-i plovoucí tlačítko. Server spouští služba
-[`server()`](/reference/config#server). S `autoStart: false` ji spustí jen
-běh, který testuje cíl, jehož `needs` ji uvádí:
+<Accordion title="Vývojová sestavení Expo">
+Vývojové sestavení (`expo-dev-client`) se otevře v dev launcheru a načítá
+JavaScript z Metro serveru. Použij službu
+[`server()`](/reference/config#server) ke spuštění Metro serveru a na iOS
+předej spouštěcí argumenty, které rovnou otevřou aplikaci:
 
 ```ts title="e2e.config.ts"
-import { server, type E2EConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
 
 const metro = server({ executable: 'npx', args: ['expo', 'start', '--port', '8081'], port: 8081, host: 'localhost', readyPath: '/status', autoStart: false });
 
-export default {
+export default defineConfig({
   services: { metro },
   targets: [
     {
@@ -176,23 +99,26 @@ export default {
       needs: { metro },
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
-- Každý test začni voláním `app.open()`.
-- První spuštění čeká, než vývojový server aplikaci zabalí. Dej první
-  kontrole v testu delší timeout.
-- Na Androidu expo-dev-launcher `--initialUrl` nečte. Otevři server pomocí
-  `screen.navigate()` a odkazu sestavení
-  `exp+<slug>://expo-development-client/?url=<encoded server URL>`.
+- Každý test začni voláním `app.open()` a první aserci dej delší timeout,
+  zatímco Metro sestavuje bundle.
+- Na Androidu `expo-dev-launcher` ignoruje `--initialUrl`. Vývojový server
+  otevři voláním
+  `screen.navigate('exp+<slug>://expo-development-client/?url=<encoded server URL>')`.
+</Accordion>
 
 ## Psaní testu pro zařízení
 
-`screen` mapuje nativní ovládací prvky na běžné role, jako jsou `button`,
-`textbox`, `listitem` a `switch`. Pro nativní identifikátory prvků použij
-`getByTestId` a pro selektor agent-device použij `screen.locator()`.
+Importuj `test` z `@e2e-dev/mobile`, aby měl `context` metody zařízení,
+spusť aplikaci pomocí `app.open()` a kombinuj `agent.act()` s lokátory
+`screen` (`getByRole`, `getByText`, `getByTestId` nebo `screen.locator()`).
+Jak React Native, SwiftUI, Jetpack Compose, Flutter a další vystavují
+`getByTestId`, popisuje
+[Test id podle frameworku](/reference/mobile#test-ids-by-framework).
 
-```ts
+```ts title="tests/settings.e2e.ts"
 import { test } from '@e2e-dev/mobile';
 import { expect } from 'e2e';
 
@@ -205,99 +131,50 @@ test('shows the version in dark mode', async ({ app, agent, screen, context }) =
 });
 ```
 
-Mezi testy zůstává aplikace tam, kde ji poslední test nechal. Zařízení
-nepodporují `selectOption`, `setInputFiles`, `secondaryTap` ani `modifiers` u
-`tap` a `doubleTap`. Na nativních ovládacích prvcích používej klepnutí a
-přejetí.
-
-### Test id podle frameworku
-
-`getByTestId` čte na iOS identifikátor přístupnosti (accessibility
-identifier) a na Androidu resource id. Každý UI framework je nastavuje po
-svém:
-
-| Framework | Id nastavíš pomocí | Příklad |
-| --- | --- | --- |
-| React Native | `testID` | [with-expo](https://github.com/e2e-inc/e2e/tree/main/examples/with-expo) |
-| SwiftUI | `.accessibilityIdentifier()` | [with-swiftui](https://github.com/e2e-inc/e2e/tree/main/examples/with-swiftui) |
-| UIKit | `view.accessibilityIdentifier`, nebo Identifier v Identity inspectoru v Interface Builderu | - |
-| Jetpack Compose | `Modifier.testTag()` | [with-compose](https://github.com/e2e-inc/e2e/tree/main/examples/with-compose) |
-| Compose Multiplatform | `Modifier.testTag()` | [with-kotlin-multiplatform](https://github.com/e2e-inc/e2e/tree/main/examples/with-kotlin-multiplatform) |
-| Flutter | `Semantics(identifier:)` | [with-flutter](https://github.com/e2e-inc/e2e/tree/main/examples/with-flutter) |
-| .NET MAUI | `AutomationId` | [with-maui](https://github.com/e2e-inc/e2e/tree/main/examples/with-maui) |
-| NativeScript | `testID` | [Průvodce Norrix](https://docs.norrix.net/guides/e2e-testing/#3-write-a-first-test) |
-
-- Na Androidu se nativní `android:id` i `AutomationId` v .NET MAUI čtou jako
-  `<package>:id/<id>`. `getByTestId('greet')` je najde bez názvu balíčku
-  aplikace, stejně jako na iOS. Id frameworku, například
-  `android:id/content`, odpovídají jen v plném znění.
-- Na Androidu Compose skrývá testovací tagy, dokud kořenová composable
-  nenastaví `Modifier.semantics { testTagsAsResourceId = true }`. Bez toho je
-  `getByTestId` nenajde. (iOS čte tagy Compose Multiplatform tak, jak jsou,
-  takže tento příznak potřebuje jen tvá aktivita na Androidu.)
-- Ve SwiftUI přepíše `.accessibilityIdentifier()` na kontejneru, jako je
-  `VStack`, identifikátory jeho potomků, což vede k nejednoznačným shodám.
-  Před identifikátor přidej `.accessibilityElement(children: .contain)`, aby
-  zůstaly zachovány oba.
-- Ve Flutteru zabal `Semantics` tlačítka do `MergeSemantics`, aby se id i role
-  tlačítka dostaly na jeden uzel.
-- V NativeScriptu nastavují `testID` i `accessibilityIdentifier` stejné id:
-  `getByTestId('login-button')` najde
-  `<Button text="Login" testID="login-button" />` na obou platformách.
-  `accessibilityLabel` nastavuje název, ne id. Na Androidu ho NativeScript
-  dává před text, takže `<Button text="Help" accessibilityLabel="Open help" />`
-  má název `Open help. Help`. Najdeš ho pomocí
-  `getByRole('button', /^Open help/)`.
+Mezi testy zůstává aplikace tam, kde ji nechal předchozí test. Na nativních
+ovládacích prvcích používej klepnutí a přejetí; zařízení nepodporují
+`selectOption`, `setInputFiles`, `secondaryTap` ani klávesové `modifiers`.
 
 ## Ovládání zařízení
 
-`context` na cíli zařízení mění nastavení zařízení bez volání modelu: síť,
-oprávnění, vzhled a další. Každé volání, například `context.setLocale()`, je
-v reportu krok `context.<method>`. Všechny metody uvádí
-[reference mobilního enginu](/reference/mobile#device).
+`context` mění nastavení zařízení bez volání modelu a `app` se `screen`
+obsluhují sestavení a deep linky.
 
-`screen.locator` přijímá selektor agent-device, jako v testu výše, pro
-ovládací prvky, které dotazy `screen` neumí pojmenovat.
-
-Pokud chceš opakovat onboarding se stejným sestavením pro Android, nastav
-`app.bundleId` na nainstalovaný balíček. Vymazání dat nechá aplikaci
-nainstalovanou a zavřenou.
+**Reset stavu aplikace** před spuštěním (na vyhrazených simulátorech iOS
+můžeš také zavolat `context.clearKeychain()`, které resetuje celou klíčenku
+simulátoru napříč všemi aplikacemi):
 
 ```ts
 await context.storage.clear();
 await app.open();
 ```
 
-Pro aktualizace a čisté instalace použij `app.install`.
+**Instalace nebo přeinstalace sestavení** (k dispozici jsou také
+`app.uninstall()` a `app.isInstalled()`):
 
 ```ts
 await app.install('./build/app-debug.apk', { reinstall: true });
 await app.open();
 ```
 
-`app.uninstall(id)` aplikaci odebere a `app.isInstalled(id)` ověří, jestli je
-nainstalovaná; bez id obě metody použijí připnutou aplikaci.
-
-`screen.navigate` otevře deep link nebo webový odkaz v připnuté aplikaci (nebo
-v `app` ze svých voleb), například pro přihlášení přes magic link a routy
-deep linků. Pokud aplikace neběží, nejdřív ji spustí:
+**Otevření deep linku nebo universal linku** (spustí aplikaci, pokud neběží):
 
 ```ts
 await screen.navigate('myapp://orders/42');
 await expect(screen.getByText('Order #42')).toBeVisible();
 ```
 
-`context.setNetwork('offline')` a `context.setAirplaneMode(true)` fungují jen
-na Androidu. Protože simulátory iOS sdílejí síť hostitelského Macu, jejich
-zavolání na iOS vyhodí chybu nepodporované schopnosti. Volání
-`setNetwork('online')` nebo `setAirplaneMode(false)` je na iOS bezpečné
-prázdné volání, aby společné úklidové hooky dál procházely.
+**Testování jiného jazyka** (automaticky se obnoví po skončení testu; na iOS
+volej před `app.open()`):
 
-Na Androidu vypne `setNetwork('offline')` jen Wi-Fi a aplikace může zůstat
-online přes mobilní data. Pokud chceš aplikaci odpojit úplně, použij
-`setAirplaneMode(true)`. Vyžaduje Android 11 nebo novější. Engine po testu
-síť neobnoví, takže ji zapni zpět v `afterEach`, které běží i při selhání
-testu:
+```ts
+await context.setLocale('fr-FR');
+await app.open();
+await expect(screen.getByText('Réglages')).toBeVisible();
+```
+
+**Testování offline chování** na Androidu 11+ (obnov ho v `afterEach`, aby
+další testy zůstaly online; simulátory iOS sdílejí síť hostitelského Macu):
 
 ```ts
 import { afterEach, test } from '@e2e-dev/mobile';
@@ -314,172 +191,13 @@ test('shows the offline banner', { platforms: ['android'] }, async ({ app, scree
 });
 ```
 
-`context.clearKeychain()` resetuje klíčenku simulátoru, které se
-`context.storage.clear()` nedotkne, takže uložený token relace při dalším
-spuštění zmizí. Funguje jen na iOS.
+Všechny metody `context` (poloha, biometrie, systémové dialogy, orientace,
+schránka, skládací zařízení a `context.unstable_raw`) najdeš v
+[referenci mobilního enginu](/reference/mobile#device), a dále
+[`mobileTools`](/reference/mobile#agent-tools), pokud chceš, aby agent uměl
+přepínat aplikace nebo potvrzovat systémové dialogy.
 
-Pro vše, co `device` nepokrývá, nabízí `context.unstable_raw` klienta
-[agent-device](https://github.com/callstack/agent-device) navázaného na relaci
-testu, plus název relace, id a název zařízení a `selection` pro vložení do
-volání klienta. Toto rozhraní je nestabilní a může se v jakékoli verzi změnit
-nebo zmizet:
-
-```ts
-const { client, deviceId } = context.unstable_raw;
-const { nodes } = await client.capture.snapshot({});
-```
-
-Volání klienta nejsou kroky: report i trace je vynechají, cache agenta je
-nepřehrává, tajné klíče předané do nich se nemaskují a nic po nich nečeká na
-ustálení obrazovky.
-
-<Accordion title="Velikost textu a animace">
-`device` nemá metodu pro systémovou velikost textu ani animace, takže je
-nastav přes `unstable_raw`. Velikost textu změň před spuštěním aplikace.
-Běžící aplikace si může ponechat původní velikost až do dalšího spuštění,
-takže po změně uprostřed testu zavolej `app.open({ restart: true })`:
-
-```ts
-import { afterEach, test } from '@e2e-dev/mobile';
-import { expect } from 'e2e';
-
-afterEach(async ({ context }) => {
-  const { client, selection } = context.unstable_raw;
-  await client.settings.update({ ...selection, setting: 'text-size', state: 'large' });
-});
-
-test('the checkout button shows at the largest text size', async ({ app, screen, context }) => {
-  const { client, selection } = context.unstable_raw;
-  await client.settings.update({ ...selection, setting: 'text-size', state: 'accessibility-extra-extra-extra-large' });
-  await app.open();
-  await expect(screen.getByRole('button', 'Checkout')).toBeVisible();
-});
-```
-
-`text-size` funguje na simulátorech iOS i na Androidu; výchozí hodnota na obou
-je `large`. `setting: 'animations'` se `state: 'off'` nebo `'on'` je jen pro
-Android a na iOS selže. Na Androidu nastaví škálování oken, přechodů a
-animátorů na 0 nebo 1. Obě nastavení přetrvají i po testu, takže je vrať zpět
-v `afterEach`. Další test spustí aplikaci načisto, takže obnovení nastavení
-stačí.
-</Accordion>
-
-<Accordion title="Fotky pro test výběru z galerie">
-`device` neumí přidávat fotky do knihovny, takže je přidej z hostitele před
-spuštěním aplikace. Na simulátoru iOS to umí `xcrun simctl addmedia` a
-`deviceId` je UDID simulátoru. `addmedia` při každém volání přidá kopii a
-krok agenta nerozliší totožné fotky, takže ukázka nechá v datovém adresáři
-simulátoru značkovací soubor a fotku přidá jen jednou. Při vymazání simulátoru
-značka zmizí spolu s knihovnou:
-
-```ts
-import { execFileSync } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { test } from '@e2e-dev/mobile';
-import { expect } from 'e2e';
-
-// Put a JPEG named receipt.jpg beside this test.
-const receipt = resolve(import.meta.dirname, 'receipt.jpg');
-
-function addPhotoOnce(deviceId: string, file: string): void {
-  const listing = execFileSync('xcrun', ['simctl', 'list', 'devices', '-j'], { encoding: 'utf8' });
-  const { devices } = JSON.parse(listing) as {
-    devices: Record<string, { udid: string; dataPath: string }[]>;
-  };
-  const simulator = Object.values(devices).flat().find((d) => d.udid === deviceId);
-  if (!simulator) throw new Error(`No simulator ${deviceId}`);
-  const marker = resolve(simulator.dataPath, 'tmp', 'receipt-photo-added');
-  if (existsSync(marker)) return;
-  execFileSync('xcrun', ['simctl', 'addmedia', deviceId, file]);
-  writeFileSync(marker, file);
-}
-
-test('attaches the receipt from the photo library', { platforms: ['ios'] }, async ({ app, screen, context }) => {
-  addPhotoOnce(context.metadata.deviceId, receipt);
-  await app.open();
-  await screen.getByLabel('Choose photo').tap();
-  await screen.getByRole('image', /^Photo, /).first().tap();
-  await expect(screen.getByText(/^Receipt attached/)).toBeVisible();
-});
-```
-
-Systémový výběr běží mimo aplikaci, ale jeho fotky jsou ve stromu obrazovky,
-každá jako `image` s názvem `Photo, ` a datem pořízení. Výběr řadí podle
-tohoto data od nejnovějších — jde o datum z EXIF dat fotky, ne o den, kdy jsi
-ji přidal.
-
-Emulátor Androidu potřebuje soubor nahrát přes `adb` a spustit media scan, a
-jeho výběr je jiná aplikace s vlastními názvy. Tato stránka nebyla na Androidu
-ověřena, takže si před psaním lokátoru přečti strom výběru v trace.
-</Accordion>
-
-<Accordion title="Skládací simulátory a emulátory">
-`context.fold(pose)` nastaví simulátor iPhone Duo nebo skládací emulátor
-Androidu (profil Pixel Fold nebo obecný „7.6in Foldable“) do polohy pantu.
-`closed` rozsvítí vnější displej. `half-open` a `open` rozsvítí vnitřní. Na
-Duu se volání vrátí, až pant dosáhne polohy — obvykle po 10 až 16 sekundách —
-takže nech `actionTimeout` aspoň na 20 sekundách; `half-open` tam znamená
-130° knihu. Na emulátoru Androidu se vrátí během několika sekund, jakmile
-Android potvrdí odpovídající stav zařízení; `half-open` má úhel daného
-profilu (90° na Pixel Foldech) a složení na krycí displej zavře zamykací
-obrazovku „Swipe up to continue“, kterou emulátor zobrazí. Další pozorování
-čte aplikaci na druhém displeji.
-
-Engine polohu nikdy neresetuje, takže opakování i další test začínají tam,
-kde skončil předchozí test. Slož zařízení zpět v `afterEach`, které běží i
-při selhání testu:
-
-```ts
-import { afterEach, test } from '@e2e-dev/mobile';
-
-afterEach(async ({ context }) => {
-  await context.fold('closed');
-});
-
-test('the list and the detail split across the fold', async ({ app, agent, context }) => {
-  await app.open();
-  await context.fold('half-open');
-  await agent.assert('the list and the detail sit on either side of the fold', { vision: true });
-});
-```
-
-Agent zařízení skládá nástrojem `fold` z `foldTools`. Přidej ho do nástrojů
-agenta, aby `agent.act`, `e2e explore` i MCP server mohly zařízení skládat a
-rozevírat. Poloha, ve které agent zařízení nechá, také přetrvává, takže si
-ponech vrácení polohy v `afterEach`:
-
-```ts
-import { foldTools, mobileTools } from '@e2e-dev/mobile/tools';
-
-tools: { ...mobileTools(iphoneDuo), ...foldTools(iphoneDuo) },
-```
-</Accordion>
-
-### Záznam přechodu
-
-[`screen.startRecording()` a `screen.stopRecording()`](/reference/screen#screen-startrecording)
-nahrají jeden úsek obrazovky jako `.mp4`. Metoda `boundingBox()` lokátoru
-vrací rámeček prvku v bodech na iOS a ve výchozím nastavení v
-[density-independent pixels (dp)](/reference/mobile#coordinates) na Androidu.
-
-```ts
-test('the sheet slides up', { video: 'off' }, async ({ app, screen }) => {
-  await app.open();
-  await expect(screen.getByRole('button', 'Open sheet')).toBeVisible();
-  await screen.startRecording({ name: 'sheet' });
-  await screen.getByRole('button', 'Open sheet').tap();
-  await expect(screen.getByText('Sheet title')).toBeVisible();
-  const [video] = await screen.stopRecording();
-});
-```
-
-Spusť ho až po otevření aplikace. Záznam spuštěný po `app.close()` po svém
-zastavení ukončí relaci zařízení, takže po něm aplikaci znovu otevři.
-Klepnutí se zobrazí, když je [`videoTouches`](/reference/mobile#videotouches)
-`true`, s výjimkou vlastního záznamu poskytovatele zařízení.
-
-## Více zařízení
+## Více platforem a zařízení
 
 <Video>
   <video src="/images/cross-platform.mp4" aria-label="Jedna sada testů běží současně na webu, iOS a Androidu." muted loop playsInline controls />
@@ -487,132 +205,63 @@ Klepnutí se zobrazí, když je [`videoTouches`](/reference/mobile#videotouches)
   Jedna sada testů běží na webu, iOS i Androidu.
 </Video>
 
-Přidej jeden cíl pro každou platformu:
+Přidej jeden cíl pro každou platformu, aby stejná sada testů běžela na iOS i
+Androidu. Testy specifické pro platformu omez pomocí `{ platforms: ['ios'] }`
+nebo `{ platforms: ['android'] }`:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
 
 const app = { bundleId: 'com.example.app' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'iphone', engine: mobile({ app, platform: 'ios' }) },
     { name: 'pixel', engine: mobile({ app, platform: 'android' }) },
   ],
   workers: 1,
-} satisfies E2EConfig;
+});
 ```
 
-Testy běží na obou cílech. Nastav `platforms: ['ios']` nebo
-`platforms: ['android']` u testu s popisky nebo chováním specifickým pro
-platformu.
+Chceš-li spouštět testovací soubory na jedné platformě paralelně, předej
+seznam zařízení a navyš `workers`. Každý worker dostane vlastní zařízení:
 
-Pokud chceš na iOS spouštět dva testovací soubory současně, dej cíli dva
-simulátory. Každý worker dostane vlastní zařízení. Před během spusť oba, abys
-ušetřil čas při startu. Limit workerů platí napříč všemi cíli.
-
-```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
-
-export default {
-  targets: [{
-    name: 'iphone',
-    engine: mobile({
-      platform: 'ios',
-      device: ['iPhone 17', 'iPhone 17 Pro'],
-      app: { bundleId: 'com.example.app' },
-    }),
-  }],
-  workers: 2,
-} satisfies E2EConfig;
+```ts
+mobile({
+  platform: 'ios',
+  device: ['iPhone 17', 'iPhone 17 Pro'],
+  app: { bundleId: 'com.example.app' },
+})
 ```
 
-Bez `device` používají lokální běhy spuštěná zařízení až do počtu slotů
-tohoto běhu (`min(workers, runnable work units)`). V CI (`CI=true`), když
-odpovídá víc volných spuštěných zařízení, než běh potřebuje (méně spustitelných
-pracovních jednotek — například běh jedné jednotky, malý shard nebo opakování
-`--last-failed` — sníží počet slotů pod `workers`), přidělení selže s
-`INVALID_CONFIG`, pokud není nastaveno `device` nebo `--device` (`E2E_DEVICE`).
-Spárovaný iPhone nebo iPad, který je dosažitelný (přes USB nebo síť), se
-počítá jako spuštěný. Pokud neběží žádné zařízení, spustí se vypnuté: na iOS
-iPhone před iPadem před Apple TV, na Androidu telefon nebo tablet před TV, pak
-nejnovější OS a pak abecední pořadí. Dva workery nikdy neovládají stejné
-zařízení.
-
-Pokud chceš jeden běh spustit na jiném zařízení, předej název zařízení, UDID
-simulátoru nebo sériové číslo emulátoru pomocí `--device`, a cíl pomocí
-`--target`, když má konfigurace více mobilních cílů:
-`e2e run --target iphone --device 'iPad Pro 13-inch (M5)'`.
-Běh ovládá toto jedno zařízení místo `device` z cíle. `--device` nastavuje
-`E2E_DEVICE`, kterou můžeš nastavit i sám.
-
-## Spuštění v otevřené relaci agent-device
-
-Běh si nikdy nevezme zařízení, které drží jiná relace agent-device. Když už
-má tvou aplikaci otevřenou kódovací agent ve vlastní relaci, pojmenuj tuto
-relaci v `AGENT_DEVICE_SESSION` a běh bude pracovat uvnitř ní:
+Pro přepsání zařízení pro jediný běh předej `--device`:
 
 <CodeGroup>
 ```bash npm
-npx agent-device session list                   # find the session's name
-AGENT_DEVICE_SESSION=qa npx e2e run --target ios
+npx e2e run --target iphone --device 'iPhone 17 Pro'
 ```
 
 ```bash pnpm
-pnpm exec agent-device session list             # find the session's name
-AGENT_DEVICE_SESSION=qa pnpm exec e2e run --target ios
+pnpm exec e2e run --target iphone --device 'iPhone 17 Pro'
 ```
 
 ```bash bun
-bunx agent-device session list                  # find the session's name
-AGENT_DEVICE_SESSION=qa bunx e2e run --target ios
+bunx e2e run --target iphone --device 'iPhone 17 Pro'
 ```
 </CodeGroup>
 
-Cíl běží na jednom workeru, na zařízení dané relace, a po skončení běhu
-relaci nechá otevřenou. `app.close()` tam není k dispozici, protože by
-ukončilo relaci: pro nový proces použij `app.open({ restart: true })`.
-Otevřenou relaci můžeš pojmenovat také v
-`mobile({ platform: 'ios', session: 'qa', app: { bundleId: 'com.example.app' } })`; viz
-[`session`](/reference/mobile#session).
+Pravidla výběru zařízení v CI a připojení k již otevřené relaci agent-device
+(`AGENT_DEVICE_SESSION`) najdeš v [`device`](/reference/mobile#device-option)
+a [`session`](/reference/mobile#session).
 
-## Nástroje agenta
-
-Agent už má základní akce, jako `tap`, `type` a `scroll`. Přidej
-`mobileTools` pro přepínání aplikací a systémové dialogy. Všechny enginy
-zařízení v konfiguraci předej v jednom volání:
-
-```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
-import { mobileTools } from '@e2e-dev/mobile/tools';
-import { gateway } from 'ai';
-
-const app = { bundleId: 'com.example.app' };
-const iphone = mobile({ platform: 'ios', app });
-const pixel = mobile({ platform: 'android', app });
-
-export default {
-  targets: [
-    { name: 'iphone', engine: iphone },
-    { name: 'pixel', engine: pixel },
-  ],
-  agents: { default: { model: gateway('openai/gpt-6-luna-fast'), tools: mobileTools(iphone, pixel) } },
-} satisfies E2EConfig;
-```
-
-Volání směřují na engine, který spouští aktuální pokus. `open_app` a `alert`
-mění stav zařízení, takže přehrávání z cache se na nich zastaví a předá
-řízení agentovi. Každý nástroj popisuje
-[reference mobilního enginu](/reference/mobile#agent-tools). Jak vedle nich
-přidat vlastní nástroje, najdeš v části [Projektové nástroje](/tools).
+<ExampleBanner slug="react-native" />
 
 ## Fyzická zařízení
 
-agent-device ovládá telefon připojený k tvému počítači stejně jako simulátor,
-bez dalšího enginu nebo volby. Vypiš zařízení, která vidí:
+Připojené telefony fungují se stejným enginem `mobile()`. Vypiš připojená
+zařízení, abys zjistil jejich název nebo hardwarové id (UDID na iOS,
+sériové číslo adb na Androidu):
 
 <CodeGroup>
 ```bash npm
@@ -628,471 +277,105 @@ bunx agent-device devices --platform ios
 ```
 </CodeGroup>
 
-Pak telefon pojmenuj v `device` jeho názvem nebo id:
+Pak tento název nebo id předej v `device`:
 
 ```ts
 mobile({ platform: 'ios', device: 'QA iPhone', app: { bundleId: 'com.example.app' } })
-mobile({ platform: 'ios', device: '00008030-001A2B3C0E12802E', app: { bundleId: 'com.example.app' } })
 ```
-
-Id je to, které ukáže výpis: na iOS hardwarové UDID telefonu (ne sloupec
-Identifier z `xcrun devicectl list devices`, to je jiné id), na Androidu
-sériové číslo, které vypisuje `adb devices`. Id použij k rozlišení dvou
-telefonů stejného modelu. Podle názvu vyhraje první odpovídající zařízení.
-Bez `device` se spárovaný iPhone nebo iPad dosažitelný přes USB nebo síť,
-případně připojený telefon Android, počítá jako spuštěný a zařadí se do fondu
-vedle spuštěných simulátorů.
 
 Jednorázové nastavení telefonu:
 
 <Tabs>
   <Tab title="iOS">
   - Spáruj a označ telefon jako důvěryhodný, odemkni ho a zapni Vývojářský režim.
-  - agent-device sestaví a podepíše svůj XCTest runner do telefonu. Nastav
-    `AGENT_DEVICE_IOS_TEAM_ID` na své team id a `AGENT_DEVICE_IOS_BUNDLE_ID`
-    na unikátní reverse-DNS id, například `com.example.agentdevice.runner`.
-    Podpisový profil musí toto id i `<id>.uitests` povolovat. První běh
-    sestaví runner a trvá déle.
-  - Po změně těchto proměnných spusť `npx agent-device daemon stop`. Běžící
-    démon si ponechává prostředí, se kterým nastartoval.
-  - `app.appPath` musí být podepsané sestavení pro zařízení, ne `.app` pro
+  - Nastav `AGENT_DEVICE_IOS_TEAM_ID` na své Apple team id a
+    `AGENT_DEVICE_IOS_BUNDLE_ID` na unikátní reverse-DNS id povolené tvým
+    podpisovým profilem (jak `<id>`, tak `<id>.uitests`). Po změně těchto
+    proměnných spusť `npx agent-device daemon stop`.
+  - Pro `app.appPath` použij podepsané sestavení pro zařízení, ne `.app` pro
     simulátor.
-
-  Podepisování na iOS podrobně popisuje `npx agent-device help physical-device`.
+  - Podrobnosti k podepisování zobrazíš příkazem
+    `npx agent-device help physical-device`.
   </Tab>
   <Tab title="Android">
-  - Zapni ladění přes USB a autorizuj telefon. `adb devices` ho vypíše jako
-    `device`.
-  - `app.appPath` je stejné `.apk` jako na emulátoru.
+  - Zapni ladění přes USB a autorizuj telefon tak, aby ho `adb devices` vypsal
+    jako `device`.
+  - Použij stejné `.apk` jako na emulátoru.
   </Tab>
 </Tabs>
 
-Na telefonu je `localhost` v aplikaci samotný telefon. Nasměruj aplikaci na
-síťovou adresu svého počítače, nebo na Androidu přesměruj port příkazem
-`adb reverse tcp:<port> tcp:<port>`.
-
-<Accordion title="Co na telefonu nefunguje">
-Některé ovladače zařízení vyžadují simulátor nebo emulátor. Na telefonu
-selžou se zprávou z agent-device.
-
-- Na iPhonu jsou všechna nastavení zařízení jen pro simulátor:
-  `app.permissions`, `context.setPermission`, `context.storage.clear()`,
-  `context.setLocation`, `context.clearLocation`, `context.setAppearance`,
-  `context.setLocale`, biometrické metody a `context.clearKeychain`. Totéž
-  platí pro `context.clipboard`, `context.setClipboard`, `context.fold`,
-  `context.lock`, `context.unlock` a `context.isLocked`.
-- Pro čistý start na iPhonu aplikaci přeinstaluj pomocí
-  `app.install(path, { reinstall: true })`. Nastav `app.bundleId` nebo volbu
-  `app`, aby agent-device věděl, kterou aplikaci odebrat.
-- agent-device ovládá starší iPhone bez CoreDevice, když ho
-  `xcrun devicectl list devices` nevypíše. Klepnutí, psaní i obrazovka
-  fungují. Instalace, `--video`, odkazy přes `screen.navigate()` a
-  `app.launchArguments` selžou. Nainstaluj sestavení z Xcode a připni
-  `app.bundleId`.
-- Na telefonu Android je `context.setLocation` jen pro emulátor.
-  `context.setBiometrics('fingerprint', ...)` funguje jen tam, kde telefon
-  zpřístupňuje `cmd fingerprint`.
-- `--video` na iPhonu se skládá ze snímků obrazovky zhruba při 15 snímcích
-  za sekundu a vynechává snímky.
-</Accordion>
+Na telefonu odkazuje `localhost` na samotný telefon. Nasměruj aplikaci na
+LAN adresu svého počítače, nebo na Androidu přesměruj port pomocí
+`adb reverse tcp:<port> tcp:<port>`. Některé ovládací prvky simulátoru nejsou
+na fyzických telefonech dostupné; viz
+[Omezení fyzických zařízení](/reference/mobile#physical-device-limits).
 
 ## Hostovaná zařízení
 
-Pro hostované simulátory iOS a emulátory Androidu s automatickou instalací
-aplikací a úklidem zařízení použij [Limrun](/integrations/limrun).
+Předej `DeviceProvider` do `device` a spouštěj testy na cloudových
+simulátorech, emulátorech a telefonech bez správy lokálních zařízení:
 
-Nastav `device` na `DeviceProvider`, abys spouštěl testy na zařízeních
-hostovaných službou. Funguje každá služba, která provozuje démona agent-device
-vedle simulátoru, emulátoru nebo telefonu. Poskytovatel pronajme jedno
-zařízení na každý slot workera při startu běhu a uvolní ho po skončení běhu.
+- [Limrun](/integrations/limrun) (`limrun()` z `@e2e-dev/limrun`)
+- [Expo Simulators](/integrations/eas) (`expoSimulators()` z `@e2e-dev/eas`)
+- [BrowserStack](/integrations/browserstack) (`browserstack()` z `@e2e-dev/browserstack`)
+- [TestMu AI](/integrations/testmu) (`testmu()` z `@e2e-dev/testmu`)
+- [E2B](/integrations/e2b) (`e2b()` z `@e2e-dev/e2b`, Android)
+- [Revyl](/integrations/revyl) (`revyl()` z `@e2e-dev/revyl`)
+- [Argent Cloud](/integrations/argent) (`argent()` z `@e2e-dev/argent-cloud`)
 
-Pro [Expo Simulators](/integrations/eas) použij `expoSimulators()` z
-`@e2e-dev/eas`. Pro [TestMu AI](/integrations/testmu) použij `testmu()` z
-`@e2e-dev/testmu`. Pro [BrowserStack](/integrations/browserstack) použij
-`browserstack()` z `@e2e-dev/browserstack`. Pro Android na
-[E2B](/integrations/e2b) použij `e2b()` z `@e2e-dev/e2b`. Pro
-[Revyl](/integrations/revyl) použij `revyl()` z `@e2e-dev/revyl`. Pro
-[Argent Cloud](/integrations/argent) použij `argent()` z
-`@e2e-dev/argent-cloud`. Pro jinou službu napiš poskytovatele na pár desítek
-řádků, například `hostedDevices` v ukázce níže:
+Každý worker si při startu běhu pronajme jedno zařízení a na konci běhu ho
+uvolní. Záznamy replay cache pořízené lokálně se na hostovaných zařízeních
+přehrají pod stejným názvem cíle a `appIdentity`.
 
-```ts
-mobile({
-  platform: 'ios',
-  device: hostedDevices({ serviceUrl: 'https://devices.example.com', image: 'ios-18-iphone-17' }),
-})
-```
-
-- Každý worker si pronajme vlastní relaci a služba ji účtuje, dokud běží.
-  Drž `workers` na počtu, který sada testů dokáže naplnit.
-- Replay cache nepoužívá jako klíč zařízení, takže lokální nahrávky se pod
-  stejným názvem cíle a `appIdentity` přehrají i na hostovaných zařízeních.
-- Pronajatá zařízení se zahřívají paralelně před začátkem měření času testů.
-
-<Accordion title="Kontrakt DeviceProvider">
-```ts
-export interface DeviceProvider {
-  /** Label in progress lines and error messages. */
-  readonly name: string;
-  acquire(request: DeviceRequest): Promise<DeviceLease>;
-  release(lease: DeviceLease, context: DeviceReleaseContext): Promise<void>;
-  record?(lease: DeviceLease, context: ProviderRecordContext): Promise<ProviderRecording>;
-  readonly storage?: DeviceProviderStorage;
-}
-
-export interface DeviceLease {
-  /** The provider's handle (a session id), handed back to `release`. */
-  readonly id: string;
-  /** The agent-device daemon the worker connects to; a lease names this, `client`, or both. */
-  readonly daemon?: { readonly baseUrl: string; readonly authToken?: string };
-  /** agent-device client configuration the worker's client is created with: a lease scope, a `stateDir`. */
-  readonly client?: DeviceClientConfig;
-  /** Device to select inside that daemon, when it hosts more than one. */
-  readonly device?: string;
-  /** Device to select inside that daemon by the id agent-device lists it under: a simulator UDID or an Android serial. */
-  readonly deviceId?: string;
-  /** Bundle id or package the provider installed itself; skips the engine's `app.appPath`. */
-  readonly installedApp?: string;
-}
-```
-
-**`acquire`** běží pro všechny sloty workerů najednou, v procesu runneru.
-Požadavek nese `platform`, `runId`, `targetName`, `slot`, `slots`, `app`
-(`app.bundleId` enginu), vyhodnocenou `appPath`, `agentDeviceVersion` (pro
-službu, která spouští démona zvolené verze), `projectRoot`, `env`, signál pro
-zrušení `signal` a funkci `log`, která se dostane do reporteru.
-
-- Tokeny čti z `request.env`, ne z `process.env`. Soubory projektu čti pod
-  `request.projectRoot`, ne z `process.cwd()`.
-- Cíl, který nemá co spouštět, si nic nepronajímá.
-- `installedApp` nastav jen tehdy, když má požadavek `appPath`. Jinak běh
-  selže.
-- Pokud chceš nainstalovat `appPath` požadavku přes démona pronájmu, vrať
-  `installLeasedApp(request, lease)` z `@e2e-dev/mobile/lease`.
-
-**`release`** běží v rámci `cleanupTimeout` po skončení posledního workera
-nebo při uvolnění vyhrazeného klienta. Běží také při selhání nebo přerušení,
-včetně situace, kdy `provision()` vyhodí výjimku. Dostane objekt vrácený z
-`acquire`, takže si na něm poskytovatel může držet vlastní pole, a `context`
-s `timeoutMs` (zbývající časový rozpočet na úklid v milisekundách při startu
-`release`). K workerům se dostanou jen pole `DeviceLease`. Když pronájem
-jednoho slotu selže, běh skončí dřív než kterýkoli test: engine přeruší
-`signal` ostatních slotů, které se ještě pronajímají, a uvolní každý získaný
-pronájem, včetně těch přidělených až po přerušení. `ConfigurationError` z
-`e2e/engine` vyhozená v `acquire` nebo `release` (například chybějící API
-klíč) ukončí běh jako chybu konfigurace s kódem poskytovatele, například
-`INVALID_CONFIG` (návratový kód 2); jakákoli jiná chyba je `ENGINE_FAILURE`
-(návratový kód 3).
-
-U poskytovatelů se `storage` musí `release` před smazáním dat aplikace
-odebrat přístup starého pronájmu. Worker mohl selhat při mazání
-přihlašovacích údajů nebo mít ještě rozpracovaný zápis. Zařízení nepoužívej
-znovu, dokud vymazání neproběhne úspěšně.
-
-**`client`** je konfigurace klienta agent-device jako JSON data aplikovaná
-nad názvem relace a adresou `daemon`. Pronájem, který nastavuje `session`,
-`daemonBaseUrl`, `daemonAuthToken`, `daemonTransport`, `coordinateUnit` nebo
-`coordinateDensity`, se odmítne. Pro vlastní device-cloud runtimy v
-agent-device nese `client` rozsah pronájmu vrácený z `leases.allocate`:
-`tenant`, `runId`, `leaseId`, `leaseBackend` a `leaseProvider`. Příkaz bez
-rozsahu se vrátí k lokálním zařízením. Pronájem bez `daemon` se připojí k
-lokálnímu démonovi (v `client.stateDir`, nebo ve výchozím stavovém adresáři
-agent-device, když `stateDir` chybí). Worker nikdy nespouští démona
-poskytovatele: přidej `agent-device` ve verzi enginu jako závislost a před
-návratem z `acquire` zavolej `ensureDaemon(stateDir ? { stateDir } : undefined)`,
-tak jako to dělá `agentDeviceLeases()`.
-
-**`daemon.baseUrl`** musí být https, nebo http na loopback adrese. Worker
-odmítne čisté http na jiného hostitele, aby token démona nikdy necestoval po
-síti nezašifrovaně. Ke vzdálenému démonovi se připoj přes https, SSH tunel
-nebo Tailscale Serve, případně nastav `AGENT_DEVICE_ALLOW_INSECURE_TRANSPORT=1`
-pro povolení čistého http.
-
-**`record`** je volitelný. Když pokus nahrává video, worker ho zavolá místo
-nahrávání obrazovky v agent-device. Worker může běžet v jiném procesu, takže
-`record` dostane jen pole pronájmu, ne stav, který si uložilo `acquire`.
-Vrací `ProviderRecording`, jehož `stop` buď zapíše soubor do předaného
-adresáře a vrátí `{ file }` (uložený jako `video/<file>`), nebo vrátí
-`{ url, mediaType }` pro nahrávku, kterou uchovává služba a na kterou report
-odkáže. Selhání `record` shodí start pokusu. Selhání `stop` se zkusí ještě
-jednou při ukončení pokusu. `ProviderRecording` a `ProviderRecordContext`
-importuj z `@e2e-dev/mobile`.
-
-**`storage`** je volitelné (`DeviceProviderStorage`: `{ get, set, clear }`).
-Když je přítomné, handly otevřené na pronajatých zařízeních poskytovatele
-deklarují `storage` (`EngineStorageData`: `{ data: Blob, expiresAt?: string }`),
-což zpřístupňuje `test.setup`, `session.save()`, `{ session }` a v
-`@e2e-dev/core` také `context.storage.get()` / `launch(engine, { app, storage })`.
-Stejně jako `record` běží tyto hooky v procesu workera jen s předanými poli
-`DeviceLease` plus `DeviceStorageContext` s poli `platform`, `appId`,
-`runId`, `targetName`, `env`, `timeoutMs`, `signal` a `onMutate`. Jakmile
-engine zavolá `get()` nebo `set()` poskytovatele, zavolá při zavření handlu
-`clear()`, i když hook selhal. Pokud úklid selže, engine ho zopakuje při
-dalším startu nebo uvolnění workera. Před změnou dat aplikace zavolej
-`context.onMutate?.()`, aby engine okamžitě zneplatnil zastaralé odkazy na
-obrazovku. `set()` musí kompletně nahradit perzistentní úložiště aplikace a
-nechat aplikaci zavřenou. Poskytovatelé musí s `EngineStorageData` zacházet
-jako s přihlašovacími údaji. Bajty úložiště nikdy neukládej, neukládej do
-cache, neloguj ani nevracej v chybových zprávách. Vynecháním `storage` se
-`storage` na pronájmech tohoto poskytovatele vynechá.
-</Accordion>
-
-<Accordion title="Příklad: poskytovatel pro session API">
-Typické session API potřebuje tři požadavky: vytvořit relaci, dotazovat se
-na ni, dokud není démon dosažitelný, a zastavit ji.
-
-```ts title="device-provider.ts" expandable
-import { setTimeout as delay } from 'node:timers/promises';
-import type { DeviceProvider } from '@e2e-dev/mobile';
-
-/**
- * Leases devices from a service that starts an agent-device daemon per
- * session. Replace the three requests with your service's API.
- */
-export function hostedDevices(options: { serviceUrl: string; image: string }): DeviceProvider {
-  async function stop(id: string, token: string, signal: AbortSignal) {
-    const response = await fetch(`${options.serviceUrl}/sessions/${id}/stop`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      signal,
-    });
-    if (!response.ok) throw new Error(`could not stop session ${id}: HTTP ${response.status}`);
-  }
-
-  return {
-    name: 'hosted-devices',
-    async acquire(request) {
-      const token = request.env['DEVICE_SERVICE_TOKEN'];
-      if (token === undefined || token === '') throw new Error('DEVICE_SERVICE_TOKEN is not set');
-      const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-      // If the run is cancelled during creation, we still need the session ID to stop it.
-      request.signal.throwIfAborted();
-      const created = await fetch(`${options.serviceUrl}/sessions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          platform: request.platform,
-          image: options.image,
-          name: `e2e ${request.runId} ${request.targetName} ${request.slot + 1}/${request.slots}`,
-        }),
-        signal: AbortSignal.timeout(60_000),
-      });
-      if (!created.ok) throw new Error(`device service: HTTP ${created.status}`);
-      const { id } = (await created.json()) as { id: string };
-      try {
-        for (;;) {
-          request.signal.throwIfAborted();
-          const response = await fetch(`${options.serviceUrl}/sessions/${id}`, { headers, signal: request.signal });
-          if (!response.ok) throw new Error(`device service: HTTP ${response.status}`);
-          const session = (await response.json()) as { status: string; daemonUrl?: string; daemonToken?: string; viewerUrl?: string };
-          if (session.status === 'ready' && session.daemonUrl !== undefined) {
-            if (session.viewerUrl !== undefined) request.log(`watch at ${session.viewerUrl}`);
-            const auth = session.daemonToken === undefined ? {} : { authToken: session.daemonToken };
-            return { id, daemon: { baseUrl: session.daemonUrl, ...auth } };
-          }
-          if (session.status !== 'starting') throw new Error(`device service: session ${id} is ${session.status}`);
-          await delay(5_000, undefined, { signal: request.signal });
-        }
-      } catch (cause) {
-        // Until acquire returns a lease, the engine cannot call release for this session.
-        await stop(id, token, AbortSignal.timeout(30_000)).catch((cleanup: unknown) => {
-          throw new AggregateError([cause, cleanup], `${String(cause)}\n${String(cleanup)}`, { cause });
-        });
-        throw cause;
-      }
-    },
-    async release(lease, context) {
-      await stop(lease.id, context.env['DEVICE_SERVICE_TOKEN'] ?? '', context.signal);
-    },
-  };
-}
-```
-</Accordion>
-
-<Accordion title="Příklad: device cloud podporovaný přímo agent-device">
-Device cloud, se kterým mluví přímo agent-device, nepotřebuje žádné vlastní
-session API. `agentDeviceLeases()` z `@e2e-dev/mobile/lease` spustí jednoho
-démona agent-device na slot workera s přihlašovacími údaji v `env`, alokuje
-pronájem se `selectors`, udržuje ho naživu po dobu běhu a při uvolnění selže,
-pokud agent-device nepotvrdí ukončení relace. Tímto způsobem funguje `testmu()`
-z `@e2e-dev/testmu` pro [TestMu AI](/integrations/testmu), `browserstack()` z
-`@e2e-dev/browserstack` pro [BrowserStack](/integrations/browserstack) a
-`revyl()` z `@e2e-dev/revyl` pro [Revyl](/integrations/revyl).
-
-Když cloud vyžaduje plugin poskytovatele pro agent-device, přidej ho jako
-závislost a předej `agentDevicePlugin(import.meta.resolve('@agent-device/<plugin>'))`:
-v `acquire` zavolej jeho `assertVersion(request.agentDeviceVersion)` a s
-pronájmem předej jeho `prepareHome`, který plugin zaregistruje v domovském
-adresáři démona.
-
-```ts title="device-cloud-provider.ts" expandable
-import type { DeviceProvider } from '@e2e-dev/mobile';
-import { agentDeviceLeases, agentDevicePlugin } from '@e2e-dev/mobile/lease';
-
-/**
- * Leases devices from a device cloud agent-device itself speaks to. Each
- * worker slot gets its own agent-device daemon, whose runtime for the cloud
- * starts the session when the lease is allocated and ends it on release.
- * `provider` is agent-device's name for the cloud, and `plugin` the entry of
- * its agent-device plugin: `import.meta.resolve('@agent-device/<plugin>')`.
- */
-export function cloudDevices(options: { provider: string; plugin: string; device: string; osVersion: string; app: string }): DeviceProvider {
-  const leases = agentDeviceLeases({ provider: options.provider, label: options.provider });
-  const plugin = agentDevicePlugin(options.plugin);
-  return {
-    name: options.provider,
-    async acquire(request) {
-      plugin.assertVersion(request.agentDeviceVersion);
-      const token = request.env['CLOUD_TOKEN'];
-      if (token === undefined || token === '') throw new Error('CLOUD_TOKEN is not set');
-      return leases.acquire(request, {
-        // The daemon's runtime reads the credentials from its environment.
-        env: { CLOUD_TOKEN: token },
-        selectors: { device: options.device, providerOsVersion: options.osVersion, providerApp: options.app },
-        summary: `${options.device}, ${request.platform} ${options.osVersion}`,
-        // The daemon loads the plugin from a home of its own.
-        prepareHome: plugin.prepareHome,
-      });
-    },
-    release: (lease, context) => leases.release(lease, context),
-  };
-}
-```
-</Accordion>
+Spouštění mobilních sad testů v CI popisuje [Mobilní joby](/ci#mobile-jobs).
+Integraci jiného device cloudu popisuje
+[Napiš poskytovatele](/reference/mobile#hosted-devices).
 
 ## Čím se liší od webu
 
 | Na webu | Na zařízení |
 | --- | --- |
-| `screen.navigate('/path')` a sloveso agenta `navigate` | Žádná URL aplikace. `app.open()` spustí `app.bundleId` načisto a `screen.navigate(url)` v ní otevře deep link nebo webový odkaz. S [`app.linkBase`](/reference/config#linkbase) otevře `screen.navigate('/path')` cestu jako odkaz |
-| `test.setup` uloží relaci, `session:` ji obnoví | Lokální simulátory iOS (kontejner aplikace, App Groups, předvolby, klíčenka celého simulátoru) a lokální emulátory nebo zařízení Android (`/data/data/<package>` přes `run-as` pro laditelná sestavení, nebo root na emulátorech Google APIs), plus jakýkoli `DeviceProvider` implementující `storage`. Vyžaduje předem nainstalované reverse-DNS `app.bundleId`. Vestavěný lokální backend nepodporuje fyzická zařízení iOS (`DeviceProvider` se `storage` určuje vlastní podporu zařízení); hostovaní poskytovatelé bez `storage` nemohou relace ukládat. |
-| Vstup tajných klíčů | `type_secret` a `screen.getByLabel(...).fill(secret)` vyplní deklarované tajné klíče do chráněných polí |
-| `--video` zapisuje WebM záznam obrazovky | `--video` zapisuje MP4 obrazovky zařízení (`videoTouches: true` zobrazuje klepnutí), nebo ponechá vlastní záznam poskytovatele zařízení |
-| Cache se kotví na cestu stránky | Cache se kotví na aplikaci a název obrazovky, například `app / Settings`. iOS používá navigační lištu nebo [horní nadpis](/reference/mobile#capabilities) a Android používá toolbar |
+| `screen.navigate('/path')` otevře URL | `app.open()` spustí `app.bundleId`; `screen.navigate(url)` otevře deep link nebo universal link |
+| `test.setup` / `{ session }` uloží stav prohlížeče | Funguje na lokálních simulátorech iOS, lokálních emulátorech/zařízeních Android a u poskytovatelů se `storage` ([Úložiště relací](/reference/mobile#session-storage)) |
+| Vstup tajných klíčů vyplňuje pole pro heslo | `type_secret` a `screen.getByLabel(...).fill(secret)` vyplňují chráněná pole |
+| `--video` zapisuje záznam obrazovky WebM | `--video` zapisuje MP4 (`videoTouches: true` vykresluje klepnutí), nebo ponechá video od poskytovatele |
+| Cache se kotví na cestu stránky | Cache se kotví na aplikaci a název obrazovky, například `app / Settings` |
 
-### Známá omezení zařízení
-
-- Uzel na zařízení zpřístupňuje přes `getAttribute()` jen `label`,
-  `resource-id`, `class`, `placeholder` a na Androidu `content-desc`. Viz
-  [`getAttribute`](/reference/screen#getattribute).
-- Záložka React Native (`accessibilityRole="tab"`) má na iOS roli `other`.
-  Hledej ji podle test id nebo popisku a ověřuj pomocí `toBeSelected`.
-  Checkboxy, přepínače (radio) a `toBeChecked` fungují na obou platformách.
-- Na iOS nemá prostý React Native `View` ve stromu žádné potomky, takže
-  `filter({ has })` na něm a dotazy zúžené na něj nenajdou nic, zatímco
-  `filter({ hasNot })` ponechá každý takový řádek, včetně toho, který jsi
-  chtěl vyloučit. Omez dotaz na `ScrollView` obrazovky
-  (`screen.locator('role=scroll-area')`), nebo dej potomkům test id.
-- Klikatelný prvek v Jetpack Compose vykreslený menší než 48dp se ve stromu
-  ukáže jako dvě tlačítka a klepnutí selže s `has no parent-owned touch point`.
-  Udělej ovládací prvek velký aspoň 48dp, což je minimální dotykový cíl
-  Androidu.
-- Prvek skrytý pomocí `display: none` není ve stromu, takže `toBeAttached`
-  selže. Ověřuj `toHaveCount(0)` nebo `toBeHidden`.
-- Uzel, jehož střed zakrývá softwarová klávesnice, je skrytý stejně jako uzel
-  odscrollovaný mimo obrazovku. Klávesy klávesnice, lišta návrhů a dock
-  zůstávají viditelné, stejně jako zaměřené pole. Kontejner zůstává viditelný,
-  dokud se některý z jeho potomků zobrazuje nad klávesnicí. `toBeVisible()` na
-  ostatních zakrytých uzlech selže a klepnutí na ně selže s `ACTION_FAILED`.
-  Nejdřív zavolej `screen.keyboard.dismiss()` nebo uzel odscrolluj z dosahu
-  klávesnice. Viz [Viditelnost](/reference/mobile#visibility).
-- `doubleTap()` a `screen.doubleTapAt()` na iOS jsou dvě klepnutí zhruba 285
-  až 335 ms od sebe. Detektoru dvojkliku dej okno aspoň 350 ms.
-- Na iOS vrací `context.foregroundApp()` i po `context.home()` název
-  aplikace relace. Místo toho zkontroluj obrazovku.
-- Na sestavení Androidu bez shell příkazu pro službu schránky (emulátor
-  Androidu 16 je jedním z nich) vyhodí `context.clipboard()` a
-  `context.setClipboard()` chybu `UNSUPPORTED_CAPABILITY`. Pro ověření
-  kopírování vlož text do pole a pole přečti zpět.
-- Na simulátorech iOS vytváří `test.setup` / `session` snapshot databáze
-  klíčenky simulátoru spolu s kontejnerem aplikace. Používej vyhrazené
-  testovací simulátory, ne simulátory s osobními účty.
-- Obnovení mobilní relace běží při spuštění pokusu, ještě před fixtures,
-  které volají `app.install()`. Nastav `app.bundleId` na své bundle id nebo
-  název balíčku (ne zobrazovaný název) a aplikaci na každém zařízení workera
-  nainstaluj předem (ve fixture po obnovení nepředávej `{ reinstall: true }`).
-- Ukládání (`session.save()`) i obnovení (`{ session }`) po skončení pokusu
-  vymažou perzistentní stav aplikace (na lokálních simulátorech iOS to také
-  resetuje klíčenku simulátoru; na lokálních zařízeních Android pokrývá
-  zachycení i úklid jen `/data/data/<package>`, ne externí úložiště specifické
-  pro aplikaci, `/data/user_de/0/<package>` ani účty `AccountManager` v
-  Androidu, takže ty případně smaž zvlášť, pokud tam aplikace ukládá
-  přihlašovací údaje; `DeviceProvider` se `storage` definuje vlastní úklid
-  pomocí `clear`), aby přihlašovací údaje nepřešly do pozdějšího testu bez
-  relace na stejném workeru.
-- Na Androidu musí být aktivní uživatel 0. Klíče z Keystore jsou vázané na
-  zařízení a nelze je exportovat: aplikace používající `expo-secure-store`,
-  `EncryptedSharedPreferences` nebo `react-native-keychain` dešifrují obnovené
-  relace jen na stejném emulátoru. Pro primární zařízení použij `workers: 1` a
-  na každém dalším zařízení otevřeném pomocí [`launch`](/reference/context#launch)
-  se přihlas zvlášť. Nešifrované úložiště (`SharedPreferences`, `AsyncStorage`,
-  SQLite, MMKV, WebView) se mezi emulátory přenáší. Zachycení na Androidu
-  zastaví aplikaci (`am force-stop --user 0`) před archivací
-  `/data/data/<package>`, aby databáze SQLite a jejich WAL soubory tvořily
-  konzistentní snapshot. Zařízení pak zůstane na launcheru. `session.save()`
-  volej na konci `test.setup` (nebo před dalšími asercemi obrazovky znovu
-  zavolej `app.open()`).
-- Když `AGENT_DEVICE_DAEMON_BASE_URL` nasměruje cíl bez poskytovatele na
-  vzdáleného démona agent-device, otevřené handly vynechají `storage`, aby se
-  lokální backend nedotkl zařízení na špatném hostiteli (což způsobí, že
-  `session.save()` a `{ session }` selžou s `UNSUPPORTED_CAPABILITY`); pro
-  vzdálené démony použij `DeviceProvider` se `storage`.
-- Na iPhone Duo nahrává `--video` displej, který svítil při spuštění
-  nahrávání. Jakmile `context.fold` přesune aplikaci na druhý displej, zbytek
-  videa je černý.
+Specifika jednotlivých platforem a frameworků najdeš v sekci
+[Známá omezení zařízení](/reference/mobile#known-device-limitations).
 
 ## Řešení problémů
 
-Selhání zařízení zobrazují původní chybovou zprávu z agent-device; čti
-samotnou zprávu, nejen obalující chybový kód.
+Chyby zařízení obsahují původní zprávu z agent-device; podívej se na tuto
+zprávu, ne jen na chybový kód e2e.
 
-**Automatizační runner pro iOS je zaneprázdněný nebo zaseknutý.** Náročné
-animace nebo běh přerušený přes Ctrl-C mohou runner zaseknout. Zkus běh
-jednou zopakovat; pokud problém přetrvává, zastav démona a restartuj
-simulátor příkazy níže.
-
-**`app.open()` selže s `TEST_SETUP_FAILED`, protože aplikace chybí.**
-Zkontroluj bundle id. Pokud tvůj poskytovatel zařízení sestavení neinstaluje,
-použij testovou fixture s [`auto: true`](/fixtures#run-a-fixture-for-every-test),
-která ho nainstaluje před `app.open()`. Zavolej `app.install(path)` jednou na
-zařízení a po úspěšné instalaci si zapamatuj každé `context.metadata.deviceId`.
-Cestu vynech, pokud cíl nastavuje [`app.appPath`](#point-at-your-app).
-([Některá spuštění na iOS](/reference/mobile#the-app-under-test) stále hlásí
-`ENGINE_FAILURE`.)
-
-**`app.install()` neumí rozpoznat balíček Androidu.** Pokud agent-device
-nedokáže přečíst manifest APK, buď explicitně nastav `app.bundleId` v
-konfiguraci, nebo exportuj `ANDROID_HOME` a restartuj démona agent-device.
-
-**Android hlásí nedostatečný obsah v popředí / iOS hlásí, že aplikace
-neběží.** Obvykle to znamená, že aplikace stále studeně startuje. Čekající
-lokátory a `expect()` studený start přečkají, zatímco okamžitá čtení jako
-`isVisible()` nebo `count()` nenajdou žádnou shodu. Kvůli tomu může
-`not.toBeVisible()` projít, i když je obrazovka nečitelná — včetně aplikace,
-která spadla před vykreslením. Po spuštění upřednostňuj pozitivní kontroly
-`expect(...).toBeVisible()`.
-
-**Vypršení timeoutu zařízení.** Pokud vyprší timeout při spuštění simulátoru,
-startu nebo akci, e2e krok označí jako selhaný místo opakování akce, která už
-mohla na zařízení dopadnout. Pro dlouhá gesta, jako `longPress`, zvyš
-`actionTimeout` nebo předej `timeout` pro konkrétní volání.
+- **Automatizační runner pro iOS se zasekl.** Spusť běh ještě jednou; pokud
+  problém přetrvává, zastav démona a restartuj simulátor.
+- **`app.open()` selže s `TEST_SETUP_FAILED`.** Ověř `app.bundleId` a
+  zkontroluj, že je sestavení v zařízení nainstalované (`app.install()`).
+- **`app.install()` nedokáže rozpoznat balíček Android.** Nastav `app.bundleId`
+  v konfiguraci, nebo exportuj `ANDROID_HOME` a restartuj démona.
+- **Selhání při studeném startu nebo falešně úspěšné `not.toBeVisible()`.**
+  Okamžité čtení jako `isVisible()` nebo `count()` vidí během spouštění
+  aplikace prázdnou obrazovku. Upřednostni čekající aserce, například
+  `await expect(locator).toBeVisible()`.
 
 <CodeGroup>
 ```bash npm
-npx e2e doctor                   # agent-device, the toolchain, the devices, the app
-npx agent-device daemon stop     # after a wedge: drops every session, the next run starts the daemon
+npx e2e doctor                   # check agent-device, SDKs, devices, and app
+npx agent-device daemon stop     # reset a wedged daemon
 xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 ```
 
 ```bash pnpm
-pnpm exec e2e doctor                   # agent-device, the toolchain, the devices, the app
-pnpm exec agent-device daemon stop     # after a wedge: drops every session, the next run starts the daemon
+pnpm exec e2e doctor                   # check agent-device, SDKs, devices, and app
+pnpm exec agent-device daemon stop     # reset a wedged daemon
 xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 ```
 
 ```bash bun
-bunx e2e doctor                   # agent-device, the toolchain, the devices, the app
-bunx agent-device daemon stop     # after a wedge: drops every session, the next run starts the daemon
+bunx e2e doctor                   # check agent-device, SDKs, devices, and app
+bunx agent-device daemon stop     # reset a wedged daemon
 xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 ```
 </CodeGroup>
@@ -1101,9 +384,9 @@ xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 
 <CardGroup cols={2}>
   <Card title="Reference mobilního enginu" icon="mobile-screen" href="/reference/mobile">
-    Všechny volby, metody zařízení na `context` a sada nástrojů.
+    Všechny volby, metody `context` pro zařízení, test id podle frameworku a vlastní poskytovatelé.
   </Card>
   <Card title="Lokátory" icon="crosshairs" href="/core-concepts#locators">
-    Přesná klepnutí, přejetí a kontroly s `screen` a `expect` na jakékoli platformě.
+    Přesná klepnutí, přejetí a kontroly pomocí `screen` a `expect` na jakékoli platformě.
   </Card>
 </CardGroup>

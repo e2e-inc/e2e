@@ -1,6 +1,6 @@
 ---
 title: Úvod
-description: "e2e je open source AI framework pro testování webových, iOS a Android aplikací, ve kterém píšeš end-to-end testy pomocí přesných lokátorů, kroků agenta v přirozeném jazyce nebo obojího."
+description: "e2e je open source framework pro end-to-end testování webu, iOS a Androidu. Kombinuj přesné lokátory s kroky agenta, které se přizpůsobí při změně UI, samostatně nebo vedle existující sady testů Playwright."
 ---
 
 import { VideoCard } from '../snippets/video-card.jsx';
@@ -38,6 +38,25 @@ test('a member upgrades to Pro', async ({ agent, screen }) => {
   kontroly potvrdí výsledek, e2e [uloží zaznamenané akce do cache](/cache).
   Další běhy je přehrají s nulovým počtem volání modelu a na agenta se
   přepnou jen tehdy, když se aplikace změní.
+
+## Kdy použít e2e
+
+Začni tokem, jehož UI se často mění, například pokladnou nebo průvodcem. e2e
+se hodí také:
+
+- **Vedle existující sady testů v Playwrightu.** e2e a Playwright běží v
+  jednom projektu. Přesuň testy, které pořád opravuješ. Stabilní testy nech
+  tam, kde jsou. Pokud chceš ponechat Playwright Test jako svůj jediný runner,
+  volej agenta ze spec souboru pomocí [`@e2e-dev/core`](/core). Viz
+  [Z Playwrightu](/migrate/playwright) a
+  [srovnání](https://e2e.com/compare/playwright).
+- **Stejné toky na webu, iOS a Androidu.** Jedno TypeScript API a jeden runner
+  pokryjí všechny tři platformy.
+
+e2e neopraví selhání, která začínají mimo UI, například špatná testovací data,
+vypršená přihlášení, změny API nebo pomalý backend. Zůstaň u Playwrightu,
+pokud potřebuješ testy komponent, interaktivní prohlížeč traces nebo testy v
+Pythonu, Javě nebo .NET.
 
 ## Jak to funguje
 

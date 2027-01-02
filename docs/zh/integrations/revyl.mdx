@@ -174,7 +174,7 @@ export default {
 - 每次尝试（包括重试）都会启动一个新会话，使用该会话唯一的浏览器上下文及其第一个标签页。每个测试都需要承担一次会话启动开销，且适用[按次尝试租约的限制](/reference/web#pick-a-lease-scope)。
 - 网页端引擎的 `viewport` 必须为 `null`。Revyl 拒绝调整浏览器尺寸：`context.setViewport` 会立即失败，而为引擎设置 `viewport` 会让尝试一直等待直到测试超时。
 - CDP URL 仅可使用一次。连接断开后不会重新附加，当前尝试会失败；重试会启动新会话。
-- 录制视频的尝试（例如使用 `--video`）会获取 Revyl 自身录制的会话视频，保存为 `video/recording.mp4`。Revyl 仅在会话结束后才发布视频，因此停止录制会结束会话。在 `video: 'off'` 且调用了 `screen.startRecording()` 的测试中，调用 `screen.stopRecording()` 会结束会话，测试余下部分将没有浏览器可用。
+- 录制视频的尝试（例如使用 `--video`）会获取 Revyl 自身录制的会话视频，保存为 `video/001.mp4`。Revyl 仅在会话结束后才发布视频，因此停止录制会结束会话。在 `video: 'off'` 且调用了 `screen.startRecording()` 的测试中，调用 `screen.stopRecording()` 会结束会话，测试余下部分将没有浏览器可用。
 - 下载不可用：Revyl 的浏览器会拒绝下载。
 - 网站运行在 Revyl 的网络中，因此请将 `url` 和 `app.url` 指向已部署的 URL，而不是 `localhost`。
 - 尝试在任何退出路径结束时，提供方都会停止其会话。运行结束时，它会停止任何提前终止的工作进程的会话。如果运行本身中断，Revyl 会在无活动 `idleTimeoutSeconds` 秒后结束每个会话。

@@ -105,9 +105,9 @@ export class AgentError extends Error {
 | `INVALID_CONFIG` | 智能体调用遇到无效设置，例如[编码智能体](/subscriptions#use-your-coding-agent)未提供的 `model` 或 `effort`。同名的[运行器错误码](#runner-codes)涵盖所有其他配置错误 | configuration | 2 |
 | `APP_UNREACHABLE` | 无法访问应用 URL、`server()` 进程退出或超过 `startupTimeout`、其 `args` 或 `env` 函数未在 `startupTimeout` 内返回，或服务通过 `fail()` 报告了失败。在 `e2e run` 期间，启动后的失败只会影响仍有未完成工作的依赖测试目标：中断其活动测试，并跳过排队的测试。诊断信息请参阅 [`server()`](/reference/config#server)。在智能体下，还包括没有更具体错误码的任何引擎故障。在设备上，消息可能指出繁忙或卡死的 iOS 自动化运行器及其恢复方法。参阅[移动端](/mobile#troubleshooting)。 | infrastructure | 3 |
 | `APP_ALREADY_RUNNING` | 在生成 `server()` 服务的进程之前，其就绪 URL 已有响应，且 `reuseExisting` 未生效。停止该进程，或在本地搭配固定 `port` 设置 `reuseExisting: true` | infrastructure | 3 |
-| `MODEL_PROVIDER_FAILED` | 经过传输重试后仍发生的提供方传输失败（网络错误、5xx、速率限制、密钥被拒绝，或 120 秒请求超时）。不会逐出任何[录制](/cache) | infrastructure | 3 |
+| `MODEL_PROVIDER_FAILED` | 经过传输重试后仍发生的提供方传输失败（网络错误、5xx、速率限制、密钥被拒绝，或 120 秒请求超时）。不会逐出任何[录制](/cache)。当上传失败或提供方未确认删除上传文件时，`toPassVideoReview` 也会抛出此错误 | infrastructure | 3 |
 | `CANCELLED` | 运行器在没有进程信号的情况下取消了操作：`e2e mcp` 的 `open_session` 或 `e2e session open` 被客户端取消、连接关闭或服务器关闭打断，并已停止它启动的内容。在 `@e2e-dev/core` 中，也包括被 `signal` 中止的操作，或对已销毁上下文的操作。测试代码中的部分调用则以[测试代码错误](#test-code-errors)形式的 `CANCELLED` 失败 | infrastructure | 3 |
-| `MODEL_OUTPUT_INVALID` | 修复预算耗尽后，结构化输出仍未通过校验。在[决策模型](/decision-models)下：回答没有有效的选项分布、选择了请求未提供的选项，或提供方拒绝了问题。决策不会进行修复 | test | 1 |
+| `MODEL_OUTPUT_INVALID` | 修复预算耗尽后，结构化输出仍未通过校验。在[决策模型](/decision-models)下：回答没有有效的选项分布、选择了请求未提供的选项，或提供方拒绝了问题。决策不会进行修复。在 [`toPassVideoReview`](/reference/expect#video-assertions-experimental) 下：模型未读取每一帧，或给出了无效判定 | test | 1 |
 | `APP_NOT_OPEN` | 在 `app.open()` 或 `screen.navigate()` 之前，或在 `app.close()` 之后运行了屏幕读取或操作，或引擎报告状态无效 | test | 1 |
 | `LOCATOR_NOT_FOUND` | 截止时间内没有匹配节点，或智能体操作引用了已不可用的节点。对于经过过滤的定位器，消息还可能列出每个过滤步骤留下的候选项数量 | test | 1 |
 | `LOCATOR_AMBIGUOUS` | 单节点操作匹配了多个节点。立即失败，不进行轮询。对于经过过滤的定位器，消息可能列出每个过滤步骤留下的候选项数量 | test | 1 |
@@ -117,7 +117,7 @@ export class AgentError extends Error {
 | `CONTEXT_OVERFLOW` | 请求超过了模型的上下文窗口。`act` 会缩短历史记录并重试一次；判定会立即失败。减小 `agents.<name>.maxObservationBytes`，或将指令拆分为更短的步骤。报告为 blocked: automation | test | 1 |
 | `MODEL_REFUSED` | 模型拒绝了请求（结束原因为 `content-filter`），且未返回可用回答。改写指令或使用其他模型。报告为 blocked: automation | test | 1 |
 | `ASSERTION_FAILED` | `agent.assert` 判定为假，或定位器、`browser` 或值匹配器失败 | test | 1 |
-| `ASSERTION_INCONCLUSIVE` | `agent.assert` 无法判定：屏幕没有显示足以判断真假的信息（相关部分不在屏幕上、仍在加载，或无法读取）。如果模型回答屏幕未显示所需数据，`agent.extract` 会抛出此错误，而不是返回占位符。这始终算作失败，绝不会通过；说明会指出缺失的内容。关闭 `vision`、仅根据语义树判定时，消息可能添加[视觉提示](/reference/agent#agent-assert) | test | 1 |
+| `ASSERTION_INCONCLUSIVE` | `agent.assert` 无法判定：屏幕没有显示足以判断真假的信息（相关部分不在屏幕上、仍在加载，或无法读取）。如果模型回答屏幕未显示所需数据，`agent.extract` 会抛出此错误，而不是返回占位符。这始终算作失败，绝不会通过；说明会指出缺失的内容。关闭 `vision`、仅根据语义树判定时，消息可能添加[视觉提示](/reference/agent#agent-assert)。审查结果不确定时，`toPassVideoReview` 也会抛出此错误 | test | 1 |
 | `AUTHENTICATION_FAILED` | 执行器判定应用内登录失败：这是产品判定。`AUTH_CREDENTIAL_INVALID` 是对应的受阻情况，表示应用拒绝了已配置的凭据 | test | 1 |
 | `STEP_NO_CONCLUSION` | 执行器耗尽所有轮次，但未调用 `complete_step`。步骤失败，并附带智能体最后的摘要 | test | 1 |
 | `REPLAY_STALE` | 启用 `cache.strict` 或 `--strict-cache` 时，步骤的录制存在但已无法回放：不再匹配应用、缓存键已变更，或无法读取或无效。不会重试；请在不带 `--strict-cache`（且关闭 `cache.strict`）的 `read-write` 模式下于本地重新录制，然后提交更新后的条目。参阅[缓存](/cache) | configuration | 2 |
@@ -152,7 +152,7 @@ export class AgentError extends Error {
 | `SESSION_TEST_UNSUPPORTED` | `e2e mcp`：`open_session` 的 `test` 选中了会话无法单独运行的测试：串行组成员、通过 `session` 或 `sessions` 依赖准备测试的测试，或使用多个智能体运行的测试。请使用 `e2e run` 运行它 | configuration | 2 |
 | `UNSUPPORTED_CAPABILITY` | 测试目标的引擎或执行器不支持某个测试夹具、操作、匹配器或选项（例如移动端上的 `storage`、纯文本执行器上的 `vision`、跨不兼容测试目标或需要未启动的 `autoStart: false` 服务的 `launch()`，或在 Firefox 或 WebKit 上使用 `--headed`），或对会话或已启动客户端不报告错误的测试启用了 [`failOnAppError`](/reference/config#failonapperror)。消息会指出缺失的能力 | configuration | 2 |
 | `NO_TESTS` | 没有可运行的测试匹配配置的 glob、测试目标标题过滤条件、CLI 过滤条件或 `e2e mcp` `open_session` 选择条件。向 `e2e run` 传入 `--pass-with-no-tests` 可抑制此错误。`e2e mcp` 要求至少匹配一个可运行测试。 | configuration | 2 |
-| `RUNNER_BUSY` | 当前进程中已有另一个运行处于活动状态，或 `e2e run --step` 或 `e2e session` 守护进程持有（或遗留了）目录锁。等待活动运行结束、停止单步运行或会话守护进程，或删除消息指出的锁文件 | configuration | 2 |
+| `RUNNER_BUSY` | 当前进程中已有另一个运行处于活动状态，或另一个运行正在使用同一个 [`output`](/reference/config#output) 目录，或 `e2e run --step` 或 `e2e session` 守护进程持有（或遗留了）目录锁。等待活动运行结束或传入 `--output <dir>`、停止单步运行或会话守护进程，或删除消息指出的锁文件 | configuration | 2 |
 | `RUNNER_NOT_INSTALLED` | 在未安装 `e2e` 的位置调用了 `@e2e-dev/web`、`@e2e-dev/mobile`、`@e2e-dev/desktop` 或 `@e2e-dev/electron` 中的 `test`、`describe` 或钩子，例如仅基于 `@e2e-dev/core` 的程序。同一入口导出的引擎工厂仍然可用。要编写测试，请安装 `e2e` | configuration | 2 |
 | `NO_LAST_RUN` | `--last-failed` 在运行写入报告的位置未找到 `report.json`，或该处文件不是 `report-1` 文档。请先不带该标志运行一次。 | configuration | 2 |
 | `INVALID_CHANGED_SINCE` | `--changed-since` 无效、未指向任何提交或与 HEAD 没有共同历史记录（合并基，例如在浅克隆中），或 git 不可用 | configuration | 2 |
@@ -188,6 +188,7 @@ export class AgentError extends Error {
 | `NODE_UNSUPPORTED` | 运行时无法运行 e2e：Node.js 不在 `^22.22.3 \|\| >=24.8.0` 范围内、Bun 低于 1.4.3，或使用 Deno。CLI 在启动前以相同消息并以退出码 2 退出。在 Bun 上，`e2e/runner` 中的 `run`、`list` 和 `explore` 也会抛出此错误：它们需要 Node.js | infrastructure | 3 |
 | `TYPESCRIPT_COMPILER_UNAVAILABLE` | 无法加载原生 TypeScript 编译器绑定（通常是由于 `--omit=optional` 或跨平台的 `package-lock.json` 导致缺少可选依赖项）。请不带 `--omit=optional` 重新安装 | infrastructure | 3 |
 | `IMAGE_CODEC_UNAVAILABLE` | 无法加载用于截图或视觉比较的原生 PNG 图像编解码绑定。如果跳过了可选依赖项，请不带 `--omit=optional` 重新安装；如果当前 CPU 架构没有预构建绑定，请改用受支持的主机 | infrastructure | 3 |
+| `DEVICE_BUSY` | 每个匹配的移动设备（或已配置的设备）均已被另一个会话或运行占用 | infrastructure | 3 |
 | `ENGINE_FAILURE` | 没有更具体映射的任何引擎故障，包括临时运行时槽位竞争，或在清理失败后已退役的预备引擎上启动 | infrastructure | 3 |
 | `WORKER_PROTOCOL` | 工作进程报告了错误的执行单元，或尝试与活动尝试重叠 | infrastructure | 3 |
 | `SESSION_KEY_INVALID` | 工作进程收到的会话密钥不是 32 字节。属于打包或 IPC 故障。 | infrastructure | 3 |

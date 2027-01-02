@@ -10,7 +10,7 @@ import { ModelProvider } from '../snippets/model-provider.jsx';
 
 智能体步骤使用你在 `e2e.config.ts` 中设置的模型，没有默认模型。模型来自 [AI SDK](https://ai-sdk.dev/providers/ai-sdk-providers) 提供方：网关、直接使用 API 密钥的服务、本地服务器，或你的[订阅](/subscriptions)。首次配置时，`e2e init` 会写入配置。参阅[快速开始](/quickstart#use-a-subscription-or-api-key)。
 
-不包含智能体步骤的测试无需模型。内置智能体需要支持工具调用和图像的模型。Clef 或 Jev 等[决策模型](/decision-models)则通过自定义执行器运行。
+不包含智能体步骤的测试无需模型，但实验性的 [`toPassVideoReview`](/reference/expect#video-assertions-experimental) 除外。内置智能体需要支持工具调用和图像的模型。Clef 或 Jev 等[决策模型](/decision-models)则通过自定义执行器运行。
 
 ## 选择网关或提供方
 
@@ -38,14 +38,14 @@ bun add -d ai
 `gateway` 随 `ai` 包提供。设置 `AI_GATEWAY_API_KEY`，或使用无需密钥的 [Vercel OIDC 令牌](#vercel-oidc-instead-of-a-key)。
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
-} satisfies E2EConfig;
+});
 ```
   </Tab>
   <Tab title="OpenRouter">

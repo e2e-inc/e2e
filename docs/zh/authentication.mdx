@@ -8,7 +8,7 @@ keywords: [login, sign in, password, secrets, session]
 
 import { Video } from '../snippets/video.jsx';
 
-准备测试登录一次并保存一个命名会话。其他测试恢复该会话，以便从已登录状态开始。密码和其他机密值是不透明句柄：e2e 会为你输入真实值，并在其他任何地方显示 `<secret:name>`（存在[少数限制](/reference/security#where-redaction-stops)）。
+在准备测试中登录一次并保存命名会话，让其他测试从已登录状态开始。密码和机密值是不透明句柄：e2e 会为你输入真实值，并在其他任何地方替换为 `<secret:name>`（存在[少数限制](/reference/security#where-redaction-stops)）。
 
 <Video>
   <video src="/images/authentication.mp4" aria-label="配置声明了 admin 凭据，准备测试登录并保存 admin 会话，有头模式运行直接以已登录状态打开客户页面。15 个测试在 12 秒内通过。" muted loop playsInline controls />
@@ -20,7 +20,7 @@ import { Video } from '../snippets/video.jsx';
 
 ## 复用已通过身份验证的会话
 
-在 `test.setup` 的函数体中保存会话，通过 `session` 选项恢复它。即使你只选中某个测试，运行器也会运行它所需的准备测试：
+在顶层 `test.setup` 中保存会话，然后通过 `{ session }` 恢复它。即使你只运行单个测试文件，运行器也会自动运行测试所需的准备测试：
 
 <Tabs>
   <Tab title="tests/auth.setup.e2e.ts">
@@ -70,31 +70,22 @@ test('the dashboard opens directly', { session: 'admin' }, async ({ screen, cont
 
 ## 会话规则
 
-| 规则 | 违反规则时的结果 |
-| --- | --- |
-| 在顶层定义准备测试，绝不放在 `describe` 内 | 收集错误 |
-| 每个会话名只能由一个准备测试声明 | 收集错误 |
-| 准备测试函数体必须保存它声明的每个名称 | 会话契约失败 |
-| 不要保存未声明的会话名 | 会话契约失败 |
-| 测试目标的引擎必须支持保存和恢复状态 | 保存时准备测试因 `UNSUPPORTED_CAPABILITY` 失败（按尝试租用的云浏览器和不支持 `storage` 的托管移动端 `DeviceProvider` 无法保存会话） |
+- 在顶层定义 `test.setup`（绝不放在 `describe` 内），使用唯一的会话名称，并保存你声明的每个名称。如果准备测试失败，依赖其会话的测试会被跳过。
+- 恢复会话不会打开应用：在每个测试开头调用网页端的 `screen.navigate()` 或移动端的 `app.open()`。
+- 在网页端，会话捕获 Cookie、`localStorage` 和 `IndexedDB`。在本地模拟器上，会话捕获应用的持久化数据（由于快照包含模拟器钥匙串，请使用专用 iOS 模拟器；参阅[移动端会话存储](/reference/mobile#session-storage)）。
+- 会话只在一次运行中有效，在磁盘上使用仅保存在内存中的密钥加密，并在清理时删除（[会话](/reference/security#sessions)）。不支持存储的引擎会抛出 `UNSUPPORTED_CAPABILITY`。
 
-如果准备测试失败，依赖其会话的测试会被跳过，而独立测试会继续运行。
-
-在浏览器中，会话捕获 Cookie、localStorage 和 IndexedDB（不包含服务器或数据库状态）。在本地移动模拟器上，会话捕获应用的持久化数据：在 iOS 上包括应用容器、App Groups、偏好设置和模拟器级钥匙串（请使用专用测试模拟器）；在 Android 上包括可调试构建或已 root 模拟器上的 `/data/data/<package>`（Android Keystore 密钥绑定到设备，因此使用 Keystore 加密的应用需要设置 `workers: 1`）。使用会话的移动端测试目标需要在每个工作进程设备上预先安装反向 DNS 格式的 `app.bundleId`，并且单次尝试中保存或恢复的状态会在该次尝试结束时被清除。
-
-恢复会话不会打开页面或启动应用。请在每个测试开头调用网页端的 `screen.navigate()` 或移动端的 `app.open()`。在本地 Android 设备上，`session.save()` 会停止应用以获取一致的快照。请在 `test.setup` 末尾保存会话，或在执行后续断言前再次调用 `app.open()`。
-
-会话只在一次运行中有效，在磁盘上使用仅保存在内存中的密钥加密，并在清理时删除。参阅[会话](/reference/security#sessions)。
+<ExampleBanner slug="clerk" />
 
 ## 凭据
 
-在配置中声明测试账号，并从环境变量读取密码：
+在 `e2e.config.ts` 中声明测试账号，并从环境变量读取密码：
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://127.0.0.1:3000' } }) }],
   credentials: {
     admin: {
@@ -102,21 +93,21 @@ export default {
       password: process.env.ADMIN_PASSWORD ?? '',
     },
   },
-} satisfies E2EConfig;
+});
 ```
 
-e2e 会在加载配置时校验密码：如果缺少 `ADMIN_PASSWORD` 或其长度不足 6 个字符，所有命令都会因配置错误而失败，除非你传入[环境变量覆盖值](#override-a-value-per-run)。
+除非通过[环境变量](#override-a-value-per-run)覆盖，否则缺少密码或密码长度不足 6 个字符都会导致配置加载失败。
 
-<Accordion title="避免将值放入环境变量">
+<Accordion title="从凭据库按需获取密码">
 
-运行器启动的任何进程都能读取 `process.env` 中的字符串。`password` 也接受函数，`username` 则不接受。运行器只会在授权填入时，在运行器进程中调用该函数，因此值可以来自凭据库，也可以是新生成的一次性验证码：
+为避免将机密值放入 `process.env`，可以为 `password`（或 `secrets` 条目）传入一个函数。e2e 仅在填入已授权字段时调用它：
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { vault } from './support/vault.ts';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://127.0.0.1:3000' } }) }],
   credentials: {
     admin: {
@@ -124,16 +115,16 @@ export default {
       password: () => vault.read('e2e/admin-password'),
     },
   },
-} satisfies E2EConfig;
+});
 ```
 
-只有首次填入后才会对该值脱敏。如果应用可能在测试输入之前显示该值，请使用字符串。`secrets` 条目也适用这一规则。
+按需获取的值仅从首次填入后开始脱敏；如果应用可能在测试输入之前显示该值，请改用字符串。
 
 </Accordion>
 
 ## 密码是一个句柄
 
-`credentials.user(name)` 返回普通字符串形式的用户名，以及名为 `<name>.password` 的 `Secret` 形式的密码。`Secret` 没有 `.value`。将它传给 `fill` 或智能体步骤的 `params`：
+`credentials.user(name)` 返回普通字符串形式的 `username`，以及作为 `Secret` 句柄的 `password`（它没有 `.value`）。将它传给 `fill()` 或 `agent.act` 的 `params`：
 
 ```ts
 await agent.act('Sign in', {
@@ -141,32 +132,28 @@ await agent.act('Sign in', {
 });
 ```
 
-模型只能看到机密值的名称和用途。模型填入密码时，运行器会要求使用密码字段，并输入实际值。参阅[机密值填入规则](/reference/security#secret-fills)。智能体无法读取安全字段，因此应改为断言登录成功。
-
-截图不会被遮盖。应用显示的值（例如点击显示密码开关后的内容）会传给模型。参阅[填入机密值后的截图](/reference/security#screenshots-after-a-secret-fill)。
+模型只能看到机密值的名称和用途，且运行器在输入之前会验证目标为密码字段（[机密值填入规则](/reference/security#secret-fills)）。
 
 <Warning>
-脱敏依靠字符串匹配。经过变换的值，例如密钥的最后四个字符，仍可能出现。请在准备测试中输入机密值，并断言提交结果。参阅[脱敏的边界](/reference/security#where-redaction-stops)。
+截图不会被遮盖，且脱敏依靠精确字符串匹配。屏幕上显示的值（例如点击显示密码开关后的内容）或经过变换的值（例如最后四位数字）都可能传给模型。请在准备测试中输入机密值，并断言已登录的结果。参阅[脱敏的边界](/reference/security#where-redaction-stops)。
 </Warning>
 
 ## 密码以外的机密值
 
-使用 `secrets` 声明 API 密钥、Webhook 令牌和测试需要输入的其他值：
+使用 `secrets` 声明 API 密钥、Webhook 令牌以及测试需要输入到任意可编辑输入框中的其他敏感值：
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://127.0.0.1:3000' } }) }],
   secrets: {
     'stripe-key': process.env.STRIPE_TEST_KEY ?? '',
     'webhook-token': process.env.WEBHOOK_TOKEN ?? '',
   },
-} satisfies E2EConfig;
+});
 ```
-
-`secrets.get()` 返回一个句柄。像密码一样使用它：
 
 ```ts
 import { secrets } from 'e2e';
@@ -177,21 +164,17 @@ await agent.act('Connect Stripe with the given key', {
 });
 ```
 
-`secrets` 条目可以填入任何可编辑的输入框，请求未配置的机密值会导致步骤失败。普通输入框会显示其值，因此截图（包括发送给模型的截图）也会显示该值。`credentials.admin` 和 `secrets.admin` 位于不同的命名空间中。
-
-应用的 [`basicAuth`](/web#protected-previews) 密码是一个普通字符串，而不是 `secrets` 条目。`web()` 会自行对其脱敏。参阅 [`app.basicAuth` 中的机密值](/reference/security#secrets-in-app-basicauth)。
+`credentials` 和 `secrets` 使用独立的命名空间。对于 HTTP 基本身份验证，请改为向 [`app.basicAuth.password`](/web#protected-previews) 传入普通字符串（`web()` 会自动对其脱敏）。
 
 ## 为单次运行覆盖值
 
-使用环境变量在单次运行中覆盖任何已配置的凭据或机密值：
+使用环境变量在单次运行中覆盖任何凭据或机密值（条目名称转为大写，非字母数字字符转为 `_`）：
 
 | 条目 | 变量 |
 | --- | --- |
 | `credentials.admin.username` | `E2E_USER_ADMIN_USERNAME` |
 | `credentials.admin.password` | `E2E_USER_ADMIN_PASSWORD` |
 | `secrets['stripe-key']` | `E2E_SECRET_STRIPE_KEY` |
-
-条目名称会转为大写，非字母数字字符会转为 `_`（映射到同一个环境变量的两个名称会导致配置校验失败）。
 
 <CodeGroup>
 ```bash npm
@@ -209,7 +192,7 @@ E2E_USER_ADMIN_PASSWORD=... E2E_SECRET_STRIPE_KEY=sk_test_... bunx e2e run
 
 ## 多个已登录用户
 
-为每个用户保存一个会话。然后使用各自的会话和[智能体](/agents)运行相同的测试：
+为每个用户保存一个会话，然后将每个会话与对应的[智能体](/agents)配对使用：
 
 <Tabs>
   <Tab title="tests/personas.setup.e2e.ts">
@@ -254,11 +237,11 @@ for (const persona of ['buyer', 'admin'] as const) {
   </Tab>
 </Tabs>
 
-每个名称都对应一个 `agents` 条目、一个 `credentials` 条目和一个已保存的会话。如果这些角色不需要单独的会话，可以改为[以多个智能体运行同一个流程](/agents#one-flow-several-personas)。
+当不同角色不需要单独登录时，改为[以多个智能体运行同一个流程](/agents#one-flow-several-personas)。
 
 ## 在一个测试中使用两个用户
 
-使用 `launch` 测试夹具添加第二个用户，该用户拥有独立的 `screen` 和 `agent`。在 `sessions` 中列出第二个用户已保存的会话，使其准备测试先运行，然后将该会话传给 `launch`。
+使用 `launch` 测试夹具添加第二个用户，该用户拥有独立的 `screen` 和 `agent`。在 `sessions` 中声明它的会话以确保准备测试先运行，然后将该会话传给 `launch`：
 
 ```ts title="tests/review.e2e.ts"
 import { test } from '@e2e-dev/web';
@@ -276,10 +259,7 @@ test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] 
 });
 ```
 
-- 除非传入 `session` 或 `storage`，否则浏览器上下文以未登录状态启动。
-- 在移动端，新上下文会从本地设备池中占用另一台空闲设备。传入 `session` 可在该设备上[恢复应用数据](/reference/mobile#session-storage)。未传入 `session` 或 `storage` 时，它会保留设备上已有的应用数据。
-
-报告会在 `reviewer` 下记录审阅者的步骤和视频。测试会自动关闭两个上下文。名称规则、支持的引擎以及如何在另一个测试目标上启动，请参阅 [`launch` 参考](/reference/context#launch)。
+两个上下文都会在测试结束时自动关闭，报告会在 `reviewer` 下记录第二个用户的步骤。在移动端，`launch` 会从本地设备池中占用另一台空闲设备。参阅 [`launch` 参考](/reference/context#launch)。
 
 ## 下一步
 

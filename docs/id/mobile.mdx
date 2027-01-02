@@ -8,22 +8,19 @@ keywords: [iOS, Android, iPhone, iPad, simulator, emulator]
 
 import { Video } from '../snippets/video.jsx';
 
-`@e2e-dev/mobile` menjalankan tes pada simulator iOS, emulator Android, dan
-ponsel yang terhubung ke komputer Anda. Engine ini dibangun di atas
+`@e2e-dev/mobile` menguji aplikasi iOS dan Android di simulator, emulator, dan
+ponsel yang terhubung menggunakan
 [agent-device](https://github.com/callstack/agent-device). Tes menggunakan API
-`agent`, `screen`, dan `expect` yang sama dengan tes browser.
+`agent`, `screen`, dan `expect` yang sama seperti tes web.
 
 ## Persiapan
 
 Instal Xcode dengan runtime simulator iOS, atau Android SDK dengan emulator.
-Lalu ikuti [Panduan cepat](/quickstart) dan pilih **Mobile**.
-Wizard memilih iOS di macOS dan Android di sistem operasi lain. Wizard juga
-menggunakan aplikasi Settings sebagai target dengan satu worker, sehingga tes
-dapat dijalankan sebelum Anda mengarahkannya ke aplikasi sendiri. Perangkat
-menyala sebelum waktu tes mulai dihitung dan tidak mengurangi `launchTimeout`.
-Lihat [contoh proyek](/example-projects) untuk konfigurasi lengkap.
+Lalu ikuti [Panduan cepat](/quickstart) dan pilih **Mobile**. Wizard menyiapkan
+tes Settings yang langsung berfungsi sehingga Anda dapat memastikan perangkat
+bekerja sebelum mengarahkan e2e ke aplikasi Anda sendiri.
 
-Periksa konfigurasi Anda:
+Periksa lingkungan Anda:
 
 <CodeGroup>
 ```bash npm
@@ -39,19 +36,15 @@ bunx e2e doctor
 ```
 </CodeGroup>
 
-Perintah ini memeriksa agent-device, Xcode atau Android SDK, setiap perangkat
-yang disebutkan target, serta build pada `appPath`. Tanpa `appPath`, perintah
-memeriksa apakah `bundleId` sudah terinstal ketika perangkat aktif. Lihat
+`e2e doctor` memverifikasi agent-device, Xcode atau Android SDK, perangkat yang
+dikonfigurasi, dan build aplikasi Anda. Lihat
 [`e2e doctor`](/reference/cli#e2e-doctor).
 
 ## Arahkan ke aplikasi Anda
 
-Teruskan bundle id atau nama paket aplikasi Anda ke `mobile()` di
-`app.bundleId`. Tes meluncurkannya dengan `app.open()`, dan
-`app.open({ restart: true })` meluncurkannya ulang.
-
-Tambahkan `appPath` untuk menentukan build: bundle `.app` untuk iOS atau
-`.apk` untuk Android:
+Perbarui target mobile di `e2e.config.ts` dengan bundle id (iOS) atau nama
+paket (Android) aplikasi Anda, serta secara opsional `appPath` untuk bundle
+`.app` atau build `.apk`:
 
 ```ts
 {
@@ -60,109 +53,35 @@ Tambahkan `appPath` untuk menentukan build: bundle `.app` untuk iOS atau
     platform: 'ios',
     app: {
       bundleId: 'com.example.app',
-      appPath: './build/MyApp.app', // the iOS .app bundle
+      appPath: './build/MyApp.app', // .app on iOS, .apk on Android
     },
   }),
 }
 ```
 
-`mobile()` memerlukan `app.bundleId`, `app.appPath`, atau keduanya. Engine
-tidak menginstal aplikasi dengan sendirinya. Panggil `app.install()` sekali
-untuk setiap perangkat di fixture dengan
-[`auto: true`](/fixtures#run-a-fixture-for-every-test) yang mengingat perangkat
-tempat instalasi dilakukan (`context.metadata.deviceId`). Jika jalur tidak
-diberikan, metode ini menginstal `app.appPath`.
-Tanpa `bundleId`, aplikasi yang diinstal dari build tersebut yang diluncurkan.
+- Atur `app.bundleId`, `app.appPath`, atau keduanya.
+- e2e tidak menginstal build secara otomatis. Panggil `app.install()` sekali
+  per perangkat, misalnya di [fixture `auto: true`](/fixtures#run-a-fixture-for-every-test)
+  yang diindeks menurut `context.metadata.deviceId`.
+- Berikan `app.launchArguments` atau `app.permissions` (peta seperti
+  `{ camera: 'grant', notifications: 'deny' }`, atau `'all'`) untuk
+  mengonfigurasi setiap peluncuran baru, atau ganti per tes di
+  `app.open({ launchArguments, permissions })`. Lihat
+  [Argumen peluncuran dan izin](/reference/mobile#launch-arguments-and-permissions).
 
-Untuk menjalankan rangkaian tes di CI, lihat [Job mobile](/ci#mobile-jobs).
-
-### Argumen peluncuran dan izin
-
-`app.launchArguments` dan `app.permissions` berlaku pada setiap peluncuran baru.
-
-```ts
-engine: mobile({
-  platform: 'ios',
-  app: {
-    bundleId: 'com.example.app',
-    launchArguments: ['-e2e', 'YES'],
-    permissions: { camera: 'grant', notifications: 'deny', location: 'reset' },
-  },
-}),
-```
-
-- Argumen peluncuran menjadi argumen proses di iOS dan argumen `am start`
-  di Android. Objek menamai setiap argumen, sehingga `{ e2e: true }` menjadi
-  `-e2e YES` di iOS dan `--ez e2e true` di Android. Lihat
-  [referensi](/reference/mobile#launch-arguments-and-permissions).
-- Izin ditetapkan sebelum aplikasi dibuka, sehingga prompt sistem tidak muncul.
-  Setelah `context.storage.clear()`, `app.open()` berikutnya menerapkan kembali
-  izin yang dikonfigurasi.
-- `deny` di iOS menolak izin tanpa menampilkan prompt. Di Android, opsi ini
-  mencabut izin sehingga OS akan meminta izin lagi.
-- `permissions: 'all'` memberikan setiap izin yang dapat ditetapkan platform:
-  setiap izin runtime yang dideklarasikan aplikasi di Android, dan setiap
-  layanan privasi yang dapat ditetapkan runtime di simulator iOS, dengan lokasi
-  `always`. Android melewati izin yang diberikan saat instalasi, seperti
-  `INTERNET`. Simulator menolak menetapkan notifikasi, jadi terima prompt itu
-  dengan `context.alert('accept')`.
-- Mulai setiap tes dengan `app.open()`, yang membawa keduanya.
-- Argumen yang memilih mode build mengubah aplikasi yang dijalankan. Berikan
-  setiap mode `appIdentity` target tersendiri agar rekamannya tetap terpisah.
-
-Untuk menjalankan satu tes dengan argumen atau izin tersendiri, berikan ke
-`app.open()`. Setiap opsi yang diberikan menggantikan seluruh nilai target:
-`permissions: { camera: 'deny' }` menghapus izin target lainnya. Opsi yang
-tidak diberikan tetap menggunakan nilai target:
-
-```ts
-await app.open({ permissions: { camera: 'deny' } });
-```
-
-### Jalankan aplikasi dalam bahasa lain
-
-`context.setLocale` menetapkan bahasa dan wilayah perangkat pada simulator iOS
-atau perangkat Android, lalu e2e memulihkan pengaturan lama setelah tes
-berakhir. Panggil sebelum `app.open()` karena aplikasi iOS membaca locale saat
-diluncurkan.
-
-```ts
-test('opens Settings in French', async ({ app, screen, context }) => {
-  await context.setLocale('fr-FR');
-  await app.open();
-  await expect(screen.getByText('Réglages')).toBeVisible();
-});
-```
-
-- Seluruh perangkat berubah, jadi semua aplikasi di dalamnya menampilkan bahasa
-  baru. Lihat [`setLocale`](/reference/mobile#setlocale) untuk tag yang diterima
-  dan cara pemulihannya.
-- Aplikasi harus menyertakan bahasa tersebut. Jika tidak, iOS menampilkan
-  bahasa development aplikasi.
-- Di iOS, `app.launchArguments` dapat menetapkan bahasa untuk satu aplikasi
-  tanpa mengubah perangkat, misalnya
-  `{ AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`. Android tidak memiliki
-  argumen peluncuran seperti ini; `AppleLanguages` atau `AppleLocale` pada
-  target Android membuat konfigurasi gagal dimuat.
-- Pada perangkat cloud, tetapkan `language` dan `locale` di
-  `browserstack()` atau `testmu()`.
-
-### Build Expo untuk pengembangan
-
+<Accordion title="Build Expo untuk pengembangan">
 Build development (`expo-dev-client`) membuka dev launcher dan memuat JavaScript
-dari dev server. Pada simulator iOS, argumen peluncuran berikut langsung
-membuka server serta menonaktifkan menu development, lembar onboarding, dan
-tombol mengambangnya. Layanan [`server()`](/reference/config#server) memulai
-server. Dengan `autoStart: false`, hanya eksekusi yang menguji target yang
-`needs`-nya menyebut layanan itu yang memulainya:
+dari Metro. Gunakan layanan [`server()`](/reference/config#server) untuk
+memulai Metro dan berikan argumen peluncuran di iOS agar langsung masuk ke
+aplikasi:
 
 ```ts title="e2e.config.ts"
-import { server, type E2EConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
 
 const metro = server({ executable: 'npx', args: ['expo', 'start', '--port', '8081'], port: 8081, host: 'localhost', readyPath: '/status', autoStart: false });
 
-export default {
+export default defineConfig({
   services: { metro },
   targets: [
     {
@@ -181,23 +100,26 @@ export default {
       needs: { metro },
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
-- Mulai setiap tes dengan `app.open()`.
-- Peluncuran pertama menunggu dev server membuat bundle aplikasi. Berikan batas
-  waktu lebih lama untuk pemeriksaan pertama tes.
-- Di Android, expo-dev-launcher tidak membaca `--initialUrl`. Buka server dengan
-  `screen.navigate()` dan tautan build
-  `exp+<slug>://expo-development-client/?url=<encoded server URL>`.
+- Mulai setiap tes dengan `app.open()`, dan beri batas waktu lebih lama pada
+  assertion pertama sementara Metro membuat bundle.
+- Di Android, `expo-dev-launcher` mengabaikan `--initialUrl`. Buka dev server
+  dengan `screen.navigate('exp+<slug>://expo-development-client/?url=<encoded server URL>')`.
+</Accordion>
 
 ## Tulis tes perangkat
 
-`screen` memetakan kontrol native ke role umum seperti `button`, `textbox`,
-`listitem`, dan `switch`. Gunakan `getByTestId` untuk identifier elemen native, dan `screen.locator()`
-untuk selector agent-device.
+Impor `test` dari `@e2e-dev/mobile` agar `context` memiliki method perangkat,
+panggil `app.open()` untuk meluncurkan aplikasi Anda, lalu padukan
+`agent.act()` dengan locator `screen` (`getByRole`, `getByText`, `getByTestId`,
+atau `screen.locator()`). Lihat
+[Test ID berdasarkan kerangka kerja](/reference/mobile#test-ids-by-framework)
+untuk cara React Native, SwiftUI, Jetpack Compose, Flutter, dan lainnya
+mengekspos `getByTestId`.
 
-```ts
+```ts title="tests/settings.e2e.ts"
 import { test } from '@e2e-dev/mobile';
 import { expect } from 'e2e';
 
@@ -211,98 +133,50 @@ test('shows the version in dark mode', async ({ app, agent, screen, context }) =
 ```
 
 Di antara tes, aplikasi tetap berada di keadaan saat tes sebelumnya berakhir.
-Perangkat tidak mendukung `selectOption`, `setInputFiles`, `secondaryTap`, atau
-`modifiers` pada `tap` dan `doubleTap`. Gunakan tap dan swipe pada kontrol
-native.
-
-### Test ID berdasarkan kerangka kerja
-
-`getByTestId` membaca accessibility identifier di iOS dan resource id di
-Android. Setiap kerangka kerja UI menetapkannya dengan cara tersendiri:
-
-| Kerangka kerja | Cara menetapkan id | Contoh |
-| --- | --- | --- |
-| React Native | `testID` | [with-expo](https://github.com/e2e-inc/e2e/tree/main/examples/with-expo) |
-| SwiftUI | `.accessibilityIdentifier()` | [with-swiftui](https://github.com/e2e-inc/e2e/tree/main/examples/with-swiftui) |
-| UIKit | `view.accessibilityIdentifier`, atau Identifier di Identity inspector Interface Builder | - |
-| Jetpack Compose | `Modifier.testTag()` | [with-compose](https://github.com/e2e-inc/e2e/tree/main/examples/with-compose) |
-| Compose Multiplatform | `Modifier.testTag()` | [with-kotlin-multiplatform](https://github.com/e2e-inc/e2e/tree/main/examples/with-kotlin-multiplatform) |
-| Flutter | `Semantics(identifier:)` | [with-flutter](https://github.com/e2e-inc/e2e/tree/main/examples/with-flutter) |
-| .NET MAUI | `AutomationId` | [with-maui](https://github.com/e2e-inc/e2e/tree/main/examples/with-maui) |
-| NativeScript | `testID` | [Norrix guide](https://docs.norrix.net/guides/e2e-testing/#3-write-a-first-test) |
-
-- Di Android, `android:id` native dan `AutomationId` .NET MAUI dibaca sebagai
-  `<package>:id/<id>`. `getByTestId('greet')` dapat menemukannya tanpa nama
-  paket aplikasi, seperti di iOS. ID kerangka kerja seperti `android:id/content`
-  hanya cocok jika ditulis lengkap.
-- Di Android, Compose menyembunyikan test tag sampai root composable menetapkan
-  `Modifier.semantics { testTagsAsResourceId = true }`. Tanpanya, `getByTestId`
-  tidak menemukannya. (iOS membaca tag Compose Multiplatform apa adanya,
-  jadi hanya activity Android Anda yang memerlukan flag ini.)
-- Di SwiftUI, `.accessibilityIdentifier()` pada container seperti `VStack`
-  menggantikan ID elemen anak-anaknya sehingga menimbulkan kecocokan yang
-  ambigu. Letakkan `.accessibilityElement(children: .contain)` sebelum
-  identifier agar keduanya tetap tersedia.
-- Di Flutter, bungkus `Semantics` tombol dengan `MergeSemantics` agar ID dan
-  role tombol berada pada satu node.
-- Di NativeScript, `testID` dan `accessibilityIdentifier` menetapkan ID yang
-  sama: `getByTestId('login-button')` menemukan
-  `<Button text="Login" testID="login-button" />` di kedua platform.
-  `accessibilityLabel` menetapkan nama, bukan ID. Di Android, NativeScript
-  meletakkannya sebelum teks sehingga `<Button text="Help" accessibilityLabel="Open help" />`
-  bernama `Open help. Help`. Cocokkan dengan
-  `getByRole('button', /^Open help/)`.
+Gunakan tap dan swipe pada kontrol native; perangkat tidak mendukung
+`selectOption`, `setInputFiles`, `secondaryTap`, atau `modifiers` tombol.
 
 ## Kendalikan perangkat
 
-`context` pada target perangkat mengubah pengaturan perangkat tanpa memanggil
-model, termasuk jaringan, izin, tampilan, dan lainnya. Setiap pemanggilan,
-seperti `context.setLocale()`, menjadi langkah `context.<method>` dalam
-laporan. Semua method tercantum di
-[referensi engine mobile](/reference/mobile#device).
+`context` mengubah pengaturan perangkat tanpa memanggil model, sedangkan `app`
+dan `screen` menangani build serta deep link.
 
-`screen.locator` menerima selector agent-device, seperti pada tes di atas,
-untuk kontrol yang tidak dapat dinamai dengan query `screen`.
-
-Untuk mengulang onboarding dengan build Android yang sama, tetapkan
-`app.bundleId` ke paket yang terinstal. Menghapus datanya membuat aplikasi tetap
-terinstal dan tertutup.
+**Reset state aplikasi** sebelum meluncurkan (pada simulator iOS khusus, Anda
+juga dapat memanggil `context.clearKeychain()`, yang mereset seluruh keychain
+simulator di semua aplikasi):
 
 ```ts
 await context.storage.clear();
 await app.open();
 ```
 
-Gunakan `app.install` untuk upgrade dan instalasi baru.
+**Instal atau instal ulang build** (`app.uninstall()` dan `app.isInstalled()`
+juga tersedia):
 
 ```ts
 await app.install('./build/app-debug.apk', { reinstall: true });
 await app.open();
 ```
 
-`app.uninstall(id)` menghapus aplikasi dan `app.isInstalled(id)` memeriksa
-apakah aplikasi terinstal. Jika tanpa id, keduanya menggunakan aplikasi yang
-ditetapkan pada target.
-
-`screen.navigate` membuka deep link atau tautan web di aplikasi yang
-ditetapkan pada target, atau di `app` pada opsinya, untuk login melalui magic
-link dan route deep link. Aplikasi diluncurkan lebih dulu jika belum berjalan:
+**Buka deep link atau universal link** (meluncurkan aplikasi jika belum
+berjalan):
 
 ```ts
 await screen.navigate('myapp://orders/42');
 await expect(screen.getByText('Order #42')).toBeVisible();
 ```
 
-`context.setNetwork('offline')` dan `context.setAirplaneMode(true)` hanya berfungsi
-di Android. Karena simulator iOS berbagi jaringan dengan Mac, memanggilnya di
-iOS melempar error unsupported capability. `setNetwork('online')` dan `setAirplaneMode(false)` tidak melakukan apa
-pun di iOS, jadi hook cleanup yang berjalan di kedua platform tetap berhasil.
+**Uji bahasa lain** (otomatis dipulihkan saat tes berakhir; panggil sebelum
+`app.open()` di iOS):
 
-Di Android, `setNetwork('offline')` hanya mematikan Wi-Fi, sehingga aplikasi
-tetap dapat terhubung melalui jaringan seluler. Untuk memutus koneksi aplikasi,
-gunakan `setAirplaneMode(true)`. Fitur ini memerlukan Android 11 atau lebih
-baru. Engine tidak memulihkan jaringan setelah tes, jadi aktifkan kembali di
-`afterEach`, yang juga berjalan saat tes gagal:
+```ts
+await context.setLocale('fr-FR');
+await app.open();
+await expect(screen.getByText('Réglages')).toBeVisible();
+```
+
+**Uji perilaku offline** di Android 11+ (pulihkan di `afterEach` agar tes
+berikutnya tetap online; simulator iOS berbagi jaringan dengan Mac host):
 
 ```ts
 import { afterEach, test } from '@e2e-dev/mobile';
@@ -319,178 +193,12 @@ test('shows the offline banner', { platforms: ['android'] }, async ({ app, scree
 });
 ```
 
-`context.clearKeychain()` mereset keychain simulator, yang dibiarkan oleh
-`context.storage.clear()`. Metode ini menghapus token sesi tersimpan sehingga token
-tersebut tidak ada pada peluncuran berikutnya. Fitur ini hanya tersedia di iOS.
+Lihat [referensi mobile](/reference/mobile#device) untuk setiap method
+`context` (lokasi, biometrik, alert, orientasi, clipboard, perangkat lipat, dan
+`context.unstable_raw`), ditambah [`mobileTools`](/reference/mobile#agent-tools)
+jika Anda ingin agent berpindah aplikasi atau menerima alert sistem.
 
-Untuk kemampuan yang tidak disediakan `device`, `context.unstable_raw` berisi
-klien [agent-device](https://github.com/callstack/agent-device) yang terikat
-ke sesi tes, nama sesi, id dan nama perangkat, serta `selection` yang dapat
-diteruskan ke pemanggilan klien. API ini tidak stabil dan dapat berubah atau
-dihapus pada rilis mendatang:
-
-```ts
-const { client, deviceId } = context.unstable_raw;
-const { nodes } = await client.capture.snapshot({});
-```
-
-Pemanggilan klien bukan langkah tes: laporan dan trace tidak mencatatnya, cache
-agent tidak memutarnya ulang, secret yang diberikan tidak disamarkan, dan layar
-tidak ditunggu hingga stabil setelah pemanggilan.
-
-<Accordion title="Ukuran teks dan animasi">
-`device` tidak memiliki method untuk mengatur ukuran teks sistem atau animasi,
-jadi ubah pengaturan tersebut melalui `unstable_raw`. Ubah ukuran teks sebelum
-aplikasi diluncurkan. Aplikasi yang sedang berjalan dapat mempertahankan ukuran
-lama sampai dibuka kembali, jadi panggil `app.open({ restart: true })` jika
-mengubahnya di tengah tes:
-
-```ts
-import { afterEach, test } from '@e2e-dev/mobile';
-import { expect } from 'e2e';
-
-afterEach(async ({ context }) => {
-  const { client, selection } = context.unstable_raw;
-  await client.settings.update({ ...selection, setting: 'text-size', state: 'large' });
-});
-
-test('the checkout button shows at the largest text size', async ({ app, screen, context }) => {
-  const { client, selection } = context.unstable_raw;
-  await client.settings.update({ ...selection, setting: 'text-size', state: 'accessibility-extra-extra-extra-large' });
-  await app.open();
-  await expect(screen.getByRole('button', 'Checkout')).toBeVisible();
-});
-```
-
-`text-size` berfungsi di simulator iOS dan Android; nilai default keduanya
-adalah `large`. `setting: 'animations'` dengan `state: 'off'` atau `'on'` hanya
-berfungsi di Android dan gagal di iOS. Di Android, opsi ini mengatur skala
-window, transition, dan animator ke 0 atau 1. Kedua pengaturan bertahan setelah
-tes, jadi pulihkan di `afterEach`. Tes berikutnya meluncurkan aplikasi dari awal,
-sehingga cukup dengan memulihkan pengaturannya.
-</Accordion>
-
-<Accordion title="Foto untuk tes pemilih gambar">
-`device` tidak dapat menambahkan foto ke library, jadi tambahkan foto dari host
-sebelum aplikasi diluncurkan. Pada simulator iOS, gunakan `xcrun simctl addmedia`, dan
-`deviceId` adalah UDID simulator. `addmedia` menambahkan salinan pada setiap
-pemanggilan, sementara langkah agent tidak dapat membedakan foto yang identik.
-Karena itu, contoh menyimpan file penanda di direktori data simulator lalu
-menambahkan foto satu kali. Penanda akan ikut terhapus saat simulator dihapus:
-
-```ts
-import { execFileSync } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { test } from '@e2e-dev/mobile';
-import { expect } from 'e2e';
-
-// Put a JPEG named receipt.jpg beside this test.
-const receipt = resolve(import.meta.dirname, 'receipt.jpg');
-
-function addPhotoOnce(deviceId: string, file: string): void {
-  const listing = execFileSync('xcrun', ['simctl', 'list', 'devices', '-j'], { encoding: 'utf8' });
-  const { devices } = JSON.parse(listing) as {
-    devices: Record<string, { udid: string; dataPath: string }[]>;
-  };
-  const simulator = Object.values(devices).flat().find((d) => d.udid === deviceId);
-  if (!simulator) throw new Error(`No simulator ${deviceId}`);
-  const marker = resolve(simulator.dataPath, 'tmp', 'receipt-photo-added');
-  if (existsSync(marker)) return;
-  execFileSync('xcrun', ['simctl', 'addmedia', deviceId, file]);
-  writeFileSync(marker, file);
-}
-
-test('attaches the receipt from the photo library', { platforms: ['ios'] }, async ({ app, screen, context }) => {
-  addPhotoOnce(context.metadata.deviceId, receipt);
-  await app.open();
-  await screen.getByLabel('Choose photo').tap();
-  await screen.getByRole('image', /^Photo, /).first().tap();
-  await expect(screen.getByText(/^Receipt attached/)).toBeVisible();
-});
-```
-
-Pemilih sistem berjalan di luar aplikasi, tetapi fotonya muncul di screen tree.
-Setiap foto berupa `image` dengan nama `Photo, ` dan tanggal pengambilan.
-Pemilih mengurutkannya berdasarkan tanggal tersebut, yang berasal dari data
-EXIF foto, bukan tanggal Anda menambahkannya.
-
-Pada emulator Android, file perlu dikirim dengan `adb` lalu dipindai sebagai
-media. Pemilihnya merupakan aplikasi terpisah dengan nama-namanya sendiri.
-Bagian ini belum diperiksa di Android, jadi baca tree pemilih pada trace sebelum
-menulis locator.
-</Accordion>
-
-<Accordion title="Simulator dan emulator perangkat lipat">
-`context.fold(pose)` mengatur posisi engsel simulator iPhone Duo atau emulator
-Android perangkat lipat (profil Pixel Fold atau "7.6in Foldable" generik).
-`closed` menyalakan layar luar. `half-open` dan `open` menyalakan layar dalam.
-Di Duo, pemanggilan selesai saat engsel mencapai posisi tersebut, biasanya
-setelah 10 sampai 16 detik. Karena itu, tetapkan `actionTimeout` minimal 20 detik;
-posisi `half-open` pada perangkat ini menyerupai buku dengan sudut 130°. Pada
-emulator Android, pemanggilan selesai dalam beberapa detik setelah Android
-menerapkan status perangkat yang sesuai. Posisi `half-open` mengikuti sudut
-profilnya sendiri (90° pada Pixel Fold), dan melipat ke layar luar menutup
-layar kunci "Swipe up to continue" yang ditampilkan emulator. Observasi
-berikutnya membaca aplikasi di layar lainnya.
-
-Engine tidak pernah mereset posisi engsel, jadi retry dan tes berikutnya
-memulai dari posisi terakhir. Kembalikan ke posisi semula di `afterEach`, yang
-juga berjalan jika tes gagal:
-
-```ts
-import { afterEach, test } from '@e2e-dev/mobile';
-
-afterEach(async ({ context }) => {
-  await context.fold('closed');
-});
-
-test('the list and the detail split across the fold', async ({ app, agent, context }) => {
-  await app.open();
-  await context.fold('half-open');
-  await agent.assert('the list and the detail sit on either side of the fold', { vision: true });
-});
-```
-
-Agent melipat perangkat dengan tool `fold` dari `foldTools`. Tambahkan tool itu
-ke konfigurasi agent agar `agent.act`, `e2e explore`, dan MCP server dapat
-melipat serta membuka perangkat. Posisi lipatan terakhir agent tetap aktif.
-Pertahankan langkah di `afterEach` yang mengembalikan perangkat ke posisi
-tertutup:
-
-```ts
-import { foldTools, mobileTools } from '@e2e-dev/mobile/tools';
-
-tools: { ...mobileTools(iphoneDuo), ...foldTools(iphoneDuo) },
-```
-</Accordion>
-
-### Rekam transisi
-
-[`screen.startRecording()` dan `screen.stopRecording()`](/reference/screen#screen-startrecording)
-merekam satu bagian layar sebagai `.mp4`. `boundingBox()` pada locator
-memberikan frame elemen dalam point di iOS dan
-[density-independent pixels (dp)](/reference/mobile#coordinates) secara bawaan
-di Android.
-
-```ts
-test('the sheet slides up', { video: 'off' }, async ({ app, screen }) => {
-  await app.open();
-  await expect(screen.getByRole('button', 'Open sheet')).toBeVisible();
-  await screen.startRecording({ name: 'sheet' });
-  await screen.getByRole('button', 'Open sheet').tap();
-  await expect(screen.getByText('Sheet title')).toBeVisible();
-  const [video] = await screen.stopRecording();
-});
-```
-
-Mulai merekam setelah aplikasi terbuka. Rekaman yang dimulai setelah
-`app.close()` akan mengakhiri sesi perangkat saat dihentikan, jadi buka
-kembali aplikasi setelahnya. Tap ditampilkan bila
-[`videoTouches`](/reference/mobile#videotouches) bernilai `true`, kecuali pada
-rekaman milik provider perangkat sendiri.
-
-## Beberapa perangkat
+## Beberapa platform dan perangkat
 
 <Video>
   <video src="/images/cross-platform.mp4" aria-label="Satu rangkaian tes berjalan di web, iOS, dan Android secara bersamaan." muted loop playsInline controls />
@@ -498,138 +206,64 @@ rekaman milik provider perangkat sendiri.
   Satu rangkaian tes berjalan di web, iOS, dan Android.
 </Video>
 
-Tambahkan satu target untuk setiap platform:
+Tambahkan satu target per platform untuk menjalankan rangkaian tes yang sama di
+iOS dan Android. Batasi tes khusus platform dengan `{ platforms: ['ios'] }`
+atau `{ platforms: ['android'] }`:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
 
 const app = { bundleId: 'com.example.app' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'iphone', engine: mobile({ app, platform: 'ios' }) },
     { name: 'pixel', engine: mobile({ app, platform: 'android' }) },
   ],
   workers: 1,
-} satisfies E2EConfig;
+});
 ```
 
-Tes berjalan pada kedua target. Tetapkan `platforms: ['ios']` atau
-`platforms: ['android']` pada tes yang memiliki label atau perilaku khusus
-platform.
+Untuk menjalankan file tes secara paralel pada satu platform, berikan daftar
+perangkat dan naikkan `workers`. Setiap worker mendapat perangkatnya sendiri:
 
-Untuk menjalankan dua file tes sekaligus di iOS, berikan dua simulator ke
-target. Setiap worker mendapatkan perangkatnya sendiri. Jalankan keduanya
-sebelum eksekusi untuk menghemat waktu mulai. Batas worker berlaku di semua
-target.
-
-```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
-
-export default {
-  targets: [{
-    name: 'iphone',
-    engine: mobile({
-      platform: 'ios',
-      device: ['iPhone 17', 'iPhone 17 Pro'],
-      app: { bundleId: 'com.example.app' },
-    }),
-  }],
-  workers: 2,
-} satisfies E2EConfig;
+```ts
+mobile({
+  platform: 'ios',
+  device: ['iPhone 17', 'iPhone 17 Pro'],
+  app: { bundleId: 'com.example.app' },
+})
 ```
 
-Tanpa `device`, eksekusi lokal menggunakan perangkat yang sudah aktif hingga
-batas slot eksekusi ini (`min(workers, runnable work units)`). Di CI
-(`CI=true`), jika perangkat aktif yang tersedia dan cocok lebih banyak daripada
-yang dibutuhkan eksekusi ini (unit kerja yang dapat dijalankan lebih sedikit —
-seperti eksekusi satu unit, shard kecil, atau percobaan ulang `--last-failed` —
-mengurangi slot di bawah `workers`), penyediaan gagal dengan `INVALID_CONFIG`
-kecuali `device` atau `--device` (`E2E_DEVICE`) ditetapkan.
-iPhone atau iPad yang sudah dipasangkan dan dapat dijangkau melalui USB atau
-jaringan dihitung aktif. Jika belum ada perangkat aktif, engine menyalakan
-perangkat yang mati: di iOS, iPhone lebih dahulu, lalu iPad, lalu Apple TV; di
-Android, ponsel atau tablet lebih dahulu, lalu TV. Setelah itu, engine memilih
-OS terbaru, kemudian mengurutkan berdasarkan nama. Dua worker tidak pernah
-mengendalikan perangkat yang sama.
-
-Untuk menjalankan pada perangkat lain dalam satu eksekusi, berikan nama
-perangkat, UDID simulator, atau serial emulator melalui `--device`, dan target
-melalui `--target` bila konfigurasi memiliki beberapa target mobile:
-`e2e run --target iphone --device 'iPad Pro 13-inch (M5)'`.
-Eksekusi tersebut mengendalikan perangkat itu sebagai pengganti `device` pada
-target. `--device` menetapkan `E2E_DEVICE`, yang juga dapat Anda tetapkan
-sendiri.
-
-## Jalankan di sesi agent-device yang terbuka
-
-Eksekusi tidak pernah mengambil perangkat yang sedang dipakai sesi agent-device
-lain. Jadi ketika coding agent sudah membuka aplikasi Anda di sesinya sendiri,
-sebutkan nama sesi itu di `AGENT_DEVICE_SESSION` dan eksekusi akan berjalan di
-dalamnya:
+Untuk mengganti perangkat dalam satu eksekusi, berikan `--device`:
 
 <CodeGroup>
 ```bash npm
-npx agent-device session list                   # find the session's name
-AGENT_DEVICE_SESSION=qa npx e2e run --target ios
+npx e2e run --target iphone --device 'iPhone 17 Pro'
 ```
 
 ```bash pnpm
-pnpm exec agent-device session list             # find the session's name
-AGENT_DEVICE_SESSION=qa pnpm exec e2e run --target ios
+pnpm exec e2e run --target iphone --device 'iPhone 17 Pro'
 ```
 
 ```bash bun
-bunx agent-device session list                  # find the session's name
-AGENT_DEVICE_SESSION=qa bunx e2e run --target ios
+bunx e2e run --target iphone --device 'iPhone 17 Pro'
 ```
 </CodeGroup>
 
-Target berjalan pada satu worker, di perangkat sesi tersebut, dan membiarkan
-sesi tetap terbuka saat eksekusi berakhir. `app.close()` tidak tersedia di sana
-karena akan mengakhiri sesi: gunakan `app.open({ restart: true })` untuk proses
-baru. Anda juga dapat menyebut sesi terbuka di
-`mobile({ platform: 'ios', session: 'qa', app: { bundleId: 'com.example.app' } })`; lihat
+Untuk aturan pemilihan perangkat di CI dan terhubung ke sesi agent-device yang
+sudah terbuka (`AGENT_DEVICE_SESSION`), lihat
+[`device`](/reference/mobile#device-option) dan
 [`session`](/reference/mobile#session).
 
-## Tool agent
-
-Agent sudah memiliki tindakan dasar seperti `tap`, `type`, dan `scroll`.
-Tambahkan `mobileTools` untuk berpindah aplikasi dan menangani alert sistem.
-Berikan semua engine perangkat di konfigurasi dalam satu pemanggilan:
-
-```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
-import { mobileTools } from '@e2e-dev/mobile/tools';
-import { gateway } from 'ai';
-
-const app = { bundleId: 'com.example.app' };
-const iphone = mobile({ platform: 'ios', app });
-const pixel = mobile({ platform: 'android', app });
-
-export default {
-  targets: [
-    { name: 'iphone', engine: iphone },
-    { name: 'pixel', engine: pixel },
-  ],
-  agents: { default: { model: gateway('openai/gpt-6-luna-fast'), tools: mobileTools(iphone, pixel) } },
-} satisfies E2EConfig;
-```
-
-Pemanggilan diarahkan ke engine yang menjalankan attempt saat ini. `open_app` dan
-`alert` mengubah keadaan perangkat, sehingga cache replay berhenti di sana dan
-menyerahkan ke agent. [Referensi engine mobile](/reference/mobile#agent-tools)
-menjelaskan setiap tool. Untuk menambahkan tool sendiri, lihat
-[Tool proyek](/tools).
+<ExampleBanner slug="react-native" />
 
 ## Perangkat fisik
 
-agent-device mengendalikan ponsel yang terhubung ke komputer Anda seperti
-mengendalikan simulator, tanpa engine atau opsi tambahan. Tampilkan daftar
-perangkat yang terdeteksi:
+Ponsel yang terhubung bekerja dengan engine `mobile()` yang sama. Tampilkan
+daftar perangkat terhubung untuk mendapatkan nama atau ID perangkat kerasnya
+(UDID di iOS, serial adb di Android):
 
 <CodeGroup>
 ```bash npm
@@ -645,493 +279,116 @@ bunx agent-device devices --platform ios
 ```
 </CodeGroup>
 
-Lalu tetapkan nama ponsel pada `device` sesuai nama yang ditampilkan:
+Lalu berikan nama atau ID tersebut di `device`:
 
 ```ts
 mobile({ platform: 'ios', device: 'QA iPhone', app: { bundleId: 'com.example.app' } })
-mobile({ platform: 'ios', device: '00008030-001A2B3C0E12802E', app: { bundleId: 'com.example.app' } })
 ```
 
-Gunakan ID yang ditampilkan oleh perintah tadi: pada iOS, UDID perangkat keras
-(bukan kolom `Identifier` dari `xcrun devicectl list devices`, karena itu ID
-yang berbeda); pada Android, serial yang ditampilkan oleh `adb devices`.
-Gunakan ID untuk membedakan dua perangkat dengan model yang sama. Jika memilih
-berdasarkan nama, perangkat pertama yang cocok akan dipakai. Tanpa `device`,
-iPhone atau iPad yang sudah dipasangkan dan dapat dijangkau lewat USB atau
-jaringan, serta ponsel Android yang terhubung, dianggap aktif dan bergabung ke
-pool bersama simulator yang menyala.
-
-Siapkan ponsel satu kali:
+Penyiapan ponsel satu kali:
 
 <Tabs>
   <Tab title="iOS">
   - Pasangkan dan percayai ponsel, buka kuncinya, lalu aktifkan Developer Mode.
-  - agent-device membuat dan menandatangani runner XCTest ke ponsel. Tetapkan
-    `AGENT_DEVICE_IOS_TEAM_ID` ke ID tim dan
-    `AGENT_DEVICE_IOS_BUNDLE_ID` ke ID reverse-DNS unik, misalnya
-    `com.example.agentdevice.runner`. Profil penandatanganan harus mengizinkan
-    ID tersebut dan `<id>.uitests`. Eksekusi pertama membuat runner dan memerlukan
-    waktu lebih lama.
-  - Setelah mengubah variabel ini, jalankan `npx agent-device daemon stop`.
-    Daemon yang sedang berjalan tetap menggunakan environment saat daemon itu
-    dimulai.
-  - `app.appPath` harus menunjuk build perangkat yang sudah ditandatangani,
-    bukan file `.app` simulator.
-
-  `npx agent-device help physical-device` menjelaskan penandatanganan iOS lebih lanjut.
+  - Atur `AGENT_DEVICE_IOS_TEAM_ID` ke ID tim Apple Anda dan
+    `AGENT_DEVICE_IOS_BUNDLE_ID` ke ID reverse-DNS unik yang diizinkan profil
+    penandatanganan Anda (baik `<id>` maupun `<id>.uitests`). Jalankan
+    `npx agent-device daemon stop` setelah mengubah variabel ini.
+  - Gunakan build perangkat yang sudah ditandatangani untuk `app.appPath`,
+    bukan `.app` simulator.
+  - Jalankan `npx agent-device help physical-device` untuk detail
+    penandatanganan.
   </Tab>
   <Tab title="Android">
-  - Aktifkan USB debugging dan izinkan komputer mengakses ponsel. `adb devices`
-    akan menampilkannya sebagai `device`.
-  - `app.appPath` menggunakan file `.apk` yang sama dengan emulator.
+  - Aktifkan USB debugging dan izinkan ponsel agar `adb devices` menampilkannya
+    sebagai `device`.
+  - Gunakan file `.apk` yang sama seperti pada emulator.
   </Tab>
 </Tabs>
 
-Pada ponsel, `localhost` di dalam aplikasi merujuk ke ponsel itu sendiri.
-Arahkan aplikasi ke alamat jaringan komputer Anda, atau teruskan port di
-Android dengan `adb reverse tcp:<port> tcp:<port>`.
-
-<Accordion title="Fitur yang tidak berfungsi di ponsel">
-Beberapa kontrol perangkat memerlukan simulator atau emulator. Di ponsel,
-kontrol tersebut gagal dengan pesan dari agent-device.
-
-- Di iPhone, semua pengaturan perangkat hanya tersedia di simulator:
-  `app.permissions`, `context.setPermission`, `context.storage.clear()`,
-  `context.setLocation`, `context.clearLocation`, `context.setAppearance`,
-  `context.setLocale`, method biometrik, dan `context.clearKeychain`. Hal yang
-  sama berlaku untuk `context.clipboard`, `context.setClipboard`,
-  `context.fold`, `context.lock`, `context.unlock`, dan `context.isLocked`.
-- Untuk memulai dari awal di iPhone, instal ulang dengan
-  `app.install(path, { reinstall: true })`. Tetapkan `app.bundleId` atau
-  opsi `app` agar agent-device mengetahui aplikasi yang harus dihapus.
-- agent-device mengendalikan iPhone lama tanpa CoreDevice jika perangkat itu
-  tidak tercantum dalam `xcrun devicectl list devices`. Tap, pengetikan, dan
-  layar tetap berfungsi. Instalasi, `--video`, tautan lewat `screen.navigate()`, dan
-  `app.launchArguments` gagal. Instal build dari Xcode dan tetapkan
-  `app.bundleId`.
-- Di ponsel Android, `context.setLocation` hanya tersedia di emulator.
-  `context.setBiometrics('fingerprint', ...)` hanya berfungsi jika ponsel
-  menyediakan `cmd fingerprint`.
-- `--video` di iPhone dibuat dari screenshot sekitar 15 frame per detik,
-  sehingga beberapa frame terlewat.
-</Accordion>
+Pada ponsel, `localhost` merujuk ke ponsel itu sendiri. Arahkan aplikasi Anda
+ke alamat LAN komputer Anda, atau teruskan port di Android dengan
+`adb reverse tcp:<port> tcp:<port>`. Beberapa kontrol simulator tidak tersedia
+di ponsel fisik; lihat
+[Batasan perangkat fisik](/reference/mobile#physical-device-limits).
 
 ## Perangkat cloud
 
-Gunakan [Limrun](/integrations/limrun) untuk simulator iOS dan emulator Android
-cloud dengan instalasi aplikasi serta pembersihan perangkat otomatis.
+Berikan `DeviceProvider` ke `device` untuk berjalan di simulator, emulator, dan
+ponsel cloud tanpa mengelola perangkat lokal:
 
-Tetapkan `device` ke `DeviceProvider` untuk menjalankan tes pada perangkat yang
-dihosting layanan. Layanan apa pun yang menjalankan daemon agent-device di
-samping simulator, emulator, atau ponsel dapat digunakan. Provider menyewa satu
-perangkat untuk setiap slot worker saat eksekusi dimulai, lalu melepasnya saat eksekusi
-berakhir.
+- [Limrun](/integrations/limrun) (`limrun()` dari `@e2e-dev/limrun`)
+- [Expo Simulators](/integrations/eas) (`expoSimulators()` dari `@e2e-dev/eas`)
+- [BrowserStack](/integrations/browserstack) (`browserstack()` dari `@e2e-dev/browserstack`)
+- [TestMu AI](/integrations/testmu) (`testmu()` dari `@e2e-dev/testmu`)
+- [E2B](/integrations/e2b) (`e2b()` dari `@e2e-dev/e2b`, Android)
+- [Revyl](/integrations/revyl) (`revyl()` dari `@e2e-dev/revyl`)
+- [Argent Cloud](/integrations/argent) (`argent()` dari `@e2e-dev/argent-cloud`)
 
-Untuk [Expo Simulators](/integrations/eas), gunakan `expoSimulators()` dari
-`@e2e-dev/eas`. Untuk [TestMu AI](/integrations/testmu), gunakan `testmu()` dari
-`@e2e-dev/testmu`. Untuk [BrowserStack](/integrations/browserstack), gunakan
-`browserstack()` dari `@e2e-dev/browserstack`. Untuk Android di [E2B](/integrations/e2b),
-gunakan `e2b()` dari `@e2e-dev/e2b`. Untuk [Revyl](/integrations/revyl), gunakan
-`revyl()` dari `@e2e-dev/revyl`. Untuk [Argent Cloud](/integrations/argent),
-gunakan `argent()` dari `@e2e-dev/argent-cloud`. Untuk layanan lain, tulis provider sepanjang
-beberapa puluh baris, seperti `hostedDevices` pada contoh berikut:
+Setiap worker menyewa satu perangkat saat eksekusi dimulai dan melepasnya saat
+eksekusi berakhir. Entri cache replay yang direkam secara lokal diputar ulang
+di perangkat cloud di bawah nama target dan `appIdentity` yang sama.
 
-```ts
-mobile({
-  platform: 'ios',
-  device: hostedDevices({ serviceUrl: 'https://devices.example.com', image: 'ios-18-iphone-17' }),
-})
-```
-
-- Setiap worker menyewa sesinya sendiri, dan layanan menagih biaya selama sesi
-  berlangsung. Sesuaikan `workers` dengan kapasitas rangkaian tes.
-- Cache replay tidak menggunakan perangkat sebagai key, sehingga rekaman lokal
-  dapat diputar ulang di perangkat cloud dengan nama target dan `appIdentity`
-  yang sama.
-- Perangkat sewaan menjalani pemanasan secara paralel sebelum waktu tes
-  mulai dihitung.
-
-<Accordion title="Kontrak DeviceProvider">
-```ts
-export interface DeviceProvider {
-  /** Label in progress lines and error messages. */
-  readonly name: string;
-  acquire(request: DeviceRequest): Promise<DeviceLease>;
-  release(lease: DeviceLease, context: DeviceReleaseContext): Promise<void>;
-  record?(lease: DeviceLease, context: ProviderRecordContext): Promise<ProviderRecording>;
-  readonly storage?: DeviceProviderStorage;
-}
-
-export interface DeviceLease {
-  /** The provider's handle (a session id), handed back to `release`. */
-  readonly id: string;
-  /** The agent-device daemon the worker connects to; a lease names this, `client`, or both. */
-  readonly daemon?: { readonly baseUrl: string; readonly authToken?: string };
-  /** agent-device client configuration the worker's client is created with: a lease scope, a `stateDir`. */
-  readonly client?: DeviceClientConfig;
-  /** Device to select inside that daemon, when it hosts more than one. */
-  readonly device?: string;
-  /** Device to select inside that daemon by the id agent-device lists it under: a simulator UDID or an Android serial. */
-  readonly deviceId?: string;
-  /** Bundle id or package the provider installed itself; skips the engine's `app.appPath`. */
-  readonly installedApp?: string;
-}
-```
-
-**`acquire`** berjalan untuk setiap slot worker secara bersamaan di proses
-runner. Request membawa `platform`, `runId`, `targetName`, `slot`, `slots`,
-`app` (`app.bundleId` milik engine), `appPath` yang sudah di-resolve,
-`agentDeviceVersion` (untuk layanan yang menjalankan daemon dengan versi
-tertentu), `projectRoot`, `env`, `signal` untuk interupsi, serta `log` yang
-terhubung ke reporter.
-
-- Baca token dari `request.env`, bukan `process.env`. Baca file proyek di
-  bawah `request.projectRoot`, bukan `process.cwd()`.
-- Target yang tidak menjalankan apa pun tidak menyewa perangkat.
-- Tetapkan `installedApp` hanya jika request memiliki `appPath`. Jika tidak,
-  eksekusi akan gagal.
-- Untuk menginstal `appPath` milik request melalui daemon lease, kembalikan
-  `installLeasedApp(request, lease)` dari `@e2e-dev/mobile/lease`.
-
-**`release`** berjalan dalam batas `cleanupTimeout` setelah worker terakhir
-berhenti atau saat klien khusus dibuang. Method ini juga berjalan saat terjadi
-kegagalan atau interupsi, termasuk ketika `provision()` melempar error. Method
-ini menerima objek yang dikembalikan oleh `acquire`,
-sehingga provider dapat menyimpan field miliknya di sana, dan `context` yang
-membawa `timeoutMs`, sisa anggaran cleanup dalam milidetik saat `release`
-dimulai. Hanya field `DeviceLease` yang diteruskan ke worker. Jika satu slot
-gagal menyewa perangkat, eksekusi berhenti sebelum tes dimulai: engine
-membatalkan `signal` pada slot yang masih menyewa dan melepas semua lease yang
-berhasil diperoleh, termasuk yang diberikan setelah pembatalan tersebut.
-`ConfigurationError` dari `e2e/engine` yang dilempar oleh `acquire` atau
-`release`, seperti API key yang hilang, menggagalkan eksekusi sebagai error
-konfigurasi dengan kode milik provider, seperti `INVALID_CONFIG` (exit code 2);
-error lain adalah `ENGINE_FAILURE` (exit code 3).
-
-Untuk provider dengan `storage`, `release` harus mencabut akses lease lama
-sebelum menghapus data aplikasi. Worker mungkin gagal menghapus kredensial atau
-masih memiliki penulisan yang sedang berlangsung. Jangan gunakan ulang perangkat
-sampai penghapusan berhasil.
-
-**`client`** adalah konfigurasi klien agent-device dalam bentuk data JSON,
-yang diterapkan bersama nama sesi dan alamat `daemon`. Lease yang menetapkan
-`session`, `daemonBaseUrl`, `daemonAuthToken`, `daemonTransport`,
-`coordinateUnit`, atau `coordinateDensity` akan ditolak. Untuk runtime cloud perangkat milik agent-device, `client` membawa
-scope lease dari hasil `leases.allocate`: `tenant`, `runId`, `leaseId`,
-`leaseBackend`, dan `leaseProvider`. Perintah tanpa scope kembali menggunakan
-perangkat lokal. Lease tanpa `daemon` terhubung ke daemon lokal (di
-`client.stateDir`, atau direktori state bawaan agent-device bila `stateDir`
-dihilangkan). Worker tidak pernah memulai daemon milik provider: tambahkan
-`agent-device` pada versi engine sebagai dependency dan panggil
-`ensureDaemon(stateDir ? { stateDir } : undefined)` sebelum `acquire`
-mengembalikan nilai, seperti yang dilakukan `agentDeviceLeases()`.
-
-**`daemon.baseUrl`** harus https, atau http pada alamat loopback. Worker menolak
-http biasa ke host lain, sehingga token daemon tidak pernah melintasi jaringan
-tanpa enkripsi. Jangkau daemon jarak jauh lewat https, terowongan SSH, atau
-Tailscale Serve, atau tetapkan `AGENT_DEVICE_ALLOW_INSECURE_TRANSPORT=1` untuk
-mengizinkan http biasa.
-
-**`record`** bersifat opsional. Saat attempt merekam video, worker memanggilnya
-sebagai pengganti perekaman layar agent-device. Worker dapat berjalan di proses
-lain, jadi `record` hanya menerima field lease, bukan state yang disimpan oleh
-`acquire`. Method ini mengembalikan `ProviderRecording` yang `stop`-nya akan menulis file ke direktori yang diterima lalu mengembalikan
-`{ file }` untuk disimpan sebagai `video/<file>`, atau mengembalikan
-`{ url, mediaType }` untuk rekaman yang disimpan oleh layanan dan ditautkan
-oleh laporan. Kegagalan `record` membuat peluncuran attempt gagal. Jika `stop`
-gagal, method tersebut dicoba sekali lagi saat attempt berakhir. Impor
-`ProviderRecording` dan `ProviderRecordContext` dari `@e2e-dev/mobile`.
-
-**`storage`** bersifat opsional (`DeviceProviderStorage`: `{ get, set, clear }`).
-Jika ada, handle yang dibuka pada perangkat sewaan provider mendeklarasikan
-`storage` (`EngineStorageData`: `{ data: Blob, expiresAt?: string }`), sehingga
-mengaktifkan `test.setup`, `session.save()`, `{ session }`, serta
-`context.storage.get()` / `launch(engine, { app, storage })` dari
-`@e2e-dev/core`. Seperti `record`, hook ini berjalan di proses worker hanya
-dengan field `DeviceLease` yang diteruskan, ditambah `DeviceStorageContext` yang
-membawa `platform`, `appId`, `runId`, `targetName`, `env`, `timeoutMs`,
-`signal`, dan `onMutate`. Setelah engine memanggil `get()` atau `set()` milik
-provider, engine memanggil `clear()` saat handle ditutup, meskipun hook gagal.
-Jika cleanup gagal, engine mencoba lagi pada peluncuran berikutnya atau saat
-worker dibuang. Panggil `context.onMutate?.()` sebelum mengubah data aplikasi
-agar engine segera membatalkan referensi layar yang usang. `set()` harus
-mengganti penyimpanan persisten aplikasi secara menyeluruh dan membiarkan
-aplikasi dalam keadaan tertutup. Provider harus memperlakukan
-`EngineStorageData` sebagai kredensial. Jangan pernah menyimpan secara
-persisten, meng-cache, mencatat ke log, atau menampilkan byte penyimpanan dalam
-pesan error. Menghilangkan `storage` akan mengecualikan `storage` pada lease
-provider tersebut.
-</Accordion>
-
-<Accordion title="Contoh: provider untuk API sesi">
-API sesi umumnya memerlukan tiga request: membuat sesi, memeriksanya sampai
-daemon dapat dijangkau, lalu menghentikannya.
-
-```ts title="device-provider.ts" expandable
-import { setTimeout as delay } from 'node:timers/promises';
-import type { DeviceProvider } from '@e2e-dev/mobile';
-
-/**
- * Leases devices from a service that starts an agent-device daemon per
- * session. Replace the three requests with your service's API.
- */
-export function hostedDevices(options: { serviceUrl: string; image: string }): DeviceProvider {
-  async function stop(id: string, token: string, signal: AbortSignal) {
-    const response = await fetch(`${options.serviceUrl}/sessions/${id}/stop`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      signal,
-    });
-    if (!response.ok) throw new Error(`could not stop session ${id}: HTTP ${response.status}`);
-  }
-
-  return {
-    name: 'hosted-devices',
-    async acquire(request) {
-      const token = request.env['DEVICE_SERVICE_TOKEN'];
-      if (token === undefined || token === '') throw new Error('DEVICE_SERVICE_TOKEN is not set');
-      const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-      // If the run is cancelled during creation, we still need the session ID to stop it.
-      request.signal.throwIfAborted();
-      const created = await fetch(`${options.serviceUrl}/sessions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          platform: request.platform,
-          image: options.image,
-          name: `e2e ${request.runId} ${request.targetName} ${request.slot + 1}/${request.slots}`,
-        }),
-        signal: AbortSignal.timeout(60_000),
-      });
-      if (!created.ok) throw new Error(`device service: HTTP ${created.status}`);
-      const { id } = (await created.json()) as { id: string };
-      try {
-        for (;;) {
-          request.signal.throwIfAborted();
-          const response = await fetch(`${options.serviceUrl}/sessions/${id}`, { headers, signal: request.signal });
-          if (!response.ok) throw new Error(`device service: HTTP ${response.status}`);
-          const session = (await response.json()) as { status: string; daemonUrl?: string; daemonToken?: string; viewerUrl?: string };
-          if (session.status === 'ready' && session.daemonUrl !== undefined) {
-            if (session.viewerUrl !== undefined) request.log(`watch at ${session.viewerUrl}`);
-            const auth = session.daemonToken === undefined ? {} : { authToken: session.daemonToken };
-            return { id, daemon: { baseUrl: session.daemonUrl, ...auth } };
-          }
-          if (session.status !== 'starting') throw new Error(`device service: session ${id} is ${session.status}`);
-          await delay(5_000, undefined, { signal: request.signal });
-        }
-      } catch (cause) {
-        // Until acquire returns a lease, the engine cannot call release for this session.
-        await stop(id, token, AbortSignal.timeout(30_000)).catch((cleanup: unknown) => {
-          throw new AggregateError([cause, cleanup], `${String(cause)}\n${String(cleanup)}`, { cause });
-        });
-        throw cause;
-      }
-    },
-    async release(lease, context) {
-      await stop(lease.id, context.env['DEVICE_SERVICE_TOKEN'] ?? '', context.signal);
-    },
-  };
-}
-```
-</Accordion>
-
-<Accordion title="Contoh: cloud perangkat yang didukung agent-device">
-Cloud perangkat yang terhubung langsung dengan agent-device tidak memerlukan
-API sesi buatan Anda. `agentDeviceLeases()` dari `@e2e-dev/mobile/lease`
-menjalankan daemon agent-device untuk setiap slot worker dengan kredensial
-dari `env`, membuat lease menggunakan `selectors`, mempertahankan lease selama
-eksekusi berlangsung, lalu saat melepasnya akan gagal jika agent-device tidak
-mengonfirmasi bahwa sesi telah berakhir. `testmu()` dari `@e2e-dev/testmu`
-menggunakan cara ini untuk [TestMu AI](/integrations/testmu), `browserstack()`
-dari `@e2e-dev/browserstack` untuk [BrowserStack](/integrations/browserstack),
-dan `revyl()` dari `@e2e-dev/revyl` untuk [Revyl](/integrations/revyl).
-
-Jika cloud memerlukan plugin provider agent-device, tambahkan dependensinya
-lalu berikan `agentDevicePlugin(import.meta.resolve('@agent-device/<plugin>'))`.
-Panggil `assertVersion(request.agentDeviceVersion)` di dalam `acquire`, lalu
-berikan `prepareHome` bersama lease agar plugin didaftarkan di home daemon.
-
-```ts title="device-cloud-provider.ts" expandable
-import type { DeviceProvider } from '@e2e-dev/mobile';
-import { agentDeviceLeases, agentDevicePlugin } from '@e2e-dev/mobile/lease';
-
-/**
- * Leases devices from a device cloud agent-device itself speaks to. Each
- * worker slot gets its own agent-device daemon, whose runtime for the cloud
- * starts the session when the lease is allocated and ends it on release.
- * `provider` is agent-device's name for the cloud, and `plugin` the entry of
- * its agent-device plugin: `import.meta.resolve('@agent-device/<plugin>')`.
- */
-export function cloudDevices(options: { provider: string; plugin: string; device: string; osVersion: string; app: string }): DeviceProvider {
-  const leases = agentDeviceLeases({ provider: options.provider, label: options.provider });
-  const plugin = agentDevicePlugin(options.plugin);
-  return {
-    name: options.provider,
-    async acquire(request) {
-      plugin.assertVersion(request.agentDeviceVersion);
-      const token = request.env['CLOUD_TOKEN'];
-      if (token === undefined || token === '') throw new Error('CLOUD_TOKEN is not set');
-      return leases.acquire(request, {
-        // The daemon's runtime reads the credentials from its environment.
-        env: { CLOUD_TOKEN: token },
-        selectors: { device: options.device, providerOsVersion: options.osVersion, providerApp: options.app },
-        summary: `${options.device}, ${request.platform} ${options.osVersion}`,
-        // The daemon loads the plugin from a home of its own.
-        prepareHome: plugin.prepareHome,
-      });
-    },
-    release: (lease, context) => leases.release(lease, context),
-  };
-}
-```
-</Accordion>
+Untuk menjalankan rangkaian tes mobile di CI, lihat [Job mobile](/ci#mobile-jobs).
+Untuk mengintegrasikan cloud perangkat lain, lihat
+[Tulis provider](/reference/mobile#hosted-devices).
 
 ## Perbedaan dari web
 
 | Di web | Di perangkat |
 | --- | --- |
-| `screen.navigate('/path')` dan verb `navigate` pada agent | Tidak ada URL aplikasi. `app.open()` membuka `app.bundleId` dari awal, sedangkan `screen.navigate(url)` membuka deep link atau tautan web di dalamnya. Dengan [`app.linkBase`](/reference/config#linkbase), `screen.navigate('/path')` membuka jalur sebagai tautan |
-| `test.setup` menyimpan sesi, `session:` memulihkannya | Simulator iOS lokal (container aplikasi, App Groups, preferensi, keychain seluruh simulator) dan emulator atau perangkat Android lokal (`/data/data/<package>` melalui `run-as` untuk build debuggable, atau root pada emulator Google APIs), ditambah `DeviceProvider` mana pun yang mengimplementasikan `storage`. Memerlukan `app.bundleId` berformat reverse-DNS yang sudah terinstal sebelumnya. Backend lokal bawaan tidak mendukung perangkat iOS fisik (`DeviceProvider` dengan `storage` menentukan dukungan perangkatnya sendiri); provider cloud tanpa `storage` tidak dapat menyimpan sesi. |
-| Input secret | `type_secret` dan `screen.getByLabel(...).fill(secret)` mengisi secret yang sudah dideklarasikan ke kolom aman |
-| `--video` menulis screencast WebM | `--video` menulis MP4 layar perangkat (`videoTouches: true` menampilkan tap), atau menyimpan rekaman milik provider perangkat |
-| Cache menggunakan jalur halaman sebagai acuan | Cache menggunakan aplikasi dan judul layar sebagai acuan, seperti `app / Settings`. iOS memakai navigation bar atau [heading teratas](/reference/mobile#capabilities), dan Android memakai toolbar |
+| `screen.navigate('/path')` membuka URL | `app.open()` meluncurkan `app.bundleId`; `screen.navigate(url)` membuka deep link atau universal link |
+| `test.setup` / `{ session }` menyimpan state browser | Berfungsi di simulator iOS lokal, emulator/perangkat Android lokal, dan provider dengan `storage` ([Penyimpanan sesi](/reference/mobile#session-storage)) |
+| Input secret mengisi input kata sandi | `type_secret` dan `screen.getByLabel(...).fill(secret)` mengisi kolom aman |
+| `--video` menulis screencast WebM | `--video` menulis MP4 (`videoTouches: true` menampilkan tap) atau menyimpan video milik provider |
+| Cache beracuan pada jalur halaman | Cache beracuan pada aplikasi dan judul layar, seperti `app / Settings` |
 
-### Batasan perangkat yang diketahui
-
-- Node perangkat hanya menyediakan `label`, `resource-id`, `class`,
-  `placeholder`, dan `content-desc` milik Android melalui `getAttribute()`. Lihat
-  [`getAttribute`](/reference/screen#getattribute).
-- Tab React Native (`accessibilityRole="tab"`) di iOS memiliki role `other`.
-  Cari dengan test id atau label, lalu periksa dengan `toBeSelected`. Checkbox,
-  radio, dan `toBeChecked` berfungsi di kedua platform.
-- Di iOS, `View` React Native biasa tidak memiliki anak di tree. Karena itu,
-  `filter({ has })` dan query yang dibatasi ke dalamnya tidak menemukan apa pun,
-  sedangkan `filter({ hasNot })` mempertahankan semua baris semacam itu,
-  termasuk baris yang seharusnya dikecualikan. Batasi pencarian ke `ScrollView`
-  layar (`screen.locator('role=scroll-area')`) atau beri test id pada elemen anak.
-- Elemen clickable Jetpack Compose yang ukurannya kurang dari 48dp muncul
-  sebagai dua tombol di tree, dan tap gagal dengan `has no parent-owned touch
-  point`. Buat kontrol setidaknya 48dp, ukuran minimum target sentuh Android.
-- Elemen yang disembunyikan dengan `display: none` tidak ada di tree, sehingga
-  `toBeAttached` gagal. Gunakan assertion `toHaveCount(0)` atau `toBeHidden`.
-- Node yang bagian tengahnya tertutup keyboard lunak dianggap tersembunyi,
-  seperti node yang tergulir ke luar layar. Tombol keyboard, baris saran, dock,
-  dan kolom yang sedang fokus tetap terlihat. Container tetap terlihat selama
-  salah satu anaknya muncul di atas keyboard. `toBeVisible()` gagal pada node
-  lain yang tertutup, dan tap padanya gagal dengan `ACTION_FAILED`. Panggil
-  `screen.keyboard.dismiss()` atau gulir node sampai terlihat. Lihat
-  [Visibilitas](/reference/mobile#visibility).
-- `doubleTap()` dan `screen.doubleTapAt()` di iOS menjalankan dua tap dengan
-  jarak sekitar 285 sampai 335 ms. Atur jendela deteksi double tap setidaknya 350 ms.
-- Di iOS, `context.foregroundApp()` tetap menyebut aplikasi sesi setelah
-  `context.home()`. Periksa layar sebagai gantinya.
-- Pada build Android tanpa perintah shell untuk layanan clipboard (misalnya
-  emulator Android 16), `context.clipboard()` dan `context.setClipboard()` gagal
-  dengan `UNSUPPORTED_CAPABILITY`. Untuk memeriksa penyalinan, tempelkan teks
-  ke kolom lalu baca kembali nilainya.
-- Pada simulator iOS, `test.setup` / `session` membuat snapshot database
-  keychain simulator bersama container aplikasi. Gunakan simulator tes khusus,
-  bukan simulator dengan akun pribadi.
-- Pemulihan sesi mobile berjalan saat attempt diluncurkan, sebelum fixture yang
-  memanggil `app.install()`. Tetapkan `app.bundleId` ke bundle id atau nama
-  paket Anda (bukan nama tampilan) dan instal aplikasi di setiap perangkat
-  worker sebelumnya (jangan berikan `{ reinstall: true }` di fixture setelah
-  pemulihan).
-- Baik menyimpan (`session.save()`) maupun memulihkan (`{ session }`) akan
-  menghapus state persisten aplikasi saat attempt berakhir (pada simulator iOS
-  lokal, ini juga mereset keychain simulator; pada perangkat Android lokal,
-  pengambilan dan pembersihan hanya mencakup `/data/data/<package>`, bukan
-  penyimpanan eksternal khusus aplikasi, `/data/user_de/0/<package>`, atau akun
-  `AccountManager` Android, jadi hapus secara terpisah jika aplikasi Anda
-  menyimpan kredensial di sana; `DeviceProvider` dengan `storage` menentukan
-  pembersihannya sendiri melalui `clear`), sehingga kredensial login tidak
-  terbawa ke tes tanpa sesi berikutnya pada worker tersebut.
-- Di Android, user 0 harus aktif. Kunci Keystore terikat ke perangkat dan tidak
-  dapat diekspor: aplikasi yang menggunakan `expo-secure-store`,
-  `EncryptedSharedPreferences`, atau `react-native-keychain` hanya mendekripsi
-  sesi yang dipulihkan pada emulator yang sama. Gunakan `workers: 1` untuk
-  perangkat utama dan masuk secara terpisah pada perangkat kedua mana pun yang
-  dibuka oleh [`launch`](/reference/context#launch). Penyimpanan tak terenkripsi
-  (`SharedPreferences`, `AsyncStorage`, SQLite, MMKV, WebView) dapat dipindahkan
-  antar-emulator. Pengambilan Android menghentikan aplikasi
-  (`am force-stop --user 0`) sebelum mengarsipkan `/data/data/<package>` agar
-  database SQLite beserta file WAL-nya membentuk snapshot yang konsisten. Ini
-  meninggalkan perangkat di launcher. Panggil `session.save()` di akhir
-  `test.setup` (atau panggil `app.open()` lagi sebelum melakukan assertion layar
-  lebih lanjut).
-- Saat `AGENT_DEVICE_DAEMON_BASE_URL` mengarahkan target non-provider ke daemon
-  agent-device jarak jauh, handle yang dibuka mengecualikan `storage` agar
-  backend lokal tidak dapat menyentuh perangkat di host yang salah (menyebabkan
-  `session.save()` dan `{ session }` gagal dengan `UNSUPPORTED_CAPABILITY`);
-  gunakan `DeviceProvider` dengan `storage` untuk daemon jarak jauh.
-- Di iPhone Duo, `--video` merekam layar yang aktif saat perekaman dimulai.
-  Setelah `context.fold` memindahkan aplikasi ke layar lain, sisa video akan
-  berwarna hitam.
+Lihat [Batasan perangkat yang diketahui](/reference/mobile#known-device-limitations)
+untuk kekhasan platform dan kerangka kerja.
 
 ## Pemecahan masalah
 
-Kegagalan perangkat menampilkan pesan error dasar dari agent-device; baca pesan
-itu sendiri, bukan hanya kode error pembungkusnya.
+Error perangkat menyertakan pesan dasar dari agent-device; periksa pesan itu,
+bukan hanya kode error e2e.
 
-**Runner otomasi iOS sibuk atau macet.** Animasi yang berat atau eksekusi yang
-dihentikan dengan Ctrl-C dapat membuat runner macet. Coba jalankan ulang sekali;
-jika masalah berlanjut, hentikan daemon dan boot ulang simulator dengan perintah
-di bawah.
-
-**`app.open()` gagal dengan `TEST_SETUP_FAILED` karena aplikasi tidak ada.**
-Periksa bundle id. Jika provider perangkat Anda tidak menginstal build, gunakan
-fixture tingkat tes dengan [`auto: true`](/fixtures#run-a-fixture-for-every-test)
-untuk menginstalnya sebelum `app.open()`. Panggil `app.install(path)` sekali
-untuk setiap perangkat dan ingat setiap `context.metadata.deviceId` setelah
-instalasi berhasil. Hilangkan path bila target menetapkan
-[`app.appPath`](#point-at-your-app).
-([Sebagian peluncuran iOS](/reference/mobile#the-app-under-test) tetap melaporkan
-`ENGINE_FAILURE`.)
-
-**`app.install()` tidak dapat mendeteksi paket Android.** Jika agent-device tidak dapat membaca manifest APK, tetapkan `app.bundleId`
-secara eksplisit di konfigurasi Anda, atau ekspor `ANDROID_HOME` lalu mulai
-ulang daemon agent-device.
-
-**Android melaporkan konten aplikasi foreground tidak cukup, atau iOS
-melaporkan aplikasi tidak berjalan.** Ini biasanya berarti aplikasi masih
-cold start. Locator yang menunggu dan `expect()` menunggu hingga cold start
-selesai, sedangkan pembacaan langsung seperti `isVisible()` atau `count()`
-tidak menemukan apa pun. Karena itu, `not.toBeVisible()` dapat berhasil saat
-layar tidak terbaca, termasuk pada aplikasi yang crash sebelum merender.
-Utamakan pemeriksaan positif `expect(...).toBeVisible()` setelah peluncuran.
-
-**Timeout pada perangkat.** Jika boot simulator, peluncuran, atau sebuah aksi
-melewati batas waktu, e2e menggagalkan langkah alih-alih mengulang aksi yang
-mungkin sudah sampai ke perangkat. Untuk gestur panjang seperti `longPress`,
-naikkan `actionTimeout` atau berikan `timeout` per pemanggilan.
+- **Runner otomatisasi iOS macet.** Jalankan ulang sekali; jika berlanjut,
+  hentikan daemon lalu reboot simulator.
+- **`app.open()` gagal dengan `TEST_SETUP_FAILED`.** Verifikasi `app.bundleId`
+  dan pastikan build sudah terinstal di perangkat (`app.install()`).
+- **`app.install()` tidak dapat mendeteksi paket Android.** Atur `app.bundleId`
+  di konfigurasi Anda, atau ekspor `ANDROID_HOME` lalu mulai ulang daemon.
+- **Kegagalan cold-start atau `not.toBeVisible()` yang lolos palsu.** Pembacaan
+  langsung seperti `isVisible()` atau `count()` melihat layar kosong saat
+  aplikasi sedang mulai. Utamakan assertion yang menunggu seperti
+  `await expect(locator).toBeVisible()`.
 
 <CodeGroup>
 ```bash npm
-npx e2e doctor                   # agent-device, the toolchain, the devices, the app
-npx agent-device daemon stop     # after a wedge: drops every session, the next run starts the daemon
+npx e2e doctor                   # check agent-device, SDKs, devices, and app
+npx agent-device daemon stop     # reset a wedged daemon
 xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 ```
 
 ```bash pnpm
-pnpm exec e2e doctor                   # agent-device, the toolchain, the devices, the app
-pnpm exec agent-device daemon stop     # after a wedge: drops every session, the next run starts the daemon
+pnpm exec e2e doctor                   # check agent-device, SDKs, devices, and app
+pnpm exec agent-device daemon stop     # reset a wedged daemon
 xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 ```
 
 ```bash bun
-bunx e2e doctor                   # agent-device, the toolchain, the devices, the app
-bunx agent-device daemon stop     # after a wedge: drops every session, the next run starts the daemon
+bunx e2e doctor                   # check agent-device, SDKs, devices, and app
+bunx agent-device daemon stop     # reset a wedged daemon
 xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 ```
 </CodeGroup>
 
-## Berikutnya
+## Selanjutnya
 
 <CardGroup cols={2}>
   <Card title="Referensi engine mobile" icon="mobile-screen" href="/reference/mobile">
-    Semua opsi, method perangkat pada `context`, dan kumpulan tool.
+    Setiap opsi, method perangkat `context`, test ID berdasarkan kerangka kerja, dan provider kustom.
   </Card>
   <Card title="Locator" icon="crosshairs" href="/core-concepts#locators">
-    Tap, swipe, dan pemeriksaan presisi dengan `screen` dan `expect` di platform apa pun.
+    Tap, swipe, dan pemeriksaan persis dengan `screen` dan `expect`, di platform mana pun.
   </Card>
 </CardGroup>

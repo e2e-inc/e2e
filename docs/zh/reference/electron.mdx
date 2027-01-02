@@ -159,7 +159,7 @@ electron({ touchscreen: true }); // default: false
 - 页面会匹配 `(pointer: coarse)` 和 `(hover: none)`。仅在 `@media (hover: hover)` 下显示的菜单会保持隐藏，即使 `hover()` 仍会移动鼠标。
 - 触摸事件包含使用 `screen.keyboard.down()` 按住的修饰键，以及点击自身的 `modifiers`。使用 `screen.keyboard.down()` 按住的键在手势结束后仍保持按下状态。
 - 只要应用保持打开，关闭自身窗口的触摸点击、长按、拖拽或滑动也会成功；详见[窗口与活动窗口](#windows-and-the-active-window)。
-- 针对元素的触摸操作会等待元素停止移动（例如动画抽屉或轮播图稳定下来），并检查它未被遮挡。点击、勾选、长按以及拖拽起点还要求元素处于启用状态。鼠标输入和坐标操作（包括 `tap({ position })` 和 `screen` 触摸操作）不会等待移动停止。
+- 针对元素的触摸操作会等待元素停止移动（例如动画抽屉或轮播图稳定下来），并检查它未被遮挡。点击、勾选、长按以及拖拽起点还要求元素处于启用状态。无论是触摸还是鼠标，`tap({ position })` 和 `click({ position })` 也会等待元素停止移动，但会跳过启用和遮挡检查。普通鼠标点击和 `screen.tapAt()` 等 `screen` 坐标操作仍不会等待移动停止。
 - 对于触摸 `swipe()` 或 `screen.swipe({ direction })`，每次拖拽最多覆盖目标元素（或屏幕中心下方的滚动容器，若没有则为窗口）的 `0.65`，因此较大的 `distance` 会拆分为多段等长拖拽。如果某段拖拽会被视口边缘裁切（例如元素大于窗口），滑动会拆分为适合视口的多段等长拖拽。每段拖拽耗时 `duration`，内容可能惯性滚动超过 `distance`，且更短的 `duration` 会滚动得更远。如果剩余超时时间不足以完成所有拖拽，滑动会在触碰屏幕前就失败。对于 `screen.swipe({ from, to })`，拖拽会按 `duration`（默认 300 ms）匀速执行。
 - 触摸 `dragTo()` 发送触摸事件，不会在 `draggable="true"` 元素上触发 HTML 拖放。
 
@@ -185,8 +185,9 @@ export default {
 
 - [`app.appPath`](/reference/config#apppath) 为应用目录或主脚本路径，相对于项目根目录。当 `executablePath` 指向自带入口的打包应用时可省略。
 - [`app.launchArguments`](/reference/config#launcharguments) 包含每次启动附带的开关参数：既可以是应用自定义参数，也可以是 Electron 或 Chromium 参数（例如 `--lang=en-US`）。
-- 引擎不会自动启动应用：测试必须先调用 [`app.open()`](#open)。引擎会等待一个窗口加载完成。任意窗口都算数，因此启动画面可能会先关闭，随后 `screen` 读取已加载的窗口，并在整个测试期间始终指向该窗口。请在启动前准备好 `userDataDir` 和 `onDialog`。
+- 引擎不会自动启动应用：测试必须先调用 [`app.open()`](#open)。引擎会等待一个窗口加载完成。任意窗口都算数，因此启动画面可能会先关闭。当窗口自身页面仍在加载时，该窗口的 `WebContentsView` 在最多 5 秒内不计入其中。随后 `screen` 读取已加载的窗口，并在整个测试期间始终指向该窗口。请在启动前准备好 `userDataDir` 和 `onDialog`。
 - 每个测试都从各自独立且空白的用户数据目录开始，并在测试结束时退出应用。[`app.open({ restart: true })`](#open) 在同一份数据上重启应用，`context.storage.clear()` 则清空数据并使应用保持关闭状态。
+- 在 macOS 和 Linux 上，当旧实例退出时，引擎会终止应用通过 Electron 的 `app.relaunch()` 启动的实例。如需再次启动应用，请调用 `app.open()`。
 - [`screen.back()`](/reference/screen#screen-back) 等待该窗口历史记录中的上一页。如果没有上一页或页面未加载，会以 `ACTION_FAILED` 失败。`screen.navigate()` 会以 `UNSUPPORTED_CAPABILITY` 拒绝。
 
 | 抛出错误 | 触发条件 |
@@ -194,7 +195,7 @@ export default {
 | `INVALID_CONFIG` | 加载配置时：设置了 `app.url`、`app.bundleId` 或 `app.permissions`；`app.appPath` 和 `executablePath` 均未设置；或 `app.launchArguments` 中包含了由引擎保留的开关参数（见[启动参数](#launch-arguments)）。 |
 | `INVALID_CONFIG` | 启动工作进程时：`app.appPath` 未指向二进制文件可运行的应用。错误消息会说明路径的问题。 |
 | `APP_NOT_OPEN` | 应用在打开窗口前退出，或在打开第一个窗口后立即退出。错误消息会引用应用输出到 stderr 的最后几行；超过 500 个字符的行只显示其长度，另一个进程仍保持 stderr 打开时没有换行符的最后一行也是如此。 |
-| `APP_NOT_OPEN` | 在启动超时内没有窗口加载页面：应用未打开任何窗口、窗口未加载内容，或 Electron 始终未就绪。错误消息会指明具体情况，并在 macOS 上提示可能等待钥匙串弹窗的应用添加 `--use-mock-keychain`。 |
+| `APP_NOT_OPEN` | 在启动超时内没有窗口加载页面：应用未打开任何窗口、窗口未加载内容或无法加载其页面，或 Electron 始终未就绪。错误消息会指明具体情况并列出未能加载的页面，并在 macOS 上提示可能等待钥匙串弹窗的应用添加 `--use-mock-keychain`。 |
 | `ENGINE_FAILURE` | 操作系统拒绝启动该可执行文件。 |
 
 #### 启动参数
@@ -239,7 +240,7 @@ export default {
 | `locate` | 全部 `screen` 查询，以及通过 [`screen.locator()`](/reference/context#screen-locator) 使用 CSS 选择器。 |
 | `measureViewportIntersection` | [`toBeInViewport`](/reference/expect#tobeinviewport)。 |
 | `back`、`openApp`、`closeApp`、`reset` | `app.open()` 启动应用。`app.open({ restart: true })` 重新启动。`app.close()` 退出应用。智能体可以切换窗口，并关闭除最后一个之外的所有窗口。 |
-| `artifacts` | 窗口截图（或带 `fullPage` 的整页截图），以及保存为 `video/video.webm` 的视频。测试在同一尝试中稍后启动的录制保存为 `video/video-part<n>.webm`。 |
+| `artifacts` | 窗口截图（或带 `fullPage` 的整页截图），以及保存为 `video/001.webm` 的视频。使用 [`screen.startRecording()`](/reference/screen#screen-startrecording) 创建的录制保存在 `recordings/001-<name>.webm`、`recordings/002-<name>.webm` 等路径。当视频切换到尺寸大得多的窗口时，其下一分段会顺延编号，或在录制中以 `-part<n>.webm` 结尾。 |
 | `storage` | 未声明。`test.setup` 和 `session:` 不可用。 |
 
 </Fold>
@@ -284,7 +285,7 @@ test('opens on saved settings', async ({ app, screen }) => {
 
 #### `open`
 
-当应用未运行时启动应用，并将测试自己的启动参数和环境变量叠加在测试目标配置之上。引擎会等待一个窗口加载完成。正在运行的应用会保持原状；传入 `restart: true` 会退出应用并在同一用户数据目录上重新启动。
+当应用未运行时启动应用，并将测试自己的启动参数和环境变量叠加在测试目标配置之上。引擎会等待一个窗口加载完成。正在运行的应用会保持原状；传入 `restart: true` 会退出应用并在同一用户数据目录上重新启动。正在退出的应用视作已关闭：如果主进程开启了调试器，`app.open()` 会等待应用退出后重新启动。当应用在退出时调用 `event.preventDefault()`（例如为了先执行清理）时，`app.open()` 会在该调用后最多等待 3 秒看应用是否退出，如果仍未退出则保持应用继续运行。
 
 ```ts
 open(options?: ElectronAppOpenOptions): Promise<void>;
@@ -372,12 +373,12 @@ await app.evaluate(({ dialog }, filePath) => {
 - `fn` 以源码文本形式发送：不能捕获测试中的闭包变量，请通过 `arg` 传入。
 - `fn` 作用域内没有 `require`。请使用 `electron` 参数或 `process.getBuiltinModule('node:fs')`。
 - `arg` 必须是纯 JSON：字符串、有限数字、布尔值、`null`，以及由它们组成的数组和普通对象。与网页端引擎的 `evaluate` 一样，`undefined` 属性、非有限数字、函数、`Date` 或类实例会被直接拒绝，而不是在传输途中被隐式转换。
-- 若返回 Promise，会等待其完成。返回值以纯数据形式传回：函数和 symbol 会被省略，循环引用以及嵌套超过 32 层的内容也会被省略。`bigint` 作为字符串返回，`Date` 作为其 JSON 字符串返回。
+- 若返回 Promise，会等待其完成。返回值以纯数据形式传回：函数和 symbol 会被省略，循环引用以及嵌套超过 32 层的内容也会被省略。`bigint` 作为字符串返回。具有 `toJSON()` 方法的值（如 `Date`、`URL` 或 `DOMRect`）以 `toJSON()` 的返回值传回。`Map`、`Set`、`Error` 或其他传回时会没有任何字段的类实例（如 DOM 元素或 `NodeList`）会被拒绝：请将所需字段复制到普通对象中，或不返回任何值。其他类实例会以其自身的可枚举字段传回，同时省略其中会被拒绝的值。
 
 | 抛出错误 | 触发条件 |
 | --- | --- |
 | `POLICY_DENIED` | `arg` 是机密值或包含机密值。 |
-| `INVALID_ARGUMENT` | `arg` 不是 JSON、`fn` 不是函数，或 `fn` 无法作为源码文本发送。请传入箭头函数或函数表达式。 |
+| `INVALID_ARGUMENT` | `arg` 不是 JSON、返回值包含 `Map`、`Set`、`Error` 或没有字段且没有 `toJSON()` 的类实例、`fn` 不是函数，或 `fn` 无法作为源码文本发送。请传入箭头函数或函数表达式。 |
 | `EVALUATE_FAILED` | `fn` 抛出异常。错误携带其消息。 |
 | `UNSUPPORTED_CAPABILITY` | 主进程未开启调试器，例如构建时关闭了 `EnableNodeCliInspectArguments` fuse 的打包应用。 |
 | `APP_NOT_OPEN` | 应用未运行，或在 `fn` 运行期间退出。 |
@@ -448,8 +449,8 @@ expect(file.suggestedFilename).toBe('report.csv');
 | 抛出错误 | 触发条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | `trigger` 不是函数。 |
-| `ACTION_FAILED` | 未在规定时间内完成下载。错误消息为 `no download finished within <n>ms; the trigger resolved after <m>ms`、`context.waitForDownload exceeded its timeout of <n>ms while its trigger ran`，或在主进程过于繁忙时为 `no download finished within <n>ms: the app's main process did not answer`。 |
-| `ENGINE_FAILURE` | 下载未完成即终止，例如被应用取消。 |
+| `ACTION_FAILED` | 未在规定时间内完成下载。错误消息为 `no download finished within <n>ms; the trigger resolved after <m>ms`、`context.waitForDownload exceeded its timeout of <n>ms while its trigger ran`，或在主进程过于繁忙时为 `no download finished within <n>ms: the app's main process did not answer`。当 Electron 中断下载时（例如服务器返回错误状态码）也会抛出此错误：`download failed: Electron interrupted the download of <name> before it finished`。 |
+| `ENGINE_FAILURE` | 应用取消了下载。 |
 | `UNSUPPORTED_CAPABILITY` | 主进程未开启调试器，例如构建时关闭了 `EnableNodeCliInspectArguments` fuse 的打包应用：引擎依赖调试器读取应用下载。 |
 
 #### `onDialog`
@@ -591,10 +592,11 @@ await screen.mouse.up();
 - `wheel` 会等待窗口的下一帧，因此在返回时页面已收到滚轮事件。如果页面报告自身处于隐藏状态，`wheel` 在事件发出后即返回。
 - 在 Linux 上，引擎会在鼠标移动、拖拽和滚动期间保持隐藏窗口继续绘制。如果主进程调试器不可用或确认可见性过慢，引擎也会在该手势期间保持窗口绘制。Chromium 的帧率限制仍然有效。
 - `button` 可选 `'left'`、`'right'` 或 `'middle'`，默认 `'left'`。
+- 在 HTML 拖拽期间按 `Escape` 会取消拖拽，与用户操作一致：页面收到 `dragend` 而不收到 `keydown`，随后 `up` 不会执行放置。
 
 | 抛出错误 | 触发条件 |
 | --- | --- |
-| `INVALID_ARGUMENT` | 传给 `move` 或 `wheel` 的不是两个有限数字，或 `button` 不是这三个名称之一。 |
+| `INVALID_ARGUMENT` | 传给 `move` 或 `wheel` 的不是两个有限数字、`button` 不是这三个名称之一，或 `down`、`up` 收到了 `button` 之外的选项（如 Playwright 的 `clickCount`）。 |
 
 #### `waitForURL`
 
@@ -675,7 +677,7 @@ await settings.reload();
 - 渲染进程崩溃后，`context.screens({ title })` 仍可按系统窗口标题找到该窗口。在渲染进程重新加载之前，`screen.title()` 和 `toHaveTitle()` 都会以 `APP_NOT_OPEN` 失败。
 - `evaluate()` 在窗口页面中运行 `fn`，可访问应用自身的全局变量。它遵循与 [`app.evaluate`](#evaluate) 相同的规则：`fn` 以源码文本形式发送，`arg` 和返回值必须是纯 JSON。
 - `reload({ timeout })` 等待文档重新加载完成，默认使用测试的超时时间；如果页面未加载（例如服务器断开连接），会以 `ACTION_FAILED` 失败。不会绕过取消卸载的 `beforeunload` 守卫，此时 `reload()` 会超时并抛出 `ACTION_FAILED`。
-- `close()` 会绕过任何 `beforeunload` 守卫直接关闭窗口，即使是应用的最后一个窗口也会关闭。对已关闭的窗口调用 `close()` 不会执行任何操作。
+- `close()` 按窗口关闭按钮的方式关闭窗口，会绕过任何 `beforeunload` 守卫，即使是应用的最后一个窗口也会关闭。窗口的 `close` 事件会先运行：如果应用的事件处理程序调用了 `event.preventDefault()`（例如改为隐藏窗口），`close()` 会返回且窗口保持打开。对已关闭的窗口调用 `close()` 不会执行任何操作。
 - 当活动窗口关闭时，打开它的窗口会重新成为活动窗口；否则回退到此前活动且仍打开的窗口，再否则为最新打开的窗口。
 - 只要应用保持打开，关闭自身窗口的 `click()`、`dblclick()`、`tapAt()`、定位器 `press()` 以及 `screen.keyboard.press()` 都会成功。
 - 对原生复选框执行 `check()` 和 `uncheck()`，以及对原生单选按钮执行 `check()` 时，如果状态变更关闭了窗口且控件最终处于期望状态，操作会成功。如果点击被取消、控件状态未变，或原生复选框的 `change` 处理程序在关闭窗口前调用了 `event.stopPropagation()`，则会以 `ACTION_FAILED` 失败。对自定义 ARIA 控件（如 `role="checkbox"`、`role="switch"` 或 `role="radio"`）执行 `check()` 和 `uncheck()` 时，如果状态变更关闭了窗口，可能以 `ACTION_FAILED` 失败。
@@ -687,7 +689,7 @@ await settings.reload();
 | --- | --- |
 | `ACTION_FAILED` | 对已关闭的窗口调用 `activate`、`evaluate` 或 `reload`，或 `reload` 的页面未加载。 |
 | `POLICY_DENIED` | `evaluate` 的 `arg` 是机密值或包含机密值。 |
-| `INVALID_ARGUMENT` | `evaluate` 的 `arg` 不是 JSON，或 `fn` 不是函数或无法作为源码文本发送。 |
+| `INVALID_ARGUMENT` | `evaluate` 的 `arg` 不是 JSON、返回值包含 `Map`、`Set`、`Error` 或没有字段且没有 `toJSON()` 的类实例，或 `fn` 不是函数或无法作为源码文本发送。 |
 | `EVALUATE_FAILED` | `evaluate` 执行的函数抛出异常。 |
 
 </Fold>
@@ -705,13 +707,17 @@ await settings.reload();
 | 主题与语言区域 | `prefers-color-scheme` 跟随 `nativeTheme` 和操作系统。Chromium UI 文案跟随操作系统语言区域；在 `app.launchArguments` 中添加 `--lang=en-US` 可锁定为英文。 |
 | 长按 | 默认按住 800 毫秒，而网页端为 500 毫秒。 |
 | 上传 | `setInputFiles` 支持按路径（相对于项目根目录解析）或从内存附加文件，内存文件会保留你指定的 `name` 和 `mimeType`。内存文件在磁盘上没有路径，因此 `webUtils.getPathForFile()` 对其返回空字符串：当 Electron 应用需要磁盘上的实际文件时，请传入文件路径。它适用于文件 `<input>` 和打开文件选择器的按钮，传入 `[]` 可清空输入。带 `webkitdirectory` 的输入框仅接受单个目录，并获取该目录下的文件。路径未指向文件、对非目录输入框传入目录或将目录与其他路径混用、对带 `webkitdirectory` 的输入框传入文件、文件系统无法解析的路径（名称过长、符号链接循环），或向单选文件选择器传入多个文件，都会触发 `INVALID_ARGUMENT`。 |
+| 预加载脚本 | 每个窗口的 `webPreferences.preload` 脚本会在窗口最初的 `about:blank` 页面中先运行一次，然后再在窗口实际加载的页面中运行，因此其副作用和 `app.logs` 日志行都会发生两次。除非窗口有意加载 `about:blank`，否则应在 `location.href` 为 `'about:blank'` 时跳过其副作用。 |
 | 渲染进程崩溃 | 窗口崩溃后，读取和输入操作会以 `APP_NOT_OPEN` 失败，直到你使用 `screen.reload()` 重新加载或重启应用。崩溃还会在 `app.errors` 和该窗口的 `screen.errors` 中记录一条错误。详见[控制台日志与错误](#console-logs-and-errors)。 |
-| 视频 | 录制会跟随活动窗口（包括跨 `app.open({ restart: true })`），并保存为单个 `.webm` 文件。编码需要支持 VP9 的 ffmpeg：优先使用 `E2E_FFMPEG_PATH` 指定的路径，其次使用引擎之前下载并保存在 e2e 缓存中的版本，再其次使用 `PATH` 中的版本，否则引擎会在首次录制时自动下载。若下载失败或耗时超过 5 分钟，录制会以 `ELECTRON_INSTALL_FAILED` 失败，并在下次录制时重试。在没有可下载构建版本的平台上，录制会以 `UNSUPPORTED_CAPABILITY` 失败，直到你设置 `E2E_FFMPEG_PATH`。 |
+| 视频 | 录制会跟随活动窗口（包括跨 `app.open({ restart: true })`），并保存为单个 `.webm` 文件。当录制切换到比当前视频宽或高超过四分之一的窗口时，会在一个新的 `.webm` 文件中继续，且新文件尺寸足以容纳两个窗口，避免启动画面导致主窗口被缩小。编码需要支持 VP9 的 ffmpeg：优先使用 `E2E_FFMPEG_PATH` 指定的路径，其次使用引擎之前下载并保存在 e2e 缓存中的版本，再其次使用 `PATH` 中的版本，否则引擎会在首次录制时自动下载。若下载失败或耗时超过 5 分钟，录制会以 `ELECTRON_INSTALL_FAILED` 失败，并在下次录制时重试。在没有可下载构建版本的平台上，录制会以 `UNSUPPORTED_CAPABILITY` 失败，直到你设置 `E2E_FFMPEG_PATH`。 |
 | 无头模式 | 除非应用自行隐藏窗口，否则 Electron 始终会打开窗口，`--headed` 无效。在 Linux CI 上，请在 `xvfb-run` 下运行。 |
+| 隐藏窗口 | 引擎会让每个窗口保持绘制，因此在应用隐藏窗口后截图和视频仍然有效。也正因如此，隐藏窗口的页面仍会将 `document.visibilityState` 报告为 `'visible'`，且不会收到 `visibilitychange` 事件。要测试窗口隐藏时的行为，请改为从主进程检查窗口，例如在 [`app.evaluate()`](#evaluate) 中检查窗口的 `isVisible()`。在构建时关闭了 `EnableNodeCliInspectArguments` fuse 的应用中，引擎无法保持窗口绘制，因此在 Windows 和 Linux 上，除非应用为该窗口设置了 `backgroundThrottling: false`，否则对隐藏窗口截图或录屏会失败。 |
+| 视图 | 每个 `WebContentsView` 都是一个独立的屏幕。当应用隐藏某个视图或将其置于窗口之外时，其页面读取为隐藏状态，对其元素执行的操作（如点击、填入、按键和滑动）会以 `ACTION_FAILED` 失败。当窗口中的另一个视图遮挡目标时，点击、滑动或其他指针操作以及坐标处的 `tapAt()` 会以 `ACTION_FAILED` 失败（`<webview>` 访客页面除外）。窗口页面的截图会包含绘制在其上的视图，除非某个视图在 2 秒内未能完成绘制；`fullPage` 截图则只显示页面本身。在 Electron 33 及更旧版本中，通过 `setVisible(false)` 隐藏的视图仍会读取为显示状态。在构建时关闭了 `EnableNodeCliInspectArguments` fuse 的应用中，引擎无法看到视图。 |
+| 超长页面 | 任意一边超过 16,384 图像像素的 `fullPage` 截图会被拒绝，因为 Chromium 超过该尺寸后会重复页面顶部内容。请改用 `clip` 截取。 |
 
 ### 暂不支持
 
-- `iframe` 或 `webview` 内部的内容。`webview` 访客页面会作为窗口列出，因此可以通过 [`context.waitForScreen()`](/reference/context#waitforscreen) 访问。向该屏幕发送键盘输入时，会先聚焦宿主窗口中的 `<webview>` 元素；如果该元素无法获取焦点，则会以 `ACTION_FAILED` 失败。在构建时关闭了 `EnableNodeCliInspectArguments` fuse 的打包应用中，引擎按访客页面的 URL 查找该元素，因此当同一窗口中的两个 `<webview>` 元素显示相同 URL 时，输入也会失败。
+- `iframe` 或 `webview` 内部的内容。`webview` 访客页面会作为窗口列出，因此可以通过 [`context.waitForScreen()`](/reference/context#waitforscreen) 访问。向该屏幕发送键盘输入时，会先聚焦宿主窗口中的 `<webview>` 元素；如果该元素无法获取焦点，则会以 `ACTION_FAILED` 失败。在构建时关闭了 `EnableNodeCliInspectArguments` fuse 的打包应用中，引擎按访客页面的 URL 查找该元素，因此当同一窗口中的两个 `<webview>` 元素显示相同 URL 时，输入也会失败。当宿主窗口的 `<webview>` 拥有焦点时（例如通过 `tapAt()` 点击进入访客页面后），发往宿主窗口的键盘输入会送达该访客页面。
 - 路由拦截和 Cookie。请改在 [`app.evaluate()`](#evaluate) 中使用 `session.defaultSession`。
 - 会话保存与恢复。
 

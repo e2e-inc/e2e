@@ -27,6 +27,10 @@ export const migrationPrompt = `इस प्रोजेक्ट के Playwr
 पढ़ता है और डिफ़ॉल्ट रूप से `tests/**/*.e2e.ts` ढूँढता है, इसलिए दोनों फ़ाइल
 पैटर्न अलग रखें।
 
+अगर आप सिर्फ़ Playwright Test को ही अपना रनर रखना चाहते हैं, तो
+[`@e2e-dev/core`](/core) के ज़रिए किसी स्पेक से e2e कॉल करें। यह अपना खुद का
+ब्राउज़र खोलता है, इसलिए यह Playwright के `page` पर एक्शन नहीं कर सकता।
+
 <SetupPrompt>
 
 <Prompt description={migrationPrompt} children={migrationPrompt} actions={["copy", "cursor"]} />
@@ -174,6 +178,7 @@ bunx e2e run --last-failed --action-timeout 5000
 | `expect(locator, 'message')`, `expect(page, 'message').toHaveScreenshot()`, `expect(value, 'message')` | वही, पेज के लिए `expect(screen, 'message')`; फ़ेलियर की शुरुआत इसी मैसेज से होती है, [लोकेटर मैचर](/reference/expect#locator-matchers) देखें |
 | `expect.any()`, `anything()`, `objectContaining()`, `arrayContaining()`, `stringMatching()`, `stringContaining()`, `expect.poll()`, `expect.soft()` | वही |
 | `expect.poll(read, { intervals })` | वही। [वैल्यू पोल करना](/reference/expect#polling-a-value) देखें |
+| `expect(response).toBeOK()` | वही, जो `request`, `waitForResponse`, और `route.fetch()` लौटाते हैं उस पर। [`toBeOK`](/reference/expect#tobeok) देखें |
 | `expect(fn).toPass(options?)` | वही। [ब्लॉक रीट्राई करना](/reference/expect#retrying-a-block) देखें |
 
 </Accordion>
@@ -182,6 +187,7 @@ bunx e2e run --last-failed --action-timeout 5000
 | Playwright | e2e |
 | --- | --- |
 | `page.goto(path)` | `screen.navigate(path)`, या `screen.navigate(url, { timeout })` |
+| `page.goto('file://...')` | `app.url` में एक `file:` URL दें, और उसके फ़ोल्डर की किसी फ़ाइल के लिए `screen.navigate('about.html')`। [ऐप के रूप में एक फ़ाइल](/reference/config#a-file-as-the-app) देखें |
 | `page.goBack()`, `goForward()`, `reload()`, `url()`, `title()`, `setViewportSize()` | `screen.back()`, `forward()`, `reload()`, `url()`, `title()`; `context.setViewport()` |
 | `page.waitForURL(url)` | `screen.waitForURL(url)` ग्लॉब, `RegExp` या सटीक URL के साथ |
 | `page.screenshot({ fullPage, clip })` | `screen.screenshot(label, { fullPage, clip })`, रिपोर्ट के साथ अटैच होता है; `fullPage` सिर्फ़ वेब और Electron पर |
@@ -223,6 +229,7 @@ bunx e2e run --last-failed --action-timeout 5000
 | `test.slow()`, `test.slow(condition, description)` | टेस्ट बॉडी या `beforeEach` के अंदर वही: लागू टाइमआउट को तीन गुना करता है; `beforeAll` में उस हुक का अपना टाइमआउट। Playwright की तरह हर अटेम्प्ट में एक बार। describe लेवल पर (किसी भी रूप में) यह `COLLECTION_ERROR` देता है: इसे `beforeEach` में कॉल करें |
 | `beforeEach`, `afterEach`, `beforeAll`, `afterAll` | वही, बिना टाइटल के; `beforeAll` और `afterAll` को वर्कर फ़िक्स्चर मिलते हैं, `context` या `screen` नहीं |
 | `test.describe.skip`, `test.describe.serial`, `describe.configure({ mode: 'serial', retries, timeout })` | `test.describe(title, { skip, serial, retries, timeout }, fn)` |
+| किसी टेस्ट, ग्रुप, या `describe.configure` पर `lock` | [वही](/reference/test#lock)। एक साथ शेड्यूल किए गए टेस्ट बैच ख़त्म होने तक अपने सारे लॉक पकड़े रखते हैं। |
 | कॉन्फ़िग या प्रोजेक्ट में `fullyParallel`, `--fully-parallel` | वही, कॉन्फ़िग में या किसी टारगेट पर |
 | `describe.configure({ mode: 'parallel' })`, `test.describe.parallel` | `describe.configure({ parallel: true })`, या `describe` पर `{ parallel: true }`, [`parallel`](/reference/test#parallel) देखें |
 | `describe.configure({ mode: 'default' })` | `describe.configure({ parallel: false })`, या `describe` पर `{ parallel: false }` |
@@ -373,13 +380,13 @@ export const test = base.extend<{ accountPage: AccountPage }>({
 | `--only-changed` | `filters` में [टेस्ट फ़िल्टर](/filters) के साथ `--changed-since <ref>` |
 | `page.$()`, `$eval()`, `elementHandle()`, नॉन-JSON `evaluate` वैल्यू, `locator.page()` | लोकेटर, और JSON इनपुट-आउटपुट के साथ `screen.evaluate`, जिसे रिपोर्ट रिकॉर्ड और छिपाती है। पेज ऑब्जेक्ट को `screen` पास करें |
 | बिना हैंडलर वाला डायलॉग, जो चुपचाप बंद हो जाए | `context.onDialog('dismiss')`। बिना हैंडलर वाला `alert`, `confirm` या `prompt` अगले स्टेप को फ़ेल कर देता है |
-| `page.goto('data:...')`, `'file://...'` | ऐप URL पर `route.fulfill({ body, contentType: 'text/html' })`। सिर्फ़ `http` और `https` खुलते हैं |
+| `page.goto('data:...')` | ऐप URL पर `route.fulfill({ body, contentType: 'text/html' })`। `data:` URL नहीं खुलता |
 | `getByRole(role, { includeHidden })` | `screen.locator('role=button[include-hidden=true]')`। रोल क्वेरी ऐक्सेसिबिलिटी ट्री के हिसाब से चलती है |
 | टैग के लिए `--grep @smoke`, रेगेक्स पोज़िशनल, `file:line:column` | `--tag smoke`; ग्लॉब या सीधा नाम; `file:line` |
 | `getByTitle()` | `screen.locator('[title="Close"]')`। title एक DOM ऐट्रिब्यूट है, इसलिए इसकी कोई `screen` क्वेरी नहीं है |
 | `page.waitForLoadState()` | अगले पेज पर जो दिखता है उस पर असर्शन। नेविगेशन `load` का इंतज़ार करता है, और हर एक्शन और असर्शन अपने नोड का |
 | `npx playwright codegen`, Inspector | [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) से कोडिंग एजेंट टेस्ट लिखते समय ऐप चला सकता है; `screen.debug()` ट्री प्रिंट करता है |
-| `{ force: true }`, `{ trial: true }` | `click({ position })` एक्शनबिलिटी जाँच छोड़ देता है; ट्रायल के लिए `toBeVisible()` और `toBeEnabled()` |
+| `{ force: true }`, `{ trial: true }` | `click({ position })` एनेबल्ड और कवरिंग जाँच छोड़ देता है, हालांकि तब भी एलिमेंट के हिलना बंद होने का इंतज़ार करता है। ट्रायल के लिए `toBeVisible()` और `toBeEnabled()` इस्तेमाल करें |
 | `ariaSnapshot()`, `toMatchAriaSnapshot()`, `toMatchSnapshot()` | `expect(await screen.tree()).toContain(...)`; एक फ़िक्स्चर फ़ाइल और `toEqual` |
 | `keyboard.insertText()`, `<label>` पर `inputValue()` | `fill()`; `getByLabel` से ढूँढा गया खुद कंट्रोल |
 | `use.connectOptions`, ट्रेस मोड `retain-on-first-failure` और `retain-on-failure-and-retries` | CDP पर `web({ connect })` और `trace: 'retain-on-failure'` |
@@ -433,6 +440,11 @@ export const test = base.extend<{ accountPage: AccountPage }>({
 | रीट्राई | 0 | CI में 1, लोकल पर 0 |
 | वर्कर | CPU कोर के आधे | CI में 1, लोकल पर CPU कोर के आधे |
 | ट्रेस | `off` (स्कैफ़ोल्ड कॉन्फ़िग में `on-first-retry`) | `retain-on-failure` |
+
+रीट्राई पूरा टेस्ट फिर से चलाता है। CI में जो टेस्ट ऑर्डर प्लेस करता है या ईमेल
+भेजता है, वह ऐसा दो बार कर सकता है। बनाए गए डेटा को किसी [फ़िक्स्चर](/fixtures)
+में साफ़ करें। अगर असर को वापस न लिया जा सके, तो टेस्ट पर `retries: 0` सेट करें।
+सीरियल ग्रुप में इसे ग्रुप पर सेट करें, उसके अंदर के किसी टेस्ट पर नहीं।
 
 ## Electron ऐप्स
 

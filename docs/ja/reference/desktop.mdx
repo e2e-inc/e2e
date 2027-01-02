@@ -214,7 +214,7 @@ macOS 標準アプリ、Mac App Store アプリ、`restrict` フラグ付きで�
 | コントラクトメンバー | デスクトップターゲットでの挙動 |
 | --- | --- |
 | `observe` | シートおよび開いているコンテキストメニュー・ポップアップメニューを含むウィンドウのアクセシビリティツリー。`screen` は最初のウィンドウ、エージェントはアクティブウィンドウを対象とします。[ウィンドウの読み取り](#reading-a-window)を参照してください。 |
-| `perform` | `tap`、`secondaryTap`、`fill`、`clear`、`check`、`uncheck`、`focus`、`scrollIntoView`、`selectOption`、`swipe`、`press`。[`physicalInput`](#physicalinput) が有効な場合は `doubleTap` と `hover` も利用可能です。`blur`、`longPress`、`dragTo`、`setInputFiles`、タップの `modifiers` は未宣言です。 |
+| `perform` | `tap`、`secondaryTap`、`fill`、`clear`、`check`、`uncheck`、`focus`、`scrollIntoView`、`selectOption`、`swipe`、`press`。[`physicalInput`](#physicalinput) が有効な場合は `doubleTap` と `hover` も利用可能です。位置指定タップには `physicalInput` が必要で、無効な場合は `UNSUPPORTED_CAPABILITY` で失敗します。`blur`、`longPress`、`dragTo`、`setInputFiles`、タップの `modifiers` は未宣言です。 |
 | `performAt` | `physicalInput` 有効時のみ、座標指定の `tap`、`doubleTap`、`secondaryTap`、`hover`。 |
 | `keyboard` | フォーカス中のコントロールへの `type` と `press`。[`screen.keyboard`](/reference/screen#keyboard) は先にそのスクリーンのウィンドウをアプリのキーウィンドウにします。[キー](#keys)を参照してください。 |
 | `screens` | 各ウィンドウが[テストの `context` のスクリーン](/reference/context)になります。`context.screens()` と `context.waitForScreen()`、および各スクリーン上の `title`、`isClosed`、`isActive`、`activate`、`close` を提供します。デスクトップには `newScreen` がなく、テストごとに 1 つのアプリを実行します。[別のクライアントを起動する](/reference/context#launch)には別のターゲットを指定してください。 |
@@ -412,6 +412,7 @@ await expect(main).toHaveTitle('My App');
 
 - ポインターの移動前または移動後に、別のウィンドウ（同じアプリ・他アプリ問わず）や要素内の別コントロール（行内のボタンやテキストフィールドなど）がポインターの下にある場合、クリックは拒否されます。
 - 座標指定タップやホバーは、その位置の上に別ウィンドウが重なっている場合に拒否されます。
+- `tap({ position })` と `click({ position })` は、要素のボックスが 50 ms 間変化しなくなるまで待ってからクリックし、タイムアウトまで動き続ける場合は `ACTION_FAILED` で失敗します。安定した識別子を持たない要素がその待機中に元の位置から移動した場合、エンジンは最も近い識別可能なコンテナー内でロール、名前、テスト ID、構造が一致する候補を探します。そこで 2 件以上一致した場合は即座に `ACTION_FAILED` で失敗します。1 件だけ一致した場合でも、その間にある識別不可能なコンテナーが同じロール、名前、ID、および同一の兄弟要素内での順序を保っている場合にのみ追跡します。それ以外の場合、またはウィンドウの読み取りが切り詰められていた場合、ランナーはロケーターを再解決します。
 - ダブルクリックの 1 回目のクリックが送信されると、1 回目で何が開いたかにかかわらず 2 回目が直ちに送信されます。
 - 2 つのデスクトップターゲットは同時に実行されます。`physicalInput: true` ではポインターとキーボードが競合するため、`workers: 1` を設定してください。
 
@@ -464,6 +465,7 @@ macOS では、セッションのコピーまたはカットのショートカ�
 読み取りは 1 つのウィンドウの 1 回のスナップショットです（`screen` は最初のウィンドウ、他のスクリーンはそのウィンドウ自身、エージェントはアクティブウィンドウ）。シートや開いているコンテキストメニュー・ポップアップメニュー（`tap()` で開いたツールバーのメニューボタンを含む）も含まれるため、`getByRole('menuitem', 'Copy')` でメニュー項目を見つけられます。ウィンドウクローム（閉じる、最小化、ズーム）は除外されます。
 
 - 空として読み取られるのは、ウィンドウを 1 つも開いておらず、macOS では[ステータスアイテム](#status-items)もないアプリだけです。読み取れないウィンドウが空として返されることはないため、`not.toBeVisible()` が誤って通ることはありません。
+- `toHaveText()`、`toContainText()`、`textContent()` が読み取る行、セル、テーブル、リスト、グループ、ペイン、ウィンドウのテキストは、その中に表示されているテキスト（静的テキスト、見出し、テキストフィールドの値）であり、パスワードフィールドや非表示ノードは含まれません。
 - [`app.close()`](#close) のあとでは、ロケーターは即座に `APP_NOT_OPEN` で失敗するため、起動していないアプリに対して否定アサーションが誤って通ることはありません。
 - 1 回の読み取りは [`maxDepth`](#maxdepth) 階層までたどり、最大 8,000 要素を取得します。
 - 画面がロックされていることを検出した読み取りは、空のスクリーンを返すことなく即座に `ENGINE_FAILURE` で失敗します。ロックを解除して再実行してください。

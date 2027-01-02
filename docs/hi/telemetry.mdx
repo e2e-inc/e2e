@@ -41,7 +41,7 @@ export DO_NOT_TRACK=1                    # the cross-tool convention
 
 किसी प्रोजेक्ट के लिए हर मशीन और CI पर इसे बंद करने के लिए `e2e.config.ts` में
 [`telemetry: false`](/reference/config#telemetry) सेट करें। कॉन्फ़िग लोड करने वाली हर कमांड इसे पढ़ती है। जो कमांड कॉन्फ़िग नहीं
-पढ़तीं, जैसे `upgrade` और `guide`, उनके लिए `E2E_TELEMETRY_DISABLED=1` सेट करें।
+पढ़तीं, जैसे `upgrade`, उनके लिए `E2E_TELEMETRY_DISABLED=1` सेट करें।
 
 एनवायरनमेंट वेरिएबल और कॉन्फ़िग सेव की गई सेटिंग से ऊपर रहते हैं।
 `e2e telemetry enable` सेव किए गए `disable` को पलट देता है।
@@ -119,7 +119,7 @@ CLI ठीक वही पेलोड stderr पर `[telemetry] {...}` के
 
 | प्रॉपर्टी | वैल्यू |
 | --- | --- |
-| `command` | `init`, `run`, `list`, `cache ls`, `guide`, `telemetry`, ... |
+| `command` | `init`, `run`, `list`, `cache ls`, `telemetry`, ... |
 | `flags` | दिए गए फ़्लैग के नाम, जैसे `--headed` या `--tag`। उनकी वैल्यू कभी नहीं |
 | `exit_code`, `duration_ms` | कमांड कैसे ख़त्म हुई और कितना समय लगा |
 | `error_code` | उस फ़ेलियर का रनर कोड जिसने कमांड को चलने से पहले ही रोक दिया (`CONFIG_NOT_FOUND`, `INVALID_CONFIG`, ...), रिजेक्ट किए गए फ़्लैग/आर्ग्युमेंट के लिए `CLI_USAGE`, या `null` |

@@ -6,155 +6,88 @@ description: "Pelajari bagaimana langkah agent berjalan di e2e, dari apa yang di
 ---
 
 Langkah agent adalah satu panggilan `agent.act`, `agent.assert`,
-`agent.waitFor`, atau `agent.extract`. Model membaca layar, meminta tindakan,
-dan mengakhiri langkah dengan verdict. Setiap langkah memiliki tenggat dan
-anggaran panggilan model.
-
-## Siapa mengerjakan apa
-
-Executor memilih tindakan dan mengembalikan verdict. Runner menyamarkan layar,
-mengotorisasi dan melakukan setiap tindakan, menegakkan anggaran, mengisi
-secret, dan menulis laporan. Agent bawaan adalah executor kecuali entri agents
-mengatur [executor kustom](/executors).
+`agent.waitFor`, atau `agent.extract`. Model membaca layar yang disamarkan,
+meminta tindakan yang diotorisasi dan dijalankan runner, lalu mengakhiri
+langkah dengan verdict dalam batas waktu dan anggaran panggilan model langkah
+tersebut.
 
 ## Apa yang dilihat model
 
-Untuk `act`, prompt pertama berisi instruksi, param, langkah yang sudah
-selesai, dan snapshot teks layar yang disamarkan: role, nama, teks, dan state.
-Prompt tidak berisi HTML mentah, cookie, header, atau nilai environment.
-Nilai field kata sandi tidak disertakan, kecuali skrip halaman menyembunyikan
-field itu dari e2e
-([di mana penyamaran berhenti](/reference/security#where-redaction-stops)).
-Nilai secret terkonfigurasi di layar menjadi `<secret:name>`.
-
-Setelah tindakan, model mendapat perubahan pada layar, atau snapshot penuh
-yang baru bila sebagian besarnya berubah. ID node tetap sama selama
-elemennya ada. Tindakan yang gagal juga mengembalikan layar saat ini, sehingga
-model dapat memilih tindakan berikutnya.
-
-Penilaian bawaan dari `assert`, `waitFor`, dan `extract` melihat instruksi,
-layar saat ini beserta lokasinya, dan `context` milik agent, tidak pernah
-langkah yang sudah selesai atau ringkasan agent yang bertindak. Penilaian itu
-dapat memakai [model judge](/models#a-judge-of-its-own) terpisah. Assertion
-eksplorasi bawaan memakai `agents.<name>.model`, bahkan ketika `judge`
-diatur.
-
-`vision: true` menambahkan screenshot, dan `vision: 'only'` menilai screenshot
-saja. Lihat [referensi agent](/reference/agent#vision) untuk mode-modenya.
-Screenshot menampilkan layar apa adanya, termasuk kata sandi saat aplikasi
-menampilkannya
-([setelah pengisian secret](/reference/security#screenshots-after-a-secret-fill)).
+- **`agent.act`** melihat instruksi, param, langkah yang sudah selesai, dan
+  snapshot teks layar yang disamarkan (role, nama, teks, state; tanpa HTML
+  mentah, cookie, header, atau variabel environment). Setelah setiap tindakan,
+  model menerima bagian yang berubah.
+- **`agent.assert`, `agent.waitFor`, dan `agent.extract`** hanya melihat
+  instruksi, layar dan lokasi saat ini, serta `context` milik agent (bukan
+  langkah sebelumnya). Langkah ini dapat memakai [model judge](/models#a-judge-of-its-own)
+  terpisah; assertion eksplorasi (`explore: true`) memakai model utama agar
+  dapat men-scroll.
+- **Secret dan vision:** nilai secret terkonfigurasi tampil sebagai
+  `<secret:name>` dan nilai field kata sandi tidak disertakan (kecuali skrip
+  halaman menyembunyikan field itu; lihat
+  [di mana penyamaran berhenti](/reference/security#where-redaction-stops)).
+  Menyertakan `vision: true` atau `vision: 'only'` mengirim screenshot yang
+  menampilkan layar apa adanya
+  ([setelah pengisian secret](/reference/security#screenshots-after-a-secret-fill)).
 
 ## Apa yang boleh dilakukan model
 
-Agent mendapat tool tindakan apa pun yang didukung engine target (`tap`,
-`type`, `press`, `select`, `scroll`, `navigate`, input keyboard terfokus, dan
-tindakan piksel berbasis koordinat ketika pohon aksesibilitas tidak
-cukup). Lihat
-[referensi tool](/reference/agent#pixel-tools-screenshot-and-the-point-verbs).
+Agent mendapat tool tindakan yang didukung engine Anda (`tap`, `type`, `press`,
+`select`, `scroll`, `navigate`, input keyboard, dan tindakan piksel ketika
+pohon tidak cukup; lihat [tool](/reference/agent#pixel-tools-screenshot-and-the-point-verbs)),
+ditambah [tool proyek](/tools) apa pun yang Anda tambahkan. Tindakan yang
+menarget elemen melewati batas waktu setelah 15 detik.
 
-Untuk param `Secret`, model memanggil `type_secret` hanya dengan nama dan
-tujuan secret. e2e memvalidasi field dan mengetik nilai sebenarnya sendiri
-sehingga tidak pernah masuk ke prompt, transkrip, laporan, atau trace AI.
-
-Tindakan yang menarget elemen melewati batas waktu setelah 15 detik. Anda juga
-dapat mengekspos operasi kustom dengan [tool proyek](/tools).
-
-Untuk menghindari pengiriman ganda, agent bawaan hanya mengklik tombol
-Save/Submit sekali kecuali layar jelas menunjukkan bahwa pengiriman tidak
-berhasil (seperti error validasi) atau ketukan itu hanya menutup keyboard.
-Penyimpanan senyap tanpa konfirmasi yang terlihat dapat mengakhiri langkah
-sebagai `failed`, jadi beri tahu agent cara mengonfirmasinya, misalnya
-`"save the product, then confirm it appears in the product list"`.
-
-Penjaga loop bawaan menangkap kegagalan berulang, siklus, atau kebuntuan
-panjang pada layar yang tidak berubah, dan meminta agent menutup dengan
-verdict sebelum menghabiskan anggarannya atau mencapai tenggat.
-
-<Accordion title="Ambang penjaga loop dan verdict pada giliran yang sama">
-- **Tindakan yang gagal:** loop memberi peringatan setelah 3 tindakan gagal
-  berturut-turut dan meminta verdict setelah 5.
-- **Tindakan berulang:** panggilan yang sama memberi peringatan setelah 3 kali
-  berturut-turut tanpa hasil baru dan meminta verdict setelah 5. Selama setiap
-  panggilan mendapat hasil baru, seperti penghitung yang terus naik, agent
-  mendapat satu pemberitahuan pada ke-5 dan verdict diminta setelah 12. Jam
-  atau tanggal yang berubah sendiri tidak dianggap hasil baru.
-- **Observasi berulang:** panggilan `observe` atau `screenshot` memberi
-  peringatan setelah 6 kali melihat tanpa perubahan pada daftar, lokasi, atau
-  tab (verdict pada 10), atau 12 kali melihat berturut-turut secara total
-  bahkan ketika layar berubah (verdict pada 20).
-- **Verdict pada giliran yang sama:** ketika sebuah langkah hanya meminta
-  tindakan, agent dapat mengirim verdict-nya pada giliran yang sama dengan
-  tindakan terakhir untuk menghemat satu panggilan model. Runner menolak
-  verdict itu bila tindakan sebelumnya gagal atau tindakan terakhir tidak
-  mengubah apa pun. Saat merekam, agent diminta membaca hasilnya sebelum
-  mengembalikan verdict. Verdict yang dikirim bersama tindakan dapat meloloskan
-  langkah, tetapi tidak dapat menyediakan [pemeriksaan replay](/cache).
-</Accordion>
-
-## Eksplorasi assertion
-
-Dengan `explore: true`, `agent.assert` dapat men-scroll dan menggabungkan
-bukti dari beberapa viewport memakai tool hanya-baca. Viewport tetap berada di
-tempat eksplorasi berakhir. Gunakan untuk konten di tempat lain pada layar
-saat ini, dan `waitFor` untuk perubahan dari waktu ke waktu. Lihat
-[eksplorasi assertion](/reference/agent#agent-assert) untuk tool, anggaran,
-dan verdict.
+- **Secret:** untuk param `Secret`, model memanggil `type_secret` hanya dengan
+  nama, lalu runner memvalidasi field dan mengetik nilai sebenarnya sendiri.
+- **Tombol kirim:** untuk menghindari pengiriman ganda, agent bawaan mengetuk
+  Save/Submit sekali kecuali layar jelas menunjukkan pengiriman tidak berhasil.
+  Untuk penyimpanan senyap tanpa banner, beri tahu agent cara memverifikasinya
+  (misalnya, `"save the product, then confirm it appears in the list"`).
+- **Penjaga loop:** jika agent macet atau mengulang tindakan yang gagal, e2e
+  memintanya mengakhiri langkah dengan verdict sebelum menghabiskan anggarannya.
 
 ## Bagaimana langkah berakhir
 
-Langkah berakhir dengan salah satu dari tiga verdict:
+Setiap langkah berakhir dengan salah satu dari tiga verdict:
 
-- `passed`: layar menunjukkan bahwa langkah berhasil.
-- `failed`: kondisi yang diperlukan salah atau tidak dapat ditunjukkan. Bukti
-  yang terlalu sedikit adalah `ASSERTION_INCONCLUSIVE`.
-- `blocked`: prasyarat, lingkungan, atau batas menghentikan langkah sebelum
-  verdict produk. Kode error menentukan exit code.
-
-Hanya `failed` dan `blocked` yang membawa kode error.
+- `passed`: layar membuktikan langkah berhasil.
+- `failed`: kondisi salah atau kurang bukti (`ASSERTION_INCONCLUSIVE`).
+- `blocked`: masalah lingkungan, prasyarat yang tidak ada, atau batas anggaran
+  menghentikan langkah.
 
 | Diblokir oleh | Kode | Exit |
 | --- | --- | ---: |
-| Kredensial yang ditolak aplikasi, atau yang tidak dikonfigurasi | `AUTH_CREDENTIAL_INVALID`, `AUTH_CREDENTIAL_UNAVAILABLE` | 2 |
-| Lingkungan yang mati | `ENVIRONMENT_UNAVAILABLE` | 3 |
-| Data awal atau prasyarat di luar produk yang tidak ada | `SEED_DATA_MISSING`, `TEST_SETUP_FAILED` | 2 |
-| Anggaran atau waktu | `STEP_BUDGET_EXHAUSTED`, `STEP_TIMEOUT` | 1 |
-| Interaksi yang tidak dapat dilakukan toolset | `AUTOMATION_UNSUPPORTED` | 1 |
+| Kredensial tidak valid atau tidak ada | `AUTH_CREDENTIAL_INVALID`, `AUTH_CREDENTIAL_UNAVAILABLE` | 2 |
+| Lingkungan mati | `ENVIRONMENT_UNAVAILABLE` | 3 |
+| Data awal atau penyiapan tidak ada | `SEED_DATA_MISSING`, `TEST_SETUP_FAILED` | 2 |
+| Anggaran atau batas waktu | `STEP_BUDGET_EXHAUSTED`, `STEP_TIMEOUT` | 1 |
+| Interaksi tidak didukung | `AUTOMATION_UNSUPPORTED` | 1 |
 
-[Referensi error](/reference/errors#agenterror) mencantumkan setiap kode yang
-dapat dibawa sebuah verdict.
+Lihat [AgentError](/reference/errors#agenterror) untuk setiap kode error verdict.
 
 ## Berapa biaya sebuah langkah
 
-Setiap panggilan memiliki anggaran panggilan model dan batas waktu bawaan.
-Lihat [anggaran](/reference/agent#budgets).
+Setiap panggilan memiliki batas waktu dan anggaran panggilan model
+([anggaran](/reference/agent#budgets)):
 
-- `assert` tanpa eksplorasi dan `extract` melakukan satu penilaian, ditambah
-  satu panggilan perbaikan bila jawabannya salah bentuk. Ketika data tidak ada
-  di layar, `extract` gagal dengan `ASSERTION_INCONCLUSIVE` dan tidak
-  mengembalikan placeholder.
-- `waitFor` tidak memanggil model selama layar dan lokasinya tetap sama.
-- Screenshot menambah token input pada setiap panggilan yang membawanya.
-  `act` memintanya hanya ketika snapshot teks tidak cukup.
-- [Cache replay](/cache) menjalankan ulang langkah `act` yang lolos tanpa
-  panggilan model.
-- Di bawah [executor kustom](/executors#what-the-executor-handles), `assert`
-  memakai anggaran `act`.
-
-Gunakan `expect` untuk pemeriksaan yang persis, dan beri setiap `act` langkah
-menuju satu [tujuan](/core-concepts#goals). Ketika provider men-cache prompt,
-`--debug` menampilkan porsi token input yang ter-cache per langkah.
+- `assert` (tanpa `explore: true`) dan `extract` melakukan satu panggilan model,
+  ditambah satu panggilan perbaikan bila output salah bentuk. Pemeriksaan
+  `assert` yang ter-cache dapat memakai ulang rekamannya pada layar yang tidak
+  berubah tanpa panggilan model.
+- `waitFor` melewatkan panggilan model selama layar tidak berubah.
+- Screenshot menambah token input; `act` hanya memintanya ketika pohon teks
+  tidak cukup.
+- [Cache replay](/cache) memutar ulang langkah `agent.act` yang lolos tanpa
+  panggilan model. Gunakan `expect()` untuk pemeriksaan yang persis.
 
 ## Pecah alur panjang menjadi tujuan
 
-Mulailah dengan satu panggilan `agent.act` untuk perilaku yang diuji. Pecah di
-transisi yang bermakna ketika langkah berikutnya memerlukan state yang
-diketahui (seperti halaman pembayaran dari checkout yang panjang), ketika alur
-panjang berisiko melampaui anggaran `maxSteps` atau `maxModelCalls`, atau
-ketika kegagalan di tengah memerlukan batas langkahnya sendiri. Sebutkan
-alasan pemecahan itu diperlukan, dan tunggu state layar perantara sebelum
-Anda melanjutkan. Setiap panggilan memiliki [anggaran](/reference/agent#budgets)
-sendiri dan dapat diputar ulang dari rekamannya sendiri.
+Mulailah dengan satu panggilan `agent.act` per perilaku. Pecah pada transisi
+yang jelas ketika langkah berikutnya memerlukan state layar yang diketahui,
+ketika alur panjang mendekati `maxSteps` atau `maxModelCalls`, atau ketika Anda
+menginginkan batas kegagalan yang lebih rapi. Tunggu state perantara di antara
+panggilan agar setiap tujuan dapat diputar ulang dari rekamannya sendiri:
 
 ```ts title="Complete one checkout across two screens"
 import { expect, test } from 'e2e';
@@ -173,17 +106,12 @@ test('places an order with a saved card', async ({ agent, screen }) => {
 });
 ```
 
-- **Tunggu setelah penyiapan, lakukan assertion di akhir.** Ketika penyiapan
-  memakai `agent.act`, akhiri penyiapan dengan menunggu state awal, dan
-  periksa hasil akhir di blok assert. Jika tes gagal di kemudian hari, penantian
-  itu juga memungkinkan [cache replay](/cache#when-a-recording-is-written)
-  menyimpan tujuan penyiapan tersebut.
-- **Sesuaikan dengan kata-kata UI.** Gunakan nama field dan tombol yang
-  tampil di layar, dan sebutkan urutannya bila penting, seperti mengisi info
-  pengiriman, memilih opsi pengantaran, lalu menempatkan pesanan.
-- **Saat tujuan gagal, perketat instruksinya.** Istilah yang dipakai bersama
-  oleh setiap tujuan masuk ke [`context`](/agents) milik agent sebagai
-  gantinya.
+- **Tunggu setelah penyiapan, lakukan assertion di akhir:** menunggu state awal
+  memungkinkan [cache replay](/cache#when-a-recording-is-written) menyimpan
+  tujuan penyiapan bahkan jika assertion berikutnya gagal.
+- **Gunakan label di layar:** cocokkan persis teks field dan tombol yang dilihat
+  pengguna Anda, dan pindahkan kosakata aplikasi bersama ke
+  [`agents.<name>.context`](/agents).
 
 ## Selanjutnya
 

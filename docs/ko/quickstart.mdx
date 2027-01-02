@@ -260,7 +260,7 @@ test('the agent opens General', async ({ app, agent, screen }) => {
 
   각 테스트는 첫 스텝 전에 앱을 새로 실행하므로, 이전 테스트가 멈춘 곳에서
   이어 가지 않고 깨끗하게 시작합니다. `screen.locator`는
-  [agent-device 셀렉터](/mobile#control-the-device)를 받습니다.
+  [agent-device 셀렉터](/reference/mobile#locator)를 받습니다.
   </Tab>
 </Tabs>
 
@@ -302,11 +302,11 @@ Chromium 테스트를 눈으로 보려면 `--headed`를, 캐시된 동작을 리
 
 <Accordion title="자주 쓰는 옵션이 있는 설정 예제">
 ```ts title="e2e.config.ts"
-import { server, type E2EConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
-export default {
+export default defineConfig({
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
   // One dev server for both targets, reused when one already runs on the port.
   services: { app: server({ executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost', reuseExisting: true }) },
@@ -318,7 +318,7 @@ export default {
   workers: 4,
   reporters: ['list', 'junit'],
   video: 'retain-on-failure',
-} satisfies E2EConfig;
+});
 ```
 
 `--target phone`은 타깃 하나만 실행합니다. 두 타깃 모두 같은 `app`

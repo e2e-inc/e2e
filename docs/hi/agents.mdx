@@ -15,13 +15,13 @@ import { Video } from '../snippets/video.jsx';
 ## नाम वाले एजेंट डिफ़ाइन करें
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
 const vocabulary = 'Plans are called tiers. Billing lives under Settings. "Approve" on an order refunds it.';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: { model: gateway('openai/gpt-6-luna-fast'), context: vocabulary },
@@ -33,7 +33,7 @@ export default {
     buyer: { model: gateway('openai/gpt-6-luna-fast'), system: 'You are a first-time buyer.', context: vocabulary },
     admin: { model: gateway('openai/gpt-6-luna-fast'), system: 'You manage orders and approve refunds.', context: vocabulary },
   },
-} satisfies E2EConfig;
+});
 ```
 
 एक एंट्री में `model`, एक ऑप्शनल [`judge`](/models#a-judge-of-its-own),
@@ -169,6 +169,12 @@ describe('checkout', { agent: ['buyer', 'admin'] }, () => {
 एजेंट कोई साइन इन किया हुआ यूज़र नहीं है। साइन इन वाले पर्सोना चाहिए, तो हर
 एजेंट को एक अलग describe ब्लॉक में किसी `session` के साथ जोड़ें।
 [ऑथेंटिकेशन](/authentication#several-signed-in-users) देखें।
+
+<ExampleBanner
+  slug="i18n"
+  title="पर्सोना के साथ एक ही साइट तीन भाषाओं में टेस्ट करें"
+  description="अंग्रेज़ी, जर्मन, और स्पैनिश में एक Nuxt कॉन्टैक्ट फ़ॉर्म, जिसे हर भाषा के एक पर्सोना के साथ एक ही अंग्रेज़ी सूट टेस्ट करता है।"
+/>
 
 ## एजेंट को अपना बनाएँ
 

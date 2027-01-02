@@ -168,7 +168,7 @@ const own: StepExecutor = {
 
 对于由执行器自行驱动的模型，`e2e/agent` 中的 `createVerdictTool(ctx.step.kind, { checks: ctx.recordChecks ?? false })` 就是内置智能体的 `complete_step`。向模型提供它的 `tool` 和 `VERDICT_RULES`，然后返回 `verdict()`。在 `act` 步骤中，它会从失败的判定结果中移除 `ASSERTION_INCONCLUSIVE`。
 
-通过的 `act` 判定可以包含 `verify`，即一组证明步骤生效的[回放检查](/cache#replay-checks)。e2e 会在保存录制前针对当前屏幕测试这些检查，没有有效检查的步骤不会被缓存。
+通过的 `act` 判定可以包含 `verify`，即一组证明步骤生效的[回放检查](/reference/config#replay-checks)。e2e 会在保存录制前针对当前屏幕测试这些检查，没有有效检查的步骤不会被缓存。
 
 配合 `ctx.recordChecks` 时，模型可以在 `complete_step` 中发送类似 `{ node: "n42", check: "exact", expected: "Order confirmed" }` 的检查。运行器会将观察到的节点解析为定位器。被拒绝的检查会让判定保持未结束状态以便修正；智能体可以再次检查结果，但不能重复操作。省略 `verify` 可在不录制的情况下完成一个成功的步骤。直接返回 `StepVerdict` 的执行器必须在 `verify` 中提供持久定位器，其类型为 `e2e` 中的 `ReplayCheck`。
 

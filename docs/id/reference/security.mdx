@@ -13,6 +13,8 @@ kebocoran tidak disengaja dan memiliki [celah yang diketahui](#where-redaction-s
 
 ## Referensi
 
+<Fold>
+
 | Bagian | Cakupan |
 | --- | --- |
 | [Input model](#model-input) | Konten yang dibaca model pada setiap langkah |
@@ -103,6 +105,7 @@ Pemanggilan berikut gagal dengan `POLICY_DENIED`.
 | Tool proyek yang mengubah data meminta observasi | Lakukan observasi dalam pemanggilan terpisah. |
 | `vision: 'only'` saat tidak ada piksel | Tidak ada sumber lain yang dapat digunakan. |
 | `context.setCookies` dengan URL cookie yang bukan `http:` atau `https:` | Hanya origin web yang menyimpan cookie. |
+| `toPassVideoReview()` setelah proses mendeklarasikan atau mempelajari secret aplikasi, bahkan setelah sesinya ditutup | Rekaman tidak disamarkan, sehingga tidak dapat dipastikan bebas dari secret tersebut. |
 | Agent, executor, atau `upload` MCP mengunggah file di luar root proyek, file tersembunyi, atau file di direktori tersembunyi | Hanya file proyek dan file contoh yang disertakan e2e (`sample:photo.png` dan lainnya) yang dapat meninggalkan komputer melalui formulir. |
 | `path` pada `screenshot` MCP berada di luar root proyek, tersembunyi, atau di bawah direktori tersembunyi | Sesi hanya menulis file proyek dan tidak pernah menimpa `.git` atau `.e2e`. |
 
@@ -162,6 +165,7 @@ oleh `app.credentialOrigins`.
 ### Pemeriksaan situs
 
 Observasi tidak menyertakan frame anak dari situs lain maupun frame `data:`.
+Frame `blob:` termasuk situs halaman yang membuatnya.
 Engine browser membandingkan nama host tanpa daftar public suffix, sehingga
 domain hosting bersama seperti `vercel.app` dianggap satu situs. Pada target
 dengan `app.url` file (yang tidak memiliki site), hanya frame yang ditampilkan
@@ -191,7 +195,7 @@ test('connect Stripe', async ({ app, screen, agent }) => {
 | Cara mengisi | Pemeriksaan sebelum nilai diresolusikan |
 | --- | --- |
 | Dipandu model (`type_secret`) | Langkah mendeklarasikan secret. Secret sudah dikonfigurasi. Targetnya adalah input aktif dan dapat diedit pada observasi terbaru. Kata sandi diisikan ke kolom kata sandi. Pemeriksaan ini diulangi saat pemutaran ulang. |
-| `fill(secret)` deterministik | Tidak ada pemeriksaan pada kolom karena kode tes yang memilihnya. Nilainya tetap didaftarkan untuk disamarkan. |
+| `fill(secret)` deterministik | Tidak ada pemeriksaan pada kolom karena kode tes yang memilihnya. Satu pengecualian di web: pengisian yang dimulai pada kolom kata sandi gagal dengan `ACTION_FAILED` jika fokus mengubah atau menukarnya menjadi kolom yang bukan kolom kata sandi. Nilainya tetap didaftarkan untuk disamarkan. |
 
 Model tidak pernah melihat atau memilih nilainya.
 
@@ -267,7 +271,7 @@ handle `secrets.get()`, dalam judul serta tag tes dan `describe`, label langkah
 
 | Aturan | Rincian |
 | --- | --- |
-| Bentuk yang dicocokkan | Nilai utuh: sebagaimana ditulis, di-escape sebagai JSON, atau di-encode URL. Pencocokan peka huruf besar/kecil. |
+| Bentuk yang dicocokkan | Nilai utuh: sebagaimana ditulis, di-escape sebagai JSON, atau di-encode URL. Nilai dengan spasi di awal atau akhir, seperti baris baru di akhir file, juga cocok tanpanya jika minimal tersisa 6 karakter. Pencocokan peka huruf besar/kecil. |
 | Kapan | Teks disamarkan satu kali saat ditangkap, dengan nilai yang diketahui saat itu. Nilai yang dikembalikan provider secret belakangan tidak disamarkan pada teks yang sudah direkam. |
 | Layar yang diamati | Setiap string (nama, teks, nilai, ID tes, atribut, selector, path frame) disamarkan sekali sebelum dibaca model, tree executor, deskriptor cache pemutaran ulang, atau pemeriksaan replay. |
 | Judul | Disamarkan saat runner mengumpulkan file tes. ID tes, `--grep`, reporter, nama file artefak, dan halaman kegagalan menerima `<secret:name>`. Dua judul yang hanya berbeda pada nilai secret memiliki path judul duplikat. |
@@ -288,7 +292,7 @@ bawaan maupun `acp()`. Setiap kunci ditampilkan sebagai `<secret:NAME>`.
 
 | Sumber | Nama pada penanda |
 | --- | --- |
-| Variabel kunci setiap [provider model](/models), seperti `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AI_GATEWAY_API_KEY`, dan `OPENROUTER_API_KEY`, beserta `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `LLM_API_KEY`, `OPENCODE_API_KEY`, `VERCEL_OIDC_TOKEN`, dan `WINDSURF_API_KEY`, pada lingkungan run atau agent `acp()` | Nama variabel |
+| Variabel kunci setiap [provider model](/models), seperti `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AI_GATEWAY_API_KEY`, dan `OPENROUTER_API_KEY`, beserta `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `E2E_API_KEY`, `GEMINI_API_KEY`, `LLM_API_KEY`, `OPENCODE_API_KEY`, `VERCEL_OIDC_TOKEN`, dan `WINDSURF_API_KEY`, pada lingkungan run atau agent `acp()` | Nama variabel |
 | [Login langganan](/subscriptions) yang dikirim run | `<provider>.access-token`, `<provider>.refresh-token` |
 | Login yang ditemukan `codex()` di `auth.json` dalam `CODEX_HOME` agent, atau `.codex` di direktori home-nya | `codex.api-key`, `codex.id-token`, `codex.access-token`, `codex.refresh-token` |
 | Kunci API pada `DEFAULT_AUTH_REQUEST` eksplisit yang dikirim `codex()` ke adapter-nya | `codex.api-key` |
@@ -349,6 +353,12 @@ Penyamaran mencocokkan string. Hal berikut dapat lolos:
  - nilai yang dikembalikan provider secret, dalam judul atau tag, konten yang
    dilihat atau dikirim filter tes, dan ringkasan `e2e explore --changed-since`,
    karena semuanya disamarkan sebelum provider mana pun dijalankan;
+ - nilai yang dikembalikan provider secret, pada layar yang ditampilkan
+   aplikasi sebelum worker mengisinya untuk pertama kali, atau pada worker lain.
+   Runner mempelajari nilai tersebut saat pengisian, dan tes berikutnya di
+   worker itu terus menyamarkan nilai terakhir yang dikembalikan setiap
+   provider, bukan nilai sebelumnya dari provider yang mengembalikan nilai baru
+   pada setiap pengisian;
  - keluaran console tes yang berjalan di proses runner sendiri saat host
    embedding memberikan konfigurasi atau tes dalam memori;
  - pada [Moli](/integrations/moli) dan Electron, kolom kata sandi yang
@@ -367,7 +377,12 @@ Penyamaran mencocokkan string. Hal berikut dapat lolos:
    Artefaknya berlabel `redaction: "incomplete"`;
  - video: tidak ada yang disamarkan dan labelnya `redaction: "incomplete"`.
    Rekaman yang disimpan layanan browser atau perangkat ter-host tetap berada
-   di layanan tersebut, dan laporan hanya menyimpan URL-nya;
+   di layanan tersebut, dan laporan hanya menyimpan URL-nya. Fitur eksperimental
+   [`toPassVideoReview`](/reference/expect#video-assertions-experimental)
+   mengunggah video tanpa penyamaran, mengizinkan `ffmpeg` dan `ffprobe` membaca
+   rekaman penuh, dan menempatkan alasan satu kalimat dari model ke dalam
+   kegagalan. Gunakan hanya pada aplikasi uji dengan data uji, tidak pernah
+   dalam eksekusi yang menggerakkan akun sungguhan;
  - dalam ringkasan `e2e explore --changed-since` dan diff yang dibaca
    [filter tes](/filters), nilai multi-baris, karena git mengawali setiap baris
    dengan `+`, `-`, atau spasi;
@@ -443,7 +458,7 @@ Entri cache memutar ulang tindakan tanpa model dan tidak ditandatangani.
 | Validasi | Setiap entri divalidasi sebelum digunakan. Entri yang tidak valid dianggap cache miss. |
 | Nama file | File dan judul tes dengan hash pendek dari kunci yang diharapkan. File yang lebih besar dari 1 MiB ditolak. |
 | Kunci | Konteks agent hanya disimpan sebagai hash teksnya yang sudah disamarkan. |
-| Isi | Tindakan, pemeriksaan replay, dan ringkasan tersamar. File YAML lokal juga menampilkan instruksi tersamar di `prompt`, dengan placeholder parameter tetap dipertahankan. Replay hanya menjalankan tindakan dan pemanggilan tool baca-saja. Nilai non-secret yang diketik disimpan apa adanya, termasuk nilai yang diketik agent dari keluaran tool baca-saja. Pemanggilan [tool proyek](/tools#cached-runs) baca-saja menyimpan nama tool, input, dan hash SHA-256 tanpa salt dari keluarannya, bukan keluarannya. Hash tanpa salt memungkinkan keluaran pendek seperti kode enam digit ditebak dengan mencoba semua nilai. Langkah yang memutar ulang tool tersebut tidak menyimpan ringkasan agent dan memakai ringkasan umum. Jika input sebelum tool berjalan atau keluarannya saat selesai memuat secret yang diketahui, rekaman terputus dan hanya mempertahankan tindakan sebelumnya. |
+| Isi | Tindakan, pemeriksaan replay, dan ringkasan tersamar. File YAML lokal juga menampilkan instruksi tersamar di `prompt`, dengan placeholder parameter tetap dipertahankan. Replay hanya menjalankan tindakan dan pemanggilan tool baca-saja. Nilai non-secret yang diketik disimpan apa adanya, termasuk nilai yang diketik agent dari keluaran tool baca-saja. Pemanggilan [tool proyek](/tools#cached-runs) baca-saja menyimpan nama tool, input, dan hash SHA-256 tanpa salt dari keluarannya, bukan keluarannya. Hash tanpa salt memungkinkan keluaran pendek seperti kode enam digit ditebak dengan mencoba semua nilai. Langkah yang memutar ulang tool proyek tidak menyimpan ringkasan agent (yang dapat mengutip keluaran tool) dan melaporkan ringkasan umum saat replay yang menyebut nama tool tersebut. Jika input sebelum tool berjalan atau keluarannya saat selesai memuat secret yang diketahui, rekaman terputus sebagai gap dan hanya mempertahankan tindakan sebelumnya. |
 | Tool proyek | Replay hanya menjalankan tool baca-saja yang masih didefinisikan oleh langkah, tanpa `needsApproval` atau `toModelOutput`. Input divalidasi terhadap skema sebelum dipanggil. Jika input atau output berisi secret terkonfigurasi, e2e tidak menyimpannya dan menyerahkan langkah kepada agent. Lihat [Cached runs](/tools#cached-runs). |
 | Input tool | Sebelum `execute`, e2e memvalidasi input tersimpan terhadap `inputSchema`, lalu meneruskannya tanpa perubahan. Pengedit cache dapat memilih input apa pun yang diterima skema; saat hand-off, keluaran tool diteruskan ke agent. Tinjau perubahan entri cache committed seperti kode tes. |
 | Pengisian secret | Nama secret disimpan dan pengisian harus diizinkan ulang saat diputar ulang. |
@@ -469,7 +484,7 @@ yang Anda konfigurasikan.
 | `results/.../downloads/*` | File yang disajikan aplikasi. Lihat [Unduhan](#downloads). | complete or incomplete |
 | `results/.../screen-at-failure.txt` | Tree tersamar pada saat kegagalan. | complete |
 | `results/.../logs/*.jsonl` | Data yang disimpan oleh [`app.logs`](/reference/app#logs) dan [`app.errors`](/reference/app#errors), untuk attempt yang menyimpan trace-nya. Disamarkan saat setiap entri masuk. | complete |
-| `ai-trace.json` | Semua pemanggilan model kecuali milik filter tes; diaktifkan dengan `--ai-trace`. Prompt yang disimpan sama dengan prompt tersamar yang dilihat model. Byte gambar inline, serta nilai biner seperti `Buffer` atau `Uint8Array` pada output pemanggilan atau hasil tool, diganti dengan ukurannya. | as the prompt |
+| `ai-trace.json` | Semua pemanggilan model kecuali milik filter tes dan peninjauan `toPassVideoReview`; diaktifkan dengan `--ai-trace`. Prompt yang disimpan sama dengan prompt tersamar yang dilihat model. Byte gambar inline, serta nilai biner seperti `Buffer` atau `Uint8Array` pada output pemanggilan atau hasil tool, diganti dengan ukurannya. | as the prompt |
 | `sessions/<runId>/` | Sesi terenkripsi yang dihapus saat pembersihan. | encrypted |
 | `videos/<session>/*.webm`, `*.mp4` | Video yang direkam sesi `e2e mcp` dengan `start_recording`, disimpan sampai Anda menghapusnya. Tidak pernah diteruskan ke `artifacts.store`. | none |
 | `cache.dir` (default `.e2e/cache/`) | Entri cache pemutaran ulang. | Secret yang diketahui saat direkam |
@@ -484,6 +499,7 @@ penyamaran unduhan, beserta label `redaction` yang dicatat laporan.
 | --- | --- |
 | `eu.i.posthog.com` | Satu permintaan telemetri untuk setiap pemanggilan CLI atau `run()` maupun `explore()` dari `e2e/runner` yang menghasilkan laporan, serta maksimal satu permintaan per sesi yang dilayani oleh `e2e mcp` atau daemon `e2e session`, kecuali Anda memilih keluar ([Telemetri](/telemetry)). Satu permintaan untuk setiap laporan `e2e feedback` yang dikirim, kecuali dengan `--dry-run` atau `E2E_TELEMETRY_DEBUG`, untuk laporan bug tanpa `--repro`, atau jika `E2E_TELEMETRY_DISABLED` maupun `DO_NOT_TRACK` disetel. |
 | Provider model Anda | Langkah agent yang memanggil model. Tes deterministik dan langkah yang seluruhnya diputar ulang tidak memanggil model. |
+| Provider peninjauan video Anda | Hanya saat tes mengimpor `e2e/experimental/video-review` dan memanggil [`toPassVideoReview`](/reference/expect#video-assertions-experimental) dengan `allowUnredactedUpload: true`. Hanya untuk aplikasi uji dengan data uji, bukan akun sungguhan. Provider menerima prompt dan satu file MP4 tanpa suara berisi kedua jendela tanpa penyamaran secara berdampingan. Panggilan ini dapat dikenai biaya. Matcher meminta `store: false`, masa kedaluwarsa file satu jam dan penghapusan setelah peninjauan, serta menjaga panggilan di luar `--ai-trace`. Unggahan atau proses yang terinterupsi dapat meninggalkan file di provider. |
 | Endpoint login dan daftar model provider langganan | `e2e login` dan `e2e models` ([Langganan](/subscriptions)). Permintaan token yang dijawab dengan pengalihan gagal alih-alih mengikutinya, dan `opencodeConsole()` mengirim login hanya lewat `https:` ke `opencode.ai` dan host di bawahnya. |
 | URL kesiapan service `server()` | Probe kesiapan untuk server yang dijalankan runner. |
 | `storage.googleapis.com` (unduhan Chrome for Testing) | Saat build Chromium yang dipatok belum ada. Versinya dipatok, tetapi unduhan tidak diperiksa terhadap hash. |
@@ -535,3 +551,5 @@ atau tes mengendalikan salinan app macOS yang sudah Anda jalankan.
 | Argumen peluncuran | Salinan yang sedang berjalan tidak dapat diberi `launchArguments` target, sehingga peluncurannya gagal dengan `INVALID_STATE`, alih-alih mengendalikan salinan dengan konfigurasi berbeda. |
 | Input model | Sama seperti app yang diluncurkan: tree tersamar dan screenshot. Konten apa pun yang terlihat app, seperti pesan dan dokumen Anda, dikirim ke provider model. |
 | Pengisian secret | Diizinkan seperti pada sesi lain. Lihat [pengisian secret](#secret-fills). |
+
+</Fold>

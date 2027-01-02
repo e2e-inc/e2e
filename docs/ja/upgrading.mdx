@@ -1,0 +1,420 @@
+---
+title: e2e を 0.26 から 0.27 へアップグレードする
+sidebarTitle: e2e 0.26.1 から
+description: "e2e を 0.26 から 0.27 へアップグレードします。パッケージ、設定、テストを更新し、リプレイキャッシュを記録し直して、CI、レポート、スクリーンショットを確認します。"
+keywords: [upgrade, migration, breaking changes, changelog]
+---
+
+import { SetupPrompt } from '../snippets/setup-prompt-card.jsx';
+
+export const upgradePrompt = `このプロジェクトの e2e を 0.26 から 0.27 へアップグレードしてください。ドキュメント: \`https://e2e.com/docs/upgrading.md\`
+
+1. \`git status\` を実行します。コミットされていない変更がある場合は停止し、どう扱うか私に確認してください。
+2. \`npx e2e upgrade\`（または pnpm や bun の相当コマンド）を実行し、\`node_modules/e2e/docs/upgrading.mdx\` を読みます。変更するすべての API は \`node_modules/e2e/docs/reference/\` で調べてください。推測しないでください。
+3. \`e2e.config.ts\` を更新します。ターゲットの \`app\` をエンジン内に移し、\`command\` を \`server()\` サービスに変え、ターゲットから \`platform\` を削除します。ガイドに従って \`appIdentity\` と \`environment\` を設定します。
+4. \`npx e2e list\` を実行し、すべての \`INVALID_CONFIG\` エラーを修正します。テストファイル名を示す \`COLLECTION_ERROR\` が出れば、設定は読み込めています。
+5. \`npx e2e list\` がすべてのテストを出力するまで、テスト、フィクスチャ、ページオブジェクトを更新します。プロジェクトがこれらを型チェックしている場合は \`npx tsc --noEmit\` を実行し、すべてのエラーを修正します。
+6. 型チェックでは「コンパイルが通る変更」を見逃します。ポップアップと 2 つ目のウィンドウ、繰り返しの \`app.open()\` 呼び出し、ページを開いた直後に読み取るコード、\`response.headers\` をそれぞれ手作業で検索してください。
+7. CI ファイル、スクリプト、カスタムレポーターを更新します。ブラウザキャッシュパス、\`PLAYWRIGHT_*\` 変数、削除されたフラグ、名前が変わったレポートフィールドを確認します。
+8. リプレイキャッシュの記録し直しはモデルを呼び出してコストがかかります。実行前に私へ確認してください。その後、\`--strict-cache\` なしでスイートを 1 回実行します。
+9. \`npx e2e run\` が成功するまで失敗を修正します。通すためにアサーションを弱めたり削除したりしないでください。アプリ側の不具合でテストが失敗した場合は私に伝えてください。
+10. スクリーンショットのベースラインが変わった場合は、更新する前に私に見せてください。変更した内容と、デバイス実行や CI 実行など検証できなかった項目を一覧で報告してください。`;
+
+`e2e` 0.27.0 では、テスト対象アプリの設定方法、テストがタブやデバイスへアクセスする方法、
+およびエージェントステップのキャッシュ方法が変更されました。古いコードのほとんどは修正方法を示す
+エラーで失敗します。一部の呼び出しはそのまま動いて別の挙動になるため、スイートが通った場合でも
+[コンパイルが通る変更](#changes-that-still-compile) を必ず確認してください。
+
+<SetupPrompt>
+
+<Prompt description={upgradePrompt} children={upgradePrompt} actions={["copy", "cursor"]} />
+
+</SetupPrompt>
+
+## パッケージをまとめてアップグレードする
+
+<CodeGroup>
+```bash npm
+npx e2e upgrade --dry-run   # show the plan
+npx e2e upgrade
+```
+
+```bash pnpm
+pnpm exec e2e upgrade --dry-run   # show the plan
+pnpm exec e2e upgrade
+```
+
+```bash bun
+bunx e2e upgrade --dry-run   # show the plan
+bunx e2e upgrade
+```
+</CodeGroup>
+
+これにより、`e2e`、`package.json` 内のすべての `@e2e-dev/*` パッケージ、およびエージェントスキルの
+コピーが更新されます。また、エンジンと並べて必要になった `@e2e-dev/core` も追加されます。
+`package.json` を手作業で編集する場合は、次のバージョンを指定してください。
+
+- `e2e` 0.27.0 および `@e2e-dev/core` 0.27.0
+- `@e2e-dev/web` 0.18.0
+- `@e2e-dev/mobile` 0.14.0
+- `@e2e-dev/desktop` 0.2.0
+- `@e2e-dev/electron` 0.2.0
+
+`e2e` と `@e2e-dev/core` は同じバージョンである必要があります。1 回の実行で `@e2e-dev/core` の
+2 つのバージョンが読み込まれると、両方のパスを示して `INVALID_CONFIG` で停止します。2 つ目の
+バージョンがどこから来ているかは `npm ls e2e @e2e-dev/core` で確認できます。モノレポでは、
+設定やフィクスチャを共有するすべてのパッケージを同時にアップグレードしてください。
+
+## 設定を更新する
+
+アプリはエンジンに渡すようになり、開発サーバーは [サービス](/services) になりました。
+
+```diff title="e2e.config.ts"
+- import type { E2EConfig } from 'e2e';
++ import { defineConfig, server } from 'e2e';
+  import { web } from '@e2e-dev/web';
+
++ const app = server({
++   executable: 'npm',
++   args: ['run', 'dev'],
++   host: 'localhost',
++   port: 3000,
++   readyPath: '/health',
++   reuseExisting: true,
++   autoStart: false,
++ });
++
+- export default {
++ export default defineConfig({
++   services: { app },
+    targets: [{
+      name: 'web',
+-     platform: 'web',
+-     engine: web(),
+-     app: {
+-       url: 'http://localhost:3000',
+-       identity: 'shop',
+-       readyUrl: 'http://localhost:3000/health',
+-       command: { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
+-     },
++     engine: web({ app: { service: 'app' } }),
++     appIdentity: 'shop',
+    }],
+- } satisfies E2EConfig;
++ });
+```
+
+別の仕組みでアプリを起動している場合は、サービスを省いて `web({ app: { url } })` と書きます。
+`autoStart: false` を設定すると、以前の `command` と同様に、そのサーバーを使うターゲットのときに
+だけ起動します。
+
+- **`args` や `env` の `{port}` は関数になりました。**
+  `args: ({ port }) => ['dev', '--port', String(port)]` のように記述してください。
+  [`server()`](/reference/config#server) を参照してください。
+- **アプリの URL にパスがある場合**（`http://localhost:3000/store/` など）は、
+  `web({ app: { url } })` にそのまま残し、ターゲットに `needs: { app }` を追加してください。
+  サービスの URL にはパスが付きません。
+
+| 0.26 | 0.27 |
+| --- | --- |
+| デバイス、デスクトップ、Electron ターゲットの `app` | `mobile({ platform, app: { bundleId, appPath } })`、`desktop({ app: { bundleId } })`、`electron({ app: { appPath } })` |
+| `web({ basicAuth, headers, credentialOrigins })` | `web({ app: { url, basicAuth, headers, credentialOrigins } })`。`basicAuth` のパスワードは `secrets.get()` ではなく、`process.env.STAGING_PASSWORD` のような通常の文字列です。 |
+| `app.identity`、`app.environment` | ターゲット上の [`appIdentity`](/reference/config#appidentity) と [`environment`](/reference/config#environment) |
+| ターゲットの `platform` | 削除してください。プラットフォームはエンジンが決めます。 |
+| `engine` のないターゲット | `engine` が必須になりました。API テストについては [ブラウザなしでのテスト](/api-testing#without-a-browser) を参照してください。 |
+
+- **`environment` のデフォルトは常に `'test'` です。** 以前はデプロイ済み URL のデフォルトが
+  `'production'` でした。それに依存していた場合は `environment: 'production'` を明示的に設定
+  してください。
+- **サービスは並列に起動します。** 以前は列挙した順に 1 つずつ起動していました。別のサービスが先に
+  準備完了している必要がある場合は、`needs: { db }` のように
+  [`needs`](/services#use-a-service-from-another-service-or-tool) に追加してください。
+
+## テストを更新する
+
+`browser`、`device`、`electron`、`desktop` の各フィクスチャは廃止されました。アプリの起動と
+終了には `app`、1 つのタブやウィンドウには `screen`、それらで共有するものには `context` を使います。
+
+```diff title="tests/reports.e2e.ts"
+- test('exports a report', async ({ app, screen, browser }) => {
+-   await app.open('/reports');
+-   await browser.locator('#export').tap();
+-   await browser.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
++ test('exports a report', async ({ screen, context }) => {
++   await screen.navigate('/reports');
++   await screen.locator('#export').tap();
++   await context.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
+  });
+```
+
+すべてのテストは `screen` を使う前に `app.open()` または `screen.navigate()` を呼び出す必要が
+あり、呼ばないと `APP_NOT_OPEN` で失敗します。これには、以前のテストが開いた画面のまま開始できた
+デバイスも含まれます。`app.open()` はパスを受け取らなくなりました。`app.restart()`、
+`app.clearState()`、`app.back()` など削除されたその他の `app` メソッドについては、
+[`app` 移行表](/reference/app#migration) を参照してください。
+
+| 0.26 | 0.27 |
+| --- | --- |
+| `browser.goto(path)`、`app.open(path)` | `screen.navigate(path)` |
+| `browser.locator()`、`evaluate()`、`url()`、`title()`、`reload()`、`keyboard`、`mouse` | `screen` 上の同じ名前 |
+| `browser.route()`、`cookies()`、`onDialog()`、`waitForResponse()`、`clock` | `context` 上の同じ名前 |
+| `expect(browser)`、`expect(electron)` | `expect(screen)`。ただし `toHaveClass(locator, value)` は `expect(locator).toHaveClass(value)` になりました |
+| `browser.waitForPopup()`、Electron・デスクトップの `waitForWindow()` | `context.waitForScreen()` |
+| `browser.tabs()`、`browser.newTab()` | `await context.screens()`、`context.newScreen()` |
+| `device.openLink(url)`、`device.dismissKeyboard()`、`device.viewport()` | `screen.navigate(url)`、`screen.keyboard.dismiss()`、`screen.viewport()` |
+| `device.openApp(id)`、`installApp()`、`closeApp()` | `app.open({ app: id })`、`app.install()`、`app.close()` |
+| `device.setLocation()` などのデバイス設定 | `context` 上の同じ名前 |
+| `electron.launch(options)` | `app.open({ ...options, restart: true })`。オプションはその 1 回の起動にのみ適用されるため、再起動後も必要なら再度渡してください。 |
+| `electron.evaluate()` | `app.evaluate()` |
+| ダウンロードの `absolutePath` | `path`（現在は絶対パス） |
+| `Browser`、`Device`、`Electron`、`Desktop` 型 | 1 つのタブやウィンドウには `WebScreen`、`MobileScreen`、`ElectronScreen`、`DesktopScreen`、コンテキストには `WebContext` など |
+
+プラットフォームごとのメンバー一覧は [各エンジンが持つ機能](/reference/context#what-each-engine-has)
+にあります。次の変更も合わせて修正が必要です。
+
+- **スワイプは `distance` と `duration` を受け取ります。** `swipe()` と `scrollUntilVisible()`
+  から `momentum` が削除されました。`distance` はスクロールするコンテナーの割合で、最大 `1` です。
+  [`screen.swipe`](/reference/screen#screen-swipe) を参照してください。
+- **`screen.back()` と `screen.forward()` はブラウザで戻る・進む先がない場合に失敗します。**
+  以前は移動せずに成功していました。呼び出しを削除するか、先に遷移してください。
+- **デバイステストでは `beforeAll` で `app`、`screen`、デバイス設定を使えなくなりました。**
+  そのセットアップは `beforeEach` または [フィクスチャ](/fixtures#run-a-fixture-for-every-test)
+  に移してください。
+- **`context` と `launch` は組み込みフィクスチャになりました。** 同じ名前を付けた独自のフィクスチャは
+  組み込みフィクスチャを上書きしてしまうため、名前を変更してください。
+
+## コンパイルが通る変更
+
+e2e はテストを型チェックしないため、次の変更はエラーにならずに実行され、原因の分かりにくい失敗や、
+誤った理由での成功として現れます。スイート全体でそれぞれ検索してください。
+
+### `screen` は最初のタブまたはウィンドウにとどまる
+
+以前は `waitForPopup()` の後に `screen` がポップアップへ移り、デスクトップではフォーカスのある
+ウィンドウへ移っていました。現在は一切移動しません。`context.waitForScreen()` が返す画面を使って
+ください。
+
+```diff
+- await browser.waitForPopup(() => screen.getByRole('button', 'Pay').tap());
+- await screen.getByRole('button', 'Confirm').tap();
++ const popup = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
++ await popup.getByRole('button', 'Confirm').tap();
+```
+
+メソッド名だけを置き換えると、`screen` はポップアップの背後にあるページで `Confirm` を探します。
+エージェントはアクティブなタブで動作するため、ポップアップ内で `agent.act()` を実行する前に
+`await popup.activate()` を呼び出してください。デスクトップで自律的に開くダイアログには
+`context.waitForScreen({ title })` を使います。
+
+### `app.open()` はすでに開いているアプリをリセットしない
+
+同じテスト内で 2 回目の `app.open()` を呼ぶと、以前はアプリの URL を再読み込みするか、モバイルや
+デスクトップアプリを再起動していました。現在はアプリをそのままの位置に残します。
+
+```diff
+- await app.open();
++ await screen.navigate(''); // on the web, to go back to the app's URL
+```
+
+```diff
+- await app.open();
++ await app.open({ restart: true }); // on any engine, to start fresh with data kept
+```
+
+### ページを開く処理は `load` を待たない
+
+`app.open()` と `screen.navigate()` は `DOMContentLoaded` で返るため、画像や遅延スクリプトが
+まだ読み込み中のことがあります。ロケーターは自動で待機します。`evaluate()` や座標タップの前には、
+必要な要素を待機するか、従来の挙動を指定してください。
+
+```diff
+- await browser.goto('/chart');
++ await screen.navigate('/chart', { waitUntil: 'load' });
+```
+
+### `request` は Fetch の `Response` を返す
+
+`headers` が `Headers` オブジェクトになったため、`response.headers['x-total']` は `undefined`
+になります。厳格な TypeScript プロジェクトではエラーになりますが、テスト実行ではエラーになりません。
+
+```diff
+  const response = await request.get('/api/orders');
+- const total = response.headers['x-total'];
+- const orders = await response.json<Order[]>();
++ const total = response.headers.get('x-total');
++ const orders = await response.json();
+```
+
+ボディを読み取れるのは 1 回だけです。結果を保存するか、最初の読み取り前に `response.clone()` を
+呼び出してください。`body()` は `bytes()` になり、`timeout` はヘッダー受信時点で終了するため、
+遅いボディの読み取りには適用されなくなりました。`context.waitForResponse()` のレスポンスのヘッダーは
+引き続きプレーンオブジェクトです。[`Response`](/reference/request#response) を参照してください。
+
+## リプレイキャッシュを記録し直す
+
+エージェントステップは、ステップが機能したことを証明するチェック付きの `.replay.yaml` ファイルとして
+保存されるようになりました。0.26 の `.json` 記録はもうリプレイされないため、初回の実行ではすべての
+`agent.act()` でモデルを呼び出します。
+
+1. 先にテスト名、`appIdentity`、`environment` を確定してください。後から変更すると再度記録し直す
+   必要が出ます。
+2. `@e2e-dev/acp` や `@e2e-dev/decision` を使っている場合は、それぞれ 0.1.6 以上、0.3.5 以上が
+   インストールされていることを確認してください。古いバージョンではステップは成功しても保存されません。
+3. ローカルマシンで `--strict-cache` を付けずにスイートを 1 回実行します。設定で `cache.strict` が
+   オンの場合は、この実行だけオフにしてください。
+4. `.e2e/cache/` から古い `.json` ファイルを削除します。新しい記録も消えてしまうため
+   `e2e cache clear` は使わないでください。
+5. 記録をコミットしている場合は、`.gitignore` に `.e2e/cache/` があれば削除し、次の行を追加して
+   新しいファイルをコミットします。
+
+```text title=".gitignore"
+.e2e/cache/*
+!.e2e/cache/*.replay.yaml
+```
+
+実行ごとに変わるテキストは [`unique()`](/reference/agent#unique) で包んでください。これらの
+ステップがリプレイされるのは、フィールドへの入力、固定の選択肢の選択、および末尾の最大 1 回の
+ボタンタップで終わる場合だけです。それより長いステップは分割してください。そうしないと毎回モデルを
+呼び出し、`--strict-cache` のもとで失敗します。「tomorrow」のような表現は古い日付をリプレイして
+しまうため、日付はテストコード側で計算してください。
+
+```ts
+await agent.act('Schedule the delivery for {date}', { params: { date: tomorrow } });
+```
+
+`--strict-cache` もより厳格になりました。記録のない `agent.act()` はモデルを呼び出す代わりに
+`REPLAY_MISSING` で失敗します。新しいファイルをコミットしたら CI で再び有効にしてください。
+[古くなった記録で失敗させる](/cache#fail-on-a-stale-recording) を参照してください。
+
+## Playwright なしの Web 実行
+
+`@e2e-dev/web` はブラウザを独自に制御するようになり、Playwright をインストールしなくなりました。
+独自のブラウザをダウンロードするため、Playwright でインストールしたブラウザや Docker イメージの
+ブラウザは使われません。CI のキャッシュステップを更新してください。
+
+```diff title=".github/workflows/e2e.yml fragment"
+- path: ~/.cache/ms-playwright
+- key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
++ path: ~/.cache/e2e/browsers
++ key: e2e-browsers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+```
+
+- **環境変数:** `PLAYWRIGHT_BROWSERS_PATH` を `E2E_BROWSERS_PATH` に、
+  `PLAYWRIGHT_DOWNLOAD_HOST` を `E2E_DOWNLOAD_HOST` に変更してください。ミラーサーバーは
+  [別のアーカイブ](/reference/web#installing-browsers) を配信する必要があります。プロキシ配下では、
+  `HTTPS_PROXY` と並べて `NODE_USE_ENV_PROXY=1` を設定してください。
+- **Firefox と WebKit はヘッドレスのみで動作します**（macOS arm64、Linux、Windows）。Linux では、
+  Firefox に glibc 2.39 以上（Ubuntu 24.04）、WebKit にユーザー名前空間を有効にした非 root
+  ユーザーが必要です。どちらも `file:` URL は開けず、WebKit は `timezoneId` に未対応です。
+  [ブラウザのインストール](/reference/web#installing-browsers) を参照してください。
+- **`web({ webmcp })` は `web({ webMcp })` になりました。** テストでは `browser.webmcp` が
+  `screen.webMcp` に、その `tools()` が `listTools()` になっています。
+  [WebMCP](/reference/web#webmcp) を参照してください。
+- **`surfaceOf()` はテストの `context` を受け取り**、その `page()` は Playwright のページではなく
+  CDP セッションを返します。可能な限り `screen` と `context` を使ってください。
+  [`surfaceOf`](/reference/web#surfaceof) を参照してください。
+
+## モバイル、デスクトップ、Electron
+
+- **Android の座標は iOS のポイントと同様に dp 単位になりました。** ハードコードされた座標や
+  `clip` 矩形を画面密度で割り、Android のスクリーンショットベースラインを更新してください。
+  当面ピクセル単位を維持するには [`coordinates: 'px'`](/reference/mobile#coordinates) を設定します。
+- **`videoTouches: true` を設定しない限り、動画にタップは描画されません。**
+- **実行に必要な数より多くの起動済みデバイスが一致すると、CI は `INVALID_CONFIG` で失敗します。**
+  `device` を設定するか `--device` を渡して選んでください。
+- **`mobileTools()` から `swipe` ツールが削除されました。** エージェントにはリプレイ可能な組み込みの
+  スワイプがあります。
+- **ホスト型デバイスには `@e2e-dev/mobile` 0.14.0 が必要です。** `@e2e-dev/browserstack`、
+  `@e2e-dev/e2b`、`@e2e-dev/limrun`、`@e2e-dev/revyl`、`@e2e-dev/testmu` も合わせてアップグレード
+  してください。Android 上の Revyl では `coordinates: 'px'` も必要です。
+- **macOS のリストで画面外へスクロールしたデスクトップ行は内容を持ちません。** 使う前に
+  `scrollUntilVisible()` を呼び出してください。画面外にあるだけの行でも `toBeHidden()` は成功
+  します。[可視性](/reference/desktop#visibility) を参照してください。
+- **Electron の `getByRole` は Web と同じ命名規則に従います。** `listitem`、`status`、`alert` は
+  テキストから名前を取得しなくなったため、`getByRole('listitem').filter({ hasText: 'Buy milk' })`
+  を使ってください。`contenteditable` 要素をテキストボックスとして一致させるには `role="textbox"` が
+  必要です。
+
+## CLI、レポート、CI
+
+| 0.26 | 0.27 |
+| --- | --- |
+| `e2e mcp --headless` | 削除してください。現在は何もせず警告を表示します。 |
+| `e2e run --ai-trace` | 先に `@e2e-dev/otel` と `ai@^7.1.4` をインストールしてください。ファイル形式は AI SDK devtools 形式ではなく [OpenTelemetry JSON](/reference/cli#output) になりました。 |
+| `e2e guide` | `node_modules/e2e/skills/e2e/SKILL.md` と `node_modules/e2e/docs/` を参照してください。 |
+| `e2e/runner` の `openHost` | [`@e2e-dev/core`](/core) の `launch()` |
+
+`report.json` や `ctrf.json` を読むスクリプトは、新しいフィールド名へ更新する必要があります。
+
+| 0.26 | 0.27 |
+| --- | --- |
+| `run.vcs` | `run.git` |
+| `run.environment.ci` | `run.ci`（CI 外では存在しないオブジェクト） |
+| `run.project.configDigest` | `run.project.digest` |
+| `run.merge.shards[].configDigest`、CTRF の `configDigest` | `projectDigest` |
+| `run.targets[].baseOrigin` | `run.targets[].appIdentity` |
+| `run.targets[].capabilities`、`artifactCapabilities`、`stateCapability` | 削除 |
+
+ステップ名も `context.route` や `screen.navigate` などに変わりました。`e2e merge-reports` は
+0.26 のレポートを拒否するため、すべてのシャードを同じ変更でアップグレードしてください。カスタムレポーター
+では、[通知](/reference/reporters#notices) の `message` をパースする代わりに `level` と `source`
+を読み取ってください。
+
+## スクリーンショットとシークレットを確認する
+
+<Warning>
+スクリーンショットでパスワードフィールドが黒く塗りつぶされなくなりました。レポート、ベースライン、
+MCP セッション、およびモデルプロバイダーへ送られる画像には、アプリが描画したそのまま（通常はドット）が
+写ります。アプリがパスワードを表示できる場合、画像上でも読めます。テスト用の認証情報を使ってください。
+</Warning>
+
+- **ベースライン内の機密フィールドを塗りつぶすには**、
+  `toHaveScreenshot('sign-in.png', { mask: [screen.getByLabel('Password')] })` を使います。
+  `mask` が覆うのは保存されるスクリーンショットだけで、モデルが見る画像には適用されません。
+  変更されたベースラインを確認したうえで、`e2e run --update-snapshots` を実行してください。
+- **秘匿されるのはシークレットの値全体が一致した場合だけです。** 値の一部、base64 表現、大文字・小文字の
+  違いはそのまま残ります。アプリがシークレットの一部を表示する場合は、その部分も
+  [`secrets`](/reference/config#secrets) に追加してください（6 文字以上）。`server()` の `log`
+  ファイルは秘匿されません。[秘匿](/reference/security#redaction) を参照してください。
+- **`app.headers` はアプリのオリジンにとどまります。** `http:` から `https:` へ、あるいは `www`
+  へのリダイレクトであっても、別オリジンへ遷移すると外れます。最終的な URL を `app.url` に指定するか、
+  遷移先のオリジンを [`credentialOrigins`](/reference/web#credentialorigins) に列挙してください。
+
+## 独自のエンジン、ツール、スクリプト
+
+テストを書くだけの場合は、このセクションをスキップしてください。
+
+<Accordion title="拡張機能の作者向けの変更点">
+- **エンジン** は新しいコントラクトを使います。リソース確保は `provision()` へ移り、各テストは
+  `runtime.launch()` からハンドルを受け取り、すべてのエンジンが `appIdentity()` を実装します。
+  [エンジンの書き方](/writing-an-engine) から始めてください。
+- **エンジンのインポート:** `EngineHandle` や `readPngSize` など、多くのヘルパーが `e2e/engine` と
+  `@e2e-dev/core/engine` から移動・削除されました。`ProviderRecording` などの録画用の型はエンジン
+  パッケージからインポートします。
+- **`@e2e-dev/core` 上のスクリプト:** `launch()` が 1 つのコンテキストを返すようになり、
+  `newSession()` と `createAgent()` は削除されました。`agents` と `cache` は
+  [`launch()`](/reference/core#launch) に渡し、ブラウザの共有には
+  [`prepare()`](/reference/core#prepare) を使います。テスト内では `launch` フィクスチャを使ってください。
+- **エグゼキューターとツール:** コンテキストから `read()` が削除されました。ステップをリプレイさせる
+  には、エグゼキューターが成功の [判定](/executors#the-verdict) と一緒に `verify` を返します。
+- **独自の `cache.store`** は `trace-2` エントリーを返します。古いエントリーは破棄してください。
+- **デバイスプロバイダー:** リースの `client` から `daemonLifecycle: 'managed'`、`coordinateUnit`、
+  `coordinateDensity` を削除してください。リモートデーモンには `https://` の URL が必要です。
+  [プロバイダーを書く](/reference/mobile#write-a-provider) を参照してください。
+
+`e2e` から削除されたエクスポートは
+[changelog](https://github.com/e2e-inc/e2e/blob/main/packages/e2e/CHANGELOG.md) に一覧があり、
+`node_modules/e2e/CHANGELOG.md` にも同梱されています。エンジンや `@e2e-dev/core` については、
+GitHub 上の各パッケージフォルダー内の `CHANGELOG.md` を参照してください。
+</Accordion>
+
+## 次のステップ
+
+<CardGroup cols={2}>
+  <Card title="テストコンテキスト" icon="window-restore" href="/reference/context">
+    タブ、ウィンドウ、1 つのテスト内での 2 人目のユーザー。
+  </Card>
+  <Card title="デバッグ" icon="bug" href="/debugging">
+    アップグレード後にテストが失敗する原因を調べます。
+  </Card>
+</CardGroup>

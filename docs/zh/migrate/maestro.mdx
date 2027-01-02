@@ -165,7 +165,7 @@ test('asks for the email', async ({ app, agent, screen, context }) => {
 | --- | --- |
 | 默认授予全部权限、`bluetooth` 和 `storage` 等权限名 | `app.permissions: 'all'`（在 Android 上会授予应用声明的所有运行时权限），或用 `context.alert('accept')` 接受弹窗 |
 | `pressKey: tab` | 点击下一个输入框 |
-| `addMedia` | 在 iOS 模拟器上，在应用启动前运行 `xcrun simctl addmedia`；Android 尚未验证。参阅[控制设备](/mobile#control-the-device)下的“为选择器测试准备照片” |
+| `addMedia` | 在 iOS 模拟器上，在应用启动前运行 `xcrun simctl addmedia`；Android 尚未验证。参阅[为选择器测试准备照片](/reference/mobile#photos-for-a-picker-test) |
 | `scrollUntilVisible: { centerElement, visibilityPercentage }` | 没有完全对应项。在设备上，`scrollUntilVisible` 会在找到第一个可见匹配项时停止，仅当边缘将其截断时才向容器中间拖动（[移动端滚动](/reference/mobile#scrolling)） |
 | 在失败旁收集设备日志与崩溃报告 | 在测试夹具中收集 `adb logcat` 或 `xcrun simctl spawn <udid> log stream` |
 | 作为终端命令的 `maestro hierarchy` | 编写一行调用 `screen.debug()` 的测试 |

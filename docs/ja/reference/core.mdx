@@ -297,9 +297,31 @@ await using next = await launch(web({ app }), { storage });
 | `strict` | `boolean` | `false` |
 | `store` | [`CacheStore`](/cache) | ファイルストア |
 
-記録のキー付けと保存のタイミングについては[記録したステップをリプレイする](/core#replay-recorded-steps)を参照してください。
+各記録は、コンテキストの `name`、アプリ、有効なエンジン設定、エージェント名、指示、`params`、およびコンテキスト内での出現回数によってキー付けされます。エントリーが保存されるタイミングと、プレビューホスト間で共有する方法については[記録したステップをリプレイする](/core#replay-recorded-steps)を参照してください。
 
 </Fold>
+
+## デバイス上での複数起動
+
+`session` オプションを指定しない場合、直接の `launch(mobile(...))` はそれぞれ独自の agent-device セッション（`e2e-h<host>-p<pid>-<run id>-t<target>-0`）を使い、別の起動や `e2e run` ワーカーが確保しているデバイスを奪いません。
+
+- 起動ごとに空いているデバイスを 1 台起動するか、各起動を `device` で固定してください。`e2e run` テスト内では、ローカルでは `--workers` でデバイスを空けておきます。CI（`CI=true`）では、未固定の余分な起動済みデバイスがあると `INVALID_CONFIG` で失敗するため、すべてのターゲットと起動に `device` を設定してください。
+- 起動はアプリが開いた時点でデバイスを確保します。`appPath` のみで設定したアプリでは、次の起動を開始する前に `context.app.install()` と `context.app.open()` を呼び出すか、各起動に `device` を設定してください。
+- 強制終了されたプロセスが残した孤立ローカルセッションは、次回実行時に自動で閉じられます。まだ実行中のプロセスで `dispose()` がセッションを閉じられなかった場合は、そのセッション名を含むエラーをスローします。手動で閉じるには `agent-device close --session "SESSION"` を実行してください。
+
+<CodeGroup>
+```bash npm
+npx agent-device close --session "SESSION"
+```
+
+```bash pnpm
+pnpm dlx agent-device close --session "SESSION"
+```
+
+```bash bun
+bunx agent-device close --session "SESSION"
+```
+</CodeGroup>
 
 ## 関連項目
 

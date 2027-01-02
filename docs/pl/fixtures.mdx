@@ -217,11 +217,9 @@ Node.js ponownie ładuje moduł, żeby zarejestrować jego hooki. Każde
   więc współdzielony stan przekazuj testom przez wartość fixture'a.
 - W Node.js importy modułów ES z różnymi parametrami zapytania albo
   fragmentami URL-a dostają osobne instancje fixture'a.
-- W Node.js inny hook `resolve` modułów, który przy kolejnych ładowaniach
-  zmienia URL modułu za każdym razem inaczej, może ponownie przygotować
-  fixture, gdy wcześniejsza instancja jest nadal aktywna. Sekcja
-  [Fixture'y workera](/reference/test#worker-fixtures) opisuje przypadek,
-  którego trzeba unikać.
+- Jeśli używasz hooka `resolve` w Node.js, zachowaj stabilny URL modułu
+  między przeładowaniami, aby
+  [ponownie wykorzystywać fixture'y workera](/reference/test#worker-fixtures).
 - W Bunie fixture workera zadeklarowany w pliku testów dostaje nową instancję
   za każdym razem, gdy Bun ponownie ładuje plik. Stara instancja nie jest
   sprzątana aż do zakończenia pracy workera.

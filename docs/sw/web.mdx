@@ -19,6 +19,8 @@ x64. e2e hupakua kivinjari kilichosanidiwa kwenye uendeshaji wa kwanza.
 Angalia [Kusakinisha vivinjari](/reference/web#installing-browsers) kwa
 majukwaa, vyanzo vya kupakua, na usanidi wa CI.
 
+<ExampleBanner slug="stripe" />
+
 ## Kuwasha programu yako
 
 Pitisha URL ya programu yako kwa `web()` katika `app.url`.
@@ -127,10 +129,10 @@ origin yoyote iliyo kwenye `app.credentialOrigins`. Nenosiri ni string ya
 kawaida, na `web()` huliweka nje ya ripoti, log, na maingizo ya modeli yenyewe:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [
     {
       engine: web({
@@ -141,7 +143,7 @@ export default {
       }),
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 ## Viewport
@@ -156,18 +158,18 @@ tool yake ya [`resize_viewport`](/reference/agent#action-tools).
 ni 1280 kwa 720. Ongeza target moja kwa kila ukubwa:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 const app = { url: 'http://localhost:3000' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'desktop', engine: web({ app }) },
     { name: 'tablet', engine: web({ app, viewport: { width: 820, height: 1180 } }) },
     { name: 'phone', engine: web({ app, viewport: { width: 390, height: 844 } }) },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 Kila test huendeshwa kwenye kila target, ikiwa na matokeo tofauti kwa kila

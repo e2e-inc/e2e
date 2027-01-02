@@ -1,6 +1,6 @@
 ---
 title: Wprowadzenie
-description: "e2e to framework open source z AI do testowania aplikacji webowych, iOS i Androida, w którym piszesz testy end-to-end z precyzyjnymi locatorami, z krokami agenta w języku naturalnym albo z jednym i drugim."
+description: "e2e to framework open source do testowania end-to-end aplikacji webowych, iOS i Androida. Łącz precyzyjne locatory z krokami agenta, które dostosowują się do zmian w UI — samodzielnie albo obok istniejącego zestawu testów Playwrighta."
 ---
 
 import { VideoCard } from '../snippets/video-card.jsx';
@@ -40,6 +40,25 @@ test('a member upgrades to Pro', async ({ agent, screen }) => {
   [zapisuje nagrane akcje w cache'u](/cache). Kolejne przebiegi odtwarzają
   je bez wywoływania modelu i przekazują sterowanie agentowi tylko wtedy, gdy
   aplikacja się zmieni.
+
+## Kiedy używać e2e
+
+Zacznij od scenariusza, którego UI często się zmienia, np. checkoutu albo
+kreatora. e2e dobrze sprawdza się też:
+
+- **Obok istniejącego zestawu testów Playwrighta.** e2e i Playwright mogą
+  działać w jednym projekcie. Przenoś te testy, które ciągle poprawiasz.
+  Stabilne testy zostaw tam, gdzie są. Aby zachować Playwright Test jako
+  jedyny runner, wywołuj agenta ze speca przez [`@e2e-dev/core`](/core).
+  Zobacz [Z Playwrighta](/migrate/playwright) i
+  [porównanie](https://e2e.com/compare/playwright).
+- **Dla tych samych scenariuszy w aplikacjach webowych, na iOS i Androidzie.**
+  Jedno API w TypeScripcie i jeden runner obsługują wszystkie trzy platformy.
+
+e2e nie naprawia błędów, których źródło leży poza UI, takich jak błędne
+dane testowe, wygasłe sesje logowania, zmiany w API albo wolny backend.
+Zostań przy Playwrighcie, jeśli potrzebujesz testów komponentów,
+interaktywnej przeglądarki trace'ów albo testów w Pythonie, Javie lub .NET.
 
 ## Jak to działa
 

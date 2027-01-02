@@ -198,6 +198,8 @@ Sesja może pozostać otwarta podczas `e2e run`, chyba że sesja i przebieg test
 Każdy agent, łącznie z subagentami, otwiera
 [własną sesję](/reference/mcp#several-sessions).
 
+<ExampleBanner slug="software-factory" />
+
 ## Jak agent czyta błąd
 
 Pod każdym nieudanym testem terminal wypisuje ścieżkę do
@@ -205,7 +207,9 @@ Pod każdym nieudanym testem terminal wypisuje ścieżkę do
 (`❯ trace .e2e/results/<test>/trace.md`). Agent czyta `trace.md`, a nie
 surowy `report.json`: strona zawiera linię z błędem, target i wynik
 każdego kroku, błędy z konsoli, nieudane żądania sieciowe, ostatnie tury
-agenta i ekran w chwili błędu.
+agenta i ekran w chwili błędu. Strona testu jest zapisywana od razu po jego
+zakończeniu, więc podczas długiego przebiegu agent może odczytać błąd
+z `.e2e/results/` jeszcze przed końcem przebiegu.
 
 - **Ekran, którego nie ma na stronie trace'a.** Agent otwiera jego URL w
   sesji, zamiast ponownie przechodzić cały scenariusz.

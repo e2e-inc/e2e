@@ -1,12 +1,12 @@
 ---
 title: 浏览器与设备自动化
 sidebarTitle: 自动化脚本
-description: "在自己的脚本中使用 @e2e-dev/core 自动化操作浏览器、iOS 或 Android 应用或 Mac 应用，结合 e2e 引擎、screen 和可选的 AI 智能体，无需测试运行器。"
+description: "使用 @e2e-dev/core 在自己的脚本或 Playwright Test 等其他测试运行器中自动化操作浏览器、iOS 或 Android 应用，或 Mac 应用。"
 ---
 
 import { VideoCard } from '../snippets/video-card.jsx';
 
-`@e2e-dev/core` 通过普通代码操作浏览器、iOS 或 Android 应用，或 Mac 应用。它使用 e2e 引擎、`screen` 和智能体，但不包含测试运行器：没有配置文件、报告或 `expect`。
+`@e2e-dev/core` 通过普通代码操作浏览器、iOS 或 Android 应用，或桌面应用。你可以直接使用 e2e 的引擎、`screen` 和可选的 AI 智能体，无需测试运行器、配置文件或报告。
 
 <VideoCard
   id="2YTREHZxrr4"
@@ -16,15 +16,9 @@ import { VideoCard } from '../snippets/video-card.jsx';
 
 ## 何时使用
 
-| 你想要 | 使用 |
-| --- | --- |
-| 编写测试，在本地和 CI 中运行并生成报告 | `e2e`。参阅[快速开始](/quickstart)。 |
-| 让编码智能体在你的应用上拥有实时会话 | [MCP 服务器](/coding-agents#let-the-agent-use-the-app) |
-| 从你自己的程序操作应用：脚本、爬虫、机器人、测试数据准备 | `@e2e-dev/core` |
-| 在 Playwright Test、Vitest 或其他测试运行器中驱动 e2e 的引擎和智能体 | `@e2e-dev/core`。参阅[在其他测试运行器中使用](#use-in-another-test-runner)。 |
-| 在 `e2e` 测试报告中包含第二个用户的步骤和视频 | [`launch` 测试夹具](/reference/context#launch)。测试会自动关闭该上下文。 |
-
-即使在 `e2e` 测试内部，`launch()` 也会独立运行。它的步骤和视频不会出现在测试报告中。请使用 `await using` 或 `await context.dispose()` 关闭每个上下文。
+- **需要报告和 CI 的测试：** 使用 `e2e`（[快速开始](/quickstart)）。
+- **供编码智能体使用的实时会话：** 使用 [MCP 服务器](/coding-agents#let-the-agent-use-the-app)。
+- **脚本、机器人、爬虫或其他测试运行器（Playwright Test、Vitest）：** 使用 `@e2e-dev/core`。
 
 ## 安装
 
@@ -44,7 +38,7 @@ bun add @e2e-dev/core @e2e-dev/web
 
 </CodeGroup>
 
-要操作移动设备，请安装 `@e2e-dev/mobile` 替代（或搭配）`@e2e-dev/web`；要操作 Mac 和 Windows 应用，请安装 `@e2e-dev/desktop`。`@e2e-dev/core` 不需要安装 `e2e` 测试运行器，支持 Node.js 22.22.3+ 或 24.8+。
+针对 iOS/Android 可替换（或添加）`@e2e-dev/mobile`，针对 macOS/Windows 可替换（或添加）`@e2e-dev/desktop`。需要 Node.js 22.22.3+ 或 24.8+。
 
 <Note>
 请始终从引擎的 `/engine` 子路径导入（例如 `@e2e-dev/web/engine`）。根入口导出的 `test` 测试夹具需要完整的 `e2e` 包。
@@ -52,7 +46,7 @@ bun add @e2e-dev/core @e2e-dev/web
 
 ## 操作浏览器
 
-每次调用 `launch()` 都会打开一个上下文。在网页端，这会为你提供一个拥有独立 Cookie 和本地存储的浏览器会话。使用 [`screen`](/reference/screen) 进行导航、读取页面并与之交互。
+每次调用 `launch()` 都会打开一个隔离的上下文。在调用 `context.app.open()` 或 `context.screen.navigate()` 之前不会打开任何内容（在此之前调用 `screen` 会以 `APP_NOT_OPEN` 失败）：
 
 ```ts title="prices.ts"
 import { launch } from '@e2e-dev/core';
@@ -69,41 +63,11 @@ for (const sku of ['A-1001', 'B-2040']) {
 }
 ```
 
-用 `node prices.ts` 运行。Node.js 无需构建步骤即可运行 `.ts` 文件。
-
-在 Node.js 24 或 Bun 上，`await using` 会在代码块结束时关闭上下文。在 Node.js 22 上，请在 `finally` 代码块中调用 `dispose()`。
-
-```ts
-const context = await launch(web({ app: { url: 'https://shop.example.com' } }));
-try {
-  await context.screen.navigate('/products/A-1001');
-} finally {
-  await context.dispose();
-}
-```
-
-| 规则 | 行为 |
-| --- | --- |
-| 设备 | 每次直接调用 `launch(mobile(...))` 都会占用独立的设备会话。参阅[在设备上多次启动](#several-launches-on-devices)。 |
-| 应用启动 | 在调用 `context.app.open()` 或 `screen.navigate()` 之前不会打开任何内容。在此之前对 `screen` 进行读取或操作会以 `APP_NOT_OPEN` 失败。 |
-| 超时 | 操作、等待和读取默认超时为 30 秒。`screen.navigate()` 和 `app.open()` 默认超时为 120 秒。向 `launch()` 传入 `timeout` 可同时修改两者。 |
-| 取消 | 向 `launch()` 传入 `signal` 以取消该上下文的操作。 |
-| Ctrl-C | `launch` 不会安装信号处理程序。请在你自己的 `SIGINT` 处理程序中中止信号以取消操作。使用 `await using` 或在 `finally` 中关闭每个上下文。 |
-| 文件 | 关闭引擎会删除临时截图和下载文件。传入 `artifactsDir` 可保留它们。 |
-
-按下 Ctrl-C 时，被中断的调用会抛出 `CANCELLED`，脚本离开代码块时 `await using` 会关闭上下文。
-
-```ts
-const stop = new AbortController();
-process.once('SIGINT', () => stop.abort());
-process.once('SIGTERM', () => stop.abort());
-await using context = await launch(web({ app: { url: 'https://shop.example.com' } }), { signal: stop.signal });
-await context.app.open();
-```
+直接使用 `node prices.ts` 运行即可。在 Node.js 24 或 Bun 上，`await using` 会在代码块结束时关闭上下文；在 Node.js 22 上，请在 `finally` 代码块中调用 `await context.dispose()`。传入 `signal` 可在按下 Ctrl-C 时取消操作，传入 `timeout` 可更改默认超时（操作 30 秒，导航 120 秒），传入 `artifactsDir` 可在关闭后保留截图和下载文件。参阅 [`@e2e-dev/core` 参考](/reference/core)。
 
 ### 共享浏览器
 
-要在同一个浏览器中操作两个用户，使用 `prepare(web({ app }))` 准备一次引擎。第一次 `launch()` 会启动 Chromium。第二次会打开一个拥有独立存储的独立浏览器上下文。你也可以为每个用户设置不同的视口。
+使用 `prepare()` 准备一次引擎，即可在同一个浏览器进程中运行多个隔离的上下文：
 
 ```ts
 import { launch, prepare } from '@e2e-dev/core';
@@ -120,37 +84,14 @@ await alice.screen.navigate('/products/A-1001');
 await bob.screen.navigate('/products/A-1001');
 ```
 
-关闭 Alice 的上下文不会影响 Bob 的上下文。调用 `await browser.dispose()` 或使用 `await using` 来关闭浏览器和所有剩余上下文。在[基于已准备引擎的多次启动](/reference/core#prepare)之间，只有 `name`、`storage`、`signal` 和 `overrides` 可以不同。
+<ExampleBanner slug="web-scraper" />
 
 <a id="several-hosts-on-devices" />
+<a id="several-launches-on-devices" />
 
-### 在设备上多次启动
+## 操作移动端和桌面应用
 
-未指定 `session` 选项时，每次直接调用 `launch(mobile(...))` 都会使用独立的 agent-device 会话，以该次启动自己的运行 ID 命名（`e2e-h<host>-p<pid>-<run id>-t<target>-0`）。一次启动绝不会接管另一个会话占用的设备，无论那是另一次启动还是 `e2e run` 的工作进程。
-
-- 每次启动请引导一台空闲设备。在测试内部，运行的工作进程会先占用各自的设备：默认情况下，本地运行会驱动与其工作进程和测试文件数量相等的已引导设备。在本地请用 `--workers` 留出一台空闲设备，或在 `device` 中为每个测试目标或启动指定设备。在 CI（`CI=true`）中，留下多余的未固定已引导设备会以 `INVALID_CONFIG` 失败，因此请为每个测试目标和启动设置 `device`。
-- 未设置 `device` 选项时，同时打开的两次启动可能会将同一台已引导设备视为可用。未抢到设备的那一次会转向下一台空闲设备。如果没有剩余设备，其启动会失败。带有 `appPath` 的测试目标仍可能发生冲突：见下一点。
-- 启动从打开其应用的那一刻起才占用设备。仅指定 `appPath` 的应用在 `context.app.open()` 时才打开，因此在此之前的第二次启动可能会选到同一台设备。在启动下一个上下文之前，请先在当前上下文上调用 `context.app.install()` 和 `context.app.open()`，或在每次启动的 `device` 选项中指定各自的设备。
-- 如果程序被强行终止，下一次运行会自动关闭所属进程 PID 已消失的孤立本地会话。如果仍在运行的进程中有上下文的 `dispose()` 未能关闭其会话，它会抛出包含该会话名称的错误；后续运行会跳过该设备，直到该进程退出或你手动关闭该会话。将 `SESSION` 替换为该名称：
-
-<CodeGroup>
-```bash npm
-npx agent-device close --session "SESSION"
-```
-
-```bash pnpm
-pnpm dlx agent-device close --session "SESSION"
-```
-
-```bash bun
-bunx agent-device close --session "SESSION"
-```
-</CodeGroup>
-
-
-## 在设备上操作应用
-
-传入 `mobile()` 和应用。相同的 `screen` 代码可以同时在浏览器和设备上运行。
+传入 `mobile()` 或 `desktop()`，使用相同的 `screen` API：
 
 ```ts
 import { launch } from '@e2e-dev/core';
@@ -163,13 +104,7 @@ await using context = await launch(mobile({
 await context.screen.navigate('/products/A-1001');
 ```
 
-`app.linkBase` 使 `screen.navigate(path)` 在应用中打开链接：此处作为通用链接打开 `https://shop.example.com/products/A-1001`，或者在使用 `linkBase: 'shopapp://'` 时打开 `shopapp://products/A-1001`。不设置它时，`screen.navigate()` 接受任意应用协议的完整 URL。从主屏幕启动的程序请改为调用 `context.app.open()`。`linkBase` 也适用于 `e2e.config.ts` 中的测试目标；参阅[配置](/reference/config#linkbase)。
-
-iOS 模拟器可能会在自定义协议链接处弹出“Open in ...?”提示框。出现时点击其 `Open` 按钮：`context.screen.getByRole('button', 'Open')`。
-
-## 操作桌面应用
-
-传入 `desktop()` 和 Mac 或 Windows 应用：已构建的 `.app` 包或 `.exe` 使用 `appPath`，已安装的应用使用 `bundleId`。使用 `context.app.open()` 打开它，使用 `context.app.close()` 关闭它。
+`app.linkBase` 让 `screen.navigate(path)` 打开通用链接或自定义协议链接；如果需要改为从主屏幕启动，请调用 `context.app.open()`。同时运行多个移动端启动需要为每次启动准备一台空闲设备（参阅[在设备上多次启动](/reference/core#several-launches-on-devices)）。
 
 ```ts title="sign-in.ts"
 import { launch } from '@e2e-dev/core';
@@ -183,31 +118,27 @@ await context.app.close();
 ```
 
 <Note>
-桌面端引擎目前处于[实验阶段](/desktop)，支持 macOS 13 及以上版本和 Windows 10 及以上版本（x64）。在 macOS 上，启动脚本的程序需要辅助功能和屏幕录制权限：参阅[桌面端](/desktop#set-up)。Core 不需要 `e2e` 包；只有该页面上的 `e2e doctor` 检查会用到它。
+桌面端引擎目前处于[实验阶段](/desktop)（macOS 13+ 和 Windows 10+ x64）。在 macOS 上，请为运行脚本的程序授予辅助功能和屏幕录制权限。如果你的应用在后台不会打开窗口，请向 `launch()` 传入 `headed: true`。
 </Note>
-
-除非向 `launch` 传入 `headed: true`，否则 `context.app.open()` 会在后台启动应用。不在后台打开窗口的应用（例如文档型应用）需要 `headed: true` 或 `desktop({ physicalInput: true })`。[`context`](/desktop#control-the-app) 用于处理窗口，`screen.keyboard` 用于键盘输入。
 
 ## 保持已登录状态
 
-`context.storage.get()` 将浏览器上下文的 Cookie 和本地存储，或移动应用的持久化数据读取为一个 `Blob`。在后续运行中将其传给 `launch(engine, { app, storage })` 即可直接以已登录状态启动。`storage.set(blob)` 会替换已打开上下文的存储。`storage.clear()` 会清除浏览器存储或重置移动应用。在 iOS 上，重置会保留钥匙串项，因此应用可能仍处于已登录状态。没有可读存储的引擎会抛出 `UNSUPPORTED_CAPABILITY`。
-
-在浏览器中，你也可以在第二个上下文中复用登录状态：
+`context.storage.get()` 会将浏览器的 Cookie/localStorage 或移动应用的持久化数据拍摄快照并保存为 `Blob`。将其传给 `launch(engine, { storage })` 即可直接以已登录状态启动，或调用 `storage.clear()` 重置状态：
 
 ```ts
 const storage = await context.storage.get();
 await using next = await launch(web({ app: { url: 'https://shop.example.com' } }), { storage });
 ```
 
-在移动端，请先安装应用再恢复，之后再调用 `app.open()`。第二次本地启动需要另一台空闲设备。由于快照包含整个钥匙串，请使用专用的 iOS 模拟器。在 Android 上，读取存储会停止应用，且 Keystore 密钥保留在设备上。参阅[移动端存储支持](/mobile#what-differs-from-the-web)。
+<Warning>
+存储 Blob 以明文保存凭据。请勿将其写入日志或提交到版本控制，写入磁盘前请先加密。在 iOS 上，由于快照包含模拟器的整个钥匙串，请使用专用模拟器。
+</Warning>
 
-该 `Blob` 以明文保存凭据：不要将其写入日志或提交到版本控制，如果写入磁盘请自行加密。它只能在同一引擎和应用的上下文中恢复。
+移动端行为及 `SESSION_MISMATCH` / `SESSION_EXPIRED` 规则请参阅 [`storage`](/reference/core#storage)。
 
-在同一进程中传递时，该 `Blob` 会携带读取它的上下文中的机密值：即使恢复上下文自己的 `secrets` 未列出它们，也会对其进行脱敏。它还携带读取它的引擎、引擎版本和应用信息，以及存储的过期时间：将其恢复到其他引擎、引擎版本或应用会抛出 `SESSION_MISMATCH`，超过过期时间则会抛出 `SESSION_EXPIRED`。只有同一个 `Blob` 对象本身携带这三项信息：副本（`blob.slice()`、`new Blob([blob])`）或从磁盘加载的 `Blob` 均不携带，因此请将应用可能显示的机密值传给恢复上下文。
+## 传递机密值与处理错误
 
-## 传递机密值
-
-向 `launch` 提供机密值，然后通过 `secrets.get()` 按名称填入它们。
+向 `launch()` 传入机密值并通过 `secrets.get()` 按名称引用，确保真实值不会出现在错误、屏幕树和智能体提示词中：
 
 ```ts
 import { launch, secrets } from '@e2e-dev/core';
@@ -219,15 +150,7 @@ await context.screen.navigate('/login');
 await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 ```
 
-这些值绝不会出现在上下文抛出的错误、`screen.tree()` 或智能体读取的内容中。由你的代码主动发起的读取（例如 `textContent()`）会原样返回页面文本。
-
-程序中的每个上下文都会对所有已打开启动的机密值进行脱敏。
-
-智能体通过参数接收机密值，且只能看到名称：`context.agent.act('Sign in with {password}', { params: { password: secrets.get('SHOP_PASSWORD') } })`。
-
-## 处理错误
-
-每次失败都是一个带有 `code` 的错误。请使用 `isE2EError` 而不是 `instanceof` 来检查它。
+使用 `isE2EError(error)` 和 `error.code` 检查失败（参阅[错误](/reference/errors)）：
 
 ```ts
 import { isE2EError } from '@e2e-dev/core';
@@ -240,20 +163,9 @@ try {
 }
 ```
 
-| 错误码 | 触发时机 |
-| --- | --- |
-| `LOCATOR_NOT_FOUND` | 超时前没有匹配到任何元素。超时的等待也会返回此错误码。 |
-| `LOCATOR_AMBIGUOUS` | 定位器匹配到了多个节点。 |
-| `ACTION_FAILED` | 操作未能完成。它可能已经到达应用，因此不要重复执行付款。 |
-| `APP_UNREACHABLE` | 应用 URL 处没有任何响应。 |
-| `CANCELLED` | `signal` 中止了操作，或上下文已释放。 |
-| `ENGINE_FAILURE` | 启动在打开上下文时超时，或清理失败。请关闭已准备的引擎并重新准备一个。 |
-
-[错误参考](/reference/errors)列出了所有错误码。
-
 ## 让智能体执行操作
 
-`context.agent` 使用你传给 `launch` 的 `agents`（声明方式与 `e2e.config.ts` 相同）在上下文上执行操作。它的 `act`、`assert`、`waitFor` 和 `extract` 与在[测试](/reference/agent)中的用法一致。智能体需要 AI SDK（在首次调用时加载），下面的示例使用 `zod` 读取带类型的结果：请在引擎之外同时安装 `ai` 和 `zod`。
+安装 `ai`（如需带类型的 `extract` schema，同时安装 `zod`），并向 `launch()` 传入 `agents`。没有默认模型，因此请始终显式传入一个模型：
 
 ```ts title="checkout.ts"
 import { launch } from '@e2e-dev/core';
@@ -288,32 +200,17 @@ if (order.total <= 39_000) {
 }
 ```
 
-没有默认模型，因此请始终传入一个模型。`agent.act` 默认超时为 120 秒（可通过 `timeout` 为单次调用覆盖）。
-
-要使用其他模型或工具集，请在 [`agents`](/reference/config#agents) 下添加命名条目，并在调用时通过 `{ agent: 'reviewer' }` 选择它。直接传入 `defineTool` 创建的工具。只有测试运行器会为工具工厂启动服务。
-
 ### 回放已录制的步骤
 
-在 `launch` 上设置 `cache`，以录制通过的 `agent.act` 步骤，并在后续运行中直接回放而无需调用模型。为每个流程向 `launch()` 传入稳定的 `name`。未命名的上下文共享默认名称。缓存还会结合应用、实际生效的引擎设置、智能体名称、指令、参数以及在上下文中的出现次数来定位条目。
-
-要在预览主机上回放本地录制，请在两台主机上向 `launch()` 或 `prepare()` 传入相同的 [`appIdentity` 和 `environment`](/reference/core#appidentity)，例如 `{ appIdentity: 'shop', environment: 'test' }`。在预览环境中设置 `cache: 'read-only'`，防止它替换或删除共享录制。
-
-如果步骤的回放检查通过，录制会在上下文关闭时保存。失败的智能体步骤会丢弃未确认的录制。关于回放和自修复的工作原理，参阅[缓存](/cache)。
-
-| 选项 | 默认值 | 含义 |
-| --- | --- | --- |
-| `dir` | `E2E_CACHE_DIR`，否则为 `.e2e/cache` | 缓存目录（相对于 `launch` 的 `cwd`）。 |
-| `mode` | `read-write`，设置了 `CI` 时为 `read-only` | 设为 `read-only` 以仅回放不写入，或设为 `off`。也可以直接以字符串传入模式，例如 `cache: 'read-write'`。 |
-| `strict` | `false` | 录制过期或缺失时直接失败，而不是调用模型。 |
-| `store` | - | 用自定义的 [`CacheStore`](/cache) 替代本地文件。 |
+在 `launch()` 上设置 `cache`，并为每个流程传入稳定的 `name`，即可录制并以零模型调用回放 `agent.act()` 步骤。如果步骤的回放检查通过，录制记录会在上下文关闭时保存。要在多个预览主机之间共享录制记录，请传入相同的 [`appIdentity` 和 `environment`](/reference/core#appidentity)，并在预览环境中设置 `cache: 'read-only'`。参阅 [`cache`](/reference/core#cache) 和[缓存](/cache)。
 
 ## 在其他测试运行器中使用
 
-让你的测试运行器负责收集、断言、重试和报告。为每个工作进程或测试文件准备一个引擎，并为每个测试启动一个新上下文。
+为每个工作进程或测试文件准备一个引擎，并为每个测试启动一个新上下文：
 
 <Tabs>
   <Tab title="Playwright Test">
-    使用 Playwright 的测试 ID 区分录制。在关闭上下文之前附加失败截图。
+    使用 Playwright 的测试 ID 作为 `name` 以区分录制记录，并在关闭上下文之前附加失败截图。
 
     ```ts title="tests/fixtures.ts"
     import { test as base } from '@playwright/test';
@@ -356,7 +253,7 @@ if (order.total <= 39_000) {
     ```
   </Tab>
   <Tab title="Vitest">
-    传入 Vitest 的 `signal`，以便在测试超时时取消正在运行的操作。对于包含空格的标题，请使用符合[命名规则](/reference/core#launch)的稳定 ID。
+    传入 Vitest 的 `signal`，以便在超时时取消正在运行的操作。对于包含空格的标题，请使用符合[命名规则](/reference/core#launch)的稳定 ID。
 
     ```ts title="tests/checkout.test.ts"
     import { expect, test as base } from 'vitest';
@@ -387,14 +284,6 @@ if (order.total <= 39_000) {
     ```
   </Tab>
 </Tabs>
-
-| 规则 | 原因 |
-| --- | --- |
-| 共享设置 | 在 `prepare()` 中统一传入带应用配置的引擎，并设置智能体和缓存。每个测试都可以向 `launch()` 传入各自的 `name`、`overrides`、`storage` 和 `signal`。 |
-| 信号 | `launch` 不会安装信号处理程序，因此你的运行器仍掌控 `SIGINT` 和 `SIGTERM` 处理及测试夹具清理。 |
-| 取消和超时 | 将你的运行器的 `AbortSignal`（例如 Vitest 的 `signal`）传给 `launch()`。在 Playwright Test 中不要传 `signal`，这样测试夹具清理仍保留自己的预算来截取失败截图。在 `prepare()` 中设置 `timeout` 以指定单次操作的默认超时。 |
-| 确认缓存步骤 | 为每个测试提供稳定的上下文名称。在 `agent.act()` 后添加检查（例如 `locator.waitFor()`），避免后续失败丢弃其录制。 |
-| 保留产物 | 向 `prepare()` 传入 `artifactsDir`，在 `dispose()` 之后保留截图和录制，或在上下文仍打开时于测试清理阶段附加它们。 |
 
 ## 下一步
 

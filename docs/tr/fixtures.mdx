@@ -209,10 +209,9 @@ ele alır:
   testlere fixture değeri üzerinden ver.
 - Node.js'te farklı URL sorgularına ya da fragment'lara sahip ES modül
   içe aktarmalarının her biri kendi fixture örneğini alır.
-- Node.js'te bir modülün URL'sini bir yüklemeden diğerine farklı değiştiren
-  başka bir modül `resolve` hook'u, önceki örnek hâlâ etkinken fixture'ı
-  yeniden kurdurabilir. Kaçınılacak durum için bkz.
-  [Worker fixture'ları](/reference/test#worker-fixtures).
+- Bir Node.js `resolve` hook'u kullanıyorsan
+  [worker fixture'larını yeniden kullanmak](/reference/test#worker-fixtures) için
+  modül URL'sini yeniden yüklemeler boyunca sabit tut.
 - Bun'da bir test dosyasında tanımlanan worker fixture'ı, Bun dosyayı her
   yeniden yüklediğinde yeni bir örnek alır. Eski örnek, worker bitene kadar
   kurulu kalır.

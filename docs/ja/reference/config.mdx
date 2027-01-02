@@ -250,6 +250,8 @@ expect: {
 cleanupTimeout: 60_000, // default: 30000
 ```
 
+Ctrl-C、[`--max-failures`](/reference/cli#e2e-run)、[`--max-duration`](/reference/cli#e2e-run)、またはアプリのクラッシュによって実行が停止したあと、クリーンアップ内の e2e 呼び出しは、停止時点から計測する 1 つの `cleanupTimeout` を共有します。
+
 #### `retries`
 
 テストごとのリトライ回数です。
@@ -393,7 +395,7 @@ telemetry: false, // default: true
 ```
 
 - `run`、`explore`、`mcp`、`list`、`doctor`、`cache`、`report`、`e2e/runner` の `run()` と `explore()` など、設定を読み込むすべてのコマンドがこの値を参照します。そのコマンドは何も送信せず、テレメトリの通知も表示しません。`e2e mcp` は、セッションが設定を読み込まなかった場合でも終了時にこの値を参照します。
-- `upgrade` や `guide` のように設定を読み込まないコマンドは参照しません。それらには `E2E_TELEMETRY_DISABLED=1` を設定してください。
+- `upgrade` のように設定を読み込まないコマンドは参照しません。それらには `E2E_TELEMETRY_DISABLED=1` を設定してください。
 - `e2e telemetry` も設定を読み込み、無効化の理由としてこの設定を表示します。
 - `true` の場合は、`e2e telemetry` と環境変数の指定に従います。
 - リプレイキャッシュには影響しません。
@@ -792,12 +794,13 @@ output: 'test-results/e2e', // default: '.e2e'
 | `ai-trace.json` | `--ai-trace` |
 | `timings.json` | 各ファイルの所要時間。[開始順](#workers)を決めます。[所要時間の履歴をキャッシュする](/ci#cache-the-timings-history)を参照してください |
 | `report-with-reruns.json` | `--last-failed` の再実行が書き込みます。初回実行とその後のすべての再実行を 1 つのレポートにまとめたもので、`report.json` と同じ実行 ID を持ちます。`--last-failed` を付けない実行はこれを削除します |
-| `results/` | テストごとに 1 ディレクトリ。[`trace`](#trace) モードで残す[トレースページ](/debugging#traces) `trace.md` と、スクリーンショット、動画、ダウンロード、ログを保存し、試行ごとに `attempt-<n>/` を作ります。テスト開始時に消去します。`--last-failed` の再実行は、以前の実行が参照するファイルを残し、自身の試行を各テストの `rerun-<n>/` に保存します |
+| `results/` | テストごとに 1 ディレクトリ。[`trace`](#trace) モードで残す[トレースページ](/debugging#traces) `trace.md` と、スクリーンショット、動画、ダウンロード、ログを保存し、試行ごとに `attempt-<n>/` を作ります。各ディレクトリは最初のファイルが書き込まれるときに作成されます。テスト開始時に消去します。`--last-failed` の再実行は、以前の実行が参照するファイルを残し、自身の試行を各テストの `rerun-<n>/` に保存します |
 | `sessions/` | 実行の暗号化済み `test.setup` セッション。終了時に削除します |
 | `since-last-run.json` | [`--since-last-run`](/reference/cli#since-last-run) 実行が書き込みます（全テストが除外された場合も含む）。パスまたはスキップしたすべてのテストと、実行時の作業ツリーを記録します。フラグなしの実行では、失敗したテスト、未到達のテスト、クリーンアップに失敗したテストをここから取り除きます |
 | `videos/<session>/` | [`e2e mcp`](/reference/mcp#recording) セッションの録画 |
 
 - テスト開始前に停止した実行は、ここに何も書き込みません（`NO_TESTS`、収集エラー、`NO_LAST_RUN`、サービスの起動失敗、中断）。`since-last-run.json` だけは引き続き書き込みます。前回の `report.json`、`ai-trace.json`、`results/` はそのままなので、`--last-failed` は最後にテストを実行した結果を読み続けます。
+- 1 つの出力ディレクトリを同時に使用できるのは 1 つの実行だけです。同じディレクトリに対する 2 つ目の `e2e run` または `e2e explore` は `RUNNER_BUSY` で失敗し、そこには何も書き込みません。両方を同時に実行するには `--output <dir>` を渡してください。
 - `e2e mcp` セッションは試行の成果物を `results/mcp/` に書き込み、そこを消去しません。
 - リプレイキャッシュは `output` にかかわらず [`cache.dir`](#dir) に残ります。
 - `e2e init` が `.gitignore` に追加するのは、デフォルトの `.e2e/` パスだけです。`output` を別の場所にした場合、自分でそのディレクトリを `.gitignore` に追加してください。
@@ -877,7 +880,7 @@ async putLink(link, { signal }) {
 
 #### 実行が記録するもの
 
-各テストには [`<output>`](#output)`/results/` の下に 1 つのディレクトリが作られ、トレースページと試行ごとの `attempt-<n>` が入ります。直列グループのテストは 1 つのディレクトリを共有します。
+テストのファイルは [`<output>`](#output)`/results/` 配下の 1 つのディレクトリに入り、トレースページと試行ごとの `attempt-<n>` が含まれます。各ディレクトリは最初のファイルが書き込まれるときに作成されるため、何も書き込まないテストにはディレクトリが作られません。直列グループのテストは 1 つのディレクトリを共有します。
 
 ```text
 .e2e/results/todos-adds-a-todo-1a2b3c4d5e6f7a8b/trace.md
@@ -974,6 +977,7 @@ trace: 'on', // default: 'retain-on-failure'
 - デフォルトはローカルと CI で同じです。
 - トレースページは `<output>/results/` 内の[テストディレクトリ](#what-a-run-captures)にある Markdown の `trace.md` です。
 - すべてのエンジンで使えます。[トレースページに含まれる内容](#what-a-trace-page-holds)に構成の一覧、[デバッグ](/debugging#traces)に例があります。
+- e2e は最後のリトライが終わってテストが完了した時点でそのテストのページを書き出すため、実行がまだ続いていても読むことができます。シリアルグループのページはグループの完了時に書き出されます。実行が終わるまでは `report.json` がまだ書かれていないため、ページの最終行には実行がまだ進行中だったと記載されます。
 
 #### `video`
 
@@ -999,9 +1003,9 @@ video: 'retain-on-failure', // default: 'off'
 
 | 録画方式 | 試行の成果物ディレクトリ内のファイル |
 | --- | --- |
-| ブラウザエンジン | `video/video.webm`。試行で表示したページごとに 1 セグメントで、2 つ目以降は `video/video-part<n>.webm` です。[`web({ screencast })`](/reference/web#options) でフレームのサイズと画質を設定します |
-| モバイルエンジン、agent-device | `video/video.mp4` |
-| プロバイダー自身の録画（[`BrowserProvider.record`](/reference/web#recording-on-the-provider)、[`DeviceProvider.record`](/mobile#hosted-devices)） | プロバイダーが書いたファイルを `video/<file>` として保存します。Kernel は `video/replay.mp4` です。またはサービス側が保持する録画へのリンクで、`path` の代わりに `url` を記録します。ランナーはダウンロードしません |
+| ブラウザエンジン | `video/001.webm` から始まる連番ファイルで、試行で表示したページごとに 1 セグメントです。[`web({ screencast })`](/reference/web#options) でフレームのサイズと画質を設定します |
+| モバイルエンジン、agent-device | `video/001.mp4` |
+| プロバイダー自身の録画（[`BrowserProvider.record`](/reference/web#recording-on-the-provider)、[`DeviceProvider.record`](/reference/mobile#hosted-devices)） | プロバイダーが書いたファイルを `video/001.mp4` のような同じ連番名で保存します。またはサービス側が保持する録画へのリンクで、`path` の代わりに `url` を記録します。ランナーはダウンロードしません |
 
 - 各セグメントには `startedAt` があり、`step.startedAt - artifact.startedAt` がそのセグメント内のステップの開始位置になります。
 - 失敗の要約には録画のパスを表示します。ホスト型ブラウザ側が保持している場合は URL を表示します。
@@ -1350,7 +1354,7 @@ export default defineConfig({
 });
 ```
 
-`start` は非同期ジェネレーターです。その中で依存先を起動し、テストに渡したい値を 1 回だけ `yield` して、`yield` の後で依存先を停止します。`yield` の後のコードは、サービスが不要になったときに実行されます。`start` には `{ signal, services, projectRoot, env, notice, fail }` が渡されます。`signal` は、起動がキャンセルされたとき、このサービスが起動中に別のサービスが失敗したとき、`startupTimeout` 以内に `yield` しないとき、`yield` 後の後処理が `shutdownTimeout` 以内に終わらないとき、または `e2e run` や `e2e explore` のテスト実行中やサービス停止中に 2 回目の Ctrl+C が押されたときに中断されます。進捗行を出すには `notice(message)`、`yield` 後の予期しないクラッシュを報告するには `fail(cause)` を呼び出してください。`e2e run` では、`fail(cause)` は未完了の依存ターゲットを `APP_UNREACHABLE`（または原因のエラーコード）で失敗させて待機中のテストをスキップします。`e2e mcp` と `e2e session` では警告をログに出力し、次のセッションでサービスを再度起動します。
+`start` は非同期ジェネレーターです。その中で依存先を起動し、テストに渡したい値を 1 回だけ `yield` して、`yield` の後で依存先を停止します。`yield` の後のコードは、サービスが不要になったときに実行されます。`start` には `{ signal, services, projectRoot, env, notice, fail }` が渡されます。`signal` は、起動がキャンセルされたとき（他に待機中のセッションがないキャンセル済みの `open_session` や `e2e session open` を含む）、このサービスが起動中に別のサービスが失敗したとき、`startupTimeout` 以内に `yield` しないとき、`yield` 後の後処理が `shutdownTimeout` 以内に終わらないとき、または `e2e run` や `e2e explore` のテスト実行中やサービス停止中に 2 回目の Ctrl+C が押されたときに中断されます。進捗行を出すには `notice(message)`（シークレットは含めないでください）、`yield` 後の予期しないクラッシュを報告するには `fail(cause)` を呼び出してください。`e2e run` では、`fail(cause)` は未完了の依存ターゲットを `APP_UNREACHABLE`（または原因の非テスト系 e2e エラーコード）で失敗させて待機中のテストをスキップします。`e2e mcp` と `e2e session` では警告をログに出力し、次のセッションでサービスを再度起動します。`e2e run` でサービス内の未捕捉例外または未処理の rejection が発生すると、`UNCAUGHT_ERROR` で失敗してすべてのテストとサービスを停止し、終了コード 3 で終了します。
 
 サービス上の `startupTimeout` と `shutdownTimeout` は、起動（デフォルト 60000）と停止（デフォルト 10000）の制限時間をミリ秒で指定します。
 
@@ -1368,7 +1372,7 @@ const payments = defineService({
 独立したサービスは並列に起動し、各サービスは自身の `needs` にあるサービスの準備完了だけを待ちます。各サービスの `startupTimeout` は `needs` の準備が整った時点から計測されます。起動済みのサービスは逆順で、自身の `needs` にあるサービスより先に停止します。
 
 - `e2e run` と `e2e explore`: サービスはエンジンの起動前に起動し、エンジンの停止後に停止します。実行するテストが 0 件の実行では何も起動しません。
-- `e2e mcp` と `e2e session`: ある設定ファイル上で、そのサービスを直接または別サービスの `needs` 経由で使うターゲットに対する最初のセッションが開いたときに起動し、それを使うすべてのセッションが停止した後に停止します。
+- `e2e mcp` と `e2e session`: ある設定ファイル上で、そのサービスを直接または別サービスの `needs` 経由で使うターゲットに対する最初のセッションが開いたときに起動し、それを使うすべてのセッションが停止した後に停止します。設定の編集は、サービスを使う最後のセッションが閉じて新しいセッションが開いたあとに適用されます。
 
 サービスの起動に失敗した場合、e2e はまだ起動中のサービスをキャンセルし、すでに起動済みのサービスを停止します。`e2e mcp` と `e2e session` では、別セッションが必要とするサービスは稼働を続けます。`undefined` を設定したエントリーは何も起動せず、テスト内での値も `undefined` になります。
 
@@ -1394,10 +1398,17 @@ const seed = defineService({
 | `INVALID_CONFIG` | 設定読み込み時に、`services` がプレーンオブジェクトでない、エントリーが `start` 関数を持つプレーンオブジェクトでない、エントリーに未知のキーがある、`autoStart` が真偽値でない、`needs` がターゲットの `needs` と同じ規則に違反している、1 つのサービスが 2 つの名前で登録されている、サービス同士が循環参照している、またはエンジンの `app: { service }` が `services` にない名前を指定している場合。 |
 | `UNSUPPORTED_CAPABILITY` | この実行で起動されていない `autoStart: false` サービスを必要とするターゲットに対して、テストが `launch()` を呼び出した場合。 |
 | `SERVICE_START_FAILED` | `start` が例外を投げる、`yield` せずに終了する、非同期ジェネレーターでない、または `startupTimeout` 以内に `yield` しない場合。 |
-| `INVALID_SERVICE_VALUE` | `yield` した値がプレーンオブジェクトでない、独自クラスのインスタンスのようにコピーできない値を含む、または Map や Set の中に関数を含む場合。[サービスが yield できる値](/services#what-a-service-can-yield)を参照してください。 |
+| `INVALID_SERVICE_VALUE` | `yield` した値がプレーンオブジェクトでない、独自クラスのインスタンスのようにコピーできない値を含む、または Map や Set の中に関数を含む場合。下の yield できる値のルールを参照してください。 |
 | `SERVICE_STOP_FAILED` | `yield` の後のコードが例外を投げる、2 回目の `yield` を行う、またはサービスの `shutdownTimeout` 以内に終了しない場合。 |
 
 `defineService` はサービスをそのまま返します。テストへコピーできない値を `yield` すると型エラーになります。`start` 内の `services` が `needs` から型付けされるよう、`services` 内にインラインで書くのではなく `defineService` でサービスを定義してください。
+
+**サービスが yield できる値。** [`v8.serialize`](https://nodejs.org/api/v8.html#v8serializevalue) でコピーされるプレーンオブジェクトを `yield` してください。
+
+- プレーンオブジェクト、配列、`Map`、`Set` は任意の深さでネストできます。
+- 文字列、数値、真偽値、bigint、`null`、`undefined`、`Date`、`RegExp`、組み込みエラー（`TypeError` など）、`ArrayBuffer`、型付き配列（`Buffer` など）はその型を保ちます。
+- 関数はプレーンオブジェクトと配列のどの階層でも使えますが、`Map` や `Set` の中では使えません。関数は `this` を `undefined` にして実行され（`this` を使うメソッドはアロー関数で包んでください）、引数と戻り値には関数を含められません。
+- 独自クラスのインスタンス（独自の `Error` サブクラスを含む）は TypeScript の構造的チェックを通過しますが、起動時に `INVALID_SERVICE_VALUE` で失敗します。
 
 </Fold>
 
@@ -1479,7 +1490,7 @@ export default defineConfig({
 - `args` の各要素と `env` の各値は文字列です。`undefined` の `env` 値は取り除きます。
 - `reuseExisting` が有効ですでにプロセスが動いている場合、`env` はそのプロセスに届きません。一致する値と固定のサービスポートで起動しておいてください。
 - `args` と `env` は 1 つの `startupTimeout` 予算を共有し、準備完了ポーリングには別の `startupTimeout` 予算が与えられます。
-- ランナーはエンジンの停止後にプロセスグループを停止します。`shutdownTimeout` は強制終了までの猶予時間です。2 回目の Ctrl+C は即座に強制終了します。
+- エンジンの停止後、Windows のクリーンアップでは実行中のサーバーランチャーとその子プロセスを強制停止します。その他のプラットフォームでは、`shutdownTimeout` がプロセスグループの強制終了までの猶予時間になります。2 回目の Ctrl+C はこの猶予時間を省略します。
 - `e2e run` で起動後にサーバーが終了した場合（終了コード 0 を含む）、それに依存する未完了ターゲットは `APP_UNREACHABLE` で失敗し、待機中のテストをスキップします。`e2e mcp` と `e2e session` では終了を警告としてログに記録し、次のセッションでサーバーを再度起動します。
 - `log` は stdout と stderr をプロジェクトルート内のファイルに追記します。起動タイムアウトや予期しない終了時には、登録済みシークレットとプロバイダーキーを秘匿したうえで、末尾 20 行（最大 4,096 文字）をエラーに引用します。その他の `env` と `inheritEnv` の値は出力されたまま表示されるため、機密値は [`secrets`](#secrets) に宣言してください。
 - `reuseExisting` には固定の `port` が必要です。サーバー開始前に `readyPath` がすでに応答している場合、ランナーはそのプロセスを使います。起動も停止も行いません。CI では通知してこの設定を無視し、常にサーバーを起動します。
@@ -1613,7 +1624,7 @@ export default defineConfig({
 
 ### cache
 
-リプレイキャッシュのモードまたはオプションです。`read-write` モードでは、[リプレイチェック](/cache#replay-checks)に成功した `agent.act()` を、テストが成功した時点で記録します。
+リプレイキャッシュのモードまたはオプションです。`read-write` モードでは、[リプレイチェック](/reference/config#replay-checks)に成功した `agent.act()` を、テストが成功した時点で記録します。
 
 ```ts
 cache: { mode: 'read-write', dir: '.e2e/cache', strict: true },
@@ -1822,3 +1833,160 @@ e2e は自身で TypeScript と JSX をコンパイルします。これらの�
 - 各ファイルは型情報なしで個別にコンパイルします。そのため、`import type` を使わずにインポートした型は、インポートが出力に残る場合に読み込みが失敗します。`emitDecoratorMetadata` の下でのデコレーター付きメンバーの型、再エクスポートする型などです。エラーは変更すべきインポートを示します。
 - `with { type: 'json' }` なしでインポートした JSON ファイルは、解析済みの内容をデフォルトエクスポートとして読み込みます。
 - スタックトレースと失敗位置は TypeScript ソースを指します。別ローダーのソースマップ（`NODE_OPTIONS=--import tsx`）を経由する場合も同じです。
+
+## リプレイキャッシュ
+
+このセクションでは、リプレイキャッシュの停止理由、レポートフィールド、上限、および `.replay.yaml` 形式について説明します。日常的な使い方と CI 設定については[キャッシュ](/cache)を参照してください。
+
+### ステップがリプレイされなかった理由
+
+各 `act` ステップには、[トレースページ](/debugging#traces)および `result.cache` にキャッシュの詳細が含まれます。
+
+| 実行サマリー | `step.cache.mode` | 意味 |
+| --- | --- | --- |
+| `replayed` | `self-finalized` | モデル呼び出しなしで完全にリプレイされました。 |
+| `handed off` | `agent-concluded` | リプレイを開始したあと、エージェントに引き継ぎました。 |
+| `missed` | `missed` | 最初からモデルを呼び出したか、[`--strict-cache`](/cache#fail-on-a-stale-recording) の下で失敗しました。 |
+
+ステップがキャッシュミスまたは引き継ぎになった場合、トレースにはその理由と停止したアクションが表示されます。`truncated` の記録はリプレイされないため、デフォルトレポーターもステップが変わるまでステップ行にその旨を表示します。
+
+```text
+   ✓ adds a note > agent.act "Add a note to the first row" 9.41s · 3 model calls · not replayed: truncated
+```
+
+| 理由 | 発生した内容 | 対処法 |
+| --- | --- | --- |
+| `no-entry` | このステップとパラメーターに一致する記録がありません。 | 次回検証に成功した実行で記録されます。 |
+| `retry` | リトライではリプレイをスキップしてモデルを呼び出します（`--strict-cache` が有効な場合を除く）。 | 対応不要です。 |
+| `invalid-entry` | 記録が読み取れない、互換性がない、または現在の入力を安全に使用できません。 | ステップの詳細を確認してください。`unique()` の競合では、異なるフィールド値を使い、ターゲットには通常のパラメーターを渡してください。読み取れない記録は `npx e2e cache clear` で消去します。 |
+| `truncated` | 記録がサイズまたはアクション数の上限に達しました（[上限と欠損](#limits-and-gaps)）。 | ステップをより小さなゴールに分割するか、シークレットを `Secret` ハンドルで渡してください。 |
+| `wrong-context` | 記録時とは異なるルートからアプリが開始しました。 | ステップの前に同じ画面を開いてください。 |
+| `target-not-found` | 記録されたコントロールが 15 秒以内に現れませんでした（コントロールが非表示または画面外のままだった座標タップ・ホバー・ドラッグを含みます）。 | UI が変わった場合は、次回の成功実行でキャッシュが更新されます。名前のないコントロールにはラベルを付けるか、名前付きコンテナー内に入れてください。 |
+| `target-ambiguous` | 記録が 1 つを期待した箇所で複数のコントロールが一致したか、一致するコントロールの数が変わりました。 | 繰り返されるコントロールには区別できる名前を付けるか、一意のテストデータを使ってください。 |
+| `gap` | 安全にリプレイできないアクションです（[上限と欠損](#limits-and-gaps)）。 | エージェントに任せるか、`params` で安定した値を渡してください。 |
+| `action-failed` | アクションが失敗したか、次のアクションの前にリプレイが画面全体を読み取れませんでした。 | トレースを確認してください。通常の実行では、残りのアクションをエージェントが完了できます。 |
+| `action-uncertain` | リプレイしたアクションが失敗し、反映された可能性があります。エージェントは操作前に画面を確認します。 | アプリを確認してください。 |
+| `viewport-changed` | 座標指定のタップ・ホバー・ドラッグが異なるビューポートサイズで記録されました。 | ビューポートサイズを一定に保ってください。 |
+| `end-mismatch` | 結果がすでに表示されていた、予期しないアラートが現れた、または最終チェックに失敗しました。リプレイ開始前に結果が表示されていた場合、自動記録ではエージェントが通常どおり操作できます。リプレイ済みのアクションのあと、または編集済みの記録では、エージェントは結果の検査だけを行えます。 | 残留データ、不安定なバナー、または実際のリグレッションを確認してください。`--strict-cache` の下で結果が遅れて届く場合は、[`agent.act` に `timeout`](/reference/agent#agent-act) を設定してください。 |
+
+JSON レポートでは、`step.cache.write` にエントリーへ行った処理を記録します。
+
+| `step.cache.write` | 意味 |
+| --- | --- |
+| `saved` | 今後の実行向けに記録しました。 |
+| `kept` | 既存のエントリーをそのまま残しました（[手動編集したファイル](#review-and-edit-recordings)を含みます）。 |
+| `unconfirmed` | 後続のチェックがステップを確認する前にテストが失敗したため保存しませんでした（失敗した [`expect.soft`](/reference/expect#soft-assertions) を含みます）。 |
+| `evicted` | リプレイに失敗した、修復が必要だった、または失敗前に確認されなかったため削除しました。編集済みファイルやモデルに到達できなかった実行のエントリーは削除しません。フローの失敗（`MODEL_OUTPUT_INVALID`、`CONTEXT_OVERFLOW`、`MODEL_REFUSED`、`STEP_TIMEOUT`、または `afterEach` の失敗）では引き続き削除します。 |
+| `no-change` | 有効なリプレイチェックがなかった、ステップ前にすべて満たされていた（[クロスオリジン iframe](/reference/web#framelocator) にのみ触れるステップを含む）、エンジンがアクションの実行を確認できなかった、または予期しないアラートが現れたため保存しませんでした。 |
+| `not-written` | キャッシュストアが拒否したか書き込みに失敗したため保存しませんでした（サイズ上限の超過など）。 |
+
+### 上限と欠損
+
+ステップが 50 回を超えるアクションを実行した、4,096 文字を超える文字列（または登録済みシークレットそのもの）を入力した、使用できる説明のないコントロールを操作した、あるいは画面読み取り後に学習したシークレットを含むか 300 文字を超える識別ラベルを持つコンテナー内を操作した場合、記録は `truncated` になります。エンジンがアクセシビリティツリーを切り詰めた場合、e2e はそのステップの記録をスキップします。表示範囲を絞って（大きなテーブルをフィルターするなど）から再記録してください。
+
+デシジョンエグゼキューターは、結果を示す可視テキストが 1 つある場合（ステータス、アラート、ログメッセージ、見出し、またはテスト ID を持つ要素上の短いテキスト）にのみステップを記録します。
+
+安全にリプレイできない一部のアクションは `gap` としてマークされます。記録は最初の欠損で停止し、リプレイはその位置でステップをエージェントに引き継ぎます。
+
+- 状態を変更する[プロジェクトツール](/tools)、リプレイできない読み取り専用プロジェクトツール（[キャッシュされた実行](/tools#cached-runs)）、または[カスタムエグゼキューター](/executors#replay-cache)自身が持ち込むツール。
+- 画面から読み取った値（新たに生成されたワンタイムコードやトークンなど）やスクリーンショットから読み取った値の入力。
+
+指示文や `params` に含まれる値、およびエージェントが組み立てた値（"tomorrow" から計算した日付など）はそのままリプレイされるため、相対日付はテスト側で計算して `params` で渡してください。ワンタイムコードのフィールド、またはワンタイムコードを表示したステップでフォーカス中のフィールドでは、指示文や `params` に明示された 2 文字以上の値全体だけがリプレイされます。桁ごとの入力欄へ分けたコードや `press`/`pressKey` による 1 文字ずつの入力は欠損になります。
+
+`--strict-cache` の下では、`truncated` な記録、`gap`、未保存ステップ、および例外を投げたか出力が変わった読み取り専用ツールはすべて `REPLAY_MISSING` で失敗します。ステップを分割する、入力値を `params` で渡す、またはその部分を `screen` 呼び出しで操作してください。変更されたキャッシュキー（`REPLAY_STALE`）と欠落エントリー（`REPLAY_MISSING`）を区別するのは組み込みのファイルストアだけです。
+
+### リプレイチェック
+
+各エントリーは `.e2e/cache/` 配下の YAML ファイルで、`cart-adds-an-item.3f9c2a1b7d40e5a6.replay.yaml` のようにテストファイル名、タイトル、短いハッシュで命名されます。記録には `prompt`、`verify`、ステップ、ターゲット記述、入力テキスト、短い要約、ルートチェック、読み取り専用ツール呼び出し（名前、平文入力、出力そのものではなく出力のハッシュ）、`metadata`、チェックサムが含まれます。システムプロンプト、トランスクリプト、スクリーンショット、DOM ツリー、登録済みシークレットの値は保存しません。
+
+```yaml title=".e2e/cache/cart-adds-an-item.3f9c2a1b7d40e5a6.replay.yaml (excerpt)"
+prompt: Add one item to the cart
+
+verify:
+  - role: status
+    check: exact
+    expected: 1 item
+
+  - testId: cart-row
+    withinTestId: cart-panel
+    check: count
+    expected: "1"
+
+  - role: button
+    name: Checkout
+    withinTestId: cart-panel
+    check: visible
+```
+
+| フィールド | 意味 |
+| --- | --- |
+| `testId`、`role`、または `text` | 要素の探し方。いずれか 1 つだけを使います。 |
+| `name` | アクセシブルな名前。`role` と併用する場合のみ指定します。`visible` のロールチェックでは必須です。 |
+| `withinTestId` | 内部を検索する親要素のテスト ID。 |
+| `withinLabel` | その親要素を識別するテキスト（`withinTestId` が必須）。ID が再利用される行の結果を保護します。 |
+| `beforeLabel` | ボタンが変わる前の同じ行（`withinLabel` が必須）。すでに起きた結果を検出するために使います。 |
+| `check` | `visible`、`hidden`、`checked`、`unchecked`、`exact`、`contains`、`value`、または `count`。テキストまたは値を持つ `testId` 要素では、`visible` だけを結果チェックにすることはできません。アサーションの記録では `exact`、`checked`、`unchecked` のみを使います。 |
+| `expected` | `exact`/`contains` のテキスト、`value` のフィールド値、または `count` の引用符付き整数。 |
+
+- 結果メッセージには `exact` を使い、空の画面や `"Not paid"` が誤ってパスしないよう、`contains`、`hidden`、または `count` が 0 のチェックは肯定的な変化と組み合わせてください。
+- 2 つ以上の要素に一致するチェックは、`hidden` と `count`（`withinTestId` で範囲を限定してください）を除き失敗します。
+
+### 記録の確認と編集
+
+`.replay.yaml` ファイル内の `verify` と `steps` は手動で編集できます。記録された値（空白、コメント、書式は除く）を変更すると末尾のチェックサムが無効になり、ファイルは編集済みとして扱われます。e2e はそのままリプレイし、上書きも削除もせず、一致しなくなった場合はモデルにフォールバックします（`--strict-cache` では失敗します）。再記録するにはファイルを削除するか `e2e cache clear` を実行してください。`metadata` とチェックサムはそのまま残してください。
+
+- **ルートの一致:** ルートは動的 ID、トークン、タイムスタンプ、フラグメントを無視してオリジン、パス、クエリパラメーターを比較します。アプリ自身のオリジン上のページはパスのみで比較するため、`appIdentity` と `environment` を共有するプレビュー URL 同士で一致します。
+- **ターゲットの一致:** e2e は安定した一意のテスト ID を優先し、`actionLabel`（アクセシブルな名前または可視テキスト）、プレースホルダー、行やダイアログのスコープ（`withinTestId`、`within`）も確認します。OS バージョンによってタイトルが変わるシステムダイアログでは、ターゲットに `alertText` を設定してダイアログテキストの完全一致を要求してください。
+- **中間パス（`onPath`）:** リプレイは操作前に記録された中間パスを待機します。実行ごとに新しい URL（新しい注文 ID など）を生成するアプリでは、作成と次の操作を別々の `agent.act` ステップに分けてください。
+- **タイムアウト:** リプレイはアクションごとに最大 15 秒待機します。最終チェックは残りのステップ時間を上限として [`assertionTimeout`](#assertiontimeout)（デフォルト 5 秒）を共有します。厳格モード以外では、不一致をエージェントが検査できるよう残りのステップ時間の半分（最大 20 秒）を確保します。厳格モードでは、[`agent.act` に明示した `timeout`](/reference/agent#agent-act) が `assertionTimeout` に代わるため、残りのステップ時間をチェックに使えます。
+
+### チェックアウト間でキャッシュを共有する
+
+`E2E_CACHE_DIR` または `--cache-dir` で複数のチェックアウトやワークツリーから 1 つの共有フォルダーを指定し、各チェックアウトで同じ `projectId`（または `package.json` の `name`）を設定してください。
+
+<CodeGroup>
+```bash npm
+E2E_CACHE_DIR=~/.cache/my-app/e2e npx e2e run
+```
+
+```bash pnpm
+E2E_CACHE_DIR=~/.cache/my-app/e2e pnpm exec e2e run
+```
+
+```bash bun
+E2E_CACHE_DIR=~/.cache/my-app/e2e bunx e2e run
+```
+</CodeGroup>
+
+- 書き込みはアトミックなので、並列実行でディレクトリを共有できます。いずれかのチェックアウトで失敗した実行は共有エントリーを削除し、同じアプリ識別情報を持つ異なるブランチ同士は互いを上書きします。
+- この上書き設定が有効な間、`cache.dir` にコミットされたキャッシュは読み込まれません。`--strict-cache` がリポジトリ間でエントリーを混在させないよう、プロジェクトごとに 1 つのディレクトリを使ってください。
+
+### JSON の記録を置き換える
+
+以前の `e2e` バージョンが書き出していた `.json` の記録はリプレイされなくなりました。移行するには次の手順を行ってください。
+
+1. モデルを使って `read-write` モードでテストスイートを 1 回実行します。
+2. 新しい `.replay.yaml` ファイルをコミットします。
+3. 古い `.json` ファイルを削除します（`e2e cache clear` は `.json` と `.replay.yaml` の両方を削除するため使わないでください）。
+
+### リプレイ中に決済を検証する
+
+キャッシュなし実行とキャッシュあり実行の両方でテスト API を確認するには、[`onAction`](/reference/agent#agent-act) を使います。試行ごとに独立したチェックアウトを用意してください。
+
+```ts
+let paid = false;
+await agent.act('Pay invoice INV-731 in full', {
+  onBeforeAction() {
+    if (paid) throw new Error('Payment already settled');
+  },
+  async onAction() {
+    const charges = await checkout.settledCharges();
+    if (charges === null) return;
+    expect(charges).toEqual([{ invoice: 'INV-731', cents: 2500, status: 'paid' }]);
+    paid = true;
+  },
+});
+expect(paid).toBe(true);
+```
+
+フックが失敗するとステップは停止し、最終チェックによって決済を送信しなかったステップを検出できます。

@@ -20,6 +20,8 @@ télécharge le navigateur configuré lors de la première exécution. Consultez
 [Installer les navigateurs](/reference/web#installing-browsers) pour les
 plateformes, les sources de téléchargement et la configuration CI.
 
+<ExampleBanner slug="stripe" />
+
 ## Démarrer votre app
 
 Passez l'URL de votre app à `web()` dans `app.url`.
@@ -132,10 +134,10 @@ un `401` provenant de `app.url` et de toute origine dans
 l'exclut automatiquement des rapports, des logs et des entrées du modèle :
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [
     {
       engine: web({
@@ -146,7 +148,7 @@ export default {
       }),
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 ## Viewports
@@ -161,18 +163,18 @@ outil [`resize_viewport`](/reference/agent#action-tools).
 par défaut est 1280 sur 720. Ajoutez une cible par taille :
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 const app = { url: 'http://localhost:3000' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'desktop', engine: web({ app }) },
     { name: 'tablet', engine: web({ app, viewport: { width: 820, height: 1180 } }) },
     { name: 'phone', engine: web({ app, viewport: { width: 390, height: 844 } }) },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 Chaque test s'exécute sur chaque cible, avec un résultat distinct par nom de

@@ -160,7 +160,7 @@ Celah Direncanakan ada di roadmap, dan celah Belum ada tidak punya tanggal. Cela
 | file `.feature` Cucumber, `file:preprocessor` | Tulis ulang fitur sebagai tes. TypeScript tidak memerlukan preprocessor |
 | Pengujian komponen | Biarkan di Cypress. e2e menguji aplikasi yang sedang berjalan |
 | `.parent()`, `.closest()`, `.siblings()`, `.next()` | Cari leluhurnya lalu persempit: `card.filter({ has: child })` |
-| `{ force: true }` | Bertindaklah pada label yang terlihat, atau `tap({ position })`, yang melewati pemeriksaan actionability |
+| `{ force: true }` | Bertindaklah pada label yang terlihat, atau gunakan `tap({ position })`. Cara ini melewati pemeriksaan aktif dan tertutup, meski tetap menunggu elemen berhenti bergerak |
 
 ## Apa yang sengaja berbeda
 

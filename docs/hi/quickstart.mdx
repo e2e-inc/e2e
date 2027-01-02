@@ -258,7 +258,7 @@ test('the agent opens General', async ({ app, agent, screen }) => {
 
   हर टेस्ट अपने पहले स्टेप से पहले ऐप को नए सिरे से लॉन्च करता है, ताकि वह वहीं
   से शुरू न हो जहाँ पिछला टेस्ट छोड़कर गया था। `screen.locator`
-  [agent-device सेलेक्टर](/mobile#control-the-device) लेता है।
+  [agent-device सेलेक्टर](/reference/mobile#locator) लेता है।
   </Tab>
 </Tabs>
 
@@ -300,11 +300,11 @@ Chromium टेस्ट चलते हुए देखना है तो `-
 
 <Accordion title="आम ऑप्शन वाले कॉन्फ़िग का उदाहरण">
 ```ts title="e2e.config.ts"
-import { server, type E2EConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
-export default {
+export default defineConfig({
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
   // One dev server for both targets, reused when one already runs on the port.
   services: { app: server({ executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost', reuseExisting: true }) },
@@ -316,7 +316,7 @@ export default {
   workers: 4,
   reporters: ['list', 'junit'],
   video: 'retain-on-failure',
-} satisfies E2EConfig;
+});
 ```
 
 `--target phone` एक टारगेट चलाता है। दोनों टारगेट एक ही `app` सर्विस खोलते हैं,

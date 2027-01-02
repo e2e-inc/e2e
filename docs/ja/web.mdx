@@ -16,6 +16,8 @@ keywords: [browser, Chromium, Chrome, Firefox, WebKit, CDP]
 ヘッドレス実行できます。e2e は初回実行時に設定されたブラウザをダウンロードします。対応プラットフォーム、
 ダウンロード元、CI セットアップについては [ブラウザをインストールする](/reference/web#installing-browsers) を参照してください。
 
+<ExampleBanner slug="stripe" />
+
 ## アプリを起動する
 
 アプリの URL を `web()` の `app.url` に渡します。`screen.navigate('/path')` は、その URL を基準に解決されます。
@@ -110,10 +112,10 @@ ngrok では `'ngrok-skip-browser-warning': '1'` を使います。
 HTTP Basic 認証には `app.basicAuth` を設定します。`app.url` と `app.credentialOrigins` に含まれるオリジンからの `401` に応答します。パスワードは通常の文字列で、`web()` が独自にレポート、ログ、モデルの入力から除外します。
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [
     {
       engine: web({
@@ -124,7 +126,7 @@ export default {
       }),
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 ## ビューポート
@@ -139,18 +141,18 @@ export default {
 サイズごとにターゲットを追加します。
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 const app = { url: 'http://localhost:3000' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'desktop', engine: web({ app }) },
     { name: 'tablet', engine: web({ app, viewport: { width: 820, height: 1180 } }) },
     { name: 'phone', engine: web({ app, viewport: { width: 390, height: 844 } }) },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 [`targets`](#scoping-a-test-to-one-size) オプションで対象を限定するか、ターゲット側で独自の [`tests`](/reference/config#targets)、`grep`、`grepInvert` を指定しない限り、すべてのテストがすべてのターゲットで実行され、ターゲット名ごとに別の結果が記録されます。

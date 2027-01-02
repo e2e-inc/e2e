@@ -172,7 +172,7 @@ test('asks for the email', async ({ app, agent, screen, context }) => {
 | --- | --- |
 | すべて許可するデフォルト動作、`bluetooth` や `storage` などの権限名 | `app.permissions: 'all'`（Android ではアプリが宣言しているすべての実行時権限を許可）、または `context.alert('accept')` でプロンプトを承認 |
 | `pressKey: tab` | 次のフィールドをタップ |
-| `addMedia` | iOS シミュレーターではアプリ起動前に `xcrun simctl addmedia`。Android は未検証。[デバイスの制御](/mobile#control-the-device)の「Photos for a picker test」を参照 |
+| `addMedia` | iOS シミュレーターではアプリ起動前に `xcrun simctl addmedia`。Android は未検証。[ピッカーテスト用の写真](/reference/mobile#photos-for-a-picker-test)を参照 |
 | `scrollUntilVisible: { centerElement, visibilityPercentage }` | 完全な同等機能はありません。デバイス上の `scrollUntilVisible` は最初に表示された一致で停止し、端で途切れている場合のみコンテナ中央へドラッグします（[モバイルのスクロール](/reference/mobile#scrolling)） |
 | 失敗時のデバイスログとクラッシュレポート | フィクスチャで `adb logcat` または `xcrun simctl spawn <udid> log stream` を収集 |
 | ターミナルコマンドとしての `maestro hierarchy` | `screen.debug()` を呼ぶ 1 行テスト |

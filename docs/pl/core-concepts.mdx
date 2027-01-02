@@ -13,7 +13,7 @@ a locator robi dokładnie to, co jest w teście.
 | --- | --- | --- |
 | [Cel](#goals) | `agent.act` | Tak, chyba że [cache](/cache) go odtworzy |
 | [Asercja](#assertions) | `agent.assert`, `agent.waitFor`, `agent.extract` | Tak |
-| [Locator](#locators) | `screen` i `expect` | Nie |
+| [Locator](#locators) | `screen` i `expect` | Nie, z wyjątkiem eksperymentalnego [`toPassVideoReview`](/reference/expect#video-assertions-experimental) |
 
 Test może być w pełni deterministyczny: napisany wyłącznie na locatorach
 nigdy nie wywołuje modelu i nie potrzebuje klucza API. Może też być w pełni
@@ -116,6 +116,12 @@ W asercjach oceniaj sens, a gdy liczy się dokładne brzmienie, użyj
 [locatora](#locators). Przy wykresie albo układzie ekranu przekaż
 [`vision: true`](/reference/agent#vision). Strona [Jak działają kroki agenta](/agent-steps)
 opisuje, co widzi model i ile kosztuje krok.
+
+<ExampleBanner
+  slug="ai-chat"
+  title="Sprawdzaj znaczenie w aplikacji z czatem AI"
+  description="Czat wsparcia w Next.js odpowiadający za pomocą prawdziwego modelu przez AI SDK, weryfikowany asercjami agenta zamiast kruchych sprawdzeń tekstu."
+/>
 
 ## Locatory
 

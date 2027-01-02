@@ -258,7 +258,7 @@ test('the agent opens General', async ({ app, agent, screen }) => {
   Setiap tes meluncurkan aplikasi dari awal sebelum langkah pertamanya, sehingga
   dimulai dengan bersih alih-alih melanjutkan dari posisi tes sebelumnya.
   `screen.locator` menerima
-  [selector agent-device](/mobile#control-the-device).
+  [selector agent-device](/reference/mobile#locator).
   </Tab>
 </Tabs>
 
@@ -300,11 +300,11 @@ batas waktu, percobaan ulang, worker, perekaman, dan reporter.
 
 <Accordion title="Contoh konfigurasi dengan opsi umum">
 ```ts title="e2e.config.ts"
-import { server, type E2EConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
-export default {
+export default defineConfig({
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
   // One dev server for both targets, reused when one already runs on the port.
   services: { app: server({ executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost', reuseExisting: true }) },
@@ -316,7 +316,7 @@ export default {
   workers: 4,
   reporters: ['list', 'junit'],
   video: 'retain-on-failure',
-} satisfies E2EConfig;
+});
 ```
 
 `--target phone` menjalankan satu target. Kedua target membuka layanan `app`

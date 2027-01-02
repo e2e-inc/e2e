@@ -302,6 +302,11 @@ dalam milidetik.
 cleanupTimeout: 60_000, // default: 30000
 ```
 
+Setelah Ctrl-C, [`--max-failures`](/reference/cli#e2e-run),
+[`--max-duration`](/reference/cli#e2e-run), atau crash aplikasi menghentikan
+eksekusi, pemanggilan e2e saat pembersihan berbagi satu `cleanupTimeout` yang
+dihitung sejak penghentian.
+
 #### `retries`
 
 Jumlah percobaan ulang per tes.
@@ -507,9 +512,9 @@ telemetry: false, // default: true
   dan `explore()` dari `e2e/runner`. Perintah tersebut tidak mengirim data
   dan tidak mencetak pemberitahuan telemetri. `e2e mcp` juga membacanya saat
   keluar jika tidak ada sesi yang memuat konfigurasi.
-- Perintah yang tidak memuat konfigurasi, seperti `upgrade` dan `guide`,
-  tidak membacanya. Atur `E2E_TELEMETRY_DISABLED=1` untuk menonaktifkan
-  telemetri pada perintah tersebut.
+- Perintah yang tidak memuat konfigurasi, seperti `upgrade`, tidak membacanya.
+  Atur `E2E_TELEMETRY_DISABLED=1` untuk menonaktifkan telemetri pada perintah
+  tersebut.
 - `e2e telemetry` juga memuat konfigurasi dan menyebutkannya sebagai alasan.
 - Nilai `true` menyerahkan pilihan kepada `e2e telemetry` dan variabel
   environment.
@@ -1076,7 +1081,7 @@ mengganti direktori ini untuk satu run.
 | `ai-trace.json` | `--ai-trace` |
 | `timings.json` | Durasi setiap file, digunakan untuk menentukan [urutan mulai](#workers); lihat [Menyimpan riwayat durasi](/ci#cache-the-timings-history) |
 | `report-with-reruns.json` | Ditulis oleh percobaan ulang `--last-failed`: run pertama dan semua percobaan ulang berikutnya digabungkan menjadi satu laporan dengan ID run yang sama seperti `report.json`. Run tanpa `--last-failed` menghapus file ini |
-| `results/` | Satu direktori per tes: halaman [trace](/debugging#traces) `trace.md` jika disimpan oleh mode [`trace`](#trace), beserta screenshot, video, unduhan, dan log; setiap percobaan memiliki `attempt-<n>/`. Dihapus saat tes run dimulai. Percobaan ulang `--last-failed` mempertahankan file yang dirujuk oleh run sebelumnya dan menulis percobaannya sendiri di `rerun-<n>/` tiap tes |
+| `results/` | Satu direktori per tes: halaman [trace](/debugging#traces) `trace.md` jika disimpan oleh mode [`trace`](#trace), beserta screenshot, video, unduhan, dan log; setiap percobaan memiliki `attempt-<n>/`. Setiap direktori dibuat saat file pertama ditulis ke dalamnya. Dihapus saat tes run dimulai. Percobaan ulang `--last-failed` mempertahankan file yang dirujuk oleh run sebelumnya dan menulis percobaannya sendiri di `rerun-<n>/` tiap tes |
 | `sessions/` | Sesi `test.setup` terenkripsi milik run, dihapus saat run berakhir |
 | `since-last-run.json` | Ditulis oleh run [`--since-last-run`](/reference/cli#since-last-run), meskipun semua tes dikeluarkan: memuat setiap tes yang lulus atau melewati dirinya sendiri beserta working tree yang digunakan. Run tanpa opsi ini mengeluarkan dari file ini tes yang gagal, tidak tercapai, atau gagal saat pembersihan |
 | `videos/<session>/` | Rekaman sesi [`e2e mcp`](/reference/mcp#recording) |
@@ -1087,6 +1092,10 @@ mengganti direktori ini untuk satu run.
   `since-last-run.json` yang tetap ditulis. `report.json`, `ai-trace.json`,
   dan `results/` dari run sebelumnya tetap seperti semula sehingga
   `--last-failed` masih membaca run terakhir yang benar-benar dijalankan.
+- Satu eksekusi pada satu waktu menggunakan satu direktori output. `e2e run`
+  atau `e2e explore` kedua ke direktori yang sama gagal dengan `RUNNER_BUSY`
+  dan tidak menulis apa pun di sana. Teruskan `--output <dir>` untuk menjalankan
+  keduanya secara bersamaan.
 - Sesi `e2e mcp` menulis artefak percobaannya di `results/mcp/` dan tidak
   pernah menghapus direktori tersebut.
 - Cache pemutaran ulang tetap berada di [`cache.dir`](#dir), apa pun nilai
@@ -1210,9 +1219,11 @@ async putLink(link, { signal }) {
 
 #### Artefak yang diambil run
 
-Setiap tes mendapatkan satu direktori di bawah [`<output>`](#output)`/results/`,
-berisi halaman trace dan satu `attempt-<n>` per percobaan. Tes dalam grup
-serial berbagi satu direktori.
+File sebuah tes ditempatkan dalam satu direktori di bawah
+[`<output>`](#output)`/results/`: halaman trace-nya, dan satu `attempt-<n>` per
+percobaan. Setiap direktori dibuat saat file pertama ditulis ke dalamnya,
+sehingga tes yang tidak menulis file apa pun tidak memiliki direktori. Tes
+dalam grup serial berbagi satu direktori.
 
 ```text
 .e2e/results/todos-adds-a-todo-1a2b3c4d5e6f7a8b/trace.md
@@ -1348,6 +1359,11 @@ trace: 'on', // default: 'retain-on-failure'
 - Fitur ini bekerja pada semua engine. [Isi halaman trace](#what-a-trace-page-holds)
   mencantumkan bagian-bagiannya, dan [Debugging](/debugging#traces)
   menampilkan contoh.
+- e2e menulis halaman trace tes segera setelah tes selesai, setelah percobaan
+  ulang terakhirnya, sehingga Anda dapat membacanya saat eksekusi masih
+  berjalan. Halaman milik grup serial ditulis saat grup selesai. Sampai
+  eksekusi berakhir, baris terakhir halaman menyatakan bahwa eksekusi masih
+  berlangsung karena `report.json` belum ditulis.
 
 #### `video`
 
@@ -1383,9 +1399,9 @@ tidak meminta engine melakukan perekaman.
 
 | Perekam | File dalam direktori artefak percobaan |
 | --- | --- |
-| Engine browser | `video/video.webm`, satu segmen untuk setiap halaman yang ditampilkan percobaan, lalu segmen berikutnya sebagai `video/video-part<n>.webm`. [`web({ screencast })`](/reference/web#options) mengatur ukuran frame dan kualitas |
-| Engine mobile, agent-device | `video/video.mp4` |
-| Rekaman milik provider ([`BrowserProvider.record`](/reference/web#recording-on-the-provider), [`DeviceProvider.record`](/mobile#hosted-devices)) | file yang ditulis provider sebagai `video/<file>`: milik Kernel bernama `video/replay.mp4`. Atau tautan ke rekaman yang disimpan layanan, dicatat dengan `url` sebagai pengganti `path`; runner tidak pernah mengunduhnya |
+| Engine browser | File bernomor mulai dari `video/001.webm`, satu segmen untuk setiap halaman yang ditampilkan percobaan. [`web({ screencast })`](/reference/web#options) mengatur ukuran frame dan kualitas |
+| Engine mobile, agent-device | `video/001.mp4` |
+| Rekaman milik provider ([`BrowserProvider.record`](/reference/web#recording-on-the-provider), [`DeviceProvider.record`](/reference/mobile#hosted-devices)) | file yang ditulis provider, disimpan dengan nama bernomor yang sama, seperti `video/001.mp4`. Atau tautan ke rekaman yang disimpan layanan, dicatat dengan `url` sebagai pengganti `path`; runner tidak pernah mengunduhnya |
 
 - Setiap segmen memuat `startedAt`, jadi `step.startedAt - artifact.startedAt`
   menunjukkan posisi langkah di dalam segmen.
@@ -1801,16 +1817,20 @@ export default defineConfig({
 satu kali dengan nilai yang akan digunakan tes, lalu hentikan dependensi
 setelah `yield`. Kode setelah `yield` berjalan saat services tidak lagi
 diperlukan. `start` menerima `{ signal, services, projectRoot, env, notice, fail }`.
-`signal` dibatalkan saat startup dibatalkan, saat service lain gagal selagi
-service ini masih memulai, saat service tidak melakukan yield dalam
-`startupTimeout`, saat pembersihan setelah `yield` tidak selesai dalam
+`signal` dibatalkan saat startup dibatalkan (termasuk `open_session` atau
+`e2e session open` yang dibatalkan tanpa sesi lain menunggu), saat service lain
+gagal selagi service ini masih memulai, saat service tidak melakukan yield
+dalam `startupTimeout`, saat pembersihan setelah `yield` tidak selesai dalam
 `shutdownTimeout`, atau saat Ctrl+C ditekan untuk kedua kalinya di `e2e run`
 atau `e2e explore` selama tes atau saat service sedang dihentikan. Panggil
-`notice(message)` untuk memancarkan baris progres, dan panggil `fail(cause)`
-untuk melaporkan crash tak terduga setelah `yield`. Di `e2e run`, `fail(cause)`
-menggagalkan target dependen yang belum selesai dengan `APP_UNREACHABLE` (atau
-kode error penyebabnya) dan melewati tes dalam antreannya. Di `e2e mcp` dan
-`e2e session`, ia mencatat peringatan dan sesi berikutnya memulai service lagi.
+`notice(message)` untuk memancarkan baris progres (jauhkan secret darinya), dan
+panggil `fail(cause)` untuk melaporkan crash tak terduga setelah `yield`. Di
+`e2e run`, `fail(cause)` menggagalkan target dependen yang belum selesai dengan
+`APP_UNREACHABLE` (atau kode error e2e non-tes milik penyebabnya) dan melewati
+tes dalam antreannya. Di `e2e mcp` dan `e2e session`, ia mencatat peringatan
+dan sesi berikutnya memulai service lagi. Di `e2e run`, exception yang tidak
+tertangkap atau unhandled rejection di dalam service gagal dengan
+`UNCAUGHT_ERROR`, menghentikan semua tes dan service, dan keluar dengan kode 3.
 
 Pada service, `startupTimeout` dan `shutdownTimeout` adalah batas waktu
 dalam milidetik untuk memulai (default 60000) dan menghentikan (default
@@ -1842,7 +1862,8 @@ urutan terbalik, sebelum service di dalam `needs`-nya.
 - `e2e mcp` dan `e2e session`: service dimulai saat sesi pertama pada file
   konfigurasi dibuka untuk target yang memakainya, baik langsung maupun melalui
   `needs` milik service lain, dan berhenti setelah setiap sesi yang memakainya
-  berhenti.
+  berhenti. Perubahan konfigurasi berlaku setelah sesi terakhir yang memakai
+  service ditutup dan sesi baru dibuka.
 
 Jika service gagal dimulai, e2e membatalkan service yang masih memulai dan
 menghentikan service yang sudah dimulai. Di `e2e mcp` dan `e2e session`,
@@ -1885,13 +1906,29 @@ oleh target tujuan ke engine tujuan. Ia tidak memulai service tambahan. Lihat
 | `INVALID_CONFIG` | Saat konfigurasi dimuat, `services` bukan objek biasa, entri bukan objek biasa dengan fungsi `start`, entri memiliki kunci yang tidak dikenal, `autoStart` bukan boolean, `needs` melanggar aturan yang sama seperti `needs` target, satu service didaftarkan dengan dua nama, service saling membutuhkan dalam siklus, atau `app: { service }` milik engine menyebut service yang tidak ada di `services`. |
 | `UNSUPPORTED_CAPABILITY` | Tes memanggil `launch()` pada target yang memerlukan service dengan `autoStart: false` yang tidak dimulai eksekusi ini. |
 | `SERVICE_START_FAILED` | `start` melempar error, selesai tanpa yield, bukan generator async, atau tidak melakukan yield dalam batas `startupTimeout`. |
-| `INVALID_SERVICE_VALUE` | Nilai hasil yield bukan objek biasa, memuat nilai yang tidak dapat disalin seperti instans kelas kustom, atau memuat fungsi di dalam map atau set. Lihat [Nilai yang dapat diberikan service](/services#what-a-service-can-yield). |
+| `INVALID_SERVICE_VALUE` | Nilai hasil yield bukan objek biasa, memuat nilai yang tidak dapat disalin seperti instans kelas kustom, atau memuat fungsi di dalam map atau set. Lihat aturan nilai hasil yield di bawah. |
 | `SERVICE_STOP_FAILED` | Kode setelah `yield` melempar error, melakukan yield untuk kedua kalinya, atau tidak selesai dalam batas `shutdownTimeout` service. |
 
 `defineService` mengembalikan service tanpa perubahan. Melakukan yield nilai
 yang tidak dapat disalin ke tes merupakan error tipe. Definisikan service dengan
 `defineService` alih-alih inline di `services` agar `services` di dalam `start`
 memiliki tipe dari `needs`.
+
+**Nilai yang dapat di-yield service.** Yield objek polos yang disalin dengan
+[`v8.serialize`](https://nodejs.org/api/v8.html#v8serializevalue):
+
+- Objek polos, array, `Map`, dan `Set` dapat bersarang pada kedalaman berapa
+  pun.
+- String, angka, boolean, bigint, `null`, `undefined`, `Date`, `RegExp`, error
+  bawaan (seperti `TypeError`), `ArrayBuffer`, dan typed array (seperti
+  `Buffer`) mempertahankan tipenya.
+- Fungsi berfungsi pada kedalaman berapa pun di dalam objek polos dan array,
+  tetapi tidak di dalam `Map` atau `Set`. Fungsi dijalankan dengan `this`
+  bernilai `undefined` (bungkus metode yang memakai `this` dalam arrow
+  function), dan argumen maupun nilai kembaliannya tidak boleh memuat fungsi.
+- Instans kelas kustom (termasuk subkelas `Error` kustom) lolos pemeriksaan
+  struktural TypeScript tetapi gagal saat startup dengan
+  `INVALID_SERVICE_VALUE`.
 
 </Fold>
 
@@ -2009,9 +2046,10 @@ export default defineConfig({
   yang tetap.
 - `args` dan `env` berbagi satu anggaran `startupTimeout`, dan polling kesiapan
   mendapatkan anggarannya sendiri.
-- Runner menghentikan grup proses setelah engine berhenti. `shutdownTimeout`
-  adalah masa tunggu sebelum dihentikan secara paksa. Ctrl+C kedua langsung
-  menghentikannya.
+- Setelah engine berhenti, pembersihan di Windows langsung menghentikan paksa
+  peluncur server yang berjalan beserta turunannya. Di platform lain,
+  `shutdownTimeout` adalah masa tunggu sebelum grup proses dihentikan paksa.
+  Ctrl+C kedua melewati masa tunggu tersebut.
 - Dalam `e2e run`, jika server keluar setelah startup (bahkan dengan kode 0),
   target yang belum selesai dan bergantung padanya gagal dengan
   `APP_UNREACHABLE` dan melewati tes dalam antreannya. Di `e2e mcp` dan
@@ -2197,7 +2235,7 @@ export default defineConfig({
 ### cache
 
 Mode atau opsi cache pemutaran ulang. Dalam mode `read-write`, cache hanya
-merekam `agent.act()` yang [pemeriksaan replay](/cache#replay-checks)-nya lolos,
+merekam `agent.act()` yang [pemeriksaan replay](/reference/config#replay-checks)-nya lolos,
 setelah tes lulus.
 
 ```ts
@@ -2503,3 +2541,233 @@ diselesaikan dengan cara yang sama seperti resolusi TypeScript:
   hasil parse sebagai ekspor default.
 - Stack trace dan lokasi kegagalan menunjuk sumber TypeScript, termasuk
   melalui source map loader lain (`NODE_OPTIONS=--import tsx`).
+
+## Cache replay
+
+Bagian ini membahas alasan berhentinya cache replay, field laporan, batas, dan
+format `.replay.yaml`. Untuk penggunaan sehari-hari dan pengaturan CI, lihat
+[Caching](/cache).
+
+### Mengapa langkah tidak diputar ulang
+
+Setiap langkah `act` menyertakan detail cache pada
+[halaman trace](/debugging#traces) dan pada `result.cache`.
+
+| Ringkasan eksekusi | `step.cache.mode` | Arti |
+| --- | --- | --- |
+| `replayed` | `self-finalized` | Diputar ulang seluruhnya tanpa panggilan model. |
+| `handed off` | `agent-concluded` | Mulai memutar ulang, lalu diserahkan kepada agent. |
+| `missed` | `missed` | Memanggil model sejak awal, atau gagal di bawah [`--strict-cache`](/cache#fail-on-a-stale-recording). |
+
+Saat langkah miss atau menyerahkan kendali, trace menampilkan alasannya dan
+tindakan mana yang berhenti. Rekaman `truncated` tidak pernah diputar ulang,
+sehingga reporter bawaan juga menyatakannya pada baris langkah sampai langkah
+berubah:
+
+```text
+   ✓ adds a note > agent.act "Add a note to the first row" 9.41s · 3 model calls · not replayed: truncated
+```
+
+| Alasan | Apa yang terjadi | Yang perlu dilakukan |
+| --- | --- | --- |
+| `no-entry` | Tidak ada rekaman yang cocok dengan langkah dan params ini. | Kelulusan terverifikasi berikutnya akan merekamnya. |
+| `retry` | Percobaan ulang melewati replay dan memanggil model (kecuali `--strict-cache` aktif). | Tidak ada. |
+| `invalid-entry` | Rekaman tidak dapat dibaca, tidak kompatibel, atau tidak dapat memakai input saat ini secara aman. | Periksa detail langkah. Untuk konflik `unique()`, gunakan nilai field yang berbeda dan param biasa untuk target. Bersihkan rekaman yang tidak dapat dibaca dengan `npx e2e cache clear`. |
+| `truncated` | Rekaman mencapai batas ukuran atau tindakan ([Batas dan gap](#limits-and-gaps)). | Pecah langkah menjadi tujuan lebih kecil, atau teruskan secret sebagai handle `Secret`. |
+| `wrong-context` | Aplikasi dimulai pada rute yang berbeda dari yang direkam. | Buka layar yang sama sebelum langkah tersebut. |
+| `target-not-found` | Kontrol terekam tidak muncul dalam 15 detik (termasuk ketukan/hover/seretan titik yang kontrolnya tetap tersembunyi atau di luar tampilan). | Jika UI berubah, eksekusi lulus berikutnya memperbarui cache. Beri label pada kontrol tanpa nama atau letakkan di kontainer bernama. |
+| `target-ambiguous` | Beberapa kontrol cocok di tempat rekaman mengharapkan satu (atau jumlah kontrol yang cocok berubah). | Beri nama berbeda pada kontrol berulang atau gunakan data tes unik. |
+| `gap` | Tindakan tidak dapat diputar ulang secara aman ([Batas dan gap](#limits-and-gaps)). | Biarkan agent menanganinya, atau teruskan nilai stabil melalui `params`. |
+| `action-failed` | Tindakan gagal, atau replay tidak dapat membaca layar penuh sebelum tindakan berikutnya. | Periksa trace. Dalam eksekusi normal, agent dapat menyelesaikan tindakan tersisa. |
+| `action-uncertain` | Tindakan yang diputar ulang gagal dan mungkin telah berefek; agent memeriksa layar sebelum bertindak. | Periksa aplikasi. |
+| `viewport-changed` | Ketukan/hover/seretan koordinat direkam pada ukuran viewport berbeda. | Pertahankan ukuran viewport secara konsisten. |
+| `end-mismatch` | Hasil sudah ada sebelumnya, alert tak terduga muncul, atau pemeriksaan akhir gagal. Ketika hasil sudah terlihat sebelum replay dimulai, rekaman otomatis membiarkan agent bertindak normal. Setelah tindakan yang diputar ulang atau pada rekaman yang diedit, agent hanya dapat memeriksa hasilnya. | Periksa data tersisa, banner flaky, atau regresi nyata. Jika hasil tiba terlambat di bawah `--strict-cache`, setel [`timeout` pada `agent.act`](/reference/agent#agent-act). |
+
+Di laporan JSON, `step.cache.write` mencatat apa yang terjadi pada entri:
+
+| `step.cache.write` | Arti |
+| --- | --- |
+| `saved` | Direkam untuk eksekusi mendatang. |
+| `kept` | Entri yang ada dibiarkan apa adanya, termasuk file yang [Anda edit](#review-and-edit-recordings). |
+| `unconfirmed` | Tidak disimpan karena tes gagal sebelum pemeriksaan berikutnya mengonfirmasi langkah (termasuk [`expect.soft`](/reference/expect#soft-assertions) yang gagal). |
+| `evicted` | Dihapus karena replay gagal, memerlukan perbaikan, atau tidak terkonfirmasi sebelum kegagalan. File yang diedit dan eksekusi saat model tidak dapat dijangkau tidak pernah dihapus; kegagalan alur (`MODEL_OUTPUT_INVALID`, `CONTEXT_OVERFLOW`, `MODEL_REFUSED`, `STEP_TIMEOUT`, atau kegagalan `afterEach`) tetap menghapusnya. |
+| `no-change` | Tidak disimpan karena langkah tidak memiliki pemeriksaan replay yang valid, semuanya sudah bernilai benar sebelum langkah (termasuk langkah yang hanya menyentuh [iframe lintas origin](/reference/web#framelocator)), engine tidak dapat mengonfirmasi tindakan terjadi, atau alert tak terduga muncul. |
+| `not-written` | Tidak disimpan karena penyimpanan cache menolaknya atau gagal menulisnya (misalnya melewati batas ukuran). |
+
+### Batas dan gap
+
+Rekaman ditandai `truncated` jika langkah mengambil lebih dari 50 tindakan,
+mengetik string lebih dari 4.096 karakter (atau mengetik secret terdaftar
+secara langsung), berinteraksi dengan kontrol tanpa deskripsi yang dapat
+dipakai, atau bertindak di dalam kontainer yang label pengenalnya melebihi 300
+karakter atau memuat secret yang dipelajari setelah membaca layar. Jika engine
+memotong pohon aksesibilitas, e2e melewati perekaman langkah; persempit
+tampilan (misalnya filter tabel besar) sebelum merekam lagi.
+
+Executor keputusan hanya merekam langkah ketika satu teks terlihat membuktikan
+hasilnya (pesan status, alert, atau log, heading, atau teks singkat pada elemen
+dengan test ID).
+
+Beberapa tindakan tidak dapat diputar ulang secara aman dan ditandai sebagai
+`gap`. Perekaman berhenti pada gap pertama, dan replay menyerahkan langkah ke
+agent di sana:
+
+- [tool proyek](/tools) yang mengubah data, tool proyek baca-saja yang
+  pemanggilannya tidak dapat diputar ulang ([Eksekusi dengan cache](/tools#cached-runs)),
+  atau tool yang dibawa sendiri oleh [executor kustom](/executors#replay-cache),
+- mengetik nilai yang dibaca agent dari layar (seperti kode sekali pakai atau
+  token yang baru dibuat) atau dibaca dari screenshot.
+
+Nilai di instruksi, `params`, atau yang disusun agent (seperti tanggal yang
+dihitung dari "tomorrow") diputar ulang apa adanya, jadi hitung tanggal relatif
+di dalam tes dan teruskan di `params`. Pada field kode sekali pakai, atau field
+fokus dalam langkah yang menampilkannya, hanya nilai utuh berisi dua karakter
+atau lebih yang ditulis di instruksi atau `params` yang diputar ulang; kode
+yang diketik melintasi kotak digit terpisah atau karakter tunggal lewat
+`press`/`pressKey` merupakan gap.
+
+Di bawah `--strict-cache`, setiap rekaman `truncated`, `gap`, langkah yang
+tidak disimpan, atau tool baca-saja yang melempar error atau berubah output-nya
+gagal dengan `REPLAY_MISSING`. Pecah langkahnya, teruskan nilai yang diketik di
+`params`, atau jalankan bagian itu dengan pemanggilan `screen`. Hanya
+penyimpanan file bawaan yang membedakan kunci cache yang berubah
+(`REPLAY_STALE`) dari entri yang tidak ada (`REPLAY_MISSING`).
+
+### Pemeriksaan replay
+
+Setiap entri adalah file YAML di bawah `.e2e/cache/`, dinamai sesuai file dan
+judul tesnya dengan hash pendek, seperti
+`cart-adds-an-item.3f9c2a1b7d40e5a6.replay.yaml`. Rekaman memuat `prompt`,
+`verify`, langkah, deskripsi target, teks yang diketik, ringkasan singkat,
+pemeriksaan rute, pemanggilan tool baca-saja (nama, input teks biasa, dan hash
+output-nya, bukan output itu sendiri), `metadata`, dan checksum. Rekaman tidak
+pernah menyimpan system prompt, transkrip, screenshot, pohon DOM, atau nilai
+secret terdaftar.
+
+```yaml title=".e2e/cache/cart-adds-an-item.3f9c2a1b7d40e5a6.replay.yaml (excerpt)"
+prompt: Add one item to the cart
+
+verify:
+  - role: status
+    check: exact
+    expected: 1 item
+
+  - testId: cart-row
+    withinTestId: cart-panel
+    check: count
+    expected: "1"
+
+  - role: button
+    name: Checkout
+    withinTestId: cart-panel
+    check: visible
+```
+
+| Field | Arti |
+| --- | --- |
+| `testId`, `role`, atau `text` | Cara menemukan elemen. Gunakan tepat satu. |
+| `name` | Accessible name, hanya bersama `role`. Wajib untuk pemeriksaan role `visible`. |
+| `withinTestId` | Test ID induk untuk membatasi pencarian di dalamnya. |
+| `withinLabel` | Teks pengenal induk tersebut (memerlukan `withinTestId`). Melindungi hasil pada baris yang ID-nya dipakai ulang. |
+| `beforeLabel` | Baris yang sama sebelum tombolnya berubah (memerlukan `withinLabel`), dipakai untuk mendeteksi hasil yang sudah terjadi. |
+| `check` | `visible`, `hidden`, `checked`, `unchecked`, `exact`, `contains`, `value`, atau `count`. Pada elemen `testId` yang memiliki teks atau nilai, `visible` tidak boleh menjadi satu-satunya pemeriksaan hasil. Rekaman assertion hanya memakai `exact`, `checked`, dan `unchecked`. |
+| `expected` | Teks untuk `exact`/`contains`, nilai field untuk `value`, atau angka bulat dalam tanda kutip untuk `count`. |
+
+- Gunakan `exact` untuk pesan hasil dan pasangkan `contains`, `hidden`, atau
+  `count` nol dengan perubahan positif agar layar kosong atau `"Not paid"`
+  tidak lolos keliru.
+- Pemeriksaan yang cocok dengan lebih dari satu elemen gagal, kecuali untuk
+  `hidden` dan `count` (batasi cakupan hitungan dengan `withinTestId`).
+
+### Meninjau dan mengedit rekaman
+
+Anda dapat mengedit `verify` dan `steps` di file `.replay.yaml` secara manual.
+Mengubah nilai terekam mana pun (bukan spasi, komentar, atau format)
+membatalkan checksum di bagian bawah dan menandai file sebagai telah diedit.
+e2e tetap memutarnya ulang, tidak pernah menimpa atau menghapusnya, dan beralih
+ke model (atau gagal di bawah `--strict-cache`) jika tidak lagi cocok. Hapus
+file atau jalankan `e2e cache clear` untuk merekamnya kembali. Biarkan
+`metadata` dan checksum tetap utuh.
+
+- **Pencocokan rute:** rute membandingkan origin, path, dan parameter query
+  sambil mengabaikan ID dinamis, token, timestamp, dan fragmen. Halaman pada
+  origin aplikasi Anda sendiri hanya dibandingkan menurut path-nya agar URL
+  pratinjau yang berbagi `appIdentity` dan `environment` tetap cocok.
+- **Pencocokan target:** e2e mengutamakan test ID unik yang stabil dan juga
+  memeriksa `actionLabel` (accessible name atau teks terlihat), placeholder,
+  dan cakupan baris/dialog (`withinTestId`, `within`). Untuk dialog sistem yang
+  judulnya berubah antar versi OS, setel `alertText` pada target untuk
+  mensyaratkan teks dialog yang persis.
+- **Jalur perantara (`onPath`):** replay menunggu jalur perantara yang direkam
+  sebelum bertindak. Jika aplikasi Anda membuat URL baru di setiap eksekusi
+  (seperti ID pesanan baru), pisahkan pembuatan dan tindakan berikutnya ke
+  langkah `agent.act` terpisah.
+- **Batas waktu:** replay menunggu hingga 15 detik per tindakan. Pemeriksaan
+  akhir berbagi [`assertionTimeout`](#assertiontimeout) (bawaan 5 detik),
+  dibatasi sisa waktu langkah. Di luar mode strict, replay menyisakan separuh
+  sisa waktu langkah (hingga 20 detik) agar agent dapat memeriksa
+  ketidakcocokan. Dalam mode strict, [`timeout` eksplisit pada `agent.act`](/reference/agent#agent-act)
+  menggantikan `assertionTimeout`, sehingga pemeriksaan dapat memakai sisa
+  waktu langkah.
+
+### Berbagi cache antar checkout
+
+Arahkan beberapa checkout atau worktree ke satu folder bersama dengan
+`E2E_CACHE_DIR` atau `--cache-dir`, lalu setel `projectId` (atau `name` di
+`package.json`) yang sama di setiap checkout:
+
+<CodeGroup>
+```bash npm
+E2E_CACHE_DIR=~/.cache/my-app/e2e npx e2e run
+```
+
+```bash pnpm
+E2E_CACHE_DIR=~/.cache/my-app/e2e pnpm exec e2e run
+```
+
+```bash bun
+E2E_CACHE_DIR=~/.cache/my-app/e2e bunx e2e run
+```
+</CodeGroup>
+
+- Penulisan bersifat atomik, sehingga eksekusi paralel dapat berbagi direktori.
+  Eksekusi gagal di checkout mana pun menghapus entri bersama tersebut, dan
+  branch berbeda dengan identitas aplikasi yang sama saling menimpa.
+- Selama override disetel, cache yang di-commit di `cache.dir` tidak dibaca.
+  Gunakan satu direktori per proyek agar `--strict-cache` tidak mencampur entri
+  antar repositori.
+
+### Mengganti rekaman JSON
+
+Versi `e2e` sebelumnya menulis rekaman `.json`, yang tidak lagi diputar ulang.
+Untuk bermigrasi:
+
+1. Jalankan rangkaian tes Anda sekali dalam mode `read-write` dengan model.
+2. Commit file `.replay.yaml` baru.
+3. Hapus file `.json` lama (jangan jalankan `e2e cache clear`, yang menghapus
+   file `.json` sekaligus `.replay.yaml`).
+
+### Memverifikasi pembayaran saat replay
+
+Gunakan [`onAction`](/reference/agent#agent-act) untuk memeriksa API tes selama
+eksekusi tanpa cache maupun dengan cache. Beri setiap percobaan checkout
+terisolasi:
+
+```ts
+let paid = false;
+await agent.act('Pay invoice INV-731 in full', {
+  onBeforeAction() {
+    if (paid) throw new Error('Payment already settled');
+  },
+  async onAction() {
+    const charges = await checkout.settledCharges();
+    if (charges === null) return;
+    expect(charges).toEqual([{ invoice: 'INV-731', cents: 2500, status: 'paid' }]);
+    paid = true;
+  },
+});
+expect(paid).toBe(true);
+```
+
+Kegagalan hook menghentikan langkah, dan pemeriksaan akhir menangkap langkah
+yang tidak pernah mengirimkan pembayaran.

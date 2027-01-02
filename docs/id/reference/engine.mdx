@@ -77,6 +77,8 @@ export default {
 
 ## Referensi
 
+<Fold>
+
 ### defineEngine
 
 Mengembalikan engine tanpa perubahan beserta tipe `Resource`, `Platform`,
@@ -438,7 +440,8 @@ API yang dipakai tes yang didukung setiap anggota handle. Metode `screen` atau
 | tindakan `screen` dan `Locator` | `perform`, masing-masing hanya untuk jenis yang tercantum di `actions.kinds` |
 | `screen.swipe()` | `perform` dengan `swipe` pada root observasi |
 | `modifiers` pada ketukan (`row.click({ modifiers: ['Shift'] })`) | `actions.modifiers: true`; tombol ditahan selama klik |
-| `screen.tapAt`, `tap({ position })` | `performAt` dengan jenis pointer `tap` |
+| `tap({ position })` | `actions.position: true`; `perform` dengan `tap` menerima `position` |
+| `screen.tapAt` | `performAt` dengan jenis pointer `tap` |
 | `screen.doubleTapAt` | `performAt` dengan jenis pointer `doubleTap` |
 | `screen.swipe({ from, to })` | `performAt` dengan jenis pointer `swipeTo` |
 | `locator.pressSequentially` | tindakan `focus` dan `keyboard`; harness menggabungkan `focus` lalu `keyboard.type` |
@@ -569,6 +572,7 @@ mana pun dimulai.
 | --- | --- |
 | Kelas error runner, seperti `ConfigurationError` untuk opsi yang tidak dapat dipenuhi engine | Kode yang sama. |
 | `EngineError` dengan kode `CANCELLED` | Pembatalan. |
+| `EngineError` dengan kode `DEVICE_BUSY` | Infrastruktur `DEVICE_BUSY`. |
 | `EngineError` lain, atau `Error` biasa | Infrastruktur `ENGINE_FAILURE`. |
 | Hasil tidak valid, atau tidak ada kapasitas untuk pekerjaan terjadwal (`limit: 0` atau `resources` kosong) | Infrastruktur `ENGINE_FAILURE`. |
 | ID yang sudah dipesan untuk engine yang sama, atau peluncuran khusus dengan `limit: 0` | Konfigurasi `UNSUPPORTED_CAPABILITY`. |
@@ -853,7 +857,7 @@ export interface LogLocation {
 | `pageError` | Error tak tertangkap dari aplikasi. Mengisi `app.errors` dan `screen.errors` bila handle mendeklarasikan `errors`. |
 | `network` | Permintaan jaringan yang diamati: gagal (`error`), dijawab status error, atau (bila `traced`) permintaan API/dokumen selesai dengan `resourceType`, `durationMs`, `startedAt`, `contentType`, dan `responseBytes` opsional, ditambah `responseBody` mentah hanya pada respons 4xx/5xx (core membuang `responseBody` pada 2xx/3xx dan error tanpa status); sumber daya statis yang berhasil dan event di luar kuota jaringan dihilangkan. Pengulangan identik berturut-turut dilipat bersama, dan core menghapus userinfo URL, query string, serta fragmen lalu menyamarkan `method`, URL, `statusText`, `error`, `resourceType`, `contentType`, dan `responseBody` melalui buku besar secret sebelum pemotongan; kegagalan dan respons 4xx/5xx yang dilaporkan juga masuk ke `appLog` percobaan (termasuk `statusText` bila ada) sesuai kuotanya. |
 | `system` | Sistem tempat aplikasi berjalan, seperti crash atau log OS. |
-| `navigation` | Ke mana aplikasi berpindah sendiri, sebagai satu baris seperti `navigated to /login`: navigasi yang tidak dimulai engine, tab, frame. Ditampilkan di bawah langkah yang sedang berjalan. |
+| `navigation` | Ke mana aplikasi berpindah sendiri, sebagai satu baris seperti `navigated to /login`: navigasi yang tidak dimulai engine, tab, frame. Ditampilkan di bawah langkah yang sedang berjalan, dengan core menghapus userinfo, query string, dan fragmen selain rute hash seperti `#/settings` dari URL-nya. |
 | `download` | File yang diunduh aplikasi, sebagai `Blob`. Core menulisnya ke folder percobaan, dengan file teks disamarkan lebih dulu; lihat [Penyamaran](#redaction). `openAsBlob(file)` dari `node:fs` menyerahkan file di disk tanpa membacanya ke memori; pertahankan file sampai handle dibuang. Core hanya mempertahankan ekstensi yang dikenal dari `suggestedFilename`. |
 | `snapshot` | Layar untuk trace: tangkapan yang dicocokkan `locate`, atau pembacaan tepat setelah tindakan. Pembacaan itu berada pada jalur tindakan, jadi batasi dan lewati bila mahal; tidak pernah menggagalkan tindakan. Ref di dalamnya tidak valid untuk `perform`. Hanya saat `traced` disetel. |
 | `error` | Kegagalan pada jalur yang tidak ditunggu langkah mana pun. Lihat [`flush`](#flush). |
@@ -1099,10 +1103,10 @@ Runner memeriksa bentuknya saat runtime:
 
 `SemanticNode` membawa `ref`, dan bila platform memilikinya, `role`, `name`,
 `text`, `value`, `selection`, `testId`, `inputPurpose`, `states`, `level`,
-`attributes`, `rect`, `origin`, `selector`, `framePath`, `childrenOutOfView`,
-dan `children`. `states` memuat flag yang dilaporkan platform, dari `checked`,
-`disabled`, `selected`, `expanded`, `pressed`, `focused`, `hidden`, `secure`,
-`readonly`, dan `empty`.
+`attributes`, `rect`, `origin`, `unclippedRect`, `selector`, `framePath`,
+`childrenOutOfView`, dan `children`. `states` memuat flag yang dilaporkan
+platform, dari `checked`, `disabled`, `selected`, `expanded`, `pressed`,
+`focused`, `hidden`, `secure`, `readonly`, dan `empty`.
 
 | Field | Deskripsi |
 | --- | --- |
@@ -1120,6 +1124,7 @@ dan `children`. `states` memuat flag yang dilaporkan platform, dari `checked`,
 | `attributes` | Atribut platform: yang dibaca `getAttribute`. Laporkan nama yang dibaca platform tanpa membedakan huruf besar-kecil, seperti atribut HTML, dalam huruf kecil: `getAttribute` mencoba nama sesuai tulisan, lalu dalam huruf kecil. |
 | `rect` | Kotak node dalam satuan logis viewport tingkat atas, ruang yang sama dengan `ViewportPoint`, untuk setiap node. Engine yang mengukur dokumen anak terhadap viewport-nya sendiri menggeser kotaknya sebesar elemen batas sebelum melaporkannya. |
 | `origin` | Titik acuan pengukuran offset ke dalam node, di ruang `rect`, bila bukan sudut kiri atas `rect`: padding box elemen dokumen, di dalam border-nya, atau sudut kotak tempat frame memotong `rect`. `tap({ position })` menambahkan offset ke titik ini. |
+| `unclippedRect` | Kotak utuh node, di ruang `rect`, saat sebuah frame memotong `rect` darinya atau tidak menyisakan `rect` karena kotaknya berada di luar frame. Tidak ada saat `rect` sudah merupakan kotak utuh. `boundingBox()` melaporkannya. |
 | `selector` | Selektor platform yang merujuk node di dalam dokumennya sendiri, bila platform memilikinya. Bersifat struktural, bukan semantik: bertahan melintasi perubahan konten yang mengganti nama node, dan runner dapat menyimpannya untuk menemukan kembali node pada eksekusi berikutnya. Tidak pernah menjadi bagian dari identitas node, sehingga hasil resolusinya tetap diperiksa sebelum dipakai. Tambatkan pada atribut yang menamai node atau salah satu leluhurnya. Hilangkan alih-alih membuatnya posisional sampai ke root dokumen, karena apa pun yang disisipkan di atas node akan menggeser jalur seperti itu. |
 | `framePath` | Rantai dokumen bersarang yang melingkupinya, sebagai selektor setiap node batas, mulai dari yang paling luar. Tidak ada untuk node di dokumen utama. |
 | `childrenOutOfView` | Berapa banyak anak yang dikeluarkan engine dari `children` karena seluruhnya berada di luar tampilan, seperti baris daftar panjang yang tergulir; guliran akan membawanya ke observasi berikutnya. Tidak ada bila setiap anak yang dibaca tercantum. Harness menampilkannya pada baris node, `(1125 more out of view)`, agar model tidak mengira baris yang tercantum adalah seluruh daftar. |
@@ -1146,6 +1151,7 @@ mendeklarasikan jenis yang didukungnya di `actions.kinds` dan
 export interface EngineActions {
   readonly kinds: readonly LocatorActionKind[];
   readonly modifiers?: boolean;
+  readonly position?: boolean;
 }
 
 export interface EnginePointerActions {
@@ -1154,12 +1160,22 @@ export interface EnginePointerActions {
 ```
 
 `actions.modifiers` menyatakan bahwa jenis ketukan (`tap`, `doubleTap`,
-`multiTap`, `secondaryTap`) menghormati `modifiers`. Harness menolak `modifiers`
-sebelum pengiriman pada handle yang tidak memilikinya.
+`multiTap`, `secondaryTap`) menghormati `modifiers`. `actions.position`
+menyatakan bahwa `tap` menghormati `position`. Harness menolak keduanya sebelum
+pengiriman pada handle yang tidak mendeklarasikannya. Saat `actions.position`
+bernilai `true`, `tap({ position })` mengirim `{ kind: 'tap', position }` ke
+`perform`, dan `click({ position })` juga menambahkan `pointer: 'mouse'`.
+Harness menggulir node ke dalam tampilan hanya bila handle mendeklarasikan
+`scrollIntoView`, dan selalu menunggu kotak yang terlihat lebih dulu. Harness
+tidak pernah memasangkan `position` dengan `modifiers`. Handle Anda harus
+menunggu node berhenti bergerak, atau setidaknya menjalankan penantian transisi
+dan pascatindakan yang sama seperti `tap` biasa, lalu mengetuk
+`SemanticNode.origin`, atau sudut kiri atas `rect`, ditambah offset tersebut,
+tanpa pemeriksaan aktif atau penutupan.
 
 | Jenis | Field | `actions.kinds` | `pointerActions.kinds` |
 | --- | --- | --- | --- |
-| `tap` | `modifiers?` pada node, `pointer?: 'mouse'` dari `click()` | ya | ya |
+| `tap` | `modifiers?` pada node, `pointer?: 'mouse'` pada node dari `click()`, `position?` pada node | ya | ya |
 | `doubleTap` | `modifiers?` pada node, `pointer?: 'mouse'` pada node dari `dblclick()` atau `click({ count: 2 })` | ya | ya |
 | `multiTap` | `count` (3 atau lebih), `modifiers?`, `pointer?: 'mouse'` dari `click({ count })` | ya | - |
 | `secondaryTap` | `modifiers?` pada node | ya | ya |
@@ -1237,7 +1253,13 @@ async perform(ref, action, call) {
 ```ts
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap';
+      readonly kind: 'tap';
+      readonly modifiers?: readonly KeyModifier[];
+      readonly pointer?: 'mouse';
+      readonly position?: ViewportPoint;
+    }
+  | {
+      readonly kind: 'doubleTap';
       readonly modifiers?: readonly KeyModifier[];
       readonly pointer?: 'mouse';
     }
@@ -1344,10 +1366,6 @@ Tindakan pointer menggunakan koordinat viewport saat tidak ada node semantik
 yang tersedia.
 
 - `dragTo` berakhir pada titik lain.
-- `click({ position })` mengirim `pointer: 'mouse'` pada `tap`, sedangkan
-  `tap({ position })` dan `screen.tapAt()` menghilangkannya. Engine yang
-  mengemulasi layar sentuh mengirim klik mouse untuknya; engine lain dapat
-  mengabaikan field tersebut.
 - `swipe` memulai gestur gulir pada titik yang diberikan.
 - `swipeTo` adalah satu-satunya jenis tanpa bentuk node: jalur jari dari titik
   awal ke `target`, berupa gesekan sentuh di perangkat dan seretan pointer pada
@@ -1362,8 +1380,7 @@ yang tersedia.
 
 ```ts
 export type PointerAction =
-  | { readonly kind: 'tap'; readonly pointer?: 'mouse' }
-  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
+  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
   | Omit<SwipeAction, 'continuation'>
@@ -1686,6 +1703,7 @@ memetakan setiap kode ke error yang dilihat tes.
 | `UNSUPPORTED_CAPABILITY` | konfigurasi `UNSUPPORTED_CAPABILITY` | tidak |
 | `INVALID_STATE` | `APP_NOT_OPEN` | tidak |
 | `APP_UNREACHABLE` | infrastruktur `APP_UNREACHABLE` (core melampirkan petunjuk yang menyebut service aplikasi, atau cara memulainya) | tidak |
+| `DEVICE_BUSY` | infrastruktur `DEVICE_BUSY` (perangkat sudah digunakan oleh sesi atau run lain) | tidak |
 | `ENGINE_FAILURE`, error non-`EngineError` apa pun | infrastruktur `ENGINE_FAILURE` | tidak |
 
 #### `EngineError`
@@ -1712,6 +1730,7 @@ export type EngineErrorCode =
   | 'UNSUPPORTED_CAPABILITY'
   | 'INVALID_STATE'
   | 'APP_UNREACHABLE'
+  | 'DEVICE_BUSY'
   | 'ENGINE_FAILURE';
 ```
 
@@ -1793,7 +1812,7 @@ menyimpan salinan sendiri.
 
 | Ekspor | Mengembalikan |
 | --- | --- |
-| [`matchesText`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `TextPattern`, `string` |
+| [`matchesText`, `compileTextMatcher`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `(actual: string) => boolean`, `TextPattern`, `string` |
 | [`resolveExpression`](#resolveexpression) | `SemanticNode[]` |
 | [`urlMatches`](#urlmatches) | `boolean` |
 | [`normalizeBaseUrl`, `resolveNavigationUrl`](#resolvenavigationurl) | `NormalizedBaseUrl`, `{ url }` |
@@ -1813,17 +1832,21 @@ menyimpan salinan sendiri.
 
 #### Pola teks
 
-Pencocokan `TextPattern` untuk `locate` dan matcher teks.
+Gunakan `matchesText` untuk satu nilai. Untuk memeriksa banyak nilai terhadap
+pola yang sama, panggil `compileTextMatcher` sekali dan gunakan kembali predikat
+yang dikembalikan.
 
 ```ts
 export function toTextPattern(match: TextMatch, options?: { exact?: boolean }): TextPattern;
 export function matchesText(actual: string, pattern: TextPattern): boolean;
+export function compileTextMatcher(pattern: TextPattern): (actual: string) => boolean;
 export function describePattern(pattern: TextPattern): string;
 ```
 
 ```ts
 const pattern = toTextPattern(/total/i);
 matchesText('Order total', pattern); // true
+const totals = ['Tax', 'Order total'].filter(compileTextMatcher(pattern));
 describePattern(pattern); // '/total/i'
 ```
 
@@ -2666,6 +2689,8 @@ extend() {
   return { agentTools: { open_app: openAppTool(session) } };
 },
 ```
+
+</Fold>
 
 ## Terkait
 

@@ -12,13 +12,13 @@ import { Video } from '../snippets/video.jsx';
 ## 名前付きエージェントを定義する
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
 const vocabulary = 'Plans are called tiers. Billing lives under Settings. "Approve" on an order refunds it.';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: { model: gateway('openai/gpt-6-luna-fast'), context: vocabulary },
@@ -30,7 +30,7 @@ export default {
     buyer: { model: gateway('openai/gpt-6-luna-fast'), system: 'You are a first-time buyer.', context: vocabulary },
     admin: { model: gateway('openai/gpt-6-luna-fast'), system: 'You manage orders and approve refunds.', context: vocabulary },
   },
-} satisfies E2EConfig;
+});
 ```
 
 各エントリーには `model`、任意の [`judge`](/models#a-judge-of-its-own)、`system`、`context`、[ツール](/tools)、予算、`providerOptions` を設定できます。`maxSteps` は 1 ステップの操作数を、`maxModelCalls` はモデル呼び出し回数を制限します。デフォルトはいずれも 25、最大は 100 です。[設定リファレンス](/reference/config#agents)を参照してください。
@@ -139,6 +139,12 @@ describe('checkout', { agent: ['buyer', 'admin'] }, () => {
 各エージェントは、名前とコンテキストをキーにして独自の[リプレイキャッシュ](/cache)を記録します。`buyer` が `admin` のステップを再生することはありません。`agentContext` が変わると記録し直します。
 
 エージェント自体はログイン済みユーザーではありません。ログイン済みのペルソナを作るには、describe ブロックを分け、それぞれのエージェントと `session` を組み合わせます。[認証](/authentication#several-signed-in-users)を参照してください。
+
+<ExampleBanner
+  slug="i18n"
+  title="ペルソナを使って 1 つのサイトを 3 言語でテストする"
+  description="英語、ドイツ語、スペイン語の Nuxt お問い合わせフォームを、言語ごとのペルソナを使って 1 つの英語テストスイートで検証します。"
+/>
 
 ## エージェントを調整する
 

@@ -182,7 +182,7 @@ test('asks for the email', async ({ app, agent, screen, context }) => {
 | --- | --- |
 | सबको परमिशन देने वाला डिफ़ॉल्ट, `bluetooth` और `storage` जैसे नाम | `app.permissions: 'all'`, जो Android पर ऐप द्वारा डिक्लेयर की गई हर रनटाइम परमिशन दे देता है, या `context.alert('accept')` से प्रॉम्प्ट स्वीकार करें |
 | `pressKey: tab` | अगला फ़ील्ड टैप करें |
-| `addMedia` | iOS सिम्युलेटर पर ऐप लॉन्च होने से पहले `xcrun simctl addmedia`; Android की जाँच नहीं हुई है। [डिवाइस कंट्रोल करें](/mobile#control-the-device) के नीचे "पिकर टेस्ट के लिए फ़ोटो" देखें |
+| `addMedia` | iOS सिम्युलेटर पर ऐप लॉन्च होने से पहले `xcrun simctl addmedia`; Android की जाँच नहीं हुई है। [पिकर टेस्ट के लिए फ़ोटो](/reference/mobile#photos-for-a-picker-test) देखें |
 | `scrollUntilVisible: { centerElement, visibilityPercentage }` | सटीक बराबर कुछ नहीं। डिवाइस पर `scrollUntilVisible` पहले दिखने वाले मैच पर रुकता है और उसे उसके कंटेनर के बीच की तरफ़ तभी खींचता है जब कोई किनारा उसे काट रहा हो ([मोबाइल स्क्रॉलिंग](/reference/mobile#scrolling)) |
 | फ़ेलियर के बगल में डिवाइस लॉग और क्रैश रिपोर्ट | फ़िक्स्चर में इकट्ठा किया गया `adb logcat` या `xcrun simctl spawn <udid> log stream` |
 | टर्मिनल कमांड के रूप में `maestro hierarchy` | एक लाइन का टेस्ट जो `screen.debug()` कॉल करे |

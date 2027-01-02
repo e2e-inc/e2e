@@ -3,34 +3,22 @@ title: Servisler
 description: "Uygulamanın ihtiyaç duyduğu bir e-posta API'si, bir OAuth sağlayıcısı ya da bir veritabanı gibi bağımlılıkları uygulama çalışmadan önce başlat ve testlerinde kullan."
 ---
 
-Servis, testlerinin ihtiyaç duyduğu bir şeyi başlatır: bir e-posta API'si, bir
-veritabanı, bir OAuth sağlayıcısı, bir tünel ya da uygulamanın kendisi gibi.
-`defineService` ile kendi servisini yaz ya da bir komutla başlattığın sunucu
-için [`server()`](/reference/config#server) kullan.
+Servis, testlerinin ihtiyaç duyduğu bir şeyi motorlar uygulamanı açmadan önce
+başlatır ve uygulamanı kapattıktan sonra durdurur. Bir komutla başlattığın
+süreçler için [`server()`](/reference/config#server), mock API, veritabanı ya
+da tünel gibi özel kurulumlar için `defineService` kullan.
 
-Servisler motorlar uygulamanı açmadan önce başlar ve uygulamanı kapattıktan
-sonra durur. Bunları `e2e run`, `e2e explore` ve `e2e mcp` ya da `e2e session`
-ile açılan [canlı oturumlarda](#services-in-e2e-mcp) kullanabilirsin.
+Servisler `e2e run`, `e2e explore`, `e2e mcp` ve `e2e session` içinde çalışır.
 
 ## Servis tanımla
 
-`defineService` içinde `start` için bir asenkron generator kullan. Bağımlılığı
-`yield` öncesinde başlat, config'inin ve testlerinin ihtiyaç duyduğu nesneyi
-`yield` et ve temizliği `yield` sonrasına koy. `start` şu alanları içeren bir
-nesne alır:
+`defineService` içinde `start` fonksiyonunu asenkron bir generator olarak yaz:
+bağımlılığı `yield` öncesinde başlat, config'inin ve testlerinin ihtiyaç
+duyduğu düz nesneyi `yield` et ve temizliği `yield` sonrasına koy.
 
-- `signal`: başlattığın ya da durdurduğun her şeye ver; böylece başlatma iptal
-  edildiğinde ya da bir [zaman aşımı](#timeouts-and-cancellation) dolduğunda
-  beklemeyi bırakır.
-- `services`: bu servisin [ihtiyaç duyduğu](#use-a-service-in-another-service)
-  servislerin değerleri.
-- `projectRoot`: proje kökünün mutlak yolu. Fixture dosyası ya da çalışma
-  dizini gibi göreli yolları buna göre çözümle.
-- `env`: çalıştırıcının ortam değişkenleri, örneğin bağımlılığın ihtiyaç
-  duyduğu bir API token'ı.
-- `notice(message)`: bir ilerleme satırı yazdırır. Gizli bilgileri bunun
-  dışında tut.
-- `fail(cause)`: `yield` sonrasında yaşanan beklenmedik bir çökmeyi bildirir.
+`start`, `{ signal, services, projectRoot, env, notice, fail }` alır. Ctrl-C
+ya da zaman aşımında başlatmanın temizce iptal olması için başlattığın her şeye
+`signal` ver.
 
 ```ts title="services/email.ts" expandable
 import { randomUUID } from 'node:crypto';
@@ -94,10 +82,9 @@ export const email = defineService({
 
 ## Servisi uygulamaya ver
 
-Servisini config'inde `services` altına ekle. Uygulamanı bir komutla
-başlatıyorsan onu da [`server()`](/reference/config#server) ile oraya ekle.
-E-posta servisini uygulamanın `needs` alanında listele ve adresini uygulamaya
-geçir:
+Servisleri `e2e.config.ts` dosyasında `services` altına ekle. Uygulamanı bir
+bağımlılık hazır olduktan sonra başlatmak için bağımlılığı `needs` içinde
+listele ve yield ettiği değeri `args` ya da `env` içinde oku:
 
 ```ts title="e2e.config.ts"
 import { defineConfig, server } from 'e2e';
@@ -123,28 +110,109 @@ export default defineConfig({
 });
 ```
 
-Bir `port` ayarlamazsan e2e her çalıştırma için boş bir port seçer ve
-`web({ app: { service: 'app' } })` uygulamayı orada açar.
+Sabit bir `port` olmadan e2e her çalıştırmada boş bir port seçer ve
+`web({ app: { service: 'app' } })` uygulamasını orada açar. Bağımsız servisler
+paralel başlar ve ters bağımlılık sırasıyla durur.
 
-Hem `args` hem `env`, `{ port, services }` alan birer fonksiyon olabilir;
-böylece portu ve herhangi bir bağımlılığın adresini CLI parametresi ya da ortam
-değişkeni olarak geçirebilirsin. `needs` içindeki servisler ayağa kalktıktan
-sonra çalıştırma başına bir kez çalışırlar ve `services`, `needs` üzerinden
-tiplenir.
+## Servisi testlerde kullan
 
-Bağımsız servisler paralel olarak başlar; her biri yalnızca kendi
-[ihtiyaç duyduğu servisleri](#use-a-service-in-another-service) bekler.
-Çalıştırma bitince servisler motorlardan sonra ve ihtiyaç duydukları her
-servisten önce durur. Diğer seçenekler ve kurallar için config başvurusundaki
-[`server()`](/reference/config#server) bölümüne bak.
+`services` fixture'ını tiplemek için config'ini
+[`createTest`](/reference/test#createtest) fonksiyonuna ver (kendi
+[fixture'larını](/fixtures) eklemek için `.extend(...)` zincirle):
+
+```ts title="tests/fixtures.ts"
+import { createTest } from 'e2e';
+import config from '../e2e.config.ts';
+
+export const test = createTest(config);
+```
+
+Sonra herhangi bir testte, hook'ta ya da fixture'da `services` değerini oku:
+
+```ts title="tests/signup.e2e.ts"
+import { expect } from 'e2e';
+import { test } from './fixtures.ts';
+
+test('signing up sends one welcome email', async ({ screen, services }) => {
+  const inbox = await services.email.createInbox();
+
+  await screen.navigate('/');
+  await screen.getByRole('textbox', { name: 'Email' }).fill(inbox.address);
+  await screen.getByRole('button', { name: 'Sign up' }).click();
+
+  const email = await services.email.waitForEmail(inbox.address, { subject: /welcome/i });
+
+  expect(email.subject).toContain('Welcome');
+  expect(await services.email.received(inbox.address)).toHaveLength(1);
+});
+```
+
+Yield ettiğin her fonksiyon testlerde asenkron bir fonksiyona dönüşür ve tüm
+worker'lar tek bir servis örneğini paylaşır. Paylaşılan durumu `afterEach`
+içinde sıfırlamak yerine her teste kendi ID'sini vererek (yukarıdaki
+`createInbox()` gibi) paralel testleri yalıtılmış tut.
+
+Bir `server()` servisi `{ url, port }` yield eder. Target'ının açtığı uygulama
+için [`request`](/reference/request) kullan ya da ikinci bir sunucuyu çağırmak
+için `services.api.url` değerini oku.
+
+## Paylaşılan bir kaynağı worker'lar arasında koru
+
+İki test bir dışa aktarma oluşturup en sonuncusunu okuyorsa biri diğerinin dışa
+aktarmasını okuyabilir. Testi tanımlarken kaynak adını biliyorsan
+[`lock` seçeneğini](/reference/test#lock) kullan. Adı çalışma zamanında
+öğreniyorsan ya da kilide testin yalnızca bir bölümü ihtiyaç duyuyorsa bir
+servis kullan.
+
+```ts title="services/locks.ts"
+import { defineService } from 'e2e';
+
+export const locks = defineService({
+  async *start() {
+    const owners = new Map<string, string>();
+
+    yield {
+      tryAcquire(name: string, owner: string) {
+        if (!owners.has(name)) owners.set(name, owner);
+        return owners.get(name) === owner;
+      },
+      release(name: string, owner: string) {
+        if (owners.get(name) === owner) owners.delete(name);
+      },
+    };
+  },
+});
+```
+
+`locks` servisini `e2e.config.ts` dosyasında içe aktar ve `services` içine ekle.
+Kaynağa dokunan her testte aynı kilit adını kullan. `{ services, request }` alan
+bir testte, beklerken zaman aşımına uğrayan bir testin başka bir testin kilidini
+bırakmaması için her denemeye kendi sahip ID'sini ver.
+
+```ts
+const owner = crypto.randomUUID();
+const { locks } = services;
+
+try {
+  await expect.poll(() => locks.tryAcquire('exports', owner), { timeout: 0 }).toBe(true);
+  expect(await request.post('/api/exports', { json: { month: 'May' } })).toBeOK();
+  const latest = await request.get('/api/exports/latest');
+  expect(await latest.json()).toMatchObject({ month: 'May' });
+} finally {
+  await locks.release('exports', owner);
+}
+```
+
+Farklı kilit adlarına sahip testler aynı anda çalışabilir. Bir test beklerken
+bir worker kullanır. `timeout: 0` ile `expect.poll`, testin zaman sınırına
+kadar bekler. Bir worker çökerse ya da zaman aşımına uğrayan bir test hiçbir
+zaman `finally` bloğuna ulaşmazsa kilit çalıştırmanın geri kalanında tutulmaya
+devam edebilir. Ayrı çalıştırmalar ve CI shard'ları kilitleri paylaşmaz.
 
 ## Uygulamayı kendi servisinden aç
 
-`web({ app: { service } })` yalnızca `server()` ile değil, string bir `url`
-yield eden her servisle çalışır. Uygulama kurulumun tek bir komut ve portun
-ötesine geçiyorsa (örneğin bir reverse proxy, tünel ya da önizleme dağıtımı)
-`defineService` kullan. Testlerinin çağırabilmesi için `url` yanında
-fonksiyonlar da yield edebilirsin:
+`web({ app: { service } })`, bir tünel ya da önizleme dağıtımı gibi string bir
+`url` (HTTPS ya da loopback üzerinde HTTP) yield eden her servisle çalışır:
 
 ```ts title="e2e.config.ts"
 import { defineConfig, defineService } from 'e2e';
@@ -172,84 +240,15 @@ export default defineConfig({
 });
 ```
 
-`url`, HTTPS ya da `127.0.0.1` gibi loopback bir host üzerinde HTTP
-kullanmalıdır.
+Target [`appIdentity`](/reference/config#appidentity) ayarlamadığı sürece
+[yeniden oynatma önbelleği](/cache) girdileri URL yerine `service:preview`
+değerine göre anahtarlanır.
 
-[Yeniden oynatma önbelleği](/cache) girdileri URL yerine `service:preview`
-değerine göre anahtarlanır; böylece port ya da adresin tamamı çalıştırmalar
-arasında değişse bile kayıtlar eşleşmeye devam eder. Target bir
-[`appIdentity`](/reference/config#appidentity) belirliyorsa anahtarlama ona
-göre yapılır.
+## Bir servisi yalnızca ihtiyaç duyan target'lar için başlat
 
-## Servisi testlerde kullan
-
-`services` fixture'ını tiplemek için config'ini
-[`createTest`](/reference/test#createtest) fonksiyonuna ver:
-
-```ts title="tests/fixtures.ts"
-import { createTest } from 'e2e';
-import config from '../e2e.config.ts';
-
-export const test = createTest(config);
-```
-
-Kendi [fixture'larını](/fixtures) eklemek için sonucun üzerine `.extend(...)`
-zincirle.
-
-`services` değerini her iki kapsamdaki testlerde, hook'larda ve fixture'larda
-kullanabilirsin:
-
-```ts title="tests/signup.e2e.ts"
-import { expect } from 'e2e';
-import { test } from './fixtures.ts';
-
-test('signing up sends one welcome email', async ({ screen, services }) => {
-  const inbox = await services.email.createInbox();
-
-  await screen.navigate('/');
-  await screen.getByRole('textbox', { name: 'Email' }).fill(inbox.address);
-  await screen.getByRole('button', { name: 'Sign up' }).click();
-
-  const email = await services.email.waitForEmail(inbox.address, { subject: /welcome/i });
-
-  expect(email.subject).toContain('Welcome');
-  expect(await services.email.received(inbox.address)).toHaveLength(1);
-});
-```
-
-Her worker, yield edilen verinin bir kopyasını alır. Yield ettiğin her
-fonksiyon testlerde asenkron bir fonksiyona dönüşür, bu yüzden
-`services.email.createInbox()` bir promise döndürür.
-
-Bir `server()` servisi `{ url, port }` yield eder. Target'ının açtığı
-uygulamayı çağırmak için bunlara ihtiyacın yoktur; çünkü
-[`request`](/reference/request) yolları zaten onun URL'sine göre çözümler.
-Uygulamanın yanında çalışan bir `api` servisi gibi ikinci bir sunucuya ulaşmak
-için bunları oku:
-
-```ts
-const response = await request.get(`${services.api.url}/users`);
-```
-
-Bunları bir [ajan aracında](#use-a-service-in-agent-tools) ya da
-[başka bir serviste](#use-a-service-in-another-service) de okuyabilirsin.
-
-`e2e run` ve `e2e explore` içinde bütün worker'lar aynı servis örneğini
-paylaşır, bu yüzden bir test diğer testlerin gönderdiği e-postaları görebilir.
-Paylaşılan bir servisi testler arasında sıfırlarsan (örneğin `afterEach` içinde
-bütün e-postaları silersen) aynı anda başka worker'larda çalışan testlerin
-verisini de silmiş olursun. Bunun yerine servisin her teste benzersiz bir ID
-vermesini sağla ve her testin verisini bu ID ile ayrı tut. Yukarıdaki testte
-`createInbox()` benzersiz adresli bir gelen kutusu döndürür ve test yalnızca
-ona gönderilen e-postaları okur.
-
-## Servisi bazı target'lar için başlat
-
-Bir servisi yalnızca bazı target'lar kullanıyorsa servise `autoStart: false` ver.
-O zaman yalnızca bir target onu `app: { service }` ile açtığında, bir target
-onu [`needs`](/reference/config#needs) içinde listelediğinde ya da başlayan
-[başka bir servis](#use-a-service-in-another-service) ona bağımlı olduğunda
-başlar:
+Bir servisin yalnızca bir target onu `app: { service }` ya da `needs` içinde
+kullandığında veya çalışan başka bir servis onu `needs` içinde listelediğinde
+başlaması için `autoStart: false` ayarla:
 
 ```ts title="e2e.config.ts"
 import { defineConfig, defineService, server } from 'e2e';
@@ -286,240 +285,30 @@ export default defineConfig({
 });
 ```
 
-Burada `chromium` ve `firefox` tek bir porttaki tek bir `app` sunucusunu
-paylaşır, `e2e run --target ios` ise iki servisi de başlatmaz.
+Burada `e2e run --target ios` iki servisi de başlatmaz ve `firefox` üzerinde
+`services.payments` `undefined` olur.
 
-Bir target, her `autoStart: true` servisini ve motorunun ya da `needs` alanının
-gerektirdiklerini görür. `firefox` üzerinde, yanında `chromium` testleri
-çalışsa bile `services.payments` `undefined` olur.
-
-## Servisi başka bir serviste kullan
-
-Bir servis başka servislere bağımlıysa onları kendi `needs` alanında listele.
-Bağımsız servisler paralel başladığı için `needs`, bağımlılık `autoStart: false`
-olsa ya da değerini okumasak bile bu servisi başlatmadan önce her bağımlılığın
-hazır olmasını beklemesini e2e'ye söyler. e2e bu bağımlılıkları, onlara ihtiyaç
-duyan servisten sonra durdurur. Değerlerini `start` içindeki `services`
-alanından ya da `server()` fonksiyonunun `args` ve `env` fonksiyonlarından oku:
-
-```ts title="e2e.config.ts"
-import { defineConfig, defineService, server } from 'e2e';
-import { web } from '@e2e-dev/web';
-
-const api = server({
-  executable: 'node',
-  args: ['api/server.mjs'],
-  env: ({ port }) => ({ PORT: String(port) }),
-});
-
-const seed = defineService({
-  needs: { api },
-
-  async *start({ signal, services }) {
-    const response = await fetch(`${services.api.url}/users`, { method: 'POST', body: 'ada', signal });
-
-    yield { userId: await response.text() };
-  },
-});
-
-const frontend = server({
-  executable: 'node',
-  needs: { api },
-  args: ({ port, services }) => ['web/server.mjs', '--port', String(port), '--api-url', services.api.url],
-});
-
-export default defineConfig({
-  services: { api, seed, frontend },
-  targets: [{ name: 'web', engine: web({ app: { service: 'frontend' } }) }],
-});
-```
-
-`start`, `args` ve `env` testlerle aynı kopyalanmış değerleri alır. İhtiyaç
-duyduğun bir servis fonksiyon yield ediyorsa bunlar orada da asenkrondur.
-
-`api` üzerinde `autoStart: false` ayarlarsan `seed` ve `frontend` için yine
-başlar, ama testler `services.api` değerini `undefined` olarak okur. Onu
-testlerde de kullanmak için target'ın `needs` alanına da ekle.
-
-## Servisi ajan araçlarında kullan
-
-Bir ajan aracı da bir servisi çağırabilir. `tools` girdisini `{ services }`
-alan bir fonksiyon yap. Bkz.
-[Bir araçtan servis kullanma](/tools#use-a-service-from-a-tool).
-
-## Bir servis ne yield edebilir
-
-Herhangi bir şekilde düz bir nesne yield et. İçindeki veri
-[`v8.serialize`](https://nodejs.org/api/v8.html#v8serializevalue) ile
-kopyalanır. İçinde şunlar çalışır:
-
-- Düz nesneler, diziler, map'ler ve set'ler istenen derinlikte iç içe olabilir.
-- String'ler, sayılar, boolean'lar, bigint'ler, `null`, `undefined`, tarihler,
-  düzenli ifadeler, yerleşik hatalar (`TypeError` gibi), `ArrayBuffer` ve
-  tiplenmiş diziler (`Buffer` gibi) tiplerini korur.
-- Fonksiyonlar düz nesnelerde ve dizilerde herhangi bir derinlikte olabilir,
-  ama map ya da set içinde olamaz.
-
-Başka her değer reddedilir. Özel bir sınıf örneğin varsa testlerin ihtiyaç
-duyduğu veriyi ve fonksiyonları düz bir nesneye çıkar.
-
-`defineService` ile reddedilen değerlerin çoğu tip hatasıdır (`URL`, `Promise`,
-callback alan bir fonksiyon ya da bir `Map` veya `Set` içindeki fonksiyon gibi).
-Yalnızca veri alanları olan bir sınıf örneği ya da kendi `Error` alt sınıfının
-bir örneği tip denetiminden yine geçer (TypeScript sınıfları değil şekilleri
-karşılaştırır), ama çalıştırma başlarken `INVALID_SERVICE_VALUE` ile başarısız
-olur.
-
-Yield edilen fonksiyonlar `this` değeri `undefined` olarak çalışır. Bir metot
-`this`'e bağlıysa onu bir arrow fonksiyona sar (`sent: () => inbox.sent()`
-gibi). Bir testte bir servis fonksiyonunu çağırdığında argümanlar ve dönüş
-değeri yukarıdaki veri tiplerinden herhangi biri olabilir, ama fonksiyon
-içeremez.
-
-## Zaman aşımları ve iptal
-
-Başlaması ya da durması yavaş olan bir servise daha fazla süre gerekebilir.
-Zaman aşımlarını `defineService` fonksiyonuna verdiğin nesnede milisaniye
-olarak ayarla:
-
-- `startupTimeout`: `start` fonksiyonunun, `needs` içindeki servisler hazır
-  olduktan sonra `yield` noktasına varmasının en fazla ne kadar sürebileceği.
-  Varsayılan 60 saniyedir.
-- `shutdownTimeout`: `yield` sonrasındaki kodun bitmesinin en fazla ne kadar
-  sürebileceği. Varsayılan 10 saniyedir.
-
-`start` fonksiyonuna verilen `signal` şu durumlarda abort olur:
-
-- `start`, `startupTimeout` içinde `yield` noktasına ulaşmadığında.
-- Bu servis hâlâ başlarken başka bir servisin başlatılması başarısız olduğunda.
-- `e2e run`, `e2e explore` ya da `e2e mcp` içinde başlatma sırasında Ctrl+C'ye
-  basıldığında.
-- `open_session` çağrısı ya da `e2e session open` başlatma sırasında iptal
-  edildiğinde ve aynı servisleri bekleyen başka bir oturum olmadığında.
-- `yield` sonrasındaki kod `shutdownTimeout` içinde bitmediğinde.
-- `e2e run` ya da `e2e explore` içinde, testler sürerken ya da servisler
-  dururken Ctrl+C'ye ikinci kez basıldığında.
-
-`server()` da iki zaman aşımını alır ve neleri kapsadığı konusunda
-[kendi kurallarını](/reference/config#server) uygular.
-
-## Bir servis başarısız olduğunda
-
-[Hata başvurusu](/reference/errors) başarısızlık kodlarını listeler:
-
-- `SERVICE_START_FAILED`: `start` hata fırlattı ya da zamanında `yield`
-  noktasına ulaşmadı.
-- `INVALID_SERVICE_VALUE`: bkz. [bir servis ne yield edebilir](#what-a-service-can-yield).
-- `APP_UNREACHABLE`: bir `server()` süreci başlamadı, zamanında hazır olmadı ya
-  da kendi kendine çıktı veya `args` ya da `env` fonksiyonu zamanında dönmedi.
-  Sürecin çıktısını görmek için üzerinde [`log`](/reference/config#server)
-  ayarla.
-- `APP_ALREADY_RUNNING`: sabit `port` kullanan bir `server()` adresinde zaten
-  başka bir şey yanıt veriyor. Onu durdur ya da yerel çalıştırmalarda kullanmak
-  için `reuseExisting: true` ayarla.
-- `SERVICE_STOP_FAILED`: çalıştırma bir temizlik hatasıyla başarısız olur. Canlı
-  bir oturumda son oturumun kapanış özeti bunu bir temizlik satırı olarak
-  içerir.
-- `UNCAUGHT_ERROR`: bir servis yakalanmamış bir istisna ya da işlenmemiş bir
-  rejection bıraktı. `e2e run` testleri ve tüm servisleri durdurur, sonra 3
-  çıkış koduyla çıkar.
-
-Bir çalıştırmada bir servis başlatılamazsa e2e hâlâ başlayan servisleri iptal
-eder, başlamış olanları durdurur ve çalıştırmayı başarısız kılar. Canlı bir
-oturumda oturum açılmaz; e2e o oturum için başlatılan servisleri iptal eder ya
-da durdurur, diğer açık oturumların kullandığı servisler ise çalışmaya devam
-eder.
-
-Bir servis, bir `server()` süreci çıktığında ya da `fail(cause)` çağırdığında
-`yield` sonrasında da çökebilir. `e2e run` bu durumda bir çalıştırma hatası
-kaydeder, o servise bağımlı bitmemiş target'ları durdurur ve kuyruktaki
-testlerini atlar. `fail` fonksiyonuna bir [test hatası](/reference/errors#exit-codes)
-olmayan bir e2e hatası vermediğin sürece (o kendi kodunu korur) hatanın kodu
-`APP_UNREACHABLE` olur. `e2e mcp` ve `e2e session` içinde e2e bunun yerine bir
-uyarı yazar ve sonraki oturum servisi yeniden başlatır.
-
+<a id="use-a-service-in-another-service" />
+<a id="use-a-service-in-agent-tools" />
 <a id="services-in-e2e-mcp" />
+<a id="what-a-service-can-yield" />
+<a id="timeouts-and-cancellation" />
 
-## e2e mcp ve e2e session içinde servisler
+## Bir servisi başka bir servisten ya da araçtan kullan
 
-Aynı `e2e mcp` sunucusundaki ya da `e2e session` daemon'ındaki oturumlar bir
-config dosyasının servislerini paylaşır. Her servis, onu kullanan ilk oturum
-açılınca başlar ve son oturum kapanınca durur. Ayrı bir sunucu ya da daemon
-kendininkini başlatır. Yaşam döngüsü kurallarının tamamı için bkz.
-[`services`](/reference/config#services).
+- **Başka bir serviste:** `defineService` ya da `server()` içine `needs: { api }`
+  ekle; böylece `api` önce başlar, en son durur ve `start`, `args` ile `env`
+  içindeki `services` nesnesinde yer alır.
+- **Ajan araçlarında:** `tools` alanına `({ services }) => [...]` şeklinde bir
+  fonksiyon ver. Bkz.
+  [Bir araçtan servis kullanma](/tools#use-a-service-from-a-tool).
+- **`e2e mcp` ve `e2e session` içinde:** aynı sunucudaki ya da daemon'daki
+  oturumlar çalışan servisleri paylaşır ve bunları
+  [`run_code`](/reference/mcp#run_code) üzerinden çağırabilir.
 
-Kodlama ajanın da bunları kullanabilir. [`run_code`](/reference/mcp#run_code)
-testlerinle aynı `services` nesnesine sahiptir ve oturumun araçları
-[bir servisi çağıran proje araçlarını](/tools#use-a-service-from-a-tool) da
-içerir.
-
-Oturumlar açıkken config'i düzenlersen çalışan servisler değişmez. Yeni
-oturumlar, çalışan her servise olduğu gibi katılır; değişikliklerin ise onu
-kullanan son oturum kapanıp yeni bir oturum açıldıktan sonra geçerli olur.
-
-## Servislerle neler kurabilirsin
-
-Temel bir mock ya da geliştirme sunucusunun ötesinde, herhangi bir bağımlılığı,
-ortamı ya da test yardımcısını bir servise sarabilirsin.
-
-<AccordionGroup>
-<Accordion title="Uygulama yığınları ve ortamlar">
-
-- **Boş portlarda tam yığın başlatma**: Bir veritabanını, bir API `server()`
-  servisini ve bir web `server()` servisini `needs` ile zincirle; sonra
-  `autoStart: false` olan tek bir frontend'i port çakışması olmadan Chromium,
-  Firefox ve WebKit arasında paylaş.
-- **Tüneller ve önizleme geçişi**: Bulut tarayıcıları için bir tünel ya da
-  önizleme dağıtım servisinden HTTPS `{ url }` yield edip
-  `web({ app: { service } })` içine ver; bu, önbellek anahtarını varsayılan
-  olarak `service:<name>` yapar. Ya da kayıtların eşleşmeye devam etmesi için
-  sabit bir [`appIdentity`](/reference/config#appidentity) ile yerel ve CI
-  çalıştırmaları arasında `app.url` ve `app.service` arasında geçiş yap.
-- **İki kullanıcılı ve çapraz platform yığınlar**: Tek bir `api` servisini web,
-  mobil, masaüstü ve Electron target'ları arasında paylaş; mobil ya da Electron
-  uygulamalarına URL'leri `app.open()` üzerinden geçir, masaüstü için sabit bir
-  `port` kullan. Ya da `launch({ name, target })` ile müşteri ve yönetici web
-  uygulamalarını tek bir testte birlikte çalıştır.
-
-</Accordion>
-<Accordion title="Test verisi, mock'lar ve hata enjeksiyonu">
-
-- **Test başına veritabanı yalıtımı**: Bir serviste tek bir veritabanı bağlantı
-  havuzu tut ve paralel worker'ların çakışmaması için test kapsamlı bir
-  [fixture](/fixtures) içine sarılmış `createTenant()`, `seed()` ve
-  `deleteTenant()` yardımcılarını yield et.
-- **Üçüncü taraf API emülasyonu**: Resend, GitHub, Stripe, Google, Twilio,
-  Slack ya da yapay zekâ sağlayıcıları için [emulate](/integrations/emulate)
-  çalıştır veya `server()` servisinin `env` alanına bağladığın kendi HTTP
-  mock'unu çalıştır ve yakalanan istekleri doğrula.
-- **Sunucu tarafı hata enjeksiyonu**: Tarayıcı mock'larının yakalayamadığı
-  sunucu tarafı yeniden denemelerini test etmek için uygulamanla API arasına
-  ya da `app: { service }` arkasına kiracı kapsamlı `failNext()` ve `delay()`
-  metotlarına sahip programlanabilir bir proxy servisi koy.
-- **Çift yönlü webhook'lar ve iş kuyrukları**: Bir serviste çalıştırma başına
-  bir imzalama gizli anahtarı üret, gelen webhook yüklerini bir servis
-  yardımcısıyla imzalayıp `request` ile gönder, giden webhook'ları yakala ve
-  arka plan işlerini bekleme (sleep) olmadan boşaltmak için `drain()` sun.
-
-</Accordion>
-<Accordion title="Çalışma zamanı kontrolleri, gözlemlenebilirlik ve yapay zekâ ajanları">
-
-- **Sanal saat ve feature flag'ler**: Paralel worker'ların zamanı
-  ilerletebilmesi ya da kiracı başına açılımları değiştirebilmesi için
-  uygulamana yerel bir saat ya da flag servisi bağla.
-- **Backend gözlemlenebilirliği ve hata kapısı**: Bir serviste yerel bir
-  OpenTelemetry alıcısı çalıştır, istekleri test başına bir ID ile etiketle ve
-  `afterEach` içinde sessiz 500 yanıtlarında ya da beklenmedik veritabanı
-  sorgusu sıçramalarında testleri başarısız yap.
-- **Yapay zekâ ajan araçları ve canlı kodlama sandbox'ları**: `e2e explore` ve
-  `agent.act` için dar kapsamlı, salt okunur servis metotlarını
-  [ajan araçları](/tools#use-a-service-from-a-tool) olarak sun. Tek bir
-  [`e2e mcp` sunucusu ya da `e2e session` daemon'ı](#services-in-e2e-mcp)
-  içinde canlı oturumlar çalışan servisleri paylaşır ve bunları `run_code`
-  üzerinden çağırır.
-
-</Accordion>
-</AccordionGroup>
+Yield edilen değer kuralları, zaman aşımları, iptal, hata kodları ve MCP
+yeniden yükleme davranışı için
+[`services` config başvurusuna](/reference/config#services) bak.
 
 ## Sıradaki adımlar
 
@@ -528,6 +317,6 @@ ortamı ya da test yardımcısını bir servise sarabilirsin.
     Her testten önce test verisini kur, sonra temizle.
   </Card>
   <Card title="Config başvurusu" icon="code" href="/reference/config#services">
-    `services` anahtarı, `server()` ve `needs`.
+    Yield edilen değerler, zaman aşımları, hata kodları, `server()` ve `needs`.
   </Card>
 </CardGroup>

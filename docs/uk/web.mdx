@@ -20,6 +20,8 @@ arm64, Linux x64, Linux arm64 або Windows x64. e2e завантажує на�
 завантаження та налаштування в CI див. у розділі
 [Встановлення браузерів](/reference/web#installing-browsers).
 
+<ExampleBanner slug="stripe" />
+
 ## Запуск застосунку
 
 Передайте URL вашого застосунку в `web()` через `app.url`. Виклик
@@ -129,10 +131,10 @@ engine: web({
 логи та дані для моделі:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [
     {
       engine: web({
@@ -143,7 +145,7 @@ export default {
       }),
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 ## В'юпорти
@@ -158,18 +160,18 @@ export default {
 замовчуванням це 1280 на 720. Додайте окремий таргет для кожного розміру:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 const app = { url: 'http://localhost:3000' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'desktop', engine: web({ app }) },
     { name: 'tablet', engine: web({ app, viewport: { width: 820, height: 1180 } }) },
     { name: 'phone', engine: web({ app, viewport: { width: 390, height: 844 } }) },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 Кожен тест запускається на всіх таргетах, і для кожного фіксується окремий

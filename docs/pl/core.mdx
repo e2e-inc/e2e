@@ -1,15 +1,15 @@
 ---
 title: Automatyzacja przeglądarki i urządzeń
 sidebarTitle: Skrypty automatyzacji
-description: "Automatyzuj przeglądarkę, aplikację na iOS lub Androida albo aplikację na Maca z własnego skryptu za pomocą @e2e-dev/core, korzystając z silników e2e, screen i opcjonalnego agenta AI, bez runnera testów."
+description: "Automatyzuj przeglądarkę, aplikację na iOS lub Androida albo aplikację na Maca za pomocą @e2e-dev/core — z własnego skryptu albo z innego runnera testów, takiego jak Playwright Test."
 ---
 
 import { VideoCard } from '../snippets/video-card.jsx';
 
 `@e2e-dev/core` steruje przeglądarką, aplikacją na iOS lub Androida albo
-aplikacją na Maca ze zwykłego kodu. Korzysta z silników e2e, `screen` i
-agenta, ale bez runnera testów: nie ma pliku konfiguracyjnego, raportu ani
-`expect`.
+aplikacją desktopową ze zwykłego kodu. Dostajesz silniki e2e, `screen` i
+opcjonalnego agenta AI bez runnera testów, pliku konfiguracyjnego ani
+raportów.
 
 <VideoCard
   id="2YTREHZxrr4"
@@ -17,19 +17,12 @@ agenta, ale bez runnera testów: nie ma pliku konfiguracyjnego, raportu ani
   subtitle="Połącz agenta AI z klasyczną, deterministyczną automatyzacją w jednym skrypcie, z jednym API dla przeglądarki, iOS, Androida i macOS. Użyj własnego modelu albo subskrypcji, za którą już płacisz."
 />
 
-## Kiedy używać core
+## Kiedy go używać
 
-| Chcesz | Użyj |
-| --- | --- |
-| Pisać testy i uruchamiać je lokalnie i w CI, z raportami | `e2e`. Zobacz [szybki start](/quickstart). |
-| Udostępnić agentowi kodującemu sesję na żywo w twojej aplikacji | [Serwer MCP](/coding-agents#let-the-agent-use-the-app) |
-| Sterować aplikacją z własnego programu: skryptu, scrapera, bota, przygotowania danych testowych | `@e2e-dev/core` |
-| Uruchamiać silniki i agenta e2e wewnątrz Playwright Test, Vitest lub innego runnera testów | `@e2e-dev/core`. Zobacz [Użycie w innym runnerze testów](#use-in-another-test-runner). |
-| Dołączyć kroki i wideo drugiego użytkownika do raportu testu `e2e` | [Fixture `launch`](/reference/context#launch). Test zamyka kontekst automatycznie. |
-
-`launch()` działa niezależnie nawet wewnątrz testu `e2e`. Jego kroki i
-nagrania wideo nie trafiają do raportu testu. Zamykaj każdy kontekst przez
-`await using` albo `await context.dispose()`.
+- **Testy z raportami i CI:** użyj `e2e` ([Szybki start](/quickstart)).
+- **Sesja na żywo dla agenta kodującego:** użyj [serwera MCP](/coding-agents#let-the-agent-use-the-app).
+- **Skrypty, boty, scrapery albo inny runner testów (Playwright Test, Vitest):**
+  użyj `@e2e-dev/core`.
 
 ## Instalacja
 
@@ -49,23 +42,20 @@ bun add @e2e-dev/core @e2e-dev/web
 
 </CodeGroup>
 
-Zainstaluj `@e2e-dev/mobile` zamiast `@e2e-dev/web` (albo obok niego), żeby
-sterować urządzeniami mobilnymi, albo `@e2e-dev/desktop`, żeby sterować
-aplikacjami na Maca i Windowsa. `@e2e-dev/core` nie wymaga zainstalowanego
-runnera testów `e2e` i działa na Node.js 22.22.3+ albo 24.8+.
+Zastąp (albo uzupełnij) pakiet przez `@e2e-dev/mobile` dla iOS/Androida lub
+`@e2e-dev/desktop` dla macOS/Windowsa. Wymaga Node.js 22.22.3+ lub 24.8+.
 
 <Note>
-Zawsze importuj silniki z podścieżki `/engine` (np.
+Zawsze importuj silniki z ich podścieżki `/engine` (np.
 `@e2e-dev/web/engine`). Główny punkt wejścia eksportuje fixture `test`,
 który wymaga pełnego pakietu `e2e`.
 </Note>
 
 ## Sterowanie przeglądarką
 
-Każde `launch()` otwiera jeden kontekst. W testach webowych daje to sesję
-przeglądarki z własnymi ciasteczkami i local storage. Użyj
-[`screen`](/reference/screen) do nawigacji, odczytywania strony i
-interakcji z nią.
+Każde `launch()` otwiera jeden odizolowany kontekst. Nic się nie otwiera do
+czasu wywołania `context.app.open()` albo `context.screen.navigate()`
+(wcześniejsze wywołanie `screen` kończy się błędem `APP_NOT_OPEN`):
 
 ```ts title="prices.ts"
 import { launch } from '@e2e-dev/core';
@@ -82,47 +72,18 @@ for (const sku of ['A-1001', 'B-2040']) {
 }
 ```
 
-Uruchom go poleceniem `node prices.ts`. Node.js uruchamia plik `.ts` bez
-kroku budowania.
-
-Na Node.js 24 albo Bunie `await using` zamyka kontekst na końcu bloku. Na
-Node.js 22 wywołaj `dispose()` w bloku `finally`.
-
-```ts
-const context = await launch(web({ app: { url: 'https://shop.example.com' } }));
-try {
-  await context.screen.navigate('/products/A-1001');
-} finally {
-  await context.dispose();
-}
-```
-
-| Zasada | Zachowanie |
-| --- | --- |
-| Urządzenia | Każde bezpośrednie `launch(mobile(...))` zajmuje własną sesję urządzenia. Zobacz [Kilka uruchomień na urządzeniach](#several-launches-on-devices). |
-| Uruchomienie aplikacji | Nic się nie otwiera do czasu wywołania `context.app.open()` albo `screen.navigate()`. Odczyt albo akcja `screen` przed tym kończy się błędem `APP_NOT_OPEN`. |
-| Limity czasu | Akcje, oczekiwania i odczyty mają domyślnie 30 s. `screen.navigate()` i `app.open()` mają domyślnie 120 s. Przekaż `timeout` do `launch()`, żeby zmienić oba. |
-| Anulowanie | Przekaż `signal` do `launch()`, żeby anulować operacje tego kontekstu. |
-| Ctrl-C | `launch` nie instaluje żadnych handlerów sygnałów. Przerwij `signal` z własnego handlera `SIGINT`, żeby anulować pracę. Zamykaj każdy kontekst przez `await using` albo w `finally`. |
-| Pliki | Zamknięcie silnika usuwa tymczasowe zrzuty ekranu i pobrane pliki. Przekaż `artifactsDir`, żeby je zachować. |
-
-Po Ctrl-C przerwane wywołanie rzuca `CANCELLED`, a `await using` zamyka
-kontekst przy wyjściu skryptu z bloku.
-
-```ts
-const stop = new AbortController();
-process.once('SIGINT', () => stop.abort());
-process.once('SIGTERM', () => stop.abort());
-await using context = await launch(web({ app: { url: 'https://shop.example.com' } }), { signal: stop.signal });
-await context.app.open();
-```
+Uruchom plik bezpośrednio poleceniem `node prices.ts`. Na Node.js 24 albo
+Bunie `await using` zamyka kontekst przy wyjściu z bloku; na Node.js 22
+wywołaj `await context.dispose()` w bloku `finally`. Przekaż `signal`, żeby
+anulować pracę po Ctrl-C, `timeout`, żeby zmienić wartości domyślne (30 s
+na akcje, 120 s na nawigację), oraz `artifactsDir`, żeby zachować zrzuty
+ekranu i pobrane pliki po zamknięciu. Zobacz
+[dokumentację `@e2e-dev/core`](/reference/core).
 
 ### Współdzielenie przeglądarki
 
-Żeby sterować dwoma użytkownikami w tej samej przeglądarce, przygotuj
-silnik raz przez `prepare(web({ app }))`. Pierwsze `launch()` uruchamia
-Chromium. Drugie otwiera osobny kontekst przeglądarki z własnym storage'em.
-Możesz też ustawić inny viewport dla każdego użytkownika.
+Przygotuj silnik raz za pomocą `prepare()`, żeby uruchamiać wiele
+odizolowanych kontekstów w jednym procesie przeglądarki:
 
 ```ts
 import { launch, prepare } from '@e2e-dev/core';
@@ -139,67 +100,14 @@ await alice.screen.navigate('/products/A-1001');
 await bob.screen.navigate('/products/A-1001');
 ```
 
-Zamknięcie kontekstu Alice zostawia otwarty kontekst Boba. Wywołaj
-`await browser.dispose()` albo użyj `await using`, żeby zamknąć
-przeglądarkę i wszystkie pozostałe konteksty. Tylko `name`, `storage`,
-`signal` i `overrides` mogą się różnić między
-[uruchomieniami na przygotowanym silniku](/reference/core#prepare).
+<ExampleBanner slug="web-scraper" />
 
 <a id="several-hosts-on-devices" />
+<a id="several-launches-on-devices" />
 
-### Kilka uruchomień na urządzeniach
+## Sterowanie aplikacjami mobilnymi i desktopowymi
 
-Bez opcji `session` każde bezpośrednie `launch(mobile(...))` korzysta z
-własnej sesji agent-device, nazwanej od własnego identyfikatora przebiegu
-uruchomienia (`e2e-h<host>-p<pid>-<run id>-t<target>-0`). Uruchomienie
-nigdy nie przejmuje urządzenia, które trzyma inna sesja, niezależnie od
-tego, czy jest to inne uruchomienie, czy worker `e2e run`.
-
-- Uruchom jedno wolne urządzenie na każde wywołanie `launch`. W teście
-  workery przebiegu zajmują swoje urządzenia jako pierwsze: domyślnie
-  lokalny przebieg steruje tyloma uruchomionymi urządzeniami, ile ma
-  workerów i plików testowych. Lokalnie zostaw jedno wolne za pomocą
-  `--workers` albo wskaż urządzenia każdego targetu i uruchomienia w opcji
-  `device`. W CI (`CI=true`) pozostawienie dodatkowego nieprzypisanego
-  uruchomionego urządzenia kończy się błędem `INVALID_CONFIG`, więc ustaw
-  `device` dla każdego targetu i uruchomienia.
-- Bez opcji `device` dwa uruchomienia otwierane w tej samej chwili mogą
-  uznać to samo uruchomione urządzenie za wolne. To, które przegra,
-  przechodzi do następnego wolnego urządzenia. Gdy żadne nie zostało, jego
-  uruchomienie kończy się błędem. Target z `appPath` nadal może się
-  zderzyć: zobacz następny punkt.
-- Uruchomienie trzyma swoje urządzenie od chwili, gdy otworzy się jego
-  aplikacja. Aplikacja, która podaje tylko `appPath`, otwiera się dopiero
-  przy `context.app.open()`, więc drugie uruchomienie przed tym momentem
-  może wybrać to samo urządzenie. Wywołaj `context.app.install()` i
-  `context.app.open()` w każdym kontekście, zanim uruchomisz następny, albo
-  wskaż urządzenie każdego uruchomienia w jego opcji `device`.
-- Jeśli program zostanie zabity, następny przebieg automatycznie zamyka
-  osierocone sesje lokalne, których proces właściciela już nie istnieje.
-  Kontekst w nadal działającym procesie, którego `dispose()` nie zamknęło
-  swojej sesji, rzuca błąd z nazwą tej sesji; kolejne przebiegi pomijają to
-  urządzenie, dopóki ten proces się nie zakończy albo nie zamkniesz sesji
-  ręcznie. Zastąp `SESSION` tą nazwą:
-
-<CodeGroup>
-```bash npm
-npx agent-device close --session "SESSION"
-```
-
-```bash pnpm
-pnpm dlx agent-device close --session "SESSION"
-```
-
-```bash bun
-bunx agent-device close --session "SESSION"
-```
-</CodeGroup>
-
-
-## Sterowanie aplikacją na urządzeniu
-
-Przekaż `mobile()` i aplikację. Ten sam kod `screen` działa w przeglądarce
-i na urządzeniu.
+Przekaż `mobile()` albo `desktop()` z tym samym API `screen`:
 
 ```ts
 import { launch } from '@e2e-dev/core';
@@ -212,24 +120,11 @@ await using context = await launch(mobile({
 await context.screen.navigate('/products/A-1001');
 ```
 
-`app.linkBase` sprawia, że `screen.navigate(path)` otwiera link w
-aplikacji: tutaj `https://shop.example.com/products/A-1001` jako universal
-link, a przy `linkBase: 'shopapp://'` link `shopapp://products/A-1001`. Bez
-tej opcji `screen.navigate()` przyjmuje pełny URL dowolnego schematu
-aplikacji. Program, który zaczyna na ekranie głównym, wywołuje zamiast tego
-`context.app.open()`. `linkBase` działa też w targecie w `e2e.config.ts`;
-zobacz [konfigurację](/reference/config#linkbase).
-
-Przy linku z własnym schematem symulator iOS może wyświetlić pytanie „Open
-in ...?”. Gdy się pojawi, tapnij jego przycisk `Open`:
-`context.screen.getByRole('button', 'Open')`.
-
-## Sterowanie aplikacją desktopową
-
-Przekaż `desktop()` i aplikację na Maca albo Windowsa: `appPath` dla
-zbudowanego bundle'a `.app` albo pliku `.exe` lub `bundleId` dla
-zainstalowanej aplikacji. Otwórz ją przez `context.app.open()` i zamknij
-przez `context.app.close()`.
+`app.linkBase` pozwala `screen.navigate(path)` otwierać universal linki albo
+linki z własnym schematem; wywołaj `context.app.open()`, żeby zamiast tego
+zacząć na ekranie głównym. Jednoczesne uruchomienie kilku kontekstów
+mobilnych wymaga jednego wolnego urządzenia na każde uruchomienie (zobacz
+[Kilka uruchomień na urządzeniach](/reference/core#several-launches-on-devices)).
 
 ```ts title="sign-in.ts"
 import { launch } from '@e2e-dev/core';
@@ -243,66 +138,39 @@ await context.app.close();
 ```
 
 <Note>
-Silnik desktopowy jest [eksperymentalny](/desktop) i działa na macOS 13 lub
-nowszym oraz Windows 10 lub nowszym (x64). Na macOS program, który
-uruchamia twój skrypt, potrzebuje uprawnień Dostępność i Nagrywanie ekranu:
-zobacz [Desktop](/desktop#set-up). Core nie potrzebuje pakietu `e2e`;
-używa go tylko sprawdzenie `e2e doctor` z tamtej strony.
+Silnik desktopowy jest [eksperymentalny](/desktop) (macOS 13+ i Windows 10+
+x64). Na macOS nadaj uprawnienia Dostępność i Nagrywanie ekranu aplikacji,
+która uruchamia twój skrypt. Przekaż `headed: true` do `launch()`, jeśli
+twoja aplikacja nie otwiera okna w tle.
 </Note>
-
-`context.app.open()` uruchamia aplikację w tle, chyba że przekażesz
-`headed: true` do `launch`. Aplikacja, która w tle nie otwiera okna, na
-przykład aplikacja oparta na dokumentach, potrzebuje `headed: true` albo
-`desktop({ physicalInput: true })`.
-[`context`](/desktop#control-the-app) opisuje okna, a `screen.keyboard`
-wpisywanie z klawiatury.
 
 ## Zapisywanie stanu zalogowania
 
-`context.storage.get()` odczytuje ciasteczka i local storage kontekstu
-przeglądarki albo zapisane dane aplikacji mobilnej jako jeden `Blob`.
-Przekaż go do `launch(engine, { app, storage })` w późniejszym uruchomieniu,
-żeby zacząć jako zalogowany użytkownik. `storage.set(blob)` zastępuje
-storage otwartego kontekstu. `storage.clear()` czyści storage przeglądarki
-albo resetuje aplikację mobilną. Na iOS reset zostawia wpisy w keychainie,
-więc aplikacja może pozostać zalogowana. Silnik, który nie ma storage'u do
-odczytu, rzuca `UNSUPPORTED_CAPABILITY`.
-
-W przeglądarce możesz też ponownie użyć zalogowanej sesji w drugim
-kontekście:
+`context.storage.get()` zapisuje snapshot ciasteczek i `localStorage`
+przeglądarki albo danych aplikacji mobilnej jako `Blob`. Przekaż go do
+`launch(engine, { storage })`, żeby zacząć jako zalogowany użytkownik, albo
+wywołaj `storage.clear()`, żeby wyczyścić stan:
 
 ```ts
 const storage = await context.storage.get();
 await using next = await launch(web({ app: { url: 'https://shop.example.com' } }), { storage });
 ```
 
-Na mobile zainstaluj aplikację przed przywróceniem, a potem wywołaj
-`app.open()`. Drugie lokalne uruchomienie potrzebuje kolejnego wolnego
-urządzenia. Używaj dedykowanego symulatora iOS, bo snapshot obejmuje cały
-jego keychain. Na Androidzie odczyt storage'u zatrzymuje aplikację, a klucze
-Keystore zostają na urządzeniu. Zobacz
-[wsparcie dla storage'u na mobile](/mobile#what-differs-from-the-web).
+<Warning>
+Blob ze storage'em przechowuje dane logowania jawnym tekstem. Nie umieszczaj
+go w logach ani w kontroli wersji i zaszyfruj go przed zapisaniem na dysku.
+Na iOS używaj dedykowanego symulatora, bo snapshot obejmuje cały jego
+keychain.
+</Warning>
 
-Blob przechowuje dane logowania jawnym tekstem: nie zapisuj go w logach ani
-w repozytorium i zaszyfruj go we własnym zakresie, jeśli zapisujesz go na
-dysku. Da się go przywrócić tylko w kontekście tego samego silnika i tej
-samej aplikacji.
+Zachowanie na urządzeniach mobilnych oraz zasady `SESSION_MISMATCH` i
+`SESSION_EXPIRED` opisuje sekcja [`storage`](/reference/core#storage).
 
-Przekazany w obrębie tego samego procesu blob przenosi wartości sekretów
-kontekstu, który go odczytał: przywracający kontekst maskuje je, nawet jeśli
-jego własne `secrets` ich nie zawierają. Przenosi też silnik, jego wersję i
-aplikację, które go odczytały, oraz czas wygaśnięcia storage'u:
-przywrócenie go w innym silniku, innej wersji silnika albo innej aplikacji
-rzuca `SESSION_MISMATCH`, a po wygaśnięciu `SESSION_EXPIRED`. Tylko ten sam
-obiekt `Blob` przenosi te trzy informacje: kopia (`blob.slice()`,
-`new Blob([blob])`) ani blob wczytany z dysku nie przenoszą żadnej z nich,
-więc przekaż do przywracającego kontekstu sekrety, które aplikacja może
-pokazać.
+## Przekazywanie sekretów i obsługa błędów
 
-## Przekazywanie sekretów
-
-Przekaż wartości sekretów do `launch`, a potem wpisuj je po nazwie przez
-`secrets.get()`.
+Przekaż wartości sekretów do `launch()` i odwołuj się do nich po nazwie przez
+`secrets.get()`, żeby nie pojawiały się w błędach, drzewach ekranu ani
+promptach agenta:
 
 ```ts
 import { launch, secrets } from '@e2e-dev/core';
@@ -314,20 +182,8 @@ await context.screen.navigate('/login');
 await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 ```
 
-Wartości nigdy nie pojawiają się w błędach rzucanych przez kontekst, w
-`screen.tree()` ani w tym, co czyta agent. Odczyt, o który prosi twój kod,
-na przykład `textContent()`, zwraca tekst strony bez zmian.
-
-Każdy kontekst w programie maskuje wartości każdego uruchomienia otwartego
-w tym programie.
-
-Agent dostaje sekret przez swoje parametry, tylko po nazwie:
-`context.agent.act('Sign in with {password}', { params: { password: secrets.get('SHOP_PASSWORD') } })`.
-
-## Obsługa błędów
-
-Każde niepowodzenie to błąd z polem `code`. Sprawdzaj go za pomocą `isE2EError`, a
-nie `instanceof`.
+Sprawdzaj błędy za pomocą `isE2EError(error)` i `error.code` (zobacz
+[Błędy](/reference/errors)):
 
 ```ts
 import { isE2EError } from '@e2e-dev/core';
@@ -340,25 +196,10 @@ try {
 }
 ```
 
-| Kod | Kiedy |
-| --- | --- |
-| `LOCATOR_NOT_FOUND` | Nic nie pasowało przed upływem limitu czasu. Oczekiwanie, któremu skończył się czas, też ma ten kod. |
-| `LOCATOR_AMBIGUOUS` | Locator dopasował więcej niż jeden węzeł. |
-| `ACTION_FAILED` | Akcja się nie zakończyła. Mogła jednak dotrzeć do aplikacji, więc nie powtarzaj płatności. |
-| `APP_UNREACHABLE` | Nic nie odpowiedziało pod URL-em aplikacji. |
-| `CANCELLED` | `signal` przerwał operację albo kontekst został zamknięty. |
-| `ENGINE_FAILURE` | Przekroczono limit czasu uruchomienia podczas otwierania kontekstu albo sprzątanie się nie powiodło. Zamknij przygotowany silnik i przygotuj nowy. |
-
-Strona [Błędy](/reference/errors) wymienia wszystkie kody.
-
 ## Przekaż sterowanie agentowi
 
-`context.agent` działa w kontekście z konfiguracją `agents` przekazaną do
-`launch`, w takim samym formacie jak w `e2e.config.ts`. Jego `act`,
-`assert`, `waitFor` i `extract` działają tak samo jak w
-[teście](/reference/agent). Agent potrzebuje AI SDK, ładowanego przy
-pierwszym wywołaniu, a przykład odczytuje typowany wynik za pomocą `zod`:
-zainstaluj `ai` i `zod` obok silnika.
+Zainstaluj `ai` (oraz `zod` dla typowanych schematów `extract`) i przekaż
+`agents` do `launch()`. Nie ma modelu domyślnego, więc zawsze go podaj:
 
 ```ts title="checkout.ts"
 import { launch } from '@e2e-dev/core';
@@ -393,52 +234,25 @@ if (order.total <= 39_000) {
 }
 ```
 
-Nie ma domyślnego modelu, więc zawsze go podawaj. `agent.act` ma domyślnie
-limit czasu 120 s (zmienisz go dla pojedynczego wywołania opcją `timeout`).
-
-Żeby użyć innego modelu albo zestawu narzędzi, dodaj nazwany wpis w
-[`agents`](/reference/config#agents) i wybierz go w wywołaniu przez
-`{ agent: 'reviewer' }`. Przekazuj narzędzia z `defineTool` bezpośrednio.
-Tylko runner testów uruchamia usługi dla fabryk narzędzi.
-
 ### Odtwarzanie nagranych kroków
 
-Ustaw `cache` w `launch`, żeby nagrywać udane kroki `agent.act` i odtwarzać
-je w kolejnych uruchomieniach bez żadnego wywołania modelu. Przekaż stabilne
-`name` do `launch()` dla każdego scenariusza. Nienazwane konteksty
-współdzielą nazwę domyślną. Cache używa też aplikacji, wynikowych ustawień
-silnika, nazwy agenta, polecenia, parametrów oraz kolejności wystąpienia w
-kontekście.
-
-Żeby odtworzyć lokalne nagranie na hoście preview, przekaż te same
-[`appIdentity` i `environment`](/reference/core#appidentity) do `launch()`
-albo `prepare()` na obu hostach, na przykład
-`{ appIdentity: 'shop', environment: 'test' }`. Ustaw
-`cache: 'read-only'` na preview, żeby nie mogło zastąpić ani usunąć
-wspólnego nagrania.
-
-Nagrania zapisują się, gdy kontekst się zamyka, pod warunkiem że
-sprawdzenia odtwarzania kroku przeszły. Nieudany krok agenta odrzuca
-niepotwierdzone nagrania. Strona [Cache'owanie](/cache) opisuje, jak
-działają odtwarzanie i samonaprawianie.
-
-| Opcja | Domyślnie | Znaczenie |
-| --- | --- | --- |
-| `dir` | `E2E_CACHE_DIR`, w przeciwnym razie `.e2e/cache` | Katalog cache'u (względem `cwd` przekazanego do `launch`). |
-| `mode` | `read-write`, `read-only` gdy ustawiono `CI` | Ustaw `read-only`, żeby odtwarzać bez zapisywania, albo `off`. Przekaż sam tryb jako string, np. `cache: 'read-write'`. |
-| `strict` | `false` | Kończy się błędem przy nieaktualnych albo brakujących nagraniach, zamiast wywoływać model. |
-| `store` | - | Własny [`CacheStore`](/cache) zamiast plików lokalnych. |
+Ustaw `cache` w `launch()` i przekaż stabilne `name` dla każdego scenariusza,
+żeby nagrywać i odtwarzać kroki `agent.act()` bez żadnego wywołania modelu.
+Nagrania zapisują się przy zamykaniu kontekstu, jeśli sprawdzenia odtwarzania
+kroku przeszły. Aby współdzielić nagrania między hostami preview, przekaż te
+same [`appIdentity` i `environment`](/reference/core#appidentity) i ustaw
+`cache: 'read-only'` na preview. Zobacz [`cache`](/reference/core#cache)
+oraz [Cache'owanie](/cache).
 
 ## Użycie w innym runnerze testów
 
-Pozwól swojemu runnerowi zająć się zbieraniem testów, asercjami, ponownymi
-próbami i raportami. Przygotuj jeden silnik na workera albo plik testowy i
-uruchamiaj świeży kontekst dla każdego testu.
+Przygotuj jeden silnik na workera albo plik testowy i uruchamiaj świeży
+kontekst dla każdego testu:
 
 <Tabs>
   <Tab title="Playwright Test">
-    Użyj identyfikatora testu z Playwrighta, żeby rozdzielić nagrania. Dołącz
-    zrzut ekranu z błędu przed zamknięciem kontekstu.
+    Użyj identyfikatora testu z Playwrighta jako `name`, żeby rozdzielić
+    nagrania, i dołącz zrzut ekranu z błędu przed zamknięciem kontekstu.
 
     ```ts title="tests/fixtures.ts"
     import { test as base } from '@playwright/test';
@@ -482,7 +296,7 @@ uruchamiaj świeży kontekst dla każdego testu.
   </Tab>
   <Tab title="Vitest">
     Przekaż `signal` z Vitest, żeby anulować działające akcje po przekroczeniu
-    limitu czasu testu. Dla tytułów ze spacjami użyj stabilnego ID zgodnego z
+    limitu czasu. Dla tytułów ze spacjami użyj stabilnego ID zgodnego z
     [zasadami nazewnictwa](/reference/core#launch).
 
     ```ts title="tests/checkout.test.ts"
@@ -514,14 +328,6 @@ uruchamiaj świeży kontekst dla każdego testu.
     ```
   </Tab>
 </Tabs>
-
-| Zasada | Dlaczego |
-| --- | --- |
-| Wspólne ustawienia | Przekaż silnik razem z jego aplikacją oraz ustaw agentów i cache raz w `prepare()`. Każdy test może przekazać własne `name`, `overrides`, `storage` i `signal` do `launch()`. |
-| Sygnały | `launch` nie instaluje żadnych handlerów sygnałów, więc obsługą `SIGINT` i `SIGTERM` oraz sprzątaniem fixtur nadal zarządza twój runner. |
-| Anulowanie i limity czasu | Przekaż `AbortSignal` swojego runnera (np. `signal` z Vitest) do `launch()`. W Playwright Test pomiń `signal`, żeby sprzątanie fixtury miało własny budżet czasu na zapisanie zrzutów ekranu z błędów. Ustaw `timeout` w `prepare()` jako domyślny limit dla pojedynczej operacji. |
-| Potwierdzanie kroków z cache'u | Nadaj każdemu testowi stabilną nazwę kontekstu. Po `agent.act()` dodaj sprawdzenie takie jak `locator.waitFor()`, żeby późniejszy błąd nie odrzucił nagrania. |
-| Zachowywanie artefaktów | Przekaż `artifactsDir` do `prepare()`, żeby zachować zrzuty ekranu i nagrania po `dispose()`, albo dołącz je podczas sprzątania testu, dopóki kontekst jest jeszcze otwarty. |
 
 ## Co dalej
 

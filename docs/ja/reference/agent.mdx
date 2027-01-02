@@ -53,8 +53,8 @@ const { summary, cache } = await agent.act('Sign in', {
 | `cache` フィールド | 説明 |
 | --- | --- |
 | `mode` | `self-finalized`: トレース全体がリプレイされ、モデル呼び出し 0 回でステップが成功しました。`agent-concluded`: 先頭部分をリプレイした後、ステップをエグゼキューターに引き継ぎました。`missed`: エグゼキューターが最初からステップを実行したか、[`cache.strict`](/reference/config#strict) の下でエグゼキューターに到達せず失敗しました。 |
-| `reason` | キャッシュミスまたは引き継ぎの理由。`self-finalized` では省略されます。各理由の詳細は[ステップがリプレイされなかった理由](/cache#why-a-step-was-not-replayed)を参照してください。 |
-| `derived` | 入力値、または画面・スクリーンショット・現在日付から入力を得た読み取り専用の[プロジェクトツール](/tools#cached-runs)で `gap` が生じた場合に設定されます。その値を今回の実行固有とみなしたルール名（`pixels`、`whole-node`、`minted-token`、または `date`）を示します。 |
+| `reason` | キャッシュミスまたは引き継ぎの理由。`self-finalized` では省略されます。各理由の詳細は[ステップがリプレイされなかった理由](/reference/config#why-a-step-was-not-replayed)を参照してください。 |
+| `derived` | 入力値、または画面やスクリーンショットから入力を得た読み取り専用の[プロジェクトツール](/tools#cached-runs)で `gap` が生じた場合に設定されます。その値を今回の実行固有とみなしたルール名（`pixels`、`whole-node`、または `minted-token`）を示します。 |
 | `notRecorded` | 新しい入力が別のパラメーターと重なる場合、または入力やその確認をその入力と安全に結び付けられない場合の `param-collision`。 |
 | `replayedActions` | 完了または引き継ぎまでにリプレイが実行した記録済みアクションの数。 |
 | `totalActions` | 参照したキャッシュエントリーが保持している記録済みアクションの数。 |
@@ -74,6 +74,8 @@ const { summary, cache } = await agent.act('Sign in', {
 | `onBeforeAction` | `BeforeActionHook` | なし |
 
 同じオプションは[起動したコンテキスト](/core#replay-recorded-steps)にも適用されます。フローごとに記録を分けるには `launch` に `name` を渡してください。
+
+チャットの返信などの結果が期待した画面に遅れて表示される可能性がある場合は、`agent.act` に `timeout` を設定してください。[厳格リプレイ](/cache#fail-on-a-stale-recording)がその画面に到達したあと、e2e はステップの残り時間を使って記録済みの変化を確認できます。変化が現れると e2e は停止します。一致しない場合、失敗するまでタイムアウトのほぼ全時間かかることがあります。次のアサーションは `agent.act` が戻ったあとに開始します。
 
 `params` の値は必ずコードから渡し、モデルには生成させません。JSON セーフで、最大 64 KiB、ネストは 32 階層までです。実行ごとに変わる値は [`unique()`](#unique) で包みます。モデルに見える `Secret` の情報は名前と用途だけです。`Secret` は有効で編集可能な入力欄にのみ入力され、パスワードはパスワード欄にのみ入力されます。`locator.fill` ではこの確認は行いません。
 

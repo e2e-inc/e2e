@@ -297,9 +297,31 @@ await using next = await launch(web({ app }), { storage });
 | `strict` | `boolean` | `false` |
 | `store` | [`CacheStore`](/cache) | 文件存储 |
 
-[回放已记录的步骤](/core#replay-recorded-steps)说明了记录的键生成方式和保存时机。
+每条记录按上下文 `name`、应用、生效的引擎设置、智能体名称、指令、参数，以及在该上下文中的出现序号生成键。关于条目的保存时机及如何在预览主机之间共享，参阅[回放已记录的步骤](/core#replay-recorded-steps)。
 
 </Fold>
+
+## 在设备上进行多次启动
+
+未指定 `session` 选项时，每次直接调用 `launch(mobile(...))` 都会使用各自独立的 agent-device 会话（`e2e-h<host>-p<pid>-<run id>-t<target>-0`），绝不会接管另一个启动或 `e2e run` 工作进程占用的设备。
+
+- 为每次启动引导一台空闲设备，或通过 `device` 为每次启动固定设备。在 `e2e run` 测试内部，本地可使用 `--workers` 留出空闲设备；在 CI（`CI=true`）中，未固定且额外引导的设备会以 `INVALID_CONFIG` 失败，因此请为每个测试目标和每次启动都设置 `device`。
+- 启动在其应用打开后开始占用设备。对于仅通过 `appPath` 配置的应用，请在开始下一次启动前调用 `context.app.install()` 和 `context.app.open()`，或为每次启动设置 `device`。
+- 被强制终止进程遗留的本地孤立会话会在下一次运行时自动关闭。如果 `dispose()` 未能关闭仍在运行的进程中的会话，会抛出包含会话名称的错误；请使用 `agent-device close --session "SESSION"` 手动关闭它：
+
+<CodeGroup>
+```bash npm
+npx agent-device close --session "SESSION"
+```
+
+```bash pnpm
+pnpm dlx agent-device close --session "SESSION"
+```
+
+```bash bun
+bunx agent-device close --session "SESSION"
+```
+</CodeGroup>
 
 ## 相关内容
 

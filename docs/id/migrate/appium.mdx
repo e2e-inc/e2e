@@ -380,7 +380,7 @@ laporan dan penyamaran secret.
 | File feature Gherkin | Satu tes per skenario. Satu langkah dapat berupa tujuan `agent.act` |
 | Sesi tersimpan, `test.setup` dan `{ session }` | Berfungsi di simulator iOS lokal, emulator dan perangkat Android lokal, serta `DeviceProvider` yang mengimplementasikan `storage`. Perangkat iOS fisik dan provider tanpa `storage` masuk di setiap tes, lihat [Apa yang berbeda dari web](/mobile#what-differs-from-the-web) |
 | Grid atau hub perangkat, device cloud lain | Provider cloud, atau `DeviceProvider` yang Anda tulis |
-| `sauce:options` | Tulis [`DeviceProvider`](/mobile#hosted-devices) |
+| `sauce:options` | Tulis [`DeviceProvider`](/reference/mobile#hosted-devices) |
 | Appium Inspector | `screen.debug()`, atau [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) untuk sesi langsung coding agent |
 | `driver.updateSettings()`, `appium:settings[...]` | `snapshot`, `settle`, dan `transition` pada [`mobile()`](/reference/mobile#engine) |
 | `.getAttribute('clickable')`, `.isClickable()` | Bertindaklah pada elemen. Tindakan menunggu sampai elemen dapat ditindak |

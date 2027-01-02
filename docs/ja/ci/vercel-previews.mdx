@@ -18,9 +18,6 @@ export const setupPrompt = `Vercel のデプロイに対して、このプロジ
 GitHub Actions からその URL に対して e2e を実行し、
 [Deployment Check](https://vercel.com/docs/deployment-checks) でテスト成功まで本番公開を待機させます。
 
-ロケーターテストとエージェントテストを備えた Next.js アプリは、
-[e2e-vercel のサンプル](https://github.com/e2e-inc/e2e-vercel) を参照してください。
-
 <Video>
   <video src="/images/vercel-previews.mp4" aria-label="挨拶フォームをクラッシュさせるプルリクエストが Vercel プレビューの e2e チェックで失敗する様子。コメントには失敗したエージェントステップとアプリの未処理エラーが表示され、動画でクラッシュを確認できます。" muted loop playsInline controls />
 
@@ -32,6 +29,8 @@ GitHub Actions からその URL に対して e2e を実行し、
 <Prompt description={setupPrompt} children={setupPrompt} actions={["copy", "cursor"]} />
 
 </SetupPrompt>
+
+<ExampleBanner slug="vercel-previews" />
 
 ## 手動でセットアップする
 

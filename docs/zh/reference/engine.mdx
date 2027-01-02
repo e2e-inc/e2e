@@ -67,6 +67,8 @@ export default {
 
 ## 参考
 
+<Fold>
+
 ### defineEngine
 
 原样返回引擎，并保留推断出的 `Resource`、`Platform`、`Extension` 和 `Options` 类型。测试目标具备的能力会在每个[会话句柄](#enginesessionhandle)打开时读取。
@@ -350,7 +352,8 @@ export interface ViewportIntersection {
 | `screen` 和 `Locator` 操作 | `perform`，且仅限 `actions.kinds` 中列出的类型 |
 | `screen.swipe()` | 在观察根节点上执行 `perform` 的 `swipe` |
 | 点击时的 `modifiers`（`row.click({ modifiers: ['Shift'] })`） | `actions.modifiers: true`；点击期间按住这些修饰键 |
-| `screen.tapAt`, `tap({ position })` | `performAt` 的 `tap` 指针类型 |
+| `tap({ position })` | `actions.position: true`；带 `tap` 的 `perform` 会接收 `position` |
+| `screen.tapAt` | `performAt` 的 `tap` 指针类型 |
 | `screen.doubleTapAt` | `performAt` 的 `doubleTap` 指针类型 |
 | `screen.swipe({ from, to })` | `performAt` 的 `swipeTo` 指针类型 |
 | `locator.pressSequentially` | `focus` 操作与 `keyboard`；测试执行框架会按顺序组合 `focus` 和 `keyboard.type` |
@@ -458,6 +461,7 @@ async provision({ demand, signal, onEvent }) {
 | --- | --- |
 | 运行器错误类，例如针对引擎无法满足的选项抛出的 `ConfigurationError` | 保持相同错误码。 |
 | 错误码为 `CANCELLED` 的 `EngineError` | 取消（cancellation）。 |
+| 错误码为 `DEVICE_BUSY` 的 `EngineError` | 基础设施错误 `DEVICE_BUSY`。 |
 | 其他任何 `EngineError` 或普通 `Error` | 基础设施错误 `ENGINE_FAILURE`。 |
 | 无效的返回值，或对计划任务没有可用容量（`limit: 0` 或空的 `resources`） | 基础设施错误 `ENGINE_FAILURE`。 |
 | 已被同一引擎预留的 ID，或 `limit: 0` 时的独立启动 | 配置错误 `UNSUPPORTED_CAPABILITY`。 |
@@ -696,7 +700,7 @@ export interface LogLocation {
 | `pageError` | 来自应用的未捕获错误。当句柄声明 `errors` 时，会填充 `app.errors` 和 `screen.errors`。 |
 | `network` | 观察到的网络请求：失败的请求（`error`）、返回错误状态码的请求，或（启用 `traced` 时）已完成的 API/文档请求，可附带可选的 `resourceType`、`durationMs`、`startedAt`、`contentType` 和 `responseBytes`，以及仅限 4xx/5xx 响应的原始 `responseBody`（core 会丢弃 2xx/3xx 和无状态码错误的 `responseBody`）；成功的静态资源和超出网络配额的事件会被省略。连续相同的重复请求会折叠合并，且 core 会先去除 URL 中的用户信息、查询字符串和片段，并在截断前通过机密值账本对 `method`、URL、`statusText`、`error`、`resourceType`、`contentType` 和 `responseBody` 进行脱敏；报告的失败请求和 4xx/5xx 响应也会在配额范围内进入本次尝试的 `appLog`（存在时包含 `statusText`）。 |
 | `system` | 应用所在系统的信息，例如崩溃或操作系统日志。 |
-| `navigation` | 应用自主发生的跳转，格式为单行文本，例如 `navigated to /login`：包括非引擎发起的导航、标签页或 frame。显示在当时正在运行的步骤下方。 |
+| `navigation` | 应用自主发生的跳转，格式为单行文本，例如 `navigated to /login`：包括非引擎发起的导航、标签页或 frame。显示在当时正在运行的步骤下方，其中 core 会从 URL 中去除用户信息、查询字符串，以及除 `#/settings` 等哈希路由之外的片段。 |
 | `download` | 应用下载的文件，以 `Blob` 形式提供。core 会将其写入本次尝试的目录，文本文件会先脱敏；参阅[脱敏](#redaction)。`node:fs` 的 `openAsBlob(file)` 可在不将文件读入内存的情况下移交磁盘文件；请保留该文件直至句柄被释放。core 仅保留 `suggestedFilename` 中已知的扩展名。 |
 | `snapshot` | 供追踪记录使用的屏幕快照：`locate` 匹配时捕获的快照，或操作后立即读取的快照。该读取位于操作路径上，因此请为其设限并在开销过大时跳过；它绝不会导致操作失败。其中的 ref 不可用于 `perform`。仅在设置了 `traced` 时发送。 |
 | `error` | 未被任何步骤等待的异步路径上发生的失败。参阅 [`flush`](#flush)。 |
@@ -862,7 +866,7 @@ return {
 
 #### 语义节点
 
-`SemanticNode` 携带 `ref`，以及在平台支持时的 `role`、`name`、`text`、`value`、`selection`、`testId`、`inputPurpose`、`states`、`level`、`attributes`、`rect`、`origin`、`selector`、`framePath`、`childrenOutOfView` 和 `children`。`states` 包含平台报告的状态标志，取值范围为 `checked`、`disabled`、`selected`、`expanded`、`pressed`、`focused`、`hidden`、`secure`、`readonly` 和 `empty`。
+`SemanticNode` 携带 `ref`，以及在平台支持时的 `role`、`name`、`text`、`value`、`selection`、`testId`、`inputPurpose`、`states`、`level`、`attributes`、`rect`、`origin`、`unclippedRect`、`selector`、`framePath`、`childrenOutOfView` 和 `children`。`states` 包含平台报告的状态标志，取值范围为 `checked`、`disabled`、`selected`、`expanded`、`pressed`、`focused`、`hidden`、`secure`、`readonly` 和 `empty`。
 
 | 字段 | 说明 |
 | --- | --- |
@@ -880,6 +884,7 @@ return {
 | `attributes` | 平台属性：`getAttribute` 读取的内容。对于平台不区分大小写读取的属性名（例如 HTML 属性），请以小写形式报告：`getAttribute` 会先按原样查找，再按小写查找。 |
 | `rect` | 每个节点在顶层视口逻辑单位下的边界框，与 `ViewportPoint` 处于同一坐标空间。按子文档自身视口测量坐标的引擎，在报告前必须加上边界元素的偏移量。 |
 | `origin` | 当节点内偏移量的基准点不是 `rect` 的左上角时，在 `rect` 坐标空间中指定该基准点：例如文档元素的内边距框（位于边框之内），或被 frame 裁剪掉 `rect` 时的原始框左上角。`tap({ position })` 会将偏移量加到此点上。 |
+| `unclippedRect` | 当 frame 裁剪了 `rect` 或因边界框位于 frame 之外而没有 `rect` 时，节点在 `rect` 坐标空间中的完整边界框。当 `rect` 本身就是完整边界框时省略。`boundingBox()` 会报告此值。 |
 | `selector` | 在平台支持时，于所属文档内定位该节点的平台选择器。它是结构化的而非语义化的：在节点因内容变化而改名后仍可保持有效，运行器可能会保存它以便在后续运行中重新找到节点。它绝不是节点身份的一部分，因此使用前仍会校验解析结果。请锚定在标识该节点或其祖先的属性上；宁可省略，也不要生成一直追溯到文档根的位置路径，因为节点上方插入任何内容都会使此类路径失效。 |
 | `framePath` | 外层嵌套文档链，由每个边界节点的选择器按从外到内排列组成。主文档中的节点省略此字段。 |
 | `childrenOutOfView` | 引擎因完全处于视口之外而未列入 `children` 的子节点数量，例如滚动出屏幕的长列表行；滚动后它们会出现在后续观察中。所有已读取的子节点均列出时省略。测试执行框架会在节点行上显示 `(1125 more out of view)`，以免模型误把列出的行当成完整列表。 |
@@ -902,6 +907,7 @@ return {
 export interface EngineActions {
   readonly kinds: readonly LocatorActionKind[];
   readonly modifiers?: boolean;
+  readonly position?: boolean;
 }
 
 export interface EnginePointerActions {
@@ -909,11 +915,11 @@ export interface EnginePointerActions {
 }
 ```
 
-`actions.modifiers` 表示点击类操作（`tap`、`doubleTap`、`multiTap`、`secondaryTap`）支持 `modifiers`。在未声明该字段的句柄上，测试执行框架会在派发前拒绝 `modifiers`。
+`actions.modifiers` 表示点击类操作（`tap`、`doubleTap`、`multiTap`、`secondaryTap`）支持 `modifiers`。`actions.position` 表示 `tap` 支持 `position`。在未声明对应字段的句柄上，测试执行框架会在派发前拒绝它们。当 `actions.position` 为 `true` 时，`tap({ position })` 会向 `perform` 发送 `{ kind: 'tap', position }`，而 `click({ position })` 还会附加 `pointer: 'mouse'`。测试执行框架仅在句柄声明了 `scrollIntoView` 时将节点滚动到视图中，并始终先等待可见边界框出现；绝不会同时传入 `position` 和 `modifiers`。你的句柄必须等待节点停止移动，或者至少执行与普通 `tap` 相同的过渡和操作后等待，然后在 `SemanticNode.origin`（或 `rect` 的左上角）加上该偏移量处点击，且不执行启用或遮挡检查。
 
 | 类型 | 字段 | `actions.kinds` | `pointerActions.kinds` |
 | --- | --- | --- | --- |
-| `tap` | 节点上支持 `modifiers?`，来自 `click()` 时带 `pointer?: 'mouse'` | yes | yes |
+| `tap` | 节点上支持 `modifiers?`、来自 `click()` 时节点上带 `pointer?: 'mouse'`、节点上支持 `position?` | yes | yes |
 | `doubleTap` | 节点上支持 `modifiers?`，来自 `dblclick()` 或 `click({ count: 2 })` 时节点上带 `pointer?: 'mouse'` | yes | yes |
 | `multiTap` | `count`（3 或以上）、`modifiers?`，来自 `click({ count })` 时带 `pointer?: 'mouse'` | yes | - |
 | `secondaryTap` | 节点上支持 `modifiers?` | yes | yes |
@@ -965,7 +971,13 @@ async perform(ref, action, call) {
 ```ts
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap';
+      readonly kind: 'tap';
+      readonly modifiers?: readonly KeyModifier[];
+      readonly pointer?: 'mouse';
+      readonly position?: ViewportPoint;
+    }
+  | {
+      readonly kind: 'doubleTap';
       readonly modifiers?: readonly KeyModifier[];
       readonly pointer?: 'mouse';
     }
@@ -1055,7 +1067,6 @@ export const LOCATOR_ACTION_KINDS = [
 当没有可用的语义节点时，指针操作使用视口坐标执行。
 
 - `dragTo` 在另一个坐标点结束。
-- `click({ position })` 会在 `tap` 上发送 `pointer: 'mouse'`，而 `tap({ position })` 和 `screen.tapAt()` 会省略该字段。模拟触摸屏的引擎应据此发送鼠标点击；其他引擎可以忽略该字段。
 - `swipe` 从给定坐标点发起滚动手势。
 - `swipeTo` 是唯一没有节点形式的操作类型：表示手指从起点到 `target` 的路径，在设备上为触控滑动，在文档平台上为指针拖拽。它不同于 `dragTo`，后者在某些平台上会在拖拽前先按住。
 - 坐标点采用与 `SemanticNode.rect` 相同的逻辑单位。请直接按给定坐标派发指针事件：测试执行框架已将智能体的坐标限制在视口内，并校验了测试传入的坐标。
@@ -1064,8 +1075,7 @@ export const LOCATOR_ACTION_KINDS = [
 
 ```ts
 export type PointerAction =
-  | { readonly kind: 'tap'; readonly pointer?: 'mouse' }
-  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
+  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
   | Omit<SwipeAction, 'continuation'>
@@ -1321,6 +1331,7 @@ export interface EngineScreens {
 | `UNSUPPORTED_CAPABILITY` | 配置错误 `UNSUPPORTED_CAPABILITY` | 否 |
 | `INVALID_STATE` | `APP_NOT_OPEN` | 否 |
 | `APP_UNREACHABLE` | 基础设施错误 `APP_UNREACHABLE`（core 会附加提示，指明应用的服务或启动服务的方法） | 否 |
+| `DEVICE_BUSY` | 基础设施错误 `DEVICE_BUSY`（设备已被另一个会话或运行占用） | 否 |
 | `ENGINE_FAILURE`、任意非 `EngineError` | 基础设施错误 `ENGINE_FAILURE` | 否 |
 
 #### `EngineError`
@@ -1347,6 +1358,7 @@ export type EngineErrorCode =
   | 'UNSUPPORTED_CAPABILITY'
   | 'INVALID_STATE'
   | 'APP_UNREACHABLE'
+  | 'DEVICE_BUSY'
   | 'ENGINE_FAILURE';
 ```
 
@@ -1413,7 +1425,7 @@ if (isE2EError(error) && error.category === 'configuration') throw error;
 
 | 导出项 | 返回值 |
 | --- | --- |
-| [`matchesText`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `TextPattern`, `string` |
+| [`matchesText`, `compileTextMatcher`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `(actual: string) => boolean`, `TextPattern`, `string` |
 | [`resolveExpression`](#resolveexpression) | `SemanticNode[]` |
 | [`urlMatches`](#urlmatches) | `boolean` |
 | [`normalizeBaseUrl`, `resolveNavigationUrl`](#resolvenavigationurl) | `NormalizedBaseUrl`, `{ url }` |
@@ -1433,17 +1445,19 @@ if (isE2EError(error) && error.category === 'configuration') throw error;
 
 #### 文本模式
 
-用于 `locate` 和文本匹配器的 `TextPattern` 匹配工具。
+检查单个值时使用 `matchesText`。要按同一个模式检查多个值，请调用一次 `compileTextMatcher` 并复用返回的谓词函数。
 
 ```ts
 export function toTextPattern(match: TextMatch, options?: { exact?: boolean }): TextPattern;
 export function matchesText(actual: string, pattern: TextPattern): boolean;
+export function compileTextMatcher(pattern: TextPattern): (actual: string) => boolean;
 export function describePattern(pattern: TextPattern): string;
 ```
 
 ```ts
 const pattern = toTextPattern(/total/i);
 matchesText('Order total', pattern); // true
+const totals = ['Tax', 'Order total'].filter(compileTextMatcher(pattern));
 describePattern(pattern); // '/total/i'
 ```
 
@@ -2076,6 +2090,8 @@ extend() {
   return { agentTools: { open_app: openAppTool(session) } };
 },
 ```
+
+</Fold>
 
 ## 相关内容
 
