@@ -270,7 +270,7 @@ impl Element {
     fn heading_level(&self) -> Option<u8> {
         let may_say_it = self.has(trait_bit::WEB_CONTENT) && self.has(trait_bit::HEADING) && !self.has(trait_bit::TOGGLE_BUTTON);
         let has_no_value = matches!(self.kind, OTHER | STATIC_TEXT | LINK | IMAGE | BUTTON);
-        if may_say_it && has_no_value { self.value.parse().ok() } else { None }
+        if may_say_it && has_no_value { self.value.parse().ok().filter(|&level| level >= 1) } else { None }
     }
 
     /// Takes the role off the label of an element of a page. WebKit has no trait for a dialog or an alert, and ends the label
@@ -397,11 +397,13 @@ pub fn controllers(elements: &[Element]) -> u64 {
 /// Whether an app shows what it did in an earlier read: no view controller came or went, and every element is where it was and
 /// says the same. An element may get another address meanwhile, and a banner over the app is no part of it.
 pub fn same_screen(now: &[Element], before: &[Element]) -> bool {
-    let shows = |elements: &[Element]| {
-        let own = elements.iter().filter(|element| !element.system);
-        own.map(|Element { kind, frame, label, identifier, value, .. }| (*kind, *frame, label.clone(), identifier.clone(), value.clone())).collect::<Vec<_>>()
-    };
-    controllers(now) == controllers(before) && shows(now) == shows(before)
+    fn shows(elements: &[Element]) -> impl Iterator<Item = (u16, Rect, &str, &str, &str)> {
+        elements
+            .iter()
+            .filter(|element| !element.system)
+            .map(|Element { kind, frame, label, identifier, value, .. }| (*kind, *frame, label.as_str(), identifier.as_str(), value.as_str()))
+    }
+    controllers(now) == controllers(before) && shows(now).eq(shows(before))
 }
 
 /// Whether some window shows a view controller over its first one.
@@ -1727,6 +1729,8 @@ mod tests {
             part(4, &[POPUP_BUTTON], "Size", "2"),
             part(3, &[], "alert", "2"),
             part(4, &[STATIC_TEXT], "alert", "2"),
+            part(3, &[], "Out of range", "0"),
+            part(3, &[], "Deep aria heading", "7"),
         ];
         let tree = read(&[app(), vec![app_heading], page.to_vec()].concat(), SCREEN, false);
         let read: Vec<_> = tree.nodes.iter().skip(2).map(|node| (node.role.as_str(), node.role_description.as_deref(), node.value.as_deref())).collect();
@@ -1744,6 +1748,8 @@ mod tests {
                 ("ComboBox", None, Some("2")),
                 ("Other", Some("heading level 2"), None),
                 ("StaticText", None, None),
+                ("Other", None, Some("0")),
+                ("Other", Some("heading level 7"), None),
             ]
         );
         let named_alert: Vec<_> = tree.nodes.iter().filter(|node| node.label.as_deref() == Some("alert")).map(|node| node.heading).collect();
