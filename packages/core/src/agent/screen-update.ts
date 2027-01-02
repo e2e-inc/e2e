@@ -17,6 +17,7 @@ interface ShownScreen {
   readonly nodes: number;
   readonly truncated: boolean;
   readonly keyboard: boolean;
+  readonly focused: string | undefined;
   readonly tabs: ExecutorObservation['tabs'];
   readonly path: string | undefined;
 }
@@ -30,6 +31,8 @@ export interface ScreenUpdateOptions {
   readonly lead?: string | undefined;
   readonly expectChange?: boolean | undefined;
   readonly keyboardNote?: boolean | undefined;
+  readonly reportFocus?: boolean | undefined;
+  readonly focusTarget?: string | undefined;
 }
 
 export interface ShownScreenshot {
@@ -186,9 +189,13 @@ export class ScreenPresenter {
     const diff = diffScreens(previous, next);
     const changes = diff.length;
     const moved = changes === 0 && located;
+    const focus = options.reportFocus === true && changes === 0 ? focusMove(previous, next, options.focusTarget) : undefined;
     const expectChange = options.expectChange === true && tabs === undefined && !moved;
     if (tabs !== undefined) lead = `${lead}${tabs.note} `;
     if (moved) lead = `${lead}${LOCATION_CHANGED}${next.path ?? 'none'}. `;
+    if (focus !== undefined) {
+      return `${lead}${renderFocusMove(focus, observation, pixels)}${closed}`;
+    }
     if (changes === 0 && !observation.truncated) {
       return `${lead}${renderUnchanged(previous.revision, observation, expectChange, pixels)}${closed}`;
     }
@@ -330,9 +337,11 @@ function withoutFocus(line: string): string {
 function indexScreen(observation: ExecutorObservation): ShownScreen {
   const order: string[] = [];
   const byId = new Map<string, string>();
+  let focused: string | undefined;
   for (const raw of observation.text.split('\n')) {
     const id = lineId(raw);
     if (id === undefined) continue;
+    if (hasFocus(raw)) focused = id;
     const line = withoutFocus(raw).trimStart();
     order.push(line);
     byId.set(id, line);
@@ -346,7 +355,29 @@ function indexScreen(observation: ExecutorObservation): ShownScreen {
     keyboard: order.some((line) => KEYBOARD_LINE.test(line)),
     tabs: observation.tabs,
     path: observation.path,
+    focused,
   };
+}
+
+function hasFocus(line: string): boolean {
+  return / \[([^\]]*)\]$/.exec(line)?.[1]?.split(' ').includes('focused') === true;
+}
+
+interface FocusMove {
+  readonly from: string | undefined;
+  readonly to: string;
+}
+
+function focusMove(previous: ShownScreen, next: ShownScreen, target: string | undefined): FocusMove | undefined {
+  if (next.focused === undefined || next.focused === previous.focused || next.focused === target?.replace(/^#/u, '')) return undefined;
+  return { from: previous.focused, to: next.focused };
+}
+
+function renderFocusMove(move: FocusMove, observation: ExecutorObservation, pixels: PixelEvidence): string {
+  const from = move.from === undefined ? '' : ` from #${move.from}`;
+  const screenshot = pixels === 'changed' ? ' The screenshot changed too.' : '';
+  const assurance = observation.truncated ? TRUNCATED_ASSURANCE : 'The ids you have stay valid.';
+  return `The focus moved${from} to #${move.to}. No other listed node changed (re-observed as revision ${observation.revision}${describeLocation(observation)}). ${assurance}${screenshot}`;
 }
 
 function diffScreens(previous: ShownScreen, next: ShownScreen): string[] {

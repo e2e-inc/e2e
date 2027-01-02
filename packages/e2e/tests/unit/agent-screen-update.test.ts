@@ -195,6 +195,38 @@ describe('ScreenPresenter', () => {
     expect(first).not.toContain('had no visible effect');
   });
 
+  it('says where a key press moved the focus when nothing else listed changed', () => {
+    const list = (focused: number) => [
+      '#n1 listbox "Files"',
+      ...[2, 3, 4].map((id) => ` #n${id} option "File ${id}"${id === focused ? ' [focused]' : ''}`),
+    ];
+    const shot = (byte: number) => ({ data: new Uint8Array([byte]), mediaType: 'image/png' as const, width: 1, height: 1, scale: 1, maskedRegionCount: 0 });
+    const textOf = (output: ReturnType<ScreenPresenter['present']>) => (typeof output === 'string' ? output : output.text);
+    const press = { lead: 'Pressed ArrowDown on #n2.', reportFocus: true };
+    const presenter = new ScreenPresenter();
+    presenter.open(screen('b1', list(2)));
+    const moved = textOf(presenter.present(screen('b2', list(3)), { ...press, expectChange: true }));
+    expect(moved).toContain('The focus moved from #n2 to #n3. No other listed node changed');
+    expect(reportsNoEffect(moved)).toBe(false);
+    const stayed = textOf(presenter.present(screen('b3', list(3)), { ...press, expectChange: false }));
+    expect(stayed).toContain('Screen unchanged since revision b2');
+    const tapped = textOf(presenter.present(screen('b4', list(4)), { lead: 'Tapped #n4.' }));
+    expect(tapped).not.toContain('The focus moved');
+    presenter.present(screen('b5', list(2), { pixels: shot(1) }), press);
+    const drawn = textOf(presenter.present(screen('b6', list(3), { pixels: shot(2) }), press));
+    expect(drawn).toContain('The focus moved from #n2 to #n3.');
+    expect(drawn).toContain('The screenshot changed too.');
+    expect(drawn).not.toContain('a focus ring alone is no effect');
+    const cut = textOf(presenter.present(screen('b7', list(4), { truncated: true }), press));
+    expect(cut).toContain('The focus moved from #n3 to #n4.');
+    expect(cut).toContain('The screen listing is truncated');
+    expect(cut).not.toContain('The ids you have stay valid');
+    presenter.present(screen('b8', list(2)), press);
+    const inert = textOf(presenter.present(screen('b9', list(3)), { ...press, expectChange: true, focusTarget: '#n3' }));
+    expect(inert).not.toContain('The focus moved');
+    expect(reportsNoEffect(inert)).toBe(true);
+  });
+
   it('reads no effect off the report of an unchanged screen, never off app text in a listing of changes', () => {
     const presenter = new ScreenPresenter();
     presenter.initial(screen('b1', HOME));
