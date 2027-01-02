@@ -145,10 +145,11 @@ export interface IsolatedReaderScripts {
  * place never runs, so it is not handed an element from a closed root. A
  * `focus()` the page defines on an element or its class is hidden the same way,
  * so `receiver` publishes a second function that asks `hook` whether there is
- * one, and `hook` looks for the property without reading it. `hook` also wraps
- * `attachInternals` to keep each element's `ElementInternals`, which no other
- * world can reach, and a third function asks it whether their `ariaChecked` is
- * `"true"`.
+ * one, and `hook` looks for the property without reading it. A form control
+ * named `focus`, which the form exposes under that name, is not one. `hook`
+ * also wraps `attachInternals` to keep each element's `ElementInternals`, which
+ * no other world can reach, and a third function asks it whether their
+ * `ariaChecked` is `"true"`.
  *
  * An event is the one thing that carries a node between worlds: `hook`
  * dispatches a `FocusEvent` whose `relatedTarget` is that node.
@@ -258,7 +259,7 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
     hook: `((channel) => {
   const { visualViewport, FocusEvent, Element, ShadowRoot, HTMLElement, HTMLDialogElement, ElementInternals, EventTarget, Event, Reflect, Object, WeakMap } = globalThis;
   const { apply, getPrototypeOf } = Reflect;
-  const { getOwnPropertyDescriptor } = Object;
+  const { getOwnPropertyDescriptor, hasOwn } = Object;
   const { addEventListener, dispatchEvent } = EventTarget.prototype;
   const { preventDefault } = Event.prototype;
   const relatedTargetOf = getOwnPropertyDescriptor(FocusEvent.prototype, 'relatedTarget').get;
@@ -299,10 +300,10 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
     if (target === null) return;
     try {
       for (let obj = target; obj !== null && obj !== htmlProto; obj = getPrototypeOf(obj)) {
-        if (getOwnPropertyDescriptor(obj, 'focus') !== undefined) {
-          apply(preventDefault, event, []);
-          return;
-        }
+        const focus = getOwnPropertyDescriptor(obj, 'focus');
+        if (focus === undefined) continue;
+        if (hasOwn(focus, 'get') || typeof focus.value === 'function') apply(preventDefault, event, []);
+        return;
       }
     } catch {}
   }]);
@@ -371,3 +372,21 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
     replay: `visualViewport.dispatchEvent(new Event(${JSON.stringify(`${channel}:hooked`)}, { cancelable: true }));`,
   };
 }
+
+/**
+ * Function declaration that focuses `this` through the page's own `focus()`.
+ * Call it in the page's main world, with the reset flag as its one argument,
+ * on an element for which the `focus` node op answered `custom` (`false`) or
+ * `customReset` (`true`): the isolated world cannot see a `focus()` the page
+ * defined on the element or its class, so the node op leaves the focus to it.
+ * It returns whether the focus is then on the element or inside it.
+ */
+export const FOCUS_CUSTOM_ELEMENT: string = `function (resetSelection) {
+  if (typeof this.focus !== 'function') return;
+  this.focus();
+  if (this.focus === globalThis.HTMLElement?.prototype?.focus) this.focus();
+  if (resetSelection && typeof this.setSelectionRange === 'function') {
+    try { this.setSelectionRange(0, 0); } catch {}
+  }
+  return Element.prototype.matches.call(this, ':focus-within');
+}`;

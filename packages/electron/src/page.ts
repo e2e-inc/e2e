@@ -64,7 +64,7 @@ export class PageTarget implements InputTarget {
   private frameTouchFailure: EngineError | undefined;
   private isolated: Promise<number> | undefined;
   private readonly bindings = new Map<string, Promise<void>>();
-  private readonly scripts = new Map<string, { contextId: number | undefined; handle: Promise<string> }>();
+  private readonly scripts = new Map<string, { contextId: number; handle: Promise<string> }>();
   private documents = 0;
   private toDocument = 0;
   private withinDocument = 0;
@@ -404,12 +404,12 @@ export class PageTarget implements InputTarget {
     return pending;
   }
 
-  script(source: string, contextId?: number): Promise<string> {
+  script(source: string, contextId: number): Promise<string> {
     const cached = this.scripts.get(source);
     if (cached !== undefined && cached.contextId === contextId) return cached.handle;
     const installed = this.session.send('Runtime.evaluate', {
       expression: `(${source})`,
-      ...(contextId === undefined ? {} : { contextId }),
+      contextId,
     }).then(({ result, exceptionDetails }) => {
       if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
       if (result.objectId === undefined) throw new Error('the window could not install the page function');

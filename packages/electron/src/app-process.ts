@@ -449,7 +449,7 @@ export class AppProcess {
     };
     followOtherRenderers(page, session, browser, touchscreen, (cause, scope) => recordTouchFailure(scope, cause));
     const touch = touchscreen ? emulateTouch(session).catch((cause: unknown) => recordTouchFailure('window', cause)) : undefined;
-    const enabled = startWindow(session);
+    const enabled = startWindow(page);
     for (const start of [
       session.send('Page.getFrameTree').then(({ frameTree }) => {
         mainFrame ??= frameTree.frame.id;

@@ -222,6 +222,40 @@ describe('controls', () => {
     await expect(screen.getByRole('textbox', { name: 'Other' })).toHaveValue('');
   });
 
+  it('focuses and presses into the field that the page-defined focus() of a custom element with its own matches list focuses, and appends to a prefilled field with its own focus()', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title>
+      <my-field></my-field>
+      <input aria-label="Other">
+      <input aria-label="City" value="War">
+      <script>
+        const city = document.querySelector('[aria-label="City"]');
+        const nativeFocus = HTMLElement.prototype.focus;
+        city.focus = function () { nativeFocus.call(this); };
+        city.setSelectionRange(0, 0);
+        customElements.define('my-field', class extends HTMLElement {
+          constructor() {
+            super();
+            this.attachShadow({ mode: 'open' }).innerHTML = '<input aria-label="Inner">';
+            this.matches = [];
+          }
+          focus() {
+            this.shadowRoot.querySelector('input').focus();
+          }
+        });
+      </script>`));
+    await context.app.open();
+    const { screen } = context;
+    const inner = screen.getByRole('textbox', { name: 'Inner' });
+
+    await screen.locator('my-field').focus();
+    await expect(inner).toBeFocused();
+    await screen.getByRole('textbox', { name: 'Other' }).focus();
+    await screen.locator('my-field').press('a');
+    await expect(inner).toHaveValue('a');
+    await screen.getByRole('textbox', { name: 'City' }).pressSequentially('saw');
+    await expect(screen.getByRole('textbox', { name: 'City' })).toHaveValue('Warsaw');
+  });
+
   it('appends pressSequentially text to a prefilled field it focuses, presses a key at the start of one, in a form with a control named focus, and in a part of a focused editor', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title>
       <input aria-label="City" value="War">

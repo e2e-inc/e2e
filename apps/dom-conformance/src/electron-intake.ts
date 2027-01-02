@@ -25,7 +25,7 @@ export const electronIntake: Intake = {
     const devtools = new ListenedDevTools();
     const window = { page, serial: 1 };
     try {
-      await startWindow(session);
+      await startWindow(page);
       await session.send('Emulation.setDeviceMetricsOverride', { width: VIEWPORT.width, height: VIEWPORT.height, deviceScaleFactor: 1, mobile: false });
     } catch (cause) {
       await opened.close();

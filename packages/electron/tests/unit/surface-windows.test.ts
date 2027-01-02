@@ -69,6 +69,8 @@ describe('reading a window that closes', () => {
   function readableWindow(surface: ElectronSurface, reads: string[]) {
     return openWindow(surface['windowList'], '2', (method) => {
       reads.push(method);
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'F1' } } };
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 1 };
       if (method === 'Runtime.evaluate') return { result: { objectId: 'reader' } };
       if (method !== 'Runtime.callFunctionOn') return {};
       const button: RawObservedNode = { ...ROOT, role: 'button', name: 'Sign in', parent: 0 };
@@ -188,6 +190,8 @@ describe('observing a window that navigates', () => {
       return 'Inspected target navigated or closed';
     };
     const window = openWindow(windows, '1', (method) => {
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'F1' } } };
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 1 };
       if (method === 'Runtime.evaluate') return { result: { objectId: 'reader' } };
       if (method !== 'Runtime.callFunctionOn') return {};
       reads += 1;

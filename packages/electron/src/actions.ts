@@ -230,7 +230,14 @@ function primaryTap(step: Step, at: ViewportPoint): Promise<void> {
 
 async function focus(step: Step): Promise<void> {
   await waitReady(step, 'checkConnected');
-  if ((await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'focus'))) === 'moved') throw lostFocus();
+  if ((await focusNode(step, step.backendNodeId, false)) === 'moved') throw lostFocus();
+}
+
+async function focusNode(step: Step, backendNodeId: number, resetSelection: boolean): Promise<ReturnType<NodeOps['focus']>> {
+  const { devtools, window, budget } = step;
+  const outcome = await budget.send(() => devtools.callOn(window.page, backendNodeId, 'focus', resetSelection));
+  if (outcome === 'custom' || outcome === 'customReset') await budget.send(() => devtools.focusCustom(window.page, backendNodeId, outcome === 'customReset'));
+  return outcome;
 }
 
 async function scrollIntoView(step: Step): Promise<void> {
@@ -463,7 +470,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
 async function press(step: Step, action: ActionOf<'press'>): Promise<void> {
   const chord = keyChord(action.key);
   await waitReady(step, 'checkConnected');
-  if ((await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'focus', true))) === 'closed') throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'focusing the element closed its window before the key was sent', { retryable: false });
+  if ((await focusNode(step, step.backendNodeId, true)) === 'closed') throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'focusing the element closed its window before the key was sent', { retryable: false });
   await closingOwnWindow(step.budget, step.window, () => withModifiers(step.budget, step.window, chord.modifiers, () => step.budget.send(() => step.window.page.keyboard.press(chord.key))));
 }
 
@@ -472,7 +479,7 @@ async function selectOption(step: Step, action: ActionOf<'selectOption'>): Promi
   await waitReady(step, 'checkSelect', option);
   const { devtools, window, budget } = step;
   const control = await devtools.followLabel(window.page, step.backendNodeId);
-  await budget.send(() => devtools.callOn(window.page, control, 'focus'));
+  await focusNode(step, control, false);
   const ready = await devtools.callOn(window.page, step.backendNodeId, 'checkSelect', option);
   if (!ready.ok) throw notActionable(`the element cannot take the action: ${ready.reason}`);
   const outcome = await budget.send(() => devtools.callOn(window.page, control, 'selectOption', option));

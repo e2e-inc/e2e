@@ -5,7 +5,7 @@ import { BROWSER_TITLES } from '../browser-connection.ts';
 import { scrollTimeout } from '../scroll-to.ts';
 import { scrollDelta, scrollExtent } from '../support.ts';
 import { mimeTypeForPath, uploadMimeTypeForName } from './mime.ts';
-import { CLOSED_SHADOW_ROOTS_KEY, dragStartPoint, insideToward, nextFrame, RETRY_ALIGNS, withoutIndexes, type NodeOps, type PressVerdict } from '@e2e-dev/dom';
+import { CLOSED_SHADOW_ROOTS_KEY, dragStartPoint, FOCUS_CUSTOM_ELEMENT, insideToward, nextFrame, RETRY_ALIGNS, withoutIndexes, type NodeOps, type PressVerdict } from '@e2e-dev/dom';
 import {
   CallBudget,
   EngineError,
@@ -323,16 +323,6 @@ async function focus(step: Step): Promise<void> {
   await waitReady(step, 'checkConnected');
   await focusNode(step, false);
 }
-
-const FOCUS_CUSTOM_ELEMENT = `function (resetSelection) {
-  if (typeof this.focus !== 'function') return;
-  this.focus();
-  if (this.focus === globalThis.HTMLElement?.prototype?.focus) this.focus();
-  if (resetSelection && typeof this.setSelectionRange === 'function') {
-    try { this.setSelectionRange(0, 0); } catch {}
-  }
-  return this.matches(':focus-within');
-}`;
 
 async function focusNode(step: Step, resetSelection: boolean): Promise<void> {
   const outcome = await sendFocusOp(step, 'focus', resetSelection);

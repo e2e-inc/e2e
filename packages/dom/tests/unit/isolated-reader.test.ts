@@ -88,7 +88,7 @@ describe('onclick handlers asked for from an isolated world', () => {
 });
 
 describe('focus() overrides asked for from an isolated world', () => {
-  it('finds one on the element, its class, or a parent class, and runs no getter', () => {
+  it('finds one on the element, its class, or a parent class, but not a form control named focus, and runs no getter', () => {
     const { isolated, HTMLElement, install } = isolatedReader();
     Object.defineProperty(HTMLElement.prototype, 'focus', { value: () => undefined, configurable: true, writable: true });
     install();
@@ -109,7 +109,9 @@ describe('focus() overrides asked for from an isolated world', () => {
     const own = new HTMLElement();
     expect(hasCustomFocus(own)).toBe(false);
     Reflect.set(own, 'focus', () => undefined);
-    expect([own, new Plain(), new Field(), new EmailField(), new Spying()].map(hasCustomFocus)).toEqual([true, false, true, true, true]);
+    const form = new HTMLElement();
+    Object.defineProperty(form, 'focus', { value: new HTMLElement(), configurable: true });
+    expect([own, new Plain(), new Field(), new EmailField(), new Spying(), form].map(hasCustomFocus)).toEqual([true, false, true, true, true, false]);
     expect(read).toEqual([]);
   });
 });

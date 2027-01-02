@@ -5,11 +5,13 @@ import path from 'node:path';
 import { EngineError } from '@e2e-dev/core/engine';
 import {
   activeUnder,
+  CLOSED_SHADOW_ROOTS_INIT_SCRIPT,
   decodeJsonTransfer,
   encodeJsonTransfer,
+  FOCUS_CUSTOM_ELEMENT,
+  isolatedReaderScripts,
   mayAffectGeometry,
   nodeOp,
-  READER_INIT_SCRIPTS,
   readSemanticsFunction,
   REGISTRY_KEY,
   reportChecked,
@@ -59,6 +61,7 @@ const WATCH_CHECKED = `(() => {
 })()`;
 const FRAME_OWNERS: ReadonlySet<string> = new Set(['IFRAME', 'FRAME', 'WEBVIEW']);
 const IN_VIEW = inView.toString();
+const READER_SCRIPTS = isolatedReaderScripts(`e2e:${randomUUID()}`);
 const ACTIVE_UNDER = activeUnder.toString();
 
 interface FocusedElement {
@@ -181,12 +184,23 @@ export async function holdNewWindows(root: Session, release: string | undefined)
   if (release !== undefined) await writeFile(release, '', { mode: 0o600 });
 }
 
-export function startWindow(session: Session): Promise<void> {
+export function startWindow(page: PageTarget): Promise<void> {
+  const { session } = page;
   const enabled = session.send('Page.enable');
   session.send('Runtime.enable').catch(() => undefined);
   session.send('Log.enable').catch(() => undefined);
-  for (const source of READER_INIT_SCRIPTS) session.send('Page.addScriptToEvaluateOnNewDocument', { source, runImmediately: true }).catch(() => undefined);
-  session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
+  for (const script of [
+    { source: READER_SCRIPTS.receiver + READER_SCRIPTS.replay, worldName: WORLD_NAME },
+    { source: READER_SCRIPTS.hook },
+    { source: CLOSED_SHADOW_ROOTS_INIT_SCRIPT },
+  ]) {
+    session.send('Page.addScriptToEvaluateOnNewDocument', { ...script, runImmediately: true }).catch(() => undefined);
+  }
+  const world = page.world();
+  const running = session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
+  void Promise.all([world, running])
+    .then(([contextId]) => session.send('Runtime.evaluate', { contextId, expression: READER_SCRIPTS.replay }))
+    .catch(() => undefined);
   return enabled;
 }
 
@@ -311,6 +325,26 @@ export class DevTools {
     return shown;
   }
 
+  async focusCustom(page: PageTarget, backendNodeId: number, resetSelection: boolean): Promise<void> {
+    const { session } = page;
+    const objectGroup = newObjectGroup();
+    try {
+      const { object } = await session.send('DOM.resolveNode', { backendNodeId, objectGroup });
+      if (object.objectId === undefined) throw stale(`node ${backendNodeId} is no longer in the window`);
+      const { exceptionDetails } = await session.send('Runtime.callFunctionOn', {
+        objectId: object.objectId,
+        functionDeclaration: FOCUS_CUSTOM_ELEMENT,
+        objectGroup,
+        arguments: [{ value: resetSelection }],
+        awaitPromise: true,
+        userGesture: true,
+      });
+      if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
+    } finally {
+      void session.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined);
+    }
+  }
+
   followLabel(page: PageTarget, backendNodeId: number): Promise<number> {
     return this.inWorld(page, async (session, executionContextId, objectGroup) => {
       const { object } = await session.send('DOM.resolveNode', { backendNodeId, executionContextId, objectGroup });
@@ -377,7 +411,7 @@ export class DevTools {
   async read(page: PageTarget, options: PageReadOptions, selectors: readonly string[]): Promise<PageRead> {
     const { screen, valued, ...read } = options;
     const { result, exceptionDetails } = await page.session.send('Runtime.callFunctionOn', {
-      objectId: await page.script(PAGE_READ),
+      objectId: await page.script(PAGE_READ, await page.world()),
       functionDeclaration: CALL,
       arguments: [{ value: read }, { value: selectors }, { value: screen ?? null }, { value: valued === true }],
       returnByValue: true,
@@ -386,15 +420,11 @@ export class DevTools {
     return decodeJsonTransfer(result.value as JsonTransfer<PageRead>);
   }
 
-  async backendNodeOf(page: PageTarget, id: string): Promise<number> {
-    const { session } = page;
-    const objectGroup = newObjectGroup();
-    try {
-      const { result } = await session.send('Runtime.evaluate', { expression: `globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(${JSON.stringify(id)})?.deref()`, objectGroup });
+  backendNodeOf(page: PageTarget, id: string): Promise<number> {
+    return this.inWorld(page, async (session, contextId, objectGroup) => {
+      const { result } = await session.send('Runtime.evaluate', { expression: `globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(${JSON.stringify(id)})?.deref()`, contextId, objectGroup });
       if (result.objectId === undefined) throw stale(`node ${id} is no longer in the window`);
       return (await session.send('DOM.describeNode', { objectId: result.objectId })).node.backendNodeId;
-    } finally {
-      void session.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined);
-    }
+    });
   }
 }
