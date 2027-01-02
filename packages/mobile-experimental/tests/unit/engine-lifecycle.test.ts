@@ -494,8 +494,10 @@ describe('lifecycle', () => {
 
     expect(() => harness({ settle: -1 })).toThrow(/non-negative integer/);
     expect(() => harness({ settle: 1.5 })).toThrow(/non-negative integer/);
+    expect(() => harness({ settle: null as unknown as number })).toThrow(/non-negative integer/);
     expect(() => harness({ transition: -5 })).toThrow(/non-negative integer/);
     expect(() => harness({ transition: 0.5 })).toThrow(/non-negative integer/);
+    expect(() => harness({ transition: null as unknown as number })).toThrow(/non-negative integer/);
   });
 
   it.each([
