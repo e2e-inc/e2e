@@ -550,6 +550,8 @@ impl Screen for ApksimSession {
 }
 
 impl MobileSession for ApksimSession {
+    shared_session_methods!();
+
     /// Ends an app this session started, which nobody else would. One it found running stays.
     fn close(&mut self, call: &Call) -> Outcome<()> {
         self.watcher = None;
@@ -559,32 +561,12 @@ impl MobileSession for ApksimSession {
         Ok(())
     }
 
-    fn open_app(&mut self, params: &AppOpenParams, call: &Call) -> Outcome<ForegroundAppInfo> {
-        self.changing(|session| session.launch_app(params, call))
-    }
-
-    fn close_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.stop_app(bundle_id, call))
-    }
-
     fn install_app(&mut self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
         self.changing(|session| session.install(params, call))
     }
 
     fn uninstall_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<bool> {
         self.changing(|session| session.remove_app(bundle_id, call))
-    }
-
-    fn list_apps(&mut self, call: &Call) -> Outcome<Vec<InstalledAppInfo>> {
-        self.installed_apps(call)
-    }
-
-    fn clear_app_data(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.clear_data(bundle_id, call))
-    }
-
-    fn foreground_app(&mut self, call: &Call) -> Outcome<Option<ForegroundAppInfo>> {
-        self.front(call)
     }
 
     fn snapshot(&mut self, params: &SnapshotParams, call: &Call) -> Outcome<RawSnapshot> {
@@ -602,22 +584,6 @@ impl MobileSession for ApksimSession {
 
     fn settle(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
         self.settled(params, call).map_err(|failure| self.told(failure, call))
-    }
-
-    fn tap(&mut self, params: &TapParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.tap_at(params, call))
-    }
-
-    fn multi_tap(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.tap_times(params, call))
-    }
-
-    fn long_press(&mut self, params: &LongPressParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.press_at(params, call))
-    }
-
-    fn hover(&mut self, point: Point, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.hover_at(point, call))
     }
 
     fn swipe(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
@@ -657,16 +623,8 @@ impl MobileSession for ApksimSession {
         Err(DriverFailure::unsupported(format!("{}: apksim has no home screen", call.label())).with_hint("close the app, or use an emulator"))
     }
 
-    fn press_button(&mut self, button: HardwareButton, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.press_hardware(button, call))
-    }
-
     fn shake(&mut self, call: &Call) -> Outcome<()> {
         self.changing(|session| session.shake_device(call))
-    }
-
-    fn alert(&mut self, action: AlertAction, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.answer_alert(action, call))
     }
 
     /// An app has every permission it asks for from its start.
@@ -701,10 +659,6 @@ impl MobileSession for ApksimSession {
             return Ok(());
         }
         self.changing(|session| session.send_appearance(appearance, call))
-    }
-
-    fn set_orientation(&mut self, orientation: Orientation, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.turn(orientation, call))
     }
 
     fn set_locale(&mut self, locale: Option<&str>, call: &Call) -> Outcome<LocaleChange> {

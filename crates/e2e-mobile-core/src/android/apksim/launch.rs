@@ -199,7 +199,7 @@ impl ApksimSession {
     }
 
     fn wait_until_up(&mut self, package: &str, first: &First, extras: &[String], call: &Call) -> Outcome<()> {
-        let (mut has_settings, mut is_asked) = (false, false);
+        let mut is_asked = false;
         loop {
             if self.engine.as_ref().is_none_or(|engine| engine.has_ended()) {
                 return Err(self.crashed(package, call));
@@ -214,12 +214,9 @@ impl ApksimSession {
                     Err(failure) => return Err(failure),
                 }
             }
-            if !has_settings && self.server.is_some() && self.control.answers(call)? {
+            if !is_asked && self.server.is_some() && self.control.answers(call)? {
                 // Before the first screen, so that a turn does not start it anew.
                 self.restore_settings(call)?;
-                has_settings = true;
-            }
-            if has_settings && !is_asked {
                 // The app opens on a link alone, not on its first screen and then on the link.
                 match first {
                     First::Link(url) => self.send_link(package, url, extras, call)?,
@@ -242,16 +239,17 @@ impl ApksimSession {
     pub(super) fn wait_until_filled(&mut self, call: &Call) -> Outcome<()> {
         let Some(server) = &mut self.server else { return Ok(()) };
         let limited = call.capped(FILLS);
-        match limited.until(FILLS, FILL_POLL, || match server.tree(&limited) {
-            Ok(tree) => Ok(tree::has_content(&tree).then_some(())),
-            Err(failure) if matches!(failure.code, DriverErrorCode::AppNotOpen | DriverErrorCode::Cancelled) => Err(failure),
-            Err(failure) if failure.code == DriverErrorCode::Timeout => Ok(Some(())),
-            Err(_) => Ok(None),
-        }) {
-            Ok(_) => Ok(()),
-            Err(failure) if matches!(failure.code, DriverErrorCode::AppNotOpen | DriverErrorCode::Cancelled) => Err(failure),
-            Err(_) => Ok(()),
+        loop {
+            match server.tree(&limited) {
+                Ok(tree) if tree::has_content(&tree) => break,
+                Err(failure) if matches!(failure.code, DriverErrorCode::AppNotOpen | DriverErrorCode::Cancelled) => return Err(failure),
+                _ => {}
+            }
+            if limited.wait(FILL_POLL).is_err() {
+                break;
+            }
         }
+        call.check()
     }
 
     /// Asks for the app's first screen, as a launcher does.

@@ -5,8 +5,8 @@ use super::session::ApksimSession;
 use super::tree::{Field, Views};
 use crate::android::CLEANUP;
 use crate::android::input::{
-    CTRL, DOUBLE_TAP_MS, FOCUS, FOCUS_MOVES, KEYS_AT_ONCE, PAST_DROP, REST_BEFORE_DROP_MS, STEP_MS, STEP_PACE_MS, Screen, check_multi_tap_budget,
-    drag_arguments, focus_arguments, keycode, plain_field, runs, shown_in, took,
+    CTRL, DOUBLE_TAP_MS, FOCUS, FOCUS_MOVES, PAST_DROP, REST_BEFORE_DROP_MS, SHOWS, STEP_MS, STEP_PACE_MS, Screen, check_multi_tap_budget, drag_arguments,
+    focus_arguments, key_run_size, keycode, plain_field, runs, send_paced, took,
 };
 use crate::android::protocol::{Arguments, KeyGoal, Operation, Reader, Refusal, bits};
 use crate::call::Call;
@@ -19,9 +19,6 @@ const STEP: Duration = Duration::from_millis(16);
 
 /// How long an auto-advancing code box may take to move focus and rebind the IME to the next box.
 const NEXT_BOX: Duration = Duration::from_millis(300);
-
-/// How long a field may take to show what it was given.
-const SHOWS: Duration = Duration::from_secs(1);
 
 /// How long a field may take to show that it was emptied. What is typed next replaces what is left, so this waits for little.
 const EMPTIES: Duration = Duration::from_millis(100);
@@ -406,40 +403,16 @@ impl ApksimSession {
         }
     }
 
-    /// Android takes the text for the field, and the app's own filter or watcher may still drop it or put the old one back.
-    /// `took` says whether the field shows what it should by now, returning the text that passed when the view is still up.
     fn confirm_in_app(&mut self, view: u32, call: &Call, took: impl Fn(&str) -> bool) -> Outcome<Option<String>> {
-        let shows = call.until(SHOWS, POLL, || match self.read_tree(call) {
-            Ok(tree) => Ok(match shown_in(&tree, view) {
-                None => Some(None),
-                Some(shown) if took(shown) => Some(Some(shown.to_owned())),
-                Some(_) => None,
-            }),
-            // The text is in, and an app that ended on it says nothing against that.
-            Err(failure) if failure.code == DriverErrorCode::AppNotOpen => Ok(Some(None)),
-            Err(failure) => Err(failure),
-        })?;
-        shows.ok_or_else(|| {
-            DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: the field did not keep the text it was given", call.label()))
-                .with_hint("check what the field accepts, and fill it with that")
-        })
+        self.confirm_text(view, POLL, DriverErrorCode::AppNotOpen, call, took)
     }
 
     /// Types with keys. What no key types would have to go over the clipboard, and all that comes here is a secret, or for a
     /// field that is a password or may be one.
     fn keys_in_app(&mut self, text: &str, goal: KeyGoal, delay_ms: Option<u32>, call: &Call) -> Outcome<()> {
-        let size = match delay_ms {
-            Some(_) => 1,
-            None if text.is_ascii() => KEYS_AT_ONCE,
-            None => usize::MAX,
-        };
-        for (at, run) in runs(text, size).enumerate() {
-            let ready = match delay_ms {
-                Some(delay) if at > 0 => call.wait(Duration::from_millis(delay.into())),
-                _ => Ok(()),
-            };
+        send_paced(runs(text, key_run_size(text, delay_ms)), delay_ms, call, |_, run| {
             let arguments = Arguments::default().int(goal as i32).text(run);
-            let sent = ready.and_then(|()| match self.ask(Operation::Type, &arguments, call)? {
+            match self.ask(Operation::Type, &arguments, call)? {
                 Ok(_) => Ok(()),
                 Err((Refusal::Unspellable, _)) => {
                     let label = call.label();
@@ -449,10 +422,8 @@ impl ApksimSession {
                     Err(if goal == KeyGoal::Focus { failure.with_hint("fill the field instead of typing into it") } else { failure })
                 }
                 Err((_, failure)) => Err(failure),
-            });
-            sent.map_err(|failure| if at > 0 { failure.delivered() } else { failure })?;
-        }
-        Ok(())
+            }
+        })
     }
 
     pub(super) fn fill_field(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
@@ -591,16 +562,12 @@ impl ApksimSession {
     /// Hands a text to the field with the focus as a keyboard does, and answers with the type of the field that took it.
     fn send_text(&mut self, text: &str, delay_ms: Option<u32>, mut goal: Goal, call: &Call) -> Outcome<Option<u32>> {
         let (mut kind, mut after_enter) = (None, false);
-        for (at, piece) in pieces(text, delay_ms.is_some()).into_iter().enumerate() {
-            let ready = match delay_ms {
-                Some(delay) if at > 0 => call.wait(Duration::from_millis(delay.into())),
-                _ => Ok(()),
-            };
-            let ready = ready.and_then(|()| {
-                if goal.is_fill || at > 0 && (after_enter || delay_ms.is_some()) { self.look_again(&mut goal, after_enter, call) } else { Ok(()) }
-            });
+        send_paced(pieces(text, delay_ms.is_some()), delay_ms, call, |at, piece| {
+            if goal.is_fill || at > 0 && (after_enter || delay_ms.is_some()) {
+                self.look_again(&mut goal, after_enter, call)?;
+            }
             after_enter = piece.is_none();
-            let sent = ready.and_then(|()| match piece {
+            match piece {
                 Some(piece) => {
                     self.finish_server(call)?;
                     let answer = self.control.deliver(&format!("input text {}", serde_json::Value::from(piece)), || refused(call), call)?;
@@ -608,9 +575,8 @@ impl ApksimSession {
                     Ok(())
                 }
                 None => self.press(Key::Enter, call),
-            });
-            sent.map_err(|failure| if at > 0 { failure.delivered() } else { failure })?;
-        }
+            }
+        })?;
         Ok(kind)
     }
 
