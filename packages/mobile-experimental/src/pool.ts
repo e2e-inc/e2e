@@ -19,7 +19,7 @@ export function listDevices(driver: MobileDriver, platform: MobilePlatform, sign
 }
 
 function normalizeDeviceName(name: string): string {
-  return name.trim().toLowerCase().replaceAll(/[\s_]+/g, ' ');
+  return name.trim().toLowerCase().replaceAll(/[\s_-]+/g, ' ');
 }
 
 function newerFirst(a: PoolDevice, b: PoolDevice): number {

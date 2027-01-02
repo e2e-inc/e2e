@@ -237,9 +237,9 @@ describe('prepare', () => {
   });
 
   it('reads a configured entry as a device id first, then as a name, case and separators aside, one device per entry', async () => {
-    const h = harness({ device: ['r58m12abcde', 'Pixel_8', 'pixel 8', 'Pixel 9'], platform: 'android' });
-    h.fake.list({ id: 'R58M12ABCDE', name: 'Pixel 8' }, { id: '1A2B3C4D', name: 'Pixel 8' }, { id: '5E6F7A8B', name: 'Pixel 8', booted: false }, { id: 'emulator-5554', name: 'Pixel_9' });
-    expect(driven((await h.prepare({ demand: 4 })).resources)).toEqual(['R58M12ABCDE', '1A2B3C4D', '5E6F7A8B', 'emulator-5554']);
+    const h = harness({ device: ['r58m12abcde', 'Pixel_8', 'pixel 8', 'Pixel 9', 'SM G991B'], platform: 'android' });
+    h.fake.list({ id: 'R58M12ABCDE', name: 'Pixel 8' }, { id: '1A2B3C4D', name: 'Pixel 8' }, { id: '5E6F7A8B', name: 'Pixel 8', booted: false }, { id: 'emulator-5554', name: 'Pixel_9' }, { id: 'R58M999', name: 'SM-G991B' });
+    expect(driven((await h.prepare({ demand: 5 })).resources)).toEqual(['R58M12ABCDE', '1A2B3C4D', '5E6F7A8B', 'emulator-5554', 'R58M999']);
   });
 
   it('knows an iPhone that is reserved for this run by its UDID in either case', async () => {
