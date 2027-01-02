@@ -1121,10 +1121,15 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     expect(h.fake.of('drag', before)).toEqual([]);
 
     keyboard = { state: 'absent' };
-    const bottomBar = await observed(h, 'BottomBar');
+    const { root: afterRoot } = await h.handle.observe!({}, operation());
+    const afterByName = (name: string) => afterRoot.children![0]!.children!.find((node) => node.name === name)!;
+    const bottomBar = afterByName('BottomBar');
+    const sourceAfter = afterByName('Source');
     before = h.fake.calls.length;
     await h.handle.perform!(bottomBar.ref, { kind: 'hover' }, operation());
+    await h.handle.perform!(sourceAfter.ref, { kind: 'dragTo', target: bottomBar.ref }, operation());
     expect(h.fake.of('hover', before)).toHaveLength(1);
+    expect(h.fake.of('drag', before)).toHaveLength(1);
     expect(h.fake.of('swipe', before)).toEqual([]);
   });
 });
