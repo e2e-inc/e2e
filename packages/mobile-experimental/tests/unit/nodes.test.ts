@@ -188,6 +188,14 @@ describe('snapshot projection', () => {
       { depth: 2, role: 'android.widget.TextView', label: 'Airplane mode', identifier: 'android:id/title' },
       { depth: 2, role: 'android.widget.EditText', label: 'Search', value: 'wifi' },
       { depth: 2, role: 'android.widget.ImageButton', label: 'Back' },
+      { depth: 1, role: 'android.widget.CompoundButton', label: 'Pinned' },
+      { depth: 1, role: 'android.widget.RatingBar', label: 'Score' },
+      { depth: 1, role: 'androidx.appcompat.widget.LinearLayoutCompat' },
+      { depth: 1, role: 'android.app.AlertDialog', label: 'Confirm' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'disclosure triangle', label: 'More info' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'navigation', label: 'Main Nav' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'main', label: 'Content' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'status', label: 'Saved' },
       { depth: 1, role: 'com.example.CustomWidget' },
     ]);
     expect(projected.index.map((entry) => [entry.kind, entry.node.role])).toEqual([
@@ -198,6 +206,14 @@ describe('snapshot projection', () => {
       ['text-view', 'text'],
       ['edit-text', 'textbox'],
       ['image-button', 'button'],
+      ['compound-button', 'checkbox'],
+      ['rating-bar', 'slider'],
+      ['linear-layout-compat', 'group'],
+      ['alert-dialog', 'dialog'],
+      ['view', 'button'],
+      ['view', 'navigation'],
+      ['view', 'main'],
+      ['view', 'status'],
       ['custom-widget', 'custom-widget'],
     ]);
     expect(projected.index[4]?.node.testId).toBe('android:id/title');
