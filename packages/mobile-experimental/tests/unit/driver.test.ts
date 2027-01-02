@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { EngineStepFactory } from '@e2e-dev/core/engine';
 import { loadNativeDriver, nativeDriver, type NativeMobileDriver } from '../../src/addon.ts';
 import type { DriverCall, MobileDriver } from '../../src/driver.ts';
 import { buildEngine, mobileRuntime } from '../../src/engine.ts';
@@ -121,7 +122,7 @@ it('cancels the native request an aborted call started, on its own session, and 
   expect(fake.calls).toHaveLength(before);
 });
 
-it('returns an INVALID_ARGUMENT envelope instead of calling native for non-finite numbers or timeoutMs', async () => {
+it('returns an INVALID_ARGUMENT envelope instead of calling native for undefined arguments, non-finite numbers, or timeoutMs', async () => {
   const fake = addon();
   const driver = nativeDriver(() => fake.native);
   const session = await driver.openSession({ platform: 'ios', deviceId: 'A' }, call(new AbortController().signal));
@@ -132,10 +133,6 @@ it('returns an INVALID_ARGUMENT envelope instead of calling native for non-finit
     error: { code: 'INVALID_ARGUMENT', delivered: false },
   });
   expect(await session.value.setAppearance(undefined as unknown as 'dark', call(new AbortController().signal))).toMatchObject({
-    ok: false,
-    error: { code: 'INVALID_ARGUMENT', delivered: false },
-  });
-  expect(await session.value.fold((() => undefined) as unknown as 'open', call(new AbortController().signal))).toMatchObject({
     ok: false,
     error: { code: 'INVALID_ARGUMENT', delivered: false },
   });
@@ -151,6 +148,19 @@ it('returns an INVALID_ARGUMENT envelope instead of calling native for non-finit
 
   expect(await session.value.tap!({ point: { x: 1, y: 2 } }, call(new AbortController().signal, Number.POSITIVE_INFINITY))).toMatchObject({ ok: true });
   expect((fake.calls.at(-1)!.args.at(-1) as { timeoutMs: number }).timeoutMs).toBe(2 ** 31 - 1);
+});
+
+it.each(['setAppearance', 'setOrientation', 'fold', 'alert'] as const)('context.%s refuses a symbol or undefined with INVALID_ARGUMENT once its step label is built', async (method) => {
+  const fake = addon();
+  const handle = await opened(fake);
+  const step: EngineStepFactory = (options, run) => async (...args) => {
+    expect(`${options.name} ${options.label?.(...args)}`).toBe(`context.${method} ${typeof args[0]}`);
+    return stepFactory()(options, run)(...args);
+  };
+  const device = contextOn(handle, step);
+  await expect(device[method](Symbol('value') as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  await expect(device[method](undefined as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  expect(fake.calls.filter((sent) => sent.method === method)).toEqual([]);
 });
 
 it.each<[string, (driver: MobileDriver, given: DriverCall) => Promise<unknown>]>([
