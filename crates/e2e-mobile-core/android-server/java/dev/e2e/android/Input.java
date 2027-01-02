@@ -5,6 +5,7 @@ import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.view.InputDevice;
 import android.view.InputEvent;
@@ -33,6 +34,10 @@ final class Input {
   /** A field restarts its input connection when its text is replaced, and loses keys that arrive before that is done. */
   private static final long AFTER_EDIT_MS = 50;
   private static final long PASTE_MS = 500;
+  /** Chrome and a web view say there what a node is on its page. No other view has it. */
+  private static final String WEB_ROLE = "AccessibilityNodeInfo.chromeRole";
+  /** How many fields in a row make a code, and by how many pixels their sizes differ where a layout rounds them. */
+  private static final int LEAST_BOXES = 3, ROUNDED = 2;
   /** How long an app may take to move the focus on from a field that is full. */
   private static final long MOVES_ON_MS = 500;
   private static final long REFUSES_MS = 1000;
@@ -169,9 +174,10 @@ final class Input {
       start = Math.max(start, SystemClock.uptimeMillis() - gone - most);
       gone = SystemClock.uptimeMillis() - start;
       float share = Math.min(1f, (float) gone / duration);
+      // The end goes out once, below. A finger seen there twice has slowed down, and so does the list it flings.
+      if (share == 1f) break;
       float way = slows ? slowed(share) : share;
       finger(down, MotionEvent.ACTION_MOVE, x1 + (x2 - x1) * way, y1 + (y2 - y1) * way);
-      if (share == 1f) break;
     }
     long early = start + duration - SystemClock.uptimeMillis();
     if (early > 0) SystemClock.sleep(early);
@@ -248,7 +254,9 @@ final class Input {
   /**
    * A secret's keys each wait for the one before, since any of them can make the app move the focus on. So do the keys for a
    * field that holds only so many characters: a code may have one for each digit, and the app moves the focus on once one is
-   * full.
+   * full. In a row of such boxes each key waits for the focus to go on, also where no box says how much it holds.
+   *
+   * A keyboard for Japanese, Korean, or Chinese makes words of its own out of keys, so a text for one is not for keys either.
    */
   void type(int goal, String text) throws Exception {
     KeyCharacterMap keys = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
@@ -260,12 +268,75 @@ final class Input {
     afterEdit();
     boolean sensitive = goal == HANDED_FIELD;
     AccessibilityNodeInfo active = goal == FILLED_APP ? requireFilledApp() : sensitive ? null : field();
-    boolean fills = !sensitive && mayFill(active, text);
+    Rect box = sensitive || typed.length < 2 ? null : codeBox(active);
+    boolean isForKeys = sensitive || box != null || takesNoWords(active) || text.matches("[\\n\\t]*");
+    if (!isForKeys && clipboard.composes()) throw new Refusal(Refusal.UNSPELLABLE, "the keyboard would make other words of the text");
+    boolean fills = box == null && !sensitive && mayFill(active, text);
+    boolean advanced = false;
+    AccessibilityNodeInfo last = box != null && isFull(active) ? null : active;
     for (int i = 0; i < typed.length; i++) {
       if (fills && (i > 0 || isFull(active))) fills = hasRoom();
-      boolean waits = sensitive || fills || i == typed.length - 1;
+      // Enter and Tab need no room.
+      if (box != null && (i > 0 || last == null) && !isBreak(text.charAt(i))) {
+        AccessibilityNodeInfo next = afterBox(last, box);
+        boolean isStuck = next == null || next.equals(last) || isFull(next);
+        advanced |= last != null && next != null && !next.equals(last) && !isBreak(text.charAt(i - 1));
+        if (isStuck && advanced && next != null && isBox(next, box) && holds(next, 1)) {
+          throw new Refusal(Refusal.FAILED, "the boxes took " + i + " of " + typed.length + " characters, and the focus stays in a full one");
+        }
+        // The app took the focus away, or never moves it on by itself: these are no boxes of a code.
+        if (isStuck && (next == null || !advanced)) box = null;
+        last = next;
+      }
+      boolean waits = sensitive || fills || box != null || i == typed.length - 1;
       press(typed[i], sensitive, waits);
     }
+  }
+
+  private static boolean isBreak(char typed) {
+    return typed == '\n' || typed == '\t';
+  }
+
+  /**
+   * The place of a field that is one of the boxes of a code, or null. Such a box says that it holds one character, or it is
+   * a small one in a row of its like: Compose and web pages do not say how much a field holds.
+   */
+  private Rect codeBox(AccessibilityNodeInfo field) throws Exception {
+    if (field == null) return null;
+    Rect box = bounds(field);
+    if (isLimited(field)) return field.getMaxTextLength() == 1 ? box : null;
+    if (box.isEmpty() || box.width() > 2 * box.height()) return null;
+    int row = 0;
+    for (AccessibilityNodeInfo other : nodes.fields()) if (isBox(other, box) && Math.abs(bounds(other).top - box.top) <= ROUNDED) row++;
+    return row >= LEAST_BOXES ? box : null;
+  }
+
+  /** Whether a field holds one character like the `box` of a code: it says so, or says nothing and is as large. */
+  private static boolean isBox(AccessibilityNodeInfo field, Rect box) {
+    if (isLimited(field)) return field.getMaxTextLength() == 1;
+    Rect bounds = bounds(field);
+    return Math.abs(bounds.width() - box.width()) <= ROUNDED && Math.abs(bounds.height() - box.height()) <= ROUNDED;
+  }
+
+  /**
+   * Waits for the focus to leave the box that got the `last` key, and answers with the field that has it then. An app that
+   * draws late shows that box empty for a moment, so only the focus tells. It is null for none.
+   */
+  private AccessibilityNodeInfo afterBox(AccessibilityNodeInfo last, Rect box) throws Exception {
+    long deadline = SystemClock.uptimeMillis() + MOVES_ON_MS;
+    while (true) {
+      AccessibilityNodeInfo now = field();
+      boolean waits = now == null || isFull(now) || now.equals(last) && isBox(now, box);
+      if (!waits || SystemClock.uptimeMillis() >= deadline) return now;
+      SystemClock.sleep(MOVE_MS);
+    }
+  }
+
+  /** Whether a field is for digits or a password, which no keyboard makes words of. */
+  private static boolean takesNoWords(AccessibilityNodeInfo field) {
+    if (field == null) return false;
+    int kind = field.getInputType() & InputType.TYPE_MASK_CLASS;
+    return field.isPassword() || kind == InputType.TYPE_CLASS_NUMBER || kind == InputType.TYPE_CLASS_PHONE || kind == InputType.TYPE_CLASS_DATETIME;
   }
 
   /** The key of one character, with the Shift it needs. Only the last event waits, unless each has to. */
@@ -306,9 +377,13 @@ final class Input {
 
   /** Whether a field holds all the characters it can, with none of them selected for the next key to replace. */
   private static boolean isFull(AccessibilityNodeInfo field) {
+    return isLimited(field) && holds(field, field.getMaxTextLength());
+  }
+
+  private static boolean holds(AccessibilityNodeInfo field, int length) {
     CharSequence text = field.getText();
-    boolean holds = text != null && !field.isShowingHintText() && text.length() >= field.getMaxTextLength();
-    return isLimited(field) && holds && field.getTextSelectionStart() == field.getTextSelectionEnd();
+    boolean holds = text != null && !field.isShowingHintText() && text.length() >= length;
+    return holds && field.getTextSelectionStart() == field.getTextSelectionEnd();
   }
 
   /**
@@ -481,6 +556,7 @@ final class Input {
       if (sensitive) requireHanded(field);
       else if (!isOfFilledApp(field)) throw elsewhere();
       else if (!filled.equals(field)) throw new Refusal(Refusal.NO_FIELD, "the focus moved to another field");
+      if (!sensitive && needsKeys(field, text)) throw new Refusal(Refusal.TEXT_REFUSED, "the field takes this text from a keyboard alone");
       boolean taken = field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
       editedAt = SystemClock.uptimeMillis();
       screen.stirred();
@@ -490,6 +566,28 @@ final class Input {
       SystemClock.sleep(MOVE_MS);
     }
     sent = true;
+  }
+
+  /**
+   * Whether a field would take a text that is set for more than what a person can type. A web page does not enforce a
+   * `maxlength` on it, and an editable element tells its page nothing of it. Android sets any text in a field for digits, and
+   * only keys go through what decides which characters it takes. So what is not plainly for the field is left to that.
+   */
+  private static boolean needsKeys(AccessibilityNodeInfo field, String text) {
+    if (field.getExtras().containsKey(WEB_ROLE)) return true;
+    int type = field.getInputType();
+    switch (type & InputType.TYPE_MASK_CLASS) {
+      case InputType.TYPE_CLASS_NUMBER:
+        String sign = (type & InputType.TYPE_NUMBER_FLAG_SIGNED) != 0 ? "-?" : "";
+        String fraction = (type & InputType.TYPE_NUMBER_FLAG_DECIMAL) != 0 ? "(\\.[0-9]*)?" : "";
+        return !text.matches(sign + "[0-9]*" + fraction + "\\n*");
+      case InputType.TYPE_CLASS_PHONE:
+        return !text.matches("[0-9*#+N(),/. ;-]*\\n*");
+      case InputType.TYPE_CLASS_DATETIME:
+        return !text.matches("[0-9apm:/ -]*\\n*");
+      default:
+        return false;
+    }
   }
 
   /** Pastes, waits for the field to take it, and puts the clipboard back. */
@@ -536,8 +634,12 @@ final class Input {
   }
 
   private static boolean covers(AccessibilityNodeInfo node, float x, float y) {
+    return bounds(node).contains((int) x, (int) y);
+  }
+
+  private static Rect bounds(AccessibilityNodeInfo node) {
     Rect bounds = new Rect();
     node.getBoundsInScreen(bounds);
-    return bounds.contains((int) x, (int) y);
+    return bounds;
   }
 }
