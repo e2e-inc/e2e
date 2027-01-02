@@ -311,7 +311,7 @@ impl AndroidSession {
                     {
                         checked_foreign = Some(foreign.to_owned());
                         if self.own_task_hosts(package, foreign, call)? {
-                            return Ok(Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None, pid: None }));
+                            return Ok(Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None }));
                         }
                     }
                     if reclaims && lost.is_some_and(|since| since.elapsed() >= FRONT_LOST) {
@@ -329,7 +329,7 @@ impl AndroidSession {
                     {
                         checked_opener = Some(foreign.to_owned());
                         if self.handed_over(package, foreign, began, call)? {
-                            return Ok(Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None, pid: None }));
+                            return Ok(Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None }));
                         }
                     }
                     other = shown;
