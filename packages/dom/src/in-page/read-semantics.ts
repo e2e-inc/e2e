@@ -174,6 +174,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     contentNames: boolean;
     accnameInputs: boolean;
     hiddenLabels: boolean;
+    includeLabels: boolean;
     hiddenNames: boolean;
     placeholderNames: boolean;
     prohibitedNames: boolean;
@@ -194,6 +195,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           contentNames: true,
           accnameInputs: false,
           hiddenLabels: false,
+          includeLabels: options.mode.includeLabels !== false,
           hiddenNames: true,
           placeholderNames: true,
           prohibitedNames: true,
@@ -213,6 +215,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           contentNames: false,
           accnameInputs: true,
           hiddenLabels: true,
+          includeLabels: true,
           hiddenNames: false,
           placeholderNames: false,
           prohibitedNames: false,
@@ -2809,7 +2812,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const accname = ariaRole !== null && prohibitsName(ariaRole) ? null : accessibleName(el);
     let name = reportedName(el, accname !== null && !projection.hiddenNames && isHiddenForAria(el) ? '' : accname);
     if (projection.nameLimit !== null && name !== null) name = name.slice(0, projection.nameLimit);
-    const labels = labelsOf(el);
+    const labels = projection.includeLabels ? labelsOf(el) : null;
     const isDocumentRoot = projection.documentRoot && tag === 'html';
     if (isDocumentRoot) name = ownerDocOf(el).title;
 

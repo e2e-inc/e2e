@@ -864,6 +864,9 @@ describe('Chromium CDP selector and role-query parity', () => {
         <article><button data-testid="a101">Review A-101</button></article>
       </section>
     `);
+    await expectIds('section > h2 ~ article > button', ['a100', 'a101']);
+    await expectIds('button ~ article > button', []);
+    await expectIds('section > h2 ~ article ~ article > button', ['a101']);
     await expectIds('article >> h2 + :scope > button', ['a100']);
     await expectIds('article >> h2 ~ :scope > button', ['a100', 'a101']);
     await expectIds('article >> section > h2 ~ :scope > button', []);

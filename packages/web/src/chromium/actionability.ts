@@ -124,9 +124,11 @@ export async function waitFrameShown(target: NodeTarget, stillMatches: () => Pro
     negated: false,
     evaluate: async () => {
       await op(target, 'box');
-      await stillMatches();
       const shown = await target.page.checkFrameAncestors(target.frameId, false);
-      if (!shown.ok) reason = shown.reason;
+      if (!shown.ok) {
+        await stillMatches();
+        reason = shown.reason;
+      }
       return shown.ok;
     },
     onTimeout: () => notActionable(`the element cannot take the action: ${reason}`),

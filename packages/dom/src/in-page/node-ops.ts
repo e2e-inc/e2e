@@ -3066,6 +3066,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     }
     return true;
   };
+  const siblingMatches = new WeakMap<ReturnType<typeof parseCompound>, Map<Element, boolean>>();
   const matchesFrom = (
     element: Element,
     compounds: readonly { readonly css: string; readonly pseudos: readonly PwPseudo[] }[],
@@ -3093,10 +3094,21 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         return previous !== null && matchesFrom(previous, compounds, combinators, at - 1, scope, limit, allowLimit, expanded, queryRoot, light);
       }
       case '~': {
+        const cache = siblingMatches.get(compounds[at]!);
+        const pending: Element[] | undefined = cache === undefined ? undefined : [];
+        let matched = false;
         for (let previous = prevElSibling(element); previous !== null; previous = prevElSibling(previous)) {
-          if (matchesFrom(previous, compounds, combinators, at - 1, scope, limit, allowLimit, expanded, queryRoot, light)) return true;
+          const known = cache?.get(previous);
+          if (known !== undefined) {
+            matched = known;
+            break;
+          }
+          pending?.push(previous);
+          matched = matchesFrom(previous, compounds, combinators, at - 1, scope, limit, allowLimit, expanded, queryRoot, light);
+          if (matched) break;
         }
-        return false;
+        if (pending !== undefined) for (const sibling of pending) cache!.set(sibling, matched);
+        return matched;
       }
       default: {
         for (let ancestor = light ? parentElOf(element) : parentOf(element); ancestor !== null; ancestor = light ? parentElOf(ancestor) : parentOf(ancestor)) {
@@ -3228,6 +3240,11 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       };
       const leadingSibling = reachesFollowingSibling(compounds, raw.combinators);
       const widensRoot = compounds.some((parsed) => hasScopePseudo(parsed.css, true));
+      if (!widensRoot && raw.combinators.includes('~') && compounds.every((parsed) => parsed.pseudos.length === 0)) {
+        for (const [index, combinator] of raw.combinators.entries()) {
+          if (combinator === '~') siblingMatches.set(compounds[index + 1]!, new Map());
+        }
+      }
       return { compounds, combinators: raw.combinators, scoped: hasOuterScope(compounds), leadingSibling, widensRoot };
     });
     const scoped = items.some((item) => item.scoped);

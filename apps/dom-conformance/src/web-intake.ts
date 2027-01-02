@@ -68,7 +68,7 @@ export const webIntake: Intake = {
       const page = await CdpPage.attach({ connection, targetId, viewport: VIEWPORT, deviceScaleFactor: 1 });
       const documents = listenToReads(page);
       const registry = new CdpRefRegistry();
-      const settings = { testIdAttribute: TEST_ID_ATTRIBUTE, base64Transfer: true, site: app.hostname };
+      const settings = { testIdAttribute: TEST_ID_ATTRIBUTE, base64Transfer: true, site: app.hostname, includeTreeLabels: true };
       const locator = await openLocator(app);
       return {
         async read(url) {

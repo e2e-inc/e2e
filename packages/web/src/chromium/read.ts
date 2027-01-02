@@ -130,6 +130,7 @@ export interface ReadSettings {
   readonly testIdAttribute: string;
   readonly site: string | undefined;
   readonly base64Transfer: boolean;
+  readonly includeTreeLabels?: boolean;
   readonly deviceScaleFactor?: number | undefined;
 }
 
@@ -343,7 +344,7 @@ async function readFrame(walk: Walk, frameId: string, depth: number, budget: num
   const { selectors, filter, enterFrames, frameSelectors } = walk.steps?.[depth] ?? walk;
   const { page, registry, settings } = walk;
   const mode: ReadRequest['mode'] = walk.mode === 'tree'
-    ? { kind: 'tree', maxNodes: budget, idSeed: registry.reserveIds(budget), nameLimit: OBSERVED_NAME_LIMIT, textLimit: OBSERVED_TEXT_LIMIT }
+    ? { kind: 'tree', includeLabels: settings.includeTreeLabels ?? false, maxNodes: budget, idSeed: registry.reserveIds(budget), nameLimit: OBSERVED_NAME_LIMIT, textLimit: OBSERVED_TEXT_LIMIT }
     : { kind: 'all', maxNodes: budget, idSeed: registry.reserveIds(budget), ...(filter === undefined ? {} : { filter }) };
   const until = depth === 0 ? walk.deadline : Math.min(walk.deadline, Date.now() + FRAME_READ_TIMEOUT_MS);
   const read = await withinBudget(
@@ -403,11 +404,13 @@ function indexDocument(walk: Walk, read: DocumentRead, ids: string[], frameId: s
   const frameElements = new Set(ids.filter((_, index) => nodes[index]?.frameSelector !== undefined));
   const labels = new Map<string, readonly string[]>();
   const ariaReads = new Map<string, AriaRead>();
-  for (const [index, id] of ids.entries()) {
-    const found = nodes[index]?.labels;
-    if (found !== null && found !== undefined) labels.set(id, found);
-    const aria = nodes[index]?.ariaRead;
-    if (aria !== undefined) ariaReads.set(id, aria);
+  if (walk.mode === 'all') {
+    for (const [index, id] of ids.entries()) {
+      const found = nodes[index]?.labels;
+      if (found !== null && found !== undefined) labels.set(id, found);
+      const aria = nodes[index]?.ariaRead;
+      if (aria !== undefined) ariaReads.set(id, aria);
+    }
   }
   const documentOfId = new Map<string, string>(ids.map((id) => [id, frameId]));
   const shadowOrder = new Map<string, number>(Object.entries(read.order ?? {}).map(([id, root]) => [alias(id), root]));
