@@ -235,6 +235,8 @@ export class NodeAction {
     if (to.blocked === 'scrolled away') throw notActionable(`node ${ref.id} is off screen; scroll it into view first. Nothing was sent.`);
     if (to.blocked === 'off screen') throw coveredRefusal(`node ${ref.id} is off screen, and nothing it is in scrolls it into view. Nothing was sent.`);
     if (to.blocked === 'under the keyboard') throw coveredRefusal(underKeyboard(`node ${ref.id}`));
+    if (to.blocked === 'covered' && to.underAlert !== undefined) throw coveredRefusal(underSystemAlert(`node ${ref.id}`, to.underAlert.title));
+    if (to.blocked === 'covered') throw coveredRefusal(`node ${ref.id} is covered where a drop would land, or scrolled out of view. Nothing was sent.`);
     return this.input.send((call) => this.driver.drag({ from: from.point, to: to.point, target: from.target, holdMs: DRAG_HOLD_MS, durationMs: DRAG_MS }, call), DRAG_HOLD_MS + DRAG_MS + DRAG_REST_MS);
   }
 
