@@ -287,6 +287,17 @@ describe('screens', () => {
     await expect(screen.getByRole('button', 'Paid')).toBeVisible();
   });
 
+  it('scrolls the host page to move a <webview> guest element that cannot scroll out from under a host header', async () => {
+    const guest = dataUrl('<title>Guest</title><body style="margin: 0"><button style="height: 30px" onclick="this.textContent = \'Paid\'">Pay</button></body>');
+    const host = `<title>Host</title><body style="margin: 0"><div style="position: fixed; top: 0; width: 100%; height: 80px; background: gray; z-index: 1"></div><div style="height: 300px"></div><webview src="${guest}" style="width: 400px; height: 200px"></webview><div style="height: 2000px"></div><script>scrollTo(0, 260)</script></body>`;
+    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, webPreferences: { webviewTag: true } }).loadURL(${JSON.stringify(dataUrl(host))}));`);
+    await context.app.open();
+    const screen = await context.waitForScreen({ title: 'Guest' });
+
+    await screen.getByRole('button', 'Pay').tap({ timeout: 10_000 });
+    await expect(screen.getByRole('button', 'Paid')).toBeVisible();
+  });
+
   it.skipIf(process.platform === 'win32')('finds the <webview> of a guest by its URL in an app with no inspector, and refuses keys when two <webview> elements show that URL', async () => {
     await using context = await launchApp(WEBVIEWS, {}, { executable: noInspectorBinary() });
     await context.app.open();

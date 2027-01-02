@@ -1,9 +1,9 @@
-import type { NodeOps as SharedNodeOps, Readiness } from '@e2e-dev/dom';
+import type { NodeOps as SharedNodeOps, Readiness, ScrollAlign } from '@e2e-dev/dom';
 
 export interface OwnNodeOps {
   ownTreePoint(box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }): { readonly x: number; readonly y: number } | null;
   ownTreeHit(x: number, y: number): boolean;
-  guestPoint(x: number, y: number, width: number, height: number, scroll: boolean): { readonly x: number; readonly y: number } | null;
+  guestPoint(x: number, y: number, width: number, height: number, scroll: boolean, align?: ScrollAlign): { readonly x: number; readonly y: number } | null;
   isRendered(): boolean;
   checkEditable(): Readiness;
   setValue(value: string): Readiness | null;
@@ -96,7 +96,7 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
     ownTreeHit(x, y) {
       return ownTreeHit(x, y);
     },
-    guestPoint(x, y, width, height, scroll) {
+    guestPoint(x, y, width, height, scroll, align) {
       const element = live();
       const scaleOf = (target: Element, box: DOMRect): { readonly x: number; readonly y: number } =>
         target instanceof HTMLElement
@@ -115,6 +115,9 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
         return { x: box.left + inset('left') + (x * contentWidth) / width, y: box.top + inset('top') + (y * contentHeight) / height };
       };
       if (!scroll) return point();
+      const places: Partial<Record<ScrollAlign, number>> = { start: 0.25, end: 0.75 };
+      const place = (align === undefined ? undefined : places[align]) ?? 0.5;
+      const moves = (value: number, low: number, size: number): boolean => (align !== undefined && align !== 'nearest') || value < low || value >= low + size;
       const root = document.scrollingElement ?? document.documentElement;
       for (let at = parentOf(element); at !== null; at = parentOf(at)) {
         const isRoot = at === root;
@@ -131,8 +134,8 @@ export function ownNodeOp<K extends keyof OwnNodeOps>(node: Node, name: K, args:
         const top = isRoot ? 0 : frame.top + at.clientTop * scale.y;
         const clipWidth = at.clientWidth * scale.x;
         const clipHeight = at.clientHeight * scale.y;
-        const dx = canX && (aim.x < left || aim.x >= left + clipWidth) ? (aim.x - (left + clipWidth / 2)) / scale.x : 0;
-        const dy = canY && (aim.y < top || aim.y >= top + clipHeight) ? (aim.y - (top + clipHeight / 2)) / scale.y : 0;
+        const dx = canX && moves(aim.x, left, clipWidth) ? (aim.x - (left + clipWidth * place)) / scale.x : 0;
+        const dy = canY && moves(aim.y, top, clipHeight) ? (aim.y - (top + clipHeight * place)) / scale.y : 0;
         if (dx !== 0 || dy !== 0) at.scrollBy({ left: dx, top: dy, behavior: 'instant' });
       }
       return point();
