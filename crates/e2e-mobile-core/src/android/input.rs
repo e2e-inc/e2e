@@ -505,9 +505,41 @@ pub(super) fn took(shown: &str, old: &str, text: &str) -> bool {
     }
     match kept(shown, old, expected) {
         Kept::Whole | Kept::Unsure | Kept::Start(_) => true,
-        Kept::Old => (is_form_of(shown, expected) && matches!(kept(shown, "", expected), Kept::Whole | Kept::Unsure)) || is_form_of(expected, shown),
+        Kept::Old => {
+            (is_form_of(shown, expected) && matches!(kept(shown, "", expected), Kept::Whole | Kept::Unsure)) || is_formatted_extension(shown, expected)
+        }
         Kept::Part => false,
     }
+}
+
+/// Whether `shown` is a longer formatted rendering of `expected` (numeric padding like `"5.00"` for `"5"`, or a
+/// leading `+` country code like `"+1 (555) 123-4567"` for `"5551234567"`), rather than unrelated old text that merely
+/// contains `expected` as a substring or subsequence.
+fn is_formatted_extension(shown: &str, expected: &str) -> bool {
+    let parse_num = |text: &str| -> Option<f64> {
+        let cleaned: String = text.chars().filter(|ch| ch.is_ascii_digit() || matches!(ch, '.' | '-')).collect();
+        (!cleaned.is_empty()
+            && text.chars().all(|ch| ch.is_ascii_digit() || ch.is_whitespace() || matches!(ch, '.' | ',' | '-' | '+' | '$' | '\u{20ac}' | '\u{a3}' | '\u{a5}')))
+        .then(|| cleaned.parse::<f64>().ok())
+        .flatten()
+    };
+    if let (Some(a), Some(b)) = (parse_num(shown), parse_num(expected))
+        && (a - b).abs() < 1e-9
+    {
+        return true;
+    }
+    let digits = |text: &str| -> String { text.chars().filter(char::is_ascii_digit).collect() };
+    if shown.trim_start().starts_with('+') && !shown.chars().any(char::is_alphabetic) {
+        let (shown_digits, expected_digits) = (digits(shown), digits(expected));
+        if expected_digits.len() >= 4
+            && shown_digits.len() > expected_digits.len()
+            && shown_digits.len() - expected_digits.len() <= 3
+            && shown_digits.ends_with(&expected_digits)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether a tree from before the tap that gave a field its focus tells enough of what the field held. An app may clear or
@@ -767,7 +799,8 @@ impl AndroidSession {
         })
     }
 
-    /// Types with keys, and pastes what no key types. A paste goes over the clipboard, which a secret must not.
+    /// Types with keys, and pastes what no key types (including literal `\t`, which would otherwise move focus to the next field).
+    /// A paste goes over the clipboard, which a secret must not.
     fn keys(&mut self, text: &str, goal: KeyGoal, delay_ms: Option<u32>, call: &Call) -> Outcome<()> {
         let size = match delay_ms {
             Some(_) => 1,
@@ -775,7 +808,7 @@ impl AndroidSession {
             None => usize::MAX,
         };
         let mut typed = false;
-        for (at, run) in runs(text, size).enumerate() {
+        for (at, run) in tab_split_runs(text, size).into_iter().enumerate() {
             let sent = match delay_ms {
                 Some(delay) if at > 0 => call.wait(Duration::from_millis(delay.into())),
                 _ => Ok(()),
@@ -788,6 +821,16 @@ impl AndroidSession {
     }
 
     fn type_or_paste(&mut self, text: &str, goal: KeyGoal, call: &Call) -> Outcome<()> {
+        if text.contains('\t') {
+            if goal == KeyGoal::SecretField {
+                return Err(DriverFailure::invalid_argument(format!(
+                    "{}: no key types some characters of this secret, and a secret is never put on the clipboard",
+                    call.label()
+                ))
+                .with_hint("fill the field instead of typing into it"));
+            }
+            return self.agent.request(Operation::Paste, &Arguments::default().int(goal as i32).text(text), call).map(drop);
+        }
         match self.agent.attempt(Operation::Type, &Arguments::default().int(goal as i32).text(text), call)? {
             Ok(_) => Ok(()),
             Err((Refusal::Unspellable, _)) if goal == KeyGoal::SecretField => Err(DriverFailure::invalid_argument(format!(
@@ -903,6 +946,26 @@ pub(super) fn runs(text: &str, size: usize) -> impl Iterator<Item = &str> {
     })
 }
 
+/// Splits `text` into runs without mixing literal `\t` characters into key-typed runs, so `\t` is pasted into the
+/// current field instead of sending `KEYCODE_TAB` and moving focus to another field.
+fn tab_split_runs(text: &str, size: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some(tab) = rest.find('\t') {
+            if tab > 0 {
+                out.extend(runs(&rest[..tab], size));
+            }
+            out.push("\t");
+            rest = &rest[tab + 1..];
+        } else {
+            out.extend(runs(rest, size));
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -965,5 +1028,10 @@ mod tests {
         assert!(took("123-456", "123-456", "123456"), "keeping the same formatted value still passes");
         assert!(took("5.00", "5.00", "5"), "refilling a field already showing a longer formatted value passes");
         assert!(took("+1 (555) 123-4567", "+1 (555) 123-4567", "5551234567"), "refilling a formatted phone number passes");
+        assert!(!took("12345", "12345", "234"), "reverting to old text that contains the new text as a substring must fail");
+        assert!(!took("Annabelle", "Annabelle", "Anna"), "reverting to a longer old word must fail");
+        assert!(!took("hello world", "hello world", "world"), "reverting to an old phrase must fail");
+        assert_eq!(tab_split_runs("a\tb", 24), vec!["a", "\t", "b"]);
+        assert_eq!(tab_split_runs("\t\t", 24), vec!["\t", "\t"]);
     }
 }
