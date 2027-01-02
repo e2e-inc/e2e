@@ -5,7 +5,7 @@ import { scrollBoxAt, scrollBoxOf, scrollerBeside, startClear, type ProjectedNod
 import type { MobileOptions } from './options.ts';
 import { bindNode, looksLike, refind, scrolledTo, type NodeBinding, type Screen, type ScreenRead } from './screen.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature, showsEdge } from './scroll-to.ts';
-import { centreOf, centringDrags, contains, dragWithin, measuresInDp, notActionable, sameRect, sleep, startAboveGestures, swipeDrags, underKeyboard, type Drag, type InputBudget } from './support.ts';
+import { centreOf, centringDrags, contains, dragWithin, measuresInDp, notActionable, sameRect, sleep, startAboveGestures, startInsideBackEdges, swipeDrags, underKeyboard, type Drag, type InputBudget } from './support.ts';
 import type { SurfaceHost } from './surface-rest.ts';
 import type { Point, Rect } from './wire.ts';
 
@@ -59,8 +59,8 @@ function edgeScroller(index: readonly ProjectedNode[], region: Rect, whole: Drag
   return atStart === undefined || atCentreHasMore || wrapperToScroller ? atCentre.entry : atStart.entry;
 }
 
-function clearStarts(drag: Drag, region: Rect, scroller: ProjectedNode | undefined, { index, read: { gestureTop } }: Pick<Screen, 'index' | 'read'>, what: string): Drag[] {
-  const start = startAboveGestures(drag, region, gestureTop, what);
+function clearStarts(drag: Drag, region: Rect, scroller: ProjectedNode | undefined, { index, read: { gestureTop, backEdgeSpan } }: Pick<Screen, 'index' | 'read'>, what: string): Drag[] {
+  const start = startInsideBackEdges(startAboveGestures(drag, region, gestureTop, what), region, backEdgeSpan);
   return scroller === undefined ? [start] : startClear(start, above(region, gestureTop), scroller, index);
 }
 
@@ -224,7 +224,7 @@ export class SurfaceScroll {
       if (last - Math.abs(offset) < region.width * LEAST_PROGRESS) return;
       last = Math.abs(offset);
       const drags = swipeDrags(region, offset > 0 ? 'right' : 'left', Math.min(last / region.width, 1))
-        .map((drag) => startAboveGestures(drag, region, screen.read.gestureTop, `the container of node ${target.id}`));
+        .map((drag) => startInsideBackEdges(startAboveGestures(drag, region, screen.read.gestureTop, `the container of node ${target.id}`), region, screen.read.backEdgeSpan));
       await this.pan(drags, SCROLL_STEP.durationMs, input, operation.signal);
       rest.noteGesture(operation);
       await rest.settleScreen(input, operation.signal);

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DriverErrorCode, Envelope } from '../../src/wire.ts';
-import { centringDrags, InputBudget, screenLocation, sleep, swipeDrags } from '../../src/support.ts';
+import { centringDrags, clearOfBackEdges, InputBudget, screenLocation, sleep, startInsideBackEdges, swipeDrags } from '../../src/support.ts';
 
 const ok = <T>(value: T): Envelope<T> => ({ ok: true, value });
 const refusal = (code: DriverErrorCode, delivered: boolean): Envelope<never> => ({ ok: false, error: { code, message: 'covered', delivered, retryable: false } });
@@ -181,6 +181,24 @@ describe('support helpers', () => {
       expect(centringDrags({ x: 0, y: 112, width: 200, height: 420 }, list, 'dp')).toEqual([{ x: 100, y: 400, dx: 0, dy: -12 }]);
       expect(centringDrags({ x: 0, y: 131, width: 200, height: 420 }, list, 'px')).toEqual([]);
       expect(centringDrags({ x: 0, y: 132, width: 200, height: 420 }, list, 'px')).toEqual([{ x: 100, y: 400, dx: 0, dy: -32 }]);
+    });
+
+    it('keeps horizontal swipe starts outside Android left and right back-edge gesture zones in dp and px', () => {
+      const dpSpan = clearOfBackEdges({ width: 411, height: 914 }, 882);
+      expect(dpSpan).toEqual({ from: 32, to: 379 });
+      expect(clearOfBackEdges({ width: 411, height: 914 }, undefined)).toBeUndefined();
+
+      const rightCard = { x: 346, y: 330, width: 65, height: 220 };
+      expect(startInsideBackEdges({ x: 395, y: 440, dx: -40, dy: 0 }, rightCard, dpSpan)).toEqual({ x: 378, y: 440, dx: -40, dy: 0 });
+      const leftCard = { x: 0, y: 330, width: 65, height: 220 };
+      expect(startInsideBackEdges({ x: 16, y: 440, dx: 40, dy: 0 }, leftCard, dpSpan)).toEqual({ x: 33, y: 440, dx: 40, dy: 0 });
+      expect(startInsideBackEdges({ x: 395, y: 440, dx: 0, dy: -100 }, rightCard, dpSpan)).toEqual({ x: 395, y: 440, dx: 0, dy: -100 });
+      const tinyEdge = { x: 390, y: 330, width: 20, height: 220 };
+      expect(startInsideBackEdges({ x: 405, y: 440, dx: -12, dy: 0 }, tinyEdge, dpSpan)).toEqual({ x: 405, y: 440, dx: -12, dy: 0 });
+
+      const pxSpan = clearOfBackEdges({ width: 1080, height: 2400 }, 2316);
+      expect(pxSpan).toEqual({ from: 84, to: 996 });
+      expect(startInsideBackEdges({ x: 1037, y: 1156, dx: -100, dy: 0 }, { x: 908, y: 865, width: 172, height: 580 }, pxSpan)).toEqual({ x: 995, y: 1156, dx: -100, dy: 0 });
     });
   });
 

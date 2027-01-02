@@ -224,6 +224,27 @@ export function dragWithin(box: Rect, direction: ScrollDirection, distance: numb
     : { x: start, y: box.y + box.height / 2, dx: travel, dy: 0 };
 }
 
+export interface HorizontalSpan {
+  readonly from: number;
+  readonly to: number;
+}
+
+export function clearOfBackEdges({ width, height }: ViewportSize, gestureTop: number | undefined): HorizontalSpan | undefined {
+  if (gestureTop === undefined) return undefined;
+  const edge = height - gestureTop;
+  if (edge <= 0 || edge * 2 >= width) return undefined;
+  return { from: edge, to: width - edge };
+}
+
+export function startInsideBackEdges(drag: Drag, region: Rect, span: HorizontalSpan | undefined): Drag {
+  if (span === undefined || drag.dy !== 0) return drag;
+  const least = Math.max(span.from, region.x) + 1;
+  const most = Math.min(span.to, region.x + region.width) - 1;
+  if (least > most) return drag;
+  const x = Math.min(Math.max(drag.x, least), most);
+  return x === drag.x ? drag : { ...drag, x };
+}
+
 export function startAboveGestures(drag: Drag, region: Rect, gestureTop: number | undefined, what: string): Drag {
   if (gestureTop === undefined || !startsGesture(drag, gestureTop)) return drag;
   const y = gestureTop - 1;
