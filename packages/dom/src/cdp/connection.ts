@@ -91,7 +91,8 @@ export function pipeTransport(input: Readable, output: Writable, format: keyof t
       let next: IteratorResult<unknown, void>;
       try {
         next = decoded.next();
-      } catch {
+      } catch (cause) {
+        debugCdp('CDP pipe decode failed: %O', cause);
         close();
         return;
       }
