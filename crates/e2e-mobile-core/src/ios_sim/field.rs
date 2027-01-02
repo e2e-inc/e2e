@@ -534,17 +534,34 @@ pub trait Keyboard: Sized {
     }
 
     /// Replaces what the field holds, which has the focus.
-    fn fill_field(&mut self, text: &str, params: &FillParams, on: &Focused, call: &Call) -> Outcome<()> {
+    fn fill_field(&mut self, text: &str, params: &FillParams, on: &Focused, in_page: bool, call: &Call) -> Outcome<()> {
         let (field, target) = (on.field.as_ref(), &on.target);
         // A field that is not known to be empty gets all it holds selected, which takes Shift too.
         // One that shows the words of its placeholder may hold them. That is seen once text is typed after them, and is taken for
         // text here only where nothing would show it.
-        let hides_it = |field: &Element| field.is_secure() || text.is_empty() || needs_paste(text, params.sensitive, params.key_delay_ms);
-        let mut filled = field.is_none_or(|field| field.is_filled() || (field.may_be_filled() && hides_it(field)));
+        let pastes = needs_paste(text, params.sensitive, params.key_delay_ms);
+        let clears = text.is_empty() || pastes || field.is_none_or(Element::is_secure);
+        let mut filled = field.is_none_or(|field| field.is_filled() || (field.may_be_filled() && clears));
         if filled && self.drops_shift() && !needs_shift(text) && field.is_some_and(Element::has_one_line) {
             filled = !self.empties(target, call)?;
         }
-        self.with_shift(needs_shift(text) || filled, Some(target), call, |state| state.fill_focused(text, params, on, filled, call))
+        let fill = |state: &mut Self| {
+            if filled {
+                state.need_front(call)?;
+                state.select_all(call)?;
+                if clears {
+                    state.clear(target, call)?;
+                }
+            }
+            if pastes {
+                return state.paste(text, Some(target), call);
+            }
+            state.fill_focused(text, params, on, call)
+        };
+        if in_page && filled && clears {
+            return self.switched(Some(target), call, fill);
+        }
+        self.with_shift(needs_shift(text) || filled, Some(target), call, fill)
     }
 
     /// Deletes what a field with a single line holds, and answers whether it is empty then. An app may keep its text.
@@ -557,20 +574,8 @@ pub trait Keyboard: Sized {
         })
     }
 
-    /// `filled` tells whether the field still holds what it did when it got the focus.
-    fn fill_focused(&mut self, text: &str, params: &FillParams, on: &Focused, filled: bool, call: &Call) -> Outcome<()> {
+    fn fill_focused(&mut self, text: &str, params: &FillParams, on: &Focused, call: &Call) -> Outcome<()> {
         let (field, target) = (on.field.as_ref(), &on.target);
-        let pastes = needs_paste(text, params.sensitive, params.key_delay_ms);
-        if filled {
-            self.need_front(call)?;
-            self.select_all(call)?;
-            if text.is_empty() || pastes || field.is_none_or(Element::is_secure) {
-                self.clear(target, call)?;
-            }
-        }
-        if pastes {
-            return self.paste(text, Some(target), call);
-        }
         let pace = Duration::from_millis(params.key_delay_ms.unwrap_or(0).into());
         // While the keyboard slides in, the app is busy, and one that sets the field's text on each key, as React Native
         // does, can lose some.
@@ -1010,6 +1015,7 @@ mod tests {
         focus: usize,
         selected: bool,
         drops_shift: bool,
+        in_page: bool,
         switches: usize,
         keys: usize,
         /// What the first field shows once it was to change from one text to another.
@@ -1052,6 +1058,7 @@ mod tests {
                 focus: 0,
                 selected: false,
                 drops_shift: true,
+                in_page: false,
                 switches: 0,
                 keys: 0,
                 shows: |_, next| next.into(),
@@ -1116,7 +1123,7 @@ mod tests {
             let params = FillParams { point: Point { x: 0.0, y: 0.0 }, target: None, text: text.into(), sensitive: self.sensitive, key_delay_ms };
             let elements = self.elements();
             let on = Focused { field: focused(&elements).cloned(), target: Target::of_focused(&elements), newly: false };
-            self.fill_field(text, &params, &on, &call)
+            self.fill_field(text, &params, &on, self.in_page, &call)
         }
 
         /// Fills the first field after a tap on it, which moves the focus as `tap` does.
@@ -1130,7 +1137,7 @@ mod tests {
                 Ok(())
             };
             match self.take_focus(&touch, Duration::ZERO, &call, taps)? {
-                Some(focused) => self.fill_field(text, &params, &focused, &call),
+                Some(focused) => self.fill_field(text, &params, &focused, self.in_page, &call),
                 None => Err(DriverFailure::engine("no field took the focus")),
             }
         }
@@ -1153,7 +1160,7 @@ mod tests {
         }
 
         fn select_all(&mut self, _call: &Call) -> Outcome<()> {
-            self.selected = true;
+            self.selected = !self.in_page || self.switches > 0;
             Ok(())
         }
 
@@ -1189,8 +1196,9 @@ mod tests {
             self.kept = Some(address.to_owned());
         }
 
-        fn paste(&mut self, _text: &str, _target: Option<&Target>, _call: &Call) -> Outcome<()> {
-            Err(DriverFailure::unsupported("no clipboard"))
+        fn paste(&mut self, text: &str, _target: Option<&Target>, _call: &Call) -> Outcome<()> {
+            self.change(|value| value.push_str(text));
+            Ok(())
         }
 
         fn drops_shift(&self) -> bool {
@@ -1262,6 +1270,15 @@ mod tests {
         let mut form = Form { full: 4, ..of("") };
         let failure = form.tap_and_fill("secret12", true, taps).expect_err("the app moved on after four keys");
         assert_eq!((failure.code, form.values), (DriverErrorCode::ElementNotActionable, ["secr".to_owned(), String::new()]));
+    }
+
+    #[test]
+    fn a_web_field_that_misses_the_caret_move_is_emptied_even_when_shift_works() {
+        for (secure, text) in [(false, ""), (true, "newcode"), (false, "Zürich")] {
+            let mut form = Form { drops_shift: false, in_page: true, secure, sensitive: secure, ..Form::holding("hello world") };
+            form.fill(text).expect("the page takes Command+A");
+            assert_eq!(form.values[0], text);
+        }
     }
 
     #[test]
@@ -1493,7 +1510,7 @@ mod tests {
         // Shift is confirmed at first, and what is selected is deleted without it.
         for drops_shift in [true, false] {
             let mut form = Form { is_away: true, drops_shift, ..Form::holding("") };
-            let failure = form.fill_field("Ada", &params, &on, &call).expect_err("the field is not on the screen");
+            let failure = form.fill_field("Ada", &params, &on, false, &call).expect_err("the field is not on the screen");
             assert_eq!((failure.code, form.keys), (DriverErrorCode::ElementNotActionable, 0));
         }
     }
