@@ -22,7 +22,7 @@ export interface AndroidAppStateData {
 type AndroidAccessMode = 'run-as' | 'root' | 'su-root';
 
 const ADB_TRANSPORT_FAILURE =
-  /device.*not found|device offline|unauthorized|no devices|protocol fault|closed|cannot connect|more than one/i;
+  /^(?:adb|error):\s*(?:.*(?:device.*not found|device offline|unauthorized|no devices|protocol fault|closed|cannot connect|more than one|device still authorizing|device still connecting|insufficient permissions for device|failed to start daemon|server didn't ACK))/im;
 
 const ANDROID_CAPTURE_BODY =
   'set --; for e in * .[!.]* ..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; case "$e" in cache|code_cache|lib) continue;; esac; set -- "$@" "./$e"; done; if [ $# -gt 0 ]; then tar -cf - --exclude="*-shm" -- "$@"; fi';
@@ -81,6 +81,18 @@ async function assertAndroidInstalled(
   );
 }
 
+function throwIfTransportFailure(
+  result: { readonly exitCode: number; readonly stdout: string; readonly stderr: string },
+  serial: string,
+  what: string,
+): void {
+  if (result.exitCode === 0) return;
+  const detail = result.stderr.trim();
+  if (ADB_TRANSPORT_FAILURE.test(detail) || (result.exitCode === 255 && result.stdout.trim() === '' && detail === '')) {
+    throw commandFailure(`ADB lost connection to Android device ${serial} while ${what}`, detail === '' ? `adb exited ${result.exitCode}` : detail);
+  }
+}
+
 async function probeAndroidAccess(
   adb: string,
   serial: string,
@@ -89,18 +101,28 @@ async function probeAndroidAccess(
   options: CommandExecOptions,
 ): Promise<AndroidAccessMode> {
   const user = await runner.execText(adb, ['-s', serial, 'shell', 'am', 'get-current-user'], options);
-  if (user.exitCode !== 0 || user.stdout.trim() !== '0') {
+  throwIfTransportFailure(user, serial, 'checking the active Android user');
+  if (user.exitCode !== 0) {
+    throw commandFailure(`could not check the active Android user on device ${serial} (am get-current-user exited ${user.exitCode})`, user.stderr.trim() || user.stdout);
+  }
+  if (user.stdout.trim() !== '0') {
     throw unsupported('Android session storage requires user 0 to be active');
   }
   const runAs = await runner.execText(adb, ['-s', serial, 'shell', 'run-as', appId, 'pwd'], options);
+  throwIfTransportFailure(runAs, serial, `checking run-as access for "${appId}"`);
   if (runAs.exitCode === 0 && !/not debuggable|is unknown|permission denied/i.test(`${runAs.stdout}\n${runAs.stderr}`)) {
     return 'run-as';
   }
   const directRoot = await runner.execText(adb, ['-s', serial, 'shell', 'id', '-u'], options);
-  if (directRoot.exitCode === 0 && directRoot.stdout.trim() === '0') {
+  throwIfTransportFailure(directRoot, serial, 'checking root shell access');
+  if (directRoot.exitCode !== 0) {
+    throw commandFailure(`could not check root shell access on Android device ${serial} (id -u exited ${directRoot.exitCode})`, directRoot.stderr.trim() || directRoot.stdout);
+  }
+  if (directRoot.stdout.trim() === '0') {
     return 'root';
   }
   const suRoot = await runner.execText(adb, ['-s', serial, 'shell', 'su', '0', 'id', '-u'], options);
+  throwIfTransportFailure(suRoot, serial, 'checking su root access');
   if (suRoot.exitCode === 0 && suRoot.stdout.trim() === '0') {
     return 'su-root';
   }
