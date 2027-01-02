@@ -237,22 +237,22 @@ fn a_gesture_whose_time_ends_behind_an_earlier_one_is_never_sent() {
     assert_eq!([&first, &second].map(|failure| (failure.code, failure.delivered)), [(DriverErrorCode::Timeout, true), (DriverErrorCode::Timeout, false)]);
     release.send(()).unwrap();
     agent.request(Operation::Key, &none, &call(5000)).unwrap();
-    assert_eq!(gestures.try_iter().collect::<Vec<_>>(), [Operation::Drag as u8, Operation::Key as u8]);
+    assert_eq!(gestures.try_iter().collect::<Vec<_>>(), [Operation::Drag, Operation::Stop, Operation::Key].map(|operation| operation as u8));
     assert_eq!(adb.services().iter().filter(|service| service.contains("app_process")).count(), 1, "it was slow, not gone");
 }
 
-/// The server taps on by itself, and would do so on the screen the test goes to next.
+/// The server goes on with a gesture by itself, and would do so on the screen the test goes to next. A hold is one touch.
 #[test]
-fn taps_whose_call_ends_are_told_to_stop_and_the_next_call_waits_for_that() {
-    let (touched, touches) = channel();
+fn gestures_whose_call_ends_are_told_to_stop_and_the_next_call_waits_for_that() {
+    let (began, begins) = channel();
     let (seen, operations) = channel();
     let adb = device(move |stream, id, operation, _| {
         seen.send(operation).unwrap();
-        if operation != Operation::Touch as u8 {
+        if operation != Operation::Touch as u8 && operation != Operation::Drag as u8 {
             return answer(stream, id, 0, false, b"now");
         }
-        touched.send(()).unwrap();
-        // It has nothing to say until the taps are over, which they are once it hears of anything else.
+        began.send(()).unwrap();
+        // It has nothing to say until the gesture is over, which it is once it hears of anything else.
         let Some((next, operation, _)) = request(stream) else { return };
         seen.send(operation).unwrap();
         answer(stream, id, 1, true, b"stopped");
@@ -260,21 +260,26 @@ fn taps_whose_call_ends_are_told_to_stop_and_the_next_call_waits_for_that() {
     });
     let (mut agent, _) = Agent::start(adb.device(), &call(5000)).unwrap();
     let none = Arguments::default();
-    for cancels in [true, false] {
-        let taps = call(if cancels { 60_000 } else { 300 });
+    for (gesture, cancels) in [(Operation::Touch, true), (Operation::Touch, false), (Operation::Drag, true), (Operation::Drag, false)] {
+        let limited = call(if cancels { 60_000 } else { 300 });
         let failure = std::thread::scope(|scope| {
-            let request = scope.spawn(|| agent.request(Operation::Touch, &none, &taps).unwrap_err());
-            touches.recv().unwrap();
+            let request = scope.spawn(|| agent.request(gesture, &none, &limited).unwrap_err());
+            begins.recv().unwrap();
             if cancels {
-                taps.token().cancel();
+                limited.token().cancel();
             }
             request.join().unwrap()
         });
         let code = if cancels { DriverErrorCode::Cancelled } else { DriverErrorCode::Timeout };
-        assert_eq!((failure.code, failure.delivered), (code, true));
-        assert_eq!(agent.request(Operation::Foreground, &none, &call(5000)).unwrap(), b"now");
-        assert_eq!(operations.try_iter().collect::<Vec<_>>(), [Operation::Touch, Operation::Stop, Operation::Foreground].map(|operation| operation as u8));
+        assert_eq!((failure.code, failure.delivered), (code, true), "{gesture:?}");
+        // Each answer goes to its own call, with none of the gesture's left over for the second.
+        for _ in 0..2 {
+            assert_eq!(agent.request(Operation::Foreground, &none, &call(5000)).unwrap(), b"now", "{gesture:?}");
+        }
+        let sent = [gesture, Operation::Stop, Operation::Foreground, Operation::Foreground].map(|operation| operation as u8);
+        assert_eq!(operations.try_iter().collect::<Vec<_>>(), sent, "{gesture:?}");
     }
+    assert_eq!(adb.services().iter().filter(|service| service.contains("app_process")).count(), 1, "the same server goes on");
 }
 
 #[test]

@@ -123,6 +123,8 @@ final class Core {
   private void handle(int operation, DataInputStream in, Writer reply) throws Exception {
     switch (operation) {
       case HELLO:
+        // The app that apksim runs ends with its server, and the finger with both.
+        if (!isSimulated()) input.liftLeftover();
         device.hello(reply, host.name());
         return;
       case TREE:

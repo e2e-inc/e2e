@@ -52,6 +52,10 @@ final class Device {
     return (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, name);
   }
 
+  static void setProperty(String name, String value) throws ReflectiveOperationException {
+    Class.forName("android.os.SystemProperties").getMethod("set", String.class, String.class).invoke(null, name, value);
+  }
+
   /** The size as the user sees it, the density, the rotation, and the height of the gesture strip. */
   static void display(Writer reply) throws Exception {
     Object info = displayInfo();

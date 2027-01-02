@@ -300,8 +300,8 @@ impl Agent {
                     self.link = None;
                 } else {
                     link.unanswered = Some(id);
-                    if operation == Operation::Touch {
-                        self.stop_taps(call);
+                    if matches!(operation, Operation::Touch | Operation::Drag) {
+                        self.stop_gesture(call);
                     }
                 }
                 return Err(if operation.changes() { failure.delivered() } else { failure });
@@ -313,9 +313,9 @@ impl Agent {
         }))
     }
 
-    /// Ends the taps of a call that ended before they did. The server answers this after them, so that is what the next call
-    /// waits for.
-    fn stop_taps(&mut self, call: &Call) {
+    /// Ends the gesture of a call that ended before it did. The server answers this after the gesture, so that is what the next
+    /// call waits for.
+    fn stop_gesture(&mut self, call: &Call) {
         let Some(link) = &mut self.link else { return };
         self.requests = self.requests.wrapping_add(1);
         let stop = protocol::request(self.requests, Operation::Stop, &Arguments::default());
