@@ -146,7 +146,7 @@ interface NativeDriverLike {
         call: { readonly timeoutMs: number; readonly signal: AbortSignal },
       ) => Promise<{ readonly ok: boolean; readonly error?: unknown }>;
       closeApp: (
-        params: { readonly bundleId: string },
+        bundleId: string,
         call: { readonly timeoutMs: number; readonly signal: AbortSignal },
       ) => Promise<unknown>;
       snapshot: (
@@ -514,7 +514,7 @@ async function runLiveTrial(
         if (!shot.ok) throw new Error(`raw snapshot failed: ${JSON.stringify(shot.error)}`);
       }
     } finally {
-      await rawSession.closeApp({ bundleId }, { timeoutMs: 10_000, signal: ac.signal }).catch(() => undefined);
+      await rawSession.closeApp(bundleId, { timeoutMs: 10_000, signal: ac.signal }).catch(() => undefined);
       await rawSession.close({ timeoutMs: 10_000, signal: ac.signal }).catch(() => undefined);
     }
   } finally {
