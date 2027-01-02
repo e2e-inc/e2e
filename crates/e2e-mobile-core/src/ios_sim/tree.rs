@@ -1313,9 +1313,14 @@ pub fn same_button<'a>(elements: &'a [Element], before: &[Element], button: &Ele
 }
 
 /// Whether the alert in front is the one of an earlier read. Another that asks something else may offer the same buttons.
+/// Empty-label structural views and scroll indicators are ignored because UIKit adds and fades them during presentation.
 pub fn same_alert(now: &[Element], before: &[Element]) -> bool {
-    let says = |elements| alert(elements).map(|parts| parts.iter().map(|part| &part.label).collect::<Vec<_>>());
-    says(now).is_some_and(|now| says(before) == Some(now))
+    fn labels(parts: &[Element]) -> impl Iterator<Item = &str> {
+        parts.iter().filter(|part| part.class != SCROLL_INDICATOR && !part.label.is_empty()).map(|part| part.label.as_str())
+    }
+    let (Some(now), Some(before)) = (alert(now), alert(before)) else { return false };
+    let same_root = now[0].address.is_empty() || before[0].address.is_empty() || now[0].address == before[0].address;
+    same_root && now[0].kind == before[0].kind && labels(now).eq(labels(before))
 }
 
 /// The button that opens a link in the app that handles it, when that is what the alert in front asks. The texts are the
@@ -2774,6 +2779,18 @@ mod tests {
         moved[3].frame.y += 40.0;
         assert_eq!(same_button(&moved, &camera, &button), Some(&moved[3]));
         assert_eq!(same_button(&asks("“App” Would Like to Access the Microphone"), &camera, &button), None, "it came up while the first one settled");
+        let mut with_indicators = camera.clone();
+        with_indicators.push(Element { class: SCROLL_INDICATOR.into(), ..el(3, OTHER, "Vertical scroll bar, 1 page", [315.0, 480.0, 3.0, 7.0]) });
+        with_indicators.push(el(3, OTHER, "", [81.0, 346.0, 240.0, 180.0]));
+        assert!(same_alert(&camera, &with_indicators), "fading scroll indicators or empty containers do not change the alert");
+        let mut as_sheet = camera.clone();
+        as_sheet[2].kind = SHEET;
+        assert!(!same_alert(&as_sheet, &camera), "a sheet is not the same as an alert");
+        let mut first = camera.clone();
+        let mut replacement = camera.clone();
+        first[2].address = "0x100".into();
+        replacement[2].address = "0x200".into();
+        assert!(!same_alert(&replacement, &first), "a replacement alert with a new root address is another one");
     }
 
     #[test]
