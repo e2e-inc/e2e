@@ -80,7 +80,7 @@ export async function bootStateHarness(options: {
 
 export interface TestTarEntry {
   readonly name: string;
-  readonly type?: 'file' | 'directory' | 'symlink' | 'link';
+  readonly type?: 'file' | 'directory' | 'symlink' | 'link' | 'fifo';
   readonly mode?: number;
   readonly content?: Buffer | string;
   readonly linkname?: string;
@@ -102,12 +102,14 @@ export async function makeTar(entries: readonly TestTarEntry[]): Promise<Buffer>
     directory: 'Directory',
     symlink: 'SymbolicLink',
     link: 'Link',
+    fifo: 'FIFO',
   } as const;
   const defaultMode = {
     file: 0o644,
     directory: 0o755,
     symlink: 0o777,
     link: 0o644,
+    fifo: 0o600,
   } as const;
   const writeEntries = entries.map((e) => {
     const kind = e.type ?? 'file';

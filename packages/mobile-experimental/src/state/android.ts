@@ -121,6 +121,13 @@ function wrapAndroidCommand(mode: AndroidAccessMode, appId: string, body: string
   return mode === 'root' ? `sh -c '${full}'` : `su 0 sh -c '${full}'`;
 }
 
+const TOYBOX_SOCKET_WARNING = /^(?:tar:\s*)?(?:unknown file type '140000'|had errors)$/i;
+
+function isOnlySocketTarWarning(stderr: string): boolean {
+  const lines = stderr.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
+  return lines.length > 0 && lines.every((line) => TOYBOX_SOCKET_WARNING.test(line)) && lines.some((line) => /140000/.test(line));
+}
+
 function stateFailure(context: MobileStateContext, action: string, stderr: string): EngineError {
   return commandFailure(`could not ${action} for "${context.appId}" on device ${context.deviceId}`, stderr);
 }
@@ -158,7 +165,7 @@ export async function captureAndroidState(
     ...execOpts,
     maxBytes: MAX_STATE_UNCOMPRESSED_BYTES,
   });
-  if (result.exitCode !== 0) {
+  if (result.exitCode !== 0 && !(result.exitCode === 1 && result.stdout.length > 0 && isOnlySocketTarWarning(result.stderr))) {
     throw stateFailure(context, 'capture Android app data', result.stderr);
   }
   let canonicalTar: Buffer = Buffer.alloc(0);
