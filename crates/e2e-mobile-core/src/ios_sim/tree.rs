@@ -331,6 +331,16 @@ pub fn controllers(elements: &[Element]) -> u64 {
     hasher.finish()
 }
 
+/// Whether an app shows what it did in an earlier read: no view controller came or went, and every element is where it was and
+/// says the same. An element may get another address meanwhile, and a banner over the app is no part of it.
+pub fn same_screen(now: &[Element], before: &[Element]) -> bool {
+    let shows = |elements: &[Element]| {
+        let own = elements.iter().filter(|element| !element.system);
+        own.map(|Element { kind, frame, label, identifier, value, .. }| (*kind, *frame, label.clone(), identifier.clone(), value.clone())).collect::<Vec<_>>()
+    };
+    controllers(now) == controllers(before) && shows(now) == shows(before)
+}
+
 /// Whether some window shows a view controller over its first one.
 fn presents(elements: &[Element]) -> bool {
     let mut windows = elements.chunk_by(|_, next| next.kind != WINDOW);
@@ -2977,6 +2987,20 @@ mod tests {
             [screens, vec![el(2, ALERT, "Discard this draft?", [50.0, 300.0, 290.0, 200.0]), el(3, BUTTON, "Keep", [60.0, 440.0, 130.0, 44.0])]].concat();
         assert_eq!(reached(&asks), Some(false));
         assert!(back_button(&read(&app(), SCREEN, false).nodes).is_none());
+    }
+
+    #[test]
+    fn a_swipe_back_left_a_screen_only_if_a_controller_or_an_element_of_the_app_changed() {
+        let at = |address: &str, element: Element| Element { address: address.into(), ..element };
+        let pushed = |address: &str| at(address, Element { class: PUSHED.into(), ..el(2, OTHER, "", [0.0, 0.0, 390.0, 844.0]) });
+        let shows = |controller: &str, label: &str, address: &str| {
+            [app(), vec![pushed(controller), at(address, el(3, STATIC_TEXT, label, [16.0, 100.0, 200.0, 20.0]))]].concat()
+        };
+        let before = shows("0x1", "Total: 3", "0x2");
+        let banner = Element { system: true, ..el(1, OTHER, "New message", [8.0, 50.0, 374.0, 80.0]) };
+        assert!(same_screen(&[shows("0x1", "Total: 3", "0x9"), vec![banner]].concat(), &before), "nothing of the app changed");
+        assert!(!same_screen(&shows("0x1", "Total: 4", "0x2"), &before), "an app that draws its own screens has one controller");
+        assert!(!same_screen(&shows("0x5", "Total: 3", "0x2"), &before), "the screen below may look the same");
     }
 
     /// Frames of a confirmation dialog on an iPhone with iOS 26.

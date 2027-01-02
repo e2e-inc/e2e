@@ -45,6 +45,9 @@ const REPEATS: Duration = Duration::from_secs(1);
 /// How long a swipe back waits for the screen to come in. A push takes about half a second.
 const PUSH_LIMIT: Duration = Duration::from_millis(1000);
 
+/// How long a swipe back gets to change the screen. A pop takes about half a second.
+const GOES_BACK: Duration = Duration::from_secs(2);
+
 /// How long a list may coast on after a fling. A touch meanwhile only stops it, and WebKit reports where its elements are
 /// too seldom to tell from that whether they move.
 const COAST: Duration = Duration::from_millis(3000);
@@ -285,6 +288,10 @@ struct Look {
 impl Look {
     fn shows_keyboard(&self) -> bool {
         tree::shows_keyboard(&self.list, self.viewport)
+    }
+
+    fn shows_same(&self, other: &Self) -> bool {
+        self.app.pid == other.app.pid && tree::same_screen(&self.list, &other.list)
     }
 }
 
@@ -1195,8 +1202,36 @@ impl State {
         // While a screen comes in, a swipe from the edge can go to the navigation around it. The end of that moves too little to
         // count as motion, but still draws frames.
         self.until(PUSH_LIMIT, call, |state, _| Ok(state.quiet_for() >= AT_REST))?;
+        self.banner = None;
+        let (before, picture) = (self.look(call)?, self.screen.thumbnail()?);
         let at = |x: f64| hid::upright(Point { x, y: height / 2.0 }, orientation, self.size);
-        self.hid.drag(at(1.0), at(width * 0.8), Duration::ZERO, Duration::from_millis(200), Ending::Flung, call)
+        self.hid.drag(at(1.0), at(width * 0.8), Duration::ZERO, Duration::from_millis(200), Ending::Flung, call)?;
+        if self.went_back(&before, call)? {
+            return Ok(());
+        }
+        // A banner that came in by then is listed only by a look after the picture that shows it.
+        let shown = self.screen.thumbnail()?;
+        self.banner = None;
+        let now = self.look(call)?;
+        if now.app.pid != before.app.pid || !changed_nothing((&before.list, &picture), (&now.list, &shown), orientation, self.size) {
+            return Ok(());
+        }
+        Err(DriverFailure::engine("the back swipe changed nothing").with_hint("tap the control that leaves this screen, if it has one"))
+    }
+
+    /// Whether the app shows something else than before a swipe back. What the finger only pulled along springs back, so a
+    /// change counts once it holds still.
+    fn went_back(&mut self, before: &Look, call: &Call) -> Outcome<bool> {
+        let started = Instant::now();
+        let mut last: Option<Look> = None;
+        self.until(GOES_BACK, call, |state, call| {
+            let look = state.look(call)?;
+            let holds = state.quiet_for() >= AT_REST || last.as_ref().is_some_and(|last| tree::same_screen(&look.list, &last.list));
+            let done = holds && !state.waits_for_transition(&look, started) && !look.shows_same(before);
+            last = Some(look);
+            Ok(done)
+        })?;
+        Ok(last.is_some_and(|last| !last.shows_same(before)))
     }
 
     fn home(&mut self, call: &Call) -> Outcome<()> {
@@ -1710,6 +1745,26 @@ const STEP: Duration = Duration::from_millis(800);
 /// goes as far and stops as softly, so the list rests where it would after the full time. From about 250 ms down it coasts.
 const STEP_PACE: Duration = Duration::from_millis(400);
 
+/// Whether an app shows what it did before, by its elements and the picture of the screen held upright. An app that draws all by
+/// itself lists no elements. A banner that comes or goes meanwhile is the system's, and slides over all above it.
+fn changed_nothing(before: (&[Element], &Thumbnail), now: (&[Element], &Thumbnail), orientation: Orientation, size: ViewportSize) -> bool {
+    const SHADOW: f64 = 24.0;
+    if !tree::same_screen(now.0, before.0) {
+        return false;
+    }
+    let banners = before.0.iter().chain(now.0).filter(|element| element.system && !element.frame.is_empty());
+    let Some(banner) = banners.map(|element| element.frame).reduce(|all, frame| all.union(&frame)) else {
+        return before.1.difference(now.1).is_still();
+    };
+    let corner = |x, y| {
+        let Point { x, y } = hid::upright(Point { x, y }, orientation, size);
+        Point { x: x / size.width, y: y / size.height }
+    };
+    let (from, to) = (corner(banner.x - SHADOW, -SHADOW), corner(banner.x + banner.width + SHADOW, banner.y + banner.height + SHADOW));
+    let covered = Rect { x: from.x.min(to.x), y: from.y.min(to.y), width: (to.x - from.x).abs(), height: (to.y - from.y).abs() };
+    before.1.difference_outside(now.1, covered).is_still()
+}
+
 fn not_put_back(what: &str, failure: DriverFailure) -> DriverFailure {
     DriverFailure { message: format!("the {what} the device had could not be put back: {}", failure.message), ..failure }
 }
@@ -2056,6 +2111,37 @@ fn shows_status_bar(frames: u64, quiet: Duration) -> bool {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn a_banner_over_a_screen_that_stayed_is_no_sign_that_a_swipe_went_back() {
+        use crate::frames::{PixelOrder, Pixels};
+        let size = ViewportSize { width: 400.0, height: 800.0 };
+        let picture = |painted: [usize; 4]| {
+            let [left, top, width, height] = painted;
+            let mut data = vec![240; 400 * 800 * 4];
+            (top..top + height).for_each(|y| data[(y * 400 + left) * 4..(y * 400 + left + width) * 4].fill(40));
+            Thumbnail::from_pixels(Pixels { data: &data, width: 400, height: 800, stride: 1600, order: PixelOrder::Bgra }).expect("it fits")
+        };
+        let element = |label: &str, [x, y, width, height]: [f64; 4], system| Element {
+            label: label.into(),
+            frame: Rect { x, y, width, height },
+            system,
+            ..Default::default()
+        };
+        let app = |label: &str| vec![element(label, [0.0, 100.0, 400.0, 40.0], false)];
+        let with_banner = |frame| [app("Inbox"), vec![element("New message", frame, true)]].concat();
+        let (upright, turned) = (with_banner([8.0, 60.0, 384.0, 72.0]), with_banner([200.0, 10.0, 400.0, 72.0]));
+        let (inbox, plain) = (app("Inbox"), picture([0; 4]));
+        let (shown, sideways) = (picture([8, 60, 384, 72]), picture([318, 200, 72, 400]));
+        let (portrait, landscape) = (Orientation::Portrait, Orientation::LandscapeLeft);
+        assert!(changed_nothing((&inbox, &plain), (&upright, &shown), portrait, size), "it came in");
+        assert!(changed_nothing((&upright, &shown), (&inbox, &plain), portrait, size), "it left");
+        assert!(changed_nothing((&inbox, &plain), (&turned, &sideways), landscape, size), "the picture is of the screen held upright");
+        assert!(!changed_nothing((&inbox, &plain), (&inbox, &shown), portrait, size), "the app drew that itself");
+        assert!(!changed_nothing((&inbox, &plain), (&upright, &picture([0, 400, 400, 200])), portrait, size), "the app changed below the banner");
+        let drafts = [app("Drafts"), vec![element("New message", [8.0, 60.0, 384.0, 72.0], true)]].concat();
+        assert!(!changed_nothing((&inbox, &plain), (&drafts, &shown), portrait, size), "another screen came");
+    }
 
     #[test]
     fn a_status_bar_is_shown_once_its_icons_are_in_place() {

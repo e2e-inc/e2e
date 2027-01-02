@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 use {
     crate::call::Call,
-    crate::types::{SettleParams, SettleResult},
+    crate::types::{Point, Rect, SettleParams, SettleResult},
     jpeg_decoder::{Decoder, PixelFormat as JpegFormat},
 };
 
@@ -126,16 +126,31 @@ impl Thumbnail {
 
     /// Thumbnails of different sizes, as after a rotation, differ everywhere.
     pub fn difference(&self, other: &Self) -> Difference {
+        self.difference_where(other, |_, _| true)
+    }
+
+    /// The same for the cells outside a part of the screen, which is given in shares of its width and height.
+    #[cfg(target_os = "macos")]
+    pub fn difference_outside(&self, other: &Self, part: Rect) -> Difference {
+        let (width, height) = (self.width as f64, self.height as f64);
+        self.difference_where(other, |x, y| !part.contains(Point { x: (x as f64 + 0.5) / width, y: (y as f64 + 0.5) / height }))
+    }
+
+    fn difference_where(&self, other: &Self, counts: impl Fn(usize, usize) -> bool) -> Difference {
         if (self.width, self.height) != (other.width, other.height) {
             return Difference { changed: 1.0, mean: 255.0 };
         }
-        let (mut changed, mut total) = (0u32, 0u64);
-        for (before, after) in self.cells.iter().zip(&other.cells) {
+        let (mut cells, mut changed, mut total) = (0u32, 0u32, 0u64);
+        for (at, (before, after)) in self.cells.iter().zip(&other.cells).enumerate() {
+            if !counts(at % self.width, at / self.width) {
+                continue;
+            }
             let change = before.abs_diff(*after);
+            cells += 1;
             changed += u32::from(change > CELL_CHANGE);
             total += u64::from(change);
         }
-        let cells = self.cells.len().max(1) as f64;
+        let cells = f64::from(cells.max(1));
         Difference { changed: f64::from(changed) / cells, mean: total as f64 / cells }
     }
 }

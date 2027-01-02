@@ -522,7 +522,7 @@ await screen.back({ timeout: 10_000 }); // default: actionTimeout (30 seconds)
 | Throws | When |
 | --- | --- |
 | `APP_NOT_OPEN` | The engine reported invalid state. |
-| `ACTION_FAILED` | The operation failed or timed out, or the tab or window has no page to go back to. |
+| `ACTION_FAILED` | The operation failed or timed out, the tab or window has no page to go back to, or the back swipe on an iOS simulator changed nothing. |
 | `UNSUPPORTED_CAPABILITY` | The engine has no back navigation. |
 
 #### `screen.screenshot`
