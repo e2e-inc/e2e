@@ -538,10 +538,16 @@ web({ touchscreen: true }); // default: false
 - As ações de toque em um elemento, incluindo `tap()`, `doubleTap()`,
   `longPress()`, `check()`, `uncheck()`, `dragTo()` e `swipe()`, esperam que o
   elemento e qualquer frame que o contenha parem de se mover na tela, e falham
-  se outro elemento cobre o alvo ou o frame dele. `tap({ position })` ainda
-  espera o elemento aparecer e o rola até ficar visível, mas
-  `tap({ position })`, `screen.tapAt()` e `screen.doubleTapAt()` não esperam o
-  movimento parar nem verificam elementos por cima.
+  se outro elemento cobre o alvo ou o frame dele. `tap({ position })` e
+  `click({ position })` também rolam até o elemento ficar visível e não
+  verificam se ele está habilitado nem se está coberto, mas não tocam através
+  de um elemento oculto ou de um frame oculto. Um `tap({ position })` por toque
+  espera o elemento e todos os frames que o contêm pararem de se mover, e
+  recusa frames girados ou espelhados. `click({ position })` e
+  `tap({ position })` sem tela sensível ao toque esperam só o elemento parar de
+  se mover dentro do próprio frame e depois seguem a posição atual do frame,
+  como um `click()` comum. `screen.tapAt()` e `screen.doubleTapAt()` não
+  esperam o movimento parar nem verificam se há elementos por cima.
 - Os toques e `click({ position })` esperam uma navegação que eles iniciam.
 - Em um `swipe()` por toque ou em `screen.swipe({ direction })`, cada arrasto
   cobre no máximo `0.65` do elemento (ou do contêiner de rolagem sob o centro

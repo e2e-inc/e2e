@@ -215,9 +215,11 @@ abertas depois leem `1` desde o primeiro script.
 - Ações de toque em um elemento esperam ele parar de se mover, como uma gaveta
   animada ou um carrossel se estabilizando, e verificam se ele está descoberto.
   Toques, marcações, toques longos e a origem de um arrasto também exigem que o
-  elemento esteja habilitado. Entrada de mouse e ações por coordenadas,
-  incluindo `tap({ position })` e ações de toque de `screen`, não esperam o
-  movimento parar.
+  elemento esteja habilitado. `tap({ position })` e `click({ position })`
+  também esperam o elemento parar de se mover, tanto com toque quanto com
+  mouse, mas não verificam se ele está habilitado nem se está coberto. Cliques
+  de mouse comuns e ações de `screen` em um ponto, como `screen.tapAt()`,
+  continuam sem esperar o movimento parar.
 - Para um `swipe()` ou `screen.swipe({ direction })` por toque, cada arrasto
   cobre no máximo `0.65` do elemento alvo (ou do contêiner de rolagem sob o
   centro da tela, ou da janela se não houver nenhum), então valores maiores de
