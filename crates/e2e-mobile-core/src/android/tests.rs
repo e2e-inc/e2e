@@ -1508,12 +1508,12 @@ fn a_reinstall_from_something_that_is_no_apk_removes_nothing() {
 }
 
 #[test]
-fn a_reinstall_that_removed_the_app_and_failed_is_delivered() {
+fn a_failed_install_is_delivered_once_it_removed_or_stopped_the_app() {
     let apk = std::env::temp_dir().join(format!("e2e-reinstall-{}.apk", std::process::id()));
     let mut payload = b"PK\x03\x04PK\x05\x06".to_vec();
     payload.extend_from_slice(&[0u8; 18]);
     std::fs::write(&apk, &payload).unwrap();
-    for there in [true, false] {
+    for (there, reinstall, delivered) in [(true, true, true), (false, true, false), (true, false, true)] {
         let expected = payload.clone();
         let service = move |asked: &str, stream: &mut TcpStream| {
             let Some(command) = words(asked) else { return false };
@@ -1529,11 +1529,11 @@ fn a_reinstall_that_removed_the_app_and_failed_is_delivered() {
             stream.write_all(answer.as_bytes()).is_ok()
         };
         let (_adb, mut session) = phone(service, |_, _| Vec::new());
-        let install = AppInstallParams { path: apk.to_string_lossy().into_owned(), bundle_id: Some("dev.app".into()), reinstall: true };
+        let install = AppInstallParams { path: apk.to_string_lossy().into_owned(), bundle_id: Some("dev.app".into()), reinstall };
         let failure = session.install_app(&install, &call(5000)).unwrap_err();
         assert!(failure.message.contains("INSUFFICIENT_STORAGE"), "{}", failure.message);
         assert!(failure.hint.as_deref().unwrap_or("").contains("storage"));
-        assert_eq!(failure.delivered, there);
+        assert_eq!(failure.delivered, delivered, "there: {there}, reinstall: {reinstall}");
     }
     std::fs::remove_file(&apk).unwrap();
 }
@@ -1591,8 +1591,18 @@ fn only_an_install_of_the_very_build_that_is_there_is_skipped() {
         let app = session.install_app(&install, &call(5000)).unwrap();
         assert_eq!((app.bundle_id.as_str(), app.name.as_deref(), app.version.as_deref(), app.system), ("dev.app", Some("App"), Some("1.2"), false), "{case}");
         let ran = commands(&adb);
-        assert_eq!(ran.iter().any(|command| command.starts_with("package install")), installs, "{case}: {ran:?}");
-        assert_eq!(ran.iter().any(|command| command == "activity force-stop --user 10 dev.app"), !installs, "{case}: {ran:?}");
+        let changes: Vec<_> = ran
+            .iter()
+            .map(String::as_str)
+            .filter(|command| ["activity force-stop", "package uninstall", "package install"].iter().any(|change| command.starts_with(change)))
+            .collect();
+        let first = match (bundle_id, reinstall) {
+            (None, _) => None,
+            (_, true) => Some("package uninstall --user 10 dev.app"),
+            (_, false) => Some("activity force-stop --user 10 dev.app"),
+        };
+        let expected: Vec<_> = first.into_iter().chain(installs.then_some("package install -r -t --user 10 -S 26")).collect();
+        assert_eq!(changes, expected, "{case}");
     }
     std::fs::remove_file(&apk).unwrap();
 }

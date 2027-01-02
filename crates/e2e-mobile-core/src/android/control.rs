@@ -371,11 +371,11 @@ impl AndroidSession {
             }
         }
         let user = self.user(call)?;
-        let mut removed = false;
+        let mut changed = false;
         if params.reinstall {
             let package = params.bundle_id.as_deref();
             let package = package.ok_or_else(|| DriverFailure::invalid_argument(format!("{}: name the app a reinstall removes", call.label())))?;
-            removed = self.remove_app(package, call)?;
+            changed = self.remove_app(package, call)?;
         } else if let Some(package) = &params.bundle_id {
             match self.has_same_build(package, &file, size, &user, call) {
                 Ok(true) => {
@@ -388,8 +388,11 @@ impl AndroidSession {
                 Ok(false) | Err(_) => {}
             }
             file.rewind().map_err(unreadable)?;
+            // Android 17 covers a running app while it is updated, then opens it again with its old intent, which can replace the next start.
+            self.stop_app(package, call)?;
+            changed = true;
         }
-        self.install_file(params, file, size, &user, call).map_err(|failure| if removed { failure.delivered() } else { failure })
+        self.install_file(params, file, size, &user, call).map_err(|failure| if changed { failure.delivered() } else { failure })
     }
 
     /// Whether the user has exactly this APK, so that installing it changes nothing. An install also enables an app that was
