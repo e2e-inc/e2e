@@ -22,29 +22,37 @@ export function fixedPort(value: string): number | undefined {
   return port >= 1 && port <= 65_535 ? port : undefined;
 }
 
-export function launchedCommands(script: string): string[][] {
-  const commands: string[][] = [];
+export interface LaunchedCommand {
+  words: string[];
+  prefersScript: boolean;
+}
+
+export function launchedCommands(script: string): LaunchedCommand[] {
+  const commands: LaunchedCommand[] = [];
   for (const part of script.split(/&&|\|\||[;&|]/u)) {
     const outer: string[] = [];
     for (const match of part.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/gu)) {
       const quoted = match[1] ?? match[2];
       if (quoted === undefined) outer.push(match[3] ?? '');
-      else if (RUNNERS.has(launched(outer)[0] ?? '')) commands.push(launched(quoted.split(/\s+/u).filter((word) => word !== '')));
+      else if (RUNNERS.has(launched(outer).words[0] ?? '')) commands.push(launched(quoted.split(/\s+/u).filter((word) => word !== '')));
       else outer.push(quoted);
     }
     commands.push(launched(outer));
   }
-  return commands.filter((command) => command.length > 0);
+  return commands.filter((command) => command.words.length > 0);
 }
 
-function launched(command: string[]): string[] {
+function launched(command: string[]): LaunchedCommand {
   let start = 0;
+  let prefersScript = false;
   for (;;) {
     const word = command[start];
     const wrapper = word === 'npx' || word === 'bunx' || word === 'bun' || word === '--bun' || word === 'yarn' || word === 'cross-env';
     const bunRun = word === 'run' && (command[start - 1] === 'bun' || command[start - 1] === '--bun');
+    if (word === 'bun' || word === 'yarn') prefersScript = true;
+    else if (wrapper && word !== '--bun') prefersScript = false;
     if (wrapper || bunRun || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(word ?? '')) start += 1;
     else if ((word === 'pnpm' || word === 'npm') && command[start + 1] === 'exec') start += 2;
-    else return command.slice(start);
+    else return { words: command.slice(start), prefersScript };
   }
 }
