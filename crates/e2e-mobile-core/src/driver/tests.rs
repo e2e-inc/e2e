@@ -446,7 +446,8 @@ fn closing_cancels_what_still_runs_and_ends_the_session() {
     rig.manager.close_session(&id, &rig.ticket(Some(&id))).unwrap();
     assert_eq!(code(held.thread.join().unwrap()), DriverErrorCode::Cancelled);
     assert_eq!(rig.journal.read(), ["close", "drop"]);
-    assert_eq!(code(rig.manager.run(&id, &rig.ticket(Some(&id)), |_, _| Ok(()))), DriverErrorCode::InvalidArgument);
+    assert_eq!(code(rig.manager.run(&id, &rig.ticket(Some(&id)), |_, _| Ok(()))), DriverErrorCode::SessionNotFound);
+    assert_eq!(code(rig.manager.close_session(&id, &rig.ticket(Some(&id)))), DriverErrorCode::SessionNotFound);
     assert_ne!(rig.open(SIM).unwrap(), id, "an id is never used twice");
 }
 
@@ -538,7 +539,7 @@ fn an_owner_that_ends_leaves_its_devices_free_and_the_others_alone() {
     rig.manager.retire(&worker);
     assert_eq!(code(held.thread.join().unwrap()), DriverErrorCode::Cancelled, "what it still ran is cancelled");
     assert_eq!(rig.journal.read(), ["drop"]);
-    assert_eq!(code(rig.manager.run(&mine, &rig.ticket(Some(&mine)), |_, _| Ok(()))), DriverErrorCode::InvalidArgument);
+    assert_eq!(code(rig.manager.run(&mine, &rig.ticket(Some(&mine)), |_, _| Ok(()))), DriverErrorCode::SessionNotFound);
     assert!(rig.open(SIM).is_ok(), "the device is free again");
     assert_eq!(rig.manager.run(&other, &owned(&rig, Some(&other), &main), |_, _| Ok(7)), Ok(7));
 }

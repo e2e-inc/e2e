@@ -674,7 +674,7 @@ fn caller_ended(call: &Call) -> DriverFailure {
 }
 
 fn not_open(session_id: &str) -> DriverFailure {
-    DriverFailure::invalid_argument(format!("no session \"{session_id}\" is open"))
+    DriverFailure::new(DriverErrorCode::SessionNotFound, format!("no session \"{session_id}\" is open"))
 }
 
 /// Runs a backend's code; the outer error is its panic, which may have come after it sent input.

@@ -971,8 +971,10 @@ pub struct DoctorReport {
 pub enum DriverErrorCode {
     /// The session's configuration cannot work, whatever the device does.
     InvalidConfig,
-    /// One call's arguments cannot work, or name a session that is not open.
+    /// One call's arguments cannot work.
     InvalidArgument,
+    /// The call names a session that is closed or does not exist.
+    SessionNotFound,
     AppNotOpen,
     /// The app sits at the dialog of its crash, and only a relaunch opens it.
     AppCrashed,
