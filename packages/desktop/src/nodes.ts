@@ -1,4 +1,5 @@
 import type { SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
+import { holds } from './node-checks.ts';
 
 export interface Rect {
   readonly x: number;
@@ -42,6 +43,11 @@ const MAX_LABEL_CHARS = 1_000;
 
 export const ROOT_ID = 'root';
 
+interface NodeContainer {
+  readonly id: string;
+  readonly path: string;
+}
+
 export interface NodeBinding {
   readonly id: string;
   readonly ref?: string;
@@ -53,6 +59,8 @@ export interface NodeBinding {
   readonly rect?: Rect;
   readonly stable: boolean;
   readonly likeness: string;
+  readonly container: NodeContainer;
+  readonly ordinal: number;
   readonly testId?: string;
   readonly interactive: boolean;
   readonly offscreenItems: boolean;
@@ -216,17 +224,46 @@ function contentText(node: RawNode, hidden: boolean): string | undefined {
   return label(texts.join(' '));
 }
 
+const SUBTREE_TEXT_ROLES = new Set([...CONTENT_ROLES, ...COLLECTION_ROLES, ...LAYOUT_PANE_ROLES, 'group', 'window', 'dialog', 'sheet', 'popover'].map((role) => ROLE_MAP[role] ?? role));
+
+const SHOWN_TEXT_ROLES = new Set([...TEXT_ROLES].map((role) => ROLE_MAP[role] ?? role));
+
+function leafText(node: SemanticNode): string | undefined {
+  if (node.role === 'textbox') return label(node.value);
+  return node.role !== undefined && SHOWN_TEXT_ROLES.has(node.role) ? label(node.text) : undefined;
+}
+
+export function withSubtreeText(node: SemanticNode): SemanticNode {
+  if (node.role === undefined || !SUBTREE_TEXT_ROLES.has(node.role)) return node;
+  const hidden = node.states?.hidden === true;
+  const texts: string[] = [];
+  const collect = (parent: SemanticNode): void => {
+    for (const child of parent.children ?? []) {
+      if (child.role === 'menubar' || (!hidden && child.states?.hidden === true)) continue;
+      const shown = leafText(child);
+      if (shown === undefined) collect(child);
+      else texts.push(shown.trim());
+    }
+  };
+  collect(node);
+  const text = label(texts.join(' '));
+  return text === undefined ? node : { ...node, text };
+}
+
 function transparent(raw: RawNode): boolean {
   if (raw.ref_id !== undefined || raw.native_id !== undefined || raw.states?.includes('secure') === true) return false;
   if (label(raw.name) !== undefined || label(raw.value) !== undefined) return false;
   return raw.role === 'group' || raw.role === 'unknown' || raw.role === 'layoutitem' || raw.role === 'matte' || raw.role === 'splitter';
 }
 
-function identityOf(node: RawNode, named = false): string {
+function identityOf(node: RawNode): { plainKey: string; namedKey: string } {
   const name = node.name ?? (TEXT_ROLES.has(node.role) ? node.value : undefined) ?? '';
   const id = node.native_id?.value;
-  if (id === undefined) return JSON.stringify(['name', node.role, name]);
-  return JSON.stringify(named ? ['id+name', node.role, id, name] : ['id', node.role, id]);
+  if (id === undefined) {
+    const key = JSON.stringify(['name', node.role, name]);
+    return { plainKey: key, namedKey: key };
+  }
+  return { plainKey: JSON.stringify(['id', node.role, id]), namedKey: JSON.stringify(['id+name', node.role, id, name]) };
 }
 
 function isUnnamed(node: RawNode): boolean {
@@ -525,6 +562,14 @@ function wrapperVisibility(child: RawNode, inherited: HiddenAbove): HiddenAbove 
 
 type LandmarkInfo = NonNullable<ReturnType<typeof landmarkSignature>>;
 
+interface Sibling {
+  readonly child: RawNode;
+  readonly hidden: HiddenAbove;
+  readonly plainKey: string;
+  readonly namedKey: string;
+  readonly namedIndex: number;
+}
+
 interface SiblingSignatures {
   readonly namedUnread: ReadonlySet<string>;
   readonly contentLabels: ReadonlyMap<RawNode, string>;
@@ -554,7 +599,7 @@ function isUnread(child: RawNode): boolean {
   return child.states?.includes('unread') === true;
 }
 
-function indexLookAlikeSiblings(kept: readonly RawNode[], named: ReadonlyMap<string, number>): SiblingSignatures {
+function indexLookAlikeSiblings(kept: readonly Sibling[], named: ReadonlyMap<string, number>): SiblingSignatures {
   const namedUnread = new Set<string>();
   const contentLabels = new Map<RawNode, string>();
   const contentCounts = new Map<string, number>();
@@ -565,8 +610,7 @@ function indexLookAlikeSiblings(kept: readonly RawNode[], named: ReadonlyMap<str
   const headingCounts = new Map<string, number>();
   const contentSigs = new Map<RawNode, string>();
   const contentSigCounts = new Map<string, number>();
-  for (const child of kept) {
-    const namedKey = identityOf(child, true);
+  for (const { child, namedKey } of kept) {
     const namedCount = named.get(namedKey) ?? 0;
     if (isUnread(child)) {
       if (namedCount > 1) namedUnread.add(namedKey);
@@ -705,10 +749,39 @@ export function projectSnapshot(
 ): ProjectedScreen {
   const window = origin ?? raw.tree.bounds ?? { x: 0, y: 0, width: 0, height: 0 };
   const bindings = new Map<string, NodeBinding>();
-  const scrollTargets: { vertical?: string; horizontal?: string } = {};
+  const firstScrollable: { vertical?: string; horizontal?: string } = {};
+  const centredScrollable: { vertical?: string; horizontal?: string } = {};
+  const center = { x: window.width / 2, y: window.height / 2 };
+  let scrollersOffCenter = 0;
   let focusedDisabled: { readonly role?: string } | undefined;
 
-  const project = (node: RawNode, id: string, keyed: boolean, stable: boolean, likeness: string, hiddenAbove: HiddenAbove, prior: string | undefined): SemanticNode => {
+  const collectSiblings = (children: readonly RawNode[]) => {
+    const kept: Sibling[] = [];
+    const plain = new Map<string, number>();
+    const named = new Map<string, number>();
+    let wrapperCut = false;
+    const collect = (child: RawNode, throughHidden: HiddenAbove): void => {
+      if (transparent(child)) {
+        if (child.states?.includes('focused') === true && child.states?.includes('disabled') === true && focusedDisabled === undefined) {
+          const droppedRole = ROLE_MAP[child.role] ?? (child.role === 'unknown' ? undefined : child.role);
+          focusedDisabled = droppedRole === undefined ? {} : { role: droppedRole };
+        }
+        if (childrenCut(child)) wrapperCut = true;
+        const hiddenWrapper = wrapperVisibility(child, throughHidden);
+        for (const grandchild of child.children ?? []) collect(grandchild, hiddenWrapper);
+      } else {
+        const { plainKey, namedKey } = identityOf(child);
+        const namedIndex = named.get(namedKey) ?? 0;
+        plain.set(plainKey, (plain.get(plainKey) ?? 0) + 1);
+        named.set(namedKey, namedIndex + 1);
+        kept.push({ child, hidden: throughHidden, plainKey, namedKey, namedIndex });
+      }
+    };
+    for (const child of children) collect(child, false);
+    return { kept, plain, named, wrapperCut };
+  };
+
+  const project = (node: RawNode, id: string, keyed: boolean, stable: boolean, likeness: string, container: NodeContainer, inside: NodeContainer, ordinal: number, hiddenAbove: HiddenAbove, prior: string | undefined): SemanticNode => {
     const role = ROLE_MAP[node.role] ?? (node.role === 'unknown' ? undefined : node.role);
     const { secure, states, scrolledOut } = controlState(node, id, minimized, hiddenAbove);
     const name = label(node.name ?? (TEXT_ROLES.has(node.role) ? node.value : undefined));
@@ -718,8 +791,12 @@ export function projectSnapshot(
     const attributes = nodeAttributes(node, name, secure);
     if (node.ref_id !== undefined && node.available_actions?.includes('Scroll') === true && states.hidden !== true && states.disabled !== true) {
       const axes = node.scroll_axes ?? [];
-      if (scrollTargets.vertical === undefined && axes.includes('vertical')) scrollTargets.vertical = id;
-      if (scrollTargets.horizontal === undefined && axes.includes('horizontal')) scrollTargets.horizontal = id;
+      const centred = scrollersOffCenter === 0 && rect !== undefined && holds(rect, center);
+      for (const axis of ['vertical', 'horizontal'] as const) {
+        if (!axes.includes(axis)) continue;
+        firstScrollable[axis] ??= id;
+        if (centred) centredScrollable[axis] = id;
+      }
     }
     bindings.set(id, {
       id,
@@ -732,77 +809,57 @@ export function projectSnapshot(
       ...(rect === undefined ? {} : { rect }),
       stable,
       likeness,
+      container,
+      ordinal,
       interactive,
       offscreenItems,
       ...(scrolledOut ? { scrolledOut } : {}),
       ...(node.native_id === undefined || node.native_id.value === '' ? {} : { testId: node.native_id.value }),
     });
-    const kept: RawNode[] = [];
-    const underHidden = new Map<RawNode, 'scrolled' | 'other'>();
-    let wrapperCut = false;
-    const collect = (child: RawNode, throughHidden: HiddenAbove): void => {
-      if (transparent(child)) {
-        if (child.states?.includes('focused') === true && child.states?.includes('disabled') === true && focusedDisabled === undefined) {
-          const droppedRole = ROLE_MAP[child.role] ?? (child.role === 'unknown' ? undefined : child.role);
-          focusedDisabled = droppedRole === undefined ? {} : { role: droppedRole };
-        }
-        if (childrenCut(child)) wrapperCut = true;
-        const hiddenWrapper = wrapperVisibility(child, throughHidden);
-        for (const grandchild of child.children ?? []) collect(grandchild, hiddenWrapper);
-      } else {
-        kept.push(child);
-        if (throughHidden !== false) underHidden.set(child, throughHidden);
-      }
-    };
-    for (const child of node.children ?? []) collect(child, false);
-    const tally = (named: boolean): Map<string, number> => {
-      const counts = new Map<string, number>();
-      for (const child of kept) counts.set(identityOf(child, named), (counts.get(identityOf(child, named)) ?? 0) + 1);
-      return counts;
-    };
-    const plain = tally(false);
-    const named = tally(true);
-    const sigs = indexLookAlikeSiblings(kept, named);
-    const namedCursor = new Map<string, number>();
-    const cut = childrenCut(node) || wrapperCut;
+    const siblings = node.children === undefined || node.children.length === 0 ? undefined : collectSiblings(node.children);
+    const cut = childrenCut(node) || siblings?.wrapperCut === true;
     if (prior !== undefined && !cut) onCompleteParent?.(prior, !stable);
-    const previousId = (key: string | undefined): string | undefined => {
-      if (prior === undefined || key === undefined) return undefined;
-      return priorIdOf?.(`${prior}/${key}`);
-    };
-    const hiddenByParent = scrolledOut ? 'scrolled' : 'other';
-    const children = kept.map((child) => {
-      const plainKey = identityOf(child);
-      const namedKey = identityOf(child, true);
-      const plainCount = plain.get(plainKey) ?? 0;
-      const namedCount = named.get(namedKey) ?? 0;
-      const namedIndex = namedCursor.get(namedKey) ?? 0;
-      namedCursor.set(namedKey, namedIndex + 1);
-      const display = sigs.contentLabels.get(child);
-      const lm = sigs.landmarks.get(child);
-      const cs = sigs.contentSigs.get(child);
-      const ctx: ChildKeyContext = {
-        plainKey,
-        namedKey,
-        plainCount,
-        namedCount,
-        namedIndex,
-        contentKey: display === undefined ? undefined : JSON.stringify(['content', namedKey, display]),
-        textKey: sigs.textKeys.get(child),
-        landmarkKey: lm === undefined ? undefined : JSON.stringify(['landmarks', namedKey, lm.key]),
-        contentSigKey: cs === undefined ? undefined : JSON.stringify(['content-sig', namedKey, cs]),
+    let children: SemanticNode[] | undefined;
+    if (siblings !== undefined && siblings.kept.length > 0) {
+      const { kept, plain, named } = siblings;
+      const sigs = indexLookAlikeSiblings(kept, named);
+      const previousId = (key: string | undefined): string | undefined => {
+        if (prior === undefined || key === undefined) return undefined;
+        return priorIdOf?.(`${prior}/${key}`);
       };
-      const { seen, intrinsic } = resolveSiblingKey(child, ctx, sigs, prior, priorIdOf, interactive);
-      const identity = cut ? undefined : seen;
-      notifyLookAlikes(prior, ctx, sigs, onLookAlike);
-      const childKeyed = keyed && identity !== undefined;
-      const childStable = stable && intrinsic && identity !== undefined;
-      const childId = idFor(childKeyed ? `${id}/${identity}` : undefined);
-      if (!childKeyed && prior !== undefined && !cut && seen !== undefined) onPriorSeen?.(`${prior}/${seen}`);
-      const childPrior = childKeyed ? childId : previousId(seen);
-      const hidden = states.hidden === true ? hiddenByParent : (underHidden.get(child) ?? false);
-      return project(child, childId, childKeyed, childStable, `${likeness}/${plainCount || 1}`, hidden, childPrior);
-    });
+      const hiddenByParent = scrolledOut ? 'scrolled' : 'other';
+      const clipsCenter = node.available_actions?.includes('Scroll') === true && rect !== undefined && !holds(rect, center);
+      if (clipsCenter) scrollersOffCenter += 1;
+      children = kept.map(({ child, hidden, plainKey, namedKey, namedIndex }) => {
+        const plainCount = plain.get(plainKey) ?? 0;
+        const namedCount = named.get(namedKey) ?? 0;
+        const display = sigs.contentLabels.get(child);
+        const lm = sigs.landmarks.get(child);
+        const cs = sigs.contentSigs.get(child);
+        const ctx: ChildKeyContext = {
+          plainKey,
+          namedKey,
+          plainCount,
+          namedCount,
+          namedIndex,
+          contentKey: display === undefined ? undefined : JSON.stringify(['content', namedKey, display]),
+          textKey: sigs.textKeys.get(child),
+          landmarkKey: lm === undefined ? undefined : JSON.stringify(['landmarks', namedKey, lm.key]),
+          contentSigKey: cs === undefined ? undefined : JSON.stringify(['content-sig', namedKey, cs]),
+        };
+        const { seen, intrinsic } = resolveSiblingKey(child, ctx, sigs, prior, priorIdOf, interactive);
+        const identity = cut ? undefined : seen;
+        notifyLookAlikes(prior, ctx, sigs, onLookAlike);
+        const childKeyed = keyed && identity !== undefined;
+        const childStable = stable && intrinsic && identity !== undefined;
+        const childId = idFor(childKeyed ? `${id}/${identity}` : undefined);
+        if (!childKeyed && prior !== undefined && !cut && seen !== undefined) onPriorSeen?.(`${prior}/${seen}`);
+        const childPrior = childKeyed ? childId : previousId(seen);
+        const childInside = childKeyed ? { id: childId, path: '' } : { id: inside.id, path: `${inside.path}/${JSON.stringify([namedKey, namedIndex])}` };
+        return project(child, childId, childKeyed, childStable, `${likeness}/${plainCount || 1}`, inside, childInside, namedIndex, states.hidden === true ? hiddenByParent : hidden, childPrior);
+      });
+      if (clipsCenter) scrollersOffCenter -= 1;
+    }
     return {
       ref: { id, revision: '' },
       ...(role === undefined ? {} : { role }),
@@ -816,11 +873,14 @@ export function projectSnapshot(
       ...(Object.keys(attributes).length === 0 ? {} : { attributes }),
       ...(rect === undefined ? {} : { rect }),
       ...(node.elided === undefined || node.elided <= 0 ? {} : { childrenOutOfView: node.elided }),
-      ...(children.length === 0 ? {} : { children }),
+      ...(children === undefined ? {} : { children }),
     };
   };
 
-  const root = project(raw.tree, ROOT_ID, true, true, '', false, ROOT_ID);
+  const top: NodeContainer = { id: ROOT_ID, path: '' };
+  const root = project(raw.tree, ROOT_ID, true, true, '', top, top, 0, false, ROOT_ID);
+  const vertical = centredScrollable.vertical ?? firstScrollable.vertical;
+  const horizontal = centredScrollable.horizontal ?? firstScrollable.horizontal;
   const title = label(raw.tree.name) ?? label(raw.window?.title);
   return {
     root,
@@ -834,7 +894,9 @@ export function projectSnapshot(
     rootUnread: raw.root_unread === true,
     ...(raw.window === undefined ? {} : { windowId: raw.window.id }),
     ...(title === undefined ? {} : { title }),
-    ...(scrollTargets.vertical === undefined && scrollTargets.horizontal === undefined ? {} : { scrollTargets }),
+    ...(vertical === undefined && horizontal === undefined
+      ? {}
+      : { scrollTargets: { ...(vertical === undefined ? {} : { vertical }), ...(horizontal === undefined ? {} : { horizontal }) } }),
     ...(focusedDisabled === undefined ? {} : { focusedDisabled }),
   };
 }

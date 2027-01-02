@@ -52,7 +52,7 @@ impl MobileBackend for Fake {
             call.wait(LONG)?;
         }
         if self.devices.is_empty() {
-            return Err(DriverFailure::engine(format!("{} found no tools", backend_name(self.backend))));
+            return Err(DriverFailure::engine(format!("{} found no tools", backend_name(self.backend))).with_hint("install them"));
         }
         Ok(self.devices.iter().map(|id| device(id, self.backend)).collect::<Vec<_>>().into())
     }
@@ -411,6 +411,34 @@ fn devices_whose_ids_differ_never_share_a_claim() {
 }
 
 #[test]
+fn overly_long_device_ids_cap_claim_file_names_and_stay_distinct() {
+    let at_limit = "a".repeat(CLAIM_NAME_LIMIT);
+    let over_limit = "a".repeat(CLAIM_NAME_LIMIT + 1);
+    assert_eq!(claim_name(&at_limit, Platform::Android, None), at_limit);
+    let hashed = claim_name(&over_limit, Platform::Android, None);
+    assert!(hashed.contains('=') && hashed.len() <= CLAIM_NAME_LIMIT, "{hashed}");
+
+    let prefix = "a".repeat(260);
+    let long_a = format!("apksim:{prefix}1");
+    let long_b = format!("apksim:{prefix}2");
+    let claim_a = claim_name(&long_a, Platform::Android, None);
+    let claim_b = claim_name(&long_b, Platform::Android, None);
+    assert!(claim_a.len() <= CLAIM_NAME_LIMIT, "{claim_a}");
+    assert!(claim_b.len() <= CLAIM_NAME_LIMIT, "{claim_b}");
+    assert_ne!(claim_a.to_ascii_lowercase(), claim_b.to_ascii_lowercase());
+    let rig = rig();
+    assert_eq!(rig.manager.reserve_device(Platform::Android, &long_a, None, &rig.ticket(None)), Ok(()));
+    let opened = rig.manager.open_session(&DeviceSessionConfig { platform: Platform::Android, device_id: long_a, ..config(SIM) }, &rig.ticket(None));
+    assert!(opened.is_ok(), "long device id should lock cleanly on disk: {opened:?}");
+    let with_real_apksim = SessionManager::new(Backends { apksim: Box::new(android::Apksim::default()), ..Backends::default() }, rig.claims.clone());
+    let refused = with_real_apksim.open_session(&DeviceSessionConfig { platform: Platform::Android, device_id: long_b, ..config(SIM) }, &rig.ticket(None));
+    #[cfg(unix)]
+    assert_eq!(code(refused), DriverErrorCode::InvalidConfig);
+    #[cfg(not(unix))]
+    assert_eq!(code(refused), DriverErrorCode::UnsupportedCapability);
+}
+
+#[test]
 fn closing_cancels_what_still_runs_and_ends_the_session() {
     let rig = rig();
     let id = rig.open(SIM).unwrap();
@@ -418,7 +446,8 @@ fn closing_cancels_what_still_runs_and_ends_the_session() {
     rig.manager.close_session(&id, &rig.ticket(Some(&id))).unwrap();
     assert_eq!(code(held.thread.join().unwrap()), DriverErrorCode::Cancelled);
     assert_eq!(rig.journal.read(), ["close", "drop"]);
-    assert_eq!(code(rig.manager.run(&id, &rig.ticket(Some(&id)), |_, _| Ok(()))), DriverErrorCode::InvalidArgument);
+    assert_eq!(code(rig.manager.run(&id, &rig.ticket(Some(&id)), |_, _| Ok(()))), DriverErrorCode::SessionNotFound);
+    assert_eq!(code(rig.manager.close_session(&id, &rig.ticket(Some(&id)))), DriverErrorCode::SessionNotFound);
     assert_ne!(rig.open(SIM).unwrap(), id, "an id is never used twice");
 }
 
@@ -510,7 +539,7 @@ fn an_owner_that_ends_leaves_its_devices_free_and_the_others_alone() {
     rig.manager.retire(&worker);
     assert_eq!(code(held.thread.join().unwrap()), DriverErrorCode::Cancelled, "what it still ran is cancelled");
     assert_eq!(rig.journal.read(), ["drop"]);
-    assert_eq!(code(rig.manager.run(&mine, &rig.ticket(Some(&mine)), |_, _| Ok(()))), DriverErrorCode::InvalidArgument);
+    assert_eq!(code(rig.manager.run(&mine, &rig.ticket(Some(&mine)), |_, _| Ok(()))), DriverErrorCode::SessionNotFound);
     assert!(rig.open(SIM).is_ok(), "the device is free again");
     assert_eq!(rig.manager.run(&other, &owned(&rig, Some(&other), &main), |_, _| Ok(7)), Ok(7));
 }
@@ -588,12 +617,12 @@ fn an_ios_id_alone_says_which_backend_has_the_device() {
         ("a1b2c3d4e5f60718293a4b5c6d7e8f9001122334", DeviceBackend::IosXctest),
     ] {
         assert_eq!(manager.boot_device(Platform::Ios, id, &rig.ticket(None)).unwrap().backend, backend, "{id}");
-        assert_eq!(manager.open_session(&config(id), &rig.ticket(None)).unwrap().backend, backend, "{id}");
+        assert_eq!(manager.open_session(&config(id), &rig.ticket(None)).unwrap().device.backend, backend, "{id}");
         let report = manager.doctor(Platform::Ios, Some(id), &rig.ticket(None)).unwrap();
         assert_eq!(report.checks.iter().map(|check| check.name.as_str()).collect::<Vec<_>>(), [backend_name(backend)], "{id}");
     }
     let runner = DeviceSessionConfig { backend: Some(DeviceBackend::IosXctest), ..config("7C1B2C3D-0000-4000-8000-00000000000F") };
-    assert_eq!(manager.open_session(&runner, &rig.ticket(None)).unwrap().backend, DeviceBackend::IosXctest, "on request");
+    assert_eq!(manager.open_session(&runner, &rig.ticket(None)).unwrap().device.backend, DeviceBackend::IosXctest, "on request");
 }
 
 #[cfg(target_os = "macos")]
@@ -626,9 +655,9 @@ fn a_backend_that_cannot_list_hides_no_devices_of_another() {
     let rig = rig();
     let list = rig.manager.list_devices(Platform::Ios, &rig.ticket(None)).unwrap();
     assert_eq!(list.devices.iter().map(|device| device.id.as_str()).collect::<Vec<_>>(), [SIM, "slow"]);
-    assert_eq!(list.warnings, ["ios-xctest found no tools"]);
+    assert_eq!(list.warnings, ["ios-xctest found no tools. Hint: install them"]);
     let android = rig.manager.list_devices(Platform::Android, &rig.ticket(None)).unwrap();
-    assert_eq!((android.devices[0].id.as_str(), &android.warnings[..]), ("apksim:demo", &["android found no tools".to_owned()][..]));
+    assert_eq!((android.devices[0].id.as_str(), &android.warnings[..]), ("apksim:demo", &["android found no tools. Hint: install them".to_owned()][..]));
     // Nothing listed by one is no answer for the other.
     let listed = |android: &[&'static str], apksim: &[&'static str], timeout| {
         let fake = |backend, devices: &[&'static str]| Box::new(Fake { backend, devices: devices.to_vec(), journal: Journal::default() });
@@ -645,11 +674,46 @@ fn a_backend_that_cannot_list_hides_no_devices_of_another() {
 }
 
 #[test]
+fn platform_backends_list_devices_concurrently_in_backend_order() {
+    struct SyncBackend {
+        backend: DeviceBackend,
+        id: &'static str,
+        barrier: Arc<std::sync::Barrier>,
+    }
+    impl MobileBackend for SyncBackend {
+        fn list_devices(&self, _call: &Call) -> Outcome<DeviceList> {
+            self.barrier.wait();
+            Ok(vec![device(self.id, self.backend)].into())
+        }
+        fn boot(&self, _device_id: &str, _call: &Call) -> Outcome<DeviceInfo> {
+            unreachable!()
+        }
+        fn doctor(&self, _device_id: Option<&str>, _call: &Call) -> Outcome<Vec<DoctorCheck>> {
+            Ok(Vec::new())
+        }
+        fn open(&self, _config: &DeviceSessionConfig, _claim: &Claim, _call: &Call) -> Outcome<OpenedSession> {
+            unreachable!()
+        }
+    }
+    let rig = rig();
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let backends = Backends {
+        android: Box::new(SyncBackend { backend: DeviceBackend::Android, id: "emulator-5554", barrier: Arc::clone(&barrier) }),
+        apksim: Box::new(SyncBackend { backend: DeviceBackend::Apksim, id: "apksim:demo", barrier }),
+        ..Backends::default()
+    };
+    let manager = SessionManager::new(backends, rig.claims.clone());
+    let ticket = manager.begin("listDevices", None, None, LONG).unwrap();
+    let listed = manager.list_devices(Platform::Android, &ticket).unwrap();
+    assert_eq!(listed.devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["emulator-5554", "apksim:demo"]);
+}
+
+#[test]
 fn only_an_id_that_names_an_instance_reaches_apksim() {
     let rig = rig();
     let open = |device_id: &str| rig.manager.open_session(&DeviceSessionConfig { platform: Platform::Android, ..config(device_id) }, &rig.ticket(None));
-    assert_eq!(open("apksim:demo").unwrap().backend, DeviceBackend::Apksim);
-    assert_eq!(open("demo").unwrap().backend, DeviceBackend::Android);
+    assert_eq!(open("apksim:demo").unwrap().device.backend, DeviceBackend::Apksim);
+    assert_eq!(open("demo").unwrap().device.backend, DeviceBackend::Android);
     assert!(open("apksim:demo").expect_err("one session has the instance").retryable);
     let checked = |device_id| -> Vec<String> {
         rig.manager.doctor(Platform::Android, device_id, &rig.ticket(None)).unwrap().checks.into_iter().map(|check| check.name).collect()

@@ -7,7 +7,7 @@
 
 use e2e_mobile_core::types::*;
 use e2e_mobile_core::{Owner, SessionManager, Ticket};
-use napi::bindgen_prelude::{Buffer, Object, PromiseRaw, ToNapiValue, spawn_blocking};
+use napi::bindgen_prelude::{Buffer, Function, JsObjectValue, Object, PromiseRaw, ToNapiValue, Unknown, spawn_blocking};
 use napi::{Env, Result};
 use napi_derive::napi;
 use serde::Serialize;
@@ -66,8 +66,10 @@ async fn blocking<T: Send + 'static>(ticket: Outcome<Ticket>, work: impl FnOnce(
         .unwrap_or_else(|error| Err(DriverFailure::engine(format!("{label}: the native call failed: {error}")).delivered()))
 }
 
-async fn answer<T: Serialize + Send + 'static>(ticket: Outcome<Ticket>, work: impl FnOnce(&Ticket) -> Outcome<T> + Send + 'static) -> Result<Value> {
-    Ok(envelope(blocking(ticket, work).await))
+/// Runs `work` and serializes what it answers on the same blocking thread.
+async fn answer<T: Serialize + 'static>(ticket: Outcome<Ticket>, work: impl FnOnce(&Ticket) -> Outcome<T> + Send + 'static) -> Result<JsonAnswer> {
+    let answered = blocking(ticket, move |ticket| Ok(JsonAnswer::from_outcome(work(ticket)))).await;
+    Ok(answered.unwrap_or_else(|failure| JsonAnswer::from_outcome::<()>(Err(failure))))
 }
 
 fn read<T: DeserializeOwned>(label: &str, value: Value) -> Outcome<T> {
@@ -80,14 +82,14 @@ fn spawn<'env, T: ToNapiValue + Send + 'static>(env: &'env Env, work: impl Futur
 
 /// The devices of a platform, booted or not.
 #[napi(ts_args_type = "platform: Platform, call: CallOptions", ts_return_type = "Promise<Envelope<DeviceList>>")]
-pub fn list_devices<'env>(env: &'env Env, platform: Value, call: CallOptions) -> Result<PromiseRaw<'env, Value>> {
+pub fn list_devices<'env>(env: &'env Env, platform: Value, call: CallOptions) -> Result<PromiseRaw<'env, JsonAnswer>> {
     spawn(env, answer(begin(env, "listDevices", None, &call), move |ticket| SESSIONS.list_devices(read("listDevices", platform)?, ticket)))
 }
 
 /// Boots a simulator or emulator, or starts the runner on an iPhone, and resolves once a session can open on it. A booted
 /// one is left as it is.
 #[napi(ts_args_type = "platform: Platform, deviceId: string, call: CallOptions", ts_return_type = "Promise<Envelope<DeviceInfo>>")]
-pub fn boot_device<'env>(env: &'env Env, platform: Value, device_id: String, call: CallOptions) -> Result<PromiseRaw<'env, Value>> {
+pub fn boot_device<'env>(env: &'env Env, platform: Value, device_id: String, call: CallOptions) -> Result<PromiseRaw<'env, JsonAnswer>> {
     spawn(env, answer(begin(env, "bootDevice", None, &call), move |ticket| SESSIONS.boot_device(read("bootDevice", platform)?, &device_id, ticket)))
 }
 
@@ -101,27 +103,27 @@ pub fn reserve_device<'env>(
     device_id: String,
     booted_from: Option<String>,
     call: CallOptions,
-) -> Result<PromiseRaw<'env, Value>> {
+) -> Result<PromiseRaw<'env, JsonAnswer>> {
     let work = move |ticket: &Ticket| SESSIONS.reserve_device(read("reserveDevice", platform)?, &device_id, booted_from.as_deref(), ticket);
     spawn(env, answer(begin(env, "reserveDevice", None, &call), work))
 }
 
 /// Ends the hold that `reserveDevice` began on this thread.
 #[napi(ts_args_type = "platform: Platform, deviceId: string", ts_return_type = "Envelope<null>")]
-pub fn release_device(env: &Env, platform: Value, device_id: String) -> Result<Value> {
+pub fn release_device(env: &Env, platform: Value, device_id: String) -> Result<JsonAnswer> {
     let owner = owner(env)?;
-    Ok(envelope(read("releaseDevice", platform).map(|platform| SESSIONS.release_device(platform, &device_id, &owner))))
+    Ok(JsonAnswer::from_outcome(read("releaseDevice", platform).map(|platform| SESSIONS.release_device(platform, &device_id, &owner))))
 }
 
 /// What this machine, and the device when one is named, need before a session can open.
 #[napi(ts_args_type = "platform: Platform, deviceId: string | null, call: CallOptions", ts_return_type = "Promise<Envelope<DoctorReport>>")]
-pub fn doctor<'env>(env: &'env Env, platform: Value, device_id: Option<String>, call: CallOptions) -> Result<PromiseRaw<'env, Value>> {
+pub fn doctor<'env>(env: &'env Env, platform: Value, device_id: Option<String>, call: CallOptions) -> Result<PromiseRaw<'env, JsonAnswer>> {
     spawn(env, answer(begin(env, "doctor", None, &call), move |ticket| SESSIONS.doctor(read("doctor", platform)?, device_id.as_deref(), ticket)))
 }
 
 /// Opens a session on a booted device. One device has one session at a time, over every process on this machine.
 #[napi(ts_args_type = "config: DeviceSessionConfig, call: CallOptions", ts_return_type = "Promise<Envelope<SessionInfo>>")]
-pub fn open_session<'env>(env: &'env Env, config: Value, call: CallOptions) -> Result<PromiseRaw<'env, Value>> {
+pub fn open_session<'env>(env: &'env Env, config: Value, call: CallOptions) -> Result<PromiseRaw<'env, JsonAnswer>> {
     let work = move |ticket: &Ticket| {
         let config = serde_json::from_value(config).map_err(|error| DriverFailure::invalid_config(format!("openSession: {error}")))?;
         SESSIONS.open_session(&config, ticket)
@@ -131,7 +133,7 @@ pub fn open_session<'env>(env: &'env Env, config: Value, call: CallOptions) -> R
 
 /// Cancels the session's other calls, ends it, and frees its device. The app stays as it is.
 #[napi(ts_args_type = "sessionId: string, call: CallOptions", ts_return_type = "Promise<Envelope<null>>")]
-pub fn close_session<'env>(env: &'env Env, session_id: String, call: CallOptions) -> Result<PromiseRaw<'env, Value>> {
+pub fn close_session<'env>(env: &'env Env, session_id: String, call: CallOptions) -> Result<PromiseRaw<'env, JsonAnswer>> {
     spawn(env, answer(begin(env, "closeSession", Some(&session_id), &call), move |ticket| SESSIONS.close_session(&session_id, ticket)))
 }
 
@@ -169,6 +171,41 @@ impl ToNapiValue for ScreenshotAnswer {
     }
 }
 
+/// An envelope serialized as JSON off the JS thread and parsed once by V8 on it, with no `serde_json::Value` tree in
+/// between and no N-API call per property.
+pub struct JsonAnswer(String);
+
+impl JsonAnswer {
+    fn from_outcome<T: Serialize>(outcome: Outcome<T>) -> Self {
+        #[derive(Serialize)]
+        #[serde(untagged)]
+        enum Wire<T> {
+            Ok { ok: bool, value: T },
+            Err { ok: bool, error: DriverFailure },
+        }
+        let wire = match outcome {
+            Ok(value) => Wire::Ok { ok: true, value },
+            Err(error) => Wire::Err { ok: false, error },
+        };
+        let json = serde_json::to_string(&wire).unwrap_or_else(|error| {
+            serde_json::to_string(&Wire::<()>::Err { ok: false, error: DriverFailure::engine(format!("failed to serialize native response: {error}")) })
+                .expect("error envelope serializes")
+        });
+        Self(json)
+    }
+}
+
+impl ToNapiValue for JsonAnswer {
+    unsafe fn to_napi_value(env: napi::sys::napi_env, answer: Self) -> Result<napi::sys::napi_value> {
+        let env_ref = Env::from_raw(env);
+        let json: Object = env_ref.get_global()?.get_named_property("JSON")?;
+        let parse: Function<String, Unknown> = json.get_named_property("parse")?;
+        let parsed = parse.call(answer.0)?;
+        // SAFETY: `parsed` was created in this `env` within the open handle scope.
+        unsafe { Unknown::to_napi_value(env, parsed) }
+    }
+}
+
 /// Captures the screen.
 #[napi(ts_args_type = "sessionId: string, params: ScreenshotParams, call: CallOptions", ts_return_type = "Promise<Envelope<ScreenshotImage>>")]
 pub fn screenshot<'env>(env: &'env Env, session_id: String, params: Value, call: CallOptions) -> Result<PromiseRaw<'env, ScreenshotAnswer>> {
@@ -187,7 +224,7 @@ macro_rules! operations {
         $(
             $(#[$meta])*
             #[napi(js_name = $js, ts_args_type = $args, ts_return_type = $answer)]
-            pub fn $name<'env>(env: &'env Env, session_id: String, $($param: Value,)? call: CallOptions) -> Result<PromiseRaw<'env, Value>> {
+            pub fn $name<'env>(env: &'env Env, session_id: String, $($param: Value,)? call: CallOptions) -> Result<PromiseRaw<'env, JsonAnswer>> {
                 spawn(env, answer(begin(env, $js, Some(&session_id), &call), move |ticket| {
                     $(let $param: $type = read($js, $param)?;)?
                     SESSIONS.run(&session_id, ticket, |$session, $call| $run)
@@ -198,6 +235,8 @@ macro_rules! operations {
 }
 
 operations! {
+    #[doc = "Reads the accessibility tree."]
+    fn snapshot = "snapshot" "sessionId: string, params: SnapshotParams, call: CallOptions" -> "Promise<Envelope<RawSnapshot>>" |session, call, params: SnapshotParams| session.snapshot(&params, call);
     #[doc = "Opens an app, or a link in one, and answers what is in front then."]
     fn open_app = "openApp" "sessionId: string, params: AppOpenParams, call: CallOptions" -> "Promise<Envelope<ForegroundAppInfo>>" |session, call, params: AppOpenParams| session.open_app(&params, call);
     #[doc = "Ends the app if it runs."]
@@ -212,8 +251,6 @@ operations! {
     fn clear_app_data = "clearAppData" "sessionId: string, bundleId: string, call: CallOptions" -> "Promise<Envelope<null>>" |session, call, bundle_id: String| session.clear_app_data(&bundle_id, call);
     #[doc = "The app in front; `null` on the home screen, except on Android while an app the session opened is not closed: then it is the launcher."]
     fn foreground_app = "foregroundApp" "sessionId: string, call: CallOptions" -> "Promise<Envelope<ForegroundAppInfo | null>>" |session, call| session.foreground_app(call);
-    #[doc = "Reads the accessibility tree."]
-    fn snapshot = "snapshot" "sessionId: string, params: SnapshotParams, call: CallOptions" -> "Promise<Envelope<RawSnapshot>>" |session, call, params: SnapshotParams| session.snapshot(&params, call);
     #[doc = "Waits for the screen to hold still."]
     fn settle = "settle" "sessionId: string, params: SettleParams, call: CallOptions" -> "Promise<Envelope<SettleResult>>" |session, call, params: SettleParams| session.settle(&params, call);
     #[doc = "Taps once."]

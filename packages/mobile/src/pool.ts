@@ -153,7 +153,7 @@ class BootedDevices implements LocalSource {
       const ways = ['boot another one', 'close a holding session', 'name the device in the target\'s `device` option'];
       if (held.some((device) => isUserSession(device.claimedBy!))) ways.push(ATTACH_HINT);
       throw new EngineError(
-        'ENGINE_FAILURE',
+        'DEVICE_BUSY',
         `every booted ${this.platform} device is held by another agent-device session (${heldBy}); ${ways.slice(0, -1).join(', ')}, or ${ways.at(-1)!}`,
         { retryable: false },
       );
@@ -385,7 +385,7 @@ export class DevicePool {
           if (cause.refusal instanceof ConfigurationError) throw cause.refusal;
           const ways = cause.holderSession !== undefined && isUserSession(cause.holderSession) ? `boot another one, name a free device, or ${ATTACH_HINT}` : 'boot another one, or name a free device';
           throw new EngineError(
-            'ENGINE_FAILURE',
+            'DEVICE_BUSY',
             `${cause.refusal.message.replace(/\.$/, '')}; no other ${this.options.platform} device in the pool is free for worker slot ${slot}: ${ways}`,
             { retryable: false, cause: cause.refusal },
           );

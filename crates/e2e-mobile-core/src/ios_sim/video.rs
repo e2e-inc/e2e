@@ -27,6 +27,9 @@ const FRAME: Duration = Duration::from_micros(16_667);
 /// The radius of the mark that shows a finger, in points.
 const MARK: f64 = 14.0;
 
+/// How long the end of a recording waits for the encoder to take its last frame.
+const ENCODER_CATCHES_UP: Duration = Duration::from_secs(1);
+
 /// How long a mark stays after the finger lifted. A tap alone is shorter than a frame.
 const LINGER: Duration = Duration::from_millis(150);
 
@@ -183,7 +186,7 @@ fn record(path: &Path, screen: &Screen, touches: Option<&Touches>, stopped: &Rec
         let now = (screen.frames(), finger());
         if last != Some(now) {
             let mark = now.1.map(|at| (at, touches.map_or(1.0, |touches| touches.scale)));
-            match autoreleasepool(|_| writer.add(screen, mark, started.elapsed())) {
+            match autoreleasepool(|_| writer.add(started.elapsed(), |buffer| buffer.fill(screen, mark))) {
                 Ok(true) => {
                     last = Some(now);
                     if let Some(first) = first.take() {
@@ -213,7 +216,8 @@ struct Writer {
     writer: Id,
     input: Id,
     adaptor: Id,
-    last: Duration,
+    /// The picture that was added last, and when.
+    last: Option<(Buffer, Duration)>,
 }
 
 impl Writer {
@@ -249,12 +253,12 @@ impl Writer {
                 return Err(why(&writer, "starting the recording"));
             }
             let _: () = msg_send![&*writer, startSessionAtSourceTime: Time::at(Duration::ZERO)];
-            Ok(Self { writer, input, adaptor, last: Duration::ZERO })
+            Ok(Self { writer, input, adaptor, last: None })
         })
     }
 
-    /// Adds what the screen shows. Answers false when the encoder has no room for it yet.
-    fn add(&mut self, screen: &Screen, mark: Option<(Point, f64)>, at: Duration) -> Outcome<bool> {
+    /// Adds the picture that `draw` fills in. Answers false when the encoder has no room for it yet.
+    fn add(&mut self, at: Duration, draw: impl FnOnce(&Buffer) -> Outcome<()>) -> Outcome<bool> {
         guard("recording a frame", || unsafe {
             let ready: Bool = msg_send![&*self.input, isReadyForMoreMediaData];
             let pool: *mut AnyObject = msg_send![&*self.adaptor, pixelBufferPool];
@@ -266,22 +270,50 @@ impl Writer {
                 return Ok(false);
             }
             let buffer = Buffer(buffer);
-            buffer.fill(screen, mark)?;
-            let added: Bool = msg_send![&*self.adaptor, appendPixelBuffer: buffer.0, withPresentationTime: Time::at(at)];
-            if !added.as_bool() {
-                return Err(why(&self.writer, "recording a frame"));
-            }
-            self.last = at;
+            draw(&buffer)?;
+            self.append(&buffer, at)?;
+            self.last = Some((buffer, at));
             Ok(true)
         })
     }
 
+    /// # Safety
+    /// The input is ready for more, and nothing writes to the buffer from now on.
+    unsafe fn append(&self, buffer: &Buffer, at: Duration) -> Outcome<()> {
+        let added: Bool = unsafe { msg_send![&*self.adaptor, appendPixelBuffer: buffer.0, withPresentationTime: Time::at(at)] };
+        if added.as_bool() { Ok(()) } else { Err(why(&self.writer, "recording a frame")) }
+    }
+
+    /// Keeps the last picture until the recording ends, and answers when that is. A session that ends later than its last
+    /// frame does not make that frame longer: it lasts as long as the one before it did, and some players stop there. So the
+    /// picture is added again, the last time one frame after another, which ends the video on time however long that was.
+    fn hold(&self, length: Duration) -> Outcome<Duration> {
+        let Some((buffer, at)) = &self.last else { return Ok(length) };
+        let end = length.saturating_sub(FRAME).max(*at + FRAME);
+        let waited = Instant::now();
+        for again in [end - FRAME, end].into_iter().filter(|again| again.as_micros() > at.as_micros()) {
+            let add = || unsafe {
+                let ready: Bool = msg_send![&*self.input, isReadyForMoreMediaData];
+                if ready.as_bool() { self.append(buffer, again).map(|()| true) } else { Ok(false) }
+            };
+            while !guard("recording the last frame", add)? {
+                if waited.elapsed() >= ENCODER_CATCHES_UP {
+                    return Err(DriverFailure::engine("the encoder took no last frame in time"));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Ok(length.max(end + FRAME))
+    }
+
     fn finish(self, length: Duration) -> Outcome<()> {
         const COMPLETED: isize = 2;
+        // A video that ends early is better than none. An encoder that failed says so below.
+        let end = self.hold(length).unwrap_or_else(|_| self.last.as_ref().map_or(length, |(_, at)| length.max(*at)));
         let (finished, wait) = mpsc::sync_channel(1);
         guard("finishing the recording", || unsafe {
             let _: () = msg_send![&*self.input, markAsFinished];
-            let _: () = msg_send![&*self.writer, endSessionAtSourceTime: Time::at(length.max(self.last))];
+            let _: () = msg_send![&*self.writer, endSessionAtSourceTime: Time::at(end)];
             let on_end = RcBlock::new(move || {
                 let _ = finished.try_send(());
             });
@@ -379,6 +411,28 @@ mod tests {
             let mut running = Some(Recording { path: "/tmp/a.mp4".into(), stop: None, ended });
             let failure = Recording::end(&mut running, &call).expect_err("there is no video");
             assert_eq!((failure.code, failure.delivered, running.is_none()), (DriverErrorCode::EngineFailure, true, true));
+        }
+    }
+
+    /// The frames are what some players go by, and not the length that the whole file claims.
+    #[test]
+    fn the_frames_play_until_the_recording_ended_however_late_the_last_one_came() {
+        let path = std::env::temp_dir().join(format!("e2e-ios-video-end-{}.mp4", std::process::id()));
+        load(AV_FOUNDATION).unwrap();
+        for last in [500, 4990] {
+            let mut writer = Writer::open(&path, (320, 640), Orientation::Portrait).unwrap();
+            for at in [0, last] {
+                while !writer.add(Duration::from_millis(at), |_| Ok(())).unwrap() {
+                    std::thread::yield_now();
+                }
+            }
+            writer.finish(Duration::from_secs(5)).unwrap();
+            let file = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let header = file.windows(4).rposition(|name| name == b"mdhd").unwrap() + 4;
+            let number = |at: usize| f64::from(u32::from_be_bytes(file[header + at..][..4].try_into().unwrap()));
+            let played = number(16) / number(12);
+            assert!((4.9..=5.1).contains(&played), "the last change came at {last} ms, and the frames play for {played} s");
         }
     }
 

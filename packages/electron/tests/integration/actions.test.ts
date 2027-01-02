@@ -32,6 +32,34 @@ describe('a tap', () => {
     await expect(context.screen.getByRole('status')).toHaveText('Tapped');
   });
 
+  it('taps a button that a fixed drawer covers at the centred scroll position, and a button that shows slotted text', async () => {
+    await using context = await launchApp(oneWindow(`<body style="margin: 0">
+      <ui-button>Save changes</ui-button>
+      <div style="height: 900px"></div>
+      <button onclick="document.querySelector('output').textContent = 'Deleted'">Delete row</button>
+      <div style="height: 900px"></div>
+      <div style="position: fixed; bottom: 0; left: 0; right: 0; height: 340px; background: #ccc">Drawer</div>
+      <output></output>
+      <script>
+        customElements.define('ui-button', class extends HTMLElement {
+          constructor() {
+            super();
+            this.attachShadow({ mode: 'open' }).innerHTML = '<button style="padding: 8px 24px"><slot></slot></button>';
+            this.shadowRoot.querySelector('button').onclick = () => (document.querySelector('output').textContent = 'Saved');
+          }
+        });
+      </script>
+    </body>`));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.getByRole('button', 'Delete row').tap();
+    await expect(screen.getByRole('status')).toHaveText('Deleted');
+
+    await screen.getByRole('button', 'Save changes').tap();
+    await expect(screen.getByRole('status')).toHaveText('Saved');
+  });
+
   it('reads and acts on the document a javascript: link puts in place', async () => {
     const replacement = '<title>Replacement</title><label><input type=checkbox>After</label>';
     await using context = await launchApp(oneWindow(`<a href="javascript:'${replacement}'">Replace</a>`));
@@ -170,6 +198,12 @@ describe('check()', () => {
       <label><input type="checkbox" onclick="event.preventDefault(); this.replaceWith(Object.assign(document.createElement('input'), { type: 'checkbox', checked: true }))">Clone</label>
       <input type="checkbox" id="saved" onchange="this.replaceWith(Object.assign(document.createElement('span'), { textContent: 'Saved' }))"><label for="saved">Save</label>
       <input type="checkbox" aria-label="Reset" onclick="event.preventDefault(); this.replaceWith(Object.assign(document.createElement('input'), { type: 'checkbox', ariaLabel: 'Reset again' }))">
+      <input type="checkbox" aria-label="Rejected" onchange="this.replaceWith(Object.assign(document.createElement('input'), { type: 'checkbox', ariaLabel: 'Rejected' }))">
+      <input type="checkbox" aria-label="Accepted" onclick="event.preventDefault(); this.replaceWith(Object.assign(document.createElement('input'), { type: 'checkbox', ariaLabel: 'Accepted', checked: true }))">
+      <input type="checkbox" aria-label="Saving" onchange="const next = Object.assign(document.createElement('input'), { type: 'checkbox', ariaLabel: 'Saving' }); this.replaceWith(next); setTimeout(() => { next.checked = true; }, 300)">
+      <input type="checkbox" aria-label="Late" onclick="event.preventDefault(); setTimeout(() => this.replaceWith(Object.assign(document.createElement('input'), { type: 'checkbox', ariaLabel: 'Late' })), 300)">
+      <div role="group" aria-label="Picked"><label><input type="checkbox" onclick="event.preventDefault(); this.closest('div').innerHTML = '<label><input type=checkbox checked>Beta</label>'">Alpha</label></div>
+      <div role="group" aria-label="Todo"><label><input type="checkbox" onchange="this.closest('div').innerHTML = '<label><input type=checkbox>Beta</label>'">Alpha</label><label><input type="checkbox">Beta</label></div>
       <output></output></body>`;
     await using context = await launchApp(oneWindow(page));
     await context.app.open();
@@ -187,7 +221,8 @@ describe('check()', () => {
     await expect(screen.getByText('Kept').check(REFUSAL_WAIT)).rejects.toThrow(/did not check it/);
     await expect(screen.getByRole('checkbox', 'Kept')).not.toBeChecked();
 
-    await expect(screen.getByText('Wrapped').check()).rejects.toThrow(/did not check it/);
+    await screen.getByText('Wrapped').check();
+    await expect(screen.getByRole('checkbox', 'Wrapped')).toBeChecked();
 
     await screen.getByText('Buy milk').check();
     await expect(screen.getByRole('status')).toHaveText('done true');
@@ -204,6 +239,19 @@ describe('check()', () => {
     await expect(screen.getByText('Saved')).toHaveCount(1);
 
     await expect(screen.getByRole('checkbox', 'Reset').check()).rejects.toThrow(/did not check it: it left the page unchecked/);
+
+    await expect(screen.getByRole('checkbox', 'Rejected').check(REFUSAL_WAIT)).rejects.toThrow(/did not check it/);
+    await expect(screen.getByRole('checkbox', 'Rejected')).not.toBeChecked();
+    await screen.getByRole('checkbox', 'Accepted').check();
+    await expect(screen.getByRole('checkbox', 'Accepted')).toBeChecked();
+
+    await screen.getByRole('checkbox', 'Saving').check();
+    await expect(screen.getByRole('checkbox', 'Saving')).toBeChecked();
+    await expect(screen.getByRole('checkbox', 'Late').first().check(REFUSAL_WAIT)).rejects.toThrow(/did not check it( before the control was replaced|: it left the page unchecked)/);
+    await expect(screen.getByRole('checkbox', 'Late')).not.toBeChecked();
+    await expect(screen.getByRole('group', 'Picked').getByRole('checkbox').first().check()).rejects.toThrow(/did not check it: it left the page unchecked/);
+    await screen.getByRole('group', 'Todo').getByRole('checkbox').first().check();
+    await expect(screen.getByText('Alpha')).toHaveCount(0);
   });
 
   it('clicks nothing when the app sets the wanted state while the check waits for the box', async () => {

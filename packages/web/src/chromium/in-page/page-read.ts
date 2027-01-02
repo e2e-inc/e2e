@@ -70,6 +70,7 @@ export function pageRead(
     return name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(element));
   };
   const domTexts = new Map<Element | ShadowRoot, string>();
+  let hasInputButton = false;
   const domTextOf = (root: Element | ShadowRoot): string => {
     const known = domTexts.get(root);
     if (known !== undefined) return known;
@@ -80,6 +81,7 @@ export function pageRead(
     }
     const input = nodeNameOf(root) === 'INPUT' ? root as HTMLInputElement : undefined;
     if (input !== undefined && (input.type === 'submit' || input.type === 'button' || input.type === 'reset')) {
+      hasInputButton = true;
       full = getInputValue ? getInputValue.call(input) : input.value;
     } else {
       for (let child = firstChildOf(root); child !== null; child = nextSiblingOf(child)) {
@@ -118,22 +120,29 @@ export function pageRead(
   const matched = Object.create(null) as Record<string, Element[]>;
   const invalid = Object.create(null) as Record<string, string>;
   const keep = new Set<Element>();
-  const narrowing = narrow.length > 0 && selectors.length === 1;
-  let roots: Document | Element[] = document;
+  const narrowing = (narrow.length > 0 || narrowWithin.length > 0) && selectors.length === 1;
+  let roots: Document | Element[] | null = document;
+  const queryWithin = (selector: string): Element[] => {
+    if (roots === null) return [];
+    if (narrow.length > 0 || !Array.isArray(roots)) return query(roots, selector);
+    const found = roots.length === 0 ? [] : query(roots, selector);
+    if (found.length === 0 && (roots.length === 0 || selector.includes('>>'))) query(document, selector);
+    return found;
+  };
   if (narrowing) {
     for (const scope of narrowWithin) {
       try {
-        roots = query(roots, scope);
+        roots = queryWithin(scope);
       } catch (error) {
         invalid[scope] = error instanceof Error ? error.message : String(error);
-        roots = [];
+        roots = null;
         break;
       }
     }
   }
   for (const selector of selectors) {
     try {
-      let found = query(roots, selector);
+      let found = queryWithin(selector);
       if (narrowing) {
         for (const step of narrow) found = narrowed(found, step);
       }
@@ -349,6 +358,7 @@ export function pageRead(
     invalid,
     order: options.mode.kind === 'all' ? shadowOrder() : {},
     ...(texts.length === 0 ? {} : { textMatches: matchTexts() }),
+    ...(hasInputButton ? { hasInputButton: true } : {}),
     ...(labelPatterns.length === 0 ? {} : { labelMatches: matchLabels() }),
     ...(collectValued ? { valued: read.ids.filter(holdsValue) } : {}),
   }, base64);

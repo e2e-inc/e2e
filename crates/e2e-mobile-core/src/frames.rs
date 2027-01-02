@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 use {
     crate::call::Call,
-    crate::types::{SettleParams, SettleResult},
+    crate::types::{Point, Rect, SettleParams, SettleResult},
     jpeg_decoder::{Decoder, PixelFormat as JpegFormat},
 };
 
@@ -104,6 +104,64 @@ impl Thumbnail {
         Ok(Self { width: columns, height: rows, cells })
     }
 
+    /// Reads a PNG row by row and samples four pixels per 8x8 cell without materializing the full RGBA image.
+    #[cfg(unix)]
+    pub fn from_png(data: &[u8]) -> Outcome<Self> {
+        let unreadable = |error: png::DecodingError| DriverFailure::engine(format!("a PNG frame could not be read: {error}"));
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+        decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+        let mut reader = decoder.read_info().map_err(unreadable)?;
+        let (width, height, interlaced) = {
+            let info = reader.info();
+            (info.width as usize, info.height as usize, info.interlaced)
+        };
+        let (color_type, _) = reader.output_color_type();
+        if color_type != png::ColorType::Rgba {
+            return Err(DriverFailure::engine("a PNG frame has no colors"));
+        }
+        if width < CELL || height < CELL {
+            return Err(DriverFailure::engine(format!("a frame of {width}x{height} pixels is too small to compare")));
+        }
+        if interlaced {
+            let mut full = vec![0; reader.output_buffer_size().unwrap_or_default()];
+            let info = reader.next_frame(&mut full).map_err(unreadable)?;
+            return Self::from_pixels(Pixels {
+                data: &full,
+                width: info.width as usize,
+                height: info.height as usize,
+                stride: info.line_size,
+                order: PixelOrder::Rgba,
+            });
+        }
+        let (columns, rows) = (width / CELL, height / CELL);
+        let (near, far) = (CELL / 4, CELL * 3 / 4);
+        let mut sums = vec![0u16; columns * rows];
+        let sampled_rows = rows * CELL;
+        for y in 0..height {
+            let Some(row) = reader.next_row().map_err(unreadable)? else {
+                return Err(DriverFailure::engine("a PNG frame ended early"));
+            };
+            if y >= sampled_rows {
+                continue;
+            }
+            let offset = y % CELL;
+            if offset != near && offset != far {
+                continue;
+            }
+            let pixels = row.data();
+            let base = (y / CELL) * columns;
+            for col in 0..columns {
+                let x0 = (col * CELL + near) * 4;
+                let x1 = (col * CELL + far) * 4;
+                let pair = brightness(pixels[x0], pixels[x0 + 1], pixels[x0 + 2]) + brightness(pixels[x1], pixels[x1 + 1], pixels[x1 + 2]);
+                sums[base + col] += pair as u16;
+            }
+        }
+        let _ = reader.next_row().map_err(unreadable)?;
+        let cells = sums.into_iter().map(|sum| (sum / 4) as u8).collect();
+        Ok(Self { width: columns, height: rows, cells })
+    }
+
     /// Reads a JPEG at an eighth of its size, which skips most of the decoding: a block's average is stored on its own.
     #[cfg(target_os = "macos")]
     pub fn from_jpeg(data: &[u8]) -> Outcome<Self> {
@@ -126,16 +184,31 @@ impl Thumbnail {
 
     /// Thumbnails of different sizes, as after a rotation, differ everywhere.
     pub fn difference(&self, other: &Self) -> Difference {
+        self.difference_where(other, |_, _| true)
+    }
+
+    /// The same for the cells outside a part of the screen, which is given in shares of its width and height.
+    #[cfg(target_os = "macos")]
+    pub fn difference_outside(&self, other: &Self, part: Rect) -> Difference {
+        let (width, height) = (self.width as f64, self.height as f64);
+        self.difference_where(other, |x, y| !part.contains(Point { x: (x as f64 + 0.5) / width, y: (y as f64 + 0.5) / height }))
+    }
+
+    fn difference_where(&self, other: &Self, counts: impl Fn(usize, usize) -> bool) -> Difference {
         if (self.width, self.height) != (other.width, other.height) {
             return Difference { changed: 1.0, mean: 255.0 };
         }
-        let (mut changed, mut total) = (0u32, 0u64);
-        for (before, after) in self.cells.iter().zip(&other.cells) {
+        let (mut cells, mut changed, mut total) = (0u32, 0u32, 0u64);
+        for (at, (before, after)) in self.cells.iter().zip(&other.cells).enumerate() {
+            if !counts(at % self.width, at / self.width) {
+                continue;
+            }
             let change = before.abs_diff(*after);
+            cells += 1;
             changed += u32::from(change > CELL_CHANGE);
             total += u64::from(change);
         }
-        let cells = self.cells.len().max(1) as f64;
+        let cells = f64::from(cells.max(1));
         Difference { changed: f64::from(changed) / cells, mean: total as f64 / cells }
     }
 }
@@ -175,16 +248,14 @@ pub fn wait_until_still(params: &SettleParams, call: &Call, mut capture: impl Fn
     let started = Instant::now();
     let limit = Duration::from_millis(params.timeout_ms.into());
     let mut tracker = FrameTracker::new(Duration::from_millis(params.quiet_ms.into()));
-    let mut frames = 0;
     loop {
         call.check()?;
         let taken = Instant::now();
         let frame = capture()?;
         let settled = tracker.observe(frame, taken, Instant::now());
-        frames += 1;
         let waited = started.elapsed();
         if settled || waited >= limit {
-            return Ok(SettleResult { settled, waited_ms: waited.as_secs_f64() * 1000.0, frames });
+            return Ok(SettleResult { settled });
         }
         call.wait(FRAME.saturating_sub(taken.elapsed()).min(limit - waited))?;
     }

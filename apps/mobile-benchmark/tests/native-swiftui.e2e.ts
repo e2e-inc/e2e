@@ -327,7 +327,9 @@ test.describe('native swiftui', { platforms: ['ios'] }, () => {
 
   test('a tap on a calendar day under the pinned bottom bar selects that day, and the bar takes no press', async ({ context, screen }) => {
     await openCase(screen, 'pickers');
-    await screen.getByLabel(/(January 20|20 January)$/).tap();
+    const day = screen.getByLabel(/(January 20|20 January)$/);
+    await day.scrollIntoView();
+    await day.tap();
     knownGap(context, {
       ios: 'the day reads as visible under the bar pinned to the bottom, and the tap is reported done after it lands on the bar, which counts a press',
     });

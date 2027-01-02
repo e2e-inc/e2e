@@ -18,9 +18,6 @@ import {
 import {
   assembleTree,
   decodeJsonTransfer,
-  encodeJsonTransfer,
-  CLOSED_SHADOW_ROOTS_KEY,
-  REGISTRY_KEY,
   SECURE_FIELD_SELECTOR,
   type AllCandidateFilter,
   type FrameChild,
@@ -33,9 +30,9 @@ import { invalidState } from '../support.ts';
 import { measureViewportIntersection as measureInPage } from '../viewport-measure.ts';
 import { capturePixels } from './capture.ts';
 import { isDisconnectedError, isNavigationRaceError, isStaleProtocolError, stale } from './errors.ts';
-import { pageRead, type DocumentData } from './in-page/page-read.ts';
-import { LOCATE_UNCHANGED, LOCATE_WATCH_KEY, locateWatch } from './locate-watch.ts';
-import { newObjectGroup, type CdpFrame, type CdpPage } from './page.ts';
+import { type DocumentData } from './in-page/page-read.ts';
+import { LOCATE_UNCHANGED } from './locate-watch.ts';
+import { newObjectGroup, PAGE_READ_SOURCE, type CdpFrame, type CdpPage } from './page.ts';
 
 export const ROOT_NODE_ID = 'root';
 
@@ -158,6 +155,7 @@ export interface DocumentRead {
   readonly invalid: Record<string, string>;
   readonly order?: Record<string, number>;
   readonly textMatches?: string[][];
+  readonly hasInputButton?: boolean;
   readonly labelMatches?: string[][];
   readonly valued?: string[];
   readonly frameIds: (string | null)[];
@@ -187,15 +185,6 @@ export async function unchangedSinceLocate(page: CdpPage, frameId: string, watch
   return answer?.value === true;
 }
 
-const PAGE_READ = `(() => {
-  const encodeJsonTransfer = ${encodeJsonTransfer.toString()};
-  const locateWatch = ${locateWatch.toString()};
-  const REGISTRY_KEY = ${JSON.stringify(REGISTRY_KEY)};
-  const CLOSED_SHADOW_ROOTS_KEY = ${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)};
-  const LOCATE_WATCH_KEY = ${JSON.stringify(LOCATE_WATCH_KEY)};
-  return ${pageRead.toString()};
-})()`;
-
 export async function readDocument(page: CdpPage, frameId: string, settings: ReadSettings, request: ReadRequest): Promise<DocumentRead> {
   const frame = page.frame(frameId);
   if (frame === undefined) throw stale(`frame ${frameId} is no longer in the page`);
@@ -219,14 +208,14 @@ export async function readDocument(page: CdpPage, frameId: string, settings: Rea
   const readsSelectors = request.selectors.length > 0 || (request.scopeChains?.length ?? 0) > 0 || (request.keepWithin?.length ?? 0) > 0;
   const helpers = ['readSemantics', readsSelectors ? 'queryAll' : null] as const;
   if (!enterFrames) {
-    const value: unknown = (await page.callFunction(frameId, PAGE_READ, args, { helpers })).value;
+    const value: unknown = (await page.callFunction(frameId, PAGE_READ_SOURCE, args, { helpers })).value;
     if (value == null) throw stale('the page answered the read with no data');
     return { ...decodeJsonTransfer(value as DocumentData), frameIds: [] };
   }
   const objectGroup = newObjectGroup();
   let releaseGroup = true;
   try {
-    const answer = await page.callFunction(frameId, PAGE_READ, args, { returnByValue: false, objectGroup, helpers });
+    const answer = await page.callFunction(frameId, PAGE_READ_SOURCE, args, { returnByValue: false, objectGroup, helpers });
     if (typeof answer.value === 'string') {
       releaseGroup = false;
       return { ...decodeJsonTransfer(answer.value as DocumentData), frameIds: [] };
@@ -514,7 +503,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     truncated ||= inner.truncated;
     truncatedByLimit ||= inner.truncatedByLimit;
     truncatedByDeadline ||= inner.truncatedByDeadline;
-    for (const id of raw.states.hidden ? inner.documentOf.keys() : inner.ariaHidden) ariaHidden.add(id);
+    for (const id of raw.frameHidden === true ? inner.documentOf.keys() : inner.ariaHidden) ariaHidden.add(id);
     addAll(mixed, inner.mixed);
     addAll(frameElements, inner.frameElements);
     for (const [id, aria] of inner.ariaReads) ariaReads.set(id, aria);
@@ -585,9 +574,14 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
     ...(options?.scale === undefined ? {} : { scale: options.scale }),
     ...(settings.deviceScaleFactor === undefined ? {} : { deviceScaleFactor: settings.deviceScaleFactor }),
   };
+  const withoutPixels = (cause: unknown): undefined => {
+    if (pixelOptions.fullPage && cause instanceof EngineError && cause.code === 'UNSUPPORTED_CAPABILITY') throw cause;
+    return undefined;
+  };
   const pixels = options?.pixels === true
-    ? capturePixels(page, { ...call, timeoutMs: Math.max(1, semanticDeadline - Date.now()) }, pixelOptions).catch(() => undefined)
+    ? capturePixels(page, { ...call, timeoutMs: Math.max(1, semanticDeadline - Date.now()) }, pixelOptions).catch(withoutPixels)
     : Promise.resolve(undefined);
+  pixels.catch(() => undefined);
   let snapshot: EngineSnapshot;
   try {
     let firstAttempt = true;
@@ -602,7 +596,7 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
         const left = deadline - Date.now();
         captured = left < MIN_PIXEL_RETRY_MS || page.generation !== generation
           ? undefined
-          : await capturePixels(page, { ...call, timeoutMs: left }, pixelOptions).catch(() => undefined);
+          : await capturePixels(page, { ...call, timeoutMs: left }, pixelOptions).catch(withoutPixels);
         if (captured?.generation !== generation) captured = undefined;
       }
       return { walked: read, shot: captured };
@@ -647,18 +641,27 @@ export async function measureCdpViewportIntersection(page: CdpPage, ref: NodeRef
   const objectGroup = newObjectGroup();
   const { home, objectId } = await resolveRef(page, registry, ref, objectGroup);
   try {
+    const shown = await page.frameViewShare(home.frameId);
+    if (shown === null) {
+      await page.resolveRegistryId(home.frameId, home.registryId, objectGroup);
+      return { intersects: false, ratio: 0 };
+    }
     const isolated = page.isolatedEngine
       ? objectId
       : await page.resolveBackendNode(home.frameId, await page.backendNodeOf(home.frameId, objectId), objectGroup, 'isolated');
     const observed = page.callOn<ViewportIntersection | 'detached' | 'unsupported'>(home.frameId, isolated, `function () { return (${measureInPage.toString()})(this); }`);
     const budget = Math.max(1, Math.min(2_000, call.timeoutMs / 2));
-    const measured = await withinBudget(observed, budget, call.signal, () => new FrameTimeout()).catch(async (cause: unknown) => {
+    const geometric = () => page.callNodeOp(home.frameId, objectId, 'viewportIntersection', [shown]);
+    const measured = await withinBudget(observed, budget, call.signal, () => new FrameTimeout()).catch((cause: unknown) => {
       if (!(cause instanceof FrameTimeout)) throw cause;
-      return page.callNodeOp(home.frameId, objectId, 'viewportIntersection', []);
+      return 'unanswered' as const;
     });
+    if (measured === 'unanswered') return await geometric();
     if (measured === 'detached') throw stale('node is detached; locate it again');
     if (measured === 'unsupported') throw new EngineError('UNSUPPORTED_CAPABILITY', 'the browser has no IntersectionObserver to measure the viewport with', { retryable: false });
-    return measured;
+    if (home.frameId === page.mainFrame || !measured.intersects) return measured;
+    const capped = await geometric();
+    return measured.ratio !== undefined && measured.ratio <= capped.ratio ? measured : capped;
   } catch (cause) {
     if (isNavigationRaceError(cause)) throw stale('the page loaded another document while the node was measured', cause);
     throw cause;

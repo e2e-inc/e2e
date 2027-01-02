@@ -1,7 +1,7 @@
 {
   "name": "e2e",
   "version": "0.26.1",
-  "description": "SDK, runner, and CLI for agentic end-to-end testing",
+  "description": "End-to-end testing framework for web, iOS, and Android. Use self-healing agent steps and exact locators. The runner works beside Playwright.",
   "mcpName": "io.github.e2e-inc/e2e",
   "keywords": [
     "e2e",
@@ -17,6 +17,11 @@
     "natural-language",
     "web-testing",
     "mobile-testing",
+    "ios",
+    "android",
+    "playwright",
+    "self-healing",
+    "test-maintenance",
     "qa"
   ],
   "license": "Apache-2.0",
@@ -165,7 +170,7 @@
   },
   "devDependencies": {
     "@ai-sdk/anthropic": "4.0.129",
-    "@ai-sdk/google": "4.0.149",
+    "@ai-sdk/google": "4.0.150",
     "@ai-sdk/openai": "4.0.145",
     "@ai-sdk/openai-compatible": "3.0.112",
     "@ai-sdk/xai": "5.0.70",

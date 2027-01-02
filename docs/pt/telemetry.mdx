@@ -43,7 +43,7 @@ export DO_NOT_TRACK=1                    # the cross-tool convention
 Para desligar a telemetria em um projeto, em todas as máquinas e na CI, defina
 [`telemetry: false`](/reference/config#telemetry) no `e2e.config.ts`. Todo
 comando que carrega a configuração lê essa chave. Para os comandos que não a
-carregam, como `upgrade` e `guide`, defina `E2E_TELEMETRY_DISABLED=1`.
+carregam, como `upgrade`, defina `E2E_TELEMETRY_DISABLED=1`.
 
 As variáveis de ambiente e a configuração prevalecem sobre a escolha salva.
 `e2e telemetry enable` desfaz um `disable` salvo. `e2e telemetry` imprime o
@@ -126,7 +126,7 @@ nome como `other`.
 
 | Propriedade | Valor |
 | --- | --- |
-| `command` | `init`, `run`, `list`, `cache ls`, `guide`, `telemetry`, ... |
+| `command` | `init`, `run`, `list`, `cache ls`, `telemetry`, ... |
 | `flags` | Os nomes das flags passadas, como `--headed` ou `--tag`. Nunca os valores delas |
 | `exit_code`, `duration_ms` | Como o comando terminou e quanto tempo levou |
 | `error_code` | O código do runner da falha que interrompeu o comando antes que ele pudesse rodar (`CONFIG_NOT_FOUND`, `INVALID_CONFIG`, ...), `CLI_USAGE` para uma flag ou um argumento rejeitado, ou `null` |

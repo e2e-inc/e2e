@@ -298,6 +298,14 @@ export function networkUrlLabel(url: unknown): string {
   return withoutQuery;
 }
 
+const REDACTED_USERINFO = /:\/\/(?:<secret:[^<>]*>|[^\s"<>/?#])*@/g;
+const HASH_ROUTE = /#!?\/[^?&=]*/;
+const REDACTED_QUERY = /[?#](?:<secret:[^<>]*>|[^\s"<>])*/g;
+
+export function navigationLine(redacted: string): string {
+  return redacted.replace(REDACTED_USERINFO, '://').replace(REDACTED_QUERY, (dropped) => HASH_ROUTE.exec(dropped)?.[0] ?? '');
+}
+
 export function normalizeNetworkEvent(event: Extract<EngineEvent, { type: 'network' }>): AppNetworkEvent | undefined {
   const method = nonEmpty(event.method);
   const url = nonEmpty(networkUrlLabel(event.url));

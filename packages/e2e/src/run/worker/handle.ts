@@ -48,50 +48,86 @@ function forkWorker(projectRoot: string, env: NodeJS.ProcessEnv): ChildProcess {
   return child;
 }
 
+const MAX_STANDBY_WORKERS = 4;
+
+interface StandbySlot {
+  readonly child: ChildProcess;
+  readonly closed: Promise<void>;
+  state: 'waiting' | 'adopted' | 'discarded';
+}
+
 export class StandbyWorker {
-  private readonly closed: Promise<void>;
-  private state: 'waiting' | 'adopted' | 'discarded' = 'waiting';
-
-  static start(projectRoot: string, env: NodeJS.ProcessEnv): StandbyWorker | undefined {
+  static start(projectRoot: string, env: NodeJS.ProcessEnv, count = 1): StandbyWorker | undefined {
     if (onBun || env.NODE_OPTIONS || env.NODE_DEBUG || env.NODE_DEBUG_NATIVE) return undefined;
+    const total = Math.max(1, Math.min(count, MAX_STANDBY_WORKERS));
     const forked = workerEnv(env);
-    try {
-      return new StandbyWorker(forkWorker(projectRoot, forked), forked);
-    } catch {
-      return undefined;
+    const slots: StandbySlot[] = [];
+    for (let index = 0; index < total; index += 1) {
+      try {
+        const child = forkWorker(projectRoot, forked);
+        const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+        child.unref();
+        child.channel?.unref();
+        slots.push({ child, closed, state: 'waiting' });
+      } catch {
+        break;
+      }
     }
+    return slots.length === 0 ? undefined : new StandbyWorker(slots, forked);
   }
 
-  private constructor(private readonly child: ChildProcess, private readonly env: NodeJS.ProcessEnv) {
-    this.closed = new Promise((resolve) => child.once('close', () => resolve()));
-    child.unref();
-    child.channel?.unref();
-  }
+  private constructor(private readonly slots: StandbySlot[], private readonly env: NodeJS.ProcessEnv) {}
 
   adopt(env: NodeJS.ProcessEnv): ChildProcess | undefined {
-    if (this.state !== 'waiting') return undefined;
-    const { child } = this;
-    const running = child.pid !== undefined && child.connected && child.exitCode === null && child.signalCode === null;
-    if (running && isDeepStrictEqual(env, this.env)) {
-      this.state = 'adopted';
-      this.ref();
-      return child;
+    if (!isDeepStrictEqual(env, this.env)) {
+      void this.discard();
+      return undefined;
     }
-    void this.discard();
+    for (const slot of this.slots) {
+      if (slot.state !== 'waiting') continue;
+      const { child } = slot;
+      const running = child.pid !== undefined && child.connected && child.exitCode === null && child.signalCode === null;
+      if (running) {
+        slot.state = 'adopted';
+        this.ref(child);
+        return child;
+      }
+      slot.state = 'discarded';
+      this.ref(child);
+      child.kill('SIGKILL');
+    }
     return undefined;
   }
 
-  async discard(): Promise<void> {
-    if (this.state === 'adopted') return;
-    this.state = 'discarded';
-    this.ref();
-    this.child.kill('SIGKILL');
-    await this.closed;
+  trim(keep: number): void {
+    let remaining = Math.max(0, keep);
+    for (const slot of this.slots) {
+      if (slot.state !== 'waiting') continue;
+      if (remaining > 0) {
+        remaining -= 1;
+        continue;
+      }
+      slot.state = 'discarded';
+      this.ref(slot.child);
+      slot.child.kill('SIGKILL');
+    }
   }
 
-  private ref(): void {
-    this.child.ref();
-    this.child.channel?.ref();
+  async discard(): Promise<void> {
+    const closing: Promise<void>[] = [];
+    for (const slot of this.slots) {
+      if (slot.state === 'adopted') continue;
+      slot.state = 'discarded';
+      this.ref(slot.child);
+      slot.child.kill('SIGKILL');
+      closing.push(slot.closed);
+    }
+    await Promise.all(closing);
+  }
+
+  private ref(child: ChildProcess): void {
+    child.ref();
+    child.channel?.ref();
   }
 }
 

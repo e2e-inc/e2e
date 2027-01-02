@@ -42,9 +42,28 @@ describe('SecretLedger', () => {
     expect(ledger.redact(`/reset/${encodeURI(value)}/done`)).toBe('/reset/<secret:member>/done');
   });
 
+  it('redacts a file value without its trailing newline, as a single-line field holds it', () => {
+    const ledger = new SecretLedger([
+      ['apiKey', 'faketoken-Zq7Lm2Xv9Rb4Kd\n'],
+      ['member', ' p&ss12\n'],
+      ['short', 'abc\n\n\n\n'],
+    ]);
+    expect(ledger.redact('textbox value="faketoken-Zq7Lm2Xv9Rb4Kd"')).toBe('textbox value="<secret:apiKey>"');
+    expect(ledger.redact('pw p&ss12 /login?pw=p%26ss12')).toBe('pw <secret:member> /login?pw=<secret:member>');
+    expect(ledger.redact('abc')).toBe('abc');
+  });
+
   it('redacts a value no regular expression could hold', () => {
     const value = `${'-'.repeat(100_000)}end`;
     expect(new SecretLedger([['long', value]]).redact(`a ${value} b`)).toBe('a <secret:long> b');
+  });
+
+  it('inserts secret names literally even when they contain replacement patterns like $& or $$', () => {
+    const dollarAnd = new SecretLedger([['k$&', 'hunter2-secret']]);
+    expect(dollarAnd.redact('pw is hunter2-secret')).toBe('pw is <secret:k$&>');
+    expect(dollarAnd.redact('prefix <secret:other> hunter2-secret')).toBe('prefix <secret:other> <secret:k$&>');
+    const doubleDollar = new SecretLedger([['pa$$word', 'hunter2-secret']]);
+    expect(doubleDollar.redact('pw is hunter2-secret')).toBe('pw is <secret:pa$$word>');
   });
 });
 

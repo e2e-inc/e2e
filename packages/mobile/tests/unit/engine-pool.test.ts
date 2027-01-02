@@ -349,7 +349,7 @@ describe('prepare', () => {
     const held = harness({ device: undefined });
     held.fake.respond('devices.list', () => [{ ...booted('A'), claimedBy: { session: 't3-holder', workspace: '/elsewhere' } }]);
     await expect(held.prepare()).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
+      code: 'DEVICE_BUSY',
       retryable: false,
       message: expect.stringMatching(/every booted ios device is held by another agent-device session \(A by session "t3-holder"\)/),
     });

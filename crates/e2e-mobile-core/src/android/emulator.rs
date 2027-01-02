@@ -36,16 +36,59 @@ impl Avd {
         let value =
             |key: &str| config.lines().find_map(|line| line.split_once('=').filter(|(name, _)| name.trim() == key).map(|(_, value)| value.trim().to_owned()));
         let tv = value("tag.id").is_some_and(|tag| tag.contains("tv"));
+        let os_version = value("target")
+            .and_then(|target| android_version(&target))
+            .or_else(|| value("image.sysdir.1").and_then(|dir| android_version_from_sysdir(&dir)))
+            .or_else(|| {
+                let name = format!("{}.ini", self.name);
+                let ini = self
+                    .directory
+                    .as_ref()
+                    .and_then(|dir| dir.parent())
+                    .map(|parent| parent.join(&name))
+                    .filter(|path| path.is_file())
+                    .or_else(|| avd_home().map(|home| home.join(&name)).filter(|path| path.is_file()))?;
+                let text = std::fs::read_to_string(ini).ok()?;
+                text.lines()
+                    .find_map(|line| line.split_once('=').filter(|(key, _)| key.trim() == "target").map(|(_, val)| val.trim()))
+                    .and_then(android_version)
+            });
         DeviceInfo {
             id: self.name.clone(),
             name: value("avd.ini.displayname").unwrap_or_else(|| self.name.replace('_', " ")),
             platform: Platform::Android,
             kind: if tv { DeviceKind::Tv } else { DeviceKind::Emulator },
             backend: DeviceBackend::Android,
-            os_version: None,
+            os_version,
             booted: false,
         }
     }
+}
+
+/// Turns an AVD target component (such as `android-36` or `android-36-ext14`) into
+/// the Android release version string that `ro.build.version.release` reports on a booted device (API 28+).
+fn android_version(value: &str) -> Option<String> {
+    let rest = value.trim().strip_prefix("android-")?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let api: u32 = digits.parse().ok()?;
+    let version = match api {
+        28..=31 => (api - 19).to_string(),
+        32 => "12".into(),
+        33.. => (api - 20).to_string(),
+        _ => return None,
+    };
+    Some(version)
+}
+
+/// Extracts the API component from an `image.sysdir.*` path (the component after `system-images`).
+fn android_version_from_sysdir(path: &str) -> Option<String> {
+    let mut parts = path.split(['/', '\\']).filter(|part| !part.is_empty());
+    while let Some(part) = parts.next() {
+        if part.eq_ignore_ascii_case("system-images") {
+            return parts.next().and_then(android_version);
+        }
+    }
+    None
 }
 
 fn avd_home() -> Option<PathBuf> {
@@ -70,12 +113,32 @@ fn avds_in(home: &Path) -> Vec<Avd> {
         .filter_map(|path| {
             let name = path.file_stem()?.to_str()?.to_owned();
             let ini = std::fs::read_to_string(&path).ok()?;
-            let directory = ini.lines().find_map(|line| line.strip_prefix("path=")).map(|path| PathBuf::from(path.trim()));
+            let entry = |key: &str| {
+                ini.lines().find_map(|line| {
+                    line.split_once('=').filter(|(name, _)| name.trim() == key).map(|(_, value)| value.trim()).filter(|value| !value.is_empty())
+                })
+            };
+            let absolute = entry("path").map(PathBuf::from);
+            let relative = entry("path.rel").and_then(|rel| resolve_relative_avd(home, rel));
+            let directory = match (absolute, relative) {
+                (Some(path), _) if path.is_dir() => Some(path),
+                (_, Some(path)) if path.is_dir() => Some(path),
+                (absolute, relative) => absolute.or(relative),
+            };
             Some(Avd { name, directory })
         })
         .collect();
     avds.sort_by(|a, b| a.name.cmp(&b.name));
     avds
+}
+
+fn resolve_relative_avd(home: &Path, rel: &str) -> Option<PathBuf> {
+    let candidates = [
+        home.parent().filter(|parent| !parent.as_os_str().is_empty()).map(|parent| parent.join(rel)),
+        Some(home.join(rel)),
+        rel.strip_prefix("avd/").or_else(|| rel.strip_prefix("avd\\")).filter(|tail| !tail.is_empty()).map(|tail| home.join(tail)),
+    ];
+    candidates.iter().flatten().find(|path| path.is_dir()).cloned().or_else(|| candidates.into_iter().flatten().next())
 }
 
 /// Boots an AVD on a free port, and returns once a session can open on it. The emulator outlives this process; it is ended
@@ -115,7 +178,10 @@ fn boot_on(server: &Server, avd: &str, port: u16, options: &[&str], call: &Call)
     let emulator = sdk_tool("emulator", "emulator");
     let log = std::env::temp_dir().join(format!("e2e-emulator-{port}-{}.log", std::process::id()));
     let output = File::create(&log).and_then(|file| Ok((file.try_clone()?, file)));
-    let (output, errors) = output.map_err(|error| DriverFailure::engine(format!("{}: could not write {}: {error}", call.label(), log.display())))?;
+    let (output, errors) = output.map_err(|error| {
+        let _ = std::fs::remove_file(&log);
+        DriverFailure::engine(format!("{}: could not write {}: {error}", call.label(), log.display()))
+    })?;
     let mut command = quiet(&emulator);
     command.args(["-avd", avd, "-port", &port.to_string(), "-no-snapshot", "-no-boot-anim"]).args(options).stdout(output).stderr(errors);
     if is_headless() {
@@ -142,11 +208,19 @@ fn boot_on(server: &Server, avd: &str, port: u16, options: &[&str], call: &Call)
         call.check()?;
         Ok(info)
     });
-    match booted {
-        Ok(_) => drop(reap(child)),
-        Err(_) => end(&mut child, avd, port, came_up, call),
+    match &booted {
+        Ok(_) => {
+            drop(reap(child));
+            let _ = std::fs::remove_file(&log);
+        }
+        Err(failure) => {
+            end(&mut child, avd, port, came_up, call);
+            let keeps_log = failure.code != DriverErrorCode::Cancelled && failure.hint.as_deref().is_some_and(|hint| hint.contains(&log.display().to_string()));
+            if !keeps_log {
+                let _ = std::fs::remove_file(&log);
+            }
+        }
     }
-    let _ = std::fs::remove_file(&log);
     booted
 }
 
@@ -188,8 +262,73 @@ pub fn sources_of(serial: &str, avds: &[Avd], call: &Call) -> Vec<String> {
 
 /// A machine nobody watches has no screen to show a window on.
 fn is_headless() -> bool {
-    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    set("CI") || (cfg!(target_os = "linux") && !set("DISPLAY") && !set("WAYLAND_DISPLAY"))
+    let var = |name: &str| std::env::var(name).ok();
+    headless(var("CI").as_deref(), cfg!(target_os = "linux"), var("DISPLAY").as_deref(), var("WAYLAND_DISPLAY").as_deref())
+}
+
+fn headless(ci: Option<&str>, linux: bool, display: Option<&str>, wayland: Option<&str>) -> bool {
+    let is_ci = ci.map(str::trim).is_some_and(|value| !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false"));
+    let has_display = |value: Option<&str>| value.map(str::trim).is_some_and(|value| !value.is_empty());
+    is_ci || (linux && !has_display(display) && !has_display(wayland))
+}
+
+fn boot_log_summary(output: &str) -> String {
+    let mut matches: Vec<&str> = Vec::new();
+    for line in output.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if ["ERROR", "FATAL", "PANIC"].iter().any(|level| line.contains(level)) && matches.last().copied() != Some(line) {
+            matches.push(line);
+        }
+    }
+    if !matches.is_empty() {
+        let start = matches.len().saturating_sub(5);
+        return matches[start..].join("; ");
+    }
+    let tail: Vec<&str> = output.lines().map(str::trim).filter(|line| !line.is_empty()).rev().take(3).collect();
+    tail.into_iter().rev().collect::<Vec<_>>().join("; ")
+}
+
+fn boot_hint(output: &str, log: Option<&Path>, fallback: Option<&str>) -> Option<String> {
+    let lower = output.to_ascii_lowercase();
+    let advice = if [
+        "/dev/kvm permission denied",
+        "permission denied to access /dev/kvm",
+        "cannot access /dev/kvm",
+        "failed to open /dev/kvm",
+        "kvm is required",
+        "cpu acceleration is not supported",
+        "requires hardware acceleration",
+        "acceleration is not installed",
+        "vt-x is disabled",
+        "hardware acceleration is not available",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        Some("enable hardware acceleration (on Linux, check /dev/kvm access)")
+    } else if ["no space left on device", "not enough disk space", "does not have enough disk space", "insufficient disk space"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    {
+        Some("free disk space before booting the emulator")
+    } else {
+        fallback
+    };
+    match (advice, log) {
+        (Some(advice), Some(path)) => Some(format!("{advice}; emulator log kept at {}", path.display())),
+        (Some(advice), None) => Some(advice.to_owned()),
+        (None, Some(path)) => Some(format!("emulator log kept at {}", path.display())),
+        (None, None) => None,
+    }
+}
+
+fn boot_failure(code: DriverErrorCode, label: &str, summary: &str, output: &str, log: Option<&Path>, fallback_hint: Option<&str>) -> DriverFailure {
+    let details = boot_log_summary(output);
+    let message = if details.is_empty() { format!("{label}: {summary}") } else { format!("{label}: {summary}: {details}") };
+    let failure = DriverFailure::new(code, message);
+    match boot_hint(output, log, fallback_hint) {
+        Some(hint) => failure.with_hint(hint),
+        None => failure,
+    }
 }
 
 /// Waits for an emulator to end, on a thread of its own. Without that it stays a zombie for as long as this process runs.
@@ -218,9 +357,11 @@ pub fn wait_until_booted(server: &Server, serial: &str, mut started: Option<(&mu
     loop {
         let looking = call.capped(LOOK);
         let listed = server.track_devices(&looking, |devices| Ok(devices.iter().find(|device| device.serial == serial && device.is_ready()).cloned()));
-        let listed = match listed {
-            Ok(listed) => Some(listed),
-            Err(failure) if failure.code == DriverErrorCode::Timeout => None,
+        let (listed, last_error) = match listed {
+            Ok(listed) => (Some(listed), None),
+            Err(failure) if failure.code == DriverErrorCode::Timeout => (None, None),
+            // A transient ADB server disconnect mid-boot should not abort a boot that is still in progress.
+            Err(failure) if failure.code == DriverErrorCode::EngineFailure && failure.retryable => (None, Some(failure)),
             Err(failure) => return Err(failure),
         };
         if let Some(listed) = &listed {
@@ -237,14 +378,29 @@ pub fn wait_until_booted(server: &Server, serial: &str, mut started: Option<(&mu
         if let Some((child, log)) = started.as_mut()
             && let Some(status) = ended(child)
         {
-            let output = std::fs::read(log).unwrap_or_default();
+            let output = std::fs::read(*log).unwrap_or_default();
             let output = String::from_utf8_lossy(&output);
-            let reasons: Vec<&str> = output.lines().filter(|line| ["ERROR", "FATAL", "PANIC"].iter().any(|level| line.contains(level))).collect();
-            return Err(DriverFailure::engine(format!("{}: the emulator ended with {status}: {}", call.label(), reasons.join("; "))));
+            return Err(boot_failure(DriverErrorCode::EngineFailure, call.label(), &format!("the emulator ended with {status}"), &output, Some(*log), None));
         }
-        call.check()?;
-        if listed.is_some() {
-            call.wait(POLL)?;
+        let waited = call.check().and_then(|()| if listed.is_some() || last_error.is_some() { call.wait(POLL) } else { Ok(()) });
+        if let Err(failure) = waited {
+            if let Some((_, log)) = started.as_ref()
+                && failure.code == DriverErrorCode::Timeout
+            {
+                let output = std::fs::read(*log).unwrap_or_default();
+                let output = String::from_utf8_lossy(&output);
+                let prefix = format!("{}: ", call.label());
+                let reason = match &last_error {
+                    Some(error) => {
+                        let detail = error.message.strip_prefix(&prefix).unwrap_or(&error.message);
+                        format!("timed out waiting for the emulator to boot (last ADB error: {detail})")
+                    }
+                    None => "timed out waiting for the emulator to boot".to_owned(),
+                };
+                let fallback_hint = last_error.as_ref().and_then(|error| error.hint.as_deref());
+                return Err(boot_failure(DriverErrorCode::Timeout, call.label(), &reason, &output, Some(*log), fallback_hint));
+            }
+            return Err(failure);
         }
     }
 }

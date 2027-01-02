@@ -29,12 +29,16 @@ struct Dump {
     windows: Vec<DumpedWindow>,
 }
 
+fn default_dpi() -> i32 {
+    super::session::DISPLAY.density_dpi
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Screen {
     width: i32,
     height: i32,
-    #[serde(default)]
+    #[serde(default = "default_dpi")]
     density_dpi: i32,
     /// Degrees.
     rotation: i32,
@@ -110,7 +114,6 @@ impl Field {
 pub struct Views {
     pub tree: Tree,
     pub fields: Vec<Field>,
-    pub warnings: Vec<String>,
     /// The app was not told yet how the display turned, so its views are where they were.
     pub turning: bool,
 }
@@ -174,24 +177,25 @@ fn convert(dump: Dump) -> Views {
     let turning = windows.iter().any(|(_, window)| window.app_display.as_ref().map(size) != Some(size(&display)));
     let mut views = Views {
         tree: Tree {
-            display: Display { width: display.width, height: display.height, density_dpi: display.density_dpi, rotation: display.rotation.div_euclid(90) },
+            display: Display {
+                width: display.width,
+                height: display.height,
+                density_dpi: if display.density_dpi > 0 { display.density_dpi } else { default_dpi() },
+                rotation: display.rotation.div_euclid(90),
+                gesture_strip: 0,
+            },
             quiet_ms: None,
             unseen_ms: None,
-            content_hidden: false,
             windows: Vec::with_capacity(windows.len()),
         },
         fields: Vec::new(),
-        warnings: Vec::new(),
         turning,
     };
     for (at, (bounds, window)) in windows.iter().enumerate() {
         let mut nodes = Vec::new();
-        let mut walk = Walk { package: package.as_deref(), window: at, name: &window.name, nodes: &mut nodes, fields: &mut views.fields, empty_web: false };
+        let mut walk = Walk { package: package.as_deref(), window: at, name: &window.name, nodes: &mut nodes, fields: &mut views.fields };
         if let Some(root) = &window.root {
             walk.enter(root, None, 0, 0);
-        }
-        if walk.empty_web {
-            views.warnings.push("apksim says nothing of what a WebView shows, so its elements are missing here".to_owned());
         }
         views.tree.windows.push(Window {
             id: window_id(&window.name).unwrap_or(at as i32 + 1),
@@ -210,6 +214,31 @@ fn convert(dump: Dump) -> Views {
     let editable = views.tree.windows.iter().flat_map(|window| (0..window.nodes.len()).filter(|at| window.nodes[*at].has(bits::EDITABLE)));
     views.fields.iter_mut().zip(editable).for_each(|(field, node)| field.node = node);
     views
+}
+
+/// What this driver's server says of the screen, which is what accessibility says: nothing of it is guessed, and a password
+/// comes marked and without its text.
+pub fn seen(tree: Tree) -> Views {
+    let mut fields = Vec::new();
+    for (window, shown) in tree.windows.iter().enumerate() {
+        let editable = shown.nodes.iter().enumerate().filter(|(_, node)| node.has(bits::EDITABLE));
+        // Android numbers the view behind a node, and the number stays while the view does.
+        fields.extend(editable.map(|(node, field)| Field { window, node, key: Some((shown.id.to_string(), FieldId::Virtual(field.view.into()))) }));
+    }
+    // A window, its touchable region, or its root node still sized for the unrotated display means a turn is under way.
+    let is_unrotated = |rect: Bounds| {
+        rect.left >= 0
+            && rect.top >= 0
+            && rect.right <= tree.display.height
+            && rect.bottom <= tree.display.width
+            && (rect.right - rect.left > tree.display.width || rect.bottom - rect.top > tree.display.height)
+    };
+    let turning = tree.display.width != tree.display.height
+        && tree
+            .windows
+            .iter()
+            .any(|window| is_unrotated(window.bounds) || is_unrotated(window.touchable) || window.nodes.first().is_some_and(|root| is_unrotated(root.bounds)));
+    Views { tree, fields, turning }
 }
 
 /// Two fields of one name, as the rows of a list have, cannot be told apart.
@@ -240,7 +269,6 @@ struct Walk<'a> {
     name: &'a str,
     nodes: &'a mut Vec<Node>,
     fields: &'a mut Vec<Field>,
-    empty_web: bool,
 }
 
 /// Compose lists the element that stands for the whole view again under itself, and that one the next, and so on.
@@ -269,7 +297,6 @@ impl Walk<'_> {
         let children: Vec<&View> = view.children.iter().filter(|child| child.virtual_id != Some(HOST)).collect();
         let editable = view.selection.is_some() || class.is_some_and(is_field);
         let empty_web = class == Some("android.webkit.WebView") && children.is_empty() && view.shown;
-        self.empty_web |= empty_web;
         let set = [
             (view.shown, bits::VISIBLE),
             (view.enabled, bits::ENABLED),
@@ -394,6 +421,26 @@ impl ListedWindow {
     }
 }
 
+/// The ids of the views that Android and AppCompat put around every screen.
+const WRAPPERS: [&str; 7] =
+    ["content", "action_bar", "action_bar_root", "decor_content_parent", "action_bar_container", "statusBarBackground", "navigationBarBackground"];
+
+/// Whether a window of an app shows something of the app's own: a text, a name, a view that acts on a touch, or one that the
+/// app gave an id. A window with only the views around a screen is drawn and not filled yet.
+pub fn has_content(tree: &Tree) -> bool {
+    const ACTS: u32 = bits::CLICKABLE | bits::LONG_CLICKABLE | bits::SCROLLABLE | bits::EDITABLE | bits::CHECKABLE;
+    let is_wrapper = |id: &str| id.rsplit_once(":id/").is_some_and(|(_, name)| WRAPPERS.contains(&name));
+    let says = |text: &Option<String>| text.as_deref().is_some_and(|text| !text.is_empty());
+    let is_own = |node: &Node| {
+        node.has(bits::VISIBLE)
+            && (says(&node.text)
+                || says(&node.description)
+                || node.has(ACTS)
+                || node.resource_id.as_deref().is_some_and(|id| !id.is_empty() && !is_wrapper(id)))
+    };
+    tree.windows.iter().filter(|window| window.kind == APPLICATION).flat_map(|window| &window.nodes).any(is_own)
+}
+
 #[derive(Deserialize)]
 struct Layers {
     #[serde(default)]
@@ -444,5 +491,48 @@ impl Frames {
     pub fn since(&self, earlier: &Self) -> Option<u64> {
         let same = self.layers.len() == earlier.layers.len() && self.layers.iter().zip(&earlier.layers).all(|(now, then)| now.0 == then.0 && now.1 >= then.1);
         same.then(|| self.layers.iter().zip(&earlier.layers).map(|(now, then)| now.1 - then.1).sum())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seen_detects_unrotated_windows_and_roots_without_flagging_offscreen_popups() {
+        let window_with = |bounds: Bounds, touchable: Bounds, root: Option<Bounds>| Window {
+            id: 1,
+            kind: APPLICATION,
+            active: true,
+            layer: 0,
+            bounds,
+            touchable,
+            title: None,
+            nodes: root.map(|bounds| vec![Node { bounds, ..Node::default() }]).unwrap_or_default(),
+        };
+        let landscape = Display { width: 2400, height: 1080, density_dpi: 420, rotation: 1, gesture_strip: 0 };
+        let tree_of = |display, window| Tree { display, quiet_ms: None, unseen_ms: None, windows: vec![window] };
+
+        let full_portrait = Bounds { left: 0, top: 0, right: 1080, bottom: 2400 };
+        let full_landscape = Bounds { left: 0, top: 0, right: 2400, bottom: 1080 };
+        let inset_portrait = Bounds { left: 0, top: 72, right: 1080, bottom: 2274 };
+        let dialog_box = Bounds { left: 28, top: 1017, right: 1052, bottom: 1383 };
+
+        // Full-screen, insetted, modal-touchable, and stale root-node unrotated rects all count as turning.
+        assert!(seen(tree_of(landscape, window_with(full_portrait, full_portrait, None))).turning);
+        assert!(seen(tree_of(landscape, window_with(inset_portrait, inset_portrait, None))).turning);
+        assert!(seen(tree_of(landscape, window_with(dialog_box, full_portrait, None))).turning);
+        assert!(seen(tree_of(landscape, window_with(full_landscape, full_landscape, Some(full_portrait)))).turning);
+
+        // Popups and bottom sheets extending past the current display edge are not turns.
+        let popup = Bounds { left: 100, top: 100, right: 2500, bottom: 900 };
+        let sheet = Bounds { left: 0, top: 200, right: 2400, bottom: 1120 };
+        assert!(!seen(tree_of(landscape, window_with(popup, popup, None))).turning);
+        assert!(!seen(tree_of(landscape, window_with(sheet, sheet, None))).turning);
+
+        // A square display cannot tell rotation from swapped dimensions.
+        let square = Display { width: 1080, height: 1080, density_dpi: 420, rotation: 0, gesture_strip: 0 };
+        let full_square = Bounds { left: 0, top: 0, right: 1080, bottom: 1080 };
+        assert!(!seen(tree_of(square, window_with(full_square, full_square, None))).turning);
     }
 }

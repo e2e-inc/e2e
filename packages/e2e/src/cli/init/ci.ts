@@ -589,9 +589,7 @@ export function readNodeMajor(file: string): string | undefined {
   }
 }
 
-export function posixRelative(root: string, target: string): string {
-  return path.relative(root, target).split(path.sep).join('/');
-}
+export { posixRelative } from './paths.ts';
 
 export function gatewaysInConfig(config: string): readonly GatewayPreset[] {
   return GATEWAYS.filter((gateway) => importPattern(gateway.import)?.test(config) === true);

@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import net, { type Socket } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import type { z } from 'zod';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 
@@ -38,6 +41,23 @@ export function ensurePrivateDir(dir: string, options: PrivateDirOptions = {}): 
     }
   }
   return dir;
+}
+
+export interface LockAddress {
+  readonly socket: string;
+  readonly lock: string;
+}
+
+export function lockAddress(name: string, directory: string): LockAddress & { readonly dir: string; readonly id: string } {
+  const id = createHash('sha256').update(directory).digest('hex').slice(0, 16);
+  const uid = process.getuid?.();
+  const dir = ensurePrivateDir(path.join(os.tmpdir(), uid === undefined ? name : `${name}-${uid}`));
+  return {
+    socket: process.platform === 'win32' ? String.raw`\\.\pipe` + `\\${name}-${id}` : path.join(dir, `${id}.sock`),
+    lock: path.join(dir, `${id}.lock`),
+    dir,
+    id,
+  };
 }
 
 export function probeSocket(socket: string, timeoutMs = PROBE_TIMEOUT_MS, signal?: AbortSignal): Promise<SocketProbe> {
@@ -83,7 +103,7 @@ export interface ClaimSocketHooks {
 
 export async function claimSocket(
   server: net.Server,
-  address: { readonly socket: string; readonly lock: string },
+  address: LockAddress,
   messages: ClaimSocketMessages,
   hooks: ClaimSocketHooks = {},
 ): Promise<void> {

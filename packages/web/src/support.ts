@@ -100,7 +100,7 @@ export function scrollExtent({ direction, at, closedRootsKey, touch, page = fals
   closedRootsKey: string;
   touch?: { readonly share: number; readonly slop: number };
   page?: boolean;
-}): { extent: number; box?: { x: number; y: number; width: number; height: number }; start?: ViewportPoint; inFrame?: boolean } {
+}): { extent: number; box?: { x: number; y: number; width: number; height: number }; start?: ViewportPoint; inFrame?: boolean; snaps?: boolean } {
   const vertical = direction === 'up' || direction === 'down';
   const axis = vertical ? 'overflowY' : 'overflowX';
   const closedRoots = (globalThis as Record<symbol, unknown>)[Symbol.for(closedRootsKey)] as WeakMap<Element, ShadowRoot> | undefined;
@@ -171,7 +171,14 @@ export function scrollExtent({ direction, at, closedRootsKey, touch, page = fals
     const height = Math.max(0, Math.min(window.innerHeight, rect.bottom) - y);
     if (width > 0 && height > 0) box = { x, y, width, height };
   }
-  if (touch === undefined) return box === undefined ? { extent } : { extent, box };
+  if (touch === undefined) {
+    const snapStyle = getComputedStyle(container ?? document.scrollingElement ?? document.documentElement);
+    const snapAxis = snapStyle.scrollSnapType.split(' ')[0];
+    const logicalAxis = vertical === snapStyle.writingMode.startsWith('horizontal') ? 'block' : 'inline';
+    const snapsHere = snapAxis === 'both' || snapAxis === (vertical ? 'y' : 'x') || snapAxis === logicalAxis;
+    const snaps = snapsHere && centre?.tagName !== 'IFRAME';
+    return box === undefined ? { extent, snaps } : { extent, box, snaps };
+  }
 
   const pans = (start: Element): boolean => {
     const limit = container ?? document.documentElement;

@@ -93,7 +93,7 @@ pub struct Link {
 }
 
 /// Starts the runner again, brings the named app back to the front, and says where the runner is now.
-pub type Restart = Box<dyn FnMut(Option<&str>, &Call) -> Outcome<Link> + Send>;
+pub type Restart = Box<dyn FnMut(&mut Option<String>, &Call) -> Outcome<Link> + Send>;
 
 /// Whether a request can be sent again when its answer was lost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +140,26 @@ impl Client {
         self.send(Effect::Read, json!({ "op": "ping" }), call)?.read()
     }
 
+    /// The runner that requests go to now.
+    pub fn link(&self) -> &Link {
+        &self.link
+    }
+
+    /// Sends a read to `runner` alone. `None` when that one is gone: what only it holds is no reason to start another.
+    pub fn read_from(&mut self, runner: &Link, request: Value, call: &Call) -> Outcome<Option<Reply>> {
+        if self.link != *runner {
+            return Ok(None);
+        }
+        let restart = self.restart.take();
+        let answer = self.send(Effect::Read, request, call);
+        self.restart = restart;
+        match answer {
+            // A runner that refuses a request keeps its connection. A dead runner, or a reused port with another token, drops it.
+            Err(failure) if matches!(failure.code, DriverErrorCode::EngineFailure | DriverErrorCode::InvalidConfig) && self.wire.is_none() => Ok(None),
+            answer => answer.map(Some),
+        }
+    }
+
     /// Sends one request. A failure after it may have run is `delivered`, unless the request only reads.
     pub fn send(&mut self, effect: Effect, request: Value, call: &Call) -> Outcome<Reply> {
         if effect == Effect::Act && self.wire.as_ref().is_some_and(|(_, used)| used.elapsed() > STALE) {
@@ -157,6 +177,10 @@ impl Client {
                 _ => failure,
             })?;
             request["token"] = self.link.token.as_str().into();
+            // A busy runner, or one that had to be started, took some of the time since the request was made.
+            if let Some(left) = request.get_mut("leftMs") {
+                *left = (call.remaining().as_millis() as u64).into();
+            }
             let broken = match self.exchange(&request, call) {
                 Ok(reply) => match reply.refusal() {
                     Some(refusal) if refusal.is_busy() => {
@@ -195,7 +219,7 @@ impl Client {
         call.check()?;
         let Some(restart) = self.restart.as_mut() else { return Err(unreachable) };
         // Bringing the app back changes the device, but nothing of this request went out.
-        self.link = restart(self.restore.as_deref(), call).map_err(|failure| DriverFailure { delivered: false, ..failure })?;
+        self.link = restart(&mut self.restore, call).map_err(|failure| DriverFailure { delivered: false, ..failure })?;
         self.reach(call)
     }
 

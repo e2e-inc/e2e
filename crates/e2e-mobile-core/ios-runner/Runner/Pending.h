@@ -67,6 +67,19 @@ static BOOL Await(double seconds, void (^ask)(void (^)(NSError *_Nullable))) {
   return YES;
 }
 
+/// What `ask` is answered with, or nil and `late` set where no answer came within `seconds`. Turns no run loop, so the
+/// answer has to come on a thread of its own, and one that comes late goes nowhere.
+static id _Nullable Answer(double seconds, BOOL *late, void (NS_NOESCAPE ^ask)(void (^reply)(id _Nullable))) {
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  __block id answer = nil;
+  ask(^(id value) {
+    answer = value;
+    dispatch_semaphore_signal(done);
+  });
+  *late = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC))) != 0;
+  return *late ? nil : answer;
+}
+
 /// The event testmanagerd took and has not answered for yet. Only the main thread uses it.
 static E2EEvent *_Nullable Outstanding;
 

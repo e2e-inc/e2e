@@ -360,4 +360,32 @@ describe('near-miss and unmatched positional diagnostics', () => {
       project.cleanup();
     }
   });
+
+  it('reports discovered selected file counts per target and line filters before importing files', async () => {
+    const project = createProject({
+      'tests/a.e2e.ts': '',
+      'tests/b.e2e.ts': '',
+    });
+    try {
+      const resolved = resolveConfig({ targets: [{ name: 'web', engine: stubEngine('web') }] }, { projectRoot: project.dir });
+      const seen: { selectedByTarget: Record<string, number>; hasLineFilter: boolean }[] = [];
+      const record = (info: { selectedByTarget: ReadonlyMap<string, number>; hasLineFilter: boolean }): void => {
+        seen.push({ selectedByTarget: Object.fromEntries(info.selectedByTarget), hasLineFilter: info.hasLineFilter });
+      };
+
+      await collect(resolved, [], undefined, undefined, undefined, record);
+      await collect(resolved, ['tests/a.e2e.ts'], undefined, undefined, undefined, record);
+      await collect(resolved, ['tests/a.e2e.ts:1'], undefined, undefined, undefined, record);
+      await collect(resolved, ['tests/missing.e2e.ts'], undefined, undefined, undefined, record);
+
+      expect(seen).toEqual([
+        { selectedByTarget: { web: 2 }, hasLineFilter: false },
+        { selectedByTarget: { web: 1 }, hasLineFilter: false },
+        { selectedByTarget: { web: 1 }, hasLineFilter: true },
+        { selectedByTarget: {}, hasLineFilter: false },
+      ]);
+    } finally {
+      project.cleanup();
+    }
+  });
 });

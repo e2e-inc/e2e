@@ -141,7 +141,8 @@ mobile({ platform: 'ios', app, device: ['iPhone 17', 'iPhone 17 Pro'] });
 - Without `device`, the pool is every booted device of the platform at
   [provisioning](#boot-and-prepare) that no other agent-device session holds, as
   many as the run has slots. A paired iPhone or iPad that is reachable (USB or
-  network) counts as booted. With every booted one held, provisioning fails.
+  network) counts as booted. With every booted one held, provisioning fails
+  with `DEVICE_BUSY`.
   Provisioning logs each selected device with its ID when that differs from its
   name, and lists any other free booted devices when more are booted than this
   run's slots. In CI (`CI=true`), when more free booted devices match than this
@@ -360,10 +361,11 @@ not turn off the 2-second checks after Android launch or gestures below.
   control runs the same check for up to about 2 seconds. This applies after
   `screen.swipe({ direction })`, `screen.swipe({ from, to })`,
   `locator.swipe({ direction })`, `screen.scrollUntilVisible()`,
-  `locator.scrollIntoView()` when it scrolled, and `tap({ position })`,
-  `click({ position })`, or locator screenshots when they scrolled the target
-  into view. `screen.scrollTo()` and `locator.scrollTo()` don't trigger this
-  check.
+  `locator.scrollIntoView()` when it scrolled, and locator screenshots when
+  they scrolled the target into view. When `tap({ position })` or
+  `click({ position })` scrolls the target into view, that check runs inside
+  the tap itself before tapping. `screen.scrollTo()` and `locator.scrollTo()`
+  don't trigger this check.
 - Model-driven agent steps use [`settle`](#settle). Replayed actions use the same
   `transition` waits as test actions.
 - A screen swipe in a test waits out the remaining budget. Repeat swipes in
@@ -376,11 +378,15 @@ not turn off the 2-second checks after Android launch or gestures below.
   blind, and a point has no control to check for movement, so consecutive
   blind point actions wait between them even on a still screen.
 - A point placed from a read after the last action goes out at once: a
-  percentage (it reads the viewport), `tap({ position })`, `click({ position })`,
-  and a replayed `tap_at` or `swipe_at`. Point actions wait out `transition`
-  unless a screen read started after the last action.
-  `screen.keyboard.isShown()` doesn't count as a read, and point actions don't
-  compare layouts.
+  percentage (it reads the viewport) and a replayed `tap_at` or `swipe_at`.
+  Point actions wait out `transition` unless a screen read started after the
+  last action. `screen.keyboard.isShown()` doesn't count as a read, and point
+  actions don't compare layouts.
+- `locator.tap({ position })` and `locator.click({ position })` wait like a
+  plain `tap()` for screen transitions and for the control to stop moving before
+  tapping the point. They don't wait for a control that keeps animating on its
+  own, so the tap may land while it moves. If a visible control becomes hidden,
+  the tap fails with `ACTION_FAILED` and taps nothing.
 - The wait counts against the action's timeout. A timeout too short for the
   rest of the budget, or for a swipe's `duration` after it, fails with
   `ACTION_FAILED` and sends nothing.
@@ -576,8 +582,8 @@ timeout; the next attempt waits for them to finish.
 | Contract member | On a device |
 | --- | --- |
 | `observe` | The accessibility tree with bounds. Element types map to [Roles](#roles); iOS accessibility identifiers and Android resource IDs map to `testId` (see [Test ids by framework](#test-ids-by-framework)), and nodes expose `label`, `placeholder`, `resource-id`, `class`, and Android `content-desc` via [`getAttribute`](/reference/screen#getattribute). On Android, coordinates use dp by default, matching iOS points, or physical pixels with [`coordinates: 'px'`](#coordinates). |
-| `perform` | `tap`, `doubleTap`, `multiTap` (up to `count: 200`), `longPress` (default 1 s), `fill`, `clear`, `hover`, `check`, `uncheck` (requires a reported `checked` state, else `UNSUPPORTED_CAPABILITY`; the new state is confirmed after the tap, see [`check`](/reference/screen#check)), `press` (`Enter`, `Space`, `Backspace`, or one character), `swipe` (timed drags), `scrollTo`, `scrollIntoView` (see [Scrolling](#scrolling)), `dragTo`, and `focus` on editable fields. Unsupported: `blur`, `selectOption`, `setInputFiles`, `secondaryTap`, and key `modifiers`. |
-| `performAt` | `tap`, `doubleTap`, `longPress`, and `swipeTo` at screen coordinates (`screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })`). On Android, points are in dp unless [`coordinates: 'px'`](#coordinates) is set. No `hover`, `secondaryTap`, or `dragTo` at a bare point. |
+| `perform` | `tap` (including `position`), `doubleTap`, `multiTap` (up to `count: 200`), `longPress` (default 1 s), `fill`, `clear`, `hover`, `check`, `uncheck` (requires a reported `checked` state, else `UNSUPPORTED_CAPABILITY`; the new state is confirmed after the tap, see [`check`](/reference/screen#check)), `press` (`Enter`, `Space`, `Backspace`, or one character), `swipe` (timed drags), `scrollTo`, `scrollIntoView` (see [Scrolling](#scrolling)), `dragTo`, and `focus` on editable fields. Unsupported: `blur`, `selectOption`, `setInputFiles`, `secondaryTap`, and key `modifiers`. |
+| `performAt` | `tap`, `doubleTap`, `longPress`, and `swipeTo` at screen coordinates (`screen.tapAt`, `screen.doubleTapAt`, `screen.swipe({ from, to })`). On Android, points are in dp unless [`coordinates: 'px'`](#coordinates) is set. No `hover`, `secondaryTap`, or `dragTo` at a bare point. |
 | `keyboard` | `type` and `press` into the focused field, the agent's `type` and `press` without a target and the fallback of `type_at` and `press_at`, and `dismiss`, the agent's `dismiss_keyboard`. |
 | `locate` | Every `screen` query. Text and label queries answer with the innermost match. On Android a test id query, a string or a RegExp, also matches a resource id without its `<package>:id/` prefix, for any package but the framework's `android`, when nothing on the screen matches the full id. `screen.locator('id=…')` is agent-device's selector and takes the full id. |
 | `navigate`, `back`, `openApp`, `closeApp`, `reset` | `navigate` opens a link in the pinned app. `openApp` launches or foregrounds it. With `{ restart: true }`, it starts a fresh process. `closeApp` quits the app and keeps its storage. `reset` clears storage. |
@@ -682,8 +688,8 @@ await app.open(); // return to the pinned app
 - To start with cleared data, call `await context.storage.clear()`, then
   `await app.open()`. On a local iOS simulator this also empties the app's
   App Groups, so other apps that share a group lose that data too. Leased and
-  remote iOS simulators can keep App Group data. On any iOS simulator, a
-  `UserDefaults` value the app wrote just before the call can remain.
+  remote iOS simulators can keep App Group data and a `UserDefaults` value
+  the app wrote just before the call.
 - Pass `app` as a bundle id, package, or display name to open another
   installed app for this call. The same restart rule applies to that app.
   It gets only the arguments and permissions you pass. `app.close()`,
@@ -1048,9 +1054,10 @@ Every async method is a recorded step named `context.<method>`, bounded by
 `config.actionTimeout`. The methods that change the screen count as actions
 for the [`transition`](#transition) budget; that entry lists them. Device
 methods other than [`foregroundApp()`](#foregroundapp) can run before
-`app.open()` without launching an app; screen reads still require `app.open()`
-or `screen.navigate()`. After [`app.close()`](#close), methods that need an
-active session fail with `APP_NOT_OPEN` until an app opens again.
+`app.open()` and after [`app.close()`](#close) without launching an app.
+Screen reads still require `app.open()` or `screen.navigate()`, and
+`foregroundApp()` fails with `APP_NOT_OPEN` after `app.close()` until an app
+opens again.
 
 | Throws | When |
 | --- | --- |
@@ -1489,7 +1496,7 @@ To lock the screen for a time, as Appium's `lock(seconds)` does, wait between `l
 
 On an iPhone simulator with an always-on display, such as the iPhone 17 Pro, `unlock()` can leave the display off while the device reports it unlocked. Taps and screen reads still work, but a screenshot shows the last frame before the display went off, and on iOS 26.5 every later `fill` on that simulator fails its read-back for the rest of the run. An iPhone without an always-on display, such as the iPhone 16e, is not affected.
 
-The engine never unlocks the device for you. A test that fails while the screen is locked leaves it locked for the next test on that device, so unlock in a `finally` block or in `afterEach`. Both methods run on the app session: after [`app.close()`](#close) they fail with `APP_NOT_OPEN` until `app.open()` or `screen.navigate()` opens an app, so unlock before you close the app.
+The engine never unlocks the device for you. A test that fails while the screen is locked leaves it locked for the next test on that device, so unlock in a `finally` block or in `afterEach`.
 
 | Throws | When |
 | --- | --- |
@@ -1546,9 +1553,6 @@ expect(await context.isLocked()).toBe(false);
 - Returns `false` when no lock screen is up, including an Android device
   whose screen lock is set to None or an iOS simulator whose display turned
   off without locking.
-- Runs on the app session, like `lock` and `unlock`: after
-  [`app.close()`](#close) it fails with `APP_NOT_OPEN` until `app.open()` or
-  `screen.navigate()` opens an app.
 
 | Throws | When |
 | --- | --- |

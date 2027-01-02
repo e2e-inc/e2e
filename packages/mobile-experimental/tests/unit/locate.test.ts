@@ -78,6 +78,21 @@ describe('locator expressions over a device snapshot', () => {
     expect(boxes({})).toEqual(['All', 'Milk', 'Some']);
   });
 
+  it('matches a mixed toggle button of a web page on neither pressed state', () => {
+    const nodes: NodeFixture[] = [
+      { depth: 0, role: 'WebView', rect: { x: 0, y: 0, width: 390, height: 844 } },
+      { depth: 1, role: 'Button', label: 'Some', checked: 'mixed', rect: { x: 0, y: 100, width: 390, height: 44 } },
+      { depth: 1, role: 'Button', label: 'Bold', checked: false, rect: { x: 0, y: 150, width: 390, height: 44 } },
+      { depth: 1, role: 'Button', label: 'Italic', checked: true, rect: { x: 0, y: 200, width: 390, height: 44 } },
+    ];
+    const { index } = project(nodes);
+    const buttons = (states: SemanticQuery['states']): string[] =>
+      resolveExpression(query('role', 'button', { states }), index, 'ios').map((entry) => entry.node.name ?? '');
+    expect(buttons({ pressed: false })).toEqual(['Bold']);
+    expect(buttons({ pressed: true })).toEqual(['Italic']);
+    expect(buttons({})).toEqual(['Some', 'Bold', 'Italic']);
+  });
+
   it('drops hidden nodes from any query kind when it says visible', () => {
     expect(names(query('text', 'Hidden'))).toEqual(['Hidden']);
     expect(names(query('text', 'Hidden', { visible: true }))).toEqual([]);
@@ -239,6 +254,62 @@ describe('locator expressions over a device snapshot', () => {
       expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }),
     );
   });
+
+  it('prefers the form control over same-named HTML label nodes for getByLabel inside an Android WebView', () => {
+    const { index } = project([
+      { depth: 0, role: 'android.widget.FrameLayout' },
+      { depth: 1, role: 'android.webkit.WebView', label: 'Form' },
+      { depth: 2, role: 'android.view.View', label: 'Email' },
+      { depth: 2, role: 'android.widget.EditText', placeholder: 'Email', identifier: 'email', editable: true },
+      { depth: 2, role: 'android.widget.TextView', label: 'Phone' },
+      { depth: 2, role: 'android.widget.EditText', placeholder: 'Phone', identifier: 'phone', editable: true },
+      { depth: 2, role: 'android.view.View', label: 'Code' },
+      { depth: 2, role: 'android.widget.EditText', placeholder: 'Code', identifier: 'code1', editable: true },
+      { depth: 2, role: 'android.widget.EditText', placeholder: 'Code', identifier: 'code2', editable: true },
+      { depth: 2, role: 'android.view.View', label: 'Address' },
+      { depth: 3, role: 'android.widget.EditText', placeholder: 'City', identifier: 'city', editable: true },
+      { depth: 2, role: 'android.widget.EditText', placeholder: 'Address', identifier: 'addr', editable: true },
+      { depth: 1, role: 'android.widget.TextView', label: 'Native' },
+      { depth: 1, role: 'android.widget.Switch', label: 'Native' },
+    ]);
+    const pick = (label: string) => resolveExpression(query('label', label), index, 'android').map((entry) => [entry.node.role, entry.node.testId]);
+    expect(pick('Email')).toEqual([['textbox', 'email']]);
+    expect(pick('Phone')).toEqual([['textbox', 'phone']]);
+    expect(pick('Code')).toEqual([['textbox', 'code1'], ['textbox', 'code2']]);
+    expect(pick('Native')).toEqual([['text', undefined], ['switch', undefined]]);
+    const scopedCity: LocatorExpression = { kind: 'query', scope: query('label', 'Address'), query: { kind: 'label', value: exact('City') } };
+    expect(resolveExpression(scopedCity, index, 'android').map((entry) => entry.node.testId)).toEqual(['city']);
+  });
+});
+
+it('finds a node of the app behind the one in front only where the one in front has no match, and never by its role', () => {
+  const shop = (node: NodeFixture): NodeFixture => ({ ...node, bundleId: 'com.example.shop', behind: true, invisible: true });
+  const { index } = project([
+    ...SETTINGS_NODES,
+    shop({ depth: 0, role: 'Application', label: 'Shop' }),
+    shop({ depth: 1, role: 'Other', identifier: 'feed' }),
+    shop({ depth: 2, role: 'StaticText', label: 'About', identifier: 'ABOUT' }),
+    shop({ depth: 2, role: 'StaticText', label: 'backgrounds: 1', identifier: 'backgrounds' }),
+    shop({ depth: 2, role: 'Cell', label: 'Orders', identifier: 'ABOUT' }),
+    shop({ depth: 2, role: 'Button', label: 'Buy', identifier: 'buy' }),
+  ]);
+  const owners = (expression: LocatorExpression): string[] =>
+    resolveExpression(expression, index, 'ios').map((entry) => entry.app ?? 'in front');
+  expect(owners(query('text', 'About'))).toEqual(['in front']);
+  expect(owners(query('label', 'About'))).toEqual(['in front']);
+  expect(owners(query('testId', 'ABOUT'))).toEqual(['in front']);
+  expect(owners({ kind: 'custom', type: 'selector', value: 'id=ABOUT' })).toEqual(['in front']);
+  expect(owners(query('testId', 'backgrounds'))).toEqual(['com.example.shop']);
+  expect(owners({ kind: 'query', scope: query('testId', 'feed'), query: { kind: 'text', value: exact('About') } })).toEqual(['com.example.shop']);
+  const orders: LocatorExpression = { kind: 'filter', source: query('testId', 'ABOUT'), hasText: exact('Orders') };
+  expect(owners(orders)).toEqual(['com.example.shop']);
+  expect(owners({ kind: 'index', source: orders, index: 'first' })).toEqual(['com.example.shop']);
+  const either: LocatorExpression = { kind: 'union', left: query('testId', 'ABOUT'), right: query('testId', 'backgrounds') };
+  expect(owners(either)).toEqual(['in front']);
+  expect(owners({ kind: 'index', source: either, index: 'last' })).toEqual(['in front']);
+  expect(owners({ kind: 'index', source: either, index: 1 })).toEqual([]);
+  expect(owners(query('label', 'Buy'))).toEqual(['com.example.shop']);
+  expect(owners(query('role', 'button', { name: exact('Buy') }))).toEqual([]);
 });
 
 it('keeps the role a selector gives a node when a scope leaves out the ancestors that decide it, and matches none of them', () => {
@@ -325,5 +396,27 @@ describe('Android resource ids without their package', () => {
 
   it('leaves iOS identifiers as they are, whatever they spell', () => {
     expect(testIds(query('testId', 'greet'), { platform: 'ios' })).toEqual([]);
+  });
+
+  it('deduplicates nested placeholder echoes in favor of the editable input while keeping distinct siblings', () => {
+    const searchBar = project([
+      { depth: 0, role: 'android.widget.FrameLayout' },
+      { depth: 1, role: 'android.widget.EditText', identifier: 'open_search_bar', placeholder: 'Search contacts', editable: true },
+      { depth: 2, role: 'android.widget.TextView', identifier: 'open_search_bar_text_view', placeholder: 'Search contacts', editable: false },
+    ]);
+    expect(resolveExpression(query('placeholder', 'Search contacts'), searchBar.index, 'android').map((e) => e.node.testId)).toEqual(['open_search_bar']);
+
+    const inputLayout = project([
+      { depth: 0, role: 'android.widget.FrameLayout', identifier: 'email_layout', placeholder: 'Email' },
+      { depth: 1, role: 'android.widget.EditText', identifier: 'email_input', placeholder: 'Email', editable: true },
+    ]);
+    expect(resolveExpression(query('placeholder', 'Email'), inputLayout.index, 'android').map((e) => e.node.testId)).toEqual(['email_input']);
+
+    const siblings = project([
+      { depth: 0, role: 'android.widget.LinearLayout' },
+      { depth: 1, role: 'android.widget.EditText', identifier: 'first', placeholder: 'Name', editable: true },
+      { depth: 1, role: 'android.widget.EditText', identifier: 'second', placeholder: 'Name', editable: true },
+    ]);
+    expect(resolveExpression(query('placeholder', 'Name'), siblings.index, 'android').map((e) => e.node.testId)).toEqual(['first', 'second']);
   });
 });
