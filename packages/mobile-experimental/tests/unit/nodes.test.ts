@@ -492,7 +492,6 @@ describe('snapshot projection', () => {
     }
   });
 
-<<<<<<< HEAD
   it('projects what an iOS web page says of its selects, dialogs, alerts, pressed buttons, and heading levels', () => {
     const { index } = project([
       { depth: 0, role: 'WebView' },
