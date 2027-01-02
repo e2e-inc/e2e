@@ -163,7 +163,7 @@ export function redactUrlsInText(text: string): string {
     .replace(NAMED_QUERY_VALUE, trailing);
 }
 
-const MAILTO_LINK = /^mailto:[^/?#:]*(?:[?#]|$)/i;
+const MAILTO_LINK = /^mailto:(?:(?!%3a)[^/?#:])*(?:[?#]|$)/i;
 
 /**
  * Shared redaction rule for HTTP(S) URLs and custom-scheme deep links:
