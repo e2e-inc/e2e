@@ -421,14 +421,14 @@ impl Accessibility {
         // large accessibility tree just to check a handful of overflow candidates. Ambiguous or capped candidates fall back
         // to `VISIBLE_POINT` with its own probe allowance inside the same `OVERFLOW_BUDGET`.
         if references.is_none() && can_hit_test_overflow(self.facing, process_name(app.pid).as_deref()) {
-            let Some((found, next_unresolved)) =
-                probe_overflow_hits(list, screen, unresolved, MAX_OVERFLOW_PROBES, |point| in_budget(self.element_at(point, &probe_call), call))?
-            else {
-                return Ok(());
-            };
+            let (found, next_unresolved, complete) =
+                probe_overflow_hits(list, screen, unresolved, MAX_OVERFLOW_PROBES, |point| in_budget(self.element_at(point, &probe_call), call))?;
             for scroller in found {
                 list[scroller].overflows = true;
                 overflowing.push(scroller);
+            }
+            if !complete {
+                return Ok(());
             }
             unresolved = next_unresolved;
             if unresolved.is_empty() {
@@ -781,17 +781,17 @@ fn can_hit_test_overflow(facing: Option<Orientation>, process: Option<&str>) -> 
     facing == Some(Orientation::Portrait) && process.is_none_or(|name| !draws_home(name))
 }
 
-type OverflowHits = (Vec<usize>, Vec<(usize, Vec<usize>)>);
+type OverflowHits = (Vec<usize>, Vec<(usize, Vec<usize>)>, bool);
 
-/// Probes portrait overflow candidates with direct hit tests up to `limit`, returning confirmed overflowing scrollers and
-/// only the ambiguous or unprobed descendants that still need the `VISIBLE_POINT` fallback.
+/// Probes portrait overflow candidates with direct hit tests up to `limit`, returning confirmed overflowing scrollers,
+/// ambiguous or unprobed descendants for `VISIBLE_POINT` fallback, and whether `OVERFLOW_BUDGET` stayed intact.
 fn probe_overflow_hits(
     list: &[Element],
     screen: Rect,
     candidates: Vec<(usize, Vec<usize>)>,
     mut limit: usize,
     mut probe: impl FnMut(Point) -> Outcome<Option<Option<Element>>>,
-) -> Outcome<Option<OverflowHits>> {
+) -> Outcome<OverflowHits> {
     let ends = subtree_ends(list);
     let mut probed: HashMap<usize, Option<Element>> = HashMap::new();
     let mut overflowing = Vec::new();
@@ -812,7 +812,7 @@ fn probe_overflow_hits(
                         continue;
                     }
                     limit -= 1;
-                    let Some(hit) = probe(point)? else { return Ok(None) };
+                    let Some(hit) = probe(point)? else { return Ok((overflowing, unresolved, false)) };
                     probed.insert(descendant, hit);
                     probed.get(&descendant).and_then(Option::as_ref)
                 }
@@ -832,7 +832,7 @@ fn probe_overflow_hits(
             unresolved.push((scroller, pending));
         }
     }
-    Ok(Some((overflowing, unresolved)))
+    Ok((overflowing, unresolved, true))
 }
 
 /// Classifies a portrait `HIT_TEST` at a point outside `scroller`'s frame:
@@ -1044,17 +1044,24 @@ mod tests {
         ];
         let candidates = vec![(1, vec![2, 3]), (4, vec![5, 6]), (7, vec![8])];
         let mut calls = 0;
-        let (overflowing, unresolved) = probe_overflow_hits(&list, screen, candidates, 3, |point| {
+        let (overflowing, unresolved, complete) = probe_overflow_hits(&list, screen, candidates, 3, |point| {
             calls += 1;
             // c1 (y=110) hits unrelated sibling -> clipped; c2 (y=150) & c3 (y=310) return None -> ambiguous.
             let hit = if (point.y - 110.0).abs() < 1.0 { Some(el(0, "below", 600.0)) } else { None };
             Ok(Some(hit))
         })
-        .unwrap()
         .unwrap();
+        assert!(complete);
         assert_eq!(calls, 3, "respects hit-test cap");
         assert!(overflowing.is_empty());
         assert_eq!(unresolved, vec![(1, vec![3]), (4, vec![5, 6]), (7, vec![8])], "drops clipped c1, carries ambiguous c2/c3 and capped c4/c5");
+
+        let (partial, _, complete) = probe_overflow_hits(&list, screen, vec![(1, vec![2]), (4, vec![5])], 3, |point| {
+            if (point.y - 110.0).abs() < 1.0 { Ok(Some(Some(el(0, "c1", 100.0)))) } else { Ok(None) }
+        })
+        .unwrap();
+        assert!(!complete);
+        assert_eq!(partial, vec![1], "confirmed overflow mark survives a later budget timeout");
     }
 
     #[test]
