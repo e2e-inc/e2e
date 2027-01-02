@@ -607,7 +607,11 @@ export class DesktopSurface {
     return id;
   }
 
-  private project(raw: RawSnapshot, scope: string, options: Pick<ProjectOptions, 'minimized' | 'origin' | 'offscreenItems'> & { readonly interactive: boolean }): ProjectedScreen {
+  private project(
+    raw: RawSnapshot,
+    scope: string,
+    options: Pick<ProjectOptions, 'minimized' | 'origin' | 'offscreenItems' | 'forObservation'> & { readonly interactive: boolean },
+  ): ProjectedScreen {
     const prefix = `${scope}|${options.interactive ? 'i' : 'w'}|`;
     const used = new Set<string>();
     const present = new Set<string>();
@@ -707,7 +711,13 @@ export class DesktopSurface {
     return where.kind === 'window' ? where.id : this.activeChoice(windows);
   }
 
-  private async readWindows(operation: EngineCall, windowId?: string, whole = false, offscreenItems = whole): Promise<WindowsRead & { readonly where: CallWindow; readonly fellBack: boolean }> {
+  private async readWindows(
+    operation: EngineCall,
+    windowId?: string,
+    whole = false,
+    offscreenItems = whole,
+    forObservation = false,
+  ): Promise<WindowsRead & { readonly where: CallWindow; readonly fellBack: boolean }> {
     const windows = await this.ownWindows(operation, 'appMustRun');
     const where: CallWindow = windowId === undefined ? this.named(operation, windows) : { kind: 'window', id: windowId };
     const target = this.readTarget(where, windows);
@@ -730,7 +740,12 @@ export class DesktopSurface {
       if (window.accessible === false) continue;
       try {
         const raw = await this.read('snapshot', operation, (driver, timeoutMs) => driver.snapshot({ pid, windowId: window.id, maxDepth: this.options.maxDepth, interactive, offscreenItems, timeoutMs }));
-        const projected = this.project(raw, raw.window?.id ?? window.id, { minimized: window.minimized === true, interactive, offscreenItems });
+        const projected = this.project(raw, raw.window?.id ?? window.id, {
+          minimized: window.minimized === true,
+          interactive,
+          offscreenItems,
+          forObservation,
+        });
         const sheet = sheetKey(window);
         screen = sheet === undefined ? projected : { ...projected, sheet };
         fellBack = index > 0;
@@ -751,7 +766,15 @@ export class DesktopSurface {
         throw screen === undefined && error instanceof EngineError && error.code === 'NODE_STALE' ? new EngineError('NODE_STALE', error.message, { retryable: true, cause: STATUS_ITEMS_UNREAD }) : error;
       });
       if (raw === null) for (const identity of this.ids.keys()) if (identity.startsWith(`${STATUS_ITEMS}|`)) this.ids.delete(identity);
-      const items = raw === null ? undefined : this.project(raw, STATUS_ITEMS, { interactive, offscreenItems, ...(screen === undefined ? {} : { origin: screen.window }) });
+      const items =
+        raw === null
+          ? undefined
+          : this.project(raw, STATUS_ITEMS, {
+              interactive,
+              offscreenItems,
+              forObservation,
+              ...(screen === undefined ? {} : { origin: screen.window }),
+            });
       screen = screen === undefined || items === undefined ? (screen ?? items) : withStatusItems(screen, items);
     }
     return { ...read, failures, fellBack, ...(screen === undefined ? {} : { screen }) };
@@ -811,7 +834,7 @@ export class DesktopSurface {
     this.requireApp();
     if (options?.pixels === true && options.fullPage === true) throw unsupported(FULL_PAGE_REFUSAL);
     const operation = withDeadline(context);
-    const read = await this.readWindows(operation);
+    const read = await this.readWindows(operation, undefined, false, false, true);
     const screen = this.readable(read);
     if (screen === undefined) {
       return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'window' }, viewport: { width: 0, height: 0 } };
