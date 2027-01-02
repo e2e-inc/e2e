@@ -81,8 +81,9 @@ await app.open();
 - `get`, `set`, and `clear` are bounded by
   [`timeout`](/reference/config#timeout).
 - On mobile, `get` and `set` also schedule a cleanup: when the context closes,
-  the app's data is cleared (and on a local iOS simulator, the entire simulator
-  keychain is reset, affecting all apps; use a dedicated simulator). See
+  the app's data is cleared (on a local iOS simulator, its shared App Groups
+  are also emptied and the entire simulator keychain is reset, affecting other
+  apps; use a dedicated simulator). See
   [Storage cleanup](/reference/mobile#storage-cleanup).
 
 | Throws | When |
