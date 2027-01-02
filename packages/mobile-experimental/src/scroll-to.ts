@@ -64,6 +64,7 @@ export async function dragToEdge(device: EdgeDevice, before: string | undefined)
     const { frames } = device;
     const atEdge = frames === undefined ? undefined : device.showsEdge();
     const moreAhead = !device.springs && atEdge === false;
+    const flung = moreAhead || (passes === 0 && atEdge === false);
     if (moreAhead && after !== undefined && after !== last) {
       stalled = overlapsMovedContent(last, after) ? stalled + 1 : 0;
     } else {
@@ -74,7 +75,7 @@ export async function dragToEdge(device: EdgeDevice, before: string | undefined)
     if (
       probeStall
       || doubted
-      || (after === last ? !moreAhead : atEdge === true || (!moreAhead && bounces(last, after, device.dragLength * MOST_BOUNCE)))
+      || (after === last ? !moreAhead : atEdge === true || (!flung && bounces(last, after, device.dragLength * MOST_BOUNCE)))
     ) {
       const waitMs = Math.min(REST_CAP_MS, device.remainingMs() - readMs);
       if (frames !== undefined && waitMs > 0 && (await frames.cameToRest(waitMs))) after = await device.read();

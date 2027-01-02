@@ -964,9 +964,12 @@ describe('deterministic actions', () => {
 
   const STEP = { kind: 'swipe', direction: 'down', distance: 0.65, durationMs: 800 } as const;
 
-  async function scrollHarness(...behind: NodeFixture[]): Promise<Harness> {
+  const sheetOf = (windowId: string): NodeFixture => ({ depth: 2, role: 'Other', subrole: 'UITransitionView', windowId, rect: { x: 0, y: 0, width: 390, height: 844 } });
+  const alertOf = (label: string): NodeFixture => ({ depth: 2, role: 'Alert', label, rect: { x: 60, y: 300, width: 270, height: 180 } });
+
+  async function scrollHarness(modal: readonly NodeFixture[] = [], ...behind: NodeFixture[]): Promise<Harness> {
     const h = harness({ transition: 1_500 });
-    h.fake.respond('snapshot', () => staged(['a'], 'none', { ...SHEET_BUTTON, label: 'Row', rect: { x: 0, y: 700 - 10 * h.fake.of('swipe').length, width: 390, height: 44 } }, ...behind));
+    h.fake.respond('snapshot', () => staged(['a'], 'none', ...modal, { ...SHEET_BUTTON, label: 'Row', rect: { x: 0, y: 700 - 10 * h.fake.of('swipe').length, width: 390, height: 44 } }, ...behind));
     h.fake.respond('settle', async ({ quietMs }) => {
       await sleep(quietMs);
       return { settled: true, waitedMs: quietMs, frames: 0 };
@@ -1000,15 +1003,19 @@ describe('deterministic actions', () => {
     expect(h.fake.lastArgs('tap')).toMatchObject({ point: { x: 195, y: 682 } });
   });
 
-  it('sends repeat swipes on the read before each while the app the test opened is listed behind the one in front', async () => {
-    const shop = (node: NodeFixture): NodeFixture => ({ ...node, rect: { x: 0, y: 0, ...PHONE }, bundleId: 'com.example.shop', behind: true, invisible: true, hittable: false });
-    const h = await scrollHarness(
-      shop({ depth: 0, role: 'Application', label: 'Shop' }),
-      shop({ depth: 1, role: 'Window', subrole: 'UIWindow' }),
-      shop({ depth: 2, role: 'Other', subrole: 'UITransitionView', windowId: 'shop' }),
-      shop({ depth: 3, role: 'Other', subrole: 'UIViewControllerWrapperView' }),
-      shop({ depth: 4, role: 'Other', windowId: 'orders' }),
-    );
+  const behindApp = (node: NodeFixture): NodeFixture => ({ ...node, rect: { x: 0, y: 0, ...PHONE }, bundleId: 'com.example.shop', behind: true, invisible: true, hittable: false });
+
+  it.each([
+    ['the app the test opened is listed behind the one in front', [], [
+      behindApp({ depth: 0, role: 'Application', label: 'Shop' }),
+      behindApp({ depth: 1, role: 'Window', subrole: 'UIWindow' }),
+      behindApp({ depth: 2, role: 'Other', subrole: 'UITransitionView', windowId: 'shop' }),
+      behindApp({ depth: 3, role: 'Other', subrole: 'UIViewControllerWrapperView' }),
+      behindApp({ depth: 4, role: 'Other', windowId: 'orders' }),
+    ]],
+    ['the sheet around the list stays up', [sheetOf('sheet')], []],
+  ])('sends repeat swipes on the read before each while %s', async (_name, modal, behind) => {
+    const h = await scrollHarness(modal, ...behind);
     await h.handle.perform!((await observed(h, 'Scroller')).ref, STEP, test());
     const scrolledAt = Date.now();
     const reads = h.fake.of('snapshot').length;
@@ -1023,12 +1030,16 @@ describe('deterministic actions', () => {
   });
 
   it.each([
-    ['a sheet came in', STEP, staged(['a'], 'full')],
-    ['the read left nodes out', STEP, { ...staged(['a'], 'none'), truncated: true }],
-    ['the swipe is short enough to fling the list', { ...STEP, durationMs: 150 }, staged(['a'], 'none')],
-  ])('waits for the screen to rest before a repeat swipe when %s', async (_name, step, shown) => {
+    ['a sheet came in', STEP, [], staged(['a'], 'full')],
+    ['the sheet closed', STEP, [sheetOf('sheet')], staged(['a'], 'none')],
+    ['another sheet took the place of the one before', STEP, [sheetOf('sheet')], staged(['a'], 'none', sheetOf('next'))],
+    ['another alert took the place of the one before', STEP, [alertOf('Save?')], staged(['a'], 'none', alertOf('Saved'))],
+    ['the screen inside the sheet changed', STEP, [sheetOf('sheet')], staged(['b'], 'none', sheetOf('sheet'))],
+    ['the read left nodes out', STEP, [], { ...staged(['a'], 'none'), truncated: true }],
+    ['the swipe is short enough to fling the list', { ...STEP, durationMs: 150 }, [], staged(['a'], 'none')],
+  ])('waits for the screen to rest before a repeat swipe when %s', async (_name, step, modal, shown) => {
     for (const scope of ['list', 'screen'] as const) {
-      const h = await scrollHarness();
+      const h = await scrollHarness(modal);
       await h.handle.perform!((await scrollers[scope](h)).ref, step, test());
       h.fake.respond('snapshot', () => shown);
       const target = await scrollers[scope](h);

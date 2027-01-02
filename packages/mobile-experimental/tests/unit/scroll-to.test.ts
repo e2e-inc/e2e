@@ -206,6 +206,37 @@ describe('scrollTo on the device surface', () => {
     expect(offset).toBe(END);
   });
 
+  it.each([
+    ['drags on at once after a first drag whose fling looks like a bounce, when a phone\'s list says it has more below', 3, [90, 60, 30], false, ['swipe', 'swipe']],
+    ['waits out the bounce of a first drag at the edge, when a phone\'s list says it has no more below', 0, [90, 30], false, ['swipe', 'settle']],
+    ['still ends at the edge of a phone\'s list that bounces and always says it has more below', 0, [90, 30], true, ['swipe', 'swipe']],
+  ])('%s', async (_name, rowsLeft, motion, alwaysMore, begins) => {
+    const h = await onPhone();
+    h.fake.respond('settle', () => {
+      moving = [];
+      return { settled: true, waitedMs: 0, frames: 0 };
+    });
+    let offset = END - rowsLeft * ROW;
+    let moving: number[] = [];
+    h.fake.respond('swipe', () => {
+      const moved = Math.min(END, offset + 2 * ROW) - offset;
+      offset += moved;
+      moving = motion.map((by) => (moved > 0 ? -by : by));
+      return null;
+    });
+    h.fake.respond('snapshot', () => {
+      const at = offset + (moving.shift() ?? 0);
+      const shown = rows(at, (row) => ({ label: `Row ${row}` }));
+      const nodes = shown.nodes.map((node) => (node.role === 'Other' && node.depth === 1 ? { ...node, scrollable: true, hiddenBelow: alwaysMore || at < END } : node));
+      return { ...shown, nodes };
+    });
+    const { root } = await h.handle.observe!({}, operation());
+    const before = h.fake.calls.length;
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+    expect(offset).toBe(END);
+    expect(h.fake.methods(before).filter((method) => method === 'swipe' || method === 'settle').slice(0, 2)).toEqual(begins);
+  });
+
   const CARDS = { x: 0, y: 100, width: PHONE.width, height: 600 };
   const cards = (offset: number, height: number, count: number, more?: boolean): ScreenFixture => ({
     ...SETTINGS_SNAPSHOT,
