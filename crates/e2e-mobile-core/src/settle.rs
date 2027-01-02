@@ -339,7 +339,7 @@ fn gave_up(failure: DriverFailure, seen: Option<Seen>, placement: Placement, cov
 
 pub fn covered(call: &Call) -> DriverFailure {
     DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: something covers the element", call.label()))
-        .with_hint("answer the alert or close what is over it first")
+        .with_hint("answer the alert or close what is over it, or scroll the element into view if its list or page cuts it off")
 }
 
 #[cfg(test)]
