@@ -189,7 +189,9 @@ export class NodeAction {
   private async focus(target: NodeBinding): Promise<unknown> {
     if (!isFocusableField(target.node)) throw unsupported(`only editable fields take focus; node ${target.id} is ${target.node.role ?? 'unknown'}`);
     if (this.deterministic && this.fieldFocus(target) === 'confirmed') return undefined;
-    return this.tap(target);
+    const { aim, found } = await this.reach(target);
+    if (!isFocusableField(found.node)) throw unsupported(`only editable fields take focus; node ${found.id} is ${found.node.role ?? 'unknown'}`);
+    return this.input.send((call) => this.driver.tap(aim, call));
   }
 
   private async multiTap(target: NodeBinding, count: number): Promise<unknown> {
