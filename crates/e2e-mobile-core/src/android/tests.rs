@@ -2691,6 +2691,36 @@ fn deny_and_reset_include_group_siblings_without_widening_grant_or_failing_on_fi
 
 /// Android 11 leaves an already revoked permission as it is, so another revoke would not make it ask again.
 #[test]
+fn data_is_cleared_without_the_keystore_keys_where_the_driver_can_reach_it() {
+    for (grants, clears) in [("run-as 'dev.app' --user 0", false), ("su 0", false), ("nobody", true)] {
+        let service = move |asked: &str, stream: &mut TcpStream| {
+            if words(asked).is_some_and(|command| command.starts_with("package path")) {
+                return stream.write_all(b"package:/data/app/dev.app/base.apk").is_ok();
+            }
+            if words(asked).is_some_and(|command| command.starts_with("package clear ")) {
+                return stream.write_all(b"Success").is_ok();
+            }
+            let Some(command) = asked.strip_prefix("shell,v2,raw:") else { return false };
+            let refused = command.ends_with(" true") && !command.starts_with(grants);
+            stream.write_all(&packet(3, &[refused.into()])).is_ok()
+        };
+        let (adb, mut session) =
+            phone(
+                service,
+                |operation, _| if operation == Operation::Permissions as u8 { Wire::default().int(1).text("android.permission.CAMERA").0 } else { Vec::new() },
+            );
+        session.opened = Some("dev.app".into());
+        session.clear_app_data("dev.app", &call(5000)).unwrap();
+        let ran = commands(&adb);
+        assert_eq!(ran.iter().any(|command| command.starts_with("package clear ")), clears, "{grants}: {ran:?}");
+        assert_eq!(ran.iter().any(|command| command.starts_with("package revoke ")), !clears, "its permissions are asked for again: {ran:?}");
+        let wiped: Vec<_> = adb.services().into_iter().filter(|service| service.contains("sh -c") && service.contains("rm -rf")).collect();
+        assert_eq!(wiped.len(), if clears { 0 } else { 2 }, "{wiped:?}");
+        assert!(wiped.iter().all(|service| service.contains(grants)) && session.opened.is_none());
+    }
+}
+
+#[test]
 fn an_older_android_resets_no_permission_that_was_denied_for_good() {
     let declared = Wire::default().int(2).text("android.permission.CAMERA").text("android.permission.RECORD_AUDIO").0;
     let (adb, mut session) = phone(

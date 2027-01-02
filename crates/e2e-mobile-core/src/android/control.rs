@@ -37,6 +37,10 @@ const FOLDS: Duration = Duration::from_secs(15);
 const CLEAR_LOOKS: u32 = 3;
 const CLEAR_LOOK_GAP: Duration = Duration::from_millis(250);
 
+/// Removes an app's data files while keeping `lib` untouched and emptying `cache`/`code_cache` in place so their
+/// setgid `u0_a*_cache` directory ownership is preserved.
+const WIPE: &str = r#"for e in * .[!.]* ..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; case "$e" in lib) continue;; cache|code_cache) if [ -d "$e" ] && [ ! -L "$e" ]; then (cd "$e" && for c in * .[!.]* ..?*; do [ -e "$c" ] || [ -L "$c" ] || continue; rm -rf -- "./$c" 2>/dev/null || true; done); continue; fi;; esac; rm -rf -- "./$e" 2>/dev/null && continue; [ -L "./$e" ] || find "./$e" -type d -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf -- "./$e" || exit $?; done"#;
+
 /// What became of a lock screen that was asked to make way.
 enum Lock {
     Open {
@@ -422,10 +426,45 @@ impl AndroidSession {
 
     pub(super) fn clear_data(&mut self, package: &str, call: &Call) -> Outcome<()> {
         self.require_installed(package, call)?;
+        if self.wipe_data(package, call)? {
+            return Ok(());
+        }
         let user = self.user(call)?;
         let answer = self.device.cmd(&["package", "clear", "--user", &user, package], call)?;
         self.has_ended(package);
         if answer.contains("Success") { Ok(()) } else { Err(said(call, &format!("Android did not clear {package}"), &answer)) }
+    }
+
+    /// Clears an app's data and permissions while leaving its Android Keystore keys intact so encrypted data from a
+    /// restored session snapshot remains readable. `pm clear` deletes Keystore keys too. Only a debuggable app (`run-as`)
+    /// or rooted device (`su 0`) permits direct file wipe; returns `false` to fall back to `pm clear` otherwise.
+    fn wipe_data(&mut self, package: &str, call: &Call) -> Outcome<bool> {
+        let user = self.user(call)?;
+        let as_app = format!("run-as {} --user {user}", quote(package));
+        let mut shell = None;
+        for way in [as_app.as_str(), "su 0"] {
+            if self.device.shell(&format!("{way} true"), call)?.code == 0 {
+                shell = Some(way);
+                break;
+            }
+        }
+        let Some(shell) = shell else { return Ok(false) };
+        self.stop_app(package, call)?;
+        let reset = PermissionParams { bundle_id: package.to_owned(), permission: Permission::All, state: PermissionState::Reset };
+        match self.change_permission(&reset, call) {
+            // Before Android 13 only `pm clear` forgets what was denied for good.
+            Err(failure) if failure.code == DriverErrorCode::UnsupportedCapability => return Ok(false),
+            changed => changed?,
+        }
+        for folder in ["user", "user_de"] {
+            let wipe = format!("cd {} && {{ {WIPE}; }}", quote(&format!("/data/{folder}/{user}/{package}")));
+            if self.device.shell_change(&format!("{shell} sh -c {}", quote(&wipe)), call)?.code != 0 {
+                return Ok(false);
+            }
+        }
+        let shared = ["data", "media"].map(|kind| quote(&format!("/storage/emulated/{user}/Android/{kind}/{package}")));
+        let wiped = self.device.shell_change(&format!("rm -rf {}", shared.join(" ")), call)?;
+        Ok(wiped.code == 0)
     }
 
     fn foreground(&mut self, call: &Call) -> Outcome<super::protocol::Foreground> {
