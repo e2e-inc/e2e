@@ -191,7 +191,10 @@ struct State {
     link_prompts: Option<Vec<LinkPrompt>>,
     /// When the last operation that acts on the device ended. What it set off may not have been drawn yet.
     acted: Instant,
-    dismissed_at: Option<Instant>,
+    /// When the last action that may raise a keyboard ended, or `None` after `dismiss_keyboard`. Warm opens and settings calls
+    /// preserve this timestamp instead of restarting the 1.5 s autofocus wait.
+    may_call_keyboard: Option<Instant>,
+    keep_keyboard_clock: bool,
     seen: Option<LastLook>,
     /// The screen as it last came to rest, and when that was seen, until the next operation that acts on the device.
     rested: Option<(Thumbnail, Instant)>,
@@ -439,7 +442,8 @@ impl State {
             holds_text: None,
             link_prompts: None,
             acted: Instant::now(),
-            dismissed_at: None,
+            may_call_keyboard: Some(Instant::now()),
+            keep_keyboard_clock: false,
             seen: None,
             rested: None,
             resumed: Cell::new(None),
@@ -503,8 +507,13 @@ impl State {
             self.types = true;
         }
         self.holds_text = None;
+        self.keep_keyboard_clock = false;
         let outcome = work(self);
-        self.acted = Instant::now();
+        let now = Instant::now();
+        self.acted = now;
+        if !self.keep_keyboard_clock {
+            self.may_call_keyboard = Some(now);
+        }
         self.seen = None;
         self.rested = None;
         outcome
@@ -1167,7 +1176,7 @@ impl State {
         if self.tv {
             return Ok(());
         }
-        let pending = (self.dismissed_at != Some(self.acted)).then_some(self.acted);
+        let pending = self.may_call_keyboard;
         let shown = call.until(CALLS_KEYBOARD, POLL, || {
             let look = self.look(call)?;
             Ok(tree::keyboard_to_dismiss(&look.list, look.viewport, pending.map(|at| at.elapsed()), self.quiet_for() >= AT_REST))
@@ -1427,6 +1436,8 @@ impl State {
         self.opened = Some(Opened { pid, bundle_id: bundle_id.clone(), behind: Behind::default() });
         if let Some(url) = params.url.as_deref().filter(|_| first_link.is_none()) {
             self.open_url(url, None, call).map_err(DriverFailure::delivered)?;
+        } else if warm {
+            self.keep_keyboard_clock = true;
         }
         Ok(info)
     }
@@ -2011,7 +2022,7 @@ impl MobileSession for Session {
         self.0.act(call, |state, call| {
             state.ready(call)?;
             state.acting(call, |state| state.dismiss_keyboard(call))?;
-            state.dismissed_at = Some(state.acted);
+            state.may_call_keyboard = None;
             Ok(())
         })
     }
@@ -2059,29 +2070,47 @@ impl MobileSession for Session {
 
     fn set_permission(&mut self, params: &PermissionParams, call: &Call) -> Outcome<()> {
         let params = params.clone();
-        act!(self, call, |state, call| state.set_permission(&params, call))
+        act!(self, call, |state, call| {
+            state.keep_keyboard_clock = true;
+            state.set_permission(&params, call)
+        })
     }
 
     fn set_location(&mut self, params: &LocationParams, call: &Call) -> Outcome<()> {
         let params = *params;
-        set!(self, call, |state| state.device.set_location(&params))
+        set!(self, call, |state| {
+            state.keep_keyboard_clock = true;
+            state.device.set_location(&params)
+        })
     }
 
     fn clear_location(&mut self, call: &Call) -> Outcome<()> {
-        act!(self, call, |state, call| change(&state.touched, call, || state.device.clear_location(call)))
+        act!(self, call, |state, call| {
+            state.keep_keyboard_clock = true;
+            change(&state.touched, call, || state.device.clear_location(call))
+        })
     }
 
     fn set_appearance(&mut self, appearance: Appearance, call: &Call) -> Outcome<()> {
-        set!(self, call, |state| state.device.set_appearance(appearance))
+        set!(self, call, |state| {
+            state.keep_keyboard_clock = true;
+            state.device.set_appearance(appearance)
+        })
     }
 
     fn set_locale(&mut self, locale: Option<&str>, call: &Call) -> Outcome<LocaleChange> {
         let locale = locale.map(str::to_owned);
-        act!(self, call, |state, call| state.set_locale(locale.as_deref(), call))
+        act!(self, call, |state, call| {
+            state.keep_keyboard_clock = true;
+            state.set_locale(locale.as_deref(), call)
+        })
     }
 
     fn set_orientation(&mut self, orientation: Orientation, call: &Call) -> Outcome<()> {
-        act!(self, call, |state, call| state.set_orientation(orientation, call))
+        act!(self, call, |state, call| {
+            state.keep_keyboard_clock = true;
+            state.set_orientation(orientation, call)
+        })
     }
 
     fn set_wifi(&mut self, enabled: bool, _call: &Call) -> Outcome<()> {
