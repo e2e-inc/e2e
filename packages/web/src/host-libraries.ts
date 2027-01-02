@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
+import type { BrowserName } from './browser-connection.ts';
+import { quotedInstallCommand } from './install-command.ts';
 
 const LDD_TIMEOUT_MS = 5_000;
 const LISTED_LIBRARIES = 5;
@@ -93,7 +95,7 @@ function outdatedRequirement({ library, needed, present }: OutdatedLibrary): str
   return `glibc ${needed} or newer (this system has ${present === undefined ? 'an older version' : `glibc ${present}`})`;
 }
 
-export function libraryGapsMessage(name: string, { missing, outdated }: HostLibraryGaps): string | undefined {
+export function libraryGapsMessage(name: BrowserName, { missing, outdated }: HostLibraryGaps, env: NodeJS.ProcessEnv): string | undefined {
   if (outdated.length > 0) {
     const fix = outdated.some(({ library }) => library === 'glibc')
       ? 'installing packages does not fix this, so use a newer Linux release or container image'
@@ -104,5 +106,5 @@ export function libraryGapsMessage(name: string, { missing, outdated }: HostLibr
   const listed = missing.slice(0, LISTED_LIBRARIES).join(', ');
   const rest = missing.length > LISTED_LIBRARIES ? ` and ${String(missing.length - LISTED_LIBRARIES)} more` : '';
   const count = missing.length === 1 ? 'a system library is' : `${String(missing.length)} system libraries are`;
-  return `${name} cannot launch: ${count} missing (${listed}${rest}); run "npx @e2e-dev/web install ${name} --with-deps" (pnpm: "pnpm exec e2e-web install ${name} --with-deps")`;
+  return `${name} cannot launch: ${count} missing (${listed}${rest}); run ${quotedInstallCommand([name], env, { withDeps: true })} (pnpm: ${quotedInstallCommand([name], env, { runner: 'pnpm exec e2e-web', withDeps: true })})`;
 }

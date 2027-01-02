@@ -10,6 +10,7 @@ import { ConfigurationError, EngineError, InfrastructureError, raceAbort, sleep,
 import { browserCacheDirectory } from '@e2e-dev/dom';
 import { BROWSER_TITLES, CHROMIUM_SANDBOX_FAILURE, CHROMIUM_SANDBOX_PROBLEM, type BrowserName } from './browser-connection.ts';
 import { hostLibraryGaps, libraryGapsMessage, type HostLibraryGaps, type HostLibraryProbe } from './host-libraries.ts';
+import { quotedInstallCommand, usesE2eChromium } from './install-command.ts';
 import { message } from './support.ts';
 import { extractZip } from './zip.ts';
 
@@ -22,7 +23,9 @@ interface PinnedArchive {
   readonly executable: string;
 }
 
-interface PinnedBrowsers extends Readonly<Record<Exclude<BrowserName, 'chromium'>, Readonly<Record<string, PinnedArchive>>>> {
+type PinnedBuildName = Exclude<BrowserName, 'chromium'> | 'e2e-chromium';
+
+interface PinnedBrowsers extends Readonly<Record<PinnedBuildName, Readonly<Record<string, PinnedArchive>>>> {
   readonly chromium: { readonly version: string };
 }
 
@@ -56,9 +59,15 @@ interface BrowserBuild {
   readonly sha256?: string;
 }
 
-export function launchSupportProblem(name: BrowserName, headed: boolean, platform: NodeJS.Platform = process.platform, uid: number | undefined = process.getuid?.()): string | undefined {
+export function requireLaunchSupport(name: BrowserName, headed: boolean, env: Env): void {
+  const problem = launchSupportProblem(name, headed, env);
+  if (problem !== undefined) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', problem);
+}
+
+function launchSupportProblem(name: BrowserName, headed: boolean, env: Env): string | undefined {
+  if (usesE2eChromium(name, env)) return headed ? 'headed mode is not supported with E2E_CHROMIUM=e2e; run headless or unset E2E_CHROMIUM' : undefined;
   if (headed && name !== 'chromium') return `headed mode is not supported on local ${name}; run headless or use browser: "chromium"`;
-  if (name === 'webkit' && platform === 'linux' && uid === 0) return 'Linux WebKit cannot run as root; run as an unprivileged user';
+  if (name === 'webkit' && process.platform === 'linux' && process.getuid?.() === 0) return 'Linux WebKit cannot run as root; run as an unprivileged user';
   return undefined;
 }
 
@@ -68,7 +77,8 @@ function fullExecutable(): string {
 }
 
 function browserBuild(name: BrowserName, env: Env, headed: boolean): BrowserBuild | undefined {
-  if (name !== 'chromium') return pinnedBuild(name, env);
+  if (name !== 'chromium') return pinnedBuild(name, BROWSER_TITLES[name], env);
+  if (usesE2eChromium(name, env)) return headed ? undefined : pinnedBuild('e2e-chromium', 'Chromium headless shell', env);
   const platform = DOWNLOAD_PLATFORMS[HOST];
   if (platform === undefined) return undefined;
   const { version } = PINNED.chromium;
@@ -84,12 +94,12 @@ function browserBuild(name: BrowserName, env: Env, headed: boolean): BrowserBuil
   };
 }
 
-function pinnedBuild(name: Exclude<BrowserName, 'chromium'>, env: Env): BrowserBuild | undefined {
+function pinnedBuild(name: PinnedBuildName, title: string, env: Env): BrowserBuild | undefined {
   const pinned = PINNED[name][HOST];
   if (pinned === undefined) return undefined;
   const directory = path.join(browserCacheDirectory(env), `${name}-${pinned.version}`);
   return {
-    title: `${BROWSER_TITLES[name]} (e2e-browser ${pinned.version})`,
+    title: `${title} (e2e-browser ${pinned.version})`,
     directory,
     executable: path.join(directory, pinned.executable),
     url: pinned.url,
@@ -98,7 +108,8 @@ function pinnedBuild(name: Exclude<BrowserName, 'chromium'>, env: Env): BrowserB
   };
 }
 
-function unsupportedPlatform(name: BrowserName): string {
+function unsupportedPlatform(name: BrowserName, env: Env): string {
+  if (usesE2eChromium(name, env)) return `E2E_CHROMIUM=e2e has no build for ${HOST}; supported platforms are ${Object.keys(PINNED['e2e-chromium']).join(', ')}. Unset E2E_CHROMIUM to use Chrome for Testing`;
   if (name === 'chromium') return `Chrome for Testing has no chromium build for ${HOST}; connect to a browser with web({ connect }) or a browser provider instead`;
   return `${name} has no build for ${HOST}; supported platforms are ${Object.keys(PINNED[name]).join(', ')}. Use browser: 'chromium', or connect to a browser with web({ connect }) or a browser provider`;
 }
@@ -179,13 +190,16 @@ export async function browserCheck(
   isInstalled: (name: BrowserName) => boolean | Promise<boolean> = async (browser) => await runnableExecutable(browser, env, headed) !== undefined,
   libraryGaps: (name: BrowserName) => HostLibraryGaps | Promise<HostLibraryGaps> = (browser) => browserLibraryGaps(browser, env, headed),
 ): Promise<EngineDoctorCheck[]> {
-  const problem = launchSupportProblem(name, headed);
-  if (problem !== undefined) return [{ id: 'browser', status: 'fail', message: problem }];
+  try {
+    requireLaunchSupport(name, headed, env);
+  } catch (error) {
+    return [{ id: 'browser', status: 'fail', message: message(error) }];
+  }
   if (headed && process.platform === 'linux' && !hasDisplayServer(env)) {
     return [{ id: 'browser', status: 'fail', message: `headed ${name} needs a display server on Linux, but DISPLAY and WAYLAND_DISPLAY are unset; run headless or under xvfb-run` }];
   }
   const build = browserBuild(name, env, headed);
-  if (build === undefined) return [{ id: 'browser', status: 'fail', message: unsupportedPlatform(name) }];
+  if (build === undefined) return [{ id: 'browser', status: 'fail', message: unsupportedPlatform(name, env) }];
   if (!await isInstalled(name)) {
     try {
       downloadUrl(build.url, env);
@@ -196,7 +210,7 @@ export async function browserCheck(
       {
         id: 'browser',
         status: 'warn',
-        message: `${name} is not installed; the first run downloads it, or run "npx @e2e-dev/web install ${name}" now`,
+        message: `${name} is not installed; the first run downloads it, or run ${quotedInstallCommand([name], env)} now`,
       },
     ];
   }
@@ -208,7 +222,7 @@ export async function browserCheck(
     const sandbox = await chromiumSandboxProblem(env, headed, chromium.signal);
     if (sandbox !== undefined) return [{ id: 'browser', status: 'fail', message: sandbox }];
   }
-  const gaps = libraryGapsMessage(name, await libraryGaps(name));
+  const gaps = libraryGapsMessage(name, await libraryGaps(name), env);
   if (gaps !== undefined) return [{ id: 'browser', status: 'fail', message: gaps }];
   return [{ id: 'browser', status: 'pass', message: `${name} is installed` }];
 }
@@ -250,7 +264,7 @@ const installing = new Map<string, Promise<void>>();
 export function requireHostSupport(names: readonly BrowserName[], env: Env = process.env): void {
   for (const name of names) {
     const build = browserBuild(name, env, false);
-    if (build === undefined) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', unsupportedPlatform(name));
+    if (build === undefined) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', unsupportedPlatform(name, env));
     downloadUrl(build.url, env);
   }
 }
@@ -268,7 +282,7 @@ function downloadUrl(url: string, env: Env): string {
 export async function installBrowsers(names: readonly BrowserName[], { log, signal = new AbortController().signal, env, headed }: InstallContext): Promise<void> {
   for (const name of names) {
     const pinned = browserBuild(name, env, headed);
-    if (pinned === undefined) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', unsupportedPlatform(name));
+    if (pinned === undefined) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', launchSupportProblem(name, headed, env) ?? unsupportedPlatform(name, env));
     const build = { ...pinned, url: downloadUrl(pinned.url, env) };
     try {
       await installOnce(build, log, signal);
@@ -325,7 +339,7 @@ function installFailure(name: BrowserName, build: BrowserBuild, env: Env, cause:
   const proxied = Boolean((env['HTTPS_PROXY'] || env['https_proxy']) && !env['NODE_USE_ENV_PROXY']);
   const proxyHint = proxied ? '; set NODE_USE_ENV_PROXY=1 to download through HTTPS_PROXY' : '';
   const causeHint = installCauseHint(build, env, cause, proxied);
-  return `installing ${build.title} from ${build.url} failed: ${message(cause)}${nested}${proxyHint}${causeHint}; run "npx @e2e-dev/web install ${name}" (pnpm: "pnpm exec e2e-web install ${name}") manually, then verify with "e2e doctor"`;
+  return `installing ${build.title} from ${build.url} failed: ${message(cause)}${nested}${proxyHint}${causeHint}; run ${quotedInstallCommand([name], env)} (pnpm: ${quotedInstallCommand([name], env, { runner: 'pnpm exec e2e-web' })}) manually, then verify with "e2e doctor"`;
 }
 
 async function installOnce(build: BrowserBuild, log: (line: string) => void, signal: AbortSignal): Promise<void> {

@@ -2,6 +2,7 @@ import os from 'node:os';
 import { BROWSER_NAMES, BROWSER_TITLES, isBrowserName, type BrowserName } from './browser-connection.ts';
 import { libraryGapsMessage } from './host-libraries.ts';
 import { browserLibraryGaps, installBrowsers, installedExecutable, requireHostSupport } from './install.ts';
+import { usesE2eChromium } from './install-command.ts';
 import { installLinuxDependencies } from './linux-dependencies.ts';
 import { message } from './support.ts';
 
@@ -22,6 +23,8 @@ Options:
   -h, --help    show this help
 
 Environment:
+  E2E_CHROMIUM=e2e   install the headless-only e2e build of Chromium instead of
+                     Chrome for Testing
   E2E_DOWNLOAD_HOST  download from a mirror at this http(s) URL, which serves
                      the same paths
 `;
@@ -61,13 +64,13 @@ async function runInstall({ browsers, withDeps, onlyShell }: InstallRequest): Pr
     if (withDeps) await installLinuxDependencies(browsers, log, cancel.signal);
     let code = 0;
     for (const name of browsers) {
-      for (const headed of name !== 'chromium' || onlyShell ? [false] : [false, true]) {
+      for (const headed of name !== 'chromium' || onlyShell || usesE2eChromium(name, process.env) ? [false] : [false, true]) {
         const present = await installedExecutable(name, process.env, headed);
         if (present === false) await installBrowsers([name], { log, signal: cancel.signal, env: process.env, headed });
         const executable = present || await installedExecutable(name, process.env, headed);
         const gaps = await browserLibraryGaps(name, process.env, headed, { signal: cancel.signal });
         cancel.signal.throwIfAborted();
-        const problem = libraryGapsMessage(name, gaps);
+        const problem = libraryGapsMessage(name, gaps, process.env);
         if (gaps.outdated.length > 0) {
           process.stderr.write(`${problem}\n`);
           code = 1;

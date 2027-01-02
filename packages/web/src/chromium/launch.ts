@@ -4,10 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
-import { ConfigurationError, EngineError, raceAbort, withTimeout } from '@e2e-dev/core/engine';
+import { EngineError, raceAbort, withTimeout } from '@e2e-dev/core/engine';
 import { Connection, pipeTransport } from '@e2e-dev/dom/cdp';
 import { browserOfProduct, BROWSER_TITLES, CHROMIUM_SANDBOX_FAILURE, CHROMIUM_SANDBOX_PROBLEM, type BrowserLaunchOptions, type BrowserName, type CdpTarget } from '../browser-connection.ts';
-import { launchSupportProblem, projectEnv, runnableExecutable } from '../install.ts';
+import { projectEnv, requireLaunchSupport, runnableExecutable } from '../install.ts';
+import { quotedInstallCommand } from '../install-command.ts';
 import { openCdpSocket, type ConnectOptions } from './cdp/socket.ts';
 import { killGroup, startWatchdog, type Watchdog } from './watchdog.ts';
 
@@ -219,8 +220,9 @@ function browsersEnv({ projectRoot }: LaunchOptions): NodeJS.ProcessEnv {
 }
 
 async function chromiumCommand(options: LaunchOptions, signal: AbortSignal): Promise<LaunchCommand> {
-  const runnable = await raceAbort(() => runnableExecutable('chromium', browsersEnv(options), options.headed), signal, 'Chromium launch');
-  if (runnable === undefined) throw new EngineError('ENGINE_FAILURE', 'Chromium is not installed. Run "npx @e2e-dev/web install chromium".', { retryable: false });
+  const env = browsersEnv(options);
+  const runnable = await raceAbort(() => runnableExecutable('chromium', env, options.headed), signal, 'Chromium launch');
+  if (runnable === undefined) throw new EngineError('ENGINE_FAILURE', `Chromium is not installed. Run ${quotedInstallCommand(['chromium'], env)}.`, { retryable: false });
   signal.throwIfAborted();
   const profile = await mkdtemp(path.join(os.tmpdir(), 'e2e-chromium-'));
   const windowScale = options.headed || runnable.fullBuild ? options.deviceScaleFactor : undefined;
@@ -254,8 +256,7 @@ export async function launchChromium(options: LaunchOptions): Promise<LaunchedCh
   const signal = connectSignal(options);
   const { browserName = 'chromium' } = options;
   const title = BROWSER_TITLES[browserName];
-  const problem = launchSupportProblem(browserName, options.headed);
-  if (problem !== undefined) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', problem);
+  requireLaunchSupport(browserName, options.headed, process.env);
   const command = browserName === 'chromium' ? await chromiumCommand(options, signal) : await standaloneCommand(browserName, options, signal);
   let child: ChildProcess | undefined;
   let watchdog: Watchdog | undefined;

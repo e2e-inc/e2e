@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hostLibraryGaps, libraryGapsMessage, type HostLibraryProbe } from '../../src/host-libraries.ts';
+import { onHost } from '../helpers/host.ts';
 
 const LISTING = [
   '\tlinux-vdso.so.1 (0x0000ffff9d0f2000)',
@@ -100,10 +101,10 @@ END
 exit 1`);
       const gaps = await hostLibraryGaps([executable], { PATH: `${env['PATH']!}:/bin:/usr/bin` }, { platform: 'linux' });
       expect(gaps).toEqual({ missing: [], outdated: [{ library: 'glibc', needed: '2.39', present: '2.31' }, { library: 'libstdc++.so.6', needed: 'GLIBCXX_3.4.29' }] });
-      expect(libraryGapsMessage('firefox', gaps)).toBe(
+      expect(libraryGapsMessage('firefox', gaps, {})).toBe(
         'firefox cannot launch: it needs glibc 2.39 or newer (this system has glibc 2.31) and a libstdc++.so.6 that provides GLIBCXX_3.4.29; installing packages does not fix this, so use a newer Linux release or container image',
       );
-      expect(libraryGapsMessage('firefox', { missing: [], outdated: gaps.outdated.slice(1) })).toBe(
+      expect(libraryGapsMessage('firefox', { missing: [], outdated: gaps.outdated.slice(1) }, {})).toBe(
         'firefox cannot launch: it needs a libstdc++.so.6 that provides GLIBCXX_3.4.29; update it, or fix the LD_LIBRARY_PATH that selects an older copy',
       );
     });
@@ -181,11 +182,15 @@ exit 1`);
 describe('libraryGapsMessage', () => {
   it('lists the first five libraries and counts the rest', () => {
     const libraries = ['a.so', 'b.so', 'c.so', 'd.so', 'e.so', 'f.so', 'g.so'];
-    expect(libraryGapsMessage('chromium', { missing: libraries, outdated: [] })).toBe(
+    expect(libraryGapsMessage('chromium', { missing: libraries, outdated: [] }, {})).toBe(
       'chromium cannot launch: 7 system libraries are missing (a.so, b.so, c.so, d.so, e.so and 2 more); run "npx @e2e-dev/web install chromium --with-deps" (pnpm: "pnpm exec e2e-web install chromium --with-deps")',
     );
-    expect(libraryGapsMessage('chromium', { missing: ['libnss3.so'], outdated: [] })).toBe(
+    expect(libraryGapsMessage('chromium', { missing: ['libnss3.so'], outdated: [] }, {})).toBe(
       'chromium cannot launch: a system library is missing (libnss3.so); run "npx @e2e-dev/web install chromium --with-deps" (pnpm: "pnpm exec e2e-web install chromium --with-deps")',
+    );
+    onHost('linux', 501);
+    expect(libraryGapsMessage('chromium', { missing: ['libnss3.so'], outdated: [] }, { E2E_CHROMIUM: 'e2e' })).toContain(
+      'run "E2E_CHROMIUM=e2e npx @e2e-dev/web install chromium --with-deps" (pnpm: "E2E_CHROMIUM=e2e pnpm exec e2e-web install chromium --with-deps")',
     );
   });
 });

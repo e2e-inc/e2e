@@ -7,7 +7,7 @@ import { main, type InstallRequest } from '../../src/cli.ts';
 import { installLinuxDependencies } from '../../src/linux-dependencies.ts';
 import { onHost } from '../helpers/host.ts';
 
-const PINNED = createRequire(import.meta.url)('../../browsers.json') as Record<'firefox' | 'webkit', Record<string, object>>;
+const PINNED = createRequire(import.meta.url)('../../browsers.json') as Record<'firefox' | 'webkit' | 'e2e-chromium', Record<string, { version: string; url: string; sha256: string; executable: string }>>;
 const HOST = `${process.platform}-${process.arch}`;
 
 async function run(args: readonly string[], exitCode = 0) {
@@ -58,6 +58,35 @@ describe('e2e-web', () => {
     const result = await run(args);
     expect(result).toMatchObject({ code: 2, requests: [] });
     expect(result.stderr).toContain(message);
+  });
+});
+
+describe('install with E2E_CHROMIUM=e2e', () => {
+  it('covers Chromium with the one headless build, without the full browser', async () => {
+    const browsers = mkdtempSync(path.join(tmpdir(), 'e2e-chromium-'));
+    const pinned = PINNED['e2e-chromium'][HOST];
+    PINNED['e2e-chromium'][HOST] = { version: 'v9', url: 'https://downloads.test/chromium.tar.gz', sha256: '', executable: 'build/headless_shell' };
+    const directory = path.join(browsers, 'e2e-chromium-v9');
+    const executable = path.join(directory, 'build', 'headless_shell');
+    mkdirSync(path.dirname(executable), { recursive: true });
+    for (const file of [path.join(directory, 'INSTALLATION_COMPLETE'), executable]) writeFileSync(file, '');
+    vi.stubEnv('E2E_BROWSERS_PATH', browsers);
+    vi.stubEnv('E2E_CHROMIUM', 'e2e');
+    const download = vi.fn();
+    vi.stubGlobal('fetch', download);
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    try {
+      expect(await main(['install', 'chromium'])).toBe(0);
+      expect(stdout.mock.calls.map(([text]) => text)).toEqual([expect.stringContaining(`is already installed at ${executable}`)]);
+      expect(download).not.toHaveBeenCalled();
+    } finally {
+      stdout.mockRestore();
+      if (pinned === undefined) delete PINNED['e2e-chromium'][HOST];
+      else PINNED['e2e-chromium'][HOST] = pinned;
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      rmSync(browsers, { recursive: true, force: true });
+    }
   });
 });
 
@@ -121,6 +150,14 @@ describe.skipIf(process.platform === 'win32')('install --with-deps on Linux', ()
     expect(packages).toContain('xvfb');
     expect(packages).not.toContain('fonts-unifont');
     expect(logs).toEqual([expect.stringContaining('fonts-unifont')]);
+  });
+
+  it('keeps E2E_CHROMIUM=e2e in the command to re-run after apt-get fails, only when it installs Chromium', async () => {
+    system([]);
+    command('sudo', 'exit 100');
+    vi.stubEnv('E2E_CHROMIUM', 'e2e');
+    await expect(install('firefox', 'chromium')).rejects.toThrow('"E2E_CHROMIUM=e2e npx @e2e-dev/web install firefox chromium --with-deps" (pnpm: "E2E_CHROMIUM=e2e pnpm exec e2e-web install firefox chromium --with-deps")');
+    await expect(install('firefox')).rejects.toThrow('re-run "npx @e2e-dev/web install firefox --with-deps"');
   });
 
   it('runs no package manager for WebKit, which bundles its libraries, even where apt-get is missing', async () => {

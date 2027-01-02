@@ -1,8 +1,8 @@
-import { ConfigurationError, type EngineDoctorCheck, type EngineDoctorOptions, type EngineProvisionOptions, type EngineProvisionResult, type ViewportSize } from '@e2e-dev/core/engine';
+import type { EngineDoctorCheck, EngineDoctorOptions, EngineProvisionOptions, EngineProvisionResult, ViewportSize } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import { defaultChromiumSandbox, type BrowserLaunchOptions, type BrowserName } from './browser-connection.ts';
 import { ConfiguredInitScripts } from './init-scripts.ts';
-import { browserCheck, ensureBrowsersInstalled, launchSupportProblem, projectEnv } from './install.ts';
+import { browserCheck, ensureBrowsersInstalled, projectEnv, requireLaunchSupport } from './install.ts';
 import type { WebMedia } from './media.ts';
 import { contextSettings, type WebAppBaseOptions, type WebConnectOptions, type WebOptions, type WebScreencastOptions } from './options.ts';
 import { lowercaseNames } from './protected-app.ts';
@@ -66,9 +66,9 @@ export async function prepareWeb(settings: WebSettings, options: EngineProvision
   await new ConfiguredInitScripts(settings.initScripts).load(options.projectRoot);
   if (settings.provider !== undefined) return prepareLeases(settings.provider, options);
   if (settings.connect === undefined) {
-    const problem = launchSupportProblem(settings.browserName, options.headed);
-    if (problem !== undefined) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', problem);
-    await ensureBrowsersInstalled([settings.browserName], { env: projectEnv(options.projectRoot), signal: options.signal, log: (line) => options.onEvent({ type: 'notice', message: line }), headed: options.headed });
+    const env = projectEnv(options.projectRoot);
+    requireLaunchSupport(settings.browserName, options.headed, env);
+    await ensureBrowsersInstalled([settings.browserName], { env, signal: options.signal, log: (line) => options.onEvent({ type: 'notice', message: line }), headed: options.headed });
   }
   return {};
 }
