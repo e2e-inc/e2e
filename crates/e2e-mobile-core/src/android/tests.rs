@@ -1734,41 +1734,47 @@ fn screen_with_notification(title: &str) -> Vec<u8> {
 /// System UI drops the touches on a notification that came in less than 700 ms ago, and tells nobody.
 #[test]
 fn a_tap_on_a_notification_that_just_came_in_waits_until_android_takes_it() {
-    let came_in = Arc::new(Mutex::new(None::<Instant>));
-    let touched_after = Arc::new(Mutex::new(Vec::new()));
-    let (shown, touched) = (came_in.clone(), touched_after.clone());
-    let (_adb, mut session) = phone(
-        |_, _| false,
-        move |operation, _| match operation {
-            _ if operation == Operation::Tree as u8 => {
-                shown.lock().unwrap().get_or_insert_with(Instant::now);
-                screen_with_notification("Order 9 is ready")
-            }
-            _ if operation == Operation::Settle as u8 => Wire::default().byte(1).int(1).0,
-            _ if operation == Operation::Touch as u8 => {
-                touched.lock().unwrap().push(shown.lock().unwrap().unwrap().elapsed());
-                Vec::new()
-            }
-            _ => Vec::new(),
-        },
-    );
-    let tree = session.agent.tree(&call(5000)).unwrap();
-    let nodes = tree::shown_nodes(&tree, &session.geometry);
-    let title = nodes.iter().find(|node| node.identifier.as_deref() == Some("android:id/title")).unwrap();
-    let target = NodeTarget {
-        role: title.role.clone(),
-        identifier: title.identifier.clone(),
-        label: title.label.clone(),
-        rect: title.rect,
-        parent: None,
-        secure: false,
-        bundle_id: title.bundle_id.clone(),
-        content: None,
-        by_identifier: false,
-    };
-    session.tap(&TapParams { point: title.rect.center(), target: Some(target) }, &call(5000)).unwrap();
-    let touched = touched_after.lock().unwrap();
-    assert!(matches!(touched[..], [after] if after >= Duration::from_millis(700)), "{touched:?}");
+    for double in [false, true] {
+        let came_in = Arc::new(Mutex::new(None::<Instant>));
+        let touched_after = Arc::new(Mutex::new(Vec::new()));
+        let (shown, touched) = (came_in.clone(), touched_after.clone());
+        let (_adb, mut session) = phone(
+            |_, _| false,
+            move |operation, _| match operation {
+                _ if operation == Operation::Tree as u8 => {
+                    shown.lock().unwrap().get_or_insert_with(Instant::now);
+                    screen_with_notification("Order 9 is ready")
+                }
+                _ if operation == Operation::Settle as u8 => Wire::default().byte(1).int(1).0,
+                _ if operation == Operation::Touch as u8 => {
+                    touched.lock().unwrap().push(shown.lock().unwrap().unwrap().elapsed());
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+        );
+        let tree = session.agent.tree(&call(5000)).unwrap();
+        let nodes = tree::shown_nodes(&tree, &session.geometry);
+        let title = nodes.iter().find(|node| node.identifier.as_deref() == Some("android:id/title")).unwrap();
+        let target = NodeTarget {
+            role: title.role.clone(),
+            identifier: title.identifier.clone(),
+            label: title.label.clone(),
+            rect: title.rect,
+            parent: None,
+            secure: false,
+            bundle_id: title.bundle_id.clone(),
+            content: None,
+            by_identifier: false,
+        };
+        if double {
+            session.multi_tap(&MultiTapParams { point: title.rect.center(), target: Some(target), count: 2 }, &call(5000)).unwrap();
+        } else {
+            session.tap(&TapParams { point: title.rect.center(), target: Some(target) }, &call(5000)).unwrap();
+        }
+        let touched = touched_after.lock().unwrap();
+        assert!(matches!(touched[..], [after] if after >= Duration::from_millis(700)), "double={double}: {touched:?}");
+    }
 }
 
 /// A header that draws a button twice in the same place, and fades one of them out.

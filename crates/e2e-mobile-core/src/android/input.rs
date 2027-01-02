@@ -594,17 +594,22 @@ impl AndroidSession {
     }
 
     /// A tap on a notification waits until System UI takes it, and aims again, since the notification leaves by itself.
-    pub(super) fn tap_at(&mut self, params: &TapParams, call: &Call) -> Outcome<()> {
-        let mut at = self.aim(params.point, params.target.as_ref(), call)?;
+    fn aim_past_notification(&mut self, point: Point, target: Option<&NodeTarget>, touches: u32, call: &Call) -> Outcome<Point> {
+        let mut at = self.aim_for(point, target, touches, call)?;
         if let Some(left) = self.notifications.drops_for(at, Instant::now()) {
             call.wait(left)?;
-            at = self.aim(params.point, params.target.as_ref(), call)?;
+            at = self.aim_for(point, target, touches, call)?;
         }
+        Ok(at)
+    }
+
+    pub(super) fn tap_at(&mut self, params: &TapParams, call: &Call) -> Outcome<()> {
+        let at = self.aim_past_notification(params.point, params.target.as_ref(), 1, call)?;
         self.touch(at, 1, 0, 0, call)
     }
 
     pub(super) fn tap_times(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
-        let at = self.aim_for(params.point, params.target.as_ref(), params.count, call)?;
+        let at = self.aim_past_notification(params.point, params.target.as_ref(), params.count, call)?;
         check_multi_tap_budget(params.count, call)?;
         self.touch(at, params.count, DOUBLE_TAP_MS, 0, call)
     }
