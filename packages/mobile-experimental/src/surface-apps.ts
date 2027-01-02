@@ -5,7 +5,7 @@ import { ConfigurationError, Deadline, EngineError, OperationQueue, TestError, w
 import type { MobileAppDeclaration } from './app.ts';
 import { answered, appNotInstalled, cancelled, DriverCallError, driverFailure, isAppCrashed, isAppNotInstalled, isAppNotOpen, isUnreadableScreen, message, runCommand, translateError } from './errors.ts';
 import { launchArgumentList, launchArgumentsForOpen } from './launch-arguments.ts';
-import { assertAppId, linkLabel } from './links.ts';
+import { assertAppId, isBundleId, linkLabel } from './links.ts';
 import type { DevicePermission, LaunchPermissions, MobileOptions } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
 import { boundedCall, invalidState, sleep, unsupported, type InputBudget, type Operation } from './support.ts';
@@ -168,7 +168,7 @@ export class SurfaceApps {
   }
 
   private async findApp(app: string, operation: Operation): Promise<string | undefined> {
-    if (app.includes('.')) return app;
+    if (isBundleId(app)) return app;
     const known = this.open?.launched.get(app);
     if (known !== undefined) return known;
     const apps = await this.link.command('list apps', (driver, call) => driver.listApps(call), operation);
@@ -451,8 +451,8 @@ export class SurfaceApps {
     if (reinstall && app === undefined) {
       throw invalidState("reinstall needs an app: pass `app`, or pin one with the engine's app.bundleId or app.appPath");
     }
-    const bundleId = app === undefined || app.includes('.') || !reinstall ? app : await this.findApp(app, operation);
-    const named = bundleId?.includes('.') === true ? { bundleId } : {};
+    const bundleId = app === undefined || isBundleId(app) || !reinstall ? app : await this.findApp(app, operation);
+    const named = bundleId !== undefined && isBundleId(bundleId) ? { bundleId } : {};
     const installed = await this.appCommand(`install ${resolved}`, (driver, call) => driver.installApp({ path: resolved, reinstall, ...named }, call), operation);
     if (reinstall) this.forget(app);
     if (reinstall || this.open?.launched.has(installed.bundleId) === true) this.forget(installed.bundleId);

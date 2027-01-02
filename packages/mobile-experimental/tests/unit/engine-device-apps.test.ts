@@ -332,6 +332,23 @@ describe('context apps and settings', () => {
     expect(h.fake.calls.slice(before)).toEqual([]);
   });
 
+  it('resolves a display name with a dot and spaces to its bundle id', async () => {
+    const h = harness({ platform: 'android', bundleId: 'Acme Shop 2.0' });
+    h.fake.respond('listApps', () => [{ bundleId: 'com.acme.shop', name: 'Acme Shop 2.0', system: false }]);
+    h.fake.respond('installApp', ({ bundleId }) => ({ bundleId: bundleId ?? 'com.acme.shop', system: false }));
+    await openHandle(h);
+    expect(h.fake.of('openApp')).toEqual([{ bundleId: 'com.acme.shop', relaunch: true, arguments: [], environment: {} }]);
+
+    const app = appFor(h);
+    const beforePlain = h.fake.calls.length;
+    await app.install('/project/b/App.app', { app: 'Acme Shop 2.0' });
+    expect(h.fake.of('installApp', beforePlain)).toEqual([{ path: '/project/b/App.app', reinstall: false }]);
+
+    const beforeReinstall = h.fake.calls.length;
+    await app.install('/project/b/App.app', { app: 'Acme Shop 2.0', reinstall: true });
+    expect(h.fake.of('installApp', beforeReinstall)).toEqual([{ path: '/project/b/App.app', reinstall: true, bundleId: 'com.acme.shop' }]);
+  });
+
   it('uninstalls and looks up apps by id or listed name, the pinned app by default', async () => {
     const h = harness();
     await openHandle(h);

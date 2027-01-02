@@ -38,6 +38,12 @@ export function linkTarget(input: string): URL {
   return url;
 }
 
+const BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+$/;
+
+export function isBundleId(value: string): boolean {
+  return BUNDLE_ID.test(value);
+}
+
 export function assertAppId(app: string): void {
   const link = LINK_SHAPE.exec(app.trim());
   if (link === null) return;

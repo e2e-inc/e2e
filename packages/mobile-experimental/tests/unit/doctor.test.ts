@@ -269,7 +269,7 @@ describe('doctor', () => {
     expect(await checked()).toEqual(refused);
   });
 
-  it('compares dotted app.bundleId against CFBundleIdentifier and non-dotted app.bundleId case-insensitively against CFBundleDisplayName ?? CFBundleName', async () => {
+  it('compares bundle-id app.bundleId against CFBundleIdentifier and display names case-insensitively against CFBundleDisplayName ?? CFBundleName', async () => {
     dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
     const named = { ...infoPlist('dev.e2e.examples.swiftui', ['iPhoneSimulator']), CFBundleName: 'HelloApp' };
     const appDir = writeAppBundle(dir, 'SwiftUI.app', { ...named, CFBundleDisplayName: 'With-SwiftUI' });
@@ -279,6 +279,14 @@ describe('doctor', () => {
       id: 'app-path',
       status: 'pass',
       message: appDir,
+    });
+
+    const dottedAppDir = writeAppBundle(dir, 'Shop.app', { ...named, CFBundleDisplayName: 'Acme Shop 2.0' });
+    const dottedDisplayName = doctorHarness({ appPath: 'Shop.app', bundleId: 'Acme Shop 2.0' });
+    expect((await dottedDisplayName.engine.doctor!(info(dottedDisplayName, dir)))[0]).toEqual({
+      id: 'app-path',
+      status: 'pass',
+      message: dottedAppDir,
     });
 
     const rejectedBundleName = doctorHarness({ appPath: 'SwiftUI.app', bundleId: 'HelloApp' });

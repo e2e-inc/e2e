@@ -5,6 +5,7 @@ import type { NamedMobileApp } from './app.ts';
 import { isApksimId, readsAsDeviceId } from './bindings.ts';
 import type { MobileDriver } from './driver.ts';
 import { answered, message, runCommand } from './errors.ts';
+import { isBundleId } from './links.ts';
 import type { MobilePlatform } from './options.ts';
 import { chosenDevice, findDevice, listDevices, noSuchDevice } from './pool.ts';
 import { defaultStateCommandRunner, type StateCommandRunner } from './state/runner.ts';
@@ -199,7 +200,7 @@ function sdkProblem({ platforms }: AppInfo, kinds: readonly IosTargetKind[]): st
 
 function nameProblem({ bundleId, displayName, bundleName }: AppInfo, target: string | undefined): string | undefined {
   if (target === undefined || target === '') return undefined;
-  if (target.includes('.')) {
+  if (isBundleId(target)) {
     return bundleId === undefined || bundleId === target ? undefined : `has CFBundleIdentifier ${bundleId}, but app.bundleId is ${target}`;
   }
   const name = displayName ?? bundleName;
