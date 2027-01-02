@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The console ports an ADB server looks for emulators on. Each takes the next one too, for its adbd.
 const PORTS: std::ops::RangeInclusive<u16> = 5554..=5584;
@@ -23,6 +23,9 @@ const LOOK: Duration = Duration::from_secs(1);
 
 /// How long the lock screen of an emulator that just booted may take to leave.
 const LOCK_LEAVES: Duration = Duration::from_secs(10);
+
+/// How long an unauthorized or no-permissions phone is given for the user to accept the prompt before failing fast.
+const UNTRUSTED_GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Avd {
@@ -358,11 +361,40 @@ fn end(child: &mut Child, avd: &str, port: u16, came_up: bool, call: &Call) {
     let _ = child.wait();
 }
 
+fn untrusted_failure(serial: &str, state: &str, call: &Call) -> DriverFailure {
+    let (label, hint) = if state == "unauthorized" {
+        ("unauthorized", "unlock the device and accept its USB debugging prompt, then run again")
+    } else {
+        ("no permissions", "check USB permissions for the device (on Linux, configure udev rules and replug the cable)")
+    };
+    DriverFailure::engine(format!("{}: {serial} is {label}", call.label())).with_hint(hint)
+}
+
 /// Waits until Android on the device has started, which is well after ADB first lists it.
-pub fn wait_until_booted(server: &Server, serial: &str, mut started: Option<(&mut Child, &Path)>, call: &Call) -> Outcome<DeviceInfo> {
+pub fn wait_until_booted(server: &Server, serial: &str, started: Option<(&mut Child, &Path)>, call: &Call) -> Outcome<DeviceInfo> {
+    wait_until_booted_with(server, serial, started, call, Instant::now)
+}
+
+fn wait_until_booted_with(
+    server: &Server,
+    serial: &str,
+    mut started: Option<(&mut Child, &Path)>,
+    call: &Call,
+    now: impl Fn() -> Instant,
+) -> Outcome<DeviceInfo> {
+    let mut refused_since: Option<Instant> = None;
+    let check_untrusted = started.is_none() && port_of(serial).is_none();
     loop {
         let looking = call.capped(LOOK);
-        let listed = server.track_devices(&looking, |devices| Ok(devices.iter().find(|device| device.serial == serial && device.is_ready()).cloned()));
+        let mut untrusted_state: Option<String> = None;
+        let listed = server.track_devices(&looking, |devices| {
+            let found = devices.iter().find(|device| device.serial == serial);
+            untrusted_state =
+                found.filter(|device| check_untrusted && matches!(device.state.as_str(), "unauthorized" | "no permissions")).map(|device| device.state.clone());
+            // One look may bring several updates, and the grace starts over after any that does not refuse.
+            refused_since = untrusted_state.as_ref().map(|_| refused_since.unwrap_or_else(&now));
+            Ok(found.filter(|device| device.is_ready()).cloned())
+        });
         let (listed, last_error) = match listed {
             Ok(listed) => (Some(listed), None),
             Err(failure) if failure.code == DriverErrorCode::Timeout => (None, None),
@@ -380,6 +412,12 @@ pub fn wait_until_booted(server: &Server, serial: &str, mut started: Option<(&mu
             if ready.unwrap_or(false) {
                 return Ok(describe(server, listed, call));
             }
+        } else if let (Some(state), Some(since)) = (untrusted_state, refused_since) {
+            if now().duration_since(since) >= UNTRUSTED_GRACE {
+                return Err(untrusted_failure(serial, &state, call));
+            }
+        } else {
+            refused_since = None;
         }
         if let Some((child, log)) = started.as_mut()
             && let Some(status) = ended(child)
