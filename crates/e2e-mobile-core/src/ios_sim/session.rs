@@ -1058,7 +1058,7 @@ impl State {
             return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, "a tap on the element did not focus a text field")
                 .with_hint("check that the element is an enabled text field"));
         };
-        self.fill_field(&text, params, &focused, call)
+        self.fill_field(&text, params, &focused, in_page, call)
     }
 
     fn aim_at_field(&mut self, params: &FillParams, call: &Call) -> Outcome<(Look, Point, Point, Option<usize>, bool)> {
