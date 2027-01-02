@@ -3569,3 +3569,60 @@ fn a_dismissed_keyboard_is_not_asked_about_again_until_something_can_have_called
         assert_eq!(log.keys.load(Ordering::SeqCst), 1, "typed {typed}");
     }
 }
+
+#[test]
+fn dismiss_keyboard_sends_a_second_back_when_a_suggestion_popup_consumed_the_first() {
+    let keys = Arc::new(AtomicU32::new(0));
+    let seen = keys.clone();
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        let answer = [packet(1, b"mInputShown=true\n"), packet(3, &[0])].concat();
+        asked.contains("dumpsys input_method") && stream.write_all(&answer).is_ok()
+    };
+    let (_adb, mut session) = phone(service, move |operation, _| match operation {
+        _ if operation == Operation::Keyboard as u8 => {
+            // First Back closes the autocomplete dropdown; second Back closes the keyboard.
+            let up = seen.load(Ordering::SeqCst) < 2;
+            Wire::default().byte(up.into()).0
+        }
+        _ if operation == Operation::Key as u8 => {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        }
+        _ => Vec::new(),
+    });
+    session.dismiss_keyboard(&call(5000)).unwrap();
+    assert_eq!(keys.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn dismiss_keyboard_rechecks_dumpsys_when_a_pushed_screen_autofocuses_after_200ms() {
+    let asks = Arc::new(AtomicU32::new(0));
+    let keys = Arc::new(AtomicU32::new(0));
+    let (asked_count, pressed_count) = (asks.clone(), keys.clone());
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        if !asked.contains("dumpsys input_method") {
+            return false;
+        }
+        let n = asked_count.fetch_add(1, Ordering::SeqCst);
+        // First dumpsys at t=0 sees no IME yet; second check after the 200 ms REACTED wait sees mInputShown=true.
+        let answer = if n == 0 { packet(3, &[1]) } else { [packet(1, b"mInputShown=true\n"), packet(3, &[0])].concat() };
+        stream.write_all(&answer).is_ok()
+    };
+    let (asked_for_kb, pressed_for_kb) = (asks.clone(), keys.clone());
+    let tree = field_after(1000, 0);
+    let (_adb, mut session) = phone(service, move |operation, _| match operation {
+        _ if operation == Operation::Keyboard as u8 => {
+            let up = asked_for_kb.load(Ordering::SeqCst) >= 2 && pressed_for_kb.load(Ordering::SeqCst) == 0;
+            Wire::default().byte(up.into()).0
+        }
+        _ if operation == Operation::Tree as u8 => tree.clone(),
+        _ if operation == Operation::Key as u8 => {
+            pressed_count.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        }
+        _ => Vec::new(),
+    });
+    session.dismiss_keyboard(&call(5000)).unwrap();
+    assert_eq!(asks.load(Ordering::SeqCst), 2);
+    assert_eq!(keys.load(Ordering::SeqCst), 1);
+}

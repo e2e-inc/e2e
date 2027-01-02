@@ -7,7 +7,7 @@ use super::{AndroidSession, SETTLE_SLICE, confirm};
 use crate::call::Call;
 use crate::settle::{BOUNDS_GAP, BoundsTracker, GoingOn, Placement, Reach, Seen, covered, in_place, wait_until_in_place};
 use crate::types::*;
-use crate::typing::{CALLS_KEYBOARD, Kept, REACTED, REACTS, is_form_of, kept, may_call_keyboard};
+use crate::typing::{CALLS_KEYBOARD, Kept, REACTED, is_form_of, kept, may_call_keyboard};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -833,15 +833,22 @@ impl AndroidSession {
         self.device.start("dumpsys input_method | grep -m 1 -o 'mInputShown=true'", call)
     }
 
-    /// Goes back once, which closes the keyboard and nothing else while it is up. One that is on its way in would come up
-    /// after a look that found none, and take the next Back for itself.
+    /// Goes back once, which closes the keyboard and nothing else while it is up. If an autocomplete suggestion popup
+    /// consumed the first Back and `dumpsys input_method` confirms the IME is still shown, sends one more Back.
     pub(super) fn close_keyboard(&mut self, call: &Call) -> Outcome<()> {
         if !self.keyboard_shown(call)? && !self.keyboard_comes(call)? {
             return Ok(());
         }
         self.agent.key(keycode::BACK, 0, KeyGoal::Focus, call)?;
-        let missing = DriverFailure::engine(format!("{}: the keyboard is still up", call.label()));
-        confirm(call, KEYBOARD_CLOSES, POLL, missing, || Ok(!self.keyboard_shown(call)?))
+        if call.until(KEYBOARD_CLOSES, POLL, || Ok((!self.keyboard_shown(call)?).then_some(())))?.is_some() {
+            return Ok(());
+        }
+        if self.ask_for_request(call)?.wait_end(call)?.text().contains("mInputShown=true") {
+            self.agent.key(keycode::BACK, 0, KeyGoal::Focus, call)?;
+            let missing = DriverFailure::engine(format!("{}: the keyboard is still up", call.label()));
+            return confirm(call, KEYBOARD_CLOSES, POLL, missing, || Ok(!self.keyboard_shown(call)?));
+        }
+        Err(DriverFailure::engine(format!("{}: the keyboard is still up", call.label())))
     }
 
     /// Waits for a keyboard that is on its way in, and answers whether it came. The last action may lead to a field that takes
@@ -875,8 +882,8 @@ impl AndroidSession {
         let requested = match asked {
             Some((at, mut asked)) => {
                 let first = asked.wait_end(call)?.text().contains("mInputShown=true");
-                // A negative answer taken before a longer wait may predate a late autofocus request.
-                if first || at.elapsed() < REACTS { first } else { self.ask_for_request(call)?.wait_end(call)?.text().contains("mInputShown=true") }
+                // A negative answer taken at the start of the wait may predate an autofocus request posted on a pushed screen.
+                if first || at.elapsed() < REACTED { first } else { self.ask_for_request(call)?.wait_end(call)?.text().contains("mInputShown=true") }
             }
             None => self.ask_for_request(call)?.wait_end(call)?.text().contains("mInputShown=true"),
         };
