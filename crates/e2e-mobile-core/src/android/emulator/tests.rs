@@ -93,6 +93,16 @@ fn boot_failures_surface_tail_lines_and_actionable_hints() {
     assert_eq!(empty.message, "boot: the emulator ended with exit status: 1");
     assert_eq!(empty.hint, None);
 
+    for (output, expected) in [
+        ("FATAL | Cannot find AVD system path. Please define ANDROID_SDK_ROOT", "system image"),
+        ("ERROR | Broken AVD system path. Check your ANDROID_SDK_ROOT value", "ANDROID_HOME"),
+        ("ERROR | Avd's CPU Architecture 'arm64' is not supported by the QEMU2 emulator on x86_64 host.", "CPU architecture"),
+        ("ERROR | Running multiple emulators with the same AVD", "already-running emulator"),
+    ] {
+        let failure = boot_failure(DriverErrorCode::EngineFailure, "boot", "the emulator ended with exit status: 1", output, None, None);
+        assert!(failure.hint.as_deref().unwrap_or("").contains(expected), "{output} -> {:?}", failure.hint);
+    }
+
     let disk = boot_failure(
         DriverErrorCode::EngineFailure,
         "boot",

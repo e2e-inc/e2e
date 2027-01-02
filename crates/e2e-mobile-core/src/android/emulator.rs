@@ -310,6 +310,12 @@ fn boot_hint(output: &str, log: Option<&Path>, fallback: Option<&str>) -> Option
         .any(|needle| lower.contains(needle))
     {
         Some("free disk space before booting the emulator")
+    } else if ["cannot find avd system path", "broken avd system path"].iter().any(|needle| lower.contains(needle)) {
+        Some("install the AVD's system image with sdkmanager or in Android Studio's SDK Manager, and check ANDROID_HOME")
+    } else if lower.contains("is not supported by the qemu2 emulator") {
+        Some("create a virtual device with a system image matching this machine's CPU architecture")
+    } else if lower.contains("running multiple emulators with the same avd") {
+        Some("close the already-running emulator for this AVD, or boot a different AVD")
     } else {
         fallback
     };
