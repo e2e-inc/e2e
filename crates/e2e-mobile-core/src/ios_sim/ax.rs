@@ -422,7 +422,7 @@ impl Accessibility {
         // to `VISIBLE_POINT` with its own probe allowance inside the same `OVERFLOW_BUDGET`.
         if references.is_none() && can_hit_test_overflow(self.facing, process_name(app.pid).as_deref()) {
             let (found, next_unresolved, complete) =
-                probe_overflow_hits(list, screen, unresolved, MAX_OVERFLOW_PROBES, |point| in_budget(self.element_at(point, &probe_call), call))?;
+                probe_overflow_hits(list, screen, unresolved, MAX_OVERFLOW_PROBES, |point| in_budget(self.address_at(point, &probe_call), call))?;
             for scroller in found {
                 list[scroller].overflows = true;
                 overflowing.push(scroller);
@@ -790,10 +790,10 @@ fn probe_overflow_hits(
     screen: Rect,
     candidates: Vec<(usize, Vec<usize>)>,
     mut limit: usize,
-    mut probe: impl FnMut(Point) -> Outcome<Option<Option<Element>>>,
+    mut probe: impl FnMut(Point) -> Outcome<Option<Option<String>>>,
 ) -> Outcome<OverflowHits> {
     let ends = subtree_ends(list);
-    let mut probed: HashMap<usize, Option<Element>> = HashMap::new();
+    let mut probed: HashMap<usize, Option<String>> = HashMap::new();
     let mut overflowing = Vec::new();
     let mut unresolved = Vec::new();
     for (scroller, descendants) in candidates {
@@ -805,7 +805,7 @@ fn probe_overflow_hits(
                 continue;
             }
             let hit = match probed.get(&descendant) {
-                Some(hit) => hit.as_ref(),
+                Some(hit) => hit.as_deref(),
                 None => {
                     if limit == 0 {
                         pending.push(descendant);
@@ -814,7 +814,7 @@ fn probe_overflow_hits(
                     limit -= 1;
                     let Some(hit) = probe(point)? else { return Ok((overflowing, unresolved, false)) };
                     probed.insert(descendant, hit);
-                    probed.get(&descendant).and_then(Option::as_ref)
+                    probed.get(&descendant).and_then(Option::as_deref)
                 }
             };
             match classify_overflow_hit(list, &ends, scroller, hit) {
@@ -839,14 +839,14 @@ fn probe_overflow_hits(
 /// - Any hit inside `scroller`'s own subtree proves overflow (`clipsToBounds == false`).
 /// - A hit on an unrelated element outside `scroller` (and not an ancestor of `scroller`) proves the point is clipped/covered.
 /// - `None`, empty address, or an ancestor/unknown address is ambiguous and falls back to `VISIBLE_POINT`.
-fn classify_overflow_hit(list: &[Element], ends: &[usize], scroller: usize, hit: Option<&Element>) -> HitOverflow {
-    let Some(hit) = hit.filter(|hit| !hit.address.is_empty()) else { return HitOverflow::Ambiguous };
-    if list[scroller + 1..ends[scroller]].iter().any(|el| el.address == hit.address) {
+fn classify_overflow_hit(list: &[Element], ends: &[usize], scroller: usize, hit: Option<&str>) -> HitOverflow {
+    let Some(hit) = hit.filter(|address| !address.is_empty()) else { return HitOverflow::Ambiguous };
+    if list[scroller + 1..ends[scroller]].iter().any(|el| el.address == hit) {
         return HitOverflow::Overflows;
     }
     let mut matched = false;
     for (place, el) in list.iter().enumerate() {
-        if el.address != hit.address {
+        if el.address != hit {
             continue;
         }
         matched = true;
@@ -1005,18 +1005,14 @@ mod tests {
         let el = |depth, address: &str| Element { depth, address: address.into(), ..Default::default() };
         let list = [el(0, "app"), el(1, "scroller"), el(2, "cell"), el(3, "button"), el(4, "button-label"), el(1, "below")];
         let ends = subtree_ends(&list);
-        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some(&el(0, "button"))), HitOverflow::Overflows);
-        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some(&el(0, "button-label"))), HitOverflow::Overflows);
-        assert_eq!(
-            classify_overflow_hit(&list, &ends, 1, Some(&el(0, "cell"))),
-            HitOverflow::Overflows,
-            "enclosing cell inside scroller still proves overflow"
-        );
-        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some(&el(0, "below"))), HitOverflow::Clipped, "unrelated sibling proves clipping");
-        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some(&el(0, "app"))), HitOverflow::Ambiguous, "ancestor of scroller falls back");
-        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some(&el(0, "scroller"))), HitOverflow::Ambiguous);
-        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some(&el(0, "unknown"))), HitOverflow::Ambiguous);
-        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some(&el(0, ""))), HitOverflow::Ambiguous);
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("button")), HitOverflow::Overflows);
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("button-label")), HitOverflow::Overflows);
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("cell")), HitOverflow::Overflows, "enclosing cell inside scroller still proves overflow");
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("below")), HitOverflow::Clipped, "unrelated sibling proves clipping");
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("app")), HitOverflow::Ambiguous, "ancestor of scroller falls back");
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("scroller")), HitOverflow::Ambiguous);
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("unknown")), HitOverflow::Ambiguous);
+        assert_eq!(classify_overflow_hit(&list, &ends, 1, Some("")), HitOverflow::Ambiguous);
         assert_eq!(classify_overflow_hit(&list, &ends, 1, None), HitOverflow::Ambiguous);
         assert!(can_hit_test_overflow(Some(Orientation::Portrait), Some("e2eBenchmark")));
         assert!(!can_hit_test_overflow(Some(Orientation::PortraitUpsideDown), Some("e2eBenchmark")));
@@ -1047,7 +1043,7 @@ mod tests {
         let (overflowing, unresolved, complete) = probe_overflow_hits(&list, screen, candidates, 3, |point| {
             calls += 1;
             // c1 (y=110) hits unrelated sibling -> clipped; c2 (y=150) & c3 (y=310) return None -> ambiguous.
-            let hit = if (point.y - 110.0).abs() < 1.0 { Some(el(0, "below", 600.0)) } else { None };
+            let hit = if (point.y - 110.0).abs() < 1.0 { Some("below".into()) } else { None };
             Ok(Some(hit))
         })
         .unwrap();
@@ -1057,7 +1053,7 @@ mod tests {
         assert_eq!(unresolved, vec![(1, vec![3]), (4, vec![5, 6]), (7, vec![8])], "drops clipped c1, carries ambiguous c2/c3 and capped c4/c5");
 
         let (partial, _, complete) = probe_overflow_hits(&list, screen, vec![(1, vec![2]), (4, vec![5])], 3, |point| {
-            if (point.y - 110.0).abs() < 1.0 { Ok(Some(Some(el(0, "c1", 100.0)))) } else { Ok(None) }
+            if (point.y - 110.0).abs() < 1.0 { Ok(Some(Some("c1".into()))) } else { Ok(None) }
         })
         .unwrap();
         assert!(!complete);
