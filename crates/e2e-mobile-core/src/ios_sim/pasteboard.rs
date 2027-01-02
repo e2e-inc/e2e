@@ -11,7 +11,7 @@ use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc2_foundation::{NSObject, NSString};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const APP_KIT: &str = "/System/Library/Frameworks/AppKit.framework/AppKit";
 const PLUS: &str = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Frameworks/SimPasteboardPlus.framework/SimPasteboardPlus";
@@ -157,12 +157,19 @@ impl Link {
             let _: () = unsafe { msg_send![&*self.remote, pull] };
             Ok(())
         })?;
-        // Wait for `simPasteboardDidApplySnapshot:` (all flavors written). Fall back to `changeCount` if a newer
-        // CoreSimulator omits the optional delegate callback.
-        if call.until(limit, Duration::from_millis(2), || Ok((self.applied.load(Ordering::Acquire) != before_applied).then_some(())))?.is_some() {
-            return Ok(Pull::Applied);
-        }
-        Ok(if self.changes() != before_changes { Pull::Changed } else { Pull::None })
+        // Wait for `simPasteboardDidApplySnapshot:` (all flavors written). Once `changeCount` advances without the optional
+        // delegate firing (for example on a future CoreSimulator), allow a `FILLS` grace period and fall back to `Pull::Changed`.
+        let mut changed_at: Option<Instant> = None;
+        let pulled = call.until(limit, Duration::from_millis(2), || {
+            if self.applied.load(Ordering::Acquire) != before_applied {
+                return Ok(Some(Pull::Applied));
+            }
+            if self.changes() != before_changes && changed_at.get_or_insert_with(Instant::now).elapsed() >= FILLS {
+                return Ok(Some(Pull::Changed));
+            }
+            Ok(None)
+        })?;
+        Ok(pulled.unwrap_or_else(|| if self.changes() != before_changes { Pull::Changed } else { Pull::None }))
     }
 
     fn read_after(&self, pulled: Pull, call: &Call) -> Outcome<Option<String>> {
