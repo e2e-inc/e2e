@@ -65,7 +65,7 @@ function portFlag(args: readonly string[]): string | undefined {
 }
 
 function withoutCommentsAndGlobs(text: string): string {
-  return text.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|(?<=^|\s)\/\/.*$/gmu, (_, quoted: string | undefined) => (quoted === undefined || /^["']\S*\/\*/u.test(quoted) ? ' ' : withoutComments(quoted)));
+  return text.replace(/("(?:\\(?:\r\n|[\s\S])|[^"\\\n])*"|'(?:\\(?:\r\n|[\s\S])|[^'\\\n])*'|`(?:\\(?:\r\n|[\s\S])|[^`\\])*`)|\/\*[\s\S]*?\*\/|(?<=^|\s)\/\/.*$/gmu, (_, quoted: string | undefined) => (quoted === undefined || /^["']\S*\/\*/u.test(quoted) ? ' ' : withoutComments(quoted)));
 }
 
 function withoutComments(text: string): string {
