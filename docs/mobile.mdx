@@ -343,9 +343,9 @@ not only the e2e error code.
   make sure the build is installed on the device (`app.install()`).
 - **`app.install()` can't detect the Android package.** Set `app.bundleId` in
   your config, or export `ANDROID_HOME` and restart the daemon.
-- **Cold-start failures or false `not.toBeVisible()` passes.** Immediate reads
-  like `isVisible()` or `count()` see an empty screen while the app starts.
-  Prefer waiting assertions like `await expect(locator).toBeVisible()`.
+- **Cold-start failures.** Locators, `expect()`, and immediate reads like
+  `isVisible()` or `count()` wait for a screen they can read. If it stays
+  unreadable, the call fails with `ENGINE_FAILURE` and the reason.
 
 <CodeGroup>
 ```bash npm
