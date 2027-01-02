@@ -938,11 +938,14 @@ fn wait_until_filled_waits_for_app_content_beyond_wrapper_views() {
     let gone = engine.home.create("gone").server_socket();
     let listener = UnixListener::bind(&gone).unwrap();
     let closer = std::thread::spawn(move || {
-        let _ = listener.accept();
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut head = [0; 9];
+        stream.read_exact(&mut head).unwrap();
+        head[8]
     });
-    session.server = Server::connect(&gone, &call(5000)).unwrap();
-    closer.join().unwrap();
+    session.server = Some(Server::connect(&gone, &call(5000)).unwrap().unwrap());
     assert_eq!(session.wait_until_filled(&call(5000)).unwrap_err().code, DriverErrorCode::AppNotOpen);
+    assert_eq!(closer.join().unwrap(), Operation::Tree as u8);
 }
 
 #[test]
