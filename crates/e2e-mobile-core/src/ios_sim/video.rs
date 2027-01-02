@@ -273,7 +273,7 @@ fn finish_plan(has_frames: bool, writer_failure: Option<DriverFailure>, outcome:
         return Finish::Cancel(outcome.err().or(writer_failure).unwrap_or_else(|| DriverFailure::engine("the recording has no frames")));
     }
     if let Some(writer_failure) = writer_failure {
-        return Finish::Cancel(outcome.err().unwrap_or(writer_failure));
+        return Finish::Cancel(writer_failure);
     }
     Finish::Complete(length, outcome.err())
 }
@@ -540,6 +540,7 @@ mod tests {
         assert_eq!(finish_plan(true, Some(async_err()), Err(encoder()), len), Finish::Cancel(encoder()), "failed writer surfaces loop error");
         assert_eq!(finish_plan(true, None, Err(encoder()), len), Finish::Cancel(encoder()), "non-retryable frame error is never swallowed");
         assert_eq!(finish_plan(true, Some(async_err()), Ok(()), len), Finish::Cancel(async_err()), "async writer failure surfaces AVAssetWriter error");
+        assert_eq!(finish_plan(true, Some(async_err()), Err(shutdown()), len), Finish::Cancel(async_err()), "writer failure beats retryable screen error");
         assert_eq!(finish_plan(true, None, Err(shutdown()), len), Finish::Complete(len, Some(shutdown())), "healthy writer keeps frames on shutdown");
         assert_eq!(finish_plan(true, None, Err(cancelled()), len), Finish::Cancel(cancelled()), "discarded start cancels even if a frame landed");
         assert_eq!(finish_plan(false, None, Err(shutdown()), len), Finish::Cancel(shutdown()), "zero frames cancels without waiting on finish");
