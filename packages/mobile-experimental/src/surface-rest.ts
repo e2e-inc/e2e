@@ -27,6 +27,8 @@ const POLL_MS = 100;
 
 const STEADY_REST_MS = 500;
 
+const WEB_BOUNDS_MS = 600;
+
 const CAPTURE_REUSE_MS = 500;
 
 interface RestTiming {
@@ -403,8 +405,10 @@ export class ScreenRest {
     return this.link.timed('wait.stability', this.cameToRest(this.timing.edge, limitMs, budget));
   }
 
-  async settleScreen(input: InputBudget, signal: AbortSignal): Promise<void> {
-    const quietMs = this.settings.settleQuietMs;
+  async settleScreen(input: InputBudget, signal: AbortSignal, webPage = false): Promise<void> {
+    const { settleQuietMs } = this.settings;
+    const waitsForWebBounds = webPage && this.platform === 'android' && settleQuietMs !== undefined && settleQuietMs > 0;
+    const quietMs = waitsForWebBounds ? Math.max(settleQuietMs, WEB_BOUNDS_MS) : settleQuietMs;
     const timeoutMs = Math.floor(Math.min(SETTLE_CAP_MS, input.remainingMs()));
     if (quietMs === undefined || timeoutMs <= 0 || signal.aborted) return;
     const driver = this.link.requireDriver();
@@ -466,11 +470,16 @@ export class ScreenRest {
     pick?: PickNode,
   ): Promise<NodeBinding> {
     let current = entry;
-    if (this.rest?.read === entry.read) return entry;
+    const webWait = this.platform === 'android' && entry.inWebPage && this.lastGestureAt > 0;
+    const quietMs = webWait ? WEB_BOUNDS_MS : this.timing.control;
+    const restReady = this.rest?.read === entry.read && (!webWait || entry.read.startedAt - this.rest.quietSince >= WEB_BOUNDS_MS);
+    if (restReady) return entry;
     if (this.link.seesFrames && deadline > Date.now()) {
-      const limitMs = Math.min(STEADY_REST_MS, deadline - Date.now(), budget.remainingMs());
-      if (await this.link.timed('wait.stability', this.cameToRest(this.timing.control, limitMs, budget))) return this.relocated(entry, operation, budget, input, pick);
+      const cap = webWait ? WEB_BOUNDS_MS + STEADY_REST_MS : STEADY_REST_MS;
+      const limitMs = Math.min(cap, deadline - Date.now(), budget.remainingMs());
+      if (await this.link.timed('wait.stability', this.cameToRest(quietMs, limitMs, budget))) return this.relocated(entry, operation, budget, input, pick);
     }
+    const minDone = webWait ? this.lastGestureAt + WEB_BOUNDS_MS : 0;
     for (;;) {
       const startsAt = Date.now() + this.pollMs;
       if (startsAt >= deadline) return current;
@@ -481,6 +490,7 @@ export class ScreenRest {
       if (operation.signal.aborted) throw cancelled('stability wait cancelled');
       const next = await this.relocated(current, operation, budget, input, pick);
       const steady =
+        next.read.startedAt >= minDone &&
         current.read.complete &&
         next.read.complete &&
         next.read.layout === current.read.layout &&

@@ -4,7 +4,7 @@ import { EngineError, type EngineCall, type LocatorExpression, type SemanticNode
 import { ANDROID_APP_PACKAGE, ANDROID_ID_NODES, ANDROID_ID_SNAPSHOT, PHONE, SETTINGS_ID, SETTINGS_NODES, SETTINGS_SNAPSHOT, type NodeFixture, type ScreenFixture } from '../helpers/screens.ts';
 import type { Rect } from '../../src/wire.ts';
 import { deviceInfo, Refusal, unreadable } from '../helpers/fake-driver.ts';
-import { contextOn, harness, keyboardOn, openHandle, operation, type Harness } from '../helpers/harness.ts';
+import { contextOn, harness, keyboardOn, openHandle, operation, testCall, type Harness } from '../helpers/harness.ts';
 import { autoAdvanceTimers, observed, screenRootOf, sleep, testIdQuery, walk } from '../helpers/engine.ts';
 
 afterEach(() => {
@@ -1152,6 +1152,37 @@ describe('deterministic actions', () => {
     expect(Date.now() - tappedAt).toBe(expected);
   });
 
+  it('waits 600 ms for Chrome WebView accessibility bounds after an Android swipe without slowing native targets', async () => {
+    const webNodes = [
+      { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 390, height: 844 } },
+      { depth: 1, role: 'android.webkit.WebView', rect: { x: 0, y: 80, width: 390, height: 764 } },
+      { depth: 2, role: 'android.view.View', scrollable: true, rect: { x: 0, y: 80, width: 390, height: 400 } },
+      { depth: 3, role: 'android.widget.Button', label: 'Pick 18', touchable: true, rect: { x: 16, y: 240, width: 358, height: 48 } },
+    ];
+    const h = harness({ platform: 'android', transition: 500 });
+    h.fake.respond('snapshot', () => ({ nodes: webNodes }));
+    h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    await openHandle(h);
+    await sleep(600);
+    const { root } = await h.handle.observe!({}, test());
+    await h.handle.perform!(root.ref, STEP, test());
+
+    const beforeTap = h.fake.calls.length;
+    await h.handle.perform!((await observed(h, 'Pick 18')).ref, { kind: 'tap' }, test());
+    expect(h.fake.of('settle', beforeTap)).toContainEqual(expect.objectContaining({ quietMs: 600 }));
+
+    const native = harness({ platform: 'android', transition: 500 });
+    native.fake.respond('snapshot', () => androidStage({ 1: LIST, 2: SHEET_BUTTON.rect! }));
+    native.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    await openHandle(native);
+    await sleep(600);
+    const { root: nativeRoot } = await native.handle.observe!({}, test());
+    await native.handle.perform!(nativeRoot.ref, STEP, test());
+    const beforeNative = native.fake.calls.length;
+    await native.handle.perform!((await observed(native, 'About')).ref, { kind: 'tap' }, test());
+    expect(native.fake.of('settle', beforeNative)).not.toContainEqual(expect.objectContaining({ quietMs: 600 }));
+  });
+
   it.each([
     ['at once after a swipe of 800 ms, which the driver slows to a stop', 800, []],
     ['only after a wait and another read when longer swipes may fling the list', 1_000, ['settle', 'snapshot']],
@@ -2281,6 +2312,28 @@ describe('deterministic actions', () => {
       const control = [...walk(root)].findLast((node) => node.role === 'button');
       await h.handle.perform!(control!.ref, { kind: 'scrollIntoView' }, operation());
       expect(pans(h)).toHaveLength(2);
+    });
+
+    it.each([
+      { settle: undefined, quiet: [600] },
+      { settle: 900, quiet: [900] },
+      { settle: 0, quiet: [0] },
+      { settle: false as const, quiet: [] },
+    ])('holds still for $quiet ms after scrollIntoView drags an Android web page with settle: $settle', async ({ settle, quiet }) => {
+      const h = harness({ platform: 'android', settle, transition: 0 });
+      h.fake.respond('snapshot', () => ({
+        ...LIST_SNAPSHOT,
+        nodes: [
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 390, height: 844 } },
+          { depth: 1, role: 'android.webkit.WebView', rect: { x: 0, y: 100, width: 390, height: 600 } },
+          { depth: 2, role: 'android.view.View', scrollable: true, hiddenBelow: true, rect: { x: 0, y: 100, width: 390, height: 600 } },
+          { depth: 3, role: 'android.widget.Button', label: 'Pick 18', rect: { x: 0, y: pans(h).length === 0 ? 720 : 380, width: 390, height: 40 } },
+        ],
+      }));
+      await openHandle(h);
+      await h.handle.perform!((await observed(h, 'Pick 18')).ref, { kind: 'scrollIntoView' }, testCall());
+      expect(pans(h)).toHaveLength(1);
+      expect(h.fake.of('settle', h.fake.methods().indexOf('swipe')).map((call) => (call as { readonly quietMs: number }).quietMs)).toEqual(quiet);
     });
 
     it('tells the driver what is in an Android control that has no label and no test ID of its own, which tells it from one that looks the same', async () => {

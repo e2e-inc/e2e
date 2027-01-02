@@ -443,6 +443,7 @@ export interface NodeBinding {
   readonly takesText: boolean;
   readonly hidesText: boolean;
   readonly inDialog: boolean;
+  readonly inWebPage: boolean;
   readonly ordinal: number;
   readonly lookalikes: number;
   readonly unnamed: { readonly ordinal: number; readonly lookalikes: number };
@@ -458,6 +459,13 @@ const DIALOG_ROLES: ReadonlySet<string | undefined> = new Set(['alert', 'alertdi
 function isInDialog(entry: ProjectedNode): boolean {
   for (let container = entry.parent; container !== undefined; container = container.parent) {
     if (DIALOG_ROLES.has(container.node.role)) return true;
+  }
+  return false;
+}
+
+function isInWebPage(entry: ProjectedNode): boolean {
+  for (let container = entry.parent; container !== undefined; container = container.parent) {
+    if (container.raw.role === 'android.webkit.WebView') return true;
   }
   return false;
 }
@@ -484,6 +492,7 @@ export function bindNode(entry: ProjectedNode, screen: Screen, locatedBy?: Locat
     takesText: mayTakeText(entry.node),
     hidesText: entry.raw.secure,
     inDialog: isInDialog(entry),
+    inWebPage: isInWebPage(entry),
     ordinal: place?.ordinal ?? -1,
     lookalikes: place?.group.length ?? 0,
     unnamed: { ordinal: unnamed?.ordinal ?? -1, lookalikes: unnamed?.group.length ?? 0 },
