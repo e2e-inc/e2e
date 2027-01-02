@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The console ports an ADB server looks for emulators on. Each takes the next one too, for its adbd.
 const PORTS: std::ops::RangeInclusive<u16> = 5554..=5584;
@@ -366,7 +366,7 @@ fn untrusted_failure(serial: &str, state: &str, call: &Call) -> DriverFailure {
 
 /// Waits until Android on the device has started, which is well after ADB first lists it.
 pub fn wait_until_booted(server: &Server, serial: &str, started: Option<(&mut Child, &Path)>, call: &Call) -> Outcome<DeviceInfo> {
-    wait_until_booted_with(server, serial, started, call, UNTRUSTED_GRACE)
+    wait_until_booted_with(server, serial, started, call, Instant::now)
 }
 
 fn wait_until_booted_with(
@@ -374,9 +374,9 @@ fn wait_until_booted_with(
     serial: &str,
     mut started: Option<(&mut Child, &Path)>,
     call: &Call,
-    untrusted_grace: Duration,
+    now: impl Fn() -> Instant,
 ) -> Outcome<DeviceInfo> {
-    let mut refused_since: Option<std::time::Instant> = None;
+    let mut refused_since: Option<Instant> = None;
     let check_untrusted = started.is_none() && port_of(serial).is_none();
     loop {
         let looking = call.capped(LOOK);
@@ -384,7 +384,9 @@ fn wait_until_booted_with(
         let listed = server.track_devices(&looking, |devices| {
             let found = devices.iter().find(|device| device.serial == serial);
             untrusted_state =
-                found.filter(|device| matches!(device.state.as_str(), "unauthorized" | "no" | "no permissions")).map(|device| device.state.clone());
+                found.filter(|device| check_untrusted && matches!(device.state.as_str(), "unauthorized" | "no permissions")).map(|device| device.state.clone());
+            // One look may bring several updates, and the grace starts over after any that does not refuse.
+            refused_since = untrusted_state.as_ref().map(|_| refused_since.unwrap_or_else(&now));
             Ok(found.filter(|device| device.is_ready()).cloned())
         });
         let (listed, last_error) = match listed {
@@ -395,7 +397,6 @@ fn wait_until_booted_with(
             Err(failure) => return Err(failure),
         };
         if let Some(listed) = &listed {
-            refused_since = None;
             // A device that just appeared drops its first connections.
             let limited = call.capped(Duration::from_secs(5));
             let ready = server.device(serial, &limited).and_then(|device| {
@@ -405,9 +406,8 @@ fn wait_until_booted_with(
             if ready.unwrap_or(false) {
                 return Ok(describe(server, listed, call));
             }
-        } else if check_untrusted && let Some(state) = untrusted_state {
-            let since = *refused_since.get_or_insert_with(std::time::Instant::now);
-            if since.elapsed() >= untrusted_grace {
+        } else if let (Some(state), Some(since)) = (untrusted_state, refused_since) {
+            if now().duration_since(since) >= UNTRUSTED_GRACE {
                 return Err(untrusted_failure(serial, &state, call));
             }
         } else {
