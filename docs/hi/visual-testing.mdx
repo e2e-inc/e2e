@@ -179,6 +179,73 @@ e2e सिर्फ़ उन्हीं हिस्सों पर रंग
 लिस्ट करते हैं। सेव किया हुआ स्क्रीनशॉट पासवर्ड फ़ील्ड को वैसे ही दिखाता है जैसा
 ऐप उन्हें ड्रॉ करता है, इसलिए जो भी फ़ील्ड असली वैल्यू दिखाए उसे मास्क करें।
 
+## मोशन की तुलना करें (एक्सपेरिमेंटल)
+
+स्क्रीनशॉट से ऐसा पैनल छूट सकता है जो किसी ट्रांज़िशन के दौरान गायब हो जाता हो।
+अपने ऐप के दो वर्ज़न, एक रेफ़रेंस और एक कैंडिडेट, पर वही एक्शन रिकॉर्ड करें। फिर
+वीडियो पढ़ने वाले मॉडल से पूछें कि क्या कैंडिडेट अब भी आपकी उम्मीद के मुताबिक
+काम करता है।
+
+इसके लिए मॉडल इसलिए चाहिए क्योंकि आपका प्रॉम्प्ट व्यवहार बताता है, जैसे "पैनल
+दिखता रहता है", और पिक्सल की तुलना उसे परख नहीं सकती। इसमें अपलोड की ज़रूरत
+होती है क्योंकि मॉडल सिर्फ़ उन्हीं फ़ाइलों को पढ़ता है जो उसके प्रोवाइडर के पास
+हों। किसी स्थिर तस्वीर के लिए `toHaveScreenshot` इस्तेमाल करें, जो लोकल में तुलना
+करता है।
+
+`e2e/experimental/video-review` इम्पोर्ट करने से यह मैचर जुड़ जाता है। यह वेब
+इंजन और OpenAI मॉडल के साथ काम करता है। `ai` और `@ai-sdk/openai` इंस्टॉल करें,
+और `OPENAI_API_KEY` सेट करें। `E2E_FFMPEG_PATH` को `libx264` और `libvpx-vp9`
+वाले भरोसेमंद `ffmpeg` के एब्सोल्यूट पाथ पर सेट करें। `ffprobe` को उसी डायरेक्टरी
+में रखें। ऐसा कॉन्फ़िग इस्तेमाल करें जिसमें कोई `secrets` या ऐप पासवर्ड न हो।
+कॉन्फ़िग में कोई ऐप सीक्रेट डिक्लेयर होते ही e2e अपलोड से मना कर देता है।
+
+रिकॉर्डिंग ज़्यादा से ज़्यादा 1280 x 720 तक हो सकती हैं। इससे बड़े या लंबे
+व्यूपोर्ट के लिए `web({ screencast: { size } })` सेट करें। टेस्ट पर `video: 'off'`
+सेट करें, और एक्शन को एक सीध में लाने के लिए हर रिकॉर्डिंग को मिलीसेकंड में
+उसका अपना स्टार्ट टाइम दें।
+
+```ts
+import { openai } from '@ai-sdk/openai';
+import { expect, test } from 'e2e';
+import 'e2e/experimental/video-review';
+
+test('the checkout panel stays visible', { video: 'off' }, async ({ screen }) => {
+  async function record(route: string) {
+    await screen.navigate(route);
+    const checkout = screen.getByRole('button', 'Check out');
+    await expect(checkout).toBeVisible();
+    await screen.startRecording();
+    const actionAt = Date.now();
+    await checkout.tap();
+    await expect(screen.getByRole('status')).toHaveText('Complete');
+    const videos = await screen.stopRecording();
+    return { videos, start: actionAt - Date.parse(videos[0].startedAt) };
+  }
+
+  const reference = await record('/reference');
+  const candidate = await record('/candidate');
+  await expect(candidate).toPassVideoReview({
+    reference,
+    duration: 2800,
+    native: {
+      provider: openai,
+      model: 'gpt-6.3-astra',
+      prompt: 'The checkout panel stays visible throughout the transition.',
+      allowUnredactedUpload: true,
+    },
+  });
+});
+```
+
+यह प्रॉम्प्ट और बिना मास्क किए हुए दोनों वीडियो विंडो प्रोवाइडर को भेजता है और
+इस पर चार्ज लग सकता है। इसे सिर्फ़ टेस्ट डेटा वाले टेस्ट ऐप पर इस्तेमाल करें, ऐसे
+रन में कभी नहीं जो असली अकाउंट चलाता हो। उदाहरण में तीन सेकंड के एनिमेशन रिकॉर्ड
+किए गए हैं। हर विंडो रिकॉर्डिंग रोकने से पहले ख़त्म होनी चाहिए।
+
+लोकेटर जाँचें बनाए रखें। मॉडल किसी डिफ़ेक्ट को छोड़ सकता है या ऐसा डिफ़ेक्ट बता
+सकता है जो है ही नहीं। सेटअप, सीमाओं, और एरर के लिए
+[वीडियो असर्शन](/reference/expect#video-assertions-experimental) देखें।
+
 ## आगे
 
 <CardGroup cols={2}>

@@ -8,21 +8,20 @@ keywords: [iOS, Android, iPhone, iPad, simulator, emulator]
 
 import { Video } from '../snippets/video.jsx';
 
-`@e2e-dev/mobile` huendesha test kwenye simulator za iOS, emulator za
-Android, na simu zilizounganishwa kwenye kompyuta yako. Imejengwa juu ya
+`@e2e-dev/mobile` hufanyia test programu za iOS na Android kwenye simulator,
+emulator, na simu zilizounganishwa kwa kutumia
 [agent-device](https://github.com/callstack/agent-device). Test hutumia API
-zile zile za `agent`, `screen`, na `expect` kama test za kivinjari.
+zile zile za `agent`, `screen`, na `expect` kama test za wavuti.
 
 ## Sanidi
 
 Sakinisha Xcode yenye runtime ya simulator ya iOS, au Android SDK yenye
-emulator. Kisha fuata [Mwanzo wa haraka](/quickstart) na uchague **Mobile**. Wizard huchagua iOS kwenye macOS na Android kwingineko, na
-hulenga programu ya Settings kwa worker mmoja, ili test iendeshwe kabla
-hujaielekeza kwenye programu yako. Kuwasha kifaa hufanyika kabla muda wa
-test haujaanza kuhesabiwa na hakuhesabiwi kwenye `launchTimeout`. Angalia
-[miradi ya mfano](/example-projects) kwa mipangilio iliyokamilika.
+emulator. Kisha fuata [Mwanzo wa haraka](/quickstart) na uchague **Mobile**.
+Wizard hukuandalia test ya Settings inayofanya kazi ili uweze kuthibitisha
+kuwa kifaa chako kinafanya kazi kabla ya kuielekeza e2e kwenye programu yako
+mwenyewe.
 
-Kagua usanidi wako:
+Kagua mazingira yako:
 
 <CodeGroup>
 ```bash npm
@@ -38,19 +37,14 @@ bunx e2e doctor
 ```
 </CodeGroup>
 
-Hukagua agent-device, Xcode au Android SDK, kila kifaa ambacho target
-inakitaja, na build ya `appPath`. Bila `appPath`, hukagua kwamba `bundleId`
-imesakinishwa pale kifaa kimoja kimewashwa. Angalia
-[`e2e doctor`](/reference/cli#e2e-doctor).
+`e2e doctor` hukagua agent-device, Xcode au Android SDK, vifaa ulivyosanidi,
+na build ya programu yako. Angalia [`e2e doctor`](/reference/cli#e2e-doctor).
 
 ## Elekeza kwenye programu yako
 
-Pitisha bundle id au jina la package la programu yako kwa `mobile()` katika
-`app.bundleId`. Test huiwasha kwa `app.open()`, na
-`app.open({ restart: true })` huiwasha upya.
-
-Ongeza `appPath` kutaja build, bundle ya `.app` kwa iOS au `.apk` kwa
-Android:
+Sasisha target ya simu katika faili ya `e2e.config.ts` kwa bundle ID ya
+programu yako (iOS) au jina la package (Android), na kwa hiari `appPath` kwa
+bundle ya `.app` au build ya `.apk`:
 
 ```ts
 {
@@ -59,109 +53,36 @@ Android:
     platform: 'ios',
     app: {
       bundleId: 'com.example.app',
-      appPath: './build/MyApp.app', // the iOS .app bundle
+      appPath: './build/MyApp.app', // .app on iOS, .apk on Android
     },
   }),
 }
 ```
 
-`mobile()` inahitaji `app.bundleId`, `app.appPath`, au zote mbili. Engine
-haisakinishi chochote yenyewe. Ita `app.install()` mara moja kwa kila kifaa,
-ndani ya fixture yenye [`auto: true`](/fixtures#run-a-fixture-for-every-test)
-inayokumbuka vifaa ilivyosakinisha (`context.metadata.deviceId`). Bila njia,
-husakinisha `app.appPath`. Bila `bundleId`, programu ambayo build ilisakinisha
-ndiyo huwashwa.
+- Weka `app.bundleId`, `app.appPath`, au zote mbili.
+- e2e haisakinishi build kiotomatiki. Ita `app.install()` mara moja kwa kila
+  kifaa, kwa mfano ndani ya
+  [fixture yenye `auto: true`](/fixtures#run-a-fixture-for-every-test)
+  inayotumia `context.metadata.deviceId` kama ufunguo.
+- Pitisha `app.launchArguments` au `app.permissions` (ramani kama
+  `{ camera: 'grant', notifications: 'deny' }`, au `'all'`) ili kusanidi kila
+  uwashaji mpya, au ubadilishe kwa kila test ndani ya
+  `app.open({ launchArguments, permissions })`. Angalia
+  [Launch arguments na ruhusa](/reference/mobile#launch-arguments-and-permissions).
 
-Ili kuendesha kundi la test kwenye CI, angalia [Job za simu](/ci#mobile-jobs).
-
-### Launch arguments na ruhusa
-
-`app.launchArguments` na `app.permissions` hutumika kwenye kila uwashaji
-mpya.
-
-```ts
-engine: mobile({
-  platform: 'ios',
-  app: {
-    bundleId: 'com.example.app',
-    launchArguments: ['-e2e', 'YES'],
-    permissions: { camera: 'grant', notifications: 'deny', location: 'reset' },
-  },
-}),
-```
-
-- Launch arguments ni arguments za mchakato kwenye iOS na arguments za
-  `am start` kwenye Android. Object hutaja kila argument, hivyo
-  `{ e2e: true }` ni `-e2e YES` kwenye iOS na `--ez e2e true` kwenye Android.
-  Angalia [marejeleo](/reference/mobile#launch-arguments-and-permissions).
-- Ruhusa huwekwa kabla ya uwashaji, hivyo hakuna ombi la mfumo linalotokea.
-  Baada ya `context.storage.clear()`, `app.open()` inayofuata huweka tena
-  ruhusa zilizosanidiwa.
-- `deny` kwenye iOS huiambia programu hapana bila ombi. Kwenye Android
-  huondoa ruhusa, hivyo mfumo huuliza tena.
-- `permissions: 'all'` hutoa kila ruhusa ambayo jukwaa linaweza kuweka: kila
-  runtime permission ambayo programu inaitangaza kwenye Android, na kila
-  huduma ya faragha ambayo runtime inaweza kuweka kwenye simulator ya iOS,
-  huku location ikiwa `always`. Android huruka ruhusa inazotoa wakati wa
-  kusakinisha, kama `INTERNET`. Simulator hukataa kuweka notifications,
-  hivyo kubali ombi hilo kwa `context.alert('accept')`.
-- Anza kila test kwa `app.open()`, ambayo hubeba vyote viwili.
-- Arguments zinazochagua hali ya build hubadilisha programu ilivyo. Ipe kila
-  hali `appIdentity` yake ya target ili rekodi zake zibaki tofauti.
-
-Ili kuwasha test moja kwa vyake yenyewe, vipitishe kwenye `app.open()`. Kila
-chaguo inalopitisha huchukua nafasi ya thamani nzima ya target:
-`permissions: { camera: 'deny' }` huondoa ruhusa nyingine za target. Chaguo
-ambazo haipitishi hubaki na thamani za target:
-
-```ts
-await app.open({ permissions: { camera: 'deny' } });
-```
-
-### Endesha programu katika lugha nyingine
-
-`context.setLocale` huweka lugha na eneo la kifaa kwenye simulator ya iOS au
-kifaa cha Android, na e2e hurejesha ile ya zamani test inapoisha. Iite kabla
-ya `app.open()`, kwa sababu programu ya iOS husoma locale inapoanza.
-
-```ts
-test('opens Settings in French', async ({ app, screen, context }) => {
-  await context.setLocale('fr-FR');
-  await app.open();
-  await expect(screen.getByText('Réglages')).toBeVisible();
-});
-```
-
-- Kifaa kizima hubadilika, hivyo kila programu iliyo juu yake huonyesha
-  lugha mpya. Angalia [`setLocale`](/reference/mobile#setlocale) kwa tag
-  zinazokubaliwa na urejeshaji.
-- Programu lazima ije na lugha hiyo. Isipokuja nayo, huonyesha lugha yake ya
-  uundaji.
-- Kwenye iOS, launch arguments huweka lugha kwa uwashaji mmoja wa programu na
-  kuacha kifaa jinsi kilivyo: `app.launchArguments: { AppleLanguages: ['fr'],
-  AppleLocale: 'fr_FR' }`. Android haina argument kama hiyo, na
-  `AppleLanguages` au `AppleLocale` kwenye target ya Android hushindwa wakati
-  usanidi unapopakiwa.
-- Kwenye hosted device, weka `language` na `locale` kwenye `browserstack()`
-  au `testmu()`.
-
-### Development builds za Expo
-
+<Accordion title="Development builds za Expo">
 Development build (`expo-dev-client`) hufunguka kwenye dev launcher na
-hupakia JavaScript yake kutoka kwenye dev server. Kwenye simulator ya iOS,
-launch arguments hizi hufungua seva moja kwa moja na huzima dev menu, ukurasa
-wake wa utangulizi, na kitufe chake kinachoelea. Huduma ya
-[`server()`](/reference/config#server) huwasha seva. Kwa `autoStart: false`,
-ni uendeshaji unaofanyia test target ambayo `needs` yake inaitaja pekee ndio
-unaoiwasha:
+hupakia JavaScript kutoka Metro. Tumia huduma ya
+[`server()`](/reference/config#server) ili kuwasha Metro na upitishe launch
+arguments kwenye iOS ili kuruka moja kwa moja ndani ya programu:
 
 ```ts title="e2e.config.ts"
-import { server, type E2EConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
 
 const metro = server({ executable: 'npx', args: ['expo', 'start', '--port', '8081'], port: 8081, host: 'localhost', readyPath: '/status', autoStart: false });
 
-export default {
+export default defineConfig({
   services: { metro },
   targets: [
     {
@@ -180,23 +101,26 @@ export default {
       needs: { metro },
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
-- Anza kila test kwa `app.open()`.
-- Uwashaji wa kwanza husubiri dev server ifunge programu (bundle). Ipe
-  ukaguzi wa kwanza wa test timeout ndefu zaidi.
-- Kwenye Android, expo-dev-launcher haisomi `--initialUrl`. Fungua seva kwa
-  `screen.navigate()` na kiungo cha build cha
-  `exp+<slug>://expo-development-client/?url=<encoded server URL>`.
+- Anza kila test kwa `app.open()`, na uipe assertion ya kwanza timeout ndefu
+  zaidi wakati Metro inatengeneza bundle.
+- Kwenye Android, `expo-dev-launcher` hupuuza `--initialUrl`. Fungua dev
+  server kwa `screen.navigate('exp+<slug>://expo-development-client/?url=<encoded server URL>')`.
+</Accordion>
 
 ## Andika test ya kifaa
 
-`screen` huoanisha vidhibiti asilia na roles za kawaida kama `button`,
-`textbox`, `listitem`, na `switch`. Tumia `getByTestId` kwa vitambulisho
-asilia vya element, na `screen.locator()` kwa selector ya agent-device.
+Import `test` kutoka `@e2e-dev/mobile` ili `context` iwe na method za kifaa,
+ita `app.open()` ili kuwasha programu yako, na uchanganye `agent.act()` na
+locator za `screen` (`getByRole`, `getByText`, `getByTestId`, au
+`screen.locator()`). Angalia
+[Test ID kwa kila framework](/reference/mobile#test-ids-by-framework) ili
+kuona jinsi React Native, SwiftUI, Jetpack Compose, Flutter, na nyingine
+zinavyotoa `getByTestId`.
 
-```ts
+```ts title="tests/settings.e2e.ts"
 import { test } from '@e2e-dev/mobile';
 import { expect } from 'e2e';
 
@@ -209,98 +133,51 @@ test('shows the version in dark mode', async ({ app, agent, screen, context }) =
 });
 ```
 
-Kati ya test, programu hubaki pale test ya mwisho ilipoiacha. Vifaa haviungi
-mkono `selectOption`, `setInputFiles`, `secondaryTap`, wala `modifiers` kwenye
-`tap` na `doubleTap`. Tumia kugusa na kutelezesha kwenye vidhibiti asilia.
-
-### Test id kwa kila framework
-
-`getByTestId` husoma accessibility identifier kwenye iOS na resource id
-kwenye Android. Kila framework ya UI huziweka kwa njia yake:
-
-| Framework | Weka id kwa | Mfano |
-| --- | --- | --- |
-| React Native | `testID` | [with-expo](https://github.com/e2e-inc/e2e/tree/main/examples/with-expo) |
-| SwiftUI | `.accessibilityIdentifier()` | [with-swiftui](https://github.com/e2e-inc/e2e/tree/main/examples/with-swiftui) |
-| UIKit | `view.accessibilityIdentifier`, au Identifier kwenye Identity inspector ya Interface Builder | - |
-| Jetpack Compose | `Modifier.testTag()` | [with-compose](https://github.com/e2e-inc/e2e/tree/main/examples/with-compose) |
-| Compose Multiplatform | `Modifier.testTag()` | [with-kotlin-multiplatform](https://github.com/e2e-inc/e2e/tree/main/examples/with-kotlin-multiplatform) |
-| Flutter | `Semantics(identifier:)` | [with-flutter](https://github.com/e2e-inc/e2e/tree/main/examples/with-flutter) |
-| .NET MAUI | `AutomationId` | [with-maui](https://github.com/e2e-inc/e2e/tree/main/examples/with-maui) |
-| NativeScript | `testID` | [Mwongozo wa Norrix](https://docs.norrix.net/guides/e2e-testing/#3-write-a-first-test) |
-
-- Kwenye Android, `android:id` asilia na `AutomationId` ya .NET MAUI husomeka
-  kama `<package>:id/<id>`. `getByTestId('greet')` huzipata bila package ya
-  programu, kama kwenye iOS. Id za framework kama `android:id/content`
-  hulingana zikiandikwa kamili pekee.
-- Kwenye Android, Compose huficha test tags hadi composable ya mzizi iweke
-  `Modifier.semantics { testTagsAsResourceId = true }`. Bila hiyo,
-  `getByTestId` haitazipata. (iOS husoma tags za Compose Multiplatform kama
-  zilivyo, hivyo ni activity yako ya Android pekee inayohitaji flag hii.)
-- Katika SwiftUI, kuweka `.accessibilityIdentifier()` kwenye container kama
-  `VStack` hufunika identifiers za watoto wake, na kusababisha ulinganifu
-  usio wazi. Ongeza `.accessibilityElement(children: .contain)` kabla ya
-  identifier ili kuhifadhi zote mbili.
-- Katika Flutter, zungushia `Semantics` ya kitufe kwa `MergeSemantics` ili id
-  na role ya button viwe kwenye node moja.
-- Katika NativeScript, `testID` na `accessibilityIdentifier` huweka id ile
-  ile: `getByTestId('login-button')` hupata
-  `<Button text="Login" testID="login-button" />` kwenye majukwaa yote mawili.
-  `accessibilityLabel` huweka jina, si id. Kwenye Android, NativeScript
-  huliweka kabla ya maandishi, hivyo `<Button text="Help" accessibilityLabel="Open help" />`
-  huitwa `Open help. Help`. Lilinganishe kwa
-  `getByRole('button', /^Open help/)`.
+Kati ya test, programu hubaki pale test iliyotangulia ilipoiacha. Tumia
+kugusa na kutelezesha kwenye vidhibiti asilia; vifaa haviungi mkono
+`selectOption`, `setInputFiles`, `secondaryTap`, wala `modifiers` za kibodi.
 
 ## Dhibiti kifaa
 
-`context` kwenye target ya kifaa hubadilisha mipangilio ya kifaa bila kuita
-modeli: mtandao, ruhusa, mwonekano, na zaidi. Kila wito, kama
-`context.setLocale()`, ni hatua ya `context.<method>` kwenye ripoti.
-[Marejeleo ya engine ya simu](/reference/mobile#device) yanaorodhesha kila
-method.
+`context` hubadilisha mipangilio ya kifaa bila kuita modeli, na `app` pamoja
+na `screen` hushughulikia build na deep link.
 
-`screen.locator` hupokea selector ya agent-device, kama kwenye test iliyo
-juu, kwa vidhibiti ambavyo query za `screen` haziwezi kuvitaja.
-
-Ili kurudia onboarding kwa build ile ile ya Android, weka `app.bundleId` kuwa
-package iliyosakinishwa. Kufuta data yake huiacha programu ikiwa imesakinishwa
-na imefungwa.
+**Weka upya hali ya programu** kabla ya kuiwasha (kwenye simulator za iOS
+maalumu kwa test, unaweza pia kuita `context.clearKeychain()`, ambayo huweka
+upya keychain nzima ya simulator kwa programu zote):
 
 ```ts
 await context.storage.clear();
 await app.open();
 ```
 
-Tumia `app.install` kwa masasisho na usakinishaji mpya.
+**Sakinisha au sakinisha upya build** (`app.uninstall()` na `app.isInstalled()`
+pia zinapatikana):
 
 ```ts
 await app.install('./build/app-debug.apk', { reinstall: true });
 await app.open();
 ```
 
-`app.uninstall(id)` huondoa programu na `app.isInstalled(id)` hukagua kama
-ipo; bila id, zote mbili hutumia programu iliyobanwa.
-
-`screen.navigate` hufungua deep link au kiungo cha wavuti ndani ya programu
-iliyobanwa, au `app` iliyo kwenye chaguo zake, kwa kuingia kwa magic link na
-routes za deep link. Huwasha programu kwanza ikiwa haijaanza:
+**Fungua deep link au universal link** (huwasha programu ikiwa haijaanza):
 
 ```ts
 await screen.navigate('myapp://orders/42');
 await expect(screen.getByText('Order #42')).toBeVisible();
 ```
 
-`context.setNetwork('offline')` na `context.setAirplaneMode(true)` hufanya kazi
-kwenye Android pekee. Kwa sababu simulator za iOS hushiriki mtandao wa Mac
-mwenyeji, kuziita kwenye iOS hutupa hitilafu ya uwezo usioungwa mkono.
-Kuita `setNetwork('online')` au `setAirplaneMode(false)` ni salama na
-haifanyi kitu kwenye iOS, ili hooks za pamoja za kusafisha ziendelee kupita.
+**Fanyia test lugha nyingine** (hurejeshwa kiotomatiki test inapoisha; iite
+kabla ya `app.open()` kwenye iOS):
 
-Kwenye Android, `setNetwork('offline')` huzima Wi-Fi pekee, na programu
-inaweza kubaki mtandaoni kupitia data ya simu. Ili kuitoa programu
-mtandaoni, tumia `setAirplaneMode(true)`. Inahitaji Android 11 au mpya zaidi.
-Engine hairejeshi mtandao baada ya test, hivyo uwashe tena ndani ya
-`afterEach`, ambayo huendeshwa hata test ikishindwa:
+```ts
+await context.setLocale('fr-FR');
+await app.open();
+await expect(screen.getByText('Réglages')).toBeVisible();
+```
+
+**Fanyia test tabia bila mtandao** kwenye Android 11+ (irejeshe ndani ya
+`afterEach` ili test zinazofuata zibaki mtandaoni; simulator za iOS hushiriki
+mtandao wa Mac mwenyeji):
 
 ```ts
 import { afterEach, test } from '@e2e-dev/mobile';
@@ -317,177 +194,13 @@ test('shows the offline banner', { platforms: ['android'] }, async ({ app, scree
 });
 ```
 
-`context.clearKeychain()` huweka upya keychain ya simulator, ambayo
-`context.storage.clear()` haiigusi, hivyo token ya session iliyohifadhiwa
-hupotea kwenye uwashaji unaofuata. Ni ya iOS pekee.
+Angalia [marejeleo ya simu](/reference/mobile#device) kwa kila method ya
+`context` (eneo, biometrics, alerts, mwelekeo wa skrini, clipboard, vifaa
+vinavyokunjika, na `context.unstable_raw`), pamoja na
+[`mobileTools`](/reference/mobile#agent-tools) ikiwa unataka ajenti abadilishe
+programu au akubali alerts za mfumo.
 
-Kwa chochote ambacho `device` haikigusi, `context.unstable_raw` ina client ya
-[agent-device](https://github.com/callstack/agent-device) iliyofungwa kwenye
-session ya test, pamoja na jina la session, id na jina la kifaa, na
-`selection` ya kusambaza ndani ya wito wa client. Si thabiti na inaweza
-kubadilika au kuondolewa katika toleo lolote:
-
-```ts
-const { client, deviceId } = context.unstable_raw;
-const { nodes } = await client.capture.snapshot({});
-```
-
-Wito wa client si hatua: ripoti na trace haviujumuishi, cache ya ajenti
-haiuchezi tena, siri zinazopitishwa kwake hazifichwi, na hakuna kinachosubiri
-skrini itulie baada yake.
-
-<Accordion title="Ukubwa wa maandishi na animations">
-`device` haina method ya ukubwa wa maandishi wa mfumo wala animations, hivyo
-viweke kupitia `unstable_raw`. Badilisha ukubwa wa maandishi kabla programu
-haijaanza. Programu inayoendelea inaweza kubaki na ukubwa wa zamani hadi
-iwashwe tena, hivyo ita `app.open({ restart: true })` baada ya badiliko
-katikati ya test:
-
-```ts
-import { afterEach, test } from '@e2e-dev/mobile';
-import { expect } from 'e2e';
-
-afterEach(async ({ context }) => {
-  const { client, selection } = context.unstable_raw;
-  await client.settings.update({ ...selection, setting: 'text-size', state: 'large' });
-});
-
-test('the checkout button shows at the largest text size', async ({ app, screen, context }) => {
-  const { client, selection } = context.unstable_raw;
-  await client.settings.update({ ...selection, setting: 'text-size', state: 'accessibility-extra-extra-extra-large' });
-  await app.open();
-  await expect(screen.getByRole('button', 'Checkout')).toBeVisible();
-});
-```
-
-`text-size` hufanya kazi kwenye simulator za iOS na Android; `large` ndiyo
-chaguo-msingi kwa zote mbili. `setting: 'animations'` yenye `state: 'off'` au
-`'on'` ni ya Android pekee na hushindwa kwenye iOS. Kwenye Android huweka
-scales za window, transition, na animator kuwa 0 au 1. Mipangilio yote miwili
-hudumu baada ya test, hivyo irejeshe ndani ya `afterEach`. Test inayofuata
-huwasha programu upya, hivyo kurejesha mpangilio kunatosha.
-</Accordion>
-
-<Accordion title="Picha kwa test ya picker">
-`device` haiwezi kuongeza picha kwenye maktaba, hivyo ziongeze kutoka kwenye
-mwenyeji kabla programu haijaanza. Kwenye simulator ya iOS, `xcrun simctl addmedia`
-hufanya hivyo, na `deviceId` ni UDID ya simulator. `addmedia` huongeza nakala
-kila inapoitwa, na hatua ya ajenti haiwezi kutofautisha picha zinazofanana,
-hivyo mfano huacha faili ya alama ndani ya folda ya data ya simulator yenyewe
-na huongeza picha mara moja. Alama hiyo huondoka pamoja na maktaba simulator
-ikifutwa:
-
-```ts
-import { execFileSync } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { test } from '@e2e-dev/mobile';
-import { expect } from 'e2e';
-
-// Put a JPEG named receipt.jpg beside this test.
-const receipt = resolve(import.meta.dirname, 'receipt.jpg');
-
-function addPhotoOnce(deviceId: string, file: string): void {
-  const listing = execFileSync('xcrun', ['simctl', 'list', 'devices', '-j'], { encoding: 'utf8' });
-  const { devices } = JSON.parse(listing) as {
-    devices: Record<string, { udid: string; dataPath: string }[]>;
-  };
-  const simulator = Object.values(devices).flat().find((d) => d.udid === deviceId);
-  if (!simulator) throw new Error(`No simulator ${deviceId}`);
-  const marker = resolve(simulator.dataPath, 'tmp', 'receipt-photo-added');
-  if (existsSync(marker)) return;
-  execFileSync('xcrun', ['simctl', 'addmedia', deviceId, file]);
-  writeFileSync(marker, file);
-}
-
-test('attaches the receipt from the photo library', { platforms: ['ios'] }, async ({ app, screen, context }) => {
-  addPhotoOnce(context.metadata.deviceId, receipt);
-  await app.open();
-  await screen.getByLabel('Choose photo').tap();
-  await screen.getByRole('image', /^Photo, /).first().tap();
-  await expect(screen.getByText(/^Receipt attached/)).toBeVisible();
-});
-```
-
-Picker ya mfumo huendeshwa nje ya programu, lakini picha zake zimo kwenye
-mti wa skrini, kila moja ikiwa `image` inayoitwa `Photo, ` na tarehe
-ilipopigwa. Picker hupanga kwa tarehe hiyo, mpya kwanza, ambayo ni tarehe
-iliyo kwenye data ya EXIF ya picha, si siku uliyoiongeza.
-
-Emulator ya Android inahitaji faili isukumwe kwa `adb` na media scan, na
-picker yake ni programu nyingine yenye majina yake. Ukurasa huu haujakaguliwa
-kwenye Android, hivyo soma mti wa picker kwenye trace kabla ya kuandika
-locator hiyo.
-</Accordion>
-
-<Accordion title="Simulator na emulator zinazokunjika">
-`context.fold(pose)` huweka simulator ya iPhone Duo au emulator ya Android
-inayokunjika (profile ya Pixel Fold, au "7.6in Foldable" ya jumla) katika
-mkao wa bawaba. `closed` huwasha skrini ya nje. `half-open` na `open`
-huwasha ya ndani. Kwenye Duo, wito hurudi bawaba ikifikia mkao huo, kwa
-kawaida baada ya sekunde 10 hadi 16, hivyo weka `actionTimeout` kuwa sekunde
-20 au zaidi; `half-open` huko ni kitabu cha 130°. Kwenye emulator ya Android
-hurudi ndani ya sekunde chache, mara Android inapothibitisha hali ya kifaa
-inayolingana; `half-open` ni pembe ya profile yenyewe (90° kwenye Pixel
-folds), na kukunja kwenda skrini ya nje huondoa skrini ya kufunga ya
-"Swipe up to continue" ambayo emulator huonyesha. Uchunguzi unaofuata husoma
-programu kwenye skrini nyingine.
-
-Engine haiweki upya mkao kamwe, hivyo retry na test inayofuata huanza pale
-test ya mwisho ilipoiacha. Kunja kurudi ndani ya `afterEach`, ambayo pia
-huendeshwa test ikishindwa:
-
-```ts
-import { afterEach, test } from '@e2e-dev/mobile';
-
-afterEach(async ({ context }) => {
-  await context.fold('closed');
-});
-
-test('the list and the detail split across the fold', async ({ app, agent, context }) => {
-  await app.open();
-  await context.fold('half-open');
-  await agent.assert('the list and the detail sit on either side of the fold', { vision: true });
-});
-```
-
-Ajenti hukunja kifaa kwa tool ya `fold` kutoka `foldTools`. Iongeze kwenye
-tools za ajenti ili `agent.act`, `e2e explore`, na seva ya MCP ziweze kukunja
-na kukunjua kifaa. Mkao ambao ajenti huuacha pia huendelea, hivyo baki na
-ukunjaji wa kurudi ndani ya `afterEach`:
-
-```ts
-import { foldTools, mobileTools } from '@e2e-dev/mobile/tools';
-
-tools: { ...mobileTools(iphoneDuo), ...foldTools(iphoneDuo) },
-```
-</Accordion>
-
-### Rekodi mpito
-
-[`screen.startRecording()` na `screen.stopRecording()`](/reference/screen#screen-startrecording)
-hurekodi kipindi kimoja cha skrini kama `.mp4`. `boundingBox()` ya locator
-hutoa fremu ya element kwa points kwenye iOS na
-[density-independent pixels (dp)](/reference/mobile#coordinates) kwa
-chaguo-msingi kwenye Android.
-
-```ts
-test('the sheet slides up', { video: 'off' }, async ({ app, screen }) => {
-  await app.open();
-  await expect(screen.getByRole('button', 'Open sheet')).toBeVisible();
-  await screen.startRecording({ name: 'sheet' });
-  await screen.getByRole('button', 'Open sheet').tap();
-  await expect(screen.getByText('Sheet title')).toBeVisible();
-  const [video] = await screen.stopRecording();
-});
-```
-
-Ianze programu ikishafunguka. Rekodi iliyoanzishwa baada ya `app.close()`
-humaliza session ya kifaa inaposimama, hivyo fungua programu tena baada yake.
-Kugusa huonekana pale [`videoTouches`](/reference/mobile#videotouches) ni
-`true`, isipokuwa katika rekodi ya mtoa huduma wa vifaa yenyewe.
-
-## Vifaa kadhaa
+## Majukwaa na vifaa kadhaa
 
 <Video>
   <video src="/images/cross-platform.mp4" aria-label="Kundi moja la test linaendeshwa kwenye wavuti, iOS, na Android kwa wakati mmoja." muted loop playsInline controls />
@@ -495,137 +208,64 @@ Kugusa huonekana pale [`videoTouches`](/reference/mobile#videotouches) ni
   Kundi moja la test linaendeshwa kwenye wavuti, iOS, na Android.
 </Video>
 
-Ongeza target kwa kila jukwaa:
+Ongeza target moja kwa kila jukwaa ili kuendesha kundi lile lile la test
+kwenye iOS na Android. Weka mipaka kwa test mahususi za jukwaa kwa
+`{ platforms: ['ios'] }` au `{ platforms: ['android'] }`:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
 
 const app = { bundleId: 'com.example.app' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'iphone', engine: mobile({ app, platform: 'ios' }) },
     { name: 'pixel', engine: mobile({ app, platform: 'android' }) },
   ],
   workers: 1,
-} satisfies E2EConfig;
+});
 ```
 
-Test huendeshwa kwenye target zote mbili. Weka `platforms: ['ios']` au
-`platforms: ['android']` kwenye test yenye labels au tabia mahususi kwa
-jukwaa.
+Ili kuendesha faili za test sambamba kwenye jukwaa moja, pitisha orodha ya
+vifaa na uongeze `workers`. Kila worker hupata kifaa chake mwenyewe:
 
-Ili kuendesha faili mbili za test kwa wakati mmoja kwenye iOS, ipe target
-simulator mbili. Kila worker hupata kifaa chake mwenyewe. Ziwache zote mbili
-kabla ya uendeshaji ili kuokoa muda wa kuanza. Kikomo cha worker hutumika
-kwenye target zote.
-
-```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
-
-export default {
-  targets: [{
-    name: 'iphone',
-    engine: mobile({
-      platform: 'ios',
-      device: ['iPhone 17', 'iPhone 17 Pro'],
-      app: { bundleId: 'com.example.app' },
-    }),
-  }],
-  workers: 2,
-} satisfies E2EConfig;
+```ts
+mobile({
+  platform: 'ios',
+  device: ['iPhone 17', 'iPhone 17 Pro'],
+  app: { bundleId: 'com.example.app' },
+})
 ```
 
-Bila `device`, uendeshaji wa ndani hutumia vifaa vilivyowashwa hadi nafasi za
-uendeshaji huu (`min(workers, runnable work units)`). Kwenye CI (`CI=true`),
-vifaa vingi zaidi vilivyowashwa na vilivyo huru vinapolingana kuliko
-uendeshaji huu unavyohitaji (vitengo vichache vya kazi vinavyoweza kuendeshwa,
-kama uendeshaji wa kitengo kimoja, shard ndogo, au retry ya `--last-failed`,
-hupunguza nafasi chini ya `workers`), utoaji wa vifaa hushindwa kwa
-`INVALID_CONFIG` isipokuwa `device` au `--device` (`E2E_DEVICE`) iwe
-imewekwa.
-iPhone au iPad iliyooanishwa inayofikika (USB au mtandao) huhesabiwa kama
-imewashwa. Kama hakuna kilichowashwa, huwasha kimoja kilichozimwa: kwenye iOS
-iPhone kabla ya iPad kabla ya Apple TV, kwenye Android simu au tablet kabla
-ya TV, kisha OS mpya zaidi, kisha mpangilio wa majina. Worker wawili
-hawadhibiti kamwe kifaa kimoja.
-
-Ili kuendesha kwenye kifaa kingine kwa uendeshaji mmoja, pitisha jina la
-kifaa, UDID ya simulator, au serial ya emulator kwa `--device`, na target kwa
-`--target` pale usanidi una target kadhaa za simu:
-`e2e run --target iphone --device 'iPad Pro 13-inch (M5)'`.
-Uendeshaji hudhibiti kifaa hicho kimoja, badala ya `device` ya target.
-`--device` huweka `E2E_DEVICE`, ambayo unaweza pia kuiweka mwenyewe.
-
-## Endesha ndani ya session ya agent-device iliyo wazi
-
-Uendeshaji hauchukui kamwe kifaa ambacho session nyingine ya agent-device
-inakishikilia. Hivyo ajenti wa kuandika code anapokuwa tayari amefungua
-programu yako ndani ya session yake mwenyewe, taja session hiyo kwenye
-`AGENT_DEVICE_SESSION` na uendeshaji utafanya kazi ndani yake:
+Ili kubadilisha kifaa kwa uendeshaji mmoja pekee, pitisha `--device`:
 
 <CodeGroup>
 ```bash npm
-npx agent-device session list                   # find the session's name
-AGENT_DEVICE_SESSION=qa npx e2e run --target ios
+npx e2e run --target iphone --device 'iPhone 17 Pro'
 ```
 
 ```bash pnpm
-pnpm exec agent-device session list             # find the session's name
-AGENT_DEVICE_SESSION=qa pnpm exec e2e run --target ios
+pnpm exec e2e run --target iphone --device 'iPhone 17 Pro'
 ```
 
 ```bash bun
-bunx agent-device session list                  # find the session's name
-AGENT_DEVICE_SESSION=qa bunx e2e run --target ios
+bunx e2e run --target iphone --device 'iPhone 17 Pro'
 ```
 </CodeGroup>
 
-Target huendeshwa kwenye worker mmoja, kwenye kifaa cha session hiyo, na
-huiacha session wazi uendeshaji unapoisha. `app.close()` haipatikani hapo,
-kwa sababu ingemaliza session: tumia `app.open({ restart: true })` kwa
-mchakato mpya. Unaweza pia kutaja session iliyo wazi kwenye
-`mobile({ platform: 'ios', session: 'qa', app: { bundleId: 'com.example.app' } })`; angalia
+Kwa kanuni za kuchagua kifaa kwenye CI na kujiunga na session ya agent-device
+iliyo wazi tayari (`AGENT_DEVICE_SESSION`), angalia
+[`device`](/reference/mobile#device-option) na
 [`session`](/reference/mobile#session).
 
-## Tools za ajenti
-
-Ajenti tayari ana vitendo vya msingi kama `tap`, `type`, na `scroll`.
-Ongeza `mobileTools` kwa kubadilisha programu na alerts za mfumo.
-Pitisha kila engine ya kifaa iliyo kwenye usanidi kwenye wito mmoja:
-
-```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
-import { mobileTools } from '@e2e-dev/mobile/tools';
-import { gateway } from 'ai';
-
-const app = { bundleId: 'com.example.app' };
-const iphone = mobile({ platform: 'ios', app });
-const pixel = mobile({ platform: 'android', app });
-
-export default {
-  targets: [
-    { name: 'iphone', engine: iphone },
-    { name: 'pixel', engine: pixel },
-  ],
-  agents: { default: { model: gateway('openai/gpt-6-luna-fast'), tools: mobileTools(iphone, pixel) } },
-} satisfies E2EConfig;
-```
-
-Wito huenda kwa engine inayoendesha jaribio la sasa. `open_app` na `alert`
-hubadilisha hali ya kifaa, hivyo kucheza tena cache husimama hapo na
-kumkabidhi ajenti. [Marejeleo ya engine ya simu](/reference/mobile#agent-tools)
-yanaeleza kila tool. Ili kuongeza zako mwenyewe kando yake, angalia
-[Tools za mradi](/tools).
+<ExampleBanner slug="react-native" />
 
 ## Vifaa halisi
 
-agent-device hudhibiti simu iliyochomekwa kwenye kompyuta yako kama
-inavyodhibiti simulator, bila engine wala chaguo jingine. Orodhesha vifaa
-inavyoviona:
+Simu zilizounganishwa zinafanya kazi na engine ile ile ya `mobile()`.
+Orodhesha vifaa vilivyounganishwa ili kupata jina au hardware ID (UDID kwenye
+iOS, adb serial kwenye Android):
 
 <CodeGroup>
 ```bash npm
@@ -641,490 +281,108 @@ bunx agent-device devices --platform ios
 ```
 </CodeGroup>
 
-Kisha taja simu kwenye `device` kwa jina lake au id yake:
+Kisha pitisha jina hilo au ID hiyo kwenye `device`:
 
 ```ts
 mobile({ platform: 'ios', device: 'QA iPhone', app: { bundleId: 'com.example.app' } })
-mobile({ platform: 'ios', device: '00008030-001A2B3C0E12802E', app: { bundleId: 'com.example.app' } })
 ```
-
-Id ni ile ambayo orodha hiyo inaonyesha: kwenye iOS ni hardware UDID ya simu
-(si safu ya Identifier ya `xcrun devicectl list devices`, ambayo ni id
-tofauti), kwenye Android ni serial ambayo `adb devices` huorodhesha. Tumia id
-kutofautisha simu mbili za modeli moja. Kwa jina, kifaa cha kwanza
-kinacholingana hushinda. Bila `device`, iPhone au iPad iliyooanishwa
-inayofikika (USB au mtandao), au simu ya Android iliyounganishwa, huhesabiwa
-kama imewashwa na hujiunga na kundi kando ya simulator zilizowashwa.
 
 Usanidi wa simu wa mara moja:
 
 <Tabs>
   <Tab title="iOS">
   - Oanisha na uiamini simu, ifungue, na uwashe Developer Mode.
-  - agent-device hujenga na husaini runner yake ya XCTest kwenye simu. Weka
-    `AGENT_DEVICE_IOS_TEAM_ID` kuwa team id yako na
-    `AGENT_DEVICE_IOS_BUNDLE_ID` kuwa id ya kipekee ya reverse-DNS, kama
-    `com.example.agentdevice.runner`. Signing profile lazima iruhusu id hiyo
-    na `<id>.uitests`. Uendeshaji wa kwanza hujenga runner na huchukua muda
-    mrefu zaidi.
-  - Baada ya kubadilisha variables hizi, endesha `npx agent-device daemon stop`.
-    Daemon inayoendelea hubaki na mazingira iliyoanza nayo.
-  - `app.appPath` lazima iwe build ya kifaa iliyosainiwa, si `.app` ya
+  - Weka `AGENT_DEVICE_IOS_TEAM_ID` kuwa Apple team ID yako na
+    `AGENT_DEVICE_IOS_BUNDLE_ID` kuwa ID ya kipekee ya reverse-DNS
+    inayoruhusiwa na signing profile yako (`<id>` na `<id>.uitests` zote
+    mbili). Endesha `npx agent-device daemon stop` baada ya kubadilisha
+    variables hizi.
+  - Tumia build ya kifaa iliyosainiwa kwa `app.appPath`, si `.app` ya
     simulator.
-
-  `npx agent-device help physical-device` inaeleza usainishaji wa iOS kwa kina.
+  - Endesha `npx agent-device help physical-device` kwa maelezo ya
+    usainishaji.
   </Tab>
   <Tab title="Android">
-  - Washa USB debugging na uiruhusu simu. `adb devices` huiorodhesha kama
+  - Washa USB debugging na uiruhusu simu ili `adb devices` iiorodheshe kama
     `device`.
-  - `app.appPath` ni `.apk` ile ile kama kwenye emulator.
+  - Tumia `.apk` ile ile kama kwenye emulator.
   </Tab>
 </Tabs>
 
-Kwenye simu, `localhost` ndani ya programu ni simu yenyewe. Elekeza programu
-kwenye anwani ya mtandao ya kompyuta yako, au kwenye Android peleka port kwa
-`adb reverse tcp:<port> tcp:<port>`.
-
-<Accordion title="Kisichofanya kazi kwenye simu">
-Baadhi ya vidhibiti vya kifaa vinahitaji simulator au emulator. Kwenye simu,
-hushindwa kwa ujumbe wa agent-device.
-
-- Kwenye iPhone, kila mpangilio wa kifaa ni wa simulator pekee:
-  `app.permissions`, `context.setPermission`, `context.storage.clear()`,
-  `context.setLocation`, `context.clearLocation`, `context.setAppearance`,
-  `context.setLocale`, method za biometric, na `context.clearKeychain`. Vivyo
-  hivyo `context.clipboard`, `context.setClipboard`, `context.fold`,
-  `context.lock`, `context.unlock`, na `context.isLocked`.
-- Kwa mwanzo mpya kwenye iPhone, sakinisha upya kwa
-  `app.install(path, { reinstall: true })`. Weka `app.bundleId` au
-  chaguo la `app` ili agent-device ijue ni programu gani ya kuondoa.
-- agent-device hudhibiti iPhone ya zamani bila CoreDevice pale
-  `xcrun devicectl list devices` haiiorodheshi. Kugusa, kuandika, na skrini
-  hufanya kazi. Usakinishaji, `--video`, viungo kupitia `screen.navigate()`, na
-  `app.launchArguments` hushindwa. Sakinisha build kutoka Xcode na ubane
-  `app.bundleId`.
-- Kwenye simu ya Android, `context.setLocation` ni ya emulator pekee.
-  `context.setBiometrics('fingerprint', ...)` hufanya kazi pale tu simu
-  inapotoa `cmd fingerprint`.
-- `--video` kwenye iPhone hujengwa kutoka picha za skrini kwa takriban fremu
-  15 kwa sekunde, na hupoteza fremu.
-</Accordion>
+Kwenye simu, `localhost` inarejelea simu yenyewe. Elekeza programu yako
+kwenye anwani ya LAN ya kompyuta yako, au peleka port kwenye Android kwa
+`adb reverse tcp:<port> tcp:<port>`. Baadhi ya vidhibiti vya simulator
+havipatikani kwenye simu halisi; angalia
+[Mipaka ya vifaa halisi](/reference/mobile#physical-device-limits).
 
 ## Hosted devices
 
-Tumia [Limrun](/integrations/limrun) kwa simulator za iOS na emulator za
-Android zilizo hosted, zenye usakinishaji wa programu kiotomatiki na
-usafishaji wa kifaa.
+Pitisha `DeviceProvider` kwenye `device` ili kuendesha kwenye simulator,
+emulator, na simu za cloud bila kusimamia vifaa kwenye kompyuta yako:
 
-Weka `device` kuwa `DeviceProvider` ili kuendesha kwenye vifaa ambavyo huduma
-inavihost. Huduma yoyote inayoendesha daemon ya agent-device kando ya
-simulator, emulator, au simu hufanya kazi. Provider hukodi kifaa kimoja kwa
-kila nafasi ya worker uendeshaji unapoanza, na hukiachilia uendeshaji
-unapoisha.
+- [Limrun](/integrations/limrun) (`limrun()` kutoka `@e2e-dev/limrun`)
+- [Expo Simulators](/integrations/eas) (`expoSimulators()` kutoka `@e2e-dev/eas`)
+- [BrowserStack](/integrations/browserstack) (`browserstack()` kutoka `@e2e-dev/browserstack`)
+- [TestMu AI](/integrations/testmu) (`testmu()` kutoka `@e2e-dev/testmu`)
+- [E2B](/integrations/e2b) (`e2b()` kutoka `@e2e-dev/e2b`, Android)
+- [Revyl](/integrations/revyl) (`revyl()` kutoka `@e2e-dev/revyl`)
+- [Argent Cloud](/integrations/argent) (`argent()` kutoka `@e2e-dev/argent-cloud`)
 
-Kwa [Expo Simulators](/integrations/eas), tumia `expoSimulators()` kutoka
-`@e2e-dev/eas`. Kwa [TestMu AI](/integrations/testmu), tumia `testmu()`
-kutoka `@e2e-dev/testmu`. Kwa [BrowserStack](/integrations/browserstack),
-tumia `browserstack()` kutoka `@e2e-dev/browserstack`. Kwa Android kwenye [E2B](/integrations/e2b), tumia `e2b()` kutoka
-`@e2e-dev/e2b`. Kwa [Revyl](/integrations/revyl), tumia `revyl()` kutoka
-`@e2e-dev/revyl`. Kwa [Argent Cloud](/integrations/argent), tumia
-`argent()` kutoka `@e2e-dev/argent-cloud`. Kwa huduma nyingine, andika
-provider ya mistari michache kadhaa, kama `hostedDevices` katika mfano ulio
-hapa chini:
+Kila worker hukodi kifaa kimoja uendeshaji unapoanza na hukiachilia
+uendeshaji unapoisha. Maingizo ya replay cache yaliyorekodiwa kwenye kompyuta
+yako huchezwa tena kwenye hosted devices chini ya jina lile lile la target na
+`appIdentity`.
 
-```ts
-mobile({
-  platform: 'ios',
-  device: hostedDevices({ serviceUrl: 'https://devices.example.com', image: 'ios-18-iphone-17' }),
-})
-```
-
-- Kila worker hukodi session yake mwenyewe, na huduma hutoza session wakati
-  inaendelea. Weka `workers` kwa kiasi ambacho kundi la test linaweza kujaza.
-- Replay cache haitumii kifaa kama key, hivyo rekodi zilizofanywa kwenye
-  kompyuta yako huchezwa tena kwenye hosted devices chini ya jina lile lile
-  la target na `appIdentity`.
-- Vifaa vilivyokodiwa hupata warm-up sambamba kabla muda wa test haujaanza
-  kuhesabiwa.
-
-<Accordion title="Mkataba wa DeviceProvider">
-```ts
-export interface DeviceProvider {
-  /** Label in progress lines and error messages. */
-  readonly name: string;
-  acquire(request: DeviceRequest): Promise<DeviceLease>;
-  release(lease: DeviceLease, context: DeviceReleaseContext): Promise<void>;
-  record?(lease: DeviceLease, context: ProviderRecordContext): Promise<ProviderRecording>;
-  readonly storage?: DeviceProviderStorage;
-}
-
-export interface DeviceLease {
-  /** The provider's handle (a session id), handed back to `release`. */
-  readonly id: string;
-  /** The agent-device daemon the worker connects to; a lease names this, `client`, or both. */
-  readonly daemon?: { readonly baseUrl: string; readonly authToken?: string };
-  /** agent-device client configuration the worker's client is created with: a lease scope, a `stateDir`. */
-  readonly client?: DeviceClientConfig;
-  /** Device to select inside that daemon, when it hosts more than one. */
-  readonly device?: string;
-  /** Device to select inside that daemon by the id agent-device lists it under: a simulator UDID or an Android serial. */
-  readonly deviceId?: string;
-  /** Bundle id or package the provider installed itself; skips the engine's `app.appPath`. */
-  readonly installedApp?: string;
-}
-```
-
-**`acquire`** huendeshwa kwa kila nafasi ya worker kwa wakati mmoja, ndani ya
-mchakato wa runner. Ombi hubeba `platform`, `runId`, `targetName`, `slot`,
-`slots`, `app` (`app.bundleId` ya engine), `appPath` iliyotatuliwa,
-`agentDeviceVersion` (kwa huduma inayowasha daemon ya toleo lililochaguliwa),
-`projectRoot`, `env`, `signal` ya kughairi, na `log` inayomfikia reporter.
-
-- Soma token kutoka `request.env`, si `process.env`. Soma faili za mradi
-  chini ya `request.projectRoot`, si `process.cwd()`.
-- Target isiyo na chochote cha kuendesha haikodi chochote.
-- Weka `installedApp` pale tu ombi lina `appPath`. Vinginevyo uendeshaji
-  hushindwa.
-- Ili kusakinisha `appPath` ya ombi kupitia daemon ya lease, rudisha
-  `installLeasedApp(request, lease)` kutoka `@e2e-dev/mobile/lease`.
-
-**`release`** huendeshwa ndani ya `cleanupTimeout` baada ya worker wa mwisho
-kuondoka au client maalum anapoondolewa. Pia huendeshwa kukiwa na kushindwa au
-kukatizwa, ikiwemo pale `provision()` inapotupa hitilafu. Hupokea object
-ambayo `acquire` ilirudisha, hivyo provider inaweza kuhifadhi fields zake juu
-yake, na `context` inayobeba `timeoutMs`, muda uliobaki wa usafishaji, kwa
-milisekunde, `release` inapoanza. Ni fields za `DeviceLease` pekee
-zinazowafikia workers. Nafasi moja ikishindwa kukodi, uendeshaji huisha kabla
-ya test yoyote: engine hughairi `signal` ya nafasi ambazo bado zinakodi na
-huachilia kila lease iliyopata, ikiwemo iliyotolewa baada ya kughairi huko.
-`ConfigurationError` kutoka `e2e/engine` inayotupwa na `acquire` au `release`,
-kama API key isiyokuwepo, hufanya uendeshaji ushindwe kama hitilafu ya
-usanidi yenye code ya provider, kama `INVALID_CONFIG` (exit code 2); hitilafu
-nyingine yoyote ni `ENGINE_FAILURE` (exit code 3).
-
-Kwa providers zenye `storage`, `release` lazima iondoe ufikiaji wa lease ya
-zamani kabla ya kufuta data ya programu. Worker anaweza kuwa alishindwa
-kufuta vitambulisho vya kuingia au bado ana uandishi unaoendelea. Usitumie
-tena kifaa hadi ufuta huo ufanikiwe.
-
-**`client`** ni usanidi wa client ya agent-device, kama data ya JSON,
-unaotumika juu ya jina la session na anwani ya `daemon`. Lease inayoweka
-`session`, `daemonBaseUrl`, `daemonAuthToken`, `daemonTransport`,
-`coordinateUnit`, au `coordinateDensity` hukataliwa. Kwa runtimes za
-device-cloud za agent-device yenyewe, `client` hubeba wigo wa lease ambao
-`leases.allocate` ilirudisha: `tenant`, `runId`, `leaseId`, `leaseBackend`,
-na `leaseProvider`. Amri isiyo na wigo hurudi kwa vifaa vya ndani. Lease
-isiyo na `daemon` hujiunga na daemon ya ndani (kwenye `client.stateDir`, au
-folda ya hali ya chaguo-msingi ya agent-device `stateDir` ikikosekana).
-Worker hawashi kamwe daemon ya provider: ongeza `agent-device` ya toleo la
-engine kama dependency na uite `ensureDaemon(stateDir ? { stateDir } : undefined)`
-kabla `acquire` haijarudi, kama `agentDeviceLeases()` inavyofanya.
-
-**`daemon.baseUrl`** lazima iwe https, au http kwenye anwani ya loopback.
-Worker hukataa http ya kawaida kwenda host nyingine, ili token ya daemon
-isivuke mtandao bila usimbaji fiche. Fikia daemon ya mbali kupitia https,
-SSH tunnel, au Tailscale Serve, au weka `AGENT_DEVICE_ALLOW_INSECURE_TRANSPORT=1`
-kuruhusu http ya kawaida.
-
-**`record`** ni ya hiari. Jaribio linaporekodi video, worker huiita badala ya
-kurekodi skrini kwa agent-device. Worker anaweza kuwa mchakato mwingine,
-hivyo `record` hupata fields za lease pekee, si hali ambayo `acquire`
-ilihifadhi. Hurudisha `ProviderRecording` ambayo `stop` yake huandika faili
-ndani ya folda inayopokea na kurudisha `{ file }`, inayohifadhiwa kama
-`video/<file>`, au hurudisha `{ url, mediaType }` kwa rekodi ambayo huduma
-huihifadhi, ambayo ripoti huiunganisha. `record` inayoshindwa hufanya
-uwashaji wa jaribio ushindwe. `stop` inayoshindwa hujaribiwa mara moja zaidi
-jaribio linapoisha. Import `ProviderRecording` na `ProviderRecordContext`
-kutoka `@e2e-dev/mobile`.
-
-**`storage`** ni ya hiari (`DeviceProviderStorage`: `{ get, set, clear }`).
-Ikiwepo, handles zinazofunguliwa kwenye vifaa vilivyokodiwa vya provider
-hutangaza `storage` (`EngineStorageData`: `{ data: Blob, expiresAt?: string }`),
-hivyo kuwezesha `test.setup`, `session.save()`, `{ session }`, na
-`context.storage.get()` / `launch(engine, { app, storage })` ya
-`@e2e-dev/core`. Kama `record`, hooks hizi huendeshwa ndani ya mchakato wa
-worker zikiwa na fields za `DeviceLease` zilizosafirishwa pekee, pamoja na
-`DeviceStorageContext` inayobeba `platform`, `appId`, `runId`, `targetName`,
-`env`, `timeoutMs`, `signal`, na `onMutate`. Mara engine inapoita `get()` au
-`set()` ya provider, huita `clear()` handle inapofungwa, hata ikiwa hook
-ilishindwa. Usafishaji ukishindwa, engine hujaribu tena kwenye uwashaji
-unaofuata au kuondolewa kwa worker. Ita `context.onMutate?.()` kabla ya
-kubadilisha data ya programu ili engine ibatilishe marejeleo ya skrini
-yaliyopitwa na wakati mara moja. `set()` lazima ibadilishe hifadhi ya kudumu
-ya programu yote na kuiacha programu imefungwa. Providers lazima zishughulikie
-`EngineStorageData` kama vitambulisho vya kuingia. Usiwahi kuhifadhi, kuweka
-kwenye cache, kurekodi kwenye log, au kurudia bytes za storage katika ujumbe
-wa hitilafu. Kuiacha `storage` nje huondoa `storage` kwenye lease za provider
-hiyo.
-</Accordion>
-
-<Accordion title="Mfano: provider kwa session API">
-Session API ya kawaida inahitaji maombi matatu: kuunda session, kuikagua
-mara kwa mara hadi daemon ifikike, na kuisimamisha.
-
-```ts title="device-provider.ts" expandable
-import { setTimeout as delay } from 'node:timers/promises';
-import type { DeviceProvider } from '@e2e-dev/mobile';
-
-/**
- * Leases devices from a service that starts an agent-device daemon per
- * session. Replace the three requests with your service's API.
- */
-export function hostedDevices(options: { serviceUrl: string; image: string }): DeviceProvider {
-  async function stop(id: string, token: string, signal: AbortSignal) {
-    const response = await fetch(`${options.serviceUrl}/sessions/${id}/stop`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      signal,
-    });
-    if (!response.ok) throw new Error(`could not stop session ${id}: HTTP ${response.status}`);
-  }
-
-  return {
-    name: 'hosted-devices',
-    async acquire(request) {
-      const token = request.env['DEVICE_SERVICE_TOKEN'];
-      if (token === undefined || token === '') throw new Error('DEVICE_SERVICE_TOKEN is not set');
-      const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-      // If the run is cancelled during creation, we still need the session ID to stop it.
-      request.signal.throwIfAborted();
-      const created = await fetch(`${options.serviceUrl}/sessions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          platform: request.platform,
-          image: options.image,
-          name: `e2e ${request.runId} ${request.targetName} ${request.slot + 1}/${request.slots}`,
-        }),
-        signal: AbortSignal.timeout(60_000),
-      });
-      if (!created.ok) throw new Error(`device service: HTTP ${created.status}`);
-      const { id } = (await created.json()) as { id: string };
-      try {
-        for (;;) {
-          request.signal.throwIfAborted();
-          const response = await fetch(`${options.serviceUrl}/sessions/${id}`, { headers, signal: request.signal });
-          if (!response.ok) throw new Error(`device service: HTTP ${response.status}`);
-          const session = (await response.json()) as { status: string; daemonUrl?: string; daemonToken?: string; viewerUrl?: string };
-          if (session.status === 'ready' && session.daemonUrl !== undefined) {
-            if (session.viewerUrl !== undefined) request.log(`watch at ${session.viewerUrl}`);
-            const auth = session.daemonToken === undefined ? {} : { authToken: session.daemonToken };
-            return { id, daemon: { baseUrl: session.daemonUrl, ...auth } };
-          }
-          if (session.status !== 'starting') throw new Error(`device service: session ${id} is ${session.status}`);
-          await delay(5_000, undefined, { signal: request.signal });
-        }
-      } catch (cause) {
-        // Until acquire returns a lease, the engine cannot call release for this session.
-        await stop(id, token, AbortSignal.timeout(30_000)).catch((cleanup: unknown) => {
-          throw new AggregateError([cause, cleanup], `${String(cause)}\n${String(cleanup)}`, { cause });
-        });
-        throw cause;
-      }
-    },
-    async release(lease, context) {
-      await stop(lease.id, context.env['DEVICE_SERVICE_TOKEN'] ?? '', context.signal);
-    },
-  };
-}
-```
-</Accordion>
-
-<Accordion title="Mfano: device cloud ambayo agent-device inaiunga mkono">
-Device cloud ambayo agent-device yenyewe huwasiliana nayo haihitaji session
-API yako mwenyewe. `agentDeviceLeases()` kutoka `@e2e-dev/mobile/lease`
-huwasha daemon ya agent-device kwa kila nafasi ya worker ikiwa na
-vitambulisho vilivyo kwenye `env`, hutenga lease kwa `selectors`, huiweka hai
-wakati uendeshaji unaishikilia, na wakati wa kuachilia hushindwa isipokuwa
-agent-device ithibitishe kuwa session imeisha. `testmu()` kutoka
-`@e2e-dev/testmu` hufanya kazi hivi kwa [TestMu AI](/integrations/testmu),
-`browserstack()` kutoka `@e2e-dev/browserstack` kwa
-[BrowserStack](/integrations/browserstack), na `revyl()` kutoka
-`@e2e-dev/revyl` kwa [Revyl](/integrations/revyl).
-
-Cloud inapohitaji plugin ya provider ya agent-device, itegemee na upitishe
-`agentDevicePlugin(import.meta.resolve('@agent-device/<plugin>'))`: ita
-`assertVersion(request.agentDeviceVersion)` yake ndani ya `acquire`, na
-upitishe `prepareHome` yake pamoja na lease, ambayo husajili plugin kwenye
-home ya daemon.
-
-```ts title="device-cloud-provider.ts" expandable
-import type { DeviceProvider } from '@e2e-dev/mobile';
-import { agentDeviceLeases, agentDevicePlugin } from '@e2e-dev/mobile/lease';
-
-/**
- * Leases devices from a device cloud agent-device itself speaks to. Each
- * worker slot gets its own agent-device daemon, whose runtime for the cloud
- * starts the session when the lease is allocated and ends it on release.
- * `provider` is agent-device's name for the cloud, and `plugin` the entry of
- * its agent-device plugin: `import.meta.resolve('@agent-device/<plugin>')`.
- */
-export function cloudDevices(options: { provider: string; plugin: string; device: string; osVersion: string; app: string }): DeviceProvider {
-  const leases = agentDeviceLeases({ provider: options.provider, label: options.provider });
-  const plugin = agentDevicePlugin(options.plugin);
-  return {
-    name: options.provider,
-    async acquire(request) {
-      plugin.assertVersion(request.agentDeviceVersion);
-      const token = request.env['CLOUD_TOKEN'];
-      if (token === undefined || token === '') throw new Error('CLOUD_TOKEN is not set');
-      return leases.acquire(request, {
-        // The daemon's runtime reads the credentials from its environment.
-        env: { CLOUD_TOKEN: token },
-        selectors: { device: options.device, providerOsVersion: options.osVersion, providerApp: options.app },
-        summary: `${options.device}, ${request.platform} ${options.osVersion}`,
-        // The daemon loads the plugin from a home of its own.
-        prepareHome: plugin.prepareHome,
-      });
-    },
-    release: (lease, context) => leases.release(lease, context),
-  };
-}
-```
-</Accordion>
+Ili kuendesha makundi ya test za simu kwenye CI, angalia
+[Job za simu](/ci#mobile-jobs). Ili kuunganisha cloud nyingine ya vifaa,
+angalia [Andika provider](/reference/mobile#hosted-devices).
 
 ## Kinachotofautiana na wavuti
 
 | Kwenye wavuti | Kwenye kifaa |
 | --- | --- |
-| `screen.navigate('/path')` na kitenzi cha ajenti cha `navigate` | Hakuna URL ya programu. `app.open()` huwasha `app.bundleId` upya, na `screen.navigate(url)` hufungua deep link au kiungo cha wavuti ndani yake. Kwa [`app.linkBase`](/reference/config#linkbase), `screen.navigate('/path')` hufungua njia kama kiungo |
-| `test.setup` huhifadhi session, `session:` huirejesha | Simulator za iOS za ndani (app container, App Groups, preferences, keychain ya simulator nzima) na emulator au vifaa vya Android vya ndani (`/data/data/<package>` kupitia `run-as` kwa debuggable builds, au root kwenye emulator za Google APIs), pamoja na `DeviceProvider` yoyote inayotekeleza `storage`. Inahitaji `app.bundleId` ya reverse-DNS iliyosakinishwa awali. Backend ya ndani iliyojengewa ndani haiungi mkono vifaa halisi vya iOS (`DeviceProvider` yenye `storage` huamua yenyewe vifaa inavyounga mkono); hosted providers zisizo na `storage` haziwezi kuhifadhi session. |
-| Kuingiza siri | `type_secret` na `screen.getByLabel(...).fill(secret)` hujaza siri zilizotangazwa kwenye fields salama |
-| `--video` huandika screencast ya WebM | `--video` huandika MP4 ya skrini ya kifaa (`videoTouches: true` huonyesha kugusa), au huhifadhi rekodi ya mtoa huduma wa vifaa yenyewe |
-| Cache hujishikiza kwenye njia ya ukurasa | Cache hujishikiza kwenye programu na kichwa cha skrini, kama `app / Settings`. iOS hutumia navigation bar au [kichwa cha juu](/reference/mobile#capabilities), na Android hutumia toolbar |
+| `screen.navigate('/path')` hufungua URL | `app.open()` huwasha `app.bundleId`; `screen.navigate(url)` hufungua deep link au universal link |
+| `test.setup` / `{ session }` huhifadhi hali ya kivinjari | Hufanya kazi kwenye simulator za iOS za ndani, emulator/vifaa vya Android vya ndani, na providers zenye `storage` ([Hifadhi ya session](/reference/mobile#session-storage)) |
+| Kuingiza siri hujaza sehemu za nenosiri | `type_secret` na `screen.getByLabel(...).fill(secret)` hujaza sehemu salama |
+| `--video` huandika screencast ya WebM | `--video` huandika MP4 (`videoTouches: true` huchora kugusa) au huhifadhi video ya provider |
+| Cache hujishikiza kwenye njia ya ukurasa | Cache hujishikiza kwenye programu na kichwa cha skrini, kama `app / Settings` |
 
-### Mapungufu yanayojulikana ya vifaa
-
-- Node ya kifaa hutoa `label`, `resource-id`, `class`, `placeholder`, na
-  `content-desc` ya Android pekee kupitia `getAttribute()`. Angalia
-  [`getAttribute`](/reference/screen#getattribute).
-- Tab ya React Native (`accessibilityRole="tab"`) kwenye iOS ina role
-  `other`. Itafute kwa test id au label na ufanye assertion ya
-  `toBeSelected`. Checkbox, radio, na `toBeChecked` hufanya kazi kwenye
-  majukwaa yote mawili.
-- Kwenye iOS, `View` ya kawaida ya React Native haina watoto kwenye mti, hivyo
-  `filter({ has })` juu yake na query zilizowekwa ndani yake hazilingani na
-  chochote, huku `filter({ hasNot })` ikibakiza kila safu ya aina hiyo,
-  ikiwemo ile uliyokusudia kuiondoa. Weka wigo kwenye `ScrollView` ya skrini
-  (`screen.locator('role=scroll-area')`), au wape watoto test id.
-- Clickable ya Jetpack Compose iliyochorwa ndogo kuliko 48dp huonekana kama
-  vitufe viwili kwenye mti, na kugusa hushindwa kwa
-  `has no parent-owned touch point`. Fanya kidhibiti kiwe angalau 48dp,
-  kiwango cha chini cha eneo la kugusa la Android.
-- Element iliyofichwa kwa `display: none` haimo kwenye mti, hivyo
-  `toBeAttached` hushindwa. Fanya assertion ya `toHaveCount(0)` au
-  `toBeHidden`.
-- Node ambayo katikati yake imefunikwa na kibodi ya skrini huwa imefichwa,
-  kama ile iliyosogezwa nje ya skrini. Vitufe vya kibodi, upau wa mapendekezo,
-  na dock hubaki vikionekana, na vivyo hivyo field iliyolengwa. Container
-  hubaki ikionekana wakati mmoja wa watoto wake unaonekana juu ya kibodi.
-  `toBeVisible()` hushindwa kwenye nodes nyingine zilizofunikwa, na kugusa
-  moja wapo hushindwa kwa `ACTION_FAILED`. Ita `screen.keyboard.dismiss()` au
-  sogeza node iwe wazi kwanza. Angalia
-  [Kuonekana](/reference/mobile#visibility).
-- `doubleTap()` na `screen.doubleTapAt()` kwenye iOS ni miguso miwili yenye
-  tofauti ya takriban ms 285 hadi 335. Mpe kigunduzi cha double-tap dirisha
-  la ms 350 au zaidi.
-- Kwenye iOS, `context.foregroundApp()` bado hutaja programu ya session baada
-  ya `context.home()`. Kagua skrini badala yake.
-- Kwenye build ya Android isiyo na amri ya shell kwa huduma ya clipboard
-  (emulator ya Android 16 ni mojawapo), `context.clipboard()` na
-  `context.setClipboard()` hutupa `UNSUPPORTED_CAPABILITY`. Ili kukagua
-  kunakili, bandika ndani ya field na usome field hiyo tena.
-- Kwenye simulator za iOS, `test.setup` / `session` huchukua snapshot ya
-  database ya keychain ya simulator pamoja na app container. Tumia simulator
-  maalumu za test, si simulator zenye akaunti binafsi.
-- Kurejesha session ya simu huendeshwa jaribio linapoanza, kabla ya fixtures
-  zinazoita `app.install()`. Weka `app.bundleId` kuwa bundle id au jina la
-  package yako (si jina linaloonyeshwa) na usakinishe programu kwenye kifaa
-  cha kila worker awali (usipitishe `{ reinstall: true }` ndani ya fixture
-  baada ya kurejesha).
-- Kuhifadhi (`session.save()`) na kurejesha (`{ session }`) vyote viwili
-  hufuta hali ya kudumu ya programu jaribio linapoisha (kwenye simulator za
-  iOS za ndani, hii pia huweka upya keychain ya simulator; kwenye vifaa vya
-  Android vya ndani, kunasa na kusafisha hushughulikia `/data/data/<package>`
-  pekee, si hifadhi ya nje ya programu, `/data/user_de/0/<package>`, au
-  akaunti za Android `AccountManager`, hivyo zifute kando ikiwa programu yako
-  inahifadhi vitambulisho vya kuingia huko; `DeviceProvider` yenye `storage`
-  hufafanua usafishaji wake yenyewe kupitia `clear`), ili vitambulisho vya
-  kuingia visisafiri kwenda test ya baadaye isiyo na session kwenye worker
-  huyo.
-- Kwenye Android, user 0 lazima awe hai. Key za Keystore zimefungwa kwenye
-  kifaa na haziwezi kuhamishwa: programu zinazotumia `expo-secure-store`,
-  `EncryptedSharedPreferences`, au `react-native-keychain` husimbua session
-  zilizorejeshwa kwenye emulator ile ile pekee. Tumia `workers: 1` kwa kifaa
-  kikuu na uingie kando kwenye kifaa chochote cha pili kilichofunguliwa kwa
-  [`launch`](/reference/context#launch). Hifadhi isiyosimbwa
-  (`SharedPreferences`, `AsyncStorage`, SQLite, MMKV, WebView) huhamishika
-  kati ya emulator. Kunasa kwa Android husimamisha programu
-  (`am force-stop --user 0`) kabla ya kuhifadhi `/data/data/<package>` ili
-  database za SQLite na faili zake za WAL ziunde snapshot thabiti. Hii
-  huiacha simu kwenye launcher. Ita `session.save()` mwishoni mwa `test.setup`
-  (au ita `app.open()` tena kabla ya kufanya assertion zaidi za skrini).
-- `AGENT_DEVICE_DAEMON_BASE_URL` inapoelekeza target isiyo ya provider kwenye
-  daemon ya mbali ya agent-device, handles zinazofunguliwa huacha `storage`
-  nje ili backend ya ndani isiguse vifaa kwenye host isiyo sahihi (jambo
-  linalofanya `session.save()` na `{ session }` zishindwe kwa
-  `UNSUPPORTED_CAPABILITY`); tumia `DeviceProvider` yenye `storage` kwa
-  daemon za mbali.
-- Kwenye iPhone Duo, `--video` hurekodi skrini iliyokuwa imewaka kurekodi
-  kulipoanza. Baada ya `context.fold` kuhamisha programu kwenda skrini
-  nyingine, sehemu iliyobaki ya video huwa nyeusi.
+Angalia [Mapungufu yanayojulikana ya vifaa](/reference/mobile#known-device-limitations)
+kwa tabia mahususi za majukwaa na framework.
 
 ## Utatuzi wa matatizo
 
-Kushindwa kwa kifaa huonyesha ujumbe wa hitilafu wa msingi wa agent-device;
-soma ujumbe wenyewe, si tu code ya hitilafu inayoufunika.
+Hitilafu za kifaa hujumuisha ujumbe wa msingi wa agent-device; kagua ujumbe
+huo, si tu code ya hitilafu ya e2e.
 
-**Runner ya automation ya iOS ina shughuli nyingi au imekwama.** Animations
-nzito au uendeshaji uliokatizwa kwa Ctrl-C unaweza kukwamisha runner. Jaribu
-kuendesha tena mara moja; tatizo likiendelea, simamisha daemon na uwashe upya
-simulator kwa amri zilizo hapa chini.
-
-**`app.open()` inashindwa kwa `TEST_SETUP_FAILED` kwa sababu programu
-haipo.** Kagua bundle id. Ikiwa mtoa huduma wako wa vifaa hasakinishi build,
-tumia fixture ya kiwango cha test yenye
-[`auto: true`](/fixtures#run-a-fixture-for-every-test) ili kuisakinisha kabla
-ya `app.open()`. Ita `app.install(path)` mara moja kwa kila kifaa na ukumbuke
-kila `context.metadata.deviceId` baada ya usakinishaji kufanikiwa. Acha njia
-nje ikiwa target inaweka [`app.appPath`](#point-at-your-app).
-([Baadhi ya uwashaji wa iOS](/reference/mobile#the-app-under-test) bado
-huripoti `ENGINE_FAILURE`.)
-
-**`app.install()` haiwezi kugundua package ya Android.** Ikiwa
-agent-device haiwezi kusoma manifest ya APK, ama weka `app.bundleId` wazi
-kwenye usanidi wako au export `ANDROID_HOME` na uwashe upya daemon ya
-agent-device.
-
-**Android inaripoti maudhui ya mbele hayatoshi / iOS inaripoti programu
-haiendeshwi.** Kwa kawaida hii inamaanisha programu bado inaanza kutoka
-baridi (cold start). Locator zinazosubiri na `expect()` husubiri cold start,
-huku usomaji wa papo hapo kama `isVisible()` au `count()` hauoni ulinganifu
-wowote. Kwa sababu hiyo, `not.toBeVisible()` inaweza kupita wakati skrini
-haisomeki, ikiwemo kwenye programu iliyoanguka kabla ya kuonyesha chochote.
-Pendelea ukaguzi chanya wa `expect(...).toBeVisible()` baada ya kuwasha.
-
-**Timeout za kifaa.** Ikiwa kuwasha simulator, kuwasha programu, au kitendo
-kinafikia timeout, e2e hufanya hatua ishindwe badala ya kujaribu tena
-kitendo ambacho huenda tayari kimetekelezwa kwenye kifaa. Kwa ishara ndefu
-kama `longPress`, ongeza `actionTimeout` au pitisha `timeout` kwa kila wito.
+- **Runner ya automation ya iOS imekwama.** Endesha tena mara moja; tatizo
+  likiendelea, simamisha daemon na uwashe upya simulator.
+- **`app.open()` inashindwa kwa `TEST_SETUP_FAILED`.** Thibitisha
+  `app.bundleId` na uhakikishe build imesakinishwa kwenye kifaa
+  (`app.install()`).
+- **`app.install()` haiwezi kugundua package ya Android.** Weka `app.bundleId`
+  kwenye usanidi wako, au export `ANDROID_HOME` na uwashe upya daemon.
+- **Kushindwa kwa cold start au `not.toBeVisible()` kupita kimakosa.**
+  Usomaji wa papo hapo kama `isVisible()` au `count()` huona skrini tupu
+  wakati programu inaanza. Pendelea assertion zinazosubiri kama
+  `await expect(locator).toBeVisible()`.
 
 <CodeGroup>
 ```bash npm
-npx e2e doctor                   # agent-device, the toolchain, the devices, the app
-npx agent-device daemon stop     # after a wedge: drops every session, the next run starts the daemon
+npx e2e doctor                   # check agent-device, SDKs, devices, and app
+npx agent-device daemon stop     # reset a wedged daemon
 xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 ```
 
 ```bash pnpm
-pnpm exec e2e doctor                   # agent-device, the toolchain, the devices, the app
-pnpm exec agent-device daemon stop     # after a wedge: drops every session, the next run starts the daemon
+pnpm exec e2e doctor                   # check agent-device, SDKs, devices, and app
+pnpm exec agent-device daemon stop     # reset a wedged daemon
 xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 ```
 
 ```bash bun
-bunx e2e doctor                   # agent-device, the toolchain, the devices, the app
-bunx agent-device daemon stop     # after a wedge: drops every session, the next run starts the daemon
+bunx e2e doctor                   # check agent-device, SDKs, devices, and app
+bunx agent-device daemon stop     # reset a wedged daemon
 xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 ```
 </CodeGroup>
@@ -1133,7 +391,7 @@ xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 
 <CardGroup cols={2}>
   <Card title="Marejeleo ya engine ya simu" icon="mobile-screen" href="/reference/mobile">
-    Kila chaguo, method za kifaa kwenye `context`, na kifurushi cha tools.
+    Kila chaguo, method ya kifaa ya `context`, test ID kwa kila framework, na providers maalum.
   </Card>
   <Card title="Locator" icon="crosshairs" href="/core-concepts#locators">
     Kugusa, kutelezesha, na ukaguzi kamili kwa `screen` na `expect`, kwenye jukwaa lolote.

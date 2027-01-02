@@ -253,9 +253,12 @@ web({ screencast: { size: { width: 800, height: 450 }, quality: 60 } });
   memeriksa `E2E_FFMPEG_PATH`, lalu build yang dipatok di cache-nya, lalu
   `ffmpeg` di `PATH`; jika tidak ditemukan, perekaman pertama mengunduh build
   yang dipatok dan terverifikasi SHA-256 dari GitHub Releases. Unduhan yang
-  gagal menggagalkan perekaman dengan `BROWSER_INSTALL_FAILED`. Pada mesin
-  offline atau platform tanpa build yang dipatok, setel `E2E_FFMPEG_PATH` atau
-  taruh `ffmpeg` berkemampuan VP9 di `PATH`.
+  gagal, atau memakan waktu lebih dari 5 menit, menggagalkan perekaman dengan
+  `BROWSER_INSTALL_FAILED`, dan perekaman berikutnya mencoba lagi. Dengan
+  [`launchTimeout`](/reference/config#launchtimeout) bawaan 60 detik, awal
+  perekaman berhenti menunggu lebih dulu. Pada mesin offline atau platform tanpa
+  build yang dipatok, setel `E2E_FFMPEG_PATH` atau taruh `ffmpeg` berkemampuan
+  VP9 di `PATH`.
 
 ```ts
 export interface WebScreencastOptions {
@@ -358,6 +361,8 @@ Yang bertahan:
 - Pemulihan menghapus referensi node lama. Panggilan `tapAt` dan `doubleTapAt`
   yang diturunkan dari observasi, swipe akar observasi, dan input keyboard
   engine yang terfokus memerlukan observasi engine baru sebelum dilanjutkan.
+  Locator yang memfokuskan field-nya, seperti yang dilakukan
+  `pressSequentially()`, juga membuat input keyboard dapat dilanjutkan.
 - `screen.mouse` dan `screen.keyboard` tetap tersedia tanpa observasi agent.
   Baca geometri dan fokus saat ini dengan `screen.evaluate` sebelum bertindak.
 - [`app.logs`](/reference/app#logs), [`app.errors`](/reference/app#errors),
@@ -527,10 +532,16 @@ web({ touchscreen: true }); // default: false
 - Tindakan sentuh pada elemen, termasuk `tap()`, `doubleTap()`, `longPress()`,
   `check()`, `uncheck()`, `dragTo()`, dan `swipe()`, menunggu elemen dan frame
   yang memuatnya berhenti bergerak di layar, dan gagal bila elemen lain
-  menutupi target atau frame-nya. `tap({ position })` tetap menunggu elemennya
-  muncul dan men-scroll-nya ke pandangan, tetapi `tap({ position })`,
-  `screen.tapAt()`, dan `screen.doubleTapAt()` tidak menunggu gerakan berhenti
-  atau memeriksa elemen penutup.
+  menutupi target atau frame-nya. `tap({ position })` dan `click({ position })`
+  juga men-scroll elemen ke pandangan serta melewati pemeriksaan aktif dan
+  penutupan, tanpa mengetuk melalui elemen tersembunyi atau frame tersembunyi.
+  `tap({ position })` sentuh menunggu elemen dan setiap frame yang memuatnya
+  berhenti bergerak, serta menolak frame yang diputar atau dicerminkan.
+  `click({ position })` dan `tap({ position })` tanpa layar sentuh hanya
+  menunggu elemen berhenti bergerak di dalam frame-nya sendiri, lalu mengikuti
+  posisi frame saat ini seperti `click()` biasa. `screen.tapAt()` dan
+  `screen.doubleTapAt()` tidak menunggu gerakan berhenti atau memeriksa elemen
+  penutup.
 - Ketukan sentuh dan `click({ position })` sama-sama menunggu navigasi yang
   dimulainya.
 - Untuk `swipe()` sentuh atau `screen.swipe({ direction })`, setiap seretan
@@ -546,13 +557,17 @@ web({ touchscreen: true }); // default: false
   untuk memulai seretan berikutnya, swipe berhenti di situ tanpa sisa seretan.
 - `dragTo()` sentuh mengirim event sentuh dan tidak memicu drag-and-drop HTML
   pada elemen `draggable="true"`.
+- `longPress()` sentuh meletakkan jari, menunggu `duration`, lalu mengangkatnya.
+  Chromium headless tidak menjalankan gestur tekan-lama untuk itu, sehingga
+  tekanan berakhir sebagai ketukan: halaman menerima `click` dan tanpa
+  `contextmenu`, dan tekan-lama pada tautan akan mengikutinya.
 
 | Melempar | Kapan |
 | --- | --- |
 | `INVALID_CONFIG` | `touchscreen` bukan boolean, atau `touchscreen: true` disetel pada konteks persisten seperti `connect.reconnectEndpoint` atau provider `scope: 'attempt'`. |
 | `UNSUPPORTED_CAPABILITY` | `touchscreen: true` di Firefox atau WebKit. |
 | `ACTION_FAILED` | Swipe sentuh terlalu pendek untuk menggeser, tidak punya ruang terlihat, atau untuk swipe pada elemen, dimulai di bawah elemen lain. Swipe di antara dua titik hanya memeriksa jarak. |
-| `ACTION_FAILED` | `dragTo()` sentuh yang targetnya berada di luar layar atau tertutup setelah sumber terlihat, karena `dragTo()` tidak men-scroll ke target. |
+| `ACTION_FAILED` | `dragTo()` sentuh yang targetnya tertutup, atau tidak muat di layar bersama sumbernya, karena `dragTo()` tidak men-scroll setelah jari menyentuh layar. |
 | `ACTION_FAILED` | Ketukan, tekan lama, seretan, atau swipe yang terpotong oleh `timeout` tindakan. Sentuhan aktif dibatalkan sebelum tindakan gagal. |
 
 #### `userAgent`
@@ -562,7 +577,11 @@ web({ touchscreen: true }); // default: false
 penanda di string agent. String agent ponsel tidak menjadikan
 halaman sebagai perangkat mobile: di tempat halaman memiliki client hints
 (konteks aman), `navigator.userAgentData.mobile` tetap `false` dan
-`Sec-CH-UA-Mobile` tetap `?0`, seperti di Playwright tanpa `isMobile`.
+`Sec-CH-UA-Mobile` tetap `?0`, seperti di Playwright tanpa `isMobile`. Pada
+Chromium yang tidak diluncurkan e2e ([`connect`](#connect) atau
+[provider](#hosted-browsers)), atau dengan `userAgent` yang memiliki karakter
+non-ASCII, shared worker dan service worker melaporkan `navigator.userAgent`
+milik browser sendiri; permintaannya tetap mengirim `userAgent`.
 
 ```ts
 web({ userAgent: 'Mozilla/5.0 e2e' }); // default: the browser's own
@@ -592,6 +611,8 @@ berjalan sebagai zona kanonisnya.
 
 `web({ browser: 'webkit', timezoneId })` gagal dengan `UNSUPPORTED_CAPABILITY`
 hingga `e2e-browser` WebKit mendukung emulasi zona waktu secara penuh.
+
+<ExampleBanner slug="calendar" />
 
 #### Emulasi media
 
@@ -741,15 +762,13 @@ const conditions = screen.locator(
 - `locator` berhenti pada closed shadow root, yang dapat dijangkau oleh query
   `screen`. Lihat [Shadow DOM](#shadow-dom).
 
-Pembacaan locator yang tidak dipersempit yang mengumpulkan lebih
-dari 50.000 elemen kandidat (atau pembacaan tercakup `:scope`/XPath-relatif
-tanpa filter pada dokumen dengan lebih dari 50.000 elemen) gagal tanpa mencoba
-ulang sebagai `ENGINE_FAILURE` alih-alih mengembalikan kecocokan parsial.
-Rantai selector main-frame yang dipersempit dengan `.first()`, `.last()`,
-`.nth()`, atau `.filter({ hasText / hasNotText })` menyaring di dalam halaman
-sebelum batas berlaku, termasuk saat selector berjalan `within` sebuah
-`locator()` yang hanya berisi selector. Pada halaman besar, persempit query
-lain hingga paling banyak 50.000 elemen kandidat.
+Locator yang mengumpulkan lebih dari 50.000 kandidat gagal dengan
+`ENGINE_FAILURE` tanpa mencoba ulang atau mengembalikan kecocokan parsial.
+Untuk rantai selector main-frame, e2e menerapkan cakupan `within` yang
+seluruhnya terdiri atas selector serta `.first()`, `.last()`, `.nth()`, atau
+`.filter({ hasText / hasNotText })` di bagian akhir sebelum menghitung
+kandidat. Dengan cakupan lain, query `:scope` atau XPath relatif dapat
+menghitung seluruh dokumen terhadap batas tersebut.
 
 Berikan `within` untuk menjalankan selector di dalam locator lain, seperti
 `within.locator(selector)` milik Playwright:
@@ -845,6 +864,8 @@ Error-nya sama pada halaman maupun di dalam frame:
 | `INVALID_LOCATOR` | Selector cocok dengan satu elemen dan itu bukan `<iframe>` atau `<frame>` milik frameset, seperti `<div>` placeholder yang memakai id iframe. Langsung gagal, bahkan untuk `toHaveCount(0)`. |
 | `LOCATOR_NOT_FOUND` | Tidak ada frame yang cocok. |
 | `LOCATOR_AMBIGUOUS` | Beberapa elemen cocok, meskipun hanya satu yang berupa iframe. |
+
+<ExampleBanner slug="iframes" />
 
 <a id="goto" />
 
@@ -972,10 +993,13 @@ dengan `target="_blank"` atau `window.open(url)` tidak.
 Saat renderer sebuah tab crash, panggilan pada tab langsung gagal
 dengan `ENGINE_FAILURE` sampai `screen.reload()` atau `screen.navigate()`
 memuat halaman baru di sana. Tindakan yang input-nya sudah terkirim gagal
-dengan `ACTION_FAILED`, karena input mungkin sudah mencapai aplikasi. Panggilan
-melalui `frameLocator()` ke iframe lintas situs yang renderer-nya crash juga
-langsung gagal dengan `ENGINE_FAILURE`, sampai frame atau halaman memuat
-dokumen baru.
+dengan `ACTION_FAILED`, karena input mungkin sudah mencapai aplikasi. Selama
+ada tab yang crash, `context.route()`, `context.unroute()`,
+`context.unrouteAll()`, `context.emulateMedia()`, `context.addInitScript()`,
+`context.clock`, `context.setNetwork()`, dan `context.storage.get()` gagal
+dengan cara yang sama. Panggilan melalui `frameLocator()` ke iframe lintas
+situs yang renderer-nya crash juga langsung gagal dengan `ENGINE_FAILURE`,
+sampai frame atau halaman memuat dokumen baru.
 
 | Melempar | Kapan |
 | --- | --- |
@@ -1143,8 +1167,8 @@ tertentu.
   sesudahnya.
 - [`emulateMedia`](#media-emulation) mengubah media di semua tab yang terbuka
   dan tab mendatang.
-- [`setNetwork`](#setnetwork) membuat setiap tab dan service worker menjadi
-  offline.
+- [`setNetwork`](#setnetwork) membuat setiap tab, shared worker, dan service
+  worker menjadi offline.
 - Tab yang dibuka aplikasi tetap di latar belakang sampai `activate` pada
   layarnya menjadikannya aktif. Lihat [Tab](#tabs).
 - Setiap panggilan adalah langkah `context.<method>` yang direkam, seperti
@@ -1254,6 +1278,10 @@ mempertahankan `content-encoding` dan `content-length` dari upstream.
 - Rute menjawab permintaan yang dibuat setelah didaftarkan, termasuk pada
   halaman yang sudah terbuka. Daftarkan sebelum halaman dibuka untuk menjawab
   permintaan yang dibuat halaman saat dimuat.
+- Di Chromium, shared worker yang dimulai sebelum rute pertama, tanpa
+  [`headers`](#headers) atau `basicAuth` terkonfigurasi, terus mengirim
+  permintaannya ke jaringan. `waitForRequest` dan `trackRequests` tetap
+  melihatnya.
 - Rute bertahan melewati `app.close()`, `app.open({ restart: true })`,
   `context.storage.clear()`, dan pemulihan sesi.
 - Rute berjalan dari yang terbaru lebih dulu.
@@ -1350,7 +1378,7 @@ export interface WebRoute {
 | --- | --- |
 | `method` | Sebagaimana dikirim halaman. |
 | `headers` | Nama dalam huruf kecil. Header cookie yang ditambahkan browser sendiri hanya ada bila rute mencegat permintaan, jadi selalu ada di `route.request`. |
-| `postData` | Body sebagai teks. Tidak ada bila permintaan tidak memilikinya. |
+| `postData` | Body sebagai teks. Tidak ada bila permintaan tidak memilikinya. Di Chromium, isi file yang dibaca dari disk, seperti yang disetel dengan `setInputFiles()`, tidak disertakan pada body multipart, dan body yang hanya berisi file semacam itu tidak ada kecuali rute mencegat permintaan. |
 
 #### `unroute`
 
@@ -1380,8 +1408,8 @@ await context.unrouteAll();
 #### `waitForResponse`
 
 Menunggu respons di tab mana pun dari browser yang cocok dengan pola
-[`route`](#route) atau predikat. Hanya mendengar permintaan halaman, bukan
-fetch milik service worker sendiri.
+[`route`](#route) atau predikat. Mendengar permintaan halaman, frame, dan
+worker, bukan fetch milik service worker sendiri.
 
 ```ts
 const [created] = await Promise.all([
@@ -1459,8 +1487,8 @@ menyertakan `ok` dan `statusText`.
 
 Menunggu permintaan dari tab mana pun pada browser yang cocok dengan pola
 [`route`](#route) atau predikat. Selesai ketika halaman mengirim permintaan,
-sebelum respons apa pun tiba. Hanya mendengar permintaan halaman, bukan fetch
-milik service worker sendiri.
+sebelum respons apa pun tiba. Mendengar permintaan halaman, frame, dan worker,
+bukan fetch milik service worker sendiri.
 
 ```ts
 const [order] = await Promise.all([
@@ -1636,7 +1664,7 @@ await context.setCookies([{ url: 'http://localhost:3000', name: 'tz', value: 'UT
 
 | Melempar | Kapan |
 | --- | --- |
-| `INVALID_ARGUMENT` | Bukan array, cookie yang tidak diizinkan tipe `Cookie` (tipe field salah, tidak ada atau keduanya `url` dan `domain`/`path`, `domain` bukan host telanjang, `expires` tidak dalam detik, key tidak dikenal), atau `sameSite: 'None'` tanpa `secure: true` efektif (`secure: true` eksplisit, atau `url` `https:` dengan `secure` dihilangkan). Tidak ada yang disetel. |
+| `INVALID_ARGUMENT` | Bukan array, cookie yang tidak diizinkan tipe `Cookie` (tipe field salah, tidak ada atau keduanya `url` dan `domain`/`path`, `domain` bukan host telanjang, `expires` tidak dalam detik, key tidak dikenal), cookie yang ditolak browser, seperti `value` dengan `;` atau `path` yang tidak diawali `/`, atau `sameSite: 'None'` tanpa `secure: true` efektif (`secure: true` eksplisit, atau `url` `https:` dengan `secure` dihilangkan). Tidak ada yang disetel. |
 | `POLICY_DENIED` | Target tidak dapat diurai atau skema terlarang. Tidak ada yang disetel. |
 
 ```ts
@@ -1691,6 +1719,10 @@ await screen.navigate('/');
 - Ukuran bertahan selama sisa percobaan, melewati `app.open({ restart: true })`
   dan `context.storage.clear()`.
 
+| Melempar | Kapan |
+| --- | --- |
+| `INVALID_ARGUMENT` | Ukuran yang bukan `{ width, height }` dalam piksel utuh non-negatif. |
+
 #### `setNetwork`
 
 Membuat browser menjadi offline, atau kembali online, selama sisa percobaan.
@@ -1706,9 +1738,9 @@ await context.setNetwork('online');
 - Saat offline, permintaan yang mencapai jaringan gagal seperti tanpa koneksi,
   dan `navigator.onLine` bernilai `false`. Halaman yang terbuka menerima event
   `offline`.
-- Mencakup setiap tab, setiap tab yang dibuka sesudahnya, dan service worker
-  halaman. Worker tetap dapat menjawab dari cache-nya, sehingga
-  `screen.reload()` memuat halaman yang di-cache.
+- Mencakup setiap tab, setiap tab yang dibuka sesudahnya, serta shared worker
+  dan service worker halaman. Service worker tetap dapat menjawab dari cache-nya,
+  sehingga `screen.reload()` memuat halaman yang di-cache.
 - Cache HTTP browser juga tetap menjawab, dengan respons yang masih segar.
   Navigasi ke halaman yang tidak ada di cache akan gagal.
 - Koneksi yang sudah terbuka, seperti event stream, tetap terbuka.
@@ -1845,6 +1877,8 @@ expect(csv).toContain('Invoice');
 Pemicu yang masih berjalan saat batas waktu habis gagal dengan batas waktu
 langkah. Yang melempar error gagal dengan error-nya sendiri.
 
+<ExampleBanner slug="file-upload" />
+
 #### `waitForDownloads`
 
 `waitForDownloads(trigger, { count })` memanggil pemicu satu kali dan
@@ -1887,6 +1921,9 @@ await context.clock.fastForward('30:00'); // jumps 30 minutes, firing each due t
 - Jam mencakup setiap tab dan frame, termasuk yang dibuka aplikasi. Bertahan
   melewati navigasi, `app.open({ restart: true })`, dan
   `context.storage.clear()`, lalu berakhir bersama percobaan.
+- Setelah `setFixedTime`, `pauseAt` mempertahankan waktu tetap pada halaman
+  yang sudah terbuka, tetapi halaman yang dimuat belakangan membuangnya dan
+  menampilkan waktu jam yang dijeda, seperti di Playwright.
 - Setelah `context.storage.clear()` atau pemulihan sesi, jam yang dijeda atau
   tetap kembali seperti semula. Jam yang berjalan kehilangan waktu nyata yang
   berlalu sebelum penghapusan.
@@ -2244,7 +2281,8 @@ browser, termasuk tab dan bilah alamat.
 videonya, `stop`-nya melakukan salah satu dari dua hal:
 
 - Menulis file ke direktori yang diterimanya dan mengembalikan `{ file }`. e2e
-  menyimpannya sebagai `video/<file>` di samping artifact percobaan lainnya.
+  menyimpannya sebagai file bernomor seperti `video/001.mp4` di samping
+  artifact percobaan lainnya.
 - Mengembalikan `{ url, mediaType }` untuk rekaman yang disimpan layanan.
   Laporan menautkan ke sana.
 

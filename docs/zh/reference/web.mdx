@@ -188,7 +188,7 @@ web({ screencast: { size: { width: 800, height: 450 }, quality: 60 } });
 - `quality` 为每帧的 JPEG 质量，取值范围为 0 到 100 的整数。默认值为 90。
 - 自行[录制](#recording-on-the-provider)的提供方会替代引擎的屏幕录制，并忽略这些选项。
 - 哪些尝试会录制，由配置中的 [`video`](/reference/config#video) 模式决定。
-- 编码 `.webm` 需要支持 VP9（`libvpx-vp9`）的 `ffmpeg`。e2e 依次检查 `E2E_FFMPEG_PATH`、缓存的固定版本构建和 `PATH` 中的 `ffmpeg`；如果都未找到，首次录制时会从 GitHub Releases 下载经 SHA-256 校验的固定版本构建。下载失败会导致录制以 `BROWSER_INSTALL_FAILED` 失败。在离线机器或没有固定版本构建的平台上，请设置 `E2E_FFMPEG_PATH` 或在 `PATH` 中提供支持 VP9 的 `ffmpeg`。
+- 编码 `.webm` 需要支持 VP9（`libvpx-vp9`）的 `ffmpeg`。e2e 依次检查 `E2E_FFMPEG_PATH`、缓存的固定版本构建和 `PATH` 中的 `ffmpeg`；如果都未找到，首次录制时会从 GitHub Releases 下载经 SHA-256 校验的固定版本构建。如果下载失败或耗时超过 5 分钟，录制会以 `BROWSER_INSTALL_FAILED` 失败，并在下一次录制时重试。使用默认的 60 秒 [`launchTimeout`](/reference/config#launchtimeout) 时，录制启动会先停止等待。在离线机器或没有固定版本构建的平台上，请设置 `E2E_FFMPEG_PATH` 或在 `PATH` 中提供支持 VP9 的 `ffmpeg`。
 
 ```ts
 export interface WebScreencastOptions {
@@ -260,7 +260,7 @@ interface WebConnectOptions {
 - 恢复会保留页面未保存的状态、存储和智能体记录。对话框和路由处理函数会重新附加。
 - 视频录制会恢复。断开期间丢失的片段无法找回。
 - 已分发的操作绝不会重试。
-- 恢复会清除旧节点引用。基于观测的 `tapAt` 和 `doubleTapAt` 调用、基于观测根的滑动，以及引擎对焦点元素的键盘输入，都需要新的引擎观测才能继续。
+- 恢复会清除旧节点引用。基于观测的 `tapAt` 和 `doubleTapAt` 调用、基于观测根的滑动，以及引擎对焦点元素的键盘输入，都需要新的引擎观测才能继续。会先聚焦对应输入框的定位器操作（例如 `pressSequentially()`）同样能让键盘输入恢复。
 - `screen.mouse` 和 `screen.keyboard` 无需智能体观测即可继续使用。操作前请通过 `screen.evaluate` 读取当前几何信息和焦点。
 - [`app.logs`](/reference/app#logs)、[`app.errors`](/reference/app#errors) 以及每个屏幕的 `logs` 和 `errors` 会保留重连前记录的条目，且不会重复。来自标签页的新条目会继续出现在同一个屏幕上。
 
@@ -370,22 +370,23 @@ web({ touchscreen: true }); // default: false
 - `click()`、`dblclick()`、`hover()`、`secondaryTap()` 和 `screen.mouse` 保持为鼠标输入，因此单个测试可以混合使用两者。
 - 仅在 `@media (hover: hover)` 下显示的菜单会保持隐藏，即使 `hover()` 仍会移动鼠标。
 - 触摸事件包含通过 `screen.keyboard.down()` 按住的任何修饰键。在点击时传入 `modifiers` 会仅为该次点击临时替换其他按住的修饰键，并在之后恢复，与 `click({ modifiers })` 一致。
-- 对元素的触摸操作，包括 `tap()`、`doubleTap()`、`longPress()`、`check()`、`uncheck()`、`dragTo()` 和 `swipe()`，会等待该元素及其所在框架停止在屏幕上移动，如果其他元素遮挡了目标或其框架则会失败。`tap({ position })` 仍会等待其元素出现并将其滚动到视图中，但 `tap({ position })`、`screen.tapAt()` 和 `screen.doubleTapAt()` 不会等待移动停止或检查遮挡元素。
+- 对元素的触摸操作，包括 `tap()`、`doubleTap()`、`longPress()`、`check()`、`uncheck()`、`dragTo()` 和 `swipe()`，会等待该元素及其所在框架停止在屏幕上移动，如果其他元素遮挡了目标或其框架则会失败。`tap({ position })` 和 `click({ position })` 也会将元素滚动到视图中，并跳过启用和遮挡检查，但不会穿透隐藏元素或隐藏框架进行点击。触摸 `tap({ position })` 会等待该元素及其所有外层框架停止移动，并拒绝旋转或镜像过的框架。`click({ position })` 以及不带触摸屏的 `tap({ position })` 仅等待元素在其自身框架内停止移动，然后像普通 `click()` 一样跟随框架当前的位置。`screen.tapAt()` 和 `screen.doubleTapAt()` 不会等待移动停止或检查遮挡元素。
 - 触摸点击和 `click({ position })` 都会等待它们触发的导航。
 - 对于触摸 `swipe()` 或 `screen.swipe({ direction })`，每次拖动最多覆盖元素的 `0.65`（或屏幕中心下方滚动容器的 `0.65`，若无则为视口的 `0.65`），因此更大的 `distance` 值会拆分为多段等距拖动。高于视口的元素需要更多次拖动，因为每次拖动会在视口边缘停止。每次拖动耗时 `duration`，内容可能惯性滑行超过 `distance`，而较短的 `duration` 会滚动得更远。如果剩余超时不足以完成所有拖动，滑动会在触碰屏幕前失败。如果某次拖动移除、移动或遮挡了被滑动元素，或页面没有留下清晰的点来开始下一次拖动，滑动会在那里结束，不再执行剩余拖动。
 - 触摸 `dragTo()` 发送触摸事件，不会在 `draggable="true"` 元素上触发 HTML 拖放。
+- 触摸 `longPress()` 会将手指按下，等待 `duration` 后抬起。无头模式 Chromium 不会为此触发自身的长按手势，因此该按压最终作为普通点击结束：页面会收到 `click` 而不收到 `contextmenu`，长按链接会跳转该链接。
 
 | 抛出错误 | 触发条件 |
 | --- | --- |
 | `INVALID_CONFIG` | `touchscreen` 不是布尔值，或在持久化上下文（例如 `connect.reconnectEndpoint` 或 `scope: 'attempt'` 提供方）上设置了 `touchscreen: true`。 |
 | `UNSUPPORTED_CAPABILITY` | 在 Firefox 或 WebKit 上使用 `touchscreen: true`。 |
 | `ACTION_FAILED` | 触摸滑动过短而无法平移、缺少可见空间，或者对于元素上的滑动，起点位于另一个元素下方。两点之间的滑动仅检查距离。 |
-| `ACTION_FAILED` | 触摸 `dragTo()` 在源元素进入视图后，其目标仍位于屏幕外或被遮挡，因为 `dragTo()` 不会滚动到目标。 |
+| `ACTION_FAILED` | 触摸 `dragTo()` 的目标被遮挡，或无法与源元素同时容纳在屏幕中，因为手指按下后 `dragTo()` 不会再滚动。 |
 | `ACTION_FAILED` | 点击、长按、拖动或滑动因操作的 `timeout` 而中断。在操作失败前，当前活动的触摸会被取消。 |
 
 #### `userAgent`
 
-每次尝试的上下文发送的 `User-Agent`，也是 `navigator.userAgent` 报告的值，适用于根据用户代理字符串中的标记切换到测试模式的应用。手机用户代理字符串不会使页面成为移动设备：在页面拥有客户端提示（安全上下文）的地方，`navigator.userAgentData.mobile` 保持为 `false`，`Sec-CH-UA-Mobile` 保持为 `?0`，与 Playwright 未设置 `isMobile` 时一致。
+每次尝试的上下文发送的 `User-Agent`，也是 `navigator.userAgent` 报告的值，适用于根据用户代理字符串中的标记切换到测试模式的应用。手机用户代理字符串不会使页面成为移动设备：在页面拥有客户端提示（安全上下文）的地方，`navigator.userAgentData.mobile` 保持为 `false`，`Sec-CH-UA-Mobile` 保持为 `?0`，与 Playwright 未设置 `isMobile` 时一致。在并非由 e2e 启动的 Chromium 上（[`connect`](#connect) 或[提供方](#hosted-browsers)），或当 `userAgent` 包含非 ASCII 字符时，Shared Worker 和 Service Worker 会报告浏览器自身的 `navigator.userAgent`；它们的请求仍会发送 `userAgent`。
 
 ```ts
 web({ userAgent: 'Mozilla/5.0 e2e' }); // default: the browser's own
@@ -410,6 +411,8 @@ web({ timezoneId: 'Europe/Berlin' }); // default: the machine's
 名称不区分大小写，`US/Pacific` 等别名会按其规范时区运行。
 
 在 `e2e-browser` WebKit 支持完整时区模拟之前，`web({ browser: 'webkit', timezoneId })` 会以 `UNSUPPORTED_CAPABILITY` 失败。
+
+<ExampleBanner slug="calendar" />
 
 #### 媒体模拟
 
@@ -522,7 +525,7 @@ const conditions = screen.locator(
 - 只有在角色、标签和测试 ID 查询无法找到元素时才使用选择器。如果因为隐藏的重复元素导致匹配不唯一，先尝试 `{ visible: true }`。
 - `locator` 会在封闭 Shadow Root 处停止，而 `screen` 查询可以进入其中。参阅 [Shadow DOM](#shadow-dom)。
 
-如果未缩窄范围的定位器读取收集了超过 50,000 个候选元素（或在包含超过 50,000 个元素的文档上执行未过滤的作用域 `:scope`/相对 XPath 读取），会直接以 `ENGINE_FAILURE` 失败而不重试，而不会返回部分匹配结果。使用 `.first()`、`.last()`、`.nth()` 或 `.filter({ hasText / hasNotText })` 缩窄范围的主框架选择器链会在页面内先缩窄范围再应用该限制，当选择器在仅由选择器组成的 `locator()` 的 `within` 中运行时也是如此。在大型页面上，请将其他查询缩窄到最多 50,000 个候选元素。
+收集超过 50,000 个候选元素的定位器会直接以 `ENGINE_FAILURE` 失败，不重试也不返回部分匹配结果。对于主框架选择器链，e2e 会在统计候选元素之前先应用完全由选择器构成的 `within` 作用域以及末尾的 `.first()`、`.last()`、`.nth()` 或 `.filter({ hasText / hasNotText })`。使用其他作用域时，`:scope` 或相对 XPath 查询可能会将整个文档计入该上限。
 
 传入 `within` 可以在另一个定位器内部运行选择器，与 Playwright 的 `within.locator(selector)` 相同：
 
@@ -587,6 +590,8 @@ export interface FrameScreen extends ScreenQueries {
 | `INVALID_LOCATOR` | 选择器匹配到了单个元素且它不是 `<iframe>` 或框架集中的 `<frame>`，例如占用了该 iframe ID 的占位 `<div>`。它会立即失败，即使对于 `toHaveCount(0)` 也是如此。 |
 | `LOCATOR_NOT_FOUND` | 没有匹配的框架。 |
 | `LOCATOR_AMBIGUOUS` | 多个元素匹配，即使其中只有一个是 iframe。 |
+
+<ExampleBanner slug="iframes" />
 
 <a id="goto" />
 
@@ -683,7 +688,7 @@ await screen.forward({ timeout: 10_000 }); // default: the config's timeout
 
 新标签页会在历史记录中保留 `about:blank`，因此从首个加载的页面调用 `back` 会回到该处而不是失败。通过 `target="_blank"` 或 `window.open(url)` 直接打开 URL 的标签页不会保留它。
 
-当标签页的渲染进程崩溃时，该标签页上的调用会立即以 `ENGINE_FAILURE` 失败，直到 `screen.reload()` 或 `screen.navigate()` 在其中加载新页面。输入已经发出的操作会以 `ACTION_FAILED` 失败，因为输入可能已经到达应用。通过 `frameLocator()` 向渲染进程已崩溃的跨站 iframe 发起的调用也会立即以 `ENGINE_FAILURE` 失败，直到该框架或页面加载新文档。
+当标签页的渲染进程崩溃时，该标签页上的调用会立即以 `ENGINE_FAILURE` 失败，直到 `screen.reload()` 或 `screen.navigate()` 在其中加载新页面。输入已经发出的操作会以 `ACTION_FAILED` 失败，因为输入可能已经到达应用。当任意标签页处于崩溃状态时，`context.route()`、`context.unroute()`、`context.unrouteAll()`、`context.emulateMedia()`、`context.addInitScript()`、`context.clock`、`context.setNetwork()` 和 `context.storage.get()` 也会以相同方式失败。通过 `frameLocator()` 向渲染进程已崩溃的跨站 iframe 发起的调用也会立即以 `ENGINE_FAILURE` 失败，直到该框架或页面加载新文档。
 
 | 抛出错误 | 触发条件 |
 | --- | --- |
@@ -798,7 +803,7 @@ export interface WebMcpTool {
 - 属于浏览器本身的操作覆盖所有标签页：`cookies`、`setCookies`、`clearCookies`、`route`、`unroute`、`unrouteAll`、`trackRequests`、`onDialog`、`addInitScript` 和 [`clock`](#clock)。
 - `setViewport` 设置活动标签页及之后打开的所有标签页的尺寸。
 - [`emulateMedia`](#media-emulation) 更改所有已打开和将来打开的标签页的媒体特性。
-- [`setNetwork`](#setnetwork) 将所有标签页和 Service Worker 切换为离线状态。
+- [`setNetwork`](#setnetwork) 将所有标签页、Shared Worker 和 Service Worker 切换为离线状态。
 - 应用打开的标签页会留在后台，直到在其屏幕上调用 `activate` 将其设为活动。参阅[标签页](#tabs)。
 - 每个调用都会记录为 `context.<method>` 步骤，例如 `context.route`。
 - 相对 URL 基于引擎的 `app.url` 解析，否则触发 `APP_URL_REQUIRED`。
@@ -874,6 +879,7 @@ await context.route({ method: 'POST', url: '**/api/orders' }, async (route) => {
 - 方法不匹配的路由会让位给更早注册的路由，然后交给网络，就像 URL 未匹配一样。
 - 方法模式只匹配该方法：`GET` 路由不会响应 `HEAD`。
 - 路由会响应注册之后发起的请求，包括已在打开页面上发起的请求。若要拦截页面加载时发起的请求，请在打开页面前注册路由。
+- 在 Chromium 上，如果 Shared Worker 在首个路由注册前已启动且未配置 [`headers`](#headers) 或 `basicAuth`，它会继续将请求直接发往网络。`waitForRequest` 和 `trackRequests` 仍能看到这些请求。
 - 路由在 `app.close()`、`app.open({ restart: true })`、`context.storage.clear()` 和会话恢复后仍然保留。
 - 路由按最新注册的优先运行。
 - 处理函数必须且只能作出一次决定，调用 `fulfill`、`continue`、`fallback` 或 `abort`。
@@ -941,7 +947,7 @@ export interface WebRoute {
 | --- | --- |
 | `method` | 页面发送时的请求方法。 |
 | `headers` | 小写化的请求头名称。浏览器自行添加的 cookie 请求头只有在路由拦截请求时才会出现，因此在 `route.request` 中始终存在。 |
-| `postData` | 文本形式的请求体。请求没有请求体时省略。 |
+| `postData` | 文本形式的请求体。请求没有请求体时省略。在 Chromium 上，从磁盘读取的文件内容（例如通过 `setInputFiles()` 设置的文件）会从 multipart 请求体中省略；仅包含此类文件的请求体除非被路由拦截，否则也会省略。 |
 
 #### `unroute`
 
@@ -966,7 +972,7 @@ await context.unrouteAll();
 
 #### `waitForResponse`
 
-在浏览器的任意标签页中等待匹配 [`route`](#route) 模式或谓词函数的响应。它只监听页面请求，不监听 Service Worker 自身的请求。
+在浏览器的任意标签页中等待匹配 [`route`](#route) 模式或谓词函数的响应。它监听页面、框架和 Worker 的请求，但不监听 Service Worker 自身的请求。
 
 ```ts
 const [created] = await Promise.all([
@@ -1030,7 +1036,7 @@ export interface PageResponse extends WebResponse {
 
 #### `waitForRequest`
 
-等待浏览器任意标签页发出的匹配 [`route`](#route) 模式或谓词函数的请求。它在页面发出请求时（收到任何响应之前）完成。它只监听页面请求，不监听 Service Worker 自身的请求。
+等待浏览器任意标签页发出的匹配 [`route`](#route) 模式或谓词函数的请求。它在页面发出请求时（收到任何响应之前）完成。它监听页面、框架和 Worker 的请求，但不监听 Service Worker 自身的请求。
 
 ```ts
 const [order] = await Promise.all([
@@ -1166,7 +1172,7 @@ await context.setCookies([{ url: 'http://localhost:3000', name: 'tz', value: 'UT
 
 | 抛出错误 | 触发条件 |
 | --- | --- |
-| `INVALID_ARGUMENT` | 不是数组；某个 Cookie 不符合 `Cookie` 类型（字段类型错误、未提供或同时提供了 `url` 和 `domain`/`path`、`domain` 不是纯主机名、`expires` 不是秒级数值，或包含未知键）；或设置了 `sameSite: 'None'` 但未生效 `secure: true`（显式设置 `secure: true`，或省略 `secure` 的 `https:` `url`）。不会设置任何内容。 |
+| `INVALID_ARGUMENT` | 不是数组；某个 Cookie 不符合 `Cookie` 类型（字段类型错误、未提供或同时提供了 `url` 和 `domain`/`path`、`domain` 不是纯主机名、`expires` 不是秒级数值，或包含未知键）；浏览器拒绝的 Cookie（例如 `value` 包含 `;` 或 `path` 不以 `/` 开头）；或设置了 `sameSite: 'None'` 但未生效 `secure: true`（显式设置 `secure: true`，或省略 `secure` 的 `https:` `url`）。不会设置任何内容。 |
 | `POLICY_DENIED` | 目标无法解析或协议被禁止。不会设置任何内容。 |
 
 ```ts
@@ -1214,6 +1220,10 @@ await screen.navigate('/');
 - 它在首次导航之前也可使用，因此下次 `screen.navigate` 会按该尺寸加载。
 - 该尺寸在本次尝试剩余期间保持不变，包括 `app.open({ restart: true })` 和 `context.storage.clear()` 之后。
 
+| 抛出错误 | 触发条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | 尺寸不是由非负整数像素组成的 `{ width, height }`。 |
+
 #### `setNetwork`
 
 在本次尝试剩余期间将浏览器切换为离线或恢复在线。
@@ -1227,7 +1237,7 @@ await context.setNetwork('online');
 ```
 
 - 离线时，到达网络的请求会像断网时一样失败，且 `navigator.onLine` 为 `false`。打开的页面会收到 `offline` 事件。
-- 它覆盖所有标签页、之后打开的所有标签页以及页面的 Service Worker。Service Worker 仍可从其缓存响应，因此 `screen.reload()` 会加载它缓存的页面。
+- 它覆盖所有标签页、之后打开的所有标签页以及页面的 Shared Worker 和 Service Worker。Service Worker 仍可从其缓存响应，因此 `screen.reload()` 会加载它缓存的页面。
 - 浏览器的 HTTP 缓存也会继续响应，返回仍在有效期内的响应。导航到没有任何缓存保存的页面会失败。
 - 已经打开的连接（例如事件流）会保持打开。
 - 导航失败后，Chromium 会显示自己的错误页面，此时对该页面调用 `reload()` 会成功返回。请对屏幕内容进行断言。
@@ -1325,6 +1335,8 @@ expect(csv).toContain('Invoice');
 
 超时时仍在运行的触发函数以步骤超时失败。抛出错误的触发函数以自身错误失败。
 
+<ExampleBanner slug="file-upload" />
+
 #### `waitForDownloads`
 
 `waitForDownloads(trigger, { count })` 调用触发函数一次，在同一超时内按开始顺序返回 `count` 个文件，每个文件都是独立产物。如果及时开始的下载数量不足，错误会指出预期和实际数量；多余的下载会被忽略。
@@ -1354,6 +1366,7 @@ await context.clock.fastForward('30:00'); // jumps 30 minutes, firing each due t
 - `time` 可以是纪元毫秒数、运行器进程中 `new Date()` 可解析的字符串，或 `Date` 对象。`ticks` 可以是毫秒数，或 `'ss'`、`'mm:ss'`、`'hh:mm:ss'`。
 - 与 Playwright 一样，如果尚未安装时钟，其他每个方法都会先安装它：默认从 Unix 纪元 1970-01-01 开始，因此除非下一步立即设置时间，否则请先调用 `install({ time })`。在 `screen.navigate` 之前安装可让页面从加载起就使用虚拟时钟；已经打开的页面会立即应用该时钟。
 - 时钟覆盖所有标签页和框架，包括应用打开的标签页。它在导航、`app.open({ restart: true })` 和 `context.storage.clear()` 之后保持生效，并在尝试结束时终止。
+- 在 `setFixedTime` 之后调用 `pauseAt` 会在已打开的页面中保留固定时间，但之后加载的新页面会丢弃它并显示已暂停时钟的时间，与 Playwright 一致。
 - 在 `context.storage.clear()` 或会话恢复后，已暂停或固定时间的时钟会按原样恢复；运行中的时钟会丢失清除前流逝的真实时间。
 - 只有页面的时间会变化。测试超时、`expect` 轮询以及智能体的等待仍然使用真实时间，因此暂停的时钟不会卡住步骤。
 - 尝试使用过时钟后，如果发生 [CDP 恢复](#recovering-a-cdp-transport)，该尝试会以 `ENGINE_FAILURE` 失败。
@@ -1619,7 +1632,7 @@ export default {
 
 `record` 返回 `ProviderRecording`。当尝试收集视频时，其 `stop` 执行以下两种操作之一：
 
-- 将文件写入传入的目录并返回 `{ file }`。e2e 会将其作为 `video/<file>` 保存在当前尝试的其他产物旁边。
+- 将文件写入传入的目录并返回 `{ file }`。e2e 会将其以编号文件（例如 `video/001.mp4`）的形式保存在当前尝试的其他产物旁边。
 - 为服务保留的录制返回 `{ url, mediaType }`。报告会链接到该地址。
 
 ```ts

@@ -25,6 +25,7 @@ test('checkout summary', async ({ app, screen }) => {
 | --- | --- |
 | [`expect(locator, message?)`](#locator-matchers) | `AsyncExpectation` |
 | [`expect(screen, message?)`](#screenshot-matchers) | `ScreenExpectation`，以及[窗口和浏览器匹配器](#browser-matchers) |
+| [`expect(candidate).toPassVideoReview(options)`](#video-assertions-experimental) | `Promise<void>` |
 | [`expect(value, message?)`](#value-matchers) | `ValueExpectation<T>` |
 | [`expect.poll(read, options?)`](#polling-a-value) | `PollExpectation<T>` |
 | [`expect(fn).toPass(options?)`](#retrying-a-block) | `Promise<void>` |
@@ -34,6 +35,7 @@ test('checkout summary', async ({ app, screen }) => {
 `expect` 根据参数本身的类型进行区分：
 
 - `screen` 拥有截图匹配器。带窗口的屏幕（桌面端、Electron 和浏览器）还拥有 `toHaveTitle`，带 URL 的屏幕（网页端和 Electron）还拥有 `toHaveURL`（[窗口和浏览器匹配器](#browser-matchers)）。
+- 测试文件导入 `e2e/experimental/video-review` 后，已录制的窗口还拥有 [`toPassVideoReview`](#video-assertions-experimental)。
 - 其他所有参数都使用值匹配器，包括 Promise。请先等待 Promise 完成，再将其结果传给 `expect`，或通过 [`resolves` 和 `rejects`](#resolves-and-rejects) 检查其结算结果。
 
 ### 定位器匹配器
@@ -99,9 +101,10 @@ await expect(screen.getByRole('alert')).not.toBeInViewport();
 | 引擎 | 测量方式 | `ratio` |
 | --- | --- | --- |
 | `@e2e-dev/web` | 视口、滚动或 `overflow` 祖先以及框架会裁剪该框，与 Playwright 一致 | 支持 |
+| `@e2e-dev/electron` | 视口以及滚动或 `overflow` 祖先会裁剪该框，但封闭 Shadow Root 内的滚动容器不会裁剪插入插槽的元素 | 支持 |
 | `@e2e-dev/mobile` | 滚动容器会裁剪设备报告的边界，且屏幕外的节点会离开语义树 | 一旦节点出现在屏幕上，`ratio > 0` 会以 `UNSUPPORTED_CAPABILITY` 失败 |
 
-如果测试目标的引擎未实现 [`viewportIntersection`](/reference/engine#viewport-intersection)，或者引擎无法报告节点的边界或屏幕位置，则会立即以 `UNSUPPORTED_CAPABILITY` 失败，包括 `.not`。
+如果测试目标的引擎未实现 [`measureViewportIntersection`](/reference/engine#viewport-intersection)，或者引擎无法报告节点的边界或屏幕位置，则会立即以 `UNSUPPORTED_CAPABILITY` 失败，包括 `.not`。
 
 #### `toBeAttached`
 
@@ -126,7 +129,7 @@ await expect(screen.getByRole('button', 'Pay')).toBeEnabled({ enabled: false });
 除非节点报告 `disabled`，否则视为启用。在网页端，`disabled` 指浏览器实际应用的状态，而非仅看属性，与 Playwright 一致：
 
 - `<fieldset disabled>` 内的控件被禁用，除非它位于该 fieldset 的第一个 `<legend>` 中。
-- 祖先上的 `aria-disabled="true"` 会禁用其下的控件，直到 `aria-disabled="false"` 截断该继承链。
+- 祖先上的 `aria-disabled="true"` 会禁用其下的控件，直到 `aria-disabled="false"` 截断该继承链。与 Playwright 不同，该继承链会跟随插槽（slot），因此插槽进入组件 `aria-disabled` 包装元素内的控件也会被禁用。
 - `aria-disabled` 仅在支持它的角色上生效，例如 `button`、`link`、`textbox` 或 `option`。`<div>`、`<li>` 或没有 `href` 的 `<a>` 仍保持启用状态。
 
 #### `toBeEditable`
@@ -219,12 +222,12 @@ await expect(screen.getByLabel('Search')).toHaveValue('');
 ```
 
 - 不进行规范化：换行和尾部空格都参与比较，失败消息也会按原样输出该值。
-- `contenteditable` 编辑器的值是其渲染文本，同样原样保留。空编辑器读取为 `''`。
+- `contenteditable` 编辑器的值是其渲染文本，同样原样保留。空编辑器读取为 `''`。在 Chromium 上，输入到 `white-space: pre-wrap` 编辑器中的空行可能读取为两个换行符。
 - 平台报告没有值的控件，例如设备上已清空的字段，读取为 `''`。
 - 在网页端，不是原生表单控件或编辑器的 `slider`、`spinbutton`、`progressbar`、`meter` 或 `scrollbar` 会读取其 `aria-valuetext`，否则读取 `aria-valuenow`，并跳过空白值。两者都没有时，带有 `value` 属性的原生 `<progress>` 或 `<meter>` 读取浏览器内置的 `.value`，并限定在其范围内。没有这些值的 `slider` 或 `spinbutton` 读取为 `''`，而没有这些值的其他控件（例如不确定状态的 `<progress>`）则没有值并会被拒绝。
 - 在网页端，不是原生表单控件或编辑器的 `textbox` 或 `searchbox` 会读取其渲染文本。此类 `combobox` 会读取其内容的文本，因此仅选择型的组合框会读取其显示的选项。
 - 在设备上，节点读取平台报告的无障碍值。当非可编辑节点的值重复其标签时，Android 会舍弃该值。
-- 其他没有值的节点（例如标题或链接）无论是否取反，都不会满足 `toHaveValue`。消息为 `no value (not a form control)`。
+- 其他没有值的节点（例如标题、链接，或安全字段的标签）无论是否取反，都不会满足 `toHaveValue`。消息为 `no value (not a form control, or a label of a secure field whose value is withheld)`。
 
 #### `toHaveAttribute`
 
@@ -307,7 +310,7 @@ await expect(screen).toHaveScreenshot('feed.png', { mask: [screen.getByTestId('t
 await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 ```
 
-两种形式都接受[截图选项](#screenshot-options)。`fullPage` 和 `clip` 仅适用于 `expect(screen)`：定位器会比较其匹配项的框。在支持捕获 `fullPage` 的引擎上，大于视口的匹配项会整体比较；在其他引擎上，或当页面超出浏览器单张截图可捕获的尺寸（在 Electron 中单边为 16,384 像素）时，仅比较其位于视口内的部分。
+两种形式都接受[截图选项](#screenshot-options)。`fullPage` 和 `clip` 仅适用于 `expect(screen)`：定位器会比较其匹配项的框。在支持捕获 `fullPage` 的引擎上，大于视口的匹配项会整体比较；在其他引擎上，或当页面超出浏览器单张截图可捕获的尺寸（在 Electron 中单边为 16,384 像素，在 Firefox 和 WebKit 中总计为 16,777,216 像素或单边为 32,768 像素）时，仅比较其位于视口内的部分。
 
 | 属性 | 值 |
 | --- | --- |
@@ -319,13 +322,14 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 | `--update-snapshots`、`-u` | 从保持静止的屏幕写入缺失或不同的已存储截图，匹配器通过 |
 | `.not` | 屏幕出现差异时通过；没有已存储截图时触发 `ASSERTION_FAILED` |
 | 容差 | 同时设置 `maxDiffPixels` 和 `maxDiffPixelRatio` 时，采用较小的限制 |
+| 动画中的匹配项或遮挡 | 在网页端，截图捕获会定格动画，但 e2e 是从正在运行的页面读取匹配项和每个 `mask` 的边界框。因此无法裁剪或遮挡正被动画移动的元素。始终无法在视口中保持静止的匹配项会触发 `ASSERTION_FAILED`。当截图始终无法匹配已存储截图或彼此一致时，失败信息会指出在最后两次截图之间移动了的匹配项或遮挡。请改为比较保持静止的容器、用 `maskRegions` 覆盖该元素所在区域，或先停止动画 |
 | [`ignoreSnapshots`](/reference/config#ignoresnapshots)、`--ignore-snapshots` | 匹配器及其 `.not` 仅校验参数后即通过，不读取屏幕或已存储的截图 |
 
 | 抛出错误 | 触发条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | 读取屏幕之前：名称包含路径分隔符、使用匹配器不接受的选项（Playwright 的 `animations`、`caret`）、在定位器上使用 `fullPage` 或 `clip`，或值超出范围。首次读取之后：`clip` 区域内不包含视口的任何部分 |
 | `UNSUPPORTED_CAPABILITY` | 在无法捕获视口之外区域的引擎（例如移动端和桌面端）上使用 `fullPage` |
-| `ASSERTION_FAILED` | 已存储截图缺失、不同或在同次运行中写入，如上表所示 |
+| `ASSERTION_FAILED` | 已存储截图缺失、不同或在同次运行中写入、屏幕始终未保持静止，或匹配项处于动画中，如上表所示 |
 
 #### 截图选项
 
@@ -361,6 +365,93 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 - 只会涂抹遮挡 `mask` 和 `maskRegions`。密码字段会按应用绘制的样子存储。
 
 </Fold>
+
+### 视频断言（实验性）
+
+`await expect(candidate).toPassVideoReview({ reference, duration, native })` 会请支持读取视频的 OpenAI 模型判断一段录制的交互是否符合提示词要求。它支持网页端引擎（Chromium、Firefox 和 WebKit）生成的录像，不支持 Electron 或移动端录像，也不支持仅以链接形式提供的托管浏览器录像。
+
+在每个使用该匹配器的测试文件中导入 `e2e/experimental/video-review`。未导入时，TypeScript 会拒绝该调用，运行时会抛出 `UNSUPPORTED_CAPABILITY`。该导入还导出类型 `VideoWindow`、`VideoAssertionOptions` 和 `VideoExpectation`。后续发布版本可能会变更或移除此导入。
+
+```ts
+import { openai } from '@ai-sdk/openai';
+import { expect } from 'e2e';
+import 'e2e/experimental/video-review';
+
+await expect(candidate).toPassVideoReview({
+  reference,
+  duration: 2800,
+  native: {
+    provider: openai,
+    model: 'gpt-6.3-astra',
+    prompt: 'The checkout panel stays visible throughout the transition.',
+    allowUnredactedUpload: true,
+  },
+});
+```
+
+| 选项 | 值 |
+| --- | --- |
+| `candidate`、`reference` | `{ videos, start }`。`videos` 是当前进程中 [`screen.stopRecording()`](/reference/screen#screen-stoprecording) 原样返回的数组。`start` 是操作在该录像中开始的位置，单位为整数毫秒 |
+| `duration` | 比较两段录像的时长，单位为毫秒：从 200 到 10000，以 40 为步长 |
+| `native.provider` | 来自 `@ai-sdk/openai` 的提供方 |
+| `native.model` | 支持读取视频的模型，例如 `gpt-6.3-astra` |
+| `native.prompt` | 候选录像必须满足的要求 |
+| `native.allowUnredactedUpload` | 必须为 `true` |
+
+<Warning>
+提供方会收到提示词和两段未经遮盖的录像窗口，且该调用可能产生费用。请仅在含测试数据的测试应用上使用此匹配器，切勿在驱动真实账号的运行（例如使用你个人登录态的 MCP 会话）中使用：录像可能会显示 e2e 无法识别的真实用户数据。参阅[出站连接](/reference/security#outbound-connections)。
+</Warning>
+
+| 判定 | `toPassVideoReview` | `not.toPassVideoReview` |
+| --- | --- | --- |
+| 无缺陷 | 通过 | `ASSERTION_FAILED` |
+| 存在缺陷 | `ASSERTION_FAILED`，附带 `start` 之后的时间点或时间范围 | 通过 |
+| 不确定 | `ASSERTION_INCONCLUSIVE` | `ASSERTION_INCONCLUSIVE` |
+
+每次失败都会附带模型给出的一句话原因。
+
+首次运行前：
+
+- 安装 `@ai-sdk/openai` 4.0.134 或更高版本以及 `ai` 7.0.89 或更高版本，并设置 `OPENAI_API_KEY`。
+- 将 `E2E_FFMPEG_PATH` 设为可信 `ffmpeg` 的绝对路径，该 `ffmpeg` 需支持 `libx264` 和 `libvpx-vp9`（录制器也会使用它），并将 `ffprobe` 放在同一目录中。该匹配器绝不搜索 `PATH`。两个程序都会读取完整的未经遮盖录像。
+- 在独立进程中运行该测试，并使用不含 `secrets` 或应用密码的配置：`e2e run --config video.config.ts tests/motion.e2e.ts`。一旦配置声明了应用机密值或 e2e 获知了某个应用机密值（无论是否使用），e2e 都会在进程结束前拒绝所有上传。仅通过 `server()` 的 `env` 或 `app.headers` 传入的值不算作应用机密值，也应同时在 `secrets` 下声明。
+
+<Accordion title="视频断言的限制、错误与清理">
+
+**限制**
+
+- 每个时间窗口必须在你调用 `screen.stopRecording()` 或关闭被录制页面之前结束。匹配器不会察觉自行关闭的页面。
+- 每段录像必须是 HTTP 或 HTTPS 应用的单个本地 WebM 文件，分辨率不超过 1280×720 且大小不超过 32 MiB。对于更大或更高的视口，请使用 `web({ screencast: { size } })` 以较小尺寸录制。两段录像的尺寸必须一致。
+- 每段录像最多包含 500 帧（约 19 秒），包括窗口之外的时间。
+- 每个窗口内必须恰好每 40 毫秒有一帧录制画面（网页端引擎正是以此速率录制）。如果存在缺帧或多余帧（例如使用其他帧率的托管浏览器录像），匹配器会在上传任何内容前直接拒绝。
+- 窗口从 `start` 或其之后录制的第一帧开始，因此报告的时间可能最多提前 39 毫秒。
+- 当浏览器没有发送新画面时，录制器会重复上一帧。匹配器无法区分这种录制停顿与应用卡死。它不管理任何基线。
+- 只有当模型在窗口内每 40 毫秒都读取了一帧未裁剪的画面时，判定才有效。
+
+| 抛出错误 | 触发条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | 选项或录像超出限制，或在 `toPass` 或 `expect.poll` 回调中调用（这会停止重试） |
+| `UNSUPPORTED_CAPABILITY` | 缺少 `e2e/experimental/video-review` 导入、`E2E_FFMPEG_PATH` 或 `ffprobe` |
+| `ACTION_FAILED` | `ffmpeg` 或 `ffprobe` 执行失败或运行超过 15 秒 |
+| `POLICY_DENIED` | 当前进程已声明或获知了应用机密值 |
+| `MODEL_UNAVAILABLE` | SDK 或模型不支持视频，或未设置 API 密钥 |
+| `MODEL_PROVIDER_FAILED` | 上传或审查失败，或提供方未确认删除文件 |
+| `MODEL_OUTPUT_INVALID`、`MODEL_REFUSED` | 模型跳过了帧、未给出有效判定，或拒绝了请求 |
+
+`expect.soft` 仅会将 `ASSERTION_FAILED` 保留到测试结束。
+
+**运行**
+
+- 请为测试预留媒体预处理时间，外加最多 15 秒上传、60 秒审查和 15 秒删除的时间。
+- 重试测试可能会重复上传并产生额外费用。请设置 `--retries 0` 以避免重复上传。
+
+**清理**
+
+- 审查结束后，匹配器会删除上传的文件。当测试超时或被取消时，运行器会等待删除完成。如果删除失败，运行器会将该失败添加到报告中的测试错误列表里。被取消的 `e2e mcp` 或 `e2e session` 会在会话关闭时报告它。被强制终止的进程无法执行删除。匹配器会要求提供方在 1 小时后使上传文件过期。
+- 如果上传失败且未收到可用响应，错误消息会指明提交的文件名，以便在提供方已保存该文件时进行排查。
+- 如果删除未获确认，错误消息还会给出已上传文件 ID 的 SHA-256 哈希。提供方可能会重命名文件，因此请将每个可能的文件 ID 按无尾随换行符的 UTF-8 计算哈希，以定位该片段。
+
+</Accordion>
 
 ### browser 匹配器
 
@@ -627,6 +718,7 @@ await expect(loadOrder(7)).resolves.not.toHaveProperty('error');
 - 在 `rejects` 之后，`toThrow` 按 [`toThrow`](#tothrow) 的规则直接检查拒绝原因，而不会调用函数。非错误类型的拒绝原因也算在内：`rejects.toThrow('boom')` 对 `Promise.reject('boom')` 会通过，而 Jest 会报告未抛出异常。
 - 在 `resolves` 之后，`toThrow` 会直接检查 Promise 解析出的错误对象，对函数则会调用它，与 Jest 一致。其他任意值都视为未抛出异常。
 - `resolves.toMatchSchema(schema)` 解析为 schema 的输出。
+- 在 `resolves` 下，如果某个步骤因留待下一步骤抛出的错误（例如未处理的对话框）而拒绝，断言会以该错误失败。在 `rejects` 下，匹配器会像检查其他拒绝一样检查它。
 - 不是 Promise 或 thenable 的值会导致 `INVALID_ARGUMENT`。
 - 如果测试体未等待该调用且在 Promise 结算前返回，测试会因 `STEP_NOT_AWAITED` 失败。
 - 它没有独立的超时时间：永不结算的 Promise 会在测试超时时结束。
@@ -789,6 +881,7 @@ await expect.poll(() => readStatus(), { message: 'the batch never finished' }).n
 所有值匹配器都可用，返回 Promise。
 
 - 每次采样都会调用 `read` 并运行匹配器。匹配器失败或 `read` 抛出异常都算一次失败采样，除非 `read` 调用了 `test.skip()` 或 `test.fixme()`；挂起的 `read` 会在截止时间被中止。这两个调用都会结束轮询并将测试标记为已跳过。
+- 如果 `read` 中的某个步骤因留待下一步骤抛出的错误（例如未处理的对话框或失败的 `onDialog` 处理函数）而失败，会立即以该错误结束轮询，就像它在轮询外使测试失败一样。
 - `toMatchSchema` 会解析为通过校验的那次读取所对应的 schema 输出。
 - 尝试被取消时，循环以 `CANCELLED` 停止。到达尝试截止时间时，测试会以 `TEST_TIMEOUT` 失败。如果有采样失败，最后一次失败会记录在测试体的 `secondaryErrors` 下。对于测试套件钩子或工作进程测试夹具清理，最后一次失败会包含在超时消息中。进行中的 `read` 会被放弃，而不会被停止：它启动的工作可以继续，但正在运行的步骤会被取消，后续步骤调用会被拒绝。
 - `expect.poll` 不会记录为报告步骤；超时只会表现为测试失败。
@@ -838,6 +931,7 @@ await expect(async () => {
 每次尝试都会调用该代码块并等待其完成。
 
 - 代码块抛出异常或其 Promise 被拒绝时，该次尝试视为失败，除非代码块调用了 `test.skip()` 或 `test.fixme()`。这两个调用都会结束重试并将测试标记为已跳过。如果尝试失败，会在下一次暂停后再次调用代码块。
+- 如果代码块中的某个步骤因留待下一步骤抛出的错误（例如未处理的对话框）而失败，会立即以该错误结束重试，即使在 `.not` 下也如此。
 - `.not.toPass()` 在首次尝试失败时通过。如果截止时间前每次尝试都通过，则会失败。
 - `expect.soft(fn).toPass()` 会将超时保留为软断言失败，测试体继续执行。
 - `expect(fn, message)` 会将 `message` 添加到超时错误中。

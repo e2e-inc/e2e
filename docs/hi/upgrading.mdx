@@ -1,0 +1,447 @@
+---
+title: e2e को 0.26 से 0.27 पर अपग्रेड करें
+sidebarTitle: e2e 0.26.1 से
+description: "e2e को 0.26 से 0.27 पर अपग्रेड करें: पैकेज, कॉन्फ़िग, और टेस्ट अपडेट करें, रीप्ले कैश दोबारा रिकॉर्ड करें, और CI, रिपोर्ट, व स्क्रीनशॉट जाँचें।"
+keywords: [upgrade, migration, breaking changes, changelog]
+---
+
+import { SetupPrompt } from '../snippets/setup-prompt-card.jsx';
+
+export const upgradePrompt = `इस प्रोजेक्ट में e2e को 0.26 से 0.27 पर अपग्रेड करें। डॉक्स: \`https://e2e.com/docs/upgrading.md\`
+
+1. \`git status\` चलाएँ। अगर कोई अनकमिट बदलाव हैं, तो रुकें और मुझसे पूछें कि उनका क्या करना है।
+2. \`npx e2e upgrade\` (या pnpm या bun का समतुल्य) चलाएँ, फिर \`node_modules/e2e/docs/upgrading.mdx\` पढ़ें। आप जो भी API बदलें, उसे \`node_modules/e2e/docs/reference/\` में देखें। अंदाज़ा न लगाएँ।
+3. \`e2e.config.ts\` अपडेट करें: टारगेट का \`app\` इंजन के अंदर ले जाएँ, \`command\` को \`server()\` सर्विस में बदलें, और टारगेट से \`platform\` हटाएँ। गाइड के मुताबिक \`appIdentity\` और \`environment\` सेट करें।
+4. \`npx e2e list\` चलाएँ और हर \`INVALID_CONFIG\` एरर ठीक करें। किसी टेस्ट फ़ाइल का नाम बताने वाला \`COLLECTION_ERROR\` का मतलब है कि कॉन्फ़िग लोड हो गया।
+5. टेस्ट, फ़िक्स्चर, और पेज ऑब्जेक्ट तब तक अपडेट करें जब तक \`npx e2e list\` हर टेस्ट प्रिंट न कर दे। अगर प्रोजेक्ट उन्हें टाइप-चेक करता है तो \`npx tsc --noEmit\` चलाएँ, और हर एरर ठीक करें।
+6. "बदलाव जो फिर भी कंपाइल होते हैं" के नीचे दिए बदलाव टाइप चेक में नहीं पकड़े जाते। हर एक को खुद खोजें: पॉपअप और दूसरी विंडो, बार-बार की गई \`app.open()\` कॉल, ऐसा कोड जो पेज खुलते ही उसे पढ़ता हो, और \`response.headers\`।
+7. CI फ़ाइलें, स्क्रिप्ट, और कस्टम रिपोर्टर अपडेट करें: ब्राउज़र कैश पाथ, \`PLAYWRIGHT_*\` वेरिएबल, हटाए गए फ़्लैग, और बदले गए रिपोर्ट फ़ील्ड।
+8. रीप्ले कैश दोबारा रिकॉर्ड करने से मॉडल कॉल होते हैं और खर्च आता है। ऐसा करने से पहले मुझसे पूछें। फिर बिना \`--strict-cache\` के एक बार सूट चलाएँ।
+9. जब तक \`npx e2e run\` पास न हो जाए, फ़ेलियर ठीक करें। वहाँ तक पहुँचने के लिए किसी असर्शन को कमज़ोर या डिलीट न करें। अगर ऐप टूटने की वजह से कोई टेस्ट फ़ेल हो रहा है, तो मुझे बताएँ।
+10. कोई भी बदली हुई स्क्रीनशॉट बेसलाइन अपडेट करने से पहले मुझे दिखाएँ। लिस्ट करें कि आपने क्या बदला और क्या वेरिफ़ाई नहीं कर पाए, जैसे डिवाइस या CI रन।`;
+
+`e2e` 0.27.0 बदलता है कि आप टेस्ट किए जाने वाले ऐप को कैसे कॉन्फ़िगर करते हैं,
+टेस्ट टैब और डिवाइस तक कैसे पहुँचते हैं, और एजेंट स्टेप कैसे कैश होते हैं।
+ज़्यादातर पुराना कोड ऐसे एरर के साथ फ़ेल होता है जो हल का नाम बताता है। कुछ कॉल
+अब भी चलती हैं लेकिन कुछ और करती हैं, इसलिए आपका सूट पास होने पर भी
+[बदलाव जो फिर भी कंपाइल होते हैं](#changes-that-still-compile) ज़रूर पढ़ें।
+
+<SetupPrompt>
+
+<Prompt description={upgradePrompt} children={upgradePrompt} actions={["copy", "cursor"]} />
+
+</SetupPrompt>
+
+## सभी पैकेज साथ में अपग्रेड करें
+
+<CodeGroup>
+```bash npm
+npx e2e upgrade --dry-run   # show the plan
+npx e2e upgrade
+```
+
+```bash pnpm
+pnpm exec e2e upgrade --dry-run   # show the plan
+pnpm exec e2e upgrade
+```
+
+```bash bun
+bunx e2e upgrade --dry-run   # show the plan
+bunx e2e upgrade
+```
+</CodeGroup>
+
+यह `e2e`, आपकी `package.json` में मौजूद हर `@e2e-dev/*` पैकेज, और आपकी एजेंट
+स्किल की कॉपी को अपडेट कर देता है। यह `@e2e-dev/core` भी जोड़ता है, जिसकी अब
+इंजनों को अपने साथ ज़रूरत होती है। अगर आप `package.json` हाथ से एडिट करते हैं, तो
+ये वर्ज़न इस्तेमाल करें:
+
+- `e2e` 0.27.0 और `@e2e-dev/core` 0.27.0
+- `@e2e-dev/web` 0.18.0
+- `@e2e-dev/mobile` 0.14.0
+- `@e2e-dev/desktop` 0.2.0
+- `@e2e-dev/electron` 0.2.0
+
+`e2e` और `@e2e-dev/core` का वर्ज़न एक जैसा होना ज़रूरी है। अगर एक रन में
+`@e2e-dev/core` के दो वर्ज़न लोड हो जाएँ, तो वह `INVALID_CONFIG` के साथ रुक जाता
+है और दोनों कॉपी के नाम बताता है। `npm ls e2e @e2e-dev/core` दिखाता है कि दूसरी
+कॉपी कहाँ से आ रही है। मोनोरेपो में, कॉन्फ़िग या फ़िक्स्चर शेयर करने वाले हर
+पैकेज को एक साथ अपग्रेड करें।
+
+## अपना कॉन्फ़िग अपडेट करें
+
+अब इंजन खुद `app` लेता है, और डेव सर्वर एक [सर्विस](/services) है:
+
+```diff title="e2e.config.ts"
+- import type { E2EConfig } from 'e2e';
++ import { defineConfig, server } from 'e2e';
+  import { web } from '@e2e-dev/web';
+
++ const app = server({
++   executable: 'npm',
++   args: ['run', 'dev'],
++   host: 'localhost',
++   port: 3000,
++   readyPath: '/health',
++   reuseExisting: true,
++   autoStart: false,
++ });
++
+- export default {
++ export default defineConfig({
++   services: { app },
+    targets: [{
+      name: 'web',
+-     platform: 'web',
+-     engine: web(),
+-     app: {
+-       url: 'http://localhost:3000',
+-       identity: 'shop',
+-       readyUrl: 'http://localhost:3000/health',
+-       command: { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
+-     },
++     engine: web({ app: { service: 'app' } }),
++     appIdentity: 'shop',
+    }],
+- } satisfies E2EConfig;
++ });
+```
+
+अगर कोई और चीज़ आपका ऐप शुरू करती है, तो सर्विस छोड़ दें और
+`web({ app: { url } })` लिखें। `autoStart: false` सर्वर को सिर्फ़ उन्हीं टारगेट
+के लिए शुरू करता है जो उसे इस्तेमाल करते हैं, ठीक जैसे `command` करता था।
+
+- **`args` या `env` में `{port}` अब एक फ़ंक्शन है।**
+  `args: ({ port }) => ['dev', '--port', String(port)]` लिखें।
+  [`server()`](/reference/config#server) देखें।
+- **अगर आपके ऐप के URL में कोई पाथ है**, जैसे `http://localhost:3000/store/`,
+  तो उसे `web({ app: { url } })` में रखें और टारगेट पर `needs: { app }` जोड़ें।
+  सर्विस के URL में पाथ नहीं होता।
+
+| 0.26 में | 0.27 में |
+| --- | --- |
+| किसी डिवाइस, डेस्कटॉप, या Electron टारगेट पर `app` | `mobile({ platform, app: { bundleId, appPath } })`, `desktop({ app: { bundleId } })`, `electron({ app: { appPath } })` |
+| `web({ basicAuth, headers, credentialOrigins })` | `web({ app: { url, basicAuth, headers, credentialOrigins } })`। `basicAuth` का पासवर्ड एक सादी स्ट्रिंग है, जैसे `process.env.STAGING_PASSWORD`, `secrets.get()` नहीं। |
+| `app.identity`, `app.environment` | टारगेट पर [`appIdentity`](/reference/config#appidentity) और [`environment`](/reference/config#environment) |
+| टारगेट पर `platform` | इसे हटा दें। प्लेटफ़ॉर्म इंजन खुद सेट करता है। |
+| बिना `engine` वाला टारगेट | `engine` ज़रूरी है। API टेस्ट के लिए [बिना ब्राउज़र के](/api-testing#without-a-browser) देखें। |
+
+- **`environment` डिफ़ॉल्ट रूप से हमेशा `'test'` होता है।** पहले किसी डिप्लॉय किए
+  URL के लिए यह `'production'` होता था। अगर आप इस पर निर्भर थे, तो
+  `environment: 'production'` सेट करें।
+- **सर्विसें पैरेलल में शुरू होती हैं।** पहले वे आपके लिस्ट किए क्रम में एक-एक
+  करके शुरू होती थीं। अगर किसी सर्विस को दूसरी के पहले तैयार होने की ज़रूरत है,
+  तो उसे [`needs`](/services#use-a-service-from-another-service-or-tool) में
+  जोड़ें, जैसे `needs: { db }`।
+
+## अपने टेस्ट अपडेट करें
+
+`browser`, `device`, `electron`, और `desktop` फ़िक्स्चर हट गए हैं। ऐप खोलने और
+बंद करने के लिए `app`, एक टैब या विंडो के लिए `screen`, और जो कुछ वे शेयर करते
+हैं उसके लिए `context` इस्तेमाल करें:
+
+```diff title="tests/reports.e2e.ts"
+- test('exports a report', async ({ app, screen, browser }) => {
+-   await app.open('/reports');
+-   await browser.locator('#export').tap();
+-   await browser.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
++ test('exports a report', async ({ screen, context }) => {
++   await screen.navigate('/reports');
++   await screen.locator('#export').tap();
++   await context.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
+  });
+```
+
+हर टेस्ट को स्क्रीन इस्तेमाल करने से पहले `app.open()` या `screen.navigate()`
+कॉल करना होगा, वरना वह `APP_NOT_OPEN` के साथ फ़ेल हो जाता है। अब इसमें डिवाइस भी
+शामिल हैं, जहाँ पहले कोई टेस्ट वहीं से शुरू हो सकता था जहाँ पिछला टेस्ट छोड़कर
+गया था। `app.open()` अब पाथ नहीं लेता। `app.restart()`, `app.clearState()`,
+`app.back()`, और हटाए गए बाकी `app` मेथड के लिए
+[`app` माइग्रेशन टेबल](/reference/app#migration) देखें।
+
+| 0.26 में | 0.27 में |
+| --- | --- |
+| `browser.goto(path)`, `app.open(path)` | `screen.navigate(path)` |
+| `browser.locator()`, `evaluate()`, `url()`, `title()`, `reload()`, `keyboard`, `mouse` | `screen` पर वही नाम |
+| `browser.route()`, `cookies()`, `onDialog()`, `waitForResponse()`, `clock` | `context` पर वही नाम |
+| `expect(browser)`, `expect(electron)` | `expect(screen)`, लेकिन `toHaveClass(locator, value)` अब `expect(locator).toHaveClass(value)` है |
+| `browser.waitForPopup()`, Electron और डेस्कटॉप पर `waitForWindow()` | `context.waitForScreen()` |
+| `browser.tabs()`, `browser.newTab()` | `await context.screens()`, `context.newScreen()` |
+| `device.openLink(url)`, `device.dismissKeyboard()`, `device.viewport()` | `screen.navigate(url)`, `screen.keyboard.dismiss()`, `screen.viewport()` |
+| `device.openApp(id)`, `installApp()`, `closeApp()` | `app.open({ app: id })`, `app.install()`, `app.close()` |
+| डिवाइस सेटिंग्स, जैसे `device.setLocation()` | `context` पर वही नाम |
+| `electron.launch(options)` | `app.open({ ...options, restart: true })`। ये ऑप्शन सिर्फ़ उसी लॉन्च पर लागू होते हैं, इसलिए रीस्टार्ट के बाद उन्हें दोबारा पास करें। |
+| `electron.evaluate()` | `app.evaluate()` |
+| डाउनलोड पर `absolutePath` | `path`, जो अब एब्सोल्यूट होता है |
+| `Browser`, `Device`, `Electron`, `Desktop` टाइप | एक टैब या विंडो के लिए `WebScreen`, `MobileScreen`, `ElectronScreen`, `DesktopScreen`, या कॉन्टेक्स्ट के लिए `WebContext` वगैरह |
+
+[हर इंजन में क्या है](/reference/context#what-each-engine-has) में प्लेटफ़ॉर्म
+के हिसाब से सभी मेंबर की लिस्ट है। नीचे दिए बदलावों के लिए भी एडिट चाहिए:
+
+- **स्वाइप अब `distance` और `duration` लेते हैं।** `swipe()` और
+  `scrollUntilVisible()` से `momentum` हट गया है। `distance` कंटेनर का वह हिस्सा
+  है जिसे स्क्रॉल करना है, अधिकतम `1` तक। [`screen.swipe`](/reference/screen#screen-swipe)
+  देखें।
+- **जब जाने के लिए कोई पेज न हो, तो ब्राउज़र में `screen.back()` और
+  `screen.forward()` फ़ेल होते हैं।** पहले वे बिना हिले पास हो जाते थे। वह कॉल
+  हटाएँ या पहले नेविगेट करें।
+- **डिवाइस टेस्ट अब `beforeAll` में `app`, `screen`, या डिवाइस सेटिंग्स इस्तेमाल
+  नहीं कर सकते।** उस सेटअप को `beforeEach` या किसी
+  [फ़िक्स्चर](/fixtures#run-a-fixture-for-every-test) में ले जाएँ।
+- **`context` और `launch` बिल्ट-इन फ़िक्स्चर हैं।** इन नामों वाले अपने खुद के
+  फ़िक्स्चर का नाम बदल लें, क्योंकि आपके फ़िक्स्चर बिल्ट-इन वाले की जगह ले लेंगे।
+
+## बदलाव जो फिर भी कंपाइल होते हैं
+
+e2e आपके टेस्ट को टाइप-चेक नहीं करता, इसलिए ये बिना एरर के चलते हैं और किसी
+उलझाने वाले फ़ेलियर के रूप में दिखते हैं, या कोई टेस्ट ग़लत वजह से पास हो जाता
+है। अपने सूट में इनमें से हर एक को खोजें।
+
+### `screen` पहले टैब या विंडो पर ही रहता है
+
+पहले `waitForPopup()` के बाद `screen` पॉपअप पर चला जाता था, और डेस्कटॉप पर जिस
+विंडो पर फ़ोकस हो उस पर। अब यह कभी नहीं हिलता। `context.waitForScreen()` जो
+स्क्रीन लौटाता है, उसे इस्तेमाल करें:
+
+```diff
+- await browser.waitForPopup(() => screen.getByRole('button', 'Pay').tap());
+- await screen.getByRole('button', 'Confirm').tap();
++ const popup = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
++ await popup.getByRole('button', 'Confirm').tap();
+```
+
+अगर आप सिर्फ़ मेथड का नाम बदलते हैं, तो `screen` पॉपअप के पीछे वाले पेज पर
+`Confirm` ढूँढता है। एजेंट एक्टिव टैब में काम करता है, इसलिए पॉपअप के अंदर चलने
+वाले किसी `agent.act()` से पहले `await popup.activate()` कॉल करें। जो डेस्कटॉप
+डायलॉग अपने आप खुलता है, उसके लिए `context.waitForScreen({ title })` इस्तेमाल
+करें।
+
+### `app.open()` खुले ऐप को रीसेट नहीं करता
+
+उसी टेस्ट में दूसरी बार `app.open()` कॉल करने पर पहले ऐप का URL दोबारा लोड होता
+था, या मोबाइल या डेस्कटॉप ऐप दोबारा लॉन्च होता था। अब यह ऐप को वहीं छोड़ देता है
+जहाँ वह है:
+
+```diff
+- await app.open();
++ await screen.navigate(''); // on the web, to go back to the app's URL
+```
+
+```diff
+- await app.open();
++ await app.open({ restart: true }); // on any engine, to start fresh with data kept
+```
+
+### पेज खोलने पर `load` का इंतज़ार नहीं होता
+
+`app.open()` और `screen.navigate()` `DOMContentLoaded` पर लौट आते हैं, इसलिए
+इमेज और देर से आने वाली स्क्रिप्ट अभी लोड हो रही हो सकती हैं। लोकेटर खुद इंतज़ार
+कर लेते हैं। `evaluate()` या कोऑर्डिनेट पर टैप से पहले, ज़रूरी एलिमेंट का
+इंतज़ार करें, या पुराना व्यवहार माँगें:
+
+```diff
+- await browser.goto('/chart');
++ await screen.navigate('/chart', { waitUntil: 'load' });
+```
+
+### `request` एक Fetch `Response` लौटाता है
+
+`headers` अब एक `Headers` ऑब्जेक्ट है, इसलिए `response.headers['x-total']` की
+वैल्यू `undefined` होती है। स्ट्रिक्ट TypeScript प्रोजेक्ट इसे पकड़ लेता है, लेकिन
+रन नहीं:
+
+```diff
+  const response = await request.get('/api/orders');
+- const total = response.headers['x-total'];
+- const orders = await response.json<Order[]>();
++ const total = response.headers.get('x-total');
++ const orders = await response.json();
+```
+
+आप बॉडी को सिर्फ़ एक बार पढ़ सकते हैं। नतीजा सेव कर लें, या पहली बार पढ़ने से
+पहले `response.clone()` कॉल करें। `body()` अब `bytes()` है, और `timeout` हेडर
+आते ही ख़त्म हो जाता है, इसलिए वह धीमी बॉडी को कवर नहीं करता।
+`context.waitForResponse()` के रिस्पॉन्स में अब भी प्लेन-ऑब्जेक्ट हेडर होते हैं।
+[`Response`](/reference/request#response) देखें।
+
+## रीप्ले कैश दोबारा रिकॉर्ड करें
+
+एजेंट स्टेप अब `.replay.yaml` फ़ाइलों के रूप में सेव होते हैं, उन जाँचों के साथ
+जो साबित करती हैं कि स्टेप काम कर गया। 0.26 की रिकॉर्डिंग `.json` फ़ाइलें हैं
+और अब रीप्ले नहीं होतीं, इसलिए पहला रन हर `agent.act()` के लिए मॉडल कॉल करता है।
+
+1. पहले टेस्ट के नाम, `appIdentity`, और `environment` तय कर लें। इन्हें बाद में
+   बदलने पर दोबारा रिकॉर्ड करना पड़ेगा।
+2. अगर आप इन्हें इस्तेमाल करते हैं, तो जाँच लें कि `@e2e-dev/acp` 0.1.6 और
+   `@e2e-dev/decision` 0.3.5 या उससे नए वर्ज़न इंस्टॉल हों। पुराने वर्ज़न के साथ
+   स्टेप पास तो हो जाते हैं लेकिन कभी सेव नहीं होते।
+3. अपनी मशीन पर बिना `--strict-cache` के एक बार सूट चलाएँ। अगर आपके कॉन्फ़िग में
+   `cache.strict` सेट है, तो इस रन के लिए उसे बंद कर दें।
+4. `.e2e/cache/` से पुरानी `.json` फ़ाइलें डिलीट करें। इसके लिए `e2e cache clear`
+   इस्तेमाल न करें, क्योंकि वह नई रिकॉर्डिंग भी डिलीट कर देता है।
+5. अगर आप रिकॉर्डिंग कमिट करते हैं, तो `.gitignore` में `.e2e/cache/` हो तो उसे
+   हटाएँ, ये लाइनें जोड़ें, और नई फ़ाइलें कमिट करें:
+
+```text title=".gitignore"
+.e2e/cache/*
+!.e2e/cache/*.replay.yaml
+```
+
+हर रन में बदलने वाले टेक्स्ट को [`unique()`](/reference/agent#unique) में लपेटें।
+वे स्टेप अब तभी रीप्ले होते हैं जब वे फ़ील्ड भरें, तय ऑप्शन चुनें, और आख़िर में
+ज़्यादा से ज़्यादा एक बटन टैप करें। लंबे स्टेप को बाँट दें, वरना वे हर बार मॉडल
+कॉल करते हैं और `--strict-cache` में फ़ेल होते हैं। तारीख़ें टेस्ट में निकालें,
+क्योंकि "tomorrow" पुरानी तारीख़ ही रीप्ले करेगा:
+
+```ts
+await agent.act('Schedule the delivery for {date}', { params: { date: tomorrow } });
+```
+
+`--strict-cache` भी ज़्यादा सख़्त हो गया है। बिना रिकॉर्डिंग वाला `agent.act()`
+अब मॉडल कॉल करने के बजाय `REPLAY_MISSING` के साथ फ़ेल होता है। नई फ़ाइलें कमिट
+करने के बाद CI में इसे वापस चालू कर दें।
+[पुरानी पड़ चुकी रिकॉर्डिंग पर फ़ेल हों](/cache#fail-on-a-stale-recording) देखें।
+
+## Playwright के बिना वेब
+
+`@e2e-dev/web` अब ब्राउज़र खुद चलाता है और Playwright इंस्टॉल नहीं करता। यह अपने
+खुद के ब्राउज़र डाउनलोड करता है, इसलिए Playwright इंस्टॉल या Docker इमेज वाले
+ब्राउज़र इस्तेमाल नहीं होते। CI में कैश स्टेप अपडेट करें:
+
+```diff title=".github/workflows/e2e.yml fragment"
+- path: ~/.cache/ms-playwright
+- key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
++ path: ~/.cache/e2e/browsers
++ key: e2e-browsers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+```
+
+- **एनवायरनमेंट वेरिएबल।** `PLAYWRIGHT_BROWSERS_PATH` का नाम बदलकर
+  `E2E_BROWSERS_PATH` और `PLAYWRIGHT_DOWNLOAD_HOST` का नाम बदलकर
+  `E2E_DOWNLOAD_HOST` करें। आपके मिरर को [अलग आर्काइव](/reference/web#installing-browsers)
+  सर्व करने होंगे। प्रॉक्सी के पीछे, `HTTPS_PROXY` के साथ `NODE_USE_ENV_PROXY=1`
+  सेट करें।
+- **Firefox और WebKit सिर्फ़ हेडलेस चलते हैं**, macOS arm64, Linux, और Windows
+  पर। Linux पर, Firefox को glibc 2.39 या उससे नया (Ubuntu 24.04) चाहिए, और WebKit
+  को यूज़र नेमस्पेस के साथ नॉन-रूट यूज़र चाहिए। दोनों `file:` URL नहीं खोलते, और
+  WebKit `timezoneId` सपोर्ट नहीं करता।
+  [ब्राउज़र इंस्टॉल करना](/reference/web#installing-browsers) देखें।
+- **`web({ webmcp })` अब `web({ webMcp })` है।** टेस्ट में, `browser.webmcp` अब
+  `screen.webMcp` है, और इसका `tools()` अब `listTools()` है।
+  [WebMCP](/reference/web#webmcp) देखें।
+- **`surfaceOf()` टेस्ट का `context` लेता है**, और इसका `page()` Playwright पेज
+  की जगह एक CDP सेशन लौटाता है। जहाँ हो सके `screen` और `context` इस्तेमाल करें।
+  [`surfaceOf`](/reference/web#surfaceof) देखें।
+
+## मोबाइल, डेस्कटॉप, और Electron
+
+- **Android कोऑर्डिनेट अब dp में होते हैं**, जैसे iOS पर पॉइंट्स। हार्ड-कोडेड
+  पॉइंट्स और `clip` रेक्टैंगल को डिस्प्ले डेंसिटी से भाग दें, और Android
+  स्क्रीनशॉट बेसलाइन अपडेट करें। अभी के लिए पिक्सल रखने के लिए
+  [`coordinates: 'px'`](/reference/mobile#coordinates) सेट करें।
+- **वीडियो में टच नहीं दिखते** जब तक आप `videoTouches: true` सेट न करें।
+- **जब रन की ज़रूरत से ज़्यादा बूट हुए डिवाइस मैच हों, तो CI `INVALID_CONFIG` के
+  साथ फ़ेल होता है।** चुनने के लिए `device` सेट करें या `--device` पास करें।
+- **`mobileTools()` से `swipe` टूल हट गया है।** एजेंट के पास बिल्ट-इन स्वाइप है
+  जो रीप्ले भी होता है।
+- **होस्टेड डिवाइस को `@e2e-dev/mobile` 0.14.0 चाहिए।** इसके साथ
+  `@e2e-dev/browserstack`, `@e2e-dev/e2b`, `@e2e-dev/limrun`, `@e2e-dev/revyl`,
+  और `@e2e-dev/testmu` भी अपग्रेड करें। Android पर Revyl को `coordinates: 'px'`
+  भी चाहिए।
+- **macOS लिस्ट से स्क्रॉल होकर बाहर गई डेस्कटॉप रो में कोई कंटेंट नहीं होता।**
+  इस्तेमाल करने से पहले `scrollUntilVisible()` कॉल करें। जो रो सिर्फ़ स्क्रीन से
+  बाहर है, उस पर `toBeHidden()` पास हो जाता है।
+  [विज़िबिलिटी](/reference/desktop#visibility) देखें।
+- **Electron पर `getByRole` वेब जैसे ही नामकरण नियम मानता है।** `listitem`,
+  `status`, या `alert` अब अपना नाम अपने टेक्स्ट से नहीं लेते, इसलिए
+  `getByRole('listitem').filter({ hasText: 'Buy milk' })` इस्तेमाल करें।
+  `contenteditable` एलिमेंट को टेक्स्टबॉक्स के रूप में मैच होने के लिए
+  `role="textbox"` चाहिए।
+
+## CLI, रिपोर्ट, और CI
+
+| 0.26 में | 0.27 में |
+| --- | --- |
+| `e2e mcp --headless` | इसे हटा दें। अब यह कुछ नहीं करता और एक वॉर्निंग प्रिंट करता है। |
+| `e2e run --ai-trace` | पहले `@e2e-dev/otel` और `ai@^7.1.4` इंस्टॉल करें। फ़ाइल अब AI SDK devtools फ़ॉर्मेट नहीं, बल्कि [OpenTelemetry JSON](/reference/cli#output) है। |
+| `e2e guide` | `node_modules/e2e/skills/e2e/SKILL.md` और `node_modules/e2e/docs/` पढ़ें। |
+| `e2e/runner` से `openHost` | [`@e2e-dev/core`](/core) से `launch()` |
+
+जो स्क्रिप्ट `report.json` या `ctrf.json` पढ़ती हैं, उन्हें नए फ़ील्ड नाम चाहिए:
+
+| 0.26 में | 0.27 में |
+| --- | --- |
+| `run.vcs` | `run.git` |
+| `run.environment.ci` | `run.ci`, एक ऑब्जेक्ट जो CI के बाहर नहीं होता |
+| `run.project.configDigest` | `run.project.digest` |
+| `run.merge.shards[].configDigest`, CTRF में `configDigest` | `projectDigest` |
+| `run.targets[].baseOrigin` | `run.targets[].appIdentity` |
+| `run.targets[].capabilities`, `artifactCapabilities`, `stateCapability` | हटा दिए गए |
+
+स्टेप के नाम भी बदल गए हैं, जैसे `context.route` और `screen.navigate`।
+`e2e merge-reports` 0.26 की रिपोर्ट रिजेक्ट कर देता है, इसलिए उसी बदलाव में हर
+शार्ड को अपग्रेड करें। कस्टम रिपोर्टर में, [नोटिस](/reference/reporters#notices)
+के `message` को पार्स करने के बजाय उस पर `level` और `source` पढ़ें।
+
+## स्क्रीनशॉट और सीक्रेट जाँचें
+
+<Warning>
+स्क्रीनशॉट में अब पासवर्ड फ़ील्ड काले नहीं किए जाते। रिपोर्ट, बेसलाइन, MCP सेशन,
+और आपके मॉडल प्रोवाइडर को भेजी जाने वाली इमेज उन्हें वैसे ही दिखाती हैं जैसे ऐप
+उन्हें बनाता है, आम तौर पर डॉट्स के रूप में। अगर आपका ऐप पासवर्ड दिखा सकता है,
+तो वह इमेज में पढ़ा जा सकता है। टेस्ट क्रेडेंशियल इस्तेमाल करें।
+</Warning>
+
+- **बेसलाइन में संवेदनशील फ़ील्ड ढँक दें**
+  `toHaveScreenshot('sign-in.png', { mask: [screen.getByLabel('Password')] })`
+  के साथ। `mask` सिर्फ़ उस सेव किए स्क्रीनशॉट को ढँकता है, उसे नहीं जो मॉडल
+  देखता है। जो बेसलाइन बदली हैं उन्हें रिव्यू करें, फिर `e2e run --update-snapshots`
+  चलाएँ।
+- **सिर्फ़ पूरी सीक्रेट वैल्यू ही छिपाई जाती हैं।** वैल्यू का कोई हिस्सा, उसका
+  base64 रूप, या अलग लेटर केस पढ़ा जा सकता है। अगर आपका ऐप किसी सीक्रेट का हिस्सा
+  दिखाता है, तो उस हिस्से को भी [`secrets`](/reference/config#secrets) में जोड़ें
+  (कम से कम 6 कैरेक्टर)। `server()` की `log` फ़ाइल कभी रेडैक्ट नहीं होती।
+  [रेडैक्शन](/reference/security#redaction) देखें।
+- **`app.headers` ऐप के ऑरिजिन पर ही रहते हैं।** किसी दूसरे ऑरिजिन पर रीडायरेक्ट
+  होने से — चाहे `http:` से `https:` पर हो या `www` पर — वे हट जाते हैं। अंतिम
+  URL को `app.url` के रूप में इस्तेमाल करें, या दूसरे ऑरिजिन को
+  [`credentialOrigins`](/reference/web#credentialorigins) में लिस्ट करें।
+
+## कस्टम इंजन, टूल, और स्क्रिप्ट
+
+अगर आप सिर्फ़ टेस्ट लिखते हैं, तो यह सेक्शन छोड़ दें।
+
+<Accordion title="एक्सटेंशन लेखकों के लिए क्या बदला">
+- **इंजन** अब नया कॉन्ट्रैक्ट इस्तेमाल करते हैं। अलोकेशन `provision()` में चला गया
+  है, हर टेस्ट को `runtime.launch()` से एक हैंडल मिलता है, और हर इंजन
+  `appIdentity()` लागू करता है। [इंजन लिखना](/writing-an-engine) से शुरू करें।
+- **इंजन इम्पोर्ट।** कई हेल्पर `e2e/engine` और `@e2e-dev/core/engine` से हट गए
+  हैं, जिनमें `EngineHandle` और `readPngSize` शामिल हैं। `ProviderRecording`
+  जैसे रिकॉर्डिंग टाइप अब इंजन पैकेज से आते हैं।
+- **`@e2e-dev/core` पर स्क्रिप्ट।** `launch()` एक कॉन्टेक्स्ट लौटाता है, और
+  `newSession()` व `createAgent()` हट गए हैं। [`launch()`](/reference/core#launch)
+  में `agents` और `cache` पास करें, और [`prepare()`](/reference/core#prepare) से
+  ब्राउज़र शेयर करें। टेस्ट के अंदर `launch` फ़िक्स्चर इस्तेमाल करें।
+- **एक्ज़ीक्यूटर और टूल।** उनके कॉन्टेक्स्ट से `read()` हट गया है। स्टेप रीप्ले
+  होने के लिए, एक्ज़ीक्यूटर पास होने वाले [फ़ैसले](/executors#the-verdict) के
+  साथ `verify` लौटाता है।
+- **कस्टम `cache.store`** अब `trace-2` एंट्री लौटाता है। पुरानी एंट्री हटा दें।
+- **डिवाइस प्रोवाइडर।** लीज़ के `client` से `daemonLifecycle: 'managed'`,
+  `coordinateUnit`, और `coordinateDensity` हटाएँ। रिमोट डीमन को `https://` URL
+  चाहिए। [प्रोवाइडर लिखें](/reference/mobile#write-a-provider) देखें।
+
+[चेंजलॉग](https://github.com/e2e-inc/e2e/blob/main/packages/e2e/CHANGELOG.md)
+में `e2e` से हटाए गए एक्सपोर्ट की लिस्ट है, और यह
+`node_modules/e2e/CHANGELOG.md` में साथ आती है। किसी इंजन या `@e2e-dev/core` के
+लिए, GitHub पर उस पैकेज के फ़ोल्डर में `CHANGELOG.md` पढ़ें।
+</Accordion>
+
+## आगे
+
+<CardGroup cols={2}>
+  <Card title="टेस्ट कॉन्टेक्स्ट" icon="window-restore" href="/reference/context">
+    एक ही टेस्ट में टैब, विंडो, और दूसरा यूज़र।
+  </Card>
+  <Card title="डीबगिंग" icon="bug" href="/debugging">
+    पता करें कि अपग्रेड के बाद कोई टेस्ट क्यों फ़ेल हो रहा है।
+  </Card>
+</CardGroup>

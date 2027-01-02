@@ -14,7 +14,7 @@ tulis.
 | --- | --- | --- |
 | [Tujuan](#goals) | `agent.act` | Ya, kecuali diputar ulang dari [cache](/cache) |
 | [Assertion](#assertions) | `agent.assert`, `agent.waitFor`, `agent.extract` | Ya |
-| [Locator](#locators) | `screen` dan `expect` | Tidak |
+| [Locator](#locators) | `screen` dan `expect` | Tidak, kecuali [`toPassVideoReview`](/reference/expect#video-assertions-experimental) eksperimental |
 
 Sebuah tes dapat sepenuhnya deterministik: bila ditulis hanya dengan
 locator, tes itu tidak pernah memanggil model dan tidak memerlukan API key.
@@ -117,6 +117,12 @@ Lakukan assertion pada makna, dan gunakan [locator](#locators) bila susunan
 kata yang persis penting. Untuk grafik atau tata letak, berikan
 [`vision: true`](/reference/agent#vision). [Cara kerja langkah agent](/agent-steps)
 menjelaskan apa yang dilihat model dan berapa biaya sebuah langkah.
+
+<ExampleBanner
+  slug="ai-chat"
+  title="Lakukan assertion pada makna di aplikasi chat AI"
+  description="Chat dukungan Next.js yang menjawab dengan model sungguhan lewat AI SDK, diverifikasi dengan assertion agent alih-alih pemeriksaan teks yang rapuh."
+/>
 
 ## Locator
 

@@ -14,7 +14,7 @@ avez écrit.
 | --- | --- | --- |
 | [Objectif](#goals) | `agent.act` | Oui, sauf s'il est rejoué depuis le [cache](/cache) |
 | [Assertion](#assertions) | `agent.assert`, `agent.waitFor`, `agent.extract` | Oui |
-| [Locator](#locators) | `screen` et `expect` | Non |
+| [Locator](#locators) | `screen` et `expect` | Non, sauf le matcher expérimental [`toPassVideoReview`](/reference/expect#video-assertions-experimental) |
 
 Un test peut être entièrement déterministe : écrit uniquement avec des locators,
 il n'appelle jamais de modèle et n'a besoin d'aucune clé API. Il peut aussi être
@@ -119,6 +119,12 @@ exacte compte. Pour un graphique ou une mise en page, passez
 [`vision: true`](/reference/agent#vision).
 [Fonctionnement des étapes d'agent](/agent-steps) détaille ce que voit le modèle
 et ce que coûte une étape.
+
+<ExampleBanner
+  slug="ai-chat"
+  title="Vérifier le sens dans une app de chat IA"
+  description="Un chat d'assistance Next.js qui répond avec un vrai modèle via l'AI SDK, vérifié par des assertions d'agent plutôt que par des comparaisons de texte fragiles."
+/>
 
 ## Locators
 

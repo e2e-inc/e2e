@@ -172,8 +172,10 @@ Nama mengikuti aturan yang sama:
   (badge `status`, `group` anak dari item pohon, `img`) hanya menambahkan
   label atau `title`-nya: tab yang memuat `Inbox <span role="status">3</span>`
   bernama `Inbox`.
-- `<input type="submit">` atau `type="reset"` tanpa `value` terbaca `Submit`
-  atau `Reset`.
+- `<input>` bertipe submit, reset, atau button membaca `aria-labelledby` atau
+  `aria-label`-nya, jika tidak `value`-nya, tidak pernah `<label>`-nya. Tanpa
+  `value`, input submit atau reset terbaca `Submit` atau `Reset`, dan input
+  button terbaca `title`-nya.
 
 ##### Role di perangkat
 
@@ -188,10 +190,13 @@ pun di ponsel.
 Editing host `contenteditable`, root tempat editor TipTap, ProseMirror,
 Lexical, atau Slate dirender, adalah `textbox`.
 
-- Nilainya adalah teksnya sebagaimana dirender. Selama fokus, `selection`-nya
-  adalah teks yang dipilih di dalamnya. Nilai mempertahankan spasi dan baris
-  baru, sehingga `toHaveValue` dan `inputValue()` membaca editor
-  `white-space: pre-wrap` seperti textarea.
+- Nilainya adalah teksnya sebagaimana dirender (`innerText`). Selama fokus,
+  `selection`-nya adalah teks yang dipilih di dalamnya. Nilai mempertahankan
+  spasi dan baris baru, sehingga `toHaveValue` dan `inputValue()` membaca
+  editor `white-space: pre-wrap` hampir seperti textarea.
+- Di Chromium, baris kosong yang diketik `fill()` ke dalam editor `pre-wrap`
+  dapat terbaca sebagai dua baris baru, sehingga `toHaveValue` mungkin tidak
+  cocok dengan teks yang diketik.
 - Editor kosong terbaca sebagai `''`: yang hanya memuat `<p><br></p>` atau
   spasi tanpa jeda berlebar nol yang dipakai editornya untuk mengisi baris
   kosong. Isian itu tidak pernah menjadi bagian dari nilai.
@@ -312,9 +317,10 @@ screen.getByTestId(/total-budgeted$/);
 
 - Di web, `testId` adalah nilai atribut test-id milik engine
   (`web({ testIdAttribute })`, bawaan `data-testid`).
-- Di perangkat, nilainya adalah accessibility identifier atau resource id.
-  Untuk namespace, lihat
-  [resource id Android](/reference/mobile#capabilities) milik engine mobile.
+- Di perangkat, nilainya adalah accessibility identifier atau resource id. Lihat
+  [Test id menurut kerangka kerja](/reference/mobile#test-ids-by-framework) untuk
+  cara setiap kerangka kerja UI menyetelnya, dan
+  [resource id Android](/reference/mobile#capabilities) untuk namespace.
 - String mencocokkan seluruh id, peka huruf besar-kecil; `RegExp` mengujinya.
 - `visible` adalah satu-satunya opsi.
 
@@ -537,7 +543,7 @@ await screen.back({ timeout: 10_000 }); // default: actionTimeout (30 seconds)
 | Melempar | Kapan |
 | --- | --- |
 | `APP_NOT_OPEN` | Engine melaporkan state yang tidak valid. |
-| `ACTION_FAILED` | Operasi gagal atau melewati batas waktu, atau tab maupun jendela tidak memiliki halaman untuk kembali. |
+| `ACTION_FAILED` | Operasi gagal atau melewati batas waktu, tab maupun jendela tidak memiliki halaman untuk kembali, atau gesekan kembali pada simulator iOS tidak mengubah apa pun. |
 | `UNSUPPORTED_CAPABILITY` | Engine tidak memiliki navigasi mundur. |
 
 #### `screen.screenshot`
@@ -573,12 +579,21 @@ const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height
   [`locator.screenshot`](#screenshot).
 - `label` menamai langkah dan bergabung dengan nama file.
 - Screenshot yang diambil saat halaman bernavigasi menangkap dokumen yang sedang
-  tampil.
+  tampil. Sementara respons halaman berikutnya masih dalam perjalanan, Chromium
+  dan Electron menunggu hingga 2 detik untuknya, lalu menangkap halaman yang
+  masih tampil apa adanya, tanpa melompatkan animasinya ke akhir. Screenshot
+  `fullPage` atau `clip` tidak menangkap halaman yang masih tampil.
+- Di web, screenshot, termasuk `locator.screenshot()`, melompatkan setiap
+  animasi berbatas waktu ke akhirnya dan membiarkannya di sana. Animasi CSS
+  memicu `animationend`, Web Animation memicu `finish`, dan `finished`
+  diselesaikan, sehingga toast yang menghapus dirinya sendiri saat animasinya
+  selesai akan hilang setelah pengambilan. Animasi berbasis scroll dan animasi
+  berkecepatan nol tetap pada posisinya.
 
 | Melempar | Kapan |
 | --- | --- |
 | `INVALID_ARGUMENT` | Opsi tidak dikenal, `clip` yang bukan persegi panjang berukuran positif, atau `clip` yang tidak memiliki apa pun di dalam viewport atau halaman. |
-| `UNSUPPORTED_CAPABILITY` | Engine tidak mengambil screenshot, `fullPage` pada engine yang tidak dapat menangkap di luar viewport, `clip` pada engine tanpa `observe` atau yang screenshot-nya bukan PNG, atau di Electron halaman penuh lebih dari 16384 piksel gambar pada satu sisi (gunakan clip). |
+| `UNSUPPORTED_CAPABILITY` | Engine tidak mengambil screenshot, `fullPage` pada engine yang tidak dapat menangkap di luar viewport, `clip` pada engine tanpa `observe` atau yang screenshot-nya bukan PNG, di Electron halaman penuh lebih dari 16384 piksel gambar pada satu sisi, atau di Firefox dan WebKit halaman penuh lebih dari 16777216 piksel gambar atau 32768 pada satu sisi (gunakan clip). |
 | `ACTION_FAILED` | Di Chromium, halaman terlalu sibuk untuk ditangkap, seperti dalam skrip panjang atau widget pihak ketiga yang tidak pernah merespons, hingga batas waktu tindakan. |
 | `POLICY_DENIED` | Di Electron, jendela memuat dokumen lain saat screenshot diambil. |
 | `ENGINE_FAILURE` | Pengambilan gagal. |
@@ -761,9 +776,9 @@ await screen.swipe({
 await screen.swipe({ from: { x: '50%', y: '80%' }, to: { x: '50%', y: '20%' } });
 ```
 
-Berikan `{ direction, distance?, duration? }` untuk men-scroll. Di web dan
-mobile, panggilan ini men-scroll kontainer di bawah titik tengah layar, atau
-seluruh layar jika tidak ada.
+Berikan `{ direction, distance?, duration? }` untuk men-scroll. Di web,
+Electron, dan mobile, panggilan ini men-scroll kontainer di bawah titik tengah
+layar, atau seluruh layar jika tidak ada.
 
 - `direction` menetapkan arah perpindahan konten, bukan arah jari. `'down'`
   menampilkan konten di bawah.
@@ -777,11 +792,12 @@ sehingga nilai `distance` yang lebih besar dipecah menjadi beberapa seretan
 yang sama panjang. Konten terus meluncur setelah jari diangkat dan dapat
 melewati `distance`, dan `duration` yang lebih singkat melemparnya lebih jauh.
 
-Di web, swipe memindahkan pointer ke tengah layar, mengirim satu event wheel
-sebesar `distance` kontainer, dan mengabaikan `duration`. Memindahkan pointer
-dapat memicu state hover. Di dalam iframe, `distance` memakai ukuran viewport,
-jadi panggil [`locator.swipe()`](#swipe) pada panel untuk men-scroll menurut
-ukurannya sendiri. Dengan emulasi layar sentuh aktif
+Di web dan Electron, swipe memindahkan pointer ke tengah layar, mengirim satu
+event wheel sebesar `distance` kontainer, dan mengabaikan `duration`.
+Memindahkan pointer dapat memicu state hover. Di dalam iframe di web,
+`distance` memakai ukuran viewport, jadi panggil [`locator.swipe()`](#swipe)
+pada panel untuk men-scroll menurut ukurannya sendiri. Dengan emulasi layar
+sentuh aktif
 ([web](/reference/web#touchscreen), [Electron](/reference/electron#touchscreen)),
 panggilan ini mengirim seretan sentuh alih-alih event wheel tanpa memindahkan
 pointer, mengikuti aturan perangkat di atas (di dalam iframe di web, `distance`
@@ -1207,17 +1223,32 @@ mengirim klik mouse di browser dan ketukan di perangkat. Opsinya adalah
 - `position`: offset dari sudut kiri atas node, di dalam border-nya, dalam
   satuan yang sama seperti [`boundingBox()`](#boundingbox). Tanpanya platform
   memilih titik, biasanya tengah node. Engine men-scroll node ke dalam
-  pandangan bila mencantumkan `scrollIntoView`. Ketukan melewati pemeriksaan
-  actionability lainnya pada node. Di iOS, engine tetap memeriksa apakah
-  keyboard menutupi titik tersebut.
+  pandangan bila mencantumkan `scrollIntoView`. Pada engine web, Electron, dan
+  desktop, tindakan ini lalu menunggu elemen berhenti bergerak dan mengetuk
+  titik tersebut saat elemen berhenti. Pada engine mobile, tindakan ini
+  menunggu seperti `tap()` biasa melewati transisi layar dan setelah tindakan
+  terbaru, bukan untuk kontrol yang bergerak pada layar yang tenang. Jika
+  elemen diganti saat menunggu, runner menemukan kecocokan baru dan mengetuknya.
+  Pemeriksaan aktif dan penutupan tidak dijalankan. Di iOS, engine tetap
+  memeriksa apakah keyboard menutupi titik tersebut.
+
+Untuk mengetuk elemen yang tidak pernah berhenti bergerak, baca kotaknya dengan
+[`boundingBox()`](#boundingbox) dan panggil [`screen.tapAt()`](#screen-tapat),
+yang tidak menunggu:
+
+```ts
+const box = await screen.getByRole('button', 'Stop').boundingBox();
+if (box === null) throw new Error('Stop button has no box');
+await screen.tapAt({ x: box.x + 12, y: box.y + 12 });
+```
 
 | Melempar | Kapan |
 | --- | --- |
 | `INVALID_ARGUMENT` | Modifier yang tidak dikenal atau berulang, `modifiers` di samping `position`, `count` yang bukan bilangan bulat aman positif, atau `count` di atas 1 di samping `position`. |
 | `UNSUPPORTED_CAPABILITY` | `modifiers` pada engine yang `actions`-nya tidak mendeklarasikan `modifiers`, termasuk engine mobile; dilempar sebelum bertindak. |
 | `UNSUPPORTED_CAPABILITY` | `count` 3 atau lebih pada engine tanpa tindakan `multiTap`, atau di atas batas engine (200 pada engine mobile); dilempar sebelum bertindak. |
-| `UNSUPPORTED_CAPABILITY` | `position` pada engine tanpa pointer action `tap`. |
-| `ACTION_FAILED` | Keyboard iOS masih menutupi titik ketukan setelah batas waktu, atau iOS melaporkan adanya keyboard tetapi tidak dapat menemukan posisinya. Dengan `position`, ketukan juga gagal jika iOS tidak dapat memastikan keyboard tidak menutupinya atau engine browser tidak dapat membawa node ke pandangan. |
+| `UNSUPPORTED_CAPABILITY` | `position` pada engine yang `actions`-nya tidak mendeklarasikan `position` (termasuk engine desktop tanpa `physicalInput`); dilempar sebelum bertindak. |
+| `ACTION_FAILED` | Keyboard iOS masih menutupi titik ketukan setelah batas waktu, atau iOS melaporkan adanya keyboard tetapi tidak dapat menemukan posisinya. Dengan `position`, ketukan juga gagal jika elemen terus bergerak hingga batas waktu pada engine web, Electron, atau desktop, jika penantian transisi atau pascatindakan melewati batas waktu di mobile, jika iOS tidak dapat memastikan keyboard tidak menutupinya, atau jika engine browser tidak dapat membawa node ke pandangan atau node berubah tersembunyi dan tetap tersembunyi hingga batas waktu sementara locator-nya masih cocok dengannya. Tidak ada yang diketuk. |
 | `ENGINE_FAILURE` | Dengan `position`, runner iOS tidak dapat menghasilkan [snapshot yang diperlukan](/reference/mobile#visibility). Tidak ada ketukan yang dikirim. |
 | `LOCATOR_NOT_FOUND` | `position` pada node yang terselesaikan tetapi tidak pernah menampilkan kotak yang terlihat dalam batas waktu. |
 
@@ -1323,6 +1354,9 @@ await screen.getByLabel('City').pressSequentially('War', { delay: 50 });
 - Fokus, jeda, dan ketukan tombol berbagi satu tenggat tindakan: jeda dipotong
   pada tenggat itu dan tidak ada karakter yang dikirim melewatinya.
 - Langkah mencatat locator, bukan teksnya, seperti `fill`.
+- Di web dan Electron, field yang sudah fokus menerima teks pada posisi
+  caret-nya. Input `email` atau `number` tidak memiliki posisi caret yang dapat
+  disetel, sehingga browser menentukan tempat teks masuk.
 
 | Melempar | Kapan |
 | --- | --- |
@@ -1436,6 +1470,10 @@ focus(options?: ActionOptions): Promise<void>;
 await screen.getByLabel('Email').focus();
 ```
 
+Di web dan Electron, kolom teks, textarea, atau elemen contenteditable yang
+sebelumnya tidak fokus menempatkan caret-nya di akhir kontennya. Handler fokus
+pada halaman yang menyeleksi konten tetap berlaku.
+
 #### `blur`
 
 ```ts
@@ -1472,13 +1510,15 @@ await screen.getByLabel('Receipt').setInputFiles({
 await screen.getByLabel('Receipt').setInputFiles([]);
 ```
 
-Hanya web. Jalur diselesaikan dari root proyek. Berikan objek biasa yang hanya berisi field `FilePayload`: `name: string`, `mimeType: string`, dan `buffer: Buffer`. Berikan satu payload atau array payload; jangan mencampur jalur dan payload dalam satu array. Gabungan ukuran payload harus kurang dari 50 MiB. Untuk file yang lebih besar, gunakan jalur bila target mendukung pemindahan file seukuran itu. Array kosong mengosongkan input dan memicu `input` dan `change`. Tombol yang membuka pemilih file menerima masukan yang sama.
+Hanya web. Jalur diselesaikan dari root proyek. Berikan objek biasa yang hanya berisi field `FilePayload`: `name: string`, `mimeType: string`, dan `buffer: Buffer`. Berikan satu payload atau array payload; jangan mencampur jalur dan payload dalam satu array. Gabungan ukuran payload harus kurang dari 50 MiB. Untuk file yang lebih besar, gunakan jalur bila target mendukung pemindahan file seukuran itu. Array kosong mengosongkan input dan memicu `input` dan `change`. Tombol yang membuka pemilih file menerima masukan yang sama. Tindakan ini menunggu sampai input file aktif dan tidak inert, lalu gagal dengan `ACTION_FAILED` saat batas waktu habis.
 
 | Melempar | Kapan |
 | --- | --- |
 | `INVALID_ARGUMENT` | Jalur kosong atau hilang, jalur di bawah direktori yang tidak dapat dicari runner, payload tidak valid, jalur dan payload bercampur, atau total payload 50 MiB atau lebih. Memberikan beberapa file ke input tanpa `multiple` juga gagal dengan kode ini. |
 | `UNSUPPORTED_CAPABILITY` | Pada perangkat, atau untuk payload pada engine yang tidak mendeklarasikan `setInputFilePayloads`. |
-| `ACTION_FAILED` | Tombol yang tidak membuka pemilih file. |
+| `ACTION_FAILED` | Tombol yang tidak membuka pemilih file, atau membuka pemilih File System Access (`showOpenFilePicker()`) alih-alih input file. |
+
+<ExampleBanner slug="file-upload" />
 
 #### `dragTo`
 
@@ -1493,6 +1533,12 @@ await screen.getByText('Design review').dragTo(screen.getByRole('region', 'Done'
 Dengan emulasi layar sentuh aktif ([web](/reference/web#touchscreen),
 [Electron](/reference/electron#touchscreen)), `dragTo` mengirim event sentuh
 dan tidak memulai drag-and-drop HTML (`draggable="true"`).
+
+Jika target drop berada di halaman tetapi tersembunyi sampai sumber ditekan,
+temukan dengan `getByTestId()` atau `screen.locator()`: kueri role melewati
+elemen tersembunyi, sehingga `dragTo` gagal dengan `LOCATOR_NOT_FOUND` sebelum
+penekanan. Target yang ditambahkan penekanan ke halaman tidak dapat ditemukan
+dengan cara mana pun.
 
 | Melempar | Kapan |
 | --- | --- |
@@ -1773,9 +1819,12 @@ dp karena Android melaporkan piksel fisik utuh (misalnya 100.19 untuk tinggi
 100 dp pada kepadatan 2.625). Bandingkan ukuran Android dengan toleransi
 seperti `toBeCloseTo(value, 0)`. Nilainya `null` untuk node yang tidak
 menghasilkan kotak tata letak (`display: none` padanya atau leluhurnya). Node
-`visibility: hidden` mempertahankan kotaknya. Di web, kotak bentuk SVG bergaris
-tepi mencakup stroke-nya, seperti di Playwright, sehingga `<line>` horizontal
-dengan `stroke-width="12"` memiliki tinggi 12 piksel.
+`visibility: hidden` mempertahankan kotaknya, begitu pula node yang digulir
+sebagian atau seluruhnya keluar pandangan oleh iframe-nya, kecuali
+[transformasi memutar atau mencerminkan iframe tersebut](/reference/web#framelocator).
+Di web, kotak bentuk SVG bergaris tepi mencakup stroke-nya, seperti di
+Playwright, sehingga `<line>` horizontal dengan `stroke-width="12"` memiliki
+tinggi 12 piksel.
 
 #### `screenshot`
 

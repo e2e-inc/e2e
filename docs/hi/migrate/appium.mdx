@@ -182,6 +182,11 @@ await agent.act('sign in as {username}', { params: { username: ada.username, pas
 | `.getText()`, `.getValue()`, `.getAttribute('value')` | `.textContent()`, `.inputValue()` |
 | `.isDisplayed()`, `.isEnabled()`, `.getAttribute('checked')` | `.isVisible()`, `.isEnabled()`, `.isChecked()` |
 | `.getAttribute('label')` | `.getAttribute('label')`। [`getAttribute`](/reference/screen#getattribute) में लिखा है कि हर ऐट्रिब्यूट क्या पढ़ता है |
+| `.getAttribute('resource-id')`, iOS `.getAttribute('name')` | `.getAttribute('resource-id')`। जिस iOS एलिमेंट में आइडेंटिफ़ायर न हो, उसके लिए कुछ नहीं होता; `label` पढ़ें। iOS डिवाइस क्लाउड पर `resource-id` और `label` एक-दूसरे की वैल्यू भी लौटा सकते हैं |
+| Android `.getAttribute('name')`, `.getAttribute('text')` | `.textContent()`। जिस नोड में सिर्फ़ कंटेंट डिस्क्रिप्शन हो, यह वही पढ़ता है |
+| `.getAttribute('class')`, iOS `.getAttribute('type')`, `.getTagName()` | `.getAttribute('class')`। iOS पर यह `XCUIElementType` प्रीफ़िक्स हटा देता है: `Button`, न कि `XCUIElementTypeButton` |
+| `.getAttribute('content-desc')` | `.getAttribute('content-desc')`, सिर्फ़ Android पर |
+| `.getAttribute('hint')` | `.getAttribute('placeholder')` |
 | `.isExisting()` | `(await locator.count()) > 0` |
 | `.getLocation()`, `.getSize()` | `.boundingBox()` |
 | `.waitForDisplayed({ timeout })` | `await expect(locator).toBeVisible({ timeout })`, या `locator.waitFor()` |
@@ -372,7 +377,7 @@ bunx e2e run --target ios --reporter list,junit
 | Gherkin फ़ीचर फ़ाइलें | हर सिनेरियो के लिए एक टेस्ट। कोई स्टेप `agent.act` लक्ष्य हो सकता है |
 | सेव किए हुए सेशन, `test.setup` और `{ session }` | लोकल iOS सिम्युलेटर, लोकल Android एम्युलेटर व डिवाइस, और `storage` लागू करने वाले `DeviceProvider` पर काम करता है। असली iOS डिवाइस और बिना `storage` वाले प्रोवाइडर हर टेस्ट में साइन इन करते हैं, [वेब से क्या अलग है](/mobile#what-differs-from-the-web) देखें |
 | डिवाइस ग्रिड या हब, बाकी डिवाइस क्लाउड | कोई होस्टेड प्रोवाइडर, या आपका लिखा हुआ `DeviceProvider` |
-| `sauce:options` | एक [`DeviceProvider`](/mobile#hosted-devices) लिखें |
+| `sauce:options` | एक [`DeviceProvider`](/reference/mobile#hosted-devices) लिखें |
 | Appium Inspector | `screen.debug()`, या कोडिंग एजेंट के लाइव सेशन के लिए [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) |
 | `driver.updateSettings()`, `appium:settings[...]` | [`mobile()`](/reference/mobile#engine) पर `snapshot`, `settle` और `transition` |
 | `.getAttribute('clickable')`, `.isClickable()` | सीधे एलिमेंट पर एक्शन करें। एक्शन तब तक इंतज़ार करता है जब तक एलिमेंट पर एक्शन न किया जा सके |

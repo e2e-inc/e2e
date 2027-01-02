@@ -6,6 +6,8 @@ description: 使用 @e2e-dev/e2b 中的 e2b() 和 e2bBrowsers() 提供方，在 
 
 `@e2e-dev/e2b` 在 [E2B](https://e2b.dev) 沙箱中运行你的测试目标：通过[设备提供方](/mobile#hosted-devices) `e2b()` 运行 Android 16，通过 `@e2e-dev/e2b/web` 中的[浏览器提供方](/reference/web#hosted-browsers) `e2bBrowsers()` 运行 Chromium。你的测试无需修改。
 
+<ExampleBanner slug="e2b" />
+
 ## 身份验证
 
 在启动 e2e 的环境中设置 `E2B_API_KEY`。在 CI 中，将它存储为机密值。从 [E2B 控制台](https://e2b.dev/dashboard)复制密钥。对于专用 E2B 集群，还需设置 `E2B_DOMAIN`。未提供密钥时，提供方会因 `INVALID_CONFIG` 失败。

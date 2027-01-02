@@ -15,6 +15,8 @@ Expo がホストするデバイスで e2e を実行する場合、Mac、Xcode�
 Expo の CI サービスで e2e を実行する場合は、[Expo Workflows](/ci/eas-workflows) を参照してください。
 </Note>
 
+<ExampleBanner slug="expo-simulators" />
+
 ## セットアップ
 
 Expo Simulators は利用者を限定して提供されています。利用可能かどうかは
@@ -175,7 +177,7 @@ Expo は準備完了から `maxDurationMinutes` 後にセッションを停止�
 ## 録画
 
 [動画](/reference/config#video)を記録する試行は、ローカルと同様に agent-device 経由で録画し、
-成果物ディレクトリ内の `video/video.mp4` に保存します。
+成果物ディレクトリ内の `video/001.mp4` に保存します。
 
 モバイルエンジンの [`videoTouches`](/reference/mobile#videotouches) はオフのままにしてください。オンにすると、agent-device が録画停止時にタッチ表示を動画に描画しますが、Expo の iOS シミュレーターでは数分かかります。そのため試行が `cleanupTimeout` を使い切り、ファイルが残りません。タッチ表示なしなら、停止は約 2 秒で完了します。
 

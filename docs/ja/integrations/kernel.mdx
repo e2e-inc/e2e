@@ -11,6 +11,8 @@ description: "@e2e-dev/kernel の kernel() ブラウザプロバイダーで、K
 ワーカースロットまたは試行ごとに、専用のホスト型 Chromium が割り当てられます。
 テストは変更せず、ターゲットの `browser` だけを変更します。
 
+<ExampleBanner slug="kernel" />
+
 ## セットアップ
 
 プロバイダーと Kernel SDK をインストールします。
@@ -93,7 +95,7 @@ Kernel の `profile` が適用されるのはデフォルトコンテキスト�
 ## 録画
 
 [動画](/reference/config#video) を記録する試行では、Kernel がブラウザ画面を録画し、
-アーティファクトディレクトリの `video/replay.mp4` に保存します。
+アーティファクトディレクトリの `video/001.mp4` に保存します。
 Kernel の `viewport` が指定するサイズで、タブやアドレスバーを含むウィンドウ全体が映ります。
 
 フレームレートは Kernel のデフォルトの 10 fps です。

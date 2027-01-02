@@ -366,7 +366,7 @@ bunx e2e run --target ios --reporter list,junit
 | Gherkin の feature ファイル | シナリオごとに 1 テスト。ステップには `agent.act` のゴールを使用可能 |
 | 保存済みセッション、`test.setup` と `{ session }` | ローカルの iOS シミュレーター、ローカルの Android エミュレーターと実機、`storage` を実装した `DeviceProvider` で動作します。物理 iOS デバイスや `storage` のないプロバイダーではテストごとにサインインします。[Web との違い](/mobile#what-differs-from-the-web)を参照 |
 | デバイスのグリッドやハブ、その他のデバイスクラウド | ホスト型プロバイダー、または自作の `DeviceProvider` |
-| `sauce:options` | [`DeviceProvider`](/mobile#hosted-devices) を実装 |
+| `sauce:options` | [`DeviceProvider`](/reference/mobile#hosted-devices) を実装 |
 | Appium Inspector | `screen.debug()`、またはコーディングエージェントのライブセッション用の [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) |
 | `driver.updateSettings()`, `appium:settings[...]` | [`mobile()`](/reference/mobile#engine) の `snapshot`、`settle`、`transition` |
 | `.getAttribute('clickable')`, `.isClickable()` | 要素を操作。操作は対象が操作可能になるまで待機 |

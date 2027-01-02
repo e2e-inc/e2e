@@ -8,10 +8,10 @@ keywords: [login, sign in, password, secrets, session]
 
 import { Video } from '../snippets/video.jsx';
 
-Tes penyiapan masuk sekali lalu menyimpan sesi dengan nama tertentu. Tes lain
-memulihkan sesi tersebut agar dimulai dalam keadaan sudah masuk. Kata sandi
-dan secret lain diberikan sebagai handle buram: e2e mengetikkan nilai
-sebenarnya untuk Anda dan menampilkan `<secret:name>` di tempat lain (dengan
+Masuk sekali dalam tes penyiapan dan simpan sesi bernama agar tes lain dimulai
+dalam keadaan sudah masuk. Kata sandi dan secret adalah handle buram: e2e
+mengetikkan nilai sebenarnya untuk Anda dan menggantinya dengan `<secret:name>`
+di tempat lain (dengan
 [beberapa batasan](/reference/security#where-redaction-stops)).
 
 <Video>
@@ -24,9 +24,9 @@ sebenarnya untuk Anda dan menampilkan `<secret:name>` di tempat lain (dengan
 
 ## Gunakan kembali sesi yang sudah masuk
 
-Simpan sesi di dalam body `test.setup`. Pulihkan menggunakan opsi `session`.
-Runner menjalankan penyiapan yang dibutuhkan tes, bahkan saat Anda hanya
-memilih tes tersebut:
+Simpan sesi di dalam `test.setup` tingkat teratas, lalu pulihkan dengan
+`{ session }`. Runner otomatis menjalankan penyiapan yang dibutuhkan tes,
+bahkan saat Anda hanya menjalankan satu file tes:
 
 <Tabs>
   <Tab title="tests/auth.setup.e2e.ts">
@@ -77,47 +77,30 @@ elemen yang hanya muncul setelah sign-in sebelum menyimpan sesi.
 
 ## Aturan sesi
 
-| Aturan | Dampak jika dilanggar |
-| --- | --- |
-| Definisikan tes penyiapan di tingkat teratas, jangan di dalam `describe` | Error saat pengumpulan tes |
-| Hanya satu tes penyiapan yang boleh mendeklarasikan nama sesi tertentu | Error saat pengumpulan tes |
-| Body penyiapan harus menyimpan semua nama yang dideklarasikannya | Kontrak sesi gagal |
-| Jangan menyimpan nama sesi yang tidak dideklarasikan | Kontrak sesi gagal |
-| Engine target harus mendukung penyimpanan dan pemulihan state | Penyiapan gagal dengan `UNSUPPORTED_CAPABILITY` saat menyimpan (browser cloud per-attempt dan `DeviceProvider` mobile cloud tanpa `storage` tidak dapat menyimpan sesi) |
+- Definisikan `test.setup` di tingkat teratas (jangan di dalam `describe`),
+  dengan nama sesi unik, dan simpan semua nama yang dideklarasikan. Jika
+  penyiapan gagal, tes yang membutuhkan sesinya dilewati.
+- Memulihkan sesi tidak membuka aplikasi: awali setiap tes dengan
+  `screen.navigate()` di web atau `app.open()` di mobile.
+- Di web, sesi menyimpan cookie, `localStorage`, dan `IndexedDB`. Pada
+  simulator dan emulator lokal, sesi menyimpan data persisten aplikasi
+  (gunakan simulator iOS khusus karena snapshot mencakup keychain simulator;
+  lihat [penyimpanan sesi mobile](/reference/mobile#session-storage)).
+- Sesi hanya berlaku untuk satu eksekusi, dienkripsi di disk menggunakan kunci
+  di memori, dan dihapus saat pembersihan ([Sesi](/reference/security#sessions)).
+  Engine tanpa dukungan penyimpanan melempar `UNSUPPORTED_CAPABILITY`.
 
-Jika penyiapan gagal, tes yang bergantung pada sesinya dilewati, sementara
-tes lain tetap berjalan.
-
-Di browser, sesi menyimpan cookie, localStorage, dan IndexedDB (bukan state
-server atau database). Pada simulator dan emulator mobile lokal, sesi menyimpan
-data persisten aplikasi: di iOS, container aplikasi, App Groups, preferensi,
-dan keychain seluruh simulator (gunakan simulator tes khusus); di Android,
-`/data/data/<package>` untuk build yang dapat di-debug atau pada emulator
-ber-root (kunci Android Keystore tetap terikat pada perangkat, sehingga
-aplikasi yang dienkripsi Keystore memerlukan `workers: 1`). Target mobile yang
-memakai sesi memerlukan `app.bundleId` berformat reverse-DNS yang sudah
-terpasang di setiap perangkat worker, dan state yang disimpan atau dipulihkan
-dalam satu percobaan akan dihapus saat percobaan itu berakhir.
-
-Memulihkan sesi tidak membuka halaman atau meluncurkan aplikasi. Awali setiap
-tes dengan `screen.navigate()` di web atau `app.open()` di mobile. Pada
-perangkat Android lokal, `session.save()` menghentikan aplikasi demi snapshot
-yang konsisten. Simpan di akhir `test.setup` atau panggil `app.open()` lagi
-sebelum melakukan assertion lebih lanjut.
-
-Sesi hanya berlaku untuk satu eksekusi, dienkripsi di disk menggunakan kunci
-yang hanya disimpan di memori, dan dihapus saat pembersihan. Lihat
-[Sesi](/reference/security#sessions).
+<ExampleBanner slug="clerk" />
 
 ## Kredensial
 
-Deklarasikan akun tes di konfigurasi dan baca kata sandi dari lingkungan:
+Deklarasikan akun tes di `e2e.config.ts` dan baca kata sandi dari lingkungan:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://127.0.0.1:3000' } }) }],
   credentials: {
     admin: {
@@ -125,28 +108,24 @@ export default {
       password: process.env.ADMIN_PASSWORD ?? '',
     },
   },
-} satisfies E2EConfig;
+});
 ```
 
-e2e memvalidasi kata sandi saat memuat konfigurasi: jika `ADMIN_PASSWORD`
-tidak tersedia atau panjangnya kurang dari 6 karakter, semua perintah gagal
-dengan error konfigurasi kecuali Anda memberikan
-[pengganti env](#override-a-value-per-run).
+Kata sandi yang tidak ada atau lebih pendek dari 6 karakter menggagalkan
+pemuatan konfigurasi kecuali diganti melalui
+[variabel env](#override-a-value-per-run).
 
-<Accordion title="Jangan simpan nilai di lingkungan proses">
+<Accordion title="Ambil kata sandi secara lazy dari vault">
 
-Proses apa pun yang dimulai runner dapat membaca string dari `process.env`.
-`password` juga menerima fungsi, sedangkan `username` tidak. Runner hanya
-memanggil fungsi tersebut untuk pengisian yang diizinkan, di dalam proses
-runner, sehingga nilainya dapat berasal dari vault atau kode sekali pakai yang
-baru dibuat:
+Untuk menjauhkan secret dari `process.env`, teruskan fungsi ke `password` (atau
+entri `secrets`). e2e memanggilnya hanya saat mengisi field yang diizinkan:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { vault } from './support/vault.ts';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://127.0.0.1:3000' } }) }],
   credentials: {
     admin: {
@@ -154,20 +133,19 @@ export default {
       password: () => vault.read('e2e/admin-password'),
     },
   },
-} satisfies E2EConfig;
+});
 ```
 
-Nilai disamarkan mulai dari pengisian pertamanya. Jika aplikasi dapat
-menampilkan nilai sebelum tes mengetikkannya, gunakan string. Hal yang sama
-berlaku untuk entri `secrets`.
+Nilai lazy disamarkan mulai dari pengisian pertamanya; gunakan string jika
+aplikasi mungkin menampilkan nilai tersebut sebelum tes mengetikkannya.
 
 </Accordion>
 
 ## Kata sandi diberikan sebagai handle
 
-`credentials.user(name)` mengembalikan username sebagai string biasa dan kata
-sandi sebagai `Secret` bernama `<name>.password`. `Secret` tidak memiliki
-`.value`. Berikan handle ini ke `fill` atau ke `params` pada langkah agent:
+`credentials.user(name)` mengembalikan `username` sebagai string biasa dan
+`password` sebagai handle `Secret` (tanpa `.value`). Berikan handle ini ke
+`fill()` atau `params` pada `agent.act`:
 
 ```ts
 await agent.act('Sign in', {
@@ -175,41 +153,35 @@ await agent.act('Sign in', {
 });
 ```
 
-Model hanya melihat nama dan tujuan secret. Saat model mengisi kata sandi,
-runner mensyaratkan field kata sandi lalu mengetikkan nilainya. Lihat
-[aturan pengisian secret](/reference/security#secret-fills). Agent tidak dapat
-membaca field aman, jadi gunakan assertion untuk memastikan sign-in berhasil.
-
-Screenshot tidak disamarkan. Nilai yang ditampilkan aplikasi, seperti di balik
-tombol tampilkan kata sandi, akan sampai ke model. Lihat
-[screenshot setelah pengisian secret](/reference/security#screenshots-after-a-secret-fill).
+Model hanya melihat nama dan tujuan secret, dan runner mensyaratkan field kata
+sandi sebelum mengetikkannya ([aturan pengisian secret](/reference/security#secret-fills)).
 
 <Warning>
-Penyamaran mencocokkan string. Nilai yang telah diubah, seperti empat
-karakter terakhir sebuah kunci, masih dapat muncul. Simpan pengisian secret
-di tes penyiapan dan lakukan assertion pada hasil pengiriman formulir. Lihat
-[batas penyamaran](/reference/security#where-redaction-stops).
+Screenshot tidak disamarkan, dan penyamaran mencocokkan string secara persis.
+Nilai yang ditampilkan di layar (seperti di balik tombol tampilkan kata sandi)
+atau yang diubah bentuknya (seperti empat digit terakhir) dapat sampai ke
+model. Simpan pengisian secret di tes penyiapan dan lakukan assertion pada
+hasil setelah masuk. Lihat
+[di mana penyamaran berhenti](/reference/security#where-redaction-stops).
 </Warning>
 
 ## Secret selain kata sandi
 
-Gunakan `secrets` untuk API key, token webhook, dan nilai lain yang diketik
-oleh tes:
+Gunakan `secrets` untuk API key, token webhook, dan nilai sensitif lain yang
+diketik tes ke input apa pun yang dapat diedit:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://127.0.0.1:3000' } }) }],
   secrets: {
     'stripe-key': process.env.STRIPE_TEST_KEY ?? '',
     'webhook-token': process.env.WEBHOOK_TOKEN ?? '',
   },
-} satisfies E2EConfig;
+});
 ```
-
-`secrets.get()` mengembalikan handle. Gunakan seperti kata sandi:
 
 ```ts
 import { secrets } from 'e2e';
@@ -220,30 +192,22 @@ await agent.act('Connect Stripe with the given key', {
 });
 ```
 
-Entri `secrets` dapat mengisi input apa pun yang dapat diedit, dan meminta
-secret yang belum dikonfigurasi akan menggagalkan langkah. Input biasa
-menampilkan nilainya, jadi screenshot (termasuk screenshot untuk model) juga
-menampilkannya. `credentials.admin` dan `secrets.admin` berada di namespace
-terpisah.
-
-Kata sandi [`basicAuth`](/web#protected-previews) milik aplikasi berupa string
-biasa, bukan entri `secrets`. `web()` menyamarkannya sendiri. Lihat
-[Secret di `app.basicAuth`](/reference/security#secrets-in-app-basicauth).
+`credentials` dan `secrets` menggunakan namespace terpisah. Untuk HTTP basic
+auth, teruskan string biasa ke
+[`app.basicAuth.password`](/web#protected-previews) sebagai gantinya (`web()`
+menyamarkannya secara otomatis).
 
 ## Ganti nilai untuk satu eksekusi
 
-Ganti kredensial atau secret yang dikonfigurasi untuk satu eksekusi dengan
-variabel lingkungan:
+Ganti kredensial atau secret apa pun untuk satu eksekusi dengan variabel
+lingkungan (nama entri menjadi huruf besar, karakter non-alfanumerik menjadi
+`_`):
 
 | Entri | Variabel |
 | --- | --- |
 | `credentials.admin.username` | `E2E_USER_ADMIN_USERNAME` |
 | `credentials.admin.password` | `E2E_USER_ADMIN_PASSWORD` |
 | `secrets['stripe-key']` | `E2E_SECRET_STRIPE_KEY` |
-
-Nama entri diubah menjadi huruf besar dan karakter non-alfanumerik diganti
-dengan `_` (dua nama yang menghasilkan variabel env sama akan menggagalkan
-validasi konfigurasi).
 
 <CodeGroup>
 ```bash npm
@@ -261,8 +225,8 @@ E2E_USER_ADMIN_PASSWORD=... E2E_SECRET_STRIPE_KEY=sk_test_... bunx e2e run
 
 ## Beberapa pengguna yang sudah masuk
 
-Simpan satu sesi untuk setiap pengguna. Lalu jalankan tes yang sama dengan
-setiap sesi dan [agent](/agents):
+Simpan satu sesi untuk setiap pengguna, lalu pasangkan setiap sesi dengan
+[agent](/agents):
 
 <Tabs>
   <Tab title="tests/personas.setup.e2e.ts">
@@ -307,15 +271,15 @@ for (const persona of ['buyer', 'admin'] as const) {
   </Tab>
 </Tabs>
 
-Setiap nama merujuk ke entri `agents`, entri `credentials`, dan sesi yang
-disimpan. Jika persona tidak memerlukan sesi terpisah,
-[jalankan satu alur dengan beberapa agent](/agents#one-flow-several-personas).
+Jika persona tidak memerlukan login terpisah,
+[jalankan satu alur dengan beberapa agent](/agents#one-flow-several-personas)
+sebagai gantinya.
 
 ## Dua pengguna dalam satu tes
 
-Gunakan fixture `launch` untuk menambahkan pengguna kedua dengan `screen` dan
-`agent` terpisah. Cantumkan sesi tersimpan pengguna kedua di `sessions` agar
-tes setup-nya dijalankan lebih dulu. Teruskan sesi itu ke `launch`.
+Gunakan fixture `launch` untuk pengguna kedua dengan `screen` dan `agent`
+tersendiri. Deklarasikan sesinya di `sessions` agar penyiapan dijalankan lebih
+dulu, lalu teruskan sesi itu ke `launch`:
 
 ```ts title="tests/review.e2e.ts"
 import { test } from '@e2e-dev/web';
@@ -333,16 +297,9 @@ test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] 
 });
 ```
 
-- Konteks browser dimulai dalam keadaan keluar kecuali Anda meneruskan
-  `session` atau `storage`.
-- Di mobile, konteks baru mengambil perangkat kosong lain dari pool lokal.
-  Teruskan `session` untuk [memulihkan data aplikasi](/reference/mobile#session-storage)
-  di perangkat tersebut. Tanpa `session` atau `storage`, konteks tetap
-  mempertahankan data aplikasi yang sudah ada di perangkat.
-
-Laporan mencantumkan langkah dan video pengulas di bawah `reviewer`. Tes
-menutup kedua context secara otomatis. Lihat [referensi `launch`](/reference/context#launch)
-untuk aturan nama, engine yang didukung, dan cara meluncurkan pada target lain.
+Kedua konteks ditutup otomatis di akhir tes, dan laporan mencantumkan langkah
+pengguna kedua di bawah `reviewer`. Di mobile, `launch` mengambil perangkat
+kosong lain dari pool lokal. Lihat [referensi `launch`](/reference/context#launch).
 
 ## Selanjutnya
 

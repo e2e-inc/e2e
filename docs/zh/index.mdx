@@ -1,6 +1,6 @@
 ---
 title: 简介
-description: "e2e 是一个面向网页端、iOS 和 Android 应用的开源 AI 测试框架，支持使用精确的定位器、自然语言智能体步骤，或结合两者来编写端到端测试。"
+description: "e2e 是一个面向网页端、iOS 和 Android 的开源端到端测试框架。将精确的定位器与能在 UI 变化时自适应的智能体步骤结合使用，既可独立使用，也可与现有的 Playwright 测试套件并行运行。"
 ---
 
 import { VideoCard } from '../snippets/video-card.jsx';
@@ -30,6 +30,15 @@ test('a member upgrades to Pro', async ({ agent, screen }) => {
 
 - **更低的测试维护成本。** 描述用户目标，而不是编写脆弱的选择器和等待链条。UI 变化时，智能体会适应变化，让你少修测试。
 - **快速、低成本的重复运行。** 当 `agent.act` 步骤通过且其检查确认结果后，e2e 会[缓存已记录的操作](/cache)。后续运行无需调用模型即可直接回放，仅在应用发生变化时才回退到智能体。
+
+## 何时使用 e2e
+
+从 UI 经常变动的流程开始，例如结账或向导。e2e 也适用于以下场景：
+
+- **与现有的 Playwright 测试套件并行。** e2e 和 Playwright 可以在同一个项目中运行。只迁移你反复需要修复的测试，让稳定的测试留在原地。如果要继续只使用 Playwright Test 作为运行器，可以通过 [`@e2e-dev/core`](/core) 在用例中调用智能体。参阅[从 Playwright 迁移](/migrate/playwright)和[对比](https://e2e.com/compare/playwright)。
+- **在网页端、iOS 和 Android 上运行相同流程。** 一套 TypeScript API 和一个运行器即可覆盖三端。
+
+e2e 不会修复源于 UI 之外的失败，例如错误的测试数据、过期的登录状态、API 变更或缓慢的后端。如果你需要组件测试、交互式追踪记录查看器，或使用 Python、Java、.NET 编写测试，请继续使用 Playwright。
 
 ## 工作原理
 

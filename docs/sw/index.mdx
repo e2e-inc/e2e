@@ -1,6 +1,6 @@
 ---
 title: Utangulizi
-description: "e2e ni framework ya chanzo huria ya test kwa AI, kwa programu za wavuti, iOS, na Android. Unaandika test za end-to-end kwa locator kamili, hatua za ajenti kwa lugha ya kawaida, au vyote viwili."
+description: "e2e ni framework ya chanzo huria ya test za end-to-end kwa wavuti, iOS, na Android. Changanya locator kamili na hatua za ajenti zinazojirekebisha UI ikibadilika, peke yake au kando ya kundi la test la Playwright lililopo."
 ---
 
 import { VideoCard } from '../snippets/video-card.jsx';
@@ -40,6 +40,25 @@ test('a member upgrades to Pro', async ({ agent, screen }) => {
   [inahifadhi vitendo vilivyorekodiwa kwenye cache](/cache). Uendeshaji
   unaofuata unavicheza tena bila kuita modeli hata mara moja, na unarudi kwa
   ajenti pale tu programu inapobadilika.
+
+## Wakati wa kutumia e2e
+
+Anza na mtiririko ambao UI yake hubadilika mara kwa mara, kama checkout au
+wizard. e2e pia inafaa:
+
+- **Kando ya kundi la test la Playwright lililopo.** e2e na Playwright
+  zinaendeshwa katika mradi mmoja. Hamisha test ambazo unazirekebisha mara
+  kwa mara. Acha test thabiti pale zilipo. Ili kuweka Playwright Test kama
+  runner yako pekee, mwite ajenti kutoka ndani ya spec kwa kutumia
+  [`@e2e-dev/core`](/core). Angalia [Kutoka Playwright](/migrate/playwright)
+  na [ulinganisho](https://e2e.com/compare/playwright).
+- **Mitiririko ile ile kwenye wavuti, iOS, na Android.** API moja ya
+  TypeScript na runner moja zinashughulikia majukwaa yote matatu.
+
+e2e hairekebishi hitilafu zinazoanzia nje ya UI, kama data mbaya ya test,
+login zilizoisha muda, mabadiliko ya API, au backend ya polepole. Baki na
+Playwright ikiwa unahitaji component test, trace viewer inayoingiliana, au
+test za Python, Java, au .NET.
 
 ## Jinsi inavyofanya kazi
 

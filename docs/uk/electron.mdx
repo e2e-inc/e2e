@@ -1,11 +1,12 @@
 ---
 title: Electron
 description: "Тестуйте Electron застосунок end-to-end за допомогою @e2e-dev/electron."
+keywords: [desktop app, Chromium]
 ---
 
-Пакет `@e2e-dev/electron` запускає ваш Electron застосунок і керує його
-вікнами. Тести використовують ті самі API `agent`, `screen` і `expect`, що й на
-інших платформах.
+Пакет `@e2e-dev/electron` запускає ваш Electron застосунок і керує його вікнами
+за допомогою тих самих API `agent`, `screen` і `expect`, що й на будь-якій іншій
+платформі.
 
 <Warning>
   **Підтримка Electron експериментальна.** API та поведінка рушія можуть
@@ -14,6 +15,8 @@ description: "Тестуйте Electron застосунок end-to-end за д�
   [примітки до релізів](https://github.com/e2e-inc/e2e/releases) перед
   оновленням.
 </Warning>
+
+<ExampleBanner slug="electron" />
 
 ## Налаштування
 
@@ -33,24 +36,21 @@ bun add --dev e2e @e2e-dev/electron electron
 ```
 </CodeGroup>
 
-У проєкті без конфігу e2e команда `npx e2e init --yes --engine electron` сама
-створить конфіг і приклад тесту. Якщо хочете почати новий проєкт на основі
-готового [Electron прикладу](https://github.com/e2e-inc/e2e/tree/main/examples/with-electron),
-виконайте `npx e2e init my-app --example with-electron`.
-
-Рушій запускає пакет `electron`, установлений у вашому проєкті. Перевірте
-налаштування командою `npx e2e doctor`.
+У новому проєкті команда `npx e2e init --yes --engine electron` створить конфіг
+і приклад тесту, а `npx e2e init my-app --example with-electron` скопіює
+[приклад Electron](https://github.com/e2e-inc/e2e/tree/main/examples/with-electron).
+Запустіть `npx e2e doctor`, щоб перевірити налаштування.
 
 ## Підключення вашого застосунку
 
 Задайте в `app.appPath` шлях до директорії застосунку або його головного
-скрипта. Під час кожного запуску передаються параметри з `app.launchArguments`.
+скрипта:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { electron } from '@e2e-dev/electron';
 
-export default {
+export default defineConfig({
   targets: [
     {
       name: 'electron',
@@ -60,25 +60,22 @@ export default {
   credentials: {
     ada: { username: 'ada', password: process.env.ADA_PASSWORD ?? '' },
   },
-} satisfies E2EConfig;
+});
 ```
 
-Блок `credentials` описує тестового користувача для тесту входу нижче. Див.
-[Облікові дані](/authentication#credentials).
-
-Застосунок не успадковує змінні середовища ранера, тож ключі моделей і токени
-CI не потрапляють у нього. Передавайте потрібні застосунку змінні через
-`electron({ env })`. У довідці наведено всі [параметри](/reference/electron#options),
-[змінні середовища, з якими стартує застосунок](/reference/electron#environment),
-та [аргументи запуску, які додає рушій](/reference/electron#launch-arguments).
+Блок `credentials` визначає тестового користувача для тесту входу нижче (див.
+[Облікові дані](/authentication#credentials)). Застосунок не успадковує змінні
+середовища ранера, тож ключі моделей і токени CI не потрапляють у нього;
+передавайте потрібні застосунку змінні через `electron({ env })`. Усі опції,
+стандартні змінні середовища та параметри запуску рушія наведено в
+[довідці з Electron рушія](/reference/electron#options).
 
 ## Написання тесту
 
 Імпортуйте `test` із `@e2e-dev/electron`. Виклик `app.open()` запускає
-застосунок і чекає завантаження вікна. Кожен тест стартує з порожньою
-директорією user-data, а після завершення тесту застосунок закривається.
-Викличте `app.open({ restart: true })`, щоб перезапустити застосунок із тими
-самими даними.
+застосунок із порожньою директорією user-data й закриває його після завершення
+тесту. Викличте `app.open({ restart: true })`, щоб перезапустити застосунок із
+тими самими даними.
 
 ```ts title="tests/sign-in.e2e.ts"
 import { test } from '@e2e-dev/electron';
@@ -100,23 +97,12 @@ test('signs in and opens settings', async ({ app, screen, context }) => {
 });
 ```
 
-## Керування застосунком
-
-На Electron таргеті об'єкт `app` керує самим застосунком: його запуском,
-головним процесом і панеллю меню. Об'єкт `context` відповідає за вікна,
-діалогові вікна й завантаження файлів. Кожну з цих можливостей описано нижче.
-Повний перелік методів із параметрами, значеннями за замовчуванням і помилками
-наведено в [довідці з Electron рушія](/reference/electron#app).
-
 ## Запуск з аргументами для окремого тесту
 
-Метод `app.open(options)` додає аргументи й змінні середовища на один запуск.
-Опція `cwd` задає робочу директорію процесу для цього запуску. Наступний запуск
-використовує стандартні значення таргета, якщо не передати опції знову. Якщо
-застосунок уже працює, додайте `restart: true`.
-
-Директорія `app.userDataDir` створюється ще до запуску застосунку, тому тест
-може заздалегідь записати туди потрібні файли:
+Передайте `launchArguments`, `env` або `cwd` в `app.open()` для одного запуску
+(додайте `restart: true`, якщо застосунок уже працює). Директорія
+`app.userDataDir` існує ще до запуску, тож тест може заздалегідь записати туди
+потрібні файли:
 
 ```ts
 import { writeFileSync } from 'node:fs';
@@ -132,243 +118,47 @@ test('opens on saved settings', async ({ app, screen }) => {
 });
 ```
 
-Щоб запускати застосунок так у кожному тесті, викликайте `app.open(options)` із
-[фікстури](/fixtures).
+Щоб застосовувати ці параметри в кожному тесті, викликайте `app.open(options)`
+із [фікстури](/fixtures).
 
-## Робота з кількома вікнами
+<a id="run-code-in-the-main-process" />
+<a id="run-code-in-a-window" />
+<a id="use-the-menu-bar" />
 
-Кожне вікно є окремим екраном у [`context`](/reference/context) тесту. `screen`
-залишається першим вікном протягом усього тесту. Метод `context.waitForScreen()`
-виконує крок, який відкриває інше вікно, і повертає його як окремий екран:
+## Повсякденні API Electron
 
-```ts
-const settings = await context.waitForScreen(() =>
-  screen.getByRole('button', 'Open settings').tap(),
-);
-await expect(settings.getByRole('heading', 'Settings')).toBeVisible();
-await settings.close();
-await expect(screen.getByRole('button', 'Open settings')).toBeVisible();
-```
+- **Кілька вікон:** `screen` залишається на першому вікні. Використовуйте
+  `context.waitForScreen()`, щоб отримати нове вікно (або чекати за `{ title }`
+  чи `{ url }`), і викликайте `win.activate()`, щоб перевести агента на нього.
+- **Головний процес (`app.evaluate`):** виконуйте код у головному процесі,
+  наприклад щоб підмінити нативний діалог (`dialog.showOpenDialog`). Функції
+  серіалізуються як текст, тому передавайте прості аргументи JSON і повертайте
+  звичайний JSON (секрети відхиляються).
+- **Допоміжні методи вікна:** `screen.evaluate()`, `screen.reload()`,
+  `expect(screen).toHaveTitle()`, `screen.keyboard`, `screen.mouse`,
+  `setInputFiles()`, `context.onDialog()` і `context.waitForDownload()` працюють
+  так само, як у вебі. Методи `screen.waitForURL()` і `expect(screen).toHaveURL()`
+  потребують абсолютного URL або `RegExp`, оскільки Electron застосунок не має
+  базового URL.
+- **Панель меню (macOS):** `app.menu.click(['File', 'Save'])` та
+  `screen.keyboard.press('ControlOrMeta+S', { native: true })` керують меню на
+  macOS (терміналу потрібен дозвіл Accessibility). На Windows і Linux викликайте
+  пункти меню через `app.evaluate()` за допомогою
+  `Menu.getApplicationMenu()?.getMenuItemById('save')?.click()`.
+- **Відео:** параметр `--video on` (або опція `video` в конфігу) записує відео у
+  форматі `.webm` за допомогою ffmpeg (завантажується автоматично, або задайте
+  `E2E_FFMPEG_PATH`).
 
-Такий екран має всі можливості `screen`, а також `title()`, `url()`,
-`locator()`, `evaluate()`, `reload()`, `isClosed()`, `isActive()`, `activate()`
-і `close()`. Рушій керує ним у фоні незалежно від того, яке вікно зараз активне.
-Якщо застосунок відкриває вікно самостійно, дочекайтеся його за заголовком або URL:
-
-```ts
-const updates = await context.waitForScreen({ title: 'Updates' });
-```
-
-Агент починає роботу в першому вікні. Викличте `updates.activate()`, щоб
-перевести його у вікно Updates. Перевірку `expect(updates).toHaveTitle('Updates')`
-можна виконувати без активації вікна. Див.
-[Вікна та активне вікно](/reference/electron#windows-and-the-active-window).
-
-## Виконання коду в головному процесі
-
-Використовуйте `app.evaluate()` для API головного процесу, недоступних із
-вікна, наприклад щоб підмінити нативний діалог:
-
-```ts
-await app.evaluate(({ dialog }, filePath) => {
-  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
-}, '/tmp/report.csv');
-```
-
-Функція `fn` передається як текст, тому вона не має доступу до зовнішніх змінних
-тесту: передавайте значення через `arg` (лише звичайний JSON, секрети
-відхиляються) і повертайте прості дані. Функція `require` усередині `fn`
-недоступна: використовуйте аргумент `electron` або
-`process.getBuiltinModule('node:fs')`.
-
-## Виконання коду у вікні
-
-Метод `evaluate()` на екрані виконує функцію на сторінці цього вікна, де
-доступні власні глобальні змінні застосунку. Для нього діють ті самі правила,
-що й для `app.evaluate()`: `fn` передається як текст, а `arg` і результат
-мають бути звичайним JSON.
-
-```ts
-const theme = await screen.evaluate((key) => localStorage.getItem(key), 'theme');
-await screen.reload();
-```
-
-## Очікування та перевірки вікна
-
-Виклик `expect(screen)` перевіряє вікно цього екрана й повторює спроби до
-тайм-ауту перевірки, так само як
-[`expect(screen)`](/reference/expect#browser-matchers) у вебі:
-
-```ts
-await expect(screen).toHaveURL(/\/settings$/);
-await expect(screen).toHaveTitle('Settings');
-await expect(screen.getByRole('row', 'Draft')).toHaveClass(/selected/);
-await expect(screen).not.toHaveTitle('Sign in');
-```
-
-- `toHaveURL` і `waitForURL` приймають абсолютний URL або `RegExp`. Electron
-  застосунок не має базового URL, тому рядок без схеми (наприклад,
-  `'settings.html'` або `'**/settings'`) спричиняє помилку `INVALID_ARGUMENT`.
-  Рядок ніколи не трактується як glob: для шаблонів використовуйте `RegExp`.
-- `expect(locator).toHaveClass(expected)` звіряє рядок з усім нормалізованим
-  списком класів або перевіряє його за `RegExp`. Елемент без атрибута `class`
-  не збігається з жодним рядком, включно з `''`.
-- Кожен матчер приймає `{ timeout }`, а `toHaveURL` також `{ ignoreCase }`.
-
-Метод `screen.waitForURL()` виконує таке саме очікування окремим кроком:
-
-```ts
-await screen.waitForURL(/\/workspace\/[^/]+\/debug$/);
-```
-
-Для будь-якої іншої умови сторінки, скажімо обчисленого стилю, опитуйте
-[`screen.evaluate()`](#run-code-in-a-window) через
-[`expect.poll`](/reference/expect#polling-a-value).
-
-## Клавіатура та миша
-
-`screen.keyboard` і `screen.mouse` надсилають події клавіатури й миші у вікно
-цього екрана, навіть коли активне інше вікно. Якщо є конкретний елемент, краще
-використовувати `locator.press()` і `locator.fill()`.
-
-```ts
-await screen.keyboard.press('Escape');
-await screen.keyboard.press('ControlOrMeta+P');
-await screen.keyboard.type('hello', { delay: 20 });
-await screen.mouse.move(0, 0);
-```
-
-- `keyboard` має методи `press`, `down`, `up`, `type` та `insertText`. `mouse`
-  має `move`, `down`, `up` і `wheel`. Див.
-  [`keyboard`](/reference/electron#keyboard) та
-  [`mouse`](/reference/electron#mouse).
-- Комбінації клавіш, які обробляє сторінка, працюють. Для гарячих клавіш меню
-  на macOS потрібне нативне натискання: див.
-  [Робота з панеллю меню](#use-the-menu-bar).
-- Метод `type` ніколи не приймає секрети. Для них використовуйте
-  `locator.fill()`.
-
-Щоб тестувати обробники сенсорних подій, увімкніть
-[`electron({ touchscreen: true })`](/reference/electron#touchscreen). У довідці
-вказано, які дії надсилають сенсорне введення, а які залишаються на миші.
-
-## Робота з панеллю меню
-
-На macOS `app.menu` зчитує й натискає пункти панелі меню застосунку без
-відкриття самих меню, тож на екрані нічого не розгортається, а застосунок може
-залишатися у фоні.
-
-```ts
-await app.menu.click(['File', 'Save']);
-await app.menu.click(['View', /^Zoom In/]);
-
-const items = await app.menu.items();
-const save = items.find((item) => item.label === 'File')?.submenu?.find((item) => item.label === 'Save');
-expect(save).toMatchObject({ enabled: true, shortcut: 'Meta+S' });
-```
-
-Щоб перевірити саму гарячу клавішу, натисніть її з опцією `{ native: true }`.
-Подія пройде через macOS до вікна цього екрана так само, як зі справжньої
-клавіатури, тож її отримають і меню, і `before-input-event`:
-
-```ts
-await screen.keyboard.press('ControlOrMeta+S', { native: true });
-```
-
-<Note>
-Для обох варіантів потрібен дозвіл Accessibility для застосунку, який запускає
-e2e, наприклад вашого термінала. Надайте його в System Settings > Privacy &
-Security > Accessibility.
-</Note>
-
-- Метод `click` чекає, доки пункт з'явиться і стане доступним. Рядок перевіряє
-  точний збіг назви, а `RegExp` звіряється як регулярний вираз.
-- Для нативного натискання вікно має бути на екрані, тому таке натискання не
-  працює, поки застосунок приховує свої вікна. Коли застосунок у фоні,
-  натискання отримує лише меню.
-- Electron оновлює стан `checked` у пункту меню з чекбоксом із затримкою до
-  секунди після кліку, тож перевіряйте його через `expect.poll`.
-- На Windows і Linux викликайте пункт меню через
-  [`app.evaluate()`](#run-code-in-the-main-process):
-  `Menu.getApplicationMenu()?.getMenuItemById('save')?.click()`, де замість
-  `'save'` підставте `id`, який застосунок задав пункту в шаблоні меню.
-
-## Обробка діалогів alert і confirm
-
-Метод `context.onDialog()` відповідає на всі діалогові вікна, які застосунок
-відкриває далі, так само як [у вебі](/reference/web#ondialog). Передайте
-`'accept'`, `'dismiss'` або функцію, а щоб вимкнути обробник, викличте функцію,
-яку повернув метод:
-
-```ts
-const off = await context.onDialog('accept');
-await screen.getByRole('button', 'Delete').tap();
-await off();
-
-await context.onDialog(async (dialog) => {
-  expect(dialog.message).toBe('Discard changes?');
-  await dialog.dismiss();
-});
-```
-
-Функція-обробник обов'язково має викликати `accept()` або `dismiss()`. Якщо
-діалог не перехопив жоден обробник, він автоматично відхиляється (`confirm()`
-повертає `false`) і завершує помилкою наступний крок тесту або сам тест, якщо
-діалог відкрився на останньому кроці.
-
-## Завантаження файлів у застосунок
-
-Метод `setInputFiles` прикріплює файли за шляхом від кореня проєкту або з
-пам'яті. Викликайте його на файловому полі `<input>` або на кнопці, що відкриває
-вибір файлів, і передайте `[]`, щоб очистити поле. Поле з атрибутом
-`webkitdirectory` приймає одну директорію (не окремі файли) й отримує файли з
-неї:
-
-```ts
-await screen.getByTestId('attachment').setInputFiles('fixtures/report.csv');
-await screen.getByRole('button', 'Choose file').setInputFiles('fixtures/report.csv');
-await screen.getByTestId('attachment').setInputFiles({
-  name: 'note.txt',
-  mimeType: 'text/plain',
-  buffer: Buffer.from('written in the test'),
-});
-await screen.getByTestId('attachment').setInputFiles([]);
-await screen.getByTestId('folder').setInputFiles('fixtures/photos');
-```
-
-## Завантаження файлів із застосунку
-
-Метод `context.waitForDownload()` виконує крок, що запускає завантаження, і
-чекає на файл. Після цього файл копіюється в артефакти тесту:
-
-```ts
-const file = await context.waitForDownload(() => screen.getByRole('link', 'Export').tap());
-expect(file.suggestedFilename).toBe('report.csv');
-// file.path is the saved file's absolute path
-```
-
-Файли зберігаються в тестовій директорії user-data, а не у вашій папці
-Downloads, якщо тільки застосунок не обирає шлях самостійно або файл не почав
-завантажуватися до завантаження першого вікна. Якщо ім'я файлу вже зайняте, до
-нього додається номер, наприклад `note (1).txt`
-([подробиці](/reference/electron#waitfordownload)).
-
-## Запис відео
-
-Запускайте тести з параметром `--video on` або задайте `video` в конфігу, щоб
-записувати кожен тест. Запис іде з вікна, яке зчитує `screen`, не переривається
-під час `app.open({ restart: true })` і зберігається одним файлом `.webm` разом
-із результатами тесту. Щоб записати лише частину тесту, використовуйте
-`screen.startRecording()` і `screen.stopRecording()`.
-
-Для кодування потрібен ffmpeg: рушій знаходить його сам або завантажує під час
-першого запису. Щоб використати власну копію, задайте `E2E_FFMPEG_PATH`.
+Повні сигнатури, приклади, відмінності від вебу, примітки щодо безпеки й поточні
+обмеження (ще немає `window.prompt()`, обходу `iframe`, перехоплення запитів чи
+cookies, а також збереження й відновлення сесій) див. у
+[довідці з Electron рушія](/reference/electron).
 
 ## Тестування зібраного застосунку
 
-Щоб протестувати зібраний застосунок, вкажіть у `executablePath` шлях до
-виконуваного файлу (на macOS саме бінарний файл, а не директорію `.app`) і не
-задавайте `app.appPath`:
+Вкажіть у `executablePath` шлях до зібраного бінарного файлу (на macOS не
+директорію `.app`, а для інсталяторів Squirrel на Windows файл `.exe` усередині
+папки `app-<version>`) і не задавайте `app.appPath`:
 
 ```ts title="e2e.config.ts"
 {
@@ -379,33 +169,16 @@ Downloads, якщо тільки застосунок не обирає шлях
 }
 ```
 
-На Windows вкажіть `.exe` застосунку, а не його директорію чи ярлик:
-
-```ts title="e2e.config.ts"
-{
-  name: 'electron-packaged',
-  engine: electron({
-    executablePath: 'dist/win-unpacked/MyApp.exe',
-  }),
-}
-```
-
-Застосунок, установлений інсталятором Squirrel (`electron-winstaller`,
-стандартний для Electron Forge), тримає лаунчер із такою самою назвою поруч із
-папками `app-<version>`. Вказуйте `.exe` усередині папки версії.
-
-- Якщо в збірці вимкнено fuse `EnableNodeCliInspectArguments`, то `screen`,
-  `expect` і агент продовжують працювати, але `app.evaluate()` і
-  `context.waitForDownload()` завершуються помилкою, а `title()` екрана повертає
-  лише заголовок документа. На Windows і Linux знімок вікна, прихованого через
-  `hide()`, також завершується тайм-аутом, а його відеозапис не містить кадрів.
-- На macOS непідписана збірка, яка читає keychain (`safeStorage`), може зависати
-  на системному запиті. Додайте `--use-mock-keychain` до `app.launchArguments`.
+- Якщо у вашій збірці вимкнено fuse `EnableNodeCliInspectArguments`, то `screen`,
+  `expect` і агент продовжують працювати, але `app.evaluate()` та
+  `context.waitForDownload()` завершуються помилкою.
+- На macOS додайте `--use-mock-keychain` до `app.launchArguments`, якщо
+  непідписана збірка зависає на запиті keychain.
 
 ## Запуск у CI на Linux
 
-Щоб відкривати вікна, Electron потребує дисплей-сервера. У Linux CI запускайте
-e2e через `xvfb-run`:
+У Linux CI Electron потребує дисплей-сервера. Запускайте e2e через `xvfb-run`
+(рушій додає `--no-sandbox` автоматично):
 
 <CodeGroup>
 ```bash npm
@@ -421,65 +194,11 @@ xvfb-run --auto-servernum bunx e2e run
 ```
 </CodeGroup>
 
-На Linux рушій автоматично додає `--no-sandbox`.
-
-## Відмінності від вебу
-
-| Сфера | В Electron |
-| --- | --- |
-| Пошук елементів | Будь-який запит знаходить елемент усередині піддерева `inert`, наприклад на сторінці за модальним вікном. Спроба взаємодії з ним (скажімо, `tap()` або `fill()`) падає з помилкою `it is inert` |
-| Аргументи запуску | Рушій додає [власні параметри командного рядка](/reference/electron#launch-arguments), такі як `--inspect=0` і `--user-data-dir=...`. Суворі парсери аргументів мають їх дозволяти |
-| Паралельні воркери | Кожен тест отримує власну директорію user-data, тому тести запускаються паралельно. Якщо ваш застосунок перевизначає шлях через `app.setPath('userData', ...)`, задайте `workers: 1` |
-| Буфер обміну | Застосунок користується системним буфером обміну, тому копіювання в тесті перезаписує ваш буфер. Для тестів із буфером обміну задавайте `workers: 1` |
-| Тема та локаль | `prefers-color-scheme` відповідає `nativeTheme` і системній темі ОС. Рядки інтерфейсу Chromium беруть локаль ОС: додайте `--lang=en-US` в `app.launchArguments`, щоб зафіксувати англійську |
-| Довге натискання | За замовчуванням триває 800 мс порівняно з 500 мс у вебі |
-| CSS-селектори | `screen.locator()` шукає в документі вікна та його shadow roots по черзі, корінь за коренем, і ніколи не заходить у фрейми. Закритий shadow root сканується, якщо його приєднав скрипт, але декларативний (`shadowrootmode="closed"`) не сканується, а приєднаний під час старту застосунку рушій може пропустити |
-| Великі вікна | Локатор завершується помилкою у вікні з понад 50 000 елементів |
-| Збої рендерера | Якщо рендерер вікна впав, зчитування та введення в цьому вікні завершуються помилкою, доки ви не перезавантажите вікно через `screen.reload()` або не перезапустите застосунок |
-| Консоль і помилки | [`app.logs`](/reference/app#logs) захоплює повідомлення консолі з кожного вікна та з головного процесу, додаючи префікс `[main] ` до рядків головного процесу. [`app.errors`](/reference/app#errors) захоплює необроблені помилки та збої рендерера з кожного вікна |
-
-Повний список наведено в розділі
-[Поведінка в Electron](/reference/electron#behavior-on-electron).
-
-## Безпека
-
-Застосунок працює в ізольованому середовищі, а поля паролів ніколи не
-зчитуються. Вікно, яке виходить за межі директорії застосунку до іншого
-локального файлу, відстежується, захоплюється й логується так само, як і будь-яка
-інша сторінка. Під час кожного тесту головний процес слухає loopback-порт без
-автентифікації для `app.evaluate()`. Подробиці див. у розділі
-[Безпека](/reference/electron#security).
-
-## Обмеження
-
-### Не працює в Electron
-
-- **`prompt()`:** Electron не реалізує `window.prompt()` і викидає помилку на
-  сторінці.
-- **Режим headless:** Electron завжди відкриває вікна, якщо застосунок сам їх не
-  приховує, а `--headed` ні на що не впливає. У Linux CI використовуйте
-  `xvfb-run`.
-- **Гарячі клавіші меню:** події клавіатури надходять напряму на сторінку, тому
-  комбінації меню й `before-input-event` їх не отримують. Про нативні натискання
-  на macOS див. [Робота з панеллю меню](#use-the-menu-bar).
-- **Дуже довгі сторінки:** знімок `fullPage` розміром понад 16 384 пікселі
-  зображення за шириною чи висотою відхиляється, оскільки після цієї межі
-  Chromium повторює верхню частину сторінки. Замість цього знімайте фрагмент
-  через `clip`.
-
-### Ще не підтримується
-
-- Вміст усередині `iframe` або `webview` (гостьова сторінка `webview`
-  відображається в списку вікон, тож `context.screens()` має до неї доступ)
-- Перехоплення запитів і робота з cookies (використовуйте `session.defaultSession`
-  у `app.evaluate()`)
-- Збереження та відновлення сесій
-
 ## Що далі
 
 <CardGroup cols={2}>
   <Card title="Довідник Electron рушія" icon="book" href="/reference/electron">
-    Усі параметри й методи застосунку в `context` зі значеннями за замовчуванням і помилками.
+    Усі параметри, API вікна й застосунку, відмінності від вебу та обмеження.
   </Card>
   <Card title="Як працює агент" icon="robot" href="/agent-steps">
     Доручіть агенту заповнити форму або перевірити екран.

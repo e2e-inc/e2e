@@ -769,15 +769,13 @@ const conditions = screen.locator(
 - `locator` não atravessa um shadow root fechado, no qual as consultas de
   `screen` entram. Veja [Shadow DOM](#shadow-dom).
 
-Uma leitura de localizador não restringida que reúne mais de 50.000 elementos
-candidatos (ou uma leitura com escopo `:scope`/XPath relativo sem filtro em um
-documento com mais de 50.000 elementos) falha sem nova tentativa como
-`ENGINE_FAILURE`, em vez de retornar correspondências parciais. Cadeias de
-seletores do frame principal que usam `.first()`, `.last()`, `.nth()` ou
-`.filter({ hasText / hasNotText })` são restringidas dentro da página antes de o
-limite valer, também quando o seletor roda `within` um `locator()` só de
-seletores. Em páginas grandes, restrinja as outras consultas a no máximo 50.000
-elementos candidatos.
+Um localizador que reúne mais de 50.000 candidatos falha com
+`ENGINE_FAILURE` sem nova tentativa e sem retornar correspondências parciais.
+Em cadeias de seletores do frame principal, o e2e aplica escopos `within`
+feitos inteiramente de seletores e qualquer `.first()`, `.last()`, `.nth()` ou
+`.filter({ hasText / hasNotText })` no final antes de contar os candidatos.
+Com outros escopos, uma consulta `:scope` ou XPath relativo pode contar o
+documento inteiro para o limite.
 
 Passe `within` para rodar o seletor dentro de outro localizador, como faz o
 `within.locator(selector)` do Playwright:

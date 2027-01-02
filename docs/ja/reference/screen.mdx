@@ -93,7 +93,7 @@ Web エンジンは、HTML-AAM と同じように HTML からロールを導き�
 
 - `<legend>`、`<figcaption>`、`<caption>` は、それぞれ fieldset、figure、table に名前を付けます。
 - accname が内容から名前を得るロール（ボタン、リンク、見出し、タブ、メニュー項目、オプション、チェックボックス、ラジオボタン、スイッチ、セル、行または列の見出し、行、ツリー項目、ツールチップ）は、子孫から名前を得ます。カスタム要素のシャドウツリーも含みます。子孫がそれ自身のロールを持ち、それがテキストや構造のロールでない場合（`status` バッジ、ツリー項目の子 `group`、`img`）は、その子孫のラベルまたは `title` だけを名前に加えます。`Inbox <span role="status">3</span>` を含むタブの名前は `Inbox` です。
-- `value` のない `<input type="submit">` または `type="reset"` は、`Submit` または `Reset` と読み取ります。
+- `submit`、`reset`、`button` タイプの `<input>` は `aria-labelledby` または `aria-label`、なければ `value` を読み取り、`<label>` は読み取りません。`value` がない場合、`submit` と `reset` は `Submit` または `Reset` を、`button` は `title` を読み取ります。
 
 ##### デバイスのロール
 
@@ -103,7 +103,8 @@ Web エンジンは、HTML-AAM と同じように HTML からロールを導き�
 
 TipTap、ProseMirror、Lexical、Slate などのエディターが描画するルートである `contenteditable` の編集ホストは、`textbox` です。
 
-- 値は描画されたテキストです。フォーカス中の `selection` は、内部で選択されているテキストです。値は空白や改行を維持するため、`toHaveValue` と `inputValue()` は `white-space: pre-wrap` のエディターを textarea と同じように読み取ります。
+- 値は描画されたテキスト（`innerText`）です。フォーカス中の `selection` は、内部で選択されているテキストです。値は空白や改行を維持するため、`toHaveValue` と `inputValue()` は `white-space: pre-wrap` のエディターを textarea とほぼ同じように読み取ります。
+- Chromium では、`fill()` が `pre-wrap` エディターに入力した空行が 2 つの改行として読み取られることがあり、`toHaveValue` が入力したテキストと一致しない場合があります。
 - 空のエディターは `''` になります。空行を補うためにエディターが入れた `<p><br></p>` やゼロ幅の改行禁止スペースだけがある場合も同様です。この補助用の内容が値に含まれることはありません。
 - 観測では、`aria-label`、`placeholder`、`aria-placeholder`、またはエディターが表示する `data-placeholder` が名前になります。厳密な `getByRole()` クエリと `toHaveAccessibleName()` は（Playwright と同様に）`placeholder`、`aria-placeholder`、`data-placeholder` を無視するため、`aria-label`、`aria-labelledby`、`title` のみを読み取ります。内部のブロックはコンテンツであり、textbox ではありません。
 - タグは問いません。`<article contenteditable>` は記事ではなくエディターです。編集可能にしたネイティブコントロールや描画領域は、元のロールを維持します。
@@ -191,7 +192,7 @@ screen.getByTestId(/total-budgeted$/);
 ```
 
 - Web の `testId` は、エンジンのテスト ID 属性の値です（`web({ testIdAttribute })`、デフォルトは `data-testid`）。
-- デバイスでは、アクセシビリティ識別子またはリソース ID です。名前空間については、モバイルエンジンの [Android リソース ID](/reference/mobile#capabilities) を参照してください。
+- デバイスでは、アクセシビリティ識別子またはリソース ID です。各 UI フレームワークでの設定方法は[フレームワークごとのテスト ID](/reference/mobile#test-ids-by-framework)、名前空間については [Android リソース ID](/reference/mobile#capabilities) を参照してください。
 - 文字列は大文字・小文字を区別して ID 全体に一致し、`RegExp` はそれをテストします。
 - オプションは `visible` だけです。
 
@@ -359,7 +360,7 @@ await screen.back({ timeout: 10_000 }); // default: actionTimeout (30 seconds)
 | エラー | 発生条件 |
 | --- | --- |
 | `APP_NOT_OPEN` | エンジンが無効な状態を報告した場合。 |
-| `ACTION_FAILED` | 操作が失敗またはタイムアウトした場合、あるいはタブやウィンドウに戻る先のページがない場合。 |
+| `ACTION_FAILED` | 操作が失敗またはタイムアウトした場合、タブやウィンドウに戻る先のページがない場合、あるいは iOS シミュレーターでの戻るスワイプで何も変わらなかった場合。 |
 | `UNSUPPORTED_CAPABILITY` | エンジンに戻る操作がない場合。 |
 
 #### `screen.screenshot`
@@ -382,12 +383,13 @@ const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height
 - ファイルは試行のアーティファクトとして `screenshots/` の下に保存されます。レポートにはアーティファクトルートからの相対パスが記録されます。
 - `list` レポーターのサマリーは `Screenshots` 行に最大 10 件のファイル名を表示し、残りは件数で表示します。この行には [`locator.screenshot`](#screenshot) のファイルも含まれます。
 - `label` はステップ名になり、ファイル名にも含まれます。
-- ページ遷移中に撮影したスクリーンショットは、その時点で表示されているドキュメントを撮影します。
+- ページ遷移中に撮影したスクリーンショットは、その時点で表示されているドキュメントを撮影します。次のページのレスポンスが到着するまでの間、Chromium と Electron は最大 2 秒待機したあと、現在表示中のページをそのまま（アニメーションを最後まで進めずに）撮影します。`fullPage` または `clip` スクリーンショットでは、表示中のページは撮影されません。
+- Web では、`locator.screenshot()` を含めスクリーンショット撮影時に、有限の時間ベースアニメーションをすべて最後まで進めてそのままにします。CSS アニメーションでは `animationend`、Web Animation では `finish` が発火し、`finished` が解決するため、アニメーション終了時に自ら消えるトーストは撮影後に消えています。スクロール駆動アニメーションと速度 0 のアニメーションはそのまま残ります。
 
 | エラー | 発生条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | 未知のオプション、正のサイズを持たない矩形の `clip`、またはビューポートやページ内に重なる領域がない `clip` を指定した場合。 |
-| `UNSUPPORTED_CAPABILITY` | エンジンがスクリーンショットに対応していない場合、ビューポート外を撮影できないエンジンで `fullPage` を指定した場合、`observe` のないエンジンや PNG 以外を出力するエンジンで `clip` を指定した場合、または Electron でページ全体の 1 辺が 16384 画像ピクセルを超える場合（`clip` を使ってください）。 |
+| `UNSUPPORTED_CAPABILITY` | エンジンがスクリーンショットに対応していない場合、ビューポート外を撮影できないエンジンで `fullPage` を指定した場合、`observe` のないエンジンや PNG 以外を出力するエンジンで `clip` を指定した場合、Electron でページ全体の 1 辺が 16384 画像ピクセルを超える場合、または Firefox や WebKit でページ全体が 16777216 画像ピクセルを超えるか 1 辺が 32768 ピクセルを超える場合（`clip` を使ってください）。 |
 | `ACTION_FAILED` | Chromium で、長時間のスクリプトや応答しないサードパーティウィジェットなどによりページがビジーのままになり、アクションタイムアウトまでに撮影できなかった場合。 |
 | `POLICY_DENIED` | Electron で、スクリーンショットの撮影中にウィンドウが別のドキュメントを読み込んだ場合。 |
 | `ENGINE_FAILURE` | 撮影に失敗した場合。 |
@@ -536,7 +538,7 @@ await screen.swipe({
 await screen.swipe({ from: { x: '50%', y: '80%' }, to: { x: '50%', y: '20%' } });
 ```
 
-スクロールするには `{ direction, distance?, duration? }` を渡します。Web とモバイルでは、画面中央の下にあるコンテナをスクロールし、コンテナがなければ画面全体をスクロールします。
+スクロールするには `{ direction, distance?, duration? }` を渡します。Web、Electron、モバイルでは、画面中央の下にあるコンテナをスクロールし、コンテナがなければ画面全体をスクロールします。
 
 - `direction` は指の移動方向ではなく、コンテンツをスクロールする方向です。`'down'` は下にある内容を表示します。
 - `distance` は、その軸に沿ってスクロールするコンテナの割合（`0` より大きく `1` 以下）です。デフォルトは `0.5` です。
@@ -544,7 +546,7 @@ await screen.swipe({ from: { x: '50%', y: '80%' }, to: { x: '50%', y: '20%' } })
 
 デバイスでは、1 回のドラッグは最大でもコンテナの `0.65` までしか移動しないため、これより大きい `distance` は等しい長さの複数回のドラッグに分割されます。指を離したあとも慣性で進むため `distance` を超えて移動することがあり、`duration` を短くするほど大きく弾かれます。
 
-Web では、スワイプはポインターを画面中央に移動し、コンテナの `distance` 分の wheel イベントを 1 回送信して `duration` を無視します。ポインター移動によりホバー状態が発火することがあります。iframe 内では `distance` にビューポートサイズが使われるため、ペイン自身のサイズでスクロールするにはそのペインに対して [`locator.swipe()`](#swipe) を呼び出してください。タッチスクリーンエミュレーションが有効な場合（[Web](/reference/web#touchscreen)、[Electron](/reference/electron#touchscreen)）は、ポインターを動かさず wheel イベントの代わりにタッチドラッグを送信し、上記のデバイスルールに従います（Web の iframe 内では引き続き `distance` にビューポートサイズが使われます）。
+Web と Electron では、スワイプはポインターを画面中央に移動し、コンテナの `distance` 分の wheel イベントを 1 回送信して `duration` を無視します。ポインター移動によりホバー状態が発火することがあります。Web の iframe 内では `distance` にビューポートサイズが使われるため、ペイン自身のサイズでスクロールするにはそのペインに対して [`locator.swipe()`](#swipe) を呼び出してください。タッチスクリーンエミュレーションが有効な場合（[Web](/reference/web#touchscreen)、[Electron](/reference/electron#touchscreen)）は、ポインターを動かさず wheel イベントの代わりにタッチドラッグを送信し、上記のデバイスルールに従います（Web の iframe 内では引き続き `distance` にビューポートサイズが使われます）。
 
 行のアクションを表示したりシートを閉じたりするなど、ビューポート上の 2 点間をスワイプするには `{ from, to, duration? }` を渡します。デバイスではタッチスワイプ、それ以外ではポインターのドラッグとして実行されます。タッチスクリーンエミュレーションが有効な場合（[Web](/reference/web#touchscreen)、[Electron](/reference/electron#touchscreen)）は、`duration`（デフォルトは 300 ms）かけてタッチスワイプを送信し、パンするには経路が短すぎる場合は `ACTION_FAILED` で失敗します。
 
@@ -853,15 +855,23 @@ await screen.getByText('Shipping address').tap({ count: 3 });
 
 - `count`: 連続して行うタップの回数です。正の安全な整数（safe integer）で、既定値は 1 です。ブラウザではクリックが 1 回の複数クリックとして届くため、トリプルクリックで段落が選択されます。タッチスクリーンエミュレーションでのタッチタップは 1 回ずつ順に届き、テキストは選択しません。デバイスでは `doubleTap` と同じ間隔で `count` 回押します。`tap({ count: 2 })` は [`doubleTap()`](#doubletap) と同じアクションで、`click({ count: 2 })` は `dblclick()` と同じアクションです。3 以上には `multiTap` アクションを列挙するエンジンが必要で、ブラウザエンジンとモバイルエンジンはどちらも対応しています。
 - `modifiers`: ポインターのクリック中に押し続けるキー（`Shift`、`Control`、`Alt`、`Meta`、`ControlOrMeta`（Windows と Linux では Control、macOS では Meta））。ブラウザエンジンが指定のキーを押したままにします。
-- `position`: ノードの左上隅からのオフセットです。境界の内側を [`boundingBox()`](#boundingbox) と同じ単位で指定します。省略するとプラットフォームが通常はノードの中央を選びます。エンジンが `scrollIntoView` を列挙していればノードを表示範囲にスクロールします。ノードに対する他の操作可能性の検証は省略します。iOS では、引き続きキーボードがその座標を覆っていないか確認します。
+- `position`: ノードの左上隅からのオフセットです。境界の内側を [`boundingBox()`](#boundingbox) と同じ単位で指定します。省略するとプラットフォームが通常はノードの中央を選びます。エンジンが `scrollIntoView` を列挙していればノードを表示範囲にスクロールします。Web、Electron、デスクトップエンジンでは、その後要素の動きが止まるのを待ってから静止した位置をタップします。モバイルエンジンでは、静止した画面上で動いているコントロールではなく、通常の `tap()` と同様に画面遷移や直前の操作後を待機します。待機中に要素が置き換わった場合、ランナーは新しい一致ノードを見つけてタップします。有効状態と重なりの確認は行いません。iOS では、引き続きキーボードがその座標を覆っていないか確認します。
+
+動きが止まらない要素をタップするには、[`boundingBox()`](#boundingbox) でボックスを読み取り、待機しない [`screen.tapAt()`](#screen-tapat) を呼び出してください。
+
+```ts
+const box = await screen.getByRole('button', 'Stop').boundingBox();
+if (box === null) throw new Error('Stop button has no box');
+await screen.tapAt({ x: box.x + 12, y: box.y + 12 });
+```
 
 | エラー | 発生条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | 未知または重複した修飾キー、`modifiers` と `position` の併用、正の安全な整数でない `count`、あるいは `position` と併用した 1 より大きい `count`。 |
 | `UNSUPPORTED_CAPABILITY` | モバイルエンジンなど、`actions` に `modifiers` を宣言していないエンジンで `modifiers` を指定した場合。操作前にスローします。 |
 | `UNSUPPORTED_CAPABILITY` | `multiTap` アクションのないエンジンで 3 以上の `count` を指定した場合、またはエンジンの上限（モバイルエンジンでは 200）を超える `count` を指定した場合。操作前にスローします。 |
-| `UNSUPPORTED_CAPABILITY` | `tap` ポインターアクションのないエンジンで `position` を指定した場合。 |
-| `ACTION_FAILED` | タイムアウト後も iOS のキーボードがタップ位置を覆っている場合、または iOS がキーボードの存在を報告しても位置を特定できない場合。`position` 指定時は、iOS がキーボードの重なりを否定できない場合やブラウザエンジンがノードを表示範囲に入れられない場合も失敗します。 |
+| `UNSUPPORTED_CAPABILITY` | `actions` に `position` を宣言していないエンジン（`physicalInput` のないデスクトップエンジンを含む）で `position` を指定した場合。操作前にスローします。 |
+| `ACTION_FAILED` | タイムアウト後も iOS のキーボードがタップ位置を覆っている場合、または iOS がキーボードの存在を報告しても位置を特定できない場合。`position` 指定時は、Web・Electron・デスクトップエンジンでタイムアウトまで要素が動き続ける場合、モバイルで画面遷移や操作後の待機がタイムアウトした場合、iOS がキーボードの重なりを否定できない場合、またはブラウザエンジンがノードを表示範囲に入れられないか、ロケーターは一致したままノードが非表示になってタイムアウトまで非表示のままだった場合も失敗します。タップは行われません。 |
 | `ENGINE_FAILURE` | `position` 指定時、iOS ランナーが[必要なスナップショット](/reference/mobile#visibility)を生成できない場合。タップは送信されません。 |
 | `LOCATOR_NOT_FOUND` | `position` の対象ノードは解決できても、タイムアウト内に可視のボックスが得られなかった場合。 |
 
@@ -949,6 +959,7 @@ await screen.getByLabel('City').pressSequentially('War', { delay: 50 });
 - `delay` は文字間の待ち時間をミリ秒で指定します。各文字を別々のキーボード呼び出しで送ります。省略すると、テキスト全体を 1 回で送ります。
 - フォーカス、待機、キー入力は、1 つのアクションの期限を共有します。期限に達したら待機を打ち切り、それ以降は文字を送りません。
 - `fill` と同じく、ステップにはテキストではなくロケーターを記録します。
+- Web と Electron では、すでにフォーカスを持っているフィールドはそのキャレット位置にテキストを受け取ります。`email` や `number` 入力はキャレット位置を設定できないため、ブラウザが入力位置を決めます。
 
 | エラー | 発生条件 |
 | --- | --- |
@@ -1050,6 +1061,8 @@ focus(options?: ActionOptions): Promise<void>;
 await screen.getByLabel('Email').focus();
 ```
 
+Web と Electron では、フォーカスを持っていなかったテキストフィールド、textarea、または contenteditable 要素は、内容の末尾にキャレットが置かれます。内容を選択するページ側のフォーカスハンドラーがある場合は引き続き適用されます。
+
 #### `blur`
 
 ```ts
@@ -1086,13 +1099,15 @@ await screen.getByLabel('Receipt').setInputFiles({
 await screen.getByLabel('Receipt').setInputFiles([]);
 ```
 
-Web 専用です。パスはプロジェクトルートから解決します。`FilePayload` のフィールド（`name: string`、`mimeType: string`、`buffer: Buffer`）だけを持つプレーンオブジェクトを渡してください。ペイロードは 1 つまたは配列で渡し、配列内にパスとペイロードを混在させないでください。ペイロードの合計サイズは 50 MiB 未満である必要があります。それより大きいファイルでは、ターゲットがそのサイズのファイル転送に対応していればパスを使ってください。空の配列は入力を消去し、`input` と `change` を発生させます。ファイル選択画面を開くボタンも同じ入力を受け付けます。
+Web 専用です。パスはプロジェクトルートから解決します。`FilePayload` のフィールド（`name: string`、`mimeType: string`、`buffer: Buffer`）だけを持つプレーンオブジェクトを渡してください。ペイロードは 1 つまたは配列で渡し、配列内にパスとペイロードを混在させないでください。ペイロードの合計サイズは 50 MiB 未満である必要があります。それより大きいファイルでは、ターゲットがそのサイズのファイル転送に対応していればパスを使ってください。空の配列は入力を消去し、`input` と `change` を発生させます。ファイル選択画面を開くボタンも同じ入力を受け付けます。この操作はファイル入力が有効で `inert` でなくなるまで待機し、タイムアウトすると `ACTION_FAILED` で失敗します。
 
 | エラー | 発生条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | 空白または存在しないパス、ランナーが検索できないディレクトリ配下のパス、無効なペイロード、パスとペイロードの混在、または合計 50 MiB 以上のペイロード。`multiple` のないファイル入力に複数のファイルを渡した場合も同じです。 |
 | `UNSUPPORTED_CAPABILITY` | デバイスでの呼び出し、または `setInputFilePayloads` を宣言していないエンジンでのペイロード指定。 |
-| `ACTION_FAILED` | ボタンがファイル選択画面を開かない場合。 |
+| `ACTION_FAILED` | ボタンがファイル選択画面を開かない場合、またはファイル入力の代わりに File System Access ピッカー（`showOpenFilePicker()`）を開く場合。 |
+
+<ExampleBanner slug="file-upload" />
 
 #### `dragTo`
 
@@ -1105,6 +1120,8 @@ await screen.getByText('Design review').dragTo(screen.getByRole('region', 'Done'
 ```
 
 タッチスクリーンエミュレーションが有効な場合（[Web](/reference/web#touchscreen)、[Electron](/reference/electron#touchscreen)）、`dragTo` はタッチイベントを送信し、HTML のドラッグ＆ドロップ（`draggable="true"`）は開始しません。
+
+ドロップ先がページ内に存在するもののドラッグ元を押すまで非表示である場合は、`getByTestId()` または `screen.locator()` で指定してください。ロールクエリは非表示要素をスキップするため、`dragTo` は押下前に `LOCATOR_NOT_FOUND` で失敗します。押下によってページに追加されるドロップ先はどちらの方法でも見つけられません。
 
 | エラー | 発生条件 |
 | --- | --- |
@@ -1321,7 +1338,7 @@ boundingBox(): Promise<{ x: number; y: number; width: number; height: number } |
 const map = (await screen.getByRole('image', 'Map').boundingBox())!;
 ```
 
-ボックスはビューポート相対で、Web では CSS ピクセル、iOS と macOS ではポイント、Android ではデフォルトで密度非依存ピクセル（dp）、[`coordinates: 'px'`](/reference/mobile#coordinates) 指定時は物理ピクセル単位です。Android の dp では、Android が整数の物理ピクセルを報告するため、レイアウトの dp 値とわずかに異なる場合があります（たとえば密度 2.625 で 100 dp の高さが 100.19 になります）。Android のサイズは `toBeCloseTo(value, 0)` のように許容誤差を付けて比較してください。自身または祖先の `display: none` などでレイアウト上のボックスを持たないノードは `null` になります。`visibility: hidden` のノードはボックスを保持します。Web では、Playwright と同様に、ストローク付きの SVG 図形のボックスにはストロークが含まれるため、`stroke-width="12"` の水平な `<line>` は高さ 12 ピクセルになります。
+ボックスはビューポート相対で、Web では CSS ピクセル、iOS と macOS ではポイント、Android ではデフォルトで密度非依存ピクセル（dp）、[`coordinates: 'px'`](/reference/mobile#coordinates) 指定時は物理ピクセル単位です。Android の dp では、Android が整数の物理ピクセルを報告するため、レイアウトの dp 値とわずかに異なる場合があります（たとえば密度 2.625 で 100 dp の高さが 100.19 になります）。Android のサイズは `toBeCloseTo(value, 0)` のように許容誤差を付けて比較してください。自身または祖先の `display: none` などでレイアウト上のボックスを持たないノードは `null` になります。`visibility: hidden` のノードはボックスを保持し、iframe によって一部または全部が画面外へスクロールされているノードも、[トランスフォームで iframe が回転または反転されている](/reference/web#framelocator)場合を除きボックスを保持します。Web では、Playwright と同様に、ストローク付きの SVG 図形のボックスにはストロークが含まれるため、`stroke-width="12"` の水平な `<line>` は高さ 12 ピクセルになります。
 
 #### `screenshot`
 

@@ -198,13 +198,18 @@ Une session peut rester ouverte pendant `e2e run`, sauf si les deux
 [entrent en conflit sur un port ou un appareil mobile](/reference/mcp#running-tests-beside-a-session).
 Chaque agent, sous-agents compris, ouvre [sa propre session](/reference/mcp#several-sessions).
 
+<ExampleBanner slug="software-factory" />
+
 ## Comment un agent lit un échec
 
 Le terminal affiche le chemin d'une [page de trace](/debugging#traces) sous
 chaque échec (`❯ trace .e2e/results/<test>/trace.md`). L'agent lit `trace.md`
 plutôt que le `report.json` brut : il y trouve la ligne en échec, la cible et le
 résultat de chaque étape, les erreurs de console, les requêtes réseau en échec,
-les derniers tours de l'agent et l'écran au moment de l'échec.
+les derniers tours de l'agent et l'écran au moment de l'échec. La page d'un
+test est écrite dès que le test se termine, si bien que lors d'une exécution
+longue l'agent peut lire un échec dans `.e2e/results/` avant la fin de
+l'exécution.
 
 - **Un écran absent de la trace.** L'agent ouvre cette URL dans une session au
   lieu de reparcourir tout le flux.

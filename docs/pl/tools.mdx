@@ -104,7 +104,7 @@ skonfigurowane narzędzia w [przebiegach z cache'u](#cached-runs).
 ## Przebiegi z cache'u
 
 Krok, który wywołuje narzędzie tylko do odczytu (`mutates: false`), może
-zostać odtworzony z [cache'u](/cache#limits-and-gaps) bez wywoływania modelu.
+zostać odtworzony z [cache'u](/reference/config#limits-and-gaps) bez wywoływania modelu.
 
 Podczas odtwarzania e2e wykonuje narzędzie ponownie z nagranymi danymi
 wejściowymi i porównuje nowy wynik z nagranym. Jeśli wynik się zgadza,
@@ -176,7 +176,7 @@ przebiegu.
   wywołują model. Dane wejściowe muszą być zwykłym JSON-em
   o rozmiarze najwyżej 16 KB, ze stringami nie dłuższymi niż 4096 znaków,
   bez instancji klas (takich jak `Date`) i bez wartości odczytanych
-  z ekranu, ze zrzutu ekranu albo z bieżącej daty. W przeciwnym razie e2e
+  z ekranu albo ze zrzutu ekranu. W przeciwnym razie e2e
   nagrywa wywołanie jako lukę i w tym miejscu przestaje nagrywać.
 - **Zwracaj stabilne wyniki w postaci zwykłego JSON-a.** Pomijaj pola, które
   zmieniają się w każdym przebiegu i nie mają znaczenia dla kroku, takie jak

@@ -188,9 +188,11 @@ Lihat [Aplikasi Next.js](#nextjs-apps) dan [Aplikasi Vite](#vite-apps).
 Kedua pertanyaan model membaca jaringan: daftar penyedia dari
 `raw.githubusercontent.com`, sehingga penyedia yang ditambahkan setelah rilis
 Anda tetap ditawarkan, dan daftar model dari `ai-gateway.vercel.sh` atau
-`openrouter.ai`. Saat offline atau di balik firewall, wizard menawarkan
-penyedia yang disertakannya dan menulis model bawaan. `--gateway` melewati
-bacaan pertama, `--model` yang kedua, dan `--yes` keduanya.
+`openrouter.ai`. Saat daftar penyedia menyebut reporter observabilitas, wizard
+menanyakannya setelah model dan menambahkan yang Anda pilih ke
+[`reporters`](/reference/config#reporters). Saat offline atau di balik firewall,
+wizard menawarkan penyedia yang disertakannya dan menulis model bawaan.
+`--model` melewati bacaan kedua, dan `--yes` keduanya.
 
 Setelah Anda mengonfirmasi perubahan file, wizard akan menanyakan apakah
 dependensi yang dipilih perlu dipasang. Penginstal mengikuti field
@@ -892,7 +894,7 @@ File tes, direktori, atau pola glob relatif terhadap root proyek:
 
 | Opsi | Deskripsi |
 | --- | --- |
-| `--config <path>` | Jalur konfigurasi eksplisit. Default: file terdekat `e2e.config.ts`, `.mts`, `.js`, atau `.mjs` (lihat [Memuat konfigurasi](/reference/config#loading)). File yang tidak ditemukan menghasilkan `CONFIG_NOT_FOUND`. |
+| `--config <path>` | Jalur konfigurasi eksplisit. Default: file terdekat `e2e.config.ts`, `.mts`, `.js`, atau `.mjs` (lihat [Memuat konfigurasi](/reference/config#loading)). File yang tidak ditemukan atau berupa direktori menghasilkan `CONFIG_NOT_FOUND`. |
 | `--target <ids>` | Target berdasarkan nama, dipisahkan koma atau dengan mengulang flag. Default: semua target yang dikonfigurasi. Service dengan `autoStart: false` hanya dijalankan untuk target terpilih yang menyebutkannya. ID yang tidak dikenal menghasilkan `UNKNOWN_TARGET`. |
 | `--selection <file>` | Mempersempit eksekusi ke [pilihan JSON UTF-8](/filters#use-a-selection-from-ci) yang dijelaskan oleh `schema/selection-v1.schema.json` di dalam paket. Jalur dokumen dan entri `include`-nya diselesaikan dari root proyek. Setiap entri harus cocok persis dengan `file` yang ditemukan, termasuk huruf besar-kecil dan garis miring miring ke kanan (`/`). Dokumen yang hilang atau tidak valid, kunci tambahan, atau file yang tidak dikenal menghasilkan `INVALID_CONFIG`. Array kosong tidak memilih tes apa pun. Argumen file dan filter lain mempersempit pilihan lebih lanjut. Tes setup yang diperlukan tetap berjalan. |
 | `--tag <tags>` | Hanya tes dengan tag yang ditentukan, dipisahkan koma atau dengan mengulang flag: cocok dengan salah satu tag, atau semuanya jika menggunakan `--tag-mode all`. |
@@ -920,7 +922,7 @@ File tes, direktori, atau pola glob relatif terhadap root proyek:
 | `--assertion-timeout <ms>` | Menggantikan [`expect.timeout`](/reference/config#expect-timeout) untuk run ini; bilangan bulat 1 sampai 2147483647. Nilai lain menghasilkan kesalahan penggunaan dengan kode keluar 2. Default: nilai konfigurasi atau `5000`. Nilai `timeout` milik matcher tetap diutamakan. |
 | `--max-failures <n>` | Menghentikan run setelah sejumlah tes ini (minimal 1) gagal atau kehabisan waktu. Tes yang sedang berjalan di worker lain berakhir dengan status `interrupted`. Tes yang belum dimulai, termasuk sisa file yang tesnya mencapai batas, dilewati dengan penyebab `failure-limit` dan alasan `run stopped after 3 failures (--max-failures 3)`. Kode keluarnya 1, mengikuti kode kegagalan, bukan 130. |
 | `--max-duration <ms>` | Mengganti [`maxDuration`](/reference/config#maxduration) untuk satu run; bilangan bulat 1 sampai 2147483647. Default: nilai konfigurasi. Kode keluarnya 1, bukan 130. |
-| `--repeat-each <n>` | Menjalankan setiap tes terpilih sebanyak jumlah yang ditentukan, minimal 1 kali. Default: `1`. Setiap eksekusi menjadi hasil tersendiri, dengan `repeat` dari 0 sampai `n - 1` dan `id` masing-masing. Reporter list memberi judul `(repeat #1)`, `(repeat #2)`, dan menyimpan artefaknya dalam direktori `repeat-<n>`. Tes penyiapan dijalankan sekali. Jika cache pemutaran ulang aktif, eksekusi pertama merekam dan sisanya memutar ulang; tambahkan `--no-cache` agar model dipanggil setiap kali. Ringkasan `list` menambahkan baris `Repeats` (`1 of 2 tests passed all 5 runs`) dan satu baris untuk setiap tes yang tidak lulus di semua eksekusi, dengan menyebut eksekusi yang gagal. Halaman `markdown` menampilkan rekap yang sama. |
+| `--repeat-each <n>` | Menjalankan setiap tes terpilih sebanyak jumlah yang ditentukan, minimal 1 kali. Default: `1`. Setiap eksekusi menjadi hasil tersendiri, dengan `repeat` dari 0 sampai `n - 1` dan `id` masing-masing. Reporter list memberi judul `(repeat #1)`, `(repeat #2)`. Setiap pengulangan mendapat [direktori hasil](/reference/config#what-a-run-captures) terpisah. Tes dalam grup serial berbagi satu direktori artefak per pengulangan. Tes penyiapan dijalankan sekali. Jika cache pemutaran ulang aktif, eksekusi pertama merekam dan sisanya memutar ulang; tambahkan `--no-cache` agar model dipanggil setiap kali. Ringkasan `list` menambahkan baris `Repeats` (`1 of 2 tests passed all 5 runs`) dan satu baris untuk setiap tes yang tidak lulus di semua eksekusi, dengan menyebut eksekusi yang gagal. Halaman `markdown` menampilkan rekap yang sama. |
 | `--ignore-snapshots` | Mengaktifkan [`ignoreSnapshots`](/reference/config#ignoresnapshots) untuk run ini: semua [`toHaveScreenshot`](/reference/expect#screenshot-matchers) lulus tanpa perbandingan, dan tidak ada screenshot yang ditulis. |
 | `--no-cache` | Menonaktifkan cache pemutaran ulang untuk run ini, apa pun nilai `config.cache`. |
 | `--strict-cache` | Mengaktifkan `cache.strict` untuk run ini. `agent.act` tidak pernah memanggil model: rekaman yang tidak lagi dapat diputar ulang gagal dengan `REPLAY_STALE`, dan langkah tanpa rekaman yang dapat diputar ulang gagal dengan `REPLAY_MISSING`. Percobaan ulang juga memutar ulang rekaman, dan run tidak pernah menulis ke cache. Jika digunakan bersama `--no-cache`, hasilnya `INVALID_CONFIG`. Lihat [Gagal jika rekaman sudah kedaluwarsa](/cache#fail-on-a-stale-recording). |
@@ -937,7 +939,7 @@ File tes, direktori, atau pola glob relatif terhadap root proyek:
 | `--cache-dir <dir>` | Direktori cache pemutaran ulang untuk run ini, menggantikan [`E2E_CACHE_DIR`](/reference/environment#replay-cache) dan [`cache.dir`](/reference/config#cache). Default: `E2E_CACHE_DIR`, lalu `cache.dir`, kemudian `.e2e/cache`. Jalur diselesaikan dari root proyek; `~` atau awalan `~/` menunjuk ke direktori home. Mode cache tetap mengikuti konfigurasi. Jika menggunakan `cache.store` khusus, hasilnya `INVALID_CONFIG`. |
 | `--timings <file>` | Riwayat [timing](/ci#cache-the-timings-history) yang diperbarui saat run berakhir, menggantikan `<output>/timings.json`. Jika worker lebih dari satu, file tanpa catatan waktu dijalankan lebih dahulu, lalu file lainnya dari waktu terlama. Jalur diselesaikan dari root proyek. File yang hilang atau tidak valid dianggap tidak memiliki riwayat dan bukan merupakan kesalahan. |
 | `--debug` | Menampilkan tabel waktu tiap fase dan langkah agent di stderr setelah run; lihat [Output debug](#debug-output). |
-| `--ai-trace` | Merekam setiap pemanggilan model ke `<output>/ai-trace.json`; lihat [Output](#output). |
+| `--ai-trace` | Merekam setiap pemanggilan model, kecuali milik filter tes atau peninjauan [`toPassVideoReview`](/reference/expect#video-assertions-experimental), ke `<output>/ai-trace.json`; lihat [Output](#output). |
 | `--trace [mode]` | Menentukan tes yang menyimpan halaman trace (`<output>/results/<test>/trace.md`): `off`, `on`, `retain-on-failure`, `on-first-retry`, atau `on-all-retries`. Default: nilai konfigurasi. `--trace off` tidak menulis trace untuk tes yang tidak menetapkan `trace` sendiri. Lihat [trace](/reference/config#trace). |
 | `--video [mode]` | Menentukan percobaan yang merekam video (WebM pada engine browser, MP4 pada engine perangkat), dengan mode yang sama seperti `--trace`. Default: nilai konfigurasi. Hanya target dengan engine yang dapat merekam video yang akan mendapatkannya; run memberi satu pemberitahuan tentang target lainnya. Lihat [video](/reference/config#video). |
 
@@ -1465,8 +1467,10 @@ Next: e2e run --step next to run it, e2e run --step rest to run the rest, or e2e
 Tindakan akan meningkat pada setiap sinyal.
 
 1. `SIGINT`, `SIGTERM`, atau `SIGHUP` (terminal ditutup) pertama menginterupsi run. Tes yang sedang berjalan
-   berakhir dengan status `interrupted`; hook `afterEach` dan penutupan sesi
-   berjalan dalam batas waktu pembersihan. Tes yang belum dimulai dilewati
+   berakhir dengan status `interrupted`; hook `afterEach`, hook `afterAll`,
+   teardown fixture, dan penutupan sesi tetap berjalan. Pemanggilan e2e di
+   dalamnya berbagi satu [`cleanupTimeout`](/reference/config#cleanuptimeout),
+   dan yang melebihinya dibatalkan. Tes yang belum dimulai dilewati
    dengan penyebab `infrastructure-unavailable` dan alasan `run interrupted
    before execution`. Karena itu, laporan mencantumkan semua tes yang
    direncanakan, dan `--last-failed` menjalankan ulang tes yang terinterupsi
@@ -1475,7 +1479,8 @@ Tindakan akan meningkat pada setiap sinyal.
    atau startup aplikasi) tidak menulis laporan dan membiarkan laporan
    sebelumnya.
 2. `SIGINT` atau `SIGTERM` kedua memaksa penghentian. `SIGHUP` berulang
-   diabaikan, karena shell mengirimkannya dua kali saat terminal ditutup. Worker
+   diabaikan, karena shell mengirimkannya dua kali saat terminal ditutup.
+   Pemanggilan e2e yang masih berjalan saat pembersihan dibatalkan. Worker
    langsung membuang engine-nya dan akan dimatikan saat batas waktu pembersihan
    habis. Proses `server()` dihentikan paksa tanpa menunggu `shutdownTimeout`-nya.
    Laporan tetap ditulis, begitu juga `junit.xml`, `summary.md`, dan `ctrf.json`
@@ -1485,6 +1490,10 @@ Tindakan akan meningkat pada setiap sinyal.
 3. `SIGINT` atau `SIGTERM` ketiga langsung keluar setelah mematikan grup proses
    dari setiap `server()` yang dimulai oleh run. Proses yang terhubung melalui
    `reuseExisting` dibiarkan berjalan.
+
+Di Node.js, listener sinyal yang ditambahkan oleh konfigurasi, tes, atau
+paketnya berjalan setelah teardown ini, sehingga listener yang menghentikan
+proses tidak dapat memotongnya.
 
 #### `e2e explore`
 
@@ -1834,7 +1843,7 @@ $ npm install
 ...
 Upgraded: e2e 0.21.2, @e2e-dev/web 0.15.2, @e2e-dev/kernel 0.2.1
 Release notes: https://github.com/e2e-inc/e2e/releases/tag/e2e%400.21.2
-Updated the agent skill in .agents/skills/e2e/ (12 files)
+Updated the agent skill in .agents/skills/e2e/ (1 file)
 ```
 
 | Opsi | Deskripsi |

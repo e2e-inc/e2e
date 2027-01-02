@@ -13,7 +13,7 @@ bir doğrulamayı kendisi değerlendirir. Locator ise yazdığın şeyi birebir 
 | --- | --- | --- |
 | [Hedef](#goals) | `agent.act` | Evet, [önbellekten](/cache) yeniden oynatılmıyorsa |
 | [Doğrulama](#assertions) | `agent.assert`, `agent.waitFor`, `agent.extract` | Evet |
-| [Locator](#locators) | `screen` ve `expect` | Hayır |
+| [Locator](#locators) | `screen` ve `expect` | Hayır, deneysel [`toPassVideoReview`](/reference/expect#video-assertions-experimental) hariç |
 
 Bir test tamamen deterministik olabilir: yalnızca locator'larla yazılırsa hiç
 model çağırmaz ve API anahtarı gerektirmez. Tamamen ajan tabanlı da olabilir ya
@@ -117,6 +117,12 @@ Anlam üzerinden doğrula; ifadenin birebir aynı olması önemliyse
 [`vision: true`](/reference/agent#vision) ver. [Ajan adımları nasıl
 çalışır](/agent-steps) sayfası, modelin neyi gördüğünü ve bir adımın maliyetini
 anlatır.
+
+<ExampleBanner
+  slug="ai-chat"
+  title="Yapay zekâ sohbet uygulamasında anlam üzerinden doğrula"
+  description="AI SDK ile gerçek bir modelden yanıt üreten bir Next.js destek sohbeti; kırılgan metin kontrolleri yerine ajan doğrulamalarıyla test ediliyor."
+/>
 
 ## Locator'lar
 

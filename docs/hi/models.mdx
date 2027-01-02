@@ -15,8 +15,9 @@ import { ModelProvider } from '../snippets/model-provider.jsx';
 सेटअप के लिए `e2e init` कॉन्फ़िग लिख देता है।
 [क्विकस्टार्ट](/quickstart#use-a-subscription-or-api-key) देखें।
 
-जिन टेस्ट में एजेंट स्टेप नहीं हैं, उन्हें मॉडल नहीं चाहिए। बिल्ट-इन एजेंट को
-ऐसा मॉडल चाहिए जो टूल कॉल और इमेज सपोर्ट करे। Clef या Jev जैसे
+जिन टेस्ट में एजेंट स्टेप नहीं हैं, उन्हें मॉडल नहीं चाहिए, एक्सपेरिमेंटल
+[`toPassVideoReview`](/reference/expect#video-assertions-experimental) को छोड़कर।
+बिल्ट-इन एजेंट को ऐसा मॉडल चाहिए जो टूल कॉल और इमेज सपोर्ट करे। Clef या Jev जैसे
 [डिसीज़न मॉडल](/decision-models) इसकी जगह एक कस्टम एक्ज़ीक्यूटर से चलते हैं।
 
 ## गेटवे या प्रोवाइडर चुनें
@@ -49,14 +50,14 @@ bun add -d ai
 key के [Vercel OIDC टोकन](#vercel-oidc-instead-of-a-key) इस्तेमाल करें।
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
-} satisfies E2EConfig;
+});
 ```
   </Tab>
   <Tab title="OpenRouter">

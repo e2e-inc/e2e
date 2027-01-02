@@ -8,6 +8,8 @@ description: 使用 @e2e-dev/smol 的 smol() 浏览器提供方，让每次网�
 
 `@e2e-dev/smol` 中的 `smol()` 是一个[浏览器提供方](/reference/web#hosted-browsers)，在你计算机上的 [smol machines](https://smolmachines.com) 微型虚拟机中运行 Chromium。每个工作进程槽位启动一台浏览器虚拟机。默认情况下，每次测试尝试都在它的写时复制分支中运行，约一秒即可就绪，因此每次重试都从相同的浏览器状态开始。只有当应用[在虚拟机中运行](#run-the-app-in-the-machine)时，应用数据才会重置。你计算机上或外部服务中的状态仍然共享。
 
+<ExampleBanner slug="smolmachines" />
+
 ## 配置提供方
 
 <Note>

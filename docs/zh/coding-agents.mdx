@@ -145,9 +145,11 @@ test('filters the shop to items under $20', { session: 'customer' }, async ({ ag
 
 除非两者[在端口或移动设备上发生冲突](/reference/mcp#running-tests-beside-a-session)，否则会话可以在 `e2e run` 期间保持打开。每个智能体（包括子智能体）都会打开[自己的会话](/reference/mcp#several-sessions)。
 
+<ExampleBanner slug="software-factory" />
+
 ## 智能体如何读取失败信息
 
-终端会在每个失败项下方打印[追踪记录页面](/debugging#traces)的路径（`❯ trace .e2e/results/<test>/trace.md`）。智能体读取 `trace.md` 而不是原始的 `report.json`：页面包含失败的代码行、每个步骤的目标和结果、控制台错误、失败的网络请求、智能体的最后几轮交互以及失败时的屏幕。
+终端会在每个失败项下方打印[追踪记录页面](/debugging#traces)的路径（`❯ trace .e2e/results/<test>/trace.md`）。智能体读取 `trace.md` 而不是原始的 `report.json`：页面包含失败的代码行、每个步骤的目标和结果、控制台错误、失败的网络请求、智能体的最后几轮交互以及失败时的屏幕。每个测试的页面会在该测试完成时写入，因此在长时间运行期间，智能体可以在运行结束前从 `.e2e/results/` 读取失败详情。
 
 - **追踪记录中没有的屏幕。** 智能体会在会话中直接打开该 URL，而不会从头重新走一遍流程。
 - **失败时的屏幕本身。** `open_session {test: "tests/checkout.e2e.ts:12"}` 会[在会话中运行测试](/reference/mcp#running-a-test)并停在失败处，让智能体就地修复该行。

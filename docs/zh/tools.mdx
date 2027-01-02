@@ -81,7 +81,7 @@ await agent.act('seed the cart with SKU {sku}, then check out', {
 
 ## 缓存运行
 
-调用只读工具（`mutates: false`）的步骤可以从[缓存](/cache#limits-and-gaps)回放，无需调用模型。
+调用只读工具（`mutates: false`）的步骤可以从[缓存](/reference/config#limits-and-gaps)回放，无需调用模型。
 
 回放时，e2e 会使用录制的输入再次运行该工具，并将新输出与录制的输出进行比较。如果输出匹配，回放会继续，包括智能体根据该输出输入的录制文本。如果输出发生变化、工具抛出错误或输出无法缓存，回放会将步骤的其余部分交接给智能体，或在 [`cache.strict`](/cache#fail-on-a-stale-recording) 模式下因 `REPLAY_MISSING` 失败。如果录制的工具被重命名、移除、改为 `mutates: true`，或其 schema 拒绝了录制的输入，回放会以过期状态停止（`action-failed`）。在 `read-write` 运行中，一旦运行通过且步骤得到确认，录制内容就会被替换。
 
@@ -109,7 +109,7 @@ const readCode = defineTool(
 
 要让只读工具保持可回放：
 
-- **使用稳定的普通 JSON 输入。** 传入在多次运行间保持不变的值，例如指令中的文本或普通参数。将[新鲜输入](/reference/agent#unique)与项目工具混用的步骤不会被缓存，且每次运行都会调用模型。输入必须是最多 16 KB 的普通 JSON，每个字符串不超过 4,096 个字符，不包含类实例（例如 `Date`），也不包含从屏幕、截图或当前日期读取的值。否则 e2e 会将该调用记录为缺口并在此停止录制。
+- **使用稳定的普通 JSON 输入。** 传入在多次运行间保持不变的值，例如指令中的文本或普通参数。将[新鲜输入](/reference/agent#unique)与项目工具混用的步骤不会被缓存，且每次运行都会调用模型。输入必须是最多 16 KB 的普通 JSON，每个字符串不超过 4,096 个字符，不包含类实例（例如 `Date`），也不包含从屏幕或截图读取的值。否则 e2e 会将该调用记录为缺口并在此停止录制。
 - **返回稳定的普通 JSON 输出。** 省略每次运行都会变化且与步骤无关的字段，例如时间戳或生成的 ID。包含已配置机密值，或包含 JSON 无法表示的值（如循环引用或 `bigint`）的输出，会使该调用成为缺口。
 - **避免会强制产生缺口的选项和模式。** 对于带有 `needsApproval` 或 `toModelOutput` 的工具、没有 `inputSchema` 的工具、没有 `validate` 的 `jsonSchema()` schema、与操作或变更工具同时运行的调用，以及[自定义执行器](/executors#replay-cache)自带的工具，e2e 会将该调用记录为缺口并在此停止录制。
 

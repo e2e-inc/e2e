@@ -190,13 +190,17 @@ Relace může zůstat otevřená během `e2e run`, pokud oba běhy
 [nekolidují na portu nebo mobilním zařízení](/reference/mcp#running-tests-beside-a-session).
 Každý agent, včetně podagentů, si otevírá [vlastní relaci](/reference/mcp#several-sessions).
 
+<ExampleBanner slug="software-factory" />
+
 ## Jak agent čte selhání
 
 Terminál pod každým selháním vypíše cestu ke [stránce trace](/debugging#traces)
 (`❯ trace .e2e/results/<test>/trace.md`). Agent čte `trace.md` místo surového
 `report.json`: obsahuje selhaný řádek, cíl a výsledek každého kroku, chyby
 z konzole, neúspěšné síťové požadavky, poslední tahy agenta a obrazovku
-v okamžiku selhání.
+v okamžiku selhání. Stránka testu se zapíše hned po jeho dokončení, takže
+během dlouhého běhu může agent přečíst selhání z `.e2e/results/` ještě před
+koncem běhu.
 
 - **Obrazovka, která v trace není.** Agent otevře její URL v relaci místo
   toho, aby znovu procházel celý tok.

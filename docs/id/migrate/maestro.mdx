@@ -185,7 +185,7 @@ direncanakan sengaja ditinggalkan.
 | --- | --- |
 | Bawaan grant-all, nama seperti `bluetooth` dan `storage` | `app.permissions: 'all'`, yang di Android memberikan setiap izin runtime yang dideklarasikan aplikasi, atau terima prompt dengan `context.alert('accept')` |
 | `pressKey: tab` | Ketuk field berikutnya |
-| `addMedia` | Di simulator iOS, `xcrun simctl addmedia` sebelum aplikasi diluncurkan; Android belum diperiksa. Lihat "Foto untuk tes pemilih" di bagian [Kendalikan perangkat](/mobile#control-the-device) |
+| `addMedia` | Di simulator iOS, `xcrun simctl addmedia` sebelum aplikasi diluncurkan; Android belum diperiksa. Lihat [Foto untuk tes pemilih](/reference/mobile#photos-for-a-picker-test) |
 | `scrollUntilVisible: { centerElement, visibilityPercentage }` | Tidak ada padanan persis. Di perangkat, `scrollUntilVisible` berhenti pada kecocokan terlihat pertama dan menyeretnya ke tengah kontainernya hanya bila tepi memotongnya ([Scrolling mobile](/reference/mobile#scrolling)) |
 | Log perangkat dan laporan crash di samping kegagalan | `adb logcat` atau `xcrun simctl spawn <udid> log stream`, dikumpulkan di fixture |
 | `maestro hierarchy` sebagai perintah terminal | Tes satu baris yang memanggil `screen.debug()` |

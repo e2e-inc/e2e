@@ -1,14 +1,14 @@
 ---
 title: ブラウザとデバイスの自動化
 sidebarTitle: 自動化スクリプト
-description: "@e2e-dev/core を使い、テストランナーなしで e2e エンジン、screen、オプションの AI エージェントを利用して、自分のスクリプトからブラウザ、iOS・Android アプリ、Mac アプリを自動化します。"
+description: "@e2e-dev/core を使い、自分のスクリプトや Playwright Test などの別のテストランナーから、ブラウザ、iOS・Android アプリ、または Mac アプリを自動化します。"
 ---
 
 import { VideoCard } from '../snippets/video-card.jsx';
 
-`@e2e-dev/core` は、通常のコードからブラウザ、iOS・Android アプリ、または Mac アプリを操作します。
-e2e のエンジン、`screen`、エージェントをテストランナーなしで使えます。設定ファイル、レポート、
-`expect` はありません。
+`@e2e-dev/core` は、通常のコードからブラウザ、iOS・Android アプリ、またはデスクトップアプリを
+操作します。テストランナー、設定ファイル、レポートなしで、e2e のエンジン、`screen`、オプションの
+AI エージェントを利用できます。
 
 <VideoCard
   id="2YTREHZxrr4"
@@ -18,16 +18,10 @@ e2e のエンジン、`screen`、エージェントをテストランナーな�
 
 ## 使い分け
 
-| やりたいこと | 使うもの |
-| --- | --- |
-| テストを書き、ローカルと CI でレポート付きで実行する | `e2e`。[クイックスタート](/quickstart) を参照してください。 |
-| コーディングエージェントにアプリのライブセッションを渡す | [MCP サーバー](/coding-agents#let-the-agent-use-the-app) |
-| 自分のプログラムからアプリを操作する（スクリプト、スクレイパー、ボット、テストデータの準備） | `@e2e-dev/core` |
-| Playwright Test、Vitest、その他のテストランナー内で e2e のエンジンとエージェントを動かす | `@e2e-dev/core`。[別のテストランナーで使う](#use-in-another-test-runner) を参照してください。 |
-| 2 人目のユーザーのステップと動画を `e2e` テストレポートに含める | [`launch` フィクスチャ](/reference/context#launch)。テストが自動的にコンテキストを閉じます。 |
-
-`launch()` は `e2e` テストの中でも独立して動作します。そのステップや動画はテストレポートに含まれません。
-各コンテキストは `await using` または `await context.dispose()` で閉じてください。
+- **レポートと CI を備えたテスト:** `e2e` を使います（[クイックスタート](/quickstart)）。
+- **コーディングエージェント向けのライブセッション:** [MCP サーバー](/coding-agents#let-the-agent-use-the-app) を使います。
+- **スクリプト、ボット、スクレイパー、または別のテストランナー（Playwright Test、Vitest）:**
+  `@e2e-dev/core` を使います。
 
 ## インストールする
 
@@ -47,9 +41,8 @@ bun add @e2e-dev/core @e2e-dev/web
 
 </CodeGroup>
 
-モバイルデバイスを操作するには `@e2e-dev/web` の代わりに（または一緒に）`@e2e-dev/mobile` を、
-Mac や Windows アプリを操作するには `@e2e-dev/desktop` をインストールします。`@e2e-dev/core` には `e2e`
-テストランナーのインストールは不要で、Node.js 22.22.3 以上または 24.8 以上で動作します。
+iOS / Android 向けには `@e2e-dev/mobile`、macOS / Windows 向けには `@e2e-dev/desktop` に
+置き換える（または追加する）ことができます。Node.js 22.22.3 以上または 24.8 以上が必要です。
 
 <Note>
 エンジンは必ず `/engine` サブパス（`@e2e-dev/web/engine` など）からインポートしてください。
@@ -58,9 +51,9 @@ Mac や Windows アプリを操作するには `@e2e-dev/desktop` をインス�
 
 ## ブラウザを操作する
 
-各 `launch()` は 1 つのコンテキストを開きます。Web では、独自の Cookie とローカルストレージを持つ
-ブラウザセッションが得られます。ページの移動、読み取り、操作には [`screen`](/reference/screen) を
-使います。
+各 `launch()` は独立したコンテキストを 1 つ開きます。`context.app.open()` または
+`context.screen.navigate()` を呼ぶまで何も開きません（それ以前に `screen` を呼ぶと
+`APP_NOT_OPEN` で失敗します）。
 
 ```ts title="prices.ts"
 import { launch } from '@e2e-dev/core';
@@ -77,45 +70,17 @@ for (const sku of ['A-1001', 'B-2040']) {
 }
 ```
 
-`node prices.ts` で実行します。Node.js は `.ts` ファイルをビルドなしで実行します。
-
-Node.js 24 または Bun では、`await using` がブロックの最後でコンテキストを閉じます。Node.js 22 では、
-`finally` ブロック内で `dispose()` を呼び出してください。
-
-```ts
-const context = await launch(web({ app: { url: 'https://shop.example.com' } }));
-try {
-  await context.screen.navigate('/products/A-1001');
-} finally {
-  await context.dispose();
-}
-```
-
-| ルール | 動作 |
-| --- | --- |
-| デバイス | 直接の `launch(mobile(...))` ごとに独自のデバイスセッションを確保します。[デバイス上の複数起動](#several-launches-on-devices) を参照してください。 |
-| アプリの起動 | `context.app.open()` または `screen.navigate()` を呼ぶまで何も開きません。それ以前に `screen` で読み取りや操作を行うと `APP_NOT_OPEN` で失敗します。 |
-| タイムアウト | 操作、待機、読み取りのデフォルトは 30 秒、`screen.navigate()` と `app.open()` のデフォルトは 120 秒です。どちらも変更するには `launch()` に `timeout` を渡します。 |
-| キャンセル | そのコンテキストの操作をキャンセルするには `launch()` に `signal` を渡します。 |
-| Ctrl-C | `launch` はシグナルハンドラーを登録しません。処理をキャンセルするには独自の `SIGINT` ハンドラーから `signal` を中断してください。各コンテキストは `await using` または `finally` で閉じてください。 |
-| ファイル | エンジンを閉じると一時的なスクリーンショットとダウンロードは削除されます。残すには `artifactsDir` を渡します。 |
-
-Ctrl-C を押すと中断された呼び出しが `CANCELLED` をスローし、スクリプトがブロックを抜けるときに
-`await using` がコンテキストを閉じます。
-
-```ts
-const stop = new AbortController();
-process.once('SIGINT', () => stop.abort());
-process.once('SIGTERM', () => stop.abort());
-await using context = await launch(web({ app: { url: 'https://shop.example.com' } }), { signal: stop.signal });
-await context.app.open();
-```
+`node prices.ts` でそのまま実行できます。Node.js 24 または Bun では、ブロックを抜けるときに
+`await using` がコンテキストを閉じます。Node.js 22 では `finally` ブロック内で
+`await context.dispose()` を呼び出してください。Ctrl-C でキャンセルするには `signal`、
+デフォルトのタイムアウト（操作 30 秒、ナビゲーション 120 秒）を変更するには `timeout`、
+終了後もスクリーンショットやダウンロードを残すには `artifactsDir` を渡します。
+[`@e2e-dev/core` リファレンス](/reference/core) を参照してください。
 
 ### ブラウザを共有する
 
-同じブラウザ内で 2 人のユーザーを操作するには、`prepare(web({ app }))` でエンジンを 1 回
-準備します。最初の `launch()` で Chromium が起動し、2 つ目は独自のストレージを持つ別のブラウザ
-コンテキストを開きます。ユーザーごとに異なるビューポートを設定することもできます。
+`prepare()` でエンジンを 1 回準備すると、1 つのブラウザプロセス内で複数の独立したコンテキストを
+実行できます。
 
 ```ts
 import { launch, prepare } from '@e2e-dev/core';
@@ -132,54 +97,14 @@ await alice.screen.navigate('/products/A-1001');
 await bob.screen.navigate('/products/A-1001');
 ```
 
-Alice のコンテキストを閉じても Bob のコンテキストは開いたままです。ブラウザと残りのコンテキストを
-すべて閉じるには `await browser.dispose()` を呼ぶか `await using` を使います。
-[準備済みエンジン上での起動](/reference/core#prepare) で個別に変えられるのは `name`、`storage`、
-`signal`、`overrides` だけです。
+<ExampleBanner slug="web-scraper" />
 
 <a id="several-hosts-on-devices" />
+<a id="several-launches-on-devices" />
 
-### デバイス上の複数起動
+## モバイルアプリとデスクトップアプリを操作する
 
-`session` オプションがない場合、直接の `launch(mobile(...))` ごとに、その起動自身の実行 ID から成る
-名前（`e2e-h<host>-p<pid>-<run id>-t<target>-0`）の独自の agent-device セッションを使います。
-別の起動や `e2e run` のワーカーなど、他セッションが保持しているデバイスを奪うことはありません。
-
-- 起動ごとに 1 台の空きデバイスを起動してください。テスト内では実行ワーカーが先にデバイスを保持します。
-  デフォルトでは、ローカル実行はワーカー数とテストファイル数に応じた台数の起動済みデバイスを使います。
-  ローカルでは `--workers` で空きを残すか、各ターゲットや起動の `device` でデバイスを指定してください。
-  CI（`CI=true`）では、指定されていない余分な起動済みデバイスが残っていると `INVALID_CONFIG` で失敗する
-  ため、各ターゲットと起動に `device` を設定してください。
-- `device` オプションがない場合、同時に開いた 2 つの起動が同じ起動済みデバイスを空きとして読み取る
-  ことがあります。先に確保できなかった側は次の空きデバイスへ移り、残りがなければ起動に失敗します。
-  `appPath` を指定したターゲットでは次の点により競合することがあります。
-- 起動はアプリを開いた時点からデバイスを保持します。`appPath` だけを指定したアプリは `context.app.open()`
-  の時点で開くため、それより前に 2 つ目を起動すると同じデバイスを選ぶことがあります。次の起動を行う前に
-  各コンテキストで `context.app.install()` と `context.app.open()` を呼び出すか、各起動の `device`
-  オプションでデバイスを指定してください。
-- プログラムが強制終了された場合、次回の実行で所有者 PID が消えた孤立ローカルセッションを自動的に
-  閉じます。まだ実行中のプロセス内でコンテキストの `dispose()` がセッションのクローズに失敗した場合、
-  そのセッション名を含むエラーをスローします。そのプロセスが終了するか手動でセッションを閉じるまで、
-  後続の実行はそのデバイスをスキップします。`SESSION` をその名前に置き換えて実行してください。
-
-<CodeGroup>
-```bash npm
-npx agent-device close --session "SESSION"
-```
-
-```bash pnpm
-pnpm dlx agent-device close --session "SESSION"
-```
-
-```bash bun
-bunx agent-device close --session "SESSION"
-```
-</CodeGroup>
-
-
-## デバイス上のアプリを操作する
-
-`mobile()` とアプリを渡します。同じ `screen` のコードをブラウザとデバイスの両方で使えます。
+同じ `screen` API で `mobile()` または `desktop()` を渡します。
 
 ```ts
 import { launch } from '@e2e-dev/core';
@@ -192,22 +117,9 @@ await using context = await launch(mobile({
 await context.screen.navigate('/products/A-1001');
 ```
 
-`app.linkBase` を設定すると、`screen.navigate(path)` がアプリ内のリンクを開きます。この例では
-`https://shop.example.com/products/A-1001` をユニバーサルリンクとして開き、`linkBase: 'shopapp://'`
-なら `shopapp://products/A-1001` を開きます。未設定の場合、`screen.navigate()` は任意のアプリスキームの
-完全な URL を受け取ります。ホーム画面から開始するプログラムでは、代わりに `context.app.open()` を
-呼び出します。`linkBase` は `e2e.config.ts` のターゲットでも使えます。
-[設定](/reference/config#linkbase) を参照してください。
-
-iOS シミュレーターでは、カスタムスキームのリンクを開くと「Open in ...?」のプロンプトで止まることが
-あります。表示されたら `context.screen.getByRole('button', 'Open')` で `Open` ボタンをタップして
-ください。
-
-## デスクトップアプリを操作する
-
-`desktop()` と Mac または Windows アプリを渡します。ビルド済み `.app` バンドルまたは `.exe` には
-`appPath`、インストール済みアプリには `bundleId` を使います。`context.app.open()` で開き、
-`context.app.close()` で閉じます。
+`app.linkBase` を設定すると、`screen.navigate(path)` でユニバーサルリンクやカスタムスキームリンクを
+開けます。ホーム画面から開始するには、代わりに `context.app.open()` を呼び出します。複数のモバイル起動を
+同時に実行するには、起動ごとに 1 台の空きデバイスが必要です（[デバイス上の複数起動](/reference/core#several-launches-on-devices) を参照してください）。
 
 ```ts title="sign-in.ts"
 import { launch } from '@e2e-dev/core';
@@ -221,51 +133,35 @@ await context.app.close();
 ```
 
 <Note>
-デスクトップエンジンは [実験的機能](/desktop) であり、macOS 13 以降および Windows 10 以降（x64）で
-動作します。macOS では、スクリプトを起動するプログラムにアクセシビリティと画面収録の権限が必要です。
-[デスクトップ](/desktop#set-up) を参照してください。`@e2e-dev/core` に `e2e` パッケージは不要です
-（そのページにある `e2e doctor` の確認でのみ使います）。
+デスクトップエンジンは [実験的機能](/desktop) です（macOS 13 以降、Windows 10 以降 x64）。
+macOS では、スクリプトを実行するアプリにアクセシビリティと画面収録の権限を付与してください。
+バックグラウンドでウィンドウを開かないアプリには、`launch()` に `headed: true` を渡してください。
 </Note>
-
-`launch` に `headed: true` を渡さない限り、`context.app.open()` はアプリをバックグラウンドで起動します。
-ドキュメントベースアプリのようにバックグラウンドでウィンドウを開かないアプリには、`headed: true`
-または `desktop({ physicalInput: true })` が必要です。ウィンドウは [`context`](/desktop#control-the-app)、
-キーボード入力は `screen.keyboard` で扱います。
 
 ## サインイン済みの状態を保持する
 
-`context.storage.get()` は、ブラウザコンテキストの Cookie とローカルストレージ、またはモバイルアプリの
-永続化データを 1 つの `Blob` として読み取ります。後続の実行で `launch(engine, { app, storage })` に
-渡すとサインイン済みの状態で開始できます。`storage.set(blob)` は開いているコンテキストのストレージを
-置き換えます。`storage.clear()` はブラウザのストレージを消去するか、モバイルアプリをリセットします。
-iOS ではリセットしてもキーチェーンの項目が残るため、アプリがサインイン状態のままになることがあります。
-読み取るストレージを持たないエンジンでは `UNSUPPORTED_CAPABILITY` がスローされます。
-
-ブラウザでは、2 つ目のコンテキストでログインを再利用することもできます。
+`context.storage.get()` は、ブラウザの Cookie・localStorage またはモバイルアプリのデータから
+`Blob` スナップショットを作成します。サインイン済みの状態で開始するには `launch(engine, { storage })` に
+渡し、リセットするには `storage.clear()` を呼び出します。
 
 ```ts
 const storage = await context.storage.get();
 await using next = await launch(web({ app: { url: 'https://shop.example.com' } }), { storage });
 ```
 
-モバイルでは、復元前にアプリをインストールし、復元後に `app.open()` を呼び出してください。ローカルでの
-2 つ目の起動には別の空きデバイスが必要です。スナップショットにはキーチェーン全体が含まれるため、専用の
-iOS シミュレーターを使ってください。Android ではストレージの読み取り時にアプリが停止し、Keystore の
-キーはデバイス上に残ります。[モバイルのストレージ対応](/mobile#what-differs-from-the-web) を参照してください。
+<Warning>
+ストレージの `Blob` には認証情報が平文で含まれます。ログやバージョン管理に含めず、ディスクへ
+書き出す前に暗号化してください。iOS ではスナップショットにシミュレーターのキーチェーン全体が含まれる
+ため、専用のシミュレーターを使ってください。
+</Warning>
 
-`Blob` には認証情報が平文で含まれます。ログやバージョン管理に含めず、ディスクへ書き出す場合は自分で
-暗号化してください。復元できるのは、同じエンジンと同じアプリのコンテキストだけです。
+モバイルでの動作と `SESSION_MISMATCH` / `SESSION_EXPIRED` のルールについては
+[`storage`](/reference/core#storage) を参照してください。
 
-同じプロセス内で渡された場合、`Blob` は読み取り元コンテキストのシークレット値を引き継ぐため、復元先の
-コンテキスト自身の `secrets` に含まれていなくても秘匿されます。また、読み取り元のエンジン、バージョン、
-アプリ、およびストレージの有効期限も保持します。別のエンジン、エンジンバージョン、アプリへ復元しようとすると
-`SESSION_MISMATCH`、有効期限切れの場合は `SESSION_EXPIRED` がスローされます。これら 3 つを保持するのは
-元の `Blob` オブジェクトだけです。コピー（`blob.slice()`、`new Blob([blob])`）やディスクから読み込んだ
-`Blob` には含まれないため、アプリが表示する可能性のあるシークレットは復元先コンテキストに渡してください。
+## シークレットを渡し、エラーを処理する
 
-## シークレットを渡す
-
-シークレットの値を `launch` に渡し、`secrets.get()` で名前を指定して入力します。
+シークレットの値を `launch()` に渡し、`secrets.get()` で名前参照することで、エラー、
+画面ツリー、エージェントのプロンプトに値が入らないようにします。
 
 ```ts
 import { launch, secrets } from '@e2e-dev/core';
@@ -277,18 +173,7 @@ await context.screen.navigate('/login');
 await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 ```
 
-値がコンテキストのスローするエラー、`screen.tree()`、エージェントが読み取る内容に現れることは
-ありません。ただし、`textContent()` など自分のコードが要求する読み取りは、ページのテキストを
-そのまま返します。
-
-プログラム内のすべてのコンテキストが、そのプログラムで開いているすべての起動の値を秘匿します。
-
-エージェントにはパラメーターを通じて名前だけを渡します:
-`context.agent.act('Sign in with {password}', { params: { password: secrets.get('SHOP_PASSWORD') } })`。
-
-## エラーを処理する
-
-すべての失敗は `code` を持つエラーです。`instanceof` ではなく `isE2EError` で確認します。
+失敗は `isE2EError(error)` と `error.code` で確認します（[エラー](/reference/errors) を参照してください）。
 
 ```ts
 import { isE2EError } from '@e2e-dev/core';
@@ -301,23 +186,10 @@ try {
 }
 ```
 
-| コード | 発生条件 |
-| --- | --- |
-| `LOCATOR_NOT_FOUND` | タイムアウトまでに一致しませんでした。待機のタイムアウトもこのコードです。 |
-| `LOCATOR_AMBIGUOUS` | ロケーターが複数のノードに一致しました。 |
-| `ACTION_FAILED` | 操作が完了しませんでした。アプリには届いている可能性があるため、支払いを繰り返さないでください。 |
-| `APP_UNREACHABLE` | アプリの URL から応答がありませんでした。 |
-| `CANCELLED` | `signal` が操作を中断したか、コンテキストが破棄されています。 |
-| `ENGINE_FAILURE` | コンテキストを開く途中で起動がタイムアウトしたか、クリーンアップに失敗しました。準備済みエンジンを閉じて、新しく準備してください。 |
-
-すべてのコードは [エラー](/reference/errors) にあります。
-
 ## エージェントに操作させる
 
-`context.agent` は、`e2e.config.ts` で宣言するのと同様に `launch` へ渡した `agents` を使って
-コンテキストを操作します。`act`、`assert`、`waitFor`、`extract` は [テスト](/reference/agent) と
-同じように動きます。エージェントには初回呼び出し時に読み込まれる AI SDK が必要で、この例では `zod`
-で型付きの結果を読み取るため、エンジンと一緒に `ai` と `zod` をインストールしてください。
+`ai`（型付きの `extract` スキーマを使う場合は `zod` も）をインストールし、`launch()` に
+`agents` を渡します。デフォルトのモデルはないため、必ず指定してください。
 
 ```ts title="checkout.ts"
 import { launch } from '@e2e-dev/core';
@@ -352,44 +224,22 @@ if (order.total <= 39_000) {
 }
 ```
 
-デフォルトのモデルはないため必ず指定してください。`agent.act` のデフォルトタイムアウトは 120 秒です
-（呼び出しごとに `timeout` で上書きできます）。
-
-別のモデルやツールセットを使うには、[`agents`](/reference/config#agents) の下に名前付きエントリーを
-追加し、呼び出し時に `{ agent: 'reviewer' }` で選択します。ツールは `defineTool` の結果を直接渡して
-ください。ツールファクトリー向けにサービスを起動するのはテストランナーだけです。
-
 ### 記録したステップをリプレイする
 
-`launch` に `cache` を設定すると、成功した `agent.act` ステップを記録し、次回の実行ではモデル呼び出し
-なしでリプレイできます。各フローに対して安定した `name` を `launch()` に渡してください。名前のない
-コンテキストはデフォルト名を共有します。キャッシュはアプリ、有効なエンジン設定、エージェント名、指示、
-パラメーター、およびコンテキスト内での出現回数もキーに使います。
-
-ローカルの記録をプレビューホストでリプレイするには、両方のホストで同じ
-[`appIdentity` と `environment`](/reference/core#appidentity) を `launch()` または `prepare()` に渡します
-（例: `{ appIdentity: 'shop', environment: 'test' }`）。プレビュー側が共有の記録を上書き・削除
-できないよう、プレビューでは `cache: 'read-only'` を設定してください。
-
-ステップのリプレイチェックが成功していれば、コンテキストが閉じるときに記録が保存されます。
-エージェントステップが失敗すると未確認の記録は破棄されます。リプレイとセルフヒーリングの仕組みは
+`launch()` に `cache` を設定し、各フローに安定した `name` を渡すと、`agent.act()` ステップを
+記録してモデル呼び出し 0 回でリプレイできます。ステップのリプレイチェックが成功していれば、
+コンテキストが閉じるときに記録が保存されます。プレビューホスト間で記録を共有するには、同じ
+[`appIdentity` と `environment`](/reference/core#appidentity) を渡し、プレビュー側で
+`cache: 'read-only'` を設定してください。[`cache`](/reference/core#cache) と
 [キャッシュ](/cache) を参照してください。
-
-| オプション | デフォルト | 意味 |
-| --- | --- | --- |
-| `dir` | `E2E_CACHE_DIR`、未設定時は `.e2e/cache` | キャッシュディレクトリ（`launch` の `cwd` からの相対パス）。 |
-| `mode` | `read-write`、`CI` 設定時は `read-only` | 書き込みなしでリプレイするには `read-only`、無効化するには `off` を設定します。`cache: 'read-write'` のようにモードだけを文字列で渡すこともできます。 |
-| `strict` | `false` | モデルを呼び出す代わりに、古い記録や欠落した記録で失敗させます。 |
-| `store` | - | ローカルファイルの代わりに使う独自の [`CacheStore`](/cache)。 |
 
 ## 別のテストランナーで使う
 
-収集、アサーション、リトライ、レポートは使用しているランナーに任せます。ワーカーまたはテストファイル
-ごとに 1 つのエンジンを準備し、各テストで新しいコンテキストを起動します。
+ワーカーまたはテストファイルごとに 1 つのエンジンを準備し、各テストで新しいコンテキストを起動します。
 
 <Tabs>
   <Tab title="Playwright Test">
-    記録を分離するため Playwright のテスト ID を使います。コンテキストを閉じる前に失敗時のスクリーンショットを添付します。
+    記録を分離するため Playwright のテスト ID を `name` に使い、コンテキストを閉じる前に失敗時のスクリーンショットを添付します。
 
     ```ts title="tests/fixtures.ts"
     import { test as base } from '@playwright/test';
@@ -432,7 +282,7 @@ if (order.total <= 39_000) {
     ```
   </Tab>
   <Tab title="Vitest">
-    テストがタイムアウトしたときに実行中の操作をキャンセルできるよう、Vitest の `signal` を渡します。スペースを含むタイトルでは、[名前のルール](/reference/core#launch) に合う安定した ID を使ってください。
+    タイムアウト時に実行中の操作をキャンセルできるよう、Vitest の `signal` を渡します。スペースを含むタイトルでは、[名前のルール](/reference/core#launch) に合う安定した ID を使ってください。
 
     ```ts title="tests/checkout.test.ts"
     import { expect, test as base } from 'vitest';
@@ -463,14 +313,6 @@ if (order.total <= 39_000) {
     ```
   </Tab>
 </Tabs>
-
-| ルール | 理由 |
-| --- | --- |
-| 共有設定 | アプリを設定したエンジンと、`agents`、`cache` は `prepare()` で 1 回だけ設定します。各テストは `launch()` に独自の `name`、`overrides`、`storage`、`signal` を渡せます。 |
-| シグナル | `launch` はシグナルハンドラーを登録しないため、ランナーの `SIGINT` や `SIGTERM` の処理とフィクスチャの後処理がそのまま機能します。 |
-| キャンセルとタイムアウト | Vitest の `signal` など、ランナーの `AbortSignal` を `launch()` に渡します。Playwright Test では、フィクスチャの後処理が失敗スクリーンショットを撮る時間を確保できるよう `signal` を省略してください。操作ごとのデフォルトタイムアウトは `prepare()` の `timeout` で設定します。 |
-| キャッシュ済みステップの確定 | 各テストに安定したコンテキスト名を付けます。後続の失敗で記録が破棄されないよう、`agent.act()` の後に `locator.waitFor()` などのチェックを続けてください。 |
-| アーティファクトの保持 | `dispose()` の後もスクリーンショットや録画を残すには `prepare()` に `artifactsDir` を渡すか、コンテキストが開いているテスト後処理中に添付してください。 |
 
 ## 次のステップ
 

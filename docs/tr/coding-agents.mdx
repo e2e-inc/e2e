@@ -190,13 +190,16 @@ kaldırır ve testi `--no-cache` ile bir kez çalıştırır. Bkz.
 `e2e run` sırasında açık kalabilir. Alt ajanlar dahil her ajan
 [kendi oturumunu](/reference/mcp#several-sessions) açar.
 
+<ExampleBanner slug="software-factory" />
+
 ## Ajan bir hatayı nasıl okur
 
 Terminal, her hatanın altında bir [iz sayfasının](/debugging#traces) yolunu
 yazdırır (`❯ trace .e2e/results/<test>/trace.md`). Ajan ham `report.json` yerine
 `trace.md` dosyasını okur. Bu dosyada başarısız olan satır, her adımın hangi öğeyi hedeflediği ve
 nasıl sonuçlandığı, konsol hataları, başarısız ağ istekleri, ajanın son turları ve hata anındaki
-ekran bulunur.
+ekran bulunur. Bir testin sayfası test biter bitmez yazılır, böylece uzun bir çalıştırma sırasında
+ajan çalıştırma bitmeden `.e2e/results/` altından bir hatayı okuyabilir.
 
 - **İzde olmayan bir ekran.** Ajan akışı yeniden gezmek yerine o URL'yi bir
   oturumda açar.

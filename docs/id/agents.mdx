@@ -15,13 +15,13 @@ beberapa persona.
 ## Tentukan agent bernama
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
 const vocabulary = 'Plans are called tiers. Billing lives under Settings. "Approve" on an order refunds it.';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: { model: gateway('openai/gpt-6-luna-fast'), context: vocabulary },
@@ -33,7 +33,7 @@ export default {
     buyer: { model: gateway('openai/gpt-6-luna-fast'), system: 'You are a first-time buyer.', context: vocabulary },
     admin: { model: gateway('openai/gpt-6-luna-fast'), system: 'You manage orders and approve refunds.', context: vocabulary },
   },
-} satisfies E2EConfig;
+});
 ```
 
 Entri dapat berisi `model`, [`judge`](/models#a-judge-of-its-own) opsional,
@@ -173,6 +173,12 @@ milik `admin`, dan perubahan pada `agentContext` akan memicu perekaman ulang.
 Agent bukan pengguna yang sudah masuk. Untuk persona yang sudah masuk,
 pasangkan setiap agent dengan `session` di blok describe terpisah. Lihat
 [Autentikasi](/authentication#several-signed-in-users).
+
+<ExampleBanner
+  slug="i18n"
+  title="Uji satu situs dalam tiga bahasa dengan persona"
+  description="Formulir kontak Nuxt dalam bahasa Inggris, Jerman, dan Spanyol, diuji oleh satu rangkaian tes berbahasa Inggris dengan satu persona per bahasa."
+/>
 
 ## Sesuaikan agent
 

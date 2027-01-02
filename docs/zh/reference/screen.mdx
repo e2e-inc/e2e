@@ -93,7 +93,7 @@ screen.getByRole('heading', /welcome/i, { level: 1 });
 
 - `<legend>`、`<figcaption>` 或 `<caption>` 分别为其字段集、图形或表格命名。
 - 对于 accname 根据内容命名的角色（按钮、链接、标题、标签页、菜单项、选项、复选框、单选按钮、开关、单元格、行表头或列表头、行、树节点、工具提示），名称来自其后代，包括自定义元素的影子树。带有自身角色且不是文本或结构的后代（`status` 徽标、树节点的子 `group`、`img`）只贡献其标签或 `title`：包含 `Inbox <span role="status">3</span>` 的标签页名称为 `Inbox`。
-- 没有 `value` 的 `<input type="submit">` 或 `type="reset"` 分别读取为 `Submit` 或 `Reset`。
+- 提交、重置或按钮类型的 `<input>` 会读取其 `aria-labelledby` 或 `aria-label`，否则读取其 `value`，绝不读取其 `<label>`。没有 `value` 时，提交或重置输入框分别读取为 `Submit` 或 `Reset`，按钮输入框则读取其 `title`。
 
 ##### 设备上的角色
 
@@ -103,7 +103,8 @@ screen.getByRole('heading', /welcome/i, { level: 1 });
 
 `contenteditable` 编辑宿主，即 TipTap、ProseMirror、Lexical 或 Slate 编辑器渲染到的根节点，为 `textbox`。
 
-- 它的值是渲染后的文本。获得焦点时，其 `selection` 是内部选中的文本。值保留空格和换行，因此 `toHaveValue` 和 `inputValue()` 会像读取 textarea 一样读取 `white-space: pre-wrap` 编辑器。
+- 它的值是渲染后的文本（`innerText`）。获得焦点时，其 `selection` 是内部选中的文本。值保留空格和换行，因此 `toHaveValue` 和 `inputValue()` 会非常接近 textarea 的方式读取 `white-space: pre-wrap` 编辑器。
+- 在 Chromium 上，`fill()` 在 `pre-wrap` 编辑器中输入的空行可能读取为两个换行符，因此 `toHaveValue` 可能与输入的文本不匹配。
 - 空编辑器读取为 `''`：包括仅包含 `<p><br></p>`，或编辑器用来填充空行的零宽不换行空格的情况。这些填充内容绝不会成为值的一部分。
 - 在观察结果中，它通过 `aria-label`、`placeholder`、`aria-placeholder` 或编辑器绘制的 `data-placeholder` 命名。严格的 `getByRole()` 查询和 `toHaveAccessibleName()` 会忽略 `placeholder`、`aria-placeholder` 和 `data-placeholder`（与 Playwright 一致），因此仅读取 `aria-label`、`aria-labelledby` 或 `title`。其内部的块是内容，不是文本框。
 - 标签不影响角色：`<article contenteditable>` 是编辑器，而非文章。变为可编辑的原生控件或绘制表面保留自身角色。
@@ -191,7 +192,7 @@ screen.getByTestId(/total-budgeted$/);
 ```
 
 - 在网页端，`testId` 是引擎测试 ID 属性的值（`web({ testIdAttribute })`，默认为 `data-testid`）。
-- 在设备上，它是无障碍标识符或资源 ID。关于命名空间，参阅移动端引擎的 [Android 资源 ID](/reference/mobile#capabilities)。
+- 在设备上，它是无障碍标识符或资源 ID。关于各 UI 框架如何设置它，参阅[各框架的测试 ID](/reference/mobile#test-ids-by-framework)；关于命名空间，参阅 [Android 资源 ID](/reference/mobile#capabilities)。
 - 字符串区分大小写地匹配完整 ID；`RegExp` 对其进行正则匹配。
 - 唯一的选项是 `visible`。
 
@@ -359,7 +360,7 @@ await screen.back({ timeout: 10_000 }); // default: actionTimeout (30 seconds)
 | 抛出的错误 | 触发条件 |
 | --- | --- |
 | `APP_NOT_OPEN` | 引擎报告了无效状态。 |
-| `ACTION_FAILED` | 操作失败或超时，或标签页或窗口没有可后退的页面。 |
+| `ACTION_FAILED` | 操作失败或超时、标签页或窗口没有可后退的页面，或 iOS 模拟器上的后退滑动未产生任何变化。 |
 | `UNSUPPORTED_CAPABILITY` | 引擎不支持后退导航。 |
 
 #### `screen.screenshot`
@@ -382,12 +383,13 @@ const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height
 - 文件是该次尝试在 `screenshots/` 下的产物。报告中记录的是相对于产物根目录的路径。
 - `list` 报告器的摘要会在 `Screenshots` 行中列出最多 10 个文件，其余只显示数量。该行也包含 [`locator.screenshot`](#screenshot) 的文件。
 - `label` 用于命名步骤并拼入文件名。
-- 在页面导航过程中截图会截取当前显示的文档。
+- 在页面导航过程中截图会截取当前显示的文档。当下一页的响应正在途中时，Chromium 和 Electron 会最多等待 2 秒，然后按原样截取当前仍显示的页面，且不会将其动画跳至末尾。`fullPage` 或 `clip` 截图不会截取仍在显示的旧页面。
+- 在网页端，截图（包括 `locator.screenshot()`）会将所有有限时间的动画跳至末尾并停留在那里。CSS 动画会触发 `animationend`，Web Animation 会触发 `finish` 且 `finished` 会解析，因此动画结束时自行移除的轻提示（toast）在截图后会消失。滚动驱动动画和零速率动画则保持在当前位置。
 
 | 抛出的错误 | 触发条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | 未知选项、尺寸非正的无效矩形 `clip`，或完全落在视口或页面之外的 `clip`。 |
-| `UNSUPPORTED_CAPABILITY` | 引擎不支持截图；在无法截取视口之外区域的引擎上使用 `fullPage`；在不支持 `observe` 或截图不是 PNG 的引擎上使用 `clip`；或在 Electron 上整页任一边超过 16384 图像像素（请使用 `clip`）。 |
+| `UNSUPPORTED_CAPABILITY` | 引擎不支持截图；在无法截取视口之外区域的引擎上使用 `fullPage`；在不支持 `observe` 或截图不是 PNG 的引擎上使用 `clip`；在 Electron 上整页任一边超过 16384 图像像素；或在 Firefox 和 WebKit 上整页超过 16777216 图像像素或任一边超过 32768 像素（请使用 `clip`）。 |
 | `ACTION_FAILED` | 在 Chromium 中，页面持续过于繁忙而无法捕获（例如长时间运行的脚本或永不响应的第三方小组件），直至达到操作超时。 |
 | `POLICY_DENIED` | 在 Electron 中，窗口在截图过程中加载了另一个文档。 |
 | `ENGINE_FAILURE` | 截图失败。 |
@@ -536,7 +538,7 @@ await screen.swipe({
 await screen.swipe({ from: { x: '50%', y: '80%' }, to: { x: '50%', y: '20%' } });
 ```
 
-传入 `{ direction, distance?, duration? }` 进行滚动。在网页端和移动端，这会滚动屏幕中心下方的容器；如果该处没有滚动容器，则滚动整个屏幕。
+传入 `{ direction, distance?, duration? }` 进行滚动。在网页端、Electron 和移动端，这会滚动屏幕中心下方的容器；如果该处没有滚动容器，则滚动整个屏幕。
 
 - `direction` 设置内容的移动方向，而非手指方向。`'down'` 显示下方内容。
 - `distance` 是沿该轴滚动容器的比例，大于 `0` 且不超过 `1`。默认为 `0.5`。
@@ -544,7 +546,7 @@ await screen.swipe({ from: { x: '50%', y: '80%' }, to: { x: '50%', y: '20%' } })
 
 在设备上，每次拖动最多覆盖容器的 `0.65`，因此更大的 `distance` 值会拆分为多段等距拖动。手指抬起后内容会惯性滑行，可能超过 `distance`，而较短的 `duration` 会让它滑行得更远。
 
-在网页端，滑动会将指针移动到屏幕中心，发送一次对应容器 `distance` 的滚轮事件，并忽略 `duration`。移动指针可能会触发悬停状态。在 iframe 内，`distance` 使用的是视口尺寸，因此请在面板上调用 [`locator.swipe()`](#swipe) 以按面板自身尺寸滚动。启用触摸屏模拟（[网页端](/reference/web#touchscreen)、[Electron](/reference/electron#touchscreen)）时，它会发送触摸拖动而非滚轮事件，不会移动指针，并遵循上述设备规则（在网页端的 iframe 内，`distance` 仍然使用视口尺寸）。
+在网页端和 Electron 上，滑动会将指针移动到屏幕中心，发送一次对应容器 `distance` 的滚轮事件，并忽略 `duration`。移动指针可能会触发悬停状态。在网页端的 iframe 内，`distance` 使用的是视口尺寸，因此请在面板上调用 [`locator.swipe()`](#swipe) 以按面板自身尺寸滚动。启用触摸屏模拟（[网页端](/reference/web#touchscreen)、[Electron](/reference/electron#touchscreen)）时，它会发送触摸拖动而非滚轮事件，不会移动指针，并遵循上述设备规则（在网页端的 iframe 内，`distance` 仍然使用视口尺寸）。
 
 传入 `{ from, to, duration? }` 在两个视口坐标之间滑动，例如用于显示行操作或关闭面板。在设备上它作为触摸滑动运行，在其他平台上作为指针拖动运行。启用触摸屏模拟（[网页端](/reference/web#touchscreen)、[Electron](/reference/electron#touchscreen)）时，它会按 `duration`（默认 300 ms）匀速发送触摸滑动，过短而无法平移的路径会以 `ACTION_FAILED` 失败。
 
@@ -853,15 +855,23 @@ await screen.getByText('Shipping address').tap({ count: 3 });
 
 - `count`：连续点击的次数，取值为正的安全整数（safe integer），默认为 1。在浏览器中，这些点击作为一次多击送达，因此三击会选中一个段落。在触摸屏模拟下，触摸点击会依次送达，不会选中文本。在设备上，它们是以 `doubleTap` 的节奏按下的 `count` 次。`tap({ count: 2 })` 与 [`doubleTap()`](#doubletap) 是同一个操作，`click({ count: 2 })` 与 `dblclick()` 是同一个操作。3 次及以上需要引擎列出 `multiTap` 操作；浏览器引擎和移动端引擎都支持。
 - `modifiers`：指针点击时按住的修饰键：`Shift`、`Control`、`Alt`、`Meta` 或 `ControlOrMeta`（Windows 和 Linux 上为 Control，macOS 上为 Meta）。浏览器引擎会按住这些修饰键。
-- `position`：相对于节点左上角、位于边框内部的偏移量，单位与 [`boundingBox()`](#boundingbox) 相同。省略时由平台选择落点，通常为节点中心。如果引擎列出了 `scrollIntoView`，它会将节点滚动到视图中。点击会跳过节点的其他可操作性检查。在 iOS 上，引擎仍会检查键盘是否遮挡了该点。
+- `position`：相对于节点左上角、位于边框内部的偏移量，单位与 [`boundingBox()`](#boundingbox) 相同。省略时由平台选择落点，通常为节点中心。如果引擎列出了 `scrollIntoView`，它会将节点滚动到视图中。在网页端、Electron 和桌面端引擎上，随后会等待元素停止移动，并在其静止的位置点击该点。在移动端引擎上，它会像普通 `tap()` 一样等待屏幕过渡和最近操作后的稳定，但不会等待在原本静止的屏幕上自行移动的控件。如果等待期间元素被替换，运行器会找到新的匹配项并点击它。不执行启用和遮挡检查。在 iOS 上，引擎仍会检查键盘是否遮挡了该点。
+
+如需点击永不停止移动的元素，请先用 [`boundingBox()`](#boundingbox) 读取其边界框，再调用不等待的 [`screen.tapAt()`](#screen-tapat)：
+
+```ts
+const box = await screen.getByRole('button', 'Stop').boundingBox();
+if (box === null) throw new Error('Stop button has no box');
+await screen.tapAt({ x: box.x + 12, y: box.y + 12 });
+```
 
 | 抛出的错误 | 触发条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | 未知或重复的修饰键、同时使用 `modifiers` 和 `position`、`count` 不是正的安全整数，或在使用 `position` 的同时指定大于 1 的 `count`。 |
 | `UNSUPPORTED_CAPABILITY` | 在 `actions` 未声明 `modifiers` 的引擎上使用 `modifiers`，包括移动端引擎；在执行操作前抛出。 |
 | `UNSUPPORTED_CAPABILITY` | 在没有 `multiTap` 操作的引擎上使用 3 或更大的 `count`，或 `count` 超过引擎的上限（移动端引擎为 200）；在执行操作前抛出。 |
-| `UNSUPPORTED_CAPABILITY` | 在不支持 `tap` 指针操作的引擎上使用 `position`。 |
-| `ACTION_FAILED` | 超时后 iOS 键盘仍遮挡点击位置，或 iOS 报告了键盘但无法定位。使用 `position` 时，如果 iOS 无法排除键盘遮挡，或浏览器引擎无法将节点滚动到视图中，点击也会失败。 |
+| `UNSUPPORTED_CAPABILITY` | 在 `actions` 未声明 `position` 的引擎上使用 `position`（包括未开启 `physicalInput` 的桌面端引擎）；在执行操作前抛出。 |
+| `ACTION_FAILED` | 超时后 iOS 键盘仍遮挡点击位置，或 iOS 报告了键盘但无法定位。使用 `position` 时，如果在网页端、Electron 或桌面端引擎上元素在超时前持续移动、在移动端上过渡或操作后等待超时、iOS 无法排除键盘遮挡、浏览器引擎无法将节点滚动到视图中，或节点变为隐藏并持续隐藏至超时而其定位器仍匹配它，点击也会失败。不会执行任何点击。 |
 | `ENGINE_FAILURE` | 使用 `position` 时，iOS 运行器无法生成[所需的快照](/reference/mobile#visibility)。不会发送点击。 |
 | `LOCATOR_NOT_FOUND` | 对已解析但在超时内始终没有可见边界框的节点使用 `position`。 |
 
@@ -949,6 +959,7 @@ await screen.getByLabel('City').pressSequentially('War', { delay: 50 });
 - `delay` 指定字符之间等待的毫秒数，每个字符通过独立的键盘调用发送。不设置时，整段文本通过一次调用发送。
 - 聚焦、暂停和按键共享同一个操作截止时间：暂停会在截止时截断，之后不再发送任何字符。
 - 与 `fill` 一样，该步骤记录定位器，不记录文本。
+- 在网页端和 Electron 上，已获得焦点的输入框会在当前插入符（caret）位置输入文本。`email` 和 `number` 输入框无法设置插入符位置，因此由浏览器决定文本输入的位置。
 
 | 抛出的错误 | 触发条件 |
 | --- | --- |
@@ -1050,6 +1061,8 @@ focus(options?: ActionOptions): Promise<void>;
 await screen.getByLabel('Email').focus();
 ```
 
+在网页端和 Electron 上，此前未获得焦点的文本框、textarea 或 contenteditable 元素会将插入符放在其内容末尾。页面上选中内容的 focus 事件处理程序仍会生效。
+
 #### `blur`
 
 ```ts
@@ -1086,13 +1099,15 @@ await screen.getByLabel('Receipt').setInputFiles({
 await screen.getByLabel('Receipt').setInputFiles([]);
 ```
 
-仅限网页端。路径相对于项目根目录解析。传入仅包含 `FilePayload` 字段的普通对象：`name: string`、`mimeType: string` 和 `buffer: Buffer`。可传入单个 payload 或 payload 数组；不要在数组中混用路径和 payload。合并后的 payload 大小必须小于 50 MiB。对于更大的文件，如果测试目标支持传输该大小的文件，请改用路径。空数组会清空输入，并触发 `input` 和 `change`。会打开文件选择器的按钮也接受相同的输入。
+仅限网页端。路径相对于项目根目录解析。传入仅包含 `FilePayload` 字段的普通对象：`name: string`、`mimeType: string` 和 `buffer: Buffer`。可传入单个 payload 或 payload 数组；不要在数组中混用路径和 payload。合并后的 payload 大小必须小于 50 MiB。对于更大的文件，如果测试目标支持传输该大小的文件，请改用路径。空数组会清空输入，并触发 `input` 和 `change`。会打开文件选择器的按钮也接受相同的输入。该操作会等待文件输入框处于启用状态且非 inert，超时则以 `ACTION_FAILED` 失败。
 
 | 抛出的错误 | 触发条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | 路径为空或缺失、路径位于运行器无法搜索的目录下、无效的 payload、混用路径和 payload，或 payload 总大小达到或超过 50 MiB。向没有 `multiple` 属性的文件输入框传入多个文件时也会报此错误。 |
 | `UNSUPPORTED_CAPABILITY` | 在设备上调用，或在未声明 `setInputFilePayloads` 的引擎上使用 payload。 |
-| `ACTION_FAILED` | 按钮没有打开文件选择器。 |
+| `ACTION_FAILED` | 按钮没有打开文件选择器，或打开的是 File System Access 选择器（`showOpenFilePicker()`）而非文件输入框。 |
+
+<ExampleBanner slug="file-upload" />
 
 #### `dragTo`
 
@@ -1105,6 +1120,8 @@ await screen.getByText('Design review').dragTo(screen.getByRole('region', 'Done'
 ```
 
 启用触摸屏模拟（[网页端](/reference/web#touchscreen)、[Electron](/reference/electron#touchscreen)）时，`dragTo` 发送触摸事件，不会启动 HTML 拖放（`draggable="true"`）。
+
+如果放置目标已在页面中但在按住起点之前处于隐藏状态，请使用 `getByTestId()` 或 `screen.locator()` 定位它：角色查询会跳过隐藏元素，因此 `dragTo` 会在按下之前就报 `LOCATOR_NOT_FOUND`。按下后才添加到页面中的目标无论哪种方式都无法找到。
 
 | 抛出的错误 | 触发条件 |
 | --- | --- |
@@ -1321,7 +1338,7 @@ boundingBox(): Promise<{ x: number; y: number; width: number; height: number } |
 const map = (await screen.getByRole('image', 'Map').boundingBox())!;
 ```
 
-边界框相对于视口，在网页端以 CSS 像素为单位，在 iOS 和 macOS 上以点为单位，在 Android 上默认以密度无关像素（dp）为单位，或在设置 [`coordinates: 'px'`](/reference/mobile#coordinates) 时以物理像素为单位。在 Android 上使用 dp 时，边界框可能与布局的 dp 值相差不到 1 dp，因为 Android 报告的是整数物理像素（例如在 2.625 密度下，100 dp 高度为 100.19）。比较 Android 尺寸时请使用容差，例如 `toBeCloseTo(value, 0)`。没有布局框的节点（自身或祖先设置了 `display: none`）返回 `null`。`visibility: hidden` 节点保留其边界框。在网页端，与 Playwright 一样，带描边的 SVG 图形的边界框包含其描边，因此带有 `stroke-width="12"` 的水平 `<line>` 高度为 12 像素。
+边界框相对于视口，在网页端以 CSS 像素为单位，在 iOS 和 macOS 上以点为单位，在 Android 上默认以密度无关像素（dp）为单位，或在设置 [`coordinates: 'px'`](/reference/mobile#coordinates) 时以物理像素为单位。在 Android 上使用 dp 时，边界框可能与布局的 dp 值相差不到 1 dp，因为 Android 报告的是整数物理像素（例如在 2.625 密度下，100 dp 高度为 100.19）。比较 Android 尺寸时请使用容差，例如 `toBeCloseTo(value, 0)`。没有布局框的节点（自身或祖先设置了 `display: none`）返回 `null`。`visibility: hidden` 节点保留其边界框，被其 iframe 滚动到部分或完全不可见的节点也一样，除非 [transform 旋转或镜像了该 iframe](/reference/web#framelocator)。在网页端，与 Playwright 一样，带描边的 SVG 图形的边界框包含其描边，因此带有 `stroke-width="12"` 的水平 `<line>` 高度为 12 像素。
 
 #### `screenshot`
 

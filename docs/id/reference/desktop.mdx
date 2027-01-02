@@ -308,7 +308,7 @@ peluncuran terakhirnya.
 | Anggota kontrak | Pada target desktop |
 | --- | --- |
 | `observe` | Pohon aksesibilitas sebuah jendela, beserta sheet dan menu konteks atau pop-up yang terbuka: jendela pertama untuk `screen`, jendela aktif untuk agent. Lihat [Membaca jendela](#reading-a-window). |
-| `perform` | `tap`, `secondaryTap`, `fill`, `clear`, `check`, `uncheck`, `focus`, `scrollIntoView`, `selectOption`, `swipe`, dan `press`. Dengan [`physicalInput`](#physicalinput), juga `doubleTap` dan `hover`. `blur`, `longPress`, `dragTo`, `setInputFiles`, dan `modifiers` pada ketukan tidak dideklarasikan. |
+| `perform` | `tap`, `secondaryTap`, `fill`, `clear`, `check`, `uncheck`, `focus`, `scrollIntoView`, `selectOption`, `swipe`, dan `press`. Dengan [`physicalInput`](#physicalinput), juga `doubleTap` dan `hover`. Ketukan berposisi memerlukan `physicalInput` dan jika tidak akan gagal dengan `UNSUPPORTED_CAPABILITY`. `blur`, `longPress`, `dragTo`, `setInputFiles`, dan `modifiers` pada ketukan tidak dideklarasikan. |
 | `performAt` | Hanya dengan `physicalInput`: `tap`, `doubleTap`, `secondaryTap`, dan `hover` pada satu titik. |
 | `keyboard` | `type` dan `press` ke apa pun yang sedang fokus. [`screen.keyboard`](/reference/screen#keyboard) menjadikan jendela screen itu sebagai key window aplikasi terlebih dahulu. Lihat [Tombol](#keys). |
 | `screens` | Setiap jendela adalah [screen milik `context` tes](/reference/context): `context.screens()` dan `context.waitForScreen()`, serta pada setiap screen `title`, `isClosed`, `isActive`, `activate`, dan `close`. Desktop tidak memiliki `newScreen` dan menjalankan satu aplikasi per tes. Untuk [meluncurkan klien lain](/reference/context#launch), tentukan target yang berbeda. |
@@ -590,6 +590,17 @@ fisik.
   dalam elemen (tombol atau field teks pada baris) berada di bawah pointer,
   sebelum atau sesudah perpindahan.
 - Ketukan pada titik, atau hover, ditolak jika jendela lain berada di atasnya.
+- `tap({ position })` dan `click({ position })` menunggu hingga kotak elemen
+  tetap sama selama 50 ms sebelum mengklik, dan gagal dengan `ACTION_FAILED`
+  jika elemen terus bergerak hingga batas waktu. Ketika elemen tanpa identitas
+  stabil berpindah dari posisi lamanya selama penantian itu, engine memeriksa
+  kandidat yang cocok berdasarkan role, nama, ID tes, dan struktur di dalam
+  kontainer terdekat yang dapat diidentifikasi. Dua atau lebih kecocokan di sana
+  langsung gagal dengan `ACTION_FAILED`. Satu kecocokan diikuti hanya jika
+  setiap kontainer di antaranya yang tidak dapat diidentifikasi mempertahankan
+  role, nama, ID, dan urutan yang sama di antara saudara yang identik. Jika
+  tidak, atau jika pembacaan jendela terpotong, runner meresolusi ulang
+  locator.
 - Begitu klik pertama dari klik ganda terkirim, klik kedua langsung menyusul,
   apa pun yang dibuka klik pertama.
 - Dua target desktop berjalan bersamaan. Dengan `physicalInput: true`, keduanya
@@ -731,6 +742,10 @@ item menu. Chrome jendela (Close, Minimize, Zoom) dikecualikan.
   [status item](#status-items), yang terbaca kosong. Jendela yang tidak dapat
   dibaca tidak pernah terbaca kosong, sehingga `not.toBeVisible()` tidak dapat
   lolos padanya.
+- Teks pada row, cell, table, list, group, pane, atau window yang dibaca oleh
+  `toHaveText()`, `toContainText()`, dan `textContent()` adalah teks yang
+  ditampilkan di dalamnya: teks statis, heading, dan nilai kolom teks, bukan
+  kolom kata sandi atau node tersembunyi.
 - Setelah [`app.close()`](#close), locator langsung gagal dengan `APP_NOT_OPEN`,
   sehingga assertion negatif tidak dapat lolos pada aplikasi yang tidak
   berjalan.

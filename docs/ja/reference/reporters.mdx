@@ -94,7 +94,7 @@ reporters: ['line'],
 
 - TTY では、最後に開始または完了したテストをこの行に表示します。stdout がターミナルでない場合（パイプ、リダイレクト、多くの CI）は、各テストの完了時にその行を出力します。
 - `[3/12]` は、選択したテストのうち、リトライ後の最終結果が出た件数です。テストを把握する前に実行が止まった場合、総数は `?` になります。この行にステップは表示しません。
-- 失敗またはタイムアウトしたテストは、最後の `Failed Tests` ではなく、その時点で失敗の詳細を出力します。トレースページは実行の終了時に書き込まれるため、ここには表示されず、最後の `Failed` 行に表示されます。
+- 失敗またはタイムアウトしたテストは、最後の `Failed Tests` ではなく、その時点で失敗の詳細を出力します。トレースページはここには表示されず、最後の `Failed` 行に表示されます。
 - 実行ヘッダー、サマリー、ステップのプロンプト、コードが出力した内容は `list` と同じ形式です。
 
 stdout に出力し、`json` と併用する場合は stderr に出力します。`line({ stream: 'stderr' })` で出力先を変更できます。
@@ -589,7 +589,7 @@ type StepProgress = (
 
 `end` フェーズの `error` と `explanation` は秘匿済みです。`blocked` や `cancelled` を含め、`status` をそのまま扱ってください。成功以外のすべてのステップを、プロダクトの不具合と見なさないでください。
 
-`end` フェーズの `cache` は、ステップの [`StepCacheInfo`](/reference/agent#agent-act) の `mode` と `reason` であり、`agent.act` ステップにおける[リプレイキャッシュの役割](/cache#why-a-step-was-not-replayed)を示します。キャッシュを参照しなかった場合は省略します。
+`end` フェーズの `cache` は、ステップの [`StepCacheInfo`](/reference/agent#agent-act) の `mode` と `reason` であり、`agent.act` ステップにおける[リプレイキャッシュの役割](/reference/config#why-a-step-was-not-replayed)を示します。キャッシュを参照しなかった場合は省略します。
 
 ランナーが発行するすべてのステップフェーズには、`progress.identity` を含めます。
 

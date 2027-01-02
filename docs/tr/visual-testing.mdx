@@ -181,6 +181,75 @@ e2e yalnızca `mask` ve `maskRegions` içinde listelediklerinin üzerini boyar.
 Saklanan bir ekran görüntüsü parola alanlarını uygulamanın çizdiği hâliyle
 gösterir, bu yüzden gerçek bir değer gösteren alanları maskele.
 
+## Hareketi karşılaştır (deneysel)
+
+Bir ekran görüntüsü, geçiş sırasında kaybolan bir paneli kaçırabilir. Uygulamanın
+iki sürümünde (bir referans ve bir aday) aynı eylemi kaydet. Sonra video
+okuyabilen bir modele adayın hâlâ beklediğin gibi davranıp davranmadığını sor.
+
+Bu işlem bir model gerektirir; çünkü prompt'un "panel görünür kalır" gibi bir
+davranışı tarif eder ve piksel karşılaştırması bunu değerlendiremez. Ayrıca
+yükleme gerekir; çünkü model yalnızca sağlayıcısının tuttuğu dosyaları okur.
+Sabit bir görüntü için yerelde karşılaştırma yapan `toHaveScreenshot`
+matcher'ını kullan.
+
+`e2e/experimental/video-review` modülünü içe aktarmak matcher'ı ekler. Web
+motoru ve bir OpenAI modeliyle çalışır. `ai` ve `@ai-sdk/openai` paketlerini
+kur, `OPENAI_API_KEY` değişkenini ayarla. `E2E_FFMPEG_PATH` değişkenini
+`libx264` ve `libvpx-vp9` destekli güvenilir bir `ffmpeg` ikilisinin mutlak
+yoluna ayarla. `ffprobe` ikilisini aynı dizine koy. `secrets` ya da uygulama
+parolası içermeyen bir yapılandırma kullan. Bir yapılandırma uygulama gizli
+bilgisi tanımladığında e2e yüklemeyi reddeder.
+
+Kayıtlar en fazla 1280 x 720 olabilir. Daha geniş ya da uzun bir viewport için
+`web({ screencast: { size } })` ayarla. Testte `video: 'off'` ayarla ve
+eylemleri hizalamak için her kayda milisaniye cinsinden kendi başlangıç
+zamanını ver.
+
+```ts
+import { openai } from '@ai-sdk/openai';
+import { expect, test } from 'e2e';
+import 'e2e/experimental/video-review';
+
+test('the checkout panel stays visible', { video: 'off' }, async ({ screen }) => {
+  async function record(route: string) {
+    await screen.navigate(route);
+    const checkout = screen.getByRole('button', 'Check out');
+    await expect(checkout).toBeVisible();
+    await screen.startRecording();
+    const actionAt = Date.now();
+    await checkout.tap();
+    await expect(screen.getByRole('status')).toHaveText('Complete');
+    const videos = await screen.stopRecording();
+    return { videos, start: actionAt - Date.parse(videos[0].startedAt) };
+  }
+
+  const reference = await record('/reference');
+  const candidate = await record('/candidate');
+  await expect(candidate).toPassVideoReview({
+    reference,
+    duration: 2800,
+    native: {
+      provider: openai,
+      model: 'gpt-6.3-astra',
+      prompt: 'The checkout panel stays visible throughout the transition.',
+      allowUnredactedUpload: true,
+    },
+  });
+});
+```
+
+Bu çağrı prompt'u ve maskelenmemiş iki video penceresini sağlayıcıya gönderir ve
+ücretlendirmeye yol açabilir. Yalnızca test verisi olan bir test uygulamasında
+kullan; gerçek bir hesabı yöneten bir çalıştırmada asla kullanma. Örnek üç
+saniyelik animasyonları kaydeder. Her pencere, kaydı durdurmadan önce bitmiş
+olmalıdır.
+
+Locator kontrollerini koru. Bir model bir hatayı kaçırabilir ya da olmayan bir
+hatayı bildirebilir. Kurulum, sınırlar ve hatalar için
+[video doğrulamaları](/reference/expect#video-assertions-experimental)
+bölümüne bak.
+
 ## Sıradaki adımlar
 
 <CardGroup cols={2}>

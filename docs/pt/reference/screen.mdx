@@ -543,7 +543,7 @@ await screen.back({ timeout: 10_000 }); // default: actionTimeout (30 seconds)
 | Lança | Quando |
 | --- | --- |
 | `APP_NOT_OPEN` | A engine informou um estado inválido. |
-| `ACTION_FAILED` | A operação falhou ou excedeu o tempo limite, ou a aba ou janela não tem página para a qual voltar. |
+| `ACTION_FAILED` | A operação falhou ou excedeu o tempo limite, a aba ou janela não tem página para a qual voltar, ou o gesto de deslizar para voltar em um simulador iOS não mudou nada. |
 | `UNSUPPORTED_CAPABILITY` | A engine não tem navegação para trás. |
 
 #### `screen.screenshot`

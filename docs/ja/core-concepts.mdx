@@ -13,7 +13,7 @@ description: "e2e における 3 種類のテストステップ（エージェ�
 | --- | --- | --- |
 | [ゴール](#goals) | `agent.act` | あり（[キャッシュ](/cache) からリプレイする場合を除く） |
 | [アサーション](#assertions) | `agent.assert`, `agent.waitFor`, `agent.extract` | あり |
-| [ロケーター](#locators) | `screen` と `expect` | なし |
+| [ロケーター](#locators) | `screen` と `expect` | なし（実験的な [`toPassVideoReview`](/reference/expect#video-assertions-experimental) を除く） |
 
 テストは完全に決定論的にすることもできます。ロケーターだけで書けばモデルを一切呼び出さず、
 API キーも不要です。完全にエージェント型にすることも、両方を組み合わせることもできます。
@@ -105,6 +105,12 @@ await agent.assert('the error message explains that an email address is required
 チャートやレイアウトには [`vision: true`](/reference/agent#vision) を渡します。
 モデルが見る内容とステップのコストについては [エージェントステップの仕組み](/agent-steps) で
 解説しています。
+
+<ExampleBanner
+  slug="ai-chat"
+  title="AI チャットアプリで意味をアサートする"
+  description="AI SDK を通じて実際のモデルで応答する Next.js サポートチャットを、壊れやすい文字列チェックではなくエージェントアサーションで検証します。"
+/>
 
 ## ロケーター
 

@@ -235,7 +235,7 @@ test('the agent opens General', async ({ app, agent, screen }) => {
 });
 ```
 
-  每个测试在执行第一步前都会全新启动应用，从干净状态开始，而不是接着上一个测试的状态继续。`screen.locator` 接受 [agent-device 选择器](/mobile#control-the-device)。
+  每个测试在执行第一步前都会全新启动应用，从干净状态开始，而不是接着上一个测试的状态继续。`screen.locator` 接受 [agent-device 选择器](/reference/mobile#locator)。
   </Tab>
 </Tabs>
 
@@ -272,11 +272,11 @@ bunx e2e run tests/agent.e2e.ts
 
 <Accordion title="常用选项配置示例">
 ```ts title="e2e.config.ts"
-import { server, type E2EConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
-export default {
+export default defineConfig({
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
   // One dev server for both targets, reused when one already runs on the port.
   services: { app: server({ executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost', reuseExisting: true }) },
@@ -288,7 +288,7 @@ export default {
   workers: 4,
   reporters: ['list', 'junit'],
   video: 'retain-on-failure',
-} satisfies E2EConfig;
+});
 ```
 
 `--target phone` 只运行一个测试目标。两个测试目标都打开同一个 `app` 服务，因此它们共享一个服务器进程。要运行 Firefox 或 WebKit，请在测试目标上设置 [`web({ browser })`](/reference/web#browser)。

@@ -23,6 +23,8 @@ export const migrationPrompt = `将这个项目的 Playwright 测试迁移到 e2
 
 e2e 可以在同一个项目中与 Playwright 并行运行，让你逐个文件迁移测试。`@e2e-dev/web` 不依赖 Playwright，因此你的 `@playwright/test` 版本不受影响。e2e 默认读取 `e2e.config.ts` 并查找 `tests/**/*.e2e.ts`，因此请确保两套文件匹配模式互不重叠。
 
+如果要继续只使用 Playwright Test 作为运行器，可以通过 [`@e2e-dev/core`](/core) 在用例中调用 e2e。它会打开自己的浏览器，因此无法操作 Playwright 的 `page`。
+
 <SetupPrompt>
 
 <Prompt description={migrationPrompt} children={migrationPrompt} actions={["copy", "cursor"]} />
@@ -168,6 +170,7 @@ bunx e2e run --last-failed --action-timeout 5000
 | Playwright | e2e |
 | --- | --- |
 | `page.goto(path)` | `screen.navigate(path)`，或 `screen.navigate(url, { timeout })` |
+| `page.goto('file://...')` | 将 `file:` URL 作为 `app.url`，然后用 `screen.navigate('about.html')` 打开其目录中的文件。参阅[以文件作为应用](/reference/config#a-file-as-the-app) |
 | `page.goBack()`、`goForward()`、`reload()`、`url()`、`title()`、`setViewportSize()` | `screen.back()`、`forward()`、`reload()`、`url()`、`title()`；`context.setViewport()` |
 | `page.waitForURL(url)` | `screen.waitForURL(url)`，使用 glob、`RegExp` 或精确 URL |
 | `page.screenshot({ fullPage, clip })` | `screen.screenshot(label, { fullPage, clip })`，附加到报告；`fullPage` 仅限网页端和 Electron |
@@ -209,6 +212,7 @@ bunx e2e run --last-failed --action-timeout 5000
 | `test.slow()`、`test.slow(condition, description)` | 在测试体或 `beforeEach` 中相同：将当前生效的测试超时乘以 3；在 `beforeAll` 中则是该钩子自身的超时。与 Playwright 一样，每次尝试只生效一次。在 describe 级别（任何形式）会报 `COLLECTION_ERROR`：请在 `beforeEach` 中调用 |
 | `beforeEach`、`afterEach`、`beforeAll`、`afterAll` | 相同，但不带标题；`beforeAll` 和 `afterAll` 得到工作进程测试夹具，而不是 `context` 或 `screen` |
 | `test.describe.skip`、`test.describe.serial`、`describe.configure({ mode: 'serial', retries, timeout })` | `test.describe(title, { skip, serial, retries, timeout }, fn)` |
+| 测试、分组或 `describe.configure` 上的 `lock` | [相同](/reference/test#lock)。一起调度的测试会持有它们的所有锁，直到该批次结束。 |
 | 配置或项目中的 `fullyParallel`、`--fully-parallel` | 相同，在配置或测试目标上设置 |
 | `describe.configure({ mode: 'parallel' })`、`test.describe.parallel` | `describe.configure({ parallel: true })`，或在 `describe` 上设置 `{ parallel: true }`，参阅 [`parallel`](/reference/test#parallel) |
 | `describe.configure({ mode: 'default' })` | `describe.configure({ parallel: false })`，或在 `describe` 上设置 `{ parallel: false }` |
@@ -353,13 +357,13 @@ export const test = base.extend<{ accountPage: AccountPage }>({
 | `--only-changed` | `--changed-since <ref>` 配合 `filters` 中的[测试过滤器](/filters) |
 | `page.$()`、`$eval()`、`elementHandle()`、非 JSON 的 `evaluate` 值、`locator.page()` | 定位器，以及输入输出为 JSON 的 `screen.evaluate`，报告会记录并脱敏。向页面对象传入 `screen` |
 | 没有处理函数时静默关闭的对话框 | `context.onDialog('dismiss')`。未处理的 `alert`、`confirm` 或 `prompt` 会使下一步骤失败 |
-| `page.goto('data:...')`、`'file://...'` | 在应用 URL 上使用 `route.fulfill({ body, contentType: 'text/html' })`。只能打开 `http` 和 `https` |
+| `page.goto('data:...')` | 在应用 URL 上使用 `route.fulfill({ body, contentType: 'text/html' })`。无法打开 `data:` URL |
 | `getByRole(role, { includeHidden })` | `screen.locator('role=button[include-hidden=true]')`。角色查询遵循无障碍树 |
 | 用于标签的 `--grep @smoke`、正则表达式位置参数、`file:line:column` | `--tag smoke`；glob 或单独的名称；`file:line` |
 | `getByTitle()` | `screen.locator('[title="Close"]')`。标题是 DOM 属性，因此没有对应的 `screen` 查询 |
 | `page.waitForLoadState()` | 对下一页面显示的内容进行断言。导航等待 `load`，每个操作和断言等待各自的节点 |
 | `npx playwright codegen`、Inspector | [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) 让编码智能体在编写测试时操作应用；`screen.debug()` 输出语义树 |
-| `{ force: true }`、`{ trial: true }` | `click({ position })` 跳过可操作性检查；试运行使用 `toBeVisible()` 和 `toBeEnabled()` |
+| `{ force: true }`、`{ trial: true }` | `click({ position })` 会跳过可用性和遮挡检查，但仍会等待元素停止移动。试运行请使用 `toBeVisible()` 和 `toBeEnabled()` |
 | `ariaSnapshot()`、`toMatchAriaSnapshot()`、`toMatchSnapshot()` | `expect(await screen.tree()).toContain(...)`；测试夹具文件和 `toEqual` |
 | `keyboard.insertText()`、`<label>` 上的 `inputValue()` | `fill()`；通过 `getByLabel` 定位控件本身 |
 | `use.connectOptions`、追踪记录模式 `retain-on-first-failure` 和 `retain-on-failure-and-retries` | 通过 CDP 的 `web({ connect })` 和 `trace: 'retain-on-failure'` |
@@ -395,6 +399,8 @@ export const test = base.extend<{ accountPage: AccountPage }>({
 | 重试 | 0 | CI 中为 1，本地为 0 |
 | 工作进程 | CPU 核心数的一半 | CI 中为 1，本地为 CPU 核心数的一半 |
 | 追踪记录 | `off`（生成的配置中为 `on-first-retry`） | `retain-on-failure` |
+
+重试会完整重新运行整个测试。在 CI 中，下单或发送邮件的测试可能会执行两次。请在[测试夹具](/fixtures)中清理创建的数据。如果无法撤销其效果，请在测试上设置 `retries: 0`。在串行分组中，应设置在分组上，而不是分组内的某个测试上。
 
 ## Electron 应用
 

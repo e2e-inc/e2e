@@ -138,7 +138,7 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 
 在 Next.js 或 Vite 应用中，网页端测试目标会自动启动应用。参阅 [Next.js 应用](#nextjs-apps)和 [Vite 应用](#vite-apps)。
 
-与模型相关的两个问题会访问网络：从 `raw.githubusercontent.com` 获取提供方列表（以便提供当前发布版本之后新增的提供方），以及从 `ai-gateway.vercel.sh` 或 `openrouter.ai` 获取模型列表。离线或处于防火墙后时，向导会提供内置的提供方列表并写入默认模型。`--gateway` 会跳过第一次网络读取，`--model` 跳过第二次，`--yes` 则同时跳过两者。
+与模型相关的两个问题会访问网络：从 `raw.githubusercontent.com` 获取提供方列表（以便提供当前发布版本之后新增的提供方），以及从 `ai-gateway.vercel.sh` 或 `openrouter.ai` 获取模型列表。当提供方列表包含可观测性报告器时，向导会在模型之后询问你是否使用，并将你选择的报告器添加到 [`reporters`](/reference/config#reporters) 中。离线或处于防火墙后时，向导会提供内置的提供方列表并写入默认模型。`--model` 跳过第二次网络读取，`--yes` 则同时跳过两者。
 
 确认文件更改后，向导会询问是否安装所选依赖项。安装器优先遵循项目的 `packageManager` 字段或锁文件，工作区成员则遵循工作区根目录的设置；其次使用调用它的包管理器，最后使用 npm。安装过程可能会修改锁文件，在 CI 中也是如此。
 
@@ -614,7 +614,7 @@ e2e run [files...]
 
 | 选项 | 说明 |
 | --- | --- |
-| `--config <path>` | 显式配置路径。默认：最近的 `e2e.config.ts`、`.mts`、`.js` 或 `.mjs`（参阅[加载](/reference/config#loading)）。文件不存在时报 `CONFIG_NOT_FOUND`。 |
+| `--config <path>` | 显式配置路径。默认：最近的 `e2e.config.ts`、`.mts`、`.js` 或 `.mjs`（参阅[加载](/reference/config#loading)）。文件不存在或路径是目录时报 `CONFIG_NOT_FOUND`。 |
 | `--target <ids>` | 按名称选择测试目标，以逗号分隔或重复传入。默认：所有配置的测试目标。带有 `autoStart: false` 的服务仅为声明使用它们的所选测试目标启动。未知 ID 会报 `UNKNOWN_TARGET`。 |
 | `--selection <file>` | 将本次运行缩小到包中 `schema/selection-v1.schema.json` 描述的 [UTF-8 JSON 选择集](/filters#use-a-selection-from-ci)。文档路径及其 `include` 条目相对于项目根目录解析。每个条目必须与发现的 `file` 完全匹配，包括大小写和正斜杠。文档缺失或无效、包含额外键或未知文件会报 `INVALID_CONFIG`。空数组不选择任何测试。文件参数和其他过滤器会进一步缩小选择范围。所需的准备测试仍会运行。 |
 | `--tag <tags>` | 仅选择带有所列标签的测试，以逗号分隔或重复传入：匹配任意标签，使用 `--tag-mode all` 时则必须匹配全部标签。 |
@@ -642,7 +642,7 @@ e2e run [files...]
 | `--assertion-timeout <ms>` | 替代本次运行的 [`expect.timeout`](/reference/config#expect-timeout)；范围为 1–2147483647 的整数，其他值属于用法错误，退出码为 2。默认：配置值，否则为 `5000`。匹配器自身的 `timeout` 仍优先。 |
 | `--max-failures <n>` | 当失败或超时的测试达到此数量（至少为 1）时停止运行。其他工作进程中正在运行的测试以 `interrupted` 结束。尚未启动的测试，包括触发限制的测试所在文件中的其余测试，都会被跳过，原因为 `failure-limit`，说明为 `run stopped after 3 failures (--max-failures 3)`。以失败自身的退出码 1 退出，而不是 130。 |
 | `--max-duration <ms>` | 覆盖单次运行的 [`maxDuration`](/reference/config#maxduration)；范围为 1–2147483647 的整数。默认：配置值。以退出码 1 退出，而不是 130。 |
-| `--repeat-each <n>` | 将每个所选测试运行指定次数，至少为 1。默认：`1`。每次运行都有独立结果，`repeat` 从 0 到 `n - 1`，并有独立的 `id`。list 报告器将后续运行标为 `(repeat #1)`、`(repeat #2)`，并将产物放入 `repeat-<n>` 目录。准备测试只运行一次。启用回放缓存时，首次运行会录制，后续运行会回放；添加 `--no-cache` 可在每次运行时调用模型。`list` 摘要会添加 `Repeats` 行（`1 of 2 tests passed all 5 runs`），并为未能每次都通过的测试各列一行，指出失败的运行。`markdown` 页面显示相同统计。 |
+| `--repeat-each <n>` | 将每个所选测试运行指定次数，至少为 1。默认：`1`。每次运行都有独立结果，`repeat` 从 0 到 `n - 1`，并有独立的 `id`。list 报告器将后续运行标为 `(repeat #1)`、`(repeat #2)`。每次重复都有独立的[结果目录](/reference/config#what-a-run-captures)。串行组中的测试在每次重复中共享一个产物目录。准备测试只运行一次。启用回放缓存时，首次运行会录制，后续运行会回放；添加 `--no-cache` 可在每次运行时调用模型。`list` 摘要会添加 `Repeats` 行（`1 of 2 tests passed all 5 runs`），并为未能每次都通过的测试各列一行，指出失败的运行。`markdown` 页面显示相同统计。 |
 | `--ignore-snapshots` | 为本次运行启用 [`ignoreSnapshots`](/reference/config#ignoresnapshots)：每个 [`toHaveScreenshot`](/reference/expect#screenshot-matchers) 都不进行比较直接通过，且不会写入任何截图。 |
 | `--no-cache` | 为本次运行关闭回放缓存，无论 `config.cache` 如何设置。 |
 | `--strict-cache` | 为本次运行启用 `cache.strict`。`agent.act` 绝不会调用模型：无法再回放的录制会报 `REPLAY_STALE`，没有可回放录制的步骤会报 `REPLAY_MISSING`。重试也会回放，且本次运行绝不会写入缓存。与 `--no-cache` 同时使用时为 `INVALID_CONFIG`。参阅[录制失效时失败](/cache#fail-on-a-stale-recording)。 |
@@ -659,7 +659,7 @@ e2e run [files...]
 | `--cache-dir <dir>` | 本次运行的回放缓存目录，优先于 [`E2E_CACHE_DIR`](/reference/environment#replay-cache) 和 [`cache.dir`](/reference/config#cache)。默认：`E2E_CACHE_DIR`，否则为 `cache.dir`，再否则为 `.e2e/cache`。相对于项目根目录解析；`~` 或开头的 `~/` 表示主目录。缓存模式保持配置中的设置。与自定义 `cache.store` 一起使用会报 `INVALID_CONFIG`。 |
 | `--timings <file>` | 运行结束时更新的[耗时历史](/ci#cache-the-timings-history)，覆盖 `<output>/timings.json`。使用多个工作进程时，先启动没有耗时记录的文件，再按耗时从长到短启动其余文件。相对于项目根目录解析。文件缺失或无效视为没有历史记录，绝不报错。 |
 | `--debug` | 运行后将阶段耗时和智能体步骤表输出到 stderr；参阅[调试输出](#debug-output)。 |
-| `--ai-trace` | 将每次模型调用记录到 `<output>/ai-trace.json`；参阅[输出](#output)。 |
+| `--ai-trace` | 将除测试过滤器和 [`toPassVideoReview`](/reference/expect#video-assertions-experimental) 审查之外的每次模型调用记录到 `<output>/ai-trace.json`；参阅[输出](#output)。 |
 | `--trace [mode]` | 哪些测试保留追踪记录页面（`<output>/results/<test>/trace.md`）：`off`、`on`、`retain-on-failure`、`on-first-retry` 或 `on-all-retries`。默认：配置值。`--trace off` 不会为未单独设置 `trace` 的测试写入页面。参阅 [trace](/reference/config#trace)。 |
 | `--video [mode]` | 哪些尝试录制视频（浏览器引擎使用 WebM，设备引擎使用 MP4），模式与 `--trace` 相同。默认：配置值。只有引擎支持录制的测试目标才会获得视频；运行会为其他每个测试目标输出一条通知。参阅 [video](/reference/config#video)。 |
 
@@ -984,9 +984,11 @@ Next: e2e run --step next to run it, e2e run --step rest to run the rest, or e2e
 
 信号会逐次升级处理力度。
 
-1. 第一次 `SIGINT`、`SIGTERM` 或 `SIGHUP`（终端关闭）会中断运行。正在运行的测试以 `interrupted` 结束；其 `afterEach` 钩子和会话关闭会在清理预算内执行。尚未启动的测试会被跳过，原因为 `infrastructure-unavailable`，说明为 `run interrupted before execution`。因此报告会列出所有计划测试，`--last-failed` 会重新运行被中断和未启动的测试。运行器写入报告，并以退出码 130 退出。在任何测试开始前发生中断（收集期间、引擎 `start` 期间或应用启动期间）时，不会写入报告，并保留上一份报告。
-2. 第二次 `SIGINT` 或 `SIGTERM` 会强制停止。重复的 `SIGHUP` 会被忽略，因为终端关闭时 shell 会发送两次。工作进程立即释放引擎，并在清理预算耗尽后被终止。`server()` 进程会被立即终止，不再等待其 `shutdownTimeout`。仍会写入报告；启用 `junit`、`markdown` 和 `ctrf` 报告器时，也会写入 `junit.xml`、`summary.md` 和 `ctrf.json`。报告器文件和 `onRunFinished` 共享额外 5 秒，超时后仍在运行的报告器调用会被放弃，尚未返回的文件不会写入。
+1. 第一次 `SIGINT`、`SIGTERM` 或 `SIGHUP`（终端关闭）会中断运行。正在运行的测试以 `interrupted` 结束；其 `afterEach` 钩子、`afterAll` 钩子、测试夹具清理和会话关闭仍会执行。其中的 e2e 调用共享同一个 [`cleanupTimeout`](/reference/config#cleanuptimeout)，超时未完成的调用会被取消。尚未启动的测试会被跳过，原因为 `infrastructure-unavailable`，说明为 `run interrupted before execution`。因此报告会列出所有计划测试，`--last-failed` 会重新运行被中断和未启动的测试。运行器写入报告，并以退出码 130 退出。在任何测试开始前发生中断（收集期间、引擎 `start` 期间或应用启动期间）时，不会写入报告，并保留上一份报告。
+2. 第二次 `SIGINT` 或 `SIGTERM` 会强制停止。重复的 `SIGHUP` 会被忽略，因为终端关闭时 shell 会发送两次。仍在清理中运行的 e2e 调用会被取消。工作进程立即释放引擎，并在清理预算耗尽后被终止。`server()` 进程会被立即终止，不再等待其 `shutdownTimeout`。仍会写入报告；启用 `junit`、`markdown` 和 `ctrf` 报告器时，也会写入 `junit.xml`、`summary.md` 和 `ctrf.json`。报告器文件和 `onRunFinished` 共享额外 5 秒，超时后仍在运行的报告器调用会被放弃，尚未返回的文件不会写入。
 3. 第三次 `SIGINT` 或 `SIGTERM` 会先终止本次运行启动的所有 `server()` 的进程组，然后立即退出。通过 `reuseExisting` 连接的进程保持不变。
+
+在 Node.js 上，你的配置、测试或其依赖包添加的信号监听器会在此清理完成后才运行，因此直接退出进程的监听器无法提前打断清理。
 
 #### `e2e explore`
 
@@ -1269,7 +1271,7 @@ $ npm install
 ...
 Upgraded: e2e 0.21.2, @e2e-dev/web 0.15.2, @e2e-dev/kernel 0.2.1
 Release notes: https://github.com/e2e-inc/e2e/releases/tag/e2e%400.21.2
-Updated the agent skill in .agents/skills/e2e/ (12 files)
+Updated the agent skill in .agents/skills/e2e/ (1 file)
 ```
 
 | 选项 | 说明 |

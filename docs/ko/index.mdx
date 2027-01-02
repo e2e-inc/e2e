@@ -1,6 +1,6 @@
 ---
 title: 소개
-description: "e2e는 웹, iOS, Android 앱을 위한 오픈소스 AI 테스트 프레임워크입니다. 정확한 로케이터, 자연어 에이전트 스텝, 또는 둘을 함께 써서 엔드투엔드 테스트를 작성합니다."
+description: "e2e는 웹, iOS, Android를 위한 오픈소스 엔드투엔드 테스트 프레임워크입니다. 정확한 로케이터와 UI가 바뀔 때 적응하는 에이전트 스텝을 단독으로, 또는 기존 Playwright 스위트와 나란히 함께 쓸 수 있습니다."
 ---
 
 import { VideoCard } from '../snippets/video-card.jsx';
@@ -37,6 +37,25 @@ test('a member upgrades to Pro', async ({ agent, screen }) => {
 - **재실행이 빠르고 저렴합니다.** `agent.act` 스텝이 통과하고 그 확인이
   결과를 검증하면, e2e는 [기록된 동작을 캐시](/cache)합니다. 이후 실행은
   모델 호출 없이 리플레이하고, 앱이 바뀌었을 때만 에이전트로 폴백합니다.
+
+## e2e를 쓰기 좋은 경우
+
+체크아웃이나 마법사처럼 UI가 자주 바뀌는 플로우부터 시작하세요. e2e는
+다음 경우에도 잘 맞습니다.
+
+- **기존 Playwright 스위트 옆에서.** e2e와 Playwright는 한 프로젝트에서
+  함께 실행됩니다. 계속 고치게 되는 테스트만 옮기세요. 안정적인 테스트는
+  그대로 두면 됩니다. Playwright Test를 유일한 러너로 유지하려면
+  [`@e2e-dev/core`](/core)로 스펙 안에서 에이전트를 호출하세요.
+  [Playwright에서 전환하기](/migrate/playwright)와
+  [비교 페이지](https://e2e.com/compare/playwright)를 보세요.
+- **웹, iOS, Android에서 같은 플로우 실행.** 하나의 TypeScript API와
+  하나의 러너로 세 플랫폼을 모두 다룹니다.
+
+e2e는 잘못된 테스트 데이터, 만료된 로그인, API 변경, 느린 백엔드처럼 UI
+바깥에서 시작되는 실패는 고치지 못합니다. 컴포넌트 테스트, 인터랙티브
+트레이스 뷰어, 또는 Python, Java, .NET 테스트가 필요하다면 Playwright를
+그대로 쓰세요.
 
 ## 동작 방식
 

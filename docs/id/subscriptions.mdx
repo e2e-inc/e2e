@@ -1,27 +1,28 @@
 ---
 title: Langganan
 description: "Jalankan langkah tes AI dengan langganan yang sudah Anda miliki atau coding agent ACP seperti Claude Code, Codex, Devin, atau Antigravity."
-"og:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d49a0e9"
-"twitter:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d49a0e9"
+"og:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d99a0e9"
+"twitter:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d99a0e9"
 ---
 
-Jalankan langkah agent dengan paket yang sudah Anda bayar. Masuk sekali, lalu
-pasang model dari paket itu ke `e2e.config.ts`.
+Jalankan langkah agent dengan paket yang sudah Anda bayar. Anda dapat masuk
+langsung dengan `e2e login`, atau mengarahkan langkah melalui coding agent yang
+sudah Anda masuki.
 
 | Paket | Cara menghubungkan |
 | --- | --- |
 | ChatGPT Plus atau Pro | `npx e2e login openai` |
 | GitHub Copilot | `npx e2e login github-copilot` |
-| OpenCode Console (OpenCode Zen dan OpenCode Go) | `npx e2e login opencode-console` |
+| OpenCode Console (Zen dan Go) | `npx e2e login opencode-console` |
 | SuperGrok atau X Premium+ | `npx e2e login spacexsi` |
-| Claude Max atau Team (Claude Code) | API key, dibayar dari kredit API bulanan paket, bukan dari batas penggunaannya |
-| Login Claude Code, Codex, Devin, atau Antigravity | [Jalankan langkah pada coding agent Anda](#use-your-coding-agent) |
+| Claude Max atau Team | API key dari kredit API bulanan paket |
+| Claude Code, Codex, Devin, atau Antigravity | [Gunakan coding agent Anda](#use-your-coding-agent) |
 
 ## Penyiapan
 
-Untuk proyek baru, jalankan `e2e init` dan pilih paket Anda
-([quickstart](/quickstart)). Untuk proyek yang sudah ada, pasang paketnya,
-masuk, lalu atur `agents: { default: agent }` di `e2e.config.ts`.
+Untuk proyek baru, `npx e2e init` mengonfigurasi paket Anda secara otomatis.
+Untuk proyek yang sudah ada, pasang paket provider, masuk, lalu atur
+`agents: { default: agent }` di `e2e.config.ts`:
 
 <Tabs>
   <Tab title="ChatGPT">
@@ -72,7 +73,7 @@ import { copilot } from 'e2e/oauth/copilot';
 const agent = { model: copilot('claude-sonnet-5') };
 ```
 
-Model mana yang dilayani paket Anda ditentukan oleh GitHub; lihat [Pilih model](#pick-a-model).
+Ketersediaan model bergantung pada paket Copilot Anda; jalankan `npx e2e models` untuk melihat model yang aktif.
   </Tab>
   <Tab title="OpenCode Console">
 <CodeGroup>
@@ -95,15 +96,11 @@ bunx e2e login opencode-console
 ```ts title="Model setup"
 import { opencodeConsole } from 'e2e/oauth/opencode-console';
 
-// OpenCode Zen, billed to the workspace's credits
+// OpenCode Zen (workspace credits)
 const agent = { model: opencodeConsole('deepseek-v4.1-flash') };
-// OpenCode Go, billed to your Go subscription
+// OpenCode Go (Go subscription)
 const goAgent = { model: opencodeConsole('go/deepseek-v4.1-flash') };
 ```
-
-Pada rute Anthropic, permintaan memakai `maxOutputTokens` 8192 secara bawaan
-bila tidak diatur, agar Anthropic SDK tidak membatasi ID model OpenCode yang
-tidak dikenal pada 4096.
   </Tab>
   <Tab title="SuperGrok">
 <CodeGroup>
@@ -130,17 +127,15 @@ const agent = { model: grok('grok-4') };
 ```
   </Tab>
   <Tab title="Claude Max atau Team">
-Paket Claude tidak menyediakan login untuk aplikasi lain. Untuk menjalankan
-langkah agent pada Claude Code itu sendiri, dengan loginnya sendiri, lihat
-[coding agent Anda](#use-your-coding-agent). Untuk memakai kredit API paket
-pada proyek baru, pilih **Skip for now** pada bagian model di `e2e init`.
-Kemudian:
+Untuk menjalankan langkah melalui login Claude Code sendiri, lihat
+[Gunakan coding agent Anda](#use-your-coding-agent). Untuk memakai kredit API
+bulanan paket Anda sebagai gantinya:
 
-1. Di claude.ai, tautkan organisasi Claude Console. Pada Max, buka
-   Settings > Billing. Pada Team, Owner atau Primary Owner membuka
-   Organization settings > Billing. Lihat [panduan Anthropic](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-and-team-plans).
-2. Di organisasi itu, buat API key. Atur sebagai `ANTHROPIC_API_KEY`.
-3. Pasang paketnya dan atur modelnya:
+1. Tautkan organisasi Claude Console di claude.ai (Settings > Billing pada Max,
+   Organization settings > Billing pada Team). Lihat
+   [panduan Anthropic](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-and-team-plans).
+2. Buat API key di organisasi itu dan atur `ANTHROPIC_API_KEY`.
+3. Pasang `@ai-sdk/anthropic` dan konfigurasikan modelnya:
 
 <CodeGroup>
 ```bash npm
@@ -162,17 +157,15 @@ import { anthropic } from '@ai-sdk/anthropic';
 const agent = { model: anthropic('claude-sonnet-5-5') };
 ```
 
-Atur `agents: { default: agent }` di `e2e.config.ts`.
-
-Kredit yang tidak terpakai kedaluwarsa di akhir setiap siklus penagihan.
-Paket Claude lainnya tidak memiliki kredit API. Pada paket tersebut, gunakan
-[provider API](/models), atau model Claude melalui paket Copilot Anda.
+Paket Claude lainnya tidak menyertakan kredit API; gunakan
+[provider API](/models) atau model Claude melalui Copilot sebagai gantinya.
   </Tab>
 </Tabs>
 
 ## Pilih model
 
-`e2e models` mencantumkan id model yang dapat dipakai login Anda:
+Jalankan `e2e models` untuk mencantumkan ID model persis yang dapat dipanggil
+login Anda:
 
 <CodeGroup>
 ```bash npm
@@ -191,69 +184,34 @@ bunx e2e models openai     # one provider
 ```
 </CodeGroup>
 
-Id tidak selalu sama dengan nama yang ditampilkan aplikasi vendor.
+- **Copilot:** model bertanda `not enabled` harus diaktifkan di pengaturan
+  GitHub Copilot. Copilot Free hanya memakai pemilihan model otomatis, sehingga
+  ID model eksplisit biasanya gagal.
+- **OpenCode Console:** mencantumkan model `go/` jika Anda memiliki Go (atau
+  membaca `OPENCODE_API_KEY` saat diatur).
 
-Dengan `OPENCODE_API_KEY` diatur, `e2e models opencode-console` mencantumkan
-id yang dilayani key itu, key yang sama yang dipakai `opencodeConsole()`
-sebagai pengganti login.
+## Kelola login dan CI
 
-- **Copilot** menandai model yang `not enabled` (aktifkan di pengaturan
-  GitHub Copilot Anda atau minta admin organisasi) atau `no chat or responses`
-  (pilih model lain). Copilot Free hanya melayani model melalui
-  [pemilihan model otomatis](https://docs.github.com/en/copilot/get-started/plans),
-  sehingga memanggil ID model tertentu biasanya gagal; pilih ID lain atau
-  [provider API](/models).
-- **OpenCode Console** mencantumkan model `go/` hanya jika Anda memiliki Go,
-  dan menyembunyikan model Zen yang dinonaktifkan atau gratis. Kunci
-  `providerOptions` dengan `opencode` untuk model chat completions, atau
-  dengan `openai`, `anthropic`, atau `google` untuk yang lain.
+Jalankan `npx e2e login` untuk melihat akun terhubung dan
+`npx e2e logout <provider>` untuk menghapus salah satunya. Token yang
+kedaluwarsa disegarkan otomatis. Berikan `--device` untuk masuk ChatGPT tanpa
+browser, atau `--client-id` / `--enterprise-url` untuk Copilot tanpa `gh`.
+Lihat [`e2e login`](/reference/cli#e2e-login).
 
-## Bantuan masuk
-
-- **ChatGPT** membuka browser Anda. Berikan `--device` untuk memakai kode
-  perangkat sebagai gantinya.
-- **Copilot** memakai ulang login GitHub CLI (`gh`) Anda. Tanpa `gh`, berikan
-  `--client-id` untuk aplikasi GitHub OAuth Anda sendiri dengan device flow
-  diaktifkan (tambahkan `--enterprise-url` untuk GitHub Enterprise).
-- **OpenCode Console** mencetak kode perangkat untuk disetujui di workspace
-  Anda. Untuk berpindah workspace nanti, jalankan
-  `npx e2e logout opencode-console` dan masuk lagi.
-- **SuperGrok** mencetak kode perangkat dan URL verifikasi.
-
-Jalankan `npx e2e login` tanpa argumen untuk melihat akun mana yang
-terhubung, dan `npx e2e logout` untuk menghapus salah satunya. Token yang
-kedaluwarsa disegarkan secara otomatis (termasuk di antara worker paralel).
-Jika login tersimpan berhenti berfungsi, e2e memberi tahu perintah
-`npx e2e login <provider>` mana yang perlu dijalankan ulang. Login yang
-disegarkan dan tidak dapat disimpan ke file kredensial (misalnya pada disk
-penuh) akan menggagalkan panggilan dengan alasannya, dan proses itu tetap
-memakai login tersebut. Lihat
-[referensi CLI](/reference/cli#e2e-login) untuk semua flag.
-
-## CI
-
-Gunakan API key di CI. Claude Max atau Team sudah memakainya. Untuk OpenCode
-Console, atur `OPENCODE_API_KEY` ke API key langganan OpenCode Go, atau ke
-API key service account yang dibuat di Console (Service Accounts, lalu API
-Keys). Untuk ChatGPT, Copilot, dan SuperGrok, gunakan
-[provider API](/models).
-
-[`E2E_OAUTH_CREDENTIALS`](/reference/environment) dapat memberikan login
-tersimpan ke CI, tetapi e2e tidak menyimpan token yang disegarkan kembali ke
-sana. Login dengan refresh token yang berotasi hanya bekerja di sana untuk
-waktu yang terbatas.
+Di CI, gunakan API key (`ANTHROPIC_API_KEY`, `OPENCODE_API_KEY`, atau
+[provider API](/models)) alih-alih login interaktif.
+[`E2E_OAUTH_CREDENTIALS`](/reference/environment) dapat meneruskan login
+tersimpan ke CI, tetapi e2e tidak dapat menulis token yang disegarkan kembali
+ke sana.
 
 ## Gunakan coding agent Anda
 
 `@e2e-dev/acp` menjalankan langkah agent dan `e2e explore` melalui login atau
-API key milik coding agent itu sendiri. Gunakan preset untuk Claude Code,
-Codex, Devin, atau Antigravity. Untuk agent lain, gunakan
-`acp({ command, args, env })` untuk menjalankan CLI yang menerima server MCP
-e2e dan berkomunikasi dengan ACP melalui stdio.
-[Agent Client Protocol](https://agentclientprotocol.com)
+API key milik coding agent itu sendiri lewat
+[Agent Client Protocol](https://agentclientprotocol.com) (ACP).
 
-### Instal executor
-
+<Steps>
+  <Step title="Pasang @e2e-dev/acp">
 <CodeGroup>
 ```bash npm
 npm install -D @e2e-dev/acp
@@ -267,16 +225,11 @@ pnpm add -D @e2e-dev/acp
 bun add -d @e2e-dev/acp
 ```
 </CodeGroup>
-
-### Pilih agent Anda
-
-Tambahkan snippet untuk agent Anda ke `e2e.config.ts` dan tetapkan
-`agents.default.executor` ke `executor`.
-
+  </Step>
+  <Step title="Pilih coding agent Anda">
 <Tabs>
   <Tab title="Claude Code">
-Instal adapter ACP Claude Code. Masuk dengan `claude` atau tetapkan
-`ANTHROPIC_API_KEY`.
+Pasang adapternya, lalu masuk dengan `claude` atau atur `ANTHROPIC_API_KEY`:
 
 <CodeGroup>
 ```bash npm
@@ -297,15 +250,9 @@ import { claudeCode } from '@e2e-dev/acp';
 
 const executor = claudeCode({ model: 'sonnet' });
 ```
-
-Anda juga dapat meluncurkan adapter dengan
-`acp({ command: 'claude-agent-acp' })` saat executable berada di `PATH` Anda.
-Pilih `claudeCode()` untuk menemukan adapter yang terinstal secara lokal dan
-menerapkan pengaturan Claude Code yang dijelaskan di bawah.
   </Tab>
   <Tab title="Codex">
-Instal adapter ACP Codex, lalu jalankan `codex login` atau tetapkan
-`CODEX_API_KEY` atau `OPENAI_API_KEY`.
+Pasang adapternya, lalu jalankan `codex login` atau atur `CODEX_API_KEY` / `OPENAI_API_KEY`:
 
 <CodeGroup>
 ```bash npm
@@ -327,25 +274,12 @@ import { codex } from '@e2e-dev/acp';
 const executor = codex();
 ```
 
-<Accordion title="Opsi masuk Codex">
-Jika Codex tidak memiliki login tersimpan, `codex()` dapat memasukkannya dengan
-API key. Codex menyimpan login itu sampai `codex logout`. Penyimpanan bawaannya
-adalah `CODEX_HOME/auth.json`. Pada `CODEX_HOME` baru, jalankan sesi pertama
-sendirian agar Codex dapat menyiapkan state lokalnya.
-[Urutan prioritas key dan aturan masuk](/reference/environment#model)
-
-Gunakan login tersimpan ketika `APP_SERVER_LOGS` memiliki nilai tidak kosong,
-karena adapter akan mencatat kredensial ke log selama proses masuk dengan API
-key. Untuk menjaga kedua key tetap di luar proses Codex, teruskan
-`env: { CODEX_API_KEY: '', OPENAI_API_KEY: '' }`.
-</Accordion>
+Lihat [urutan prioritas key](/reference/environment#model). Hindari masuk
+dengan API key saat `APP_SERVER_LOGS` diatur (itu mencatat kredensial ke log).
   </Tab>
   <Tab title="Devin">
-Instal Devin CLI terbaru dan letakkan `devin` di `PATH` Anda. Di macOS atau
-Linux, jalankan `curl -fsSL https://cli.devin.ai/install.sh | bash`. Dengan
-Homebrew, jalankan `brew install --cask devin-cli`. Jalankan `devin auth login`
-atau tetapkan `WINDSURF_API_KEY`.
-[Panduan instalasi Devin CLI](https://docs.devin.ai/cli/)
+Pasang [Devin CLI](https://docs.devin.ai/cli/) (`devin` di `PATH`), lalu
+jalankan `devin auth login` atau atur `WINDSURF_API_KEY`:
 
 ```ts title="e2e.config.ts"
 import { devin } from '@e2e-dev/acp';
@@ -353,27 +287,12 @@ import { devin } from '@e2e-dev/acp';
 const executor = devin({ model: 'swe' });
 ```
 
-`devin()` meneruskan `model` sebagai `--model` agar Devin dapat mengenali `swe`
-dan nama keluarga atau alias lainnya. Untuk model tertentu seperti SWE-2.1,
-gunakan nama yang ada di pemilih `/model` Devin. Devin dapat kembali ke
-bawaannya jika tidak dapat mengenali nama tersebut. Untuk memilih model melalui
-environment, hilangkan `model` dan tetapkan `DEVIN_MODEL`.
-[Opsi ACP Devin](https://docs.devin.ai/cli/reference/commands.md#devin-acp)
-
-Jika Devin tidak dapat terhubung ke tool e2e, perbarui dengan `devin update`
-atau `brew upgrade --cask devin-cli` untuk instalasi Homebrew.
-
-Untuk konfigurasi tes khusus, gunakan
-`devin({ args: ['--config', '/absolute/path/to/devin-e2e.json'], model: 'swe' })`.
-File konfigurasi mengontrol izin, subagent, dan impor pengaturan.
-[Konfigurasi Devin CLI](https://docs.devin.ai/cli/reference/configuration/config-file.md)
+Berikan `args: ['--config', '/abs/path/to/devin-e2e.json']` untuk konfigurasi
+tes khusus, atau atur `DEVIN_MODEL` di environment.
   </Tab>
   <Tab title="Antigravity">
-Instal Antigravity CLI dan letakkan `agy` di `PATH` Anda.
-[Instalasi Antigravity CLI](https://antigravity.google/docs/install/?tab=cli)
-
-Jalankan `agy acp --login` untuk menyimpan login Anda bagi executor.
-[Penyiapan ACP Antigravity](https://antigravity.google/docs/cli/acp/#quick-start)
+Pasang [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli)
+(`agy` di `PATH`) dan jalankan `agy acp --login`:
 
 ```ts title="e2e.config.ts"
 import { antigravity } from '@e2e-dev/acp';
@@ -382,64 +301,30 @@ const executor = antigravity();
 ```
   </Tab>
   <Tab title="Agent ACP lainnya">
-Instal agent atau adapternya, lalu masuk dengan CLI-nya atau tetapkan variabel
-environment yang dipakainya untuk autentikasi. Cari perintah yang memulai
-server ACP-nya di stdio. Jika Anda sudah memakai agent itu di editor ACP, salin
-executable, argumen, dan pengaturan environment-nya.
-[Temukan agent di ACP Registry](https://agentclientprotocol.com/get-started/registry)
-
-Misalnya, jika perintah peluncurannya adalah `my-agent --acp`, gunakan
-konfigurasi ini lalu ganti perintah dan argumennya dengan milik Anda.
+Gunakan `acp({ command, args, env })` untuk agent ACP stdio mana pun dari
+[ACP Registry](https://agentclientprotocol.com/get-started/registry) yang
+menerima server MCP yang disediakan e2e:
 
 ```ts title="e2e.config.ts"
 import { acp } from '@e2e-dev/acp';
 
 const executor = acp({ command: 'my-agent', args: ['--acp'] });
 ```
-
-Gunakan executable yang ada di `PATH` atau jalur absolutnya pada `command`.
-Letakkan setiap argumen pada entri `args` terpisah. Jika agent memerlukan
-override environment, teruskan di `env`. e2e menambahkannya ke environment yang
-diberikan ke agent.
-
-Agent harus menerima server MCP yang disediakan e2e saat membuka sesi. e2e
-menggunakan HTTP loopback jika agent mengumumkan MCP melalui HTTP, dan stdio
-jika tidak. Agent harus melaporkan panggilan tool dengan identitas server dan
-tool terstruktur yang dapat dikenali e2e. e2e memberi server MCP nama unik
-untuk setiap sesi.
-[Penyiapan sesi ACP](https://agentclientprotocol.com/protocol/v1/session-setup#mcp-servers)
   </Tab>
 </Tabs>
+  </Step>
+  <Step title="Sambungkan ke e2e.config.ts lalu jalankan">
+Atur `agents: { default: { executor } }` di `e2e.config.ts` dan uji satu
+[langkah agent](/quickstart#add-an-agent-step) dengan `--no-cache`:
 
 ```ts title="e2e.config.ts"
-export default {
+import { defineConfig } from 'e2e';
+
+export default defineConfig({
   // Keep your existing targets and settings.
   agents: { default: { executor } },
-};
+});
 ```
-
-<Accordion title="Opsi executor">
-Dengan `acp()`, gunakan flag model CLI pada `args` atau variabel environment
-modelnya pada `env` untuk memilih alias model CLI.
-
-| Opsi | Fungsinya |
-| --- | --- |
-| `model` | Memilih ID persis dari opsi sesi ACP milik agent. `devin()` menerima nama model dan alias CLI. Hilangkan agar agent memilih sendiri. |
-| `effort` | Memilih nilai upaya penalaran yang ditawarkan oleh opsi `thought_level` agent, diterapkan setelah `model`. Hilangkan agar agent memilih sendiri. |
-| `args` | Meneruskan argumen ke perintah pada `acp()`. Dengan `devin()` dan `antigravity()`, meneruskan argumen CLI global sebelum `acp`. |
-| `env` | Menambahkan atau menimpa variabel environment untuk proses agent. |
-| `system` | Menambahkan instruksi ke aturan agent untuk langkah pertamanya. |
-| `name` | Menetapkan label executor pada laporan. |
-| `mode` | Memilih mode sesi ACP berdasarkan ID. Tersedia pada `acp()`. |
-| `sessionMeta` | Mengirim opsi terdokumentasi milik agent dalam metadata sesi ACP. Tersedia pada `acp()`. |
-</Accordion>
-
-### Periksa bahwa agent dapat menjalankan langkah
-
-Pilih tes dengan langkah `agent.act` yang mengubah sesuatu di aplikasi Anda dan
-`expect` yang memeriksa hasilnya. Jalankan dengan `--no-cache` untuk memulai
-agent meskipun langkah itu memiliki rekaman. Gunakan jalur tes Anda pada
-perintah. [Tulis langkah agent](/quickstart#add-an-agent-step)
 
 <CodeGroup>
 ```bash npm
@@ -454,102 +339,61 @@ pnpm exec e2e run --no-cache tests/agent.e2e.ts
 bunx e2e run --no-cache tests/agent.e2e.ts
 ```
 </CodeGroup>
+  </Step>
+</Steps>
 
-<Accordion title="Pemecahan masalah eksekusi ACP">
-Tambahkan `--debug` untuk menyimpan transkrip ACP sebagai artefak `log` pada
-langkah, dan `--trace=on` untuk mempertahankan trace.
+<Accordion title="Opsi dan batasan executor">
 
-| Yang Anda lihat | Yang perlu diperiksa |
+| Opsi | Fungsinya |
 | --- | --- |
-| e2e tidak dapat memulai agent | Instal CLI atau adapter untuk preset Anda. Untuk `acp()`, periksa `command` dan `args` terhadap instruksi peluncuran ACP agent. Coba jalur executable absolut jika runner memakai `PATH` yang berbeda. |
-| Agent dalam keadaan keluar | Masuk dengan CLI agent sebagai akun yang menjalankan e2e, atau tetapkan variabel API key agent di environment runner. |
-| `INVALID_CONFIG`: agent tidak menawarkan model atau upaya penalaran | Gunakan nilai yang tercantum di error, atau hilangkan `model` atau `effort` dan pilih melalui opsi CLI milik agent sendiri. |
-| Agent tidak dapat menemukan tool langkah | Periksa bahwa versi CLI menerima server MCP yang disediakan oleh klien ACP. |
-| `POLICY_DENIED` | Periksa tool yang dilaporkan. Jika milik agent, nonaktifkan di pengaturan agent. Jika milik e2e, agent mungkin melaporkan identitasnya dalam bentuk yang belum dapat dikenali versi e2e ini. |
+| `model` | ID model sesi ACP persis (atau alias CLI untuk `devin()`). Hilangkan untuk memakai bawaan agent. |
+| `effort` | Upaya penalaran (`thought_level`) yang ditawarkan agent. |
+| `args`, `env` | Argumen CLI dan override environment untuk proses agent. |
+| `system`, `name` | Instruksi tambahan langkah pertama, dan label executor di laporan. |
+| `mode`, `sessionMeta` | ID mode sesi ACP dan metadata (khusus `acp()`). |
+
+- Satu sesi ACP melayani satu percobaan tes. Definisikan setiap
+  [`defineTool`](/tools#pass-a-tool-to-one-call) per langkah sekali saja
+  (masing-masing dengan `inputSchema` berupa `z.object()`) lalu teruskan pada
+  `agent.act` (entri dengan `executor` tidak menerima `tools` tingkat
+  konfigurasi).
+- `waitFor` dan `extract` memakai `judge` atau `model` milik entri bila
+  dikonfigurasi; jika tidak, coding agent menjawabnya dalam sesi tanpa tool.
+- Berikan `--debug` untuk menyimpan transkrip ACP sebagai artefak `log`
+  langkah, atau `--trace=on` untuk memeriksa kegagalan (`INVALID_CONFIG`
+  mencantumkan model/effort yang valid; `POLICY_DENIED` menyebut tool yang
+  dilarang).
+
 </Accordion>
 
 ### Yang dapat dipakai agent
 
 e2e memberi sesi ACP direktori kerja sementara dan tidak menyediakan akses
-filesystem atau terminal ACP. Proses agent dimulai di direktori kerja runner.
-Proses ini berjalan dengan izin OS Anda dan dapat memuat tool serta
-pengaturannya sendiri. e2e menyetujui permintaan yang dikenalinya sebagai
-panggilan ke server MCP miliknya atau penemuan tool. Jika agent melaporkan
-menjalankan tool lain tanpa meminta izin, e2e menggagalkan langkah dan menutup
-sesi.
+filesystem atau terminal ACP. Proses agent sendiri tetap dimulai di direktori
+kerja runner dengan izin OS Anda dan dapat memuat tool serta pengaturannya
+sendiri. e2e menyetujui panggilan yang dikenalinya sebagai permintaan ke server
+MCP miliknya sendiri atau penemuan tool; jika agent melaporkan menjalankan tool
+lain tanpa meminta izin, e2e menggagalkan langkah dengan `POLICY_DENIED` dan
+menutup sesi.
 
-<Accordion title="Detail isolasi agent">
-- **`claudeCode()`** menonaktifkan tool bawaan, pengaturan pengguna dan proyek,
-  server MCP pengguna, sesi tersimpan, dan bypass permission prompt.
-- **`codex()`** menggunakan mode hanya-baca serta menonaktifkan perintah shell,
-  server MCP pengguna, pencarian web, aplikasi, plugin, browser, computer use,
-  dan snapshot shell. Codex tetap dapat memulai subagent.
-- **Devin** dapat memuat server MCP yang dikonfigurasi dan mencantumkan namanya
-  selama penemuan tool. e2e hanya menyetujui panggilan tool MCP ke servernya
-  sendiri. Devin dapat menjalankan tool hanya-baca seperti `read` dan `grep`
-  tanpa meminta izin. Konfigurasikan pengaturan Devin untuk membatasi tool yang
-  dapat dijalankannya. [Izin Devin CLI](https://docs.devin.ai/cli/reference/permissions.md)
-- **Antigravity** dapat memuat tool dan pengaturannya sendiri. Izin CLI-nya
-  mengontrol apa yang dapat dijalankan agent secara langsung.
-  [Izin Antigravity](https://antigravity.google/docs/permissions/)
-</Accordion>
+- `claudeCode()` menonaktifkan tool bawaan, pengaturan pengguna/proyek, server
+  MCP pengguna, sesi tersimpan, dan bypass permission prompt.
+- `codex()` berjalan dalam mode hanya-baca dengan shell, server MCP pengguna,
+  pencarian web, browser, dan computer use dinonaktifkan (Codex tetap dapat
+  membuat subagent).
+- Devin dan Antigravity berjalan dengan izin OS Anda dan dapat memuat tool,
+  server MCP, dan pengaturannya sendiri; batasi melalui konfigurasi izin CLI
+  masing-masing.
 
-### Secret
-
-Setiap langkah mencantumkan [input barunya sendiri](/reference/agent#unique).
-Saat agent mengisi field berdasarkan referensi, replay memakai nilai eksekusi
-tersebut, bahkan bila langkah pertama di sesi itu tidak memiliki input baru.
-
-Param secret sampai ke agent hanya berupa nama. Ketika engine target dapat
-mengisi secret, agent memanggil `type_secret` dan runner mengetik nilainya,
-seperti pada agent bawaan.
-
-Proses agent mendapat environment Anda tanpa variabel `E2E_SECRET_*`,
-`E2E_USER_*`, dan `E2E_OAUTH_CREDENTIALS`.
+Secret yang diteruskan di `params` sampai ke agent hanya berdasarkan namanya
+(`type_secret`), dan e2e menghapus `E2E_SECRET_*`, `E2E_USER_*`, serta
+`E2E_OAUTH_CREDENTIALS` dari environment proses agent.
 
 <Warning>
-Secret di variabel lain sampai ke agent. Contohnya `API_KEY` di balik
-`secrets: { apiKey: process.env.API_KEY }`, atau variabel tempat nilai
-`E2E_SECRET_*` disalin. Simpan secret hanya di `E2E_SECRET_*` dan
-`E2E_USER_*`.
+Secret di variabel environment lain tetap sampai ke coding agent (misalnya
+`API_KEY` di balik `secrets: { apiKey: process.env.API_KEY }`). Simpan secret
+hanya di `E2E_SECRET_*` dan `E2E_USER_*`.
 </Warning>
-
-<AccordionGroup>
-  <Accordion title="Cara sebuah tes berjalan">
-Satu sesi agent melayani satu attempt tes. Langkah agent pertama yang tidak
-dapat diputar ulang cache memulainya. Setiap langkah berikutnya adalah satu
-pesan lagi dalam percakapan yang sama, dan sesi ditutup ketika attempt
-berakhir, atau lebih awal pada langkah `POLICY_DENIED`. Langkah yang meneruskan
-tool ke `agent.act` yang tidak tercantum dalam sesi akan memulai sesi baru yang
-mencantumkannya. Sesi mencocokkan tool berdasarkan nilai `defineTool`, jadi
-definisikan tool sekali dan teruskan nilai yang sama ke setiap langkah. Nilai
-yang dibuat ulang pada setiap panggilan akan memulai sesi baru setiap kali.
-Tool yang dibatasi ke platform lain tidak dicantumkan, dan tidak memulai sesi.
-
-Setiap pesan membawa langkah, param non-secret-nya, langkah yang sudah
-selesai, dan layar saat ini. Hasil tindakan menyebutkan apa yang berubah di
-layar, dan `screenshot` sampai ke agent sebagai gambar.
-
-Assertion tidak dapat mengubah layar. `observe`, `screenshot`, dan scroll
-tetap berfungsi. Agent mengakhiri setiap langkah dengan `complete_step`:
-`passed`, `failed`, atau `blocked` dengan kode error, seperti yang dilakukan
-agent bawaan.
-  </Accordion>
-  <Accordion title="Batasan">
-  - Agent Client Protocol tidak melaporkan permintaan model. Setiap giliran
-    prompt dihitung sebagai satu panggilan model terhadap `maxModelCalls`,
-    beserta token dan biayanya bila agent melaporkannya. `maxSteps` dan batas
-    waktu langkah membatasi giliran.
-  - `waitFor` dan `extract` berjalan pada `judge` atau `model` milik entri
-    agents bila ada. Jika tidak, agent menjawabnya dalam sesi kedua per
-    attempt tes yang tidak memiliki tool. Di sana, `vision` memerlukan agent
-    yang menerima gambar dalam prompt.
-  - Entri agents dengan `executor` tidak menerima `tools`, sehingga agent
-    tidak mendapat tool proyek dari `defineTool`. Teruskan tool tersebut ke
-    [`agent.act`](/tools#pass-a-tool-to-one-call) sebagai gantinya, masing-masing
-    dengan `inputSchema` berupa `z.object()`.
-  </Accordion>
-</AccordionGroup>
 
 ## Selanjutnya
 

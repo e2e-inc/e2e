@@ -3,20 +3,20 @@ title: サービス
 description: "メール API、OAuth プロバイダー、データベースなど、アプリが必要とする依存先をアプリの実行前に起動し、テストで使います。"
 ---
 
-サービスは、メール API、データベース、OAuth プロバイダー、トンネル、あるいはアプリ自体など、テストが必要とするものを起動します。`defineService` で独自に構築するか、コマンドで起動するサーバーには [`server()`](/reference/config#server) を使います。
+サービスは、エンジンがアプリを開く前にテストが必要とするものを起動し、閉じた後に停止します。
+コマンドで起動するプロセスには [`server()`](/reference/config#server) を、モック API や
+データベース、トンネルなどの独自のセットアップには `defineService` を使います。
 
-サービスはエンジンがアプリを開く前に起動し、閉じた後に停止します。`e2e run`、`e2e explore`、および `e2e mcp` や `e2e session` の[ライブセッション](#services-in-e2e-mcp)で利用できます。
+サービスは `e2e run`、`e2e explore`、`e2e mcp`、`e2e session` で動作します。
 
 ## サービスを定義する
 
-`defineService` では、`start` に非同期ジェネレーターを使います。`yield` の前に依存先を起動し、設定とテストが必要とするオブジェクトを `yield` して、クリーンアップを `yield` の後に書きます。`start` は次のプロパティを持つオブジェクトを受け取ります。
+`defineService` では、`start` を非同期ジェネレーターとして記述します。`yield` の前に依存先を
+起動し、設定とテストが必要とするプレーンオブジェクトを `yield` して、`yield` の後でクリーンアップ
+します。
 
-- `signal`：起動や停止を行う処理に渡すことで、起動がキャンセルされたときや[タイムアウト](#timeouts-and-cancellation)に達したときに待機を止められます。
-- `services`：このサービスが[必要とするサービス](#use-a-service-in-another-service)の値。
-- `projectRoot`：プロジェクトルートの絶対パス。フィクスチャファイルや作業ディレクトリなどの相対パスはこれを基準に解決します。
-- `env`：依存先が必要とする API トークンなどのランナーの環境変数。
-- `notice(message)`：進捗行を出力します。シークレットは含めないでください。
-- `fail(cause)`：`yield` 後の予期しないクラッシュを報告します。
+`start` は `{ signal, services, projectRoot, env, notice, fail }` を受け取ります。Ctrl-C や
+タイムアウト時に起動がきれいにキャンセルされるよう、起動する処理に `signal` を渡してください。
 
 ```ts title="services/email.ts" expandable
 import { randomUUID } from 'node:crypto';
@@ -80,7 +80,8 @@ export const email = defineService({
 
 ## サービスをアプリに渡す
 
-設定の `services` にサービスを追加します。コマンドでアプリを起動する場合は、アプリも [`server()`](/reference/config#server) でそこに追加します。アプリの `needs` にメールサービスを列挙し、そのアドレスをアプリに渡します。
+`e2e.config.ts` の `services` にサービスを追加します。依存先の準備ができてからアプリを起動する
+には、`needs` にその依存先を列挙し、`args` や `env` の中で `yield` された値を読み取ります。
 
 ```ts title="e2e.config.ts"
 import { defineConfig, server } from 'e2e';
@@ -106,15 +107,102 @@ export default defineConfig({
 });
 ```
 
-`port` を設定しない場合、e2e は実行ごとに空きポートを選び、`web({ app: { service: 'app' } })` はそこでアプリを開きます。
+固定の `port` を指定しない場合、e2e は実行ごとに空きポートを選び、`web({ app: { service: 'app' } })`
+をそこで開きます。独立したサービスは並列に起動し、依存関係の逆順で停止します。
 
-`args` と `env` はどちらも `{ port, services }` を受け取る関数にできるため、ポートや依存先のアドレスを CLI フラグまたは環境変数として渡せます。どちらも `needs` のサービスが起動した後に実行ごとに 1 回実行され、`services` は `needs` から型付けされます。
+## テストでサービスを使う
 
-独立したサービスは並列に起動し、各サービスは自身の[必要なサービス](#use-a-service-in-another-service)だけを待ちます。実行が終わると、サービスはエンジンの後に停止し、自身が依存するサービスより前に停止します。その他のオプションとルールについては、設定リファレンスの [`server()`](/reference/config#server) を参照してください。
+設定を [`createTest`](/reference/test#createtest) に渡して `services` フィクスチャに型を
+付けます（独自の [フィクスチャ](/fixtures) を追加するには `.extend(...)` をつなげてください）。
+
+```ts title="tests/fixtures.ts"
+import { createTest } from 'e2e';
+import config from '../e2e.config.ts';
+
+export const test = createTest(config);
+```
+
+その後、任意のテスト、フック、またはフィクスチャで `services` を読み取ります。
+
+```ts title="tests/signup.e2e.ts"
+import { expect } from 'e2e';
+import { test } from './fixtures.ts';
+
+test('signing up sends one welcome email', async ({ screen, services }) => {
+  const inbox = await services.email.createInbox();
+
+  await screen.navigate('/');
+  await screen.getByRole('textbox', { name: 'Email' }).fill(inbox.address);
+  await screen.getByRole('button', { name: 'Sign up' }).click();
+
+  const email = await services.email.waitForEmail(inbox.address, { subject: /welcome/i });
+
+  expect(email.subject).toContain('Welcome');
+  expect(await services.email.received(inbox.address)).toHaveLength(1);
+});
+```
+
+`yield` したすべての関数はテスト内では非同期関数になり、すべてのワーカーが 1 つのサービス
+インスタンスを共有します。並列テストを分離するため、`afterEach` で共有状態を消去するのではなく、
+各テストに独自の ID（上の `createInbox()` など）を与えてください。
+
+`server()` サービスは `{ url, port }` を `yield` します。ターゲットが開くアプリには
+[`request`](/reference/request) を使い、2 つ目のサーバーを呼び出すには `services.api.url` を
+読み取ってください。
+
+## ワーカー間で共有リソースを保護する
+
+2 つのテストがエクスポートを作成して最新のものを読み取ると、一方が他方のエクスポートを読んでしまう
+ことがあります。テストの宣言時にリソース名が分かっている場合は [`lock` オプション](/reference/test#lock)
+を使ってください。実行時に名前が決まる場合や、テストの一部だけでロックが必要な場合はサービスを使います。
+
+```ts title="services/locks.ts"
+import { defineService } from 'e2e';
+
+export const locks = defineService({
+  async *start() {
+    const owners = new Map<string, string>();
+
+    yield {
+      tryAcquire(name: string, owner: string) {
+        if (!owners.has(name)) owners.set(name, owner);
+        return owners.get(name) === owner;
+      },
+      release(name: string, owner: string) {
+        if (owners.get(name) === owner) owners.delete(name);
+      },
+    };
+  },
+});
+```
+
+`e2e.config.ts` で `locks` をインポートし、`services` に追加します。リソースを操作するすべての
+テストで同じロック名を使用してください。`{ services, request }` を受け取るテストでは、待機中に
+タイムアウトしたテストが他のテストのロックを解放しないよう、各試行に独自の所有者 ID を与えます。
+
+```ts
+const owner = crypto.randomUUID();
+const { locks } = services;
+
+try {
+  await expect.poll(() => locks.tryAcquire('exports', owner), { timeout: 0 }).toBe(true);
+  expect(await request.post('/api/exports', { json: { month: 'May' } })).toBeOK();
+  const latest = await request.get('/api/exports/latest');
+  expect(await latest.json()).toMatchObject({ month: 'May' });
+} finally {
+  await locks.release('exports', owner);
+}
+```
+
+異なるロック名を持つテストは同時に実行できます。テストは待機中もワーカーを 1 つ占有します。
+`timeout: 0` を指定すると、`expect.poll` はテストの制限時間まで待機します。ワーカーがクラッシュ
+した場合や、タイムアウトしたテストが `finally` に到達しなかった場合、その実行の残り時間中ロックが
+保持されたままになることがあります。別の実行や CI シャード間でロックは共有されません。
 
 ## 独自のサービスからアプリを開く
 
-`web({ app: { service } })` は `server()` に限らず、文字列の `url` を `yield` する任意のサービスで使えます。リバースプロキシ、トンネル、プレビューデプロイなど、アプリのセットアップが単一のコマンドとポートを超える場合は `defineService` を使います。`url` と並べてテストから呼び出す関数も `yield` できます。
+`web({ app: { service } })` は、トンネルやプレビューデプロイなど、文字列の `url`（HTTPS、または
+ループバック上の HTTP）を `yield` する任意のサービスで使えます。
 
 ```ts title="e2e.config.ts"
 import { defineConfig, defineService } from 'e2e';
@@ -142,58 +230,13 @@ export default defineConfig({
 });
 ```
 
-`url` は HTTPS、または `127.0.0.1` のようなループバックホスト上の HTTP である必要があります。
+ターゲットに [`appIdentity`](/reference/config#appidentity) が設定されていない限り、
+[リプレイキャッシュ](/cache) のエントリーは URL ではなく `service:preview` をキーにします。
 
-[リプレイキャッシュ](/cache)のエントリーは URL ではなく `service:preview` をキーにするため、実行間でポートやアドレス全体が変わっても記録が引き続き一致します。ターゲットに [`appIdentity`](/reference/config#appidentity) が設定されている場合は、そちらがキーになります。
+## 必要なターゲットだけでサービスを起動する
 
-## テストでサービスを使う
-
-設定を [`createTest`](/reference/test#createtest) に渡し、`services` フィクスチャに型を付けます。
-
-```ts title="tests/fixtures.ts"
-import { createTest } from 'e2e';
-import config from '../e2e.config.ts';
-
-export const test = createTest(config);
-```
-
-独自の[フィクスチャ](/fixtures)を追加するには、その結果に `.extend(...)` をつなげます。
-
-`services` は、テスト、フック、どちらのスコープのフィクスチャでも使えます。
-
-```ts title="tests/signup.e2e.ts"
-import { expect } from 'e2e';
-import { test } from './fixtures.ts';
-
-test('signing up sends one welcome email', async ({ screen, services }) => {
-  const inbox = await services.email.createInbox();
-
-  await screen.navigate('/');
-  await screen.getByRole('textbox', { name: 'Email' }).fill(inbox.address);
-  await screen.getByRole('button', { name: 'Sign up' }).click();
-
-  const email = await services.email.waitForEmail(inbox.address, { subject: /welcome/i });
-
-  expect(email.subject).toContain('Welcome');
-  expect(await services.email.received(inbox.address)).toHaveLength(1);
-});
-```
-
-各ワーカーは `yield` されたデータのコピーを受け取ります。`yield` した関数はテスト内では非同期関数になるため、`services.email.createInbox()` は Promise を返します。
-
-`server()` サービスは `{ url, port }` を `yield` します。[`request`](/reference/request) はすでにターゲットが開くアプリの URL に対してパスを解決するため、そのアプリを呼び出す目的でこれらを読む必要はありません。アプリの隣で動く `api` サービスなど、2 つ目のサーバーへ到達するときに読み取ります。
-
-```ts
-const response = await request.get(`${services.api.url}/users`);
-```
-
-[エージェントツール](#use-a-service-in-agent-tools)や[別のサービス](#use-a-service-in-another-service)からも読み取れます。
-
-`e2e run` と `e2e explore` では、すべてのワーカーが同じサービスインスタンスを共有するため、他のテストが送ったメールも見えます。テスト間で共有サービスをリセットすると（たとえば `afterEach` ですべてのメールを削除すると）、他のワーカーで同時に実行中のテストのデータも削除されます。代わりに、サービスから各テストに一意の ID を渡し、その ID でデータを分離してください。上のテストでは、`createInbox()` が一意のアドレスを持つ受信箱を返し、そのアドレス宛てのメールだけを読みます。
-
-## 一部のターゲットだけでサービスを起動する
-
-一部のターゲットだけでサービスを使う場合は、サービスに `autoStart: false` を設定します。そうすると、ターゲットが `app: { service }` で開く場合、ターゲットの [`needs`](/reference/config#needs) に列挙された場合、または起動する[別のサービス](#use-a-service-in-another-service)が依存している場合にだけ起動します。
+`autoStart: false` を設定すると、ターゲットが `app: { service }` または `needs` で使用する
+場合、あるいは起動する別のサービスが `needs` に列挙している場合にだけサービスが起動します。
 
 ```ts title="e2e.config.ts"
 import { defineConfig, defineService, server } from 'e2e';
@@ -230,139 +273,26 @@ export default defineConfig({
 });
 ```
 
-ここでは、`chromium` と `firefox` が 1 つのポート上の 1 つの `app` サーバーを共有し、`e2e run --target ios` はどちらのサービスも起動しません。
+この例では、`e2e run --target ios` はどちらのサービスも起動せず、`firefox` では
+`services.payments` が `undefined` になります。
 
-ターゲットから参照できるのは、すべての `autoStart: true` サービスと、自身のエンジンまたは `needs` が要求するサービスです。`firefox` では、`chromium` のテストが同時に実行されている場合でも `services.payments` は `undefined` になります。
-
-## 別のサービスからサービスを使う
-
-サービスが他のサービスに依存する場合は、そのサービスの `needs` に列挙します。独立したサービスは並列に起動するため、`needs` を指定すると、依存先に `autoStart: false` が設定されている場合やその値を読み取らない場合でも、各依存先が準備できるまで待ってからこのサービスを起動するよう e2e に指示できます。e2e はそれらに依存するサービスより後に依存先を停止します。値は `start`、または `server()` の `args` と `env` 関数で `services` から読み取ります。
-
-```ts title="e2e.config.ts"
-import { defineConfig, defineService, server } from 'e2e';
-import { web } from '@e2e-dev/web';
-
-const api = server({
-  executable: 'node',
-  args: ['api/server.mjs'],
-  env: ({ port }) => ({ PORT: String(port) }),
-});
-
-const seed = defineService({
-  needs: { api },
-
-  async *start({ signal, services }) {
-    const response = await fetch(`${services.api.url}/users`, { method: 'POST', body: 'ada', signal });
-
-    yield { userId: await response.text() };
-  },
-});
-
-const frontend = server({
-  executable: 'node',
-  needs: { api },
-  args: ({ port, services }) => ['web/server.mjs', '--port', String(port), '--api-url', services.api.url],
-});
-
-export default defineConfig({
-  services: { api, seed, frontend },
-  targets: [{ name: 'web', engine: web({ app: { service: 'frontend' } }) }],
-});
-```
-
-`start`、`args`、`env` にはテストと同じコピーが渡されます。必要なサービスが関数を `yield` している場合、そこでも非同期関数になります。
-
-`api` に `autoStart: false` を設定した場合も、`seed` と `frontend` のために起動しますが、テストから `services.api` を読むと `undefined` になります。テストでも使う場合は、ターゲットの `needs` にも追加してください。
-
-## エージェントツールでサービスを使う
-
-エージェントツールからもサービスを呼び出せます。[ツールからサービスを使う](/tools#use-a-service-from-a-tool)にあるように、`tools` のエントリーを `{ services }` を受け取る関数にしてください。
-
-## サービスが yield できる値
-
-任意の形のプレーンオブジェクトを `yield` します。内部のデータは [`v8.serialize`](https://nodejs.org/api/v8.html#v8serializevalue) でコピーされます。使える値は次のとおりです。
-
-- プレーンオブジェクト、配列、Map、Set は任意の深さにネストできます。
-- 文字列、数値、真偽値、bigint、`null`、`undefined`、日付、正規表現、`TypeError` などの組み込みエラー、`ArrayBuffer`、`Buffer` などの型付き配列は型を保持します。
-- 関数はプレーンオブジェクトと配列の任意の深さに配置できますが、Map や Set の中には置けません。
-
-それ以外の値は拒否されます。独自のクラスのインスタンスを使う場合は、テストに必要なデータと関数をプレーンオブジェクトに取り出してください。
-
-`defineService` では、拒否される値の多くは型エラーになります（たとえば `URL`、`Promise`、コールバックを受け取る関数、`Map` や `Set` 内の関数など）。データフィールドのみを持つクラスのインスタンスや、独自の `Error` サブクラスのインスタンスは型チェックを通過しますが（TypeScript はクラスではなく構造を比較するため）、実行開始時に `INVALID_SERVICE_VALUE` で失敗します。
-
-`yield` した関数は `this` が `undefined` の状態で実行されます。メソッドが `this` に依存する場合は、`sent: () => inbox.sent()` のようなアロー関数で包んでください。テストからサービスの関数を呼ぶ場合、引数と戻り値には上記のデータ型を使えますが、関数を含めることはできません。
-
-## タイムアウトとキャンセル
-
-起動や停止に時間がかかるサービスには、より長い時間が必要になる場合があります。`defineService` に渡すオブジェクトにタイムアウトをミリ秒単位で設定します。
-
-- `startupTimeout`：`start` が `yield` に到達するまでの制限時間（`needs` の準備完了から計測）。デフォルトは 60 秒です。
-- `shutdownTimeout`：`yield` より後の処理が完了するまでの制限時間。デフォルトは 10 秒です。
-
-`start` に渡された `signal` は次の場合に中断されます。
-
-- `start` が `startupTimeout` 以内に `yield` に到達しなかったとき。
-- このサービスが起動中のあいだに別のサービスが起動に失敗したとき。
-- `e2e run`、`e2e explore`、または `e2e mcp` の起動中に Ctrl+C が押されたとき。
-- 起動中に `open_session` 呼び出しまたは `e2e session open` がキャンセルされ、同じサービスを待っている他のセッションがないとき。
-- `yield` より後の処理が `shutdownTimeout` 以内に終わらなかったとき。
-- `e2e run` または `e2e explore` でテスト中またはサービス停止中に 2 回目の Ctrl+C が押されたとき。
-
-`server()` も両方のタイムアウトを受け取りますが、それぞれの対象には[独自のルール](/reference/config#server)があります。
-
-## サービスが失敗したとき
-
-失敗コードは[エラーリファレンス](/reference/errors)に一覧があります。
-
-- `SERVICE_START_FAILED`：`start` が例外を投げたか、制限時間内に `yield` に到達しませんでした。
-- `INVALID_SERVICE_VALUE`：[サービスが yield できる値](#what-a-service-can-yield)を参照してください。
-- `APP_UNREACHABLE`：`server()` プロセスが起動しなかった、制限時間内に準備完了にならなかった、自発的に終了した、または `args` や `env` 関数が制限時間内に返りませんでした。プロセスの出力を確認するには [`log`](/reference/config#server) を設定してください。
-- `APP_ALREADY_RUNNING`：固定 `port` を持つ `server()` のアドレスで何かがすでに応答しています。それを停止するか、ローカル実行でそのまま使うには `reuseExisting: true` を設定してください。
-- `SERVICE_STOP_FAILED`：実行はクリーンアップエラーで失敗します。ライブセッションでは、最後のセッションの終了サマリーにクリーンアップ行として含まれます。
-- `UNCAUGHT_ERROR`：サービスが未捕捉例外または未処理の Promise 拒否を残しました。`e2e run` はテストとすべてのサービスを停止し、終了コード 3 で終了します。
-
-実行中にサービスの起動が失敗すると、e2e は起動中のサービスをキャンセルし、すでに起動したサービスを停止して実行を失敗させます。ライブセッションでは、セッションは開かず、そのセッションのために起動したサービスをキャンセルまたは停止しますが、開いている他のセッションが使っているサービスは稼働し続けます。
-
-サービスは、`server()` プロセスが終了したときや `fail(cause)` を呼び出したときなど、`yield` の後にクラッシュすることもあります。その場合、`e2e run` は実行エラーを記録し、そのサービスに依存する未完了のターゲットを停止して、キューに入っているテストをスキップします。エラーコードは、[`テストエラー`](/reference/errors#exit-codes)ではない e2e エラーを `fail` に渡した場合（そのエラー自身のコードを維持）を除き `APP_UNREACHABLE` になります。`e2e mcp` と `e2e session` では、代わりに警告をログに記録し、次のセッションがサービスを再度起動します。
-
+<a id="use-a-service-in-another-service" />
+<a id="use-a-service-in-agent-tools" />
 <a id="services-in-e2e-mcp" />
+<a id="what-a-service-can-yield" />
+<a id="timeouts-and-cancellation" />
 
-## e2e mcp と e2e session のサービス
+## 別のサービスやツールからサービスを使う
 
-同じ `e2e mcp` サーバーまたは `e2e session` デーモン内のセッションは、設定ファイルのサービスを共有します。各サービスは、それを使う最初のセッションが開くときに起動し、最後のセッションが閉じるときに停止します。別のサーバーやデーモンは独自のサービスを起動します。ライフサイクルの全ルールは [`services`](/reference/config#services) を参照してください。
+- **別のサービス内:** `defineService` または `server()` に `needs: { api }` を追加すると、
+  `api` が先に起動して最後に停止し、`start`、`args`、`env` の `services` に現れます。
+- **エージェントツール内:** `tools` に関数 `({ services }) => [...]` を渡します。
+  [ツールからサービスを使う](/tools#use-a-service-from-a-tool) を参照してください。
+- **`e2e mcp` と `e2e session` 内:** 同じサーバーまたはデーモン上のセッションは起動中のサービスを
+  共有し、[`run_code`](/reference/mcp#run_code) から呼び出せます。
 
-コーディングエージェントからも利用できます。[`run_code`](/reference/mcp#run_code) にはテストと同じ `services` が渡され、セッションのツールには[サービスを呼び出すプロジェクトツール](/tools#use-a-service-from-a-tool)が含まれます。
-
-セッションが開いている間に設定を編集しても、実行中のサービスは変わりません。新しいセッションは実行中のサービスをそのまま利用し、変更はそれを使う最後のセッションが閉じて新しいセッションが開いた後に反映されます。
-
-## サービスで構築できるもの
-
-基本的なモックや開発サーバーにとどまらず、あらゆる依存先、環境、テストヘルパーをサービスにまとめられます。
-
-<AccordionGroup>
-<Accordion title="アプリスタックと環境">
-
-- **空きポートでのフルスタック起動**：データベース、API の `server()`、Web の `server()` を `needs` でつなぎ、ポートの衝突なしに 1 つの `autoStart: false` フロントエンドを Chromium、Firefox、WebKit で共有します。
-- **トンネルとプレビューの切り替え**：クラウドブラウザ向けに、トンネルやプレビューデプロイのサービスから HTTPS の `{ url }` を `yield` して `web({ app: { service } })` に渡すと、デフォルトのキャッシュキーは `service:<name>` になります。あるいは、ローカルと CI の間で `app.url` と `app.service` を切り替える場合に固定の [`appIdentity`](/reference/config#appidentity) を設定すると、記録が引き続き一致します。
-- **2 ユーザーおよびクロスプラットフォームのスタック**：Web、モバイル、デスクトップ、Electron ターゲット間で 1 つの `api` サービスを共有し、モバイルや Electron アプリには `app.open()` で URL を渡し、デスクトップには固定の `port` を使います。あるいは、`launch({ name, target })` を使って 1 つのテスト内で顧客用と管理者用の Web アプリを同時に動かします。
-
-</Accordion>
-<Accordion title="テストデータ、モック、障害注入">
-
-- **テストごとのデータベース分離**：サービス内で 1 つのデータベース接続プールを保持し、`createTenant()`、`seed()`、`deleteTenant()` のヘルパーを `yield` してテストスコープの[フィクスチャ](/fixtures)で包むことで、並列ワーカー同士の衝突を防ぎます。
-- **サードパーティ API のエミュレーション**：Resend、GitHub、Stripe、Google、Twilio、Slack、AI プロバイダー向けに [emulate](/integrations/emulate) を実行するか、`server()` の `env` に接続した独自の HTTP モックを実行し、記録したリクエストをアサートします。
-- **サーバー側の障害注入**：アプリと API の間、または `app: { service }` の背後にプログラム可能なプロキシサービスを置き、テナントごとの `failNext()` や `delay()` メソッドで、ブラウザモックでは捕捉できないサーバー側のリトライをテストします。
-- **双方向 Webhook とジョブキュー**：サービスで実行ごとの署名シークレットを生成し、サービスヘルパーで受信 Webhook ペイロードに署名して `request` で送信し、送信 Webhook を捕捉し、スリープなしでバックグラウンドジョブを完了させる `drain()` を公開します。
-
-</Accordion>
-<Accordion title="ランタイム制御、オブザーバビリティ、AI エージェント">
-
-- **仮想クロックと機能フラグ**：ローカルのクロックやフラグサービスをアプリに接続し、並列ワーカーがテナントごとに時刻を進めたりロールアウトを切り替えたりできるようにします。
-- **バックエンドのオブザーバビリティとエラーゲート**：サービス内でローカルの OpenTelemetry レシーバーを実行し、テストごとの ID でリクエストにタグを付け、表面化しない 500 エラーや予期しないデータベースクエリの急増を `afterEach` で失敗にします。
-- **AI エージェントツールとライブコーディングサンドボックス**：限定的な読み取り専用サービスメソッドを `e2e explore` や `agent.act` 向けの[エージェントツール](/tools#use-a-service-from-a-tool)として公開します。同じ [`e2e mcp` サーバーまたは `e2e session` デーモン](#services-in-e2e-mcp)内では、ライブセッションが稼働中のサービスを共有し、`run_code` から呼び出します。
-
-</Accordion>
-</AccordionGroup>
+`yield` できる値のルール、タイムアウト、キャンセル、エラーコード、MCP のリロード動作については、
+[`services` 設定リファレンス](/reference/config#services) を参照してください。
 
 ## 次のステップ
 
@@ -371,6 +301,6 @@ export default defineConfig({
     各テストの前にテストデータを準備し、後でクリーンアップします。
   </Card>
   <Card title="設定リファレンス" icon="code" href="/reference/config#services">
-    `services` キー、`server()`、`needs` を確認します。
+    `yield` できる値、タイムアウト、エラーコード、`server()`、`needs`。
   </Card>
 </CardGroup>

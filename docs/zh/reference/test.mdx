@@ -473,7 +473,7 @@ describe('legacy checkout', { fail: 'old payment form' }, () => {}); // with a r
 
 #### `describe.configure`
 
-为调用所在的作用域设置 [`parallel`](#parallel)：即所在的 `describe`，或在顶层调用时应用于整个文件。
+为所在的 `describe` 或（在顶层调用时）整个文件设置 [`parallel`](#parallel)、添加 [`lock` 名称](#lock)，或两者同时设置。
 
 ```ts
 import { describe, test } from 'e2e';
@@ -485,13 +485,14 @@ test('lists invoices', async ({ screen }) => {});
 ```
 
 - 可以在作用域内的测试之前或之后调用。
+- 可以通过多次调用添加锁。
 - 在顶层调用 `{ parallel: false }` 可以在启用 [`fullyParallel`](/reference/config#fullyparallel) 时让该文件保持按顺序运行。
 
 | 抛出 | 条件 |
 | --- | --- |
-| `COLLECTION_ERROR` | 该作用域已通过 `describe` 选项或先前的调用设置了 `parallel`。 |
-| `COLLECTION_ERROR` | 传入了 `parallel` 以外的键。 |
-| `COLLECTION_ERROR` | [`parallel`](#parallel) 列出的任何错误情况。 |
+| `COLLECTION_ERROR` | 调用为已通过 `describe` 选项或先前调用设置了 `parallel` 的作用域再次设置 `parallel`。 |
+| `COLLECTION_ERROR` | 传入了 `parallel` 或 `lock` 以外的键。 |
+| `COLLECTION_ERROR` | [`parallel`](#parallel) 或 [`lock`](#lock) 列出的任何错误情况。 |
 
 #### `describe.only`
 
@@ -609,7 +610,7 @@ afterAll(async () => {
 
 `test` 接受除 `serial` 和 `parallel` 外的所有选项。`describe` 接受所有选项。`test.setup` 要求提供 `sessions`，用于列出要保存的会话，且不接受 `session`、`only`、`skip` 或 `fail`。
 
-解析顺序为：测试、最近的分组、外层分组、配置、内置默认值。在[串行分组](#serial)中，使用分组的 `retries`、`trace` 和 `video`。
+解析顺序为：测试、最近的分组、外层分组、配置、内置默认值。在[串行分组](#serial)中，使用分组的 `retries`、`trace` 和 `video`。[`lock`](#lock) 会合并所有作用域中的名称。
 
 | 抛出 | 条件 |
 | --- | --- |
@@ -622,6 +623,7 @@ afterAll(async () => {
 | [`timeout`](#timeout) | `number` | `config.timeout` |
 | [`retries`](#retries) | `number` | `config.retries` |
 | [`tags`](#tags) | `readonly string[]` | - |
+| [`lock`](#lock) | `string \| readonly string[]` | - |
 | [`skip`](#skip) | `boolean \| string` | - |
 | [`fail`](#fail) | `boolean \| string` | - |
 | [`only`](#only) | `boolean` | - |
@@ -666,6 +668,30 @@ describe('checkout', { tags: ['billing', 'smoke'] }, () => {});
 ```
 
 标签名称必须互不相同、非空白、不含逗号，且没有前导或尾随空白字符。
+
+#### `lock`
+
+为共享同一资源且不得并发重叠的测试使用相同的锁名称，即使跨测试目标也是如此。
+
+```ts
+test('exports May', { lock: 'exports' }, async ({ request }) => {
+  expect(await request.post('/api/exports', { json: { month: 'May' } })).toBeOK();
+  const latest = await request.get('/api/exports/latest');
+  expect(await latest.json()).toMatchObject({ month: 'May' });
+});
+```
+
+- 可以传入单个名称或列表，例如 `{ lock: ['exports', 'billing'] }`。运行器会同时等待所有名称。等待不占用工作进程槽位，也不消耗测试超时，因此其他任务可以继续运行。
+- 测试目标的测试只会在其所有准备测试完成后才开始，因此等待锁的准备测试也会顺延这些测试的启动。
+- 名称区分大小写。`test`、`test.setup`、`describe` 和 `describe.configure` 都会添加名称。重复名称只计一次。空列表不添加任何名称，并保留继承的名称。
+- 锁覆盖整个调度批次（通常是一个文件）。运行器会在钩子和重试期间持续持有该批次的锁，并在批次结束或其工作进程退出时释放。工作进程测试夹具可能在更晚的时候、锁外进行清理。释放锁不会撤销对资源所做的更改。
+- 锁不保证运行顺序。当较早的批次在等待锁时，运行器可以先启动较晚的批次。
+- `{ lock: '-exclusive-' }` 会阻止其他所有批次同时运行，包括未声明锁的批次。
+- 锁仅在单次运行内协调工作进程。不同的运行和 CI 分片之间不共享锁。
+
+| 抛出 | 条件 |
+| --- | --- |
+| `COLLECTION_ERROR` | 名称为空白、带有前导或尾随空白，或不是字符串。 |
 
 #### `skip`
 
@@ -1041,7 +1067,7 @@ export const test = base.extend<{}, { database: Database }>({
 - 将共享的工作进程测试夹具放在测试文件导入的模块中。在 Node.js 上，请保持测试夹具注册为同步执行，以便运行器在失败后或为注册钩子重新加载模块时复用其值。测试夹具模块或其某个依赖项中的顶层 `await` 可能会导致在重新加载时再次准备，而先前的实例仍处于活动状态。请在测试夹具函数内部等待异步准备。只有测试夹具的值会被保留，模块的变量不会：注册钩子的模块会为每个导入它的测试文件重新求值，因此请通过测试夹具的值向测试传递共享状态。
 - 列出另一个工作进程测试夹具的工作进程测试夹具，会为每个使用 `extend` 覆盖该测试夹具（直接覆盖或通过中间测试夹具覆盖）的 `test` 获得独立实例。基于 `account` 构建的 `client` 会为 `test` 准备一次，也会为 `adminTest = test.extend({ account })` 准备一次，每个测试都会获得各自账户的客户端。链中共享它所列出的所有测试夹具的测试会共享同一个实例。
 - 在 Node.js 上，带不同 URL 查询参数或片段的同一 ES 模块导入各自获得独立的工作进程测试夹具实例。
-- 在 Node.js 上，如果另一个模块 `resolve` 钩子在前后两次加载中以不同方式修改了模块的 URL，可能会导致先前的实例仍处于活动状态时再次准备该测试夹具。每个列出它的工作进程测试夹具也会再次准备。运行器在重新加载模块时会添加自己的查询参数，因此注册在运行器加载器之后的钩子如果对没有查询参数的 URL 追加 `?name=1`、对已有查询参数的 URL 追加 `&name=1`，就会在两次加载之间改变 `./db.ts#primary` 的片段。请通过 `URL.searchParams` 设置参数，这会将参数保留在片段之前。
+- 在 Node.js 上，如果 `resolve` 钩子在前后两次加载之间修改了模块的 URL，可能会在第一个工作进程测试夹具仍处于活动状态时启动第二个实例，并重启依赖它的测试夹具。对于 `./db.ts#primary` 这类仅带片段的导入，配置通过 `module.registerHooks()` 注册的钩子可以在运行器添加重载查询参数之前追加相同的查询参数。对于这类导入，你的 `load` 钩子收到的是你的 `resolve` 钩子返回的 URL，不包含 `import.meta.url` 可能带有的重载查询参数。如果你缓存生成的源码，请确保缓存键包含所有可能影响输出的输入，或在任意输入变化时使缓存条目失效。如果你的 `resolve` 钩子将此类导入重定向到 `node_modules` 中的文件或非 `file:` 的 URL，其中声明的测试和套件钩子只会为第一个导入它的测试文件收集。解析出的不同片段仍会保留各自独立的测试夹具。请使用 `URL.searchParams` 将查询参数放在片段之前。
 - 在 Bun 上，请在导入的辅助模块中声明工作进程测试夹具。在测试文件中声明的工作进程测试夹具会在 Bun 每次重新加载该文件时获得新实例，而旧实例会一直保持已准备状态直到工作进程结束。
 - 不带类型参数的 `extend({ ... })` 只会推断出测试作用域的测试夹具。
 

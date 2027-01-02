@@ -20,6 +20,8 @@ Windows x64 nastav `web({ browser: 'firefox' })` nebo
 stáhne. Platformy, zdroje stahování a nastavení v CI najdeš v sekci
 [Instalace prohlížečů](/reference/web#installing-browsers).
 
+<ExampleBanner slug="stripe" />
+
 ## Spuštění aplikace
 
 Předej URL své aplikace do `web()` v `app.url`. `screen.navigate('/path')` se
@@ -126,10 +128,10 @@ a z každého originu v `app.credentialOrigins`. Heslo je obyčejný řetězec a
 `web()` ho samo udrží mimo reporty, logy a vstup pro model:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [
     {
       engine: web({
@@ -140,7 +142,7 @@ export default {
       }),
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 ## Viewporty
@@ -155,18 +157,18 @@ nástrojem [`resize_viewport`](/reference/agent#action-tools).
 je 1280 × 720. Pro každou velikost přidej jeden cíl:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 const app = { url: 'http://localhost:3000' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'desktop', engine: web({ app }) },
     { name: 'tablet', engine: web({ app, viewport: { width: 820, height: 1180 } }) },
     { name: 'phone', engine: web({ app, viewport: { width: 390, height: 844 } }) },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 Každý test běží na každém cíli se samostatným výsledkem pro každý název

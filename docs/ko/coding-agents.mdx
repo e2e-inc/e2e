@@ -191,13 +191,17 @@ test('filters the shop to items under $20', { session: 'customer' }, async ({ ag
 않을 때입니다. 서브에이전트를 포함해 각 에이전트는
 [자체 세션](/reference/mcp#several-sessions)을 엽니다.
 
+<ExampleBanner slug="software-factory" />
+
 ## 에이전트가 실패를 읽는 방식
 
 터미널은 각 실패 아래에 [트레이스 페이지](/debugging#traces) 경로를
 출력합니다 (`❯ trace .e2e/results/<test>/trace.md`). 에이전트는 원본
 `report.json`보다 `trace.md`를 읽습니다. 실패한 줄, 각 스텝의 타깃과
 결과, 콘솔 오류, 실패한 네트워크 요청, 에이전트의 마지막 턴들, 실패 시점
-화면이 있습니다.
+화면이 있습니다. 테스트의 페이지는 테스트가 끝나자마자 기록되므로, 오래
+걸리는 실행 중에도 실행이 끝나기 전에 `.e2e/results/`에서 실패를 읽을 수
+있습니다.
 
 - **트레이스에 없는 화면.** 에이전트는 플로우를 다시 따라가지 않고 세션에서
   그 URL을 엽니다.

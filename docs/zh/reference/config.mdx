@@ -250,6 +250,8 @@ expect: {
 cleanupTimeout: 60_000, // default: 30000
 ```
 
+在 Ctrl-C、[`--max-failures`](/reference/cli#e2e-run)、[`--max-duration`](/reference/cli#e2e-run) 或应用崩溃停止运行后，清理过程中的 e2e 调用共享一个 `cleanupTimeout`，从停止时刻开始计时。
+
 #### `retries`
 
 每个测试的重试次数。
@@ -394,7 +396,7 @@ telemetry: false, // default: true
 ```
 
 - 所有加载配置的命令都会读取该选项，包括 `run`、`explore`、`mcp`、`list`、`doctor`、`cache`、`report`，以及来自 `e2e/runner` 的 `run()` 和 `explore()`。这些命令不会发送任何数据，也不会打印遥测提示。当没有任何会话加载过配置时，`e2e mcp` 也会在退出时读取它。
-- 不加载配置的命令（例如 `upgrade` 和 `guide`）不会读取它。如需禁用，请为其设置 `E2E_TELEMETRY_DISABLED=1`。
+- 不加载配置的命令（例如 `upgrade`）不会读取它。如需禁用，请为其设置 `E2E_TELEMETRY_DISABLED=1`。
 - `e2e telemetry` 也会加载配置，并将其列为关闭原因。
 - `true` 会将选择权交给 `e2e telemetry` 和环境变量。
 - 不会影响回放缓存。
@@ -793,12 +795,13 @@ output: 'test-results/e2e', // default: '.e2e'
 | `ai-trace.json` | `--ai-trace` |
 | `timings.json` | 每个文件的耗时，决定[启动顺序](#workers)；参阅[缓存耗时历史](/ci#cache-the-timings-history) |
 | `report-with-reruns.json` | 由 `--last-failed` 重跑写入：首次运行以及此后的每次重跑合并为一份报告，与 `report.json` 共享同一个运行 ID。不带 `--last-failed` 的运行会删除它 |
-| `results/` | 每个测试一个目录：当 [`trace`](#trace) 模式保留追踪记录时，包含[追踪记录页面](/debugging#traces) `trace.md`，以及截图、视频、下载和日志，每次尝试一个 `attempt-<n>/`。在一次运行的测试开始时清空。`--last-failed` 重跑会保留此前运行引用的文件，并将自己的尝试写入各测试的 `rerun-<n>/` 下 |
+| `results/` | 每个测试一个目录：当 [`trace`](#trace) 模式保留追踪记录时，包含[追踪记录页面](/debugging#traces) `trace.md`，以及截图、视频、下载和日志，每次尝试一个 `attempt-<n>/`。每个目录在写入第一个文件时才创建。在一次运行的测试开始时清空。`--last-failed` 重跑会保留此前运行引用的文件，并将自己的尝试写入各测试的 `rerun-<n>/` 下 |
 | `sessions/` | 本次运行加密的 `test.setup` 会话，运行结束时删除 |
 | `since-last-run.json` | 由 [`--since-last-run`](/reference/cli#since-last-run) 运行写入，即使排除了所有测试也会写入：记录每个通过或自行跳过的测试，以及对应的工作区状态。不带该标志的运行会移除它看到失败、未执行到或清理失败的测试 |
 | `videos/<session>/` | [`e2e mcp`](/reference/mcp#recording) 会话录制 |
 
 - 在测试开始前停止的运行不会在这里写入任何内容：`NO_TESTS`、收集错误、`NO_LAST_RUN`、服务无法启动，或被中断。只有 `since-last-run.json` 仍会写入。上次运行的 `report.json`、`ai-trace.json` 和 `results/` 保持不变，因此 `--last-failed` 仍读取最后一次实际执行过的运行。
+- 同一个输出目录同一时间只能由一次运行使用。向同一目录发起的第二个 `e2e run` 或 `e2e explore` 会以 `RUNNER_BUSY` 失败，且不会写入任何内容。如需同时运行，请传入 `--output <dir>`。
 - `e2e mcp` 会话将其尝试的产物写入 `results/mcp/`，且从不清空该目录。
 - 无论 `output` 如何设置，回放缓存都保留在 [`cache.dir`](#dir) 中，因此移动结果目录不会移动录制内容。
 - `e2e init` 只为默认的 `.e2e/` 路径写入 `.gitignore` 条目。如果将 `output` 设为其他位置，请自行将该目录加入 `.gitignore`。
@@ -878,7 +881,7 @@ async putLink(link, { signal }) {
 
 #### 运行会捕获什么
 
-每个测试在 [`<output>`](#output)`/results/` 下都有一个目录，包含其追踪记录页面以及每次尝试的 `attempt-<n>`。串行分组中的测试共享同一个目录。
+测试的文件保存在 [`<output>`](#output)`/results/` 下的一个目录中：包含其追踪记录页面，以及每次尝试的 `attempt-<n>`。每个目录在写入第一个文件时才创建，因此不写入任何文件的测试不会生成目录。串行分组中的测试共享同一个目录。
 
 ```text
 .e2e/results/todos-adds-a-todo-1a2b3c4d5e6f7a8b/trace.md
@@ -974,6 +977,7 @@ trace: 'on', // default: 'retain-on-failure'
 - 本地和 CI 中的默认值相同。
 - 追踪记录页面是 Markdown，位于 `<output>/results/` 下[测试目录](#what-a-run-captures)中的 `trace.md`。
 - 所有引擎都支持。[追踪记录页面包含什么](#what-a-trace-page-holds)列出了其各个部分，[调试](/debugging#traces)展示了示例。
+- e2e 会在测试完成（即最后一次重试结束后）立即写入该测试的页面，因此你可以在运行仍在进行时查看它。串行组的页面会在整个组完成时写入。在运行结束前，由于 `report.json` 尚未写入，页面的最后一行会提示运行仍在进行中。
 
 #### `video`
 
@@ -999,9 +1003,9 @@ video: 'retain-on-failure', // default: 'off'
 
 | 录制方 | 尝试的产物目录下的文件 |
 | --- | --- |
-| 浏览器引擎 | `video/video.webm`，尝试中显示的每个页面各一个片段，后续片段为 `video/video-part<n>.webm`。[`web({ screencast })`](/reference/web#options) 设置帧尺寸和质量 |
-| 移动端引擎，agent-device | `video/video.mp4` |
-| 提供方自己的录制（[`BrowserProvider.record`](/reference/web#recording-on-the-provider)、[`DeviceProvider.record`](/mobile#hosted-devices)） | 提供方写入的文件，保存为 `video/<file>`：Kernel 的文件为 `video/replay.mp4`。也可以是服务保存的录制链接，以 `url` 代替 `path` 记录；运行器不会下载它 |
+| 浏览器引擎 | 从 `video/001.webm` 开始的编号文件，尝试中显示的每个页面各一个片段。[`web({ screencast })`](/reference/web#options) 设置帧尺寸和质量 |
+| 移动端引擎，agent-device | `video/001.mp4` |
+| 提供方自己的录制（[`BrowserProvider.record`](/reference/web#recording-on-the-provider)、[`DeviceProvider.record`](/reference/mobile#hosted-devices)） | 提供方写入的文件，以相同的编号命名方式保存，例如 `video/001.mp4`。也可以是服务保存的录制链接，以 `url` 代替 `path` 记录；运行器不会下载它 |
 
 - 每个片段都带有 `startedAt`，因此 `step.startedAt - artifact.startedAt` 就是步骤在该片段中的时间偏移。
 - 失败摘要会打印录制文件路径，或在托管浏览器保存录制时打印其 URL。
@@ -1350,7 +1354,7 @@ export default defineConfig({
 });
 ```
 
-`start` 是一个异步生成器。你在其中启动依赖项，通过一次 `yield` 返回希望测试获取的值，并在 `yield` 之后停止该依赖项。当不再需要这些服务时，会执行 `yield` 之后的代码。`start` 接收 `{ signal, services, projectRoot, env, notice, fail }`。当启动被取消、当此服务仍在启动期间有另一个服务失败、当服务未在 `startupTimeout` 内 `yield`、当 `yield` 之后的清理未在 `shutdownTimeout` 内完成，或在 `e2e run` / `e2e explore` 测试期间或服务停止期间第二次按下 Ctrl+C 时，`signal` 会中止。调用 `notice(message)` 可发出进度行；调用 `fail(cause)` 可报告 `yield` 后的意外崩溃。在 `e2e run` 中，`fail(cause)` 会使未完成的依赖测试目标以 `APP_UNREACHABLE`（或 `cause` 自身的错误码）失败，并跳过其排队测试。在 `e2e mcp` 和 `e2e session` 中，它会记录警告，并在下一个会话时重新启动该服务。
+`start` 是一个异步生成器。你在其中启动依赖项，通过一次 `yield` 返回希望测试获取的值，并在 `yield` 之后停止该依赖项。当不再需要这些服务时，会执行 `yield` 之后的代码。`start` 接收 `{ signal, services, projectRoot, env, notice, fail }`。当启动被取消（包括没有其他会话等待时被取消的 `open_session` 或 `e2e session open`）、当此服务仍在启动期间有另一个服务失败、当服务未在 `startupTimeout` 内 `yield`、当 `yield` 之后的清理未在 `shutdownTimeout` 内完成，或在 `e2e run` / `e2e explore` 测试期间或服务停止期间第二次按下 Ctrl+C 时，`signal` 会中止。调用 `notice(message)` 可发出进度行（不要在其中包含机密值）；调用 `fail(cause)` 可报告 `yield` 后的意外崩溃。在 `e2e run` 中，`fail(cause)` 会使未完成的依赖测试目标以 `APP_UNREACHABLE`（或 `cause` 自身的非测试类 e2e 错误码）失败，并跳过其排队测试。在 `e2e mcp` 和 `e2e session` 中，它会记录警告，并在下一个会话时重新启动该服务。在 `e2e run` 中，服务中未捕获的异常或未处理的拒绝会以 `UNCAUGHT_ERROR` 失败，停止所有测试和服务，并以退出码 3 退出。
 
 在服务上，`startupTimeout` 和 `shutdownTimeout` 分别是以毫秒为单位的启动时限（默认 60000）和停止时限（默认 10000）。
 
@@ -1368,7 +1372,7 @@ const payments = defineService({
 相互独立的服务会并行启动，每个服务仅等待其 `needs` 中的服务就绪。每个服务的 `startupTimeout` 从其 `needs` 就绪时开始计时。已启动的服务按逆序停止，在其 `needs` 中的服务之前停止。
 
 - `e2e run` 和 `e2e explore`：服务在引擎启动之前启动，在引擎停止之后停止。没有可运行测试的运行不会启动任何服务。
-- `e2e mcp` 和 `e2e session`：当某个配置文件的第一个会话为直接使用该服务（或通过另一个服务的 `needs` 间接使用该服务）的测试目标打开时，该服务启动；在所有使用它的会话都停止后，该服务停止。
+- `e2e mcp` 和 `e2e session`：当某个配置文件的第一个会话为直接使用该服务（或通过另一个服务的 `needs` 间接使用该服务）的测试目标打开时，该服务启动；在所有使用它的会话都停止后，该服务停止。对配置的编辑会在最后一个使用该服务的会话关闭、且新会话打开后生效。
 
 如果某个服务启动失败，e2e 会取消仍在启动的服务，并停止所有已启动的服务。在 `e2e mcp` 和 `e2e session` 中，另一个会话所需的服务会继续运行。设为 `undefined` 的条目不会启动任何服务，其在测试中的值为 `undefined`。
 
@@ -1394,10 +1398,17 @@ const seed = defineService({
 | `INVALID_CONFIG` | 加载配置时，`services` 不是普通对象、条目不是带有 `start` 函数的普通对象、条目包含未知键、`autoStart` 不是布尔值、`needs` 违反与测试目标 `needs` 相同的规则、同一个服务以两个名称注册、服务之间存在循环依赖，或引擎的 `app: { service }` 指定的服务不在 `services` 中。 |
 | `UNSUPPORTED_CAPABILITY` | 测试对需要某个 `autoStart: false` 服务的测试目标调用 `launch()`，但本次运行未启动该服务。 |
 | `SERVICE_START_FAILED` | `start` 抛出错误、未 `yield` 就结束、不是异步生成器，或未在 `startupTimeout` 内 `yield`。 |
-| `INVALID_SERVICE_VALUE` | `yield` 出的值不是普通对象、包含无法复制的值（例如自定义类实例），或在 `Map` 或 `Set` 中包含函数。参阅[服务可以返回什么值](/services#what-a-service-can-yield)。 |
+| `INVALID_SERVICE_VALUE` | `yield` 出的值不是普通对象、包含无法复制的值（例如自定义类实例），或在 `Map` 或 `Set` 中包含函数。参阅下方的产出值规则。 |
 | `SERVICE_STOP_FAILED` | `yield` 之后的代码抛出错误、进行了第二次 `yield`，或未在服务的 `shutdownTimeout` 内完成。 |
 
 `defineService` 原样返回该服务。`yield` 出无法复制到测试的值会导致类型错误。请使用 `defineService` 定义服务，而不要直接内联写在 `services` 中，这样 `start` 中的 `services` 才能根据 `needs` 获得类型推断。
+
+**服务可以返回什么值。** 返回一个通过 [`v8.serialize`](https://nodejs.org/api/v8.html#v8serializevalue) 复制的普通对象：
+
+- 普通对象、数组、`Map` 和 `Set` 可以任意深度嵌套。
+- 字符串、数字、布尔值、bigint、`null`、`undefined`、`Date`、`RegExp`、内置错误（例如 `TypeError`）、`ArrayBuffer` 以及类型化数组（例如 `Buffer`）都会保留原有类型。
+- 函数可以出现在普通对象和数组的任意深度，但不能出现在 `Map` 或 `Set` 中。它们运行时的 `this` 为 `undefined`（使用 `this` 的方法请用箭头函数包装），且其参数和返回值不能包含函数。
+- 自定义类实例（包括自定义 `Error` 子类）可以通过 TypeScript 的结构类型检查，但在启动时会以 `INVALID_SERVICE_VALUE` 失败。
 
 </Fold>
 
@@ -1479,7 +1490,7 @@ export default defineConfig({
 - 每个 `args` 条目和 `env` 值都是字符串。值为 `undefined` 的 `env` 条目会被丢弃。
 - 启用 `reuseExisting` 且进程已在运行时，`env` 不会传给该进程。请使用匹配的值和固定服务端口启动它。
 - `args` 和 `env` 共享同一份 `startupTimeout` 预算，就绪轮询另有一份独立预算。
-- 运行器会在引擎停止后停止该进程组。`shutdownTimeout` 是强制终止前的宽限期。第二次按下 Ctrl+C 会立即终止它。
+- 在引擎停止后，Windows 的清理会强制终止正在运行的服务器启动进程及其子进程。在其他平台上，`shutdownTimeout` 是强制终止进程组前的宽限期。第二次按下 Ctrl+C 会跳过该宽限期。
 - 在 `e2e run` 中，如果服务器在启动后退出（即使退出码为 0），依赖它的未完成测试目标会以 `APP_UNREACHABLE` 失败并跳过排队测试。在 `e2e mcp` 和 `e2e session` 中，该退出会记录警告，并在下一个会话时重新启动服务器。
 - `log` 以追加方式将标准输出和标准错误写入项目根目录内的文件。发生启动超时或意外退出时，错误会引用其中的最后 20 行（最多 4,096 个字符），并对已注册机密值和提供方密钥脱敏。其他 `env` 和 `inheritEnv` 值会按打印原样显示，因此请将敏感值声明在 [`secrets`](#secrets) 下。
 - `reuseExisting` 需要固定 `port`。如果 `readyPath` 在服务器启动前已响应，运行器就复用该进程，不启动也不停止任何进程。CI 会忽略它并给出提示，始终启动服务器。
@@ -1613,7 +1624,7 @@ export default defineConfig({
 
 ### cache
 
-回放缓存模式或选项。在 `read-write` 模式下，当测试通过时，回放缓存会录制其[回放检查](/cache#replay-checks)通过的 `agent.act()`。
+回放缓存模式或选项。在 `read-write` 模式下，当测试通过时，回放缓存会录制其[回放检查](/reference/config#replay-checks)通过的 `agent.act()`。
 
 ```ts
 cache: { mode: 'read-write', dir: '.e2e/cache', strict: true },
@@ -1823,3 +1834,160 @@ e2e 自行编译 TypeScript 和 JSX。这类文件中的导入按照 TypeScript 
 - 每个文件独立编译，不带类型信息。因此，如果类型未使用 `import type` 导入，且该导入保留在输出中（例如 `emitDecoratorMetadata` 下被装饰成员的类型、重新导出的类型），就会加载失败。错误会指出需要修改的导入。
 - 未使用 `with { type: 'json' }` 导入的 JSON 文件，会将解析后的内容作为默认导出加载。
 - 堆栈追踪和失败位置指向 TypeScript 源码，也支持通过其他加载器的 source map 映射（`NODE_OPTIONS=--import tsx`）。
+
+## 回放缓存
+
+本节涵盖回放缓存的停止原因、报告字段、限制和 `.replay.yaml` 格式。日常使用和 CI 配置见[缓存](/cache)。
+
+### 步骤未回放的原因
+
+每个 `act` 步骤都在[追踪记录页面](/debugging#traces)和 `result.cache` 中包含缓存详情。
+
+| 运行摘要 | `step.cache.mode` | 含义 |
+| --- | --- | --- |
+| `replayed` | `self-finalized` | 完整回放，未调用模型。 |
+| `handed off` | `agent-concluded` | 先开始回放，随后移交给智能体。 |
+| `missed` | `missed` | 从头调用了模型，或在 [`--strict-cache`](/cache#fail-on-a-stale-recording) 下失败。 |
+
+当步骤未命中或移交时，追踪记录会显示原因以及在哪个操作处停止。`truncated` 的录制记录绝不会回放，因此默认报告器也会在该步骤行上标出这一点，直到步骤被修改：
+
+```text
+   ✓ adds a note > agent.act "Add a note to the first row" 9.41s · 3 model calls · not replayed: truncated
+```
+
+| 原因 | 发生了什么 | 建议处理方式 |
+| --- | --- | --- |
+| `no-entry` | 没有与该步骤和参数匹配的录制记录。 | 下一次经验证通过的运行会录制它。 |
+| `retry` | 重试会跳过回放并调用模型（除非开启 `--strict-cache`）。 | 无需处理。 |
+| `invalid-entry` | 录制记录无法读取、不兼容，或无法安全使用当前输入。 | 检查步骤详情。对于 `unique()` 冲突，请为字段使用互异的值，并对目标使用普通参数。使用 `npx e2e cache clear` 清理无法读取的录制记录。 |
+| `truncated` | 录制达到大小或操作数上限（[限制与缺口](#limits-and-gaps)）。 | 将步骤拆分为更小的目标，或以 `Secret` 句柄传入机密值。 |
+| `wrong-context` | 应用启动时的路由与录制时不同。 | 在该步骤之前打开相同的屏幕。 |
+| `target-not-found` | 录制的控件未在 15 秒内出现（包括目标控件一直隐藏或位于视口之外的坐标点击、悬停或拖拽）。 | 如果 UI 发生了变化，下一次通过的运行会更新缓存。为未命名控件添加标签，或将它们放进有名称的容器中。 |
+| `target-ambiguous` | 录制预期匹配一个控件，但实际匹配了多个（或匹配控件的数量发生了变化）。 | 为重复控件设置区分名称，或使用唯一测试数据。 |
+| `gap` | 某个操作无法安全回放（[限制与缺口](#limits-and-gaps)）。 | 交由智能体处理，或通过 `params` 传入稳定值。 |
+| `action-failed` | 操作失败，或回放在执行下一个操作前未能读取完整屏幕。 | 查看追踪记录。在普通运行中，智能体可以完成剩余操作。 |
+| `action-uncertain` | 回放的操作失败但可能已经生效；智能体会先检查屏幕再行动。 | 检查应用。 |
+| `viewport-changed` | 坐标点击、悬停或拖拽是在不同视口尺寸下录制的。 | 保持视口尺寸一致。 |
+| `end-mismatch` | 结果在步骤前就已存在、出现了意外警报，或最终检查未通过。如果结果在回放开始前就已可见，自动录制会让智能体正常操作。在执行过回放操作之后，或使用手动编辑过的录制记录时，智能体只能检查结果。 | 检查是否存在残留数据、不稳定的横幅，或真实回归。如果在 `--strict-cache` 下结果到达较晚，请在 [`agent.act` 上设置 `timeout`](/reference/agent#agent-act)。 |
+
+在 JSON 报告中，`step.cache.write` 记录了条目的处理结果：
+
+| `step.cache.write` | 含义 |
+| --- | --- |
+| `saved` | 已录制，供后续运行使用。 |
+| `kept` | 现有条目保持原样，包括[你手动编辑过的文件](#review-and-edit-recordings)。 |
+| `unconfirmed` | 未保存，因为测试在后续检查确认该步骤前就失败了（包括失败的 [`expect.soft`](/reference/expect#soft-assertions)）。 |
+| `evicted` | 已删除，因为回放失败、需要修复，或在失败前未得到确认。手动编辑过的文件，以及因无法连接模型导致的运行失败，绝不会被逐出；流程失败（`MODEL_OUTPUT_INVALID`、`CONTEXT_OVERFLOW`、`MODEL_REFUSED`、`STEP_TIMEOUT` 或 `afterEach` 失败）仍会逐出。 |
+| `no-change` | 未保存，因为步骤没有有效的回放检查、所有检查在步骤前就已为真（包括仅操作[跨源 iframe](/reference/web#framelocator) 的步骤）、引擎无法确认操作已发生，或出现了意外警报。 |
+| `not-written` | 未保存，因为缓存存储拒绝了写入或写入失败（例如超过大小限制）。 |
+
+### 限制与缺口
+
+如果步骤执行了超过 50 个操作、输入了超过 4,096 个字符的字符串（或直接输入了已注册的机密值）、与没有可用描述的控件交互，或在识别标签超过 300 个字符（或包含读取屏幕后才获知的机密值）的容器内操作，录制记录会被标记为 `truncated`。如果引擎截断了无障碍树，e2e 会跳过录制该步骤；请先缩小视图范围（例如筛选大型表格）再重新录制。
+
+只有当单个可见文本能证明结果（状态、警报或日志消息、标题，或带有测试 ID 的元素上的简短文本）时，决策执行器才会录制该步骤。
+
+某些操作无法安全回放，会被标记为 `gap`。录制会在第一个缺口处停止，回放也会在该处将步骤移交给智能体：
+
+- 会修改状态的[项目工具](/tools)、无法回放的只读项目工具调用（[缓存运行](/tools#cached-runs)），或[自定义执行器](/executors#replay-cache)自带的工具，
+- 输入智能体从屏幕上读取的值（例如新生成的一次性验证码或令牌）或从截图中读取的值。
+
+出现在指令、`params` 中或由智能体拼出的值（例如根据“明天”推算出的日期）会按原样回放，因此请在测试中计算相对日期并通过 `params` 传入。在一次性验证码输入框（或曾显示过一次性验证码的步骤中获得焦点的输入框）内，只有指令或 `params` 中完整写出的、长度不少于两个字符的整体值才会回放；逐位输入到独立数字框中的验证码，或通过 `press`/`pressKey` 逐字符输入的值都会成为缺口。
+
+在 `--strict-cache` 下，任何 `truncated` 录制、`gap`、未保存的步骤，或抛出异常或输出发生变化的只读工具，都会以 `REPLAY_MISSING` 失败。请拆分步骤、通过 `params` 传入要输入的值，或改用 `screen` 调用驱动该部分。只有内置文件存储会区分缓存键已变更（`REPLAY_STALE`）与条目缺失（`REPLAY_MISSING`）。
+
+### 回放检查
+
+每个条目都是 `.e2e/cache/` 下的一个 YAML 文件，以测试文件和标题加上短哈希命名，例如 `cart-adds-an-item.3f9c2a1b7d40e5a6.replay.yaml`。录制记录保存 `prompt`、`verify`、步骤、目标描述、输入的文本、简短摘要、路由检查、只读工具调用（名称、明文输入以及输出的哈希而非输出本身）、`metadata` 和校验和。它们绝不存储系统提示词、对话记录、截图、DOM 树或已注册的机密值。
+
+```yaml title=".e2e/cache/cart-adds-an-item.3f9c2a1b7d40e5a6.replay.yaml (excerpt)"
+prompt: Add one item to the cart
+
+verify:
+  - role: status
+    check: exact
+    expected: 1 item
+
+  - testId: cart-row
+    withinTestId: cart-panel
+    check: count
+    expected: "1"
+
+  - role: button
+    name: Checkout
+    withinTestId: cart-panel
+    check: visible
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `testId`、`role` 或 `text` | 查找元素的方式。恰好使用其中一项。 |
+| `name` | 无障碍名称，仅与 `role` 搭配使用。对 `role` 使用 `visible` 检查时必填。 |
+| `withinTestId` | 在其内部查找的父元素测试 ID。 |
+| `withinLabel` | 该父元素的识别文本（需要同时提供 `withinTestId`）。用于在 ID 会复用的行中保护结果判断。 |
+| `beforeLabel` | 按钮变化前的同一行（需要同时提供 `withinLabel`），用于检测结果是否已经发生。 |
+| `check` | `visible`、`hidden`、`checked`、`unchecked`、`exact`、`contains`、`value` 或 `count`。在带有文本或值的 `testId` 元素上，不能仅使用 `visible` 作为唯一的结果检查。断言录制记录仅使用 `exact`、`checked` 和 `unchecked`。 |
+| `expected` | `exact`/`contains` 的文本、`value` 的字段值，或 `count` 的带引号整数。 |
+
+- 对结果消息使用 `exact`，并将 `contains`、`hidden` 或零 `count` 与一项正向变化搭配使用，以免空白屏幕或 `"Not paid"` 导致误通过。
+- 除 `hidden` 和 `count`（用 `withinTestId` 限定计数范围）外，匹配到多个元素的检查都会失败。
+
+### 审查与编辑录制记录
+
+你可以手动编辑 `.replay.yaml` 文件中的 `verify` 和 `steps`。更改任何已记录的值（不含空白、注释或格式调整）都会使底部的校验和失效，并将文件标记为已编辑。e2e 仍会回放它，绝不会覆盖或逐出它，并在它不再匹配时回退到模型（或在 `--strict-cache` 下失败）。删除该文件或运行 `e2e cache clear` 可重新录制。请保留 `metadata` 和校验和不动。
+
+- **路由匹配：**路由会比较源、路径和查询参数，同时忽略动态 ID、令牌、时间戳和片段。应用自身源上的页面只按路径比较，以便共享同一 `appIdentity` 和 `environment` 的预览 URL 可以匹配。
+- **目标匹配：**e2e 优先使用稳定的唯一测试 ID，同时也会检查 `actionLabel`（无障碍名称或可见文本）、占位符以及行／对话框作用域（`withinTestId`、`within`）。对于标题随操作系统版本变化的系统对话框，请在目标上设置 `alertText` 以要求精确匹配对话框文本。
+- **中间路径（`onPath`）：**回放会在操作前等待已记录的中间路径。如果应用每次运行都会生成新的 URL（例如新的订单 ID），请将创建和后续操作拆分为独立的 `agent.act` 步骤。
+- **超时：**回放为每个操作最多等待 15 秒。最终检查共享 [`assertionTimeout`](#assertiontimeout)（默认 5 秒），并以剩余步骤时间为上限。在非严格模式下，回放会预留一半的剩余步骤时间（最多 20 秒）供智能体检查不匹配情况。在严格模式下，[`agent.act` 上显式设置的 `timeout`](/reference/agent#agent-act) 会替代 `assertionTimeout`，以便检查使用剩余的步骤时间。
+
+### 跨检出共享缓存
+
+通过 `E2E_CACHE_DIR` 或 `--cache-dir` 将多个检出或 worktree 指向同一个共享目录，并在每个检出中设置相同的 `projectId`（或 `package.json` 的 `name`）：
+
+<CodeGroup>
+```bash npm
+E2E_CACHE_DIR=~/.cache/my-app/e2e npx e2e run
+```
+
+```bash pnpm
+E2E_CACHE_DIR=~/.cache/my-app/e2e pnpm exec e2e run
+```
+
+```bash bun
+E2E_CACHE_DIR=~/.cache/my-app/e2e bunx e2e run
+```
+</CodeGroup>
+
+- 写入是原子的，因此并行运行可以共享该目录。任一检出中的失败运行都会逐出共享条目，使用相同应用标识的不同分支会相互覆盖。
+- 设置该覆盖项时，不会读取提交在 `cache.dir` 中的缓存。请为每个项目保持独立目录，以免 `--strict-cache` 混用不同仓库的条目。
+
+### 替换 JSON 录制记录
+
+早期版本的 `e2e` 写入 `.json` 录制记录，这些文件已不再回放。迁移步骤如下：
+
+1. 使用模型在 `read-write` 模式下运行一次测试套件。
+2. 提交新的 `.replay.yaml` 文件。
+3. 删除旧的 `.json` 文件（不要运行 `e2e cache clear`，它会同时删除 `.json` 和 `.replay.yaml` 文件）。
+
+### 在回放期间验证付款
+
+使用 [`onAction`](/reference/agent#agent-act) 在未缓存和已缓存的运行中同时检查测试 API。为每次测试尝试分配隔离的结账会话：
+
+```ts
+let paid = false;
+await agent.act('Pay invoice INV-731 in full', {
+  onBeforeAction() {
+    if (paid) throw new Error('Payment already settled');
+  },
+  async onAction() {
+    const charges = await checkout.settledCharges();
+    if (charges === null) return;
+    expect(charges).toEqual([{ invoice: 'INV-731', cents: 2500, status: 'paid' }]);
+    paid = true;
+  },
+});
+expect(paid).toBe(true);
+```
+
+钩子失败会中止该步骤，最后的检查则可以捕获从未提交过付款的步骤。

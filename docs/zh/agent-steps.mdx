@@ -5,80 +5,52 @@ description: "了解 e2e 中智能体步骤的运行方式，包括 AI 模型能
 "twitter:image": "https://e2e.com/docs/images/og/agent-steps.png?v=321767dc3b"
 ---
 
-智能体步骤是一次 `agent.act`、`agent.assert`、`agent.waitFor` 或 `agent.extract` 调用。模型读取屏幕、请求执行操作，并以判定结果结束步骤。每个步骤都有截止时间和模型调用预算。
-
-## 各自的职责
-
-执行器选择操作并返回判定结果。运行器对屏幕内容脱敏，授权并执行每个操作，强制执行预算限制，填入机密值，并写入报告。除非智能体配置条目设置了[自定义执行器](/executors)，否则执行器就是内置智能体。
+智能体步骤是一次 `agent.act`、`agent.assert`、`agent.waitFor` 或 `agent.extract` 调用。模型读取脱敏后的屏幕，请求运行器授权并执行操作，并在步骤的超时时间和模型调用预算内以判定结果结束。
 
 ## 模型能看到什么
 
-对于 `act`，第一条提示词包含指令、参数、已完成的步骤，以及经过脱敏的屏幕文本快照：角色、名称、文本和状态。其中不包含原始 HTML、Cookie、请求头或环境变量值。除非页面脚本向 e2e 隐藏了该字段，否则密码字段的值会被省略（[脱敏的边界](/reference/security#where-redaction-stops)）。屏幕上已配置的机密值会替换为 `<secret:name>`。
-
-操作结束后，模型会收到屏幕的变化内容；如果大部分内容都发生了变化，则会收到新的完整快照。只要元素仍存在，其节点 ID 就保持不变。操作失败时也会返回当前屏幕，让模型选择下一步操作。
-
-`assert`、`waitFor` 和 `extract` 的默认判定会看到指令、当前屏幕及其位置，以及智能体的 `context`，不会看到已完成的步骤或执行操作的智能体所写的摘要。它们可以使用单独的[判定模型](/models#a-judge-of-its-own)。即使设置了 `judge`，内置的探索式断言也使用 `agents.<name>.model`。
-
-`vision: true` 会添加截图，`vision: 'only'` 则只根据截图进行判定。各模式的说明见[智能体参考](/reference/agent#vision)。截图会如实显示屏幕内容，应用展示的密码也会包含在内（[填入机密值之后](/reference/security#screenshots-after-a-secret-fill)）。
+- **`agent.act`** 会看到指令、参数、已完成的步骤，以及经过脱敏的屏幕文本快照（角色、名称、文本、状态；不包含原始 HTML、Cookie、请求头或环境变量）。每次操作结束后，它会收到屏幕的变化内容。
+- **`agent.assert`、`agent.waitFor` 和 `agent.extract`** 仅能看到指令、当前屏幕及其位置，以及智能体的 `context`（不会看到此前的步骤）。它们可以使用单独的[判定模型](/models#a-judge-of-its-own)；探索式断言（`explore: true`）使用主模型，以便执行滚动操作。
+- **机密值与视觉模式：** 已配置的机密值会显示为 `<secret:name>`，且密码字段的值会被省略（除非页面脚本隐藏了该字段；参阅[脱敏的边界](/reference/security#where-redaction-stops)）。传入 `vision: true` 或 `vision: 'only'` 会发送截图，截图将如实呈现屏幕上的绘制内容（[填入机密值之后](/reference/security#screenshots-after-a-secret-fill)）。
 
 ## 模型可以做什么
 
-智能体会获得测试目标引擎支持的所有操作工具（`tap`、`type`、`press`、`select`、`scroll`、`navigate`、聚焦键盘输入，以及在无障碍树不足时基于坐标的像素操作）。参阅[工具参考](/reference/agent#pixel-tools-screenshot-and-the-point-verbs)。
+智能体会获得你的引擎所支持的操作工具（`tap`、`type`、`press`、`select`、`scroll`、`navigate`、键盘输入，以及在语义树不足时使用的像素操作；参阅[工具](/reference/agent#pixel-tools-screenshot-and-the-point-verbs)），外加你添加的任何[项目工具](/tools)。针对特定元素的操作在 15 秒后超时。
 
-对于 `Secret` 参数，模型仅使用机密值的名称和用途调用 `type_secret`。e2e 会验证该字段并自行输入真实值，因此该值绝不会进入提示词、对话记录、报告或 AI 追踪记录。
-
-针对特定元素的操作在 15 秒后超时。你也可以通过[项目工具](/tools)暴露自定义操作。
-
-为避免重复提交，内置智能体只会点击一次“保存/提交”类按钮，除非屏幕明确显示提交未成功（例如出现校验错误），或者那次点击只是收起了键盘。没有任何可见确认提示的静默保存可能会导致步骤以 `failed` 结束，因此请告诉智能体如何确认保存成功，例如 `"save the product, then confirm it appears in the product list"`。
-
-内置循环保护机制会捕获重复失败、循环操作或在无变化屏幕上的长时间停滞，并在耗尽预算或触及截止时间前提示智能体以判定结果结束步骤。
-
-<Accordion title="循环保护阈值与同轮次判定">
-- **操作失败：** 连续 3 次操作失败后发出警告，连续 5 次后要求给出判定结果。
-- **重复操作：** 连续 3 次相同调用没有产生新结果后发出警告，5 次后要求给出判定结果。如果每次调用都会得到新结果（例如计数器递增），智能体会在第 5 次收到一次提示，第 12 次后要求给出判定结果。自动变化的时钟或日期不算作新结果。
-- **重复观察：** 在列表、位置或标签页均未变化的情况下，调用 `observe` 或 `screenshot` 达 6 次后发出警告（10 次后要求给出判定结果）；即使屏幕发生变化，连续观察达 12 次也会发出警告（20 次后要求给出判定结果）。
-- **同轮次判定：** 当步骤只要求执行操作时，智能体可以在最后一个操作的同一轮次中发送判定结果，以节省一次模型调用。如果此前有操作失败，或最后一个操作未引起任何变化，运行器会拒绝该判定结果。在录制期间，运行器会要求智能体先读取结果再返回判定。随操作一同发送的判定可以让步骤通过，但无法提供[回放检查](/cache)。
-</Accordion>
-
-## 断言探索
-
-启用 `explore: true` 后，`agent.assert` 可以使用只读工具滚动页面，并汇总多个视口的证据。视口会停留在探索结束的位置。用它检查当前屏幕其他位置的内容，用 `waitFor` 检查随时间发生的变化。工具、预算和判定结果的说明见[断言探索](/reference/agent#agent-assert)。
+- **机密值：** 对于 `Secret` 参数，模型仅凭名称调用 `type_secret`，由运行器验证该字段并自行输入真实值。
+- **提交按钮：** 为避免重复提交，内置智能体只会点击一次“保存/提交”按钮，除非屏幕明确显示提交未成功。对于没有提示横幅的静默保存，请告诉智能体如何验证保存结果（例如 `"save the product, then confirm it appears in the list"`）。
+- **循环保护：** 如果智能体停滞不前或反复执行失败操作，e2e 会在耗尽预算前提示它以判定结果结束步骤。
 
 ## 步骤如何结束
 
-步骤以以下三种判定结果之一结束：
+每个步骤都会以以下三种判定结果之一结束：
 
-- `passed`：屏幕显示步骤已成功。
-- `failed`：所需条件不成立，或无法证明其成立。证据不足时为 `ASSERTION_INCONCLUSIVE`。
-- `blocked`：前置条件、环境或限制导致步骤在得出产品判定结果前停止。错误码决定退出码。
-
-只有 `failed` 和 `blocked` 携带错误码。
+- `passed`：屏幕证明步骤已成功。
+- `failed`：条件不成立或缺乏证据（`ASSERTION_INCONCLUSIVE`）。
+- `blocked`：环境问题、缺少前置条件或预算限制中止了该步骤。
 
 | 受阻原因 | 错误码 | 退出码 |
 | --- | --- | ---: |
-| 应用拒绝的凭据，或尚未配置的凭据 | `AUTH_CREDENTIAL_INVALID`、`AUTH_CREDENTIAL_UNAVAILABLE` | 2 |
+| 凭据无效或缺失 | `AUTH_CREDENTIAL_INVALID`、`AUTH_CREDENTIAL_UNAVAILABLE` | 2 |
 | 环境不可用 | `ENVIRONMENT_UNAVAILABLE` | 3 |
-| 缺少种子数据或产品之外的前置条件 | `SEED_DATA_MISSING`、`TEST_SETUP_FAILED` | 2 |
-| 预算或时间限制 | `STEP_BUDGET_EXHAUSTED`、`STEP_TIMEOUT` | 1 |
-| 工具集无法执行的交互 | `AUTOMATION_UNSUPPORTED` | 1 |
+| 缺少种子数据或准备步骤 | `SEED_DATA_MISSING`、`TEST_SETUP_FAILED` | 2 |
+| 预算耗尽或超时 | `STEP_BUDGET_EXHAUSTED`、`STEP_TIMEOUT` | 1 |
+| 不支持的交互 | `AUTOMATION_UNSUPPORTED` | 1 |
 
-[错误参考](/reference/errors#agenterror)列出了判定结果可能携带的所有错误码。
+所有判定错误码见 [AgentError](/reference/errors#agenterror)。
 
 ## 步骤的成本
 
-每次调用都有模型调用预算和默认超时时间。参阅[预算](/reference/agent#budgets)。
+每次调用都有超时时间和模型调用预算（[预算](/reference/agent#budgets)）：
 
-- 不启用探索的 `assert` 和 `extract` 会进行一次判定；如果回答格式有误，再进行一次修复调用。当数据不在屏幕上时，`extract` 会以 `ASSERTION_INCONCLUSIVE` 失败，不会返回占位符。
-- 屏幕及其位置不变时，`waitFor` 不会调用模型。
-- 每次携带截图的调用都会增加输入 token。`act` 仅在文本快照不足时才请求截图。
-- [回放缓存](/cache)会重新执行通过的 `act` 步骤，无需调用模型。
-- 使用[自定义执行器](/executors#what-the-executor-handles)时，`assert` 使用 `act` 的预算。
-
-用 `expect` 进行精确检查，并为每次 `act` 指定通向同一个[目标](/core-concepts#goals)的步骤。提供方缓存提示词时，`--debug` 会显示每个步骤的输入 token 中已缓存的占比。
+- `assert`（不启用 `explore: true`）和 `extract` 会进行一次模型调用，如果输出格式有误，再额外进行一次修复调用。已缓存的 `assert` 检查在屏幕未变化时可以复用其录制记录，无需任何模型调用。
+- 屏幕未变化时，`waitFor` 会跳过模型调用。
+- 截图会增加输入 token；`act` 仅在文本树不足时才请求截图。
+- [回放缓存](/cache)会重新执行通过的 `agent.act` 步骤，无需调用模型。精确检查请使用 `expect()`。
 
 ## 将长流程拆分为多个目标
 
-一开始先用一次 `agent.act` 调用覆盖被测行为。当下一步需要已知状态（例如长结账流程中的付款页面）、长流程可能触及 `maxSteps` 或 `maxModelCalls` 预算，或者中间失败需要独立步骤边界时，可以在有意义的转换点进行拆分。说明拆分的原因，并在继续前等待中间屏幕状态就绪。每次调用都有各自的[预算](/reference/agent#budgets)，并且可以从各自的录制记录回放。
+一开始先为每个行为使用一次 `agent.act` 调用。当下一步需要已知的屏幕状态、长流程接近 `maxSteps` 或 `maxModelCalls` 限制，或你希望拥有更清晰的失败边界时，可在明确的状态转换处进行拆分。在调用之间等待中间状态就绪，以便每个目标都能从各自的录制记录回放：
 
 ```ts title="Complete one checkout across two screens"
 import { expect, test } from 'e2e';
@@ -97,9 +69,8 @@ test('places an order with a saved card', async ({ agent, screen }) => {
 });
 ```
 
-- **准备后等待，末尾再断言。** 当准备阶段使用 `agent.act` 时，在准备结束时等待起始状态，并在断言块中检查最终结果。如果测试在后续阶段失败，这个等待也能让[回放缓存](/cache#when-a-recording-is-written)保留准备阶段的目标。
-- **与 UI 文案保持一致。** 使用屏幕上显示的字段名和按钮名，并在顺序重要时说明顺序，例如先填写配送信息、选择配送方式，再提交订单。
-- **目标失败时，收紧指令。** 所有目标共用的术语应放进智能体的 [`context`](/agents) 中。
+- **准备后等待，末尾再断言：** 等待起始状态可让[回放缓存](/cache#when-a-recording-is-written)保留准备阶段的目标，即便后续断言失败也不受影响。
+- **使用屏幕上的标签文案：** 与用户看到的字段和按钮文本保持完全一致，并将应用共用的词汇放入 [`agents.<name>.context`](/agents)。
 
 ## 下一步
 

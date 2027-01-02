@@ -12,6 +12,8 @@ description: "使用 @e2e-dev/eas 的 expoSimulators() 设备提供方，在 Exp
 如果你要在 Expo 的 CI 服务中运行 e2e，请参阅 [Expo Workflows](/ci/eas-workflows)。
 </Note>
 
+<ExampleBanner slug="expo-simulators" />
+
 ## 配置
 
 Expo Simulators 目前仅限部分用户使用。运行 `npx eas-cli@latest simulator:availability` 检查你是否有访问权限。然后安装提供方。它不需要 SDK。
@@ -144,7 +146,7 @@ Expo 会将超过账户并发上限的会话加入队列。运行结束之前，
 
 ## 录制
 
-录制[视频](/reference/config#video)的尝试会像本地一样通过 agent-device 录制，并将文件保存到该尝试产物目录中的 `video/video.mp4`。
+录制[视频](/reference/config#video)的尝试会像本地一样通过 agent-device 录制，并将文件保存到该尝试产物目录中的 `video/001.mp4`。
 
 保持移动端引擎的 [`videoTouches`](/reference/mobile#videotouches) 关闭。开启时，agent-device 会在停止录制时将触摸标记绘制到视频中，在 Expo iOS 模拟器上需要几分钟。这会耗尽该尝试的 `cleanupTimeout`，无法保留文件。不绘制触摸标记时，停止录制约需 2 秒。
 

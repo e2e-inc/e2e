@@ -183,6 +183,75 @@ e2e hanya menutupi apa yang Anda cantumkan di `mask` dan `maskRegions`.
 Screenshot yang disimpan menampilkan field kata sandi sebagaimana aplikasi
 menggambarnya, jadi tutupi setiap field yang menampilkan nilai asli.
 
+## Bandingkan gerakan (eksperimental)
+
+Screenshot dapat melewatkan panel yang menghilang selama transisi. Rekam
+tindakan yang sama pada dua versi aplikasi Anda, sebuah referensi dan sebuah
+kandidat. Lalu minta model yang membaca video untuk menilai apakah kandidat
+masih melakukan apa yang Anda harapkan.
+
+Hal ini memerlukan model karena prompt Anda mendeskripsikan perilaku, seperti
+"panel tetap terlihat", dan perbandingan piksel tidak dapat menilainya. Hal
+ini memerlukan pengunggahan karena model hanya membaca file yang disimpan
+provider-nya. Untuk gambar diam, gunakan `toHaveScreenshot`, yang
+membandingkan secara lokal.
+
+Mengimpor `e2e/experimental/video-review` menambahkan matcher ini. Matcher
+ini bekerja dengan engine web dan model OpenAI. Pasang `ai` dan
+`@ai-sdk/openai`, lalu atur `OPENAI_API_KEY`. Atur `E2E_FFMPEG_PATH` ke jalur
+absolut `ffmpeg` tepercaya dengan `libx264` dan `libvpx-vp9`. Letakkan
+`ffprobe` di direktori yang sama. Gunakan konfigurasi tanpa `secrets` atau
+kata sandi aplikasi. Begitu konfigurasi mendeklarasikan secret aplikasi, e2e
+menolak pengunggahan.
+
+Rekaman dapat berukuran hingga 1280 kali 720. Untuk viewport yang lebih lebar
+atau lebih tinggi, atur `web({ screencast: { size } })`. Atur `video: 'off'`
+pada tes, lalu beri setiap rekaman waktu mulai sendiri dalam milidetik untuk
+menyelaraskan tindakan.
+
+```ts
+import { openai } from '@ai-sdk/openai';
+import { expect, test } from 'e2e';
+import 'e2e/experimental/video-review';
+
+test('the checkout panel stays visible', { video: 'off' }, async ({ screen }) => {
+  async function record(route: string) {
+    await screen.navigate(route);
+    const checkout = screen.getByRole('button', 'Check out');
+    await expect(checkout).toBeVisible();
+    await screen.startRecording();
+    const actionAt = Date.now();
+    await checkout.tap();
+    await expect(screen.getByRole('status')).toHaveText('Complete');
+    const videos = await screen.stopRecording();
+    return { videos, start: actionAt - Date.parse(videos[0].startedAt) };
+  }
+
+  const reference = await record('/reference');
+  const candidate = await record('/candidate');
+  await expect(candidate).toPassVideoReview({
+    reference,
+    duration: 2800,
+    native: {
+      provider: openai,
+      model: 'gpt-6.3-astra',
+      prompt: 'The checkout panel stays visible throughout the transition.',
+      allowUnredactedUpload: true,
+    },
+  });
+});
+```
+
+Langkah ini mengirim prompt dan kedua jendela video tanpa sensor ke provider
+dan dapat menimbulkan biaya. Gunakan hanya pada aplikasi tes dengan data tes,
+jangan pernah dalam eksekusi yang menggerakkan akun sungguhan. Contoh di atas
+merekam animasi tiga detik. Setiap jendela harus berakhir sebelum Anda
+menghentikan perekaman.
+
+Pertahankan pemeriksaan locator. Model dapat melewatkan cacat atau melaporkan
+cacat yang tidak ada. Lihat [assertion video](/reference/expect#video-assertions-experimental)
+untuk penyiapan, batasan, dan error.
+
 ## Selanjutnya
 
 <CardGroup cols={2}>

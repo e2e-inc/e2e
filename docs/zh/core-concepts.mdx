@@ -11,7 +11,7 @@ description: "了解 e2e 中的三种测试步骤（智能体目标、AI 断言�
 | --- | --- | --- |
 | [目标](#goals) | `agent.act` | 是，除非从[缓存](/cache)回放 |
 | [断言](#assertions) | `agent.assert`、`agent.waitFor`、`agent.extract` | 是 |
-| [定位器](#locators) | `screen` 和 `expect` | 否 |
+| [定位器](#locators) | `screen` 和 `expect` | 否，除了实验性的 [`toPassVideoReview`](/reference/expect#video-assertions-experimental) |
 
 测试可以是完全确定性的：仅使用定位器编写时，它绝不会调用模型，也不需要 API 密钥。测试也可以完全由智能体驱动，或者混合使用两者。你可以从任意一种开始，然后逐个步骤调整。
 
@@ -82,6 +82,12 @@ await agent.assert('the error message explains that an email address is required
 ```
 
 检查含义时使用智能体断言，精确文案很重要时使用[定位器](#locators)。检查图表或布局时，传入 [`vision: true`](/reference/agent#vision)。[智能体步骤的工作原理](/agent-steps)说明了模型能看到什么以及每个步骤的成本。
+
+<ExampleBanner
+  slug="ai-chat"
+  title="在 AI 聊天应用中按语义断言"
+  description="一个通过 AI SDK 调用真实模型回复的 Next.js 客服聊天应用，使用智能体断言而非脆弱的文本检查进行验证。"
+/>
 
 ## 定位器
 

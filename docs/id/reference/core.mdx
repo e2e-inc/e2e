@@ -412,10 +412,47 @@ launch yang sama.
 | `strict` | `boolean` | `false` |
 | `store` | [`CacheStore`](/cache) | penyimpanan file |
 
-[Putar ulang langkah yang direkam](/core#replay-recorded-steps) menjelaskan
-cara kunci rekaman dibuat dan kapan rekaman disimpan.
+Setiap rekaman diberi kunci berdasarkan `name` context, app, pengaturan engine
+efektif, nama agent, instruksi, params, dan kemunculannya dalam context. Lihat
+[Putar ulang langkah yang direkam](/core#replay-recorded-steps) untuk mengetahui
+kapan entri disimpan dan cara membagikannya antar host pratinjau.
 
 </Fold>
+
+## Beberapa peluncuran pada perangkat
+
+Tanpa opsi `session`, setiap `launch(mobile(...))` langsung memakai sesi
+agent-device sendiri (`e2e-h<host>-p<pid>-<run id>-t<target>-0`) dan tidak
+pernah mengambil alih perangkat yang sedang dipakai peluncuran lain atau worker
+`e2e run`.
+
+- Jalankan satu perangkat kosong per peluncuran, atau patok setiap peluncuran
+  dengan `device`. Di dalam tes `e2e run`, sisakan satu perangkat kosong
+  dengan `--workers` secara lokal; di CI (`CI=true`), perangkat tambahan yang
+  berjalan tanpa dipatok gagal dengan `INVALID_CONFIG`, jadi setel `device`
+  pada setiap target dan peluncuran.
+- Peluncuran memegang perangkatnya begitu aplikasinya terbuka. Untuk aplikasi
+  yang dikonfigurasi hanya dengan `appPath`, panggil `context.app.install()`
+  dan `context.app.open()` sebelum memulai peluncuran berikutnya, atau setel
+  `device` pada setiap peluncuran.
+- Sesi lokal yatim dari proses yang dihentikan paksa ditutup otomatis pada
+  eksekusi berikutnya. Jika `dispose()` gagal menutup sesi pada proses yang
+  masih berjalan, `dispose()` melempar error yang menyebut sesi tersebut; tutup
+  secara manual dengan `agent-device close --session "SESSION"`:
+
+<CodeGroup>
+```bash npm
+npx agent-device close --session "SESSION"
+```
+
+```bash pnpm
+pnpm dlx agent-device close --session "SESSION"
+```
+
+```bash bun
+bunx agent-device close --session "SESSION"
+```
+</CodeGroup>
 
 ## Terkait
 

@@ -159,7 +159,7 @@ Electron 45 以降では `navigator.maxTouchPoints` は `1` を返し、それ�
 - ページは `(pointer: coarse)` と `(hover: none)` に一致します。`@media (hover: hover)` のみで表示されるメニューは、`hover()` でマウスを動かしても非表示のままです。
 - タッチイベントには、`screen.keyboard.down()` で押し続けている修飾キーと、タップ自身の `modifiers` が含まれます。`screen.keyboard.down()` で押したキーはジェスチャー後も押されたままになります。
 - 自身のウィンドウを閉じるタッチのタップ、長押し、ドラッグ、スワイプは、アプリが開いたままであれば成功します。[ウィンドウとアクティブウィンドウ](#windows-and-the-active-window)を参照してください。
-- 要素に対するタッチ操作は、アニメーションするドロワーやカルーセルが落ち着くように要素の動きが止まるのを待ち、他の要素に覆われていないことを確認します。タップ、チェック、長押し、ドラッグの開始元では要素が有効であることも必要です。マウス入力や、`tap({ position })` および `screen` のタッチ操作を含む座標操作は、動きが止まるのを待ちません。
+- 要素に対するタッチ操作は、アニメーションするドロワーやカルーセルが落ち着くように要素の動きが止まるのを待ち、他の要素に覆われていないことを確認します。タップ、チェック、長押し、ドラッグの開始元では要素が有効であることも必要です。`tap({ position })` と `click({ position })` もタッチとマウスの両方で要素の動きが止まるのを待ちますが、有効状態と重なりの確認は省きます。通常のマウスクリックや、`screen.tapAt()` のような `screen` の座標操作は、引き続き動きが止まるのを待ちません。
 - タッチの `swipe()` または `screen.swipe({ direction })` では、1 回のドラッグは対象要素（または画面中央のスクロールコンテナー、なければウィンドウ）の最大 `0.65` までしか動かさないため、大きい `distance` は等しいドラッグに分割されます。ウィンドウより大きい要素など、ドラッグがビューポートの端で切れる場合も、収まる等しいドラッグに分割します。各ドラッグは `duration` をかけて行い、慣性で `distance` を超えてスクロールすることがあり、`duration` が短いほど遠くまでスクロールします。残りタイムアウトにすべてのドラッグが収まらない場合、スワイプは画面に触れる前に失敗します。`screen.swipe({ from, to })` では `duration`（デフォルト 300 ミリ秒）をかけてドラッグします。
 - タッチの `dragTo()` はタッチイベントを送り、`draggable="true"` の要素で HTML のドラッグ＆ドロップは開始しません。
 
@@ -185,8 +185,9 @@ export default {
 
 - [`app.appPath`](/reference/config#apppath) は、プロジェクトルートからの相対パスでアプリのディレクトリまたはメインスクリプトを指定します。`executablePath` にパッケージ済みアプリを指定する場合は、アプリ自身が場所を知っているため省略してください。
 - [`app.launchArguments`](/reference/config#launcharguments) は、すべての起動に渡すスイッチを指定します。アプリ独自のスイッチや、`--lang=en-US` のような Electron・Chromium のスイッチを含められます。
-- アプリは自動では起動しません。テストではまず [`app.open()`](#open) を呼び出します。エンジンはウィンドウが読み込まれるのを待ちます。どのウィンドウでも対象になるため、スプラッシュ画面が先に閉じる場合もあります。その後、`screen` は読み込まれたウィンドウを参照し、テスト全体を通してそのウィンドウに留まります。`userDataDir` や `onDialog` の準備は起動前に済ませてください。
+- アプリは自動では起動しません。テストではまず [`app.open()`](#open) を呼び出します。エンジンはウィンドウが読み込まれるのを待ちます。どのウィンドウでも対象になるため、スプラッシュ画面が先に閉じる場合もあります。ウィンドウの `WebContentsView` は、ウィンドウ自身のページがまだ読み込み中の間は最大 5 秒間対象に数えません。その後、`screen` は読み込まれたウィンドウを参照し、テスト全体を通してそのウィンドウに留まります。`userDataDir` や `onDialog` の準備は起動前に済ませてください。
 - 各テストは専用の空のユーザーデータディレクトリで開始し、終了時にアプリを終了します。[`app.open({ restart: true })`](#open) は同じデータディレクトリで再起動し、`context.storage.clear()` はディレクトリを空にしてアプリを閉じた状態にします。
+- macOS と Linux では、元のインスタンスが終了した際にアプリが Electron の `app.relaunch()` で起動するインスタンスをエンジンが終了させます。アプリを再度起動するには `app.open()` を呼び出してください。
 - [`screen.back()`](/reference/screen#screen-back) はそのウィンドウの履歴の前のページを待ちます。前のページがないかページが読み込まれない場合は `ACTION_FAILED` で失敗します。`screen.navigate()` は `UNSUPPORTED_CAPABILITY` で拒否されます。
 
 | 投げるエラー | 発生条件 |
@@ -194,7 +195,7 @@ export default {
 | `INVALID_CONFIG` | 設定の読み込み時: `app.url`、`app.bundleId`、`app.permissions` が設定されている、`app.appPath` も `executablePath` もない、またはエンジンが所有するスイッチを `app.launchArguments` に含めている（[起動引数](#launch-arguments)を参照）。 |
 | `INVALID_CONFIG` | ワーカー起動時: `app.appPath` がバイナリで実行できるアプリを指していない。メッセージに原因を示します。 |
 | `APP_NOT_OPEN` | ウィンドウを開く前、または最初のウィンドウを開いた直後にアプリが終了した。アプリが stderr に出力した末尾の行をメッセージに引用します（500 文字を超える行は長さのみ表示し、別プロセスが stderr を開いたまま改行のない末尾行があるときも同様です）。 |
-| `APP_NOT_OPEN` | 起動時間内にページを読み込んだウィンドウがなかった（ウィンドウを開かなかった、何も読み込まなかった、または Electron が準備完了しなかった）。メッセージに原因を示し、macOS でキーチェーンのプロンプト待ちになっている場合は `--use-mock-keychain` を案内します。 |
+| `APP_NOT_OPEN` | 起動時間内にページを読み込んだウィンドウがなかった（ウィンドウを開かなかった、ウィンドウが何も読み込まなかったかページを読み込めなかった、または Electron が準備完了しなかった）。メッセージに原因と読み込めなかったページを示し、macOS でキーチェーンのプロンプト待ちになっている場合は `--use-mock-keychain` を案内します。 |
 | `ENGINE_FAILURE` | OS がバイナリの起動を拒否した。 |
 
 #### 起動引数
@@ -239,7 +240,7 @@ export default {
 | `locate` | すべての `screen` クエリと、[`screen.locator()`](/reference/context#screen-locator) による CSS セレクター。 |
 | `measureViewportIntersection` | [`toBeInViewport`](/reference/expect#tobeinviewport)。 |
 | `back`、`openApp`、`closeApp`、`reset` | `app.open()` がアプリを起動し、`app.open({ restart: true })` が新規起動し、`app.close()` がアプリを終了します。エージェントはウィンドウを切り替え、最後の 1 つ以外を閉じられます。 |
-| `artifacts` | ウィンドウのスクリーンショット（`fullPage` ではページ全体）、および `video/video.webm` 形式の動画。同じ試行の途中でテストが開始した録画は `video/video-part<n>.webm` になります。 |
+| `artifacts` | ウィンドウのスクリーンショット（`fullPage` ではページ全体）、および `video/001.webm` 形式の動画。[`screen.startRecording()`](/reference/screen#screen-startrecording) で作成した録画は `recordings/001-<name>.webm`、`recordings/002-<name>.webm` のように保存します。動画が大幅に大きなウィンドウへ移ると、次のパートは次の連番（録画では末尾が `-part<n>.webm`）になります。 |
 | `storage` | 未宣言です。`test.setup` と `session:` は利用できません。 |
 
 </Fold>
@@ -284,7 +285,7 @@ test('opens on saved settings', async ({ app, screen }) => {
 
 #### `open`
 
-アプリが起動していなければ、ターゲットの引数や環境変数にテスト独自のものを加えて起動します。エンジンはウィンドウが読み込まれるのを待ちます。すでに起動中のアプリはそのまま維持し、`restart: true` を指定すると終了して同じユーザーデータディレクトリで新規起動します。
+アプリが起動していなければ、ターゲットの引数や環境変数にテスト独自のものを加えて起動します。エンジンはウィンドウが読み込まれるのを待ちます。すでに起動中のアプリはそのまま維持し、`restart: true` を指定すると終了して同じユーザーデータディレクトリで新規起動します。終了途中のアプリは閉じているものとして扱います。メインプロセスがインスペクターを開いていた場合、`app.open()` はアプリの終了を待ってから再起動します。アプリが終了前にクリーンアップを行うなどの理由で終了時に `event.preventDefault()` を呼んだ場合、`app.open()` はその呼び出しから 3 秒後までアプリの終了を待ち、終了しなければアプリを起動中のままにします。
 
 ```ts
 open(options?: ElectronAppOpenOptions): Promise<void>;
@@ -372,12 +373,12 @@ await app.evaluate(({ dialog }, filePath) => {
 - `fn` はソーステキストとして送るため、テストの変数をクロージャで参照できません。必要な値は `arg` で渡してください。
 - `fn` のスコープに `require` はありません。`electron` 引数か `process.getBuiltinModule('node:fs')` を使ってください。
 - `arg` はプレーンな JSON（文字列、有限数、真偽値、`null`、およびそれらの配列とプレーンオブジェクト）である必要があります。Web エンジンの `evaluate` と同様、`undefined` プロパティ、非有限数、関数、`Date`、クラスインスタンスは変換されずに拒否されます。
-- Promise は await されます。結果はプレーンデータとして返ります。関数や Symbol、自身を含むオブジェクトへの循環参照、32 階層を超えるネストは省かれます。`bigint` は文字列、`Date` は JSON 文字列として返ります。
+- Promise は await されます。結果はプレーンデータとして返ります。関数や Symbol、自身を含むオブジェクトへの循環参照、32 階層を超えるネストは省かれます。`bigint` は文字列として返ります。`Date`、`URL`、`DOMRect` など `toJSON()` メソッドを持つ値は `toJSON()` の戻り値になります。`Map`、`Set`、`Error`、および DOM 要素や `NodeList` などフィールドなしで返ることになるその他のクラスインスタンスは拒否されます。必要なフィールドをプレーンオブジェクトにコピーするか、何も返さないようにしてください。それ以外のクラスインスタンスは自身の列挙可能なフィールドとして返り、その中で拒否される値は省かれます。
 
 | 投げるエラー | 発生条件 |
 | --- | --- |
 | `POLICY_DENIED` | `arg` がシークレットである、またはシークレットを含む。 |
-| `INVALID_ARGUMENT` | `arg` が JSON ではない、`fn` が関数ではない、または `fn` をソーステキストとして送信できない。アロー関数または関数式を渡してください。 |
+| `INVALID_ARGUMENT` | `arg` が JSON ではない、結果に `Map`、`Set`、`Error`、またはフィールドも `toJSON()` もないクラスインスタンスが含まれる、`fn` が関数ではない、または `fn` をソーステキストとして送信できない。アロー関数または関数式を渡してください。 |
 | `EVALUATE_FAILED` | `fn` が例外を投げた。エラーにそのメッセージを含めます。 |
 | `UNSUPPORTED_CAPABILITY` | `EnableNodeCliInspectArguments` フューズを無効にしてビルドしたパッケージ済みアプリなど、メインプロセスがインスペクターを開いていない。 |
 | `APP_NOT_OPEN` | アプリが起動していない、または `fn` の実行中に終了した。 |
@@ -448,8 +449,8 @@ expect(file.suggestedFilename).toBe('report.csv');
 | 投げるエラー | 発生条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | `trigger` が関数ではない。 |
-| `ACTION_FAILED` | 時間内にダウンロードが完了しなかった。メッセージは `no download finished within <n>ms; the trigger resolved after <m>ms`、`context.waitForDownload exceeded its timeout of <n>ms while its trigger ran`、またはメインプロセスが応答できないほどビジーな場合の `no download finished within <n>ms: the app's main process did not answer` です。 |
-| `ENGINE_FAILURE` | アプリがキャンセルした場合など、完了せずにダウンロードが終了した。 |
+| `ACTION_FAILED` | 時間内にダウンロードが完了しなかった。メッセージは `no download finished within <n>ms; the trigger resolved after <m>ms`、`context.waitForDownload exceeded its timeout of <n>ms while its trigger ran`、またはメインプロセスが応答できないほどビジーな場合の `no download finished within <n>ms: the app's main process did not answer` です。サーバーがエラーステータスを返した場合など、Electron がダウンロードを中断したときも該当し、`download failed: Electron interrupted the download of <name> before it finished` となります。 |
+| `ENGINE_FAILURE` | アプリがダウンロードをキャンセルした。 |
 | `UNSUPPORTED_CAPABILITY` | `EnableNodeCliInspectArguments` フューズを無効にしてビルドしたパッケージ済みアプリなど、メインプロセスがインスペクターを開いていない（エンジンはそこからダウンロードを読み取るため）。 |
 
 #### `onDialog`
@@ -591,10 +592,11 @@ await screen.mouse.up();
 - `wheel` はウィンドウの次のフレームを待つため、解決時点でページはイベントを受け取っています。ページが非表示と報告している場合、`wheel` はイベント送信後に解決します。
 - Linux では、マウス移動、ドラッグ、スクロールの間、エンジンは非表示のウィンドウでも描画を継続させます。メインプロセスのインスペクターが利用できない場合や可視性の確認が遅い場合も、そのジェスチャーの間は描画を継続させます。Chromium のフレームレート制限は引き続き有効です。
 - `button` は `'left'`、`'right'`、`'middle'` のいずれかです。デフォルトは `'left'` です。
+- HTML ドラッグ中に `Escape` を押すと、ユーザー操作と同様にドラッグがキャンセルされます。ページは `dragend` を受け取り `keydown` は受け取らず、`up` は何もドロップしません。
 
 | 投げるエラー | 発生条件 |
 | --- | --- |
-| `INVALID_ARGUMENT` | `move` または `wheel` に 2 つの有限数以外を渡した、または `button` が上記の 3 つのいずれでもない。 |
+| `INVALID_ARGUMENT` | `move` または `wheel` に 2 つの有限数以外を渡した、`button` が上記の 3 つのいずれでもない、または `down` や `up` に Playwright の `clickCount` など `button` 以外のオプションを渡した。 |
 
 #### `waitForURL`
 
@@ -675,7 +677,7 @@ await settings.reload();
 - レンダラーがクラッシュした後でも、`context.screens({ title })` は OS タイトルでウィンドウを見つけられます。`screen.title()` と `toHaveTitle()` は、レンダラーが再読み込みされるまで `APP_NOT_OPEN` で失敗します。
 - `evaluate()` はアプリ独自のグローバル変数があるウィンドウのページ内で `fn` を実行します。[`app.evaluate`](#evaluate) と同じ規則に従い、`fn` はテキストとして送られ、`arg` と結果はプレーンな JSON です。
 - `reload({ timeout })` はドキュメントが再び読み込まれるのを待ちます。デフォルトはテストのタイムアウトで、サーバーが接続を切った場合などページが読み込まれなければ `ACTION_FAILED` で失敗します。アンロードをキャンセルする `beforeunload` ガードは回避されず、`reload()` は `ACTION_FAILED` でタイムアウトします。
-- `close()` は `beforeunload` ガードを越えてウィンドウを閉じます（アプリの最後のウィンドウも含みます）。すでに閉じたウィンドウを閉じても何もしません。
+- `close()` は閉じるボタンと同様に `beforeunload` ガードを越えてウィンドウを閉じます（アプリの最後のウィンドウも含みます）。まずウィンドウの `close` イベントが実行され、ウィンドウを隠すなどのためにアプリのハンドラーが `event.preventDefault()` を呼んだ場合、`close()` はそのまま戻りウィンドウは開いたまま残ります。すでに閉じたウィンドウを閉じても何もしません。
 - アクティブウィンドウが閉じると、それを開いたウィンドウが再びアクティブになり、なければその前にアクティブでまだ開いているウィンドウ、それもなければ最新のウィンドウがアクティブになります。
 - `click()`、`dblclick()`、`tapAt()`、ロケーターの `press()`、`screen.keyboard.press()` は、その操作によって自身のウィンドウが閉じてもアプリが開いたままであれば成功します。
 - ネイティブのチェックボックスに対する `check()` と `uncheck()`、およびネイティブのラジオボタンに対する `check()` は、変更によってウィンドウが閉じ、コントロールが望んだ状態で終わった場合に成功します。クリックがキャンセルされた場合、コントロールが変わらなかった場合、またはネイティブのチェックボックスの `change` ハンドラーがウィンドウを閉じる前に `event.stopPropagation()` を呼んだ場合は `ACTION_FAILED` で失敗します。`role="checkbox"`、`role="switch"`、`role="radio"` のような独自の ARIA コントロールに対する `check()` や `uncheck()` は、変更でウィンドウが閉じると `ACTION_FAILED` で失敗することがあります。
@@ -687,7 +689,7 @@ await settings.reload();
 | --- | --- |
 | `ACTION_FAILED` | すでに閉じたウィンドウに対する `activate`、`evaluate`、`reload`、またはページが読み込まれなかった `reload`。 |
 | `POLICY_DENIED` | `arg` がシークレットであるかシークレットを含む `evaluate`。 |
-| `INVALID_ARGUMENT` | `arg` が JSON ではない、または `fn` が関数でないかソーステキストとして送れない `evaluate`。 |
+| `INVALID_ARGUMENT` | `arg` が JSON ではない、結果に `Map`、`Set`、`Error`、またはフィールドも `toJSON()` もないクラスインスタンスが含まれる、あるいは `fn` が関数でないかソーステキストとして送れない `evaluate`。 |
 | `EVALUATE_FAILED` | `evaluate` が実行した関数が例外を投げた。 |
 
 </Fold>
@@ -705,13 +707,17 @@ await settings.reload();
 | テーマとロケール | `prefers-color-scheme` は `nativeTheme` と OS に従います。Chromium の UI 文字列は OS のロケールに従います。英語に固定するには `app.launchArguments` に `--lang=en-US` を追加してください。 |
 | 長押し | デフォルトで 800 ミリ秒押し続けます（Web では 500 ミリ秒）。 |
 | アップロード | `setInputFiles` はプロジェクトルート基準のファイルパス、またはメモリ上のファイル（指定した `name` と `mimeType` を保持）を添付します。メモリ上のファイルにはディスク上のパスがないため、`webUtils.getPathForFile()` は空文字列を返します。Electron アプリがディスク上のファイルを必要とする場合はファイルパスを使ってください。ファイル `<input>` とファイル選択ダイアログを開くボタンの両方で動作し、`[]` で入力をクリアします。`webkitdirectory` 付きの入力はディレクトリを 1 つだけ受け取り、配下のファイルを取得します。ファイルが存在しないパス、他の入力に対するディレクトリや他パスとの併用、`webkitdirectory` 入力へのファイル指定、ファイルシステムが参照できないパス（長すぎる名前やリンクループ）は `INVALID_ARGUMENT` になり、単一選択のファイル選択に複数ファイルを渡した場合も同様です。 |
+| プリロードスクリプト | 各ウィンドウの `webPreferences.preload` スクリプトは、ウィンドウがページを読み込む前の最初の `about:blank` ページでも 1 回実行されるため、その副作用と `app.logs` の行は 2 回発生します。ウィンドウが意図的に `about:blank` を読み込む場合を除き、`location.href` が `'about:blank'` のときは副作用をスキップしてください。 |
 | クラッシュしたレンダラー | クラッシュしたウィンドウは、`screen.reload()` で再読み込みするかアプリを再起動するまで読み取りと入力が `APP_NOT_OPEN` で失敗します。クラッシュ時には `app.errors` とそのウィンドウの `screen.errors` にもエラーが追加されます。[コンソールログとエラー](#console-logs-and-errors)を参照してください。 |
-| 動画 | 録画は `app.open({ restart: true })` をまたいでもアクティブなウィンドウを追従し、1 つの `.webm` として保存します。エンコードには VP9 対応の ffmpeg が必要です。`E2E_FFMPEG_PATH` の指定、エンジンが以前にダウンロードして e2e キャッシュに保存したもの、`PATH` 上のもの、初回録画時にエンジンがダウンロードするものの順に使います。ダウンロードが失敗するか 5 分を超えると録画は `ELECTRON_INSTALL_FAILED` で失敗し、次の録画で再試行します。ダウンロード用ビルドのないプラットフォームでは、`E2E_FFMPEG_PATH` を設定するまで `UNSUPPORTED_CAPABILITY` で失敗します。 |
+| 動画 | 録画は `app.open({ restart: true })` をまたいでもアクティブなウィンドウを追従し、1 つの `.webm` として保存します。動画より幅または高さが 4 分の 1 以上大きいウィンドウへ移ると、スプラッシュウィンドウによってメインウィンドウが縮小されないよう、両方のウィンドウが収まる新しい `.webm` で録画を継続します。エンコードには VP9 対応の ffmpeg が必要です。`E2E_FFMPEG_PATH` の指定、エンジンが以前にダウンロードして e2e キャッシュに保存したもの、`PATH` 上のもの、初回録画時にエンジンがダウンロードするものの順に使います。ダウンロードが失敗するか 5 分を超えると録画は `ELECTRON_INSTALL_FAILED` で失敗し、次の録画で再試行します。ダウンロード用ビルドのないプラットフォームでは、`E2E_FFMPEG_PATH` を設定するまで `UNSUPPORTED_CAPABILITY` で失敗します。 |
 | ヘッドレスモード | アプリ自身が隠さない限り Electron は常にウィンドウを開き、`--headed` は効果がありません。Linux CI では `xvfb-run` の配下で実行してください。 |
+| 非表示のウィンドウ | エンジンはすべてのウィンドウの描画を継続させるため、アプリがウィンドウを非表示にしたあともスクリーンショットと動画が動作します。そのため、非表示ウィンドウのページは引き続き `document.visibilityState` を `'visible'` と報告し、`visibilitychange` イベントを受け取りません。ウィンドウが非表示になったときの挙動をテストするには、代わりに [`app.evaluate()`](#evaluate) でウィンドウの `isVisible()` を調べるなどメインプロセスから確認してください。`EnableNodeCliInspectArguments` フューズを無効にしたビルドではエンジンが描画を継続させられないため、Windows と Linux ではアプリがそのウィンドウに `backgroundThrottling: false` を設定していない限り、非表示ウィンドウのスクリーンショットや動画は失敗します。 |
+| ビュー | 各 `WebContentsView` は独立したスクリーンです。アプリがビューを非表示にしている間やウィンドウ外に置いている間、そのページは非表示として読み取られ、タップ、入力、キー押下、スワイプなどの要素操作は `ACTION_FAILED` で失敗します。`<webview>` ゲストを除き、ウィンドウの別ビューが対象を覆っている場合のタップ、スワイプ、その他のポインター操作、および座標指定の `tapAt()` は `ACTION_FAILED` で失敗します。ウィンドウのページのスクリーンショットには、その上に描画されているビューも含まれます（2 秒以内に描画されないビューを除く）。`fullPage` スクリーンショットはページだけを表示します。Electron 33 以前では、`setVisible(false)` で非表示にしたビューも表示中として読み取られます。`EnableNodeCliInspectArguments` フューズを無効にしたビルドでは、エンジンはビューを認識できません。 |
+| 非常に長いページ | 一辺が 16,384 画像ピクセルを超える `fullPage` スクリーンショットは、Chromium がそのサイズを超えるとページ上部を繰り返すため拒否されます。代わりに `clip` を撮影してください。 |
 
 ### 未対応の機能
 
-- `iframe` または `webview` 内のコンテンツ。`webview` ゲストはウィンドウとして一覧されるため、[`context.waitForScreen()`](/reference/context#waitforscreen) で取得できます。その画面へのキーボード入力はまずホストウィンドウの `<webview>` 要素にフォーカスし、要素がフォーカスを受け取れない場合は `ACTION_FAILED` で失敗します。`EnableNodeCliInspectArguments` フューズを無効にしてビルドしたパッケージ済みアプリでは、エンジンがゲストの URL で要素を探すため、1 つのウィンドウ内の 2 つの `<webview>` 要素が同じ URL を表示している場合も入力は失敗します。
+- `iframe` または `webview` 内のコンテンツ。`webview` ゲストはウィンドウとして一覧されるため、[`context.waitForScreen()`](/reference/context#waitforscreen) で取得できます。その画面へのキーボード入力はまずホストウィンドウの `<webview>` 要素にフォーカスし、要素がフォーカスを受け取れない場合は `ACTION_FAILED` で失敗します。`EnableNodeCliInspectArguments` フューズを無効にしてビルドしたパッケージ済みアプリでは、エンジンがゲストの URL で要素を探すため、1 つのウィンドウ内の 2 つの `<webview>` 要素が同じ URL を表示している場合も入力は失敗します。ゲストへの `tapAt()` のあとなど、`<webview>` がフォーカスを持っている間にホストウィンドウへ送ったキーボード入力はゲストに届きます。
 - ルートと Cookie。代わりに [`app.evaluate()`](#evaluate) で `session.defaultSession` を使ってください。
 - セッションの保存と復元。
 

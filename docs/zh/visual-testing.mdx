@@ -150,6 +150,53 @@ export default {
 
 e2e 只会遮盖你在 `mask` 和 `maskRegions` 中列出的内容。已存储的截图会按应用绘制的原样显示密码字段，因此如果某个密码字段显示了真实值，请手动遮盖它。
 
+## 比较动态画面（实验性）
+
+截图可能会漏掉在过渡期间消失的面板。在应用的两个版本（参考版本和候选版本）上录制同一个操作，然后让支持视频输入的模型判断候选版本是否仍然符合预期。
+
+这需要模型，因为你的提示词描述的是行为（例如“面板保持可见”），像素对比无法判断这类行为。这需要上传视频，因为模型只能读取由其提供方托管的文件。对于静止画面，请使用在本地进行比较的 `toHaveScreenshot`。
+
+导入 `e2e/experimental/video-review` 即可添加该匹配器。它适用于网页端引擎和 OpenAI 模型。安装 `ai` 和 `@ai-sdk/openai`，并设置 `OPENAI_API_KEY`。将 `E2E_FFMPEG_PATH` 设置为包含 `libx264` 和 `libvpx-vp9` 的受信任 `ffmpeg` 的绝对路径，并将 `ffprobe` 放在同一目录中。请使用不含 `secrets` 或应用密码的配置。一旦配置声明了应用机密值，e2e 就会拒绝上传。
+
+录制的分辨率最高为 1280 × 720。对于更宽或更高的视口，请设置 `web({ screencast: { size } })`。在测试上设置 `video: 'off'`，并为每段录制分别提供以毫秒为单位的起始时间以对齐操作。
+
+```ts
+import { openai } from '@ai-sdk/openai';
+import { expect, test } from 'e2e';
+import 'e2e/experimental/video-review';
+
+test('the checkout panel stays visible', { video: 'off' }, async ({ screen }) => {
+  async function record(route: string) {
+    await screen.navigate(route);
+    const checkout = screen.getByRole('button', 'Check out');
+    await expect(checkout).toBeVisible();
+    await screen.startRecording();
+    const actionAt = Date.now();
+    await checkout.tap();
+    await expect(screen.getByRole('status')).toHaveText('Complete');
+    const videos = await screen.stopRecording();
+    return { videos, start: actionAt - Date.parse(videos[0].startedAt) };
+  }
+
+  const reference = await record('/reference');
+  const candidate = await record('/candidate');
+  await expect(candidate).toPassVideoReview({
+    reference,
+    duration: 2800,
+    native: {
+      provider: openai,
+      model: 'gpt-6.3-astra',
+      prompt: 'The checkout panel stays visible throughout the transition.',
+      allowUnredactedUpload: true,
+    },
+  });
+});
+```
+
+这会将提示词和两段未遮罩的视频片段发送到提供方，并可能产生费用。请仅在包含测试数据的测试应用中使用，切勿在操作真实账号的运行中使用。上述示例录制三秒的动画。每个时间窗口都必须在停止录制之前结束。
+
+请保留定位器检查。模型可能会漏报缺陷，或报告不存在的缺陷。有关配置、限制和错误，请参阅[视频断言](/reference/expect#video-assertions-experimental)。
+
 ## 下一步
 
 <CardGroup cols={2}>

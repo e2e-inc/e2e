@@ -8,22 +8,19 @@ keywords: [iOS, Android, iPhone, iPad, simulator, emulator]
 
 import { Video } from '../snippets/video.jsx';
 
-`@e2e-dev/mobile` iOS सिम्युलेटर, Android एम्युलेटर और आपकी मशीन से जुड़े
-फ़ोन पर टेस्ट चलाता है। यह
-[agent-device](https://github.com/callstack/agent-device) पर बना है। टेस्ट में
-वही `agent`, `screen` और `expect` API इस्तेमाल होते हैं जो ब्राउज़र टेस्ट में होते
-हैं।
+`@e2e-dev/mobile` [agent-device](https://github.com/callstack/agent-device) का
+इस्तेमाल करके सिम्युलेटर, एम्युलेटर, और कनेक्ट किए फ़ोन पर iOS और Android ऐप
+टेस्ट करता है। टेस्ट में वही `agent`, `screen`, और `expect` API इस्तेमाल होते हैं
+जो वेब टेस्ट में होते हैं।
 
 ## सेट अप
 
-Xcode के साथ iOS सिम्युलेटर रनटाइम इंस्टॉल करें, या Android SDK के साथ कोई
-एम्युलेटर। फिर [क्विकस्टार्ट](/quickstart) फ़ॉलो करें और **Mobile** चुनें।
-विज़ार्ड macOS पर iOS चुनता है और बाकी जगह Android, और एक वर्कर के साथ Settings
-ऐप को टारगेट करता है, ताकि अपने ऐप को टारगेट करने से पहले ही एक टेस्ट चल जाए।
-डिवाइस बूट टेस्ट की टाइमिंग शुरू होने से पहले होता है और `launchTimeout` में नहीं
-गिना जाता। तैयार सेटअप के लिए [उदाहरण प्रोजेक्ट](/example-projects) देखें।
+iOS सिम्युलेटर रनटाइम के साथ Xcode, या एम्युलेटर के साथ Android SDK इंस्टॉल करें।
+फिर [क्विकस्टार्ट](/quickstart) फ़ॉलो करें और **Mobile** चुनें। विज़ार्ड एक
+चलने वाला Settings टेस्ट सेट अप कर देता है ताकि आप अपने ऐप को टारगेट करने से
+पहले पक्का कर सकें कि आपका डिवाइस काम कर रहा है।
 
-अपना सेटअप चेक करें:
+अपना एनवायरनमेंट चेक करें:
 
 <CodeGroup>
 ```bash npm
@@ -39,19 +36,14 @@ bunx e2e doctor
 ```
 </CodeGroup>
 
-यह agent-device, Xcode या Android SDK, टारगेट में लिखे हर डिवाइस और `appPath`
-वाले बिल्ड को चेक करता है। बिना `appPath` के, जब एक डिवाइस बूट हो, तो यह देखता है
-कि `bundleId` इंस्टॉल है या नहीं। [`e2e doctor`](/reference/cli#e2e-doctor)
-देखें।
+`e2e doctor` agent-device, Xcode या Android SDK, आपके कॉन्फ़िगर किए डिवाइस, और
+आपके ऐप बिल्ड की जाँच करता है। [`e2e doctor`](/reference/cli#e2e-doctor) देखें।
 
 ## अपने ऐप को टारगेट करें
 
-`mobile()` के `app.bundleId` में अपने ऐप का bundle id या package name पास करें।
-टेस्ट इसे `app.open()` से लॉन्च करता है, और `app.open({ restart: true })` इसे
-दोबारा लॉन्च करता है।
-
-कोई बिल्ड देने के लिए `appPath` जोड़ें: iOS के लिए `.app` बंडल या Android के लिए
-`.apk`:
+`e2e.config.ts` में मोबाइल टारगेट को अपने ऐप की bundle id (iOS) या package name
+(Android) से अपडेट करें, और ज़रूरत होने पर `.app` बंडल या `.apk` बिल्ड के लिए
+`appPath` जोड़ें:
 
 ```ts
 {
@@ -60,104 +52,35 @@ bunx e2e doctor
     platform: 'ios',
     app: {
       bundleId: 'com.example.app',
-      appPath: './build/MyApp.app', // the iOS .app bundle
+      appPath: './build/MyApp.app', // .app on iOS, .apk on Android
     },
   }),
 }
 ```
 
-`mobile()` में `app.bundleId`, `app.appPath`, या दोनों होने चाहिए। इंजन अपने-आप
-कुछ इंस्टॉल नहीं करता। हर डिवाइस पर एक बार `app.install()` कॉल करें, एक ऐसे
-[`auto: true`](/fixtures#run-a-fixture-for-every-test) वाले फ़िक्स्चर में जो याद
-रखे कि उसने किन डिवाइस पर इंस्टॉल कर दिया है (`context.metadata.deviceId`)। बिना
-पाथ के यह `app.appPath` इंस्टॉल करता है। बिना `bundleId` के, बिल्ड ने जो ऐप
-इंस्टॉल किया वही लॉन्च होता है।
+- `app.bundleId`, `app.appPath`, या दोनों सेट करें।
+- e2e बिल्ड अपने आप इंस्टॉल नहीं करता। हर डिवाइस पर एक बार `app.install()` कॉल
+  करें, उदाहरण के लिए `context.metadata.deviceId` पर आधारित एक
+  [`auto: true` फ़िक्स्चर](/fixtures#run-a-fixture-for-every-test) में।
+- हर फ़्रेश लॉन्च को कॉन्फ़िगर करने के लिए `app.launchArguments` या
+  `app.permissions` (`{ camera: 'grant', notifications: 'deny' }` जैसा मैप, या
+  `'all'`) पास करें, या किसी टेस्ट के लिए `app.open({ launchArguments, permissions })`
+  में उन्हें ओवरराइड करें।
+  [लॉन्च आर्गुमेंट और परमिशन](/reference/mobile#launch-arguments-and-permissions)
+  देखें।
 
-CI में सूट चलाने के लिए [मोबाइल जॉब](/ci#mobile-jobs) देखें।
-
-### लॉन्च आर्गुमेंट और परमिशन
-
-`app.launchArguments` और `app.permissions` हर फ़्रेश लॉन्च पर लागू होते हैं।
-
-```ts
-engine: mobile({
-  platform: 'ios',
-  app: {
-    bundleId: 'com.example.app',
-    launchArguments: ['-e2e', 'YES'],
-    permissions: { camera: 'grant', notifications: 'deny', location: 'reset' },
-  },
-}),
-```
-
-- लॉन्च आर्गुमेंट iOS पर प्रोसेस आर्गुमेंट होते हैं और Android पर `am start`
-  आर्गुमेंट। ऑब्जेक्ट हर आर्गुमेंट को नाम देता है, इसलिए `{ e2e: true }` iOS पर
-  `-e2e YES` और Android पर `--ez e2e true` बनता है।
-  [रेफ़रेंस](/reference/mobile#launch-arguments-and-permissions) देखें।
-- परमिशन लॉन्च से पहले सेट होती हैं, इसलिए कोई सिस्टम प्रॉम्प्ट नहीं आता।
-  `context.storage.clear()` के बाद अगला `app.open()` कॉन्फ़िगर की गई परमिशन
-  दोबारा लागू करता है।
-- iOS पर `deny` बिना प्रॉम्प्ट के ऐप को मना बताता है। Android पर यह परमिशन वापस ले
-  लेता है, इसलिए OS दोबारा पूछता है।
-- `permissions: 'all'` वह हर परमिशन ग्रांट कर देता है जिसे प्लेटफ़ॉर्म सेट कर सकता
-  है: Android पर हर रनटाइम परमिशन जिसे ऐप डिक्लेयर करता है, और iOS सिम्युलेटर पर
-  हर प्राइवेसी सर्विस जिसे रनटाइम सेट कर सकता है, लोकेशन `always` के साथ। Android
-  उन परमिशन को स्किप करता है जो इंस्टॉल पर मिलती हैं, जैसे `INTERNET`। सिम्युलेटर
-  नोटिफ़िकेशन सेट करने से मना करता है, इसलिए उस प्रॉम्प्ट को
-  `context.alert('accept')` से स्वीकार करें।
-- हर टेस्ट की शुरुआत `app.open()` से करें, जो दोनों को साथ लेकर चलता है।
-- जो आर्गुमेंट बिल्ड मोड चुनते हैं, वे बदल देते हैं कि ऐप क्या है। हर मोड को अपनी
-  अलग टारगेट `appIdentity` दें ताकि उनकी रिकॉर्डिंग अलग-अलग रहें।
-
-किसी एक टेस्ट को उसके अपने ऑप्शन के साथ लॉन्च करने के लिए उन्हें `app.open()` में
-पास करें। जो ऑप्शन पास किया जाता है, वह टारगेट की पूरी वैल्यू को बदल देता है:
-`permissions: { camera: 'deny' }` टारगेट की बाकी परमिशन हटा देता है। जो ऑप्शन पास
-नहीं किए जाते, वे टारगेट की वैल्यू बनाए रखते हैं:
-
-```ts
-await app.open({ permissions: { camera: 'deny' } });
-```
-
-### ऐप को किसी दूसरी भाषा में चलाएँ
-
-`context.setLocale` iOS सिम्युलेटर या Android डिवाइस पर डिवाइस की भाषा और रीजन सेट
-करता है, और टेस्ट ख़त्म होने पर e2e पुरानी भाषा वापस कर देता है। इसे `app.open()`
-से पहले कॉल करें, क्योंकि iOS ऐप लॉन्च होते समय लोकैल पढ़ता है।
-
-```ts
-test('opens Settings in French', async ({ app, screen, context }) => {
-  await context.setLocale('fr-FR');
-  await app.open();
-  await expect(screen.getByText('Réglages')).toBeVisible();
-});
-```
-
-- पूरा डिवाइस बदल जाता है, इसलिए उस पर हर ऐप नई भाषा दिखाता है। स्वीकार किए जाने
-  वाले टैग और रीस्टोर के लिए [`setLocale`](/reference/mobile#setlocale) देखें।
-- ऐप में वह भाषा होनी चाहिए। अगर नहीं है, तो वह अपनी डेवलपमेंट भाषा दिखाता है।
-- iOS पर लॉन्च आर्गुमेंट सिर्फ़ एक ऐप के लॉन्च के लिए भाषा सेट करते हैं और डिवाइस को
-  नहीं बदलते: `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`।
-  Android पर ऐसा कोई आर्गुमेंट नहीं है, और Android टारगेट पर `AppleLanguages` या
-  `AppleLocale` कॉन्फ़िग लोड होते समय फ़ेल होता है।
-- होस्टेड डिवाइस पर `browserstack()` या `testmu()` में `language` और `locale` सेट
-  करें।
-
-### Expo डेवलपमेंट बिल्ड
-
-डेवलपमेंट बिल्ड (`expo-dev-client`) डेव लॉन्चर पर खुलता है और अपना JavaScript
-डेव सर्वर से लोड करता है। iOS सिम्युलेटर पर ये लॉन्च आर्गुमेंट सीधे सर्वर खोलते
-हैं और डेव मेन्यू, उसकी ऑनबोर्डिंग शीट, और फ़्लोटिंग बटन को बंद कर देते हैं। एक
-[`server()`](/reference/config#server) सर्विस सर्वर शुरू करती है।
-`autoStart: false` के साथ, सिर्फ़ वही रन इसे शुरू करता है जो ऐसे टारगेट को टेस्ट
-करे जिसके `needs` में इसका नाम हो:
+<Accordion title="Expo डेवलपमेंट बिल्ड">
+डेवलपमेंट बिल्ड (`expo-dev-client`) डेव लॉन्चर पर खुलता है और Metro से
+JavaScript लोड करता है। Metro शुरू करने के लिए [`server()`](/reference/config#server)
+सर्विस इस्तेमाल करें और iOS पर सीधे ऐप में जाने के लिए लॉन्च आर्गुमेंट पास करें:
 
 ```ts title="e2e.config.ts"
-import { server, type E2EConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
 
 const metro = server({ executable: 'npx', args: ['expo', 'start', '--port', '8081'], port: 8081, host: 'localhost', readyPath: '/status', autoStart: false });
 
-export default {
+export default defineConfig({
   services: { metro },
   targets: [
     {
@@ -176,23 +99,26 @@ export default {
       needs: { metro },
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
-- हर टेस्ट की शुरुआत `app.open()` से करें।
-- पहला लॉन्च डेव सर्वर के ऐप बंडल करने का इंतज़ार करता है। टेस्ट की पहली जाँच को
-  लंबा टाइमआउट दें।
-- Android पर expo-dev-launcher `--initialUrl` नहीं पढ़ता। सर्वर को
-  `screen.navigate()` और बिल्ड के
-  `exp+<slug>://expo-development-client/?url=<encoded server URL>` लिंक से खोलें।
+- हर टेस्ट की शुरुआत `app.open()` से करें, और जब तक Metro बंडल करे तब तक के लिए
+  पहले असर्शन को लंबा टाइमआउट दें।
+- Android पर, `expo-dev-launcher` `--initialUrl` को अनदेखा कर देता है। डेव सर्वर
+  को `screen.navigate('exp+<slug>://expo-development-client/?url=<encoded server URL>')`
+  से खोलें।
+</Accordion>
 
 ## डिवाइस टेस्ट लिखें
 
-`screen` नेटिव कंट्रोल को `button`, `textbox`, `listitem` और `switch` जैसे आम
-रोल से मैप करता है। नेटिव एलिमेंट आइडेंटिफ़ायर के लिए `getByTestId`, और
-agent-device सेलेक्टर के लिए `screen.locator()` इस्तेमाल करें।
+`@e2e-dev/mobile` से `test` इम्पोर्ट करें ताकि `context` में डिवाइस मेथड मिलें,
+अपना ऐप लॉन्च करने के लिए `app.open()` कॉल करें, और `agent.act()` को `screen`
+लोकेटर (`getByRole`, `getByText`, `getByTestId`, या `screen.locator()`) के साथ
+मिलाकर इस्तेमाल करें। React Native, SwiftUI, Jetpack Compose, Flutter, और दूसरे
+फ़्रेमवर्क `getByTestId` कैसे दिखाते हैं, यह जानने के लिए
+[फ़्रेमवर्क के हिसाब से टेस्ट id](/reference/mobile#test-ids-by-framework) देखें।
 
-```ts
+```ts title="tests/settings.e2e.ts"
 import { test } from '@e2e-dev/mobile';
 import { expect } from 'e2e';
 
@@ -205,96 +131,51 @@ test('shows the version in dark mode', async ({ app, agent, screen, context }) =
 });
 ```
 
-दो टेस्ट के बीच ऐप वहीं रहता है जहाँ पिछला टेस्ट उसे छोड़कर गया था। डिवाइस
-`selectOption`, `setInputFiles`, `secondaryTap`, या `tap` व `doubleTap` पर
-`modifiers` सपोर्ट नहीं करते। नेटिव कंट्रोल पर टैप और स्वाइप इस्तेमाल करें।
-
-### फ़्रेमवर्क के हिसाब से टेस्ट id
-
-`getByTestId` iOS पर ऐक्सेसिबिलिटी आइडेंटिफ़ायर और Android पर रिसोर्स id पढ़ता
-है। हर UI फ़्रेमवर्क इन्हें अपने तरीके से सेट करता है:
-
-| फ़्रेमवर्क | id सेट करने का तरीका | उदाहरण |
-| --- | --- | --- |
-| React Native | `testID` | [with-expo](https://github.com/e2e-inc/e2e/tree/main/examples/with-expo) |
-| SwiftUI | `.accessibilityIdentifier()` | [with-swiftui](https://github.com/e2e-inc/e2e/tree/main/examples/with-swiftui) |
-| UIKit | `view.accessibilityIdentifier`, या Interface Builder के Identity inspector में Identifier | - |
-| Jetpack Compose | `Modifier.testTag()` | [with-compose](https://github.com/e2e-inc/e2e/tree/main/examples/with-compose) |
-| Compose Multiplatform | `Modifier.testTag()` | [with-kotlin-multiplatform](https://github.com/e2e-inc/e2e/tree/main/examples/with-kotlin-multiplatform) |
-| Flutter | `Semantics(identifier:)` | [with-flutter](https://github.com/e2e-inc/e2e/tree/main/examples/with-flutter) |
-| .NET MAUI | `AutomationId` | [with-maui](https://github.com/e2e-inc/e2e/tree/main/examples/with-maui) |
-| NativeScript | `testID` | [Norrix guide](https://docs.norrix.net/guides/e2e-testing/#3-write-a-first-test) |
-
-- Android पर नेटिव `android:id` और .NET MAUI `AutomationId` को
-  `<package>:id/<id>` की तरह पढ़ा जाता है। `getByTestId('greet')` उन्हें ऐप के
-  पैकेज के बिना ढूँढ लेता है, जैसे iOS पर। `android:id/content` जैसी फ़्रेमवर्क id
-  सिर्फ़ पूरे नाम से मैच होती हैं।
-- Android पर Compose तब तक टेस्ट टैग छिपाकर रखता है जब तक रूट कंपोज़ेबल
-  `Modifier.semantics { testTagsAsResourceId = true }` सेट न करे। इसके बिना
-  `getByTestId` उन्हें नहीं ढूँढ पाएगा। (iOS Compose Multiplatform के टैग जैसे
-  हैं वैसे ही पढ़ लेता है, इसलिए यह फ़्लैग सिर्फ़ आपकी Android activity में चाहिए।)
-- SwiftUI में `VStack` जैसे कंटेनर पर `.accessibilityIdentifier()` लगाने से उसके
-  बच्चों के आइडेंटिफ़ायर ओवरराइड हो जाते हैं, जिससे अस्पष्ट मैच आते हैं। दोनों को
-  बनाए रखने के लिए आइडेंटिफ़ायर से पहले
-  `.accessibilityElement(children: .contain)` जोड़ें।
-- Flutter में बटन के `Semantics` को `MergeSemantics` में रैप करें ताकि id और
-  बटन रोल एक ही नोड पर आएँ।
-- NativeScript में `testID` और `accessibilityIdentifier` एक ही id सेट करते हैं:
-  `getByTestId('login-button')` दोनों प्लेटफ़ॉर्म पर
-  `<Button text="Login" testID="login-button" />` को ढूँढ लेता है।
-  `accessibilityLabel` नाम सेट करता है, id नहीं। Android पर NativeScript इसे
-  टेक्स्ट से पहले रखता है, इसलिए
-  `<Button text="Help" accessibilityLabel="Open help" />` का नाम
-  `Open help. Help` बनता है। इसे `getByRole('button', /^Open help/)` से मैच करें।
+दो टेस्ट के बीच, ऐप वहीं रहता है जहाँ पिछला टेस्ट उसे छोड़कर गया था। नेटिव कंट्रोल
+पर टैप और स्वाइप इस्तेमाल करें; डिवाइस `selectOption`, `setInputFiles`,
+`secondaryTap`, या कीबोर्ड `modifiers` सपोर्ट नहीं करते।
 
 ## डिवाइस को कंट्रोल करें
 
-डिवाइस टारगेट पर `context` बिना मॉडल कॉल के डिवाइस की सेटिंग्स बदलता है: नेटवर्क,
-परमिशन, अपीयरेंस, और बहुत कुछ। हर कॉल, जैसे `context.setLocale()`, रिपोर्ट में
-`context.<method>` स्टेप के रूप में आती है।
-[मोबाइल इंजन रेफ़रेंस](/reference/mobile#device) में हर मेथड की लिस्ट है।
+`context` बिना मॉडल कॉल के डिवाइस की सेटिंग्स बदलता है, और `app` व `screen` बिल्ड
+और डीप लिंक संभालते हैं।
 
-`screen.locator` उन कंट्रोल के लिए agent-device सेलेक्टर लेता है जिनका नाम
-`screen` क्वेरी नहीं दे सकतीं, जैसा ऊपर के टेस्ट में है।
-
-उसी Android बिल्ड के साथ ऑनबोर्डिंग दोहराने के लिए `app.bundleId` को इंस्टॉल किए
-गए पैकेज पर सेट करें। इसका डेटा साफ़ करने पर ऐप इंस्टॉल रहता है और बंद हो जाता है।
+लॉन्च करने से पहले **ऐप स्टेट रीसेट करें** (डेडिकेटेड iOS सिम्युलेटर पर आप
+`context.clearKeychain()` भी कॉल कर सकते हैं, जो सभी ऐप्स के लिए सिम्युलेटर की
+पूरी कीचेन रीसेट कर देता है):
 
 ```ts
 await context.storage.clear();
 await app.open();
 ```
 
-अपग्रेड और फ़्रेश इंस्टॉल के लिए `app.install` इस्तेमाल करें।
+**बिल्ड इंस्टॉल या रीइंस्टॉल करें** (`app.uninstall()` और `app.isInstalled()` भी
+उपलब्ध हैं):
 
 ```ts
 await app.install('./build/app-debug.apk', { reinstall: true });
 await app.open();
 ```
 
-`app.uninstall(id)` ऐप हटाता है और `app.isInstalled(id)` जाँचता है कि ऐप इंस्टॉल
-है या नहीं; बिना id के दोनों पिन किए गए ऐप पर काम करते हैं।
-
-`screen.navigate` पिन किए गए ऐप में, या इसके ऑप्शन में दिए `app` में, डीप लिंक या
-वेब लिंक खोलता है — मैजिक-लिंक साइन इन और डीप-लिंक रूट के लिए। अगर ऐप नहीं चल
-रहा, तो यह पहले उसे लॉन्च करता है:
+**डीप लिंक या यूनिवर्सल लिंक खोलें** (अगर ऐप नहीं चल रहा हो, तो पहले उसे लॉन्च
+करता है):
 
 ```ts
 await screen.navigate('myapp://orders/42');
 await expect(screen.getByText('Order #42')).toBeVisible();
 ```
 
-`context.setNetwork('offline')` और `context.setAirplaneMode(true)` सिर्फ़ Android
-पर काम करते हैं। चूँकि iOS सिम्युलेटर होस्ट Mac का नेटवर्क शेयर करते हैं, iOS पर
-इन्हें कॉल करने से अनसपोर्टेड कैपेबिलिटी एरर आता है। `setNetwork('online')` या
-`setAirplaneMode(false)` कॉल करना iOS पर सुरक्षित नो-ऑप है ताकि शेयर्ड क्लीनअप हुक
-पास होते रहें।
+**दूसरी भाषा टेस्ट करें** (टेस्ट ख़त्म होने पर अपने आप पुरानी भाषा वापस आ जाती है;
+iOS पर इसे `app.open()` से पहले कॉल करें):
 
-Android पर `setNetwork('offline')` सिर्फ़ Wi-Fi बंद करता है, और ऐप सेल्युलर पर
-ऑनलाइन रह सकता है। ऐप को ऑफ़लाइन करने के लिए `setAirplaneMode(true)` इस्तेमाल
-करें। इसके लिए Android 11 या उससे नया चाहिए। टेस्ट के बाद इंजन नेटवर्क वापस चालू
-नहीं करता, इसलिए इसे `afterEach` में वापस चालू करें, जो टेस्ट फ़ेल होने पर भी चलता
-है:
+```ts
+await context.setLocale('fr-FR');
+await app.open();
+await expect(screen.getByText('Réglages')).toBeVisible();
+```
+
+Android 11+ पर **ऑफ़लाइन व्यवहार टेस्ट करें** (इसे `afterEach` में वापस चालू करें
+ताकि बाद के टेस्ट ऑनलाइन रहें; iOS सिम्युलेटर होस्ट Mac का नेटवर्क शेयर करते हैं):
 
 ```ts
 import { afterEach, test } from '@e2e-dev/mobile';
@@ -311,173 +192,12 @@ test('shows the offline banner', { platforms: ['android'] }, async ({ app, scree
 });
 ```
 
-`context.clearKeychain()` सिम्युलेटर का कीचेन रीसेट करता है, जिसे
-`context.storage.clear()` नहीं छूता, ताकि सेव किया गया सेशन टोकन अगले लॉन्च पर
-हट जाए। यह सिर्फ़ iOS पर है।
+हर `context` मेथड (लोकेशन, बायोमेट्रिक्स, अलर्ट, ओरिएंटेशन, क्लिपबोर्ड, फ़ोल्डेबल,
+और `context.unstable_raw`) के लिए [मोबाइल रेफ़रेंस](/reference/mobile#device)
+देखें, और अगर आप चाहते हैं कि एजेंट ऐप स्विच करे या सिस्टम अलर्ट स्वीकार करे, तो
+[`mobileTools`](/reference/mobile#agent-tools) देखें।
 
-जो काम `device` कवर नहीं करता, उसके लिए `context.unstable_raw` में टेस्ट के सेशन
-से जुड़ा एक [agent-device](https://github.com/callstack/agent-device) क्लाइंट
-होता है, साथ में सेशन का नाम, डिवाइस की id और नाम, और क्लाइंट कॉल में स्प्रेड
-करने के लिए एक `selection`। यह अनस्टेबल है और किसी भी रिलीज़ में बदल या हट सकता
-है:
-
-```ts
-const { client, deviceId } = context.unstable_raw;
-const { nodes } = await client.capture.snapshot({});
-```
-
-क्लाइंट कॉल स्टेप नहीं होतीं: रिपोर्ट और ट्रेस उन्हें छोड़ देते हैं, एजेंट कैश
-उन्हें रीप्ले नहीं करता, उन्हें पास किए गए सीक्रेट छिपाए नहीं जाते, और उनके बाद
-स्क्रीन के स्थिर होने का कोई इंतज़ार नहीं होता।
-
-<Accordion title="टेक्स्ट साइज़ और एनिमेशन">
-`device` में सिस्टम टेक्स्ट साइज़ या एनिमेशन के लिए कोई मेथड नहीं है, इसलिए इन्हें
-`unstable_raw` से सेट करें। ऐप लॉन्च होने से पहले टेक्स्ट साइज़ बदलें। चल रहा ऐप
-दोबारा लॉन्च होने तक पुराना साइज़ बनाए रख सकता है, इसलिए टेस्ट के बीच में बदलाव के
-बाद `app.open({ restart: true })` कॉल करें:
-
-```ts
-import { afterEach, test } from '@e2e-dev/mobile';
-import { expect } from 'e2e';
-
-afterEach(async ({ context }) => {
-  const { client, selection } = context.unstable_raw;
-  await client.settings.update({ ...selection, setting: 'text-size', state: 'large' });
-});
-
-test('the checkout button shows at the largest text size', async ({ app, screen, context }) => {
-  const { client, selection } = context.unstable_raw;
-  await client.settings.update({ ...selection, setting: 'text-size', state: 'accessibility-extra-extra-extra-large' });
-  await app.open();
-  await expect(screen.getByRole('button', 'Checkout')).toBeVisible();
-});
-```
-
-`text-size` iOS सिम्युलेटर और Android पर काम करता है; दोनों पर `large` डिफ़ॉल्ट
-है। `state: 'off'` या `'on'` के साथ `setting: 'animations'` सिर्फ़ Android पर है
-और iOS पर फ़ेल होता है। Android पर यह विंडो, ट्रांज़िशन और एनिमेटर स्केल को 0 या 1
-पर सेट करता है। दोनों सेटिंग्स टेस्ट के बाद भी बनी रहती हैं, इसलिए इन्हें
-`afterEach` में वापस सेट करें। अगला टेस्ट ऐप को फ़्रेश लॉन्च करता है, इसलिए सेटिंग
-रीस्टोर करना काफ़ी है।
-</Accordion>
-
-<Accordion title="पिकर टेस्ट के लिए फ़ोटो">
-`device` लाइब्रेरी में फ़ोटो नहीं जोड़ सकता, इसलिए ऐप लॉन्च होने से पहले उन्हें होस्ट
-से जोड़ें। iOS सिम्युलेटर पर `xcrun simctl addmedia` यह काम करता है, और `deviceId`
-सिम्युलेटर का UDID होता है। `addmedia` हर कॉल पर एक कॉपी जोड़ देता है, और एजेंट
-स्टेप एक जैसी फ़ोटो में फ़र्क़ नहीं कर सकता, इसलिए यह उदाहरण सिम्युलेटर की अपनी
-डेटा डायरेक्टरी में एक मार्कर फ़ाइल छोड़ देता है और फ़ोटो एक ही बार जोड़ता है।
-सिम्युलेटर इरेज़ होने पर मार्कर भी लाइब्रेरी के साथ हट जाता है:
-
-```ts
-import { execFileSync } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { test } from '@e2e-dev/mobile';
-import { expect } from 'e2e';
-
-// Put a JPEG named receipt.jpg beside this test.
-const receipt = resolve(import.meta.dirname, 'receipt.jpg');
-
-function addPhotoOnce(deviceId: string, file: string): void {
-  const listing = execFileSync('xcrun', ['simctl', 'list', 'devices', '-j'], { encoding: 'utf8' });
-  const { devices } = JSON.parse(listing) as {
-    devices: Record<string, { udid: string; dataPath: string }[]>;
-  };
-  const simulator = Object.values(devices).flat().find((d) => d.udid === deviceId);
-  if (!simulator) throw new Error(`No simulator ${deviceId}`);
-  const marker = resolve(simulator.dataPath, 'tmp', 'receipt-photo-added');
-  if (existsSync(marker)) return;
-  execFileSync('xcrun', ['simctl', 'addmedia', deviceId, file]);
-  writeFileSync(marker, file);
-}
-
-test('attaches the receipt from the photo library', { platforms: ['ios'] }, async ({ app, screen, context }) => {
-  addPhotoOnce(context.metadata.deviceId, receipt);
-  await app.open();
-  await screen.getByLabel('Choose photo').tap();
-  await screen.getByRole('image', /^Photo, /).first().tap();
-  await expect(screen.getByText(/^Receipt attached/)).toBeVisible();
-});
-```
-
-सिस्टम पिकर ऐप के बाहर चलता है, लेकिन उसकी फ़ोटो स्क्रीन ट्री में होती हैं, हर एक
-`image` जिसका नाम `Photo, ` और खींचे जाने की तारीख़ होता है। पिकर उसी तारीख़ से
-सॉर्ट करता है, सबसे नई पहले — जो फ़ोटो के EXIF डेटा में होती है, न कि वह दिन जब
-आपने उसे जोड़ा।
-
-Android एम्युलेटर पर फ़ाइल को `adb` से पुश करना और मीडिया स्कैन चलाना होता है, और
-उसका पिकर एक अलग ऐप होता है जिसके अपने नाम होते हैं। इस पेज को Android पर नहीं
-परखा गया है, इसलिए वह लोकेटर लिखने से पहले ट्रेस में पिकर का ट्री पढ़ लें।
-</Accordion>
-
-<Accordion title="फ़ोल्डेबल सिम्युलेटर और एम्युलेटर">
-`context.fold(pose)` iPhone Duo सिम्युलेटर या फ़ोल्डेबल Android एम्युलेटर
-(Pixel Fold प्रोफ़ाइल, या जेनेरिक "7.6in Foldable") को किसी हिंज पोज़ में रखता है।
-`closed` बाहरी डिस्प्ले जलाता है। `half-open` और `open` अंदरूनी डिस्प्ले जलाते
-हैं। Duo पर कॉल तब लौटती है जब हिंज उस पोज़ तक पहुँच जाए, आम तौर पर 10 से 16
-सेकंड में, इसलिए `actionTimeout` 20 सेकंड या उससे ज़्यादा रखें; वहाँ `half-open`
-130° की किताब जैसा होता है। Android एम्युलेटर पर यह कुछ सेकंड में लौट आता है, जैसे
-ही Android मैच करने वाला डिवाइस स्टेट कमिट कर दे; `half-open` प्रोफ़ाइल का अपना
-एंगल होता है (Pixel फ़ोल्ड्स पर 90°), और कवर डिस्प्ले पर फ़ोल्ड करने से एम्युलेटर
-की "Swipe up to continue" लॉक स्क्रीन हट जाती है। अगला ऑब्ज़र्वेशन ऐप को दूसरे
-डिस्प्ले पर पढ़ता है।
-
-इंजन पोज़ को कभी रीसेट नहीं करता, इसलिए रीट्राई और अगला टेस्ट वहीं से शुरू होते
-हैं जहाँ पिछला टेस्ट छोड़कर गया था। `afterEach` में वापस फ़ोल्ड करें, जो टेस्ट
-फ़ेल होने पर भी चलता है:
-
-```ts
-import { afterEach, test } from '@e2e-dev/mobile';
-
-afterEach(async ({ context }) => {
-  await context.fold('closed');
-});
-
-test('the list and the detail split across the fold', async ({ app, agent, context }) => {
-  await app.open();
-  await context.fold('half-open');
-  await agent.assert('the list and the detail sit on either side of the fold', { vision: true });
-});
-```
-
-एजेंट `foldTools` के `fold` टूल से डिवाइस फ़ोल्ड करता है। इसे एजेंट के टूल में
-जोड़ें ताकि `agent.act`, `e2e explore`, और MCP सर्वर डिवाइस को फ़ोल्ड और अनफ़ोल्ड
-कर सकें। एजेंट जो पोज़ छोड़ता है वह भी आगे बना रहता है, इसलिए `afterEach` में
-वापस फ़ोल्ड करना बनाए रखें:
-
-```ts
-import { foldTools, mobileTools } from '@e2e-dev/mobile/tools';
-
-tools: { ...mobileTools(iphoneDuo), ...foldTools(iphoneDuo) },
-```
-</Accordion>
-
-### ट्रांज़िशन रिकॉर्ड करें
-
-[`screen.startRecording()` और `screen.stopRecording()`](/reference/screen#screen-startrecording)
-स्क्रीन के एक हिस्से को `.mp4` में रिकॉर्ड करते हैं। लोकेटर का `boundingBox()` iOS
-पर पॉइंट्स में और Android पर डिफ़ॉल्ट रूप से
-[डेंसिटी-इंडिपेंडेंट पिक्सल (dp)](/reference/mobile#coordinates) में एलिमेंट का
-फ़्रेम देता है।
-
-```ts
-test('the sheet slides up', { video: 'off' }, async ({ app, screen }) => {
-  await app.open();
-  await expect(screen.getByRole('button', 'Open sheet')).toBeVisible();
-  await screen.startRecording({ name: 'sheet' });
-  await screen.getByRole('button', 'Open sheet').tap();
-  await expect(screen.getByText('Sheet title')).toBeVisible();
-  const [video] = await screen.stopRecording();
-});
-```
-
-ऐप खुलने के बाद इसे शुरू करें। `app.close()` के बाद शुरू की गई रिकॉर्डिंग रुकने पर
-डिवाइस सेशन ख़त्म कर देती है, इसलिए उसके बाद ऐप को फिर से खोलें। जब
-[`videoTouches`](/reference/mobile#videotouches) `true` हो तो टैप दिखते हैं,
-डिवाइस प्रोवाइडर की अपनी रिकॉर्डिंग को छोड़कर।
-
-## कई डिवाइस
+## कई प्लेटफ़ॉर्म और डिवाइस
 
 <Video>
   <video src="/images/cross-platform.mp4" aria-label="एक ही टेस्ट सूट वेब, iOS और Android पर एक साथ चलता है।" muted loop playsInline controls />
@@ -485,127 +205,62 @@ test('the sheet slides up', { video: 'off' }, async ({ app, screen }) => {
   एक ही टेस्ट सूट वेब, iOS और Android पर चलता है।
 </Video>
 
-हर प्लेटफ़ॉर्म के लिए एक टारगेट जोड़ें:
+iOS और Android दोनों पर एक ही सूट चलाने के लिए हर प्लेटफ़ॉर्म के लिए एक टारगेट
+जोड़ें। प्लेटफ़ॉर्म-विशेष टेस्ट को `{ platforms: ['ios'] }` या
+`{ platforms: ['android'] }` से स्कोप करें:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
 
 const app = { bundleId: 'com.example.app' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'iphone', engine: mobile({ app, platform: 'ios' }) },
     { name: 'pixel', engine: mobile({ app, platform: 'android' }) },
   ],
   workers: 1,
-} satisfies E2EConfig;
+});
 ```
 
-टेस्ट दोनों टारगेट पर चलते हैं। प्लेटफ़ॉर्म के हिसाब से अलग लेबल या व्यवहार वाले
-टेस्ट पर `platforms: ['ios']` या `platforms: ['android']` सेट करें।
+एक प्लेटफ़ॉर्म पर टेस्ट फ़ाइलें पैरेलल में चलाने के लिए, डिवाइस की एक लिस्ट पास
+करें और `workers` बढ़ाएँ। हर वर्कर को अपना डिवाइस मिलता है:
 
-iOS पर एक साथ दो टेस्ट फ़ाइलें चलाने के लिए टारगेट को दो सिम्युलेटर दें। हर वर्कर
-को अपना डिवाइस मिलता है। स्टार्टअप समय बचाने के लिए रन से पहले दोनों बूट कर लें।
-वर्कर की सीमा सभी टारगेट पर लागू होती है।
-
-```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
-
-export default {
-  targets: [{
-    name: 'iphone',
-    engine: mobile({
-      platform: 'ios',
-      device: ['iPhone 17', 'iPhone 17 Pro'],
-      app: { bundleId: 'com.example.app' },
-    }),
-  }],
-  workers: 2,
-} satisfies E2EConfig;
+```ts
+mobile({
+  platform: 'ios',
+  device: ['iPhone 17', 'iPhone 17 Pro'],
+  app: { bundleId: 'com.example.app' },
+})
 ```
 
-बिना `device` के, लोकल रन इस रन के स्लॉट (`min(workers, runnable work units)`) तक
-बूट हुए डिवाइस इस्तेमाल करते हैं। CI (`CI=true`) में, जब इस रन की ज़रूरत से ज़्यादा
-खाली बूट डिवाइस मैच करें (कम चलने लायक वर्क यूनिट — जैसे सिंगल-यूनिट रन, छोटा
-शार्ड, या `--last-failed` रीट्राई — स्लॉट को `workers` से नीचे ले आते हैं), तो जब
-तक `device` या `--device` (`E2E_DEVICE`) सेट न हो, प्रोविज़निंग `INVALID_CONFIG`
-के साथ फ़ेल हो जाती है। पहुँच में मौजूद (USB या नेटवर्क) पेयर किया iPhone या iPad
-बूट माना जाता है। अगर कोई बूट नहीं है, तो यह एक बंद डिवाइस बूट करता है: iOS पर
-iPad से पहले iPhone और Apple TV से पहले iPad, Android पर TV से पहले फ़ोन या
-टैबलेट, फिर सबसे नया OS, फिर नाम का क्रम। दो वर्कर कभी एक ही डिवाइस नहीं चलाते।
-
-एक रन के लिए किसी दूसरे डिवाइस पर चलाने के लिए `--device` के साथ डिवाइस का नाम,
-सिम्युलेटर UDID, या एम्युलेटर सीरियल पास करें, और जब कॉन्फ़िग में कई मोबाइल टारगेट
-हों तो `--target` से टारगेट बताएँ:
-`e2e run --target iphone --device 'iPad Pro 13-inch (M5)'`। रन टारगेट के
-`device` की जगह उसी एक डिवाइस को चलाता है। `--device` `E2E_DEVICE` सेट करता है,
-जिसे आप खुद भी सेट कर सकते हैं।
-
-## खुले agent-device सेशन में चलाएँ
-
-रन कभी ऐसा डिवाइस नहीं लेता जिसे कोई दूसरा agent-device सेशन पकड़े हुए हो। इसलिए
-जब किसी कोडिंग एजेंट ने अपने सेशन में आपका ऐप पहले से खोला हुआ हो, तो
-`AGENT_DEVICE_SESSION` में उस सेशन का नाम दें और रन उसी के अंदर काम करता है:
+किसी एक रन के लिए डिवाइस ओवरराइड करने के लिए `--device` पास करें:
 
 <CodeGroup>
 ```bash npm
-npx agent-device session list                   # find the session's name
-AGENT_DEVICE_SESSION=qa npx e2e run --target ios
+npx e2e run --target iphone --device 'iPhone 17 Pro'
 ```
 
 ```bash pnpm
-pnpm exec agent-device session list             # find the session's name
-AGENT_DEVICE_SESSION=qa pnpm exec e2e run --target ios
+pnpm exec e2e run --target iphone --device 'iPhone 17 Pro'
 ```
 
 ```bash bun
-bunx agent-device session list                  # find the session's name
-AGENT_DEVICE_SESSION=qa bunx e2e run --target ios
+bunx e2e run --target iphone --device 'iPhone 17 Pro'
 ```
 </CodeGroup>
 
-टारगेट एक वर्कर पर, सेशन के डिवाइस पर चलता है, और रन ख़त्म होने पर सेशन को खुला
-छोड़ देता है। वहाँ `app.close()` उपलब्ध नहीं है, क्योंकि उससे सेशन बंद हो जाएगा:
-नए प्रोसेस के लिए `app.open({ restart: true })` इस्तेमाल करें। आप
-`mobile({ platform: 'ios', session: 'qa', app: { bundleId: 'com.example.app' } })` में भी खुले सेशन का नाम दे सकते हैं;
-[`session`](/reference/mobile#session) देखें।
+CI में डिवाइस चुनने के नियमों और पहले से खुले agent-device सेशन
+(`AGENT_DEVICE_SESSION`) से जुड़ने के लिए [`device`](/reference/mobile#device-option)
+और [`session`](/reference/mobile#session) देखें।
 
-## एजेंट टूल
-
-एजेंट के पास `tap`, `type` और `scroll` जैसे बुनियादी एक्शन पहले से होते हैं। ऐप
-स्विच करने और सिस्टम अलर्ट के लिए `mobileTools` जोड़ें। कॉन्फ़िग के हर डिवाइस इंजन
-को एक ही कॉल में पास करें:
-
-```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
-import { mobile } from '@e2e-dev/mobile';
-import { mobileTools } from '@e2e-dev/mobile/tools';
-import { gateway } from 'ai';
-
-const app = { bundleId: 'com.example.app' };
-const iphone = mobile({ platform: 'ios', app });
-const pixel = mobile({ platform: 'android', app });
-
-export default {
-  targets: [
-    { name: 'iphone', engine: iphone },
-    { name: 'pixel', engine: pixel },
-  ],
-  agents: { default: { model: gateway('openai/gpt-6-luna-fast'), tools: mobileTools(iphone, pixel) } },
-} satisfies E2EConfig;
-```
-
-कॉल उसी इंजन पर जाती हैं जो मौजूदा अटेम्प्ट चला रहा है। `open_app` और `alert`
-डिवाइस का स्टेट बदलते हैं, इसलिए कैश रीप्ले वहीं रुक जाता है और एजेंट को हैंड-ऑफ़
-कर देता है। [मोबाइल इंजन रेफ़रेंस](/reference/mobile#agent-tools) हर टूल के बारे में
-बताता है। इनके साथ अपने टूल जोड़ने के लिए [प्रोजेक्ट टूल](/tools) देखें।
+<ExampleBanner slug="react-native" />
 
 ## असली डिवाइस
 
-agent-device आपकी मशीन में प्लग किए फ़ोन को ठीक वैसे ही चलाता है जैसे सिम्युलेटर
-को, बिना किसी दूसरे इंजन या ऑप्शन के। उसे जो डिवाइस दिख रहे हैं, उनकी लिस्ट देखें:
+कनेक्ट किए फ़ोन उसी `mobile()` इंजन के साथ काम करते हैं। नाम या हार्डवेयर id
+(iOS पर UDID, Android पर adb सीरियल) पाने के लिए कनेक्ट किए डिवाइस की लिस्ट देखें:
 
 <CodeGroup>
 ```bash npm
@@ -621,467 +276,102 @@ bunx agent-device devices --platform ios
 ```
 </CodeGroup>
 
-फिर `device` में फ़ोन को उसके नाम या id से लिखें:
+फिर उस नाम या id को `device` में पास करें:
 
 ```ts
 mobile({ platform: 'ios', device: 'QA iPhone', app: { bundleId: 'com.example.app' } })
-mobile({ platform: 'ios', device: '00008030-001A2B3C0E12802E', app: { bundleId: 'com.example.app' } })
 ```
-
-id वही है जो उस लिस्ट में दिखती है: iOS पर फ़ोन का हार्डवेयर UDID
-(`xcrun devicectl list devices` का Identifier कॉलम नहीं, वह अलग id होती है),
-Android पर वह सीरियल जो `adb devices` दिखाता है। एक ही मॉडल के दो फ़ोन में फ़र्क़
-करने के लिए id इस्तेमाल करें। नाम से पहला मैच होने वाला डिवाइस चुना जाता है। बिना
-`device` के, पहुँच में मौजूद (USB या नेटवर्क) पेयर किया iPhone या iPad, या कनेक्ट
-किया Android फ़ोन, बूट माना जाता है और बूट हुए सिम्युलेटर के साथ पूल में जुड़ जाता
-है।
 
 फ़ोन का एक बार का सेटअप:
 
 <Tabs>
   <Tab title="iOS">
   - फ़ोन को पेयर और ट्रस्ट करें, अनलॉक करें, और Developer Mode चालू करें।
-  - agent-device अपना XCTest रनर बिल्ड और साइन करके फ़ोन पर डालता है।
-    `AGENT_DEVICE_IOS_TEAM_ID` को अपनी team id पर और `AGENT_DEVICE_IOS_BUNDLE_ID`
-    को किसी यूनीक reverse-DNS id पर सेट करें, जैसे
-    `com.example.agentdevice.runner`। साइनिंग प्रोफ़ाइल में वह id और
-    `<id>.uitests` दोनों की अनुमति होनी चाहिए। पहला रन रनर बिल्ड करता है और ज़्यादा
-    समय लेता है।
-  - ये वेरिएबल बदलने के बाद `npx agent-device daemon stop` चलाएँ। चल रहा डीमन वही
-    एनवायरनमेंट बनाए रखता है जिसके साथ वह शुरू हुआ था।
-  - `app.appPath` साइन किया हुआ डिवाइस बिल्ड होना चाहिए, सिम्युलेटर `.app` नहीं।
-
-  `npx agent-device help physical-device` iOS साइनिंग को विस्तार से समझाता है।
+  - `AGENT_DEVICE_IOS_TEAM_ID` को अपनी Apple team id पर और
+    `AGENT_DEVICE_IOS_BUNDLE_ID` को किसी यूनीक reverse-DNS id पर सेट करें जिसे
+    आपकी साइनिंग प्रोफ़ाइल अनुमति दे (`<id>` और `<id>.uitests` दोनों)। ये
+    वेरिएबल बदलने के बाद `npx agent-device daemon stop` चलाएँ।
+  - `app.appPath` के लिए साइन किया हुआ डिवाइस बिल्ड इस्तेमाल करें, सिम्युलेटर
+    `.app` नहीं।
+  - साइनिंग की जानकारी के लिए `npx agent-device help physical-device` चलाएँ।
   </Tab>
   <Tab title="Android">
-  - USB debugging चालू करें और फ़ोन को ऑथराइज़ करें। `adb devices` इसे `device` के
-    रूप में दिखाता है।
-  - `app.appPath` वही `.apk` है जो एम्युलेटर पर चलता है।
+  - USB debugging चालू करें और फ़ोन को ऑथराइज़ करें ताकि `adb devices` इसे
+    `device` के रूप में दिखाए।
+  - वही `.apk` इस्तेमाल करें जो एम्युलेटर पर चलता है।
   </Tab>
 </Tabs>
 
-फ़ोन पर ऐप में `localhost` खुद फ़ोन ही होता है। ऐप को अपनी मशीन के नेटवर्क एड्रेस
-पर पॉइंट करें, या Android पर `adb reverse tcp:<port> tcp:<port>` से पोर्ट फ़ॉरवर्ड
-करें।
-
-<Accordion title="फ़ोन पर क्या काम नहीं करता">
-कुछ डिवाइस कंट्रोल को सिम्युलेटर या एम्युलेटर चाहिए। फ़ोन पर वे agent-device के
-मैसेज के साथ फ़ेल होते हैं।
-
-- iPhone पर हर डिवाइस सेटिंग सिर्फ़ सिम्युलेटर के लिए है: `app.permissions`,
-  `context.setPermission`, `context.storage.clear()`, `context.setLocation`,
-  `context.clearLocation`, `context.setAppearance`, `context.setLocale`,
-  बायोमेट्रिक मेथड, और `context.clearKeychain`। साथ ही `context.clipboard`,
-  `context.setClipboard`, `context.fold`, `context.lock`, `context.unlock`,
-  और `context.isLocked` भी।
-- iPhone पर फ़्रेश स्टार्ट के लिए `app.install(path, { reinstall: true })` से
-  दोबारा इंस्टॉल करें। `app.bundleId` या `app` ऑप्शन सेट करें ताकि agent-device
-  को पता चले कौन-सा ऐप हटाना है।
-- जब `xcrun devicectl list devices` किसी पुराने iPhone को लिस्ट न करे, तो
-  agent-device उसे CoreDevice के बिना चलाता है। टैप, टाइपिंग और स्क्रीन काम करते
-  हैं। इंस्टॉल, `--video`, `screen.navigate()` से लिंक, और `app.launchArguments`
-  फ़ेल होते हैं। Xcode से बिल्ड इंस्टॉल करें और `app.bundleId` पिन करें।
-- Android फ़ोन पर `context.setLocation` सिर्फ़ एम्युलेटर के लिए है।
-  `context.setBiometrics('fingerprint', ...)` सिर्फ़ वहीं काम करता है जहाँ फ़ोन
-  `cmd fingerprint` देता है।
-- iPhone पर `--video` लगभग 15 फ़्रेम प्रति सेकंड पर स्क्रीनशॉट से बनता है, और
-  फ़्रेम छोड़ता है।
-</Accordion>
+फ़ोन पर, `localhost` खुद फ़ोन को बताता है। अपने ऐप को अपनी मशीन के LAN एड्रेस पर
+पॉइंट करें, या Android पर `adb reverse tcp:<port> tcp:<port>` से पोर्ट फ़ॉरवर्ड
+करें। कुछ सिम्युलेटर कंट्रोल असली फ़ोन पर उपलब्ध नहीं होते;
+[असली डिवाइस की सीमाएँ](/reference/mobile#physical-device-limits) देखें।
 
 ## होस्टेड डिवाइस
 
-ऑटोमैटिक ऐप इंस्टॉलेशन और डिवाइस क्लीनअप वाले होस्टेड iOS सिम्युलेटर और Android
-एम्युलेटर के लिए [Limrun](/integrations/limrun) इस्तेमाल करें।
+लोकल डिवाइस मैनेज किए बिना क्लाउड सिम्युलेटर, एम्युलेटर, और फ़ोन पर चलाने के लिए
+`device` में एक `DeviceProvider` पास करें:
 
-किसी सर्विस के होस्ट किए डिवाइस पर चलाने के लिए `device` को `DeviceProvider` पर
-सेट करें। कोई भी सर्विस जो सिम्युलेटर, एम्युलेटर या फ़ोन के बगल में agent-device
-डीमन चलाती है, काम करती है। प्रोवाइडर रन शुरू होने पर हर वर्कर स्लॉट के लिए एक
-डिवाइस लीज़ पर लेता है, और रन ख़त्म होने पर उसे रिलीज़ कर देता है।
+- [Limrun](/integrations/limrun) (`@e2e-dev/limrun` से `limrun()`)
+- [Expo Simulators](/integrations/eas) (`@e2e-dev/eas` से `expoSimulators()`)
+- [BrowserStack](/integrations/browserstack) (`@e2e-dev/browserstack` से `browserstack()`)
+- [TestMu AI](/integrations/testmu) (`@e2e-dev/testmu` से `testmu()`)
+- [E2B](/integrations/e2b) (`@e2e-dev/e2b` से `e2b()`, Android)
+- [Revyl](/integrations/revyl) (`@e2e-dev/revyl` से `revyl()`)
+- [Argent Cloud](/integrations/argent) (`@e2e-dev/argent-cloud` से `argent()`)
 
-[Expo Simulators](/integrations/eas) के लिए `@e2e-dev/eas` से `expoSimulators()`
-इस्तेमाल करें। [TestMu AI](/integrations/testmu) के लिए `@e2e-dev/testmu` से
-`testmu()`। [BrowserStack](/integrations/browserstack) के लिए
-`@e2e-dev/browserstack` से `browserstack()`। [E2B](/integrations/e2b) पर
-Android के लिए `@e2e-dev/e2b` से `e2b()`। [Revyl](/integrations/revyl) के लिए
-`@e2e-dev/revyl` से `revyl()`। [Argent Cloud](/integrations/argent) के लिए
-`@e2e-dev/argent-cloud` से `argent()`। किसी दूसरी सर्विस के लिए कुछ दर्जन
-लाइनों का एक प्रोवाइडर लिखें, जैसे नीचे के उदाहरण में `hostedDevices`:
+हर वर्कर रन शुरू होने पर एक डिवाइस लीज़ पर लेता है और रन ख़त्म होने पर उसे रिलीज़
+कर देता है। लोकल पर रिकॉर्ड की गई रीप्ले कैश एंट्री उसी टारगेट नाम और
+`appIdentity` के तहत होस्टेड डिवाइस पर भी रीप्ले होती हैं।
 
-```ts
-mobile({
-  platform: 'ios',
-  device: hostedDevices({ serviceUrl: 'https://devices.example.com', image: 'ios-18-iphone-17' }),
-})
-```
-
-- हर वर्कर अपना सेशन लीज़ पर लेता है, और सर्विस सेशन के चलने तक बिल करती है।
-  `workers` उतना ही रखें जितना सूट भर सके।
-- रीप्ले कैश डिवाइस पर key नहीं बनाता, इसलिए लोकल पर बनी रिकॉर्डिंग होस्टेड डिवाइस
-  पर उसी टारगेट नाम और `appIdentity` के तहत रीप्ले होती हैं।
-- लीज़ पर लिए गए डिवाइस टेस्ट की टाइमिंग शुरू होने से पहले पैरेलल में वॉर्म अप होते
-  हैं।
-
-<Accordion title="DeviceProvider कॉन्ट्रैक्ट">
-```ts
-export interface DeviceProvider {
-  /** Label in progress lines and error messages. */
-  readonly name: string;
-  acquire(request: DeviceRequest): Promise<DeviceLease>;
-  release(lease: DeviceLease, context: DeviceReleaseContext): Promise<void>;
-  record?(lease: DeviceLease, context: ProviderRecordContext): Promise<ProviderRecording>;
-  readonly storage?: DeviceProviderStorage;
-}
-
-export interface DeviceLease {
-  /** The provider's handle (a session id), handed back to `release`. */
-  readonly id: string;
-  /** The agent-device daemon the worker connects to; a lease names this, `client`, or both. */
-  readonly daemon?: { readonly baseUrl: string; readonly authToken?: string };
-  /** agent-device client configuration the worker's client is created with: a lease scope, a `stateDir`. */
-  readonly client?: DeviceClientConfig;
-  /** Device to select inside that daemon, when it hosts more than one. */
-  readonly device?: string;
-  /** Device to select inside that daemon by the id agent-device lists it under: a simulator UDID or an Android serial. */
-  readonly deviceId?: string;
-  /** Bundle id or package the provider installed itself; skips the engine's `app.appPath`. */
-  readonly installedApp?: string;
-}
-```
-
-**`acquire`** हर वर्कर स्लॉट के लिए एक साथ रनर प्रोसेस में चलता है। रिक्वेस्ट में
-`platform`, `runId`, `targetName`, `slot`, `slots`, `app` (इंजन का
-`app.bundleId`), रिज़ॉल्व किया हुआ `appPath`, `agentDeviceVersion` (उस सर्विस के
-लिए जो चुने हुए वर्ज़न का डीमन शुरू करती है), `projectRoot`, `env`, एक कैंसलेशन
-`signal`, और एक `log` होता है जो रिपोर्टर तक पहुँचता है।
-
-- टोकन `process.env` से नहीं, `request.env` से पढ़ें। प्रोजेक्ट फ़ाइलें
-  `process.cwd()` से नहीं, `request.projectRoot` के अंदर से पढ़ें।
-- जिस टारगेट के पास चलाने को कुछ नहीं है, वह कुछ भी लीज़ पर नहीं लेता।
-- `installedApp` तभी सेट करें जब रिक्वेस्ट में `appPath` हो। वरना रन फ़ेल हो जाता
-  है।
-- लीज़ के डीमन के ज़रिए रिक्वेस्ट का `appPath` इंस्टॉल करने के लिए
-  `@e2e-dev/mobile/lease` से `installLeasedApp(request, lease)` लौटाएँ।
-
-**`release`** आख़िरी वर्कर के बाहर निकलने के बाद या डेडिकेटेड क्लाइंट के डिस्पोज़
-होने पर `cleanupTimeout` के अंदर चलता है। यह फ़ेलियर या बीच में रुकने पर भी चलता
-है, तब भी जब `provision()` थ्रो करे। इसे वही ऑब्जेक्ट मिलता है जो `acquire` ने
-लौटाया था, इसलिए प्रोवाइडर उस पर अपने फ़ील्ड रख सकता है, और `context` में
-`timeoutMs` होता है — यानी `release` शुरू होते समय क्लीनअप का बचा हुआ बजट,
-मिलीसेकंड में। वर्कर तक सिर्फ़ `DeviceLease` के फ़ील्ड पहुँचते हैं। जब कोई एक
-स्लॉट लीज़ लेने में फ़ेल हो जाए, तो रन किसी भी टेस्ट से पहले ख़त्म हो जाता है: इंजन
-बाकी लीज़ ले रहे स्लॉट का `signal` अबॉर्ट कर देता है और उसे जो भी लीज़ मिली थीं
-उन्हें रिलीज़ कर देता है, उस अबॉर्ट के बाद मिली लीज़ को भी। `acquire` या `release`
-से थ्रो किया गया `e2e/engine` का `ConfigurationError`, जैसे गायब API key, रन को
-प्रोवाइडर के कोड के साथ कॉन्फ़िगरेशन एरर के रूप में फ़ेल करता है, जैसे
-`INVALID_CONFIG` (एग्ज़िट कोड 2); कोई भी दूसरा एरर `ENGINE_FAILURE` (एग्ज़िट कोड
-3) होता है।
-
-`storage` वाले प्रोवाइडर के लिए, `release` को ऐप डेटा साफ़ करने से पहले पुरानी
-लीज़ का ऐक्सेस रद्द करना ज़रूरी है। हो सकता है कोई वर्कर क्रेडेंशियल साफ़ करने में
-फ़ेल रहा हो या कोई राइट अभी चल रहा हो। जब तक वाइप सफल न हो जाए, डिवाइस को दोबारा
-इस्तेमाल न करें।
-
-**`client`** JSON डेटा के रूप में agent-device क्लाइंट कॉन्फ़िगरेशन है, जो सेशन
-नाम और `daemon` एड्रेस के ऊपर लागू होता है। जो लीज़ `session`, `daemonBaseUrl`,
-`daemonAuthToken`, `daemonTransport`, `coordinateUnit`, या `coordinateDensity`
-सेट करे, वह रिजेक्ट हो जाती है। agent-device के अपने डिवाइस-क्लाउड रनटाइम के लिए,
-`client` में वह लीज़ स्कोप होता है जो `leases.allocate` ने लौटाया: `tenant`,
-`runId`, `leaseId`, `leaseBackend`, और `leaseProvider`। बिना स्कोप की कमांड लोकल
-डिवाइस पर फ़ॉलबैक करती है। बिना `daemon` की लीज़ लोकल डीमन से जुड़ती है
-(`client.stateDir` पर, या `stateDir` न होने पर agent-device की डिफ़ॉल्ट स्टेट
-डायरेक्टरी पर)। वर्कर कभी प्रोवाइडर का डीमन शुरू नहीं करता: इंजन के वर्ज़न पर
-`agent-device` को डिपेंडेंसी के रूप में जोड़ें और `acquire` के लौटने से पहले
-`ensureDaemon(stateDir ? { stateDir } : undefined)` कॉल करें, जैसा
-`agentDeviceLeases()` करता है।
-
-**`daemon.baseUrl`** https होना चाहिए, या लूपबैक एड्रेस पर http। वर्कर किसी दूसरे
-होस्ट पर सादा http रिजेक्ट करता है, ताकि डीमन का टोकन नेटवर्क पर बिना एन्क्रिप्शन
-के कभी न जाए। रिमोट डीमन तक https, SSH टनल, या Tailscale Serve से पहुँचें, या
-सादा http की अनुमति देने के लिए `AGENT_DEVICE_ALLOW_INSECURE_TRANSPORT=1` सेट
-करें।
-
-**`record`** ऑप्शनल है। जब कोई अटेम्प्ट वीडियो रिकॉर्ड करता है, तो वर्कर
-agent-device की स्क्रीन रिकॉर्डिंग के बजाय इसे कॉल करता है। वर्कर दूसरी प्रोसेस
-में हो सकता है, इसलिए `record` को सिर्फ़ लीज़ के फ़ील्ड मिलते हैं, `acquire` में
-रखा स्टेट नहीं। यह एक `ProviderRecording` लौटाता है जिसका `stop` या तो उसे मिली
-डायरेक्टरी में एक फ़ाइल लिखता है और `{ file }` लौटाता है, जिसे `video/<file>` के
-रूप में रखा जाता है, या सर्विस के पास रखी रिकॉर्डिंग के लिए `{ url, mediaType }`
-लौटाता है, जिसे रिपोर्ट लिंक करती है। `record` फ़ेल हो तो अटेम्प्ट का लॉन्च फ़ेल हो
-जाता है। `stop` फ़ेल हो तो अटेम्प्ट ख़त्म होने पर उसे एक बार फिर आज़माया जाता है।
-`ProviderRecording` और `ProviderRecordContext` को `@e2e-dev/mobile` से इम्पोर्ट
-करें।
-
-**`storage`** ऑप्शनल है (`DeviceProviderStorage`: `{ get, set, clear }`)। इसके
-मौजूद होने पर प्रोवाइडर के लीज़ किए डिवाइस पर खुलने वाले हैंडल `storage`
-(`EngineStorageData`: `{ data: Blob, expiresAt?: string }`) डिक्लेयर करते हैं,
-जिससे `test.setup`, `session.save()`, `{ session }`, और `@e2e-dev/core` का
-`context.storage.get()` / `launch(engine, { app, storage })` चालू हो जाता है।
-`record` की तरह ये हुक भी वर्कर प्रोसेस में सिर्फ़ भेजे गए `DeviceLease` फ़ील्ड के
-साथ चलते हैं, और साथ में `DeviceStorageContext` मिलता है जिसमें `platform`,
-`appId`, `runId`, `targetName`, `env`, `timeoutMs`, `signal`, और `onMutate` होते
-हैं। एक बार इंजन प्रोवाइडर का `get()` या `set()` कॉल कर ले, तो हैंडल बंद होने पर
-वह `clear()` कॉल करता है, चाहे हुक फ़ेल ही क्यों न हुआ हो। अगर क्लीनअप फ़ेल हो, तो
-इंजन अगले लॉन्च या वर्कर डिस्पोज़ल पर फिर कोशिश करता है। ऐप डेटा बदलने से पहले
-`context.onMutate?.()` कॉल करें ताकि इंजन पुरानी पड़ चुकी स्क्रीन रेफ़रेंस तुरंत
-इनवैलिडेट कर दे। `set()` को ऐप के पर्सिस्टेड स्टोरेज को पूरी तरह बदलना चाहिए और
-ऐप को बंद रखना चाहिए। प्रोवाइडर को `EngineStorageData` को क्रेडेंशियल की तरह
-मानना चाहिए। स्टोरेज के बाइट्स को कभी पर्सिस्ट, कैश, लॉग या एरर मैसेज में न
-डालें। `storage` छोड़ देने पर उस प्रोवाइडर की लीज़ पर `storage` नहीं रहता।
-</Accordion>
-
-<Accordion title="उदाहरण: सेशन API के लिए प्रोवाइडर">
-आम सेशन API को तीन रिक्वेस्ट चाहिए होती हैं: सेशन बनाना, डीमन तक पहुँच बनने तक
-उसे पोल करना, और उसे बंद करना।
-
-```ts title="device-provider.ts" expandable
-import { setTimeout as delay } from 'node:timers/promises';
-import type { DeviceProvider } from '@e2e-dev/mobile';
-
-/**
- * Leases devices from a service that starts an agent-device daemon per
- * session. Replace the three requests with your service's API.
- */
-export function hostedDevices(options: { serviceUrl: string; image: string }): DeviceProvider {
-  async function stop(id: string, token: string, signal: AbortSignal) {
-    const response = await fetch(`${options.serviceUrl}/sessions/${id}/stop`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      signal,
-    });
-    if (!response.ok) throw new Error(`could not stop session ${id}: HTTP ${response.status}`);
-  }
-
-  return {
-    name: 'hosted-devices',
-    async acquire(request) {
-      const token = request.env['DEVICE_SERVICE_TOKEN'];
-      if (token === undefined || token === '') throw new Error('DEVICE_SERVICE_TOKEN is not set');
-      const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-      // If the run is cancelled during creation, we still need the session ID to stop it.
-      request.signal.throwIfAborted();
-      const created = await fetch(`${options.serviceUrl}/sessions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          platform: request.platform,
-          image: options.image,
-          name: `e2e ${request.runId} ${request.targetName} ${request.slot + 1}/${request.slots}`,
-        }),
-        signal: AbortSignal.timeout(60_000),
-      });
-      if (!created.ok) throw new Error(`device service: HTTP ${created.status}`);
-      const { id } = (await created.json()) as { id: string };
-      try {
-        for (;;) {
-          request.signal.throwIfAborted();
-          const response = await fetch(`${options.serviceUrl}/sessions/${id}`, { headers, signal: request.signal });
-          if (!response.ok) throw new Error(`device service: HTTP ${response.status}`);
-          const session = (await response.json()) as { status: string; daemonUrl?: string; daemonToken?: string; viewerUrl?: string };
-          if (session.status === 'ready' && session.daemonUrl !== undefined) {
-            if (session.viewerUrl !== undefined) request.log(`watch at ${session.viewerUrl}`);
-            const auth = session.daemonToken === undefined ? {} : { authToken: session.daemonToken };
-            return { id, daemon: { baseUrl: session.daemonUrl, ...auth } };
-          }
-          if (session.status !== 'starting') throw new Error(`device service: session ${id} is ${session.status}`);
-          await delay(5_000, undefined, { signal: request.signal });
-        }
-      } catch (cause) {
-        // Until acquire returns a lease, the engine cannot call release for this session.
-        await stop(id, token, AbortSignal.timeout(30_000)).catch((cleanup: unknown) => {
-          throw new AggregateError([cause, cleanup], `${String(cause)}\n${String(cleanup)}`, { cause });
-        });
-        throw cause;
-      }
-    },
-    async release(lease, context) {
-      await stop(lease.id, context.env['DEVICE_SERVICE_TOKEN'] ?? '', context.signal);
-    },
-  };
-}
-```
-</Accordion>
-
-<Accordion title="उदाहरण: ऐसा डिवाइस क्लाउड जिसे agent-device सपोर्ट करता है">
-जिस डिवाइस क्लाउड से agent-device खुद बात करता है, उसके लिए आपको अपना सेशन API
-नहीं लिखना पड़ता। `@e2e-dev/mobile/lease` का `agentDeviceLeases()` हर वर्कर स्लॉट
-के लिए `env` के क्रेडेंशियल के साथ एक agent-device डीमन शुरू करता है, `selectors`
-से लीज़ आवंटित करता है, रन के दौरान उसे चालू रखता है, और रिलीज़ पर तब तक फ़ेल होता
-है जब तक agent-device पुष्टि न कर दे कि सेशन ख़त्म हो गया। [TestMu AI](/integrations/testmu)
-के लिए `@e2e-dev/testmu` का `testmu()`, [BrowserStack](/integrations/browserstack)
-के लिए `@e2e-dev/browserstack` का `browserstack()`, और [Revyl](/integrations/revyl)
-के लिए `@e2e-dev/revyl` का `revyl()` इसी तरह काम करते हैं।
-
-जब क्लाउड को किसी agent-device प्रोवाइडर प्लगइन की ज़रूरत हो, तो उसे डिपेंडेंसी
-बनाएँ और `agentDevicePlugin(import.meta.resolve('@agent-device/<plugin>'))` पास
-करें: `acquire` में उसका `assertVersion(request.agentDeviceVersion)` कॉल करें, और
-लीज़ के साथ उसका `prepareHome` पास करें, जो प्लगइन को डीमन के होम में रजिस्टर कर
-देता है।
-
-```ts title="device-cloud-provider.ts" expandable
-import type { DeviceProvider } from '@e2e-dev/mobile';
-import { agentDeviceLeases, agentDevicePlugin } from '@e2e-dev/mobile/lease';
-
-/**
- * Leases devices from a device cloud agent-device itself speaks to. Each
- * worker slot gets its own agent-device daemon, whose runtime for the cloud
- * starts the session when the lease is allocated and ends it on release.
- * `provider` is agent-device's name for the cloud, and `plugin` the entry of
- * its agent-device plugin: `import.meta.resolve('@agent-device/<plugin>')`.
- */
-export function cloudDevices(options: { provider: string; plugin: string; device: string; osVersion: string; app: string }): DeviceProvider {
-  const leases = agentDeviceLeases({ provider: options.provider, label: options.provider });
-  const plugin = agentDevicePlugin(options.plugin);
-  return {
-    name: options.provider,
-    async acquire(request) {
-      plugin.assertVersion(request.agentDeviceVersion);
-      const token = request.env['CLOUD_TOKEN'];
-      if (token === undefined || token === '') throw new Error('CLOUD_TOKEN is not set');
-      return leases.acquire(request, {
-        // The daemon's runtime reads the credentials from its environment.
-        env: { CLOUD_TOKEN: token },
-        selectors: { device: options.device, providerOsVersion: options.osVersion, providerApp: options.app },
-        summary: `${options.device}, ${request.platform} ${options.osVersion}`,
-        // The daemon loads the plugin from a home of its own.
-        prepareHome: plugin.prepareHome,
-      });
-    },
-    release: (lease, context) => leases.release(lease, context),
-  };
-}
-```
-</Accordion>
+CI में मोबाइल सूट चलाने के लिए [मोबाइल जॉब](/ci#mobile-jobs) देखें। किसी दूसरे
+डिवाइस क्लाउड को इंटीग्रेट करने के लिए [प्रोवाइडर लिखें](/reference/mobile#hosted-devices)
+देखें।
 
 ## वेब से क्या अलग है
 
 | वेब पर | डिवाइस पर |
 | --- | --- |
-| `screen.navigate('/path')` और एजेंट का `navigate` वर्ब | कोई ऐप URL नहीं। `app.open()` `app.bundleId` को फ़्रेश लॉन्च करता है, और `screen.navigate(url)` उसमें डीप लिंक या वेब लिंक खोलता है। [`app.linkBase`](/reference/config#linkbase) के साथ `screen.navigate('/path')` पाथ को लिंक की तरह खोलता है |
-| `test.setup` सेशन सेव करता है, `session:` उसे रीस्टोर करता है | लोकल iOS सिम्युलेटर (ऐप कंटेनर, App Groups, प्रेफ़रेंस, सिम्युलेटर-वाइड कीचेन) और लोकल Android एम्युलेटर या डिवाइस (डीबगेबल बिल्ड के लिए `run-as` से `/data/data/<package>`, या Google APIs एम्युलेटर पर root), और साथ में कोई भी `DeviceProvider` जो `storage` लागू करे। पहले से इंस्टॉल reverse-DNS `app.bundleId` ज़रूरी है। बिल्ट-इन लोकल बैकएंड असली iOS डिवाइस सपोर्ट नहीं करता (`storage` वाला `DeviceProvider` अपना डिवाइस सपोर्ट खुद तय करता है); बिना `storage` वाले होस्टेड प्रोवाइडर सेशन सेव नहीं कर सकते। |
-| सीक्रेट इनपुट | `type_secret` और `screen.getByLabel(...).fill(secret)` डिक्लेयर किए गए सीक्रेट सिक्योर फ़ील्ड में भरते हैं |
-| `--video` WebM स्क्रीनकास्ट लिखता है | `--video` डिवाइस स्क्रीन का MP4 लिखता है (`videoTouches: true` टैप दिखाता है), या डिवाइस प्रोवाइडर की अपनी रिकॉर्डिंग रखता है |
-| कैश पेज पाथ पर एंकर होता है | कैश ऐप और स्क्रीन टाइटल पर एंकर होता है, जैसे `app / Settings`। iOS नेविगेशन बार या [शीर्ष हेडिंग](/reference/mobile#capabilities) इस्तेमाल करता है, और Android टूलबार |
+| `screen.navigate('/path')` एक URL खोलता है | `app.open()` `app.bundleId` लॉन्च करता है; `screen.navigate(url)` डीप लिंक या यूनिवर्सल लिंक खोलता है |
+| `test.setup` / `{ session }` ब्राउज़र स्टेट सेव करता है | लोकल iOS सिम्युलेटर, लोकल Android एम्युलेटर/डिवाइस, और `storage` वाले प्रोवाइडर पर काम करता है ([सेशन स्टोरेज](/reference/mobile#session-storage)) |
+| सीक्रेट इनपुट पासवर्ड फ़ील्ड भरता है | `type_secret` और `screen.getByLabel(...).fill(secret)` सिक्योर फ़ील्ड भरते हैं |
+| `--video` WebM स्क्रीनकास्ट लिखता है | `--video` MP4 लिखता है (`videoTouches: true` टैप दिखाता है) या प्रोवाइडर का वीडियो रखता है |
+| कैश पेज के पाथ पर एंकर होता है | कैश ऐप और स्क्रीन टाइटल पर एंकर होता है, जैसे `app / Settings` |
 
-### डिवाइस की जानी-पहचानी सीमाएँ
-
-- डिवाइस नोड `getAttribute()` के ज़रिए सिर्फ़ `label`, `resource-id`, `class`,
-  `placeholder`, और Android का `content-desc` देता है।
-  [`getAttribute`](/reference/screen#getattribute) देखें।
-- iOS पर React Native टैब (`accessibilityRole="tab"`) का रोल `other` होता है। उसे
-  टेस्ट id या लेबल से क्वेरी करें और `toBeSelected` असर्ट करें। चेकबॉक्स, रेडियो
-  और `toBeChecked` दोनों प्लेटफ़ॉर्म पर चलते हैं।
-- iOS पर सादे React Native `View` के ट्री में कोई चाइल्ड नहीं होता, इसलिए उस पर
-  `filter({ has })` और उस पर स्कोप की गई क्वेरी कुछ मैच नहीं करतीं, जबकि
-  `filter({ hasNot })` ऐसी हर रो को रख लेता है, वह भी जिसे आप बाहर रखना चाहते थे।
-  स्क्रीन के `ScrollView` (`screen.locator('role=scroll-area')`) पर स्कोप करें, या
-  बच्चों को टेस्ट id दें।
-- 48dp से छोटा बना Jetpack Compose क्लिकेबल ट्री में दो बटन के रूप में दिखता है,
-  और उस पर टैप `has no parent-owned touch point` के साथ फ़ेल होता है। कंट्रोल को
-  कम से कम 48dp का रखें, जो Android का न्यूनतम टच टारगेट है।
-- `display: none` से छिपा हुआ एलिमेंट ट्री में नहीं होता, इसलिए `toBeAttached` फ़ेल
-  होता है। `toHaveCount(0)` या `toBeHidden` असर्ट करें।
-- जिस नोड के केंद्र को सॉफ़्ट कीबोर्ड ढक ले, वह छिपा हुआ माना जाता है, स्क्रीन के
-  बाहर स्क्रोल हुए नोड की तरह। कीबोर्ड के बटन, सजेशन बार और डॉक विज़िबल रहते हैं,
-  और फ़ोकस्ड फ़ील्ड भी। कोई कंटेनर तब तक विज़िबल रहता है जब तक उसका कोई एक चाइल्ड
-  कीबोर्ड के ऊपर दिखे। बाकी ढके हुए नोड्स पर `toBeVisible()` फ़ेल होता है, और उन
-  पर टैप `ACTION_FAILED` के साथ फ़ेल होता है। पहले `screen.keyboard.dismiss()` कॉल
-  करें या नोड को स्क्रोल करके सामने लाएँ। [विज़िबिलिटी](/reference/mobile#visibility)
-  देखें।
-- iOS पर `doubleTap()` और `screen.doubleTapAt()` लगभग 285 से 335 ms के अंतर पर
-  दो टैप होते हैं। डबल-टैप डिटेक्टर को 350 ms या उससे ज़्यादा की विंडो दें।
-- iOS पर `context.home()` के बाद भी `context.foregroundApp()` सेशन के ऐप का ही
-  नाम देता है। इसकी जगह स्क्रीन चेक करें।
-- जिस Android बिल्ड में क्लिपबोर्ड सर्विस के लिए कोई शेल कमांड नहीं होती (Android
-  16 एम्युलेटर उनमें से एक है), वहाँ `context.clipboard()` और
-  `context.setClipboard()` `UNSUPPORTED_CAPABILITY` थ्रो करते हैं। कॉपी जाँचने के
-  लिए किसी फ़ील्ड में पेस्ट करें और उस फ़ील्ड को वापस पढ़ें।
-- iOS सिम्युलेटर पर `test.setup` / `session` ऐप कंटेनर के साथ सिम्युलेटर का कीचेन
-  डेटाबेस भी स्नैपशॉट करता है। डेडिकेटेड टेस्ट सिम्युलेटर इस्तेमाल करें, निजी
-  अकाउंट वाले सिम्युलेटर नहीं।
-- मोबाइल सेशन रीस्टोर अटेम्प्ट लॉन्च होते समय चलता है, `app.install()` कॉल करने वाले
-  फ़िक्स्चर से पहले। `app.bundleId` को अपने bundle id या package name पर सेट करें
-  (डिस्प्ले नेम पर नहीं) और हर वर्कर डिवाइस पर ऐप पहले से इंस्टॉल रखें (रीस्टोर के
-  बाद किसी फ़िक्स्चर में `{ reinstall: true }` पास न करें)।
-- सेव (`session.save()`) और रीस्टोर (`{ session }`) दोनों ही अटेम्प्ट ख़त्म होने
-  पर ऐप का पर्सिस्टेड स्टेट साफ़ कर देते हैं (लोकल iOS सिम्युलेटर पर इससे
-  सिम्युलेटर कीचेन भी रीसेट होता है; लोकल Android डिवाइस पर कैप्चर और क्लीनअप
-  सिर्फ़ `/data/data/<package>` को कवर करते हैं, ऐप-स्पेसिफ़िक एक्सटर्नल स्टोरेज,
-  `/data/user_de/0/<package>`, या Android `AccountManager` अकाउंट को नहीं, इसलिए
-  अगर आपका ऐप वहाँ क्रेडेंशियल रखता है तो उन्हें अलग से साफ़ करें; `storage` वाला
-  `DeviceProvider` अपना क्लीनअप `clear` से खुद तय करता है), ताकि साइन-इन किए
-  क्रेडेंशियल उस वर्कर पर बाद के बिना सेशन वाले टेस्ट में न जाएँ।
-- Android पर user 0 एक्टिव होना चाहिए। Keystore की key डिवाइस से बंधी होती हैं और
-  एक्सपोर्ट नहीं की जा सकतीं: `expo-secure-store`, `EncryptedSharedPreferences`,
-  या `react-native-keychain` इस्तेमाल करने वाले ऐप रीस्टोर किए सेशन को सिर्फ़ उसी
-  एम्युलेटर पर डिक्रिप्ट कर पाते हैं। प्राइमरी डिवाइस के लिए `workers: 1` इस्तेमाल
-  करें और [`launch`](/reference/context#launch) से खोले किसी दूसरे डिवाइस पर अलग
-  से साइन इन करें। अनएन्क्रिप्टेड स्टोरेज (`SharedPreferences`, `AsyncStorage`,
-  SQLite, MMKV, WebView) एम्युलेटर के बीच ट्रांसफ़र होता है। Android कैप्चर
-  `/data/data/<package>` को आर्काइव करने से पहले ऐप को रोकता है
-  (`am force-stop --user 0`) ताकि SQLite डेटाबेस और उनकी WAL फ़ाइलें क्रैश-कंसिस्टेंट
-  स्नैपशॉट बनाएँ। इससे डिवाइस लॉन्चर पर आ जाता है। `test.setup` के आख़िर में
-  `session.save()` कॉल करें (या आगे के स्क्रीन असर्शन से पहले फिर `app.open()`
-  कॉल करें)।
-- जब `AGENT_DEVICE_DAEMON_BASE_URL` किसी नॉन-प्रोवाइडर टारगेट को रिमोट
-  agent-device डीमन पर पॉइंट करे, तो खुलने वाले हैंडल `storage` छोड़ देते हैं ताकि
-  लोकल बैकएंड ग़लत होस्ट पर मौजूद डिवाइस को न छुए (जिससे `session.save()` और
-  `{ session }` `UNSUPPORTED_CAPABILITY` के साथ फ़ेल होते हैं); रिमोट डीमन के लिए
-  `storage` वाला `DeviceProvider` इस्तेमाल करें।
-- iPhone Duo पर `--video` वही डिस्प्ले रिकॉर्ड करता है जो रिकॉर्डिंग शुरू होते
-  समय जल रहा था। `context.fold` के ऐप को दूसरे डिस्प्ले पर ले जाने के बाद बाकी
-  वीडियो काला रहता है।
+प्लेटफ़ॉर्म और फ़्रेमवर्क की बारीक़ियों के लिए
+[डिवाइस की ज्ञात सीमाएँ](/reference/mobile#known-device-limitations) देखें।
 
 ## समस्या निवारण
 
-डिवाइस फ़ेलियर agent-device का असली एरर मैसेज दिखाते हैं; सिर्फ़ रैपर एरर कोड
-नहीं, खुद मैसेज पढ़ें।
+डिवाइस एरर में agent-device का अंदरूनी मैसेज भी आता है; सिर्फ़ e2e एरर कोड नहीं,
+उस मैसेज को भी देखें।
 
-**iOS ऑटोमेशन रनर व्यस्त या अटका हुआ है।** भारी एनिमेशन या Ctrl-C से रुका हुआ रन
-रनर को अटका सकता है। एक बार फिर चलाकर देखें; अगर दिक्कत बनी रहे, तो नीचे की
-कमांड से डीमन बंद करें और सिम्युलेटर रीबूट करें।
-
-**ऐप गायब होने की वजह से `app.open()` `TEST_SETUP_FAILED` के साथ फ़ेल होता है।**
-bundle id चेक करें। अगर आपका डिवाइस प्रोवाइडर बिल्ड इंस्टॉल नहीं करता, तो
-`app.open()` से पहले उसे इंस्टॉल करने के लिए
-[`auto: true`](/fixtures#run-a-fixture-for-every-test) वाला टेस्ट-स्कोप्ड फ़िक्स्चर
-इस्तेमाल करें। हर डिवाइस पर एक बार `app.install(path)` कॉल करें और सफल इंस्टॉल के
-बाद हर `context.metadata.deviceId` याद रखें। अगर टारगेट
-[`app.appPath`](#point-at-your-app) सेट करता है, तो पाथ छोड़ दें।
-([कुछ iOS लॉन्च](/reference/mobile#the-app-under-test) फिर भी `ENGINE_FAILURE`
-रिपोर्ट करते हैं।)
-
-**`app.install()` Android पैकेज का पता नहीं लगा पा रहा।** अगर agent-device APK
-मैनिफ़ेस्ट नहीं पढ़ पा रहा, तो या तो अपने कॉन्फ़िग में साफ़ तौर पर `app.bundleId`
-सेट करें या `ANDROID_HOME` एक्सपोर्ट करके agent-device डीमन रीस्टार्ट करें।
-
-**Android अपर्याप्त फ़ोरग्राउंड कंटेंट बताता है / iOS बताता है कि ऐप नहीं चल रहा।**
-इसका आम तौर पर मतलब है कि ऐप अभी कोल्ड-स्टार्ट हो रहा है। इंतज़ार करने वाले
-लोकेटर और `expect()` कोल्ड स्टार्ट के दौरान रुकते हैं, जबकि `isVisible()` या
-`count()` जैसी तुरंत रीड को कोई मैच नहीं मिलता। इस वजह से स्क्रीन न पढ़े जा सकने
-पर भी `not.toBeVisible()` पास हो सकता है, तब भी जब ऐप रेंडर होने से पहले क्रैश हो
-गया हो। लॉन्च के बाद पॉज़िटिव `expect(...).toBeVisible()` जाँचें इस्तेमाल करें।
-
-**डिवाइस टाइमआउट।** अगर सिम्युलेटर बूट, लॉन्च या कोई एक्शन टाइमआउट हो जाए, तो
-e2e ऐसे एक्शन को रीट्राई करने के बजाय स्टेप फ़ेल कर देता है जो डिवाइस पर पहले ही
-लग चुका हो सकता है। `longPress` जैसे लंबे जेस्चर के लिए `actionTimeout` बढ़ाएँ
-या हर कॉल पर `timeout` पास करें।
+- **iOS ऑटोमेशन रनर अटक गया है।** एक बार दोबारा चलाएँ; अगर दिक्कत बनी रहे, तो
+  डीमन रोकें और सिम्युलेटर रीबूट करें।
+- **`app.open()` `TEST_SETUP_FAILED` के साथ फ़ेल होता है।** `app.bundleId` जाँचें
+  और पक्का करें कि बिल्ड डिवाइस पर इंस्टॉल है (`app.install()`)।
+- **`app.install()` Android पैकेज नहीं पहचान पा रहा।** अपने कॉन्फ़िग में
+  `app.bundleId` सेट करें, या `ANDROID_HOME` एक्सपोर्ट करके डीमन रीस्टार्ट करें।
+- **कोल्ड-स्टार्ट फ़ेलियर या ग़लत `not.toBeVisible()` पास।** `isVisible()` या
+  `count()` जैसी तुरंत रीड ऐप शुरू होते समय खाली स्क्रीन देखती हैं। इसकी जगह
+  `await expect(locator).toBeVisible()` जैसे इंतज़ार करने वाले असर्शन इस्तेमाल करें।
 
 <CodeGroup>
 ```bash npm
-npx e2e doctor                   # agent-device, the toolchain, the devices, the app
-npx agent-device daemon stop     # after a wedge: drops every session, the next run starts the daemon
+npx e2e doctor                   # check agent-device, SDKs, devices, and app
+npx agent-device daemon stop     # reset a wedged daemon
 xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 ```
 
 ```bash pnpm
-pnpm exec e2e doctor                   # agent-device, the toolchain, the devices, the app
-pnpm exec agent-device daemon stop     # after a wedge: drops every session, the next run starts the daemon
+pnpm exec e2e doctor                   # check agent-device, SDKs, devices, and app
+pnpm exec agent-device daemon stop     # reset a wedged daemon
 xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 ```
 
 ```bash bun
-bunx e2e doctor                   # agent-device, the toolchain, the devices, the app
-bunx agent-device daemon stop     # after a wedge: drops every session, the next run starts the daemon
+bunx e2e doctor                   # check agent-device, SDKs, devices, and app
+bunx agent-device daemon stop     # reset a wedged daemon
 xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 ```
 </CodeGroup>
@@ -1090,7 +380,7 @@ xcrun simctl shutdown <udid> && xcrun simctl boot <udid>
 
 <CardGroup cols={2}>
   <Card title="मोबाइल इंजन रेफ़रेंस" icon="mobile-screen" href="/reference/mobile">
-    हर ऑप्शन, `context` पर डिवाइस मेथड, और टूल पैक।
+    हर ऑप्शन, `context` डिवाइस मेथड, फ़्रेमवर्क के हिसाब से टेस्ट id, और कस्टम प्रोवाइडर।
   </Card>
   <Card title="लोकेटर" icon="crosshairs" href="/core-concepts#locators">
     किसी भी प्लेटफ़ॉर्म पर `screen` और `expect` से सटीक टैप, स्वाइप और जाँचें।

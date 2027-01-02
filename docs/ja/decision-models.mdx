@@ -5,15 +5,20 @@ description: "フル機能の LLM エージェントの代わりに、@e2e-dev/d
 "twitter:image": "https://e2e.com/docs/images/og/decision-models.png?v=bc0d69c206"
 ---
 
-`@e2e-dev/decision` は、LLM エージェントの代わりにデシジョンモデルで `agent.act` と `agent.assert` を実行します。デシジョンモデルは操作のたびに、ゴール、直近の操作、最新のセマンティックツリーを基に、操作の種類、対象要素の順に選びます。自由なテキストは生成せず、フィールドに入力する値は小さなテキストモデルが作成します。どの操作も、引き続きランナーの許可を受けます。
+`@e2e-dev/decision` は、フル機能の LLM エージェントの代わりにデシジョンモデルで `agent.act` と
+`agent.assert` を実行します。各ステップで、デシジョンモデルが画面ツリーから操作と対象要素を選び、
+小さなテキストモデルが入力するテキストを選びます。
 
-TypeSafe Jev や OpenAI `gpt-6-luna` など、`choice` の質問に確率付きで答える AI SDK のデシジョンモデルを使えます（`evaluationModel()` のインスタンスも含みます）。通常の文字列や標準の言語モデルを渡すと、設定の検証に失敗します。
+TypeSafe Jev や OpenAI `gpt-6-luna` など、`choice` の質問に確率付きで答える AI SDK の
+デシジョンモデルを使えます。同じパッケージには、プルリクエストの影響を受けるテストだけを実行する
+`decisionFilter()` も含まれています（[テストフィルター](/filters)）。
 
-同じパッケージの `decisionFilter()` は、プルリクエストの影響を受ける可能性のあるテストだけを実行します。[テストフィルター](/filters)を参照してください。
+<ExampleBanner slug="system-one" />
 
 ## インストールして設定する
 
-パッケージ、デシジョンモデルのプロバイダー、テキストモデルのプロバイダーをインストールします。デシジョンモデルには `ai` 7.0.134 以降が必要です。
+`@e2e-dev/decision` と、デシジョンモデルのプロバイダー、テキストモデルのプロバイダーを
+インストールします（`ai` 7.0.134 以降が必要です）。
 
 <CodeGroup>
 ```bash npm
@@ -29,16 +34,16 @@ bun add -d @e2e-dev/decision @ai-sdk/typesafe-ai @openrouter/ai-sdk-provider
 ```
 </CodeGroup>
 
-`agents` のエントリーにエグゼキューターを設定します。
+`e2e.config.ts` に `decisionExecutor` を設定します。
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { decisionExecutor } from '@e2e-dev/decision';
 import { typeSafeAi } from '@ai-sdk/typesafe-ai';
 import { openrouter } from '@openrouter/ai-sdk-provider';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: {
@@ -48,7 +53,7 @@ export default {
       }),
     },
   },
-} satisfies E2EConfig;
+});
 ```
 
 テストでは通常どおり `agent.act` と `agent.assert` を呼び出します。
@@ -67,7 +72,7 @@ test('adds a todo', async ({ screen, agent }) => {
 
 <Accordion title="OpenAI gpt-6-luna を使う">
 
-[画像入力](#vision)のスクリーンショットに対応する `@ai-sdk/openai` 4.0.90 以降を使ってください。`OPENAI_API_KEY` を設定します。
+`OPENAI_API_KEY` と `@ai-sdk/openai` 4.0.90 以降を使います。
 
 <CodeGroup>
 ```bash npm
@@ -95,43 +100,43 @@ const executor = decisionExecutor({
 
 </Accordion>
 
-## モデルが実行できる操作
+## ステップを実行する仕組み
 
-各ターンでは、最新の画面にある要素に対し、エンジンが対応する操作を選択肢として提示します。`tap`、`type`、`typeSecret`、`submit`、`select`、`check`、`upload`、`hover`、`secondary_tap`（右クリック）、`double_tap`、`long_press`、`drag`、`scroll_to`、`scroll_up`、`scroll_down`、`back` です。ホバー、右クリック、ドラッグ、指定先へのスクロールでは、ホバーでメニューを開くカードなど、コントロールではないラベル付きノードも対象にできます。ドラッグのドロップ先にも、それらのノードを選べます。`tap` はテキストフィールドにも使えるため、日付選択や候補一覧を開けます。`upload` はファイル選択を開くアップロードボタン向けにボタンやリンクにも使えます。モバイルエンジンなど、画面キーボードを閉じられるエンジンでキーボードが表示されている場合は、ツリーにキーボードがなくても `dismiss_keyboard` が選択肢に加わります。エージェントによる、またはリプレイされたキーボードの非表示操作が失敗前に画面を動かした可能性がある場合、エンジンがキーボードが閉じたと報告して再び表示されるまで、Decision はそのステップでの追加の非表示操作を控えます。
+- **操作:** 各ターンで、エンジンが対応する操作（`tap`、`type`、`typeSecret`、`submit`、`select`、
+  `check`、`upload`、`hover`、`secondary_tap`、`double_tap`、`long_press`、`drag`、スクロール、
+  `back`、モバイルの `dismiss_keyboard`）から選択します。
+- **テキストとシークレット:** `textModel`（または `agents.<name>.model`）が `type` の値、
+  `upload` のパス、`waitFor`、`extract`（[`unique()`](/reference/agent#unique) による新しい入力を
+  含む）を提供します。指示の末尾のピリオドは入力されません。句読点が重要な場合は値を引用符で囲むか
+  `params` で渡してください。シークレットは `Secret` ハンドル経由の `typeSecret` でのみ入力され、
+  パスワードフィールドはページのスクリプトが隠していない限りテキストモデルに渡りません
+  （[秘匿が及ばない範囲](/reference/security#where-redaction-stops)）。
+- **完了確認:** ステップを `done` または `failed` で終了する前に、エグゼキューターは最新の画面で
+  結果を 1 回再確認します。
 
-要素を対象とする操作は、該当する要素がひとつしかなくても、対象を選ぶ質問を行います。すべての対象選択には `none` があるため、適切な対象がない場合、プロバイダーは回答を拒否せず `none` を選べます。`none` を選ぶと、ステップはブロックされます。
+## 確信度のしきい値
 
-## テキストを入力する仕組み
-
-デシジョンモデルが `type` を選ぶと、テキストモデルがゴール、パラメーター、フィールドのラベル、ページのテキストを使って入力する内容を選びます。リテラル文字列を返すことも、リプレイ時に現在の値でフィールドを入力するよう[新しい入力](/reference/agent#unique)を指すこともできます。ゴールに値が含まれていない場合、デシジョンモデルが選び直します。
-
-指示の末尾にあるピリオドは入力されないため、`Add a todo named Buy coffee.` は `Buy coffee` を入力します。ピリオドで終わる値を入力するには、`Type "Done." into the note field` のように引用符で囲むか、`Type exactly: Done.` のようにコロンとスペースの後に書くか、`params` で渡してください。全角コロン（`：`）の後にスペースは不要です。
-
-`upload` では、テキストモデルがゴールやパラメーターに指定されたプロジェクト相対パスを列挙し、ランナーがそれぞれを許可します。モデルの出力をセレクター、URL、キーとして使うことはありません。
-
-パスワードフィールドは、ページスクリプトが e2e から隠していない限りテキストモデルに渡されません。隠されている場合はテキストモデルにその値が見え、`type` で入力できます（[秘匿の対象外](/reference/security#where-redaction-stops)）。設定済みのシークレットを入力できるのは `typeSecret` だけで、宣言済みのハンドルを使います。
-
-テキストモデルは `waitFor` と `extract` にも応答します。`textModel` の代わりに、`agents` のエントリーに `model` を設定してもかまいません。どちらもない場合、エグゼキューターは `type`、`upload`、`tap_at`、`type_at` を選択肢に含めません。
-
-## ステップを終了する
-
-デシジョンモデルが `done` または `failed` と答えると、エグゼキューターは最新の画面でタスクが本当に完了したかを再確認します（モデルの推論やシークレットは渡りません）。確認できた結果でステップを終了し、確認できなかった判断は失敗またはブロックとする前に 1 回だけモデルへ差し戻されます。
-
-## しきい値を設定する
-
-2 つのしきい値はデフォルトでどちらも無効なため、エグゼキューターは最も確率の高い選択肢を採用します。`minProbability` または `minConfidence` を設定すると、確かさが足りない場合に、操作をブロックし、完了確認を退け、アサーションを判定不能として失敗させられます。
+デフォルトでは、エグゼキューターは最も確率の高い選択肢を採用します。`minProbability` または
+`minConfidence` を設定すると、不確実な操作をブロックし、根拠の弱いアサーションを判定不能として
+扱えます。
 
 ```ts title="Executor setup"
 const executor = decisionExecutor({ model, minProbability: 0.9, minConfidence: 0.8 });
 ```
 
-Probability は、回答の確率分布における選択された選択肢の割合です。Confidence はプロバイダー独自の統計値で、報告されない場合は 0 です。OpenAI は両方を小数第 2 位に丸めます。しきい値を設定する前に、自分のテストで精度を測定してください。
+しきい値を上げる前にテストスイートで精度を測定してください（`confidence` はプロバイダーが報告する値で、
+省略時は `0` がデフォルトです）。
 
 ## 画像入力を使う
 
-`vision: true` を指定すると、すべての観測にスクリーンショットが加わります。アサーションと完了確認に渡されるため、ツリーにはない描画内容も判定できます。操作と対象を選ぶ質問には、ツリーだけが渡されます。`agent.assert(..., { vision: true })` と `vision: 'only'` も使えます。
+`vision: true` を設定すると、アサーション、完了確認、およびピクセル操作（ツリーにないコントロール向けの
+`tap_at` / `type_at`）にスクリーンショットが含まれます。`agent.assert(..., { vision: true })` や
+`vision: 'only'` も使えます。
 
-モデルは画像を受け取り、`score` の質問に答えられる必要があります。TypeSafe Jev は `@ai-sdk/typesafe-ai` 3.0.19 以降と、`TYPESAFE_AI_API_KEY` に設定した TypeSafe API キーで対応します。
+画像入力には、画像と `score` 質問を受け取れるデシジョンモデルが必要です（`@ai-sdk/typesafe-ai` 3.0.19
+以降と `TYPESAFE_AI_API_KEY` を使う TypeSafe Jev、または `openai.decisionModel('gpt-6-luna')` など）。
+Vercel AI Gateway はデシジョンモデルに対するスクリーンショットを拒否するため、そこでは `vision` を
+オフのままにしてください。
 
 ```ts title="e2e.config.ts"
 import { typeSafeAi } from '@ai-sdk/typesafe-ai';
@@ -144,17 +149,11 @@ const executor = decisionExecutor({
 });
 ```
 
-`openai.decisionModel('gpt-6-luna')` も画像を受け取れます。Vercel AI Gateway はすべてのデシジョンモデルでスクリーンショットを拒否するため、そこでは `vision` を無効にしてください。
-
-テキストモデルがある場合、画像入力を有効にすると、ツリーにないコントロール用の `tap_at` も使えます。テキストモデルが「テンキーの 3 のキー」のようにコントロールを指定し、デシジョンモデルがスクリーンショット、続いて 2 段階の拡大画像から位置を特定します。座標タップには decide 呼び出し 4 回とテキスト呼び出し 1 回がかかります。同じページの同じ場所を再度タップする場合は、それぞれ 1 回です。
-
-キーボードが ID 指定のタップを遮っており、非表示やスクロールでもコントロールを露出できない場合、Decision ははっきり見えている一部を対象にできます。キーボードが表示されている間、Decision は現在のスクリーンショット上で各座標を特定します。キーボードの開閉でコントロールが動く可能性があるため、保存済みの座標は破棄します。座標操作が失敗した場合、スクリーンショットが変わっていても、リトライ前にその対象をもう一度特定します。
-
-エンジンがフォーカス中の入力先に文字を入力できる場合、画像入力では描画されたフィールド用の `type_at` も使えます。テキストモデルがゴールからフィールドと値を指定し、デシジョンモデルがスクリーンショット上のフィールドを見つけます。エグゼキューターはそこをタップし、既存のテキストの後ろ、カーソル位置に値を入力します。decide 呼び出し 2 回とテキスト呼び出し 1 回がかかります。タップが成功しても、描画されたどのフィールドにフォーカスが当たったかは確定できません。レイアウトが変わり得る場合は、一覧にあるフィールドと ID 指定の `type` を優先してください。
-
 ## プロバイダーオプション
 
-エグゼキューターの `providerOptions` は、完了確認も含むすべての decide 呼び出しに付けられ、デシジョンモデルだけに渡ります。Vercel AI Gateway のデータ保持なし設定などに使います。
+`decisionExecutor({ providerOptions })` はデシジョン呼び出しにのみ適用され（Vercel AI Gateway の
+データ保持なし設定や条件付きモデルフォールバックなど）、`agents.<name>.providerOptions` は
+テキストモデルに適用されます。
 
 ```ts title="Executor setup"
 import { gateway } from 'ai';
@@ -162,34 +161,28 @@ import { gateway } from 'ai';
 const executor = decisionExecutor({
   model: gateway.decisionModel('typesafe-ai/jev'),
   textModel: gateway('openai/gpt-6-luna-fast'),
-  providerOptions: { gateway: { zeroDataRetention: true } },
-});
-```
-
-テキストモデルには `agents` エントリーの `providerOptions` が渡ります。そのため、ゲートウェイのフォールバック一覧など、一方のモデル向けの設定が他方に渡ることはありません。
-
-AI Gateway は、確信度の低い判断を別のモデルで再実行できます。条件付きのエントリーを `gateway.models` に追加してください。すべての decide 呼び出しに渡され、フォールバックが発生した場合は両方のモデルに課金されます。
-
-```ts title="Executor setup"
-const executor = decisionExecutor({
-  model: gateway.decisionModel('typesafe-ai/jev'),
-  textModel: gateway('openai/gpt-6-luna-fast'),
   providerOptions: {
-    gateway: { models: [{ model: 'openai/gpt-6-luna-decisions', when: { confidenceBelow: 0.6 } }] },
+    gateway: {
+      zeroDataRetention: true,
+      models: [{ model: 'openai/gpt-6-luna-decisions', when: { confidenceBelow: 0.6 } }],
+    },
   },
 });
 ```
 
-デシジョンモデルへのフォールバックでもしきい値は維持され、エグゼキューターはフォールバック先の確率と確信度を読み取ります。`openai/gpt-6-luna-fast` などの言語モデルへのフォールバックは、分布なしで選択肢だけを返します。エグゼキューターはその選択を確率 1、確信度 0 として扱うため、`minConfidence` を設定すると、フォールバック後の回答はすべてブロックされます。
+言語モデルへのフォールバックは確信度 `0` を返すため、`minConfidence` しきい値を設定すると、
+非デシジョンフォールバックからのエスカレーション回答はブロックされる点に注意してください。
 
 ## 制限事項
 
-- `navigate` ツールはありません。アプリ内のリンクをクリックし、URL はテストコード（`screen.navigate`）に記述してください。
-- 複数選択の `listbox` と `scrollUntil` には対応しておらず、`type_at` は描画されたフィールドを先に消去しないため、空のフィールドに向いています。
-- テキストモデルにはスクリーンショットが見えないため、キャンバス上の指示など描画されたピクセルにしか存在しない指示は読めません。
-- すべてのデシジョン呼び出しとテキスト呼び出しが `maxModelCalls` に加算されます。
-- 3 回連続で操作が失敗するか、何も変化しないとステップがブロックされます。
-- 各質問の選択肢は 255 個まで（TypeSafe の上限）です。大きなページでは表示領域内の要素を優先するため、モデルはスクロールして残りに到達できます。
+- `navigate` ツールはありません。テストコードで `screen.navigate()` を使うか、アプリ内のリンクを
+  クリックしてください。
+- 複数選択の `listbox` と `scrollUntil` には対応しておらず、`type_at` は描画された既存のフィールドを
+  消去せずに末尾へ追記します。
+- テキストモデルにはスクリーンショットが見えないため、キャンバス上だけに描かれた指示は読めません。
+- すべてのデシジョン呼び出しとテキスト呼び出しが `maxModelCalls` に加算され、3 回連続で操作が失敗する
+  か何も変化しないとステップがブロックされます。
+- 質問の選択肢は最大 255 個です（表示領域内の要素が優先されます）。
 
 ## 次のステップ
 

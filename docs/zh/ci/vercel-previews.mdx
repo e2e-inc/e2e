@@ -16,8 +16,6 @@ export const setupPrompt = `针对 Vercel 部署运行这个项目的 e2e 测试
 
 [Vercel](https://vercel.com) 为每次应用部署提供独立的 URL。GitHub Actions 针对该 URL 运行 e2e。[Deployment Check](https://vercel.com/docs/deployment-checks) 会在测试通过前阻止生产发布。
 
-[e2e-vercel 示例](https://github.com/e2e-inc/e2e-vercel)提供了一个包含定位器测试和智能体测试的 Next.js 应用。
-
 <Video>
   <video src="/images/vercel-previews.mp4" aria-label="一个导致问候表单崩溃的拉取请求在 Vercel 预览部署上未通过 e2e 检查。拉取请求评论显示智能体失败的步骤和应用未捕获的错误，录制的视频展示了崩溃过程。" muted loop playsInline controls />
 
@@ -29,6 +27,8 @@ export const setupPrompt = `针对 Vercel 部署运行这个项目的 e2e 测试
 <Prompt description={setupPrompt} children={setupPrompt} actions={["copy", "cursor"]} />
 
 </SetupPrompt>
+
+<ExampleBanner slug="vercel-previews" />
 
 ## 手动配置
 

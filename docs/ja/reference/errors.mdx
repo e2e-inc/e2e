@@ -105,9 +105,9 @@ export class AgentError extends Error {
 | `INVALID_CONFIG` | エージェントの呼び出しが、[コーディングエージェント](/subscriptions#use-your-coding-agent)が提供していない `model` や `effort` など、不正な設定に遭遇した場合。その他の設定エラーはすべて同名の[ランナーのコード](#runner-codes)が扱います | configuration | 2 |
 | `APP_UNREACHABLE` | アプリの URL に到達できなかった、`server()` プロセスが終了したか `startupTimeout` を超えた、その `args` または `env` 関数が `startupTimeout` 以内に戻らなかった、またはサービスが `fail()` を通じて失敗を報告した場合。`e2e run` の起動後に失敗すると、未完了の作業がある依存ターゲットについてのみ実行中のテストを中断し、待機中のテストをスキップします。診断方法は [`server()`](/reference/config#server) を参照してください。エージェント配下では、より具体的なコードを持たないエンジン障害も該当します。デバイスでは、応答不能または使用中の iOS 自動化ランナーと復旧手順をメッセージに示すことがあります。[モバイル](/mobile#troubleshooting)を参照してください。 | infrastructure | 3 |
 | `APP_ALREADY_RUNNING` | `server()` サービスの準備確認 URL がプロセス起動前に応答し、`reuseExisting` が有効でなかった場合。そのプロセスを停止するか、ローカルで固定の `port` とともに `reuseExisting: true` を設定してください | infrastructure | 3 |
-| `MODEL_PROVIDER_FAILED` | トランスポートのリトライ後に発生したプロバイダーのトランスポート障害（ネットワークエラー、5xx、レート制限、拒否されたキー、または 120 秒のリクエストタイムアウト）。[記録](/cache)は削除しません | infrastructure | 3 |
+| `MODEL_PROVIDER_FAILED` | トランスポートのリトライ後に発生したプロバイダーのトランスポート障害（ネットワークエラー、5xx、レート制限、拒否されたキー、または 120 秒のリクエストタイムアウト）。[記録](/cache)は削除しません。`toPassVideoReview` でも、アップロードに失敗した場合や、プロバイダーが削除を確認しなかった場合にこのエラーを出します | infrastructure | 3 |
 | `CANCELLED` | プロセスシグナルなしでランナーが操作をキャンセルした場合。クライアントのキャンセル、接続の切断、またはサーバー終了によって、開始済みの処理を停止したあとに中断された `e2e mcp` の `open_session` や `e2e session open` です。`@e2e-dev/core` では、`signal` で中断された操作、または破棄済みのコンテキストに対する操作です。テストコード内の一部の呼び出しは、代わりに[テストコードのエラー](#test-code-errors)として `CANCELLED` で失敗します | infrastructure | 3 |
-| `MODEL_OUTPUT_INVALID` | 修復予算を使い切ったあとも構造化出力の検証に失敗した場合。[デシジョンモデル](/decision-models)では、有効な選択肢分布のない回答、リクエストにない選択肢、またはプロバイダーが拒否した質問です。デシジョンは修復しません | test | 1 |
+| `MODEL_OUTPUT_INVALID` | 修復予算を使い切ったあとも構造化出力の検証に失敗した場合。[デシジョンモデル](/decision-models)では、有効な選択肢分布のない回答、リクエストにない選択肢、またはプロバイダーが拒否した質問です。デシジョンは修復しません。[`toPassVideoReview`](/reference/expect#video-assertions-experimental) では、モデルが全フレームを読み取らなかったか、不正な判定を返した場合です | test | 1 |
 | `APP_NOT_OPEN` | `app.open()` または `screen.navigate()` の前、あるいは `app.close()` のあとに画面の読み取りや操作を実行した場合、またはエンジンが不正な状態を報告した場合 | test | 1 |
 | `LOCATOR_NOT_FOUND` | 期限内に一致するノードが見つからなかった場合、またはエージェントの操作がすでに利用できないノードを参照した場合。フィルター付きロケーターでは、各フィルターステップで残った候補数をメッセージに示すことがあります | test | 1 |
 | `LOCATOR_AMBIGUOUS` | 単一ノード対象の操作に対して 2 件以上一致した場合。ポーリングせず直ちに失敗します。フィルター付きロケーターでは、各フィルターステップで残った候補数をメッセージに示すことがあります | test | 1 |
@@ -117,7 +117,7 @@ export class AgentError extends Error {
 | `CONTEXT_OVERFLOW` | リクエストがモデルのコンテキストウィンドウを超えた場合。`act` は履歴を短くして 1 回リトライし、判定は直ちに失敗します。`agents.<name>.maxObservationBytes` を下げるか、指示をより短いステップに分けてください。blocked: automation として報告します | test | 1 |
 | `MODEL_REFUSED` | モデルがリクエストを拒否し（終了理由 `content-filter`）、使える回答を返さなかった場合。指示を言い換えるか、別のモデルを使ってください。blocked: automation として報告します | test | 1 |
 | `ASSERTION_FAILED` | `agent.assert` が false と判定した場合、またはロケーター、`browser`、値のマッチャーが失敗した場合 | test | 1 |
-| `ASSERTION_INCONCLUSIVE` | `agent.assert` が判定できなかった場合。画面に判断するための十分な情報がありません（該当部分が画面外、読み込み中、判読不能など）。`agent.extract` は、プレースホルダーを返す代わりに、要求されたデータが画面に表示されていないとモデルが回答した場合にこのエラーを出します。成功になることはなく必ず失敗となり、不足していた内容を説明に示します。`vision` がオフの状態でツリーだけから判定した場合、メッセージに [vision のヒント](/reference/agent#agent-assert)を追加することがあります | test | 1 |
+| `ASSERTION_INCONCLUSIVE` | `agent.assert` が判定できなかった場合。画面に判断するための十分な情報がありません（該当部分が画面外、読み込み中、判読不能など）。`agent.extract` は、プレースホルダーを返す代わりに、要求されたデータが画面に表示されていないとモデルが回答した場合にこのエラーを出します。成功になることはなく必ず失敗となり、不足していた内容を説明に示します。`vision` がオフの状態でツリーだけから判定した場合、メッセージに [vision のヒント](/reference/agent#agent-assert)を追加することがあります。`toPassVideoReview` では、レビューが不確かな場合にこのエラーを出します | test | 1 |
 | `AUTHENTICATION_FAILED` | アプリ内でのサインインが失敗したとエグゼキューターが結論づけた場合（プロダクト判定）。アプリが設定済み認証情報を拒否した場合の blocked 側は `AUTH_CREDENTIAL_INVALID` です | test | 1 |
 | `STEP_NO_CONCLUSION` | エグゼキューターが `complete_step` を呼ばずに全ターンを使い切った場合。エージェントの最後の要約とともにステップが失敗します | test | 1 |
 | `REPLAY_STALE` | `cache.strict` または `--strict-cache` のもとで、ステップの記録は存在するがリプレイできなくなった場合（アプリと一致しなくなった、キャッシュキーが変わった、読み取り不可または不正である）。リトライしません。`--strict-cache` なし（かつ `cache.strict` オフ）の `read-write` モードでローカル再記録し、更新されたエントリーをコミットしてください。[キャッシュ](/cache)を参照してください | configuration | 2 |
@@ -152,7 +152,7 @@ export class AgentError extends Error {
 | `SESSION_TEST_UNSUPPORTED` | `e2e mcp` の `open_session` の `test` が、セッション単独では実行できないテストを選んだ場合。直列グループのメンバー、`session` や `sessions` でセットアップテストを必要とするテスト、または複数のエージェントとして実行するテストです。`e2e run` で実行してください | configuration | 2 |
 | `UNSUPPORTED_CAPABILITY` | ターゲットのエンジンやエグゼキューターが対応していないフィクスチャ、操作、マッチャー、オプションを使った場合（モバイルでの `storage`、テキスト専用エグゼキューターでの `vision`、互換性のないターゲット間や起動されていない `autoStart: false` サービスを必要とするターゲットに対する `launch()`、Firefox や WebKit での `--headed` など）、またはエラーを報告しないセッションや起動クライアントのテストで [`failOnAppError`](/reference/config#failonapperror) が有効な場合。不足している機能をメッセージに示します | configuration | 2 |
 | `NO_TESTS` | 設定した glob、ターゲットのタイトルフィルター、CLI フィルター、または `e2e mcp` の `open_session` の選択に一致する実行可能なテストがない場合。このエラーを抑制するには `e2e run` に `--pass-with-no-tests` を渡してください。`e2e mcp` では一致する実行可能なテストが必要です。 | configuration | 2 |
-| `RUNNER_BUSY` | このプロセスで別の実行がすでに進行中であるか、`e2e run --step` または `e2e session` デーモンがディレクトリロックを保持している（または残したままになっている）場合。実行中の処理を待つか、ステップ実行やセッションデーモンを停止するか、メッセージにあるロックファイルを削除してください | configuration | 2 |
+| `RUNNER_BUSY` | このプロセスで別の実行がすでに進行中であるか、同じ [`output`](/reference/config#output) ディレクトリを使っている別の実行がある場合、または `e2e run --step` や `e2e session` デーモンがディレクトリロックを保持している（または残したままになっている）場合。実行中の処理を待つか `--output <dir>` を渡す、ステップ実行やセッションデーモンを停止する、またはメッセージにあるロックファイルを削除してください | configuration | 2 |
 | `RUNNER_NOT_INSTALLED` | `e2e` がインストールされていない場所（`@e2e-dev/core` だけを使うプログラムなど）で、`@e2e-dev/web`、`@e2e-dev/mobile`、`@e2e-dev/desktop`、`@e2e-dev/electron` のいずれかの `test`、`describe`、フックを呼んだ場合。同じエントリーのエンジンファクトリーは引き続き使えます。テストを書くには `e2e` をインストールしてください | configuration | 2 |
 | `NO_LAST_RUN` | `--last-failed` が、実行の出力先に `report.json` を見つけられなかった場合、またはそのファイルが `report-1` ドキュメントでない場合。まずフラグなしで 1 回実行してください。 | configuration | 2 |
 | `INVALID_CHANGED_SINCE` | `--changed-since` が不正である、コミットを指していない、HEAD と履歴（マージベース）を共有しない（浅いクローンなど）、または git が利用できない場合 | configuration | 2 |
@@ -188,6 +188,7 @@ export class AgentError extends Error {
 | `NODE_UNSUPPORTED` | ランタイムが e2e を実行できない場合。`^22.22.3 \|\| >=24.8.0` の範囲外の Node.js、1.4.3 より古い Bun、または Deno です。CLI は開始前に同じメッセージで終了コード 2 を返します。Bun では `e2e/runner` の `run`、`list`、`explore` もこのエラーを投げます。これらには Node.js が必要です | infrastructure | 3 |
 | `TYPESCRIPT_COMPILER_UNAVAILABLE` | ネイティブの TypeScript コンパイラバインディングを読み込めなかった場合（通常は `--omit=optional` や別プラットフォームの `package-lock.json` によるオプション依存関係の欠落）。`--omit=optional` なしで再インストールしてください | infrastructure | 3 |
 | `IMAGE_CODEC_UNAVAILABLE` | スクリーンショットやビジュアル比較用のネイティブ PNG 画像コーデックバインディングを読み込めなかった場合。オプション依存関係が省かれていた場合は `--omit=optional` なしで再インストールするか、ビルド済みバインディングがない CPU アーキテクチャの場合は対応ホストを使ってください | infrastructure | 3 |
+| `DEVICE_BUSY` | 条件に一致するすべてのモバイルデバイス（または設定したデバイス）が、別のセッションや実行にすでに確保されている場合 | infrastructure | 3 |
 | `ENGINE_FAILURE` | より具体的な分類に対応しないエンジン障害。一時的なランタイムスロットの競合や、クリーンアップ失敗後に破棄された準備済みエンジンでの起動を含みます | infrastructure | 3 |
 | `WORKER_PROTOCOL` | ワーカーが誤った処理単位を報告した場合、または試行が実行中の試行と重なった場合 | infrastructure | 3 |
 | `SESSION_KEY_INVALID` | ワーカーが 32 バイトでないセッション鍵を受け取った場合。パッケージングまたは IPC の不具合です。 | infrastructure | 3 |

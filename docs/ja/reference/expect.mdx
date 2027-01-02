@@ -25,6 +25,7 @@ test('checkout summary', async ({ app, screen }) => {
 | --- | --- |
 | [`expect(locator, message?)`](#locator-matchers) | `AsyncExpectation` |
 | [`expect(screen, message?)`](#screenshot-matchers) | `ScreenExpectation`、[ウィンドウとブラウザのマッチャー](#browser-matchers)を含む |
+| [`expect(candidate).toPassVideoReview(options)`](#video-assertions-experimental) | `Promise<void>` |
 | [`expect(value, message?)`](#value-matchers) | `ValueExpectation<T>` |
 | [`expect.poll(read, options?)`](#polling-a-value) | `PollExpectation<T>` |
 | [`expect(fn).toPass(options?)`](#retrying-a-block) | `Promise<void>` |
@@ -34,6 +35,7 @@ test('checkout summary', async ({ app, screen }) => {
 `expect` は、渡された引数の種類に応じて使うマッチャーを決めます。
 
 - `screen` にはスクリーンショットのマッチャーが付きます。ウィンドウを持つ画面（デスクトップ、Electron、ブラウザ）には `toHaveTitle` も、URL を持つ画面（Web と Electron）には `toHaveURL` も付きます（[ウィンドウとブラウザのマッチャー](#browser-matchers)）。
+- テストファイルが `e2e/experimental/video-review` をインポートすると、録画ウィンドウには [`toPassVideoReview`](#video-assertions-experimental) も付きます。
 - それ以外の引数には、Promise も含めて値のマッチャーを使います。Promise の結果を検証するには、先に await してから `expect` に渡すか、[`resolves` と `rejects`](#resolves-and-rejects) で確定結果を検証してください。
 
 ### ロケーターのマッチャー
@@ -127,7 +129,7 @@ await expect(screen.getByRole('button', 'Pay')).toBeEnabled({ enabled: false });
 ノードは `disabled` と報告されない限り有効です。Web では Playwright と同様、`disabled` は属性の有無だけでなく、ブラウザが適用する状態を指します。
 
 - `<fieldset disabled>` 内のコントロールは、その fieldset の最初の `<legend>` 内にない限り無効です。
-- 祖先の `aria-disabled="true"` は、その下のウィジェットを無効にします。途中に `aria-disabled="false"` があると、この継承を止めます。
+- 祖先の `aria-disabled="true"` は、その下のウィジェットを無効にします。途中に `aria-disabled="false"` があると、この継承を止めます。Playwright とは異なり、この継承はスロットにも追従するため、コンポーネントの `aria-disabled` ラッパーにスロット配置されたコントロールも無効になります。
 - `aria-disabled` は、`button`、`link`、`textbox`、`option` など、それをサポートするロールでのみ有効です。`<div>`、`<li>`、`href` のない `<a>` は有効のままです。
 
 #### `toBeEditable`
@@ -221,12 +223,12 @@ await expect(screen.getByLabel('Search')).toHaveValue('');
 ```
 
 - 正規化はしません。改行や末尾の空白も比較対象で、失敗メッセージにもそのまま表示します。
-- `contenteditable` エディターの値は、描画されたテキストをそのまま使います。空のエディターは `''` です。
+- `contenteditable` エディターの値は、描画されたテキストをそのまま使います。空のエディターは `''` です。Chromium では、`white-space: pre-wrap` のエディターに入力した空行が 2 つの改行として読み取られることがあります。
 - デバイス上の消去済みフィールドなど、プラットフォームが値を報告しないコントロールは `''` として読み取ります。
 - Web では、ネイティブのフォームコントロールやエディターではない `slider`、`spinbutton`、`progressbar`、`meter`、`scrollbar` は `aria-valuetext` を読み、なければ空欄を除いた `aria-valuenow` を読みます。どちらもない場合、`value` 属性を持つネイティブの `<progress>` や `<meter>` は、範囲内に収めたブラウザ組み込みの `.value` を読みます。いずれもない `slider` や `spinbutton` は `''` として読み取り、不定状態の `<progress>` などその他のウィジェットは値を持たないものとして拒否されます。
 - Web では、ネイティブのフォームコントロールやエディターではない `textbox` や `searchbox` は描画済みテキストを読み取ります。同様の `combobox` はその内容のテキストを読み取るため、選択専用のコンボボックスは表示中のオプションを読み取ります。
 - デバイスでは、プラットフォームが報告するアクセシビリティ値を読み取ります。Android は、編集不可のノードの値がラベルと重複する場合にその値を省きます。
-- 見出しやリンクなど、値を持たないその他のノードは、否定の有無にかかわらず `toHaveValue` を満たしません。メッセージは `no value (not a form control)` になります。
+- 見出し、リンク、機密フィールドのラベルなど、値を持たないその他のノードは、否定の有無にかかわらず `toHaveValue` を満たしません。メッセージは `no value (not a form control, or a label of a secure field whose value is withheld)` になります。
 
 #### `toHaveAttribute`
 
@@ -309,7 +311,7 @@ await expect(screen).toHaveScreenshot('feed.png', { mask: [screen.getByTestId('t
 await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 ```
 
-どちらの形式でも[スクリーンショットのオプション](#screenshot-options)を指定できます。`fullPage` と `clip` は `expect(screen)` 専用で、ロケーターは一致ノードのボックスを比較します。ビューポートより大きい一致ノードは、`fullPage` をキャプチャできるエンジンでは全体を比較し、それ以外のエンジンやページがブラウザの 1 枚のスクリーンショットの上限サイズ（Electron では 1 辺 16,384 ピクセル）を超える場合はビューポート内の部分だけを比較します。
+どちらの形式でも[スクリーンショットのオプション](#screenshot-options)を指定できます。`fullPage` と `clip` は `expect(screen)` 専用で、ロケーターは一致ノードのボックスを比較します。ビューポートより大きい一致ノードは、`fullPage` をキャプチャできるエンジンでは全体を比較し、それ以外のエンジンやページがブラウザの 1 枚のスクリーンショットの上限サイズ（Electron では 1 辺 16,384 ピクセル、Firefox と WebKit では合計 16,777,216 ピクセルまたは 1 辺 32,768 ピクセル）を超える場合はビューポート内の部分だけを比較します。
 
 | 項目 | 値 |
 | --- | --- |
@@ -321,13 +323,14 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 | `--update-snapshots`, `-u` | 保存画像がない、または異なる場合、安定した画面から保存画像を書き込み、マッチャーは成功します |
 | `.not` | 画面が異なれば成功します。保存画像がなければ `ASSERTION_FAILED` です |
 | 許容範囲 | `maxDiffPixels` と `maxDiffPixelRatio` の両方がある場合、小さい方を適用します |
+| アニメーション中の一致要素やマスク | Web ではキャプチャ時にアニメーションを止めますが、e2e は一致要素のボックスと各 `mask` ボックスを動作中のページから読み取ります。そのため、アニメーションで移動している要素は切り抜きやマスキングができません。表示範囲内で静止しない一致要素は `ASSERTION_FAILED` で失敗します。スクリーンショットが保存画像にも互いにも一致しない場合、失敗メッセージは直近 2 枚のあいだで動いた一致要素またはマスクを示します。静止しているコンテナーを比較するか、`maskRegions` で要素の領域を覆うか、先にアニメーションを止めてください |
 | [`ignoreSnapshots`](/reference/config#ignoresnapshots), `--ignore-snapshots` | マッチャーとその `.not` は引数を検証したうえで、画面も保存済みスクリーンショットも読み取らずに成功します |
 
 | エラー | 発生条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | 画面を読み取る前に検証します。名前にパス区切り文字がある、受け付けないオプション（Playwright の `animations`、`caret`）がある、ロケーターに `fullPage` や `clip` を指定した、または値が範囲外の場合。初回の読み取り後：ビューポートにまったく重ならない `clip` |
 | `UNSUPPORTED_CAPABILITY` | モバイルやデスクトップなど、ビューポート外をキャプチャできないエンジンで `fullPage` を指定した場合 |
-| `ASSERTION_FAILED` | 上の表のとおり、保存画像がない、異なる、または同じ実行中に保存された場合 |
+| `ASSERTION_FAILED` | 上の表のとおり、保存画像がない、異なる、同じ実行中に保存された、画面が静止しない、または一致要素がアニメーション中の場合 |
 
 #### スクリーンショットのオプション
 
@@ -363,6 +366,93 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 - 塗りつぶされるのは `mask` と `maskRegions` だけです。パスワードフィールドはアプリが描画したまま保存されます。
 
 </Fold>
+
+### 動画アサーション（実験的）
+
+`await expect(candidate).toPassVideoReview({ reference, duration, native })` は、動画を読み取れる OpenAI モデルに対して、録画された操作がプロンプトを満たしているか確認します。Web エンジン（Chromium、Firefox、WebKit）の録画で動作します。Electron やモバイルの録画、およびリンクのみのホスト型ブラウザ録画では動作しません。
+
+このマッチャーを使う各テストファイルで `e2e/experimental/video-review` をインポートしてください。インポートしないと TypeScript が呼び出しを拒否し、実行時には `UNSUPPORTED_CAPABILITY` をスローします。このインポートは `VideoWindow`、`VideoAssertionOptions`、`VideoExpectation` の型もエクスポートします。今後のリリースで変更または削除される可能性があります。
+
+```ts
+import { openai } from '@ai-sdk/openai';
+import { expect } from 'e2e';
+import 'e2e/experimental/video-review';
+
+await expect(candidate).toPassVideoReview({
+  reference,
+  duration: 2800,
+  native: {
+    provider: openai,
+    model: 'gpt-6.3-astra',
+    prompt: 'The checkout panel stays visible throughout the transition.',
+    allowUnredactedUpload: true,
+  },
+});
+```
+
+| オプション | 値 |
+| --- | --- |
+| `candidate`, `reference` | `{ videos, start }`。`videos` はこのプロセスで [`screen.stopRecording()`](/reference/screen#screen-stoprecording) が返したそのままの配列、`start` はその録画内で操作が始まる時刻（整数ミリ秒） |
+| `duration` | 両録画から比較する長さ（ミリ秒）。200〜10000 の 40 刻み |
+| `native.provider` | `@ai-sdk/openai` のプロバイダー |
+| `native.model` | 動画を読み取れるモデル（例: `gpt-6.3-astra`） |
+| `native.prompt` | 候補が満たすべき内容 |
+| `native.allowUnredactedUpload` | `true` である必要があります |
+
+<Warning>
+プロバイダーはプロンプトとマスキングされていない両ウィンドウを受け取り、呼び出しには料金が発生する場合があります。このマッチャーはテストデータを使うテストアプリでのみ使用してください。自分のログインを使う MCP セッションなど、実際のアカウントを操作する実行では使わないでください。e2e が認識できない実ユーザーのデータが録画に写り込む可能性があります。[外部へ送信される内容](/reference/security#outbound-connections)を参照してください。
+</Warning>
+
+| 判定 | `toPassVideoReview` | `not.toPassVideoReview` |
+| --- | --- | --- |
+| 不具合なし | 成功 | `ASSERTION_FAILED` |
+| 不具合あり | `start` 以降の時刻または時間範囲付きの `ASSERTION_FAILED` | 成功 |
+| 不確か | `ASSERTION_INCONCLUSIVE` | `ASSERTION_INCONCLUSIVE` |
+
+各失敗にはモデルの 1 文の理由が含まれます。
+
+初回実行前の準備：
+
+- `@ai-sdk/openai` 4.0.134 以降と `ai` 7.0.89 以降をインストールし、`OPENAI_API_KEY` を設定します。
+- `E2E_FFMPEG_PATH` に、`libx264` と `libvpx-vp9` に対応した信頼できる `ffmpeg` の絶対パスを設定します（レコーダーもこれを使うためです）。同じディレクトリに `ffprobe` を置きます。マッチャーは `PATH` を検索しません。どちらのプログラムもマスキングされていない録画全体を読み取ります。
+- `secrets` もアプリのパスワードも持たない設定で、独立したプロセスとしてテストを実行します（`e2e run --config video.config.ts tests/motion.e2e.ts`）。設定がアプリのシークレットを宣言するか、e2e が 1 つでも学習すると、使用したかどうかにかかわらず、プロセスが終了するまでアップロードを拒否します。`server()` の `env` や `app.headers` だけで渡された値はアプリのシークレットとして扱われません。`secrets` にも宣言してください。
+
+<Accordion title="動画アサーションの制限、エラー、クリーンアップ">
+
+**制限**
+
+- 各ウィンドウは `screen.stopRecording()` を呼び出すか録画中のページを閉じるまでに終了している必要があります。マッチャーは自ら閉じたページを検知しません。
+- 各録画は HTTP または HTTPS アプリのローカル WebM 1 件で、最大 1280×720、32 MiB までです。より広い・高いビューポートでは `web({ screencast: { size } })` で小さく録画してください。両録画の寸法は一致している必要があります。
+- 各録画はウィンドウ外の時間を含めて最大 500 フレーム（約 19 秒）までです。
+- 各ウィンドウには 40 ms ごとにちょうど 1 枚の録画フレームが必要です（Web エンジンの録画方式です）。別のフレームレートで録画するホスト型ブラウザなど、フレームの欠落や余剰がある録画はアップロード前に拒否されます。
+- ウィンドウは `start` 以降で最初に録画されたフレームから始まるため、報告される時刻は最大 39 ms 早く表示されることがあります。
+- ブラウザが新しい画像を送らない場合、レコーダーは直前の画像を繰り返します。マッチャーはその録画の停滞とアプリのフリーズを区別できません。ベースラインの管理も行いません。
+- 判定が有効とみなされるのは、モデルがウィンドウ全体にわたって 40 ms ごとの切り抜かれていないフレームを読み取った場合だけです。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | オプションや録画が制限外である場合、または `toPass` や `expect.poll` のコールバック内で呼び出された場合（リトライを停止します） |
+| `UNSUPPORTED_CAPABILITY` | `e2e/experimental/video-review` のインポート、`E2E_FFMPEG_PATH`、または `ffprobe` が不足している場合 |
+| `ACTION_FAILED` | `ffmpeg` または `ffprobe` が失敗したか、15 秒以上かかった場合 |
+| `POLICY_DENIED` | プロセスがアプリのシークレットを宣言または学習している場合 |
+| `MODEL_UNAVAILABLE` | SDK またはモデルが動画に対応していない、あるいは API キーが未設定の場合 |
+| `MODEL_PROVIDER_FAILED` | アップロードやレビューに失敗した、またはプロバイダーが削除を確認しなかった場合 |
+| `MODEL_OUTPUT_INVALID`, `MODEL_REFUSED` | モデルがフレームを飛ばした、有効な判定を返さなかった、または拒否した場合 |
+
+`expect.soft` がテスト終了まで保持するのは `ASSERTION_FAILED` だけです。
+
+**実行**
+
+- メディア準備の時間に加え、アップロードに最大 15 秒、レビューに 60 秒、削除に 15 秒の余裕をテストのタイムアウトに持たせてください。
+- テストをリトライするとアップロードと課金が繰り返される場合があります。防ぐには `--retries 0` を設定してください。
+
+**クリーンアップ**
+
+- マッチャーはレビュー後にアップロードを削除します。テストがタイムアウトまたはキャンセルされた場合、ランナーは削除を待ちます。削除に失敗した場合、ランナーはその失敗をレポートのテストエラーに追加します。キャンセルされた `e2e mcp` や `e2e session` はセッション終了時に報告します。強制終了されたプロセスは削除できません。マッチャーはプロバイダーに対し、1 時間後にアップロードを期限切れにするよう要求します。
+- アップロードが使用可能な応答なしに失敗した場合、プロバイダーが保存している可能性に備えて、エラーメッセージに送信したファイル名を示します。
+- 削除が確認されなかった場合、エラーメッセージにはアップロード済みファイル ID の SHA-256 ハッシュも示します。プロバイダーがファイル名を変更する場合があるため、候補となる各ファイル ID を末尾改行なしの UTF-8 としてハッシュ化してクリップを特定してください。
+
+</Accordion>
 
 ### browser のマッチャー
 
@@ -629,6 +719,7 @@ await expect(loadOrder(7)).resolves.not.toHaveProperty('error');
 - `rejects` の後では、`toThrow` は関数を呼ばずに [`toThrow`](#tothrow) のルールで拒否理由を検証します。エラー以外の拒否理由も対象になるため、`rejects.toThrow('boom')` は `Promise.reject('boom')` で成功します（Jest では何もスローされなかったと報告されます）。
 - `resolves` の後では、`toThrow` は Jest と同様に、resolve された値がエラーならそのまま検証し、関数なら呼び出します。それ以外の値は何もスローされなかったとみなします。
 - `resolves.toMatchSchema(schema)` はスキーマの出力で解決します。
+- `resolves` の下では、未処理ダイアログなど次のステップ向けに保持されたエラーで reject したステップはそのエラーで失敗します。`rejects` の下では、マッチャーはそれを他の rejection と同様に検証します。
 - Promise でも thenable でもない値は `INVALID_ARGUMENT` です。
 - テスト本体が await しない呼び出しは、Promise が確定する前に本体が戻ると `STEP_NOT_AWAITED` でテストを失敗させます。
 - 独自のタイムアウトはなく、確定しない Promise はテストのタイムアウトで終了します。
@@ -791,6 +882,7 @@ await expect.poll(() => readStatus(), { message: 'the batch never finished' }).n
 すべての値のマッチャーを使え、戻り値は Promise になります。
 
 - 毎回 `read` を呼び出してマッチャーを実行します。`read` が `test.skip()` や `test.fixme()` を呼んだ場合を除き、マッチャーの失敗も `read` の例外も 1 回の失敗した読み取りとして扱います。`read` が応答しない場合は期限で打ち切ります。どちらの呼び出しもポーリングを終了し、テストをスキップにします。
+- 未処理ダイアログや失敗した `onDialog` ハンドラーなど、次のステップ向けに保持されたエラーで失敗した `read` 内のステップは、ポーリング外でテストを失敗させるのと同様にそのエラーでポーリングを終了します。
 - `toMatchSchema` は、成功した読み取りのスキーマ出力で解決します。
 - 試行がキャンセルされると `CANCELLED` でループを止めます。試行の期限に達すると、テストは `TEST_TIMEOUT` で失敗します。失敗した読み取りがあれば、テスト本体では最後の失敗が `secondaryErrors` に記録され、スイートのフックやワーカーフィクスチャの後処理ではタイムアウトメッセージに含められます。進行中の `read` は待たなくなるだけで停止はしません。そこで開始した処理は続くことがありますが、実行中のステップはキャンセルされ、以降のステップ呼び出しは拒否されます。
 - `expect.poll` はレポートのステップとして記録しません。タイムアウトはテストの失敗としてだけ現れます。
@@ -840,6 +932,7 @@ await expect(async () => {
 各試行でブロックを呼び出して await します。
 
 - ブロックが `test.skip()` や `test.fixme()` を呼んだ場合を除き、ブロックが例外をスローするか返した Promise が reject するとその試行は失敗します。どちらの呼び出しもリトライを終了し、テストをスキップにします。試行が失敗すると、次の待ち時間の後にブロックを再度呼び出します。
+- 未処理ダイアログなど、次のステップ向けに保持されたエラーで失敗したブロック内のステップは、`.not` の下であってもそのエラーでリトライを終了します。
 - `.not.toPass()` は、最初に失敗した試行で成功します。すべての試行が成功したまま期限に達すると失敗します。
 - `expect.soft(fn).toPass()` は、タイムアウトをソフトアサーションの失敗として保持し、テスト本体を続行します。
 - `expect(fn, message)` は、タイムアウトエラーに `message` を追加します。

@@ -13,7 +13,7 @@ hupima assertion, na locator hufanya kile hasa ulichoandika.
 | --- | --- | --- |
 | [Lengo](#goals) | `agent.act` | Ndiyo, isipokuwa ikichezwa tena kutoka [cache](/cache) |
 | [Assertion](#assertions) | `agent.assert`, `agent.waitFor`, `agent.extract` | Ndiyo |
-| [Locator](#locators) | `screen` na `expect` | Hapana |
+| [Locator](#locators) | `screen` na `expect` | Hapana, isipokuwa [`toPassVideoReview`](/reference/expect#video-assertions-experimental) ya majaribio |
 
 Test inaweza kuwa deterministic kabisa: ikiandikwa kwa locator pekee,
 haiiti modeli kamwe na haihitaji API key. Inaweza pia kutegemea ajenti
@@ -116,6 +116,12 @@ Fanya assertion kuhusu maana, na utumie [locator](#locators) pale maneno
 kamili yanapojalisha. Kwa chati au mpangilio wa ukurasa, pitisha
 [`vision: true`](/reference/agent#vision). [Jinsi hatua za ajenti zinavyofanya kazi](/agent-steps)
 inaeleza kile modeli inachoona na gharama ya hatua.
+
+<ExampleBanner
+  slug="ai-chat"
+  title="Fanya assertion juu ya maana katika programu ya chat ya AI"
+  description="Chat ya msaada ya Next.js inayojibu kwa modeli halisi kupitia AI SDK, ikithibitishwa kwa assertion za ajenti badala ya ukaguzi dhaifu wa maandishi."
+/>
 
 ## Locator
 

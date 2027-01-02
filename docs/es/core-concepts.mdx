@@ -13,7 +13,7 @@ aserción, mientras que un localizador hace exactamente lo que escribiste.
 | --- | --- | --- |
 | [Objetivo](#goals) | `agent.act` | Sí, salvo que se reproduzca desde la [caché](/cache) |
 | [Aserción](#assertions) | `agent.assert`, `agent.waitFor`, `agent.extract` | Sí |
-| [Localizador](#locators) | `screen` y `expect` | No |
+| [Localizador](#locators) | `screen` y `expect` | No, salvo el experimental [`toPassVideoReview`](/reference/expect#video-assertions-experimental) |
 
 Un test puede ser totalmente determinista: escrito solo con localizadores,
 nunca llama a un modelo y no necesita clave de API. También puede ser
@@ -116,6 +116,12 @@ Verifica el significado y usa un [localizador](#locators) cuando importe la
 redacción exacta. Para un gráfico o un diseño, pasa
 [`vision: true`](/reference/agent#vision). [Cómo funcionan los pasos del agente](/agent-steps)
 explica qué ve el modelo y cuánto cuesta un paso.
+
+<ExampleBanner
+  slug="ai-chat"
+  title="Verifica el significado en una app de chat con IA"
+  description="Un chat de soporte en Next.js que responde con un modelo real mediante el AI SDK, verificado con aserciones del agente en lugar de comprobaciones frágiles de texto."
+/>
 
 ## Localizadores
 

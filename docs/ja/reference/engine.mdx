@@ -67,6 +67,8 @@ export default {
 
 ## リファレンス
 
+<Fold>
+
 ### defineEngine
 
 推論された `Resource`、`Platform`、`Extension`、`Options` の型を保持したままエンジンをそのまま返します。ターゲットができることは、各[セッションハンドル](#enginesessionhandle)が開くときに読み取られます。
@@ -350,7 +352,8 @@ export interface ViewportIntersection {
 | `screen` と `Locator` の操作 | `perform`（`actions.kinds` に列挙された種別のみ） |
 | `screen.swipe()` | 観測ルートに対する `swipe` 付きの `perform` |
 | タップ時の `modifiers` (`row.click({ modifiers: ['Shift'] })`) | `actions.modifiers: true`。クリック中はキーが押された状態になります |
-| `screen.tapAt`, `tap({ position })` | `tap` ポインター種別付きの `performAt` |
+| `tap({ position })` | `actions.position: true`。`tap` 付きの `perform` が `position` を受け取ります |
+| `screen.tapAt` | `tap` ポインター種別付きの `performAt` |
 | `screen.doubleTapAt` | `doubleTap` ポインター種別付きの `performAt` |
 | `screen.swipe({ from, to })` | `swipeTo` ポインター種別付きの `performAt` |
 | `locator.pressSequentially` | `focus` 操作と `keyboard`。ハーネスが `focus` のあとに `keyboard.type` を組み合わせます |
@@ -458,6 +461,7 @@ async provision({ demand, signal, onEvent }) {
 | --- | --- |
 | エンジンが満たせないオプションに対する `ConfigurationError` などのランナーエラークラス | 同じエラーコードになります。 |
 | コードが `CANCELLED` の `EngineError` | キャンセルとして扱われます。 |
+| コードが `DEVICE_BUSY` の `EngineError` | インフラストラクチャエラーの `DEVICE_BUSY` になります。 |
 | その他の `EngineError`、または通常の `Error` | インフラストラクチャエラーの `ENGINE_FAILURE` になります。 |
 | 不正な戻り値、またはスケジュールされた作業に対する容量不足（`limit: 0` または空の `resources`） | インフラストラクチャエラーの `ENGINE_FAILURE` になります。 |
 | 同じエンジンにすでに予約済みの ID、または `limit: 0` での専用起動 | 設定エラーの `UNSUPPORTED_CAPABILITY` になります。 |
@@ -696,7 +700,7 @@ export interface LogLocation {
 | `pageError` | アプリからの未捕捉エラー。ハンドルが `errors` を宣言している場合、`app.errors` と `screen.errors` に供給されます。 |
 | `network` | 観測されたネットワークリクエスト。失敗したリクエスト（`error`）、エラーステータスを受け取ったリクエスト、または（`traced` の場合）任意の `resourceType`、`durationMs`、`startedAt`、`contentType`、`responseBytes` を伴う完了済みの API / ドキュメントリクエストに加え、4xx/5xx レスポンスのみ生の `responseBody` を含みます（コアは 2xx/3xx およびステータスのないエラーの `responseBody` を破棄します）。成功した静的リソースやネットワーク上限を超えたイベントは省略されます。連続する同一の繰り返しはまとめられ、コアは URL の userinfo、クエリ文字列、フラグメントを取り除いたうえで、`method`、URL、`statusText`、`error`、`resourceType`、`contentType`、`responseBody` をシークレット台帳で秘匿してから切り詰めます。報告された失敗および 4xx/5xx レスポンスは、上限の範囲内で試行の `appLog` にも入ります（存在する場合は `statusText` を含む）。 |
 | `system` | クラッシュや OS ログなど、アプリが動作しているシステムからの情報。 |
-| `navigation` | `navigated to /login` のような 1 行で示す、アプリ自身の遷移。エンジンが開始していないナビゲーション、タブ、フレームなどが該当し、実行中だったステップの下に表示されます。 |
+| `navigation` | `navigated to /login` のような 1 行で示す、アプリ自身の遷移。エンジンが開始していないナビゲーション、タブ、フレームなどが該当し、実行中だったステップの下に表示されます。コアはその URL から userinfo、クエリ文字列、および `#/settings` のようなハッシュルート以外のフラグメントを取り除きます。 |
 | `download` | アプリがダウンロードしたファイル（`Blob`）。コアは試行フォルダーに書き込み、テキストファイルは先に秘匿します。[秘匿](#redaction)を参照してください。`node:fs` の `openAsBlob(file)` を使うとメモリに読み込まずにディスク上のファイルを渡せます。ハンドルが破棄されるまでそのファイルを保持してください。コアは `suggestedFilename` のうち既知の拡張子だけを保持します。 |
 | `snapshot` | トレース用の画面。`locate` が一致させたキャプチャ、または操作直後に読み取った画面です。その読み取りは操作の経路上にあるため時間を制限し、高コストな環境ではスキップしてください。これにより操作が失敗することはありません。含まれる ref は `perform` には使えません。`traced` が設定されている場合のみ送出します。 |
 | `error` | どのステップも待機していない経路での失敗。[`flush`](#flush) を参照してください。 |
@@ -862,7 +866,7 @@ return {
 
 #### セマンティックノード
 
-`SemanticNode` は `ref` に加え、プラットフォームが持つ場合に `role`、`name`、`text`、`value`、`selection`、`testId`、`inputPurpose`、`states`、`level`、`attributes`、`rect`、`origin`、`selector`、`framePath`、`childrenOutOfView`、`children` を持ちます。`states` はプラットフォームが報告するフラグのうち、`checked`、`disabled`、`selected`、`expanded`、`pressed`、`focused`、`hidden`、`secure`、`readonly`、`empty` を保持します。
+`SemanticNode` は `ref` に加え、プラットフォームが持つ場合に `role`、`name`、`text`、`value`、`selection`、`testId`、`inputPurpose`、`states`、`level`、`attributes`、`rect`、`origin`、`unclippedRect`、`selector`、`framePath`、`childrenOutOfView`、`children` を持ちます。`states` はプラットフォームが報告するフラグのうち、`checked`、`disabled`、`selected`、`expanded`、`pressed`、`focused`、`hidden`、`secure`、`readonly`、`empty` を保持します。
 
 | フィールド | 説明 |
 | --- | --- |
@@ -880,6 +884,7 @@ return {
 | `attributes` | `getAttribute` が読み取るプラットフォーム属性です。HTML 属性のようにプラットフォームが大文字小文字を区別せず読み取る名前は小文字で報告してください。`getAttribute` は記述どおりの名前を試し、次に小文字を試します。 |
 | `rect` | すべてのノードについて、`ViewportPoint` と同じ空間であるトップレベルビューポートの論理単位で表したノードのボックスです。子ドキュメントを自身のビューポート基準で測るエンジンは、報告前に境界要素の分だけボックスをずらします。 |
 | `origin` | `rect` の左上角ではない場合に、ノード内へのオフセットを測る基準点（`rect` の空間内）です。ドキュメント要素のボーダー内側にあるパディングボックスや、フレームによって `rect` がクリップされた元のボックスの角などが該当します。`tap({ position })` はこれにオフセットを加算します。 |
+| `unclippedRect` | フレームによって `rect` がクリップされている場合、またはボックスがフレーム外にあるため `rect` が存在しない場合の、`rect` の空間内でのノード全体のボックスです。`rect` が全体のボックスである場合は省略します。`boundingBox()` はこれを報告します。 |
 | `selector` | プラットフォームに存在する場合、自身のドキュメント内でノードを指すプラットフォームセレクターです。セマンティックではなく構造的なものであり、ノード名が変わるコンテンツ変更にも耐え、ランナーが後続実行でノードを再発見するために保存することがあります。ノードの同一性の一部ではないため、解決先は使用前に必ず検査されます。ノードまたはその祖先を名指しする属性を起点にしてください。ノードより上に要素が挿入されるとずれるため、ドキュメントルートまで位置指定だけで辿るパスにはせず省略してください。 |
 | `framePath` | 外側から順に並べた、各境界ノードのセレクターによるネストされたドキュメントの連鎖です。メインドキュメントのノードでは省略します。 |
 | `childrenOutOfView` | スクロールアウトした長いリストの行のように、完全に画面外にあるため `children` から省いた子ノードの数です。スクロールすれば後の観測に現れます。読み取った子をすべて列挙した場合は省略します。ハーネスはノードの行に `(1125 more out of view)` と表示し、モデルが列挙された行をリスト全体と誤認しないようにします。 |
@@ -902,6 +907,7 @@ return {
 export interface EngineActions {
   readonly kinds: readonly LocatorActionKind[];
   readonly modifiers?: boolean;
+  readonly position?: boolean;
 }
 
 export interface EnginePointerActions {
@@ -909,11 +915,11 @@ export interface EnginePointerActions {
 }
 ```
 
-`actions.modifiers` は、タップ系種別（`tap`、`doubleTap`、`multiTap`、`secondaryTap`）が `modifiers` に対応することを示します。これを持たないハンドルでは、ハーネスが送出前に `modifiers` を拒否します。
+`actions.modifiers` は、タップ系種別（`tap`、`doubleTap`、`multiTap`、`secondaryTap`）が `modifiers` に対応することを示します。`actions.position` は `tap` が `position` に対応することを示します。どちらも未宣言のハンドルでは、ハーネスが送出前に拒否します。`actions.position` が `true` のとき、`tap({ position })` は `perform` に `{ kind: 'tap', position }` を送り、`click({ position })` はさらに `pointer: 'mouse'` を付けます。ハーネスはハンドルが `scrollIntoView` を宣言している場合のみノードを視界内にスクロールし、常にまず表示ボックスを待機します。`position` と `modifiers` を組み合わせることはありません。ハンドル側では、ノードの動きが止まるのを待つか、少なくとも通常の `tap` と同じ遷移待機・操作後待機を実行したうえで、有効状態や重なりの確認を行わずに `SemanticNode.origin`（なければ `rect` の左上角）にそのオフセットを加えた位置をタップする必要があります。
 
 | 種別 | フィールド | `actions.kinds` | `pointerActions.kinds` |
 | --- | --- | --- | --- |
-| `tap` | ノード上で `modifiers?`、`click()` から `pointer?: 'mouse'` | yes | yes |
+| `tap` | ノード上で `modifiers?`、`click()` からノード上で `pointer?: 'mouse'`、ノード上で `position?` | yes | yes |
 | `doubleTap` | ノード上で `modifiers?`、`dblclick()` や `click({ count: 2 })` からノード上で `pointer?: 'mouse'` | yes | yes |
 | `multiTap` | `count`（3 以上）、`modifiers?`、`click({ count })` から `pointer?: 'mouse'` | yes | - |
 | `secondaryTap` | ノード上で `modifiers?` | yes | yes |
@@ -965,7 +971,13 @@ async perform(ref, action, call) {
 ```ts
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap';
+      readonly kind: 'tap';
+      readonly modifiers?: readonly KeyModifier[];
+      readonly pointer?: 'mouse';
+      readonly position?: ViewportPoint;
+    }
+  | {
+      readonly kind: 'doubleTap';
       readonly modifiers?: readonly KeyModifier[];
       readonly pointer?: 'mouse';
     }
@@ -1055,7 +1067,6 @@ export const LOCATOR_ACTION_KINDS = [
 ポインター操作は、セマンティックノードが利用できないときにビューポート座標を使います。
 
 - `dragTo` は別の座標で終了します。
-- `click({ position })` は `tap` に `pointer: 'mouse'` を送り、`tap({ position })` と `screen.tapAt()` は省略します。タッチスクリーンをエミュレートするエンジンはこれに対してマウスクリックを送信します。その他のエンジンはこのフィールドを無視して構いません。
 - `swipe` は指定座標からスクロールジェスチャーを開始します。
 - `swipeTo` はノード形式を持たない唯一の種別で、開始点から `target` までの指の軌跡を表します。デバイスではタッチスワイプ、ドキュメントプラットフォームではポインタードラッグになります。プラットフォームがドラッグ前に長押しする `dragTo` とは異なります。
 - 座標は `SemanticNode.rect` と同じ論理単位です。渡された座標にそのままポインターを送出してください。ハーネスはエージェントの座標をビューポート内に収め、テストの座標を検証済みです。
@@ -1064,8 +1075,7 @@ export const LOCATOR_ACTION_KINDS = [
 
 ```ts
 export type PointerAction =
-  | { readonly kind: 'tap'; readonly pointer?: 'mouse' }
-  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
+  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
   | Omit<SwipeAction, 'continuation'>
@@ -1321,6 +1331,7 @@ export interface EngineScreens {
 | `UNSUPPORTED_CAPABILITY` | 設定エラー `UNSUPPORTED_CAPABILITY` | no |
 | `INVALID_STATE` | `APP_NOT_OPEN` | no |
 | `APP_UNREACHABLE` | インフラストラクチャエラー `APP_UNREACHABLE`（コアがアプリのサービス名、または起動方法のヒントを付与） | no |
+| `DEVICE_BUSY` | インフラストラクチャエラー `DEVICE_BUSY`（デバイスが別のセッションや実行にすでに確保されている） | no |
 | `ENGINE_FAILURE`, `EngineError` 以外の任意のエラー | インフラストラクチャエラー `ENGINE_FAILURE` | no |
 
 #### `EngineError`
@@ -1347,6 +1358,7 @@ export type EngineErrorCode =
   | 'UNSUPPORTED_CAPABILITY'
   | 'INVALID_STATE'
   | 'APP_UNREACHABLE'
+  | 'DEVICE_BUSY'
   | 'ENGINE_FAILURE';
 ```
 
@@ -1413,7 +1425,7 @@ if (isE2EError(error) && error.category === 'configuration') throw error;
 
 | エクスポート | 戻り値 |
 | --- | --- |
-| [`matchesText`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `TextPattern`, `string` |
+| [`matchesText`, `compileTextMatcher`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `(actual: string) => boolean`, `TextPattern`, `string` |
 | [`resolveExpression`](#resolveexpression) | `SemanticNode[]` |
 | [`urlMatches`](#urlmatches) | `boolean` |
 | [`normalizeBaseUrl`, `resolveNavigationUrl`](#resolvenavigationurl) | `NormalizedBaseUrl`, `{ url }` |
@@ -1433,17 +1445,19 @@ if (isE2EError(error) && error.category === 'configuration') throw error;
 
 #### テキストパターン
 
-`locate` とテキストマッチャー向けの `TextPattern` マッチングです。
+1 つの値には `matchesText` を使います。同じパターンに対して多数の値を確認する場合は、`compileTextMatcher` を 1 回呼び出して返された述語を再利用してください。
 
 ```ts
 export function toTextPattern(match: TextMatch, options?: { exact?: boolean }): TextPattern;
 export function matchesText(actual: string, pattern: TextPattern): boolean;
+export function compileTextMatcher(pattern: TextPattern): (actual: string) => boolean;
 export function describePattern(pattern: TextPattern): string;
 ```
 
 ```ts
 const pattern = toTextPattern(/total/i);
 matchesText('Order total', pattern); // true
+const totals = ['Tax', 'Order total'].filter(compileTextMatcher(pattern));
 describePattern(pattern); // '/total/i'
 ```
 
@@ -2076,6 +2090,8 @@ extend() {
   return { agentTools: { open_app: openAppTool(session) } };
 },
 ```
+
+</Fold>
 
 ## 関連ページ
 

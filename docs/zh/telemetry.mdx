@@ -33,7 +33,7 @@ export DO_NOT_TRACK=1                    # the cross-tool convention
 ```
 </CodeGroup>
 
-要为整个项目关闭遥测（在每台机器和 CI 上都生效），请在 `e2e.config.ts` 中设置 [`telemetry: false`](/reference/config#telemetry)。所有加载配置的命令都会读取它。对于不加载配置的命令（例如 `upgrade` 和 `guide`），请设置 `E2E_TELEMETRY_DISABLED=1`。
+要为整个项目关闭遥测（在每台机器和 CI 上都生效），请在 `e2e.config.ts` 中设置 [`telemetry: false`](/reference/config#telemetry)。所有加载配置的命令都会读取它。对于不加载配置的命令（例如 `upgrade`），请设置 `E2E_TELEMETRY_DISABLED=1`。
 
 环境变量和配置优先于已保存的设置。`e2e telemetry enable` 会撤销已保存的 `disable`。`e2e telemetry` 输出状态，并在关闭时说明原因，包括项目配置中的 `telemetry`。如果设置了 XDG_CONFIG_HOME，偏好设置文件就位于 `$XDG_CONFIG_HOME/e2e/`；Windows 上则位于 `%APPDATA%\e2e\`。
 
@@ -88,7 +88,7 @@ CLI 会以 `[telemetry] {...}` 格式将确切的载荷输出到标准错误，�
 
 | 属性 | 值 |
 | --- | --- |
-| `command` | `init`、`run`、`list`、`cache ls`、`guide`、`telemetry` 等 |
+| `command` | `init`、`run`、`list`、`cache ls`、`telemetry` 等 |
 | `flags` | 传入的参数名称，例如 `--headed` 或 `--tag`，绝不包含参数值 |
 | `exit_code`, `duration_ms` | 命令如何结束，以及耗时多久 |
 | `error_code` | 使命令在执行前停止的失败所对应的运行器代码（`CONFIG_NOT_FOUND`、`INVALID_CONFIG` 等）；CLI 拒绝的选项或参数对应 `CLI_USAGE`，否则为 `null` |

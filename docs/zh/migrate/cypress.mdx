@@ -158,7 +158,7 @@ describe('todos', () => {
 | Cucumber `.feature` 文件、`file:preprocessor` | 将特性文件改写为测试。TypeScript 无需预处理器 |
 | 组件测试 | 留在 Cypress 中。e2e 测试的是运行中的应用 |
 | `.parent()`、`.closest()`、`.siblings()`、`.next()` | 定位祖先节点并缩小范围：`card.filter({ has: child })` |
-| `{ force: true }` | 操作可见标签，或使用 `tap({ position })`，它会跳过可操作性检查 |
+| `{ force: true }` | 操作可见标签，或使用 `tap({ position })`。它会跳过可用性和遮挡检查，但仍会等待元素停止移动 |
 
 ## 有意保留的差异
 

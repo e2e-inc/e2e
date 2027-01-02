@@ -31,7 +31,7 @@ LOCATOR_NOT_FOUND: locator did not become visible: getByRole("heading", name: "T
 
 ## 打开追踪记录页面
 
-默认情况下，每个失败、超时、中断或不稳定的测试都会在 `.e2e/results/` 下各自的目录中生成追踪记录页面 `trace.md`。在编辑器的 Markdown 预览中打开它，以便使用其中的链接。页面会列出每个步骤及其执行内容，随后是应用日志、智能体的最后几轮交互以及失败时的屏幕。
+默认情况下，每个失败、超时、中断或不稳定的测试都会在 `.e2e/results/` 下各自的目录中生成追踪记录页面 `trace.md`。在编辑器的 Markdown 预览中打开它，以便使用其中的链接。页面会列出每个步骤及其执行内容，随后是应用日志、智能体的最后几轮交互以及失败时的屏幕。e2e 会在测试完成后立即写入该页面，无需等待漫长的运行结束。
 
 <Accordion title="追踪记录页面示例">
 
@@ -193,7 +193,29 @@ bunx e2e run tests/todos.e2e.ts --no-cache --debug --ai-trace
 
 `--debug` 会打印一张表格，每行对应一个智能体步骤：耗时、模型调用次数、token 用量、提示词缓存占比，以及提供方上报的费用。参阅[调试输出](/reference/cli#debug-output)。
 
-`--ai-trace` 会将每次模型调用作为 OpenTelemetry span 写入 `.e2e/ai-trace.json`。按照[输出](/reference/cli#output)中的方式将该文件发送到 OpenTelemetry 后端，即可查看提示词和工具调用。回放的步骤不会调用模型，也不会产生 AI 追踪记录，因此 `--no-cache` 可以追踪整个流程并排除过期的[录制记录](/cache)。[智能体步骤](/agent-steps)解释了模型能看到什么以及可以执行哪些操作。
+`--ai-trace` 会将除测试过滤器或 `toPassVideoReview` 审查之外的每次模型调用作为 OpenTelemetry span 写入 `.e2e/ai-trace.json`。按照[输出](/reference/cli#output)中的方式将该文件发送到 OpenTelemetry 后端，即可查看提示词和工具调用。回放的步骤不会调用模型，也不会产生 AI 追踪记录，因此 `--no-cache` 可以追踪整个流程并排除过期的[录制记录](/cache)。[智能体步骤](/agent-steps)解释了模型能看到什么以及可以执行哪些操作。
+
+## 不稳定测试
+
+先失败、随后在重试中通过的测试会被标记为 `flaky`。在 CI 中，e2e 默认会重试失败的测试，因此测试即使并不可靠，也可能让作业通过。
+
+要在本地复现不稳定现象，请连续多次运行该测试：
+
+<CodeGroup>
+```bash npm
+npx e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+
+```bash pnpm
+pnpm exec e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+
+```bash bun
+bunx e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+</CodeGroup>
+
+如果测试包含 `agent.act` 步骤，且你希望每次重复都运行模型而不是回放第一次的结果，请添加 `--no-cache`；添加 `--video on` 则会录制每一次重复运行，方便将失败的运行与通过的运行进行对比。在 CI 中，`video: 'on-first-retry'` 只录制重试的尝试，而不录制首次即通过的运行。
 
 ## 下一步
 

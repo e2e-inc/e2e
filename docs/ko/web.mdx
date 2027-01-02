@@ -18,6 +18,8 @@ macOS arm64, Linux x64, Linux arm64, Windows x64에서 headless로 실행됩니�
 e2e는 첫 실행 시 설정한 브라우저를 다운로드합니다. 플랫폼, 다운로드 소스,
 CI 설정은 [브라우저 설치](/reference/web#installing-browsers)를 참고하세요.
 
+<ExampleBanner slug="stripe" />
+
 ## 앱 시작하기
 
 `web()`의 `app.url`에 앱 URL을 넘기세요. `screen.navigate('/path')`는 그
@@ -124,10 +126,10 @@ HTTP basic auth는 `app.basicAuth`를 설정하세요. `app.url`과
 뺍니다:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [
     {
       engine: web({
@@ -138,7 +140,7 @@ export default {
       }),
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 ## 뷰포트
@@ -154,18 +156,18 @@ export default {
 1280×720입니다. 크기마다 타깃을 하나씩 추가하세요:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 const app = { url: 'http://localhost:3000' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'desktop', engine: web({ app }) },
     { name: 'tablet', engine: web({ app, viewport: { width: 820, height: 1180 } }) },
     { name: 'phone', engine: web({ app, viewport: { width: 390, height: 844 } }) },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 [`targets`](#scoping-a-test-to-one-size) 옵션으로 일부를 지정하거나

@@ -13,7 +13,7 @@ description: "e2e में तीन तरह के टेस्ट स्ट
 | --- | --- | --- |
 | [लक्ष्य](#goals) | `agent.act` | हाँ, जब तक [कैश](/cache) से रीप्ले न हो |
 | [असर्शन](#assertions) | `agent.assert`, `agent.waitFor`, `agent.extract` | हाँ |
-| [लोकेटर](#locators) | `screen` और `expect` | नहीं |
+| [लोकेटर](#locators) | `screen` और `expect` | नहीं, एक्सपेरिमेंटल [`toPassVideoReview`](/reference/expect#video-assertions-experimental) को छोड़कर |
 
 एक टेस्ट पूरी तरह डिटर्मिनिस्टिक हो सकता है: सिर्फ़ लोकेटर से लिखा हुआ, यह कभी
 मॉडल कॉल नहीं करता और इसे किसी API key की ज़रूरत नहीं होती। यह पूरी तरह एजेंटिक
@@ -114,6 +114,12 @@ await agent.assert('the error message explains that an email address is required
 इस्तेमाल करें। चार्ट या लेआउट के लिए [`vision: true`](/reference/agent#vision)
 पास करें। मॉडल क्या देखता है और एक स्टेप का खर्च कितना होता है, यह
 [एजेंट स्टेप कैसे काम करते हैं](/agent-steps) में बताया गया है।
+
+<ExampleBanner
+  slug="ai-chat"
+  title="AI चैट ऐप में मतलब पर असर्शन करें"
+  description="एक Next.js सपोर्ट चैट जो AI SDK के ज़रिए असली मॉडल से जवाब देता है, और जिसे नाज़ुक टेक्स्ट जाँचों के बजाय एजेंट असर्शन से चेक किया जाता है।"
+/>
 
 ## लोकेटर
 

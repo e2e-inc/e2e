@@ -94,7 +94,7 @@ reporters: ['line'],
 
 - 在 TTY 中，这一行显示最后开始或完成的测试。stdout 不是终端时（管道、重定向、大多数 CI），每个测试完成后输出它的那一行。
 - `[3/12]` 统计所选测试中已得出重试后最终结果的数量。运行在确定测试之前停止时，总数为 `?`。这一行不显示步骤。
-- 失败或超时的测试会立即输出失败详情，而不是放在末尾的 `Failed Tests` 中。追踪页面在运行结束时才写入，因此这里不显示，由末尾的 `Failed` 行给出。
+- 失败或超时的测试会立即输出失败详情，而不是放在末尾的 `Failed Tests` 中。这里不显示追踪页面，由末尾的 `Failed` 行给出。
 - 运行标题、摘要、步骤提示以及你的代码打印的内容均使用与 `list` 相同的格式。
 
 它输出到 stdout，与 `json` 同时使用时输出到 stderr；`line({ stream: 'stderr' })` 可将其改为输出到 stderr。
@@ -587,7 +587,7 @@ type StepProgress = (
 
 `end` 阶段的 `error` 和 `explanation` 已脱敏。保留其 `status`，包括 `blocked` 和 `cancelled`。不要把所有未通过的步骤都视为产品缺陷。
 
-`end` 阶段的 `cache` 是该步骤 [`StepCacheInfo`](/reference/agent#agent-act) 的 `mode` 和 `reason`，说明[回放缓存在 `agent.act` 步骤中的作用](/cache#why-a-step-was-not-replayed)。未查询缓存时省略此字段。
+`end` 阶段的 `cache` 是该步骤 [`StepCacheInfo`](/reference/agent#agent-act) 的 `mode` 和 `reason`，说明[回放缓存在 `agent.act` 步骤中的作用](/reference/config#why-a-step-was-not-replayed)。未查询缓存时省略此字段。
 
 运行器发送的每个步骤阶段都包含 `progress.identity`：
 

@@ -43,7 +43,9 @@ Varsayılan olarak başarısız olan, zaman aşımına uğrayan, yarıda kesilen
 kararsız (flaky) çıkan her test, `.e2e/results/` altındaki kendi dizininde bir iz
 sayfası, `trace.md`, alır. Bağlantılarının çalışması için sayfayı bir
 editörün markdown önizlemesinde aç. Sayfa her adımı ne yaptığıyla listeler, sonra
-uygulama logunu, ajanın son turlarını ve hata anındaki ekranı gösterir.
+uygulama logunu, ajanın son turlarını ve hata anındaki ekranı gösterir. e2e bu
+sayfayı test biter bitmez yazar, bu yüzden uzun bir çalıştırmanın bitmesini
+beklemen gerekmez.
 
 <Accordion title="Örnek iz sayfası">
 
@@ -239,13 +241,42 @@ bunx e2e run tests/todos.e2e.ts --no-cache --debug --ai-trace
 çağrıları, token'lar, prompt önbelleği payı ve sağlayıcı bildiriyorsa maliyet.
 Bkz. [Debug çıktısı](/reference/cli#debug-output).
 
-`--ai-trace`, her model çağrısını bir OpenTelemetry span'i olarak
+`--ai-trace`, bir test filtresinin ya da `toPassVideoReview` incelemesinin
+çağrıları hariç her model çağrısını bir OpenTelemetry span'i olarak
 `.e2e/ai-trace.json` dosyasına yazar. Prompt'ları ve araç çağrılarını görmek
 için dosyayı, [Çıktı](/reference/cli#output) bölümünde gösterildiği gibi bir
 OpenTelemetry backend'ine gönder. Yeniden oynatılan bir adım model çağrısı
 yapmaz ve AI izi bırakmaz, bu yüzden `--no-cache` tüm akışı izler ve eski bir
 [kayıt](/cache) ihtimalini eler. Modelin neyi gördüğünü ve neler yapabileceğini
 [Ajan adımları](/agent-steps) sayfası anlatır.
+
+## Kararsız (flaky) testler
+
+Başarısız olup yeniden denemede geçen bir test `flaky` olarak işaretlenir. CI'da
+e2e başarısız testleri varsayılan olarak yeniden dener; bu yüzden güvenilir
+olmayan bir test yine de CI job'unu geçebilir.
+
+Kararsızlığı yerelde yeniden üretmek için testi art arda birkaç kez çalıştır:
+
+<CodeGroup>
+```bash npm
+npx e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+
+```bash pnpm
+pnpm exec e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+
+```bash bun
+bunx e2e run --repeat-each 5 tests/checkout.e2e.ts
+```
+</CodeGroup>
+
+Testte `agent.act` adımları varsa ve ilk çalıştırmayı yeniden oynatmak yerine
+her tekrarda modelin çalışmasını istiyorsan `--no-cache` ekle; başarısız bir
+çalıştırmayı geçen bir çalıştırmayla karşılaştırabilmek için her tekrarı
+kaydetmek üzere `--video on` ver. CI'da `video: 'on-first-retry'`, ilk seferde
+geçen çalıştırmaları kaydetmeden yeniden denenen denemeleri kaydeder.
 
 ## Sıradaki adımlar
 

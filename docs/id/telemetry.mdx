@@ -43,7 +43,7 @@ export DO_NOT_TRACK=1                    # the cross-tool convention
 Untuk mematikannya bagi satu proyek, di setiap mesin dan di CI, tetapkan
 [`telemetry: false`](/reference/config#telemetry) di `e2e.config.ts`. Setiap
 perintah yang memuat konfigurasi akan membacanya. Untuk perintah yang tidak
-memuat konfigurasi, seperti `upgrade` dan `guide`, tetapkan
+memuat konfigurasi, seperti `upgrade`, tetapkan
 `E2E_TELEMETRY_DISABLED=1`.
 
 Variabel environment dan konfigurasi didahulukan dari pengaturan yang
@@ -124,7 +124,7 @@ milik proyek sendiri dihitung bersama sebagai `tool`, dan nama lain sebagai
 
 | Properti | Nilai |
 | --- | --- |
-| `command` | `init`, `run`, `list`, `cache ls`, `guide`, `telemetry`, ... |
+| `command` | `init`, `run`, `list`, `cache ls`, `telemetry`, ... |
 | `flags` | Nama flag yang diberikan, seperti `--headed` atau `--tag`. Tidak pernah nilainya |
 | `exit_code`, `duration_ms` | Bagaimana perintah berakhir dan berapa lama waktunya |
 | `error_code` | Kode runner dari kegagalan yang menghentikan perintah sebelum sempat berjalan (`CONFIG_NOT_FOUND`, `INVALID_CONFIG`, ...), `CLI_USAGE` untuk flag/argumen yang ditolak, atau `null` |

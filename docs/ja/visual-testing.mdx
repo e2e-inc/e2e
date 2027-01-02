@@ -150,6 +150,53 @@ Web では、e2e がアニメーションを停止し、テキストカーソル
 
 e2e が塗りつぶすのは、`mask` と `maskRegions` に指定した対象だけです。保存されたスクリーンショットにはパスワードフィールドがアプリで描画されたとおりに写るため、実際の値が表示される箇所はマスクしてください。
 
+## 動きを比較する（実験的）
+
+スクリーンショットでは、遷移の途中でパネルが一瞬消えるような不具合を見逃すことがあります。リファレンス版と候補版の 2 つのバージョンのアプリで同じ操作を録画し、動画を読み取れるモデルに、候補版が期待どおりに動いているか判定させます。
+
+「パネルが表示されたままになる」のようにプロンプトで振る舞いを記述するため、ピクセル比較では判定できずモデルが必要になります。また、モデルはプロバイダー側で保持するファイルしか読めないためアップロードが必要です。静止画の比較には、ローカルで比較する `toHaveScreenshot` を使ってください。
+
+`e2e/experimental/video-review` をインポートするとマッチャーが追加されます。Web エンジンと OpenAI モデルで動作します。`ai` と `@ai-sdk/openai` をインストールし、`OPENAI_API_KEY` を設定してください。`E2E_FFMPEG_PATH` には、`libx264` と `libvpx-vp9` に対応した信頼できる `ffmpeg` の絶対パスを指定し、同じディレクトリに `ffprobe` を配置します。`secrets` やアプリのパスワードを含まない設定で使ってください。設定にアプリのシークレットが宣言されている場合、e2e はアップロードを拒否します。
+
+録画サイズは最大 1280 × 720 です。それより広いまたは縦長のビューポートでは、`web({ screencast: { size } })` を設定してください。テストには `video: 'off'` を指定し、操作のタイミングを揃えるために各録画の開始時刻をミリ秒単位で渡します。
+
+```ts
+import { openai } from '@ai-sdk/openai';
+import { expect, test } from 'e2e';
+import 'e2e/experimental/video-review';
+
+test('the checkout panel stays visible', { video: 'off' }, async ({ screen }) => {
+  async function record(route: string) {
+    await screen.navigate(route);
+    const checkout = screen.getByRole('button', 'Check out');
+    await expect(checkout).toBeVisible();
+    await screen.startRecording();
+    const actionAt = Date.now();
+    await checkout.tap();
+    await expect(screen.getByRole('status')).toHaveText('Complete');
+    const videos = await screen.stopRecording();
+    return { videos, start: actionAt - Date.parse(videos[0].startedAt) };
+  }
+
+  const reference = await record('/reference');
+  const candidate = await record('/candidate');
+  await expect(candidate).toPassVideoReview({
+    reference,
+    duration: 2800,
+    native: {
+      provider: openai,
+      model: 'gpt-6.3-astra',
+      prompt: 'The checkout panel stays visible throughout the transition.',
+      allowUnredactedUpload: true,
+    },
+  });
+});
+```
+
+この処理は、プロンプトとマスキングされていない両方の動画区間をプロバイダーに送信するため、料金が発生する場合があります。テストデータを使うテスト用アプリでのみ利用し、実際のアカウントを操作する実行では決して使わないでください。この例では 3 秒間のアニメーションを録画しています。各区間は録画を停止する前に終了している必要があります。
+
+ロケーターによるチェックも残してください。モデルは不具合を見逃したり、存在しない不具合を報告したりすることがあります。セットアップ、制限、エラーについては [動画アサーション](/reference/expect#video-assertions-experimental) を参照してください。
+
 ## 次のステップ
 
 <CardGroup cols={2}>

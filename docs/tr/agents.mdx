@@ -15,13 +15,13 @@ kullanır. Modelleri karşılaştırmak ya da bir akışı birkaç persona ile
 ## Adlandırılmış ajanlar tanımla
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
 const vocabulary = 'Plans are called tiers. Billing lives under Settings. "Approve" on an order refunds it.';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: { model: gateway('openai/gpt-6-luna-fast'), context: vocabulary },
@@ -33,7 +33,7 @@ export default {
     buyer: { model: gateway('openai/gpt-6-luna-fast'), system: 'You are a first-time buyer.', context: vocabulary },
     admin: { model: gateway('openai/gpt-6-luna-fast'), system: 'You manage orders and approve refunds.', context: vocabulary },
   },
-} satisfies E2EConfig;
+});
 ```
 
 Bir girdi `model`, isteğe bağlı bir [`judge`](/models#a-judge-of-its-own),
@@ -167,6 +167,12 @@ adımlarını yeniden oynatmaz, `agentContext` değişirse kayıt yeniden yapıl
 Ajan, giriş yapmış bir kullanıcı değildir. Giriş yapmış personalar için her
 ajanı ayrı bir describe bloğunda bir `session` ile eşle. Bkz.
 [Kimlik doğrulama](/authentication#several-signed-in-users).
+
+<ExampleBanner
+  slug="i18n"
+  title="Tek siteyi personalarla üç dilde test et"
+  description="İngilizce, Almanca ve İspanyolca dillerinde bir Nuxt iletişim formu; dil başına bir persona ile tek bir İngilizce test paketi tarafından test ediliyor."
+/>
 
 ## Ajanı kendine göre ayarla
 

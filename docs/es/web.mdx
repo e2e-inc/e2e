@@ -21,6 +21,8 @@ en la primera ejecución. Consulta
 [Instalar navegadores](/reference/web#installing-browsers) para plataformas,
 fuentes de descarga y configuración en CI.
 
+<ExampleBanner slug="stripe" />
+
 ## Iniciar tu app
 
 Pasa la URL de tu app a `web()` en `app.url`. `screen.navigate('/path')` se
@@ -133,10 +135,10 @@ es una cadena simple, y `web()` la mantiene fuera de los informes, los logs y
 la entrada del modelo por sí solo:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [
     {
       engine: web({
@@ -147,7 +149,7 @@ export default {
       }),
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 ## Viewports
@@ -162,18 +164,18 @@ con su herramienta [`resize_viewport`](/reference/agent#action-tools).
 defecto es 1280 por 720. Añade un destino por cada tamaño:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 const app = { url: 'http://localhost:3000' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'desktop', engine: web({ app }) },
     { name: 'tablet', engine: web({ app, viewport: { width: 820, height: 1180 } }) },
     { name: 'phone', engine: web({ app, viewport: { width: 390, height: 844 } }) },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 Cada test se ejecuta en cada destino, con un resultado separado por nombre de

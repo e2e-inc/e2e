@@ -212,10 +212,8 @@ pemuatan ulang ini secara berbeda:
   state bersama ke tes melalui nilai fixture.
 - Pada Node.js, impor modul ES dengan URL query atau fragmen berbeda akan
   mendapatkan instance fixture masing-masing.
-- Pada Node.js, hook `resolve` dari modul lain yang mengubah URL modul secara
-  berbeda pada setiap pemuatan dapat menyiapkan fixture lagi saat instance
-  sebelumnya masih aktif. Lihat [Fixture worker](/reference/test#worker-fixtures)
-  untuk pola yang perlu dihindari.
+- Jika Anda memakai hook `resolve` Node.js, jaga URL modul tetap stabil di
+  setiap pemuatan ulang untuk [memakai ulang fixture worker](/reference/test#worker-fixtures).
 - Pada Bun, fixture worker yang dideklarasikan di file tes mendapat instance
   baru setiap kali Bun memuat ulang file. Instance lama tetap disiapkan sampai
   worker berakhir.

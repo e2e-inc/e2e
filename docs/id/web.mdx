@@ -19,6 +19,8 @@ Windows x64. e2e mengunduh browser yang dikonfigurasi pada eksekusi pertama.
 Lihat [Memasang browser](/reference/web#installing-browsers) untuk platform,
 sumber unduhan, dan penyiapan CI.
 
+<ExampleBanner slug="stripe" />
+
 ## Mulai aplikasi Anda
 
 Teruskan URL aplikasi Anda ke `web()` di `app.url`. `screen.navigate('/path')`
@@ -129,10 +131,10 @@ berupa string biasa, dan `web()` menjauhkannya dari laporan, log, dan input
 model dengan sendirinya:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [
     {
       engine: web({
@@ -143,7 +145,7 @@ export default {
       }),
     },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 ## Viewport
@@ -158,18 +160,18 @@ ukurannya dengan tool [`resize_viewport`](/reference/agent#action-tools).
 1280 x 720. Tambahkan satu target untuk setiap ukuran:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 const app = { url: 'http://localhost:3000' };
 
-export default {
+export default defineConfig({
   targets: [
     { name: 'desktop', engine: web({ app }) },
     { name: 'tablet', engine: web({ app, viewport: { width: 820, height: 1180 } }) },
     { name: 'phone', engine: web({ app, viewport: { width: 390, height: 844 } }) },
   ],
-} satisfies E2EConfig;
+});
 ```
 
 Setiap tes berjalan pada setiap target, dengan hasil terpisah untuk setiap nama

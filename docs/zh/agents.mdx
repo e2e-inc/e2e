@@ -12,13 +12,13 @@ import { Video } from '../snippets/video.jsx';
 ## 定义命名智能体
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
 const vocabulary = 'Plans are called tiers. Billing lives under Settings. "Approve" on an order refunds it.';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: { model: gateway('openai/gpt-6-luna-fast'), context: vocabulary },
@@ -30,7 +30,7 @@ export default {
     buyer: { model: gateway('openai/gpt-6-luna-fast'), system: 'You are a first-time buyer.', context: vocabulary },
     admin: { model: gateway('openai/gpt-6-luna-fast'), system: 'You manage orders and approve refunds.', context: vocabulary },
   },
-} satisfies E2EConfig;
+});
 ```
 
 每个条目包含 `model`、可选的 [`judge`](/models#a-judge-of-its-own)、`system`、`context`、[工具](/tools)、预算和 `providerOptions`。`maxSteps` 限制单个步骤的操作次数，`maxModelCalls` 限制其模型调用次数：默认为 25，最多为 100。参阅[配置参考](/reference/config#agents)。
@@ -139,6 +139,12 @@ describe('checkout', { agent: ['buyer', 'admin'] }, () => {
 每个智能体记录自己的[回放缓存](/cache)条目，以其名称和上下文为键。`buyer` 永远不会回放 `admin` 的步骤，修改 `agentContext` 后会重新记录。
 
 智能体并不等同于已登录用户。要使用已登录的角色，请在独立的 describe 块中为每个智能体配对一个 `session`。参阅[身份验证](/authentication#several-signed-in-users)。
+
+<ExampleBanner
+  slug="i18n"
+  title="用多种角色测试三语站点"
+  description="一个包含英语、德语和西班牙语的 Nuxt 联系表单，由一套英文测试套件通过按语言区分的角色进行测试。"
+/>
 
 ## 调整智能体
 

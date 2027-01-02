@@ -11,6 +11,8 @@ description: "Jalankan tes web e2e di browser Chromium cloud milik Kernel dengan
 Setiap slot worker, atau setiap percobaan, mendapat Chromium cloud-nya sendiri.
 Tes tetap sama. Hanya `browser` milik target yang berubah.
 
+<ExampleBanner slug="kernel" />
+
 ## Penyiapan
 
 Pasang provider dan SDK Kernel:
@@ -100,7 +102,7 @@ termasuk sesi.
 ## Rekaman
 
 Percobaan yang merekam [video](/reference/config#video) mendapat replay Kernel
-dari layar browser, disimpan sebagai `video/replay.mp4` di direktori
+dari layar browser, disimpan sebagai `video/001.mp4` di direktori
 artefaknya. Replay menampilkan seluruh jendela, termasuk tab dan address bar,
 pada ukuran yang ditetapkan `viewport` milik Kernel.
 

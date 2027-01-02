@@ -8,10 +8,10 @@ keywords: [login, sign in, password, secrets, session]
 
 import { Video } from '../snippets/video.jsx';
 
-Test przygotowujący loguje się raz i zapisuje nazwaną sesję. Inne testy
-przywracają tę sesję, więc startują z zalogowanym użytkownikiem. Hasła i inne
-sekrety to referencje, które ukrywają wartość: e2e wpisuje za ciebie
-prawdziwą wartość, a wszędzie indziej pokazuje `<secret:name>` (z
+Zaloguj się raz w teście przygotowującym i zapisz nazwaną sesję, żeby inne
+testy startowały z już zalogowanym użytkownikiem. Hasła i sekrety to
+referencje, które ukrywają wartość: e2e wpisuje za ciebie prawdziwą wartość,
+a wszędzie indziej zastępuje ją przez `<secret:name>` (z
 [kilkoma ograniczeniami](/reference/security#where-redaction-stops)).
 
 <Video>
@@ -24,9 +24,9 @@ prawdziwą wartość, a wszędzie indziej pokazuje `<secret:name>` (z
 
 ## Ponowne użycie sesji po zalogowaniu
 
-Zapisz sesję w treści `test.setup`. Przywróć ją opcją `session`. Runner
-uruchamia test przygotowujący, którego potrzebuje test, nawet gdy
-wybierzesz tylko ten test:
+Zapisz sesję w `test.setup` na najwyższym poziomie pliku, a potem przywróć
+ją przez `{ session }`. Runner automatycznie uruchamia test przygotowujący,
+którego potrzebuje dany test, nawet gdy uruchamiasz jeden plik testów:
 
 <Tabs>
   <Tab title="tests/auth.setup.e2e.ts">
@@ -77,49 +77,33 @@ sesję, sprawdź asercją URL albo element widoczny po zalogowaniu.
 
 ## Zasady sesji
 
-| Zasada | Skutek naruszenia |
-| --- | --- |
-| Definiuj testy przygotowujące na najwyższym poziomie, nigdy wewnątrz `describe` | Błąd zbierania testów |
-| Daną nazwę sesji może zadeklarować tylko jeden test przygotowujący | Błąd zbierania testów |
-| Treść testu przygotowującego musi zapisać każdą nazwę, którą deklaruje | Naruszenie kontraktu sesji |
-| Nie zapisuj niezadeklarowanych nazw sesji | Naruszenie kontraktu sesji |
-| Silnik targetu musi obsługiwać zapisywanie i przywracanie stanu | Test przygotowujący kończy się błędem `UNSUPPORTED_CAPABILITY` podczas zapisywania (przeglądarki w chmurze przydzielane na każdą próbę i mobilne `DeviceProvider` w chmurze bez `storage` nie mogą zapisywać sesji) |
+- Definiuj `test.setup` na najwyższym poziomie pliku (nigdy wewnątrz
+  `describe`), z unikalnymi nazwami sesji, i zapisuj każdą zadeklarowaną
+  nazwę. Jeśli test przygotowujący się nie powiedzie, testy potrzebujące
+  jego sesji zostaną pominięte.
+- Przywrócenie sesji nie otwiera aplikacji: zaczynaj każdy test od
+  `screen.navigate()` w testach webowych albo `app.open()` w testach
+  mobilnych.
+- W testach webowych sesje zapisują ciasteczka, `localStorage` i `IndexedDB`.
+  Na lokalnych symulatorach i emulatorach zapisują trwałe dane aplikacji
+  (używaj dedykowanych symulatorów iOS, bo snapshot obejmuje keychain
+  symulatora; zobacz [przechowywanie sesji mobilnych](/reference/mobile#session-storage)).
+- Sesje trwają jeden przebieg, są zaszyfrowane na dysku kluczem trzymanym
+  w pamięci i usuwane podczas sprzątania ([Sesje](/reference/security#sessions)).
+  Silniki bez obsługi storage'u rzucają `UNSUPPORTED_CAPABILITY`.
 
-Jeśli test przygotowujący się nie powiedzie, testy zależne od jego sesji
-zostają pominięte, a niezależne testy działają dalej.
-
-W przeglądarkach sesja obejmuje ciasteczka, localStorage i IndexedDB (ale
-nie stan serwera ani bazy danych). Na lokalnych mobilnych symulatorach i
-emulatorach sesja obejmuje zapisane dane aplikacji: na iOS kontener
-aplikacji, App Groups, preferencje oraz keychain dla całego symulatora
-(używaj dedykowanych symulatorów testowych); na Androidzie
-`/data/data/<package>` dla buildów debugowalnych albo na zrootowanych
-emulatorach (klucze Android Keystore są powiązane z urządzeniem, więc
-aplikacje szyfrowane przez Keystore wymagają `workers: 1`). Targety mobilne
-korzystające z sesji wymagają `app.bundleId` w formacie reverse-DNS
-zainstalowanego już na każdym urządzeniu workera, a stan zapisany albo
-przywrócony w próbie jest czyszczony po jej zakończeniu.
-
-Przywrócenie sesji nie otwiera strony ani nie uruchamia aplikacji. Zaczynaj
-każdy test od `screen.navigate()` w testach webowych albo `app.open()` w
-testach mobilnych. Na lokalnych urządzeniach z Androidem `session.save()`
-zatrzymuje aplikację, żeby uzyskać spójny snapshot. Zapisuj sesję na końcu
-`test.setup` albo wywołaj `app.open()` ponownie przed kolejnymi asercjami.
-
-Sesje trwają jeden przebieg, są zaszyfrowane na dysku kluczem trzymanym
-tylko w pamięci i zostają usunięte podczas sprzątania. Zobacz
-[Sesje](/reference/security#sessions).
+<ExampleBanner slug="clerk" />
 
 ## Dane logowania
 
-Zadeklaruj konta testowe w konfiguracji, a hasła odczytuj ze zmiennych
+Zadeklaruj konta testowe w `e2e.config.ts` i odczytuj hasła ze zmiennych
 środowiskowych:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://127.0.0.1:3000' } }) }],
   credentials: {
     admin: {
@@ -127,27 +111,25 @@ export default {
       password: process.env.ADMIN_PASSWORD ?? '',
     },
   },
-} satisfies E2EConfig;
+});
 ```
 
-e2e sprawdza hasła przy wczytywaniu konfiguracji: jeśli brakuje
-`ADMIN_PASSWORD` albo ma ono mniej niż 6 znaków, każde polecenie kończy się
-błędem konfiguracji, chyba że przekażesz
-[nadpisanie przez zmienną środowiskową](#override-a-value-per-run).
+Brakujące hasła albo hasła krótsze niż 6 znaków powodują błąd wczytywania
+konfiguracji, chyba że zostaną nadpisane przez
+[zmienne środowiskowe](#override-a-value-per-run).
 
-<Accordion title="Trzymaj wartość poza zmiennymi środowiskowymi">
+<Accordion title="Pobieraj hasła leniwie z menedżera sekretów">
 
-Każdy proces uruchomiony przez runnera może odczytać string z `process.env`.
-`password` przyjmuje też funkcję, a `username` nie. Runner wywołuje tę
-funkcję tylko przy autoryzowanym wypełnieniu pola, w procesie runnera, więc
-wartość może pochodzić z menedżera sekretów albo być świeżym kodem jednorazowym:
+Aby nie trzymać sekretu w `process.env`, przekaż funkcję do `password`
+(albo wpisu `secrets`). e2e wywołuje ją tylko podczas wypełniania
+autoryzowanego pola:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { vault } from './support/vault.ts';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://127.0.0.1:3000' } }) }],
   credentials: {
     admin: {
@@ -155,20 +137,19 @@ export default {
       password: () => vault.read('e2e/admin-password'),
     },
   },
-} satisfies E2EConfig;
+});
 ```
 
-Wartość jest maskowana dopiero od pierwszego wypełnienia. Jeśli aplikacja
-może pokazać wartość, zanim test ją wpisze, użyj stringa. To samo dotyczy
-wpisu w `secrets`.
+Wartości pobierane leniwie są maskowane dopiero od pierwszego wypełnienia.
+Jeśli aplikacja może wyświetlić wartość, zanim test ją wpisze, użyj stringa.
 
 </Accordion>
 
-## Hasło to referencja, a nie wartość
+## Hasło to referencja
 
-`credentials.user(name)` zwraca nazwę użytkownika jako zwykły string, a
-hasło jako `Secret` o nazwie `<name>.password`. `Secret` nie ma `.value`.
-Przekaż go do `fill` albo do `params` kroku agenta:
+`credentials.user(name)` zwraca `username` jako zwykły string, a `password`
+jako referencję `Secret` (nie ma ona pola `.value`). Przekaż ją do `fill()`
+albo do `params` w `agent.act`:
 
 ```ts
 await agent.act('Sign in', {
@@ -176,43 +157,35 @@ await agent.act('Sign in', {
 });
 ```
 
-Model widzi tylko nazwę i przeznaczenie sekretu. Gdy model wypełnia hasło,
-runner wymaga, żeby było to pole hasła, i sam wpisuje wartość. Zobacz
-[zasady wypełniania sekretami](/reference/security#secret-fills). Agent nie
-odczyta zabezpieczonego pola, więc zamiast tego sprawdź asercją, że
-logowanie się udało.
-
-Zrzuty ekranu nie są maskowane. Wartość, którą aplikacja pokaże, na
-przykład po przełączeniu widoczności hasła, trafia do modelu. Zobacz
-[zrzuty ekranu po wypełnieniu sekretem](/reference/security#screenshots-after-a-secret-fill).
+Model widzi tylko nazwę i przeznaczenie sekretu, a runner przed jego
+wpisaniem wymaga pola hasła ([zasady wypełniania sekretami](/reference/security#secret-fills)).
 
 <Warning>
-Maskowanie szuka w tekście dokładnie tej samej wartości. Przekształcona
-wartość, np. ostatnie cztery znaki klucza, nadal może się pojawić. Ogranicz
-wpisywanie sekretów do testów przygotowujących i sprawdzaj asercją wynik
-wysłania formularza. Zobacz
+Zrzuty ekranu nie są maskowane, a maskowanie szuka dokładnie tego samego
+stringa. Wartości widoczne na ekranie (np. po kliknięciu przełącznika
+pokazywania hasła) albo przekształcone (jak ostatnie cztery cyfry) mogą
+trafić do modelu. Trzymaj wpisywanie sekretów w testach przygotowujących i
+sprawdzaj asercją efekt zalogowania. Zobacz
 [gdzie kończy się maskowanie](/reference/security#where-redaction-stops).
 </Warning>
 
 ## Sekrety, które nie są hasłami
 
-Używaj `secrets` do kluczy API, tokenów webhooków i innych wartości, które
-wpisuje test:
+Używaj `secrets` do kluczy API, tokenów webhooków i innych wrażliwych
+wartości, które test wpisuje do dowolnego edytowalnego pola:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://127.0.0.1:3000' } }) }],
   secrets: {
     'stripe-key': process.env.STRIPE_TEST_KEY ?? '',
     'webhook-token': process.env.WEBHOOK_TOKEN ?? '',
   },
-} satisfies E2EConfig;
+});
 ```
-
-`secrets.get()` zwraca referencję. Używaj jej tak jak hasła:
 
 ```ts
 import { secrets } from 'e2e';
@@ -223,29 +196,22 @@ await agent.act('Connect Stripe with the given key', {
 });
 ```
 
-Wpisy `secrets` mogą wypełniać dowolne edytowalne pole, a odwołanie do
-nieskonfigurowanego sekretu kończy krok błędem. Zwykłe pole pokazuje
-wartość, więc zrzuty ekranu (także te dla modelu) też ją pokazują.
-`credentials.admin` i `secrets.admin` należą do osobnych przestrzeni nazw.
-
-Hasło opcji [`basicAuth`](/web#protected-previews) aplikacji to zwykły
-string, a nie wpis z `secrets`. `web()` maskuje je samodzielnie. Zobacz
-[Sekrety w `app.basicAuth`](/reference/security#secrets-in-app-basicauth).
+`credentials` i `secrets` mają osobne przestrzenie nazw. Dla
+uwierzytelniania HTTP Basic przekaż zamiast tego zwykły string w
+[`app.basicAuth.password`](/web#protected-previews) (`web()` maskuje go
+automatycznie).
 
 ## Nadpisanie wartości na jeden przebieg
 
-Nadpisz dowolne skonfigurowane dane logowania albo sekret na jeden
-przebieg zmienną środowiskową:
+Nadpisz dowolne dane logowania albo sekret na jeden przebieg zmienną
+środowiskową (nazwy wpisów zamieniane są na wielkie litery, a znaki inne
+niż alfanumeryczne na `_`):
 
 | Wpis | Zmienna |
 | --- | --- |
 | `credentials.admin.username` | `E2E_USER_ADMIN_USERNAME` |
 | `credentials.admin.password` | `E2E_USER_ADMIN_PASSWORD` |
 | `secrets['stripe-key']` | `E2E_SECRET_STRIPE_KEY` |
-
-Nazwy wpisów są zamieniane na wielkie litery, a znaki inne niż alfanumeryczne
-na `_` (dwie nazwy, które dają tę samą zmienną środowiskową, nie przechodzą
-walidacji konfiguracji).
 
 <CodeGroup>
 ```bash npm
@@ -263,8 +229,8 @@ E2E_USER_ADMIN_PASSWORD=... E2E_SECRET_STRIPE_KEY=sk_test_... bunx e2e run
 
 ## Kilku zalogowanych użytkowników
 
-Zapisz jedną sesję na użytkownika. Potem uruchom te same testy z każdą sesją
-i [agentem](/agents):
+Zapisz jedną sesję na użytkownika, a potem połącz każdą sesję z
+[agentem](/agents):
 
 <Tabs>
   <Tab title="tests/personas.setup.e2e.ts">
@@ -309,15 +275,14 @@ for (const persona of ['buyer', 'admin'] as const) {
   </Tab>
 </Tabs>
 
-Każda nazwa odnosi się do wpisu w `agents`, wpisu w `credentials` i zapisanej
-sesji. Gdy persony nie potrzebują osobnych sesji, zamiast tego
+Gdy persony nie potrzebują osobnych logowań, zamiast tego
 [uruchom jeden scenariusz jako kilku agentów](/agents#one-flow-several-personas).
 
 ## Dwóch użytkowników w jednym teście
 
-Użyj fixture'a `launch`, żeby dodać drugiego użytkownika z osobnym `screen` i
-`agent`. Podaj zapisaną sesję drugiego użytkownika w `sessions`, żeby jej test
-przygotowujący uruchomił się jako pierwszy. Przekaż tę sesję do `launch`.
+Użyj fixture'a `launch` dla drugiego użytkownika z własnym `screen` i
+`agent`. Zadeklaruj jego sesję w `sessions`, żeby test przygotowujący
+uruchomił się jako pierwszy, a potem przekaż tę sesję do `launch`:
 
 ```ts title="tests/review.e2e.ts"
 import { test } from '@e2e-dev/web';
@@ -335,17 +300,10 @@ test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] 
 });
 ```
 
-- Konteksty przeglądarki startują wylogowane, chyba że przekażesz `session`
-  albo `storage`.
-- Na mobile nowy kontekst zajmuje kolejne wolne urządzenie z lokalnej puli.
-  Przekaż `session`, żeby [przywrócić dane aplikacji](/reference/mobile#session-storage)
-  na tym urządzeniu. Bez `session` albo `storage` zachowuje istniejące dane
-  aplikacji na urządzeniu.
-
-Raport pokazuje kroki i wideo recenzenta pod nazwą `reviewer`. Test zamyka
-oba konteksty automatycznie. Zobacz [dokumentację `launch`](/reference/context#launch),
-żeby poznać zasady nazewnictwa, obsługiwane silniki oraz sposób uruchamiania
-na innym targecie.
+Oba konteksty zamykają się automatycznie po zakończeniu testu, a raport
+pokazuje kroki drugiego użytkownika pod nazwą `reviewer`. Na mobile
+`launch` zajmuje kolejne wolne urządzenie z lokalnej puli. Zobacz
+[dokumentację `launch`](/reference/context#launch).
 
 ## Co dalej
 

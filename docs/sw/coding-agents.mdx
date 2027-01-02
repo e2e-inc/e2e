@@ -192,13 +192,18 @@ Session inaweza kubaki wazi wakati wa `e2e run` isipokuwa viwili hivyo
 [vinagongana kwenye port au kifaa cha simu](/reference/mcp#running-tests-beside-a-session).
 Kila ajenti, wakiwemo subagents, hufungua [session yake mwenyewe](/reference/mcp#several-sessions).
 
+<ExampleBanner slug="software-factory" />
+
 ## Jinsi ajenti anavyosoma kushindwa
 
 Terminal huchapisha njia ya [ukurasa wa trace](/debugging#traces) chini ya
 kila kushindwa (`❯ trace .e2e/results/<test>/trace.md`). Ajenti husoma
 `trace.md` badala ya `report.json` ghafi: ina mstari ulioshindwa, target na
 matokeo ya kila hatua, hitilafu za console, maombi ya mtandao yaliyoshindwa,
-zamu za mwisho za ajenti, na skrini wakati wa kushindwa.
+zamu za mwisho za ajenti, na skrini wakati wa kushindwa. Ukurasa wa test
+huandikwa punde tu test inapomalizika, kwa hivyo wakati wa uendeshaji mrefu
+ajenti anaweza kusoma kushindwa kutoka `.e2e/results/` kabla uendeshaji
+haujamalizika.
 
 - **Skrini ambayo haimo kwenye trace.** Ajenti hufungua URL hiyo ndani ya
   session badala ya kupitia mtiririko tena.

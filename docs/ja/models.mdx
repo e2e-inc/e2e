@@ -10,7 +10,7 @@ import { ModelProvider } from '../snippets/model-provider.jsx';
 
 エージェントステップは、`e2e.config.ts` に設定したモデルを使います。デフォルトのモデルはありません。[AI SDK](https://ai-sdk.dev/providers/ai-sdk-providers) のプロバイダーを通して、ゲートウェイ、直接の API キー、ローカルサーバー、[サブスクリプション](/subscriptions)のいずれかを使います。初めてのセットアップでは、`e2e init` が設定ファイルを作成します。[クイックスタート](/quickstart#use-a-subscription-or-api-key)を参照してください。
 
-エージェントステップのないテストにモデルは不要です。組み込みエージェントには、ツール呼び出しと画像に対応したモデルが必要です。Clef や Jev などの[デシジョンモデル](/decision-models)は、カスタムエグゼキューターを通して使います。
+実験的な [`toPassVideoReview`](/reference/expect#video-assertions-experimental) を除き、エージェントステップのないテストにモデルは不要です。組み込みエージェントには、ツール呼び出しと画像に対応したモデルが必要です。Clef や Jev などの[デシジョンモデル](/decision-models)は、カスタムエグゼキューターを通して使います。
 
 ## ゲートウェイまたはプロバイダーを選ぶ
 
@@ -38,14 +38,14 @@ bun add -d ai
 `gateway` は `ai` パッケージに含まれます。`AI_GATEWAY_API_KEY` を設定するか、キーの代わりに [Vercel OIDC トークン](#vercel-oidc-instead-of-a-key)を使います。
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
-} satisfies E2EConfig;
+});
 ```
   </Tab>
   <Tab title="OpenRouter">

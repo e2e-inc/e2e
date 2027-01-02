@@ -194,13 +194,17 @@ Sesi dapat tetap terbuka selama `e2e run` kecuali keduanya
 [berbenturan pada port atau perangkat mobile](/reference/mcp#running-tests-beside-a-session).
 Setiap agent, termasuk subagent, membuka [sesinya sendiri](/reference/mcp#several-sessions).
 
+<ExampleBanner slug="software-factory" />
+
 ## Bagaimana agent membaca kegagalan
 
 Terminal mencetak jalur [halaman trace](/debugging#traces) di bawah setiap
 kegagalan (`❯ trace .e2e/results/<test>/trace.md`). Agent membaca `trace.md`
 dan bukan `report.json` mentah: halaman itu memuat baris yang gagal, target
 dan hasil setiap langkah, error konsol, request jaringan yang gagal, giliran
-terakhir agent, dan layar saat gagal.
+terakhir agent, dan layar saat gagal. Halaman milik suatu tes ditulis saat tes
+selesai, sehingga selama eksekusi yang panjang agent dapat membaca kegagalan
+dari `.e2e/results/` sebelum eksekusi berakhir.
 
 - **Layar yang tidak ada di trace.** Agent membuka URL itu dalam sesi alih-alih
   menelusuri alurnya lagi.

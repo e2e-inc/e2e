@@ -121,8 +121,7 @@ reporters: ['line'],
   tes diketahui. Baris tersebut tidak menyebutkan langkah.
 - Tes yang gagal atau kehabisan waktu langsung mencetak detail kegagalannya,
   bukan di bagian `Failed Tests` pada akhir run. Baris ini tidak menyebutkan
-  halaman trace, yang baru ditulis saat run berakhir; baris `Failed` penutup
-  akan menyebutkannya.
+  halaman trace: baris `Failed` penutup yang menyebutkannya.
 - Header run, ringkasan, dan prompt langkah menggunakan format yang sama
   dengan `list`, begitu pula keluaran yang dicetak oleh kode Anda.
 
@@ -917,7 +916,7 @@ setiap langkah yang tidak lulus sebagai kegagalan produk.
 
 `cache` pada fase `end` berisi `mode` dan `reason` dari
 [`StepCacheInfo`](/reference/agent#agent-act) langkah: bagian [cache pemutaran
-ulang](/cache#why-a-step-was-not-replayed) dalam langkah `agent.act`. Field
+ulang](/reference/config#why-a-step-was-not-replayed) dalam langkah `agent.act`. Field
 ini tidak ada jika cache tidak diperiksa.
 
 Setiap fase langkah yang dikirim runner menyertakan `progress.identity`:

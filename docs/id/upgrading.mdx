@@ -1,0 +1,456 @@
+---
+title: Tingkatkan e2e dari 0.26 ke 0.27
+sidebarTitle: Dari e2e 0.26.1
+description: "Tingkatkan e2e dari 0.26 ke 0.27: perbarui paket, konfigurasi, dan tes, rekam ulang cache replay, lalu periksa CI, laporan, dan screenshot."
+keywords: [upgrade, migration, breaking changes, changelog]
+---
+
+import { SetupPrompt } from '../snippets/setup-prompt-card.jsx';
+
+export const upgradePrompt = `Tingkatkan e2e di proyek ini dari 0.26 ke 0.27. Dokumentasi: \`https://e2e.com/docs/upgrading.md\`
+
+1. Jalankan \`git status\`. Jika ada perubahan yang belum di-commit, berhenti dan tanyakan kepada saya apa yang harus dilakukan.
+2. Jalankan \`npx e2e upgrade\` (atau perintah pnpm atau bun yang setara), lalu baca \`node_modules/e2e/docs/upgrading.mdx\`. Periksa setiap API yang Anda ubah di \`node_modules/e2e/docs/reference/\`. Jangan menebak.
+3. Perbarui \`e2e.config.ts\`: pindahkan \`app\` target ke dalam engine, ubah \`command\` menjadi service \`server()\`, dan hapus \`platform\` dari target. Atur \`appIdentity\` dan \`environment\` sesuai panduan.
+4. Jalankan \`npx e2e list\` dan perbaiki setiap error \`INVALID_CONFIG\`. \`COLLECTION_ERROR\` yang menyebut file tes berarti konfigurasi sudah berhasil dimuat.
+5. Perbarui tes, fixture, dan page object sampai \`npx e2e list\` mencetak setiap tes. Jalankan \`npx tsc --noEmit\` jika proyek melakukan pemeriksaan tipe, dan perbaiki semua error.
+6. Pemeriksaan tipe melewatkan perubahan di bawah "Changes that still compile". Cari masing-masing secara manual: popup dan jendela kedua, panggilan \`app.open()\` berulang, kode yang membaca halaman tepat setelah membukanya, dan \`response.headers\`.
+7. Perbarui file CI, skrip, dan reporter kustom: jalur cache browser, variabel \`PLAYWRIGHT_*\`, flag yang dihapus, dan field laporan yang berubah nama.
+8. Merekam ulang cache replay memanggil model dan menimbulkan biaya. Tanyakan kepada saya sebelum melakukannya. Lalu jalankan rangkaian tes sekali tanpa \`--strict-cache\`.
+9. Perbaiki kegagalan sampai \`npx e2e run\` lolos. Jangan melemahkan atau menghapus assertion untuk mencapainya. Jika tes gagal karena aplikasi bermasalah, beri tahu saya.
+10. Tunjukkan baseline screenshot mana pun yang berubah sebelum Anda memperbaruinya. Cantumkan apa yang Anda ubah dan apa yang tidak dapat Anda verifikasi, seperti eksekusi perangkat atau CI.`;
+
+`e2e` 0.27.0 mengubah cara Anda mengonfigurasi aplikasi yang diuji, cara tes
+menjangkau tab dan perangkat, serta cara langkah agent di-cache. Sebagian besar
+kode lama gagal dengan error yang menyebutkan perbaikannya. Beberapa panggilan
+tetap berjalan tetapi melakukan hal berbeda, jadi baca
+[Perubahan yang tetap dapat dikompilasi](#changes-that-still-compile) meskipun
+rangkaian tes Anda lolos.
+
+<SetupPrompt>
+
+<Prompt description={upgradePrompt} children={upgradePrompt} actions={["copy", "cursor"]} />
+
+</SetupPrompt>
+
+## Tingkatkan semua paket bersamaan
+
+<CodeGroup>
+```bash npm
+npx e2e upgrade --dry-run   # show the plan
+npx e2e upgrade
+```
+
+```bash pnpm
+pnpm exec e2e upgrade --dry-run   # show the plan
+pnpm exec e2e upgrade
+```
+
+```bash bun
+bunx e2e upgrade --dry-run   # show the plan
+bunx e2e upgrade
+```
+</CodeGroup>
+
+Perintah ini memperbarui `e2e`, setiap paket `@e2e-dev/*` di `package.json`
+Anda, dan salinan skill agent Anda. Perintah ini juga menambahkan
+`@e2e-dev/core`, yang kini dibutuhkan engine di sampingnya. Jika Anda mengedit
+`package.json` secara manual, gunakan versi berikut:
+
+- `e2e` 0.27.0 dan `@e2e-dev/core` 0.27.0
+- `@e2e-dev/web` 0.18.0
+- `@e2e-dev/mobile` 0.14.0
+- `@e2e-dev/desktop` 0.2.0
+- `@e2e-dev/electron` 0.2.0
+
+`e2e` dan `@e2e-dev/core` harus memiliki versi yang sama. Jika dua versi
+`@e2e-dev/core` dimuat dalam satu eksekusi, eksekusi berhenti dengan
+`INVALID_CONFIG` dan menyebut kedua salinannya. `npm ls e2e @e2e-dev/core`
+menunjukkan dari mana salinan kedua berasal. Di monorepo, tingkatkan setiap
+paket yang berbagi konfigurasi atau fixture secara bersamaan.
+
+## Perbarui konfigurasi Anda
+
+Engine kini menerima `app`, dan dev server adalah [service](/services):
+
+```diff title="e2e.config.ts"
+- import type { E2EConfig } from 'e2e';
++ import { defineConfig, server } from 'e2e';
+  import { web } from '@e2e-dev/web';
+
++ const app = server({
++   executable: 'npm',
++   args: ['run', 'dev'],
++   host: 'localhost',
++   port: 3000,
++   readyPath: '/health',
++   reuseExisting: true,
++   autoStart: false,
++ });
++
+- export default {
++ export default defineConfig({
++   services: { app },
+    targets: [{
+      name: 'web',
+-     platform: 'web',
+-     engine: web(),
+-     app: {
+-       url: 'http://localhost:3000',
+-       identity: 'shop',
+-       readyUrl: 'http://localhost:3000/health',
+-       command: { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
+-     },
++     engine: web({ app: { service: 'app' } }),
++     appIdentity: 'shop',
+    }],
+- } satisfies E2EConfig;
++ });
+```
+
+Jika proses lain memulai aplikasi Anda, lewati service dan tulis
+`web({ app: { url } })`. `autoStart: false` memulai server hanya untuk target
+yang memakainya, seperti `command` sebelumnya.
+
+- **`{port}` pada `args` atau `env` kini berupa fungsi.** Tulis
+  `args: ({ port }) => ['dev', '--port', String(port)]`. Lihat
+  [`server()`](/reference/config#server).
+- **Jika URL aplikasi Anda memiliki jalur**, seperti
+  `http://localhost:3000/store/`, pertahankan di `web({ app: { url } })` lalu
+  tambahkan `needs: { app }` pada target. URL service tidak memiliki jalur.
+
+| Di 0.26 | Di 0.27 |
+| --- | --- |
+| `app` pada target perangkat, desktop, atau Electron | `mobile({ platform, app: { bundleId, appPath } })`, `desktop({ app: { bundleId } })`, `electron({ app: { appPath } })` |
+| `web({ basicAuth, headers, credentialOrigins })` | `web({ app: { url, basicAuth, headers, credentialOrigins } })`. Kata sandi `basicAuth` berupa string biasa, seperti `process.env.STAGING_PASSWORD`, bukan `secrets.get()`. |
+| `app.identity`, `app.environment` | [`appIdentity`](/reference/config#appidentity) dan [`environment`](/reference/config#environment) pada target |
+| `platform` pada target | Hapus. Engine yang menetapkan platform. |
+| Target tanpa `engine` | `engine` wajib diisi. Untuk tes API, lihat [Tanpa browser](/api-testing#without-a-browser). |
+
+- **`environment` selalu `'test'` secara bawaan.** Sebelumnya bernilai
+  `'production'` untuk URL yang di-deploy. Jika Anda mengandalkannya, atur
+  `environment: 'production'`.
+- **Service dimulai secara paralel.** Sebelumnya service dimulai satu per satu
+  sesuai urutan daftarnya. Jika satu service memerlukan service lain siap lebih
+  dulu, tambahkan ke
+  [`needs`](/services#use-a-service-from-another-service-or-tool), seperti
+  `needs: { db }`.
+
+## Perbarui tes Anda
+
+Fixture `browser`, `device`, `electron`, dan `desktop` telah dihapus. Gunakan
+`app` untuk membuka dan menutup aplikasi, `screen` untuk satu tab atau jendela,
+dan `context` untuk semua yang mereka bagikan:
+
+```diff title="tests/reports.e2e.ts"
+- test('exports a report', async ({ app, screen, browser }) => {
+-   await app.open('/reports');
+-   await browser.locator('#export').tap();
+-   await browser.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
++ test('exports a report', async ({ screen, context }) => {
++   await screen.navigate('/reports');
++   await screen.locator('#export').tap();
++   await context.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
+  });
+```
+
+Setiap tes harus memanggil `app.open()` atau `screen.navigate()` sebelum
+menggunakan layar, atau gagal dengan `APP_NOT_OPEN`. Ini kini mencakup
+perangkat, di mana tes sebelumnya dapat dimulai dari kondisi yang ditinggalkan
+tes terakhir. `app.open()` tidak lagi menerima jalur. Untuk `app.restart()`,
+`app.clearState()`, `app.back()`, dan method `app` lain yang dihapus, lihat
+[tabel migrasi `app`](/reference/app#migration).
+
+| Di 0.26 | Di 0.27 |
+| --- | --- |
+| `browser.goto(path)`, `app.open(path)` | `screen.navigate(path)` |
+| `browser.locator()`, `evaluate()`, `url()`, `title()`, `reload()`, `keyboard`, `mouse` | Nama yang sama pada `screen` |
+| `browser.route()`, `cookies()`, `onDialog()`, `waitForResponse()`, `clock` | Nama yang sama pada `context` |
+| `expect(browser)`, `expect(electron)` | `expect(screen)`, tetapi `toHaveClass(locator, value)` kini menjadi `expect(locator).toHaveClass(value)` |
+| `browser.waitForPopup()`, `waitForWindow()` di Electron dan desktop | `context.waitForScreen()` |
+| `browser.tabs()`, `browser.newTab()` | `await context.screens()`, `context.newScreen()` |
+| `device.openLink(url)`, `device.dismissKeyboard()`, `device.viewport()` | `screen.navigate(url)`, `screen.keyboard.dismiss()`, `screen.viewport()` |
+| `device.openApp(id)`, `installApp()`, `closeApp()` | `app.open({ app: id })`, `app.install()`, `app.close()` |
+| Pengaturan perangkat, seperti `device.setLocation()` | Nama yang sama pada `context` |
+| `electron.launch(options)` | `app.open({ ...options, restart: true })`. Opsi hanya berlaku untuk peluncuran itu, jadi berikan lagi setelah restart. |
+| `electron.evaluate()` | `app.evaluate()` |
+| `absolutePath` pada unduhan | `path`, yang kini absolut |
+| Tipe `Browser`, `Device`, `Electron`, `Desktop` | `WebScreen`, `MobileScreen`, `ElectronScreen`, `DesktopScreen` untuk satu tab atau jendela, atau `WebContext` dan seterusnya untuk context |
+
+[Yang dimiliki setiap engine](/reference/context#what-each-engine-has)
+mencantumkan anggota per platform. Perubahan di bawah juga memerlukan
+pengeditan:
+
+- **Swipe menerima `distance` dan `duration`.** `momentum` dihapus dari
+  `swipe()` dan `scrollUntilVisible()`. `distance` adalah fraksi kontainer yang
+  di-scroll, hingga `1`. Lihat [`screen.swipe`](/reference/screen#screen-swipe).
+- **`screen.back()` dan `screen.forward()` gagal di browser bila tidak ada
+  tujuan.** Sebelumnya keduanya lolos tanpa berpindah. Hapus panggilan tersebut
+  atau bernavigasi lebih dulu.
+- **Tes perangkat tidak dapat lagi memakai `app`, `screen`, atau pengaturan
+  perangkat di `beforeAll`.** Pindahkan penyiapan itu ke `beforeEach` atau
+  [fixture](/fixtures#run-a-fixture-for-every-test).
+- **`context` dan `launch` adalah fixture bawaan.** Ganti nama fixture milik
+  Anda sendiri yang memakai nama tersebut, karena milik Anda akan menggantikan
+  fixture bawaan.
+
+## Perubahan yang tetap dapat dikompilasi
+
+e2e tidak memeriksa tipe tes Anda, sehingga perubahan ini tetap berjalan tanpa
+error dan muncul sebagai kegagalan yang membingungkan, atau tes yang lolos
+karena alasan yang salah. Cari masing-masing di rangkaian tes Anda.
+
+### `screen` tetap di tab atau jendela pertama
+
+`screen` sebelumnya berpindah ke popup setelah `waitForPopup()`, dan di desktop
+ke jendela mana pun yang sedang fokus. Sekarang `screen` tidak pernah
+berpindah. Gunakan screen yang dikembalikan `context.waitForScreen()`:
+
+```diff
+- await browser.waitForPopup(() => screen.getByRole('button', 'Pay').tap());
+- await screen.getByRole('button', 'Confirm').tap();
++ const popup = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
++ await popup.getByRole('button', 'Confirm').tap();
+```
+
+Jika Anda hanya mengganti nama method, `screen` mencari `Confirm` di halaman di
+balik popup. Agent bekerja di tab aktif, jadi panggil `await popup.activate()`
+sebelum `agent.act()` yang berjalan di popup. Untuk dialog desktop yang terbuka
+sendiri, gunakan `context.waitForScreen({ title })`.
+
+### `app.open()` tidak mereset aplikasi yang terbuka
+
+`app.open()` kedua dalam tes yang sama sebelumnya memuat ulang URL aplikasi,
+atau meluncurkan ulang aplikasi mobile atau desktop. Kini ia membiarkan
+aplikasi di posisinya saat ini:
+
+```diff
+- await app.open();
++ await screen.navigate(''); // on the web, to go back to the app's URL
+```
+
+```diff
+- await app.open();
++ await app.open({ restart: true }); // on any engine, to start fresh with data kept
+```
+
+### Membuka halaman tidak menunggu `load`
+
+`app.open()` dan `screen.navigate()` kembali saat `DOMContentLoaded`, sehingga
+gambar dan skrip yang lambat mungkin masih dimuat. Locator menunggu sendiri.
+Sebelum `evaluate()` atau ketukan pada koordinat, tunggu elemen yang Anda
+butuhkan, atau minta perilaku lama:
+
+```diff
+- await browser.goto('/chart');
++ await screen.navigate('/chart', { waitUntil: 'load' });
+```
+
+### `request` mengembalikan Fetch `Response`
+
+`headers` kini berupa objek `Headers`, sehingga `response.headers['x-total']`
+bernilai `undefined`. Proyek TypeScript yang ketat akan melaporkannya, tetapi
+eksekusi tidak:
+
+```diff
+  const response = await request.get('/api/orders');
+- const total = response.headers['x-total'];
+- const orders = await response.json<Order[]>();
++ const total = response.headers.get('x-total');
++ const orders = await response.json();
+```
+
+Anda hanya dapat membaca body sekali. Simpan hasilnya, atau panggil
+`response.clone()` sebelum pembacaan pertama. `body()` kini menjadi `bytes()`,
+dan `timeout` berakhir saat header tiba sehingga tidak lagi mencakup body yang
+lambat. Respons dari `context.waitForResponse()` tetap memiliki header berupa
+objek biasa. Lihat [`Response`](/reference/request#response).
+
+## Rekam ulang cache replay
+
+Langkah agent kini disimpan sebagai file `.replay.yaml` dengan pemeriksaan yang
+membuktikan langkah berhasil. Rekaman dari 0.26 berupa file `.json` dan tidak
+lagi diputar ulang, sehingga eksekusi pertama memanggil model untuk setiap
+`agent.act()`.
+
+1. Tetapkan nama tes, `appIdentity`, dan `environment` lebih dulu. Mengubahnya
+   nanti berarti harus merekam ulang.
+2. Jika Anda memakainya, pastikan `@e2e-dev/acp` 0.1.6 dan `@e2e-dev/decision`
+   0.3.5 atau lebih baru sudah terpasang. Pada versi lebih lama, langkah lolos
+   tetapi tidak pernah disimpan.
+3. Jalankan rangkaian tes sekali di mesin Anda tanpa `--strict-cache`. Jika
+   konfigurasi Anda mengatur `cache.strict`, nonaktifkan untuk eksekusi ini.
+4. Hapus file `.json` lama dari `.e2e/cache/`. Jangan gunakan `e2e cache clear`,
+   karena perintah itu juga menghapus rekaman yang baru.
+5. Jika Anda melakukan commit rekaman, hapus `.e2e/cache/` dari `.gitignore`
+   jika ada, tambahkan baris berikut, lalu commit file baru:
+
+```text title=".gitignore"
+.e2e/cache/*
+!.e2e/cache/*.replay.yaml
+```
+
+Bungkus teks yang berubah di setiap eksekusi dalam
+[`unique()`](/reference/agent#unique). Langkah tersebut kini hanya diputar
+ulang jika mengisi field, memilih opsi tetap, dan diakhiri maksimal satu
+ketukan tombol. Pecah langkah yang lebih panjang, atau langkah itu akan
+memanggil model setiap kali dan gagal di bawah `--strict-cache`. Hitung tanggal
+di dalam tes, karena "tomorrow" akan memutar ulang tanggal lama:
+
+```ts
+await agent.act('Schedule the delivery for {date}', { params: { date: tomorrow } });
+```
+
+`--strict-cache` juga lebih ketat. `agent.act()` tanpa rekaman kini gagal
+dengan `REPLAY_MISSING` alih-alih memanggil model. Aktifkan kembali di CI
+setelah Anda melakukan commit file baru. Lihat
+[Gagalkan rekaman yang usang](/cache#fail-on-a-stale-recording).
+
+## Web tanpa Playwright
+
+`@e2e-dev/web` mengendalikan browser sendiri dan tidak lagi memasang
+Playwright. Engine mengunduh browser miliknya sendiri, sehingga browser dari
+instalasi Playwright atau image Docker tidak dipakai. Perbarui langkah cache di
+CI:
+
+```diff title=".github/workflows/e2e.yml fragment"
+- path: ~/.cache/ms-playwright
+- key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
++ path: ~/.cache/e2e/browsers
++ key: e2e-browsers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+```
+
+- **Variabel environment.** Ganti nama `PLAYWRIGHT_BROWSERS_PATH` menjadi
+  `E2E_BROWSERS_PATH` dan `PLAYWRIGHT_DOWNLOAD_HOST` menjadi
+  `E2E_DOWNLOAD_HOST`. Mirror Anda harus menyajikan
+  [arsip yang berbeda](/reference/web#installing-browsers). Di balik proxy,
+  atur `NODE_USE_ENV_PROXY=1` di samping `HTTPS_PROXY`.
+- **Firefox dan WebKit hanya berjalan headless**, di macOS arm64, Linux, dan
+  Windows. Di Linux, Firefox memerlukan glibc 2.39 atau lebih baru (Ubuntu
+  24.04), dan WebKit memerlukan pengguna non-root dengan user namespaces.
+  Keduanya tidak membuka URL `file:`, dan WebKit tidak mendukung `timezoneId`.
+  Lihat [Memasang browser](/reference/web#installing-browsers).
+- **`web({ webmcp })` kini menjadi `web({ webMcp })`.** Di tes,
+  `browser.webmcp` menjadi `screen.webMcp`, dan `tools()`-nya menjadi
+  `listTools()`. Lihat [WebMCP](/reference/web#webmcp).
+- **`surfaceOf()` menerima `context` milik tes**, dan `page()`-nya
+  mengembalikan sesi CDP sebagai pengganti halaman Playwright. Gunakan `screen`
+  dan `context` sebisa mungkin. Lihat [`surfaceOf`](/reference/web#surfaceof).
+
+## Mobile, desktop, dan Electron
+
+- **Koordinat Android dalam dp**, seperti point di iOS. Bagi koordinat tetap
+  dan persegi panjang `clip` dengan kepadatan layar, lalu perbarui baseline
+  screenshot Android. Untuk tetap memakai piksel sementara waktu, atur
+  [`coordinates: 'px'`](/reference/mobile#coordinates).
+- **Video tidak menggambar sentuhan** kecuali Anda mengatur
+  `videoTouches: true`.
+- **CI gagal dengan `INVALID_CONFIG` ketika perangkat aktif yang cocok lebih
+  banyak dari yang dibutuhkan eksekusi.** Atur `device` atau berikan `--device`
+  untuk memilih.
+- **Tool `swipe` dihapus dari `mobileTools()`.** Agent memiliki swipe bawaan
+  yang dapat diputar ulang.
+- **Perangkat cloud memerlukan `@e2e-dev/mobile` 0.14.0.** Tingkatkan
+  `@e2e-dev/browserstack`, `@e2e-dev/e2b`, `@e2e-dev/limrun`, `@e2e-dev/revyl`,
+  dan `@e2e-dev/testmu` bersamanya. Revyl di Android juga memerlukan
+  `coordinates: 'px'`.
+- **Baris desktop yang ter-scroll keluar dari daftar macOS tidak memiliki
+  konten.** Panggil `scrollUntilVisible()` sebelum menggunakannya.
+  `toBeHidden()` lolos pada baris yang hanya berada di luar layar. Lihat
+  [Visibilitas](/reference/desktop#visibility).
+- **`getByRole` di Electron mengikuti aturan penamaan yang sama seperti web.**
+  `listitem`, `status`, atau `alert` tidak lagi mengambil namanya dari teksnya,
+  jadi gunakan `getByRole('listitem').filter({ hasText: 'Buy milk' })`. Elemen
+  `contenteditable` memerlukan `role="textbox"` agar cocok sebagai textbox.
+
+## CLI, laporan, dan CI
+
+| Di 0.26 | Di 0.27 |
+| --- | --- |
+| `e2e mcp --headless` | Hapus. Sekarang tidak melakukan apa pun dan mencetak peringatan. |
+| `e2e run --ai-trace` | Pasang `@e2e-dev/otel` dan `ai@^7.1.4` lebih dulu. File kini berupa [OpenTelemetry JSON](/reference/cli#output), bukan format devtools AI SDK. |
+| `e2e guide` | Baca `node_modules/e2e/skills/e2e/SKILL.md` dan `node_modules/e2e/docs/`. |
+| `openHost` dari `e2e/runner` | `launch()` dari [`@e2e-dev/core`](/core) |
+
+Skrip yang membaca `report.json` atau `ctrf.json` memerlukan nama field baru:
+
+| Di 0.26 | Di 0.27 |
+| --- | --- |
+| `run.vcs` | `run.git` |
+| `run.environment.ci` | `run.ci`, objek yang tidak ada di luar CI |
+| `run.project.configDigest` | `run.project.digest` |
+| `run.merge.shards[].configDigest`, `configDigest` di CTRF | `projectDigest` |
+| `run.targets[].baseOrigin` | `run.targets[].appIdentity` |
+| `run.targets[].capabilities`, `artifactCapabilities`, `stateCapability` | Dihapus |
+
+Langkah juga memiliki nama baru, seperti `context.route` dan `screen.navigate`.
+`e2e merge-reports` menolak laporan dari 0.26, jadi tingkatkan semua shard
+dalam perubahan yang sama. Di reporter kustom, baca `level` dan `source` pada
+[notice](/reference/reporters#notices) alih-alih mem-parse `message`-nya.
+
+## Periksa screenshot dan secret
+
+<Warning>
+Field kata sandi tidak lagi dihitamkan di screenshot. Laporan, baseline, sesi
+MCP, dan gambar yang dikirim ke provider model menampilkannya seperti yang
+digambar aplikasi, biasanya sebagai titik. Jika aplikasi Anda dapat menampilkan
+kata sandi, nilainya terbaca di gambar. Gunakan kredensial tes.
+</Warning>
+
+- **Tutupi field sensitif di baseline** dengan
+  `toHaveScreenshot('sign-in.png', { mask: [screen.getByLabel('Password')] })`.
+  `mask` hanya menutupi screenshot yang disimpan itu, bukan yang dilihat model.
+  Tinjau baseline yang berubah, lalu jalankan `e2e run --update-snapshots`.
+- **Hanya nilai secret utuh yang disamarkan.** Bagian dari nilai, bentuk
+  base64-nya, atau perbedaan huruf besar/kecil tetap terbaca. Jika aplikasi
+  Anda menampilkan sebagian secret, tambahkan bagian itu ke
+  [`secrets`](/reference/config#secrets) juga (minimal 6 karakter). File `log`
+  milik `server()` tidak pernah disamarkan. Lihat
+  [Penyamaran](/reference/security#redaction).
+- **`app.headers` tetap di origin aplikasi.** Pengalihan ke origin lain, bahkan
+  dari `http:` ke `https:` atau ke `www`, akan menghapusnya. Gunakan URL akhir
+  sebagai `app.url`, atau cantumkan origin lain di
+  [`credentialOrigins`](/reference/web#credentialorigins).
+
+## Engine kustom, tool, dan skrip
+
+Lewati bagian ini jika Anda hanya menulis tes.
+
+<Accordion title="Yang berubah bagi pembuat ekstensi">
+- **Engine** menggunakan kontrak baru. Alokasi berpindah ke `provision()`,
+  setiap tes mendapat handle dari `runtime.launch()`, dan setiap engine
+  mengimplementasikan `appIdentity()`. Mulailah dari
+  [Menulis engine](/writing-an-engine).
+- **Impor engine.** Banyak helper keluar dari `e2e/engine` dan
+  `@e2e-dev/core/engine`, termasuk `EngineHandle` dan `readPngSize`. Tipe
+  rekaman seperti `ProviderRecording` kini berasal dari paket engine.
+- **Skrip pada `@e2e-dev/core`.** `launch()` mengembalikan satu context, dan
+  `newSession()` serta `createAgent()` dihapus. Berikan `agents` dan `cache` ke
+  [`launch()`](/reference/core#launch), dan bagikan browser dengan
+  [`prepare()`](/reference/core#prepare). Di dalam tes, gunakan fixture
+  `launch`.
+- **Executor dan tool.** `read()` dihapus dari context mereka. Agar langkah
+  dapat diputar ulang, executor mengembalikan `verify` bersama
+  [verdict](/executors#the-verdict) yang lolos.
+- **`cache.store` kustom** mengembalikan entri `trace-2`. Buang entri lama.
+- **Provider perangkat.** Hapus `daemonLifecycle: 'managed'`,
+  `coordinateUnit`, dan `coordinateDensity` dari `client` milik lease. Daemon
+  jarak jauh memerlukan URL `https://`. Lihat
+  [Tulis provider](/reference/mobile#write-a-provider).
+
+[Changelog](https://github.com/e2e-inc/e2e/blob/main/packages/e2e/CHANGELOG.md)
+mencantumkan ekspor yang dihapus dari `e2e`, dan disertakan di
+`node_modules/e2e/CHANGELOG.md`. Untuk engine atau `@e2e-dev/core`, baca
+`CHANGELOG.md` di folder paket tersebut di GitHub.
+</Accordion>
+
+## Selanjutnya
+
+<CardGroup cols={2}>
+  <Card title="Konteks tes" icon="window-restore" href="/reference/context">
+    Tab, jendela, dan pengguna kedua dalam satu tes.
+  </Card>
+  <Card title="Debugging" icon="bug" href="/debugging">
+    Cari tahu mengapa tes gagal setelah peningkatan.
+  </Card>
+</CardGroup>

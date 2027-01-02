@@ -1,27 +1,28 @@
 ---
 title: सब्सक्रिप्शन
 description: "अपने मौजूदा सब्सक्रिप्शन या Claude Code, Codex, Devin या Antigravity जैसे ACP कोडिंग एजेंट से AI टेस्ट स्टेप चलाएँ।"
-"og:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d49a0e9"
-"twitter:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d49a0e9"
+"og:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d99a0e9"
+"twitter:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d99a0e9"
 ---
 
-एजेंट स्टेप उस प्लान पर चलाएँ जिसके पैसे आप पहले से देते हैं। एक बार साइन इन
-करें, फिर `e2e.config.ts` में उस प्लान का मॉडल इस्तेमाल करें।
+जिस प्लान के पैसे आप पहले से देते हैं, उस पर एजेंट स्टेप चलाएँ। या तो सीधे
+`e2e login` से साइन इन करें, या जिस कोडिंग एजेंट में आप पहले से साइन इन हैं उसके
+ज़रिए स्टेप चलाएँ।
 
 | प्लान | कैसे कनेक्ट करें |
 | --- | --- |
 | ChatGPT Plus या Pro | `npx e2e login openai` |
 | GitHub Copilot | `npx e2e login github-copilot` |
-| OpenCode Console (OpenCode Zen और OpenCode Go) | `npx e2e login opencode-console` |
+| OpenCode Console (Zen और Go) | `npx e2e login opencode-console` |
 | SuperGrok या X Premium+ | `npx e2e login spacexsi` |
-| Claude Max या Team (Claude Code) | API key, जिसका ख़र्च प्लान के हर महीने के API क्रेडिट से कटता है, उसकी यूसेज लिमिट से नहीं |
-| Claude Code, Codex, Devin, या Antigravity लॉगिन | [स्टेप अपने कोडिंग एजेंट पर चलाएँ](#use-your-coding-agent) |
+| Claude Max या Team | प्लान के मासिक API क्रेडिट से बनी API key |
+| Claude Code, Codex, Devin, या Antigravity | [अपना कोडिंग एजेंट इस्तेमाल करें](#use-your-coding-agent) |
 
 ## सेटअप करें
 
-नए प्रोजेक्ट के लिए `e2e init` चलाएँ और अपना प्लान चुनें
-([क्विकस्टार्ट](/quickstart))। पहले से बने प्रोजेक्ट के लिए पैकेज इंस्टॉल करें,
-साइन इन करें, और `e2e.config.ts` में `agents: { default: agent }` सेट करें।
+नए प्रोजेक्ट के लिए `npx e2e init` आपका प्लान खुद कॉन्फ़िगर कर देता है। पहले से
+बने प्रोजेक्ट के लिए प्रोवाइडर पैकेज इंस्टॉल करें, साइन इन करें, और
+`e2e.config.ts` में `agents: { default: agent }` सेट करें:
 
 <Tabs>
   <Tab title="ChatGPT">
@@ -72,8 +73,8 @@ import { copilot } from 'e2e/oauth/copilot';
 const agent = { model: copilot('claude-sonnet-5') };
 ```
 
-आपका प्लान कौन से मॉडल देता है, यह GitHub तय करता है। [मॉडल चुनें](#pick-a-model)
-देखें।
+कौन से मॉडल उपलब्ध हैं यह आपके Copilot प्लान पर निर्भर करता है; क्या चालू है यह
+देखने के लिए `npx e2e models` चलाएँ।
   </Tab>
   <Tab title="OpenCode Console">
 <CodeGroup>
@@ -96,15 +97,11 @@ bunx e2e login opencode-console
 ```ts title="Model setup"
 import { opencodeConsole } from 'e2e/oauth/opencode-console';
 
-// OpenCode Zen, billed to the workspace's credits
+// OpenCode Zen (workspace credits)
 const agent = { model: opencodeConsole('deepseek-v4.1-flash') };
-// OpenCode Go, billed to your Go subscription
+// OpenCode Go (Go subscription)
 const goAgent = { model: opencodeConsole('go/deepseek-v4.1-flash') };
 ```
-
-Anthropic वाले रूट पर, जो कॉल `maxOutputTokens` सेट नहीं करती, वह 8192 माँगती है।
-वजह यह है कि Anthropic SDK उन id को नहीं जानता जो OpenCode वहाँ देता है। अपने आप
-वह रिक्वेस्ट को 4096 टोकन तक सीमित कर देता है, और बस वॉर्निंग देता है।
   </Tab>
   <Tab title="SuperGrok">
 <CodeGroup>
@@ -131,16 +128,16 @@ const agent = { model: grok('grok-4') };
 ```
   </Tab>
   <Tab title="Claude Max या Team">
-Claude प्लान में दूसरे ऐप्स के लिए साइन इन नहीं होता। एजेंट स्टेप खुद Claude Code
-पर, उसके अपने लॉगिन के साथ चलाने हैं, तो [अपना कोडिंग एजेंट](#use-your-coding-agent)
-देखें। नए प्रोजेक्ट में प्लान के API क्रेडिट इस्तेमाल करने के लिए `e2e init` में
-मॉडल के लिए **Skip for now** चुनें। फिर:
+Claude Code के अपने लॉगिन से स्टेप चलाने के लिए
+[अपना कोडिंग एजेंट इस्तेमाल करें](#use-your-coding-agent) देखें। इसकी जगह अपने
+प्लान के मासिक API क्रेडिट इस्तेमाल करने के लिए:
 
-1. claude.ai में एक Claude Console ऑर्गनाइज़ेशन लिंक करें। Max पर
-   Settings > Billing में जाएँ। Team पर कोई Owner या Primary Owner
-   Organization settings > Billing में जाता है। [Anthropic की गाइड](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-and-team-plans) देखें।
-2. उस ऑर्गनाइज़ेशन में एक API key बनाएँ। उसे `ANTHROPIC_API_KEY` में सेट करें।
-3. पैकेज इंस्टॉल करें और मॉडल सेट करें:
+1. claude.ai में एक Claude Console ऑर्गनाइज़ेशन लिंक करें (Max पर
+   Settings > Billing, Team पर Organization settings > Billing)।
+   [Anthropic की गाइड](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-and-team-plans)
+   देखें।
+2. उस ऑर्गनाइज़ेशन में एक API key बनाएँ और `ANTHROPIC_API_KEY` सेट करें।
+3. `@ai-sdk/anthropic` इंस्टॉल करें और मॉडल कॉन्फ़िगर करें:
 
 <CodeGroup>
 ```bash npm
@@ -162,17 +159,15 @@ import { anthropic } from '@ai-sdk/anthropic';
 const agent = { model: anthropic('claude-sonnet-5-5') };
 ```
 
-`e2e.config.ts` में `agents: { default: agent }` सेट करें।
-
-बचे हुए क्रेडिट हर बिलिंग साइकिल के आख़िर में ख़त्म हो जाते हैं। बाकी Claude
-प्लान में API क्रेडिट नहीं होते। उन पर कोई [API प्रोवाइडर](/models) इस्तेमाल करें,
-या अपने Copilot प्लान से कोई Claude मॉडल।
+बाकी Claude प्लान में API क्रेडिट नहीं होते; उनकी जगह कोई
+[API प्रोवाइडर](/models) या Copilot के ज़रिए कोई Claude मॉडल इस्तेमाल करें।
   </Tab>
 </Tabs>
 
 ## मॉडल चुनें
 
-`e2e models` उन मॉडल id की लिस्ट देता है जो आपका लॉगिन इस्तेमाल कर सकता है:
+आपका लॉगिन जिन सटीक मॉडल ID को कॉल कर सकता है उनकी लिस्ट देखने के लिए
+`e2e models` चलाएँ:
 
 <CodeGroup>
 ```bash npm
@@ -191,66 +186,33 @@ bunx e2e models openai     # one provider
 ```
 </CodeGroup>
 
-id हमेशा वह नाम नहीं होता जो वेंडर का ऐप दिखाता है।
+- **Copilot:** जिन मॉडल पर `not enabled` लिखा है, उन्हें GitHub Copilot सेटिंग में
+  चालू करना होगा। Copilot Free सिर्फ़ ऑटो मॉडल सिलेक्शन इस्तेमाल करता है, इसलिए
+  सीधे मॉडल ID देना अक्सर फ़ेल हो जाता है।
+- **OpenCode Console:** आपके पास Go होने पर `go/` मॉडल दिखाता है (या सेट होने पर
+  `OPENCODE_API_KEY` पढ़ता है)।
 
-`OPENCODE_API_KEY` सेट हो, तो `e2e models opencode-console` उन id की लिस्ट देता है
-जो वह key देती है। यह वही key है जो `opencodeConsole()` लॉगिन की जगह इस्तेमाल
-करता है।
+## लॉगिन और CI मैनेज करें
 
-- **Copilot** मॉडल पर `not enabled` लिखता है (GitHub पर अपनी Copilot सेटिंग में
-  मॉडल चालू करें, या अपनी सीट मैनेज करने वाले एडमिन से कहें) और
-  `no chat or responses` लिखता है (कोई दूसरा मॉडल इस्तेमाल करें)। आपका प्लान
-  क्या देता है, यह उसे नहीं दिखता: Copilot Free पर GitHub मॉडल
-  [सिर्फ़ ऑटो मॉडल सिलेक्शन से](https://docs.github.com/en/copilot/get-started/plans)
-  देता है, इसलिए id से बुलाया गया मॉडल अक्सर मना हो जाता है। तब रन
-  `MODEL_UNAVAILABLE` के साथ रुक जाता है, और उसमें मॉडल का नाम होता है। कोई और
-  id या कोई [API प्रोवाइडर](/models) चुनें।
-- **OpenCode Console** `go/` मॉडल तभी दिखाता है जब आपके पास Go हो। जो मॉडल आपके
-  वर्कस्पेस ने बंद किए हैं, और Zen के फ़्री मॉडल, वह लिस्ट में नहीं दिखाता। chat
-  completions मॉडल के लिए `providerOptions` की key `opencode` रखें, बाकी के लिए
-  `openai`, `anthropic` या `google`।
+कनेक्ट किए अकाउंट देखने के लिए `npx e2e login` और किसी एक को हटाने के लिए
+`npx e2e logout <provider>` चलाएँ। एक्सपायर हुए टोकन अपने आप रिफ़्रेश हो जाते
+हैं। बिना ब्राउज़र के ChatGPT साइन-इन के लिए `--device` पास करें, या `gh` के बिना
+Copilot के लिए `--client-id` / `--enterprise-url` पास करें।
+[`e2e login`](/reference/cli#e2e-login) देखें।
 
-## साइन इन में मदद
-
-- **ChatGPT** आपका ब्राउज़र खोलता है। इसकी जगह डिवाइस कोड इस्तेमाल करने के लिए
-  `--device` पास करें।
-- **Copilot** आपका GitHub CLI (`gh`) लॉगिन दोबारा इस्तेमाल करता है। `gh` न हो,
-  तो डिवाइस फ़्लो चालू वाले अपने GitHub OAuth ऐप के लिए `--client-id` पास करें
-  (GitHub Enterprise के लिए `--enterprise-url` जोड़ें)।
-- **OpenCode Console** आपके वर्कस्पेस में अप्रूव करने के लिए एक डिवाइस कोड प्रिंट
-  करता है। बाद में वर्कस्पेस बदलने के लिए `npx e2e logout opencode-console` चलाएँ
-  और दोबारा साइन इन करें।
-- **SuperGrok** एक डिवाइस कोड और वेरिफ़िकेशन URL प्रिंट करता है।
-
-कौन से अकाउंट कनेक्ट हैं यह देखने के लिए बिना आर्ग्युमेंट के `npx e2e login` चलाएँ,
-और किसी एक को हटाने के लिए `npx e2e logout`। एक्सपायर हुए टोकन अपने-आप रिफ़्रेश हो
-जाते हैं (पैरेलल वर्कर में भी)। अगर कोई सेव किया हुआ लॉगिन काम करना बंद कर दे, तो
-e2e बताता है कि कौन-सी `npx e2e login <provider>` कमांड दोबारा चलानी है। अगर
-क्रेडेंशियल फ़ाइल किसी रिफ़्रेश हुए लॉगिन को सेव न कर पाए (जैसे डिस्क भर जाने पर),
-तो वह कॉल वजह के साथ फ़ेल हो जाती है, और वह प्रोसेस उस लॉगिन का इस्तेमाल जारी
-रखता है। सभी फ़्लैग के लिए [CLI रेफ़रेंस](/reference/cli#e2e-login) देखें।
-
-## CI
-
-CI में API key इस्तेमाल करें। Claude Max या Team पहले से एक key इस्तेमाल करता है।
-OpenCode Console के लिए `OPENCODE_API_KEY` में OpenCode Go सब्सक्रिप्शन की API key
-डालें, या Console में बनी सर्विस अकाउंट API key (Service Accounts, फिर API Keys)।
-ChatGPT, Copilot और SuperGrok के लिए कोई [API प्रोवाइडर](/models) इस्तेमाल करें।
-
-[`E2E_OAUTH_CREDENTIALS`](/reference/environment) CI को सेव किया हुआ लॉगिन दे सकता
-है, लेकिन e2e रिफ़्रेश हुए टोकन वापस उसमें सेव नहीं करता। जिस लॉगिन का रिफ़्रेश
-टोकन बदलता रहता है, वह वहाँ कुछ ही समय तक चलता है।
+CI में इंटरैक्टिव लॉगिन की जगह API key (`ANTHROPIC_API_KEY`, `OPENCODE_API_KEY`,
+या कोई [API प्रोवाइडर](/models)) इस्तेमाल करें।
+[`E2E_OAUTH_CREDENTIALS`](/reference/environment) CI को सेव किया हुआ लॉगिन दे
+सकता है, लेकिन e2e रिफ़्रेश हुए टोकन वापस उसमें नहीं लिख सकता।
 
 ## अपना कोडिंग एजेंट इस्तेमाल करें
 
-`@e2e-dev/acp` किसी कोडिंग एजेंट के अपने लॉगिन या API key के ज़रिए एजेंट स्टेप
-और `e2e explore` चलाता है। Claude Code, Codex, Devin, या Antigravity के लिए
-प्रीसेट इस्तेमाल करें। किसी दूसरे एजेंट के लिए `acp({ command, args, env })`
-इस्तेमाल करें ताकि ऐसा CLI शुरू हो जो e2e MCP सर्वर को स्वीकार करे और stdio पर
-ACP बोले। [Agent Client Protocol](https://agentclientprotocol.com)
+`@e2e-dev/acp` [Agent Client Protocol](https://agentclientprotocol.com) (ACP) के
+ज़रिए किसी कोडिंग एजेंट के अपने लॉगिन या API key से एजेंट स्टेप और `e2e explore`
+चलाता है।
 
-### एक्ज़ीक्यूटर इंस्टॉल करें
-
+<Steps>
+  <Step title="@e2e-dev/acp इंस्टॉल करें">
 <CodeGroup>
 ```bash npm
 npm install -D @e2e-dev/acp
@@ -264,16 +226,12 @@ pnpm add -D @e2e-dev/acp
 bun add -d @e2e-dev/acp
 ```
 </CodeGroup>
-
-### अपना एजेंट चुनें
-
-अपने एजेंट का स्निपेट `e2e.config.ts` में जोड़ें और `agents.default.executor` को
-`executor` पर सेट करें।
-
+  </Step>
+  <Step title="अपना कोडिंग एजेंट चुनें">
 <Tabs>
   <Tab title="Claude Code">
-Claude Code ACP अडैप्टर इंस्टॉल करें। `claude` से साइन इन करें या
-`ANTHROPIC_API_KEY` सेट करें।
+अडैप्टर इंस्टॉल करें, फिर `claude` से साइन इन करें या `ANTHROPIC_API_KEY` सेट
+करें:
 
 <CodeGroup>
 ```bash npm
@@ -294,15 +252,10 @@ import { claudeCode } from '@e2e-dev/acp';
 
 const executor = claudeCode({ model: 'sonnet' });
 ```
-
-जब एग्ज़ीक्यूटेबल आपके `PATH` में हो, तो आप अडैप्टर को
-`acp({ command: 'claude-agent-acp' })` से भी लॉन्च कर सकते हैं। लोकली इंस्टॉल
-किए गए अडैप्टर को ढूँढने और नीचे बताई गई Claude Code सेटिंग्स लागू करने के लिए
-`claudeCode()` चुनें।
   </Tab>
   <Tab title="Codex">
-Codex ACP अडैप्टर इंस्टॉल करें, फिर `codex login` चलाएँ या `CODEX_API_KEY` या
-`OPENAI_API_KEY` सेट करें।
+अडैप्टर इंस्टॉल करें, फिर `codex login` चलाएँ या `CODEX_API_KEY` /
+`OPENAI_API_KEY` सेट करें:
 
 <CodeGroup>
 ```bash npm
@@ -324,25 +277,12 @@ import { codex } from '@e2e-dev/acp';
 const executor = codex();
 ```
 
-<Accordion title="Codex साइन-इन ऑप्शन">
-अगर Codex के पास कोई सेव किया हुआ लॉगिन नहीं है, तो `codex()` उसे API key से
-साइन इन कर सकता है। Codex वह लॉगिन `codex logout` तक बनाए रखता है। डिफ़ॉल्ट
-स्टोर `CODEX_HOME/auth.json` है। नए `CODEX_HOME` पर पहला सेशन अकेले चलाएँ ताकि
-Codex अपना लोकल स्टेट सेट अप कर सके।
-[Key प्राथमिकता और साइन-इन नियम](/reference/environment#model)
-
-जब `APP_SERVER_LOGS` में कोई नॉन-एम्प्टी वैल्यू हो, तो सेव किया हुआ लॉगिन इस्तेमाल
-करें, क्योंकि API-key साइन-इन के दौरान अडैप्टर क्रेडेंशियल लॉग कर देगा। दोनों key
-को Codex प्रोसेस से बाहर रखने के लिए
-`env: { CODEX_API_KEY: '', OPENAI_API_KEY: '' }` पास करें।
-</Accordion>
+[key प्राथमिकता](/reference/environment#model) देखें। जब `APP_SERVER_LOGS` सेट
+हो, तो API-key साइन-इन से बचें (यह क्रेडेंशियल लॉग कर देता है)।
   </Tab>
   <Tab title="Devin">
-लेटेस्ट Devin CLI इंस्टॉल करें और `devin` को अपने `PATH` में रखें। macOS या Linux
-पर `curl -fsSL https://cli.devin.ai/install.sh | bash` चलाएँ। Homebrew के साथ
-`brew install --cask devin-cli` चलाएँ। `devin auth login` चलाएँ या
-`WINDSURF_API_KEY` सेट करें।
-[Devin CLI इंस्टॉलेशन गाइड](https://docs.devin.ai/cli/)
+[Devin CLI](https://docs.devin.ai/cli/) इंस्टॉल करें (`devin` `PATH` में हो),
+फिर `devin auth login` चलाएँ या `WINDSURF_API_KEY` सेट करें:
 
 ```ts title="e2e.config.ts"
 import { devin } from '@e2e-dev/acp';
@@ -350,27 +290,12 @@ import { devin } from '@e2e-dev/acp';
 const executor = devin({ model: 'swe' });
 ```
 
-`devin()` `model` को `--model` के रूप में पास करता है ताकि Devin `swe` और बाकी
-फ़ैमिली नाम या एलियास रिज़ॉल्व कर सके। किसी खास मॉडल, जैसे SWE-2.1, के लिए
-Devin के `/model` पिकर वाला नाम इस्तेमाल करें। अगर Devin नाम रिज़ॉल्व न कर पाए,
-तो वह अपने डिफ़ॉल्ट पर फ़ॉलबैक कर सकता है। एनवायरनमेंट से मॉडल चुनने के लिए
-`model` छोड़ दें और `DEVIN_MODEL` सेट करें।
-[Devin ACP ऑप्शन](https://docs.devin.ai/cli/reference/commands.md#devin-acp)
-
-अगर Devin e2e टूल से कनेक्ट न कर पाए, तो `devin update` चलाकर अपडेट करें, या
-Homebrew इंस्टॉल के लिए `brew upgrade --cask devin-cli`।
-
-अलग टेस्ट कॉन्फ़िग के लिए
-`devin({ args: ['--config', '/absolute/path/to/devin-e2e.json'], model: 'swe' })`
-इस्तेमाल करें। कॉन्फ़िग फ़ाइल परमिशन, सबएजेंट और सेटिंग्स इंपोर्ट को कंट्रोल करती
-है। [Devin CLI कॉन्फ़िगरेशन](https://docs.devin.ai/cli/reference/configuration/config-file.md)
+अलग टेस्ट कॉन्फ़िग के लिए `args: ['--config', '/abs/path/to/devin-e2e.json']`
+पास करें, या एनवायरनमेंट में `DEVIN_MODEL` सेट करें।
   </Tab>
   <Tab title="Antigravity">
-Antigravity CLI इंस्टॉल करें और `agy` को अपने `PATH` में रखें।
-[Antigravity CLI इंस्टॉलेशन](https://antigravity.google/docs/install/?tab=cli)
-
-एक्ज़ीक्यूटर के लिए अपना साइन-इन सेव करने के लिए `agy acp --login` चलाएँ।
-[Antigravity ACP सेटअप](https://antigravity.google/docs/cli/acp/#quick-start)
+[Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) इंस्टॉल
+करें (`agy` `PATH` में हो) और `agy acp --login` चलाएँ:
 
 ```ts title="e2e.config.ts"
 import { antigravity } from '@e2e-dev/acp';
@@ -379,64 +304,30 @@ const executor = antigravity();
 ```
   </Tab>
   <Tab title="दूसरे ACP एजेंट">
-एजेंट या उसका अडैप्टर इंस्टॉल करें, फिर उसके CLI से साइन इन करें या ऑथेंटिकेशन
-के लिए वह जो एनवायरनमेंट वेरिएबल इस्तेमाल करता है उसे सेट करें। वह कमांड देखें जो
-stdio पर उसका ACP सर्वर शुरू करती है। अगर आप उस एजेंट को पहले से किसी ACP एडिटर
-में इस्तेमाल करते हैं, तो उसका एग्ज़ीक्यूटेबल, आर्गुमेंट और एनवायरनमेंट सेटिंग्स
-कॉपी करें।
-[ACP रजिस्ट्री में एजेंट ढूँढें](https://agentclientprotocol.com/get-started/registry)
-
-उदाहरण के लिए, अगर लॉन्च कमांड `my-agent --acp` है, तो यह कॉन्फ़िग इस्तेमाल करें
-और कमांड व आर्गुमेंट को अपने हिसाब से बदल दें।
+[ACP रजिस्ट्री](https://agentclientprotocol.com/get-started/registry) से किसी
+भी ऐसे stdio ACP एजेंट के लिए `acp({ command, args, env })` इस्तेमाल करें जो e2e
+द्वारा दिया गया MCP सर्वर स्वीकार करता हो:
 
 ```ts title="e2e.config.ts"
 import { acp } from '@e2e-dev/acp';
 
 const executor = acp({ command: 'my-agent', args: ['--acp'] });
 ```
-
-`command` में `PATH` पर मौजूद एग्ज़ीक्यूटेबल या उसका पूरा पाथ दें। हर आर्गुमेंट को
-`args` की अलग एंट्री में रखें। अगर एजेंट को एनवायरनमेंट ओवरराइड चाहिए, तो उन्हें
-`env` में पास करें। e2e उन्हें उस एनवायरनमेंट में जोड़ देता है जो वह एजेंट को देता
-है।
-
-सेशन खुलने पर e2e जो MCP सर्वर देता है, एजेंट को उसे स्वीकार करना होगा। अगर एजेंट
-HTTP पर MCP सपोर्ट बताता है तो e2e लूपबैक HTTP इस्तेमाल करता है, वरना stdio।
-एजेंट को टूल कॉल को स्ट्रक्चर्ड सर्वर और टूल आइडेंटिटी के साथ रिपोर्ट करना होगा
-जिन्हें e2e पहचान सके। e2e हर सेशन के लिए MCP सर्वर को एक यूनीक नाम देता है।
-[ACP सेशन सेटअप](https://agentclientprotocol.com/protocol/v1/session-setup#mcp-servers)
   </Tab>
 </Tabs>
+  </Step>
+  <Step title="इसे e2e.config.ts में जोड़ें और चलाएँ">
+`e2e.config.ts` में `agents: { default: { executor } }` सेट करें और `--no-cache`
+के साथ एक [एजेंट स्टेप](/quickstart#add-an-agent-step) टेस्ट करें:
 
 ```ts title="e2e.config.ts"
-export default {
+import { defineConfig } from 'e2e';
+
+export default defineConfig({
   // Keep your existing targets and settings.
   agents: { default: { executor } },
-};
+});
 ```
-
-<Accordion title="एक्ज़ीक्यूटर ऑप्शन">
-`acp()` के साथ CLI मॉडल एलियास चुनने के लिए `args` में CLI का मॉडल फ़्लैग या
-`env` में उसका मॉडल एनवायरनमेंट वेरिएबल इस्तेमाल करें।
-
-| ऑप्शन | क्या करता है |
-| --- | --- |
-| `model` | एजेंट के ACP सेशन ऑप्शन से कोई सटीक ID चुनें। `devin()` CLI मॉडल नाम और एलियास स्वीकार करता है। एजेंट को खुद चुनने देने के लिए इसे छोड़ दें। |
-| `effort` | एजेंट के `thought_level` ऑप्शन से मिलने वाली रीज़निंग एफ़र्ट वैल्यू चुनें, जो `model` के बाद लागू होती है। एजेंट को खुद चुनने देने के लिए इसे छोड़ दें। |
-| `args` | `acp()` में कमांड को आर्गुमेंट पास करें। `devin()` और `antigravity()` के साथ `acp` से पहले ग्लोबल CLI आर्गुमेंट पास करें। |
-| `env` | एजेंट प्रोसेस के लिए एनवायरनमेंट वेरिएबल जोड़ें या ओवरराइड करें। |
-| `system` | एजेंट के पहले स्टेप के नियमों में निर्देश जोड़ें। |
-| `name` | रिपोर्ट में एक्ज़ीक्यूटर का लेबल सेट करें। |
-| `mode` | ID से ACP सेशन मोड चुनें। `acp()` पर उपलब्ध है। |
-| `sessionMeta` | ACP सेशन मेटाडेटा में एजेंट के डॉक्यूमेंटेड ऑप्शन भेजें। `acp()` पर उपलब्ध है। |
-</Accordion>
-
-### जाँचें कि एजेंट एक स्टेप चला सकता है
-
-ऐसा टेस्ट चुनें जिसमें एक `agent.act` स्टेप हो जो आपके ऐप में कुछ बदलता हो, और एक
-`expect` जो नतीजा चेक करता हो। अगर स्टेप की रिकॉर्डिंग पहले से है तब भी एजेंट शुरू
-करने के लिए इसे `--no-cache` के साथ चलाएँ। कमांड में अपने टेस्ट का पाथ इस्तेमाल
-करें। [एजेंट स्टेप लिखें](/quickstart#add-an-agent-step)
 
 <CodeGroup>
 ```bash npm
@@ -451,99 +342,58 @@ pnpm exec e2e run --no-cache tests/agent.e2e.ts
 bunx e2e run --no-cache tests/agent.e2e.ts
 ```
 </CodeGroup>
+  </Step>
+</Steps>
 
-<Accordion title="ACP रन में दिक्कत दूर करें">
-ACP ट्रांसक्रिप्ट को स्टेप के `log` आर्टिफ़ैक्ट के रूप में सेव करने के लिए
-`--debug` जोड़ें, और ट्रेस रखने के लिए `--trace=on`।
+<Accordion title="एक्ज़ीक्यूटर ऑप्शन और सीमाएँ">
 
-| आपको क्या दिखता है | क्या चेक करें |
+| ऑप्शन | क्या करता है |
 | --- | --- |
-| e2e एजेंट शुरू नहीं कर पा रहा | अपने प्रीसेट का CLI या अडैप्टर इंस्टॉल करें। `acp()` के लिए एजेंट के ACP लॉन्च निर्देशों से `command` और `args` मिलाएँ। अगर रनर अलग `PATH` इस्तेमाल करता है, तो एग्ज़ीक्यूटेबल का पूरा पाथ आज़माएँ। |
-| एजेंट साइन आउट है | e2e चलाने वाले अकाउंट के रूप में एजेंट के CLI से साइन इन करें, या रनर एनवायरनमेंट में एजेंट का API key वेरिएबल सेट करें। |
-| `INVALID_CONFIG`: एजेंट वह मॉडल या रीज़निंग एफ़र्ट नहीं देता | एरर में लिस्ट की गई कोई वैल्यू इस्तेमाल करें, या `model` या `effort` छोड़ दें और एजेंट के अपने CLI ऑप्शन से उसे चुनें। |
-| एजेंट को स्टेप टूल नहीं मिल रहे | चेक करें कि CLI वर्ज़न ACP क्लाइंट से दिए जाने वाले MCP सर्वर स्वीकार करता है या नहीं। |
-| `POLICY_DENIED` | रिपोर्ट किया गया टूल चेक करें। अगर वह एजेंट का है, तो एजेंट की सेटिंग्स में उसे बंद करें। अगर वह e2e का है, तो हो सकता है एजेंट उसकी पहचान ऐसे रूप में रिपोर्ट कर रहा हो जिसे e2e का यह वर्ज़न नहीं पहचानता। |
+| `model` | सटीक ACP सेशन मॉडल ID (या `devin()` के लिए CLI एलियास)। एजेंट का डिफ़ॉल्ट इस्तेमाल करने के लिए इसे छोड़ दें। |
+| `effort` | एजेंट द्वारा दिया गया रीज़निंग एफ़र्ट (`thought_level`)। |
+| `args`, `env` | एजेंट प्रोसेस के लिए CLI आर्गुमेंट और एनवायरनमेंट ओवरराइड। |
+| `system`, `name` | पहले स्टेप के लिए अतिरिक्त निर्देश, और रिपोर्ट में एक्ज़ीक्यूटर का लेबल। |
+| `mode`, `sessionMeta` | ACP सेशन मोड ID और मेटाडेटा (सिर्फ़ `acp()`)। |
+
+- एक ACP सेशन एक टेस्ट अटेम्प्ट के लिए होता है। हर-स्टेप
+  [`defineTool`](/tools#pass-a-tool-to-one-call) एक बार डिफ़ाइन करें (हर एक में
+  `z.object()` `inputSchema` हो) और उसे `agent.act` पर पास करें (`executor` वाली
+  एंट्री कॉन्फ़िग-लेवल `tools` स्वीकार नहीं करतीं)।
+- कॉन्फ़िगर होने पर `waitFor` और `extract` एंट्री का `judge` या `model` इस्तेमाल
+  करते हैं; वरना कोडिंग एजेंट बिना टूल वाले सेशन में उनका जवाब देता है।
+- ACP ट्रांसक्रिप्ट को स्टेप के `log` आर्टिफ़ैक्ट के रूप में सेव करने के लिए
+  `--debug` पास करें, या फ़ेलियर देखने के लिए `--trace=on` (`INVALID_CONFIG`
+  मान्य मॉडल/एफ़र्ट की लिस्ट दिखाता है; `POLICY_DENIED` मना किए गए टूल का नाम
+  दिखाता है)।
+
 </Accordion>
 
 ### एजेंट क्या इस्तेमाल कर सकता है
 
 e2e ACP सेशन को एक टेम्पररी वर्किंग डायरेक्टरी देता है और कोई ACP फ़ाइलसिस्टम या
-टर्मिनल ऐक्सेस नहीं देता। एजेंट प्रोसेस रनर की वर्किंग डायरेक्टरी में शुरू होता है।
-यह आपकी OS परमिशन के साथ चलता है और अपने खुद के टूल व सेटिंग्स लोड कर सकता है। e2e
-उन रिक्वेस्ट को मंज़ूर करता है जिन्हें वह अपने MCP सर्वर की कॉल या टूल डिस्कवरी के
-रूप में पहचानता है। अगर एजेंट बिना पूछे कोई दूसरा टूल चलाने की रिपोर्ट करे, तो e2e
-स्टेप फ़ेल कर देता है और सेशन बंद कर देता है।
+टर्मिनल ऐक्सेस नहीं देता। एजेंट प्रोसेस खुद फिर भी आपकी OS परमिशन के साथ रनर की
+वर्किंग डायरेक्टरी में शुरू होता है और अपने टूल व सेटिंग्स लोड कर सकता है। e2e
+उन कॉल को मंज़ूर करता है जिन्हें वह अपने MCP सर्वर की रिक्वेस्ट या टूल डिस्कवरी
+के रूप में पहचानता है; अगर एजेंट बिना पूछे कोई दूसरा टूल चलाने की रिपोर्ट करे,
+तो e2e स्टेप को `POLICY_DENIED` के साथ फ़ेल कर देता है और सेशन बंद कर देता है।
 
-<Accordion title="एजेंट आइसोलेशन की जानकारी">
-- **`claudeCode()`** बिल्ट-इन टूल, यूज़र और प्रोजेक्ट सेटिंग्स, यूज़र MCP सर्वर,
-  सेव किए हुए सेशन, और परमिशन-प्रॉम्प्ट बाईपास को बंद कर देता है।
-- **`codex()`** रीड-ओनली मोड इस्तेमाल करता है और शेल कमांड, यूज़र MCP सर्वर, वेब
-  सर्च, ऐप्स, प्लगइन, ब्राउज़र, कंप्यूटर यूज़, और शेल स्नैपशॉट बंद कर देता है।
-  Codex फिर भी एक सबएजेंट शुरू कर सकता है।
-- **Devin** अपने कॉन्फ़िगर किए गए MCP सर्वर लोड कर सकता है और डिस्कवरी के दौरान
-  उनके नाम लिस्ट कर सकता है। e2e सिर्फ़ अपने सर्वर पर जाने वाली MCP टूल कॉल मंज़ूर
-  करता है। Devin बिना पूछे `read` और `grep` जैसे रीड-ओनली टूल चला सकता है। वह कौन
-  से टूल चला सके, इसे सीमित करने के लिए Devin की सेटिंग्स कॉन्फ़िगर करें।
-  [Devin CLI परमिशन](https://docs.devin.ai/cli/reference/permissions.md)
-- **Antigravity** अपने टूल और सेटिंग्स लोड कर सकता है। एजेंट सीधे क्या चला सकता
-  है, इसे उसकी CLI परमिशन कंट्रोल करती हैं।
-  [Antigravity परमिशन](https://antigravity.google/docs/permissions/)
-</Accordion>
+- `claudeCode()` बिल्ट-इन टूल, यूज़र/प्रोजेक्ट सेटिंग्स, यूज़र MCP सर्वर, सेव
+  किए हुए सेशन, और परमिशन-प्रॉम्प्ट बाईपास बंद कर देता है।
+- `codex()` शेल, यूज़र MCP सर्वर, वेब सर्च, ब्राउज़र, और कंप्यूटर यूज़ बंद करके
+  रीड-ओनली मोड में चलता है (Codex फिर भी एक सबएजेंट शुरू कर सकता है)।
+- Devin और Antigravity आपकी OS परमिशन के साथ चलते हैं और अपने खुद के टूल, MCP
+  सर्वर, और सेटिंग्स लोड कर सकते हैं; उन्हें उनके CLI परमिशन कॉन्फ़िग में सीमित
+  करें।
 
-### सीक्रेट
-
-हर स्टेप अपने [ताज़ा इनपुट](/reference/agent#unique) की लिस्ट रखता है। जब एजेंट
-रेफ़रेंस से कोई फ़ील्ड भरता है, तो रीप्ले उस रन की वैल्यू इस्तेमाल करता है, भले
-ही सेशन के पहले स्टेप में कोई ताज़ा इनपुट न रहा हो।
-
-सीक्रेट param एजेंट तक सिर्फ़ नाम से पहुँचता है। जब टारगेट का इंजन सीक्रेट भर
-सकता है, तो एजेंट `type_secret` कॉल करता है और रनर वैल्यू टाइप करता है, जैसे
-बिल्ट-इन एजेंट के लिए।
-
-एजेंट के प्रोसेस को आपका एनवायरनमेंट मिलता है, लेकिन `E2E_SECRET_*`,
-`E2E_USER_*`, और `E2E_OAUTH_CREDENTIALS` वेरिएबल के बिना।
+`params` में पास किए गए सीक्रेट एजेंट तक सिर्फ़ नाम से पहुँचते हैं
+(`type_secret`), और e2e एजेंट प्रोसेस के एनवायरनमेंट से `E2E_SECRET_*`,
+`E2E_USER_*`, और `E2E_OAUTH_CREDENTIALS` हटा देता है।
 
 <Warning>
-किसी और वेरिएबल में रखा सीक्रेट एजेंट तक पहुँच जाता है। जैसे
-`secrets: { apiKey: process.env.API_KEY }` के पीछे वाला `API_KEY`, या वह वेरिएबल
-जिससे कोई `E2E_SECRET_*` वैल्यू कॉपी की गई थी। सीक्रेट सिर्फ़ `E2E_SECRET_*` और
-`E2E_USER_*` में रखें।
+किसी भी दूसरे एनवायरनमेंट वेरिएबल में रखा सीक्रेट कोडिंग एजेंट तक पहुँच जाता है
+(उदाहरण के लिए `secrets: { apiKey: process.env.API_KEY }` के पीछे वाला
+`API_KEY`)। सीक्रेट सिर्फ़ `E2E_SECRET_*` और `E2E_USER_*` में ही रखें।
 </Warning>
-
-<AccordionGroup>
-  <Accordion title="टेस्ट कैसे चलता है">
-एक एजेंट सेशन एक टेस्ट अटेम्प्ट के लिए होता है। जिस पहले एजेंट स्टेप को कैश
-रीप्ले नहीं कर पाता, वही सेशन शुरू करता है। बाद का हर स्टेप उसी बातचीत में एक
-और मैसेज होता है, और सेशन अटेम्प्ट ख़त्म होने पर बंद होता है, या उससे पहले किसी
-`POLICY_DENIED` स्टेप पर। जो स्टेप `agent.act` को ऐसा टूल पास करे जो सेशन की
-लिस्ट में न हो, वह एक नया सेशन शुरू करता है जिसमें वह टूल लिस्ट होता है। सेशन
-टूल को `defineTool` वैल्यू से मैच करता है, इसलिए टूल एक बार डिफ़ाइन करें और हर
-स्टेप को वही वैल्यू पास करें। हर कॉल पर दोबारा बनाई गई वैल्यू हर बार नया सेशन
-शुरू करती है। जो टूल दूसरे प्लेटफ़ॉर्म तक सीमित हो, वह लिस्ट नहीं होता और नया
-सेशन शुरू नहीं करता।
-
-हर मैसेज में स्टेप, उसके गैर-सीक्रेट params, अब तक हुए स्टेप, और मौजूदा स्क्रीन
-होते हैं। एक्शन के नतीजे बताते हैं कि स्क्रीन पर क्या बदला, और `screenshot`
-एजेंट तक इमेज के रूप में पहुँचता है।
-
-असर्शन स्क्रीन नहीं बदल सकता। `observe`, `screenshot`, और स्क्रॉल करना फिर भी
-चलते हैं। एजेंट हर स्टेप `complete_step` से ख़त्म करता है: `passed`, `failed`,
-या एरर कोड के साथ `blocked`, बिल्कुल बिल्ट-इन एजेंट की तरह।
-  </Accordion>
-  <Accordion title="सीमाएँ">
-  - Agent Client Protocol मॉडल रिक्वेस्ट रिपोर्ट नहीं करता। हर प्रॉम्प्ट टर्न
-    `maxModelCalls` में एक मॉडल कॉल गिना जाता है, और एजेंट बताए तो उसके टोकन और
-    ख़र्च भी। `maxSteps` और स्टेप का टाइमआउट टर्न की सीमा तय करते हैं।
-  - जब एजेंट एंट्री में `judge` या `model` हो, तो `waitFor` और `extract` उसी पर
-    चलते हैं। वरना एजेंट हर टेस्ट अटेम्प्ट के दूसरे सेशन में उनका जवाब देता है
-    जिसमें कोई टूल नहीं होते। वहाँ `vision` के लिए ऐसा एजेंट चाहिए जो प्रॉम्प्ट में
-    इमेज ले सके।
-  - जिस एजेंट एंट्री में `executor` है, वह `tools` नहीं लेती, इसलिए एजेंट को
-    `defineTool` वाले प्रोजेक्ट टूल नहीं मिलते। इसकी जगह उन्हें
-    [`agent.act`](/tools#pass-a-tool-to-one-call) को पास करें, हर एक को
-    `z.object()` `inputSchema` के साथ।
-  </Accordion>
-</AccordionGroup>
 
 ## आगे
 
