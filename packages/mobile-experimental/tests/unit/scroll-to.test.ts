@@ -483,8 +483,11 @@ describe('scrollTo on the device surface', () => {
     await openHandle(h);
     const { root } = await h.handle.observe!({}, operation());
     await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
-    const [swipe] = h.fake.of('swipe') as { from: { y: number } }[];
+    const [swipe] = h.fake.of('swipe') as { from: { y: number }; to: { y: number } }[];
+    expect(swipe!.from.y).toBeGreaterThan(dialog.y);
     expect(swipe!.from.y).toBeLessThan(dialog.y + dialog.height);
+    expect(swipe!.to.y).toBeGreaterThan(dialog.y);
+    expect(swipe!.to.y).toBeLessThan(dialog.y + dialog.height);
   });
 
   it('refuses a node with no area on screen as having no bounds, not as covered by a keyboard', async () => {
