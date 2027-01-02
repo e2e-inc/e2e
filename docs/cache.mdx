@@ -28,7 +28,9 @@ The run summary shows how often e2e reused a recording:
 ```
 
 `not saved` counts steps that passed without a recording, usually because the
-agent couldn't name a check that proves the step worked.
+agent couldn't name a check that proves the step worked. The same happens when
+the agent's `scroll_to` pages the screen without finding its text, because
+replay can't repeat that scroll.
 
 ## How a replay works
 
