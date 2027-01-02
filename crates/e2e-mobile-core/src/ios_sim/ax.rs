@@ -415,60 +415,24 @@ impl Accessibility {
             return Ok(());
         }
         let probe_call = call.capped(OVERFLOW_BUDGET);
-        let mut remaining = MAX_OVERFLOW_PROBES;
         let mut overflowing = Vec::new();
         let mut unresolved = candidates;
-        let mut complete = true;
         // When we do not already need a reference tree for web views, direct portrait `HIT_TEST` probes avoid re-reading a
-        // large accessibility tree just to check a handful of overflow candidates. Ambiguous hits fall back to `VISIBLE_POINT`.
+        // large accessibility tree just to check a handful of overflow candidates. Ambiguous or capped candidates fall back
+        // to `VISIBLE_POINT` with its own probe allowance inside the same `OVERFLOW_BUDGET`.
         if references.is_none() && can_hit_test_overflow(self.facing, process_name(app.pid).as_deref()) {
-            let ends = subtree_ends(list);
-            let mut probed: HashMap<usize, Option<Element>> = HashMap::new();
-            let mut next_unresolved = Vec::new();
-            for (scroller, descendants) in unresolved {
-                let mut scroller_overflows = false;
-                let mut scroller_ambiguous = false;
-                for &descendant in &descendants {
-                    let point = list[descendant].frame.clip(&screen).center();
-                    if !proves_overflow(list[scroller].frame, list[descendant].frame, screen, point) {
-                        continue;
-                    }
-                    let hit = match probed.get(&descendant) {
-                        Some(hit) => hit.as_ref(),
-                        None => {
-                            if remaining == 0 {
-                                complete = false;
-                                break;
-                            }
-                            remaining -= 1;
-                            let Some(hit) = in_budget(self.element_at(point, &probe_call), call)? else { return Ok(()) };
-                            probed.insert(descendant, hit);
-                            probed.get(&descendant).and_then(Option::as_ref)
-                        }
-                    };
-                    match classify_overflow_hit(list, &ends, scroller, hit) {
-                        HitOverflow::Overflows => {
-                            scroller_overflows = true;
-                            break;
-                        }
-                        HitOverflow::Clipped => {}
-                        HitOverflow::Ambiguous => {
-                            scroller_ambiguous = true;
-                        }
-                    }
-                }
-                if scroller_overflows {
-                    list[scroller].overflows = true;
-                    overflowing.push(scroller);
-                } else if scroller_ambiguous {
-                    next_unresolved.push((scroller, descendants));
-                }
+            let Some((found, next_unresolved)) =
+                probe_overflow_hits(list, screen, unresolved, MAX_OVERFLOW_PROBES, |point| in_budget(self.element_at(point, &probe_call), call))?
+            else {
+                return Ok(());
+            };
+            for scroller in found {
+                list[scroller].overflows = true;
+                overflowing.push(scroller);
             }
             unresolved = next_unresolved;
-            if unresolved.is_empty() || remaining == 0 {
-                if unresolved.is_empty() && complete {
-                    self.overflow_cache = Some((layout, Instant::now(), overflowing));
-                }
+            if unresolved.is_empty() {
+                self.overflow_cache = Some((layout, Instant::now(), overflowing));
                 return Ok(());
             }
         }
@@ -495,8 +459,9 @@ impl Accessibility {
         if visited != list.len() {
             return Ok(());
         }
+        let mut remaining = MAX_OVERFLOW_PROBES;
         let mut points: HashMap<usize, Option<Point>> = HashMap::with_capacity(by_position.len());
-        let mut answered = complete;
+        let mut answered = true;
         for (scroller, descendants) in unresolved {
             for descendant in descendants {
                 let visible = match points.get(&descendant) {
@@ -816,6 +781,60 @@ fn can_hit_test_overflow(facing: Option<Orientation>, process: Option<&str>) -> 
     facing == Some(Orientation::Portrait) && process.is_none_or(|name| !draws_home(name))
 }
 
+type OverflowHits = (Vec<usize>, Vec<(usize, Vec<usize>)>);
+
+/// Probes portrait overflow candidates with direct hit tests up to `limit`, returning confirmed overflowing scrollers and
+/// only the ambiguous or unprobed descendants that still need the `VISIBLE_POINT` fallback.
+fn probe_overflow_hits(
+    list: &[Element],
+    screen: Rect,
+    candidates: Vec<(usize, Vec<usize>)>,
+    mut limit: usize,
+    mut probe: impl FnMut(Point) -> Outcome<Option<Option<Element>>>,
+) -> Outcome<Option<OverflowHits>> {
+    let ends = subtree_ends(list);
+    let mut probed: HashMap<usize, Option<Element>> = HashMap::new();
+    let mut overflowing = Vec::new();
+    let mut unresolved = Vec::new();
+    for (scroller, descendants) in candidates {
+        let mut scroller_overflows = false;
+        let mut pending = Vec::new();
+        for descendant in descendants {
+            let point = list[descendant].frame.clip(&screen).center();
+            if !proves_overflow(list[scroller].frame, list[descendant].frame, screen, point) {
+                continue;
+            }
+            let hit = match probed.get(&descendant) {
+                Some(hit) => hit.as_ref(),
+                None => {
+                    if limit == 0 {
+                        pending.push(descendant);
+                        continue;
+                    }
+                    limit -= 1;
+                    let Some(hit) = probe(point)? else { return Ok(None) };
+                    probed.insert(descendant, hit);
+                    probed.get(&descendant).and_then(Option::as_ref)
+                }
+            };
+            match classify_overflow_hit(list, &ends, scroller, hit) {
+                HitOverflow::Overflows => {
+                    scroller_overflows = true;
+                    break;
+                }
+                HitOverflow::Clipped => {}
+                HitOverflow::Ambiguous => pending.push(descendant),
+            }
+        }
+        if scroller_overflows {
+            overflowing.push(scroller);
+        } else if !pending.is_empty() {
+            unresolved.push((scroller, pending));
+        }
+    }
+    Ok(Some((overflowing, unresolved)))
+}
+
 /// Classifies a portrait `HIT_TEST` at a point outside `scroller`'s frame:
 /// - Any hit inside `scroller`'s own subtree proves overflow (`clipsToBounds == false`).
 /// - A hit on an unrelated element outside `scroller` (and not an ancestor of `scroller`) proves the point is clipped/covered.
@@ -1004,6 +1023,38 @@ mod tests {
         assert!(!can_hit_test_overflow(Some(Orientation::LandscapeLeft), Some("e2eBenchmark")));
         assert!(!can_hit_test_overflow(Some(Orientation::Portrait), Some("SpringBoard")));
         assert!(!can_hit_test_overflow(None, Some("e2eBenchmark")));
+    }
+
+    #[test]
+    fn overflow_hit_test_budget_carries_forward_only_ambiguous_and_unprobed_candidates() {
+        let rect = |y| Rect { x: 0.0, y, width: 100.0, height: 20.0 };
+        let screen = Rect { x: 0.0, y: 0.0, width: 390.0, height: 844.0 };
+        let el = |depth, address: &str, y| Element { depth, address: address.into(), frame: rect(y), ..Default::default() };
+        let list = [
+            Element { depth: 0, address: "app".into(), frame: screen, ..Default::default() },
+            el(1, "s1", 0.0),
+            el(2, "c1", 100.0),
+            el(2, "c2", 140.0),
+            el(1, "s2", 200.0),
+            el(2, "c3", 300.0),
+            el(2, "c4", 340.0),
+            el(1, "s3", 400.0),
+            el(2, "c5", 500.0),
+            el(1, "below", 600.0),
+        ];
+        let candidates = vec![(1, vec![2, 3]), (4, vec![5, 6]), (7, vec![8])];
+        let mut calls = 0;
+        let (overflowing, unresolved) = probe_overflow_hits(&list, screen, candidates, 3, |point| {
+            calls += 1;
+            // c1 (y=110) hits unrelated sibling -> clipped; c2 (y=150) & c3 (y=310) return None -> ambiguous.
+            let hit = if (point.y - 110.0).abs() < 1.0 { Some(el(0, "below", 600.0)) } else { None };
+            Ok(Some(hit))
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(calls, 3, "respects hit-test cap");
+        assert!(overflowing.is_empty());
+        assert_eq!(unresolved, vec![(1, vec![3]), (4, vec![5, 6]), (7, vec![8])], "drops clipped c1, carries ambiguous c2/c3 and capped c4/c5");
     }
 
     #[test]
