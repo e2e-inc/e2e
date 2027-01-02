@@ -740,9 +740,24 @@ impl<'a> Front<'a> {
         let node = &nodes[at];
         let middle = center(&node.bounds);
         let Bounds { left, top, right, bottom } = node.bounds;
-        let shown = Bounds { left: left.max(0), top: top.max(0), right: right.min(screen.right), bottom: bottom.min(screen.bottom) };
-        match self.cover_at_with(at, middle, with_gestures) {
-            None => return Some(middle),
+        let mut shown = Bounds { left: left.max(0), top: top.max(0), right: right.min(screen.right), bottom: bottom.min(screen.bottom) };
+        for ancestor in std::iter::successors(parents[at], |&parent| parents[parent]) {
+            if nodes[ancestor].has(bits::SCROLLABLE) {
+                let clip = nodes[ancestor].bounds;
+                let next = Bounds {
+                    left: shown.left.max(clip.left),
+                    top: shown.top.max(clip.top),
+                    right: shown.right.min(clip.right),
+                    bottom: shown.bottom.min(clip.bottom),
+                };
+                if next.left < next.right && next.top < next.bottom {
+                    shown = next;
+                }
+            }
+        }
+        let aim = if contains(&shown, middle) { middle } else { center(&shown) };
+        match self.cover_at_with(at, aim, with_gestures) {
+            None => return Some(aim),
             Some(Cover::Window) => return None,
             Some(Cover::Bounds(cover)) if encloses(cover, &shown) => return None,
             Some(Cover::Bounds(_)) => {}

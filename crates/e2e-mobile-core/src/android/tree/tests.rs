@@ -614,3 +614,16 @@ fn banded_front_matches_linear_scan_with_overlaps_sheets_and_gestures() {
         assert_eq!(indexed.tap_without_gestures(at, &WHOLE), linear.tap_without_gestures(at, &WHOLE), "no-gesture tap at {at}");
     }
 }
+
+#[test]
+fn tap_aim_clips_to_scrollable_ancestors_when_overlapping_and_preserves_fixed_descendants() {
+    let scroller = node(1, bits::SCROLLABLE, [40, 400, 900, 800]);
+    // Child extends 100 px below scroller bottom (800): unclipped center is y=825 (outside scroller), clipped center is y=775.
+    let clipped = node(2, bits::CLICKABLE, [40, 750, 700, 900]);
+    // Fixed-position descendant completely outside scroller keeps its own center.
+    let fixed = node(2, bits::CLICKABLE, [40, 1200, 700, 1300]);
+    let t = tree(vec![window(APPLICATION, 1, "com.android.chrome", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), scroller, clipped, fixed])]);
+    let (_, beside) = shown_beside(&t, &Geometry::new(t.display, AndroidCoordinates::Px));
+    assert_eq!(beside[2], Some((370, 775)));
+    assert_eq!(beside[3], None);
+}
