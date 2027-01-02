@@ -148,7 +148,7 @@ describe('perform', () => {
     expect(h.fake.sent(before)).toEqual([['tap', 'Code']]);
   });
 
-  it('refuses Backspace on a control that is not a text field, so it cannot delete from the field that kept focus', async () => {
+  it('refuses keys on an iOS button while another field has focus', async () => {
     const h = harness();
     h.fake.respond('snapshot', () => ({
       nodes: [
@@ -160,11 +160,10 @@ describe('perform', () => {
     await openHandle(h);
     const done = await observed(h, 'Done');
     const before = h.fake.calls.length;
-    await expect(h.handle.perform!(done.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({
-      code: 'UNSUPPORTED_CAPABILITY',
-      message: expect.stringContaining('Backspace needs an enabled, editable field'),
-    });
-    expect(h.fake.steps(before)).not.toContain('typeText');
+    for (const key of ['Backspace', 'x', 'Enter']) {
+      await expect(h.handle.perform!(done.ref, { kind: 'press', key }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    }
+    expect(h.fake.sent(before)).toEqual([]);
   });
 
   it.each([
@@ -236,8 +235,8 @@ describe('perform', () => {
     expect(h.fake.steps(before)).toEqual([]);
   });
 
-  it('presses Enter on a picker combobox where focus already is, without tapping it open', async () => {
-    const h = harness();
+  it('presses Enter on an Android picker without tapping it open', async () => {
+    const h = harness({ platform: 'android' });
     h.fake.respond('snapshot', () => ({
       nodes: [
         { depth: 0, role: 'Application' },
@@ -273,22 +272,6 @@ describe('perform', () => {
       });
     }
     expect(h.fake.steps(before)).toEqual([]);
-  });
-
-  it('sends Enter on a disabled button to the focused field, as before, since it is no field', async () => {
-    const h = harness();
-    h.fake.respond('snapshot', () => ({
-      nodes: [
-        { depth: 0, role: 'Application' },
-        { depth: 1, role: 'TextField', label: 'Search', value: 'abc', focused: true },
-        { depth: 1, role: 'Button', label: 'Done', enabled: false },
-      ],
-    }));
-    await openHandle(h);
-    const done = await observed(h, 'Done');
-    const before = h.fake.calls.length;
-    await h.handle.perform!(done.ref, { kind: 'press', key: 'Enter' }, operation());
-    expect(h.fake.steps(before)).toEqual(['pressKey']);
   });
 
   it('sends Enter to a disabled field that already holds focus, as before', async () => {
