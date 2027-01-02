@@ -585,6 +585,10 @@ function overlaps(a: Rect, b: Rect): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
+function showsAllItHolds({ raw }: ProjectedNode): boolean {
+  return !isAndroidClass(raw.role) && !raw.hiddenAbove && !raw.hiddenBelow;
+}
+
 export function scrollBoxOf(found: ProjectedNode, viewportSize: number, keyboard: Rect | undefined, beside?: Point): Scroller | undefined {
   const axis = beside === undefined ? 'y' : 'x';
   const size = beside === undefined ? 'height' : 'width';
@@ -596,6 +600,7 @@ export function scrollBoxOf(found: ProjectedNode, viewportSize: number, keyboard
   const clearOfKeys = keyboard === undefined || !overlaps(rect, keyboard);
   const fullyShown = reachable && onScreen && clearOfKeys;
   let fallback: Scroller | undefined;
+  let still: Scroller | undefined;
   for (let current = found.parent; current !== undefined; current = current.parent) {
     if (beside === undefined ? current.kind === HORIZONTAL_SCROLL_KIND : !scrollsSideways(current)) continue;
     const box = scrollBox(current);
@@ -606,9 +611,13 @@ export function scrollBoxOf(found: ProjectedNode, viewportSize: number, keyboard
       if (!fullyShown) fallback ??= box;
       continue;
     }
+    if (beside === undefined && !fullyShown && !hangsOutside && showsAllItHolds(current)) {
+      still ??= box;
+      continue;
+    }
     if (beside === undefined || fallback !== undefined || !contains(box, beside)) return box;
   }
-  return fallback;
+  return fallback ?? still;
 }
 
 export function scrollerBeside(point: Point, found: ProjectedNode, viewportWidth: number, keyboard: Rect | undefined): ProjectedNode | undefined {

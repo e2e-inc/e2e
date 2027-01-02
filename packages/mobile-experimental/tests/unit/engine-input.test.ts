@@ -2227,6 +2227,28 @@ describe('deterministic actions', () => {
       expect(pans(behindSheet)).toEqual([]);
     });
 
+    it('drags the form around a covered calendar day for scrollIntoView, not the month grid with nothing more to show, and a tap drags neither', async () => {
+      const calendar = (grid: object) => ({
+        ...LIST_SNAPSHOT,
+        nodes: [
+          LIST_SNAPSHOT.nodes[0]!,
+          { depth: 1, role: 'CollectionView', rect: { x: 0, y: 0, width: 390, height: 844 }, hiddenBelow: true },
+          { depth: 2, role: 'CollectionView', rect: { x: 35, y: 660, width: 320, height: 230 }, ...grid },
+          { depth: 3, role: 'Button', label: 'Tuesday, 20 January', rect: { x: 80, y: 790, width: 46, height: 46 }, hittable: false },
+          { depth: 1, role: 'Other', rect: { x: 16, y: 770, width: 272, height: 34 } },
+        ],
+      });
+      const h = await listHarness(calendar({}));
+      await expect(h.handle.perform!((await observed(h, 'Tuesday, 20 January')).ref, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect([...pans(h), ...h.fake.of('tap')]).toEqual([]);
+      await h.handle.perform!((await observed(h, 'Tuesday, 20 January')).ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(h)).toEqual([{ from: { x: 195, y: 633 }, to: { x: 195, y: 242 }, durationMs: 800 }]);
+
+      const scrollable = await listHarness(calendar({ hiddenAbove: true }));
+      await scrollable.handle.perform!((await observed(scrollable, 'Tuesday, 20 January')).ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(scrollable)).toEqual([{ from: { x: 195, y: 762 }, to: { x: 195, y: 701 }, durationMs: 800 }]);
+    });
+
     it("drags a node that reaches past its scroll container's edge to the middle", async () => {
       const h = await listHarness();
       await h.handle.perform!((await observed(h, 'Row 13')).ref, { kind: 'scrollIntoView' }, operation());
