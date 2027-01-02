@@ -487,7 +487,7 @@ export class NativeMobileSurface {
     const { childLimit } = screen.capture.raw;
     if (matches.length === 0 && childLimit !== undefined) {
       const failure = new InfrastructureError('ENGINE_FAILURE', `cannot confirm a missing match because the iOS accessibility tree is incomplete: an element has more than ${childLimit} children`);
-      if (operation.signal.aborted || budget.remainingMs() <= Date.now() - startedMs) throw failure;
+      if (operation.signal.aborted) throw failure;
       throw new EngineError('NODE_STALE', failure.message, { retryable: true, cause: failure });
     }
     for (const entry of matches) this.located.set(entry.id, bindNode(entry, screen, expression));
