@@ -153,6 +153,8 @@ describe('detectFramework on a Vite app', () => {
     'export default defineConfig({ server: { port: 5173 }, preview: { port: 4173 } });',
     "export default defineConfig({ base: '//cdn.example.com/', server: { port: 3000 } });",
     "export default defineConfig({ server: { watch: { ignored: ['**/dist/**'] }, port: 3000 }, test: { include: ['**/*.test.ts'] } });",
+    "const pattern = /'.*/; export default { server: { port: 3000 }, base: '/app' };",
+    "const pattern = /'.*/; export default { /* dev */ server: { port: 3000 }, base: '/app' };",
   ])('cannot start an app whose Vite config names a port other than the dev port, or one init cannot read: %j', (text) => {
     expect(vite(VITE_SCRIPTS, (name) => (name === 'vite.config.ts' ? text : undefined))).toMatchObject({
       kind: 'unsupported',
