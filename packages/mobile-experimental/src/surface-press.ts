@@ -62,7 +62,6 @@ async function keepsFocus({ scroll, entry, operation, input }: KeyTarget): Promi
 
 async function tookFocus({ host, entry, operation, input }: KeyTarget, requirePositive: boolean, allowReplaced = false): Promise<void> {
   const { pollMs } = host.rest;
-  const android = host.options.platform === 'android';
   const until = Date.now() + Math.min(FOCUS_WAIT_MS, input.remainingMs() / 2);
   for (;;) {
     let unreadable: unknown;
@@ -71,9 +70,8 @@ async function tookFocus({ host, entry, operation, input }: KeyTarget, requirePo
       const { index } = await host.readScreen(operation, input);
       state = focusAfterTap(entry, index);
       if (state === 'here') return;
-      const gone = refind(entry, index) === undefined;
-      if (allowReplaced && gone) return;
-      if (!requirePositive && state === 'unreported' && (!android || gone)) return;
+      if (!requirePositive && !allowReplaced && state === 'unreported') return;
+      if (allowReplaced && refind(entry, index) === undefined) return;
     } catch (cause) {
       if (!isUnreadableScreen(cause)) throw cause;
       unreadable = cause;

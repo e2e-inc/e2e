@@ -140,7 +140,7 @@ describe('perform', () => {
       h.fake.respond('snapshot', () => ({
         nodes: [
           { depth: 0, role: 'android.widget.FrameLayout' },
-          { depth: 1, role: 'android.widget.EditText', label: 'Search query', editable: true, focused: true, rect: { x: 20, y: 80, width: 300, height: 48 } },
+          { depth: 1, role: 'android.widget.EditText', label: 'Search query', editable: true, focused: true, rect: { x: 20, y: 180, width: 300, height: 48 } },
         ],
       }));
       return null;
