@@ -47,9 +47,9 @@ fn virtual_devices_are_listed_with_the_reason_why_no_other_is() {
     assert_eq!(list_all(&adb.server, &[], &call(5000)).unwrap_err().code, DriverErrorCode::EngineFailure);
 
     // A failure carrying a hint preserves that hint in the returned device-list warning.
-    let dead = Server::choose(None, Some("127.0.0.1"), Some("1"));
-    let warned = list_all(&dead, &[emulator::Avd { name: "Pixel_9".into(), directory: None }], &call(5000)).unwrap();
-    assert!(matches!(&warned.warnings[..], [warning] if warning.contains("Hint: start the ADB server")), "{:?}", warned.warnings);
+    let locked = FakeAdb::refusing(|_| Some("device unauthorized"), |_, _| {});
+    let warned = list_all(&locked.server, &[emulator::Avd { name: "Pixel_9".into(), directory: None }], &call(5000)).unwrap();
+    assert!(matches!(&warned.warnings[..], [warning] if warning.contains("Hint: unlock the device")), "{:?}", warned.warnings);
 }
 
 fn config(serial: &str) -> DeviceSessionConfig {
