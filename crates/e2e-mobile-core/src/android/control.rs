@@ -474,31 +474,39 @@ impl AndroidSession {
             Permission::All => None,
             named => Some(android_permissions(named).ok_or_else(|| DriverFailure::unsupported(format!("{}: Android has no Siri permission", call.label())))?),
         };
-        let related = if params.state == PermissionState::Grant { &[][..] } else { related_permissions(params.permission) };
+        let related = related_permissions(params.permission);
         let answer = self.agent.request(Operation::Permissions, &Arguments::default().text(package), call)?;
         let declared = Reader::new(&answer).list(|reader| Ok(reader.text()?.unwrap_or_default()))?;
-        let mut targets: Vec<&str> =
-            declared.iter().map(String::as_str).filter(|name| wanted.is_none_or(|wanted| wanted.contains(name) || related.contains(name))).collect();
+        let mut primaries: Vec<&str> = declared.iter().map(String::as_str).filter(|name| wanted.is_none_or(|wanted| wanted.contains(name))).collect();
         if !asks_to_notify {
-            targets.retain(|name| *name != NOTIFICATIONS);
+            primaries.retain(|name| *name != NOTIFICATIONS);
         }
-        if let (Some(wanted), true, PermissionState::Grant) = (wanted, targets.is_empty(), params.state) {
+        if let (Some(wanted), true, PermissionState::Grant) = (wanted, primaries.is_empty(), params.state) {
             return Err(DriverFailure::invalid_argument(format!("{}: {package} asks for none of {}", call.label(), wanted.join(", ")))
                 .with_hint("declare the permission in the app's manifest"));
         }
-        if params.state == PermissionState::Reset && self.hello.sdk < 33 {
-            let primary: Vec<&str> = targets.iter().copied().filter(|name| wanted.is_none_or(|wanted| wanted.contains(name))).collect();
-            if !primary.is_empty() {
-                self.require_forgettable(package, &primary, call)?;
-            }
+        if params.state == PermissionState::Reset && self.hello.sdk < 33 && !primaries.is_empty() {
+            self.require_forgettable(package, &primaries, call)?;
         }
+        let siblings: Vec<&str> = declared.iter().map(String::as_str).filter(|name| related.contains(name) && !primaries.contains(name)).collect();
         let mut mutated = false;
+        let targets: Vec<&str> = if params.state == PermissionState::Grant {
+            primaries.clone()
+        } else {
+            declared.iter().map(String::as_str).filter(|name| primaries.contains(name) || siblings.contains(name)).collect()
+        };
         for permission in &targets {
-            let skip_fixed = wanted.is_none() || related.contains(permission);
+            let skip_fixed = wanted.is_none() || siblings.contains(permission);
             let changed = self.change_one(package, permission, params.state, skip_fixed, call);
             match changed {
                 Ok(did_change) => mutated |= did_change,
                 Err(failure) => return Err(if mutated { failure.delivered() } else { failure }),
+            }
+        }
+        if params.state == PermissionState::Grant && self.hello.sdk >= 33 {
+            let user = self.user(call).map_err(|failure| if mutated { failure.delivered() } else { failure })?;
+            for sibling in &siblings {
+                self.clear_flags(package, sibling, &user, true, call).map_err(|failure| if mutated { failure.delivered() } else { failure })?;
             }
         }
         Ok(())
@@ -537,22 +545,30 @@ impl AndroidSession {
             return Err(said(call, &format!("Android did not {verb} {permission}"), &answer));
         }
         // Android asks again only once it forgot that the user was asked, and stops asking once the user said no for good.
-        let verb = match state {
-            // Before Android 13 there is no command that says either.
-            _ if self.hello.sdk < 33 => return Ok(true),
-            PermissionState::Reset => "clear-permission-flags",
-            PermissionState::Deny => "set-permission-flags",
-            PermissionState::Grant => return Ok(true),
-        };
-        let command = ["package", verb, "--user", &user, package, permission, "user-set", "user-fixed"];
+        if self.hello.sdk < 33 {
+            return Ok(true);
+        }
+        match state {
+            PermissionState::Deny => self.update_flags("set-permission-flags", package, permission, &user, skip_fixed, call)?,
+            PermissionState::Reset | PermissionState::Grant => self.clear_flags(package, permission, &user, skip_fixed, call)?,
+        }
+        Ok(true)
+    }
+
+    fn clear_flags(&self, package: &str, permission: &str, user: &str, skip_fixed: bool, call: &Call) -> Outcome<()> {
+        self.update_flags("clear-permission-flags", package, permission, user, skip_fixed, call)
+    }
+
+    fn update_flags(&self, verb: &str, package: &str, permission: &str, user: &str, skip_fixed: bool, call: &Call) -> Outcome<()> {
+        let command = ["package", verb, "--user", user, package, permission, "user-set", "user-fixed"];
         let flag_answer = self.device.cmd(&command, call).map_err(DriverFailure::delivered)?;
         if skip_fixed && FIXED.iter().any(|reason| flag_answer.contains(reason)) {
-            return Ok(true);
+            return Ok(());
         }
         if is_complaint(&flag_answer) {
             return Err(said(call, &format!("Android refused `cmd {}`", command.join(" ")), &flag_answer).delivered());
         }
-        Ok(true)
+        Ok(())
     }
 
     // Radios, looks, and place

@@ -2588,7 +2588,7 @@ fn a_denied_permission_is_denied_for_good_and_a_reset_one_may_be_asked_for() {
     };
     assert_eq!(flags(PermissionState::Deny), "package set-permission-flags --user 0 dev.app android.permission.CAMERA user-set user-fixed");
     assert_eq!(flags(PermissionState::Reset), "package clear-permission-flags --user 0 dev.app android.permission.CAMERA user-set user-fixed");
-    assert_eq!(flags(PermissionState::Grant), "package grant --user 0 dev.app android.permission.CAMERA");
+    assert_eq!(flags(PermissionState::Grant), "package clear-permission-flags --user 0 dev.app android.permission.CAMERA user-set user-fixed");
 }
 
 #[test]
@@ -2615,8 +2615,15 @@ fn deny_and_reset_include_group_siblings_without_widening_grant_or_failing_on_fi
         commands(&adb)[before..].iter().filter(|c| c.starts_with("package ")).cloned().collect::<Vec<_>>()
     };
 
-    // Grant stays narrow: background location is not granted.
-    assert_eq!(run(Permission::Location, PermissionState::Grant), ["package grant --user 0 dev.app android.permission.ACCESS_FINE_LOCATION"]);
+    // Grant stays narrow (background location is not granted) while clearing user-set/user-fixed on both primary and sibling.
+    assert_eq!(
+        run(Permission::Location, PermissionState::Grant),
+        [
+            "package grant --user 0 dev.app android.permission.ACCESS_FINE_LOCATION",
+            "package clear-permission-flags --user 0 dev.app android.permission.ACCESS_FINE_LOCATION user-set user-fixed",
+            "package clear-permission-flags --user 0 dev.app android.permission.ACCESS_BACKGROUND_LOCATION user-set user-fixed",
+        ]
+    );
 
     // Deny revokes and flags both primary and changeable sibling.
     assert_eq!(
