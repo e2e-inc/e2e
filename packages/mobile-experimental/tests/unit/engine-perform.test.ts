@@ -251,6 +251,33 @@ describe('perform', () => {
     expect(h.fake.steps(before)).toEqual(['pressKey']);
   });
 
+  it('focuses editable comboboxes and searchboxes while refusing non-editable picker comboboxes', async () => {
+    const h = harness({ platform: 'android' });
+    h.fake.respond('snapshot', () => ({
+      nodes: [
+        { depth: 0, role: 'android.widget.FrameLayout' },
+        { depth: 1, role: 'android.widget.EditText', roleDescription: 'combo box', label: 'City', editable: true },
+        { depth: 1, role: 'android.widget.EditText', roleDescription: 'search box', label: 'Find', editable: true },
+        { depth: 1, role: 'android.widget.Spinner', label: 'Country', value: 'Poland', editable: false },
+      ],
+    }));
+    await openHandle(h);
+    const city = await observed(h, 'City');
+    let before = h.fake.calls.length;
+    await h.handle.perform!(city.ref, { kind: 'focus' }, operation());
+    expect(h.fake.steps(before)).toEqual(['tap']);
+
+    const find = await observed(h, 'Find');
+    before = h.fake.calls.length;
+    await h.handle.perform!(find.ref, { kind: 'focus' }, operation());
+    expect(h.fake.steps(before)).toEqual(['tap']);
+
+    const country = await observed(h, 'Country');
+    before = h.fake.calls.length;
+    await expect(h.handle.perform!(country.ref, { kind: 'focus' }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.fake.steps(before)).toEqual([]);
+  });
+
   it.each([
     ['Android', { role: 'android.widget.EditText', enabled: false }],
     ['unclassified iOS', { role: 'Other', value: 'Grace', enabled: false }],

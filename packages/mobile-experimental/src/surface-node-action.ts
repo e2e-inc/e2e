@@ -187,7 +187,9 @@ export class NodeAction {
   }
 
   private async focus(target: NodeBinding): Promise<unknown> {
-    if (target.node.role !== 'textbox') throw unsupported(`only editable fields take focus; node ${target.id} is ${target.node.role ?? 'unknown'}`);
+    const { role, states } = target.node;
+    const focusable = role === 'textbox' || role === 'searchbox' || (role === 'combobox' && states?.readonly === false);
+    if (!focusable) throw unsupported(`only editable fields take focus; node ${target.id} is ${role ?? 'unknown'}`);
     if (this.deterministic && this.fieldFocus(target) === 'confirmed') return undefined;
     return this.tap(target);
   }
