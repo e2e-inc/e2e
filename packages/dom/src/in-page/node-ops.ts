@@ -373,8 +373,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   };
   const contentsBox = (element: Element): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null => {
     const style = getComputedStyle(element);
-    if (clientRectsOf(element).length > 0 || style.display !== 'contents') return null;
-    if (shadowOf(element) === null && style.visibility === 'visible') {
+    const rects = Array.from(clientRectsOf(element));
+    const contents = rects.length === 0 && style.display === 'contents';
+    const drawnByContent = rects.length > 0 && firstArea(rects) === null && style.visibility === 'visible' && style.overflowX === 'visible' && style.overflowY === 'visible';
+    if (!contents && !drawnByContent) return null;
+    if (contents && shadowOf(element) === null && style.visibility === 'visible') {
       const range = ownerDocOf(element).createRange();
       range.selectNodeContents(element);
       const direct = firstArea(Array.from(range.getClientRects()));
