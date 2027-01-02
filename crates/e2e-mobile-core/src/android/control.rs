@@ -193,6 +193,7 @@ impl AndroidSession {
         if !self.is_tv() {
             self.leave_lock_screen(call)?;
         }
+        let began = Instant::now();
         let ended = bundle_id.filter(|_| params.relaunch);
         if let Some(package) = ended {
             self.stop_app(package, call)?;
@@ -211,7 +212,7 @@ impl AndroidSession {
         let (package, reclaimed) = started.map_err(|failure| if ended.is_some() { failure.delivered() } else { failure })?;
         // A link may leave an app that already ran for another one.
         if params.url.is_none() || starts {
-            let front = self.wait_for_front(&package, link.is_none() && !reclaimed, call).map_err(DriverFailure::delivered)?;
+            let front = self.wait_for_front(&package, link.is_none() && !reclaimed, began, call).map_err(DriverFailure::delivered)?;
             self.opened = Some(package);
             return Ok(front);
         }
@@ -272,10 +273,21 @@ impl AndroidSession {
         Ok(single_task_stack_hosts(&tasks, package, shown, &user))
     }
 
+    /// Whether the app runs and opened `shown` in a task of its own since `began`. A page of Settings that the app opened
+    /// before that names the app as well, and its age tells it apart.
+    fn handed_over(&mut self, package: &str, shown: &str, began: Instant, call: &Call) -> Outcome<bool> {
+        let user = self.user(call)?;
+        let look = format!("pidof {} >/dev/null && dumpsys activity -p {} activities", quote(package), quote(shown));
+        let records = self.device.shell(&look, call)?.text();
+        Ok(opened_since(&records, package, shown, &user, began.elapsed()))
+    }
+
     /// Waits until the app is in front, or under a prompt of the system. Settings resumes when the app over it is ended, and
     /// may open its next page after Android said that the app started. `reclaims` asks the app forward once when that happens.
-    fn wait_for_front(&mut self, package: &str, mut reclaims: bool, call: &Call) -> Outcome<ForegroundAppInfo> {
+    /// An app that then still has another one in front is open when it opened that one itself since `began`.
+    fn wait_for_front(&mut self, package: &str, mut reclaims: bool, began: Instant, call: &Call) -> Outcome<ForegroundAppInfo> {
         let (mut other, mut lost, mut checked_foreign) = (None, None::<Instant>, None::<String>);
+        let mut checked_opener = None::<String>;
         let front = call.until(COMES_TO_FRONT, POLL, || {
             let front = self.foreground(call)?;
             // Android names a crashed app as the one in front when a screen from before is left under the crash dialog.
@@ -304,6 +316,17 @@ impl AndroidSession {
                         if self.has_screen(package, call)? {
                             self.ask_forward(package, call)?;
                             checked_foreign = None;
+                            lost = None;
+                        }
+                    }
+                    if !reclaims
+                        && lost.is_some_and(|since| since.elapsed() >= FRONT_LOST)
+                        && let Some(foreign) = shown.as_deref()
+                        && checked_opener.as_deref() != Some(foreign)
+                    {
+                        checked_opener = Some(foreign.to_owned());
+                        if self.handed_over(package, foreign, began, call)? {
+                            return Ok(Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None, pid: None }));
                         }
                     }
                     other = shown;
@@ -313,8 +336,12 @@ impl AndroidSession {
         })?;
         front.ok_or_else(|| {
             let other = other.as_deref().unwrap_or("no app");
-            DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: {package} did not come to the front, where {other} is", call.label()))
-                .with_hint("the app may have crashed as it started")
+            let hint = if self.is_gone(package, call) {
+                "the app may have crashed as it started"
+            } else {
+                "the app runs: it may have opened another app or closed its own screen as it started"
+            };
+            DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: {package} did not come to the front, where {other} is", call.label())).with_hint(hint)
         })
     }
 
@@ -1207,6 +1234,41 @@ pub(super) fn single_task_stack_hosts(tasks: &str, package: &str, shown: &str, u
         }
     }
     matched && (!saw_stack_header || stack_tasks == 1)
+}
+
+/// Whether `dumpsys activity activities` lists an activity of `shown` that `package` opened for `user` no longer than `within`
+/// ago. One that is only on its way was last launched at "0". A browser opens its page from a screen that is gone by then, and
+/// so names itself as the one that opened it: there the link it was asked to view tells.
+pub(super) fn opened_since(records: &str, package: &str, shown: &str, user: &str, within: Duration) -> bool {
+    let (user, opener, itself) = (format!("u{user}"), format!("launchedFromPackage={package}"), format!("launchedFromPackage={shown}"));
+    records.split("* Hist").skip(1).any(|record| {
+        let has = |wanted: &str| record.split_whitespace().any(|word| word == wanted);
+        let of_user = record.lines().next().is_some_and(|header| header.split_whitespace().any(|word| word == user));
+        let is_opened = has(&opener) || has(&itself) && has("act=android.intent.action.VIEW");
+        let age = record.split_whitespace().find_map(|word| word.strip_prefix("lastLaunchTime="));
+        of_user && is_opened && age.is_some_and(|age| age == "0" || elapsed(age).is_some_and(|age| age <= within))
+    })
+}
+
+/// Reads how long ago a time was, as Android's `TimeUtils.formatDuration` writes it: "-1m2s345ms".
+fn elapsed(written: &str) -> Option<Duration> {
+    let mut rest = written.strip_prefix('-')?;
+    let mut millis = 0u64;
+    while !rest.is_empty() {
+        let (number, after) = rest.split_at(rest.find(|c: char| !c.is_ascii_digit())?);
+        let (unit, left) = after.split_at(after.find(|c: char| c.is_ascii_digit()).unwrap_or(after.len()));
+        let scale = match unit {
+            "d" => 86_400_000,
+            "h" => 3_600_000,
+            "m" => 60_000,
+            "s" => 1000,
+            "ms" => 1,
+            _ => return None,
+        };
+        millis = millis.checked_add(number.parse::<u64>().ok()?.checked_mul(scale)?)?;
+        rest = left;
+    }
+    Some(Duration::from_millis(millis))
 }
 
 /// A system service's command says what went wrong in words alone.
