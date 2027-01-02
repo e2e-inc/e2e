@@ -1,0 +1,97 @@
+---
+title: Linting
+description: "Lint e2e test files with @e2e-dev/eslint-plugin in Oxlint or ESLint to catch replay-cache bugs, flaky assertions, sleeps, and CI blockers before tests run."
+keywords: [lint, oxlint, eslint, rules, plugin, static analysis]
+---
+
+`@e2e-dev/eslint-plugin` checks `*.e2e.*` test files in
+[Oxlint](https://oxc.rs/docs/guide/usage/linter) and ESLint flat configs. It
+focuses on e2e-specific replay-cache, synchronization, and CI mistakes that
+TypeScript cannot catch on its own.
+
+## Install
+
+<CodeGroup>
+```bash npm
+npm install --save-dev @e2e-dev/eslint-plugin
+```
+
+```bash pnpm
+pnpm add -D @e2e-dev/eslint-plugin
+```
+
+```bash bun
+bun add -d @e2e-dev/eslint-plugin
+```
+</CodeGroup>
+
+## Oxlint
+
+In `oxlint.config.ts`, extend `e2e.configs.oxlint`:
+
+```ts title="oxlint.config.ts"
+import { defineConfig } from 'oxlint';
+import e2e from '@e2e-dev/eslint-plugin';
+
+export default defineConfig({
+  options: { typeAware: true },
+  rules: {
+    'typescript/no-floating-promises': 'error',
+    'typescript/await-thenable': 'error',
+  },
+  extends: [e2e.configs.oxlint],
+});
+```
+
+In `.oxlintrc.json`, extend the installed preset file:
+
+```json title=".oxlintrc.json"
+{
+  "extends": ["./node_modules/@e2e-dev/eslint-plugin/oxlint.json"]
+}
+```
+
+Enabling Oxlint's built-in type-aware `typescript/no-floating-promises` and
+`typescript/await-thenable` rules alongside the preset catches unawaited e2e
+actions, assertions, and fixture `use()` calls directly from TypeScript types.
+
+## ESLint
+
+Add `e2e.configs.recommended` to your flat config in `eslint.config.mjs`. Keep
+your TypeScript parser config in place for `.ts` test files:
+
+```js title="eslint.config.mjs"
+import e2e from '@e2e-dev/eslint-plugin';
+
+export default [e2e.configs.recommended];
+```
+
+Both presets scope rules to `**/*.e2e.{js,jsx,mjs,cjs,ts,tsx,mts,cts}` and
+enable `allowObjectPatternsAsParameters` on `no-empty-pattern` so fixtures with
+no dependencies (`async ({}, use) => { ... }`) lint cleanly.
+
+## Rules
+
+All five rules are enabled as errors under the `e2e/` prefix:
+
+| Rule | What it catches |
+| --- | --- |
+| `e2e/no-focused-tests` | `.only` and `{ only: true }` left in test or group declarations. |
+| `e2e/no-screen-pause` | `screen.pause()`, which fails in CI with `PAUSE_UNAVAILABLE`. |
+| `e2e/no-test-sleep` | Wall-clock `setTimeout` and `timers/promises` sleeps in tests. |
+| `e2e/prefer-web-first-assertions` | One-shot locator reads inside `expect(await locator.*)` instead of retrying `expect(locator).*` matchers. |
+| `e2e/valid-agent-params` | Interpolated instructions on `agent.act`/`assert`/`waitFor`, missing `{name}` params, and reading `.value` off a `unique()` param in `agent.act`. |
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="Caching" icon="bolt" href="/cache">
+    Keep agent recordings stable across runs and CI.
+  </Card>
+  <Card title="Writing fixtures" icon="wrench" href="/fixtures">
+    Share setup and teardown with `test.extend`.
+  </Card>
+  <Card title="CI" icon="code-branch" href="/ci">
+    Run lint and e2e suites on every pull request.
+  </Card>
+</CardGroup>

@@ -1,0 +1,28 @@
+{
+  "jsPlugins": [
+    {
+      "name": "e2e",
+      "specifier": "@e2e-dev/eslint-plugin"
+    }
+  ],
+  "overrides": [
+    {
+      "files": [
+        "**/*.e2e.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+      ],
+      "rules": {
+        "eslint/no-empty-pattern": [
+          "error",
+          {
+            "allowObjectPatternsAsParameters": true
+          }
+        ],
+        "e2e/no-focused-tests": "error",
+        "e2e/no-screen-pause": "error",
+        "e2e/no-test-sleep": "error",
+        "e2e/prefer-web-first-assertions": "error",
+        "e2e/valid-agent-params": "error"
+      }
+    }
+  ]
+}
