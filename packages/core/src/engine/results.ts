@@ -147,7 +147,7 @@ export function handleShapeProblem(handle: EngineSessionHandle): string | undefi
     const missing = group === undefined ? undefined : required.find((method) => !fn((group as Record<string, unknown>)[method]));
     if (missing !== undefined) return `declares ${name} without ${name}.${missing}()`;
   }
-  for (const key of ['open', 'url', 'title'] as const) {
+  for (const key of ['listForCleanup', 'open', 'url', 'title'] as const) {
     if (handle.screens?.[key] !== undefined && !fn(handle.screens[key])) return `declares screens.${key} as a non-function`;
   }
   if (handle.screens !== undefined && typeof handle.observe !== 'function') return 'declares screens without observe';

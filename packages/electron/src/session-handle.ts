@@ -30,6 +30,7 @@ export function electronHandle(surface: ElectronSurface): EngineSessionHandle<El
     },
     screens: {
       list: (call) => surface.screens(call),
+      listForCleanup: (call) => surface.screens(call),
       url: (call) => readWindow(surface, call, (window) => window.page.url()),
       title: (call) => readWindow(surface, call, (window) => surface.currentTitle(window, call)),
       focus: async ({ id }, call) => surface.activateWindow(surface.screenWindow(id), call),

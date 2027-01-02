@@ -9,6 +9,7 @@ import { launch, prepare, secrets } from '@e2e-dev/core';
 import { ChromiumWorker } from '../../src/chromium/worker.ts';
 import { surfaceOf, web } from '../../src/engine.ts';
 import { closeRemoteChrome, launchRemoteChrome } from '../helpers/cdp-host.ts';
+import { call } from '../helpers/harness.ts';
 
 const TIMEOUT_MS = 1_500;
 const AT_TIMEOUT_MS = TIMEOUT_MS - 50;
@@ -148,6 +149,111 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
   });
 
   const open = (timeout?: number) => launch(web({ app: { url } }), { cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')), ...(timeout === undefined ? {} : { timeout }) });
+
+  describe('screen listings', () => {
+    it.each(['clear', 'restore', 'failed restore'])('lists the current tabs while storage %s prepares a replacement context', async (change) => {
+      using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
+      await using context = await open();
+      const handle = await launched.mock.results.at(-1)!.value;
+      await context.app.open();
+      const saved = await context.storage.get();
+      const popup = await context.newScreen();
+      const [first] = await context.screens();
+      let entered!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>((resolve) => { entered = resolve; });
+      const resume = new Promise<void>((resolve) => { release = resolve; });
+      const hold = async () => {
+        entered();
+        await resume;
+        if (change === 'failed restore') throw new Error('context creation failed');
+      };
+      const { connection } = handle.target(undefined).page;
+      const send = connection.send.bind(connection);
+      vi.spyOn(connection, 'send').mockImplementation(async (method, params, session) => {
+        if (method === 'Target.createBrowserContext') await hold();
+        return send(method, params, session);
+      });
+      const cleared = change === 'clear';
+      const replacing = cleared ? context.storage.clear() : context.storage.set(saved);
+      const kept = change === 'failed restore';
+      let outcome = 'pending';
+      try {
+        await Promise.race([started, replacing.then(() => { throw new Error('expected to start opening a replacement context'); })]);
+        const listing = context.screens();
+        await expect(listing).resolves.toHaveLength(cleared ? 0 : 2);
+        const listed = await listing;
+        expect(listed[0]).toBe(cleared ? undefined : first);
+        expect(listed[1]).toBe(cleared ? undefined : popup);
+        expect(await context.screen.isClosed()).toBe(cleared);
+        expect(await popup.isClosed()).toBe(cleared);
+      } finally {
+        release();
+        outcome = await replacing.then(() => 'replaced', (error: { code: string }) => error.code);
+      }
+      expect(outcome).toBe(kept ? 'ENGINE_FAILURE' : 'replaced');
+      const after = await context.screens();
+      expect(after).toHaveLength(kept ? 2 : 0);
+      expect(after[0]).toBe(kept ? first : undefined);
+      expect(after[1]).toBe(kept ? popup : undefined);
+    });
+
+    it('fails screen listings and closes with ENGINE_FAILURE when the local browser closed before the call', async () => {
+      using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
+      await using context = await open();
+      const handle = await launched.mock.results.at(-1)!.value;
+      await context.app.open();
+      const popup = await context.newScreen();
+      handle.target(undefined).page.connection.close();
+      const calls = [() => context.screens(), () => context.screen.isClosed(), () => popup.isClosed(), () => popup.close(), () => context.screen.close()];
+      for (const run of calls) await expect(run()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    });
+
+    it.each(['tab', 'browser'])('distinguishes a closed tab from a lost browser when the %s closes during listing', async (closed) => {
+      using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
+      await using context = await open();
+      const handle = await launched.mock.results.at(-1)!.value;
+      await context.app.open();
+      const [primary] = await context.screens();
+      await context.newScreen();
+      const page = handle.openTabs()[1]!.page;
+      const title = page.title.bind(page);
+      vi.spyOn(page, 'title').mockImplementationOnce(async () => {
+        if (closed === 'tab') await page.close();
+        else handle.target(undefined).page.connection.close();
+        return title();
+      });
+      const lost = closed === 'browser';
+      const { screens, code } = await context.screens().then(
+        (listed) => ({ screens: listed, code: 'listed' }),
+        (error: { code: string }) => ({ screens: [], code: error.code }),
+      );
+      expect(code).toBe(lost ? 'ENGINE_FAILURE' : 'listed');
+      expect(screens).toHaveLength(lost ? 0 : 1);
+      expect(screens[0]).toBe(lost ? undefined : primary);
+    });
+
+    it('lists the opener as active when the shown tab closes during listing', async () => {
+      using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
+      await using context = await open();
+      await context.app.open();
+      const popup = await context.newScreen();
+      await popup.activate();
+      const handle = await launched.mock.results.at(-1)!.value;
+      const before = await handle.screens.list(call());
+      expect(before.activeId).toBe(before.screens[1]!.id);
+      const shown = handle.openTabs()[1]!.page;
+      vi.spyOn(shown, 'title').mockImplementationOnce(async () => {
+        const closed = new Promise<void>((resolve) => { shown.onClose(() => { resolve(); }); });
+        await shown.close();
+        await closed;
+        throw new Error('tab closed during title read');
+      });
+      const after = await handle.screens.list(call());
+      expect(after.screens).toHaveLength(1);
+      expect(after.activeId).toBe(before.screens[0]!.id);
+    });
+  });
 
   it('opens the caller-provided service URL in direct and prepared contexts', async () => {
     const engine = web({ app: { service: 'frontend' } });

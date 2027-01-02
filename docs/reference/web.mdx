@@ -320,9 +320,10 @@ The remote browser:
 
 How recovery runs:
 
-- After a disconnect, the next operation calls `reconnectEndpoint` once,
+- After a disconnect, the next user operation calls `reconnectEndpoint` once,
   within that operation's timeout and abort signal. The resolver must return
   the existing browser's endpoint.
+- Background checks for closed tabs never start CDP recovery.
 - A missing active tab or a different context fails the attempt. A matching
   URL does not select a replacement tab. Another tab of the attempt that is
   gone is dropped.
@@ -1776,6 +1777,13 @@ the active tab as it is, unless it closes that tab.
 [`context.screens()`](/reference/context#screens) lists the open tabs, and
 [`context.newScreen(url?)`](/reference/context#newscreen) opens one, blank
 or at `url`.
+
+If the local browser closes before or during a call that reads the open tabs,
+the call fails with `ENGINE_FAILURE`. This applies to `context.screens()`,
+`context.waitForScreen()`, `screen.isClosed()`, `screen.isActive()`, and
+`screen.close()`. With `connect.reconnectEndpoint`, `screen.close()` also fails
+with `ENGINE_FAILURE` when the connection drops before the browser confirms the
+close. The tab may still be open, so check `context.screens()`.
 
 The agent acts on the active tab. A tab the app opens stays in the
 background. Call `await popup.activate()` to bring it to the front.

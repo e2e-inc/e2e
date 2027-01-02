@@ -849,6 +849,7 @@ export class CdpPage {
   private readonly routes: { heldDocument(frameId: string): string | undefined } | undefined;
   private readonly openDialogs: { readonly session: Session; open: boolean; decided: boolean }[] = [];
   private closed = false;
+  private targetGone = false;
   private crashedFlag = false;
   private titleRead: { readonly read: Promise<string>; readonly startedAt: number } | undefined;
   private crashes = 0;
@@ -2457,10 +2458,11 @@ export class CdpPage {
     })();
   }
 
-  async close(): Promise<void> {
+  async close(confirmed = false): Promise<void> {
     if (this.closed) return;
     await this.connection.root.send('Target.closeTarget', { targetId: this.targetId }).catch((cause: unknown) => {
-      if (!this.closed && !this.connection.isClosed()) throw cause;
+      if (this.targetGone || (!confirmed && (this.closed || this.connection.isClosed()))) return;
+      throw cause;
     });
   }
 
@@ -2468,16 +2470,21 @@ export class CdpPage {
     const root = this.connection.root;
     this.rootOffs.push(
       root.on('Target.detachedFromTarget', ({ sessionId }) => {
-        if (sessionId === this.session.sessionId) this.markClosed();
+        if (sessionId === this.session.sessionId) this.markTargetGone();
       }),
       root.on('Target.targetDestroyed', ({ targetId }) => {
-        if (targetId === this.targetId) this.markClosed();
+        if (targetId === this.targetId) this.markTargetGone();
       }),
       root.on('Target.targetCrashed', ({ targetId }) => {
         if (targetId === this.targetId) this.markCrashed();
       }),
       this.connection.onClose(() => this.markClosed()),
     );
+  }
+
+  private markTargetGone(): void {
+    this.targetGone = true;
+    this.markClosed();
   }
 
   private markClosed(): void {
