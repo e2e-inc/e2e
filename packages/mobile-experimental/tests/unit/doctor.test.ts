@@ -61,6 +61,13 @@ describe('doctor', () => {
       { id: 'xcode', status: 'pass', message: 'Xcode 27.0' },
       { id: 'device', status: 'pass', message: '"iPhone 17": 1 iOS device available; 1 booted.' },
     ]);
+
+    const android = doctorHarness({ platform: 'android', device: 'emulator-5556' });
+    android.fake.list({ id: 'emulator-5556', name: 'e2e-api36', kind: 'emulator', booted: true });
+    android.fake.respond('doctor', () => ({ ok: true, checks: [{ name: 'android device', status: 'pass', detail: 'emulator-5556 is ready and runs API 36', onDevice: true }] }));
+    expect(await android.engine.doctor!(info(android))).toEqual([
+      { id: 'android-device', status: 'pass', message: 'emulator-5556 is ready and runs API 36' },
+    ]);
   });
 
   it('lists no device when each one it names is apksim\'s, which needs no ADB server', async () => {
