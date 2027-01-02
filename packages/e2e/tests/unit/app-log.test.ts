@@ -481,6 +481,48 @@ describe('the session app log route', () => {
     expect(steps.appLog()).toMatchObject([{ source: 'network', step: outerStep!.index }]);
   });
 
+  it('files a request by when it started among overlapping, abandoned and dropped steps', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const origin = Date.now();
+    const steps = new StepRecorder('attempt');
+    steps.limitHistory(3);
+    const open = (label: string) => {
+      let end!: () => void;
+      const ended = new Promise<void>((resolve) => { end = resolve; });
+      const done = steps.run('locator', 'locator.tap', label, () => ended);
+      return () => { end(); return done; };
+    };
+    const filedAt = (ms: number) => {
+      steps.recordAppEvent({
+        kind: 'network',
+        network: { method: 'GET', url: `https://app.test/${ms}`, status: 500, startedAt: new Date(origin + ms).toISOString() },
+      });
+      return steps.appLog().at(-1)!.step;
+    };
+    const endLong = open('0 to 40');
+    elapse(10);
+    const endShort = open('10 to 20');
+    elapse(10);
+    await endShort();
+    elapse(20);
+    await endLong();
+    elapse(10);
+    expect([filedAt(30), filedAt(45)]).toEqual([0, 1]);
+
+    const endAbandoned = open('50 to 70');
+    elapse(5);
+    const endInside = open('55 to 58');
+    elapse(3);
+    await endInside();
+    elapse(12);
+    steps.abandonRunning();
+    await endAbandoned();
+    await steps.settleAbandoned();
+    elapse(10);
+    expect(steps.all().map((step) => step.index)).toEqual([1, 2, 3]);
+    expect([filedAt(45), filedAt(65), filedAt(75)]).toEqual([1, 2, 3]);
+  });
+
   it('refunds info count quota when an error evicts an info event on a full step', async () => {
     const steps = new StepRecorder('attempt');
     await steps.run('app', 'app.open', '/fill', async () => {

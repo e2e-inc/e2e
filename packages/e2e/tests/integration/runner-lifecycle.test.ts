@@ -1,4 +1,5 @@
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type ChildProcess } from 'node:child_process';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +20,7 @@ import {
   type RunOutcome,
 } from '../helpers/run-project.ts';
 import type { FinishedRun } from '../../src/index.ts';
+import { lockOutput } from '../../src/run/output-lock.ts';
 
 function byFileAndIndex(a: RunOutcome['results'][number], b: RunOutcome['results'][number]): number {
   if (a.test.file === b.test.file) return a.test.declarationIndex - b.test.declarationIndex;
@@ -2159,6 +2161,50 @@ export default {
     expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(2);
     expect(standbyPid).toBeGreaterThan(0);
     expect(standbyAlive).toBe(false);
+  }, 60_000);
+
+  it.each([
+    { exit: 'another run holds the output', forked: 1, files: true, busy: true },
+    { exit: 'there are no tests', forked: 1, files: false },
+    { exit: 'the run is interrupted as it starts', forked: 1, files: true, interrupt: true },
+    { exit: 'the target is unknown', forked: 0, files: true, runOptions: { targetIds: ['missing'] } },
+  ])('forks $forked before the run starts and leaves none when $exit', async ({ forked, files, busy, interrupt, runOptions }) => {
+    vi.stubEnv('CI', '');
+    vi.stubEnv('NODE_OPTIONS', undefined);
+    vi.stubEnv('NODE_DEBUG', undefined);
+    vi.stubEnv('NODE_DEBUG_NATIVE', undefined);
+    const children: ChildProcess[] = [];
+    const track = (message: unknown): void => void children.push((message as { process: ChildProcess }).process);
+    const workers = () => children.filter((child) => child.spawnargs?.some((arg) => arg.endsWith('entry.js')));
+    const project = createProject({
+      'e2e.config.ts': workerFakeConfigSource(4),
+      ...(files ? { 'tests/one.e2e.ts': "import { test } from 'e2e';\ntest('one', () => {});\n" } : {}),
+    });
+    const unlock = busy === true ? await lockOutput(path.join(project.dir, '.e2e'), project.dir) : undefined;
+    const controller = new AbortController();
+    let forkedAtStart: number | undefined;
+    subscribe('child_process', track);
+    try {
+      const outcome = await runExistingWithConfigFile(project, {
+        runOptions: {
+          ...runOptions,
+          env: process.env,
+          interruptSignal: controller.signal,
+          onEvent: (event) => {
+            if (event.type !== 'run-started') return;
+            forkedAtStart = workers().length;
+            if (interrupt === true) controller.abort();
+          },
+        },
+      });
+      expect(outcome.exitCode).not.toBe(0);
+      expect(forkedAtStart).toBe(forked);
+      expect(workers().map((child) => child.signalCode)).toEqual(Array.from({ length: forked }, () => 'SIGKILL'));
+    } finally {
+      unsubscribe('child_process', track);
+      unlock?.();
+      project.cleanup();
+    }
   }, 60_000);
 
   it.each([

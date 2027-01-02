@@ -829,12 +829,13 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     }
   }
   const config = loaded.config;
+  const selected = selectRunTargets(config.targets, options.targetIds);
+  await using standby = startStandby(options, config, selected, env);
   git = redactGit(await (gitPending ?? detectGit(config.projectRoot, env)), redactStaticSecrets(config.allSecrets));
 
   setSecretRegistry(config);
   const runAgent = config.agentNames.length === 1 ? config.agent : undefined;
   const runJudge = runAgent?.judge?.model === runAgent?.model?.model ? undefined : runAgent?.judge;
-  const selected = selectRunTargets(config.targets, options.targetIds);
   emit({
     type: 'run-started',
     runId,
@@ -854,7 +855,6 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   });
 
   let unlockOutput = (): void => undefined;
-  let standby: StandbyWorker | undefined;
   const executeRun = async (): Promise<void> => {
     const interrupted = interruptController.signal;
     if (interrupted.aborted) return;
@@ -876,10 +876,11 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     }
 
     const workerConfigPath = options.rawConfig === undefined && options.tests === undefined ? config.configPath : undefined;
-    const startStandby = (discovered: DiscoveredFiles): void => {
-      if (workerConfigPath === undefined || interrupted.aborted) return;
-      const standbyCount = standbyWorkerCount(options, selected.targets, config.workers, discovered);
-      if (standbyCount > 0) standby = StandbyWorker.start(config.projectRoot, env, standbyCount);
+    const fillStandby = (discovered: DiscoveredFiles): void => {
+      if (interrupted.aborted) return;
+      const count = standbyWorkerCount(options, selected.targets, config.workers, discovered);
+      if (count === 0) standby?.trim(0);
+      else standby?.fill(count);
     };
 
     const setupStep = async <T>(step: SetupStep, work: () => Promise<T>, outcomeOf: (result: T) => SetupOutcome | undefined = () => undefined): Promise<T> => {
@@ -897,7 +898,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         debug.time('collect', async () => {
           const collection =
             options.tests === undefined
-              ? await collect(config, options.files, graph, options.selection, interrupted, startStandby)
+              ? await collect(config, options.files, graph, options.selection, interrupted, fillStandby)
               : collectInMemory(
                   config.projectRoot,
                   options.tests.file,
@@ -1276,6 +1277,17 @@ function hasNarrowingFilter(options: RunOptions): boolean {
   if (options.lastFailed === true || options.sinceLastRun === true || options.changedSince !== undefined) return true;
   if ((options.grep?.length ?? 0) > 0 || (options.grepInvert?.length ?? 0) > 0) return true;
   return (options.tags?.length ?? 0) > 0 || (options.excludeTags?.length ?? 0) > 0;
+}
+
+function startStandby(
+  options: RunOptions,
+  config: ResolvedRunConfig,
+  selected: ReturnType<typeof selectRunTargets>,
+  env: NodeJS.ProcessEnv,
+): StandbyWorker | undefined {
+  if ('error' in selected || options.rawConfig !== undefined || options.tests !== undefined || config.configPath === undefined) return undefined;
+  if (options.interruptSignal?.aborted === true || options.forceSignal?.aborted === true) return undefined;
+  return StandbyWorker.start(config.projectRoot, env);
 }
 
 function standbyWorkerCount(
