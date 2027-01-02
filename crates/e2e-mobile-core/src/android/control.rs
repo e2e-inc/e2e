@@ -469,7 +469,9 @@ impl AndroidSession {
             self.stop_app(package, call)?;
             changed = true;
         }
-        self.install_file(params, file, size, &user, call).map_err(|failure| if changed { failure.delivered() } else { failure })
+        let info = self.install_file(params, file, size, &user, call).map_err(|failure| if changed { failure.delivered() } else { failure })?;
+        self.has_ended(&info.bundle_id);
+        Ok(info)
     }
 
     /// Whether the user has exactly this APK, so that installing it changes nothing. An install also enables an app that was
