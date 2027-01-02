@@ -619,7 +619,6 @@ export function sameInputPolicy(before: SemanticNode, after: SemanticNode): bool
 }
 
 interface Place {
-  readonly position: number;
   readonly ordinal: number;
   readonly group: readonly ProjectedNode[];
 }
@@ -640,15 +639,14 @@ function lookalikeKey({ app, node: { role, testId, name, text } }: Pick<Projecte
 function groupEntries(index: readonly ProjectedNode[], keyOf: (entry: Pick<ProjectedNode, 'app' | 'node' | 'content'>) => string): Lookalikes {
   const groups = new Map<string, ProjectedNode[]>();
   const places = new Map<ProjectedNode, Place>();
-  for (let position = 0; position < index.length; position += 1) {
-    const entry = index[position]!;
+  for (const entry of index) {
     const key = keyOf(entry);
     let group = groups.get(key);
     if (group === undefined) {
       group = [];
       groups.set(key, group);
     }
-    places.set(entry, { position, ordinal: group.length, group });
+    places.set(entry, { ordinal: group.length, group });
     group.push(entry);
   }
   return { groups, places };
