@@ -609,7 +609,7 @@ function fencedSteps(steps: StepRecorder, run: StepRecorder['run']): StepRecorde
   });
 }
 
-const UNMET_CODES: ReadonlySet<string> = new Set(['ASSERTION_FAILED', 'LOCATOR_NOT_FOUND', 'LOCATOR_AMBIGUOUS']);
+const UNMET_CODES: ReadonlySet<string> = new Set(['APP_NOT_OPEN', 'ASSERTION_FAILED', 'LOCATOR_NOT_FOUND', 'LOCATOR_AMBIGUOUS']);
 
 function isUnmet(cause: unknown): boolean {
   return UNMET_CODES.has(translateEngineError(cause).code) || isOperationTimeout(cause);
