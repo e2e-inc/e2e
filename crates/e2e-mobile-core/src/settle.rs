@@ -150,12 +150,12 @@ impl BoundsTracker {
             let moved = before.filter(|_| self.first != before && !coasts && !self.must_rest && reach == Reach::Open);
             return moved.map_or(Placement::Moving, |(from, then)| self.follow(from, then, (rect, at), began, ended));
         }
-        let common = self.anchored_overlap.take().and_then(|kept| intersect_rects(&kept, &rect)).filter(|kept| at.is_none() && !kept.is_empty());
+        self.anchored_overlap = None;
         self.moves = None;
         match reach {
             _ if rect.is_empty() || !rect.overlaps(&self.viewport.rect()) => Placement::OutOfReach,
             // One that an edge cuts off takes a tap on the part that shows, which its backend aims at.
-            Reach::Open => Placement::Still(common.unwrap_or(rect)),
+            Reach::Open => Placement::Still(rect),
             _ if !self.viewport.contains(rect.center()) => Placement::OutOfReach,
             blocked => Placement::Blocked(blocked),
         }
@@ -174,7 +174,8 @@ impl BoundsTracker {
         let moved = (rect.center().x - from.center().x, rect.center().y - from.center().y);
         let anchored = is_anchored(&from, &rect);
         if anchored {
-            self.anchored_overlap = intersect_rects(&self.anchored_overlap.unwrap_or(from), &rect);
+            self.anchored_overlap =
+                intersect_rects(&self.anchored_overlap.unwrap_or(from), &rect).filter(|common| common.width >= 1.0 && common.height >= 1.0).or(Some(rect));
         } else {
             self.anchored_overlap = None;
         }

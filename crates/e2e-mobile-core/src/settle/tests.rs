@@ -270,6 +270,15 @@ fn an_element_whose_text_keeps_changing_its_width_is_met_once_that_outlasts_a_sl
     // Oscillating between wide (200) and narrow (40) aims inside the common 40-wide overlap so taps land in both phases.
     let halves = meet(|read| if read % 2 == 0 { 200.0 } else { 40.0 });
     assert!(matches!(halves[22], Placement::Passing(met) if met.x == 10.0 && met.width == 40.0), "{:?}", halves[22]);
+    // An element sliding out behind a screen edge shrinks on every read; projecting its moving edge rejects tapping a vanishing sliver.
+    let mut tracker = BoundsTracker::new(VIEWPORT);
+    let shrinking: Vec<_> = (0..25)
+        .map(|read| {
+            let width = (492.0 - 20.0 * read as f64).max(4.0);
+            tracker.observe(open(Rect { x: 0.0, width, ..button(0.0) }), at(read * 50), at(read * 50 + 10), false)
+        })
+        .collect();
+    assert!(matches!(shrinking[24], Placement::Moving), "rapidly shrinking sliver should stay Moving: {:?}", shrinking[24]);
 }
 
 #[test]
