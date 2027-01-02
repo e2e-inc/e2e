@@ -511,6 +511,7 @@ pub fn snapshot(tree: &Tree, geometry: &Geometry, params: &SnapshotParams, app_n
         keyboard: keyboard(tree, geometry),
         gesture_top: geometry.gesture_top(),
         truncated: !is_whole,
+        child_limit: None,
     }
 }
 

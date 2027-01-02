@@ -259,6 +259,15 @@ with `accessibilityRole="link"`.
 A button that iOS also marks as a heading is a `button`, such as the header of
 a SwiftUI `DisclosureGroup`.
 
+On an iOS simulator, the engine reads up to 4,096 direct children per
+element, including offscreen rows. If it reaches that limit and skips
+children, you can still tap controls it found. Counts include only captured
+matches. When no match is found, `count()` fails with `ENGINE_FAILURE`
+because the engine cannot confirm absence. Actions and assertions keep
+waiting for a match or a complete read. If the tree stays incomplete and
+the locator still has no matches, they fail with the same error, including
+`toHaveCount(0)` and `toBeHidden()`.
+
 `toBeEditable()` reads from UIKit whether a native field takes text. A text
 field is editable unless it is disabled, and a text view that cannot be edited
 is read-only. A field of a web view has no read-only state, and neither has a

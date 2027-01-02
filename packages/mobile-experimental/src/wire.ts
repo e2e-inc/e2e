@@ -199,7 +199,7 @@ gestureTop?: number,
 /**
  * Nodes were left out, so one that is missing here may still be on screen.
  */
-truncated: boolean, };
+truncated: boolean, childLimit?: number, };
 
 export type AppOpenParams = {
 /**

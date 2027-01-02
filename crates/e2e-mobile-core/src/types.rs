@@ -365,6 +365,8 @@ pub struct RawSnapshot {
     pub gesture_top: Option<f64>,
     /// Nodes were left out, so one that is missing here may still be on screen.
     pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child_limit: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

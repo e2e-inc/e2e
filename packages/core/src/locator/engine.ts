@@ -240,11 +240,12 @@ export class LocatorEngine {
 
   private async resolveOnce(
     expression: LocatorExpression,
-    reads: ReadWindow,
+    polling: ReadWindow | undefined,
     missingFrame: MissingFrame = 'wait',
     diagnostic = false,
     signal: AbortSignal = this.signal,
   ): Promise<readonly SemanticNode[]> {
+    const reads = polling ?? new ReadWindow(this.deadline(this.options.actionTimeout));
     let retried: unknown;
     const startedMs = Date.now();
     for (;;) {
@@ -258,13 +259,15 @@ export class LocatorEngine {
         const engineError = asEngineError(cause);
         if (engineError?.retryable === true) {
           if (missingFrame === 'empty' && engineError.code === 'FRAME_NOT_FOUND') return [];
+          const failure = engineError.code === 'NODE_STALE' && cause instanceof Error && isE2EError(cause.cause) && cause.cause.code === 'ENGINE_FAILURE' ? cause.cause : undefined;
+          if (polling === undefined && failure !== undefined) throw failure;
           if (!reads.deadline.expired()) {
-            retried = cause;
+            retried = failure ?? cause;
             const now = Date.now();
             await sleep(Math.min(pollDelay(now - startedMs), reads.deadline.remaining(now)), signal);
             continue;
           }
-          throw translateLocatorError(cause, expression, true);
+          throw translateLocatorError(failure ?? cause, expression, true);
         }
         throw translateLocatorError(cause, expression);
       }
@@ -373,7 +376,7 @@ export class LocatorEngine {
 
   async readAllNow(
     expression: LocatorExpression,
-    reads: ReadWindow = new ReadWindow(this.deadline(this.options.actionTimeout)),
+    reads?: ReadWindow,
     signal?: AbortSignal,
   ): Promise<readonly SemanticNode[]> {
     return this.resolveOnce(expression, reads, 'empty', false, signal);
@@ -414,13 +417,13 @@ export class LocatorEngine {
   }
 
   async readNow(expression: LocatorExpression): Promise<SemanticNode | null> {
-    const { node } = await this.readOne(expression, new ReadWindow(this.deadline(this.options.actionTimeout)), 'empty');
+    const { node } = await this.readOne(expression, undefined, 'empty');
     return node;
   }
 
   private async readOne(
     expression: LocatorExpression,
-    reads: ReadWindow,
+    reads: ReadWindow | undefined,
     missingFrame: MissingFrame,
     signal?: AbortSignal,
   ): Promise<{ node: SemanticNode | null; count: number }> {

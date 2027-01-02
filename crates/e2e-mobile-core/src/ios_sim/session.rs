@@ -1,6 +1,6 @@
 //! One open simulator: every operation of the driver, made of the parts beside this file.
 
-use super::ax::{Accessibility, App, draws_home};
+use super::ax::{Accessibility, App, Elements, draws_home};
 use super::device::{
     Build, Device, Family, Keyboards, LinkPrompt, LocaleSetting, Simulators, bundle_info, bundle_of_process, claims_link, ends_within, is_running,
     privacy_services, process_name,
@@ -236,7 +236,7 @@ struct Opened {
 /// What the app that the session opened last said while it was not in front, and whether it still says anything.
 #[derive(Default)]
 struct Behind {
-    said: Option<Vec<Element>>,
+    said: Option<Elements>,
     stopped: bool,
 }
 
@@ -249,7 +249,7 @@ impl Behind {
 
     /// Takes what the app said, if it said anything. One that had nothing to say yet is asked again, unless it took all
     /// the time there was: a request to an app that is stopped is waited for until then.
-    fn hear(&mut self, said: Option<Vec<Element>>, out_of_time: bool) {
+    fn hear(&mut self, said: Option<Elements>, out_of_time: bool) {
         match said {
             Some(elements) => self.said = Some(elements),
             None => self.stopped = self.said.is_some() || out_of_time,
@@ -278,6 +278,7 @@ struct Look {
     list: Vec<Element>,
     truncated: bool,
     keyboard_truncated: bool,
+    child_limit: Option<u32>,
     orientation: Orientation,
     viewport: ViewportSize,
 }
@@ -661,6 +662,7 @@ impl State {
             list: elements.list,
             truncated: elements.truncated,
             keyboard_truncated: elements.keyboard_truncated,
+            child_limit: elements.child_limit,
             orientation,
             viewport: self.viewport(orientation),
         })
@@ -684,7 +686,7 @@ impl State {
     }
 
     /// An app that is busy gets until the end of the call.
-    fn elements(&mut self, call: &Call) -> Outcome<(App, super::ax::Elements)> {
+    fn elements(&mut self, call: &Call) -> Outcome<(App, Elements)> {
         loop {
             let app = self.accessibility.front(call)?;
             let answer = self.answers_at_once(&app, call).and_then(|_| self.accessibility.elements(&app, call));
@@ -736,7 +738,7 @@ impl State {
 
     /// The elements of the app this session opened, as it last said them, while another app or the home screen is in front
     /// of it. iOS stops an app a moment after it left the front: from then on it answers nothing, and nothing in it changes.
-    fn behind(&mut self, look: &Look, call: &Call) -> Outcome<Option<(String, Vec<Element>)>> {
+    fn behind(&mut self, look: &Look, call: &Call) -> Outcome<Option<(&str, &Elements)>> {
         let Some(opened) = self.opened.as_mut() else { return Ok(None) };
         let pid = opened.pid;
         // Under a system alert the app still shows, and is the one that is open.
@@ -750,7 +752,7 @@ impl State {
             let brief = call.capped(LEAVES);
             loop {
                 let answer = self.accessibility.application(pid, &brief).and_then(|app| app.map_or(Ok(None), |app| self.accessibility.behind(&app, &brief)));
-                let said = answer.or_else(|failure| timed_out(failure, call))?.map(|elements| elements.list);
+                let said = answer.or_else(|failure| timed_out(failure, call))?;
                 let stops = said.is_none() || Instant::now() >= until;
                 opened.behind.hear(said, brief.remaining().is_zero());
                 if stops || brief.wait(POLL).is_err() {
@@ -764,12 +766,12 @@ impl State {
         if is_home(look.app.pid) && tree::shows_app(&look.list, &opened.bundle_id) {
             return Ok(None);
         }
-        Ok(opened.behind.said.clone().map(|elements| (opened.bundle_id.clone(), elements)))
+        Ok(opened.behind.said.as_ref().map(|elements| (opened.bundle_id.as_str(), elements)))
     }
 
     /// The app under a system alert, with the alert over it. The home screen is in front then, and lists nothing that is in
     /// the app. `None` for an app that does not answer in time, which leaves the home screen as it is.
-    fn under_alert(&mut self, look: &Look, call: &Call) -> Outcome<Option<(App, super::ax::Elements)>> {
+    fn under_alert(&mut self, look: &Look, call: &Call) -> Outcome<Option<(App, Elements)>> {
         if !is_home(look.app.pid) {
             return Ok(None);
         }
@@ -798,11 +800,14 @@ impl State {
             None => (&look.app, &look.list, look.keyboard_truncated),
         };
         let mut tree = tree::read(list, viewport, params.interactive_only);
+        let mut truncated = look.truncated || covered.as_ref().is_some_and(|(_, elements)| elements.truncated);
+        let mut child_limit = look.child_limit.or_else(|| covered.as_ref().and_then(|(_, elements)| elements.child_limit));
         if let Some((bundle_id, elements)) = self.behind(&look, call)? {
-            put_behind(&mut tree.nodes, tree::read(&elements, viewport, params.interactive_only).nodes, &bundle_id);
+            put_behind(&mut tree.nodes, tree::read(&elements.list, viewport, params.interactive_only).nodes, bundle_id);
+            truncated |= elements.truncated;
+            child_limit = child_limit.or(elements.child_limit);
         }
         let info = self.describe(app.pid);
-        let truncated = look.truncated || covered.as_ref().is_some_and(|(_, elements)| elements.truncated);
         let keyboard = if keyboard_truncated && tree.keyboard == KeyboardInfo::Absent { KeyboardInfo::Unknown } else { tree.keyboard };
         self.seen = Some(LastLook { look, at, frames });
         Ok(RawSnapshot {
@@ -816,6 +821,7 @@ impl State {
             keyboard,
             gesture_top: None,
             truncated,
+            child_limit,
         })
     }
 
@@ -2184,11 +2190,13 @@ mod tests {
         assert_eq!(behind.reads_for(), Some(LEAVES));
         behind.hear(None, false);
         assert_eq!(behind.reads_for(), Some(LEAVES), "it had nothing to say yet, and said so at once");
-        behind.hear(Some(vec![Element::default()]), false);
+        behind.hear(Some(Elements { list: vec![Element::default()], truncated: true, child_limit: Some(4096), ..Elements::default() }), false);
         assert_eq!(behind.reads_for(), Some(Duration::ZERO), "once more, for what it did since");
         behind.hear(None, false);
         assert_eq!(behind.reads_for(), None);
-        assert!(behind.said.is_some(), "what it said last stays listed");
+        let cached = behind.said.expect("what it said last stays listed");
+        assert!(cached.truncated);
+        assert_eq!(cached.child_limit, Some(4096));
 
         let mut silent = Behind::default();
         silent.hear(None, true);
