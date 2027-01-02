@@ -5,7 +5,7 @@ import {
   type SemanticNode,
   type SemanticQuery,
 } from '@e2e-dev/core/engine';
-import type { ProjectedNode } from './nodes.ts';
+import { EDGE_TOLERANCE, type ProjectedNode } from './nodes.ts';
 import type { MobilePlatform } from './options.ts';
 import { compileSelector } from './selector.ts';
 
@@ -29,8 +29,9 @@ export function resolveExpression(
   expression: LocatorExpression,
   index: readonly ProjectedNode[],
   platform: MobilePlatform,
+  keyboardTop?: () => number,
 ): ProjectedNode[] {
-  return resolve(expression, index, 0, index.length, platform);
+  return resolve(expression, index, 0, index.length, platform, keyboardTop);
 }
 
 function resolve(
@@ -39,11 +40,12 @@ function resolve(
   start: number,
   end: number,
   platform: MobilePlatform,
+  keyboardTop: (() => number) | undefined,
 ): ProjectedNode[] {
   switch (expression.kind) {
     case 'union': {
-      const left = resolve(expression.left, index, start, end, platform);
-      const right = resolve(expression.right, index, start, end, platform);
+      const left = resolve(expression.left, index, start, end, platform, keyboardTop);
+      const right = resolve(expression.right, index, start, end, platform, keyboardTop);
       if (left.length === 0) return right;
       if (right.length === 0) return left;
       const matches = new Set([...left, ...right]);
@@ -58,7 +60,7 @@ function resolve(
       const ranges: readonly Range[] =
         expression.scope === undefined
           ? [{ start, end }]
-          : descendantRangesOf(resolve(expression.scope, index, start, end, platform));
+          : descendantRangesOf(resolve(expression.scope, index, start, end, platform, keyboardTop));
       if (ranges.length === 0) return [];
       const matches = collectMatches(ranges, index, compileQueryMatcher(expression.query, false));
       const resolved =
@@ -68,7 +70,7 @@ function resolve(
       return ECHOED_QUERY_KINDS.has(expression.query.kind) ? innermostOnly(resolved) : resolved;
     }
     case 'filter': {
-      const source = resolve(expression.source, index, start, end, platform);
+      const source = resolve(expression.source, index, start, end, platform, keyboardTop);
       if (source.length === 0) return [];
       const hasText = expression.hasText === undefined ? undefined : compileTextMatcher(expression.hasText);
       const hasNotText = expression.hasNotText === undefined ? undefined : compileTextMatcher(expression.hasNotText);
@@ -81,22 +83,30 @@ function resolve(
         const subEnd = entry.subtreeEnd;
         if (hasText !== undefined && !subtreeHasText(entry, index, hasText)) continue;
         if (hasNotText !== undefined && subtreeHasText(entry, index, hasNotText)) continue;
-        if (has !== undefined && resolve(has, index, subStart, subEnd, platform).length === 0) continue;
-        if (hasNot !== undefined && resolve(hasNot, index, subStart, subEnd, platform).length > 0) continue;
+        if (has !== undefined && resolve(has, index, subStart, subEnd, platform, keyboardTop).length === 0) continue;
+        if (hasNot !== undefined && resolve(hasNot, index, subStart, subEnd, platform, keyboardTop).length > 0) continue;
         out.push(entry);
       }
       return out;
     }
     case 'index': {
-      const source = resolve(expression.source, index, start, end, platform);
+      const source = resolve(expression.source, index, start, end, platform, keyboardTop);
       const { index: position } = expression;
       const edge = position === 'first' ? 0 : source.length - 1;
       const picked = source[typeof position === 'number' ? position : edge];
       return picked === undefined ? [] : [picked];
     }
     case 'custom': {
+      const aboveKeyboard = expression.type === 'aboveKeyboard' && expression.value === null && expression.source === undefined;
+      if (aboveKeyboard && expression.scope !== undefined && keyboardTop !== undefined) {
+        const targets = resolve(expression.scope, index, start, end, platform, keyboardTop);
+        const top = keyboardTop();
+        return targets.filter(({ node: { rect } }) =>
+          rect !== undefined && rect.width > 0 && rect.height > 0 && rect.y + rect.height <= top + EDGE_TOLERANCE,
+        );
+      }
       if (expression.type !== 'selector' || typeof expression.value !== 'string' || expression.source !== undefined) {
-        throw new EngineError('UNSUPPORTED_CAPABILITY', `a device surface resolves agent-device selectors only, not a custom "${expression.type}" node`, {
+        throw new EngineError('UNSUPPORTED_CAPABILITY', `a device surface cannot resolve a custom "${expression.type}" node`, {
           retryable: false,
         });
       }
@@ -104,7 +114,7 @@ function resolve(
       if (expression.scope === undefined) {
         return matcher(start === 0 && end === index.length ? index : index.slice(start, end));
       }
-      const ranges = descendantRangesOf(resolve(expression.scope, index, start, end, platform));
+      const ranges = descendantRangesOf(resolve(expression.scope, index, start, end, platform, keyboardTop));
       const candidates: ProjectedNode[] = [];
       for (let r = 0; r < ranges.length; r += 1) {
         const range = ranges[r]!;
@@ -112,6 +122,22 @@ function resolve(
       }
       return matcher(candidates);
     }
+  }
+}
+
+export function readsKeyboard(expression: LocatorExpression | undefined): boolean {
+  switch (expression?.kind) {
+    case undefined:
+      return false;
+    case 'union':
+      return readsKeyboard(expression.left) || readsKeyboard(expression.right);
+    case 'query':
+      return readsKeyboard(expression.scope);
+    case 'filter':
+    case 'index':
+      return readsKeyboard(expression.source);
+    case 'custom':
+      return expression.type === 'aboveKeyboard' || readsKeyboard(expression.scope) || readsKeyboard(expression.source);
   }
 }
 

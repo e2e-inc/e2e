@@ -109,7 +109,11 @@ test('a mobile context drives its device through its own members', async ({ cont
   context satisfies MobileContextMembers;
   screen satisfies MobileFixtures['screen'];
   void (screen.locator('id=ABOUT') satisfies Locator);
+  void (screen.aboveKeyboard(screen.getByTestId('ABOUT')) satisfies Locator);
+  // @ts-expect-error aboveKeyboard takes a locator from the same screen.
+  void screen.aboveKeyboard('id=ABOUT');
   void (screen.keyboard.isShown() satisfies Promise<boolean>);
+  void (screen.keyboard.bounds() satisfies ReturnType<Locator['boundingBox']>);
   await screen.keyboard.dismiss();
   // @ts-expect-error the keyboard and agent-device selectors moved onto screen
   context.keyboard satisfies unknown;

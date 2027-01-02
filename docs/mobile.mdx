@@ -345,7 +345,9 @@ not only the e2e error code.
   your config, or export `ANDROID_HOME` and restart the daemon.
 - **Cold-start failures or false `not.toBeVisible()` passes.** Immediate reads
   like `isVisible()` or `count()` see an empty screen while the app starts.
-  Prefer waiting assertions like `await expect(locator).toBeVisible()`.
+  Prefer waiting assertions like `await expect(locator).toBeVisible()`. A
+  [`screen.aboveKeyboard()`](/reference/mobile#abovekeyboard) lookup waits for
+  the screen instead.
 
 <CodeGroup>
 ```bash npm

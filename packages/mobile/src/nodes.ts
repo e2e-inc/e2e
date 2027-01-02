@@ -4,6 +4,8 @@ import type { MobilePlatform } from './options.ts';
 import { clipTo } from './scroll-to.ts';
 import { contains, type Point, type Rect, type ScrollBox } from './support.ts';
 
+export const EDGE_TOLERANCE = 1e-6;
+
 export type RawNode = Readonly<Partial<SnapshotNode>>;
 
 export interface ProjectedNode {
@@ -133,10 +135,15 @@ export function keyboardOnScreen(nodes: readonly RawNode[], viewport: ViewportSi
   return screen !== undefined && onScreenRects(drawnKeyboardRects(nodes, part === 'body' ? isKeyboardBody : isKeyboardSurface), screen).length > 0;
 }
 
-export function keyboardElementsTop(nodes: readonly RawNode[], viewport: ViewportSize): number | undefined {
-  const rects = drawnKeyboardRects(nodes, node => isKeyboardBody(node) || node.identifier === 'SystemInputAssistantView');
-  const onScreen = onScreenRects(rects, viewport);
-  return onScreen.length === 0 ? undefined : Math.min(...onScreen.map((rect) => rect.y));
+const SUGGESTION_ROLES: ReadonlySet<string> = new Set([
+  'TUISystemInputAssistantView', 'TUISystemInputAssistantPageView', 'TUIPredictionView', 'TUIPredictionViewCell',
+]);
+
+export function keyboardElements(nodes: readonly RawNode[], viewport: ViewportSize, measured: boolean): Rect[] {
+  const rects = drawnKeyboardRects(nodes, (node) =>
+    isKeyboardBody(node) || node.identifier === 'SystemInputAssistantView' || (measured && node.role !== undefined && SUGGESTION_ROLES.has(node.role)),
+  );
+  return onScreenRects(rects, viewport);
 }
 
 function onScreenRects(rects: readonly Rect[], screen: ViewportSize): Rect[] {
@@ -522,7 +529,7 @@ function isSystemBar(node: RawNode, screen: ViewportSize | undefined, displayOnl
   const inEdgeBand = y + height <= band || y >= screen.height - band;
   if (inEdgeBand && width < screen.width * STATUS_ICON_MAX_WIDTH_SHARE && displayOnly()) return true;
   if (height >= screen.height * SYSTEM_BAR_MAX_SHARE || width < screen.width * SYSTEM_BAR_MIN_WIDTH_SHARE) return false;
-  return y <= 0 || y + height >= screen.height - 1e-6;
+  return y <= 0 || y + height >= screen.height - EDGE_TOLERANCE;
 }
 
 function keyboardCoverage(rect: Rect | undefined, keyboard: KeyboardRegions | undefined, viewport: ViewportSize | undefined): 'centre' | 'node' | undefined {
@@ -742,7 +749,7 @@ export function viewportOf(raw: readonly RawNode[]): ViewportSize | undefined {
   return width > 0 && height > 0 ? { width, height } : undefined;
 }
 
-function screenOf(raw: readonly RawNode[]): ViewportSize | undefined {
+export function screenOf(raw: readonly RawNode[]): ViewportSize | undefined {
   let screen: ViewportSize | undefined;
   for (const node of raw) {
     if (!SCREEN_KINDS.has(kindOf(node)) || node.rect === undefined) continue;

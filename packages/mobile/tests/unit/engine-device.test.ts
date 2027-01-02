@@ -401,7 +401,8 @@ describe('context device members', () => {
     });
 
     const PAD = { ref: '@e5', index: 4, parentIndex: 1, depth: 2, type: 'other', label: 'Pad', rect: { x: 0, y: 200, width: 390, height: 250 } };
-    const STRIP = { ref: '@e6', index: 5, parentIndex: 0, depth: 1, type: 'other', identifier: 'SystemInputAssistantView', rect: { x: 0, y: 460, width: 390, height: 44 } };
+    const BAR = { ref: '@e6', index: 5, parentIndex: 0, depth: 1, type: 'other', rect: { x: 0, y: 460, width: 390, height: 44 } };
+    const STRIP = { ...BAR, identifier: 'SystemInputAssistantView' };
     const STRIP_WORDS = { ref: '@e7', index: 6, parentIndex: 5, depth: 2, type: 'StaticText', label: 'Hello', rect: { x: 0, y: 460, width: 130, height: 44 } };
 
     it('starts the drag above the suggestion strip, over the keys or over a frame derived from them', async () => {
@@ -410,6 +411,7 @@ describe('context device members', () => {
       const layouts = [
         { name: 'keys in the tree', nodes: [STRIP, STRIP_WORDS, keyboardNode] },
         { name: 'a frame from the keys', nodes: [STRIP, STRIP_WORDS], keyboard: derived },
+        { name: 'a suggestion strip by role', nodes: [{ ...BAR, role: 'TUIPredictionView' }, STRIP_WORDS], keyboard: derived },
       ];
       for (const layout of layouts) {
         const h = harness();
@@ -495,9 +497,11 @@ describe('context device members', () => {
         { ref: '@e2', index: 1, parentIndex: 0, depth: 1, type: 'scroll-view', rect: { x: 0, y: 60, width: 844, height: 330 } },
         { ref: '@e3', index: 2, parentIndex: 1, depth: 2, type: 'text-field', label: 'Notes', rect: { x: 20, y: 80, width: 804, height: 44 } },
       ];
+      const prediction = { index: 3, parentIndex: 0, type: 'Other', role: 'TUIPredictionView', rect: { x: 0, y: 230, width: 844, height: 44 } };
       const dock = { index: 4, parentIndex: 0, type: 'Button', role: 'UIKeyboardDockItemButton', rect: { x: 320, y: 776, width: 68, height: 68 } };
       for (const capture of [
         { viewport: { width: 844, height: 390 }, nodes: landscape, keyboard: { kind: 'visibility-only', visible: true } },
+        { viewport: { width: 844, height: 390 }, nodes: [...landscape, prediction], keyboard: { kind: 'visibility-only', visible: true } },
         { viewport: { width: 390, height: 844 }, nodes: [...FORM_NODES, dock] },
       ]) {
         captures(h, [{ ...SETTINGS_SNAPSHOT, ...capture }]);
