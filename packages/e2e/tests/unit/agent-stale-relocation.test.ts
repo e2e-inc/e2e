@@ -108,7 +108,7 @@ describe('agent action on a stale node', () => {
     const result = await runStaleTap({
       observe: (gen, performs) => {
         const rows = performs > 0
-          ? [listRow(gen, 'C', 'Offer C', { name: 'Reserve now' }), listRow(gen, 'B', 'Offer B', { name: 'Reserve now' }), listRow(gen, 'A', 'Offer A', { name: 'Reserve now' })]
+          ? [listRow(gen, 'B', 'Offer B', { name: 'Reserve now' }), listRow(gen, 'C', 'Offer C', { name: 'Reserve now' }), listRow(gen, 'A', 'Offer A', { name: 'Reserve now' })]
           : [listRow(gen, 'A', 'Offer A', { name: 'Reserve now' }), listRow(gen, 'B', 'Offer B', { name: 'Reserve now' }), listRow(gen, 'C', 'Offer C', { name: 'Reserve now' })];
         const extra: SemanticNode[] = performs > 0 ? [{ ref: { id: `chat-${gen}`, revision: '' }, role: 'text', text: 'Chat with us' }] : [];
         return [...extra, ...rows];

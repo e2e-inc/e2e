@@ -448,7 +448,7 @@ describe('project tool dispatch', () => {
     expect(steps.all()[0]?.events.filter((event) => event.name === 'tool:mutate')).toHaveLength(1);
   });
 
-  it('serializes grammar actions with project mutations and records failed tools accurately', async () => {
+  it('serializes grammar actions with project mutations, and refuses them once a mutation failed', async () => {
     const order: string[] = [];
     const engine = engineOf({
       observe: async () => snapshot([{ ref: { id: 'button', revision: '' }, role: 'button' }]),
@@ -457,21 +457,24 @@ describe('project tool dispatch', () => {
     });
     const { fixtures, steps } = await runtime(engine, { agents: { default: { executor: { name: 'test', async runStep(context) {
       await context.observe();
-      const tool = context.budgets.runTool({ name: 'mutation', mutates: true }, async () => {
+      const mutate = (fails: boolean) => context.budgets.runTool({ name: 'mutation', mutates: true }, async () => {
         order.push('start');
         await new Promise((resolve) => setTimeout(resolve, 5));
         order.push('end');
-        throw new Error('failed mutation');
+        if (fails) throw new Error('failed mutation');
       });
-      const tap = context.actions.tap({ id: 'button' });
-      await expect(tool).rejects.toThrow('failed mutation');
-      await tap;
+      await Promise.all([mutate(false), context.actions.tap({ id: 'button' })]);
+      await context.observe();
+      const failing = mutate(true);
+      const late = context.actions.tap({ id: 'button' });
+      await expect(failing).rejects.toThrow('failed mutation');
+      await expect(late).rejects.toMatchObject({ code: 'POLICY_DENIED' });
       return { status: 'passed', summary: 'checked' };
     } } } } });
-    await fixtures.agent.act('sequence');
-    expect(order).toEqual(['start', 'end', 'tap']);
-    expect(steps.all()[0]?.metrics?.actionSteps).toBe(2);
-    expect(steps.all()[0]?.events.find((event) => event.name === 'tool:mutation')?.status).toBe('failed');
+    await expect(fixtures.agent.act('sequence')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('may or may not have gone through') });
+    expect(order).toEqual(['start', 'end', 'tap', 'start', 'end']);
+    expect(steps.all()[0]?.metrics?.actionSteps).toBe(3);
+    expect(steps.all()[0]?.events.filter((event) => event.name === 'tool:mutation').map(({ status }) => status)).toEqual(['passed', 'failed']);
   });
 
   it('gives read-only tools the guarded observation capability', async () => {

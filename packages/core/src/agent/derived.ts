@@ -1,8 +1,9 @@
-import type { DerivedReason } from '../cache/trace.ts';
 import type { SemanticNode } from '../engine/surface.ts';
 import { isReadonlyArray } from '../internal/objects.ts';
 import type { JsonValue } from '../types.ts';
 import { hasWord, normalizeReading } from './reading.ts';
+
+export type DerivedReason = 'whole-node' | 'minted-token' | 'pixels';
 
 export interface StepEvidence {
   readonly shown?: Iterable<string>;
@@ -39,18 +40,34 @@ export function derivedJoinReason(
 
 function shownReason(needle: string, shown: Iterable<string>): 'whole-node' | 'minted-token' | undefined {
   const dataShaped = isDataShaped(needle);
+  const code = codeOf(needle);
   let mintedToken = false;
   for (const text of shown) {
     const normalized = normalizeReading(text);
     if (normalized === needle) return 'whole-node';
-    if (dataShaped && hasWord(normalized, needle)) mintedToken = true;
+    if (mintedToken) continue;
+    mintedToken = (dataShaped && hasWord(normalized, needle)) || (code !== undefined && GROUP_MARKS.some((mark) => hasWord(normalized.replace(mark, ''), code)));
   }
   return mintedToken ? 'minted-token' : undefined;
 }
 
+const MIN_CODE_DIGITS = 4;
+const DIGIT_GROUPS = /(?<=\p{N})[-.\u00b7\s](?=\p{N})/gu;
+const WORD_GROUPS = /(?<=[\p{L}\p{N}])[-.\u00b7](?=[\p{L}\p{N}])|(?<=\p{N})\s(?=\p{N})/gu;
+const GROUP_MARKS = [DIGIT_GROUPS, WORD_GROUPS] as const;
+
+function codeOf(reading: string): string | undefined {
+  const code = reading.replace(WORD_GROUPS, '');
+  return isDataShaped(code) && code.replace(/\P{N}/gu, '').length >= MIN_CODE_DIGITS ? code : undefined;
+}
+
 function isLiteral(value: string, instruction: string, params: Readonly<Record<string, JsonValue>> | undefined): boolean {
   const needle = normalizeReading(value);
-  return normalizeReading(instruction).includes(needle) || paramStrings(params).some((text) => normalizeReading(text).includes(needle));
+  const code = codeOf(needle);
+  return [instruction, ...paramStrings(params)].some((given) => {
+    const text = normalizeReading(given);
+    return text.includes(needle) || (code !== undefined && GROUP_MARKS.some((mark) => hasWord(text.replace(mark, ''), code)));
+  });
 }
 
 function spellsOutWhole(needle: string, instruction: string, params: Readonly<Record<string, JsonValue>> | undefined): boolean {

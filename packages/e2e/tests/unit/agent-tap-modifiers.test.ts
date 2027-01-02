@@ -1,16 +1,11 @@
 import type { ToolSet } from 'ai';
 import { z } from 'zod';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { describeAction } from '@e2e-dev/core/lib/agent/actions';
 import type { StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import { createGrammarTools } from '@e2e-dev/core/lib/agent/primitives';
-import { replayTrace, type ReplayHost, type SemanticScreen } from '@e2e-dev/core/lib/agent/replay';
-import { TraceRecorder } from '@e2e-dev/core/lib/cache/recorder';
-import { buildTraceEntry, type ActionTrace, type RecordedAction } from '@e2e-dev/core/lib/cache/trace';
-import { readTraceEntry } from '@e2e-dev/core/lib/cache/trace-read';
-import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { fakeExecutorContext } from '../helpers/fake-executor-context.ts';
-import { redacted, redactedNodes } from '../helpers/redacted.ts';
+import { redacted } from '../helpers/redacted.ts';
 
 function schemaOf(tools: ToolSet, name: string): z.ZodType {
   const tool = tools[name];
@@ -92,88 +87,8 @@ describe('tap modifiers in the grammar tools', () => {
   it('says what keys a tap held in its prose', () => {
     const node = redacted({ ref: { id: 'n1', revision: 'r1' }, role: 'button', name: 'Save' });
     const said = describeAction({ name: 'tap', node, modifiers: ['Shift', 'Control'] }, (text) => text);
-    expect(said.summary).toContain('with Shift+Control held');
+    expect(said).toContain('with Shift+Control held');
     const plain = describeAction({ name: 'tap', node }, (text) => text);
-    expect(plain.summary).not.toContain('held');
+    expect(plain).not.toContain('held');
   });
-
-  it('keeps modifiers through the trace round-trip', () => {
-    const recorder = new TraceRecorder({ redact: (text) => text });
-    const node = redacted({ ref: { id: 'n1', revision: 'r1' }, role: 'button', name: 'Save' });
-    recorder.record({ name: 'tap', node, modifiers: ['Shift'] });
-    recorder.record({ name: 'tap', node });
-    const trace = recorder.finalize({
-      verify: [{ text: 'Saved', check: 'visible' }],
-      executor: { name: 'test' },
-      recordedFor: { testId: 't', targetId: 'web', instructionDigest: 'c'.repeat(64) },
-      summary: 'done',
-    });
-    const entry = readTraceEntry(JSON.parse(JSON.stringify(buildTraceEntry(trace!))));
-    expect(entry?.payload.actions).toHaveLength(2);
-    expect(entry?.payload.actions[0]).toMatchObject({ name: 'tap', modifiers: ['Shift'] });
-    expect(entry?.payload.actions[1]).not.toHaveProperty('modifiers');
-  });
-
-  it('rejects a trace whose modifiers are malformed or on a verb that cannot hold them', () => {
-    const recorder = new TraceRecorder({ redact: (text) => text });
-    const node = redacted({ ref: { id: 'n1', revision: 'r1' }, role: 'button', name: 'Save' });
-    recorder.record({ name: 'tap', node, modifiers: ['Shift'] });
-    const trace = recorder.finalize({
-      verify: [{ text: 'Saved', check: 'visible' }],
-      executor: { name: 'test' },
-      recordedFor: { testId: 't', targetId: 'web', instructionDigest: 'c'.repeat(64) },
-      summary: 'done',
-    });
-    const document = JSON.parse(JSON.stringify(buildTraceEntry(trace!))) as { payload: { actions: Record<string, unknown>[] } };
-    const withAction = (patch: Record<string, unknown>) => {
-      const copy = structuredClone(document);
-      copy.payload.actions[0] = { ...copy.payload.actions[0], ...patch };
-      return copy;
-    };
-    expect(readTraceEntry(withAction({}))).toBeDefined();
-    for (const modifiers of [[], ['shift'], ['Shift', 'Shift'], 'Shift', null]) {
-      expect(readTraceEntry(withAction({ modifiers })), JSON.stringify(modifiers)).toBeUndefined();
-    }
-    expect(readTraceEntry(withAction({ name: 'hover' }))).toBeUndefined();
-  });
-
-  it('replays a recorded tap with the keys it held', async () => {
-    const save: SemanticNode = { ref: { id: 'n1', revision: 'r1' }, role: 'button', name: 'Save' };
-    const shot = (): SemanticScreen => ({ kind: 'semantic', nodes: redactedNodes([save]), viewport: { width: 1280, height: 720 } });
-    const tapCalls: { readonly target: unknown; readonly options: unknown }[] = [];
-    const host: ReplayHost = {
-      traceEligible: true,
-      observe: async () => shot(),
-      settle: async () => undefined,
-      callTool: async () => ({ status: 'failed', why: 'no project tools' }),
-      commitReplayedTool: () => undefined,
-      actions: {
-        ...fakeExecutorContext().context.actions,
-        tap: async (target, options) => {
-          tapCalls.push({ target, options });
-        },
-      },
-      signal: new AbortController().signal,
-      remainingMs: () => 60_000,
-    };
-    const action: RecordedAction = {
-      name: 'tap',
-      summary: 'tap button "Save" with Shift held',
-      target: { role: 'button', name: 'Save' },
-      modifiers: ['Shift'],
-    };
-    const trace: ActionTrace = { actions: [action], executor: { name: 'test' }, summary: 'done', verify: [{ text: 'Saved', check: 'visible' }] };
-    const outcome = await replayTrace(host, trace, { initial: shot() });
-    expect(outcome).toMatchObject({ completed: true, executed: 1 });
-    expect(tapCalls).toHaveLength(1);
-    expect(tapCalls[0]).toMatchObject({ options: { modifiers: ['Shift'] } });
-  });
-});
-
-beforeEach(() => {
-  vi.useFakeTimers();
-  vi.setTimerTickMode('nextTimerAsync');
-});
-afterEach(() => {
-  vi.useRealTimers();
 });

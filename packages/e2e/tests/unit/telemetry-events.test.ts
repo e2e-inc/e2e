@@ -411,7 +411,7 @@ describe('telemetry events', () => {
     const handedOff = reportStep({
       kind: 'agent',
       api: 'agent.act',
-      cache: { mode: 'agent-concluded', reason: 'target-not-found', replayedActions: 1, totalActions: 3 },
+      cache: { mode: 'agent-concluded', reason: 'action-failed', replayedActions: 1, totalActions: 3 },
     });
     const missed = reportStep({ kind: 'agent', api: 'agent.act', cache: { mode: 'missed', reason: 'retry', replayedActions: 0, totalActions: 0 } });
     const uncached = reportStep({ kind: 'agent', api: 'agent.act' });
@@ -455,7 +455,7 @@ describe('telemetry events', () => {
       tests_live: 1,
       agent_steps_uncached: 1,
       agent_miss_reasons: { retry: 1 },
-      agent_handoff_reasons: { 'target-not-found': 1 },
+      agent_handoff_reasons: { 'action-failed': 1 },
     });
   });
 

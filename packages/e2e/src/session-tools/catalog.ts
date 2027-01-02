@@ -9,15 +9,16 @@ import { imagePointToViewport } from '@e2e-dev/core/lib/agent/point-tap';
 import { GRAMMAR_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
 import { grammarTools } from '@e2e-dev/core/lib/agent/primitives';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
-import { diagnosticCall, type LocatorExpression, type SemanticNode, type TargetSession } from '@e2e-dev/core/lib/engine/surface';
+import { diagnosticCall, type SemanticNode, type TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import { projectEntry } from '@e2e-dev/core/lib/internal/paths';
 import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { artifactFile, requireScreenshot } from '@e2e-dev/core/lib/run/artifacts';
-import { describeExpression, roleQuery, testIdQuery, textQuery } from '@e2e-dev/core/lib/locator/expression';
+import { describeExpression } from '@e2e-dev/core/lib/locator/expression';
 import type { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
-import type { AgentTool, Role } from '@e2e-dev/core/lib/types';
+import type { AgentTool } from '@e2e-dev/core/lib/types';
 import { recordingTools, type RecordingControls } from './recording.ts';
+import { queryCode, type LineQuery, type LocatorCode } from '@e2e-dev/core/lib/agent/locator-code';
 import { SessionTestLines, type TestLineFills } from './test-lines.ts';
 import { runCodeTool, type RunCodeSession } from './run-code.ts';
 import { sessionHints, type SessionGateway } from './surface.ts';
@@ -64,7 +65,6 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
   const { screen, locator, attemptDir } = options;
   const gateway = options.gateway ?? 'mcp';
   const lines = new SessionTestLines({
-    query: locateQuery,
     resolve: (expression) => locator.readAllNow(expression),
     isPrimary: async () => {
       const { windows } = options.session;
@@ -181,19 +181,11 @@ function locateTool(locator: CatalogOptions['locator'], redact: (text: string) =
   };
 }
 
-export interface LocateArgs {
-  readonly role?: string | undefined;
-  readonly name?: string | undefined;
-  readonly text?: string | undefined;
-  readonly label?: string | undefined;
-  readonly placeholder?: string | undefined;
-  readonly testId?: string | undefined;
+export interface LocateArgs extends LineQuery {
   readonly exact?: boolean | undefined;
 }
 
-export interface LocateQuery {
-  readonly expression: LocatorExpression;
-  readonly code: string;
+export interface LocateQuery extends LocatorCode {
   readonly notFound: string;
 }
 
@@ -205,20 +197,9 @@ export function locateQuery(args: LocateArgs): LocateQuery {
     throw new ConfigurationError('INVALID_ARGUMENT', 'locate needs exactly one of role, text, label, placeholder, or testId');
   }
   const notFound = `Check the accessible name in the observation (observe)${exact ? ', or loosen the match with exact: false' : ''}.`;
-  if (role !== undefined) {
-    const options = name === undefined ? '' : `, ${JSON.stringify(name)}${exact ? '' : ', { exact: false }'}`;
-    return {
-      expression: roleQuery(role as Role, name === undefined ? undefined : { name, exact }, undefined),
-      code: `screen.getByRole(${JSON.stringify(role)}${options})`,
-      notFound: name !== undefined && CONTENT_NAMED_ROLES.has(role) ? contentNameNotFound(role, name, exact) : notFound,
-    };
-  }
-  if (name !== undefined) throw new ConfigurationError('INVALID_ARGUMENT', 'name only narrows a role query');
-  if (testId !== undefined) return { expression: testIdQuery(testId, undefined, undefined), code: `screen.getByTestId(${JSON.stringify(testId)})`, notFound };
-  const options = exact ? '' : `, { exact: false }`;
-  if (text !== undefined) return { expression: textQuery('text', text, { exact }, undefined), code: `screen.getByText(${JSON.stringify(text)}${options})`, notFound };
-  if (label !== undefined) return { expression: textQuery('label', label, { exact }, undefined), code: `screen.getByLabel(${JSON.stringify(label)}${options})`, notFound };
-  return { expression: textQuery('placeholder', placeholder!, { exact }, undefined), code: `screen.getByPlaceholder(${JSON.stringify(placeholder)}${options})`, notFound };
+  if (role === undefined && name !== undefined) throw new ConfigurationError('INVALID_ARGUMENT', 'name only narrows a role query');
+  const contentNamed = role !== undefined && name !== undefined && CONTENT_NAMED_ROLES.has(role);
+  return { ...queryCode({ role, name, text, label, placeholder, testId, ...(exact ? {} : { partial: true }) }), notFound: contentNamed ? contentNameNotFound(role, name, exact) : notFound };
 }
 
 const CONTENT_NAMED_ROLES: ReadonlySet<string> = new Set(['status', 'alert', 'listitem']);

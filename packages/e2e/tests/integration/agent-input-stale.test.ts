@@ -27,7 +27,7 @@ describe('secret fill stale retry', () => {
       const fake = createFakeEngine({
         tree,
         onOpen: () => { tree.children = [field]; },
-        locate: () => tree.children.filter((node) => node.role === 'status'),
+        locate: (expression) => tree.children.filter((node) => (expression.kind === 'query' && expression.query.kind === 'testId' ? node.testId === 'password' : node.role === 'status')),
         perform: (_ref, action, operation) => {
           if (action.kind !== 'fill') throw new Error('expected fill');
           origins.push(operation.origin);
@@ -72,7 +72,7 @@ describe('secret fill stale retry', () => {
         expect(dispatched).toBe(disabled ? 0 : 1);
         expect(origins).toEqual(Array(disabled ? 1 : 2).fill(replay ? 'test' : 'agent'));
         expect(step.metrics?.actionSteps).toBe(replay && disabled ? 2 : 1);
-        expect(step.events.filter((event) => event.kind === 'observation' && event.name === 'relocate')).toHaveLength(1);
+        expect(step.events.filter((event) => event.kind === 'observation' && event.name === 'relocate')).toHaveLength(replay ? 0 : 1);
         expect(step.events.filter((event) => event.kind === 'policy' && event.name === 'secret.fill' && event.status === 'passed')).toHaveLength(disabled ? 1 : 2);
         expect(JSON.stringify(step).includes('POLICY_DENIED')).toBe(disabled);
         expect(step.cache?.mode === 'self-finalized').toBe(replay && !disabled);

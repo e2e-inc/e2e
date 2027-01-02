@@ -43,9 +43,10 @@ Redaction matches strings, and nothing masks screenshots:
   starts. A redirect to any other origin drops them. `app.basicAuth` answers a
   `401` from those origins only. See
   [request credentials](/reference/security#request-credentials).
-- **Committed recordings.** Cache entries store typed values verbatim, except
-  secret fills. They aren't signed and replay with your permissions, so
-  review them as you would test code.
+- **Committed recordings.** A `.replay.md` file is code that e2e generates from
+  the agent's actions. It holds typed values verbatim, except secrets. It runs
+  with your permissions and isn't signed, so review it as you would a test
+  file.
 
 [Where redaction stops](/reference/security#where-redaction-stops) lists
 every case.

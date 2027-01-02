@@ -5,10 +5,10 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { E2EConfig } from '../../src/index.ts';
-import { loopCalls } from '../helpers/fake-loop-model.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { createProject, runExisting, webTarget, type FixtureProject } from '../helpers/run-project.ts';
-import { cacheConfig, entriesFor, expectReplayed, FLOWS, flowsModel, flowsSuite, onlyActStep } from '../helpers/trace-cache.ts';
+import { replayFiles } from '../helpers/replay-files.ts';
+import { stepModel, tap } from '../helpers/step-model.ts';
 
 const sessionModule = new URL('../../dist/session/host.js', import.meta.url).href;
 const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/session/host.ts');
@@ -272,6 +272,22 @@ interface ToolText {
   readonly text: string;
   readonly isError: boolean;
 }
+
+const COUNTER_SUITE = `import { expect, test } from 'e2e';
+
+test('increments the counter', async ({ agent, screen }) => {
+  await screen.navigate('/');
+  await agent.act('increment the counter twice');
+  await expect(screen.getByRole('status', { name: 'Counter' })).toHaveText('2');
+});
+`;
+
+const counterModel = () => stepModel({
+  'increment the counter twice': {
+    turns: [[tap(/button "Increment"/u), tap(/button "Increment"/u)]],
+    verify: [{ role: 'status', name: 'Counter', check: 'exact', expected: '2' }],
+  },
+});
 
 describe('open_session {test}', { timeout: 120_000 }, () => {
   let app: FixtureApp;
@@ -663,11 +679,10 @@ test('blocked setup', () => test.setTimeout(10_000));
   });
 
   describe('the replay cache', () => {
-    const counter = FLOWS.find((flow) => flow.title === 'increments the counter')!;
     let project: FixtureProject;
 
     beforeAll(() => {
-      project = createProject({ 'tests/flows.e2e.ts': flowsSuite([counter], 'record') });
+      project = createProject({ 'tests/flows.e2e.ts': COUNTER_SUITE });
     });
 
     afterAll(() => {
@@ -675,24 +690,25 @@ test('blocked setup', () => test.setTimeout(10_000));
     });
 
     it("records a session's agent steps for the next session and for e2e run", async () => {
-      const config = cacheConfig(flowsModel([counter]));
+      const { model, calls } = counterModel();
+      const config = { cache: 'read-write' as const, agents: { default: { model } } };
       const sessions = inProcessHost(project, config);
-      const before = loopCalls.length;
       expect((await sessions.open({ test: 'tests/flows.e2e.ts' })).text).toMatch(/^Test "increments the counter" \(tests\/flows\.e2e\.ts:\d+\) passed/);
       await sessions.close('done');
-      const modelCalls = loopCalls.length;
-      expect(modelCalls).toBeGreaterThan(before);
-      expect(loopCalls[before]!.prompt).toContain('Test: increments the counter');
-      expect(await entriesFor(project, counter.title)).toHaveLength(1);
+      const modelCalls = calls.length;
+      expect(modelCalls).toBeGreaterThan(0);
+      expect(calls[0]!.prompt).toContain('Test: increments the counter');
+      expect(replayFiles(project)).toHaveLength(1);
 
       expect((await sessions.open({ test: 'tests/flows.e2e.ts' })).text).toMatch(/^Test "increments the counter" \(tests\/flows\.e2e\.ts:\d+\) passed/);
       await sessions.close('done');
-      expect(loopCalls).toHaveLength(modelCalls);
+      expect(calls).toHaveLength(modelCalls);
 
       const run = await runExisting(project, { appUrl: app.url, config });
       expect(run.exitCode).toBe(0);
-      expectReplayed(onlyActStep(run, counter.title), counter.actions[0]!);
-      expect(loopCalls).toHaveLength(modelCalls);
+      const act = run.results[0]!.attempts[0]!.steps.find((step) => step.api === 'agent.act');
+      expect(act?.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 2 });
+      expect(calls).toHaveLength(modelCalls);
 
       const opened = await sessions.open({});
       const sessionId = opened.id;
@@ -721,7 +737,6 @@ test('blocked setup', () => test.setTimeout(10_000));
   });
 
   describe('a soft check and the replay cache', () => {
-    const counter = FLOWS.find((flow) => flow.title === 'increments the counter')!;
     let project: FixtureProject;
 
     afterAll(() => {
@@ -729,14 +744,15 @@ test('blocked setup', () => test.setTimeout(10_000));
     });
 
     it('records no step a soft check failed on, although a later check passed', async () => {
-      const body = `  await agent.act('increment the counter twice');
-  await expect.soft(screen.getByRole('status', { name: 'Counter' })).toHaveText('3', { timeout: 500 });
-  await expect(screen.getByRole('status', { name: 'Counter' })).toBeVisible();`;
-      project = createProject({ 'tests/flows.e2e.ts': flowsSuite([{ ...counter, body }], 'record') });
-      const sessions = inProcessHost(project, cacheConfig(flowsModel([counter])));
+      project = createProject({
+        'tests/flows.e2e.ts': COUNTER_SUITE.replace("toHaveText('2')", "toBeVisible()").replace(
+          '  await expect(', "  await expect.soft(screen.getByRole('status', { name: 'Counter' })).toHaveText('3', { timeout: 500 });\n  await expect(",
+        ),
+      });
+      const sessions = inProcessHost(project, { cache: 'read-write', agents: { default: { model: counterModel().model } } });
       expect((await sessions.open({ test: 'tests/flows.e2e.ts' })).text).toContain('ASSERTION_FAILED');
       await sessions.close('done');
-      expect(await entriesFor(project, counter.title)).toHaveLength(0);
+      expect(replayFiles(project)).toHaveLength(0);
     });
   });
 

@@ -8,11 +8,10 @@ keywords: [replay cache, cost, speed]
 
 import { VideoCard } from './snippets/video-card.jsx';
 
-After an `agent.act()` step passes, the replay cache saves its actions and a
-few checks that prove the step worked. Future runs replay those actions with
-zero model calls. If the UI changed and a control or check no longer matches,
-the agent takes over from the current screen. See
-[Self-healing tests](/self-healing).
+The first time an `agent.act()` step passes, e2e turns the agent's actions into
+a small `.replay.md` file of test code. Later runs execute that file with zero
+model calls. If the UI changed and the code no longer works, the agent takes
+over from the current screen. See [Self-healing tests](/self-healing).
 
 <VideoCard
   id="FHTMtH0v4SI"
@@ -27,35 +26,57 @@ The run summary shows how often e2e reused a recording:
         Cache  4 replayed · 1 handed off · 1 missed · 1 not saved
 ```
 
-`not saved` counts steps that passed without a recording, usually because the
-agent couldn't name a check that proves the step worked.
+`not saved` counts steps that passed without writing a recording. The step's
+cache detail in the [trace page](/debugging#traces) says why.
+
+A recording holds one line of code per action, ending with the check that
+proved the step worked:
+
+````md title=".e2e/cache/cart-adds-an-item.3f9c2a1b7d40e5a6.replay.md (excerpt)"
+```js
+await screen.getByRole('textbox', 'Search').fill(params.product);
+await screen.getByRole('button', 'Add to cart').tap();
+await expect(screen.getByRole('status')).toHaveText('1 item');
+```
+````
+
+e2e writes this code itself. The model never writes code that runs. See
+[Recording format](/reference/config#recording-format).
 
 ## How a replay works
 
-1. **Check the starting screen** to make sure the app is on the same route.
-2. **Replay each recorded action**, waiting for controls to appear and stopping
-   if a match is ambiguous.
-3. **Run the replay checks.** If the result already shows before an action, e2e
-   stops early. After the final action, every check must pass.
-4. **Finish with zero model calls**, or hand off to the agent with a summary of
-   what already ran.
+e2e first checks that the step starts on the same route as the recording, and
+that the recorded outcome isn't on the screen already. Then it runs the
+recorded code from top to bottom. Each action waits up to 15
+seconds for its control, and fails if the locator matches more than one. If the
+code reaches its end and a check passed after the last action, the step passes
+with zero model calls.
 
-Typed text replays verbatim. Secret fills resolve the current secret by name
-and re-run authorization. Replay finishes as soon as its checks pass, so if
-the next step checks async content further down the page, use `agent.waitFor`
-instead of `agent.assert`.
+When the code fails, what the agent may do depends on what already ran:
+
+- **Nothing was sent yet:** the agent takes the whole step.
+- **Every action so far went through, and more were recorded:** the agent does
+  the rest of the step from the current screen. e2e then saves the lines that
+  ran together with the agent's new actions.
+- **Anything else,** such as a `Pay` tap that timed out, a failed final check, or
+  an unexpected alert at the end: the agent can only look, and the step fails. An action that may have gone
+  through is never repeated.
+
+See [When a replay stops](/reference/config#when-a-replay-stops) for the exact
+rules.
 
 <a id="replay-checks" />
 
 ## When a recording is written
 
-When `agent.act()` finishes, the agent names up to six
-[replay checks](/reference/config#replay-checks) that prove the step worked,
-such as a confirmation banner or a checked box. Every check must pass right
-away, and at least one must be new since the step reached that screen.
+When `agent.act()` finishes, the agent names up to six checks that prove the
+step worked, such as a confirmation banner or a checked box. e2e writes them as
+`expect` lines and runs them on the final screen right away. Every replay runs
+them again, so it proves the outcome too. A step whose checks are missing or
+fail [isn't saved](/reference/config#limits-and-gaps).
 
-In `read-write` mode, e2e saves the recording as a `.replay.yaml` file under
-`.e2e/cache/` when the test passes:
+In `read-write` mode, e2e saves the recording under `.e2e/cache/` when the test
+passes:
 
 ```ts title="tests/cart.e2e.ts"
 import { expect, test } from 'e2e';
@@ -77,19 +98,15 @@ test('adds an item', async ({ agent, screen }) => {
 - **Model outages don't wipe your cache.** If a run fails only because the
   model couldn't be reached (missing key, rate limit, or outage) or you cancel
   the run, existing recordings stay untouched.
-- **Verify side effects when the UI isn't enough.** Replay checks verify what
-  the app showed on screen. For critical flows like payments, check the order
+- **Verify side effects when the UI isn't enough.** A check proves what the app
+  showed on screen. For critical flows like payments, check the order
   reference or use [`onAction`](/reference/config#verify-payments-during-replay).
 
-## Assertion checks
+<span id="assertion-checks" />
 
-`agent.assert()` always reads the current screen. On a passing assertion, the
-built-in judge can save up to six element checks. Future runs skip the judge
-only when both the checks pass and the full screen matches what was recorded.
-Even an unrelated text change triggers a model call.
-
-`agent.waitFor`, `agent.extract`, visual or exploratory assertions, assertions
-with `unique()` params, and custom executors always call the model.
+Only `agent.act()` is recorded. `agent.assert()`, `agent.waitFor()`, and
+`agent.extract()` call the model on every run. For a check that costs no model
+call, use [`expect`](/reference/expect).
 
 ## What must match
 
@@ -107,7 +124,8 @@ Switching models or upgrading the engine does **not** invalidate your cache.
 Use `--no-cache` to test how a new model performs.
 
 Dynamic values like timestamps or generated emails miss on every run. Wrap them
-in `unique()` so e2e substitutes the new value during replay:
+in `unique()` to leave them out of the key. The recording reads them from
+`params`:
 
 ```ts
 import { unique } from 'e2e';
@@ -118,21 +136,22 @@ await expect(screen.getByRole('heading', { name })).toBeVisible();
 ```
 
 Use `unique()` for text entered into fields, and plain params for choices and
-targets so a new plan or row gets its own recording. See
-[`unique()`](/reference/agent#unique).
+targets so a new plan or row gets its own recording. Make the value at least 8
+characters long: a shorter one inside longer text, such as `Delete A17`, keeps
+the step from being recorded. See [`unique()`](/reference/agent#unique).
 
 For preview URLs that change on every deploy, set a stable
 [`appIdentity`](/reference/config#appidentity) on the target (and
 `environment: 'test'` to share recordings with `localhost`, with
-`cache: 'read-only'` on the preview). On mobile devices, replay identifies
-screens by their [screen title](/reference/mobile#replay-cache-on-a-device).
+`cache: 'read-only'` on the preview). For devices, see
+[Replay cache on a device](/reference/mobile#replay-cache-on-a-device).
 
 ## Modes
 
 | Mode | Replays | Records | Default |
 | --- | --- | --- | --- |
 | `'read-write'` | yes | yes | locally |
-| `'read-only'` | yes | no | in CI when `cache` is unset |
+| `'read-only'` | yes | no | in CI when no mode is set |
 | `'off'` | no | no | `--no-cache` for one run |
 
 ```ts title="e2e.config.ts fragment"
@@ -140,6 +159,10 @@ cache: 'off',
 // or
 cache: { mode: 'read-write', dir: '.e2e/cache' },
 ```
+
+The CI default also covers a custom
+[`cache.store`](/reference/config#store): set `mode: 'read-write'` to let CI
+write to it.
 
 `--no-cache` turns off caching for one run. Interactive `e2e explore` and
 `e2e mcp` sessions don't use the cache (except when MCP runs a test with
@@ -160,18 +183,21 @@ tracked:
 
 ```gitignore
 .e2e/cache/*
-!.e2e/cache/*.replay.yaml
+!.e2e/cache/*.replay.md
 ```
 
 CI defaults to `read-only`, so recordings only change on local runs when a step
 is new, heals, or gets evicted. Recordings you
 [edit by hand](/reference/config#review-and-edit-recordings) are never
-overwritten or evicted.
+overwritten or evicted. Your edits are tied to the cache key, though: after you
+rename the test, reword the instruction, or change anything else that
+[must match](#what-must-match), the step records again into a new file, and you
+carry the edits over yourself. Some `e2e` upgrades change the key too.
 
 <Warning>
-Recordings include any text you type or put in the instruction unless e2e
-recognizes it as a secret. A generated credential can also appear in a check or
-summary. Review cache diffs before committing or sharing them. See
+A recording is code, and it runs with your permissions, like a test file. Review
+cache changes in pull requests before you run them. It also holds any text the
+agent typed that e2e doesn't know as a secret. See
 [cache trust](/reference/security#cache-trust).
 </Warning>
 
@@ -182,8 +208,8 @@ summary. Review cache diffs before committing or sharing them. See
 />
 
 <Note>
-Upgrading from an older version that wrote `.json` recordings? They no longer
-replay. See [Replace JSON recordings](/reference/config#replace-json-recordings).
+Upgrading from a version that wrote `.json` or `.replay.yaml` recordings? They no
+longer replay. See [Replace older recordings](/reference/config#replace-older-recordings).
 </Note>
 
 <a id="limits-and-gaps" />
@@ -212,20 +238,27 @@ CI=1 bunx e2e run --strict-cache
 | The step's recording | Result |
 | --- | --- |
 | Replays whole | Passes, no model call. |
-| Stopped matching the app, cache key changed, malformed/unreadable recording, or renamed tool | Fails with `REPLAY_STALE`. |
-| Missing, store can't be read, `truncated`, has a `gap`, or a read-only tool threw, changed output, or returned uncacheable output | Fails with `REPLAY_MISSING`. |
+| Fails, its cache key changed, or the file is invalid | Fails with `REPLAY_STALE`. |
+| Doesn't exist, or the store can't be read | Fails with `REPLAY_MISSING`. |
+| Can't exist, because the [executor](/executors#replay-cache) sets `cache: 'off'` | Fails with `REPLAY_MISSING`. |
 
 Both failures exit 2 without a retry, and strict mode never writes or deletes
 cache files. Actions that ran before the failure still affect the app. To
 refresh a stale or missing step, run the test locally in `read-write` mode
 without `--strict-cache` (turn `cache.strict` off if your config sets it) and
-commit the updated `.replay.yaml` file.
+commit the updated `.replay.md` file.
 
 <Note>
-Strict mode applies to `agent.act`. An `agent.assert` without a matching
-recording still calls the judge. For CI with no model key, use recorded
+Strict mode applies to `agent.act`. `agent.assert`, `agent.waitFor`, and
+`agent.extract` still call the model. For CI with no model key, use recorded
 `agent.act` steps and `expect()` locator assertions.
 </Note>
+
+A step is recorded whole or not at all. If one of its actions or checks has no
+stable locator, as on a screen with weak accessibility or one the agent can only
+see as a screenshot, the step has no recording and fails with `REPLAY_MISSING`.
+Tag those tests and leave them out of the strict run:
+`--strict-cache --exclude-tag live`.
 
 ## Rerun a test while you fix it
 
@@ -246,29 +279,29 @@ confirmed setup steps replay with no model calls:
 
 <CodeGroup>
 ```bash npm
-npx e2e cache ls      # one row per entry: test, target, age, steps, file
+npx e2e cache ls      # one row per entry: test, target, actions, file
 npx e2e cache stats   # entry count and size
 npx e2e cache clear   # delete every entry
 npx e2e run --no-cache  # rule out the cache for one run
 ```
 
 ```bash pnpm
-pnpm exec e2e cache ls      # one row per entry: test, target, age, steps, file
+pnpm exec e2e cache ls      # one row per entry: test, target, actions, file
 pnpm exec e2e cache stats   # entry count and size
 pnpm exec e2e cache clear   # delete every entry
 pnpm exec e2e run --no-cache  # rule out the cache for one run
 ```
 
 ```bash bun
-bunx e2e cache ls      # one row per entry: test, target, age, steps, file
+bunx e2e cache ls      # one row per entry: test, target, actions, file
 bunx e2e cache stats   # entry count and size
 bunx e2e cache clear   # delete every entry
 bunx e2e run --no-cache  # rule out the cache for one run
 ```
 </CodeGroup>
 
-For stop reasons, recording limits and gaps, `.replay.yaml` fields, and manual
-editing, see [Replay cache reference](/reference/config#replay-cache).
+For stop reasons, limits, the `.replay.md` format, and manual editing, see
+[Replay cache reference](/reference/config#replay-cache).
 
 <Note>
 The `cached` percentage in AI usage is the provider's prompt cache. It lowers
@@ -279,7 +312,7 @@ the cost of a model call. The replay cache skips the call.
 
 <CardGroup cols={2}>
   <Card title="Replay cache reference" icon="sliders" href="/reference/config#replay-cache">
-    Stop reasons, limits, YAML fields, and editing recordings.
+    Stop reasons, limits, file format, and editing recordings.
   </Card>
   <Card title="CLI reference" icon="terminal" href="/reference/cli#e2e-cache">
     `e2e cache ls`, `stats`, `clear`.

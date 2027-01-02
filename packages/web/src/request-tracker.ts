@@ -414,7 +414,7 @@ export function createRequestTracker(
     while (cursor < entries.length && entries[cursor]!.consumed) cursor += 1;
   };
 
-  const readTrackedBody = step({ name: 'context.trackRequests.body' }, (call, load: () => Promise<Buffer>) => {
+  const readTrackedBody = step({ name: 'context.trackRequests.body', reads: true }, (call, load: () => Promise<Buffer>) => {
     const waitMs = Math.round(waitDeadline(call.timeoutMs).remaining());
     return raceAbort(
       withTimeout(load(), waitMs, () => new TestError('ACTION_FAILED', `trackRequests: response body did not finish within ${waitMs}ms`)),
@@ -790,7 +790,7 @@ export function createRequestTracker(
     },
   );
 
-  const stopStep = step({ name: 'context.trackRequests.stop', label: () => pattern.label }, async () => undefined);
+  const stopStep = step({ name: 'context.trackRequests.stop', reads: true, label: () => pattern.label }, async () => undefined);
   const stop = (): Promise<void> => {
     stopTracking();
     return stopStep();

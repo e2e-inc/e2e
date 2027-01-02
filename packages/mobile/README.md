@@ -113,16 +113,9 @@ spread.
 
 ## Replay cache
 
-Each cached `agent.act` step anchors on the app and screen title:
-`app / <screen title>` for the app under test (regardless of bundle id) and
-`<bundle id> / <screen title>` for other apps, such as
-`com.apple.Preferences / General`. iOS uses the navigation bar title, and
-Android uses the toolbar title. A step recorded on `app / General` replays
-only when your app is back on General, and a flow using only tap, type, and
-scroll replays with zero model calls. Pass `app.bundleId`, so every test
-launches the app fresh and steps start on the same screen, and
-prefer the grammar over the `open_app` tool inside a step: a tool call is a
-replay gap.
+Recorded agent steps replay with no model call, as on the web. Pass
+`app.bundleId`, so every test launches the app fresh and steps start on the
+same screen, and wait for that screen before each step.
 
 ## Device methods on `context`
 

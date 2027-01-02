@@ -1,10 +1,11 @@
 import { statSync } from 'node:fs';
 import path from 'node:path';
-import { MAX_TRACE_UPLOAD_PATHS } from '../cache/trace.ts';
 import { TestError } from '../internal/errors.ts';
 import { projectEntry } from '../internal/paths.ts';
 import { AgentError } from './error.ts';
 import { SAMPLE_NAMES, SAMPLE_PREFIX, samplePath } from './sample-files.ts';
+
+const MAX_UPLOAD_PATHS = 16;
 
 interface UploadPolicyHost {
   recordPolicy(name: string, decision: 'allowed' | 'denied', code?: string): void;
@@ -19,8 +20,8 @@ export function authorizeUploadPaths(host: UploadPolicyHost, paths: unknown, pro
   if (!Array.isArray(paths) || paths.length === 0 || !paths.every((entry): entry is string => typeof entry === 'string' && entry.trim() !== '')) {
     throw new TestError('INVALID_ARGUMENT', 'upload requires one or more non-empty project-relative file paths');
   }
-  if (paths.length > MAX_TRACE_UPLOAD_PATHS) {
-    throw new TestError('INVALID_ARGUMENT', `upload takes at most ${String(MAX_TRACE_UPLOAD_PATHS)} files at once`);
+  if (paths.length > MAX_UPLOAD_PATHS) {
+    throw new TestError('INVALID_ARGUMENT', `upload takes at most ${String(MAX_UPLOAD_PATHS)} files at once`);
   }
   const deny = (reason: string): never => {
     host.recordPolicy('upload.path', 'denied', 'POLICY_DENIED');

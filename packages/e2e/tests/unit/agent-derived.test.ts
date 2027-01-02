@@ -46,6 +46,13 @@ describe('derivedReason', () => {
     expect(derivedReason('A1B2', 'enter the code', undefined, { shown: ['Code A1B2 expires soon'] })).toBe('minted-token');
   });
 
+  it('matches a code however its digits are grouped, on the screen, in the value, or in the instruction', () => {
+    for (const [value, shown] of [['483920', 'Your code is 483-920'], ['483920', 'Your code is 483 920.'], ['483-920', 'Your code is 483920']] as const) {
+      expect(derivedReason(value, 'enter the code', undefined, { shown: [shown] }), value).toBe('minted-token');
+      expect(derivedReason(value, `enter ${shown}`, undefined, { shown: [shown] }), value).toBeUndefined();
+    }
+  });
+
   it('flags a digit the model chose beside a numbered label: a known limit of the glyph test', () => {
     expect(derivedReason('1', 'fill the fields', undefined, { shown: ['Row 1', 'Row 2'] })).toBe('minted-token');
   });

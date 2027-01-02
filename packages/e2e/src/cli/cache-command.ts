@@ -34,12 +34,12 @@ export function registerCacheCommand(program: Command): void {
   cacheSubcommand(
     'ls',
     'list the cached recordings',
-    'Print one row per recording: the test and target it was recorded for, its age, how many steps a replay would run, and its .replay.yaml file, marked (edited) when changed by hand.',
+    'Print one row per recording: the test and target it was recorded for, how many actions its code ran, and its .replay.md file, marked (edited) when changed by hand.',
   );
   cacheSubcommand(
     'clear',
     'delete every cached recording',
-    'Delete recordings (including hand edits) and JSON entries from earlier releases. Unrelated files stay in the directory.',
+    'Delete recordings (including hand edits) and recordings from earlier releases. Unrelated files stay in the directory.',
   );
-  cacheSubcommand('stats', 'print the entry count and size', 'Print the cache directory, the count and size of readable recordings, and counts of edited or unreadable recordings and legacy entries.');
+  cacheSubcommand('stats', 'print the entry count and size', 'Print the cache directory, the count and size of readable recordings, and counts of edited or unreadable recordings and those from earlier releases.');
 }

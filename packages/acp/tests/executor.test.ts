@@ -894,7 +894,7 @@ describe('acp', () => {
     const prompt = String(log().find((entry) => 'prompt' in entry)?.['prompt']);
     expect(prompt).toContain('Only these tools work in this step: observe, screenshot, complete_step.');
     expect(prompt).not.toContain('Not offered in this step');
-    expect(prompt).toContain('tap button "Add". Every recorded action ran, but the runner could not confirm the recorded outcome. Judge the current screen; do not act.');
+    expect(prompt).toContain('tap button "Add". Every recorded line ran, but the runner could not confirm the recorded outcome. Judge the current screen; do not act.');
     expect(prompt).toContain('This step is recorded for replay: with a passed verdict, send verify as complete_step describes it, written from the current screen.');
   });
 

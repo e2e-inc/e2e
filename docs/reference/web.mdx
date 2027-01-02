@@ -805,8 +805,8 @@ for its steps:
   reaches the content only through screenshots.
 - To judge its content with `agent.assert`, pass
   [`vision`](/reference/agent#vision).
-- An `agent.act` whose only change is in that frame never records a
-  [replay](/cache#when-a-recording-is-written).
+- An `agent.act` whose only change is in that frame has nothing to
+  [verify](/cache#when-a-recording-is-written), so it isn't recorded.
 
 Inside iframes whose CSS transforms keep them upright and unmirrored, `boundingBox()`,
 `tap({ position })`, `click({ position })`, and `locator.screenshot()` match

@@ -1,7 +1,7 @@
 import { redactToolResult } from './redaction.ts';
 import type { ModelMessage, Tool, ToolExecutionOptions, ToolSet } from 'ai';
 
-import { BUILT_IN_AGENT, BUILT_IN_CAPABILITIES } from './agent-brand.ts';
+import { BUILT_IN_AGENT, BUILT_IN_CAPABILITIES, withOwnTools } from './agent-brand.ts';
 import { AgentError } from './error.ts';
 import type { ActionContext, ExecutorObservation, ExecutorObserveOptions, ReplayedPrefix, StepExecutor, StepExecutorContext } from './executor.ts';
 import { interactiveNodeCount } from './observation.ts';
@@ -10,7 +10,7 @@ import { grammarTools } from './primitives.ts';
 import { ScreenPresenter } from './screen-update.ts';
 import { compactScreenHistory, compactScreenshotHistory } from './transcript-compaction.ts';
 import { createToolLoopExecutor, type ToolLoopHelpers } from './tool-loop.ts';
-import { executeProjectTool, replayCheck, toolAppliesTo } from './tool.ts';
+import { executeProjectTool, sentToolInputs, toolAppliesTo } from './tool.ts';
 import { runProjectTool } from './step-execution.ts';
 import { RECORDED_BY_HARNESS } from './action-names.ts';
 import { boundToolResult } from './tool-output.ts';
@@ -76,6 +76,7 @@ export function createBuiltInAgent(options: BuiltInAgentOptions = {}): StepExecu
   return {
     ...act,
     ...BUILT_IN_CAPABILITIES,
+    ...withOwnTools(options.tools),
     runStep: (context) => (context.step.kind === 'assert' ? assertion : act).runStep(context),
   };
 }
@@ -184,27 +185,14 @@ function openingPrompt(
 }
 
 function formatReplayedPrefix(prefix: ReplayedPrefix, verifyOnly: boolean): string {
-  const lines = prefix.replayedActions.map((summary, index) => `${index + 1}. ${summary}`);
-  const resume = lines.length === 0
-    ? 'Continue the step from the CURRENT screen state shown below.'
-    : 'Continue the step from the CURRENT screen state shown below. Do not redo the actions above.';
   return [
-    ...(lines.length === 0 ? [] : ['Cached replay already performed these recorded actions for this step:', ...lines]),
-    `Replay stopped (${prefix.stopReason}) after ${prefix.replayedActions.length} of ${prefix.totalActions} recorded actions.`,
-    ...(prefix.stopReason === 'end-mismatch'
-      ? [
-          prefix.replayedActions.length < prefix.totalActions
-            ? 'Replay stopped before another action because the outcome was already visible or an alert appeared. Do not assume the remaining actions ran.'
-            : 'Every recorded action ran, but the screen does not show the recorded end state. Check whether the step took effect.',
-        ]
-      : []),
-    ...(prefix.uncertainAction === undefined
-      ? []
-      : [
-          `WARNING: the next action (${prefix.uncertainAction}) failed with an UNKNOWN commit state — ` +
-            'its input may have reached the app. Verify the current state before doing anything like it again.',
-        ]),
-    verifyOnly ? 'Judge the CURRENT screen state shown below without acting.' : resume,
+    `A recording of this step ran before you, without a model, and stopped (${prefix.stopReason})${prefix.detail === undefined ? '' : `: ${prefix.detail}`}`,
+    ...(prefix.failedCode === undefined ? [] : [`It stopped at this line, which sent no action: ${prefix.failedCode}`]),
+    ...(prefix.replayedActions.length === 0 ? [] : [`These actions of it went through${verifyOnly ? '' : '. Never repeat them'}:`, ...prefix.replayedActions.map((action, index) => `${String(index + 1)}. ${action}`)]),
+    ...(prefix.uncertainAction === undefined ? [] : [`This action may or may not have gone through: ${prefix.uncertainAction}`]),
+    verifyOnly
+      ? 'Judge the CURRENT screen state shown below, without acting.'
+      : 'Do only the rest of the step, from the CURRENT screen shown below.',
   ].join('\n');
 }
 
@@ -227,11 +215,9 @@ export function createProjectTools(
     const tool = defined.tool as Tool;
     const mutates = defined.annotations.mutates;
     if ((context.step.kind === 'assert' || context.verifyOnly === true) && mutates) continue;
-    const check = replayCheck(defined);
     const execute = async (input: unknown, executionOptions: ToolExecutionOptions<unknown>) => {
       const run = async () => executeProjectTool(defined, input, executionOptions, context);
-      const replay = check === undefined ? undefined : { input, replayable: check };
-      const result = await runProjectTool(context.budgets, { name, mutates, ...(replay === undefined ? {} : { replay }) }, run);
+      const result = await runProjectTool(context.budgets, { name, mutates, input, sent: sentToolInputs.get(executionOptions) }, run);
       const json = tool.toModelOutput !== undefined || typeof result === 'string' ? undefined : JSON.stringify(result);
       const serialized = json === undefined ? result : (JSON.parse(json) as unknown);
       const redacted = redactToolResult(context, serialized, { numbers: tool.toModelOutput === undefined });

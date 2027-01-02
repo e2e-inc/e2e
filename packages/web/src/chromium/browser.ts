@@ -102,7 +102,7 @@ export function createChromiumBrowser(surface: ChromiumSurface, step: EngineStep
       },
     ),
     trackRequests: step<[pattern?: TrackRequestsPattern, options?: TrackRequestsOptions], RequestTracker>(
-      { name: 'context.trackRequests', label: (pattern) => trackPatternLabel(pattern) },
+      { name: 'context.trackRequests', reads: true, label: (pattern) => trackPatternLabel(pattern) },
       (call, pattern, options) => {
         const parsed = parseTrackRequestsOptions(options);
         const compiled = compileTrackPattern(pattern, baseHref);
@@ -117,7 +117,7 @@ export function createChromiumBrowser(surface: ChromiumSurface, step: EngineStep
       surface.guard(call, 'unroute', (current) => surface.unroute(pattern, current.signal))),
     unrouteAll: step({ name: 'context.unrouteAll' }, (call) => surface.guard(call, 'unrouteAll', (current) => surface.unrouteAll(current.signal))),
     waitForResponse: step<[pattern: Pattern | ((response: PageResponse) => boolean | Promise<boolean>), options?: Options], PageResponse>(
-      { name: 'context.waitForResponse', label: (pattern) => patternLabel(pattern), timeout: (_pattern, options) => timeoutOption(options) },
+      { name: 'context.waitForResponse', reads: true, label: (pattern) => patternLabel(pattern), timeout: (_pattern, options) => timeoutOption(options) },
       (call, pattern, options) => {
         rejectUnknownOptions('context.waitForResponse', options, ['timeout']);
         const wrapped = typeof pattern === 'function' ? wrapUserCallback(pattern) : pattern;
@@ -125,14 +125,14 @@ export function createChromiumBrowser(surface: ChromiumSurface, step: EngineStep
       },
     ),
     waitForRequest: step<[pattern: Pattern | ((request: WebRequest) => boolean | Promise<boolean>), options?: Options], WebRequest>(
-      { name: 'context.waitForRequest', label: (pattern) => patternLabel(pattern), timeout: (_pattern, options) => timeoutOption(options) },
+      { name: 'context.waitForRequest', reads: true, label: (pattern) => patternLabel(pattern), timeout: (_pattern, options) => timeoutOption(options) },
       (call, pattern, options) => {
         rejectUnknownOptions('context.waitForRequest', options, ['timeout']);
         const wrapped = typeof pattern === 'function' ? wrapUserCallback(pattern) : pattern;
         return surface.guard(call, 'waitForRequest', (current) => surface.network().waitForRequest(wrapped, options, current), keepTestFailures);
       },
     ),
-    cookies: step({ name: 'context.cookies', label: cookieUrlsLabel }, (call, urls?: string | readonly string[]) => {
+    cookies: step({ name: 'context.cookies', reads: true, label: cookieUrlsLabel }, (call, urls?: string | readonly string[]) => {
       const targets = resolveCookieUrls(urls, resolveUrl);
       return surface.guard(call, 'cookies', () => {
         const { root, browserContextId } = surface.cookieJar();

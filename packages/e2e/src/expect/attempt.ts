@@ -22,18 +22,22 @@ export interface PublishedAttempt {
 
 const slot = realmSlot<PublishedAttempt>('e2e.attempt.v1');
 
-const outsideSlot = realmSlot<AsyncLocalStorage<boolean>>('e2e.attempt-outside.v1');
+const outsideSlot = realmSlot<AsyncLocalStorage<'outside' | 'step' | false>>('e2e.attempt-outside.v1');
 
-function outside(): AsyncLocalStorage<boolean> {
+function outside(): AsyncLocalStorage<'outside' | 'step' | false> {
   const shared = outsideSlot.get(globalThis);
   if (shared !== undefined) return shared;
-  const local = new AsyncLocalStorage<boolean>();
+  const local = new AsyncLocalStorage<'outside' | 'step' | false>();
   outsideSlot.set(globalThis, local);
   return local;
 }
 
 export function outsideAttempt<T>(run: () => T): T {
-  return outside().run(true, run);
+  return outside().run('outside', run);
+}
+
+export function isolatedStepAttempt<T>(run: () => T): T {
+  return outside().getStore() === 'outside' ? run() : outside().run('step', run);
 }
 
 export function insideAttempt<T>(run: () => T): T {
@@ -41,7 +45,8 @@ export function insideAttempt<T>(run: () => T): T {
 }
 
 export function isOutsideAttempt(): boolean {
-  return outsideSlot.get(globalThis)?.getStore() === true;
+  const mode = outsideSlot.get(globalThis)?.getStore();
+  return mode === 'outside' || mode === 'step';
 }
 
 export function publishAttempt(context: PublishedAttempt, until: AbortSignal): void {
@@ -65,6 +70,11 @@ export function publishAttempt(context: PublishedAttempt, until: AbortSignal): v
 
 export function currentAttempt(): PublishedAttempt | undefined {
   if (isOutsideAttempt()) return undefined;
+  return slot.get(globalThis);
+}
+
+export function assertionAttempt(): PublishedAttempt | undefined {
+  if (outsideSlot.get(globalThis)?.getStore() === 'outside') return undefined;
   return slot.get(globalThis);
 }
 

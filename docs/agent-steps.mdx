@@ -66,13 +66,13 @@ See [AgentError](/reference/errors#agenterror) for every verdict error code.
 Each call has a timeout and model-call budget ([budgets](/reference/agent#budgets)):
 
 - `assert` (without `explore: true`) and `extract` make one model call, plus
-  one repair call if the output is malformed. Cached `assert` checks can reuse
-  their recording on an unchanged screen with zero model calls.
+  one repair call if the output is malformed.
 - `waitFor` skips model calls while the screen hasn't changed.
 - Screenshots add input tokens; `act` only asks for one when the text tree
   isn't enough.
 - The [replay cache](/cache) replays passing `agent.act` steps with zero model
-  calls. Use `expect()` for exact checks.
+  calls. `agent.assert`, `agent.waitFor`, and `agent.extract` are never
+  recorded, so use `expect()` for exact checks.
 
 ## Split a long flow into goals
 

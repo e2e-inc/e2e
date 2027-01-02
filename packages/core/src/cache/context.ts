@@ -1,118 +1,71 @@
 import type { CacheStrictSource, ResolvedCacheConfig } from '../config/resolve.ts';
 import { errorMessage } from '../internal/errors.ts';
-import { canonicalJson } from '../internal/ids.ts';
 import { displayPath, insideProjectRoot } from '../internal/paths.ts';
-import { processSecrets } from '../run/secrecy.ts';
-import { gapTool } from './recorder.ts';
-import { REPLAY_POLICY_VERSION } from './relocate.ts';
+import type { JsonValue } from '../types.ts';
 import {
-  buildTraceCacheKey,
+  buildReplayKey,
   callDigest,
+  callSignature,
   createCallIndexer,
-  keyContext,
-  projectIdentity,
-  traceCacheKeyHash,
-  traceCallSignature,
+  keyFingerprint,
+  replayKeyHash,
   type CacheAgentIdentity,
   type CacheTargetIdentity,
-  type TraceCacheKind,
-  type TraceCallSignature,
+  type ReplayKind,
 } from './identity.ts';
+import type { KeyContext } from './provenance.ts';
 import type { StoredRecordings } from './rekeyed.ts';
 import { FileCacheStore, MAX_CACHE_WIRE_BYTES, type CacheStore } from './store.ts';
-import type { ActionTrace, TraceKeyContext, TraceProvenance } from './trace.ts';
-import type { RedactedNode } from '../agent/observation.ts';
-import type { JsonValue } from '../types.ts';
 
-export interface TraceStep {
+export interface RecordedStep {
   readonly index: number;
   firstCheck: number;
   completionOrder: number;
   readonly reportWriteFailure?: (detail: string) => void;
 }
 
-export type StagedTrace = {
-  readonly keyHash: string;
-  readonly step: Readonly<TraceStep>;
-  readonly prompt?: () => string;
-  readonly redact?: (text: string) => string;
-} & (
-  | { readonly kind: 'write'; readonly trace: ActionTrace }
-  | { readonly kind: 'keep'; readonly recordedFor: TraceProvenance }
-  | { readonly kind: 'decided'; readonly outcome: 'evicted' | 'no-change' | 'kept' }
-);
+/**
+ * What became of a step's recording. `saved`: written for the next run.
+ * `kept`: the entry it replayed, or one holding the same code, stays as it
+ * is. `unconfirmed`: withheld because the attempt failed before confirmation.
+ * `evicted`: the entry was deleted, since it replayed into a failure or no
+ * longer reached its outcome. `superseded`: another worker changed the entry
+ * after this step read it, so this step changed nothing. `not-recorded`: the
+ * step passed but its code cannot be replayed on its own. `not-written`:
+ * confirmed, but the store did not write it.
+ */
+export type CacheWrite = 'saved' | 'kept' | 'unconfirmed' | 'evicted' | 'superseded' | 'not-recorded' | 'not-written';
+
+export type AttemptEvidence = 'confirmed' | 'implicated' | 'open';
+
+export interface StagedReplay {
+  readonly step: Readonly<RecordedStep>;
+  readonly settle: (evidence: AttemptEvidence) => Promise<CacheWrite | undefined>;
+}
 
 export interface ClaimedKey {
-  readonly keyHash: string;
-  readonly context: TraceKeyContext;
-  readonly step: TraceProvenance;
+  readonly key: string;
+  readonly call: string;
+  readonly callIn: (testId: string) => string;
+  readonly context: KeyContext;
+  readonly testId: string;
+  readonly targetId: string;
 }
 
 export interface AgentCacheContext {
   readonly mode: 'read-only' | 'read-write';
   readonly store: CacheStore;
   readonly replayEligible: boolean;
-  readonly strict: false | { readonly advice: string; readonly recordAdvice: string; readonly recordings?: StoredRecordings };
+  readonly strict: false | { readonly advice: string; readonly recordAdvice: string };
+  readonly recordings?: StoredRecordings | undefined;
   claimKey(
-    kind: TraceCacheKind,
+    kind: ReplayKind,
     instruction: string,
     params: Readonly<Record<string, JsonValue>> | undefined,
     agent: CacheAgentIdentity,
   ): ClaimedKey;
-  settledAlerts?: readonly RedactedNode[] | undefined;
-  readonly staged: StagedTrace[];
-}
-
-/**
- * What became of a step's recording. `saved`: written for the next run.
- * `kept`: the entry it replayed, or one holding the same flow, stays as it
- * is. `unconfirmed`: withheld because the attempt failed before confirmation.
- * `evicted`: the entry was deleted, since it replayed into a failure or a
- * repair. `no-change`: the step passed but changed nothing a replay could
- * check, so there was nothing to record. `not-written`: confirmed, but the
- * store did not write it (the file store, for one, refuses a recording past
- * its size limit).
- */
-export type CacheWrite = 'saved' | 'kept' | 'unconfirmed' | 'evicted' | 'no-change' | 'not-written';
-
-async function holdsSameFlow(store: CacheStore, keyHash: string, trace: ActionTrace): Promise<boolean> {
-  const existing = await store.read(keyHash);
-  return existing.status === 'hit' && flowOf(existing.entry.payload) === flowOf(trace);
-}
-
-function flowOf(trace: ActionTrace): string {
-  const { summary: _summary, keyedBy: _keyedBy, recordedBy: _recordedBy, recordedFor, executor: _executor, actions, ...flow } = trace;
-  return canonicalJson({
-    ...flow,
-    call: trace.assertionDigest ? null : callDigest(recordedFor) ?? null,
-    actions: actions.map((action) => (action.name === 'tool' ? { ...action, derived: gapTool(action)?.kind === 'derived' } : action)),
-  });
-}
-
-function writeRecording(store: CacheStore, entry: StagedTrace, trace: ActionTrace) {
-  if (containsSecret(trace, entry.redact ?? processSecrets.redact)) return undefined;
-  return store instanceof FileCacheStore
-    ? store.write(entry.keyHash, trace, entry.prompt?.())
-    : store.write(entry.keyHash, trace);
-}
-
-function containsSecret(value: unknown, redact: (text: string) => string): boolean {
-  if (typeof value === 'string') return redact(value) !== value;
-  if (Array.isArray(value)) return value.some((item) => containsSecret(item, redact));
-  return value !== null && typeof value === 'object' && Object.entries(value).some(
-    ([key, field]) => redact(key) !== key || containsSecret(field, redact),
-  );
-}
-
-async function completeProvenance(store: CacheStore, entry: Extract<StagedTrace, { kind: 'keep' }>): Promise<void> {
-  const { keyHash, recordedFor } = entry;
-  const existing = await store.read(keyHash);
-  if (existing.status !== 'hit') return;
-  const stored = existing.entry.payload.recordedFor;
-  const complete = stored && 'callDigest' in stored
-    ? stored.callDigest === callDigest(recordedFor)
-    : stored?.callIndex !== undefined && stored.identityDigest === recordedFor.identityDigest;
-  if (!complete) await writeRecording(store, entry, { ...existing.entry.payload, recordedFor });
+  readonly staged: StagedReplay[];
+  settledAlerts?: readonly string[];
 }
 
 export interface AttemptSettlement {
@@ -129,7 +82,7 @@ export interface SurvivedFailure {
   readonly implicates: boolean;
 }
 
-function recordingFailure(step: Readonly<TraceStep>, failures: readonly SurvivedFailure[]): SurvivedFailure | undefined {
+function recordingFailure(step: Readonly<RecordedStep>, failures: readonly SurvivedFailure[]): SurvivedFailure | undefined {
   let outage: SurvivedFailure | undefined;
   for (const failure of failures) {
     const unchecked = step.completionOrder <= failure.completedAgents && step.firstCheck > failure.lastVerifiedStepIndex;
@@ -140,45 +93,28 @@ function recordingFailure(step: Readonly<TraceStep>, failures: readonly Survived
   return outage;
 }
 
-export async function settleStagedTraces(
+function evidenceFor(step: Readonly<RecordedStep>, settlement: AttemptSettlement): AttemptEvidence {
+  const failure = settlement.survived && recordingFailure(step, settlement.survived);
+  const checked = Number.isFinite(step.firstCheck) && (settlement.passed === true || step.firstCheck <= settlement.lastVerifiedStepIndex);
+  if (failure === undefined && checked) return 'confirmed';
+  return failure?.implicates ?? settlement.implicatesUnconfirmed ? 'implicated' : 'open';
+}
+
+export async function settleStagedReplays(
   context: AgentCacheContext,
   settlement: AttemptSettlement | undefined,
 ): Promise<ReadonlyMap<number, CacheWrite>> {
   const outcomes = new Map<number, CacheWrite>();
   const staged = context.staged.splice(0);
-  for (const entry of staged) {
-    const { index: at, firstCheck } = entry.step;
-    const tell = (write: CacheWrite): void => {
-      outcomes.set(at, write);
-    };
-    if (entry.kind === 'decided') {
-      tell(entry.outcome);
-      continue;
-    }
-    if (settlement === undefined || context.mode !== 'read-write') continue;
-    const failure = settlement.survived && recordingFailure(entry.step, settlement.survived);
-    const confirmed = failure === undefined && Number.isFinite(firstCheck) && (settlement.passed === true || firstCheck <= settlement.lastVerifiedStepIndex);
+  if (settlement === undefined || context.mode !== 'read-write') return outcomes;
+  for (const { step, settle } of staged) {
+    const evidence = evidenceFor(step, settlement);
     try {
-      if (!confirmed) {
-        const deletes = (failure?.implicates ?? settlement.implicatesUnconfirmed) && context.store.delete !== undefined;
-        const deleted = deletes && await context.store.delete!(entry.keyHash).then(() => true, () => false);
-        tell(entry.kind === 'keep' && deleted ? 'evicted' : 'unconfirmed');
-        continue;
-      }
-      if (entry.kind === 'keep') {
-        tell('kept');
-        await completeProvenance(context.store, entry);
-        continue;
-      }
-      if (await holdsSameFlow(context.store, entry.keyHash, entry.trace)) {
-        tell('kept');
-        continue;
-      }
-      const written = await writeRecording(context.store, entry, entry.trace);
-      tell(written === undefined ? 'not-written' : 'saved');
+      const write = await settle(evidence);
+      if (write !== undefined) outcomes.set(step.index, write);
     } catch (cause) {
-      entry.step.reportWriteFailure?.(errorMessage(cause));
-      if (entry.kind === 'write' && confirmed) tell('not-written');
+      step.reportWriteFailure?.(errorMessage(cause));
+      outcomes.set(step.index, evidence === 'confirmed' ? 'not-written' : 'unconfirmed');
     }
   }
   return outcomes;
@@ -204,15 +140,8 @@ export function createAgentCacheContext(options: {
       maxBytes: MAX_CACHE_WIRE_BYTES,
       writable: mode === 'read-write',
     });
-  const project = projectIdentity(options.projectId);
   let previousKey: string | undefined;
-  const indexers = new Map<string, ReturnType<typeof createCallIndexer>>();
-  const nextCallIndex = (agent: CacheAgentIdentity, signature: TraceCallSignature): number => {
-    const agentKey = canonicalJson([agent.name, agent.context ?? '']);
-    const indexer = indexers.get(agentKey) ?? createCallIndexer();
-    indexers.set(agentKey, indexer);
-    return indexer(signature);
-  };
+  const nextCallIndex = createCallIndexer();
   return {
     mode,
     store,
@@ -223,35 +152,29 @@ export function createAgentCacheContext(options: {
         : {
             advice: recordingAdvice(options.cache, options.cache.strict, options.projectRoot, 'stale'),
             recordAdvice: recordingAdvice(options.cache, options.cache.strict, options.projectRoot, 'missing'),
-            ...(options.recordings === undefined ? {} : { recordings: options.recordings }),
           },
+    recordings: options.recordings,
     claimKey: (kind, instruction, params, agent) => {
-      const signature = traceCallSignature(kind, instruction, params);
-      const callIndex = nextCallIndex(agent, signature);
-      const key = buildTraceCacheKey({
-        project,
+      const signature = callSignature(kind, instruction, params);
+      const parts = buildReplayKey({
+        projectId: options.projectId,
         testId: options.testId,
         target: options.target,
         signature,
-        callIndex,
+        callIndex: nextCallIndex(agent, signature),
         agent,
-        policyVersion: REPLAY_POLICY_VERSION,
         actor: options.actor,
       });
-      const keyHash = traceCacheKeyHash(previousKey === undefined ? key : { ...key, previousKey });
-      if (kind === 'act') previousKey = keyHash;
+      const key = replayKeyHash(parts, previousKey);
+      if (kind === 'act') previousKey = key;
+      options.recordings?.claim(key);
       return {
-        keyHash,
-        context: keyContext(key),
-        step: {
-          testId: options.testId,
-          targetId: options.target.targetId,
-          instructionDigest: signature.instructionDigest,
-          paramsDigest: signature.paramsDigest,
-          callIndex,
-          agent: agent.name,
-          ...(options.actor === undefined ? {} : { actor: options.actor }),
-        },
+        key,
+        call: callDigest(parts),
+        callIn: (testId) => callDigest({ ...parts, testId }),
+        context: keyFingerprint(parts),
+        testId: options.testId,
+        targetId: options.target.targetId,
       };
     },
     staged: [],

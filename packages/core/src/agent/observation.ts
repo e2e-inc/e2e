@@ -1,4 +1,4 @@
-import { appLocation, appNavigation } from '../cache/route.ts';
+import { appLocation, appNavigation } from '../internal/app-location.ts';
 import type { Observation, SemanticNode, ViewportSize } from '../engine/surface.ts';
 import { sha256Hex } from '../internal/ids.ts';
 import { collapseText } from '../internal/text.ts';
@@ -18,6 +18,7 @@ export type AgentObservation = AgentObservationMetadata & (
       readonly parents: ReadonlyMap<string, string>;
       readonly tree: RedactedNode;
       readonly truncated: boolean;
+      readonly listed?: ReadonlySet<string>;
       readonly keyboardVisible?: boolean | undefined;
       readonly pixels?: ExecutorPixels | undefined;
     }
@@ -77,6 +78,7 @@ export function prepareObservation(
   indexNodes(tree, nodes, parents);
 
   const lines: string[] = [];
+  const listed = new Set<string>();
   const markerFor = (cutByBudget: boolean): string | undefined => {
     if (cutByBudget) return TRUNCATION_MARKER;
     return observation.truncated === true ? ENGINE_TRUNCATION_MARKER : undefined;
@@ -96,6 +98,7 @@ export function prepareObservation(
     }
     bytes += size;
     lines.push(line);
+    listed.add(node.ref.id);
     for (const child of node.children ?? []) emit(child, depth + 1);
   };
   emit(tree, 0);
@@ -114,6 +117,7 @@ export function prepareObservation(
     parents,
     tree,
     truncated,
+    ...(cutByBudget ? { listed } : {}),
     ...(observation.keyboardVisible === undefined ? {} : { keyboardVisible: observation.keyboardVisible }),
     ...(pixels === undefined ? {} : { pixels }),
   };
@@ -370,16 +374,13 @@ export interface SettleClock {
   readonly signal: AbortSignal;
 }
 
-export type ConfirmsChange<T> = (previous: T, current: T, firstPair: boolean) => boolean;
-
-export interface PendingChange<T> {
+export interface PendingChange {
   readonly shape: string;
   readonly deadlineMs: number;
-  readonly confirmsChange?: ConfirmsChange<T> | undefined;
 }
 
 export interface SettleOptions<T> {
-  readonly changedFrom?: PendingChange<T> | undefined;
+  readonly changedFrom?: PendingChange | undefined;
   readonly changeShapeOf?: ((value: T) => string | undefined) | undefined;
   readonly transitional?: ((value: T) => boolean) | undefined;
   readonly stableWaitMs: number;
@@ -401,20 +402,16 @@ export async function settleObservation<T>(
   let held = false;
   if (options.changedFrom !== undefined) {
     const changeShapeOf = options.changeShapeOf ?? shapeOf;
-    let firstPair = true;
     while (
       (changeShapeOf(value) === options.changedFrom.shape || transitional(value)) &&
       Date.now() < options.changedFrom.deadlineMs &&
       clock.remainingMs() > pollMs
     ) {
       await sleep(pollMs, clock.signal);
-      const previous = value;
       value = await capture();
       const next = shapeOf(value);
       if (next === undefined) return value;
       held = next === shape && !transitional(value);
-      if (held && options.changedFrom.confirmsChange?.(previous, value, firstPair) === true) return value;
-      firstPair = false;
       shape = next;
     }
   }

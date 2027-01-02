@@ -164,7 +164,7 @@ describe('observe() with the tree and pixels', () => {
   });
 });
 
-describe('an executor that opts out of the trace cache', () => {
+describe('an executor that opts out of the replay cache', () => {
   let app: FixtureApp;
   let cached: RunOutcome;
   let uncached: RunOutcome;

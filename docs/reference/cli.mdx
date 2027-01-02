@@ -859,7 +859,7 @@ Test files, directories, or globs relative to the project root:
 | `--repeat-each <n>` | Runs every selected test this many times, at least 1. Default: `1`. Each run is its own result, with `repeat` 0 through `n - 1` and its own `id`. The list reporter titles later runs `(repeat #1)`, `(repeat #2)`. Each repeat gets a separate [result directory](/reference/config#what-a-run-captures). Tests in a serial group share one artifact directory per repeat. Setup tests run once. With the replay cache on, the first run records and the rest replay; add `--no-cache` to call the model each time. The `list` summary adds a `Repeats` row (`1 of 2 tests passed all 5 runs`) and one line per test that did not pass every run, naming the failed runs. The `markdown` page has the same tally. |
 | `--ignore-snapshots` | Turns on [`ignoreSnapshots`](/reference/config#ignoresnapshots) for this run: every [`toHaveScreenshot`](/reference/expect#screenshot-matchers) passes without comparing, and none is written. |
 | `--no-cache` | Turns the replay cache off for this run, whatever `config.cache` says. |
-| `--strict-cache` | Turns on `cache.strict` for this run. `agent.act` never calls a model: a recording that no longer replays fails with `REPLAY_STALE`, and a step with no replayable recording fails with `REPLAY_MISSING`. Retries replay too, and the run never writes the cache. With `--no-cache` it is `INVALID_CONFIG`. See [Fail on a stale recording](/cache#fail-on-a-stale-recording). |
+| `--strict-cache` | Turns on `cache.strict` for this run. `agent.act` never calls a model: a recording that no longer replays fails with `REPLAY_STALE`, and a step with no recording fails with `REPLAY_MISSING`. Retries replay too, and the run never writes the cache. With `--no-cache` it is `INVALID_CONFIG`. See [Fail on a stale recording](/cache#fail-on-a-stale-recording). |
 | `-u`, `--update-snapshots` | Writes each stored screenshot [`toHaveScreenshot`](/reference/expect#screenshot-matchers) finds missing or different, and passes the matcher. Without it, a missing one is written and fails; in CI it is only attached to the results. |
 | `-w`, `--watch` | Runs, then reruns when a test file or the config changes, or on a key. See [Watch mode](#watch-mode). |
 | `--step` | Runs the first step, then holds each later step until a key at its prompt, or until `--step next` in a shell without a terminal. Runs one worker. See [Step mode](#step-mode) and [Step commands](#step-commands). |
@@ -1650,9 +1650,9 @@ bunx e2e cache ls --config packages/web/e2e.config.ts
 
 | Command | Prints |
 | --- | --- |
-| `e2e cache ls` | Each recording's test, target, age, steps and filename. Hand-edited files are marked `(edited)`. |
-| `e2e cache stats` | The directory, number and size of recordings, and counts of edited, unreadable and legacy files. |
-| `e2e cache clear` | Removes recordings, including hand-edited files, and legacy JSON entries. Removes the directory if empty. |
+| `e2e cache ls` | Each recording's test, target, number of actions, and filename. Hand-edited files are marked `(edited)`. |
+| `e2e cache stats` | The directory, number and size of recordings, and counts of edited, unreadable and older files. |
+| `e2e cache clear` | Removes recordings, including hand-edited files, and the `.replay.yaml` and `.json` files of older versions. Removes the directory if empty. |
 
 Stop cache writers before clearing. Concurrent writes can leave replayable
 recordings behind.
@@ -1663,15 +1663,13 @@ recordings behind.
 | `--cache-dir <dir>` | The store directory. Default: `E2E_CACHE_DIR`, then `cache.dir`, then `.e2e/cache/`. |
 
 ```text
-TEST                            TARGET  AGE  STEPS  FILE
-tests/billing.e2e.ts::upgrades  web     2h   4      billing-upgrades.4f1c0a9d3b62ccfb.replay.yaml
-tests/signup.e2e.ts::signs up   web     3d   7      signup-signs-up.9ab7715ce00419bc.replay.yaml (edited)
+TEST                            TARGET  ACTIONS  FILE
+tests/billing.e2e.ts::upgrades  web     4        billing-upgrades.4f1c0a9d3b62ccfb.replay.md
+tests/signup.e2e.ts::signs up   web     7        signup-signs-up.9ab7715ce00419bc.replay.md (edited)
 ```
 
-- An entry with no recorded provenance prints `-` in those columns and still
-  replays.
-- A file the store cannot read (truncated, over the 1 MiB ceiling, or from a
-  newer schema) is counted separately on stderr, treated as a miss by a run,
+- A file the store cannot read (a broken header, over the 1 MiB ceiling, or
+  from a newer version) is counted separately on stderr, treated as a miss by a run,
   and removed by `clear`.
 - Files the runner never wrote are left alone.
 

@@ -25,13 +25,13 @@ describe('dispose() with a stalled cache flush', { timeout: 60_000 }, () => {
     const options = {
       cwd: mkdtempSync(path.join(PROJECTS, 'dispose-flush-')),
       agents: { default: { executor: scripted() } },
-      cache: { store: {
+      cache: { mode: 'read-write', store: {
         writable: true,
         read: async () => ({ status: 'miss' }),
         write: async () => {
           flushing = true;
           await release.promise;
-          return { bytes: 1 };
+          return true;
         },
       } },
     } satisfies LaunchOptions;

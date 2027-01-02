@@ -2,7 +2,7 @@
 export type { AgentConfig, AgentsConfig } from '../types/agent-config.ts';
 export type {
   ActionEvent, ActionHook, ActionName, ActOptions, ActResult, Agent, AgentErrorCode, AgentTool, AssertOptions,
-  BeforeActionEvent, BeforeActionHook, CacheConfig, CacheMode, CacheReadResult, CacheStore, ExtractOptions, ModelInstance, ProviderOptions, VisionMode,
+  BeforeActionEvent, BeforeActionHook, CacheCondition, CacheConfig, CacheEntry, CacheMode, CacheReadResult, CacheStore, ExtractOptions, ModelInstance, ProviderOptions, VisionMode,
   WaitForOptions,
 } from '../types.ts';
 export type {

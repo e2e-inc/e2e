@@ -193,7 +193,7 @@ export interface RunOptions {
   /**
    * Runs every selected test this many times (`--repeat-each`), each run a
    * result of its own with `repeat` 0 through `n - 1`. Setup tests run once.
-   * With the trace cache on, the first run records and the later ones
+   * With the replay cache on, the first run records and the later ones
    * replay; pair it with `noCache` to exercise the model each time.
    */
   repeatEach?: number | undefined;
@@ -206,7 +206,7 @@ export interface RunOptions {
    */
   output?: string | undefined;
   passWithNoTests?: boolean | undefined;
-  /** Runs with the trace cache off (`--no-cache`), overriding the config. */
+  /** Runs with the replay cache off (`--no-cache`), overriding the config. */
   noCache?: boolean | undefined;
   /**
    * The replay cache directory for this run (`--cache-dir`), relative to the
@@ -215,7 +215,7 @@ export interface RunOptions {
   cacheDir?: string | undefined;
   /** Every `toHaveScreenshot` passes without comparing (`--ignore-snapshots`), over the config's `ignoreSnapshots`. */
   ignoreSnapshots?: boolean | undefined;
-  /** Turns `cache.strict` on (`--strict-cache`): an `agent.act` replays its recording or fails, and never calls a model. */
+  /** Turns `cache.strict` on (`--strict-cache`): `agent.act` replays its recording or fails, and never calls a model. Judgments such as `agent.assert` and `agent.extract` still call it. */
   strictCache?: boolean | undefined;
   /** Rewrites the stored screenshots `toHaveScreenshot` finds different (`--update-snapshots`). */
   updateSnapshots?: boolean | undefined;
@@ -314,7 +314,7 @@ export interface InMemoryTests {
   /**
    * The agents the in-memory tests run as, in place of the config's: the
    * explorer. Setup tests they need run as the config's own agents, with the
-   * config's cache and retries; the in-memory tests run with the trace cache off.
+   * config's cache and retries; the in-memory tests run with the replay cache off.
    */
   readonly agents?: ResolvedRunConfig['agents'] | undefined;
   /**

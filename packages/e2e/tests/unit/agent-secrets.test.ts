@@ -61,11 +61,25 @@ const asPlainTextbox: SemanticNode = {
   selector: 'id=com.example:id/password',
 };
 
+const fillDeclared = (recorder: ReturnType<typeof host>, context: AgentContext, secret: Secret, node: SemanticNode) =>
+  authorizeSecretFill(recorder, context, new Map([[secret.name, secret]]), secret, node);
+
 describe('authorizeSecretFill', () => {
+  it('refuses a configured secret that the step did not declare, even a copy of one it did', async () => {
+    setSecretRegistry({ credentials: new Map([[admin.name, admin]]), secrets: new Map(), allSecrets: new Map([[adminPassword.name, adminPassword]]) });
+    const recorder = host();
+    const resolved: string[] = [];
+    const handle = credentials.user('admin').password;
+    await expect(authorizeSecretFill(recorder, runtime(resolved), new Map(), handle, androidPasswordField)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    await expect(authorizeSecretFill(recorder, runtime(resolved), new Map([[handle.name, handle]]), { ...handle }, androidPasswordField)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    expect(recorder.decisions).toEqual(['secret.declared:denied:POLICY_DENIED', 'secret.declared:denied:POLICY_DENIED']);
+    expect(resolved).toEqual([]);
+  });
+
   it('lets a credential password into an Android password field as the mobile engine projects it', async () => {
     setSecretRegistry({ credentials: new Map([[admin.name, admin]]), secrets: new Map(), allSecrets: new Map([[adminPassword.name, adminPassword]]) });
     const recorder = host();
-    await expect(authorizeSecretFill(recorder, runtime(), credentials.user('admin').password, androidPasswordField)).resolves.toBe(
+    await expect(fillDeclared(recorder, runtime(), credentials.user('admin').password, androidPasswordField)).resolves.toBe(
       'hunter2',
     );
     expect(recorder.decisions).toEqual(['secret.fill:allowed']);
@@ -74,7 +88,7 @@ describe('authorizeSecretFill', () => {
   it('refuses the same field projected as a plain textbox, the shape before the mobile fix', async () => {
     setSecretRegistry({ credentials: new Map([[admin.name, admin]]), secrets: new Map(), allSecrets: new Map([[adminPassword.name, adminPassword]]) });
     const recorder = host();
-    await expect(authorizeSecretFill(recorder, runtime(), credentials.user('admin').password, asPlainTextbox)).rejects.toMatchObject({
+    await expect(fillDeclared(recorder, runtime(), credentials.user('admin').password, asPlainTextbox)).rejects.toMatchObject({
       code: 'POLICY_DENIED',
       message: 'field purpose none is incompatible with secret purpose password',
     });
@@ -85,7 +99,7 @@ describe('authorizeSecretFill', () => {
     const claimsGeneric: Secret = Object.freeze({ name: adminPassword.name, purpose: 'generic-secret', [secretBrand]: true as const });
     const recorder = host();
     const resolved: string[] = [];
-    await expect(authorizeSecretFill(recorder, runtime(resolved), claimsGeneric, asPlainTextbox)).rejects.toMatchObject({
+    await expect(fillDeclared(recorder, runtime(resolved), claimsGeneric, asPlainTextbox)).rejects.toMatchObject({
       code: 'POLICY_DENIED',
       message: 'field purpose none is incompatible with secret purpose password',
     });
@@ -109,7 +123,7 @@ describe('authorizeSecretFill', () => {
         },
       },
     } as unknown as AgentContext;
-    await expect(authorizeSecretFill(recorder, fullRuntime, secrets.get('admin.password'), androidPasswordField)).rejects.toMatchObject({
+    await expect(fillDeclared(recorder, fullRuntime, secrets.get('admin.password'), androidPasswordField)).rejects.toMatchObject({
       code: 'SECRET_UNAVAILABLE',
       message: expect.stringContaining('credential "admin"\'s password is credentials.user("admin").password'),
     });
@@ -124,7 +138,7 @@ describe('authorizeSecretFill', () => {
     setSecretRegistry({ credentials: new Map([[admin.name, admin]]), secrets: new Map(), allSecrets: new Map([[adminPassword.name, adminPassword]]) });
     const recorder = host();
     const resolved: string[] = [];
-    await expect(authorizeSecretFill(recorder, runtime(resolved), credentials.user('admin').password, node)).rejects.toMatchObject({
+    await expect(fillDeclared(recorder, runtime(resolved), credentials.user('admin').password, node)).rejects.toMatchObject({
       code: 'POLICY_DENIED',
       message,
     });
@@ -136,7 +150,7 @@ describe('authorizeSecretFill', () => {
 describe('describeAction', () => {
   it('redacts a typed secret whose line breaks the summary would rewrite', () => {
     const { redact } = new SecretLedger([['signingKey', 'first-line\r\nsecond-line']]);
-    const said = describeAction({ name: 'typeText', value: 'first-line\r\nsecond-line', replace: false }, redact);
-    expect(said.summary).toBe('type "<secret:signingKey>" into the focused field');
+    const said = describeAction({ name: 'typeText', source: { kind: 'literal', value: 'first-line\r\nsecond-line' }, replace: false }, redact);
+    expect(said).toBe('type "<secret:signingKey>" into the focused field');
   });
 });

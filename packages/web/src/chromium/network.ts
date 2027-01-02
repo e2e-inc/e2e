@@ -592,7 +592,7 @@ export class CdpNetworkManager {
     this.waiters = settings.waiters;
     this.requests = settings.waiters.requests;
     this.responses = settings.waiters.responses;
-    this.readBody = settings.step({ name: 'context.waitForResponse.body' }, readWithBudget);
+    this.readBody = settings.step({ name: 'context.waitForResponse.body', reads: true }, readWithBudget);
   }
 
   onRouteAbort(listener: AbortListener): () => void {

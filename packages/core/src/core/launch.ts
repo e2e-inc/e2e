@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { createAgentCacheContext, settleStagedTraces } from '../cache/context.ts';
+import { createAgentCacheContext, settleStagedReplays } from '../cache/context.ts';
 import { storedRecordingsFor, type StoredRecordings } from '../cache/rekeyed.ts';
 import { checkPlainTools, runLimits } from '../config/agent.ts';
 import { envName } from '../config/secrets.ts';
@@ -394,7 +394,7 @@ async function openSession(family: Family, own: ContextLifetime, options: Contex
     const errors: ClosingFailure[] = [];
     const { cache } = opened.environment;
     if (cache) {
-      try { await waitAtMost(settleStagedTraces(cache, settlement), config.cleanupTimeout); }
+      try { await waitAtMost(settleStagedReplays(cache, settlement), config.cleanupTimeout); }
       catch (cause) { errors.push(cleanupFailure(cause)); }
     }
     return [...errors, ...await opened.close()];

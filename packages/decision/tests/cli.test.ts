@@ -39,6 +39,7 @@ describe('decision executor through the built CLI and real Chromium', () => {
   let artifacts: string[];
   let output = '';
   let requests: unknown[] = [];
+  let replayed: { report: z.infer<typeof reportSchema>; requests: unknown[] };
   beforeAll(async () => {
     app = createServer((request, response) => {
       response.setHeader('Content-Type', 'text/html');
@@ -49,7 +50,7 @@ describe('decision executor through the built CLI and real Chromium', () => {
         return;
       }
       const login = url.startsWith('/login');
-      response.end(`<!doctype html><html><body><h1>${login ? 'Login' : 'Todos'}</h1>${login ? '' : '<label>New todo<input id="name"></label>'}${login ? '<label>Name<input id="name"></label><label>Password<input id="password" type="password"></label>' : ''}<button id="save">${login ? 'Sign in' : 'Add'}</button><ul id="list"></ul><p role="status" id="status"></p><script>document.getElementById("save").onclick = () => {${login ? `const valid = document.getElementById("password").value === decodeURIComponent("${encodeURIComponent(password)}");` : 'const name = document.getElementById("name").value;'}${login ? 'document.getElementById("status").textContent = valid ? "Saved Ada" : "Invalid password";' : 'const li = document.createElement("li"); li.textContent = name; document.getElementById("list").appendChild(li);'}};</script></body></html>`);
+      response.end(`<!doctype html><html><body><h1>${login ? 'Login' : 'Todos'}</h1>${login ? '' : '<label>New todo<input id="name"></label>'}${login ? '<label>Name<input id="name"></label><label>Password<input id="password" type="password"></label>' : ''}<button id="save">${login ? 'Sign in' : 'Add'}</button><ul id="list"></ul><p role="status" id="status"></p><script>document.getElementById("save").onclick = () => {${login ? `const valid = document.getElementById("password").value === decodeURIComponent("${encodeURIComponent(password)}");` : 'const name = document.getElementById("name").value;'}${login ? 'document.getElementById("status").textContent = valid ? "Saved Ada" : "Invalid password";' : 'const li = document.createElement("li"); li.textContent = name; document.getElementById("list").appendChild(li); document.getElementById("status").textContent = "Added " + name;'}};</script></body></html>`);
     });
     const appUrl = await listen(app);
     directory = await mkdtemp(join(tmpdir(), 'e2e-decision-cli-'));
@@ -81,6 +82,10 @@ describe('decision executor through the built CLI and real Chromium', () => {
       'function pickTarget(id: string, instructions: string, criteria: Record<string, any>, goal: string): string {',
       '  const entries = Object.entries(criteria);',
       '  const labelOf = (value: any): string => typeof value === "string" ? value : String(value.element ?? "");',
+      '  if (id === "result") {',
+      '    const said = entries.find((entry) => ["Buy milk", "Saved Ada", "picked 5"].some((outcome) => labelOf(entry[1]).indexOf(outcome) !== -1));',
+      '    if (said !== undefined) return said[0];',
+      '  }',
       '  if (goal.indexOf("target 5") !== -1) {',
       '    const hit = entries.find((entry) => labelOf(entry[1]).indexOf("target 5") !== -1);',
       '    if (hit !== undefined) return hit[0];',
@@ -137,6 +142,7 @@ describe('decision executor through the built CLI and real Chromium', () => {
       'import { decisionModel, textModel } from "./models.ts";',
       'export default {',
       '  tests: "decision.e2e.ts",',
+      '  cache: "read-write",',
       `  targets: [{ engine: web({ app: { url: ${JSON.stringify(appUrl)} } }) }],`,
       `  credentials: { admin: { username: "Ada", password: ${JSON.stringify(password)} } },`,
       '  agents: { default: { executor: decisionExecutor({ model: decisionModel, textModel }) } },',
@@ -160,25 +166,31 @@ describe('decision executor through the built CLI and real Chromium', () => {
       '  await expect(screen.getByRole("status")).toHaveText("picked 5");',
       '});',
     ].join('\n'));
-    try {
-      const result = await execFileAsync(process.execPath, [join(root, 'e2e/dist/cli/bin.js'), 'run', 'decision.e2e.ts', '--workers', '1'], {
-        cwd: directory,
-        env: { ...process.env, E2E_TELEMETRY_DISABLED: '1', NO_COLOR: '1', E2E_DECISION_REQUESTS: requestsFile },
-        timeout: 120_000,
-      });
-      output = result.stdout + result.stderr;
-    } catch (error) {
-      const result = z.object({ stdout: z.string(), stderr: z.string() }).parse(error);
-      output = result.stdout + result.stderr;
-    }
-    const raw = JSON.parse(await readFile(join(directory, '.e2e/report.json'), 'utf8').catch((error) => { throw new Error(output, { cause: error }); }));
+    const run = async () => {
+      await rm(requestsFile, { force: true });
+      try {
+        const result = await execFileAsync(process.execPath, [join(root, 'e2e/dist/cli/bin.js'), 'run', 'decision.e2e.ts', '--workers', '1'], {
+          cwd: directory,
+          env: { ...process.env, E2E_TELEMETRY_DISABLED: '1', NO_COLOR: '1', E2E_DECISION_REQUESTS: requestsFile },
+          timeout: 120_000,
+        });
+        output = result.stdout + result.stderr;
+      } catch (error) {
+        const result = z.object({ stdout: z.string(), stderr: z.string() }).parse(error);
+        output = result.stdout + result.stderr;
+      }
+      const raw = JSON.parse(await readFile(join(directory, '.e2e/report.json'), 'utf8').catch((error) => { throw new Error(output, { cause: error }); }));
+      const asked = (await readFile(requestsFile, 'utf8').catch(() => '')).split('\n').filter((line) => line.trim() !== '').map((line) => JSON.parse(line) as unknown);
+      return { raw, report: reportSchema.parse(raw), requests: asked };
+    };
+    const live = await run();
     const ajv = new Ajv2020({ strict: false, allErrors: true });
     addFormats.default(ajv);
     const validate = ajv.compile(JSON.parse(await readFile(join(root, 'e2e/schema/report-v1.schema.json'), 'utf8')));
-    expect(validate(raw), JSON.stringify(validate.errors)).toBe(true);
-    report = reportSchema.parse(raw);
+    expect(validate(live.raw), JSON.stringify(validate.errors)).toBe(true);
+    ({ report, requests } = live);
+    replayed = await run();
     artifacts = await contents(join(directory, '.e2e'));
-    requests = (await readFile(requestsFile, 'utf8').catch(() => '')).split('\n').filter((line) => line.trim() !== '').map((line) => JSON.parse(line));
   }, 180_000);
   afterAll(async () => {
     if (app) await new Promise<void>((resolve) => app.close(() => resolve()));
@@ -194,5 +206,9 @@ describe('decision executor through the built CLI and real Chromium', () => {
   });
   it('completes a long page past the choice cap', () => {
     expect(report.run.results.find((result) => result.titlePath.at(-1) === 'long page')?.status).toBe('passed');
+  });
+  it('replays every recorded step without asking the model', () => {
+    expect(replayed.report.run.results.map(({ status }) => status)).toEqual(['passed', 'passed', 'passed']);
+    expect(replayed.requests).toEqual([]);
   });
 });

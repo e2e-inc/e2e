@@ -36,7 +36,7 @@ const failing = reportResult({
           kind: 'agent',
           api: 'agent.act',
           label: 'add the coupon',
-          cache: { mode: 'agent-concluded', reason: 'target-not-found', replayedActions: 1, totalActions: 3, entry: ENTRY, detail: 'at action 2 of 3, tap button "Apply"', write: 'saved' },
+          cache: { mode: 'agent-concluded', reason: 'end-mismatch', replayedActions: 1, totalActions: 3, entry: ENTRY, detail: 'at action 2 of 3, tap button "Apply"', write: 'saved' },
           events: [
             { kind: 'engine', name: 'tap', startedAt: '2026-01-01T00:00:01.000Z', durationMs: 12, status: 'passed', detail: 'tap button "Coupon"' },
           ],
@@ -69,7 +69,7 @@ describe('writeTracePages', () => {
     expect(readdirSync(path.join(dir, 'checkout-applies-the-coupon-1a2b3c4d5e6f7a8b')).toSorted()).toEqual(['attempt-1', 'trace.md']);
     expect([...pages]).toEqual([[failing.id, '.e2e/results/checkout-applies-the-coupon-1a2b3c4d5e6f7a8b/trace.md']]);
     const text = readFileSync(path.join(dir, 'checkout-applies-the-coupon-1a2b3c4d5e6f7a8b', 'trace.md'), 'utf8');
-    expect(text).toContain(`(\`.e2e/cache/*.eeeeeeeeeeeeeeee.replay.yaml\`)`);
+    expect(text).toContain(`(\`.e2e/cache/*.eeeeeeeeeeeeeeee.replay.md\`)`);
     expect(text).toContain('## Also failed');
     expect(text).toContain('**ENGINE_FAILURE** in cleanup: the browser closed early');
   });
@@ -80,7 +80,7 @@ describe('writeTracePages', () => {
     const shared = path.join(project(), 'shared');
     await writeTracePages(reportDocument({ status: 'failed', results: [failing] }), new Set([failing.id]), { projectRoot: root, resultsRoot: dir, cacheDir: shared });
     const text = readFileSync(path.join(dir, 'checkout-applies-the-coupon-1a2b3c4d5e6f7a8b', 'trace.md'), 'utf8');
-    expect(text).toContain(`(\`${shared.split(path.sep).join('/')}/*.eeeeeeeeeeeeeeee.replay.yaml\`)`);
+    expect(text).toContain(`(\`${shared.split(path.sep).join('/')}/*.eeeeeeeeeeeeeeee.replay.md\`)`);
   });
 
   it('tells a traced passing result as its steps, with no failure to look at', async () => {
@@ -183,7 +183,7 @@ describe('the steps on a trace page', () => {
   it("tell the cache's decision first, then the actions, polls, and app log in the order they happened", async () => {
     const [page] = await pagesOf(failing);
     expect(stepLines(page!.text, 1)).toEqual([
-      `cache: replayed 1 of 3 recorded actions, then the agent took over: a recorded target is not on the screen; at action 2 of 3, tap button "Apply"; recording saved (\`.e2e/cache/*.eeeeeeeeeeeeeeee.replay.yaml\`)`,
+      `cache: replayed 1 of 3 recorded actions, then the agent took over: the recorded outcome did not show; at action 2 of 3, tap button "Apply"; recording saved (\`.e2e/cache/*.eeeeeeeeeeeeeeee.replay.md\`)`,
       'tap button "Coupon" (12ms)',
       '✗ network error: `POST /api/coupon 500 Internal Server Error`',
     ]);
@@ -197,7 +197,7 @@ describe('the steps on a trace page', () => {
       api: 'agent.act',
       label: 'add the coupon',
       status: 'failed',
-      cache: { mode: 'missed', reason: 'target-not-found', replayedActions: 1, totalActions: 2, entry: ENTRY },
+      cache: { mode: 'missed', reason: 'end-mismatch', replayedActions: 1, totalActions: 2, entry: ENTRY },
       error: reportError({ code: 'REPLAY_STALE', message: 'the replay stopped' }),
       events: [],
     });
@@ -205,7 +205,7 @@ describe('the steps on a trace page', () => {
     const [cache] = stepLines(page!.text, 1);
     expect(cache).toMatch(/^cache: .*\b1 of 2\b/u);
     expect(cache).toContain('no hand-off');
-    expect(cache).toContain(`\`.e2e/cache/*.eeeeeeeeeeeeeeee.replay.yaml\``);
+    expect(cache).toContain(`\`.e2e/cache/*.eeeeeeeeeeeeeeee.replay.md\``);
   });
 
   it('leave out a poll that passed on its first read, and name a failed action with its code', async () => {

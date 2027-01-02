@@ -1,7 +1,6 @@
-import { decodeSync, encodeSync } from '@swc/anyfiles-image';
+import { encodeSync } from '@swc/anyfiles-image';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { defineEngine, EngineError, type EngineObserveOptions, type EngineSnapshot } from '@e2e-dev/core/lib/engine/index';
-import { buildTraceEntry, type RecordedAction } from '@e2e-dev/core/lib/cache/trace';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { installFakeLoopModel, loopCalls } from '../helpers/fake-loop-model.ts';
 import { fakeCalls, installFakeModel, judgment } from '../helpers/fake-model.ts';
@@ -19,10 +18,6 @@ function markedPng(value: number): Uint8Array {
   return new Uint8Array(encodeSync({ ...VIEWPORT, data: rgba }, { format: 'png' }));
 }
 
-function marker(data: Uint8Array | undefined): number | undefined {
-  return data === undefined ? undefined : decodeSync(data, { formats: ['png'] }).data[0];
-}
-
 function pixelSnapshot(value = 1): EngineSnapshot {
   return {
     root: { ref: { id: 'root', revision: '' } },
@@ -33,45 +28,7 @@ function pixelSnapshot(value = 1): EngineSnapshot {
   };
 }
 
-describe('semantic fallback handoff', () => {
-  it.each([true, undefined])('requests pixels=%s after a semantic cache probe', async (pixels) => {
-    const captures: boolean[] = [];
-    const engine = defineEngine({
-      name: 'requested-pixels-fixture', version: '1', platform: 'fixture', appIdentity: () => 'requested-pixels-fixture', start: startWith({ observe: async (options) => {
-        captures.push(options?.pixels === true);
-        return {
-          root: { ref: { id: 'root', revision: '' }, children: [{ ref: { id: 'save', revision: '' }, role: 'button', name: 'Save' }] },
-          viewport: VIEWPORT,
-          ...(options?.pixels === true ? { pixels: pixelSnapshot().pixels! } : {}),
-        };
-      } }),
-    });
-    const executor: StepExecutor = {
-      name: 'requested-pixels-executor',
-      async runStep(context) {
-        expect(captures).toEqual([false, false]);
-        const observation = await context.observe(pixels === undefined ? {} : { pixels });
-        expect(observation.text).toContain('Save');
-        expect(observation.treeUnavailable).toBeUndefined();
-        expect(captures).toEqual(pixels === true ? [false, false, true, true] : [false, false]);
-        expect(observation.pixels).toEqual(pixels === true ? { ...pixelSnapshot().pixels, ...VIEWPORT } : undefined);
-        return { status: 'passed', summary: 'read the requested evidence' };
-      },
-    };
-    const { project, outcome } = await runProject({ 'tests/fallback.e2e.ts': SUITE }, {
-      appUrl: 'https://fixture.test',
-      config: { tests: 'tests/**/*.e2e.ts', cache: 'read-write', targets: [{ name: 'fixture', engine }], agents: { default: { executor } } },
-    });
-    try {
-      expect(outcome.report.run.errors).toEqual([]);
-      expect(outcome.report.run.results[0]?.attempts[0]?.error).toBeUndefined();
-      expect(outcome.report.run.results[0]?.status).toBe('passed');
-      assertValidReport(outcome.report);
-    } finally {
-      project.cleanup();
-    }
-  });
-
+describe('semantic fallback in an act step', () => {
   it('takes no cache capture on a read-only miss, and the first look settles', async () => {
     let captures = 0;
     const engine = defineEngine({
@@ -204,126 +161,6 @@ describe('semantic fallback handoff', () => {
       expect(loopCalls[1]?.lastToolResult).not.toContain('keeps the id');
       expect(loopCalls[2]?.lastToolResult).toContain('Current screen');
       expect(loopCalls[2]?.lastToolResult).not.toContain('Screen changes');
-      assertValidReport(outcome.report);
-    } finally {
-      project.cleanup();
-    }
-  });
-
-  const tapSave: RecordedAction = { name: 'tap', target: { role: 'button', name: 'Save' }, summary: 'saved' };
-  const scrollDown: RecordedAction = { name: 'scroll', direction: 'down', summary: 'scrolled' };
-
-  const handOffs = {
-    'zero-actions': {
-      recorded: [{ ...tapSave, target: { role: 'button', name: 'Submit' }, summary: 'submitted' }],
-      failure: 'pixels',
-      prefix: undefined,
-      cache: { mode: 'missed', reason: 'target-not-found', replayedActions: 0, totalActions: 1 },
-    },
-    'failed-capture': {
-      recorded: [scrollDown, tapSave],
-      failure: 'throw',
-      prefix: ['scrolled'],
-      cache: { mode: 'agent-concluded', reason: 'action-failed', replayedActions: 1, totalActions: 2 },
-    },
-    'replayed-action': {
-      recorded: [scrollDown, tapSave],
-      failure: 'pixels',
-      prefix: ['scrolled'],
-      cache: { mode: 'agent-concluded', reason: 'target-not-found', replayedActions: 1, totalActions: 2 },
-    },
-  } as const;
-
-  it.each(Object.keys(handOffs) as (keyof typeof handOffs)[])('hands off current evidence after replay with %s', async (scenario) => {
-    const expected = handOffs[scenario];
-    let captures = 0;
-    let actions = 0;
-    const engine = defineEngine({
-      name: 'replay-fixture', version: '1', platform: 'fixture', appIdentity: () => 'replay-fixture', start: startWith({ actions: { kinds: ['tap', 'swipe'] }, perform: async () => { actions += 1; }, observe: async () => {
-        captures += 1;
-        if (captures <= 2) {
-          return {
-            root: { ref: { id: 'root', revision: '' }, children: [{ ref: { id: 'save', revision: '' }, role: 'button', name: 'Save' }] },
-            location: 'https://fixture.test/start', viewport: VIEWPORT,
-          };
-        }
-        if (captures === 3 && expected.failure === 'throw') {
-          throw new EngineError('OPERATION_TIMEOUT', 'replay observation failed', { retryable: false });
-        }
-        return pixelSnapshot(captures);
-      } }),
-    });
-    const entry = buildTraceEntry({ verify: [{ role: 'status', name: 'Saved', check: 'visible' }], actions: [...expected.recorded], startPath: 'https://fixture.test/start', summary: 'saved', executor: { name: 'fixture' } });
-    const executor: StepExecutor = {
-      name: 'replay-executor',
-      async runStep(context) {
-        expect(captures).toBe(3);
-        expect(actions).toBe(expected.prefix === undefined ? 0 : 1);
-        expect(context.replayedPrefix?.replayedActions).toEqual(expected.prefix);
-        const current = await context.observe({ tree: true });
-        const expectedCaptures = scenario === 'zero-actions' ? 3 : 4;
-        expect(captures).toBe(expectedCaptures);
-        expect(current.treeUnavailable).toBe(true);
-        expect(current.tree).toBeUndefined();
-        expect(marker(current.pixels?.data)).toBe(expectedCaptures);
-        await expect(context.actions.tap({ id: 'save' })).rejects.toThrow('previous node ids are no longer valid');
-        return { status: 'passed', summary: 'read current evidence after replay' };
-      },
-    };
-    const { project, outcome } = await runProject({ 'tests/fallback.e2e.ts': SUITE }, {
-      appUrl: 'https://fixture.test',
-      config: {
-        tests: 'tests/**/*.e2e.ts', targets: [{ name: 'fixture', engine }], agents: { default: { executor } },
-        cache: { mode: 'read-write', store: { writable: true, read: async () => ({ status: 'hit', entry, bytes: 1 }), write: async () => undefined } },
-      },
-    });
-    try {
-      expect(outcome.report.run.errors).toEqual([]);
-      const attempt = outcome.report.run.results[0]?.attempts[0];
-      expect(attempt?.error).toBeUndefined();
-      expect(outcome.report.run.results[0]?.status).toBe('passed');
-      expect(attempt?.steps.find((step) => step.api === 'agent.act')?.cache).toMatchObject(expected.cache);
-      assertValidReport(outcome.report);
-    } finally {
-      project.cleanup();
-    }
-  });
-
-  it.each(['none', 'scroll', 'failed-scroll'] as const)('reuses the cache capture once, unless an intervening action is %s', async (action) => {
-    let captures = 0;
-    let value = 1;
-    const engine = defineEngine({
-      name: 'reuse-fixture', version: '1', platform: 'fixture', appIdentity: () => 'reuse-fixture', start: startWith({ actions: { kinds: ['swipe'] }, observe: async () => { captures += 1; return pixelSnapshot(value); }, perform: async () => {
-        value = 9;
-        if (action === 'failed-scroll') throw new EngineError('OPERATION_TIMEOUT', 'scroll timed out', { retryable: false });
-      } }),
-    });
-    const executor: StepExecutor = {
-      name: 'reuse-executor',
-      async runStep(context) {
-        expect(captures).toBe(1);
-        if (action !== 'none') {
-          await context.actions.scroll('down').catch(() => undefined);
-        }
-        const first = await context.observe({ tree: true });
-        expect(first.treeUnavailable).toBe(true);
-        expect(first.tree).toBeUndefined();
-        expect(marker(first.pixels?.data)).toBe(value);
-        expect(captures).toBe(action === 'none' ? 1 : 2);
-        const second = await context.observe();
-        expect(second.revision).not.toBe(first.revision);
-        expect(captures).toBe(action === 'none' ? 2 : 3);
-        return { status: 'passed', summary: 'observations remained current' };
-      },
-    };
-    const { project, outcome } = await runProject({ 'tests/fallback.e2e.ts': SUITE }, {
-      appUrl: 'https://fixture.test',
-      config: { tests: 'tests/**/*.e2e.ts', cache: 'read-write', targets: [{ name: 'fixture', engine }], agents: { default: { executor } } },
-    });
-    try {
-      expect(outcome.report.run.errors).toEqual([]);
-      expect(outcome.report.run.results[0]?.attempts[0]?.error).toBeUndefined();
-      expect(outcome.report.run.results[0]?.status).toBe('passed');
       assertValidReport(outcome.report);
     } finally {
       project.cleanup();

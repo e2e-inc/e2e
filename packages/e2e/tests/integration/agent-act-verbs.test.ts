@@ -1,4 +1,4 @@
-import type { ActionTrace } from '@e2e-dev/core/lib/cache/trace';
+import type { ReplayCheck } from '../../src/index.ts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { imagePointFor, installFakeLoopModel, loopCalls, nodeIdFor, type LoopCall, type LoopToolCall } from '../helpers/fake-loop-model.ts';
@@ -8,8 +8,7 @@ interface Flow {
   readonly title: string;
   readonly instruction: string;
   readonly check: string;
-  readonly verify?: ActionTrace['verify'];
-  readonly liveOnly?: boolean;
+  readonly verify?: readonly ReplayCheck[];
   readonly script: (calls: number, call: LoopCall) => readonly LoopToolCall[] | undefined;
   readonly verdict?: 'failed';
 }
@@ -60,7 +59,6 @@ const FLOWS: readonly Flow[] = [
   },
   {
     title: 'checks the box and leaves a checked box alone',
-    liveOnly: true,
     instruction: 'agree to the terms, then make sure the box stays checked',
     check: `await expect(screen.getByLabel('Agree to terms')).toBeChecked();
   await expect(screen.getByRole('status', { name: 'Gesture state' })).toHaveText('agreed: true');`,
@@ -128,19 +126,18 @@ const FLOWS: readonly Flow[] = [
   },
   {
     title: 'opens a page and comes back',
-    liveOnly: true,
-    instruction: 'open the about page and come back',
-    check: `await expect(screen.getByRole('heading', { name: 'Gestures' })).toBeVisible();`,
-    verify: [{ role: 'heading', name: 'Gestures', check: 'visible' }],
+    instruction: 'open the about page, come back, and agree to the terms',
+    check: `await expect(screen.getByRole('status', { name: 'Gesture state' })).toHaveText('agreed: true');`,
+    verify: [{ text: 'agreed: true', check: 'visible' }],
     script: (calls, call) => {
       if (calls === 0) return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /link "About"/) } }];
       if (calls === 1) return [{ toolName: 'back', input: {} }];
+      if (calls === 2) return [{ toolName: 'check', input: { target: nodeIdFor(call.lastToolResult, /checkbox "Agree to terms"/), checked: true } }];
       return undefined;
     },
   },
   {
     title: 'redeems the voucher, then resizes to a phone width',
-    liveOnly: true,
     instruction: 'redeem the voucher and check the page on a phone',
     check: `await expect(screen.getByRole('status', { name: 'Gesture state' })).toHaveText('redeemed');`,
     verify: [{ text: 'redeemed', check: 'visible' }],
@@ -345,7 +342,7 @@ describe('agent.act grammar verbs', () => {
   it('goes back through the engine session and reports the screen it returned to', () => {
     expect(resultByTitle(outcome, 'opens a page and comes back').status).toBe('passed');
     const actions = engineEvents('opens a page and comes back');
-    expect(actions.map((event) => event.name)).toEqual(['tap', 'back']);
+    expect(actions.map((event) => event.name)).toEqual(['tap', 'back', 'check']);
     expect(actions[1]!.detail).toBe('navigate back');
     const [, second, third] = turnsOf('open the about page');
     expect(second!.lastToolResult).toMatch(/heading "About"/);
@@ -398,21 +395,14 @@ describe('agent.act grammar verbs: record then zero-turn replay', () => {
     }
   });
 
-  it('replays hover, drag, check, upload, and scroll into view without a model call, and runs a round trip that changed nothing live', () => {
+  it('replays every verb without a model call', () => {
     expect(secondRun.exitCode).toBe(0);
     expect(secondRun.results.filter((result) => result.status !== 'skipped').map((result) => result.test.title).toSorted()).toEqual(flows.map((flow) => flow.title).toSorted());
-    let expectedLiveCalls = 0;
-    for (const flow of flows.filter((entry) => entry.liveOnly)) {
-      const step = actStepOf(secondRun, flow.title);
-      expect(step.cache, flow.title).toMatchObject({ mode: 'missed', reason: 'no-entry' });
-      expectedLiveCalls += step.metrics!.modelCalls;
+    for (const flow of flows) {
+      expect(actStepOf(outcome, flow.title).cache, flow.title).toMatchObject({ write: 'saved' });
+      expect(actStepOf(secondRun, flow.title).cache, flow.title).toMatchObject({ mode: 'self-finalized' });
     }
-    expect(secondRunModelCalls).toBe(expectedLiveCalls);
-    for (const flow of flows.filter((entry) => !entry.liveOnly)) {
-      const step = actStepOf(secondRun, flow.title);
-      expect(step.cache, flow.title).toMatchObject({ mode: 'self-finalized' });
-      expect(step.metrics!.modelCalls, flow.title).toBe(0);
-    }
+    expect(secondRunModelCalls).toBe(0);
     const engineNames = (title: string) => actStepOf(secondRun, title).events.filter((event) => event.kind === 'engine').map((event) => event.name);
     expect(engineNames('hovers the menu trigger and taps what it reveals')).toEqual(['hover', 'tap']);
     expect(engineNames('drags the card onto the done column')).toEqual(['dragTo']);

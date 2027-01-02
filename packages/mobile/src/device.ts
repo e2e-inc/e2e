@@ -284,6 +284,7 @@ export function contextMembers(held: RevocableHandle<AgentDeviceSurface>, step: 
     run: (call: EngineCall, ...args: Args) => Promise<Result>,
     label?: (...args: Args) => string,
   ): ((...args: Args) => Promise<Result>) => step<Args, Result>({ name: `context.${name}`, ...(label === undefined ? {} : { label }) }, run);
+  const reading = <Result>(name: string, run: (call: EngineCall) => Promise<Result>): (() => Promise<Result>) => step<[], Result>({ name: `context.${name}`, reads: true }, run);
   const setting = (call: EngineCall, label: string, update: (client: DeviceSessionClient) => Promise<unknown>): Promise<unknown> =>
     held.value.deviceCommand(label, update, call.signal);
   return {
@@ -339,7 +340,7 @@ export function contextMembers(held: RevocableHandle<AgentDeviceSurface>, step: 
       await setting(call, 'context.enrollBiometrics', (client) => client.settings.update({ ...held.value.selection(), setting: sensor, state: enrolled ? 'enroll' : 'unenroll' }));
     }),
     clearKeychain: resource('clearKeychain', (call) => held.value.clearKeychain(call.signal)),
-    foregroundApp: resource('foregroundApp', async (call): Promise<ForegroundApp> => {
+    foregroundApp: reading('foregroundApp', async (call): Promise<ForegroundApp> => {
       const state = await held.value.foregroundApp(call.signal);
       if ('package' in state) return { name: state.package, bundleId: state.package };
       return {
@@ -369,13 +370,13 @@ export function contextMembers(held: RevocableHandle<AgentDeviceSurface>, step: 
     unlock: resource('unlock', async (call) => {
       await held.value.deviceScreenCommand('context.unlock', (client) => client.command.lockScreen({ ...held.value.selection(), action: 'unlock' }), call.signal);
     }),
-    isLocked: resource('isLocked', (call) =>
+    isLocked: reading('isLocked', (call) =>
       held.value.deviceCommand('context.isLocked', (client) => readLocked(client, held.value.selection()), call.signal),
     ),
     alert: resource('alert', async (call, action: 'accept' | 'dismiss') => {
       await held.value.deviceScreenCommand('context.alert', (client) => client.command.alert({ ...held.value.selection(), action }), call.signal);
     }, (action) => action),
-    clipboard: resource('clipboard', async (call) => {
+    clipboard: reading('clipboard', async (call) => {
       const result = await held.value.deviceCommand('context.clipboard', (client) => client.command.clipboard({ ...held.value.selection(), action: 'read' }), call.signal);
       return result.action === 'read' ? result.text : '';
     }),

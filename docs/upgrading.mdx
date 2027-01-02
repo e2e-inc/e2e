@@ -16,7 +16,7 @@ export const upgradePrompt = `Upgrade e2e in this project from 0.26 to 0.27. Doc
 5. Update the tests, fixtures, and page objects until \`npx e2e list\` prints every test. Run \`npx tsc --noEmit\` if the project type-checks them, and fix every error.
 6. Type checks miss the changes under "Changes that still compile". Search for each one by hand: popups and second windows, repeated \`app.open()\` calls, code that reads a page right after opening it, and \`response.headers\`.
 7. Update CI files, scripts, and custom reporters: browser cache paths, \`PLAYWRIGHT_*\` variables, removed flags, and renamed report fields.
-8. Recording the replay cache again calls the model and costs money. Ask me before you do it. Then run the suite once without \`--strict-cache\`.
+8. Recording the replay cache again calls the model and costs money. Ask me before you do it. Then follow "Record the replay cache again" in the guide, and run the suite once without \`--strict-cache\`.
 9. Fix failures until \`npx e2e run\` passes. Don't weaken or delete an assertion to get there. If a test fails because the app is broken, tell me.
 10. Show me any screenshot baseline that changed before you update it. List what you changed and what you couldn't verify, such as device or CI runs.`;
 
@@ -255,31 +255,39 @@ plain-object headers. See [`Response`](/reference/request#response).
 
 ## Record the replay cache again
 
-Agent steps are now saved as `.replay.yaml` files with checks that prove the step
-worked. Recordings from 0.26 are `.json` files and no longer replay, so the first
-run calls the model for every `agent.act()`.
+A passing `agent.act()` step is now saved as a `.replay.md` file: test code for
+its actions, then the checks that prove the step worked. You can read, review,
+and [edit it](/reference/config#review-and-edit-recordings). Recordings from 0.26
+are `.json` files and no longer replay, so the first run calls the model for
+every `agent.act()`.
 
 1. Settle test names, `appIdentity`, and `environment` first. Changing them later
    means recording again.
 2. If you use them, check that `@e2e-dev/acp` 0.1.6 and `@e2e-dev/decision` 0.3.5
-   or newer are installed. With older versions, steps pass but are never saved.
-3. Run the suite once on your machine without `--strict-cache`. If your config
+   or newer are installed.
+3. Delete the old recordings with `npx e2e cache clear`.
+4. Run the suite once on your machine without `--strict-cache`. If your config
    sets `cache.strict`, turn it off for this run.
-4. Delete the old `.json` files from `.e2e/cache/`. Don't use `e2e cache clear`,
-   which deletes the new recordings too.
 5. If you commit recordings, remove `.e2e/cache/` from `.gitignore` if it's
    there, add these lines, and commit the new files:
 
 ```text title=".gitignore"
 .e2e/cache/*
-!.e2e/cache/*.replay.yaml
+!.e2e/cache/*.replay.md
 ```
 
-Wrap text that changes on every run in [`unique()`](/reference/agent#unique).
-Those steps now replay only if they fill fields, pick fixed options, and end with
-at most one button tap. Split longer ones, or they call the model every time and
-fail under `--strict-cache`. Work out dates in the test, because "tomorrow" would
-replay the old date:
+Some steps pass but are never saved, so they call the model every time and fail
+under `--strict-cache`. The step's cache detail says why. To fix the common cases:
+
+- **Text that changes on every run:** wrap it in
+  [`unique()`](/reference/agent#unique).
+- **A value the agent reads during the step**, such as a one-time code: read it
+  in the test and pass it with `unique()`.
+- **Controls told apart only by position:** give the control or its row a name or
+  a test ID.
+
+[Limits and gaps](/reference/config#limits-and-gaps) has the full list. Work out
+dates in the test, because "tomorrow" would replay the old date:
 
 ```ts
 await agent.act('Schedule the delivery for {date}', { params: { date: tomorrow } });
@@ -405,8 +413,12 @@ Skip this section if you only write tests.
   [`launch()`](/reference/core#launch), and share a browser with
   [`prepare()`](/reference/core#prepare). Inside a test, use the `launch` fixture.
 - **Executors and tools.** `read()` is gone from their context. To have steps
-  replay, an executor returns `verify` with a passing [verdict](/executors#the-verdict).
-- **A custom `cache.store`** returns `trace-2` entries. Discard the old ones.
+  replay, an executor acts through `ctx.actions` and returns `verify` with a
+  passing [verdict](/executors#the-verdict). Replays call
+  [project tools](/tools#cached-runs) again, including ones that change data.
+- **A custom `cache.store`** now reads and writes the recording's text with a
+  version that changes on every write. `write` and `delete` must refuse a change
+  when the version moved. Discard the old entries.
 - **Device providers.** Remove `daemonLifecycle: 'managed'`, `coordinateUnit`, and
   `coordinateDensity` from the lease's `client`. A remote daemon needs an
   `https://` URL. See [Write a provider](/reference/mobile#write-a-provider).

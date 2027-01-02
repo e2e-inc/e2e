@@ -1,15 +1,13 @@
 import type { Secret, SecretConfig } from './config/secrets.ts';
 import type { Unique } from './params.ts';
-import type { RecordedAction } from './cache/trace.ts';
-import type { PROJECT_TOOL_EVENT_PREFIX } from './agent/action-names.ts';
+import type { CommittedActionName, PROJECT_TOOL_EVENT_PREFIX } from './agent/action-names.ts';
 import type { StepCacheInfo } from './run/steps.ts';
 import type { KeyModifier, ScrollDirection, ScrollEdge, SelectOption, ViewportPoint } from './engine/contract.ts';
 import type { CacheStore } from './cache/store.ts';
 import type { AgentConfig as CoreAgentConfig, AgentsConfig as CoreAgentsConfig } from './types/agent-config.ts';
 
 export type { KeyModifier, ScrollDirection, ScrollEdge, SelectOption } from './engine/contract.ts';
-export type { CacheReadResult, CacheStore } from './cache/store.ts';
-export type { DerivedReason } from './cache/trace.ts';
+export type { CacheCondition, CacheEntry, CacheReadResult, CacheStore } from './cache/store.ts';
 export type { StepCacheInfo } from './run/steps.ts';
 export type {
   Credential,
@@ -22,12 +20,6 @@ export type {
   Secrets,
 } from './config/secrets.ts';
 export type { Unique } from './params.ts';
-export type {
-  ActionTrace,
-  RecordedAction,
-  TraceEntry,
-  TraceTargetDescriptor,
-} from './cache/trace.ts';
 
 /** A JSON scalar. */
 export type JsonPrimitive = string | number | boolean | null;
@@ -235,8 +227,12 @@ export type BeforeActionHook = (event: BeforeActionEvent) => void | Promise<void
 /** The `onAction` hook of an `act` call. */
 export type ActionHook = (event: ActionEvent) => void | Promise<void>;
 
-/** The name `onAction` reports a committed grammar action under, e.g. `tap`, `navigate`, or `dragAt`. */
-export type ActionName = Exclude<RecordedAction['name'], 'tool' | 'callTool'>;
+/**
+ * The name `onAction` reports a committed action under, e.g. `tap`,
+ * `navigate`, or `dragAt`. `script` is a call this list has no name for, such
+ * as a member the engine adds to `screen`.
+ */
+export type ActionName = CommittedActionName;
 
 /**
  * The fields `onAction` adds for an action, by action name; other actions add
@@ -1163,7 +1159,7 @@ export interface ModelInstance {
   readonly doGenerate: (...args: never[]) => unknown;
 }
 
-/** Replay cache posture. In CI an unset mode is `read-only`, unless `cache.store` is set. */
+/** Replay cache posture. In CI an unset mode is `read-only`, with a custom `cache.store` too. */
 export type CacheMode = 'off' | 'read-only' | 'read-write';
 
 /**
@@ -1183,15 +1179,12 @@ export interface CacheConfig {
   dir?: string;
   /**
    * `agent.act` replays or fails, and never calls a model. A recording
-   * that no longer replays (a control not found or ambiguous, a rejected
-   * action, an end state that did not come back, the app on another
-   * screen, an unreadable entry) fails with `REPLAY_STALE`. A step the
-   * cache does not cover (never recorded, a `gap` or `truncated`
-   * recording, an unreadable store) fails with `REPLAY_MISSING`. Retries
-   * replay too, and the run never writes or deletes an entry, whatever
-   * the mode. `agent.assert` reuses a matching recording and calls its
-   * judge on a miss; `waitFor` and `extract` always call their model.
-   * `--strict-cache` sets it for one run. Default `false`.
+   * that no longer replays (its code failed, its check did not pass, an
+   * unreadable entry) fails with `REPLAY_STALE`. A step with no recording,
+   * or a store that cannot be read, fails with `REPLAY_MISSING`. Retries
+   * replay too, and the run never writes or deletes an entry, whatever the
+   * mode. `agent.assert`, `agent.waitFor`, and `agent.extract` still call
+   * their model. `--strict-cache` sets it for one run. Default `false`.
    */
   strict?: boolean;
 }

@@ -1,9 +1,7 @@
-import type { ToolExecutionOptions } from 'ai';
 import { diagnosticCall } from '../engine/surface.ts';
-import { plainToolOutput } from '../cache/tool-call.ts';
 import { appLogReaders, createAgentAppLogReader } from './app-log.ts';
 import { executorRedactors } from './redaction.ts';
-import { executeProjectTool, replayCheck, toolAppliesTo } from './tool.ts';
+import { executeProjectTool, replaysAsCode, toolAppliesTo } from './tool.ts';
 import type { StepTurn } from '../run/steps.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -20,14 +18,16 @@ import { requireLiveModel, type AgentContext, type AgentSelection } from './invo
 import { projectPriorSteps, serializeLedger } from './ledger.ts';
 import { asSdkLanguageModel } from './ai-sdk.ts';
 import { isUnservedModelError, unservedModelError } from './model/sdk.ts';
-import type { AgentObservation } from './observation.ts';
 import type { ObservationFeed } from './observation-feed.ts';
-import type { ObservedScreen, ReplayToolCall, ReplayToolResult } from './replay.ts';
-import { appLocation } from '../cache/route.ts';
 import type { StepAccounting } from './step-accounting.ts';
 import { createStepExecution, type StepExecutionBindings } from './step-execution.ts';
-import { failedStepOutcome, StepTraceSession, type StepCacheHost, type StepOutcome } from './step-cache.ts';
-import { templateParams, type ParamTemplate } from '../cache/template.ts';
+import { ActReplay, failedStepOutcome, type StepOutcome } from './act-replay.ts';
+import { ReplayEntry } from './replay-lookup.ts';
+import { ReplayMachine } from './replay-machine.ts';
+import { StepRecording } from './step-recording.ts';
+import { CodeRunner } from './code-run.ts';
+import { SETTLE_AFTER } from './settle-policy.ts';
+import { keyedParams, type ParamTemplate } from './step-params.ts';
 
 const EXPLORATION_MAX_ACTIONS = 10;
 const EXPLORATION_MAX_MODEL_CALLS = 6;
@@ -142,7 +142,7 @@ async function dispatchAgentStep(
         throw dispatch.settleThrown(error);
       }
       const evidence = await dispatch.captureEvidence();
-      dispatch.settle(validateVerdict(verdict, agent.executor.name, runtime.redact), evidence);
+      dispatch.settle(await dispatch.close(validateVerdict(verdict, agent.executor.name, runtime.redact)), evidence);
       await dispatch.conclude('passed');
       return dispatch.result();
     } catch (cause) {
@@ -164,11 +164,11 @@ class ActDispatch {
   private readonly accounting: StepAccounting;
   private readonly feed: ObservationFeed;
   private readonly bindings: StepExecutionBindings;
-  private readonly cutToolCalls: () => void;
-  private readonly stepCache: StepTraceSession | undefined;
+  private readonly machine: ReplayMachine | undefined;
+  private readonly recording: StepRecording | undefined;
+  private readonly replay: ActReplay | undefined;
   private readonly stepIndex: number;
   private explanation: string | undefined;
-  private verify: StepVerdict['verify'];
   private transcript: string | undefined;
   private turns: StepTurn[] | undefined;
   private sdkModel: ModelInstance | undefined;
@@ -179,7 +179,7 @@ class ActDispatch {
     private readonly spec: DispatchSpec,
     private readonly agent: AgentSelection,
   ) {
-    const { accounting, feed, bindings, cutToolCalls } = createStepExecution(runtime, {
+    const { accounting, feed, bindings, hooks } = createStepExecution(runtime, {
       accounting: {
         api: spec.api,
         timeoutMs: resolveTimeout(spec.timeout, runtime.config.timeout),
@@ -198,43 +198,73 @@ class ActDispatch {
         params: spec.params,
         secrets: spec.secrets,
         templates: spec.templates,
-        trace: () => this.stepCache,
-        onAction: spec.onAction,
-        onBeforeAction: spec.onBeforeAction,
-        replaysTool: (name) => Object.hasOwn(this.stepTools(), name),
+        locked: () => this.verifyOnly,
+        ...(spec.kind === 'act' ? { recording: () => this.stepRecording() } : {}),
       },
+      hooks: { onAction: spec.onAction, onBeforeAction: spec.onBeforeAction },
     });
     this.accounting = accounting;
     this.feed = feed;
     this.bindings = bindings;
     appLogReaders.set(this.bindings.budgets, createAgentAppLogReader(runtime));
-    this.cutToolCalls = cutToolCalls;
     const step = runtime.steps.trackCompletion();
     if (step === undefined) throw new Error('agent step dispatched outside a recorded step');
     this.stepIndex = step.index;
-    const cache = spec.kind === 'act' && agent.executor.cache !== 'off' ? runtime.cache : undefined;
-    if (spec.kind === 'act' && agent.executor.cache === 'off') {
-      runtime.cache?.claimKey('act', spec.instruction, templateParams(spec.params, spec.templates), { name: agent.name, context: agent.agentContext });
+    if (spec.kind !== 'act') return;
+    const claim = runtime.cache?.claimKey('act', spec.instruction, keyedParams(spec.params, spec.templates), { name: agent.name, context: agent.agentContext });
+    const cache = agent.executor.cache === 'off' ? undefined : runtime.cache;
+    this.machine = new ReplayMachine(cache !== undefined && cache.strict !== false);
+    const tools = this.codeTools();
+    const runner = new CodeRunner({
+      runtime,
+      machine: this.machine,
+      params: spec.params,
+      secrets: spec.secrets,
+      tools,
+      runTool: (name, tool, input) => this.runCodeTool(name, tool, input),
+      host: {
+        signal: accounting.signal,
+        deadline: accounting.deadline,
+        reserve: async () => {
+          accounting.reserveAction();
+          await hooks.before();
+        },
+        viewport: () => feed.latest?.viewport,
+        committed: (event) => hooks.after(() => feed.settleNow(SETTLE_AFTER.tap.look), event),
+      },
+    });
+    this.recording = new StepRecording({
+      runtime, accounting, feed, runner, tools,
+      machine: this.machine,
+      instruction: spec.instruction,
+      params: spec.params,
+      templates: spec.templates,
+    });
+    if (cache === undefined || claim === undefined) {
+      this.machine.missed(false);
+      return;
     }
-    this.stepCache =
-      cache === undefined
-        ? undefined
-        : new StepTraceSession(this.cacheHost(), {
-            cache,
-            assertionTimeout: runtime.config.assertionTimeout,
-            instruction: spec.instruction,
-            params: spec.params,
-            templates: spec.templates,
-            executor: {
-              name: agent.executor.name,
-              ...(agent.executor.version === undefined ? {} : { version: agent.executor.version }),
-            },
-            agent: { name: agent.name, context: agent.agentContext },
-            redact: runtime.redact,
-            maxActions: this.accounting.maxActions,
-            hasExplicitTimeout: spec.timeout !== undefined,
-            step,
-          });
+    this.replay = new ActReplay({
+      runtime, accounting, step,
+      feed,
+      templates: spec.templates,
+      entry: new ReplayEntry(cache, claim, 'act', runtime.redact),
+      recording: this.recording,
+      runner,
+      tools,
+      machine: this.machine,
+      reusableSummary: spec.templates.length === 0,
+      hasExplicitTimeout: spec.timeout !== undefined,
+    });
+  }
+
+  private stepRecording(): StepRecording {
+    if (this.recording === undefined) throw new AgentError('CANCELLED', 'the step has not started');
+    return this.recording;
+  }
+
+  private get verifyOnly(): boolean {
+    return this.recording?.onlyLooks ?? false;
   }
 
   context(): StepExecutorContext {
@@ -245,7 +275,8 @@ class ActDispatch {
       this.runtime.config.limits.maxLedgerBytes,
     );
     this.accounting.metrics.ledgerBytes = ledger.bytes;
-    const replayedPrefix = this.stepCache?.replayedPrefix;
+    const replayedPrefix = this.replay?.replayedPrefix;
+    const { recording } = this;
     const context: StepExecutorContext = {
       step: {
         kind: this.spec.kind,
@@ -273,9 +304,9 @@ class ActDispatch {
       ledger: ledger.text,
       agentContext: this.agent.agentContext,
       ...this.bindings,
-      ...(this.stepCache?.recording ? { recordChecks: this.stepCache.recordChecks.bind(this.stepCache) } : {}),
+      ...(recording?.active === true ? { recordChecks: (proposal: unknown) => recording.recordChecks(proposal) } : {}),
       get verifyOnly() {
-        return dispatch.stepCache?.verifyOnly ?? false;
+        return dispatch.verifyOnly;
       },
       attachTranscript: (text) => {
         if (this.runtime.debug?.enabled === true && typeof text === 'string' && text !== '') {
@@ -297,6 +328,7 @@ class ActDispatch {
   async run(): Promise<StepVerdict> {
     const { accounting } = this;
     const timer = setTimeout(() => {
+      this.machine?.send(['deadline']);
       accounting.fatalize(
         new AgentError('STEP_TIMEOUT', `${this.spec.api} exceeded its ${accounting.timeoutMs} ms timeout`),
       );
@@ -318,10 +350,15 @@ class ActDispatch {
     }
   }
 
+  async close(verdict: StepVerdict): Promise<StepVerdict> {
+    return this.accounting.hardStop === undefined && this.recording !== undefined ? this.recording.conclude(verdict) : verdict;
+  }
+
   async conclude(outcome: StepOutcome): Promise<void> {
-    this.cutToolCalls();
+    if (outcome !== 'passed') this.machine?.send([this.runtime.engine.signal.aborted ? 'cancel' : 'deadline']);
+    if (this.spec.kind === 'act' && this.runtime.cache !== undefined) this.runtime.cache.settledAlerts = outcome === 'passed' ? this.feed.latestAlerts : [];
     const model = this.agent.config.model;
-    await this.stepCache?.conclude(outcome, this.explanation, model === undefined ? undefined : { provider: model.provider, model: model.id }, this.verify);
+    await this.replay?.conclude(outcome, this.explanation, model === undefined ? undefined : { provider: model.provider, model: model.id });
   }
 
   async captureEvidence(): Promise<string | undefined> {
@@ -364,10 +401,7 @@ class ActDispatch {
       throw this.invented(settled.errorCode);
     }
     this.explanation = settled.summary;
-    if (settled.status === 'passed') {
-      this.verify = settled.verify;
-      return;
-    }
+    if (settled.status === 'passed') return;
     const code =
       isAgentErrorCode(settled.errorCode)
         ? settled.errorCode
@@ -398,7 +432,7 @@ class ActDispatch {
   }
 
   result(): ActResult {
-    const cache = this.stepCache?.cacheInfo;
+    const cache = this.replay?.cacheInfo;
     return {
       summary: this.explanation ?? '',
       ...(cache === undefined ? {} : { cache }),
@@ -410,7 +444,7 @@ class ActDispatch {
   finish(): void {
     this.accounting.close();
     const { metrics } = this.accounting;
-    const cacheInfo = this.stepCache?.cacheInfo;
+    const cacheInfo = this.replay?.cacheInfo;
     const latest = this.feed.latest;
     const model = this.accounting.modelInfo(this.agent.executor);
     this.runtime.steps.attachAgentDetails({
@@ -427,58 +461,31 @@ class ActDispatch {
   }
 
   private async dispatchStep(): Promise<StepVerdict> {
-    const replayed = await this.stepCache?.begin();
+    const replayed = await this.replay?.begin();
     if (replayed !== undefined) return replayed;
-    if (this.spec.kind === 'act' && this.runtime.cache !== undefined && this.runtime.cache.strict !== false) {
-      throw new AgentError(
-        'REPLAY_MISSING',
-        `executor "${this.agent.executor.name}" declares cache: 'off', so this step has no recording, and cache.strict hands no step to the agent; run this executor without cache.strict, or use one that records`,
-      );
+    if (this.spec.kind === 'act' && (this.runtime.cache?.strict ?? false) !== false) {
+      throw new AgentError('REPLAY_MISSING', `a step of executor "${this.agent.executor.name}", which declares cache: 'off', is never recorded, and cache.strict hands no step to the agent; run it without cache.strict`);
     }
     requireLiveModel(this.agent, this.spec.api);
     return this.agent.executor.runStep(this.context());
   }
 
-  private cacheHost(): StepCacheHost {
-    const feed = this.feed;
-    return {
-      get traceEligible() { return feed.traceEligible; },
-      latest: () => feed.latest && screenOf(feed.latest, this.runtime.engine.session.baseUrl?.origin),
-      observe: async (mode, _target, clock) => screenOf(await this.feed.probe(mode, clock), this.runtime.engine.session.baseUrl?.origin),
-      actions: this.bindings.actions,
-      callTool: (call: ReplayToolCall) => this.replayTool(call),
-      signal: this.accounting.signal,
-      remainingMs: () => this.accounting.remainingMs(),
-      replaying: (active) => {
-        this.runtime.steps.replaying(active);
-        this.accounting.replaying(active);
-      },
-    };
+  private codeTools(): Readonly<Record<string, AgentTool>> {
+    const tools = { ...this.agent.tools?.(), ...this.spec.tools };
+    return Object.fromEntries(Object.entries(tools).filter(([name, tool]) => toolAppliesTo(tool, this.runtime.target.platform) && replaysAsCode(name, tool)));
   }
 
-  private stepTools(): Readonly<Record<string, AgentTool>> {
-    return { ...this.agent.tools?.(), ...this.spec.tools };
-  }
-
-  private async replayTool(call: ReplayToolCall): Promise<ReplayToolResult> {
-    const tools = this.stepTools();
-    const defined = Object.hasOwn(tools, call.name) ? tools[call.name] : undefined;
-    const check = defined === undefined || !toolAppliesTo(defined, this.runtime.target.platform) ? undefined : replayCheck(defined);
-    if (defined === undefined || check === undefined) {
-      return { status: 'failed', why: `tool "${call.name}" is unavailable or changed` };
-    }
-    if (!(await check(call.input))) return { status: 'failed', why: 'recorded tool input no longer matches schema' };
-    const options: ToolExecutionOptions<unknown> = {
-      toolCallId: `replay-${randomUUID()}`,
-      messages: [],
-      abortSignal: this.accounting.signal,
-      context: undefined,
-    };
-    const output = await this.bindings.budgets.runTool({ name: call.name, mutates: false }, async () =>
-      executeProjectTool(defined, structuredClone(call.input), options, this.bindings),
+  private async runCodeTool(name: string, tool: AgentTool, input: unknown): Promise<unknown> {
+    const output = await executeProjectTool(
+      tool,
+      input,
+      { toolCallId: `${name}-${randomUUID()}`, messages: [], abortSignal: this.accounting.signal, context: undefined },
+      this.bindings,
     );
-    const json = plainToolOutput(output, this.runtime.redact);
-    return json === undefined ? { status: 'gap', why: 'tool output cannot be cached' } : { status: 'ok', output: json };
+    if (typeof output !== 'object' || output === null || !(Symbol.asyncIterator in output)) return output;
+    let last: unknown;
+    for await (const value of output as AsyncIterable<unknown>) last = value;
+    return last;
   }
 
   private invented(code: AgentErrorCode, cause?: AgentError): AgentError {
@@ -510,14 +517,4 @@ class ActDispatch {
     }
     return this.sdkModel;
   }
-}
-
-function screenOf(observation: AgentObservation, appOrigin: string | undefined): ObservedScreen {
-  const metadata = {
-    viewport: { width: observation.viewport.width, height: observation.viewport.height },
-    ...(observation.location === undefined ? {} : { path: appLocation(observation.location, appOrigin) }),
-  };
-  return observation.kind === 'semantic'
-    ? { ...metadata, kind: 'semantic', nodes: observation.nodes }
-    : { ...metadata, kind: 'pixels' };
 }

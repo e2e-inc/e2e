@@ -87,3 +87,45 @@ export const GRAMMAR_TOOL_NAMES: ReadonlySet<string> = new Set([
   'select_at',
   'dismiss_keyboard',
 ]);
+
+const NODE_ACTION_NAMES = ['tap', 'doubleTap', 'longPress', 'secondaryTap', 'hover', 'scrollTo'] as const;
+
+export type NodeActionName = (typeof NODE_ACTION_NAMES)[number];
+
+const TAP_ACTION_NAMES = ['tap', 'doubleTap', 'secondaryTap'] as const satisfies readonly NodeActionName[];
+
+export type PointActionName = 'tapAt' | 'hoverAt';
+
+export type PointPathActionName = 'dragAt' | 'swipeAt';
+
+export function isTapActionName(name: string): name is (typeof TAP_ACTION_NAMES)[number] {
+  return TAP_ACTION_NAMES.some((each) => each === name);
+}
+
+export function isNodeAction<A extends { readonly name: string }>(action: A): action is Extract<A, { readonly name: NodeActionName }> {
+  return NODE_ACTION_NAMES.some((name) => name === action.name);
+}
+
+export type CommittedActionName =
+  | NodeActionName
+  | PointActionName
+  | PointPathActionName
+  | 'type'
+  | 'typeSecret'
+  | 'press'
+  | 'select'
+  | 'check'
+  | 'focus'
+  | 'upload'
+  | 'drag'
+  | 'scroll'
+  | 'scrollUntil'
+  | 'navigate'
+  | 'back'
+  | 'resize'
+  | 'switchTab'
+  | 'closeTab'
+  | 'typeText'
+  | 'pressKey'
+  | 'dismissKeyboard'
+  | 'script';

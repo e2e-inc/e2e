@@ -266,24 +266,16 @@
             "retry",
             "no-entry",
             "invalid-entry",
-            "truncated",
-            "wrong-context",
-            "gap",
-            "target-not-found",
-            "target-ambiguous",
-            "viewport-changed",
             "action-failed",
             "action-uncertain",
             "end-mismatch"
           ]
         },
-        "derived": { "enum": ["pixels", "whole-node", "minted-token", "date"] },
-        "notRecorded": { "enum": ["param-collision"] },
         "replayedActions": { "type": "integer", "minimum": 0 },
         "totalActions": { "type": "integer", "minimum": 0 },
         "entry": { "$ref": "#/$defs/sha256" },
         "detail": { "type": "string", "maxLength": 600 },
-        "write": { "enum": ["saved", "kept", "unconfirmed", "evicted", "no-change", "not-written"] }
+        "write": { "enum": ["saved", "kept", "unconfirmed", "evicted", "superseded", "not-recorded", "not-written"] }
       },
       "allOf": [
         {
@@ -293,14 +285,6 @@
         {
           "if": { "properties": { "mode": { "enum": ["missed", "agent-concluded"] } } },
           "then": { "required": ["reason"] }
-        },
-        {
-          "if": { "required": ["derived"] },
-          "then": { "required": ["reason"], "properties": { "reason": { "const": "gap" } } }
-        },
-        {
-          "if": { "required": ["notRecorded"] },
-          "then": { "properties": { "mode": { "enum": ["missed", "agent-concluded"] } } }
         }
       ]
     },

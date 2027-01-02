@@ -369,19 +369,17 @@ not turn off the 2-second checks after Android launch or gestures below.
 - Model-driven agent steps use [`settle`](#settle). Replayed actions use the same
   `transition` waits as test actions.
 - A screen swipe in a test waits out the remaining budget. Repeat swipes in
-  `screen.scrollUntilVisible()` cap that wait at 500 ms. A replayed
-  `scroll_to({ text })` uses the same cap when the screen shows a new page
-  of content. Swipes on a specific list and later taps still use `transition`.
+  `screen.scrollUntilVisible()` cap that wait at 500 ms. Swipes on a specific list and later taps still use `transition`.
 - A test's action at a screen point (`screen.tapAt`, `screen.doubleTapAt`,
   `screen.swipe({ from, to })`) also waits out the remaining budget when
   nothing read the screen since the last action: the test chose the point
   blind, and a point has no control to check for movement, so consecutive
   blind point actions wait between them even on a still screen.
-- A point placed from a read after the last action goes out at once: a
-  percentage (it reads the viewport) and a replayed `tap_at` or `swipe_at`.
-  Point actions wait out `transition` unless a screen read started after the
-  last action. `screen.keyboard.isShown()` doesn't count as a read, and point
-  actions don't compare layouts.
+- A point placed from a read after the last action goes out at once. A
+  percentage reads the viewport first, so it counts. Point actions wait out `transition`
+  unless a screen read started after the last action.
+  `screen.keyboard.isShown()` doesn't count as a read, and point actions don't
+  compare layouts.
 - `locator.tap({ position })` and `locator.click({ position })` wait like a
   plain `tap()` for screen transitions and for the control to stop moving before
   tapping the point. They don't wait for a control that keeps animating on its
@@ -588,7 +586,7 @@ timeout; the next attempt waits for them to finish.
 | `locate` | Every `screen` query. Text and label queries answer with the innermost match. On Android a test id query, a string or a RegExp, also matches a resource id without its `<package>:id/` prefix, for any package but the framework's `android`, when nothing on the screen matches the full id. `screen.locator('id=…')` is agent-device's selector and takes the full id. |
 | `navigate`, `back`, `openApp`, `closeApp`, `reset` | `navigate` opens a link in the pinned app. `openApp` launches or foregrounds it. With `{ restart: true }`, it starts a fresh process. `closeApp` quits the app and keeps its storage. `reset` clears storage. |
 | `artifacts` | Screenshots under `screenshots/NNN-<label>.png`. Video, when the attempt's [video mode](/reference/config#video) records, as `video/001.mp4`, or a device provider's own recording. |
-| `location` | `app / <screen title>` for the app under test, `<bundle id> / <screen title>` for any other app. Replays anchor on this value. iOS uses the navigation bar title, or, without one, the first heading that starts in the top third of the screen. Android uses the toolbar title. |
+| `location` | `app / <screen title>` for the app under test, `<bundle id> / <screen title>` for any other app. iOS uses the navigation bar title, or, without one, the first heading that starts in the top third of the screen. Android uses the toolbar title. |
 | `storage` | Built in on supported local devices. Hosted providers opt in with `DeviceProvider.storage` (`get`, `set`, `clear`). |
 
 ### Session storage
@@ -1614,10 +1612,10 @@ tools: mobileTools(iphone, pixel),
 - It takes at least one engine. Pass all device engines in one call; the
   tools use the current attempt's engine.
 
-| Tool | Replay | Purpose |
-| --- | --- | --- |
-| `open_app` | gap | Bring an app to the foreground by id, optionally relaunched. Without an id it returns to the pinned app. Use `screen.navigate()` for links. |
-| `alert` | gap | Accept or dismiss a system alert; prefer a listed button, whose tap replays. |
+| Tool | Purpose |
+| --- | --- |
+| `open_app` | Bring an app to the foreground by id, optionally relaunched. Without an id it returns to the pinned app. Use `screen.navigate()` for links. |
+| `alert` | Accept or dismiss a system alert; prefer tapping a listed button. |
 
 `tvTools(...engines)` adds the TV remote for engines that drive an Android TV
 or an Apple TV. It is a pack of its own, so a config with no TV offers no
@@ -1631,9 +1629,9 @@ Tools are offered by platform. When a phone target shares the TV's platform,
 put `tvTools` on a [named agent](/reference/config#agents) and select it on
 the TV tests.
 
-| Tool | Replay | Purpose |
-| --- | --- | --- |
-| `tv_remote` | gap | Press a [remote button](#pressremote) by `key`, up to 20 `times` in one call. |
+| Tool | Purpose |
+| --- | --- |
+| `tv_remote` | Press a [remote button](#pressremote) by `key`, up to 20 `times` in one call. |
 
 `foldTools(...engines)` adds the hinge for engines that drive a foldable: the
 iPhone Duo simulator or a foldable Android emulator. With it in the agent's
@@ -1652,9 +1650,9 @@ tools: { ...mobileTools(iphoneDuo), ...foldTools(iphoneDuo) },
   to the next test. Fold back in `afterEach`, as for
   [`context.fold`](#fold).
 
-| Tool | Replay | Purpose |
-| --- | --- | --- |
-| `fold` | gap | Put the device in a hinge [`pose`](#fold): `closed`, `half-open`, or `open`. A device without a hinge fails with `UNSUPPORTED_CAPABILITY`. |
+| Tool | Purpose |
+| --- | --- |
+| `fold` | Put the device in a hinge [`pose`](#fold): `closed`, `half-open`, or `open`. A device without a hinge fails with `UNSUPPORTED_CAPABILITY`. |
 
 | Throws | When |
 | --- | --- |
@@ -1694,7 +1692,7 @@ agent:
   `dismiss_keyboard`.
 - The pixel tools `screenshot`, `tap_at`, `hover_at` (on a listed control
   only), `drag_at` (between two different listed controls only), `swipe_at`
-  (between two bare points, recorded and replayed), `type_at`, and
+  (between two bare points), `type_at`, and
   `press_at`. Point actions can tap controls absent from the accessibility
   tree.
 - `type_secret`, which fills only a secret the step declares.
@@ -1744,8 +1742,7 @@ tools: { ...mobileTools(iphone, pixel), mobileData },
 - Spread `selection` into a call so it reaches the worker's device even
   before the session has an app open, as the engine's own calls do.
 - Client calls are not steps: the report shows the tool call, not what the
-  client did, and a cache replay stops at a `mutates: true` tool and hands off
-  to the agent.
+  client did, and the tool runs again when a step replays from the cache.
 - Client calls skip e2e's guards, as with `unstable_raw`. On Android, `client`
   uses the target's [`coordinates`](#coordinates) unit. A snapshot or
   screenshot a tool returns is not redacted, even after a secret
@@ -1934,23 +1931,15 @@ failed stop callback does not confirm that the recording stopped.
 
 ## Replay cache on a device
 
-Each cached step anchors on the device's [`location`](#capabilities) and
-replays only on the screen you recorded it on. For example, a step from
-`app / General` replays only when your app is back on General. On
-[Revyl](/integrations/revyl) simulators, there's no navigation bar, so the
-screen title comes from the heading instead.
+Recorded steps replay on a device the same way as [on the web](/cache). These
+keep them replaying:
 
-```ts
-await screen.getByText('General').tap();
-await agent.act('Open About and read the iOS version');
-```
-
-- A mutating project-tool call such as `open_app` ends a replay.
 - Declare `app.bundleId`, so each test launches the app fresh and steps
   start on the same screen.
-- Switch apps between steps.
-- A step recorded after [`screen.navigate(url)`](#navigate) replays when the link
-  lands on the same screen again.
+- Wait for the starting screen before a step, such as with
+  `locator.waitFor()`. A recording runs on whatever screen shows.
+- Taps by coordinates are stored as shares of the screen, so they can miss on
+  another screen size.
 - To replay a recording on a build with another bundle id, such as
   `com.example.app.pr123`, set the same target
   [`appIdentity`](/reference/config#appidentity) for both builds.

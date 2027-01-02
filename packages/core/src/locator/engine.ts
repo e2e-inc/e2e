@@ -32,7 +32,7 @@ import { pinnedScreenHint } from './pinned-hint.ts';
 import { abortError, cancelledError, Deadline, MAX_TIMER_MS, pollDelay, pollReads, ReadWindow, sleep, StepDeadline, stepTimeout } from '../internal/time.ts';
 import { timestamp } from '../internal/ids.ts';
 import { obj } from '../internal/objects.ts';
-import { targetLabel } from '../cache/trace.ts';
+import { targetLabel } from '../internal/target-label.ts';
 import type { AttemptBudget } from '../run/budget.ts';
 import type { StepEvent } from '../run/steps.ts';
 import type { ScreenPoint } from '../types.ts';
@@ -85,7 +85,7 @@ interface SharedOptions {
   current: LocatorEngineOptions;
 }
 
-type ActionBuilder = (deadline: Deadline, node: SemanticNode) => Promise<LocatorAction>;
+export type ActionBuilder = (deadline: Deadline, node: SemanticNode) => Promise<LocatorAction>;
 
 interface Resolved {
   readonly node: SemanticNode;

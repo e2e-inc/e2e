@@ -52,10 +52,10 @@ describe('agent.act tools', () => {
   });
 
   it.each([
-    ['a value', '({ issued: { toJSON: () => ticket } })', { mode: 'agent-concluded', detail: 'at action 1 of 2, tool next_ticket: tool output changed' }],
-    ['a key', "({ [ticket]: 'open' })", { mode: 'agent-concluded', detail: 'at action 1 of 2, tool next_ticket: tool output changed' }],
-    ['an error', "{ throw new Error('quota reached after ' + ticket); }", { mode: 'missed', detail: 'at action 1 of 1, tool next_ticket' }],
-  ])('never replays %s a tool returned: the next run types its own', async (_shape, result, expected) => {
+    ['a value', '({ issued: { toJSON: () => ticket } })'],
+    ['a key', "({ [ticket]: 'open' })"],
+    ['an error', "{ throw new Error('quota reached after ' + ticket); }"],
+  ])('never replays %s a tool returned: the next run types its own', async (_shape, result) => {
     const model = installFakeLoopModel(({ prompt, toolResults }) => {
       const ticket = /TICKET-[A-Z0-9]+/u.exec(toolResults.join(' '))?.[0];
       if (ticket === undefined) return [{ toolName: 'next_ticket', input: {} }];
@@ -81,7 +81,7 @@ describe('agent.act tools', () => {
       const second = await runExisting(project, options);
       expect(second.exitCode).toBe(0);
       const step = resultByTitle(second, 'types the ticket a tool issued').attempts.at(-1)!.steps.find((entry) => entry.api === 'agent.act')!;
-      expect(step.cache).toMatchObject({ reason: 'gap', ...expected });
+      expect(step.cache).toMatchObject({ mode: 'missed', reason: 'no-entry', write: 'not-recorded', detail: expect.stringContaining('it typed a value') });
     } finally { project.cleanup(); }
   }, 120_000);
 
@@ -130,7 +130,7 @@ describe('agent.act tools', () => {
       expect(second.exitCode).toBe(0);
       expect(issued).toBe(2);
       const step = resultByTitle(second, 'types the ticket a loop tool issued').attempts.at(-1)!.steps.find((entry) => entry.api === 'agent.act')!;
-      expect(step.cache).toMatchObject({ mode: 'missed', reason: 'gap', detail: 'at action 1 of 1, tool next_ticket' });
+      expect(step.cache).toMatchObject({ mode: 'missed', reason: 'no-entry', write: 'not-recorded', detail: expect.stringContaining('the agent ran next_ticket itself') });
     } finally { project.cleanup(); }
   }, 120_000);
 
@@ -158,8 +158,7 @@ describe('agent.act tools', () => {
       const second = await runExisting(project, options);
       expect(second.exitCode).toBe(0);
       const step = resultByTitle(second, 'types a made-up name').attempts.at(-1)!.steps.find((entry) => entry.api === 'agent.act')!;
-      expect(step.cache?.mode).not.toBe('missed');
-      expect(step.cache).not.toHaveProperty('derived');
+      expect(step.cache?.mode).toBe('self-finalized');
     } finally { project.cleanup(); }
   }, 120_000);
 

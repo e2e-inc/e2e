@@ -35,7 +35,7 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
   }
 
   const recordings = (cacheDir: string): string[] =>
-    existsSync(cacheDir) ? readdirSync(cacheDir, { recursive: true }).map(String).filter((file) => file.endsWith('.replay.yaml')) : [];
+    existsSync(cacheDir) ? readdirSync(cacheDir, { recursive: true }).map(String).filter((file) => file.endsWith('.replay.md')) : [];
 
   it('refuses an aborted signal with CANCELLED before the engine prepares, for direct and prepared launches', async () => {
     const fake = createFakeEngine({ preparedWorkers: 1 });
@@ -431,7 +431,7 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
 
     it.each([
       { refused: true, expected: 'replays the recovery tap after a refused dismissal' },
-      { refused: false, expected: 'stops before a tap that depended on an unverified dismissal' },
+      { refused: false, expected: 'skips recording a recovery tap after a dismissal that may have gone through' },
     ])('$expected', async ({ refused }) => {
       const taps: string[] = [];
       const engine = defineEngine({

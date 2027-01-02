@@ -5,14 +5,17 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/contract';
+import { conclude, stepModel, use } from '../helpers/step-model.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { extracted, fakeCalls, installFakeModel, judgment } from '../helpers/fake-model.ts';
 import type { FakeCall } from '../helpers/fake-model.ts';
+import { replayFiles } from '../helpers/replay-files.ts';
 import { createProject, resultByTitle, runExisting, runProject, type FixtureProject } from '../helpers/run-project.ts';
 import type { RunOutcome } from '../helpers/run-project.ts';
 import type { SdkLanguageModel } from '@e2e-dev/core/lib/agent/ai-sdk';
 import type { ExecutorExtension, StepExecutor } from '@e2e-dev/core/lib/agent/executor';
+import { resolveExpression } from '@e2e-dev/core/lib/engine/resolve';
 import { createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
 import { APP_LOG_TOOL_NAME } from '../../src/explore/executor.ts';
 import { builtExplore } from '../helpers/built-explore.ts';
@@ -406,7 +409,7 @@ describe('a secret the observed screen shows', () => {
     const shownName = `Reveal ${phrase}`;
     const shownText = `Output revealed ${lead}\n\t${tail}`;
     const children: SemanticNode[] = [
-      { ref: { id: 'go', revision: '' }, role: 'button', name: shownName, testId: probe, selector: `[data-testid="${probe}"]` },
+      { ref: { id: 'go', revision: '' }, role: 'button', name: 'Reveal', testId: probe, selector: `[data-testid="${probe}"]` },
       {
         ref: { id: 'frame', revision: '' },
         role: 'iframe',
@@ -420,6 +423,7 @@ describe('a secret the observed screen shows', () => {
       onOpen: () => {
         children.splice(2);
       },
+      locate: (expression) => resolveExpression(expression, children),
       perform: (ref) => {
         if (ref.id === 'go' && !children.includes(revealed)) children.push(revealed, { ref: { id: 'done', revision: '' }, role: 'heading', text: 'Revealed' });
       },
@@ -460,12 +464,10 @@ test('reveals the output', async ({ app, agent, screen }) => {
       expect(resultByTitle(recorded, 'reveals the output').status).toBe('passed');
       const replay = resultByTitle(replayed, 'reveals the output').attempts[0]?.steps.find((step) => step.api === 'agent.act');
       expect(replay?.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 1 });
-      const cacheDir = path.join(project.dir, '.e2e', 'cache');
-      const entries = readdirSync(cacheDir).map((file) => readFileSync(path.join(cacheDir, file), 'utf8'));
+      const entries = replayFiles(project).map(({ source }) => source);
       expect(entries).toHaveLength(1);
-      expect(entries[0]).toContain('prompt: reveal the {field} for <secret:probe>');
       expect(entries[0]).not.toContain('private-output-name');
-      expect(entries[0]).toContain('<secret:phrase>');
+      expect(entries[0]).toContain("await screen.getByRole('button', 'Reveal').tap();");
       const written = [...seen, ...entries, readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8'), JSON.stringify(recorded), JSON.stringify(replayed)];
       expect(seen.join('\n')).toContain('<secret:probe>');
       for (const fragment of [probe, lead, tail]) {
@@ -603,7 +605,7 @@ describe('tool output sent to the model', () => {
         { toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Go"/) } },
       ];
       expect(call.toolResults.join('\n')).toContain('<secret:key>');
-      return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'checked' } }];
+      return [{ toolName: 'complete_step', input: { status: 'failed', summary: 'checked' } }];
     });
     const { outcome, project } = await runProject({
       'tests/redact.e2e.ts': `import { test } from 'e2e'; test('tool redaction', async ({ agent }) => { await agent.act('try the tools'); });`,
@@ -622,7 +624,7 @@ describe('tool output sent to the model', () => {
       } } },
     } });
     try {
-      expect(resultByTitle(outcome, 'tool redaction').status).toBe('passed');
+      expect(resultByTitle(outcome, 'tool redaction').status).toBe('failed');
       expect(loopCalls).toHaveLength(2);
       const outputs = loopCalls[1]!.toolResults;
       expect(outputs).toContain(JSON.stringify({ '<secret:key>': ['<secret:key>'] }));
@@ -641,6 +643,34 @@ describe('tool output sent to the model', () => {
       expect(results).toContain('custom <secret:key>');
       expect(results).not.toContain(token);
       expect(results).not.toContain(token.slice(0, 8));
+    } finally { project.cleanup(); }
+  });
+
+  it('opens a link as the agent, live and replayed, and never with credentials in it', async () => {
+    let page = '';
+    const fake = createFakeEngine({
+      onOpen: () => { page = 'Home'; },
+      onNavigate: () => { page = 'Cart'; },
+      scene: () => [{ id: 'title', role: 'heading', get name() { return page; } }],
+    });
+    const { calls, model } = stepModel({
+      'open the cart': { turns: [[use('navigate', { url: '/cart' })]], verify: [{ role: 'heading', name: 'Cart', check: 'visible' }] },
+      'open the admin page': ({ results }) => [results.length === 0 ? use('navigate', { url: 'https://ada:synthetic-pass@admin.example.test/' }) : conclude('failed', 'refused')],
+    });
+    const project = createProject({
+      'tests/links.e2e.ts': `import { test } from 'e2e';
+test('cart', async ({ agent }) => { await agent.act('open the cart'); });
+test('admin', async ({ agent }) => { await agent.act('open the admin page'); });`,
+    });
+    const config = { targets: [{ name: 'fake', engine: fake.engine }], cache: 'read-write' as const, agents: { default: { model } } };
+    try {
+      await runExisting(project, { config });
+      const replayed = await runExisting(project, { config });
+      expect(resultByTitle(replayed, 'cart').attempts[0]!.steps.find(({ api }) => api === 'agent.act')?.cache?.mode).toBe('self-finalized');
+      expect(calls.at(-1)!.results[0]).toContain('POLICY_DENIED');
+      const links = fake.operations.filter(({ method }) => method.startsWith('navigate'));
+      expect(links.map(({ origin }) => origin)).toEqual(['agent', 'agent']);
+      expect(links.every(({ method }) => method.endsWith('/cart)'))).toBe(true);
     } finally { project.cleanup(); }
   });
 

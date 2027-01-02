@@ -320,3 +320,11 @@ export function hostedVideoUrl(url: unknown): string | undefined {
     return undefined;
   }
 }
+
+const CREDENTIAL_PROBE_BASE = 'http://e2e.invalid';
+
+export function refuseUrlCredentials(input: string): void {
+  if (!URL.canParse(input.trim(), CREDENTIAL_PROBE_BASE)) return;
+  const { username, password } = new URL(input.trim(), CREDENTIAL_PROBE_BASE);
+  if (username !== '' || password !== '') throw new ConfigurationError('POLICY_DENIED', 'navigate refuses a URL with credentials');
+}

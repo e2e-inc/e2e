@@ -269,10 +269,8 @@ await expect(screen.getByText('About').first()).toBeVisible();
 - For a website deployed to preview URLs, set
   the target's [`appIdentity`](/reference/config#appidentity) so recordings replay
   across deploys.
-- On a device, a step replays only on the screen it was recorded on, named by
-  the app and its [screen title](/reference/mobile#replay-cache-on-a-device).
-  Screens of one app that have no title share a name, so the start check
-  doesn't tell them apart.
+- Start each step on the same screen. See
+  [Replay cache on a device](/reference/mobile#replay-cache-on-a-device).
 
 ## Next
 

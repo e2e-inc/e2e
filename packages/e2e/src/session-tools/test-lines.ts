@@ -1,7 +1,6 @@
 import path from 'node:path';
 import type { ToolSet } from 'ai';
 import { z } from 'zod';
-import { describeTarget } from '@e2e-dev/core/lib/agent/actions';
 import type { ExecutorNode, ExecutorObservation, ExecutorObserveOptions, PointHit, ActionContext } from '@e2e-dev/core/lib/agent/executor';
 import { isFailedResult } from '@e2e-dev/core/lib/agent/loop-guards';
 import { typedThroughKeyboard } from '@e2e-dev/core/lib/agent/primitives';
@@ -10,48 +9,15 @@ import { SAMPLE_PREFIX } from '@e2e-dev/core/lib/agent/sample-files';
 import type { ScreenOutput } from '@e2e-dev/core/lib/agent/screen-update';
 import type { LocatorExpression, SemanticNode, ViewportPoint } from '@e2e-dev/core/lib/engine/surface';
 import { codedMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
-import { collapseText } from '@e2e-dev/core/lib/internal/text';
-import { filterExpression } from '@e2e-dev/core/lib/locator/expression';
+import { findFrameLocator, findLocator, liveProber, seenTarget, type FoundLocator, type SeenTarget } from '@e2e-dev/core/lib/agent/locator-code';
 import type { RedactedNode } from '@e2e-dev/core/lib/agent/observation';
-import { relocateDescriptor } from '@e2e-dev/core/lib/cache/relocate';
+import { findAgain, type SeenScreen } from '@e2e-dev/core/lib/agent/find-again';
 import { BUILT_IN_NAMES } from '../collect/built-ins.ts';
-import type { Role } from '@e2e-dev/core/lib/types';
 import { oxcParser, oxcTransform } from '../config/typescript.ts';
 
-const MAX_READ_MATCHES = 50;
-const MAX_TRIES = 10;
-const MAX_CONTAINERS = 3;
-const BOX_SLACK = 1;
 const MAX_EARLIER_SCREENS = 7;
 
-const ROLES: ReadonlySet<string> = new Set(
-  Object.keys({
-    button: true, link: true, textbox: true, searchbox: true, combobox: true, listbox: true, option: true, checkbox: true,
-    radio: true, radiogroup: true, switch: true, slider: true, spinbutton: true, progressbar: true, meter: true, image: true,
-    heading: true, tab: true, tablist: true, tabpanel: true, menu: true, menubar: true, menuitem: true, menuitemcheckbox: true,
-    menuitemradio: true, toolbar: true, tooltip: true, tree: true, treeitem: true, list: true, listitem: true, table: true,
-    grid: true, row: true, rowgroup: true, rowheader: true, cell: true, gridcell: true, columnheader: true, separator: true,
-    group: true, article: true, figure: true, form: true, status: true, alert: true, dialog: true, alertdialog: true, main: true,
-    navigation: true, banner: true, contentinfo: true, complementary: true, region: true,
-  } satisfies Record<Role, true>),
-);
-
-export interface LineQuery {
-  readonly role?: string;
-  readonly name?: string;
-  readonly text?: string;
-  readonly label?: string;
-  readonly placeholder?: string;
-  readonly testId?: string;
-}
-
-interface Located {
-  readonly expression: LocatorExpression;
-  readonly code: string;
-}
-
 export interface TestLineOptions {
-  readonly query: (query: LineQuery) => Located;
   readonly resolve: (expression: LocatorExpression) => Promise<readonly SemanticNode[]>;
   readonly isPrimary?: () => Promise<boolean | undefined>;
   readonly redact: (text: string) => string;
@@ -75,31 +41,6 @@ type ReplayInput = 'a credential username' | 'a secret' | 'an upload';
 
 type Plan = LinePlan | undefined;
 
-type Found = (Located & { readonly comment?: string }) | { readonly reason: string };
-
-interface Listed {
-  readonly node: ExecutorNode;
-  readonly ancestors: readonly ExecutorNode[];
-  readonly root: ExecutorNode;
-}
-
-interface ScreenEntry {
-  readonly node: ExecutorNode;
-  readonly parent: string | undefined;
-}
-
-interface Screen {
-  readonly nodes: ReadonlyMap<string, ScreenEntry>;
-  readonly redacted: ReadonlyMap<string, RedactedNode>;
-}
-
-interface Probe {
-  readonly count: number;
-  readonly index: number;
-  readonly certain: boolean;
-  readonly matches: readonly SemanticNode[];
-}
-
 const LINE_TOOLS: ReadonlySet<string> = new Set([
   'tap', 'double_tap', 'long_press', 'right_click', 'hover', 'type', 'type_secret', 'press', 'select', 'check',
   'drag', 'upload', 'scroll', 'scroll_to', 'navigate', 'back', 'resize_viewport', 'switch_tab', 'close_tab', 'dismiss_keyboard',
@@ -119,8 +60,8 @@ const NODE_METHODS: Readonly<Record<string, string>> = {
 type Entry = { readonly tool: string } & LinePlan;
 
 export class SessionTestLines {
-  private screen: Screen | undefined;
-  private readonly earlier: Screen[] = [];
+  private screen: SeenScreen | undefined;
+  private readonly earlier: SeenScreen[] = [];
   private readonly entries: Entry[] = [];
   private tab: number | undefined;
   private context: ActionContext | undefined;
@@ -233,29 +174,19 @@ export class SessionTestLines {
     this.screen = indexScreen(observation.tree);
   }
 
-  private listed(id: string): Listed | undefined {
-    const screen = this.screen;
+  private listed(id: string): SeenTarget | undefined {
+    const { screen } = this;
     if (screen === undefined) return undefined;
     const key = id.replace(/^#/, '');
-    const entry = screen.nodes.get(key) ?? this.refound(key, screen);
-    if (entry === undefined) return undefined;
-    const ancestors: ExecutorNode[] = [];
-    for (let parent = entry.parent; parent !== undefined; parent = screen.nodes.get(parent)?.parent) {
-      const node = screen.nodes.get(parent)?.node;
-      if (node === undefined || (node.framePath?.length ?? 0) !== (entry.node.framePath?.length ?? 0)) break;
-      ancestors.push(node);
-    }
-    return { node: entry.node, ancestors, root: ancestors.at(-1) ?? entry.node };
+    return seenTarget(key, screen) ?? this.refound(key, screen);
   }
 
-  private refound(id: string, screen: Screen): ScreenEntry | undefined {
-    for (let index = this.earlier.length - 1; index >= 0; index -= 1) {
-      const was = this.earlier[index]!.nodes.get(id)?.node;
-      if (was === undefined) continue;
-      const descriptor = describeTarget(asRedacted(was));
-      if (descriptor === undefined) return undefined;
-      const relocated = relocateDescriptor(descriptor, screen.redacted);
-      return relocated.kind === 'found' ? screen.nodes.get(relocated.id) : undefined;
+  private refound(id: string, screen: SeenScreen): SeenTarget | undefined {
+    for (const observation of this.earlier.toReversed()) {
+      const node = observation.nodes.get(id);
+      if (node === undefined) continue;
+      const found = findAgain([{ node, observation }], screen);
+      return found && seenTarget(found.ref.id, screen);
     }
     return undefined;
   }
@@ -455,147 +386,16 @@ export class SessionTestLines {
     return this.options.fills?.secrets.includes(name) === true ? `secrets.get(${JSON.stringify(name)})` : undefined;
   }
 
-  private async locator(id: string | undefined, input?: ReplayInput): Promise<Found> {
+  private async locator(id: string | undefined, input?: ReplayInput): Promise<FoundLocator> {
     if (id === undefined) return { reason: 'the action names no node' };
     const listed = this.listed(id);
     if (listed === undefined) return { reason: `#${id.replace(/^#/, '')} is not on the newest screen` };
-    const { framePath } = listed.node;
-    if (framePath === undefined || framePath.length === 0) return this.findLocator(listed);
+    const { resolve, redact } = this.options;
+    const search = { probe: liveProber(resolve, redact), redact, positional: true };
+    if ((listed.node.framePath?.length ?? 0) === 0) return findLocator(listed, search);
     if (input !== undefined) return { reason: `replay cannot verify the destination of ${input} inside a frame` };
-    if (framePath.some((selector) => selector.includes('<secret:') || this.options.redact(selector) !== selector)) {
-      return { reason: 'a frame selector contains a secret' };
-    }
-    if (framePath.some((selector) => selector === '' || selector.includes(' >>> '))) {
-      return { reason: 'the frame path cannot be replayed in the light DOM' };
-    }
-    const found = await this.findLocator(listed);
-    if ('reason' in found) return found;
-    if ((await this.resolve(found.expression, listed.node)).length !== 1) {
-      return { reason: 'the frame path or locator changed while checking the target' };
-    }
-    const root = 'screen' + framePath.map((selector) => `.frameLocator(${JSON.stringify(`css:light=${selector}`)})`).join('');
-    const position = framePath.some((selector) => /:nth-child\(\d+\)$/.test(selector)) ? 'frame selected by position' : undefined;
-    const comment = [position, found.comment].filter(Boolean).join('; ');
-    return { ...found, code: found.code.replace(/^screen/, () => root), ...(comment === '' ? {} : { comment }) };
+    return findFrameLocator(listed, search, resolve);
   }
-
-  private async resolve(source: LocatorExpression, { id, framePath }: ExecutorNode): Promise<readonly SemanticNode[]> {
-    if (framePath === undefined || framePath.length === 0) return this.options.resolve(source);
-    const nodes = await this.options.resolve({ kind: 'custom', type: 'observedTarget', value: [id, ...framePath], source });
-    return nodes.every((node) => node.framePath?.length === framePath.length && node.framePath.every((part, i) => part === framePath[i])) ? nodes : [];
-  }
-
-  private async findLocator(listed: Listed): Promise<Found> {
-    const { node } = listed;
-    let tries = MAX_TRIES;
-    const attempt = async (expression: LocatorExpression, within: ExecutorNode = listed.root): Promise<Probe | undefined> => {
-      if (tries <= 0) return undefined;
-      tries -= 1;
-      return this.probe(expression, listed, within);
-    };
-    let twins: { readonly located: Located; readonly probe: Probe } | undefined;
-    let match: SemanticNode | undefined;
-    let matchCertain = false;
-    const queries = nodeQueries(node);
-    for (const query of queries) {
-      const located = this.options.query(query);
-      const probe = await attempt(located.expression);
-      if (probe === undefined) break;
-      if (probe.count === 1 && probe.index === 0) return located;
-      if (probe.index < 0) continue;
-      if (match === undefined || (probe.certain && !matchCertain)) {
-        match = probe.matches[probe.index];
-        matchCertain = probe.certain;
-      }
-      if (probe.count > 1 && (twins === undefined || (probe.certain && !twins.probe.certain))) twins = { located, probe };
-    }
-    let byRole: { readonly located: Located; readonly probe: Probe } | undefined;
-    if (match === undefined && node.role !== undefined && ROLES.has(node.role)) {
-      const located = this.options.query({ role: node.role });
-      const probe = await attempt(located.expression);
-      if (probe !== undefined && probe.index >= 0) {
-        match = probe.matches[probe.index];
-        matchCertain = probe.certain;
-        byRole = { located, probe };
-      }
-    }
-    const testId = !matchCertain || match?.testId === undefined ? undefined : clean(this.options.redact(match.testId));
-    if (testId !== undefined) {
-      const located = this.options.query({ testId });
-      const probe = await attempt(located.expression);
-      if (probe !== undefined && probe.count === 1 && probe.matches[0]?.testId === match?.testId) return located;
-    }
-    if (queries.length === 0 && byRole !== undefined) {
-      if (byRole.probe.count === 1 && byRole.probe.index === 0) {
-        const where = (node.framePath?.length ?? 0) === 0 ? 'on the screen' : 'in this frame';
-        return { ...byRole.located, comment: `the only ${node.role ?? 'node'} ${where}, found by its role alone; a name or test id holds up better` };
-      }
-      twins = byRole;
-    }
-    if (twins === undefined) {
-      if (tries <= 0) return { reason: `no locator found it alone within ${String(MAX_TRIES)} tries; try locate` };
-      return {
-        reason:
-          queries.length === 0 && testId === undefined
-            ? 'the node has no name, text, placeholder, or test id to find it by'
-            : 'no locator from its role and name, label, placeholder, text, or test id finds it on the live screen; try locate',
-      };
-    }
-    const visible = visibleOnly(twins.located);
-    if (visible !== undefined) {
-      const probe = await attempt(visible.expression);
-      if (probe !== undefined && probe.count === 1 && probe.index === 0) return visible;
-    }
-    for (const scope of containerScopes(listed, this.options.query)) {
-      const expression = scopedUnder(twins.located.expression, scope.located.expression);
-      if (expression === undefined) break;
-      const probe = await attempt(expression, scope.within);
-      if (probe === undefined) break;
-      if (probe.count === 1 && probe.index === 0) return { expression, code: `${scope.located.code}${twins.located.code.replace(/^screen/, '')}` };
-    }
-    const { count, index, certain } = twins.probe;
-    if (!certain) return { reason: `it shares ${twins.located.code} with ${String(count - 1)} other nodes, and nothing on the screen tells it apart for certain` };
-    return {
-      expression: { kind: 'index', source: twins.located.expression, index },
-      code: `${twins.located.code}${index === 0 ? '.first()' : `.nth(${String(index)})`}`,
-      comment: `${String(index + 1)} of ${String(count)} matches, by position; a unique name or test id holds up better`,
-    };
-  }
-
-  private async probe(expression: LocatorExpression, listed: Listed, within: ExecutorNode): Promise<Probe> {
-    const nodes = await this.resolve(expression, listed.node);
-    const matches = nodes.slice(0, MAX_READ_MATCHES);
-    const count = nodes.length;
-    const target = listed.node;
-    if (matches.length === count) {
-      const text = clean(target.text);
-      const withText = text !== undefined && text !== clean(target.name);
-      const self = identityOf(target, withText);
-      const alike = matches.flatMap((match, index) => (identityOf(match, withText, this.options.redact) === self ? [index] : []));
-      const twins = twinsOf(within, target, withText);
-      if (alike.length === twins.length) {
-        const turn = twins.indexOf(target);
-        if (twins.length === 1 || movedTogether(twins, alike.map((index) => matches[index]!))) return { count, index: alike[turn]!, certain: true, matches };
-        const still = alike.filter((index) => centeredIn(matches[index]!, target));
-        if (still.length === 1 && stayedPut(twins, alike.map((index) => matches[index]!))) return { count, index: still[0]!, certain: true, matches };
-      }
-    }
-    const boxed = matches.flatMap((match, index) => (centeredIn(match, target) ? [index] : []));
-    return { count, index: boxed.length === 1 ? boxed[0]! : -1, certain: false, matches };
-  }
-}
-
-export function nodeQueries(node: ExecutorNode): readonly LineQuery[] {
-  const queries: LineQuery[] = [];
-  const name = clean(node.name);
-  if (name !== undefined && node.role !== undefined && ROLES.has(node.role)) queries.push({ role: node.role, name });
-  if (name !== undefined) queries.push({ label: name });
-  const placeholder = clean(node.attributes?.['placeholder']);
-  if (placeholder !== undefined) queries.push({ placeholder });
-  for (const text of new Set([clean(node.text), name])) {
-    if (text !== undefined) queries.push({ text });
-  }
-  return queries;
 }
 
 export function navigationLine(url: string, base: { readonly href: string; readonly origin: string } | undefined): string {
@@ -613,127 +413,30 @@ export function navigationLine(url: string, base: { readonly href: string; reado
   return line(url);
 }
 
-function containerScopes(listed: Listed, query: (query: LineQuery) => Located): { readonly located: Located; readonly within: ExecutorNode }[] {
-  const scopes: { readonly located: Located; readonly within: ExecutorNode }[] = [];
-  let containers = 0;
-  for (const ancestor of listed.ancestors) {
-    const role = ancestor.role;
-    if (role === undefined || !ROLES.has(role)) continue;
-    if (containers >= MAX_CONTAINERS) break;
-    containers += 1;
-    const name = clean(ancestor.name);
-    if (name !== undefined) scopes.push({ located: query({ role, name }), within: ancestor });
-    const text = firstText(ancestor, listed.node.id) ?? clean(ancestor.text);
-    if (text !== undefined && text !== name) {
-      const base = query({ role });
-      scopes.push({
-        located: { expression: filterExpression(base.expression, { hasText: text }), code: `${base.code}.filter({ hasText: ${JSON.stringify(text)} })` },
-        within: ancestor,
-      });
-    }
-  }
-  return scopes;
-}
-
-function firstText(node: ExecutorNode, skip: string): string | undefined {
-  for (const child of node.children ?? []) {
-    if (child.id === skip) continue;
-    if ((child.children?.length ?? 0) === 0) {
-      const own = clean(child.text) ?? clean(child.name);
-      if (own !== undefined) return own;
-      continue;
-    }
-    const deeper = firstText(child, skip);
-    if (deeper !== undefined) return deeper;
-  }
-  return undefined;
-}
-
-function visibleOnly(located: Located): Located | undefined {
-  const { expression, code } = located;
-  if (expression.kind !== 'query' || expression.scope !== undefined || code.includes('{')) return undefined;
-  return { expression: { ...expression, query: { ...expression.query, visible: true } }, code: `${code.slice(0, -1)}, { visible: true })` };
-}
-
-function scopedUnder(child: LocatorExpression, scope: LocatorExpression): LocatorExpression | undefined {
-  return child.kind === 'query' && child.scope === undefined ? { ...child, scope } : undefined;
-}
-
-function centeredIn(match: SemanticNode, target: ExecutorNode): boolean {
-  const box = target.rect;
-  const found = match.rect;
-  if (box === undefined || found === undefined) return false;
-  const x = found.x + found.width / 2;
-  const y = found.y + found.height / 2;
-  return x >= box.x - BOX_SLACK && x <= box.x + box.width + BOX_SLACK && y >= box.y - BOX_SLACK && y <= box.y + box.height + BOX_SLACK;
-}
-
-function identityOf(node: ExecutorNode | SemanticNode, withText: boolean, redact: (text: string) => string = (text) => text): string {
-  const field = (value: string | undefined) => clean(value === undefined ? undefined : redact(value)) ?? '';
-  return [node.role ?? '', field(node.name), withText ? field(node.text) : '', field(node.attributes?.['placeholder'])].join('\u0000');
-}
-
-function twinsOf(root: ExecutorNode, target: ExecutorNode, withText: boolean): readonly ExecutorNode[] {
-  const self = identityOf(target, withText);
-  const frame = JSON.stringify(target.framePath ?? []);
-  const twins: ExecutorNode[] = [];
-  const walk = (node: ExecutorNode): void => {
-    if (identityOf(node, withText) === self && JSON.stringify(node.framePath ?? []) === frame) twins.push(node);
-    for (const child of node.children ?? []) walk(child);
-  };
-  walk(root);
-  return twins;
-}
-
-function movedTogether(observed: readonly ExecutorNode[], live: readonly SemanticNode[]): boolean {
-  let shift: { readonly x: number; readonly y: number } | undefined;
-  return observed.every((twin, index) => {
-    const was = twin.rect;
-    const now = live[index]?.rect;
-    if (was === undefined || now === undefined) return false;
-    const moved = { x: now.x - was.x, y: now.y - was.y };
-    shift ??= moved;
-    return Math.abs(moved.x - shift.x) <= BOX_SLACK && Math.abs(moved.y - shift.y) <= BOX_SLACK;
-  });
-}
-
-function stayedPut(observed: readonly ExecutorNode[], live: readonly SemanticNode[]): boolean {
-  const taken = new Set<string>();
-  return live.every((match) => {
-    const boxes = observed.filter((twin) => centeredIn(match, twin));
-    const box = boxes[0];
-    if (boxes.length !== 1 || box === undefined || taken.has(box.id)) return false;
-    taken.add(box.id);
-    return true;
-  });
-}
-
 function pointCode(point: ViewportPoint): string {
   const coordinate = (value: number): string => String(Math.round(value * 100) / 100);
   return `{ x: ${coordinate(point.x)}, y: ${coordinate(point.y)} }`;
 }
 
-function indexScreen(root: ExecutorNode): Screen {
-  const nodes = new Map<string, ScreenEntry>();
-  const redacted = new Map<string, RedactedNode>();
-  const walk = (node: ExecutorNode, parent: string | undefined): void => {
-    nodes.set(node.id, { node, parent });
-    redacted.set(node.id, asRedacted(node));
-    for (const child of node.children ?? []) walk(child, node.id);
+function indexScreen(root: ExecutorNode): SeenScreen {
+  const nodes = new Map<string, RedactedNode>();
+  const parents = new Map<string, string>();
+  const walk = (node: ExecutorNode): RedactedNode => {
+    const children = node.children?.map((child) => {
+      parents.set(child.id, node.id);
+      return walk(child);
+    });
+    const again = asRedacted(node, children);
+    nodes.set(node.id, again);
+    return again;
   };
-  walk(root, undefined);
-  return { nodes, redacted };
+  walk(root);
+  return { nodes, parents };
 }
 
-function asRedacted(node: ExecutorNode): RedactedNode {
+function asRedacted(node: ExecutorNode, children: readonly RedactedNode[] | undefined): RedactedNode {
   // oxlint-disable-next-line e2e/no-chained-type-assertions -- mints the phantom REDACTED brand for a node the listing already redacted, as `redactNode` does
-  return { ...node, ref: { id: node.id, revision: '' } } as unknown as RedactedNode;
-}
-
-function clean(text: string | undefined): string | undefined {
-  if (text === undefined) return undefined;
-  const collapsed = collapseText(text);
-  return collapsed === '' ? undefined : collapsed;
+  return { ...node, ref: { id: node.id, revision: '' }, ...(children === undefined ? {} : { children }) } as unknown as RedactedNode;
 }
 
 function stringField(input: Readonly<Record<string, unknown>>, key: string): string | undefined {

@@ -2557,9 +2557,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const childrenOf = (parent: Element | ShadowRoot): Element[] =>
     Array.from(isA(parent, Element) && elementChildren !== undefined ? (elementChildren.call(parent) as HTMLCollection) : parent.children);
 
-  const NAMING_ATTRIBUTES = [options.testIdAttribute, 'name'];
+  const NAMING_ATTRIBUTES = [options.testIdAttribute, 'name', 'title', 'id'];
+  const MINTED_VALUE = /\d{4,}|:r[0-9a-z]+:|[0-9a-f]{8}-[0-9a-f]{4}/i;
 
   const namedSelectorOf = (el: Element): string | null => {
+    let minted: string | null = null;
     for (const attribute of NAMING_ATTRIBUTES) {
       const value = getAttr(el, attribute);
       if (value === null || value === '') continue;
@@ -2570,9 +2572,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       } catch {
         continue;
       }
-      if (unique) return selector;
+      if (!unique) continue;
+      if (!MINTED_VALUE.test(value)) return selector;
+      minted ??= selector;
     }
-    return null;
+    return minted;
   };
 
   const pathTo = (el: Element): { selector: string; anchored: boolean } => {

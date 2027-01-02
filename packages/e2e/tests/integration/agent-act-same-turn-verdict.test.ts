@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
-import { cacheConfig, readEntries } from '../helpers/trace-cache.ts';
+import { onlyReplay, replayFiles } from '../helpers/replay-files.ts';
 import { resultByTitle, runProject } from '../helpers/run-project.ts';
 
 function counterSuite(count: number): string {
@@ -104,18 +104,18 @@ describe('a verdict sent in the same turn as the last action', () => {
     });
     const { outcome, project } = await runProject(
       { 'tests/counter.e2e.ts': COUNTER_SUITE },
-      { appUrl: app.url, config: cacheConfig(model) },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } }, cache: 'read-write' } },
     );
     try {
       const result = resultByTitle(outcome, 'increments the counter');
       expect(result.attempts.at(-1)!.error?.message ?? '').toBe('');
-      expect(loopCalls[2]?.lastToolResult).toContain('Rejected: check 1 (exact) failed');
+      expect(loopCalls[2]?.lastToolResult).toContain('Rejected: verify[0] does not hold');
       expect(loopCalls[2]?.toolNames).toEqual(['complete_step', 'observe', 'screenshot']);
       expect(loopCalls).toHaveLength(3);
-      const [recording] = await readEntries(project);
-      expect(recording?.entry.payload.actions).toHaveLength(1);
-      expect(recording?.entry.payload.verify).toMatchObject([{ check: 'exact', expected: '1' }]);
-      expect(recording?.entry.payload.verify[0]).not.toHaveProperty('node');
+      expect(onlyReplay(project).header).toMatchObject({
+        actions: 1,
+        body: "await screen.getByRole('button', 'Increment').tap();\nawait expect(screen.getByRole('status')).toHaveText('1');",
+      });
     } finally {
       project.cleanup();
     }
@@ -128,12 +128,12 @@ describe('a verdict sent in the same turn as the last action', () => {
     ]);
     const { outcome, project } = await runProject(
       { 'tests/counter.e2e.ts': COUNTER_SUITE },
-      { appUrl: app.url, config: cacheConfig(model) },
+      { appUrl: app.url, config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } }, cache: 'read-write' } },
     );
     try {
       expect(resultByTitle(outcome, 'increments the counter').status).toBe('passed');
       expect(loopCalls).toHaveLength(1);
-      expect(await readEntries(project)).toEqual([]);
+      expect(replayFiles(project)).toEqual([]);
     } finally {
       project.cleanup();
     }

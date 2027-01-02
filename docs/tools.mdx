@@ -84,8 +84,7 @@ tool here replaces a configured tool of the same name, a
 values here, not factories: a test reads services from its `services`
 fixture. A custom executor must
 [declare `tools: true`](/executors#what-the-executor-handles) to take them.
-Read-only tools passed here replay like configured tools in
-[cached runs](#cached-runs).
+They run again in [cached runs](#cached-runs), like configured tools.
 
 ## Declare what a tool does
 
@@ -93,93 +92,39 @@ Read-only tools passed here replay like configured tools in
 
 | Annotation | Meaning |
 | --- | --- |
-| `mutates: true` | Changes state. The call takes a slot of the step's action budget before it runs, failed or not, and runs in order with the other actions. The [replay cache](/cache) can't replay it, so replay stops there and hands off to the agent. |
-| `mutates: false` | Read-only. Runs without an action slot and may observe the screen. A [cached run](#cached-runs) runs it again. |
+| `mutates: true` | Changes state. The call takes a slot of the step's action budget before it runs, failed or not, and runs in order with the other actions. If it throws, the change may have gone through, so the step can't act again and fails. |
+| `mutates: false` | Read-only. Runs without an action slot and may observe the screen. The agent can recover when it throws. |
 | `platforms: ['ios', 'android']` | Offers the tool only on those platforms. Omit it to offer the tool on every target. |
 
 ## Cached runs
 
-A step that calls a read-only tool (`mutates: false`) can replay from the
-[cache](/reference/config#limits-and-gaps) without calling the model.
+When a step replays from the [cache](/cache), it calls your tools again with
+the recorded input, `mutates: true` tools included:
 
-On replay, e2e runs the tool again with the recorded input and compares the new
-output with the recorded one. If the output matches, replay continues,
-including recorded text the agent typed from that output. If the output
-changes, the tool throws, or the output can't be cached, replay hands the rest
-of the step to the agent, or fails with `REPLAY_MISSING` under
-[`cache.strict`](/cache#fail-on-a-stale-recording). If a recorded tool was
-renamed, removed, changed to `mutates: true`, or its schema rejects the
-recorded input, replay stops as stale (`action-failed`). A `read-write` run
-replaces the recording once the run passes and the step is confirmed.
-
-On a hand-off, the agent gets the output of each read-only tool that already
-ran, including a changed output. The agent never gets a tool output that holds
-a secret, even if that value becomes a secret later in the replay. If a tool's
-output holds a configured secret when it returns, replay stops at that call.
-In `read-write` mode, a changed output replaces the recording once the run
-passes and the step is confirmed. If a recorded tool throws during replay, e2e
-keeps the existing entry when the step fails, or when it passes without the
-agent calling that tool again. If the agent calls that tool itself after the
-hand-off, the new recording replaces the entry in `read-write` mode once the
-run passes and the step is confirmed. If a tool throws while recording, or
-returns output that can't be cached, e2e records up to that call.
-
-Keep read-only tools side-effect free (no cursor, "mark as read", or state that
-moves forward) and dependent only on their input. Replay passes an empty
-`messages` array to `execute` and calls the tool right after the previous
-action finishes, so a tool that reads another system must wait for the data
-that action triggered. A tool that returns a new value on every run (such as a
-one-time code) hands off to the agent on every run and replaces the recording
-in `read-write` mode once the run passes and the step is confirmed.
-
-<Accordion title="Example: waiting for a one-time code">
-```ts
-const readCode = defineTool(
-  tool({
-    description: 'Read the sign-in code last sent to an address',
-    inputSchema: z.object({ address: z.string() }),
-    execute: async ({ address }) => {
-      const message = await inbox.waitForCodeSince(address, inbox.lastSendTime(address));
-      return { code: message.code };
-    },
-  }),
-  { mutates: false },
-);
+```js title="recorded from a step that seeds a cart"
+await tools.seedCart({ sku: params.sku });
+await screen.getByRole('button', 'Check out').tap();
+await expect(screen.getByRole('status')).toHaveText('Order confirmed');
 ```
 
-This inbox service records when it sent the last code and waits for a message
-received after that, so its input stays the address and calling it again
-returns the same message. A tool that returns the newest email it finds can
-return last run's email instead.
-</Accordion>
+- **Make mutating tools safe to repeat.** They run on every run, replayed or
+  not. Seed or reset data instead of adding to it.
+- **Wait inside the tool.** Replay calls it right after the previous action, so
+  a tool that reads another system must wait for the data that action
+  triggered.
+- **Keep names and inputs stable.** If a tool was renamed or removed, or its
+  schema rejects the recorded input, the replay stops there. The agent
+  continues if every action before it went through.
+- **Fill one-time codes in the test.** A step isn't recorded when the agent
+  types a value that a tool returned, since the value would be stale on the next
+  run. Read the code in the test and pass it with
+  [`unique()`](/reference/agent#unique), or use a locator for that field.
 
-To keep a read-only tool replayable:
+e2e also doesn't record a step that called a tool with `needsApproval`, one
+whose input or output held a configured secret, or one that streams its
+result. The step's cache detail says which.
 
-- **Use stable, plain JSON inputs.** Pass values that stay the same across
-  runs, such as text from the instruction or a plain param. Steps that mix
-  [fresh inputs](/reference/agent#unique) with project tools aren't cached and
-  call the model on every run.
-  Input must be plain JSON of at most 16 KB, with each string at most 4,096
-  characters, no class instances (such as a `Date`), and no values read from
-  the screen or a screenshot. Otherwise e2e records the call as a gap and
-  stops recording there.
-- **Return stable, plain JSON outputs.** Leave out fields that change on every
-  run and don't matter to the step, such as timestamps or generated IDs.
-  Output that holds a configured secret, or values JSON can't
-  hold (such as a cycle or a `bigint`), makes the call a gap.
-- **Avoid options and patterns that force a gap.** e2e records a call as a gap
-  and stops recording there for a tool with `needsApproval` or `toModelOutput`,
-  no `inputSchema`, a `jsonSchema()` schema without `validate`, a call that ran
-  at the same time as an action or a mutating tool, or a tool a
-  [custom executor](/executors#replay-cache) brings itself.
-
-<Accordion title="Input, output, and schema edge cases">
-- **Plain JSON only.** Pass and return plain JSON so e2e can store the call.
-  Returning `undefined` stores as `null`.
-- **Calls that can't be stored.** If `inputSchema` throws while checking the
-  input, the call still runs, and e2e stops recording there. Any call e2e can't
-  store ends the recording as a gap and hands the step to the model there.
-</Accordion>
+During a replay, `execute` gets an empty `messages` array.
 
 ## Use a service from a tool
 
@@ -291,9 +236,7 @@ const captureEvidence = defineTool(
 - `attachScreenshot(pixels, label)` adds the image to the step's artifacts
   and returns its artifact id. A reused label gets a numbered file
   (`evidence-2.png`).
-- A [cached run](#cached-runs) runs this tool again, and the `evidence` ID
-  it returns changes on every run, so replay stops there. Return a stable
-  value, such as `{ saved: true }`, to keep the step replaying.
+- A [cached run](#cached-runs) runs this tool again and saves a new screenshot.
 
 ## Device toolkits
 

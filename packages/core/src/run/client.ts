@@ -1,12 +1,13 @@
 import { createRequire } from 'node:module';
-import { BUILT_IN_AGENT, BUILT_IN_CAPABILITIES } from '../agent/agent-brand.ts';
+import { BUILT_IN_AGENT, BUILT_IN_CAPABILITIES, ownToolsOf } from '../agent/agent-brand.ts';
 import { prepareObservation } from '../agent/observation.ts';
-import type { AgentContext, AgentSelection } from '../agent/invocation.ts';
+import type { AgentContext, AgentSelection, CodeSurface, CodeSurfaceOptions } from '../agent/invocation.ts';
 import type { ExecutorAttempt, StepExecutor } from '../agent/executor.ts';
 import type { AgentCacheContext } from '../cache/context.ts';
 import { preloadModelAdaptersIfNeeded, type ModelAdapters } from './model-adapters.ts';
 import type { EngineExtension, EngineStepFactory } from '../engine/index.ts';
-import type { TargetSession } from '../engine/surface.ts';
+import type { TargetSession, ViewportSize } from '../engine/surface.ts';
+import { requireViewportSize } from '../internal/geometry.ts';
 import type { DebugTrace } from '../internal/debug.ts';
 import { didYouMean } from '../internal/suggest.ts';
 import { ConfigurationError, TestError } from '../internal/errors.ts';
@@ -14,13 +15,13 @@ import { resolveSecretValue, sessionLedger } from './secrecy.ts';
 import { appLifecycle, createApp, type AppLifecycle } from './app.ts';
 import { engineStepFactory } from './engine-steps.ts';
 import { lazily, pinnedEngine } from './screen-lifecycle.ts';
-import { createSessionContext, ownScreen, type OwnerlessContext, type ScreenExtender } from './context.ts';
+import { buildScreen, createSessionContext, ownScreen, type OwnerlessContext, type ScreenExtender } from './context.ts';
 import type { AttemptBudget } from './budget.ts';
 import { LocatorEngine } from '../locator/engine.ts';
 import { createScreen, type ScreenContext, type SecretResolver } from '../locator/screen.ts';
 import { resolveAgentTools, resolveTools } from '../config/agent.ts';
 import type { ResolvedAgentConfig, ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
-import type { AgentTool, App, Agent, Screen } from '../types.ts';
+import type { AgentTool, App, Agent, Screen, WindowScreen } from '../types.ts';
 import type { StepRecord, StepRecorder } from './steps.ts';
 
 export interface ArtifactSink {
@@ -124,6 +125,76 @@ export function pinnedScreenContext(context: ScreenContext): ScreenContext {
   return context.engine.session.windows.addressable ? { ...context, engine: pinnedEngine(context.engine) } : context;
 }
 
+function codeSurface(
+  environment: EngineMemberEnvironment & Pick<ClientEnvironment, 'services'>,
+  extension: () => EngineExtension | undefined,
+  redact: (text: string) => string,
+  options: CodeSurfaceOptions,
+): CodeSurface {
+  const { session, steps, budget, reading, secrets, guard, authorizeFiles } = options;
+  const base: ScreenContext = { ...createScreenContext({ ...environment, session, steps, budget, secrets, redact }), authorizeFiles, reading };
+  const { engine } = base;
+  const stepOf = (over: LocatorEngine): EngineStepFactory => guard(engineStepFactory({ ...environment, steps, budget }, over));
+  const lifecycle = (over: LocatorEngine): AppLifecycle => appLifecycle({ ...environment, steps }, over);
+  const fenced = lazily(() => (extension() === undefined ? undefined : environment.session.extend(stepOf(engine), createScreen(base))));
+  const extended = engineScreenExtender(fenced, stepOf, environment.target);
+  const screenExtension: ScreenExtender = (own) => {
+    const { keyboard, members } = extended(own);
+    return { keyboard, members: members === undefined ? undefined : (built) => agentCodeMembers(members(built)) };
+  };
+  const screen = buildScreen<WindowScreen & CodeWindow>(base, screenExtension, lifecycle, codeWindow(base));
+  const app = lazily(() => createApp(lifecycle(engine), agentCodeMembers(fenced()?.app ?? {})));
+  const context = createSessionContext({
+    platform: environment.target.platform,
+    screen: { windowed: session.windows.addressable, screen },
+    app,
+    base,
+    lifecycle,
+    members: () => agentCodeMembers(fenced()?.context ?? {}),
+    metadata: () => extension()?.metadata,
+    screenExtension,
+  });
+  return { screen, engine, app: app(), context, services: environment.services ?? {} };
+}
+
+const HIDDEN_FROM_AGENT_CODE: ReadonlySet<string> = new Set([
+  'evaluate', 'webMcp', 'addInitScript', 'unstable_raw',
+  'route', 'trackRequests', 'waitForRequest', 'waitForResponse',
+]);
+
+function agentCodeMembers<T extends object>(members: T): T {
+  return Object.defineProperties({}, Object.fromEntries(
+    Object.entries(Object.getOwnPropertyDescriptors(members)).filter(([name]) => !HIDDEN_FROM_AGENT_CODE.has(name)),
+  )) as T;
+}
+
+interface CodeWindow {
+  switchTab?(tab: number): Promise<void>;
+  closeTab?(tab: number): Promise<void>;
+  resize?(size: ViewportSize): Promise<void>;
+}
+
+function codeWindow({ engine, steps, reading = (read) => read() }: ScreenContext): Omit<WindowScreen & CodeWindow, keyof Screen> {
+  const { verbs, app, windows } = engine.session;
+  const onTab = (api: 'switchTab' | 'closeTab') => async (tab: number): Promise<void> => {
+    if (!Number.isSafeInteger(tab) || tab < 1) throw new TestError('INVALID_ARGUMENT', `${api} requires a tab number from 1`);
+    await steps.run('screen', `screen.${api}`, String(tab), () => app[api](tab - 1, engine.operation()));
+  };
+  const resize = async (given: ViewportSize): Promise<void> => {
+    const size = requireViewportSize(given);
+    await steps.run('screen', 'screen.resize', `${String(size.width)}x${String(size.height)}`, async () => {
+      await app.resize(size, engine.operation());
+      steps.attachViewport({ ...size, scale: 1 });
+    });
+  };
+  return {
+    ...(verbs.has('switchTab') && { switchTab: onTab('switchTab') }),
+    ...(verbs.has('closeTab') && { closeTab: onTab('closeTab') }),
+    ...(verbs.has('resize') && { resize }),
+    ...(windows.hasUrl && { url: () => reading(async () => windows.url(engine.operation())), title: () => reading(async () => windows.title(engine.operation())) }),
+  } as Omit<WindowScreen & CodeWindow, keyof Screen>;
+}
+
 function clientSurface(environment: EngineMemberEnvironment) {
   const ledger = sessionLedger(environment.session, environment.config.allSecrets);
   const secrets: SecretResolver = {
@@ -205,13 +276,14 @@ export function createClient(environment: ClientEnvironment): Client {
       customExecutor: resolved.executor !== undefined,
       judge: lazily(() => environment.models.judge(resolved, name, environment.attempt)),
       agentContext: joinAgentContext(resolved.context, environment.agentContext),
-      ...(resolved.executor === undefined ? { tools } : {}),
+      tools: resolved.executor === undefined ? tools : () => ownToolsOf(resolved.executor!) ?? {},
     };
     selections.set(name, selection);
     return selection;
   };
 
   const agentRuntime: AgentContext = {
+    openCode: (options) => codeSurface(environment, extension, ledger.redact, options),
     engine,
     steps: environment.steps,
     select,

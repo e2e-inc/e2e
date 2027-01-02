@@ -1,4 +1,4 @@
-import type { PointActionName } from '../cache/trace.ts';
+import type { PointActionName } from './action-names.ts';
 import type { ViewportPoint, ViewportSize } from '../engine/surface.ts';
 import { clamp, clampToViewport, containsPoint } from '../internal/geometry.ts';
 import type { ExecutorPixels } from './executor.ts';

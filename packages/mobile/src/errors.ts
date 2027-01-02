@@ -28,6 +28,7 @@ const CLI_ADVICE = /--help|command arguments/i;
 
 const UNSUPPORTED_CODES = new Set(['UNSUPPORTED_OPERATION', 'NOT_IMPLEMENTED', 'UNSUPPORTED_PLATFORM']);
 const UNSUPPORTED_PATTERN = /\b(?:is )?not supported\b|\bunsupported\b/i;
+const NO_TEXT_INPUT_PATTERN = /\bno text input found at the provided coordinates\b/i;
 
 const NON_BUSY_DEVICE_IN_USE_REASONS: ReadonlySet<unknown> = new Set([
   'apple_simulator_recording_busy',
@@ -195,6 +196,9 @@ export function translateError(cause: unknown, operation: string, where?: string
   }
   if (UNSUPPORTED_CODES.has(normalized.code) || UNSUPPORTED_PATTERN.test(normalized.message) || details(cause).reason === RUNTIME_MISSING_REASON) {
     return new EngineError('UNSUPPORTED_CAPABILITY', text, options);
+  }
+  if (NO_TEXT_INPUT_PATTERN.test(normalized.message)) {
+    return new EngineError('NOT_ACTIONABLE', text, options);
   }
   if (normalized.code === 'DEVICE_IN_USE' && !NON_BUSY_DEVICE_IN_USE_REASONS.has(details(cause).reason)) {
     return new EngineError('DEVICE_BUSY', text, options);

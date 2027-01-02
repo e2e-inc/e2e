@@ -143,13 +143,13 @@ these:
 
 | Member | Unlocks |
 | --- | --- |
-| `observe(options, call)` | Agent observations and the replay cache |
+| `observe(options, call)` | Agent observations |
 | `perform(ref, action, call)` + `actions` | Node actions of the declared kinds, including viewport scrolling through `swipe` |
 | `locate(expression, call)` | `screen`, `Locator`, and `expect(locator)` |
 | `navigate`, `back`, `resize`, `openApp`, `closeApp`, `reset` | `screen.navigate()`, `screen.back()`, `app.open()`, `app.close()`, `context.storage.clear()`, and the agent's `navigate`, `back`, and `resize_viewport` verbs |
 | `info(call)` | Facts about the device or browser on the trace page, such as `{ device: 'iPhone 16' }` |
 
-A handle that opens URLs declares `baseUrl`, the app's URL, so replays match
+A handle that opens URLs declares `baseUrl`, the app's URL, so reports show
 its pages by path. See [App](/reference/engine#app).
 
 Pointer actions, `keyboard`, `screens`, `storage`, `artifacts`, and
@@ -231,7 +231,7 @@ runner assigns revisions and checks staleness.
   id. The `testId` query matches only that field.
 
 An observation's optional `location`, such as a URL or a screen title,
-goes to the model and the report, and anchors replay cache entries.
+goes to the model and the report.
 
 ## Keyboard
 
@@ -259,8 +259,8 @@ For a UI without a semantic tree, return a `root` with no children, plus
 `pointerActions: { kinds }`.
 
 The agent acts through tools such as `tap_at`, and the runner passes the
-point to `performAt` when no listed node is at it. Coordinate actions replay
-only at the recorded viewport size.
+point to `performAt` when no listed node is at it. Recordings store the
+point as a share of the viewport.
 
 ## Handle secrets
 

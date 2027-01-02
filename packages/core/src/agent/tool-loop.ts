@@ -2,6 +2,7 @@ import { executorRedactors, redactToolResult } from './redaction.ts';
 import { redactStepText } from './provider-keys.ts';
 import { RECORDED_BY_HARNESS } from './action-names.ts';
 import { toolGaps } from './step-execution.ts';
+import { sentToolInputs } from './tool.ts';
 import { processSecrets, redactProviderKeys } from '../run/secrecy.ts';
 import type { StepTurn } from '../run/steps.ts';
 import type { AssistantModelMessage, ModelMessage, StepResult, Tool, ToolCallPart, ToolExecutionOptions, ToolSet } from 'ai';
@@ -97,6 +98,7 @@ const SAME_TURN_VERDICT_HINT =
 interface SentCall {
   readonly toolCallId: string;
   readonly toolName: string;
+  readonly input: string;
 }
 
 const TEXT_REPLY_NOTICE =
@@ -253,7 +255,7 @@ class LoopRun {
         wrapGenerate: async ({ doGenerate }) => {
           const result = await doGenerate();
           this.sentCalls = result.content.flatMap((part) =>
-            part.type === 'tool-call' && part.providerExecuted !== true ? [{ toolCallId: part.toolCallId, toolName: part.toolName }] : []);
+            part.type === 'tool-call' && part.providerExecuted !== true ? [{ toolCallId: part.toolCallId, toolName: part.toolName, input: part.input }] : []);
           if (!result.warnings.some(isForcedToolChoiceDowngraded)) return result;
           this.downgraded = true;
           return { ...result, warnings: result.warnings.filter((warning) => !isForcedToolChoiceDowngraded(warning)) };
@@ -409,7 +411,7 @@ class LoopRun {
           if ((tool as { readonly [RECORDED_BY_HARNESS]?: unknown })[RECORDED_BY_HARNESS] !== tool.execute) toolGaps.get(this.context.budgets)?.(name);
           let result: unknown;
           try {
-            result = tool.execute!(input, options);
+            result = tool.execute!(input, this.withSentInput(name, options));
           } catch (error) {
             this.ranCalls.set(options.toolCallId, Promise.resolve('failed'));
             throw error;
@@ -421,6 +423,18 @@ class LoopRun {
       } as ToolSet[string];
     }
     return recorded;
+  }
+
+  private withSentInput(name: string, options: ToolExecutionOptions<unknown>): ToolExecutionOptions<unknown> {
+    const [sent, twin] = this.sentCalls.filter(({ toolCallId }) => toolCallId === options.toolCallId);
+    if (sent === undefined || twin !== undefined || sent.toolName !== name) return options;
+    const carried = { ...options };
+    try {
+      sentToolInputs.set(carried, { input: sent.input.trim() === '' ? {} : (JSON.parse(sent.input) as unknown) });
+    } catch {
+      return options;
+    }
+    return carried;
   }
 
   private callsBefore(toolCallId: string): readonly SentCall[] {
@@ -707,7 +721,7 @@ class LoopRun {
     }
 
     const forced = turnsLeft <= FORCED_CONCLUSION_TURNS || this.guardStop !== undefined || lowClock;
-    const normalTools = this.context.verifyOnly && this.recordsChecks ? 'verify' : 'full';
+    const normalTools = this.context.verifyOnly === true && this.context.step.kind === 'act' ? 'verify' : 'full';
     const offered = forced ? 'forced' : normalTools;
     if (offered !== this.offeredTools) {
       const withoutReasoning = this.hints.afterEdit(prepared, 0);

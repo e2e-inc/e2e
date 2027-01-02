@@ -70,15 +70,13 @@ const { summary, cache } = await agent.act('Sign in', {
 
 | `cache` field | Description |
 | --- | --- |
-| `mode` | `self-finalized`: the full trace replayed and the step passed with zero model calls. `agent-concluded`: a replayed prefix handed the step to the executor. `missed`: the executor ran the step from the top, or under [`cache.strict`](/reference/config#strict) the step failed without reaching the executor. |
+| `mode` | `self-finalized`: the whole recording replayed and the step passed with zero model calls. `agent-concluded`: the replay stopped partway, and the executor did the rest of the step or only judged the screen. `missed`: the executor ran the step from the top, or under [`cache.strict`](/reference/config#strict) the step failed without reaching the executor. |
 | `reason` | The miss or hand-off reason, absent on `self-finalized`. Each one is explained under [Why a step was not replayed](/reference/config#why-a-step-was-not-replayed). |
-| `derived` | Present on a `gap` at a typed value, or at a read-only [project tool](/tools#cached-runs) whose input came from the screen or a screenshot. Names the rule (`pixels`, `whole-node`, or `minted-token`) that marked the value as specific to this run. |
-| `notRecorded` | `param-collision` when a fresh input overlaps another param or e2e cannot safely associate a fill or its confirmation with that input. |
-| `replayedActions` | How many recorded actions the replay ran before finishing or handing off. |
-| `totalActions` | How many recorded actions the consulted cache entry holds. |
-| `entry` | The step's cache key, whose first 16 hex characters are in its filename (`<name>.<16 characters>.replay.yaml` under `cache.dir` in the file store). |
-| `detail` | The recorded action the replay stopped at and what went wrong there, or the screen the recording started on against the one the step did. |
-| `recordedBy` | The configured model when the consulted entry was recorded. Absent on older entries. |
+| `replayedActions` | How many actions the replay performed before finishing or handing off. |
+| `totalActions` | How many actions the step took when it was recorded. |
+| `entry` | The step's cache key, whose first 16 hex characters are in its filename (`<name>.<16 characters>.replay.md` under `cache.dir` in the file store). |
+| `detail` | What stopped the replay, or why the step wasn't recorded. |
+| `recordedBy` | The configured model when the consulted entry was recorded. |
 
 | Option | Type | Default |
 | --- | --- | --- |
@@ -95,11 +93,10 @@ The same options apply to [launched contexts](/core#replay-recorded-steps).
 Pass `name` to `launch` to separate recordings by flow.
 
 Set `timeout` on `agent.act` when a chat reply or other result may arrive
-late on the expected screen. After
-[strict replay](/cache#fail-on-a-stale-recording) reaches that screen,
-e2e can use the remaining step time to check for the recorded changes.
-e2e stops when they appear. A mismatch can take nearly the full timeout
-to fail. The next assertion starts only after `agent.act` returns.
+late. In [strict replay](/cache#fail-on-a-stale-recording), each recorded
+check can then wait for the remaining step time instead of `expect.timeout`.
+It stops waiting when the result appears. A mismatch can take nearly the full
+timeout to fail. The next assertion starts only after `agent.act` returns.
 
 `params` values come from your code, never from the model. They are
 JSON-safe, at most 64 KiB and 32 levels deep. Wrap a value that
@@ -118,7 +115,7 @@ A check inside it never confirms the step's recording.
 | Event field | Description |
 | --- | --- |
 | `index` | 1-based position in the step's action budget. A failed attempt uses a number too. |
-| `action` | An `ActionName` (camelCase grammar action, not the snake_case [action tool](#action-tools) name; for example, `double_tap` emits `doubleTap` and `right_click` emits `secondaryTap`), or `tool:<name>` for a mutating project tool. |
+| `action` | An `ActionName` (camelCase grammar action, not the snake_case [action tool](#action-tools) name; for example, `double_tap` emits `doubleTap` and `right_click` emits `secondaryTap`), or `tool:<name>` for a mutating project tool. `script` covers any other call that changes the app in a recording you edited, such as `screen.reload()`. |
 | `summary` | What the action did, secrets redacted. |
 | `source` | `model` when the executor chose the action, `replay` when the cache replayed it. |
 
@@ -186,16 +183,15 @@ The runner's own stops, and the checks on the call itself:
 | `MODEL_OUTPUT_INVALID` | A verdict outside the grammar. |
 | `INVALID_CONFIG` | The executor refused its own settings, such as a `model` or `effort` the coding agent does not offer. |
 | `REPLAY_STALE` | Under a strict cache, the step's recording no longer replays. |
-| `REPLAY_MISSING` | Under a strict cache, the step has no recording that replays whole. |
+| `REPLAY_MISSING` | Under a strict cache, the step has no recording. |
 | `INVALID_ARGUMENT` | A malformed instruction, oversized `params`, an unknown option, an `onAction` or `onBeforeAction` that is not a function, a `tools` entry not from `defineTool` or under a reserved name, or a budget above the configured limit. An unknown `agent` name fails before the step opens. |
 | `UNSUPPORTED_CAPABILITY` | `schema` or `vision`, which `act` does not take, or `tools` with an executor that does not declare `tools: true`. |
 
 ### `agent.assert`
 
 Checks one fresh observation without polling by default.
-The built-in judge can [reuse recorded checks](/cache#assertion-checks)
-when the observation matches. A cache miss calls the judge even under
-`--strict-cache`.
+It calls the model on every run, under `--strict-cache` too. For a check that
+costs no model call, use [`expect`](/reference/expect).
 
 ```ts
 await agent.assert('the dashboard shows a trial badge');
@@ -389,8 +385,8 @@ For `vision` and `screenshot` there, see the Note under
 
 The built-in agent offers one tool per verb the target's engine declares, and
 none for a verb it does not. A tool that targets a node takes its id from the
-newest observation. Every tool returns what changed on screen and is
-recorded for the [replay cache](/cache), with its node when it has one. On an engine whose `actions`
+newest observation. Every tool returns what changed on screen, and the
+[replay cache](/cache) saves the call as a line of code. On an engine whose `actions`
 declare `modifiers`, `tap`, `double_tap`, and `right_click` take `modifiers`
 (`Shift`, `Control`, `Alt`, `Meta`, `ControlOrMeta`) to hold keys for the
 click, as a Shift-click extends a selection.
@@ -498,17 +494,15 @@ The built-in agent offers these tools:
   clearly visible in a fresh screenshot. This requires bare-point taps.
 - `type_at`, `press_at`, and `select_at` check each point against the tree.
   A point on a listed control gets the same policy checks and
-  [replay cache](/cache) recording as an action by id. A `tap_at` or
-  `hover_at` point replays inside the node under it.
+  [replay cache](/cache) recording as an action by id.
 - `tap_at` needs an engine whose `actions` or `pointerActions` include `tap`,
   `hover_at` one whose include `hover`, and `drag_at` one whose include
   `dragTo`. Without the pointer kind, the point must land on a listed
   control, and the two `drag_at` points on two different listed controls.
   Otherwise the call fails with `UNSUPPORTED_CAPABILITY`.
-- A bare-point tap, hover, drag, or swipe replays only on a viewport of the recorded
-  size, or at the same place inside the listed node that contained it. A
-  drag places each of its two points that way. A swipe places its start
-  that way and keeps its path from there.
+- `tap_at` and `swipe_at` are recorded as shares of the viewport, so they can
+  miss at another viewport size. A step that used `hover_at` or `drag_at` on
+  bare points isn't recorded.
 - Once screenshots are in use, the post-action wait also detects pixel
   changes, including canvas redraws.
 - Screenshots have a maximum long side of 768 px.
@@ -517,8 +511,7 @@ The built-in agent offers these tools:
 
 If semantic capture times out, an engine
 can return a fresh screenshot with an unavailable-tree warning, and `act`
-continues from it. Trace replay stops, and the step cannot record a new
-trace entry, even if the tree recovers later.
+continues from it.
 
 ## Vision
 
@@ -564,13 +557,12 @@ fails with `MODEL_OUTPUT_INVALID`, and its `explanation` is the rejection.
 
 ## unique
 
-Marks a string that changes between runs. The agent sees the value, and
-the recording stores a reference to the param for the field it fills.
-On replay, e2e fills that field with the current value.
+Marks a string that changes between runs. The value stays out of the cache
+key, and the recording says `params.name` wherever the agent used it, so a
+replay uses the current value.
 
 Use plain params for targets and decisions, such as which record to delete
-or how much to spend. Changing a plain param changes the cache key. A
-recording cannot tell how a different input would affect every decision.
+or how much to spend. Changing a plain param changes the cache key.
 
 ```ts
 await agent.act('Enter {name} and tap Create company', {
@@ -578,19 +570,18 @@ await agent.act('Enter {name} and tap Create company', {
 });
 ```
 
-The [replay cache](/cache) supports simple forms where the agent fills
-each fresh input by reference. Other typed values must come from plain
-params. Name the form or dialog, fixed options and the final button in
-the instruction or plain params. Replay checks alerts and status messages
-against the current input. If a confirmation repeats a fresh value that
-also appeared in the instruction or on the starting screen, e2e skips
-recording. For example, if `Daily` is both the reminder name and a fixed
-frequency, `Saved Daily` could refer to either one.
+The length of the value decides where e2e can put the param in its place:
 
-Re-record older steps that used `unique()`. Steps that copy inputs, use
-keyboard fallback, press Enter, navigate, upload, check a box, tap more
-than once or call project tools can't replay and call the model on every run.
-These steps and ambiguous targets fail under `--strict-cache` even after re-recording.
+| Value | Whole text, such as a field's value | Inside longer text, such as `Delete Acme 1735689600` |
+| --- | --- | --- |
+| 8 characters or more | Replaced | Replaced |
+| 3 to 7 characters | Replaced | The step isn't recorded |
+| 1 or 2 characters | Replaced | Recorded as is |
+
+Inside longer text, only a whole word is replaced: `alexsmith` isn't replaced in
+`alexsmith2@example.com`. The step also isn't recorded when the agent uses a
+value that is the same as another param, is a whole word of one, or is written
+out in the instruction, because e2e can't tell which one it meant.
 
 ```ts
 import { unique } from 'e2e';

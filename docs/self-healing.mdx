@@ -3,12 +3,12 @@ title: Self-healing tests
 description: "Self-healing tests in e2e cut selector maintenance. When the UI changes, the agent takes over the recorded step, and a passing local run can save the repaired recording."
 ---
 
-A self-healing test keeps passing even when the UI changes under a recorded
-`agent.act()` step. e2e replays the recording as far as it still matches the
-screen, then hands off to the agent to finish the goal. In `read-write`
-mode, the updated flow is saved automatically once the test passes.
+A self-healing test keeps working when the UI changes under a recorded
+`agent.act()` step. When the recorded code no longer fits the screen, the
+agent finishes the step from the goal you wrote. In `read-write` mode, e2e
+saves its new actions once the test passes.
 
-The run summary counts each step that healed this way as `handed off`:
+The run summary counts the steps that didn't replay:
 
 ```text
         Cache  4 replayed · 1 handed off · 1 missed
@@ -16,77 +16,98 @@ The run summary counts each step that healed this way as `handed off`:
 
 ## What happens when the UI changes
 
-Take a step recorded with two actions, and a button that was renamed
-since:
+Take a recorded step and a button that was renamed since:
 
 ```ts title="tests/checkout.e2e.ts"
 import { expect, test } from 'e2e';
 
-test('applies a discount code', async ({ agent, screen }) => {
+test('applies the saved discount', async ({ agent, screen }) => {
   await screen.navigate('/checkout');
-  await agent.act('apply the discount code SUMMER');
+  await agent.act('apply the saved discount');
   await expect(screen.getByRole('status')).toHaveText('10% off');
 });
 ```
 
-1. Replay types `SUMMER` into the `Discount code` field without a model call.
-2. The button had no test ID, so replay looks for it by its recorded
-   name, `Apply`. It's now called `Redeem`, so no control matches within
-   15 seconds. Replay stops with
-   `target-not-found`.
-3. The agent gets the step with a record of what replay did. It reads the
-   screen, sees `Redeem`, and taps it.
-4. The agent's replay checks pass and so does the `expect`. At the end of
-   the attempt, the runner saves the new recording, with `Redeem` in place
-   of `Apply`.
-5. The next run replays the whole step without a model call.
+1. The recording looks for the `Apply` button. It's now called `Redeem`, so
+   nothing matches within 15 seconds and the replay stops.
+2. Nothing in the app was changed yet, so the agent gets the whole step. It
+   reads the screen and taps `Redeem`.
+3. The agent's own check passes and so does the `expect` in the test. At the end of
+   the attempt, e2e saves the new recording in place of the old.
+4. The next run replays the step without a model call.
 
-Replay never guesses. A recorded control that no longer matches is a
-hand-off, never a tap on the closest control. See
-[Review and edit recordings](/reference/config#review-and-edit-recordings) for
-how controls are matched.
+Replay never guesses. A locator that matches nothing, or more than one
+control, stops the replay instead of tapping the closest match.
+
+## When an action already went through
+
+Suppose the recording fills in a card, and the `Pay` button after it was
+renamed. The card is already in the form when the replay stops. e2e knows that
+the fill went through and that nothing was sent to `Pay`, so the agent
+continues from there: it presses the renamed button and checks the result. e2e
+then saves the recorded fill together with the agent's new actions.
+
+The agent can't continue when a payment may already be on its way. If `Pay`
+timed out, or it was the last recorded action and its confirmation is slow or
+worded differently, e2e refuses every action in that step. The agent can only
+look at the screen and report what it shows.
+
+| Where the replay stopped | What the agent may do | Result |
+| --- | --- | --- |
+| Before any action, including on another route or with the outcome already shown | Everything | The step heals in the same run. |
+| After actions that went through, with recorded actions left | The rest of the step | The step heals in the same run. |
+| At a check or an unexpected alert after the last action | Look only | The step fails. |
+| At an action that may or may not have gone through | Look only | The step fails. |
+| After an action of a file you edited | Look only | The step fails. |
+
+[When a replay stops](/reference/config#when-a-replay-stops) has the exact
+rules. When a step fails this way, e2e deletes the recording in `read-write`
+mode, so the next attempt starts over with the agent. With
+[`retries`](/reference/config#retries) on, that's the retry in the same run.
+
+To heal more often in one run, split a long goal
+[into smaller ones](/agent-steps#split-a-long-flow-into-goals). Each one has
+its own recording.
+
+<Warning>
+A check between two actions can fail because the action before it broke the
+app. The agent knows that action went through and is told not to repeat it, but
+e2e doesn't stop it. End a step at the action you can't afford to repeat, such
+as a payment.
+</Warning>
 
 ## What the agent is told
 
-The agent's first prompt lists the actions replay already performed and
-why replay stopped. For the step above, it reads:
+When a replay stops after it acted, the agent's first prompt says what
+already ran:
 
 ```text
-Cached replay already performed these recorded actions for this step:
-1. type "SUMMER" into textbox "Discount code"
-Replay stopped (target-not-found) after 1 of 2 recorded actions.
-Continue the step from the CURRENT screen state shown below. Do not redo the actions above.
+A recording of this step ran before you, without a model, and stopped (action-failed): …
+It stopped at this line, which sent no action: await screen.getByRole('button', 'Pay').tap();
+These actions of it went through. Never repeat them:
+1. locator.fill getByLabel("Card number")
+Do only the rest of the step, from the CURRENT screen shown below.
 ```
 
-The prompt tells the agent not to repeat those actions, such as a submit
-that already went through. Two stop reasons add a warning:
+When it can only look, the last line says so instead.
 
-- `end-mismatch`: the result already showed before an action, an unexpected
-  alert appeared, or a final [replay check](/reference/config#replay-checks) failed. Before replay starts, an automatic recording lets the agent act normally. With an edited recording or after a replayed action the agent only reads the screen to decide whether the step
-  took effect. It cannot submit a second payment during this handoff.
-- `action-uncertain`: an action failed, and it may have reached the app.
-  The agent is told to check the current state before it tries anything
-  like it again.
+When the replay stops before its first action, the step is a miss, not a
+hand-off: the agent runs it from the beginning with no notice. See
+[every reason](/reference/config#why-a-step-was-not-replayed).
 
-The replayed actions and the wait count toward the step's
-[budgets](/reference/agent#budgets) and deadline. The
-[cache page](/reference/config#why-a-step-was-not-replayed) lists every stop reason.
-When replay stops before its first action, the step is a miss, not a
-hand-off: the agent runs it from the beginning with no notice.
+The replay counts toward the step's [budgets](/reference/agent#budgets) and
+deadline.
 
 ## How the recording repairs itself
 
-A healed step saves a fresh recording in `read-write` mode when its
-[replay checks](/reference/config#replay-checks) pass and the test passes. Otherwise
-the stale entry is removed, for instance if the step failed or had no
-valid checks. A recording you
-[edited by hand](/reference/config#review-and-edit-recordings) is never overwritten or
-removed.
+In `read-write` mode, a healed step is saved again when its check and the
+test pass. If the step fails, the old recording is deleted. A recording you
+[edited by hand](/reference/config#review-and-edit-recordings) is never
+overwritten or deleted.
 
-If the run was cancelled or the model couldn't be reached, the existing
-entry stays intact. See
-[When a recording is written](/cache#when-a-recording-is-written) for the
-full rules.
+If the run was cancelled or the model couldn't be reached, the recording
+stays. See [When a recording is written](/cache#when-a-recording-is-written)
+for the full rules.
 
 ## Catch regressions, not only UI changes
 
@@ -101,23 +122,24 @@ run, replayed or healed.
 
 ## See which steps healed
 
-Each healed step reports `step.cache.mode: 'agent-concluded'` with the stop
-reason, and `step.cache.detail` says where and why replay stopped. The
-[trace page](/debugging#traces) shows it under the step:
+A step that healed from the start reports `step.cache.mode: 'missed'` with the
+reason, and one that was handed over partway reports `'agent-concluded'`.
+`step.cache.detail` says what failed. The [trace page](/debugging#traces)
+shows it under the step:
 
 ```text
-cache: replayed 1 of 2 recorded actions, then the agent took over: a recorded target is not on the screen; recorded with `openai/gpt-6-luna-fast`; at action 2 of 2, tap button "Apply"; recording saved (`.e2e/cache/*.<key-prefix>.replay.yaml`)
+cache: no replay: the recorded code failed; recorded with `openai/gpt-6-luna-fast`; LOCATOR_NOT_FOUND: locator matched no nodes within getByRole("button", name: "Apply"); recording saved (`.e2e/cache/*.<key-prefix>.replay.md`)
 ```
 
 `agent.act()` returns the same record, without `write`, as `result.cache`.
-A [custom executor](/executors#replay-cache) gets the hand-off in
-`ctx.replayedPrefix` and must continue from the current screen too.
+A [custom executor](/executors#replay-cache) gets a hand-off in
+`ctx.replayedPrefix`.
 
 ## Keep healing from costing model calls in CI
 
-In CI, `cache` defaults to `read-only`, so a healed step isn't saved back to
-disk and will hand off (and pay for model calls) on every CI run until you
-update it. Rerun locally in `read-write` mode and
+In CI, `cache` defaults to `read-only`, so a healed step isn't saved and
+calls the model on every CI run until you update it. Rerun locally in
+`read-write` mode and
 [commit the updated cache](/cache#commit-the-replay-cache).
 
 If you'd rather fail CI immediately instead of calling a model, pass

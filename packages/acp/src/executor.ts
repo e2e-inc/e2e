@@ -22,17 +22,11 @@ const VERIFY_ONLY =
   'Verify only: this step\'s actions may already have run, and the runner could not confirm their outcome. Do not act: no tap, type, press, scroll, navigation, or tool that changes anything. ' +
   'Judge from the current screen alone whether it shows the outcome the step asks for: call complete_step with passed when it does, and failed when it does not or when you cannot tell.';
 
-const REPLAY_STOPPED: Readonly<Record<string, string>> = {
-  gap: 'It stopped because the next recorded action cannot be replayed safely.',
-  'target-not-found': 'It stopped because the target of the next recorded action was not on the screen.',
-  'target-ambiguous': 'It stopped because more than one node matched the target of the next recorded action.',
-  'viewport-changed': 'It stopped because the screen is not the size the step was recorded at.',
-  'action-failed': 'It stopped because the next recorded action failed.',
+const REPLAY_STOPPED: Readonly<Record<ReplayedPrefix['stopReason'], string>> = {
+  'action-failed': 'It stopped because the next recorded line failed.',
   'action-uncertain': 'It stopped because the next recorded action failed, and it may still have taken effect.',
-  'end-mismatch': 'It stopped because the outcome was already on the screen, or an alert appeared: the remaining recorded actions did not run.',
-} satisfies Record<ReplayedPrefix['stopReason'], string>;
-
-const REPLAY_RAN_ALL = 'Every recorded action ran, but the runner could not confirm the recorded outcome.';
+  'end-mismatch': 'Every recorded line ran, but the runner could not confirm the recorded outcome.',
+};
 
 const LAST_TURN_GRACE_MS = 5_000;
 
@@ -250,8 +244,9 @@ async function stepMessage(active: ActiveStep, tools: readonly ServedTool[], int
   const prefix = ctx.replayedPrefix;
   if (prefix !== undefined) {
     const judge = verifyOnly ? 'Judge the current screen; do not act.' : undefined;
-    const ranAll = prefix.stopReason === 'end-mismatch' && prefix.replayedActions.length === prefix.totalActions;
-    const stopped = ranAll ? REPLAY_RAN_ALL : (REPLAY_STOPPED[prefix.stopReason] ?? `It stopped (${prefix.stopReason}).`);
+    const reason = prefix.detail === undefined ? '' : ` The runner said: ${prefix.detail}`;
+    const line = prefix.failedCode === undefined ? '' : ` The line that failed: ${prefix.failedCode}`;
+    const stopped = `${REPLAY_STOPPED[prefix.stopReason]}${line}${reason}`;
     parts.push(
       prefix.replayedActions.length === 0
         ? `A cached replay started this step, and no recorded action completed. ${stopped} ${judge ?? 'Continue from the current screen.'}`

@@ -120,24 +120,6 @@ export const CASES = [
     },
   },
   {
-    name: 'cache/relocate-shared-values',
-    description: 'Relocate a recorded textbox among 1,000 fields with different labels and the same value',
-    warmup: 10,
-    iterations: 20,
-    async load(root) {
-      const { relocateDescriptor } = await load(root, 'packages/core/dist/cache/relocate.js');
-      const fields = Array.from({ length: 1_000 }, (_, i) => {
-        const id = String(i);
-        return [id, { ref: { id, revision: 'r' }, role: 'textbox', name: `Billing ${i}`, value: '0' }];
-      });
-      const target = { role: 'textbox', name: 'Billing 731' };
-      return {
-        run: () => relocateDescriptor(target, new Map(fields)),
-        check: (result) => assert.deepEqual(result, { kind: 'found', id: '731' }),
-      };
-    },
-  },
-  {
     name: 'locate/catalog',
     description: 'resolveExpression: a role, a text, and a filtered query over a 400-card tree',
     warmup: 15,

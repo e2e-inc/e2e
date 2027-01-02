@@ -48,7 +48,7 @@ describe.each(schemas)('%s schema', (name) => {
         expect.objectContaining({ instancePath: '/run/systemLoad/warning', keyword: 'minLength' }),
         expect.objectContaining({ instancePath: '/run/results/0/skip/otherShard', keyword: 'const' }),
         expect.objectContaining({ keyword: 'minimum', instancePath: expect.stringMatching(/\/steps\/\d+\/parent$/) }),
-        expect.objectContaining({ instancePath: '/run/results/0/attempts/0/steps/1/cache/derived', keyword: 'enum', params: { allowedValues: ['pixels', 'whole-node', 'minted-token', 'date'] } }),
+        expect.objectContaining({ instancePath: '/run/results/0/attempts/0/steps/1/cache/reason', keyword: 'enum' }),
       ],
       'doctor-v1': [
         expect.objectContaining({ instancePath: '/checks/0/status', keyword: 'enum' }),
@@ -371,22 +371,6 @@ describe.each(schemas)('%s schema', (name) => {
       expect(validate(report)).toBe(true);
     });
 
-    it('lets only a gap name the rule that made a typed value run-time data', () => {
-      const report = readJson('fixtures', 'report-v1.valid.json') as {
-        run: { results: { attempts: { steps: { api: string; cache?: { mode: string; reason?: string; derived?: string } }[] }[] }[] };
-      };
-      const cache = report.run.results[0]!.attempts[0]!.steps.find((step) => step.api === 'agent.act')!.cache!;
-      expect(cache).toMatchObject({ reason: 'gap', derived: 'minted-token' });
-      expect(validate(report)).toBe(true);
-      cache.reason = 'target-not-found';
-      expect(validate(report)).toBe(false);
-      cache.reason = 'gap';
-      cache.derived = 'guessed';
-      expect(validate(report)).toBe(false);
-      delete cache.derived;
-      expect(validate(report)).toBe(true);
-    });
-
     it('validates recording identities while keeping legacy reports valid', () => {
       const report = readJson('fixtures', 'report-v1.valid.json') as { run: { results: { attempts: { steps: { cache?: Record<string, unknown> }[] }[] }[] } };
       const cache = report.run.results[0]!.attempts[0]!.steps[0]!.cache!;
@@ -402,23 +386,6 @@ describe.each(schemas)('%s schema', (name) => {
       }
       delete cache['recordedBy'];
       expect(validate(report)).toBe(true);
-    });
-
-    it('lets a missed or handed-off step say why it was not recorded, with a closed reason', () => {
-      const report = readJson('fixtures', 'report-v1.valid.json') as {
-        run: { results: { attempts: { steps: { api: string; cache?: { mode: string; reason?: string; notRecorded?: string } }[] }[] }[] };
-      };
-      const steps = report.run.results.flatMap((result) => result.attempts.flatMap((attempt) => attempt.steps));
-      const cache = steps.find((step) => step.cache?.notRecorded !== undefined)!.cache!;
-      expect(cache).toMatchObject({ mode: 'missed', notRecorded: 'param-collision' });
-      expect(validate(report)).toBe(true);
-      cache.notRecorded = 'guessed';
-      expect(validate(report)).toBe(false);
-      cache.notRecorded = 'param-collision';
-      cache.mode = 'self-finalized';
-      delete cache.reason;
-      delete (cache as { derived?: string }).derived;
-      expect(validate(report)).toBe(false);
     });
 
     it('bounds run.systemLoad and a merged shard\'s systemLoad, and keeps both optional', () => {

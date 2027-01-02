@@ -155,9 +155,8 @@ class Step {
     return inconclusive(`The screen does not settle the assertion (${evidence}).`);
   }
   private async act(): Promise<StepVerdict> {
-    if (this.ctx.verifyOnly === true) return this.verify();
-    this.dismissalUncertain = this.ctx.replayedPrefix?.uncertainAction === CONTROL_LABELS.dismiss_keyboard;
     for (;;) {
+      if (this.ctx.verifyOnly === true) return this.verify();
       const view = await this.view(this.canType);
       this.origin ??= view.path;
       if (view.space === undefined) return blocked('A complete semantic observation is required.');

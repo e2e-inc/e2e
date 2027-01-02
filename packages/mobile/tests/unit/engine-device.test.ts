@@ -133,7 +133,7 @@ describe('context device members', () => {
 
       const portrait = await screen.viewport();
       expect(portrait).toEqual({ width: 507.5, height: 694.5 });
-      expect(steps.get('screen.viewport')).toEqual({ name: 'screen.viewport' });
+      expect(steps.get('screen.viewport')).toEqual({ name: 'screen.viewport', reads: true });
       expect(h.fake.methods().slice(before)).toEqual(['capture.snapshot']);
 
       Object.assign(portrait, { width: 1, height: 1 });

@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defineEngine, LOCATOR_ACTION_KINDS, type LocatorAction, type SemanticNode } from '@e2e-dev/core/lib/engine/index';
 import type { ExecutorObservation, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
-import type { AgentCacheContext, ClaimedKey } from '@e2e-dev/core/lib/cache/context';
-import { instructionDigest, paramsDigest } from '@e2e-dev/core/lib/cache/identity';
-import { buildTraceEntry, TRACE_SCHEMA_VERSION, type ActionTrace, type RecordedAction } from '@e2e-dev/core/lib/cache/trace';
 import { runAgentStepsOnFakeTime } from '../helpers/agent-fake-time.ts';
 import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { startWith } from '../helpers/fake-engine.ts';
@@ -80,131 +77,6 @@ function app(field: Field, reacts: (action: LocatorAction) => boolean): FakeApp 
   };
 }
 
-function cachedTrace(trace: ActionTrace): AgentCacheContext {
-  const keyHash = 'a'.repeat(64);
-  const entry = buildTraceEntry(trace);
-  const claim: ClaimedKey = {
-    keyHash,
-    context: {
-      cacheSchema: TRACE_SCHEMA_VERSION,
-      policyVersion: 'conservative/6',
-      project: 'p'.repeat(64),
-      platform: 'custom',
-      engineName: 'fake',
-      appIdentity: 'i'.repeat(64),
-      agentContextDigest: 'c'.repeat(64),
-    },
-    step: {
-      testId: 'test',
-      targetId: 'fake',
-      instructionDigest: instructionDigest('edit the document'),
-      paramsDigest: paramsDigest(undefined),
-      callIndex: 0,
-      agent: 'default',
-    },
-  };
-  return {
-    mode: 'read-only',
-    store: {
-      writable: false,
-      read: async () => ({ status: 'hit', entry, bytes: 1 }),
-      write: async () => undefined,
-    },
-    replayEligible: true,
-    strict: { advice: 're-record', recordAdvice: 'record' },
-    claimKey: () => claim,
-    staged: [],
-  };
-}
-
-async function replayAndSave(
-  engine: FakeApp['engine'],
-  actions: readonly RecordedAction[],
-  save: RecordedAction = { name: 'tap', summary: 'tap button "Save"', target: { role: 'button', name: 'Save' } },
-): Promise<void> {
-  const trace: ActionTrace = {
-    startPath: EDITOR_URL,
-    actions: [...actions, save],
-    verify: [{ text: 'Done', check: 'visible' }],
-    summary: 'done',
-    executor: { name: 'test' },
-  };
-  const { fixtures } = await attemptFixtures(engine, {
-    cache: cachedTrace(trace),
-    config: {
-      agents: {
-        default: {
-          executor: {
-            name: 'test',
-            async runStep() {
-              throw new Error('expected cached replay to finish without invoking the live executor');
-            },
-          },
-        },
-      },
-    },
-  });
-  await fixtures.agent.act('edit the document');
-}
-
-async function replayAfter(
-  fake: FakeApp,
-  first: RecordedAction,
-): Promise<{ readonly betweenMs: number; readonly sawSaved: boolean }> {
-  await replayAndSave(fake.engine, [first]);
-  return { betweenMs: fake.betweenMs(), sawSaved: fake.sawSavedBeforeFollowUp() };
-}
-
-async function tabReplay(
-  initial: number | undefined,
-  observed: readonly (number | undefined)[],
-  options: { popup?: boolean; live?: boolean; counts?: readonly number[]; loading?: boolean } = {},
-): Promise<number> {
-  let switched = false;
-  let done = false;
-  let captures = 0;
-  const engine = defineEngine({
-    name: 'fake',
-    version: '1',
-    platform: 'custom',
-    appIdentity: () => 'fake',
-    start: startWith({
-      screens: {
-        list: async () => ({ screens: ['one', 'two', 'three'].map((id) => ({ id, title: id })) }),
-        focus: async () => { switched = true; },
-        close: async () => undefined,
-      },
-      observe: async () => {
-        if (switched && !done) captures += 1;
-        const active = switched ? observed[Math.min(captures, observed.length) - 1] : initial;
-        const count = options.counts?.[captures - 1] ?? 3;
-        const nodes: SemanticNode[] = [{ ref: { id: 'save', revision: '' }, role: 'button', name: 'Save' }];
-        if (options.popup === true) nodes.push({ ref: { id: 'open', revision: '' }, role: 'button', name: 'Open' });
-        if (options.loading === true && switched && captures <= 2) {
-          return snapshot([{ ref: { id: 'doc', revision: '' }, role: 'document' }], { location: EDITOR_URL, screens: { count, active: 1 } });
-        }
-        if (captures >= 6) nodes.push({ ref: { id: 'saved', revision: '' }, role: 'status', text: 'Saved' });
-        if (done) nodes.push({ ref: { id: 'done', revision: '' }, role: 'status', text: 'Done' });
-        return snapshot(nodes, { location: EDITOR_URL, ...(active === undefined ? {} : { screens: { count, active } }) });
-      },
-      actions: { kinds: LOCATOR_ACTION_KINDS },
-      perform: async (ref) => { if (ref.id === 'save') done = true; },
-    }),
-  });
-  if (options.live === true) {
-    await liveLookAfter({ engine }, (actions) => actions.switchTab(2));
-  } else {
-    const actions: RecordedAction[] = [];
-    if (options.popup === true) {
-      actions.push({ name: 'tap', summary: 'tap Open', target: { role: 'button', name: 'Open' } });
-      actions.push({ name: 'switchTab', tab: 2, summary: 'switch to tab 3' });
-    }
-    actions.push({ name: 'switchTab', tab: 1, summary: 'switch to tab 2' });
-    await replayAndSave(engine, actions);
-  }
-  return captures;
-}
-
 async function liveLookAfter(
   fake: Pick<FakeApp, 'engine'>,
   act: (actions: StepExecutorContext['actions']) => Promise<void>,
@@ -232,159 +104,9 @@ async function liveLookAfter(
   return after;
 }
 
-function editorTarget(field: Field) {
-  return { role: field.role ?? 'textbox', text: 'release approved' };
-}
-
-describe('replaying keyboard dismissal', () => {
-  runAgentStepsOnFakeTime();
-
-  async function dismissAndTap(initial: boolean | undefined, reports: readonly (boolean | undefined)[] = []) {
-    let dismissed = false;
-    let loweredAt = 0;
-    let tappedY: number | undefined;
-    let captures = 0;
-    const save = { role: 'button', name: 'Save' };
-    const engine = defineEngine({
-      name: 'fake',
-      version: '1',
-      platform: 'custom',
-      appIdentity: () => 'fake',
-      start: startWith({
-        keyboard: {
-          type: async () => undefined,
-          press: async () => undefined,
-          dismiss: async () => { dismissed = true; },
-        },
-        observe: async () => {
-          const after = captures < reports.length ? reports[captures] : false;
-          const visible = dismissed ? after : initial;
-          if (dismissed && tappedY === undefined) captures += 1;
-          if (visible !== false) loweredAt = Date.now() + RENDER_DELAY_MS;
-          const rect = { x: 0, y: Date.now() < loweredAt ? 300 : 600, width: 100, height: 40 };
-          const nodes: SemanticNode[] = [{ ref: { id: 'save', revision: '' }, ...save, rect }];
-          if (tappedY !== undefined) nodes.push({ ref: { id: 'done', revision: '' }, role: 'status', text: 'Done' });
-          return snapshot(nodes, { location: EDITOR_URL, ...(visible === undefined ? {} : { keyboardVisible: visible }) });
-        },
-        pointerActions: { kinds: ['tap'] },
-        performAt: async (point) => { tappedY = point.y; },
-      }),
-    });
-    await replayAndSave(engine, [{ name: 'dismissKeyboard', summary: 'hide the keyboard' }], {
-      name: 'tapAt', summary: 'tap Save', point: { x: 50, y: 620 }, viewport: { width: 1280, height: 720 },
-      within: { target: save, fx: 0.5, fy: 0.5 },
-    });
-    return { captures, tappedY };
-  }
-
-  it('ends the wait after two readings when the keyboard stays hidden', async () => {
-    expect((await dismissAndTap(false)).captures).toBe(2);
-  });
-
-  it.each([
-    { initial: true, reports: [] },
-    { initial: undefined, reports: [] },
-    { initial: false, reports: [true] },
-    { initial: false, reports: [false, undefined] },
-  ])('waits for Save to move after dismissal (before $initial, then $reports)', async ({ initial, reports }) => {
-    expect((await dismissAndTap(initial, reports)).tappedY).toBe(620);
-  });
-});
+runAgentStepsOnFakeTime();
 
 describe('the change wait after an agent action', () => {
-  it('ends the replay wait after two matching captures on the requested tab despite an unchanged tree', async () => {
-    expect(await tabReplay(0, [1])).toBe(2);
-  });
-
-  it('preserves a pending render from a tap across a popup switch and return', async () => {
-    expect(await tabReplay(undefined, [1], { popup: true })).toBeGreaterThanOrEqual(6);
-  });
-
-  it('preserves the wait for an earlier action even across a switch to a different known tab', async () => {
-    expect(await tabReplay(0, [1], { popup: true })).toBeGreaterThanOrEqual(6);
-  });
-
-  it('keeps waiting when the starting tab was unknown', async () => {
-    expect(await tabReplay(undefined, [1])).toBeGreaterThanOrEqual(6);
-  });
-
-  it('keeps waiting after a live tab switch', async () => {
-    expect(await tabReplay(0, [1], { live: true })).toBeGreaterThanOrEqual(6);
-  });
-
-  it('requires the original tab count to hold for both captures', async () => {
-    expect(await tabReplay(0, [1], { counts: [2, 2, 3, 3] })).toBe(4);
-  });
-
-  it('does not count a transitional document as the new tab settling', async () => {
-    expect(await tabReplay(0, [1], { loading: true })).toBe(4);
-  });
-
-  it('waits for the requested tab to hold after a delayed switch and a transient match', async () => {
-    expect(await tabReplay(0, [0, 1, 2, 1, 1])).toBe(5);
-  });
-
-  it.each([
-    ['a no-op switch to the active tab', 1, 1],
-    ['a switch to a different tab than requested', 0, 2],
-    ['a missing tab report', 0, undefined],
-  ] as const)('keeps waiting for a delayed render after %s', async (_case, initial, active) => {
-    expect(await tabReplay(initial, [active])).toBeGreaterThanOrEqual(6);
-  });
-
-  it.each(['Shift+End', 'ArrowLeft', 'Control+Shift+ArrowLeft', 'Home', 'Control+a', 'Meta+a'])(
-    'arms none during replay after %s on the focused text field, which changed nothing',
-    async (key) => {
-      const { betweenMs } = await replayAfter(
-        app({ focused: true }, () => false),
-        { name: 'press', summary: `press "${key}"`, target: editorTarget({ focused: true }), key },
-      );
-      expect(betweenMs).toBeLessThan(1_000);
-    },
-  );
-
-  it('arms none during replay after a caret key on a focused search field, which changed nothing', async () => {
-    const field: Field = { role: 'searchbox', focused: true };
-    const { betweenMs } = await replayAfter(
-      app(field, () => false),
-      { name: 'press', summary: 'press "End"', target: editorTarget(field), key: 'End' },
-    );
-    expect(betweenMs).toBeLessThan(1_000);
-  });
-
-  it('still waits during replay for a delayed render after a tap on a button', async () => {
-    const { sawSaved } = await replayAfter(
-      app({ focused: true }, (action) => action.kind === 'tap'),
-      { name: 'tap', summary: 'tap button "Save"', target: { role: 'button', name: 'Save' } },
-    );
-    expect(sawSaved).toBe(true);
-  });
-
-  it.each([
-    ['a submit key on the focused field', { focused: true }, 'Enter'],
-    ['a key that moves through suggestions', { focused: true }, 'ArrowDown'],
-    ['a key with Alt held, a browser\'s back', { focused: true }, 'Alt+ArrowLeft'],
-    ['select all with Shift held', { focused: true }, 'Control+Shift+a'],
-    ['a caret key on a field without focus', {}, 'ArrowLeft'],
-    ['a caret key on a combobox', { role: 'combobox', focused: true }, 'ArrowLeft'],
-    ['a caret key on a field that reports an expand state', { focused: true, expanded: false }, 'ArrowLeft'],
-    ['a caret key on a read-only field', { focused: true, readonly: true }, 'ArrowLeft'],
-  ] satisfies readonly (readonly [string, Field, string])[])('still waits during replay for a delayed render after %s', async (_name, field, key) => {
-    const { sawSaved } = await replayAfter(
-      app(field, (action) => action.kind === 'press'),
-      { name: 'press', summary: `press "${key}"`, target: editorTarget(field), key },
-    );
-    expect(sawSaved).toBe(true);
-  });
-
-  it('still waits during replay for a delayed render after a tap on the focused field, where a device may open its edit menu', async () => {
-    const { sawSaved } = await replayAfter(
-      app({ focused: true }, (action) => action.kind === 'tap'),
-      { name: 'tap', summary: 'tap editor', target: editorTarget({ focused: true }) },
-    );
-    expect(sawSaved).toBe(true);
-  });
-
   it.each(['ArrowRight', 'Shift+ArrowRight', 'Shift+End'])(
     'still waits in a live agent step for a delayed render after %s on a focused text field',
     async (key) => {
@@ -402,5 +124,30 @@ describe('the change wait after an agent action', () => {
       (actions) => actions.tap({ id: 'save' }),
     );
     expect(after.text).toContain('Saved');
+  });
+
+  it('still waits in a live agent step for a delayed render after switching tabs', async () => {
+    let switchedAt: number | undefined;
+    const engine = defineEngine({
+      name: 'fake',
+      version: '1',
+      platform: 'web',
+      appIdentity: () => 'fake',
+      start: startWith({
+        screens: {
+          list: async () => ({ screens: [{ id: 'one', title: 'Tab 1' }, { id: 'two', title: 'Tab 2' }] }),
+          focus: async () => { switchedAt = Date.now() + RENDER_DELAY_MS; },
+          close: async () => undefined,
+        },
+        observe: async () => {
+          const nodes: SemanticNode[] = switchedAt !== undefined && Date.now() >= switchedAt
+            ? [{ ref: { id: 'ready', revision: '' }, role: 'status', text: 'Tab 2 ready' }]
+            : [{ ref: { id: 'loading', revision: '' }, role: 'status', text: 'Loading' }];
+          return snapshot(nodes, { location: switchedAt === undefined ? EDITOR_URL : `${EDITOR_URL}/2` });
+        },
+      }),
+    });
+    const after = await liveLookAfter({ engine }, (actions) => actions.switchTab(1));
+    expect(after.text).toContain('Tab 2 ready');
   });
 });

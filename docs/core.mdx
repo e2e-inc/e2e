@@ -233,7 +233,7 @@ if (order.total <= 39_000) {
 
 Set `cache` on `launch()` and pass a stable `name` for each flow to record and
 replay `agent.act()` steps with zero model calls. Recordings save when the
-context closes if the step's replay checks passed. To share recordings across
+context closes if the checks the agent named passed. To share recordings across
 preview hosts, pass the same
 [`appIdentity` and `environment`](/reference/core#appidentity) and set
 `cache: 'read-only'` on the preview. See [`cache`](/reference/core#cache) and

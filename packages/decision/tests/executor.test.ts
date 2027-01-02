@@ -126,18 +126,12 @@ describe('keyboard', () => {
     expect(fixture.actions.dismissKeyboard).toHaveBeenCalledTimes(1);
     expect(requests[1]?.questions.operation?.criteria).toHaveProperty('dismiss_keyboard');
   });
-  it.each(['replay', 'live'])('withholds another dismissal after an uncertain %s gesture until the keyboard closes', async (source) => {
-    const live = source === 'live';
+  it('withholds another dismissal after an uncertain gesture until the keyboard closes', async () => {
     const summary = 'dismiss the keyboard';
     const recovery = ['scroll_down', 'scroll_up'];
-    const { model, requests } = scriptedDecision(choose(inTurn(live ? ['dismiss_keyboard', ...recovery] : recovery, 'blocked')));
-    const fixture = context({
-      tree: BUTTONS,
-      replayedPrefix: live ? undefined : {
-        replayedActions: [], totalActions: 1, stopReason: 'action-uncertain', uncertainAction: summary,
-      },
-    });
-    const visibility = live ? [true, true, false, true] : [true, false, true];
+    const { model, requests } = scriptedDecision(choose(inTurn(['dismiss_keyboard', ...recovery], 'blocked')));
+    const fixture = context({ tree: BUTTONS });
+    const visibility = [true, true, false, true];
     let look = 0;
     fixture.observe.mockImplementation(async () => ({
       revision: String(look), text: 'Form', truncated: false, viewport: { width: 800, height: 600 }, tree: BUTTONS,
@@ -147,11 +141,11 @@ describe('keyboard', () => {
       retryable: false, cause: new EngineError('ACTION_MAY_HAVE_COMMITTED', 'Swipe sent', { retryable: false }),
     }));
     await decisionExecutor({ model }).runStep(fixture.ctx);
-    const retry = requests[live ? 1 : 0];
+    const retry = requests[1];
     expect(retry?.questions.operation?.criteria).not.toHaveProperty('dismiss_keyboard');
     expect(retry?.state).toMatchObject({ recentActions: [{ action: summary, uncertain: true }] });
     expect(requests.at(-1)?.questions.operation?.criteria).toHaveProperty('dismiss_keyboard');
-    expect(fixture.actions.dismissKeyboard).toHaveBeenCalledTimes(live ? 1 : 0);
+    expect(fixture.actions.dismissKeyboard).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -308,6 +302,19 @@ describe('terminal checks', () => {
     expect(requests.map((request) => Object.keys(request.questions))).toEqual(Array.from({ length: checks }, () => ['verdict']));
     expect(requests[0]?.questions['verdict']?.instructions).toContain('1. tap button "Save"');
     for (const action of Object.values(fixture.actions)) expect(action).not.toHaveBeenCalled();
+  });
+  it('stops acting once an action of the step may have gone through', async () => {
+    let verifyOnly = false;
+    const { model, requests } = scriptedDecision((id, keys) => ({ choice: { operation: 'tap', verdict: 'holds' }[id] ?? keys[0] ?? '' }));
+    const fixture = context({ tree: BUTTONS });
+    fixture.actions.tap.mockImplementation(async () => {
+      verifyOnly = true;
+      throw new Error('the browser stopped answering');
+    });
+    const verdict = await decisionExecutor({ model }).runStep(Object.defineProperty({ ...fixture.ctx }, 'verifyOnly', { get: () => verifyOnly }));
+    expect(verdict).toMatchObject({ status: 'passed' });
+    expect(fixture.actions.tap).toHaveBeenCalledTimes(1);
+    expect(requests.filter((request) => 'operation' in request.questions)).toHaveLength(1);
   });
   it('counts a completion check under the gate as a rejection', async () => {
     const { model } = scriptedDecision((id, keys) => {

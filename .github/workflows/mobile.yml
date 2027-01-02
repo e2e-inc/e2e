@@ -38,7 +38,7 @@ name: mobile
 # agent.act replays its committed recording or fails the job, and never
 # calls the model. The scenarios tagged `live` cannot replay whole, so a
 # second pass runs them with the model. iOS replays leniently until
-# the three scenarios the README names replay on a simulator. Both platforms'
+# the scenarios the README names have a recording. Both platforms'
 # entries are recorded on a Mac (an iPhone 17 Pro simulator, a 1080x2400
 # emulator) and committed with the scenario change.
 #

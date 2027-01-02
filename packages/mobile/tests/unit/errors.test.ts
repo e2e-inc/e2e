@@ -135,6 +135,15 @@ describe('error translation', () => {
     });
   });
 
+  it('classifies a missing text input at clear coordinates as NOT_ACTIONABLE', () => {
+    const missing = new AppError('COMMAND_FAILED', 'no text input found at the provided coordinates to clear');
+    expect(translateError(missing, 'perform fill')).toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      retryable: false,
+      cause: missing,
+    });
+  });
+
   it("drops agent-device's generic CLI advice and the per-code default hint, which name agent-device's CLI", () => {
     const advised = new AppError('COMMAND_FAILED', 'permission setting requires an active app in session', {
       hint: 'Check command arguments and run --help for usage examples.',

@@ -98,10 +98,10 @@ export function sessionHandle(held: RevocableHandle<NativeMobileSurface>): Mobil
             (call, appPath?: string, options?: InstallAppOptions) => held.value.apps.installApp(appPath, options ?? {}, call),
           ),
           uninstall: step({ name: 'app.uninstall', label: appId }, (call, app?: string) => held.value.apps.uninstallApp(app, call)),
-          isInstalled: step({ name: 'app.isInstalled', label: appId }, (call, app?: string) => held.value.apps.isAppInstalled(app, call)),
+          isInstalled: step({ name: 'app.isInstalled', reads: true, label: appId }, (call, app?: string) => held.value.apps.isAppInstalled(app, call)),
         },
         screen: (own, screenStep) => ({
-          viewport: screenStep({ name: 'screen.viewport' }, (call) => held.value.viewport(call, held.value.inputBudget('screen.viewport', call))),
+          viewport: screenStep({ name: 'screen.viewport', reads: true }, (call) => held.value.viewport(call, held.value.inputBudget('screen.viewport', call))),
           locator: (selector: string) => customLocator(own, { kind: 'custom', type: 'selector', value: selector }),
         }),
         keyboard: (core, screenStep) => {
@@ -110,7 +110,7 @@ export function sessionHandle(held: RevocableHandle<NativeMobileSurface>): Mobil
             ...core,
             // oxlint-disable-next-line typescript/unbound-method -- core's own dismiss, passed through unchanged like the spread passes type and press
             dismiss: core.dismiss,
-            isShown: screenStep({ name: 'screen.keyboard.isShown' }, (call) => held.value.keyboardShown(call, held.value.inputBudget('screen.keyboard.isShown', call))),
+            isShown: screenStep({ name: 'screen.keyboard.isShown', reads: true }, (call) => held.value.keyboardShown(call, held.value.inputBudget('screen.keyboard.isShown', call))),
           };
         },
       };

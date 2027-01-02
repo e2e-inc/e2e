@@ -1,16 +1,13 @@
 import { diagnosticCall, EngineError, type SemanticNode } from '../engine/surface.ts';
-import { hasTwinsWithoutTestId, matchedTierRank, relocateDescriptor } from '../cache/relocate.ts';
 import { withAbort } from '../internal/time.ts';
 import { TestError } from '../internal/errors.ts';
 import { takesText } from '../internal/roles.ts';
 import type { StepAgentDetails, VisionDegradation } from '../run/steps.ts';
-import type { TraceTargetDescriptor } from '../cache/trace.ts';
-import { describeTarget, recordingTarget, type Placement } from './actions.ts';
-import type { StepEvidence } from './derived.ts';
+import { alertsOn, type ShownAlert } from './alert-watch.ts';
 import { AgentError } from './error.ts';
 import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from './executor.ts';
+import { findAgain, type Sighting } from './find-again.ts';
 import type { AgentContext } from './invocation.ts';
-import { isPositional, isSameNumberedRow, numberedRow, remintsTestIds } from './numbered-row.ts';
 import {
   changeShape,
   isTransitionalObservation,
@@ -21,7 +18,6 @@ import {
   projectTree,
   settleObservation,
   type AgentObservation,
-  type ConfirmsChange,
   type PendingChange,
   type SettleClock,
   type RedactedNode,
@@ -30,14 +26,12 @@ import {
 import { observationByteBudget } from './observation-budget.ts';
 import type { OperationQueue } from '../internal/operation-queue.ts';
 import { instrumentPhase, recordPolicyEvent, retryingObserve } from './phases.ts';
-import { ReplayTarget } from './replay.ts';
 import { HELD_STILL_MS, type SettleMode } from './settle-policy.ts';
 import type { StepAccounting } from './step-accounting.ts';
 
 const MAX_RECENT_OBSERVATIONS = 8;
 const MAX_SHOWN_TEXTS = 4_096;
-
-type PastScreen = Pick<SemanticAgentObservation, 'nodes' | 'viewport'>;
+type PastScreen = Pick<SemanticAgentObservation, 'nodes' | 'parents' | 'viewport'>;
 
 export interface Resolved {
   readonly node: RedactedNode;
@@ -59,16 +53,16 @@ export interface ObservationFeedOptions {
 
 export class ObservationFeed {
   private newest: AgentObservation | undefined;
-  private opening: AgentObservation | undefined;
-  private semanticHistory = true;
-  private readonly shown = new Set<string>();
   private readonly recent: PastScreen[] = [];
-  private pendingChange: PendingChange<AgentObservation> | undefined;
+  private pendingChange: PendingChange | undefined;
   private pixelsDecided: string | undefined;
   private visionDegraded: VisionDegradation | undefined;
   private pixelsSent = false;
-  private observationTruncated = false;
+  private readonly shown = new Set<string>();
   private oneTimeCodeSeen = false;
+  private observationTruncated = false;
+  private alertsNow: readonly ShownAlert[] = [];
+  private readonly alertsSeen = new Map<string, boolean>();
 
   constructor(
     private readonly runtime: AgentContext,
@@ -81,16 +75,20 @@ export class ObservationFeed {
     return this.newest;
   }
 
-  get traceEligible(): boolean {
-    return this.semanticHistory;
-  }
-
-  evidence(): Pick<StepEvidence, 'shown' | 'pixels'> {
-    return { shown: this.shown, pixels: this.pixelsSent };
-  }
-
   get pixelsShown(): boolean {
     return this.pixelsSent;
+  }
+
+  get shownTexts(): Iterable<string> {
+    return this.shown;
+  }
+
+  get latestAlerts(): readonly string[] {
+    return this.alertsNow.map(({ text }) => text);
+  }
+
+  get shownAlerts(): readonly ShownAlert[] {
+    return [...this.alertsSeen].map(([text, listed]) => ({ text, listed }));
   }
 
   get oneTimeCodeShown(): boolean {
@@ -104,16 +102,30 @@ export class ObservationFeed {
     return this.newest;
   }
 
-  probe(mode: SettleMode, clock?: SettleClock): Promise<AgentObservation> {
-    return this.queue.run(async () => {
-      const observation = await this.observeNow(mode, false, true, clock);
-      if (this.accounting.metrics.actionSteps === 0) this.opening = observation;
-      return observation;
-    }, clock?.signal);
-  }
-
   async settleNow(mode: SettleMode): Promise<void> {
     await this.observeNow(mode, false);
+  }
+
+  async glance(signal: AbortSignal, settled: boolean): Promise<readonly ShownAlert[]> {
+    const clock: SettleClock = { remainingMs: () => this.accounting.remainingMs(), signal };
+    const observation = await instrumentPhase(
+      this.runtime,
+      { api: this.accounting.api, kind: 'observation', phase: 'agent.observe', name: 'alerts' },
+      () => (settled ? this.captureSettled('held-still', false, undefined, true, clock) : this.capture(false, true, clock)),
+      observationDetail,
+    );
+    this.alertsNow = alertsOn(observation);
+    return this.alertsNow;
+  }
+
+  async location(clock: SettleClock): Promise<string | undefined> {
+    const { location } = await instrumentPhase(
+      this.runtime,
+      { api: this.accounting.api, kind: 'observation', phase: 'agent.observe', name: 'route' },
+      () => this.capture(false, true, clock),
+      observationDetail,
+    );
+    return location;
   }
 
   async observe(options: ExecutorObserveOptions = {}): Promise<ExecutorObservation> {
@@ -123,12 +135,7 @@ export class ObservationFeed {
     return this.queue.run(async () => {
       this.accounting.checkpoint();
       const pixels = options.pixels === true && this.options.pixelsAllowed;
-      const opening = this.opening;
-      this.opening = undefined;
-      const reusable = opening !== undefined && opening === this.newest && this.accounting.metrics.actionSteps === 0 &&
-        (!pixels || opening.pixels !== undefined);
-      if (reusable) this.runtime.engine.session.throwPending();
-      return await this.view(reusable ? opening : await this.observeNow('held-still', pixels), options);
+      return await this.view(await this.observeNow('held-still', pixels), options);
     });
   }
 
@@ -153,13 +160,12 @@ export class ObservationFeed {
     };
   }
 
-  armChange(waitMs: number, confirmsChange?: ConfirmsChange<AgentObservation>): void {
-    if (this.newest === undefined) return;
+  armChange(waitMs: number | undefined): void {
+    if (this.newest === undefined || waitMs === undefined) return;
     const shape = changeShape(this.newest);
     this.pendingChange = shape === undefined ? undefined : {
       shape,
       deadlineMs: Date.now() + waitMs,
-      confirmsChange: this.pendingChange === undefined ? confirmsChange : undefined,
     };
   }
 
@@ -178,8 +184,7 @@ export class ObservationFeed {
     if (latest.kind === 'pixels') {
       throw new AgentError('LOCATOR_NOT_FOUND', 'semantic capture is unavailable; previous node ids are no longer valid, so use the current screenshot');
     }
-    let node = latest.nodes.get(id) ?? this.refound(id, latest);
-    if (node !== undefined && target instanceof ReplayTarget && !target.matches(node, latest.nodes)) node = undefined;
+    const node = latest.nodes.get(id) ?? this.refound(id, latest);
     return { id, node, observation: latest };
   }
 
@@ -192,43 +197,8 @@ export class ObservationFeed {
     return undefined;
   }
 
-  async relocate(
-    stale: RedactedNode,
-    target: ExecutorTarget,
-    previous: SemanticAgentObservation,
-    placement?: Placement,
-    allowGlobalStrict = true,
-  ): Promise<Resolved | undefined> {
-    const found = await this.relocateStale(stale, previous, placement, allowGlobalStrict);
-    if (found === undefined || !(target instanceof ReplayTarget)) return found;
-    return target.matches(found.node, found.observation.nodes) ? found : undefined;
-  }
-
-  private async relocateStale(
-    stale: RedactedNode,
-    previous: SemanticAgentObservation,
-    placement: Placement | undefined,
-    allowGlobalStrict: boolean,
-  ): Promise<Resolved | undefined> {
-    const base = describeTarget(stale);
-    if (base === undefined) return undefined;
-    const wasUniqueGlobal =
-      relocateDescriptor(base, previous.nodes).kind === 'found' && matchedTierRank(base, previous.nodes) === 0;
-    const rawWithin = placement?.within;
-    const row = rawWithin === undefined ? undefined : numberedRow(stale.ref.id, previous, rawWithin);
-    const totalled = row?.totalled === true && !row.named;
-    const scope = placement?.idScope;
-    const rowTestId = scope === 'ambiguous' ? undefined : scope?.withinTestId;
-    const replaysTotalled =
-      totalled && this.accounting.replayingTrace && (rowTestId !== undefined || (base.testId !== undefined && wasUniqueGlobal));
-    const positional = rawWithin !== undefined && isPositional(rawWithin);
-    const within = positional || (totalled && !replaysTotalled) ? undefined : rawWithin;
-    const scopedBase: TraceTargetDescriptor = within === undefined ? base : { ...base, within };
-    const wasUniqueScoped =
-      within !== undefined &&
-      relocateDescriptor(scopedBase, previous.nodes).kind === 'found' &&
-      matchedTierRank(scopedBase, previous.nodes) === 0;
-    if (!wasUniqueGlobal && !wasUniqueScoped) return undefined;
+  async relocate(sightings: readonly [Resolved, ...Resolved[]]): Promise<Resolved | undefined> {
+    if (findAgain(sightings, sightings.at(-1)!.observation) === undefined) return undefined;
     this.accounting.checkpoint();
     const observation = await instrumentPhase(
       this.runtime,
@@ -238,49 +208,8 @@ export class ObservationFeed {
     );
     this.publish(observation);
     if (observation.kind === 'pixels') return undefined;
-    const accept = (id: string): Resolved | undefined => {
-      const node = observation.nodes.get(id);
-      if (node === undefined) return undefined;
-      const same = row === undefined || isSameNumberedRow(row, stale, node, previous, observation, !allowGlobalStrict, rowTestId);
-      return same ? { node, observation } : undefined;
-    };
-    if (this.accounting.replayingTrace) {
-      if (!this.traceEligible || observation.path !== previous.path || scope === 'ambiguous') return undefined;
-      const target = recordingTarget(scopedBase, scope, this.runtime.redact);
-      if (!target || (scope?.within !== undefined && !target.within)) return undefined;
-      const match = relocateDescriptor(target, observation.nodes);
-      if (match.kind !== 'found' || matchedTierRank(target, observation.nodes) !== 0) return undefined;
-      if (replaysTotalled && rowTestId === undefined) {
-        const sole = relocateDescriptor(allowGlobalStrict && base.testId !== undefined ? { testId: base.testId } : base, observation.nodes);
-        if (sole.kind !== 'found' || sole.id !== match.id) return undefined;
-      }
-      return accept(match.id);
-    }
-    if (base.testId !== undefined && wasUniqueGlobal) {
-      const globalRank = matchedTierRank(base, observation.nodes);
-      if (globalRank === 0) {
-        const strictGlobal = relocateDescriptor(base, observation.nodes);
-        if (strictGlobal.kind !== 'found') return undefined;
-        if (allowGlobalStrict || totalled) return accept(strictGlobal.id);
-      } else if (rawWithin !== undefined && within === undefined && !(row && remintsTestIds(stale, previous, observation))) {
-        return undefined;
-      }
-    }
-    const twinsWithoutTestId =
-      placement?.twinsWithoutTestId === true ||
-      hasTwinsWithoutTestId(stale, undefined, previous.nodes) ||
-      hasTwinsWithoutTestId(stale, undefined, observation.nodes);
-    const descriptor: TraceTargetDescriptor = {
-      ...scopedBase,
-      ...(twinsWithoutTestId ? { twinsWithoutTestId: true } : {}),
-    };
-    const relocated = relocateDescriptor(descriptor, observation.nodes);
-    if (relocated.kind === 'found') return accept(relocated.id);
-    if (relocated.failure !== 'target-not-found' || base.testId !== undefined || within === undefined) return undefined;
-    if (!wasUniqueGlobal || !allowGlobalStrict) return undefined;
-    const globalStrict = relocateDescriptor(base, observation.nodes);
-    if (globalStrict.kind !== 'found' || matchedTierRank(base, observation.nodes) !== 0) return undefined;
-    return accept(globalStrict.id);
+    const node = findAgain(sightings, observation);
+    return node && { node, observation };
   }
 
   async look(mode: SettleMode, settledWhen?: (observation: AgentObservation) => boolean): Promise<AgentObservation> {
@@ -311,13 +240,12 @@ export class ObservationFeed {
     };
   }
 
-  private async observeNow(mode: SettleMode, pixels: boolean, diagnostic = false, clock?: SettleClock): Promise<AgentObservation> {
-    this.opening = undefined;
+  private async observeNow(mode: SettleMode, pixels: boolean): Promise<AgentObservation> {
     this.accounting.checkpoint();
     const observation = await instrumentPhase(
       this.runtime,
       { api: this.accounting.api, kind: 'observation', phase: 'agent.observe' },
-      () => this.captureSettled(mode, pixels, undefined, diagnostic, clock),
+      () => this.captureSettled(mode, pixels),
       observationDetail,
     );
     this.publish(observation);
@@ -353,11 +281,13 @@ export class ObservationFeed {
 
   private publish(observation: AgentObservation): void {
     this.newest = observation;
+    this.alertsNow = alertsOn(observation);
+    for (const { text, listed } of this.alertsNow) this.alertsSeen.set(text, listed || this.alertsSeen.get(text) === true);
     if (observation.kind === 'semantic' && observation.truncated) {
       this.observationTruncated = true;
     }
     if (observation.kind === 'pixels') this.recent.length = 0;
-    else this.recent.push({ nodes: observation.nodes, viewport: observation.viewport });
+    else this.recent.push({ nodes: observation.nodes, parents: observation.parents, viewport: observation.viewport });
     if (this.recent.length > MAX_RECENT_OBSERVATIONS) this.recent.shift();
     if (observation.kind === 'semantic') this.noteShown(observation);
     const metrics = this.accounting.metrics;
@@ -380,7 +310,6 @@ export class ObservationFeed {
   }
 
   private async capture(pixels: boolean, diagnostic = false, clock?: SettleClock): Promise<AgentObservation> {
-    this.opening = undefined;
     const raw = await retryingObserve({
       capture: () => {
         const base = this.accounting.operation();
@@ -393,9 +322,7 @@ export class ObservationFeed {
       guard: (cause) => this.accounting.checkpoint(cause),
       signal: clock?.signal ?? this.runtime.engine.signal,
     });
-    if (raw.kind === 'semantic' && raw.truncated) this.semanticHistory = false;
     if (raw.kind === 'pixels') {
-      this.semanticHistory = false;
       this.newest = undefined;
       this.recent.length = 0;
     }
@@ -441,12 +368,8 @@ export class ObservationFeed {
   }
 
   private refound(id: string, latest: SemanticAgentObservation): RedactedNode | undefined {
-    const earlier = this.lastSeen(id)?.node;
-    if (earlier === undefined) return undefined;
-    const descriptor = describeTarget(earlier);
-    if (descriptor === undefined) return undefined;
-    const relocated = relocateDescriptor(descriptor, latest.nodes);
-    return relocated.kind === 'found' ? latest.nodes.get(relocated.id) : undefined;
+    const earlier: Sighting | undefined = this.lastSeen(id);
+    return earlier && findAgain([earlier], latest);
   }
 
 }

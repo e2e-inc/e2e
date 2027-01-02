@@ -62,7 +62,8 @@ larger budget. [How agent steps work](/agent-steps) explains a step in full.
   on a built-in tool that declares fields, never runs. The model reads the refusal
   as the call's result and tries again.
 - The runner never evaluates model text as code, selectors, shell commands,
-  or config. The one exception is
+  or config. A [recording](#cache-trust) is code e2e generates from the tool
+  calls that ran. The one exception is
   [`run_code`](/reference/mcp#run_code) in `e2e mcp` and `e2e session`: it runs a coding agent's JavaScript
   in the MCP server, detached session daemon, or held test worker process, unconfined, with the authority of a test
   file. What `run_code` returns has the exact value of each configured
@@ -265,14 +266,14 @@ agent's `system`, and an `e2e explore` goal.
 | --- | --- |
 | Forms matched | The whole value: as written, JSON-escaped, or URL-encoded. A value with leading or trailing whitespace, such as a file's final newline, also matches without it if at least 6 characters remain. The match is case-sensitive. |
 | When | Text is redacted once, as it's captured, with the values known by then. A value a secret provider returns later isn't masked in text already recorded. |
-| Observed screen | Every string (names, text, values, test ids, attributes, selectors, frame paths) is redacted once, before the model, an executor's tree, a replay cache descriptor, or a replay check reads it. |
+| Observed screen | Every string (names, text, values, test ids, attributes, selectors, frame paths) is redacted once, before the model, an executor's tree, or a recording reads it. |
 | Titles | Redacted when the runner collects the test file. The test id, `--grep`, reporters, and artifact and failure-page file names see `<secret:name>`. Two titles that differ only in a secret value are a duplicate title path. |
 | Tags | `--tag` and `--exclude-tag` match the original tags. Listings, reports, custom test filters, and tag diagnostics mask registered values. Marker commas appear as `%2C`. If the resulting tag contains a registered secret, the whole tag is replaced with `…`. |
 | Executors | A custom executor's `ctx.step` and the built-in agent's prompt carry the marker, so only a handle can type the real value. |
 | Config output | Output printed while the config loads streams as lines finish (to stderr during `run`, `explore`, and `merge-reports`, and to stdout during commands like `list` and `doctor`), before the config's own secrets are known. Only provider keys already in the environment are masked in it. |
 | Minimum length | A static value shorter than 6 characters is `INVALID_CONFIG`. A provider that returns one fails the fill. |
 | Assertions | Unaffected. Redaction rewrites only what the runner reports. |
-| Cache entries | e2e redacts secrets known when a step is recorded, so those values aren't written to the cache. If a value becomes a secret later in the run, such as when a secret provider returns it in a later step or later in the same step after a tool call recorded its input or output digest, it can remain in the cache entry. |
+| Cache entries | See [Cache trust](#cache-trust). |
 | Network traces | Traced web runs record request URLs (with userinfo, query strings, and fragments stripped), timing, and bounded uncompressed 4xx/5xx response bodies; 2xx/3xx response bodies are never captured. An attempt that keeps no trace, such as a passing one under the default `trace: 'retain-on-failure'`, keeps the request metadata in `report.json` but drops the 4xx/5xx bodies. Redaction matches registered `Secret` values and provider keys only, so register any sensitive value that can appear in a URL path or 4xx/5xx error body as a `Secret`. Setting `trace: 'off'` stops response body capture and 2xx/3xx step network events; failed requests and 4xx/5xx responses still record their stripped URL path in `appLog` (`report.json`). |
 
 ### Provider keys
@@ -436,22 +437,23 @@ using it again.
 
 ### Cache trust
 
-Cache entries replay actions without a model and aren't signed.
+A recording is JavaScript that runs without a model. It isn't signed.
 
 | Rule | Detail |
 | --- | --- |
-| Validation | Every entry is validated before use. An invalid entry is a miss. |
-| File name | The test file and title with a short hash of the expected key. A file larger than 1 MiB is refused. |
-| Key | Holds the agent's context only as a hash of its redacted text. |
-| Contents | Actions, replay checks, and a redacted summary. Local YAML files also show the redacted instruction in `prompt`, with parameter placeholders preserved. Replay runs only the recorded actions and read-only tool calls. Non-secret typed values are stored verbatim, including values the agent types from a read-only tool's output. A read-only [project tool](/tools#cached-runs) call stores the tool's name, its input, and an unsalted SHA-256 hash of its output (not the output itself). Because the hash is unsalted, a short output such as a six-digit code can be recovered from a committed entry by trying every possible value. A step with a replayable project tool call omits the agent's summary (which could quote tool output) and reports a generic summary on replay that names the tool. A read-only tool call ends the recording as a gap, keeping only the actions before it, if e2e finds a known secret in its input before the tool runs or in its output when the call ends. |
-| Project tools | Replay runs only a read-only tool the step still defines, with no `needsApproval` and no `toModelOutput`. It checks the input against the tool's schema before calling it. If a call's input or output holds a configured secret, e2e doesn't store it and hands the step off to the agent there. See [Cached runs](/tools#cached-runs) for the rest. |
-| Tool inputs | Before calling `execute`, e2e checks the stored input against the tool's `inputSchema` and passes that input unchanged. Anyone who edits a cache entry can choose any input the schema accepts, and on hand-off the tool's output reaches the agent. Review changes to committed cache entries like test code. |
-| Secret fills | Store a name and authorize the fill again on replay. |
-| Agent | An entry recorded by one agent never replays for another. |
-| Start screen | An entry that doesn't start with a navigation replays only on the route where it was recorded: the same path and query, with generated ids ignored. A route on the app's own origin matches on any deployment that shares the target's `appIdentity`. A route on another origin keeps that origin. See [Caching](/cache). |
-| CI | A cache mode you didn't set becomes `read-only`, unless you configure a `cache.store`. |
-| Git | `e2e init` ignores `.e2e/cache/`. If you [commit recordings](/cache#commit-the-replay-cache), review their instructions, actions, checks, and typed values. |
-| `cache.store` | Receives every recorded entry and supplies every replayed one. What comes back is validated again. |
+| Authority | A recording runs in the runner process with your permissions, like a test file. Anyone who can change `.e2e/cache/` or your `cache.store` can run code in your job. Review changes to `.replay.md` files like test code. |
+| Who writes the code | e2e writes it from the tool calls that ran and the checks that passed, never from text the model wrote as code. |
+| Step rules | On every replay, a password only goes into a password field, only secrets the step declares can be filled, `screen.navigate` applies the agent's URL rules, and uploads stay inside the project. `screen`, `app`, and `context` have no `evaluate`, `webMcp`, `addInitScript`, or `unstable_raw`, and none of the members that read network requests. This isn't a sandbox for code someone edited in. |
+| Validation | The header must match the step's key and kind, and the code must parse. Anything else is a miss. |
+| Checksum | Detects hand edits, so e2e never overwrites or deletes an edited file. It's no proof of who wrote the file. |
+| Contents | The code, a redacted summary, the test's name, and a short hash of each [alert](/reference/config#unexpected-alerts) the step saw. Text the agent typed is stored as written. Prompts and page contents are not stored. A step that calls a project tool stores a generic summary that names the tool, since the agent's could quote what it returned. |
+| Secrets | Code that holds a secret value known at that point is never saved. A value that becomes a secret later in the run can remain in the file. |
+| Project tools | A replay calls your tools again, mutating ones included. Inputs are checked against the tool's schema first. A step isn't recorded when a tool's input or output held a secret. |
+| Agent | An entry recorded by one agent never replays for another. The agent's context is stored only as a hash of its redacted text. |
+| Concurrent runs | A write or delete applies only if the file hasn't changed since the run read it. |
+| CI | A cache mode you didn't set becomes `read-only`, with a custom `cache.store` too. |
+| Git | `e2e init` ignores `.e2e/cache/`. If you [commit recordings](/cache#commit-the-replay-cache), review them first. |
+| `cache.store` | Receives every recorded file and supplies every replayed one. e2e checks what comes back, but it runs as code, so trust the store like your repository. |
 
 ### Artifacts
 

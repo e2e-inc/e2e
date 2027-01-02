@@ -1,20 +1,22 @@
 import type { Tool, ToolExecutionOptions } from 'ai';
 import type { StepExecutorContext } from './executor.ts';
-import type { AgentTool, JsonValue } from '../types.ts';
-import { TestError } from '../internal/errors.ts';
+import type { AgentTool } from '../types.ts';
+import { errorMessage, TestError } from '../internal/errors.ts';
 import { isReadonlyArray } from '../internal/objects.ts';
+import { realmSlot } from '../internal/realm-slot.ts';
 import { appLogReaders, type AgentAppLogReader, type AgentAppLogSnapshot } from './app-log.ts';
+import { HARNESS_TOOL_NAMES } from './action-names.ts';
 import { AgentError } from './error.ts';
-import { isStandardSchema } from '../internal/standard-schema.ts';
+import { describeIssue, isStandardSchema } from '../internal/standard-schema.ts';
 
 const DEFINED_TOOL_MARKER = Symbol.for('e2e.defined-tool.v1');
 
 export interface ToolAnnotations {
   /**
    * Whether executing the tool can change application state. A mutating tool
-   * consumes an action-budget slot and ends trace replay for the step. A
-   * read-only tool replays (`replayCheck`): the replay runs it again and goes
-   * on only when its whole output matches the recording's.
+   * consumes an action-budget slot, and a call that throws ends the step's
+   * actions, since the change may have gone through. A replay of the step
+   * calls the tool again with the recorded input.
    */
   readonly mutates: boolean;
   /**
@@ -103,34 +105,32 @@ const refuseAppLog: AgentAppLogReader = () => {
   throw new AgentError('POLICY_DENIED', 'only read-only tools may read the app log');
 };
 
-export type InputCheck = (input: JsonValue) => Promise<boolean>;
-
-function inputCheck(schema: unknown): InputCheck | undefined {
-  let accepts: (input: unknown) => Promise<boolean>;
-  if (isStandardSchema(schema)) {
-    accepts = async (input) => (await schema['~standard'].validate(input)).issues === undefined;
-  } else {
-    const validate: unknown = typeof schema === 'object' && schema !== null ? Reflect.get(schema, 'validate') : undefined;
-    if (typeof validate !== 'function') return undefined;
-    accepts = async (input) => {
-      const result: unknown = await Reflect.apply(validate, schema, [input]);
-      return typeof result === 'object' && result !== null && Reflect.get(result, 'success') === true;
-    };
-  }
-  return async (input) => {
-    try {
-      return await accepts(structuredClone(input));
-    } catch {
-      return false;
-    }
-  };
-}
-
-export function replayCheck(defined: AgentTool): InputCheck | undefined {
+export function replaysAsCode(name: string, defined: AgentTool): boolean {
   const tool = defined.tool as Tool;
-  const replays = !defined.annotations.mutates && (tool.needsApproval === undefined || tool.needsApproval === false) && tool.toModelOutput === undefined;
-  return replays ? inputCheck(tool.inputSchema) : undefined;
+  return !HARNESS_TOOL_NAMES.has(name) && (tool.needsApproval === undefined || tool.needsApproval === false);
 }
+
+export async function parseToolInput(name: string, defined: AgentTool, input: unknown): Promise<unknown> {
+  const raw = (defined.tool as Tool).inputSchema;
+  const inputSchema: unknown = typeof raw === 'function' ? (raw as () => unknown)() : raw;
+  const invalid = (why: string): TestError => new TestError('INVALID_ARGUMENT', `tools.${name}: the input does not match its schema: ${why}`);
+  if (isStandardSchema(inputSchema)) {
+    const result = await inputSchema['~standard'].validate(input);
+    if (result.issues !== undefined) throw invalid(result.issues.map(describeIssue).join('; '));
+    return result.value;
+  }
+  const validate: unknown = typeof inputSchema === 'object' && inputSchema !== null ? Reflect.get(inputSchema, 'validate') : undefined;
+  if (typeof validate !== 'function') return input;
+  const result = (await Reflect.apply(validate, inputSchema, [input])) as { readonly success: boolean; readonly value?: unknown; readonly error?: unknown };
+  if (!result.success) throw invalid(errorMessage(result.error));
+  return result.value;
+}
+
+export interface SentToolInput {
+  readonly input: unknown;
+}
+
+export const sentToolInputs = realmSlot<SentToolInput>('e2e.tool-input.v1');
 
 export function executeProjectTool(
   defined: AgentTool,

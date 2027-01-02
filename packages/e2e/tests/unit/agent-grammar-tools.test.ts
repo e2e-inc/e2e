@@ -239,7 +239,7 @@ it('offers read-only project tools alongside assertion exploration', () => {
   expect(Object.keys(createProjectTools(context, tools))).toEqual(['read_status', 'write_status']);
 });
 
-it('offers a verify-only step its looks and read-only project tools, and tells it not to act even when no action was replayed', async () => {
+it('offers a verify-only step its looks alone, and tells it not to act even when no action was replayed', async () => {
   await loadAiSdk();
   const { context } = fakeExecutorContext({ secrets: [] });
   const tool = { inputSchema: z.object({}), execute: async () => 'read' };
@@ -247,7 +247,7 @@ it('offers a verify-only step its looks and read-only project tools, and tells i
   const observe = async () => ({ revision: '1', text: '#n1 status "Counter" "1"', truncated: false, viewport: { width: 800, height: 600 } });
   const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'the counter shows 1' } }]);
   await expect(createBuiltInAgent({ tools }).runStep({ ...context, model, observe, verifyOnly: true })).resolves.toMatchObject({ status: 'passed' });
-  expect(loopCalls[0]!.toolNames).toEqual(['complete_step', 'observe', 'read_status', 'screenshot']);
+  expect(loopCalls[0]!.toolNames).toEqual(['complete_step', 'observe', 'screenshot']);
   expect(loopCalls[0]!.prompt).toContain('Judge, without acting, whether this test step took effect');
   expect(loopCalls[0]!.prompt).toContain('Do not act');
 });

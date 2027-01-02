@@ -909,6 +909,14 @@ export interface EngineStepOptions<Args extends unknown[]> {
   readonly timeout?: EngineStepBudget | ((...args: Args) => EngineStepBudget | undefined);
   /** The step verifies something; assertions do by default. */
   readonly verifies?: boolean;
+  /**
+   * The step only reads or waits, such as a listing or a wait for a download:
+   * it does not change the app, the device, or what later calls see. A
+   * trigger it runs is judged on its own. A replayed recording may call it
+   * where it can only look, and it is not counted as an action. Steps that verify
+   * read by default; any other step counts as a change.
+   */
+  readonly reads?: boolean;
 }
 
 export function defineEngine<

@@ -13,7 +13,7 @@ export function electronExtension(surface: ElectronSurface, step: EngineStepFact
     return await surface.evaluate(fn, arg, call);
   });
   const menu: ElectronMenu = {
-    items: step({ name: 'app.menu.items' }, (call) => surface.menuItems(call)),
+    items: step({ name: 'app.menu.items', reads: true }, (call) => surface.menuItems(call)),
     click: step(
       { name: 'app.menu.click', label: (path: readonly (string | RegExp)[]) => (Array.isArray(path) ? path.map(String).join(' > ') : ''), timeout: (_path, options?: { readonly timeout?: number }) => timeoutOption(options) },
       async (call, path: readonly (string | RegExp)[], options?: { readonly timeout?: number }) => {

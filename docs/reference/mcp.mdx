@@ -427,8 +427,8 @@ Test line: await screen.getByRole("button", "Sign in").tap();
   secrets, or files to a different site.
 - A locator that also matches other nodes is narrowed: to nodes that render
   (`{ visible: true }`), then under a container
-  (`getByRole("listitem").filter({ hasText: "Offer B" })`), then by position
-  (`.nth(1)`, with a comment saying so).
+  (`getByRole("listitem").filter({ has: screen.getByText("Offer B") })`), then
+  by position (`.nth(1)`, with a comment saying so).
 - A control with no name, label, placeholder, text, or test id is found by
   its role (`getByRole("spinbutton")`, with a comment), narrowed the same
   way when it is not the only one.

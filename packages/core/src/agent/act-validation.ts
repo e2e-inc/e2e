@@ -1,7 +1,7 @@
 import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { validateJsonValue } from '../internal/json-value.ts';
 import { isReadonlyArray } from '../internal/objects.ts';
-import { paramPointer, type ParamTemplate } from '../cache/template.ts';
+import { paramPointer, type ParamTemplate } from './step-params.ts';
 import { isSecret, requireSecret, type SecretStore } from '../secrets.ts';
 import { isUnique } from '../params.ts';
 import type { ActOptions, AgentParams, JsonValue, Secret } from '../types.ts';

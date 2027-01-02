@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { createProject, resultByTitle, runExisting, runProject, type RunOutcome } from '../helpers/run-project.ts';
-import { readEntries } from '../helpers/trace-cache.ts';
+import { onlyReplay, replayFiles } from '../helpers/replay-files.ts';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 
 const TITLE = 'captures before incrementing';
@@ -48,7 +48,7 @@ describe('agent.act onBeforeAction', () => {
       const recorded = await runExisting(project, options());
       expect(resultByTitle(recorded, TITLE).status).toBe('passed');
       expect(labels(recorded)).toEqual(['before 1 model', 'before 2 model']);
-      expect(await readEntries(project)).toHaveLength(1);
+      expect(replayFiles(project)).toHaveLength(1);
       const replayed = await runExisting(project, options());
       expect(resultByTitle(replayed, TITLE).status).toBe('passed');
       expect(labels(replayed)).toEqual(['before 1 replay', 'before 2 replay']);
@@ -82,8 +82,7 @@ test('observer fails', async ({ app, agent, screen }) => {
     try {
       const recorded = await runExisting(project, options());
       expect(resultByTitle(recorded, TITLE).status).toBe('passed');
-      const files = (await readEntries(project)).map(({ file }) => [file, readFileSync(file, 'utf8')] as const);
-      expect(files).toHaveLength(1);
+      const stored = onlyReplay(project);
       writeFileSync(path.join(project.dir, 'tests/before.e2e.ts'), SUITE.replace(
         "onBeforeAction: async ({ index, source }) => {",
         "onBeforeAction: async ({ index, source }) => { if (source === 'replay') throw new Error('replay observer broke');",
@@ -91,7 +90,7 @@ test('observer fails', async ({ app, agent, screen }) => {
       const replayed = await runExisting(project, options());
       expect(resultByTitle(replayed, TITLE).attempts[0]!.error?.message).toContain('onBeforeAction failed: replay observer broke');
       expect(loopCalls).toHaveLength(0);
-      expect((await readEntries(project)).map(({ file }) => [file, readFileSync(file, 'utf8')] as const)).toEqual(files);
+      expect(onlyReplay(project)).toEqual(stored);
     } finally { project.cleanup(); }
   }, 120_000);
 
@@ -100,7 +99,7 @@ test('observer fails', async ({ app, agent, screen }) => {
     const { outcome, project } = await runProject({ 'tests/before.e2e.ts': suite }, { appUrl: app.url, config: { agents: { default: { model: twoTaps(false) } }, cache: 'read-write' } });
     try {
       expect(resultByTitle(outcome, TITLE).status).toBe('passed');
-      expect(await readEntries(project)).toEqual([]);
+      expect(replayFiles(project)).toEqual([]);
     } finally { project.cleanup(); }
   });
 

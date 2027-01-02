@@ -130,7 +130,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
     return engine.session.windows.list(diagnosticCall({ ...operation, timeoutMs })).then(({ activeId }) => activeId, () => undefined);
   };
   const replacingPage = async (replace: () => Promise<void>): Promise<void> => {
-    const pageStayed = recordedPageEnding(engine.session);
+    const pageStayed = recordedPageEnding(environment.session);
     if (pageStayed === undefined) return replace();
     const shown = await shownScreen();
     try {
@@ -180,7 +180,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
       const { timeout: requested, ...given } = options ?? {};
       const timeout = stepTimeout(requested, 'app.open') ?? lifecycleMs();
       await steps.run('app', 'app.open', options?.restart === true ? '{ restart: true }' : '', async () => {
-        if (options?.restart === true) recordedPageEnding(engine.session);
+        if (options?.restart === true) recordedPageEnding(environment.session);
         try {
           await engine.session.app.open(engine.operation(timeout), options === undefined ? undefined : given);
         } catch (cause) {
@@ -192,7 +192,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
       rejectUnknownOptions('app.close', options, ['timeout']);
       const timeout = stepTimeout(options?.timeout, 'app.close') ?? lifecycleMs();
       await steps.run('app', 'app.close', '', () => {
-        recordedPageEnding(engine.session);
+        recordedPageEnding(environment.session);
         return engine.session.app.close(engine.operation(timeout));
       });
     },

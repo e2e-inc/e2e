@@ -1,4 +1,4 @@
-import { readdir, rmdir, unlink } from 'node:fs/promises';
+import { readdir, rm, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import picocolors from 'picocolors';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
@@ -17,12 +17,10 @@ interface CacheOptions {
 interface CacheEntrySummary {
   readonly name: string;
   readonly bytes: number;
-  readonly createdAt: string;
   readonly actions: number;
-  readonly truncated: boolean;
   readonly edited: boolean;
-  readonly testId: string | undefined;
-  readonly targetId: string | undefined;
+  readonly testId: string;
+  readonly targetId: string;
 }
 
 interface CacheContents {
@@ -85,8 +83,7 @@ async function resolveCacheDirectory(options: CacheOptions): Promise<string> {
 }
 
 async function readContents(directory: string): Promise<CacheContents> {
-  const { FileCacheStore, MAX_CACHE_WIRE_BYTES, storeFileKind } = await import('@e2e-dev/core/lib/cache/store');
-  const { recordingTitle } = await import('@e2e-dev/core/lib/cache/recording-yaml');
+  const { FileCacheStore, LOCK_DIRECTORY, MAX_CACHE_WIRE_BYTES, storeFileKind } = await import('@e2e-dev/core/lib/cache/store');
   const store = new FileCacheStore({ directory, maxBytes: MAX_CACHE_WIRE_BYTES, writable: false });
   const entries: CacheEntrySummary[] = [];
   const unreadable: string[] = [];
@@ -104,6 +101,7 @@ async function readContents(directory: string): Promise<CacheContents> {
     throw cause;
   }
   for (const name of names.toSorted()) {
+    if (name === LOCK_DIRECTORY) continue;
     const kind = storeFileKind(name);
     if (kind === undefined) {
       foreign.push(name);
@@ -113,22 +111,13 @@ async function readContents(directory: string): Promise<CacheContents> {
     if (kind === 'legacy') legacy.push(name);
   }
 
-  for (const { name, read } of await store.recordings()) {
+  for (const { name, bytes, read } of await store.recordings()) {
     if (read.status !== 'hit') {
-      unreadable.push(read.reason);
+      unreadable.push(`${name}: ${read.reason}`);
       continue;
     }
-    const trace = read.entry.payload;
-    entries.push({
-      name,
-      bytes: read.bytes,
-      createdAt: read.entry.createdAt,
-      actions: trace.actions.length,
-      truncated: trace.truncated === true,
-      edited: read.edited === true,
-      testId: recordingTitle(trace.recordedFor),
-      targetId: trace.recordedFor?.targetId,
-    });
+    const { actions, test, target } = read.recording;
+    entries.push({ name, bytes, actions, edited: read.edited, testId: test, targetId: target });
   }
   return { directory, entries, unreadable, legacy, foreign, removable };
 }
@@ -139,22 +128,20 @@ function list(contents: CacheContents): number {
     warnAboutSkipped(contents);
     return 0;
   }
-  const now = Date.now();
   const rows = contents.entries
     .toSorted(
       (left, right) =>
-        (left.testId ?? '').localeCompare(right.testId ?? '') ||
-        (left.targetId ?? '').localeCompare(right.targetId ?? '') ||
-        left.createdAt.localeCompare(right.createdAt),
+        left.testId.localeCompare(right.testId) ||
+        left.targetId.localeCompare(right.targetId) ||
+        left.name.localeCompare(right.name),
     )
     .map((entry) => [
-      entry.testId ?? '-',
-      entry.targetId ?? '-',
-      formatAge(entry.createdAt, now),
-      `${entry.actions}${entry.truncated ? ' (truncated)' : ''}`,
+      entry.testId,
+      entry.targetId,
+      String(entry.actions),
       `${entry.name}${entry.edited ? ' (edited)' : ''}`,
     ]);
-  const header = ['TEST', 'TARGET', 'AGE', 'STEPS', 'FILE'];
+  const header = ['TEST', 'TARGET', 'ACTIONS', 'FILE'];
   const widths = header.map((title, column) =>
     Math.max(visibleWidth(title), ...rows.map((row) => visibleWidth(row[column]!))),
   );
@@ -188,7 +175,14 @@ function stats(contents: CacheContents): number {
   return 0;
 }
 
+const LOCK_FILE = /^[0-9a-f]{64}\.lock$/;
+
 async function clear(contents: CacheContents): Promise<number> {
+  const { LOCK_DIRECTORY } = await import('@e2e-dev/core/lib/cache/store');
+  const locks = path.join(contents.directory, LOCK_DIRECTORY);
+  const names = await readdir(locks).catch(() => []);
+  await Promise.all(names.filter((name) => LOCK_FILE.test(name)).map((name) => rm(path.join(locks, name), { force: true }).catch(() => undefined)));
+  await rmdir(locks).catch(() => undefined);
   const removed = new Set<string>();
   const kept: string[] = [];
   for (const name of contents.removable) {
@@ -222,7 +216,7 @@ function warnAboutSkipped(contents: CacheContents): void {
   }
   if (contents.legacy.length > 0) {
     process.stderr.write(
-      `${contents.legacy.length} JSON entr${contents.legacy.length === 1 ? 'y' : 'ies'} in ${contents.directory} came from an earlier release and no longer replay. Record those steps again and remove only the old JSON files\n`,
+      `${contents.legacy.length} recording(s) in ${contents.directory} came from an earlier release and no longer replay: ${contents.legacy.join(', ')}. Record those steps again and delete these files\n`,
     );
   }
   if (contents.foreign.length > 0) warnAboutForeign(contents);
@@ -233,15 +227,3 @@ function warnAboutForeign(contents: CacheContents): void {
     `${contents.foreign.length} file(s) in ${contents.directory} are not cache files and were left alone: ${contents.foreign.join(', ')}\n`,
   );
 }
-
-function formatAge(createdAt: string, now: number): string {
-  const ms = now - Date.parse(createdAt);
-  if (!Number.isFinite(ms)) return '-';
-  if (ms < 60_000) return ms < 0 ? '0m' : '<1m';
-  const minutes = Math.floor(ms / 60_000);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
-}
-

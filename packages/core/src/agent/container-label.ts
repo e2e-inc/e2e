@@ -109,38 +109,6 @@ export function rowLabel(row: RedactedNode, except: string | undefined, leaf: st
   return label && collapseText(label);
 }
 
-export function resultScopeLabel(parent: RedactedNode, resultId?: string): string | undefined {
-  if (parent.role === 'row' || parent.role === 'listitem' || parent.role === 'article') {
-    return rowLabel(parent, resultId, rowTitle(parent, resultId));
-  }
-  const label = ownLabel(parent);
-  return label && collapseText(label);
-}
-
-export function priorScopeLabel(parent: RedactedNode): string | undefined {
-  return resultScopeLabel(parent, firstLeaf(parent, true)?.ref.id);
-}
-
-export function scopeBeforeTap(before: RedactedNode, after: RedactedNode, tapped: string, priorResult: string | undefined, result: string): string | undefined {
-  if (before.role !== after.role || !['row', 'listitem', 'article'].includes(before.role ?? '')) return undefined;
-  const prior = rowButtons(before, priorResult);
-  const index = prior.findIndex((button) => button.id === tapped);
-  if (index < 0) return undefined;
-  const next = rowButtons(after, result);
-  if (next.length === prior.length) next.splice(index, 1);
-  prior.splice(index, 1);
-  const leaf = rowTitle(after, result);
-  const kept = identifyingButtons(prior);
-  const shown = identifyingButtons(next);
-  const titled = identifiedByTitle(before, kept, priorResult) && identifiedByTitle(after, shown, result);
-  if (!titled && (kept.length !== shown.length || kept.some((label, i) => label !== shown[i]))) return undefined;
-  if (!leaf && (ownLabel(before) !== ownLabel(after) || (!kept.length && !ownLabel(after)))) return undefined;
-  if (rowTitle(before, priorResult) !== leaf) {
-    if (priorResult !== undefined || rowTitle(before, firstLeaf(before, true)?.ref.id) !== leaf) return undefined;
-  }
-  return rowLabel(before, priorResult, leaf);
-}
-
 export function ownLabel(node: RedactedNode): string | undefined {
   const label = (node.name ?? node.text ?? '').trim();
   return label === '' ? undefined : label;

@@ -282,6 +282,7 @@ export function contextMembers(held: RevocableHandle<NativeMobileSurface>, step:
     run: (call: EngineCall, ...args: Args) => Promise<Result>,
     label?: (...args: Args) => string,
   ): ((...args: Args) => Promise<Result>) => step<Args, Result>({ name: `context.${name}`, ...(label === undefined ? {} : { label }) }, run);
+  const reading = <Result>(name: string, run: (call: EngineCall) => Promise<Result>): (() => Promise<Result>) => step<[], Result>({ name: `context.${name}`, reads: true }, run);
   type Send<Args extends unknown[], T> = (driver: OpenMobileDriver, call: DriverCall, ...args: Args) => Promise<Envelope<T>>;
   const setting = <Args extends unknown[]>(name: string, send: Send<Args, unknown>, label?: (...args: Args) => string) =>
     resource<Args, void>(name, async (call, ...args) => {
@@ -323,7 +324,7 @@ export function contextMembers(held: RevocableHandle<NativeMobileSurface>, step:
       if (android()) throw unsupported('context.clearKeychain resets an iOS simulator keychain; Android has none to reset');
       await held.value.command('context.clearKeychain', (driver, bounded) => driver.clearKeychain(bounded), call);
     }),
-    foregroundApp: resource('foregroundApp', async (call): Promise<ForegroundApp> => {
+    foregroundApp: reading('foregroundApp', async (call): Promise<ForegroundApp> => {
       const app = await held.value.command('context.foregroundApp', (driver, bounded) => driver.foregroundApp(bounded), call);
       if (app === null) throw invalidState('context.foregroundApp failed: no app is in front; call app.open() first');
       return { name: app.name ?? app.bundleId, bundleId: app.bundleId };
@@ -340,9 +341,9 @@ export function contextMembers(held: RevocableHandle<NativeMobileSurface>, step:
     shake: onScreen('shake', (driver, call) => driver.shake(call)),
     lock: onScreen('lock', (driver, call) => driver.lock(call)),
     unlock: onScreen('unlock', (driver, call) => driver.unlock(call)),
-    isLocked: resource('isLocked', (call) => held.value.command('context.isLocked', (driver, bounded) => driver.isLocked(bounded), call)),
+    isLocked: reading('isLocked', (call) => held.value.command('context.isLocked', (driver, bounded) => driver.isLocked(bounded), call)),
     alert: onScreen('alert', (driver, call, action: 'accept' | 'dismiss') => driver.alert(action, call), stringLabel),
-    clipboard: resource('clipboard', (call) => held.value.command('context.clipboard', (driver, bounded) => driver.readClipboard(bounded), call)),
+    clipboard: reading('clipboard', (call) => held.value.command('context.clipboard', (driver, bounded) => driver.readClipboard(bounded), call)),
     setClipboard: setting('setClipboard', (driver, call, text: string) => driver.writeClipboard(requireClipboardText(text), call), (text: unknown) => (typeof text === 'string' ? `${text.length} chars` : typeof text)),
   };
 }

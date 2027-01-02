@@ -2,7 +2,7 @@ import type { AttemptStatus } from './records.ts';
 import { canonicalDigest } from '@e2e-dev/core/lib/internal/ids';
 import { replayIdentity } from '@e2e-dev/core/lib/run/sessions';
 import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
-import { createAgentCacheContext, settleStagedTraces, type AgentCacheContext, type AttemptSettlement, type CacheWrite } from '@e2e-dev/core/lib/cache/context';
+import { createAgentCacheContext, settleStagedReplays, type AgentCacheContext, type AttemptSettlement, type CacheWrite } from '@e2e-dev/core/lib/cache/context';
 
 type AttemptCacheIdentity = Omit<Parameters<typeof createAgentCacheContext>[0], 'actor'>;
 
@@ -42,7 +42,7 @@ export class ContextRecordings {
     };
     const writes = new Map<number, CacheWrite>();
     for (const cache of this.held) {
-      for (const [index, write] of await settleStagedTraces(cache, settlement)) writes.set(index, write);
+      for (const [index, write] of await settleStagedReplays(cache, settlement)) writes.set(index, write);
     }
     return writes;
   }

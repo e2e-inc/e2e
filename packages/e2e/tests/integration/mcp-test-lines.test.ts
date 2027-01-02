@@ -106,7 +106,7 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
       [
         'tap',
         { target: nodeId(screen.slice(screen.indexOf('Offer B')), /button "Reserve"/) },
-        'await screen.getByRole("listitem").filter({ hasText: "Offer B" }).getByRole("button", "Reserve").tap();',
+        'await screen.getByRole("listitem").filter({ has: screen.getByText("Offer B") }).getByRole("button", "Reserve").tap();',
       ],
       [
         'tap',
@@ -274,7 +274,7 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
       expect(tapped.text).toContain('Frame clicked');
       const draft = (await call('test_lines')).text;
       const line = draft.split('\n').find((entry) => entry.startsWith('await screen.frameLocator('));
-      expect(line, draft).toMatch(/^await screen\.frameLocator\(.+checkout.+\)\.frameLocator\(.+nth-child.+\)\.getByRole\("button", "Frame button"\)\.tap\(\); \/\/ frame selected by position$/);
+      expect(line, draft).toMatch(/^await screen\.frameLocator\(.+checkout.+\)\.frameLocator\(.+title=.+child.+\)\.getByRole\("button", "Frame button"\)\.tap\(\);$/);
       expect(tapped.text).toContain(`Test line: ${line}`);
       await call('navigate', { url: '/frame-nested' });
       expect((await call('observe')).text).toContain('button "Frame button"');

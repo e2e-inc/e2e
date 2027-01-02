@@ -2,8 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { createProject, resultByTitle, runExisting, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
-import { readFileSync } from 'node:fs';
-import { readEntries, replaceRecording } from '../helpers/trace-cache.ts';
+import { onlyReplay, replayFiles, rewriteReplay, type ReplayFile } from '../helpers/replay-files.ts';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 
@@ -190,11 +189,9 @@ describe('agent.act onAction', () => {
       async runStep(context) {
         calls += 1;
         await context.observe();
-        await context.actions.hoverAt({ x: -10, y: -20 });
         await context.actions.tapAt({ x: 300.4, y: 60.4 });
-        await context.actions.dragAt({ x: 300.4, y: 60.4 }, { x: 200.4, y: 100.4 });
-        await context.actions.swipeAt({ x: 200.4, y: 100.4 }, { x: 120.4, y: 140.4 });
-        return { status: 'passed', summary: 'hovered, tapped, dragged, and swiped the pin', verify: [{ role: 'status', name: 'Hit', check: 'exact', expected: 'moved red to 120,140' }] };
+        await context.actions.swipeAt({ x: 300.4, y: 60.4 }, { x: 200.4, y: 100.4 });
+        return { status: 'passed', summary: 'tapped and swiped the pin', verify: [{ role: 'status', name: 'Hit', check: 'exact', expected: 'moved red to 200,100' }] };
       },
     };
     const project = createProject({ 'tests/points.e2e.ts': `import { test, expect } from 'e2e';
@@ -202,7 +199,7 @@ describe('agent.act onAction', () => {
 test('captures point geometry', async ({ agent, screen }) => {
   await screen.navigate('/canvas');
   const events = [];
-  await agent.act('hover, tap the red pin, and drag it to the middle', {
+  await agent.act('tap the red pin and swipe it to the middle', {
     onAction: (event) => {
       events.push(structuredClone(event));
       for (const point of [event.point, event.from, event.to]) {
@@ -211,12 +208,10 @@ test('captures point geometry', async ({ agent, screen }) => {
     },
   });
   expect(events.map(({ action, point, from, to }) => ({ action, point, from, to }))).toEqual([
-    { action: 'hoverAt', point: { x: 0, y: 0 }, from: undefined, to: undefined },
     { action: 'tapAt', point: { x: 300, y: 60 }, from: undefined, to: undefined },
-    { action: 'dragAt', point: undefined, from: { x: 300, y: 60 }, to: { x: 200, y: 100 } },
-    { action: 'swipeAt', point: undefined, from: { x: 200, y: 100 }, to: { x: 120, y: 140 } },
+    { action: 'swipeAt', point: undefined, from: { x: 300, y: 60 }, to: { x: 200, y: 100 } },
   ]);
-  await expect(screen.getByRole('status')).toHaveText('moved red to 120,140');
+  await expect(screen.getByRole('status')).toHaveText('moved red to 200,100');
 });
 ` });
     const options = {
@@ -231,12 +226,6 @@ test('captures point geometry', async ({ agent, screen }) => {
       const recorded = await withAcceleratedClock(() => runExisting(project, options));
       expect(resultByTitle(recorded, 'captures point geometry').attempts.at(-1)?.error).toBeUndefined();
       expect(resultByTitle(recorded, 'captures point geometry').status).toBe('passed');
-      expect((await readEntries(project))[0]?.entry.payload.actions).toMatchObject([
-        { name: 'hoverAt', point: { x: 0, y: 0 } },
-        { name: 'tapAt', point: { x: 300, y: 60 } },
-        { name: 'dragAt', from: { point: { x: 300, y: 60 } }, to: { point: { x: 200, y: 100 } } },
-        { name: 'swipeAt', from: { point: { x: 200, y: 100 } }, to: { point: { x: 120, y: 140 } } },
-      ]);
       const replayed = await withAcceleratedClock(() => runExisting(project, options));
       expect(resultByTitle(replayed, 'captures point geometry').attempts.at(-1)?.error).toBeUndefined();
       expect(resultByTitle(replayed, 'captures point geometry').status).toBe('passed');
@@ -251,7 +240,7 @@ test('captures point geometry', async ({ agent, screen }) => {
     try {
       expect(resultByTitle(recorded, 'checks only inside the hook').status).toBe('passed');
       expect(resultByTitle(replayed, 'checks only inside the hook').status).toBe('passed');
-      expect(await readEntries(project)).toHaveLength(1);
+      expect(replayFiles(project)).toHaveLength(1);
       expect(second.calls).toBe(0);
     } finally {
       project.cleanup();
@@ -283,20 +272,18 @@ test('checks the committed count', async ({ app, agent, screen }) => {
   });
 
   it('keeps the recording when it throws after a replay handed the step over', async () => {
-    let recording = '';
+    let stored: ReplayFile | undefined;
     const { project, replayed } = await withAcceleratedClock(() => recordThenReplay(app, THROW_AFTER_HAND_OFF_SUITE, async (recorded) => {
-      const entries = await readEntries(recorded);
-      expect(entries).toHaveLength(1);
-      const { file, entry } = entries[0]!;
-      const [first, second] = entry.payload.actions;
-      if (first === undefined || second?.name !== 'tap') throw new Error(`expected two taps, got ${JSON.stringify(entry.payload.actions)}`);
-      await replaceRecording(entries[0]!, { ...entry.payload, actions: [first, { ...second, target: { ...second.target, name: 'No Such Button' } }] });
-      recording = readFileSync(file, 'utf8');
+      rewriteReplay(recorded, (recording) => {
+        const [first, second, ...rest] = recording.body.split('\n');
+        return { ...recording, body: [first, second!.replace('Increment', 'No Such Button'), ...rest].join('\n') };
+      });
+      stored = onlyReplay(recorded);
     }));
     try {
       const attempt = resultByTitle(replayed, 'throws after a hand-off').attempts.at(-1)!;
       expect(attempt.error?.message).toContain('agent.act onAction failed: hook broke after the hand-off');
-      expect((await readEntries(project)).map(({ file }) => readFileSync(file, 'utf8'))).toEqual([recording]);
+      expect(onlyReplay(project)).toEqual(stored);
     } finally {
       project.cleanup();
     }

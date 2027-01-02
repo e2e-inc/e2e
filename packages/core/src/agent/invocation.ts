@@ -9,7 +9,7 @@ import type { DebugTrace } from '../internal/debug.ts';
 import { timestamp } from '../internal/ids.ts';
 import { Deadline } from '../internal/time.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
-import type { SecretResolver } from '../locator/screen.ts';
+import type { ReadRunner, SecretResolver } from '../locator/screen.ts';
 import type { ArtifactSink } from '../run/client.ts';
 import type {
   StepEvent,
@@ -19,7 +19,9 @@ import type {
   StepRecorder,
   VisionDegradation,
 } from '../run/steps.ts';
-import type { AgentTool, JsonValue, VisionMode } from '../types.ts';
+import type { EngineStepFactory } from '../engine/index.ts';
+import type { AttemptBudget } from '../run/budget.ts';
+import type { AgentTool, JsonValue, Screen, VisionMode } from '../types.ts';
 import { AgentError } from './error.ts';
 import { ModelUsage, reasoningField, tokenFields } from './usage.ts';
 import type { ExecutorAttempt, StepExecutor } from './executor.ts';
@@ -57,7 +59,26 @@ export function requireLiveModel(agent: AgentSelection, api: string): void {
   throw markUnservedModel(error, error.message);
 }
 
+export interface CodeSurface {
+  readonly screen: Screen;
+  readonly app: object;
+  readonly context: object;
+  readonly services: object;
+  readonly engine: LocatorEngine;
+}
+
+export interface CodeSurfaceOptions {
+  readonly session: TargetSession;
+  readonly steps: StepRecorder;
+  readonly budget: AttemptBudget;
+  readonly reading: ReadRunner;
+  readonly secrets: SecretResolver;
+  readonly guard: (build: EngineStepFactory) => EngineStepFactory;
+  readonly authorizeFiles: (paths: readonly string[]) => readonly string[];
+}
+
 export interface AgentContext {
+  readonly openCode: (options: CodeSurfaceOptions) => CodeSurface;
   readonly engine: LocatorEngine;
   readonly steps: StepRecorder;
   readonly select: (name: string | undefined) => AgentSelection;

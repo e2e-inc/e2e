@@ -2,14 +2,14 @@ import type { ToolSet } from 'ai';
 import { describe, expect, it } from 'vitest';
 import type { ExecutorActions, ExecutorNode, ExecutorObservation, ExecutorObserveOptions, ExecutorVerb, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import { GRAMMAR_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
+import { nodeQueries } from '@e2e-dev/core/lib/agent/locator-code';
 import { imagePointToViewport } from '@e2e-dev/core/lib/agent/point-tap';
 import { createGrammarTools, grammarTools } from '@e2e-dev/core/lib/agent/primitives';
 import { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { describeExpression } from '@e2e-dev/core/lib/locator/expression';
-import { locateQuery } from '../../src/session-tools/catalog.ts';
-import { navigationLine, nodeQueries, SessionTestLines, type TestLineOptions } from '../../src/session-tools/test-lines.ts';
+import { navigationLine, SessionTestLines, type TestLineOptions } from '../../src/session-tools/test-lines.ts';
 import { invokeTool } from '../../src/session-tools/tools.ts';
 import { fakeExecutorContext, wholeVocabularyContexts } from '../helpers/fake-executor-context.ts';
 
@@ -102,7 +102,6 @@ async function harness(options: {
   let resolves = 0;
   const presenter = new ScreenPresenter();
   const lines = new SessionTestLines({
-    query: locateQuery,
     resolve: async (expression: LocatorExpression): Promise<readonly SemanticNode[]> => {
       resolves += 1;
       if (options.resolve !== undefined) return options.resolve(expression);
@@ -183,7 +182,7 @@ describe('SessionTestLines', () => {
     const observe = async () => ({ revision: 'r', text: '', truncated: false, viewport: { width: 1, height: 1 } });
     const tools = Object.assign({}, ...wholeVocabularyContexts().map((context) => createGrammarTools({ ...context, observe }))) as ToolSet;
     expect(new Set(Object.keys(tools))).toEqual(new Set([...GRAMMAR_TOOL_NAMES].filter((name) => name !== 'type_param')));
-    const wrapped = new SessionTestLines({ query: locateQuery, resolve: async () => [], redact: (text) => text }).wrap(tools);
+    const wrapped = new SessionTestLines({ resolve: async () => [], redact: (text) => text }).wrap(tools);
     expect(Object.keys(tools).filter((name) => wrapped[name] === tools[name]).toSorted()).toEqual(['observe', 'screenshot']);
   });
 
@@ -376,11 +375,11 @@ describe('SessionTestLines', () => {
         'getByRole("button", name: "Reserve")': [reserveA, reserveB],
         'getByText("Reserve")': [reserveA, reserveB],
         'getByRole("button", name: "Reserve", visible: true)': [reserveA, reserveB],
-        'getByRole("listitem").filter({ hasText: "Offer B" }) >> getByRole("button", name: "Reserve")': [reserveB],
+        'getByRole("listitem").filter({ has: getByText("Offer B") }) >> getByRole("button", name: "Reserve")': [reserveB],
       },
     });
     expect(noteOf(await session.run('tap', { target: 'n22' }))).toBe(
-      'Test line: await screen.getByRole("listitem").filter({ hasText: "Offer B" }).getByRole("button", "Reserve").tap();',
+      'Test line: await screen.getByRole("listitem").filter({ has: screen.getByText("Offer B") }).getByRole("button", "Reserve").tap();',
     );
   });
 
@@ -436,7 +435,7 @@ describe('SessionTestLines', () => {
     const region: Fake = { id: 'n80', role: 'region', name: 'Work', y: 90, children: [group] };
     const session = await harness({ screen: [region], matches: { 'getByRole("button", name: "Open")': cards } });
     expect(noteOf(await session.run('tap', { target: 'n71' }))).toMatch(/^Test line: await screen\.getByRole\("button", "Open"\)\.nth\(1\)\.tap\(\); \/\/ 2 of 3 matches/);
-    expect(session.resolves()).toBe(10);
+    expect(session.resolves()).toBe(6);
   });
 
   it('omits multi-file uploads in nested frames before probing', async () => {
@@ -827,7 +826,7 @@ describe('SessionTestLines', () => {
 
   it("asks the draft's test body for the fixtures its lines use, in the order they first appear", () => {
     const drafted = (...body: string[]): string => {
-      const lines = new SessionTestLines({ query: locateQuery, resolve: async () => [], redact: (text) => text });
+      const lines = new SessionTestLines({ resolve: async () => [], redact: (text) => text });
       lines.ran(body);
       return /async \(\{ ([^}]*) \}\)/.exec(lines.draft())?.[1] ?? '';
     };
@@ -858,7 +857,7 @@ describe('SessionTestLines', () => {
       'model',
       { get: () => { resolutions += 1; return undefined; } },
     ) as StepExecutorContext;
-    const watched = new SessionTestLines({ query: locateQuery, resolve: async () => [], redact: (text) => text }).watch(context);
+    const watched = new SessionTestLines({ resolve: async () => [], redact: (text) => text }).watch(context);
     expect(await watched.observe()).not.toHaveProperty('tree');
     expect(await watched.observe({ tree: true })).toHaveProperty('tree', { id: 'root' });
     expect(resolutions).toBe(0);

@@ -226,23 +226,18 @@ const CACHE_REASON_TEXT: Readonly<Record<NonNullable<StepCacheInfo['reason']>, s
   retry: 'a retry never replays',
   'no-entry': 'nothing recorded for this step yet',
   'invalid-entry': 'the entry could not be read',
-  truncated: 'the recording is incomplete',
-  'wrong-context': 'the recording started on another screen',
-  gap: 'the recording reached an action it cannot replay',
-  'target-not-found': 'a recorded target is not on the screen',
-  'target-ambiguous': 'a recorded target cannot be told from its look-alikes',
-  'viewport-changed': 'the viewport changed size',
-  'action-failed': 'a recorded action failed',
+  'action-failed': 'the recorded code failed',
   'action-uncertain': 'a recorded action may or may not have landed',
-  'end-mismatch': 'the recorded end state did not show',
+  'end-mismatch': 'the recorded outcome did not show',
 };
 
 const CACHE_WRITE_TEXT: Readonly<Record<NonNullable<StepCacheRecord['write']>, string>> = {
   saved: 'recording saved',
   kept: 'recording kept',
   unconfirmed: 'recording not saved: no check passed after this step',
-  evicted: 'recording deleted: its replay ended in a failure or a repair, or no check confirmed it',
-  'no-change': 'nothing recorded: no check proved a fresh outcome',
+  evicted: 'recording deleted: it no longer reaches its outcome, or its replay ended in a failure',
+  superseded: 'recording left alone: another worker changed it first',
+  'not-recorded': 'nothing recorded: the code of this step cannot replay on its own',
   'not-written': 'recording not saved: the cache store did not write it',
 };
 
@@ -390,9 +385,8 @@ function cacheLine(cache: StepCacheRecord, cacheDir: string | undefined): string
     ...(cache.recordedBy === undefined ? [] : [`recorded with ${code(modelLabel({ provider: cache.recordedBy.provider, id: cache.recordedBy.model }), MAX_DETAIL_CHARS)}`]),
     ...(cache.detail === undefined ? [] : [cell(cache.detail, MAX_DETAIL_CHARS)]),
     ...(cache.write === undefined ? [] : [CACHE_WRITE_TEXT[cache.write]]),
-    ...(cache.notRecorded === 'param-collision' ? ['nothing recorded: a fresh param overlaps another value or has no safe fill binding'] : []),
   ];
-  const entry = cache.entry === undefined || cacheDir === undefined ? '' : ` (${code(`${cacheDir}/*.${cache.entry.slice(0, 16)}.replay.yaml`, MAX_PATH_CHARS)})`;
+  const entry = cache.entry === undefined || cacheDir === undefined ? '' : ` (${code(`${cacheDir}/*.${cache.entry.slice(0, 16)}.replay.md`, MAX_PATH_CHARS)})`;
   return `${parts.join('; ')}${entry}`;
 }
 

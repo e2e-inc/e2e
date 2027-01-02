@@ -22,7 +22,8 @@ runner: &runner
   - 'packages/dom/package.json'
   - 'packages/dom/src/testing.ts'
   - '!packages/*/tests/**'
-  - '!**/*.md'
+  # Markdown reaches no suite, except the recordings a benchmark replays.
+  - '!**/!(*.replay).md'
   - 'package.json'
   - 'pnpm-lock.yaml'
   - 'pnpm-workspace.yaml'
@@ -63,7 +64,7 @@ mobile:
   - 'packages/argent-cloud/**'
   - 'apps/mobile-benchmark/**'
   - '!packages/*/tests/**'
-  - '!**/*.md'
+  - '!**/!(*.replay).md'
   - '.github/workflows/mobile.yml'
   - '.github/actions/expo-app/**'
   - '.github/filters.yml'

@@ -146,6 +146,7 @@ const SCENARIOS: readonly Scenario[] = [
     goal: 'complete the flow the screen describes until it says Sequence complete',
     success: 'Sequence complete',
     pixels: true,
+    live: true,
   },
   {
     name: 'Gestures',
@@ -174,6 +175,7 @@ const SCENARIOS: readonly Scenario[] = [
     goal: 'fill the registration form with first name Ada, last name Lovelace, email ada@example.com, and password Lovelace1815, then sign up until it says Account created',
     success: 'Account created',
     pixels: true,
+    live: true,
   },
   {
     name: 'Flattened Login',

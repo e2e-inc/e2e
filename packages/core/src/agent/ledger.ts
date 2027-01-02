@@ -1,6 +1,6 @@
 import { sanitizeText, truncateUtf8 } from '../internal/errors.ts';
 import type { StepRecord } from '../run/steps.ts';
-import { recordedVerdictOf } from './step-cache.ts';
+import { recordedVerdictOf } from './act-replay.ts';
 
 export const MAX_HANDOFF_BYTES = 700;
 

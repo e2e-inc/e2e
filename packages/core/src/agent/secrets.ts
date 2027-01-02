@@ -12,9 +12,14 @@ interface SecretFillHost {
 export async function authorizeSecretFill(
   host: SecretFillHost,
   runtime: AgentContext,
+  declared: ReadonlyMap<string, Secret>,
   secret: Secret,
   node: SemanticNode,
 ): Promise<string> {
+  if (![...declared.values()].includes(secret)) {
+    host.recordPolicy('secret.declared', 'denied', 'POLICY_DENIED');
+    throw new AgentError('POLICY_DENIED', `secret "${secret.name}" was not declared in this step's params`);
+  }
   const registered = lookupSecret(secret, runtime.config);
   if (registered === undefined) {
     const code = unavailableCode(secret);

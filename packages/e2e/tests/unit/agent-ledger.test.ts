@@ -53,7 +53,7 @@ describe('serializeLedger', () => {
 
   it('hands later steps the recorded verdict of a replayed step, labeled as recorded in an earlier run, not the replay notice', () => {
     const explanation =
-      'replayed 2 recorded action(s) zero-turn from the trace cache; recorded verdict: opened the customers page';
+      'replayed 2 recorded action(s) zero-turn from the replay cache; recorded verdict: opened the customers page';
     const replayed = step({
       api: 'agent.act',
       label: 'open customers',

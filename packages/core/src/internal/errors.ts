@@ -198,6 +198,15 @@ export function asEngineError(
   return { code, message: value.message, retryable };
 }
 
+export function mayHaveCommitted(cause: unknown): boolean {
+  const seen = new Set<unknown>();
+  for (let error = cause; error instanceof Error && !seen.has(error); error = error.cause) {
+    if (asEngineError(error)?.code === 'ACTION_MAY_HAVE_COMMITTED') return true;
+    seen.add(error);
+  }
+  return false;
+}
+
 function isEngineErrorCode(value: unknown): value is EngineErrorCode {
   return typeof value === 'string' && (ENGINE_ERROR_CODES as readonly string[]).includes(value);
 }

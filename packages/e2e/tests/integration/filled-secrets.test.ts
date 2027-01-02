@@ -7,7 +7,7 @@ import type { RunOutcome } from '../../src/run/runner.ts';
 import { findNode } from '../helpers/executor-tree.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { contentsUnder, createProject, resultByTitle, runExisting, type FixtureProject } from '../helpers/run-project.ts';
-import { entriesFor, readEntries } from '../helpers/trace-cache.ts';
+import { onlyReplay } from '../helpers/replay-files.ts';
 
 const SECRET = 'filled-secret-Qx7#"&=2718';
 
@@ -133,18 +133,10 @@ describe('filled secrets', () => {
     expect(store.puts.find((stored) => stored.path === download.path)).toMatchObject({ redaction: 'complete' });
   });
 
-  it('records the executor fill in the cache by the secret name alone, with no value', async () => {
-    expect(await readEntries(project)).toHaveLength(1);
-    const [entry] = await entriesFor(project, 'fills through the executor');
-    expect(entry!.payload.actions).toEqual([
-      {
-        name: 'typeSecret',
-        summary: expect.stringContaining('member.password'),
-        target: expect.objectContaining({ role: 'textbox', name: 'Password' }),
-        secret: 'member.password',
-      },
-      expect.objectContaining({ name: 'tap', target: expect.objectContaining({ role: 'button', name: 'Increment' }) }),
-    ]);
+  it('records the executor fill in the cache by the secret name alone, with no value', () => {
+    expect(onlyReplay(project).header['body']).toBe(`await screen.getByRole('textbox', 'Password').fill(secrets['member.password']);
+await screen.getByRole('button', 'Increment').tap();
+await expect(screen.getByRole('status')).toHaveText('1');`);
   });
 
   it('leaves the plaintext nowhere under .e2e, in the report, or in what the store received', () => {

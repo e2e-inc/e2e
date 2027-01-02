@@ -33,7 +33,7 @@ test('a member upgrades to Pro', async ({ agent, screen }) => {
 ## When to use e2e
 
 - **UI changes keep breaking your tests.** Write the flow as a goal. When a
-  recorded step no longer matches the screen, the agent
+  recorded step stops matching the screen with actions still to do, the agent
   [takes over from there](https://e2e.com/docs/self-healing) and tries to
   finish the goal, so a renamed button doesn't have to mean a selector fix.
   When the test passes, a local run can save the repaired recording.
@@ -73,16 +73,15 @@ on a commit. e2e can run that suite with no model call:
 
 - Your coding agent writes tests with exact locators and assertions. They
   need no model and no key. On the web, they drive browsers directly over CDP.
-- A passing `agent.act` step with valid replay checks saves its actions and
-  checks as reviewable YAML files in `.e2e/cache/`. Commit the recordings and
-  CI replays them with no model call. With `npx e2e run --strict-cache`,
-  `agent.act` never calls a model: a step with no recording, an incomplete one,
-  or one that no longer matches the app fails. By default, the agent
-  takes over such a step instead. CI doesn't save the repair, so it calls the
-  model on every run until you commit an updated recording.
-- `expect(locator)` calls no model. With the built-in agent, `agent.assert`
-  can reuse recorded checks when the screen hasn't changed, and calls the
-  model on misses. `agent.waitFor` and `agent.extract` always call the model.
+- When an `agent.act` step passes, e2e turns the agent's actions into a small
+  `.replay.md` file in `.e2e/cache/`, ending with the checks that proved the step
+  worked. Commit the recordings and CI replays them with no model call. With
+  `npx e2e run --strict-cache`, `agent.act` never calls a model: a step with no
+  recording, or one that no longer works, fails. By default, the agent takes
+  over such a step instead. CI doesn't save the repair, so it calls the model on
+  every run until you commit an updated recording.
+- `expect(locator)` calls no model. `agent.assert`, `agent.waitFor`, and
+  `agent.extract` always call the model.
 - A failed test leaves a [trace page](https://e2e.com/docs/debugging) with its
   steps and, when available, a screenshot and the app log. An HTML report and
   video are optional.

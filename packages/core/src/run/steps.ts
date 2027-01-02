@@ -1,10 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { AgentError, isAgentError } from '../agent/error.ts';
 import type { ReplayHandOffReason } from '../agent/executor.ts';
-import type { CacheWrite, TraceStep } from '../cache/context.ts';
-import type { TraceReplayMissReason } from '../cache/decide.ts';
-import { MAX_TRACE_DESCRIPTOR_CHARS, type RecordedModel, type DerivedReason } from '../cache/trace.ts';
-import { readRecordedModel } from '../cache/trace-fields.ts';
+import type { CacheWrite, RecordedStep } from '../cache/context.ts';
+import type { RecordedModel } from '../cache/provenance.ts';
 import { bound } from '../internal/text.ts';
 import { obj } from '../internal/objects.ts';
 import { markAbandonedRejection, relocateStack } from '../internal/abandoned.ts';
@@ -24,6 +22,8 @@ import { redactedCopy } from './redact-opening.ts';
 import { AppLogStore } from './log-stream.ts';
 
 export { MAX_EVENT_DETAIL_CHARS, type StepEvent, type StepEventNetwork };
+
+const MAX_MODEL_NAME_CHARS = 300;
 
 export const TEST_STEP_API = 'test.step';
 
@@ -69,38 +69,36 @@ export interface StepModelInfo {
 }
 
 /**
- * How the trace cache participated in one agent step. `self-finalized` means
- * the full trace replayed and the step passed with zero model calls;
- * `agent-concluded` means a replayed prefix handed the step to the executor;
- * `missed` means the executor ran the step from the top, or under
- * `cache.strict` that the step failed without reaching the executor
- * (`replayedActions` says how far a replay got).
+ * Why the recorded code did not run or changed nothing. `no-entry`: nothing
+ * is recorded for the step. `retry`: a retry runs without the cache.
+ * `invalid-entry`: the recording could not be read.
+ */
+export type ReplayMissReason = 'retry' | 'no-entry' | 'invalid-entry';
+
+/**
+ * How the replay cache took part in one agent step. `self-finalized` means
+ * the recorded code ran and the step passed with zero model calls;
+ * `agent-concluded` means the code stopped partway, so the executor did the
+ * rest of the step or, where that is not safe, only judged the screen; `missed` means the executor ran
+ * the step from the top, or under `cache.strict` that the step failed
+ * without reaching the executor (`replayedActions` says how far a replay
+ * got).
  */
 export interface StepCacheInfo {
   mode: 'self-finalized' | 'agent-concluded' | 'missed';
   /** The miss or hand-off reason token; absent on `self-finalized`. */
-  reason?: TraceReplayMissReason | ReplayHandOffReason;
-  /**
-   * On a `gap` at a typed value: the rule that made the value this run's
-   * data rather than the flow's. Absent for a gap at a project tool.
-   */
-  derived?: DerivedReason;
-  /**
-   * `param-collision` when a fresh input overlaps another param or the
-   * step cannot be replayed with the input bound only to field fills.
-   */
-  notRecorded?: 'param-collision';
+  reason?: ReplayMissReason | ReplayHandOffReason;
   replayedActions: number;
   totalActions: number;
-  /** The full key digest. Its first 16 characters identify the YAML file. */
+  /** The full key digest. Its first 16 characters identify the `.replay.md` file. */
   entry?: string;
   /**
    * Why the replay missed or handed off, past what the reason token says:
-   * the recorded action it stopped at and what went wrong there, or the
-   * screen the recording started on against the one the step did.
+   * the error the recorded code stopped with, or why the step that ran in
+   * its place was not recorded.
    */
   detail?: string;
-  /** Configured model when the consulted entry was recorded; absent on older entries. */
+  /** Configured model when the consulted entry was recorded; absent when the step was recorded without one. */
   recordedBy?: RecordedModel;
 }
 
@@ -212,7 +210,7 @@ export type StepProgressFact =
       readonly verifies?: true;
       readonly durationMs: number;
       readonly modelCalls: number;
-      /** How the trace cache took part, as the finished step records it; absent when the cache was not consulted. */
+      /** How the replay cache took part, as the finished step records it; absent when the cache was not consulted. */
       readonly cache?: Pick<StepCacheInfo, 'mode' | 'reason'>;
       /** The same redacted error the finished step records. */
       readonly error?: SerializedError;
@@ -386,7 +384,7 @@ function isWeakKey(value: unknown): value is object {
 interface ActiveStep {
   readonly record: StepRecord;
   readonly verifies?: true;
-  completion?: TraceStep;
+  completion?: RecordedStep;
   readonly group: ActiveGroup | undefined;
   readonly owner: string;
   readonly stack?: string;
@@ -528,7 +526,7 @@ export class StepRecorder {
     return this.current()?.id;
   }
 
-  trackCompletion(): Readonly<TraceStep> | undefined {
+  trackCompletion(): Readonly<RecordedStep> | undefined {
     const step = this.currentStep();
     if (step === undefined) return undefined;
     step.completion ??= {
@@ -1266,8 +1264,8 @@ export class StepRecorder {
     if (cache.recordedBy === undefined) return cache;
     const { recordedBy, ...rest } = cache;
     const redact = this.redact ?? processSecrets.redact;
-    const model = readRecordedModel({ provider: redact(recordedBy.provider), model: redact(recordedBy.model) }, MAX_TRACE_DESCRIPTOR_CHARS);
-    return model === undefined ? rest : { ...rest, recordedBy: model };
+    const model = { provider: bound(redact(recordedBy.provider), MAX_MODEL_NAME_CHARS), model: bound(redact(recordedBy.model), MAX_MODEL_NAME_CHARS) };
+    return { ...rest, recordedBy: model };
   }
 
   private lastOwn(): StepRecord | undefined {

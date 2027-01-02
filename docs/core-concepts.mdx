@@ -78,10 +78,10 @@ also let you monitor staging or production with real data, without seeding
 it. Use a test account there, since the model sees what's on screen. See
 [Security](/security).
 
-Once the step passes with checks that prove it worked, e2e records the
-actions and [replays them](/cache) on the next run with no model call. When the UI
-changes and a recording no longer matches, the agent
-[steps in to adapt](/self-healing).
+Once the step passes with a check that proves it worked, e2e saves the agent's
+actions as code and [replays it](/cache) on the next run with no model call.
+When the UI changes and the code no longer works, the agent
+[finishes the step](/self-healing).
 
 Start with one call for the behavior under test, and use the names shown on
 screen. When the next step needs a known state,
@@ -174,8 +174,7 @@ that its validation message explains the problem.
   or use locators for those actions. An `expect` after `agent.act` catches a
   goal that passed the wrong way.
 - **Model calls add latency, cost, and occasional mistakes.** The
-  [replay cache](/cache) can skip model calls for recorded actions and
-  assertions on an unchanged screen.
+  [replay cache](/cache) skips model calls for recorded goals.
 
 ## Organize tests
 
