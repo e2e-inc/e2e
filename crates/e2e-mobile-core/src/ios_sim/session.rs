@@ -1811,6 +1811,16 @@ impl MobileSession for Session {
     fn close(&mut self, call: &Call) -> Outcome<()> {
         // The recording needs a moment to finish its file.
         let closed = self.0.read(call, |state, call| {
+            // iOS keeps cookies in memory and writes them out to binarycookies files about 2 seconds after a change,
+            // or within about 1.6 seconds of leaving the foreground. If a session is saved right after sign-in,
+            // the cookie file might not have been written yet. Going to the home screen and waiting a bit flushes the cookies.
+            if let Some((pid, info)) = state.app.clone().filter(|(pid, _)| is_running(*pid)) {
+                if state.accessibility.frontmost(call).is_ok_and(|front| front.is_some_and(|f| f.pid == pid)) {
+                    let _ = state.device.home();
+                    let _ = call.wait(Duration::from_millis(1600));
+                    let _ = state.device.launch(&info.bundle_id, &[], &[], false);
+                }
+            }
             let stopped = if state.video.is_some() { state.stop_video(call).map(drop) } else { Ok(()) };
             let restored = state.first_keyboards.restore(&call.cleanup(RESTORE_LIMIT));
             let freed = state.status_bar.free().map(drop);
