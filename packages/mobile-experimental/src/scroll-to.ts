@@ -226,18 +226,42 @@ function contentBoxes(signature: string): Map<string, string> {
 
 function bounces(before: string | undefined, after: string | undefined, furthest: number): boolean {
   if (before === undefined || after === undefined || before === after) return false;
-  const places = placesOf(before);
+  const was = placesOf(before);
+  const now = placesOf(after);
+  let near = 0;
+  let far = 0;
+  for (const [who, place] of now.unique) {
+    const from = was.unique.get(who);
+    if (from === undefined) {
+      if (!was.repeated.has(who)) far += 1;
+      continue;
+    }
+    const moved = Math.max(Math.abs(place[0] - from[0]), Math.abs(place[1] - from[1]));
+    if (moved === 0) continue;
+    if (moved <= furthest) near += 1;
+    else far += 1;
+  }
+  if (near + far > 0) return near * 2 > near + far;
   const moves: number[] = [];
-  for (const [who, [x, y]] of placesOf(after)) {
-    const from = places.get(who);
+  for (const [who, [x, y]] of now.repeated) {
+    const from = was.repeated.get(who);
     const moved = from === undefined ? 0 : Math.max(Math.abs(x - from[0]), Math.abs(y - from[1]));
     if (moved > 0) moves.push(moved);
   }
   return moves.filter((moved) => moved <= furthest).length * 2 > moves.length;
 }
 
-function placesOf(signature: string): Map<string, readonly [x: number, y: number]> {
-  return new Map(signature.split('\n').map(whoAndPlace));
+type Places = Map<string, readonly [x: number, y: number]>;
+
+function placesOf(signature: string): { readonly unique: Places; readonly repeated: Places } {
+  const unique: Places = new Map();
+  const repeated: Places = new Map();
+  for (const line of signature.split('\n')) {
+    const [who, place] = whoAndPlace(line);
+    if (repeated.has(who) || unique.delete(who)) repeated.set(who, place);
+    else unique.set(who, place);
+  }
+  return { unique, repeated };
 }
 
 function whoAndPlace(line: string): [who: string, place: readonly [x: number, y: number]] {
