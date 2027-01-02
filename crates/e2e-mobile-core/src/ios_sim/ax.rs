@@ -4,11 +4,11 @@
 //! `AXPAttributeUserTestingSnapshot`, makes the bridge take XCTest's own snapshot, so one request answers the whole tree
 //! and nothing has to be installed or started on the simulator.
 
-use super::device::{Device, SERVICE_STARTS, TICK, process_name};
+use super::device::{Device, PageWords, SERVICE_STARTS, TICK, process_name};
 use super::objc::*;
 use super::tree::{
-    Element, KEYBOARD_WINDOW, MAX_OVERFLOW_PROBES, Modals, element_kind, has_in_front_of_modal, kind, mark_cut_off, overflow_candidates, proves_overflow,
-    shows_what_is_behind,
+    Element, KEYBOARD_WINDOW, MAX_OVERFLOW_PROBES, Modals, PageFacts, element_kind, has_in_front_of_modal, kind, mark_cut_off, overflow_candidates,
+    proves_overflow, shows_what_is_behind,
 };
 use crate::call::Call;
 use crate::types::*;
@@ -21,7 +21,7 @@ use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, Once, PoisonError};
+use std::sync::{Mutex, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 const FRAMEWORK: &str = "/System/Library/PrivateFrameworks/AccessibilityPlatformTranslation.framework/AccessibilityPlatformTranslation";
@@ -58,6 +58,14 @@ mod attribute {
     pub const AUTOMATION_TYPE: i64 = 5058;
     pub const ALL: [i64; 12] =
         [ADDRESS, AUTOMATION_TYPE, BASE_TYPE, LABEL, VALUE, IDENTIFIER, FRAME, ACTIVATION_POINT, TRAITS, PLACEHOLDER, IN_TRANSITION, EXPANDED];
+    /// Whether an element of a page has `aria-pressed`.
+    pub const SUPPORTS_PRESSED: i64 = 2110;
+    /// A `UIAccessibilityContainerType`.
+    pub const CONTAINER: i64 = 2187;
+    /// Whether an element of a page has `aria-haspopup`. A `<select>` has none.
+    pub const HAS_POPUP: i64 = 2200;
+    /// What only a web page says of its elements.
+    pub const PAGE: [i64; 3] = [SUPPORTS_PRESSED, CONTAINER, HAS_POPUP];
     /// What tells one element from another, and what it is.
     pub const PLACE: [i64; 3] = [ADDRESS, AUTOMATION_TYPE, BASE_TYPE];
 }
@@ -93,6 +101,8 @@ pub struct Accessibility {
     /// The bridge was ended once on this boot. If that did not help, another time will not either.
     restarted: bool,
     modals: Modals,
+    /// Read from the runtime's files once a page has an element that may need them.
+    page_words: OnceLock<Vec<PageWords>>,
     /// The layout that was last probed with every answer in time, when it was probed, and the scrollers that overflow in
     /// it. A screen that is read again right away as it was is not probed again.
     overflow_cache: Mutex<Option<(u64, Instant, Vec<usize>)>>,
@@ -142,7 +152,8 @@ impl Accessibility {
             children: ns("UIAccessibilitySnapshotKeyChildren"),
             element: ns("UIAccessibilitySnapshotKeyElement"),
         };
-        Ok(Self { device: device.clone(), keys, restarted: false, modals: Modals::default(), overflow_cache: Mutex::new(None) })
+        let (modals, overflow_cache) = (Modals::default(), Mutex::new(None));
+        Ok(Self { device: device.clone(), keys, restarted: false, modals, page_words: OnceLock::new(), overflow_cache })
     }
 
     /// Asks the bridge, and answers `None` when it had nothing to say.
@@ -265,10 +276,13 @@ impl Accessibility {
         let display = NSNumber::new_u32(0);
         let at: Id = guard("naming a point", || Ok(unsafe { msg_send![class(c"NSValue")?, valueWithPoint: NSPoint { x: point.x, y: point.y }] }))?;
         let Some(found) = self.request(request::HIT_TEST, 0, None, &dict(&[("displayId", &display), ("point", &at)]), call)? else { return Ok(None) };
-        let Some(root) = self.raw_tree(&found, &attribute::ALL, 0, Extent { max_children: 0, behind_modals: false }, call)? else { return Ok(None) };
+        let Some(root) = self.raw_tree(&found, &[&attribute::ALL[..], &attribute::PAGE].concat(), 0, Extent { max_children: 0, behind_modals: false }, call)?
+        else {
+            return Ok(None);
+        };
         guard("reading the element at a point", || {
             let raw_attributes = as_dict(&root).and_then(|root| root.objectForKey(&self.keys.attributes));
-            Ok(raw_attributes.as_deref().and_then(as_dict).map(|attributes| element(attributes, 0)))
+            Ok(raw_attributes.as_deref().and_then(as_dict).map(|attributes| self.element(attributes, 0)))
         })
     }
 
@@ -328,6 +342,17 @@ impl Accessibility {
         self.read(element, &attribute::ALL, MAX_DEPTH, extent, call)
     }
 
+    /// The tree of what another process draws, as WebKit does a page.
+    fn remote_tree(&self, element: &AnyObject, extent: Extent, call: &Call) -> Outcome<Option<Elements>> {
+        self.read(element, &[&attribute::ALL[..], &attribute::PAGE].concat(), MAX_DEPTH, extent, call)
+    }
+
+    fn element(&self, attributes: &Dict, depth: u32) -> Element {
+        let mut element = element(attributes, depth);
+        element.name_in_page(|| self.page_words.get_or_init(|| self.device.page_words()));
+        element
+    }
+
     fn read(&self, element: &AnyObject, attributes: &[i64], max_depth: u32, extent: Extent, call: &Call) -> Outcome<Option<Elements>> {
         let Some(root) = self.raw_tree(element, attributes, max_depth, extent, call)? else { return Ok(None) };
         guard("reading the accessibility tree", || {
@@ -344,7 +369,7 @@ impl Accessibility {
         if let Some(attributes) = from.objectForKey(&self.keys.attributes)
             && let Some(attributes) = as_dict(&attributes)
         {
-            let element = element(attributes, depth);
+            let element = self.element(attributes, depth);
             in_keyboard |= element.class == KEYBOARD_WINDOW || element.kind == kind::KEYBOARD;
             into.list.push(element);
         }
@@ -497,7 +522,7 @@ impl Accessibility {
             let depth = element.depth;
             whole.list.push(element);
             let Some(reference) = is_remote.then(|| remotes.next()).flatten() else { continue };
-            let Some(mut inner) = self.tree(&reference, extent, call)? else {
+            let Some(mut inner) = self.remote_tree(&reference, extent, call)? else {
                 whole.truncated |= !process_name(process_of(&reference)?).is_some_and(|name| draws_drags(&name));
                 continue;
             };
@@ -510,7 +535,7 @@ impl Accessibility {
                     break;
                 }
                 call.wait(Duration::from_millis(30))?;
-                if let Some(again) = self.tree(&reference, extent, call)? {
+                if let Some(again) = self.remote_tree(&reference, extent, call)? {
                     inner = again;
                 }
             }
@@ -548,7 +573,7 @@ impl Accessibility {
             let automation = child.objectForKey(&self.keys.attributes);
             let automation =
                 automation.as_deref().and_then(as_dict).and_then(|attributes| attributes.objectForKey(&NSNumber::new_i64(attribute::AUTOMATION_TYPE)));
-            if automation.is_some_and(|automation| element_kind(whole(&automation) as u16, 0, "") == kind::REMOTE)
+            if automation.is_some_and(|automation| element_kind(whole(&automation) as u16, 0, "", PageFacts::default()) == kind::REMOTE)
                 && let Some(references) = references.filter(|references| at < references.len())
                 && let Some(reference) = as_dict(&references.objectAtIndex(at)).and_then(|reference| reference.objectForKey(&self.keys.element))
             {
@@ -656,19 +681,25 @@ fn element(attributes: &Dict, depth: u32) -> Element {
     let read = |attribute| get(attribute).map(|value| text(&value)).unwrap_or_default();
     let traits = get(attribute::TRAITS).map_or(0, |value| whole(&value) as u64);
     let class = read(attribute::BASE_TYPE);
+    let value = read(attribute::VALUE);
+    let says = |attribute: i64| get(attribute).map_or(0, |value| whole(&value));
+    let page =
+        PageFacts { stays_pressed: says(attribute::SUPPORTS_PRESSED) == 1, has_popup: says(attribute::HAS_POPUP) == 1, container: says(attribute::CONTAINER) };
     let frame = get(attribute::FRAME).map(|value| rect(&value)).unwrap_or_default();
     // One that has none, such as a menu's button, says that it is at zero.
     let activation = get(attribute::ACTIVATION_POINT).and_then(|value| point(&value)).filter(|point| *point != Point::default() && frame.contains(*point));
     Element {
         depth,
-        kind: element_kind(get(attribute::AUTOMATION_TYPE).map_or(0, |value| whole(&value) as u16), traits, &class),
+        kind: element_kind(says(attribute::AUTOMATION_TYPE) as u16, traits, &class, page),
         traits,
         frame,
         activation: activation.map(|point| Point { x: point.x - frame.x, y: point.y - frame.y }),
         class,
         label: read(attribute::LABEL),
         identifier: read(attribute::IDENTIFIER),
-        value: read(attribute::VALUE),
+        value,
+        page,
+        described: None,
         placeholder: read(attribute::PLACEHOLDER),
         address: read(attribute::ADDRESS),
         in_transition: get(attribute::IN_TRANSITION).is_some_and(|value| whole(&value) == 1),

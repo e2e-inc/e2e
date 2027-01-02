@@ -78,6 +78,21 @@ describe('locator expressions over a device snapshot', () => {
     expect(boxes({})).toEqual(['All', 'Milk', 'Some']);
   });
 
+  it('matches a mixed toggle button of a web page on neither pressed state', () => {
+    const nodes: NodeFixture[] = [
+      { depth: 0, role: 'WebView', rect: { x: 0, y: 0, width: 390, height: 844 } },
+      { depth: 1, role: 'Button', label: 'Some', checked: 'mixed', rect: { x: 0, y: 100, width: 390, height: 44 } },
+      { depth: 1, role: 'Button', label: 'Bold', checked: false, rect: { x: 0, y: 150, width: 390, height: 44 } },
+      { depth: 1, role: 'Button', label: 'Italic', checked: true, rect: { x: 0, y: 200, width: 390, height: 44 } },
+    ];
+    const { index } = project(nodes);
+    const buttons = (states: SemanticQuery['states']): string[] =>
+      resolveExpression(query('role', 'button', { states }), index, 'ios').map((entry) => entry.node.name ?? '');
+    expect(buttons({ pressed: false })).toEqual(['Bold']);
+    expect(buttons({ pressed: true })).toEqual(['Italic']);
+    expect(buttons({})).toEqual(['Some', 'Bold', 'Italic']);
+  });
+
   it('drops hidden nodes from any query kind when it says visible', () => {
     expect(names(query('text', 'Hidden'))).toEqual(['Hidden']);
     expect(names(query('text', 'Hidden', { visible: true }))).toEqual([]);

@@ -25,6 +25,7 @@ export interface ProjectedSnapshot {
 
 const ROLE_MAP: Readonly<Record<string, string>> = {
   'pop-up-button': 'button',
+  'combo-box': 'combobox',
   'disclosure-triangle': 'button',
   'text-field': 'textbox',
   'search-field': 'textbox',
@@ -444,6 +445,25 @@ type MutableNode = { -readonly [Key in keyof SemanticNode]: SemanticNode[Key] };
 type NodeStates = NonNullable<SemanticNode['states']>;
 type MutableStates = { -readonly [Key in keyof NodeStates]: NodeStates[Key] };
 
+function isWebToggle(source: RawNode, parent: ProjectedNode | undefined): boolean {
+  if (source.role !== 'Button' || source.checked === undefined) return false;
+  for (let ancestor = parent; ancestor !== undefined; ancestor = ancestor.parent) {
+    if (ancestor.kind === 'web-view') return true;
+  }
+  return false;
+}
+
+function applyToggleState(states: MutableStates, checked: boolean | undefined, webToggle: boolean): void {
+  if (checked === undefined) return;
+  if (webToggle) states.pressed = checked;
+  else states.checked = checked;
+}
+
+function headingLevel({ heading, roleDescription }: RawNode): number | undefined {
+  const level = heading ? /^heading level (\d+)$/.exec(roleDescription ?? '')?.[1] : undefined;
+  return level === undefined ? undefined : Number(level);
+}
+
 export function projectSnapshot(
   raw: readonly RawNode[],
   options: {
@@ -549,7 +569,7 @@ export function projectSnapshot(
     if (source.focused) states.focused = true;
     if (source.invisible || projected.behindKeyboard) states.hidden = true;
     if (secure) states.secure = true;
-    if (checked !== undefined) states.checked = checked;
+    applyToggleState(states, checked, isWebToggle(source, parent));
     const expanded = source.expanded ?? spelled?.expanded;
     if (expanded !== undefined) states.expanded = expanded;
     const readonly = readOnlyState(role, source.editable);
@@ -563,6 +583,8 @@ export function projectSnapshot(
     if (secure) node.inputPurpose = 'password';
     if (Object.keys(states).length > 0) node.states = states;
     if (attributes !== undefined) node.attributes = attributes;
+    const level = headingLevel(source);
+    if (level !== undefined) node.level = level;
     if (identifier !== undefined) node.testId = identifier;
     if (rect !== undefined) node.rect = { ...rect };
     if (identifier !== undefined) node.selector = `id=${quoteTerm(identifier)}`;

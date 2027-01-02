@@ -161,6 +161,13 @@ impl Device {
         languages.filter_map(|language| plist::from_file(language.path().join("SchemeApproval.strings")).ok()).chain([LinkPrompt::english()]).collect()
     }
 
+    /// What WebKit calls the elements of a page that it has no trait for, in every language it knows.
+    pub fn page_words(&self) -> Vec<PageWords> {
+        let framework = self.runtime_root().map(|root| root.join("System/Library/PrivateFrameworks/WebCore.framework"));
+        let languages = framework.and_then(|framework| std::fs::read_dir(framework).ok()).into_iter().flatten().flatten();
+        languages.filter_map(|language| plist::from_file(language.path().join("Localizable.strings")).ok()).chain([PageWords::english()]).collect()
+    }
+
     pub fn family(&self) -> Option<Family> {
         let kind = self.device_type()?;
         family_of(guarded(|| unsafe { msg_send![&*kind, productFamilyID] }))
@@ -778,6 +785,22 @@ pub struct LinkPrompt {
 impl LinkPrompt {
     pub fn english() -> Self {
         Self { title: "Open in “%@”?".into(), title_with_source: "“%@” wants to open “%@”".into(), open: "Open".into() }
+    }
+}
+
+/// The words of one language that WebKit puts at the end of the label of an element whose role has no trait.
+#[derive(serde::Deserialize)]
+pub struct PageWords {
+    pub alert: String,
+    #[serde(rename = "web dialog")]
+    pub dialog: String,
+    #[serde(rename = "web alert dialog")]
+    pub alert_dialog: String,
+}
+
+impl PageWords {
+    pub fn english() -> Self {
+        Self { alert: "alert".into(), dialog: "web dialog".into(), alert_dialog: "web alert dialog".into() }
     }
 }
 
