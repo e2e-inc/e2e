@@ -909,6 +909,11 @@ function formatDiscoveredApps(
     const filter = !hasQuery ? '' : ` matching ${JSON.stringify(trimmedQuery)}`;
     return `No ${scope}${filter} found on engine "${safeEngineName}".`;
   }
+  const bundleIdCounts = new Map<string, number>();
+  for (const app of apps) {
+    const key = normalizeAppSearchKey(app.bundleId);
+    bundleIdCounts.set(key, (bundleIdCounts.get(key) ?? 0) + 1);
+  }
   const runningCount = filtered.filter((app) => app.running).length;
   const noun = filtered.length === 1 ? 'app' : 'apps';
   const filterParts = [
@@ -917,12 +922,18 @@ function formatDiscoveredApps(
   ];
   const filterClause = filterParts.length === 0 ? '' : ` (${filterParts.join(', ')})`;
   const runningClause = runningOnly ? '' : `, ${runningCount} running`;
-  const header = `${filtered.length} ${noun} on ${safeEngineName}${filterClause}${runningClause}. Pass {app: {bundleId: "<id>"}} in engine.options to open_session:`;
+  let hasDuplicateWithPath = false;
   const lines = filtered.map((app) => {
     const display = formatAppDisplay(app);
     const status = app.running ? ' [running]' : '';
-    return `- ${display} (${escapeInlineField(app.bundleId)})${status}`;
+    const isDuplicateId = (bundleIdCounts.get(normalizeAppSearchKey(app.bundleId)) ?? 0) > 1;
+    const appPath = isDuplicateId && app.appPath !== undefined && app.appPath.trim() !== '' ? app.appPath : undefined;
+    if (appPath !== undefined) hasDuplicateWithPath = true;
+    const pathClause = appPath === undefined ? '' : ` - ${escapeInlineField(appPath)}`;
+    return `- ${display} (${escapeInlineField(app.bundleId)})${status}${pathClause}`;
   });
+  const duplicateHint = hasDuplicateWithPath ? ' (or {app: {appPath: "<path>"}} for duplicate bundle IDs)' : '';
+  const header = `${filtered.length} ${noun} on ${safeEngineName}${filterClause}${runningClause}. Pass {app: {bundleId: "<id>"}} in engine.options to open_session${duplicateHint}:`;
   return [header, ...lines].join('\n');
 }
 

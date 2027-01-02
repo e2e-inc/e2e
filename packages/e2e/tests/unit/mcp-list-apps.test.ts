@@ -190,6 +190,48 @@ describe('SessionHost.listApps', () => {
     );
   });
 
+  it('includes escaped appPath and an appPath hint when discovered apps share a bundle ID', async () => {
+    const apps: readonly EngineDiscoveredApp[] = [
+      {
+        bundleId: 'dev.example.shared',
+        name: 'SharedApp',
+        appPath: '/Applications/SharedApp.app',
+        running: false,
+      },
+      {
+        bundleId: 'DEV.EXAMPLE.SHARED',
+        name: 'SharedApp',
+        appPath: '/Users/dev/builds/nightly\n- Fake.app',
+        running: true,
+      },
+      {
+        bundleId: 'com.apple.calculator',
+        name: 'Calculator',
+        appPath: '/System/Applications/Calculator.app',
+        running: false,
+      },
+    ];
+    const host = createHost(async () => fakeDiscoveryEngine(apps));
+
+    const output = await host.listApps({ engine: '@e2e-dev/desktop' });
+    expect(output).toBe(
+      [
+        '3 apps on desktop, 1 running. Pass {app: {bundleId: "<id>"}} in engine.options to open_session (or {app: {appPath: "<path>"}} for duplicate bundle IDs):',
+        '- SharedApp (dev.example.shared) - /Applications/SharedApp.app',
+        '- SharedApp (DEV.EXAMPLE.SHARED) [running] - /Users/dev/builds/nightly\\n- Fake.app',
+        '- Calculator (com.apple.calculator)',
+      ].join('\n'),
+    );
+
+    const runningOnly = await host.listApps({ engine: '@e2e-dev/desktop', runningOnly: true });
+    expect(runningOnly).toBe(
+      [
+        '1 app on desktop (running only). Pass {app: {bundleId: "<id>"}} in engine.options to open_session (or {app: {appPath: "<path>"}} for duplicate bundle IDs):',
+        '- SharedApp (DEV.EXAMPLE.SHARED) [running] - /Users/dev/builds/nightly\\n- Fake.app',
+      ].join('\n'),
+    );
+  });
+
   it('translates errors outside a session, validates malformed results, and honors cancellation in both loader and listApps', async () => {
     const syncThrowEngine: DiscoveryEngine = {
       name: 'sync-fail',

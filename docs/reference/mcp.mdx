@@ -133,10 +133,12 @@ open_session {target: "web", headed: true}
 
 Lists installed and currently running apps that an engine can drive, without
 opening a session or launching any app. Returns each app's display name,
-localized name when different, bundle ID, and `[running]` marker so you can
-pass `{app: {bundleId: "<id>"}}` in `engine.options` to `open_session`. Works
-both inside configured projects and without a config file, runs in an isolated
-secret scope, and carries the same non-read-only, open-world tool hints as
+localized name when different, bundle ID, `[running]` marker, and bundle path
+when multiple discovered apps share a bundle ID, so you can pass
+`{app: {bundleId: "<id>"}}` (or `{app: {appPath: "<path>"}}` to pick a specific
+sibling build) in `engine.options` to `open_session`. Works both inside
+configured projects and without a config file, runs in an isolated secret
+scope, and carries the same non-read-only, open-world tool hints as
 `open_session {engine}`.
 
 ```txt
