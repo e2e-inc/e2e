@@ -384,6 +384,9 @@ describe('web engine lifecycle', () => {
         await handle.navigate({ url: `${app.url}/values` }, operation());
 
         expect(names(await handle.locate(shared, operation()))).toEqual(['First', 'Second', 'Third']);
+        const shown = (value: string): LocatorExpression => ({ kind: 'query', query: { kind: 'displayValue', value: { kind: 'string', value, exact: true } } });
+        expect(names(await handle.locate(shown('South Korea'), operation()))).toEqual(['Country']);
+        expect(await handle.locate(shown('KR'), operation())).toEqual([]);
         expect(names(await handle.locate({ kind: 'index', source: shared, index: 'first' }, operation()))).toEqual(['First']);
         expect(names(await handle.locate({ kind: 'index', source: shared, index: 1 }, operation()))).toEqual(['Second']);
         expect(names(await handle.locate({ kind: 'index', source: shared, index: 'last' }, operation()))).toEqual(['Third']);

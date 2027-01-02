@@ -70,6 +70,14 @@ export interface ResolveExpressionOptions {
    * app is the accessibility label.
    */
   readonly labels?: (node: SemanticNode) => readonly string[] | undefined;
+  /**
+   * Returns the values a node shows in place of its `value`, or `undefined`
+   * when it shows its `value`. On the web, a select shows the text of its
+   * selected options, while its `value` is the first one's `value`
+   * attribute, which the page need not show. When it returns a list, a
+   * `displayValue` query matches any entry of that list instead of `value`.
+   */
+  readonly displayValues?: (node: SemanticNode) => readonly string[] | undefined;
 }
 
 const NON_WHITESPACE = /\S/u;
@@ -159,7 +167,8 @@ function compileFilter(
  * alone with `textQuery: 'text'`), and both answer with the innermost match,
  * since a container echoing a descendant's text is not a second match. With
  * `labels`, `label` matches the returned labels instead and keeps every match.
- * `placeholder`, `displayValue`, and `testId` compare their one field.
+ * `placeholder`, `displayValue`, and `testId` compare their one field, and
+ * with `displayValues`, `displayValue` matches the returned values instead.
  * `visible` drops hidden nodes from any kind. `scope`, on a query or a
  * custom node, searches strict descendants of the scope's matches; `filter`
  * keeps a match whose own or descendants' name, text, or value matches
@@ -410,9 +419,9 @@ function roleState(node: SemanticNode, key: (typeof STATE_KEYS)[number]): boolea
 
 function compileQueryMatcher(
   query: SemanticQuery,
-  { textQuery = 'nameOrText', labels, offTree, roleHidden, mixed }: ResolveExpressionOptions,
+  { textQuery = 'nameOrText', labels, displayValues, offTree, roleHidden, mixed }: ResolveExpressionOptions,
 ): { matchesQuery: (node: SemanticNode) => boolean; innermost: boolean } {
-  const matches = compileKindMatcher(query, textQuery, labels, roleHidden === undefined, mixed);
+  const matches = compileKindMatcher(query, textQuery, labels, displayValues, roleHidden === undefined, mixed);
   const visible = query.visible === true ? (node: SemanticNode) => node.states?.hidden !== true && matches(node) : matches;
   return {
     matchesQuery:
@@ -427,6 +436,7 @@ function compileKindMatcher(
   query: SemanticQuery,
   textQuery: NonNullable<ResolveExpressionOptions['textQuery']>,
   labels: ResolveExpressionOptions['labels'],
+  displayValues: ResolveExpressionOptions['displayValues'],
   roleSkipsHidden: boolean,
   mixed: ResolveExpressionOptions['mixed'],
 ): (node: SemanticNode) => boolean {
@@ -483,7 +493,11 @@ function compileKindMatcher(
     }
     case 'displayValue': {
       const matches = compileTextMatcher(query.value);
-      return (node) => node.value !== undefined && matches(node.value);
+      return (node) => {
+        const shown = displayValues?.(node);
+        if (shown !== undefined) return shown.some(matches);
+        return node.value !== undefined && matches(node.value);
+      };
     }
     case 'testId': {
       const matches = compileTextMatcher(query.value);

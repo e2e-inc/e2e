@@ -292,6 +292,7 @@ export interface Walked {
   readonly mixed: Set<string>;
   readonly ariaReads: Map<string, AriaRead>;
   readonly labels: Map<string, readonly string[]>;
+  readonly displayValues: Map<string, readonly string[]>;
   readonly documentOf: Map<string, string>;
   readonly frameDocuments: Map<string, string>;
   readonly loadingFrames: Set<string>;
@@ -401,16 +402,19 @@ function indexDocument(walk: Walk, read: DocumentRead, ids: string[], frameId: s
   const mixed = new Set(ids.filter((_, index) => nodes[index]?.mixed === true));
   const frameElements = new Set(ids.filter((_, index) => nodes[index]?.frameSelector !== undefined));
   const labels = new Map<string, readonly string[]>();
+  const displayValues = new Map<string, readonly string[]>();
   const ariaReads = new Map<string, AriaRead>();
   for (const [index, id] of ids.entries()) {
     const found = nodes[index]?.labels;
     if (found !== null && found !== undefined) labels.set(id, found);
+    const shown = nodes[index]?.displayValues;
+    if (shown !== undefined) displayValues.set(id, shown);
     const aria = nodes[index]?.ariaRead;
     if (aria !== undefined) ariaReads.set(id, aria);
   }
   const documentOfId = new Map<string, string>(ids.map((id) => [id, frameId]));
   const shadowOrder = new Map<string, number>(Object.entries(read.order ?? {}).map(([id, root]) => [alias(id), root]));
-  return { homes, selected, textMatches, labelMatches, valued, ariaHidden, mixed, frameElements, labels, ariaReads, documentOfId, shadowOrder };
+  return { homes, selected, textMatches, labelMatches, valued, ariaHidden, mixed, frameElements, labels, displayValues, ariaReads, documentOfId, shadowOrder };
 }
 
 function addAll(into: Set<string>, ids: Iterable<string>): void {
@@ -434,7 +438,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
   const { page, settings } = walk;
   const { read, ids, location, main, enterFrames, frameSelectors } = await readFrame(walk, frameId, framePath.length, budget, mainDocument);
   const { nodes } = read;
-  const { homes, selected, textMatches, labelMatches, valued, ariaHidden, mixed, frameElements, labels, ariaReads, documentOfId, shadowOrder } =
+  const { homes, selected, textMatches, labelMatches, valued, ariaHidden, mixed, frameElements, labels, displayValues, ariaReads, documentOfId, shadowOrder } =
     indexDocument(walk, read, ids, frameId, framePath, documents);
   const frameDocuments = new Map<string, string>();
   const crashedFrames = new Set<string>();
@@ -507,6 +511,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     addAll(frameElements, inner.frameElements);
     for (const [id, aria] of inner.ariaReads) ariaReads.set(id, aria);
     for (const [id, found] of inner.labels) labels.set(id, found);
+    for (const [id, shown] of inner.displayValues) displayValues.set(id, shown);
     for (const [matchedSelector, matched] of inner.selected) {
       const into = selected.get(matchedSelector) ?? new Set<string>();
       addAll(into, matched);
@@ -529,6 +534,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     mixed,
     ariaReads,
     labels,
+    displayValues,
     documentOf: documentOfId,
     frameDocuments,
     loadingFrames,

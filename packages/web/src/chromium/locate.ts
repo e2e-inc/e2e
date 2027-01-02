@@ -620,6 +620,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
     const offTree = (node: SemanticNode): boolean => read.ariaHidden.has(node.ref.id);
     const mixed = (node: SemanticNode): boolean => read.mixed.has(node.ref.id);
     const labels = (node: SemanticNode): readonly string[] | undefined => read.labels.get(node.ref.id);
+    const displayValues = (node: SemanticNode): readonly string[] | undefined => read.displayValues.get(node.ref.id);
     const answers = new Map<string, ReadonlySet<string>>(read.selected);
     const selectedOrder = new Map<string, ReadonlyMap<string, number>>(
       [...read.selected.entries()].map(([sel, set]) => [sel, new Map([...set].map((id, at) => [id, at]))]),
@@ -716,7 +717,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
     const oneDocument = (part: LocatorExpression, scope: string): void => {
       if (spansDocuments(part, scope)) throw unsupported('a locator chained from or() of locators in different frames cannot be resolved: build it in each frame');
     };
-    const resolveOptions = (document: string) => ({ textQuery: 'text' as const, roleHidden: offTree, mixed, labels, custom: answerIn(document) });
+    const resolveOptions = (document: string) => ({ textQuery: 'text' as const, roleHidden: offTree, mixed, labels, displayValues, custom: answerIn(document) });
     const textMatches = new Map<string, Set<string>>(patternEntries.map(([key], at) => [key, read.textMatches[at] ?? new Set<string>()]));
     const labelMatches = new Map<string, Set<string>>(labelPatternEntries.map(([key], at) => [key, read.labelMatches[at] ?? new Set<string>()]));
     const textFilters = new Map<string, (id: string) => boolean>();

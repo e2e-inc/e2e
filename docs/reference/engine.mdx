@@ -1833,6 +1833,7 @@ export interface ResolveExpressionOptions {
   readonly roleHidden?: (node: SemanticNode) => boolean;
   readonly mixed?: (node: SemanticNode) => boolean;
   readonly labels?: (node: SemanticNode) => readonly string[] | undefined;
+  readonly displayValues?: (node: SemanticNode) => readonly string[] | undefined;
 }
 ```
 
@@ -1871,6 +1872,10 @@ async locate(expression) {
   so a button named by its own text doesn't match. It also keeps every match instead of only the
   innermost one. Without `labels`, a `label` query matches `name`, which on a
   device or desktop app is the accessibility label.
+- With `displayValues`, a `displayValue` query matches any string the
+  callback returns for a node instead of its `value`, and falls back to
+  `value` when it returns `undefined`. On the web, a select returns the text
+  of its selected options.
 - An engine whose tree is the whole truth (a device, a desktop app) calls
   it. A browser engine answers with its own query engine, where `text` reads
   text content and never an accessible name.

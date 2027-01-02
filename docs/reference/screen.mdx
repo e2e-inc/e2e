@@ -278,7 +278,8 @@ do not contain each other remain `LOCATOR_AMBIGUOUS`.
 
 #### `getByDisplayValue`
 
-Matches controls by their displayed value.
+Matches controls by their displayed value. In the web engine, a select
+matches by the text of its selected options, not by their `value` attributes.
 
 ```ts
 getByDisplayValue(value: TextMatch, options?: TextMatchOptions): Locator;
