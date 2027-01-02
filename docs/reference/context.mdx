@@ -81,13 +81,15 @@ await app.open();
 - `get`, `set`, and `clear` are bounded by
   [`timeout`](/reference/config#timeout).
 - On mobile, `get` and `set` also schedule a cleanup: when the context closes,
-  the app's data is cleared. See [Storage cleanup](/reference/mobile#storage-cleanup).
+  the app's data is cleared (and on a local iOS simulator, the entire simulator
+  keychain is reset, affecting all apps; use a dedicated simulator). See
+  [Storage cleanup](/reference/mobile#storage-cleanup).
 
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | `set` gets anything but a `Blob`. |
-| `SESSION_MISMATCH` | `set` gets a `Blob` created for another engine, engine version, platform, or app. |
-| `SESSION_EXPIRED` | `set` gets a `Blob` whose storage has expired. |
+| `SESSION_MISMATCH` | `set` gets the `Blob` returned by `get()` in this process for another engine, engine version, environment, platform, or app. |
+| `SESSION_EXPIRED` | `set` gets the `Blob` returned by `get()` in this process whose storage has expired. |
 | `SESSION_INVALID` | `set` gets a `Blob` that holds no storage the engine wrote. |
 | `ACTION_FAILED`, `ENGINE_FAILURE` | The operation or the engine failed. |
 | `UNSUPPORTED_CAPABILITY` | `get` or `set` on an engine with no storage, `clear` on one that can't reset, or on a device with no `app.bundleId`, the build not installed yet. On web, `get` when IndexedDB holds a value it can't restore, such as a `CryptoKey` or `FileList`. |
