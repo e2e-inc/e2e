@@ -1373,9 +1373,12 @@ impl State {
         let Some(bundle_id) = &params.bundle_id else {
             let url = params.url.as_deref().ok_or_else(|| DriverFailure::invalid_argument("openApp takes an app, a url, or both"))?;
             let before = self.accessibility.front(call)?.pid;
+            let started = Instant::now();
             self.open_url(url, None, None, call)?;
+            // Preserve the overall 3.2 s window for a cold app to come forward when the 1.2 s prompt wait was skipped.
+            let wait = Duration::from_millis(3200).saturating_sub(started.elapsed()).max(Duration::from_secs(2));
             // The app that is in front may handle the link itself, so no change is an answer too.
-            self.until(Duration::from_secs(2), call, |state, call| Ok(state.accessibility.frontmost(call)?.is_some_and(|front| front.pid != before)))?;
+            self.until(wait, call, |state, call| Ok(state.accessibility.frontmost(call)?.is_some_and(|front| !front.is_home() && front.pid != before)))?;
             return self.foreground_app(call)?.ok_or_else(|| {
                 DriverFailure::engine("no app opened the url").delivered().with_hint("install an app that handles it, or name the app to open")
             });
