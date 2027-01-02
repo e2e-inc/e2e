@@ -40,6 +40,7 @@ import { ScreenRest } from './surface-rest.ts';
 import { rejectPartialScreenshot, SurfaceScreenshots } from './surface-screenshots.ts';
 import { surfaceSettings, type SurfaceSettings } from './surface-settings.ts';
 import { AttemptVideos, VideoRecorder } from './video.ts';
+import type { DeviceInfo } from './wire.ts';
 
 export type { AppLaunchOptions, InstallAppOptions, InstalledApp } from './surface-apps.ts';
 
@@ -88,6 +89,7 @@ export class NativeMobileSurface {
   private readonly located = new Map<string, NodeBinding>();
   private idCounter = 0;
   private bound: BoundDevice | undefined;
+  private boundKind: DeviceInfo['kind'] | undefined;
   private localeToRestore: { readonly locale: string | null } | undefined;
   private readonly localeChanges = new Set<Promise<unknown>>();
   private readonly videos = new VideoRecorder({
@@ -143,6 +145,10 @@ export class NativeMobileSurface {
     return this.bound;
   }
 
+  get deviceKind(): DeviceInfo['kind'] | undefined {
+    return this.boundKind;
+  }
+
   get drives(): readonly string[] {
     return [this.device?.deviceId, this.bound?.deviceId].filter((id) => id !== undefined);
   }
@@ -181,12 +187,13 @@ export class NativeMobileSurface {
     this.link.where = `session ${session} on ${binding.device}`;
     const driver = await openDevice(this.access, binding.deviceId, { signal, timeoutMs: OPEN_DEVICE_MS });
     this.link.driver = driver;
-    const { id, name } = driver.session.device;
+    const { id, name, kind } = driver.session.device;
     this.stateLifecycle.attach(this.storageBackend(driver), {
       slot: { directory: resource.receiptDir ?? receiptDirectory(), device: `${platform}:${id}` },
     });
     await this.stateLifecycle.drainAndScrub({ signal });
     this.bound = { session, deviceId: id, deviceName: name };
+    this.boundKind = kind;
   }
 
   private storageBackend(driver: OpenMobileDriver): StorageBackend | undefined {
@@ -331,6 +338,7 @@ export class NativeMobileSurface {
     if (driver !== undefined && this.videos.active) await this.videos.settle({ signal: within(half), timeoutMs: half });
     this.link.driver = undefined;
     this.bound = undefined;
+    this.boundKind = undefined;
     this.device = undefined;
     this.stateLifecycle.detach();
     this.forgetNodes();
