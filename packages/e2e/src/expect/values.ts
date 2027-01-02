@@ -15,6 +15,7 @@ import type { PassOptions, StandardSchemaV1, WebResponse } from '@e2e-dev/core/l
 import type { Class, NegatedPromisedValueExpectation, NegatedValueExpectation, PromisedValueExpectation, PropertyPath, ThrowExpectation, ValueExpectation, ValueMatcherName } from '../types/expect.ts';
 import type { VideoAssertionOptions, VideoWindow } from '../types/video-review.ts';
 import { isRuntimeSkip } from '../internal/skip.ts';
+import { isPendingFailure } from '@e2e-dev/core/lib/engine/pending-errors';
 import { format, formatStrict, isError } from './format.ts';
 import { isCloseTo, validDigits } from './close-to.ts';
 import { withMessage } from './heading.ts';
@@ -645,6 +646,7 @@ async function settled(
   if ('error' in outcome && isRuntimeSkip(outcome.error)) throw outcome.error;
   if (kind === 'resolves') {
     if ('value' in outcome) return { settledWith: outcome.value };
+    if (isPendingFailure(outcome.error)) throw outcome.error;
     fail(withMessage(message, `expected the promise to resolve, but it rejected with ${format(outcome.error)}`));
   }
   if ('error' in outcome) return { settledWith: outcome.error };

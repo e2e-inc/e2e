@@ -3,6 +3,7 @@ import { RETRY_ALIGNS, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
 import type { DevTools } from './devtools.ts';
 import { nodeGone, notActionable } from './errors.ts';
 import { nextFrame, type NodeOps } from './in-page/node-ops.ts';
+import { blockedAt, HIDDEN_VIEW } from './views.ts';
 import type { AppWindow } from './windows.ts';
 
 export interface Box {
@@ -61,6 +62,11 @@ export async function waitReady<K extends ReadinessCheck>(target: WaitTarget, ch
     evaluate: async () => {
       const state: Readiness = await target.devtools.callOn(target.window.page, target.backendNodeId, check, ...args);
       if (!state.ok && state.final === true) throw notActionable(`the element cannot take the action: ${state.reason}`);
+      const hidden = state.ok && check !== 'checkFileInput' && (await target.window.page.placement())?.shown === false;
+      if (hidden) {
+        reason = HIDDEN_VIEW;
+        return false;
+      }
       if (state.ok && (check === 'checkConnected' || !(await blocked(target)))) return true;
       reason = state.ok ? 'it is inert (a modal or the app blocks it)' : state.reason;
       return false;
@@ -85,6 +91,11 @@ export async function actionablePoint(
   let point: ViewportPoint | undefined;
   let covered = false;
   let retries = 0;
+  const shown = async (at: ViewportPoint): Promise<ViewportPoint | string> => {
+    const refusal = blockedAt(await window.page.placement(), at);
+    covered = refusal !== undefined && refusal !== HIDDEN_VIEW;
+    return refusal ?? at;
+  };
   const probe = async (): Promise<ViewportPoint | string> => {
     if (covered && scroll) retries += 1;
     const align = covered && scroll ? COVERED_ALIGNS[retries % COVERED_ALIGNS.length] : undefined;
@@ -100,11 +111,11 @@ export async function actionablePoint(
       }
       probed = await devtools.callOn(window.page, backendNodeId, 'probeActionable', enabled, false);
     }
-    if (probed.ok) return hundredths(probed.point);
+    if (probed.ok) return await shown(hundredths(probed.point));
     if (probed.covered === true) {
       const { box } = await devtools.callOn(window.page, backendNodeId, 'stableBox', false);
       const own = box === null ? null : await devtools.callOn(window.page, backendNodeId, 'ownTreePoint', box);
-      if (own !== null) return hundredths(own);
+      if (own !== null) return await shown(hundredths(own));
     }
     covered = probed.covered === true || probed.outside === true;
     return probed.reason;
@@ -125,6 +136,48 @@ export async function actionablePoint(
     onTimeout: () => notActionable(`the element cannot take the action: ${reason ?? 'it never became actionable'}`),
   });
   if (point === undefined) throw notActionable(`the element cannot take the action: ${reason ?? 'it never became actionable'}`);
+  return point;
+}
+
+export async function positionedPoint(target: WaitTarget, offset: ViewportPoint): Promise<ViewportPoint> {
+  const { devtools, window, backendNodeId } = target;
+  let reason: string | undefined;
+  let point: ViewportPoint | undefined;
+  await pollCondition({
+    deadline: target.deadline,
+    signal: target.operation.signal,
+    negated: false,
+    evaluate: async () => {
+      const cut = new Error('the stability read outlasted the wait');
+      let probe: Awaited<ReturnType<NodeOps['probeCorner']>>;
+      try {
+        probe = await withTimeout(devtools.callOn(window.page, backendNodeId, 'probeCorner'), Math.max(1, target.deadline.remaining()), () => cut);
+      } catch (cause) {
+        if (cause !== cut) throw cause;
+        reason = reason ?? 'it never held still';
+        return false;
+      }
+      if (!probe.ok) {
+        reason = probe.reason;
+        return false;
+      }
+      const corner = probe.node.origin ?? probe.node.rect;
+      if (corner === null) {
+        reason = 'it is hidden, or has no box on screen';
+        return false;
+      }
+      const at = whole({ x: corner.x + offset.x, y: corner.y + offset.y });
+      const refusal = blockedAt(await window.page.placement(), at);
+      if (refusal !== undefined) {
+        reason = refusal;
+        return false;
+      }
+      point = at;
+      return true;
+    },
+    onTimeout: () => notActionable(`the element cannot take the action: ${reason ?? 'it never held still'}`),
+  });
+  if (point === undefined) throw notActionable(`the element cannot take the action: ${reason ?? 'it never held still'}`);
   return point;
 }
 

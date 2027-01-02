@@ -602,8 +602,8 @@ describe('legacy checkout', { fail: 'old payment form' }, () => {}); // with a r
 
 #### `describe.configure`
 
-Sets [`parallel`](#parallel) on the scope it is called in: the enclosing
-`describe`, or the whole file at the top level.
+Sets [`parallel`](#parallel), adds [`lock` names](#lock), or both for the
+enclosing `describe` or the whole file at the top level.
 
 ```ts
 import { describe, test } from 'e2e';
@@ -615,14 +615,15 @@ test('lists invoices', async ({ screen }) => {});
 ```
 
 - The call can come before or after the tests of its scope.
+- You can add locks across multiple calls.
 - `{ parallel: false }` at the top level keeps the file in order under
   [`fullyParallel`](/reference/config#fullyparallel).
 
 | Throws | When |
 | --- | --- |
-| `COLLECTION_ERROR` | `parallel` is already set for the scope, by the `describe` option or an earlier call. |
-| `COLLECTION_ERROR` | A key other than `parallel`. |
-| `COLLECTION_ERROR` | Any case [`parallel`](#parallel) lists. |
+| `COLLECTION_ERROR` | The call sets `parallel` for a scope that already has it, from the `describe` option or an earlier call. |
+| `COLLECTION_ERROR` | A key other than `parallel` or `lock`. |
+| `COLLECTION_ERROR` | Any case [`parallel`](#parallel) or [`lock`](#lock) lists. |
 
 #### `describe.only`
 
@@ -770,7 +771,7 @@ to save, and takes no `session`, `only`, `skip`, or `fail`.
 
 Resolution order: test, nearest group, outer groups, config, built-in
 default. Inside a [serial group](#serial), the group's `retries`, `trace`, and
-`video` apply.
+`video` apply. [`lock`](#lock) combines names from all scopes.
 
 | Throws | When |
 | --- | --- |
@@ -783,6 +784,7 @@ default. Inside a [serial group](#serial), the group's `retries`, `trace`, and
 | [`timeout`](#timeout) | `number` | `config.timeout` |
 | [`retries`](#retries) | `number` | `config.retries` |
 | [`tags`](#tags) | `readonly string[]` | - |
+| [`lock`](#lock) | `string \| readonly string[]` | - |
 | [`skip`](#skip) | `boolean \| string` | - |
 | [`fail`](#fail) | `boolean \| string` | - |
 | [`only`](#only) | `boolean` | - |
@@ -830,6 +832,42 @@ describe('checkout', { tags: ['billing', 'smoke'] }, () => {});
 
 Tags are distinct names, none blank, with no comma and no leading or
 trailing whitespace.
+
+#### `lock`
+
+Use the same lock name for tests that share a resource and must not overlap,
+even across targets.
+
+```ts
+test('exports May', { lock: 'exports' }, async ({ request }) => {
+  expect(await request.post('/api/exports', { json: { month: 'May' } })).toBeOK();
+  const latest = await request.get('/api/exports/latest');
+  expect(await latest.json()).toMatchObject({ month: 'May' });
+});
+```
+
+- Pass one name or a list such as `{ lock: ['exports', 'billing'] }`. The runner
+  waits for all names at once. Waiting uses no worker slot or test timeout, so
+  other work can run.
+- A target's tests start only after all its setup tests finish, so a setup test
+  waiting for a lock delays them too.
+- Names are case-sensitive. `test`, `test.setup`, `describe`, and
+  `describe.configure` add names. Duplicate names count once. An empty list adds
+  nothing and keeps inherited names.
+- Locks cover the whole scheduled batch, usually a file. The runner holds the
+  batch's locks through hooks and retries, then releases them when the batch
+  finishes or its worker exits. A worker fixture can tear down later, outside
+  the lock. Releasing a lock does not undo changes to the resource.
+- Locks do not guarantee run order. The runner can start a later batch while an
+  earlier batch waits for a lock.
+- `{ lock: '-exclusive-' }` blocks all other batches from running at the same
+  time, even those without a lock.
+- Locks coordinate workers within one run only. Separate runs and CI shards do
+  not share them.
+
+| Throws | When |
+| --- | --- |
+| `COLLECTION_ERROR` | A name is blank, starts or ends with whitespace, or is not a string. |
 
 #### `skip`
 
@@ -1340,15 +1378,21 @@ export const test = base.extend<{}, { database: Database }>({
   every fixture it names share one instance.
 - On Node.js, imports of the same ES module with different URL queries or
   fragments each get their own fixture instance.
-- On Node.js, another module `resolve` hook that changes a module's URL
-  differently from one load to the next can set the fixture up again while
-  the earlier instance is still active. Each worker fixture that names it is
-  set up again too. The runner adds a query parameter of its own when it
-  reloads a module, so a hook registered after the runner's loader that
-  appends `?name=1` to a URL without a query and `&name=1` to one with a
-  query changes the fragment of `./db.ts#primary` between loads. Set
-  parameters through `URL.searchParams`, which keeps them before the
-  fragment.
+- On Node.js, a `resolve` hook that changes a module's URL between loads can
+  start a second worker fixture while the first is still active. That change
+  also restarts dependent fixtures. For a fragment-only import like
+  `./db.ts#primary`, hooks that the config registers with
+  `module.registerHooks()` can append the same query parameter before the
+  runner adds its reload query. For these imports, your `load` hook receives
+  the URL returned by your `resolve` hook, without the reload query that
+  `import.meta.url` can have. If you cache generated source, ensure the cache
+  key includes every input that can affect the output, or invalidate the
+  cached entry when any input changes. If your `resolve` hook redirects such
+  an import to a file in `node_modules` or to a URL that is not `file:`, tests
+  and suite hooks declared there are collected only for the first test file
+  that imports it.
+  Different resolved fragments still keep separate fixtures. Use
+  `URL.searchParams` to put query parameters before the fragment.
 - On Bun, declare worker fixtures in an imported helper. A worker fixture
   declared in a test file gets a new instance each time Bun reloads the file,
   and the old instance stays set up until the worker ends.

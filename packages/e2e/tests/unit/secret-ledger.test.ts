@@ -57,6 +57,14 @@ describe('SecretLedger', () => {
     const value = `${'-'.repeat(100_000)}end`;
     expect(new SecretLedger([['long', value]]).redact(`a ${value} b`)).toBe('a <secret:long> b');
   });
+
+  it('inserts secret names literally even when they contain replacement patterns like $& or $$', () => {
+    const dollarAnd = new SecretLedger([['k$&', 'hunter2-secret']]);
+    expect(dollarAnd.redact('pw is hunter2-secret')).toBe('pw is <secret:k$&>');
+    expect(dollarAnd.redact('prefix <secret:other> hunter2-secret')).toBe('prefix <secret:other> <secret:k$&>');
+    const doubleDollar = new SecretLedger([['pa$$word', 'hunter2-secret']]);
+    expect(doubleDollar.redact('pw is hunter2-secret')).toBe('pw is <secret:pa$$word>');
+  });
 });
 
 describe('markers', () => {

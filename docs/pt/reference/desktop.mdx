@@ -305,7 +305,7 @@ argumento de inicialização.
 | Membro do contrato | Em um alvo desktop |
 | --- | --- |
 | `observe` | A árvore de acessibilidade de uma janela, com sheets e menus de contexto ou pop-up abertos: a primeira janela para `screen`, a ativa para o agente. Veja [Ler uma janela](#reading-a-window). |
-| `perform` | `tap`, `secondaryTap`, `fill`, `clear`, `check`, `uncheck`, `focus`, `scrollIntoView`, `selectOption`, `swipe` e `press`. Com [`physicalInput`](#physicalinput), também `doubleTap` e `hover`. `blur`, `longPress`, `dragTo`, `setInputFiles` e `modifiers` em toques não são declarados. |
+| `perform` | `tap`, `secondaryTap`, `fill`, `clear`, `check`, `uncheck`, `focus`, `scrollIntoView`, `selectOption`, `swipe` e `press`. Com [`physicalInput`](#physicalinput), também `doubleTap` e `hover`. Toques com posição precisam de `physicalInput`; sem ele, falham com `UNSUPPORTED_CAPABILITY`. `blur`, `longPress`, `dragTo`, `setInputFiles` e `modifiers` em toques não são declarados. |
 | `performAt` | Só com `physicalInput`: `tap`, `doubleTap`, `secondaryTap` e `hover` em um ponto. |
 | `keyboard` | `type` e `press` no que estiver em foco. [`screen.keyboard`](/reference/screen#keyboard) torna a janela dessa tela a key window do app primeiro. Veja [Teclas](#keys). |
 | `screens` | Cada janela é uma [tela do `context` do teste](/reference/context): `context.screens()` e `context.waitForScreen()`, e em cada tela `title`, `isClosed`, `isActive`, `activate` e `close`. O desktop não tem `newScreen` e roda só um app por teste. Para [abrir outro cliente](/reference/context#launch), indique um alvo diferente. |
@@ -584,6 +584,17 @@ então a usar o teclado real.
   sob o ponteiro, antes ou depois do movimento.
 - Um toque em um ponto, ou um hover, é recusado quando outra janela está por
   cima ali.
+- `tap({ position })` e `click({ position })` esperam até que a caixa do
+  elemento fique igual por 50 ms antes de clicar, e falham com `ACTION_FAILED`
+  se ela continuar se movendo até o tempo limite. Quando um elemento sem
+  identidade estável sai da posição anterior durante essa espera, a engine
+  verifica os candidatos que correspondem por papel, nome, test id e estrutura
+  dentro do mesmo contêiner identificável mais próximo. Duas ou mais
+  correspondências ali falham na hora com `ACTION_FAILED`. Uma única
+  correspondência só é seguida quando todos os contêineres não identificáveis
+  no caminho mantêm o mesmo papel, nome, ID e ordem entre irmãos idênticos.
+  Caso contrário, ou se a leitura da janela foi truncada, o runner resolve o
+  localizador de novo.
 - Depois que o primeiro clique de um clique duplo é enviado, o segundo vem
   logo em seguida, seja o que for que o primeiro abriu.
 - Dois alvos desktop rodam ao mesmo tempo. Com `physicalInput: true`, eles

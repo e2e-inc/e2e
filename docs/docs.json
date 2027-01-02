@@ -192,6 +192,7 @@
             "icon": "right-left",
             "pages": [
               "migrate/index",
+              "upgrading",
               "migrate/playwright",
               "migrate/cypress",
               "migrate/selenium",

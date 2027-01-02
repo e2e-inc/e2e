@@ -190,7 +190,7 @@ test('connect Stripe', async ({ app, screen, agent }) => {
 | Fill | Checks before the value resolves |
 | --- | --- |
 | Model-directed (`type_secret`) | The step declared the secret. The secret is configured. The target is an enabled, editable input on the newest observation. A password goes into a password field. Replay repeats these checks. |
-| Deterministic `fill(secret)` | None on the field: test code chose it. The value is still registered for redaction. |
+| Deterministic `fill(secret)` | None on the field: test code chose it. One exception on web: a fill that starts on a password field fails with `ACTION_FAILED` if focus turns or swaps it into a field that is not one. The value is still registered for redaction. |
 
 The model never sees or picks the value.
 
@@ -345,6 +345,11 @@ Redaction matches strings. These pass through:
 - a value a secret provider returns, in titles or tags, in what a test filter sees
   or sends, and in an `e2e explore --changed-since` brief, since these
   are redacted before any provider runs,
+- a value a secret provider returns, on a screen the app shows before the
+  worker first fills it, or in another worker. The runner learns the value
+  at the fill, and the worker's later tests keep redacting the last value
+  each provider returned, not the earlier values of a provider that returns
+  a new one on each fill,
 - console output of tests that run in the runner's own process, when an
   embedding host passes the config or tests in memory,
 - on [Moli](/integrations/moli) and Electron, a password field
@@ -442,7 +447,7 @@ Cache entries replay actions without a model and aren't signed.
 | Validation | Every entry is validated before use. An invalid entry is a miss. |
 | File name | The test file and title with a short hash of the expected key. A file larger than 1 MiB is refused. |
 | Key | Holds the agent's context only as a hash of its redacted text. |
-| Contents | Actions, replay checks, and a redacted summary. Local YAML files also show the redacted instruction in `prompt`, with parameter placeholders preserved. Replay runs only the recorded actions and read-only tool calls. Non-secret typed values are stored verbatim, including values the agent types from a read-only tool's output. A read-only [project tool](/tools#cached-runs) call stores the tool's name, its input, and an unsalted SHA-256 hash of its output (not the output itself). Because the hash is unsalted, a short output such as a six-digit code can be recovered from a committed entry by trying every possible value. A step with a replayable project tool call omits the agent's summary (which could quote tool output) and reports a generic summary on replay. A read-only tool call ends the recording as a gap, keeping only the actions before it, if e2e finds a known secret in its input before the tool runs or in its output when the call ends. |
+| Contents | Actions, replay checks, and a redacted summary. Local YAML files also show the redacted instruction in `prompt`, with parameter placeholders preserved. Replay runs only the recorded actions and read-only tool calls. Non-secret typed values are stored verbatim, including values the agent types from a read-only tool's output. A read-only [project tool](/tools#cached-runs) call stores the tool's name, its input, and an unsalted SHA-256 hash of its output (not the output itself). Because the hash is unsalted, a short output such as a six-digit code can be recovered from a committed entry by trying every possible value. A step with a replayable project tool call omits the agent's summary (which could quote tool output) and reports a generic summary on replay that names the tool. A read-only tool call ends the recording as a gap, keeping only the actions before it, if e2e finds a known secret in its input before the tool runs or in its output when the call ends. |
 | Project tools | Replay runs only a read-only tool the step still defines, with no `needsApproval` and no `toModelOutput`. It checks the input against the tool's schema before calling it. If a call's input or output holds a configured secret, e2e doesn't store it and hands the step off to the agent there. See [Cached runs](/tools#cached-runs) for the rest. |
 | Tool inputs | Before calling `execute`, e2e checks the stored input against the tool's `inputSchema` and passes that input unchanged. Anyone who edits a cache entry can choose any input the schema accepts, and on hand-off the tool's output reaches the agent. Review changes to committed cache entries like test code. |
 | Secret fills | Store a name and authorize the fill again on replay. |

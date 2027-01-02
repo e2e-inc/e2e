@@ -470,6 +470,7 @@ import { test } from 'e2e';
 for (const title of ['fails with its page path taken', 'fails the same way']) {
   test(title, async ({ screen }) => {
     await screen.navigate('/');
+    await screen.screenshot();
     const results = path.join('.e2e', 'results');
     for (const name of readdirSync(results)) mkdirSync(path.join(results, name, 'trace.md', 'in-the-way'), { recursive: true });
     throw new Error('nope');
@@ -485,7 +486,7 @@ test('runs after them', async ({ screen }) => {
       try {
         const { outcome, project } = await runProjectWithConfigFile(
           { 'tests/blocked.e2e.ts': suite },
-          { configSource: workerFakeConfigSource(1), runOptions: { onEvent: (event) => void events.push(event) } },
+          { configSource: workerFakeConfigSource(1, '', 'artifacts: true'), runOptions: { onEvent: (event) => void events.push(event) } },
         );
         project.cleanup();
         expect(outcome.report.run.results.map((result) => result.status)).toEqual(['failed', 'failed', 'passed']);

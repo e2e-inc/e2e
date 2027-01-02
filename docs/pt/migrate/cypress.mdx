@@ -160,7 +160,7 @@ As lacunas em “Planejado” estão no roadmap, e as lacunas em “Ainda não�
 | Arquivos `.feature` do Cucumber, `file:preprocessor` | Reescreva as features como testes. O TypeScript não precisa de pré-processador |
 | Testes de componente | Mantenha-os no Cypress. O e2e testa um app em execução |
 | `.parent()`, `.closest()`, `.siblings()`, `.next()` | Localize o ancestral e restrinja-o: `card.filter({ has: child })` |
-| `{ force: true }` | Aja sobre o rótulo visível, ou use `tap({ position })`, que pula as verificações de acionabilidade |
+| `{ force: true }` | Aja sobre o rótulo visível ou use `tap({ position })`. Ele não verifica se o elemento está habilitado nem se está coberto, mas espera mesmo assim que o elemento pare de se mover |
 
 ## O que é diferente de propósito
 

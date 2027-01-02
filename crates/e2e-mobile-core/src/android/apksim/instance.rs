@@ -3,7 +3,6 @@
 use super::socket::Control;
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
-use std::fs::Metadata;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -39,8 +38,9 @@ impl Instances {
             .ok_or_else(|| DriverFailure::engine("this user has no home directory, so there are no apksim instances").with_hint("set DROIDSIM_ROOT"))
     }
 
+    /// The server in the app takes a name that is no whole path for a socket that is no file, where this driver cannot dial.
     pub fn at(root: PathBuf) -> Self {
-        Self { root }
+        Self { root: std::path::absolute(&root).unwrap_or(root) }
     }
 
     fn runs(&self) -> PathBuf {
@@ -69,9 +69,12 @@ impl Instances {
     pub fn instance(&self, name: &str, call: &Call) -> Outcome<Instance> {
         let refuse = |path: &Path, why: &str| {
             DriverFailure::invalid_config(format!("{}: {} {why}, so it is not used", call.label(), path.display()))
-                .with_hint("apksim instances belong to one user: take the others' access away with `chmod go-w`, or remove it and install the app again")
+                .with_hint("apksim instances belong to one user: set DROIDSIM_ROOT to a directory of your own, or remove it and install the app again")
         };
         let directory = self.runs().join(name);
+        // SAFETY: takes nothing and cannot fail.
+        let user = unsafe { libc::geteuid() };
+        let mut open = Vec::new();
         for (path, seen) in [
             (self.root.clone(), std::fs::metadata(&self.root)),
             (self.runs(), std::fs::metadata(self.runs())),
@@ -80,11 +83,27 @@ impl Instances {
             match seen {
                 Ok(seen) if seen.is_symlink() => return Err(refuse(&path, "is a link")),
                 Ok(seen) if !seen.is_dir() => return Err(refuse(&path, "is no directory")),
-                Ok(seen) if !is_own(&seen) => return Err(refuse(&path, "belongs to another user or can be written by others")),
+                Ok(seen) if seen.uid() != user => return Err(refuse(&path, "belongs to another user")),
+                Ok(seen) if seen.mode() & 0o022 != 0 => open.push(path),
                 Ok(_) => {}
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
                 Err(error) => return Err(DriverFailure::engine(format!("{}: could not look at {}: {error}", call.label(), path.display()))),
             }
+        }
+        // All that is open is told at once, so that one command closes it.
+        if !open.is_empty() {
+            let shown: Vec<String> = open.iter().map(|path| path.display().to_string()).collect();
+            let fix = match open.iter().map(|path| path.to_str().map(crate::android::adb::quote)).collect::<Option<Vec<_>>>() {
+                Some(quoted) => format!("run `chmod go-w -- {}`", quoted.join(" ")),
+                None => "remove group and other write permission from those directories with `chmod go-w`".to_owned(),
+            };
+            return Err(DriverFailure::invalid_config(format!(
+                "{}: other users can write in {}, so {} is not used",
+                call.label(),
+                shown.join(", "),
+                super::id_of(name)
+            ))
+            .with_hint(format!("whoever writes there can stand in for the engine and read all that is typed: {fix}")));
         }
         // A Mac's disk finds `Demo` for `demo`, while the engine keeps the two apart.
         let names = self.names();
@@ -99,12 +118,6 @@ impl Instances {
     }
 }
 
-fn is_own(seen: &Metadata) -> bool {
-    // SAFETY: takes nothing and cannot fail.
-    let user = unsafe { libc::geteuid() };
-    seen.uid() == user && seen.mode() & 0o022 == 0
-}
-
 pub struct Instance {
     pub name: String,
     pub directory: PathBuf,
@@ -117,6 +130,11 @@ pub struct Report(Option<(SystemTime, u64, u64)>);
 impl Instance {
     pub fn control(&self) -> Control {
         Control::new(self.directory.join("control.sock"))
+    }
+
+    /// Where this driver's server listens while it runs in the app of the instance.
+    pub fn server_socket(&self) -> PathBuf {
+        self.directory.join("e2e.sock")
     }
 
     /// Where an app is installed.
@@ -141,11 +159,16 @@ impl Instance {
     /// Empties what the app keeps, and leaves the directories the engine made for it.
     pub fn clear_data(&self, package: &str) -> std::io::Result<()> {
         let data = self.directory.join("data");
-        for directory in [data.join("data").join(package), data.join("user_de").join("0").join(package)] {
-            // What a link on the way leads to is no part of the instance.
+        // What the app keeps on the storage it shares with others goes too, as on a device: all but its OBBs.
+        let shared = self.directory.join("sdcard").join("Android");
+        let directories = [data.join("data"), data.join("user_de").join("0"), shared.join("data"), shared.join("media")].map(|kept| kept.join(package));
+        // Check every path for a link before removing anything so a symlinked directory never leaves a partial wipe.
+        for directory in &directories {
             if let Some(link) = directory.ancestors().take_while(|path| *path != self.directory).find(|path| path.is_symlink()) {
                 return Err(std::io::Error::other(format!("{} is a link", link.display())));
             }
+        }
+        for directory in directories {
             let entries = match std::fs::read_dir(&directory) {
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
                 entries => entries?,
@@ -157,6 +180,14 @@ impl Instance {
             }
         }
         Ok(())
+    }
+
+    /// Whether the app that runs was started with this driver's server in it. The server makes its socket after the engine made
+    /// its own, and a socket that an earlier app left behind is older than the engine that runs. Nothing dials it to find out:
+    /// the server takes one connection, and its app ends with that.
+    pub fn is_hosted(&self) -> bool {
+        let made = |path: PathBuf| path.symlink_metadata().and_then(|seen| seen.modified()).ok();
+        made(self.server_socket()).zip(made(self.directory.join("control.sock"))).is_some_and(|(server, engine)| server >= engine)
     }
 
     pub fn crash_report(&self) -> PathBuf {

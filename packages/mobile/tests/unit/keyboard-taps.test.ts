@@ -63,8 +63,11 @@ describe('keyboard tap safety', () => {
     const row = await observed(h, 'Row');
     expect(row.states?.hidden).toBeUndefined();
     await expect(h.handle.perform!(row.ref, { kind: 'tap' }, operation())).rejects.toMatchObject(blocked);
+    await expect(h.handle.perform!(row.ref, { kind: 'tap', position: { x: 40, y: 100 } }, testCall())).rejects.toMatchObject(blocked);
     await expect(h.handle.performAt!({ x: 40, y: 600 }, { kind: 'tap' }, testCall())).rejects.toMatchObject(blocked);
     expect(h.fake.methods()).not.toContain('interactions.press');
+    await h.handle.perform!(row.ref, { kind: 'tap', position: { x: 40, y: 20 } }, testCall());
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ x: 40, y: 520 });
     await h.handle.performAt!({ x: 40, y: 520 }, { kind: 'tap' }, testCall());
     expect(h.fake.lastArgs('interactions.press')).toEqual({ x: 40, y: 520 });
   });

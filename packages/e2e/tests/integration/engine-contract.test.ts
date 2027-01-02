@@ -1329,15 +1329,10 @@ test('fails on purpose', async ({ screen }) => {
       );
       expect(outcome.status).toBe('failed');
       expect(videosOf(outcome, 'taps a node')).toEqual([]);
-      const passedDir = path.join(project.dir, '.e2e', 'results');
-      expect(readdirSync(passedDir).some((entry) => entry.includes('pass'))).toBe(true);
       const kept = videosOf(outcome, 'fails on purpose');
       expect(kept).toHaveLength(1);
       expect(existsSync(path.join(project.dir, '.e2e', 'results', kept[0]!.path!))).toBe(true);
-      const passedVideos = readdirSync(passedDir, { recursive: true })
-        .map(String)
-        .filter((entry) => entry.endsWith('.webm') && entry.includes('pass'));
-      expect(passedVideos).toEqual([]);
+      expect(readdirSync(path.join(project.dir, '.e2e', 'results'))).toEqual([expect.stringMatching(/^fail-/)]);
       project.cleanup();
     },
     60_000,

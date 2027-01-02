@@ -10,6 +10,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How long one read or write blocks before the call's token and deadline are looked at again.
@@ -28,8 +29,10 @@ const MOST_HEADER: usize = 32;
 const MOST_REASON: usize = 8 * 1024;
 const MOST_PAYLOAD: usize = 64 << 20;
 
+#[derive(Clone)]
 pub struct Control {
     path: PathBuf,
+    gate: Arc<Mutex<u64>>,
 }
 
 /// Why a command has no answer.
@@ -46,13 +49,22 @@ fn not_running(call: &Call) -> DriverFailure {
     DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: no app runs in the apksim instance", call.label())).with_hint("open the app first")
 }
 
-fn ended(call: &Call) -> DriverFailure {
+pub(super) fn ended(call: &Call) -> DriverFailure {
     DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: the app ended before it answered", call.label()))
+}
+
+fn read_error(command: &str, lost: Lost, call: &Call) -> DriverFailure {
+    match lost {
+        Lost::Unsent(failure) | Lost::Unanswered(failure) => failure,
+        // The engine answers before the app in it is there.
+        Lost::Refused(reason) if reason.contains(NO_APP_YET) => not_running(call),
+        Lost::Refused(reason) => DriverFailure::engine(format!("{}: the apksim engine refused `{command}`: {reason}", call.label())),
+    }
 }
 
 impl Control {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self { path, gate: Arc::new(Mutex::new(0)) }
     }
 
     fn connect(&self, call: &Call) -> Outcome<UnixStream> {
@@ -82,13 +94,27 @@ impl Control {
         }
     }
 
-    fn exchange(&self, command: &str, call: &Call) -> Result<Vec<u8>, Lost> {
+    fn exchange(&self, command: &str, call: &Call) -> Result<(Vec<u8>, u64), Lost> {
+        let mut seq = loop {
+            call.check().map_err(Lost::Unsent)?;
+            match self.gate.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => call.wait(Duration::from_millis(2)).map_err(Lost::Unsent)?,
+            }
+        };
+        let payload = self.exchange_locked(command, call)?;
+        *seq += 1;
+        Ok((payload, *seq))
+    }
+
+    fn exchange_locked(&self, command: &str, call: &Call) -> Result<Vec<u8>, Lost> {
         if command.contains(['\r', '\n', '\0']) {
             return Err(Lost::Unsent(DriverFailure::invalid_argument(format!("{}: a control character is in the way of the command", call.label()))));
         }
         let mut stream = self.connect(call).map_err(Lost::Unsent)?;
         // The engine runs a line once its end is there.
-        write_all(&mut stream, format!("{command}\n").as_bytes(), call).map_err(Lost::Unsent)?;
+        write_all(&mut stream, &mut format!("{command}\n").as_bytes(), call).map_err(Lost::Unsent)?;
         let lost = Lost::Unanswered;
         let strange = || lost(DriverFailure::engine(format!("{}: the apksim engine sent no answer this driver knows", call.label())));
         let mut bytes = Vec::with_capacity(4096);
@@ -123,10 +149,29 @@ impl Control {
 
     /// A command that changes nothing.
     pub fn read(&self, command: &str, call: &Call) -> Outcome<Vec<u8>> {
-        self.exchange(command, call).map_err(|lost| match lost {
-            Lost::Unsent(failure) | Lost::Unanswered(failure) => failure,
-            Lost::Refused(reason) => DriverFailure::engine(format!("{}: the apksim engine refused `{command}`: {reason}", call.label())),
-        })
+        self.exchange(command, call).map(|(payload, _)| payload).map_err(|lost| read_error(command, lost, call))
+    }
+
+    /// Reads and returns a monotonic sequence number so concurrent observers never overwrite newer samples with stale ones.
+    pub fn read_sequenced(&self, command: &str, call: &Call) -> Outcome<(Vec<u8>, u64)> {
+        self.exchange(command, call).map_err(|lost| read_error(command, lost, call))
+    }
+
+    /// Runs a read only when no foreground command holds the control socket.
+    pub fn try_read_sequenced(&self, command: &str, call: &Call) -> Option<Outcome<(Vec<u8>, u64)>> {
+        let mut seq = match self.gate.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        Some(
+            self.exchange_locked(command, call)
+                .map(|payload| {
+                    *seq += 1;
+                    (payload, *seq)
+                })
+                .map_err(|lost| read_error(command, lost, call)),
+        )
     }
 
     pub fn read_text(&self, command: &str, call: &Call) -> Outcome<String> {
@@ -148,7 +193,7 @@ impl Control {
     }
 
     fn change(&self, command: &str, call: &Call, refused: impl FnOnce(String) -> DriverFailure) -> Outcome<String> {
-        let answer = self.exchange(command, call).map_err(|lost| match lost {
+        let (answer, _) = self.exchange(command, call).map_err(|lost| match lost {
             Lost::Unsent(failure) => failure,
             Lost::Unanswered(failure) => failure.delivered(),
             // The engine answers before the app in it is there.
@@ -161,7 +206,7 @@ impl Control {
     /// Whether an engine is there. One that hangs is not.
     pub fn answers(&self, call: &Call) -> Outcome<bool> {
         let limited = call.capped(PING);
-        let pong = self.exchange("ping", &limited).is_ok_and(|answer| answer.trim_ascii() == b"pong");
+        let pong = self.exchange("ping", &limited).is_ok_and(|(answer, _)| answer.trim_ascii() == b"pong");
         call.check()?;
         Ok(pong)
     }
@@ -174,7 +219,7 @@ impl Control {
 
 /// Asks for a connection and does not wait for it. `UnixStream::connect` sleeps on Linux while the queue is full, which is for
 /// good when the engine takes no connection any more.
-fn dial(path: &Path) -> std::io::Result<UnixStream> {
+pub(super) fn dial(path: &Path) -> std::io::Result<UnixStream> {
     let name = path.as_os_str().as_bytes();
     // SAFETY: an address is plain data, for which zeros are a value.
     let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
@@ -222,7 +267,7 @@ fn socket() -> std::io::Result<UnixStream> {
 }
 
 /// Waits until the connection is there, and gives each read and write on it a limit.
-fn connected(stream: &UnixStream, call: &Call) -> Outcome<std::io::Result<()>> {
+pub(super) fn connected(stream: &UnixStream, call: &Call) -> Outcome<std::io::Result<()>> {
     let mut asked = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
     loop {
         // SAFETY: `asked` is the one entry it is said to be.
@@ -248,12 +293,13 @@ fn failed(answer: &str) -> bool {
     answer.split_whitespace().next_back() == Some("FAILED")
 }
 
-fn write_all(stream: &mut UnixStream, mut bytes: &[u8], call: &Call) -> Outcome<()> {
+/// Leaves in `bytes` what did not go out.
+pub(super) fn write_all(stream: &mut UnixStream, bytes: &mut &[u8], call: &Call) -> Outcome<()> {
     while !bytes.is_empty() {
         call.check()?;
         match stream.write(bytes) {
             Ok(0) => return Err(ended(call)),
-            Ok(count) => bytes = &bytes[count..],
+            Ok(count) => *bytes = &bytes[count..],
             Err(error) if is_slice_over(&error) => {}
             Err(error) if matches!(error.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => return Err(ended(call)),
             Err(error) => return Err(DriverFailure::engine(format!("{}: writing to the apksim engine failed: {error}", call.label()))),
@@ -263,7 +309,7 @@ fn write_all(stream: &mut UnixStream, mut bytes: &[u8], call: &Call) -> Outcome<
 }
 
 /// Appends what is there, waiting for the first byte. Zero is the end of the stream.
-fn read_some(stream: &mut UnixStream, bytes: &mut Vec<u8>, call: &Call) -> Outcome<usize> {
+pub(super) fn read_some(stream: &mut UnixStream, bytes: &mut Vec<u8>, call: &Call) -> Outcome<usize> {
     let mut chunk = [0; 64 * 1024];
     loop {
         call.check()?;

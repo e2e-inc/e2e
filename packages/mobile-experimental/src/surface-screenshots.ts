@@ -2,7 +2,7 @@ import { EngineError, type EngineScreenshotOptions, type ObservationPixels } fro
 import { cancelled, runCommand } from './errors.ts';
 import type { MobileOptions } from './options.ts';
 import type { Screen } from './screen.ts';
-import { unsupported, type InputBudget, type Operation } from './support.ts';
+import { bufferToUint8Array, unsupported, type InputBudget, type Operation } from './support.ts';
 import type { DriverLink } from './surface-link.ts';
 
 const UNANSWERED: ReadonlySet<string> = new Set(['OPERATION_TIMEOUT', 'CANCELLED', 'INVALID_STATE']);
@@ -43,6 +43,6 @@ export class SurfaceScreenshots {
 
   private async capture(normalizeStatusBar: boolean, operation: Operation, budget: InputBudget): Promise<Uint8Array<ArrayBuffer>> {
     const shot = await runCommand('screenshot', () => budget.read((call) => this.link.requireDriver().screenshot({ normalizeStatusBar }, call)), operation.signal, this.link.where);
-    return new Uint8Array(shot.data);
+    return bufferToUint8Array(shot.data);
   }
 }

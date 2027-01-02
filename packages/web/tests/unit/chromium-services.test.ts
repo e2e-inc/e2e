@@ -1329,6 +1329,9 @@ process.stdin.on('end', () => writeFileSync(out, 'webm-data'));
     await recorder.stop();
     const args = JSON.parse(await readFile(path.join(dir, 'video.webm.args'), 'utf8')) as string[];
     expect(args[args.indexOf('-vf') + 1]).toContain('pad=800:600:');
+    expect(args[args.indexOf('-threads') + 1]).toBe('2');
+    expect(args[args.indexOf('-filter_threads') + 1]).toBe('1');
+    expect(args[args.indexOf('-lag-in-frames') + 1]).toBe('0');
   });
 
   it.skipIf(process.platform === 'win32')('feeds repeat frames before stop() while idle and gates idle ticks under stdin backpressure', async () => {

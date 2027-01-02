@@ -134,6 +134,14 @@ impl Secrets {
         }
     }
 
+    /// Takes what accessibility says of each field, which leaves nothing to find out.
+    pub fn know(&mut self, views: &Views) {
+        let is_password = |field: &Field| views.tree.windows[field.window].nodes[field.node].has(bits::PASSWORD);
+        self.known = views.fields.iter().filter_map(|field| Some((field.key.clone()?, is_password(field)))).collect();
+        self.elsewhere.clear();
+        self.watched = None;
+    }
+
     /// Takes the type a field is known to have, as after a text went to it and shows there.
     pub fn learn(&mut self, key: &Key, kind: u32) {
         if kind != 0 {
@@ -152,21 +160,14 @@ impl Secrets {
 
     /// Marks the passwords, and takes the text out of them and of every field that may be one.
     pub fn hide(&self, views: &mut Views) {
-        let mut unknown = 0;
         for field in &views.fields {
             let node = &mut views.tree.windows[field.window].nodes[field.node];
             let shows = self.may_show(field);
             if shows == Some(true) || (shows.is_none() && node.text.is_none()) {
                 continue;
             }
-            unknown += u32::from(shows.is_none());
             node.bits |= bits::PASSWORD;
             node.text = None;
-        }
-        if unknown > 0 {
-            views.warnings.push(format!(
-                "the text of {unknown} field(s) is held back as if it were a password: apksim does not tell which fields are until they had the focus"
-            ));
         }
     }
 }

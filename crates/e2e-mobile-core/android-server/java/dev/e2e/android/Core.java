@@ -12,7 +12,6 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -24,7 +23,7 @@ import java.nio.charset.StandardCharsets;
 final class Core {
   private static final int HELLO = 1, TREE = 2, TOUCH = 3, DRAG = 4, HOVER = 5, KEY = 6, TYPE = 7, FOCUS = 8, SET_TEXT = 9, PASTE = 10;
   private static final int SHOT = 11, SETTLE = 12, CLIP_GET = 13, CLIP_SET = 14, LOCK_STATE = 15, LOCALE_GET = 16, LOCALE_SET = 17;
-  private static final int FOREGROUND = 18, APP = 19, APPS = 20, PERMISSIONS = 21, KEYBOARD = 22, NEWEST_APP = 23, BIND = 24, HAS_CRASHED = 25;
+  private static final int FOREGROUND = 18, APP = 19, APPS = 20, PERMISSIONS = 21, KEYBOARD = 22, NEWEST_APP = 23, BIND = 24, HAS_CRASHED = 25, DISPLAY = 26, STOP = 27;
 
   private static final int MOST_REQUEST_BYTES = 16 << 20;
   /** The driver connects right after it reads that the server is ready. */
@@ -67,7 +66,7 @@ final class Core {
       try (LocalSocket socket = server.accept()) {
         // Any app can reach an abstract socket. The driver comes through adbd, which runs as the shell or as root.
         int uid = socket.getPeerCredentials().getUid();
-        if (uid != Process.SHELL_UID && uid != Process.ROOT_UID) continue;
+        if (uid != Process.SHELL_UID && uid != Process.ROOT_UID && !isSimulated()) continue;
         connected = true;
         server.close();
         converse(new DataInputStream(new BufferedInputStream(socket.getInputStream(), 1 << 16)), socket.getOutputStream());
@@ -76,7 +75,21 @@ final class Core {
     }
   }
 
+  /**
+   * apksim runs the app as a process of the user at the keyboard, and so is the driver: there is no shell user, and the
+   * socket is a file in a directory of that user's own.
+   */
+  private static boolean isSimulated() {
+    try {
+      return "1".equals(Device.property("ro.droidsim"));
+    } catch (ReflectiveOperationException unknown) {
+      return false;
+    }
+  }
+
   private void converse(DataInputStream in, OutputStream out) throws IOException {
+    input.driver = in;
+    Writer reply = new Writer();
     while (true) {
       byte[] body;
       try {
@@ -92,109 +105,106 @@ final class Core {
       int operation = request.readUnsignedByte();
       input.sent = false;
       int status = 0;
-      byte[] answer;
       try {
-        Writer reply = new Writer();
-        byte[] raw = handle(operation, request, reply);
-        answer = raw == null ? reply.done() : raw;
+        handle(operation, request, reply.begin());
       } catch (Throwable thrown) {
         Throwable cause = thrown instanceof InvocationTargetException && thrown.getCause() != null ? thrown.getCause() : thrown;
         status = cause instanceof Refusal ? ((Refusal) cause).status : Refusal.FAILED;
-        answer = (cause instanceof Refusal ? cause.getMessage() : String.valueOf(cause)).getBytes(StandardCharsets.UTF_8);
+        reply.begin().out.write((cause instanceof Refusal ? cause.getMessage() : String.valueOf(cause)).getBytes(StandardCharsets.UTF_8));
       }
-      byte[] header = ByteBuffer.allocate(10).putInt(answer.length + 6).putInt(id).put((byte) status).put((byte) (input.sent ? 1 : 0)).array();
-      if (answer.length < 1 << 16) {
-        byte[] frame = new byte[header.length + answer.length];
-        System.arraycopy(header, 0, frame, 0, header.length);
-        System.arraycopy(answer, 0, frame, header.length, answer.length);
-        out.write(frame);
-      } else {
-        out.write(header);
-        out.write(answer);
-      }
+      reply.send(out, id, status, input.sent);
       out.flush();
       // After the first answer, so starting to watch the screen delays no one who waits for a tree.
       if (operation == TREE) screen.watch();
     }
   }
 
-  /** Writes the answer to `reply`, or returns it when it is one run of bytes. */
-  private byte[] handle(int operation, DataInputStream in, Writer reply) throws Exception {
+  /** Writes the answer to `reply`. */
+  private void handle(int operation, DataInputStream in, Writer reply) throws Exception {
     switch (operation) {
       case HELLO:
+        // The app that apksim runs ends with its server, and the finger with both.
+        if (!isSimulated()) input.liftLeftover();
         device.hello(reply, host.name());
-        return null;
+        return;
       case TREE:
-        tree.write(reply, in.readInt(), in.readInt(), in.readBoolean());
-        return null;
+        tree.write(reply);
+        return;
       case TOUCH:
-        input.touch(in.readFloat(), in.readFloat(), in.readInt(), in.readInt(), in.readInt());
-        return null;
+        input.touch(in.readFloat(), in.readFloat(), in.readInt(), in.readInt(), in.readInt(), in.readInt());
+        return;
       case DRAG:
-        input.drag(in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat(), in.readInt(), in.readInt(), in.readInt(), in.readBoolean());
-        return null;
+        input.drag(in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat(), in.readInt(), in.readInt(), in.readInt(), in.readBoolean(), in.readFloat());
+        return;
       case HOVER:
         input.hover(in.readFloat(), in.readFloat());
-        return null;
+        return;
       case KEY:
         input.key(in.readInt(), in.readInt(), in.readInt());
-        return null;
+        return;
       case TYPE:
         input.type(in.readInt(), text(in));
-        return null;
+        return;
       case FOCUS:
-        input.focus(in.readFloat(), in.readFloat(), in.readInt(), in.readBoolean(), text(in));
-        return null;
+        reply.number(input.focus(in.readFloat(), in.readFloat(), in.readInt(), in.readBoolean(), in.readInt(), in.readFloat(), in.readFloat(), text(in)));
+        return;
       case BIND:
         input.bind(in.readInt(), in.readFloat(), in.readFloat(), in.readBoolean());
-        return null;
+        return;
       case SET_TEXT:
         input.setText(in.readBoolean(), text(in));
-        return null;
+        return;
       case PASTE:
         input.paste(in.readInt(), text(in));
-        return null;
+        return;
       case SHOT:
-        return screen.shot(in.readBoolean(), in.readInt());
+        screen.shot(reply, in.readBoolean(), in.readInt());
+        return;
       case SETTLE:
         screen.settle(reply, in.readInt(), in.readInt(), in.readInt(), in.readBoolean());
-        return null;
+        return;
       case CLIP_GET:
         reply.text(device.clipboardText());
-        return null;
+        return;
       case CLIP_SET:
         device.setClipboard(text(in));
-        return null;
+        return;
       case LOCK_STATE:
         device.lockState(reply);
-        return null;
+        return;
       case LOCALE_GET:
         reply.text(device.locale());
-        return null;
+        return;
       case LOCALE_SET:
         device.setLocale(text(in));
-        return null;
+        return;
       case FOREGROUND:
         device.foreground(reply);
-        return null;
+        return;
       case APP:
         device.app(reply, text(in));
-        return null;
+        return;
       case APPS:
         device.apps(reply);
-        return null;
+        return;
       case PERMISSIONS:
         device.permissions(reply, text(in));
-        return null;
+        return;
       case KEYBOARD:
         reply.flag(tree.keyboardShown());
-        return null;
+        return;
       case NEWEST_APP:
         reply.text(device.newestApp());
-        return null;
+        return;
       case HAS_CRASHED:
         reply.flag(device.hasCrashed(text(in)));
-        return null;
+        return;
+      case DISPLAY:
+        Device.display(reply);
+        return;
+      case STOP:
+        // It did its work by coming in.
+        return;
       default:
         throw new Refusal(Refusal.FAILED, "the server does not know operation " + operation);
     }

@@ -1,6 +1,24 @@
 //! What a field did with the text that was typed into it, as far as its value tells.
 
 use crate::types::{DriverErrorCode, DriverFailure};
+use std::collections::HashMap;
+use std::time::Duration;
+
+/// How long after the last action an app may still call the keyboard. A screen that is pushed gives its field the focus by
+/// itself up to half a second after the field shows, and the keyboard follows that.
+pub const CALLS_KEYBOARD: Duration = Duration::from_millis(1500);
+
+/// How long an app may take to show what an action leads to.
+pub const REACTS: Duration = Duration::from_millis(300);
+
+/// The same for one that already showed something, which may be no more than the button that was let go.
+pub const REACTED: Duration = Duration::from_millis(200);
+
+/// Whether an app may still call the keyboard this long after the last action. A screen that stopped moving does not, unless it
+/// has a field that is `waiting` for one. `reacted` tells that the screen changed since the action.
+pub fn may_call_keyboard(since_action: Duration, reacted: bool, quiet: bool, waiting: bool) -> bool {
+    since_action < CALLS_KEYBOARD && (since_action < if reacted { REACTED } else { REACTS } || !quiet || waiting)
+}
 
 /// What a field shows next to the text it should hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,20 +37,12 @@ pub enum Kept<'a> {
     Part,
 }
 
-#[derive(PartialEq)]
-enum Kind {
-    Letter,
-    Digit,
-    Space,
-    Sign,
-}
-
-fn kind(char: char) -> Kind {
+fn kind_bit(char: char) -> u8 {
     match char {
-        _ if char.is_alphabetic() => Kind::Letter,
-        _ if char.is_numeric() => Kind::Digit,
-        _ if char.is_whitespace() => Kind::Space,
-        _ => Kind::Sign,
+        _ if char.is_alphabetic() => 1 << 0,
+        _ if char.is_numeric() => 1 << 1,
+        _ if char.is_whitespace() => 1 << 2,
+        _ => 1 << 3,
     }
 }
 
@@ -87,24 +97,35 @@ pub fn kept<'a>(shown: &str, old: &str, text: &'a str) -> Kept<'a> {
     if is_doubled || keeps_old(shown, old, text) {
         return Kept::Unsure;
     }
-    let mut rest: Vec<char> = text.chars().collect();
-    if !shown.chars().all(|char| rest.iter().position(|typed| *typed == char).map(|at| rest.remove(at)).is_some()) {
-        return changed(shown, text);
+    let mut counts: HashMap<char, usize> = HashMap::new();
+    for char in text.chars() {
+        *counts.entry(char).or_insert(0) += 1;
+    }
+    let mut shown_kinds = 0u8;
+    for char in shown.chars() {
+        let Some(count) = counts.get_mut(&char).filter(|count| **count > 0) else {
+            return changed(shown, text);
+        };
+        *count -= 1;
+        shown_kinds |= kind_bit(char);
     }
     // A field for digits drops every space and sign, and a lost key is one of a kind that is still there.
-    let takes = |char: char| shown.chars().any(|other| kind(other) == kind(char));
-    let mut missing = Vec::new();
+    let takes = |char: char| shown_kinds & kind_bit(char) != 0;
+    let (mut missing_count, mut missing_alnum) = (0usize, false);
     let mut shown = shown.chars().peekable();
     for (at, char) in text.char_indices() {
         match shown.peek() {
             Some(next) if *next == char => drop(shown.next()),
-            _ if !takes(char) => missing.push(char),
+            _ if !takes(char) => {
+                missing_count += 1;
+                missing_alnum |= char.is_alphanumeric();
+            }
             None => return Kept::Start(&text[at..]),
             Some(_) => return Kept::Part,
         }
     }
     // One alone, or a letter or digit, can as well be a lost key as something the field drops.
-    if missing.len() == 1 || missing.iter().any(|char| char.is_alphanumeric()) { Kept::Unsure } else { Kept::Whole }
+    if missing_count == 1 || missing_alnum { Kept::Unsure } else { Kept::Whole }
 }
 
 fn letters_and_digits(text: &str) -> Vec<char> {
@@ -116,6 +137,14 @@ pub fn is_form_of(shown: &str, text: &str) -> bool {
     let (shown, text) = (letters_and_digits(shown), letters_and_digits(text));
     let folded = |shown: char, typed: char| shown.to_lowercase().eq(typed.to_lowercase());
     !shown.is_empty() && picked(shown.into_iter(), text.into_iter(), folded).is_some()
+}
+
+/// Whether a field that holds the text may show these words, which are those of its placeholder: they have the letters and
+/// digits of the text, and no others. iOS shows such a field as it shows an empty one.
+#[cfg(any(target_os = "macos", test))]
+pub fn reads_like(hint: &str, text: &str) -> bool {
+    let (hint, text) = (letters_and_digits(hint), letters_and_digits(text));
+    !text.is_empty() && hint.len() == text.len() && hint.iter().zip(&text).all(|(shown, typed)| shown.to_lowercase().eq(typed.to_lowercase()))
 }
 
 /// What to make of a text that has characters nobody typed.
@@ -176,6 +205,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_keyboard_may_still_come_while_the_last_action_is_new_and_a_field_is_up_or_the_screen_moves() {
+        let ms = Duration::from_millis;
+        assert!(may_call_keyboard(ms(250), false, true, false), "the app had no time to show what the action leads to");
+        assert!(may_call_keyboard(ms(120), true, true, false), "a button that was let go is not all the action leads to");
+        assert!(!may_call_keyboard(ms(250), true, true, false), "the app showed what the action leads to");
+        assert!(may_call_keyboard(ms(600), true, true, true), "a field that was pushed takes the focus by itself");
+        assert!(may_call_keyboard(ms(600), true, false, false), "the screen that comes in may have a field");
+        assert!(!may_call_keyboard(ms(600), false, true, false), "a still screen with no field calls none");
+        assert!(!may_call_keyboard(ms(1500), false, false, true), "the action is too long ago to call one");
+    }
+
+    #[test]
     fn a_lost_key_is_told_from_a_full_field_and_from_the_form_an_app_gives_the_text() {
         let whole = [("tester", "tester"), ("(555) 123", "555123"), ("NEW", "new"), ("555123", "(555) 123"), ("123", "1-2-3"), ("anna", "anna  ")];
         for (shown, text) in whole {
@@ -185,6 +226,13 @@ mod tests {
         for (shown, text) in [("tster", "tester"), ("ester", "tester"), ("tesetr", "tester"), ("124", "1234"), ("ab c", "a b c")] {
             assert_eq!(kept(shown, "", text), Kept::Part, "{shown} of {text}");
         }
+    }
+
+    #[test]
+    fn a_placeholder_reads_like_the_text_that_an_app_may_show_as_its_words() {
+        assert!(reads_like("(555) 123-4567", "5551234567") && reads_like("Name", "Name\n"));
+        assert!(!reads_like("(555) 123-4567", "555123"), "the field would show less");
+        assert!(!reads_like("Name", "") && !reads_like("", "Name"), "an emptied field shows its placeholder, and holds nothing");
     }
 
     #[test]
@@ -248,6 +296,15 @@ mod tests {
             assert_eq!(kept(shown, old, "Ada"), Kept::Unsure, "{shown}");
         }
         assert_eq!((kept(old, old, "Ada"), kept("Ada", old, "Ada")), (Kept::Old, Kept::Whole));
+    }
+
+    #[test]
+    fn large_inputs_with_dropped_separators_stay_linear() {
+        let shown: String = "a".repeat(32_000);
+        let typed: String = "a ".repeat(32_000);
+        assert_eq!(kept(&shown, "", &typed), Kept::Whole);
+        let truncated = &shown[..31_999];
+        assert_eq!(kept(truncated, "", &typed), Kept::Start("a "));
     }
 
     #[test]

@@ -181,6 +181,44 @@ describe('ManagedProcess', () => {
     expect((failure as InfrastructureError).message).toContain('was not reachable');
   }, 20_000);
 
+  it.each([
+    { name: 'takes 4.5 seconds to answer', handler: '(request, response) => { setTimeout(() => response.end(), 4_500); }' },
+    {
+      name: 'takes one connection at a time, ignores its first request and never finishes a 503 to its second',
+      handler: `(request, response) => {
+        seen += 1;
+        if (seen === 2) response.writeHead(503).write('starting');
+        if (seen > 2) response.end();
+      }`,
+      maxConnections: 1,
+    },
+    { name: 'never answers what it gets in its first 3 seconds', handler: '(request, response) => { if (performance.now() > 3_000) response.end(); }' },
+  ])('becomes ready when the app $name', async ({ handler, maxConnections }) => {
+    const port = await freePort();
+    const app = new ManagedProcess(
+      'app.command',
+      {
+        executable: process.execPath,
+        args: [
+          '-e',
+          `let seen = 0;
+          const server = require('node:http').createServer(${handler});
+          server.maxConnections = ${maxConnections ?? 100};
+          server.listen(${port}, '127.0.0.1');`,
+        ],
+        startupTimeout: 20_000,
+        shutdownTimeout: 2_000,
+      },
+      os.tmpdir(),
+      `http://127.0.0.1:${port}/`,
+    );
+    try {
+      await app.start();
+    } finally {
+      await app.stop();
+    }
+  }, 40_000);
+
   it('with reuseExisting, starts and owns the app when nothing answers at readyUrl yet', async () => {
     const port = await freePort();
     const app = nodeApp(port, { reuseExisting: true });

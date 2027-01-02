@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { crossCheck, openCheckPage } from '../crosscheck/crosscheck.ts';
 import { diffExpectations, keyOf, readExpectations, TODO_REASON, writeExpectations } from '../crosscheck/expectations.ts';
 import { FIXTURE_PAGES } from '../crosscheck/fixtures.ts';
@@ -49,6 +49,15 @@ describe('cross-check', () => {
       expect(slugs.length).toBeGreaterThan(0);
       for (const slug of slugs.toSorted()) {
         await page.goto(new URL(`/e/${slug}`, BENCHMARK).href);
+        if (slug === 'profile-settings') {
+          await vi.waitUntil(() => page.evaluate(() => document.querySelector('[role="tabpanel"] input:enabled') !== null), { timeout: 10_000 });
+        }
+        if (slug === 'shadow-dom-form') {
+          await vi.waitUntil(
+            () => page.evaluate(() => Array.from(document.querySelectorAll('main div')).some((div) => div.shadowRoot !== null)),
+            { timeout: 10_000 },
+          );
+        }
         await check(`benchmark: ${slug}`);
       }
     });

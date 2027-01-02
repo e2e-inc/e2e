@@ -99,6 +99,14 @@ As mesmas opções valem para os [contextos que você
 inicia](/core#replay-recorded-steps). Passe `name` a `launch` para separar as
 gravações por fluxo.
 
+Defina `timeout` em `agent.act` quando uma resposta de chat ou outro resultado
+pode chegar tarde na tela esperada. Depois que o
+[replay estrito](/cache#fail-on-a-stale-recording) chega a essa tela, o e2e pode
+usar o tempo restante do passo para verificar se as mudanças gravadas aparecem.
+O e2e encerra a verificação quando elas aparecem. Uma divergência pode levar
+quase todo o tempo limite para falhar. A próxima asserção só começa depois que
+`agent.act` retorna.
+
 Os valores de `params` vêm do seu código, nunca do modelo. Eles são seguros
 para JSON, com no máximo 64 KiB e 32 níveis de profundidade. Envolva em
 [`unique()`](#unique) um valor que muda a cada execução. De um `Secret`, o

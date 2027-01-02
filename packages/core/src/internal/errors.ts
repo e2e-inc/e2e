@@ -319,6 +319,8 @@ export function translateEngineError(cause: unknown, suffix = '', waited = false
         return new TestError('APP_NOT_OPEN', engineError.message, { cause });
       case 'APP_UNREACHABLE':
         return new InfrastructureError('APP_UNREACHABLE', engineError.message, { cause });
+      case 'DEVICE_BUSY':
+        return new InfrastructureError('DEVICE_BUSY', engineError.message, { cause });
       case 'ENGINE_FAILURE':
         return new E2EError('infrastructure', 'ENGINE_FAILURE', engineError.message, { cause });
     }
@@ -330,6 +332,7 @@ export function translateProvisioningError(cause: unknown, suffix = ''): E2EErro
   if (isE2EError(cause)) return classifyError(cause);
   const engineError = asEngineError(cause);
   if (engineError?.code === 'CANCELLED') return new InfrastructureError('CANCELLED', engineError.message || 'operation cancelled', { cause });
+  if (engineError?.code === 'DEVICE_BUSY') return new InfrastructureError('DEVICE_BUSY', `${engineError.message}${suffix}`, { cause });
   return new InfrastructureError('ENGINE_FAILURE', `${errorMessage(cause)}${suffix}`, { cause });
 }
 
@@ -427,11 +430,14 @@ function boundedDetails(details: ErrorDetails, redact: (text: string) => string)
 }
 
 // oxlint-disable-next-line no-control-regex -- the control range is the point
+const ANY_CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f]/;
+// oxlint-disable-next-line no-control-regex -- the control range is the point
 const CONTROL_PATTERN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const UTF8 = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
 
 export function sanitizeText(text: string): string {
+  if (!ANY_CONTROL_PATTERN.test(text)) return text;
   return stripVTControlCharacters(text).replace(CONTROL_PATTERN, '\uFFFD');
 }
 
@@ -439,6 +445,7 @@ export function sanitizeText(text: string): string {
 const RECORDED_CONTROL_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|\r(?!\n)/g;
 
 export function sanitizeRecordedText(text: string): string {
+  if (!ANY_CONTROL_PATTERN.test(text)) return text;
   return stripVTControlCharacters(text).replace(RECORDED_CONTROL_PATTERN, '\uFFFD');
 }
 

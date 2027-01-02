@@ -1,33 +1,71 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { z } from 'zod';
 import { compareCodePoints } from '@e2e-dev/core/lib/internal/globs';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 
-const dependencyBlock = z.record(z.string(), z.string()).optional();
-const packageSchema = z.looseObject({
-  dependencies: dependencyBlock,
-  devDependencies: dependencyBlock,
-  peerDependencies: dependencyBlock,
-  optionalDependencies: dependencyBlock,
-  packageManager: z.string().optional(),
-  scripts: z.record(z.string(), z.string()).optional(),
-});
-export type PackageManifest = z.infer<typeof packageSchema>;
+export interface PackageManifest {
+  dependencies?: Record<string, string> | undefined;
+  devDependencies?: Record<string, string> | undefined;
+  peerDependencies?: Record<string, string> | undefined;
+  optionalDependencies?: Record<string, string> | undefined;
+  packageManager?: string | undefined;
+  scripts?: Record<string, string> | undefined;
+  [key: string]: unknown;
+}
+
+class ManifestError extends Error {
+  constructor(readonly issues: readonly string[]) {
+    super(issues.join('; '));
+  }
+}
+
+const STRING_MAP_FIELDS = [
+  'dependencies',
+  'devDependencies',
+  'peerDependencies',
+  'optionalDependencies',
+  'scripts',
+] as const;
+
+function parseStringRecord(value: unknown, field: string, issues: string[]): Record<string, string> | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainObject(value)) {
+    issues.push(`${field}: expected an object`);
+    return undefined;
+  }
+  const out: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === '__proto__') continue;
+    if (typeof entry !== 'string') issues.push(`${field}.${key}: expected a string`);
+    else out[key] = entry;
+  }
+  return out;
+}
+
+function parsePackageManifest(raw: unknown): PackageManifest {
+  if (!isPlainObject(raw)) throw new ManifestError(['package.json: expected an object']);
+  const issues: string[] = [];
+  const manifest: PackageManifest = Object.fromEntries(Object.entries(raw).filter(([key]) => key !== '__proto__'));
+  for (const field of STRING_MAP_FIELDS) {
+    const parsed = parseStringRecord(raw[field], field, issues);
+    if (parsed !== undefined) manifest[field] = parsed;
+  }
+  const pm = raw['packageManager'];
+  if (pm !== undefined && typeof pm !== 'string') issues.push('packageManager: expected a string');
+  if (issues.length > 0) throw new ManifestError(issues);
+  return manifest;
+}
 
 export function readPackage(cwd: string) {
   const manifestPath = path.join(cwd, 'package.json');
   const original = existsSync(manifestPath) ? readFileSync(manifestPath, 'utf8') : undefined;
-  const manifest = packageSchema.parse(original === undefined ? { private: true, type: 'module' } : JSON.parse(original));
+  const raw: unknown = original === undefined ? { private: true, type: 'module' } : JSON.parse(original);
+  const manifest = parsePackageManifest(raw);
   return { original, manifest };
 }
 
 export function describeManifestError(cause: unknown): string {
-  if (cause instanceof z.ZodError) {
-    return cause.issues
-      .map((issue) => `${issue.path.length === 0 ? 'package.json' : issue.path.join('.')}: ${issue.message}`)
-      .join('; ');
-  }
+  if (cause instanceof ManifestError) return cause.issues.join('; ');
   return cause instanceof Error ? cause.message : String(cause);
 }
 

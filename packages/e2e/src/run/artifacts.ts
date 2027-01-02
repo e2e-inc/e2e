@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, mkdirSync, readFileSync } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
 import { mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -54,7 +54,6 @@ export function createAttemptArtifacts(options: {
   const filing = (context?: ContextArtifacts): ArtifactSink => {
     const segments = [...options.segments, ...(context?.segments ?? [])];
     const dir = path.join(options.artifactsRoot, ...segments);
-    mkdirSync(dir, { recursive: true });
     const currentStepId = context === undefined ? options.currentStepId : context.currentStepId;
     return {
       dir,

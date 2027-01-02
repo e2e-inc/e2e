@@ -18,9 +18,6 @@ import {
 import {
   assembleTree,
   decodeJsonTransfer,
-  encodeJsonTransfer,
-  CLOSED_SHADOW_ROOTS_KEY,
-  REGISTRY_KEY,
   SECURE_FIELD_SELECTOR,
   type AllCandidateFilter,
   type FrameChild,
@@ -33,9 +30,9 @@ import { invalidState } from '../support.ts';
 import { measureViewportIntersection as measureInPage } from '../viewport-measure.ts';
 import { capturePixels } from './capture.ts';
 import { isDisconnectedError, isNavigationRaceError, isStaleProtocolError, stale } from './errors.ts';
-import { pageRead, type DocumentData } from './in-page/page-read.ts';
-import { LOCATE_UNCHANGED, LOCATE_WATCH_KEY, locateWatch } from './locate-watch.ts';
-import { newObjectGroup, type CdpFrame, type CdpPage } from './page.ts';
+import { type DocumentData } from './in-page/page-read.ts';
+import { LOCATE_UNCHANGED } from './locate-watch.ts';
+import { newObjectGroup, PAGE_READ_SOURCE, type CdpFrame, type CdpPage } from './page.ts';
 
 export const ROOT_NODE_ID = 'root';
 
@@ -158,6 +155,7 @@ export interface DocumentRead {
   readonly invalid: Record<string, string>;
   readonly order?: Record<string, number>;
   readonly textMatches?: string[][];
+  readonly hasInputButton?: boolean;
   readonly labelMatches?: string[][];
   readonly valued?: string[];
   readonly frameIds: (string | null)[];
@@ -187,15 +185,6 @@ export async function unchangedSinceLocate(page: CdpPage, frameId: string, watch
   return answer?.value === true;
 }
 
-const PAGE_READ = `(() => {
-  const encodeJsonTransfer = ${encodeJsonTransfer.toString()};
-  const locateWatch = ${locateWatch.toString()};
-  const REGISTRY_KEY = ${JSON.stringify(REGISTRY_KEY)};
-  const CLOSED_SHADOW_ROOTS_KEY = ${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)};
-  const LOCATE_WATCH_KEY = ${JSON.stringify(LOCATE_WATCH_KEY)};
-  return ${pageRead.toString()};
-})()`;
-
 export async function readDocument(page: CdpPage, frameId: string, settings: ReadSettings, request: ReadRequest): Promise<DocumentRead> {
   const frame = page.frame(frameId);
   if (frame === undefined) throw stale(`frame ${frameId} is no longer in the page`);
@@ -219,14 +208,14 @@ export async function readDocument(page: CdpPage, frameId: string, settings: Rea
   const readsSelectors = request.selectors.length > 0 || (request.scopeChains?.length ?? 0) > 0 || (request.keepWithin?.length ?? 0) > 0;
   const helpers = ['readSemantics', readsSelectors ? 'queryAll' : null] as const;
   if (!enterFrames) {
-    const value: unknown = (await page.callFunction(frameId, PAGE_READ, args, { helpers })).value;
+    const value: unknown = (await page.callFunction(frameId, PAGE_READ_SOURCE, args, { helpers })).value;
     if (value == null) throw stale('the page answered the read with no data');
     return { ...decodeJsonTransfer(value as DocumentData), frameIds: [] };
   }
   const objectGroup = newObjectGroup();
   let releaseGroup = true;
   try {
-    const answer = await page.callFunction(frameId, PAGE_READ, args, { returnByValue: false, objectGroup, helpers });
+    const answer = await page.callFunction(frameId, PAGE_READ_SOURCE, args, { returnByValue: false, objectGroup, helpers });
     if (typeof answer.value === 'string') {
       releaseGroup = false;
       return { ...decodeJsonTransfer(answer.value as DocumentData), frameIds: [] };

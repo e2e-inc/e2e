@@ -641,18 +641,21 @@ describe('CDP session recovery', () => {
     expect(await fixture.shown.evaluate(() => document.body.dataset['clicks'] ?? null)).toBe('2');
   });
 
-  it('requires new evidence for focused engine keyboard input after recovery while direct test input remains available', async () => {
+  it('requires new evidence for focused engine keyboard input after recovery while direct test input and typing into a located field remain available', async () => {
     const remote = await host();
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
     const page = await testPage(handle);
     await page.evaluate(() => {
       const field = document.createElement('input');
       field.id = 'keyboard-target';
+      field.setAttribute('aria-label', 'Target');
       field.value = 'original';
       field.addEventListener('keydown', (event) => {
         if (event.key === 'Enter') document.body.dataset['enters'] = String(Number(document.body.dataset['enters'] ?? 0) + 1);
       });
-      document.body.append(field);
+      const note = document.createElement('h2');
+      note.textContent = 'Note';
+      document.body.append(note, field);
       field.focus();
       field.setSelectionRange(field.value.length, field.value.length);
     });
@@ -669,6 +672,14 @@ describe('CDP session recovery', () => {
     expect(await value()).toBe('original direct');
     expect(await fixture.shown.evaluate(() => document.body.dataset['enters'] ?? '0')).toBe('1');
     await expect(handle.keyboard.press({ key: 'Enter' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
+    const [note] = await handle.locate({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Note', exact: true } } }, operation());
+    await handle.perform(note!.ref, { kind: 'focus' }, operation());
+    await expect(handle.keyboard.type({ text: '?', replace: false }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
+    const [target] = await handle.locate({ kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'Target', exact: true } } }, operation());
+    await handle.perform(target!.ref, { kind: 'focus' }, operation());
+    await handle.keyboard.type({ text: '!', replace: false }, operation());
+    expect(await value()).toBe('original direct!');
+    await expect(handle.performAt({ x: 1, y: 1 }, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
     await handle.observe({}, operation());
     await handle.keyboard.type({ text: 'replacement', replace: true }, operation());
     await handle.keyboard.press({ key: 'Enter' }, operation());

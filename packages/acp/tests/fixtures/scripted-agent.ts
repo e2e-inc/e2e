@@ -246,17 +246,21 @@ agent()
     if (process.env['ACP_AUTH_REQUIRED'] === '1') throw new RequestError(-32000, 'Authentication required');
     const sessionError = process.env['ACP_SESSION_ERROR'];
     if (sessionError !== undefined) throw new RequestError(-32000, sessionError);
-    const server = params.mcpServers[0]!;
+    const server = params.mcpServers[0];
     // Tests can refer to the injected server by name in a call, its inputs, or metadata.
-    script = JSON.parse((process.env['ACP_SCRIPT'] ?? '[]').replaceAll('{server}', server.name)) as typeof script;
-    const transport = 'command' in server
-      ? new StdioClientTransport({ command: server.command, args: server.args, env: Object.fromEntries(server.env.map(({ name, value }) => [name, value])) })
-      : new StreamableHTTPClientTransport(new URL((server as Extract<McpServer, { type: 'http' }>).url));
-    mcp = new Client({ name: 'scripted-agent', version: '1' });
-    await mcp.connect(transport);
-    if (transport instanceof StdioClientTransport) log({ relayPid: transport.pid });
-    const { tools } = await mcp.listTools();
-    log({ session: { cwd: params.cwd, server: server.name, meta: params._meta ?? null, tools: tools.map((tool) => tool.name), descriptions: Object.fromEntries(tools.map((tool) => [tool.name, tool.description])), schemas: Object.fromEntries(tools.map((tool) => [tool.name, tool.inputSchema])), toolMeta: Object.fromEntries(tools.filter((tool) => tool._meta !== undefined).map((tool) => [tool.name, tool._meta])), readOnly: tools.filter((tool) => tool.annotations?.readOnlyHint === true).map((tool) => tool.name), closedWorld: tools.filter((tool) => tool.annotations?.openWorldHint === false).map((tool) => tool.name) } });
+    script = JSON.parse((process.env['ACP_SCRIPT'] ?? '[]').replaceAll('{server}', server?.name ?? '')) as typeof script;
+    if (server === undefined) {
+      log({ session: { cwd: params.cwd, server: null, meta: params._meta ?? null, tools: [], descriptions: {}, schemas: {}, toolMeta: {}, readOnly: [], closedWorld: [] } });
+    } else {
+      const transport = 'command' in server
+        ? new StdioClientTransport({ command: server.command, args: server.args, env: Object.fromEntries(server.env.map(({ name, value }) => [name, value])) })
+        : new StreamableHTTPClientTransport(new URL((server as Extract<McpServer, { type: 'http' }>).url));
+      mcp = new Client({ name: 'scripted-agent', version: '1' });
+      await mcp.connect(transport);
+      if (transport instanceof StdioClientTransport) log({ relayPid: transport.pid });
+      const { tools } = await mcp.listTools();
+      log({ session: { cwd: params.cwd, server: server.name, meta: params._meta ?? null, tools: tools.map((tool) => tool.name), descriptions: Object.fromEntries(tools.map((tool) => [tool.name, tool.description])), schemas: Object.fromEntries(tools.map((tool) => [tool.name, tool.inputSchema])), toolMeta: Object.fromEntries(tools.filter((tool) => tool._meta !== undefined).map((tool) => [tool.name, tool._meta])), readOnly: tools.filter((tool) => tool.annotations?.readOnlyHint === true).map((tool) => tool.name), closedWorld: tools.filter((tool) => tool.annotations?.openWorldHint === false).map((tool) => tool.name) } });
+    }
     const model = process.env['ACP_CURRENT_MODEL'] ?? 'fast';
     sessionConfigOptions = [
       {

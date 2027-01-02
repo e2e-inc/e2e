@@ -380,7 +380,6 @@ interface OpenHandle {
   readonly launched: Map<string, string>;
   pinnedId: string | undefined;
   session: { readonly id: string | undefined } | undefined;
-  appClosed: boolean;
   closingApp: boolean;
 }
 
@@ -690,7 +689,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     try {
       await this.ensureDeviceSession(active);
       if (handle !== undefined && this.handle !== handle) throw invalidState('the handle has closed');
-      if (this.handle?.appClosed === true || this.handle?.closingApp === true) throw missingSession;
+      if (this.handle?.closingApp === true) throw missingSession;
       return await raceAbort(() => this.track(run(client)), active, label);
     } catch (cause) {
       throw translateError(cause, label, this.where);
@@ -701,7 +700,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (signal.aborted || !isNoSession(cause)) return false;
     if (handle !== undefined && this.handle !== handle) return false;
     if (handle?.session !== undefined) return false;
-    return handle?.appClosed !== true && handle?.closingApp !== true;
+    return handle?.closingApp !== true;
   }
 
   private async ensureDeviceSession(signal: AbortSignal): Promise<void> {
@@ -909,7 +908,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       launched: new Map(),
       pinnedId: undefined,
       session: undefined,
-      appClosed: false,
       closingApp: false,
     };
     this.generation = new Map();
@@ -1404,7 +1402,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const { launched } = handle;
     const id = bundle ?? (target === undefined ? undefined : launched.get(target) ?? target);
     handle.session = { id };
-    handle.appClosed = false;
     this.deviceOnlySession = false;
     if (id === undefined || target === undefined) return;
     if (target === this.pinnedApp) handle.pinnedId = id;
@@ -1439,20 +1436,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         }
         const app = this.pinnedApp;
         if (app === undefined || !this.handle?.launched.has(app)) {
-          if (this.handle?.session === undefined && !this.deviceOnlySession) {
-            if (this.handle !== undefined) this.handle.appClosed = true;
-            return;
-          }
+          if (this.handle?.session === undefined && !this.deviceOnlySession) return;
           await this.appCommand('app.close', (client) => client.sessions.close(), signal);
           this.forgetRemovedApp(undefined, undefined, true);
           this.deviceOnlySession = false;
-          if (this.handle !== undefined) this.handle.appClosed = true;
           return;
         }
         await this.appCommand('app.close', (client) => client.apps.close({ ...this.selection(), app }), signal);
         this.forgetRemovedApp(app, app, true);
         this.deviceOnlySession = false;
-        if (this.handle !== undefined) this.handle.appClosed = true;
       } finally {
         if (handle !== undefined) handle.closingApp = false;
       }
@@ -1853,6 +1845,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return { ref: entry.refsGeneration === undefined ? `@${ref}` : formatPinnedRef(ref, entry.refsGeneration) };
   }
 
+  private pointWithin(entry: NodeBinding, offset: ViewportPoint): ViewportPoint {
+    if (entry.node.states?.hidden === true) throw notActionable(`node ${entry.id} is not visible on screen to tap within`);
+    if (entry.originUnknown) throw notActionable(`node ${entry.id} cannot take a tap at a position: the ${ORIGIN_UNKNOWN_BOUNDS} Nothing was sent. Tap it without a position.`);
+    const corner = entry.node.origin ?? entry.node.rect;
+    if (corner === undefined) throw notActionable(`node ${entry.id} has no bounds to tap within`);
+    return { x: corner.x + offset.x, y: corner.y + offset.y };
+  }
+
   private controlOf(entry: ProjectedNode, snapshot: readonly ProjectedNode[]): ProjectedNode {
     const role = entry.node.role;
     if (role !== 'switch' && role !== 'checkbox') return menuTriggerOf(entry, snapshot) ?? entry;
@@ -2115,6 +2115,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     operation: EngineCall,
     input: InputBudget,
     refuseFill: (binding: NodeBinding) => EngineError,
+    pick?: (index: readonly ProjectedNode[]) => ProjectedNode | undefined,
   ): Promise<{ readonly target: NodeBinding; readonly steadyUntil: number }> {
     const deterministic = operation.origin === 'test';
     const filling = kind === 'fill' || kind === 'clear';
@@ -2124,15 +2125,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       await this.waitOutTransition(operation, input);
       throw new EngineError('NODE_STALE', `recheck focus on node ${target.id} after the transition`, { retryable: true });
     }
-    if (deterministic) target = await this.settled(target, operation, input, filling, reads);
-    else if (reads) target = await this.relocated(target, operation, input, filling);
+    if (deterministic) target = await this.settled(target, operation, input, filling, reads, pick);
+    else if (reads) target = await this.relocated(target, operation, input, filling, pick);
     if (filling && !target.takesText) throw refuseFill(target);
     if (!deterministic) return { target, steadyUntil: 0 };
     if (this.launchRestUntil !== undefined && !filling) this.launchRestUntil = Math.min(this.launchRestUntil, Date.now() + STEADY_MS);
     const afterGesture = this.skippedStabilizationAt === 0 ? 0 : this.skippedStabilizationAt + STEADY_MS;
     const deadline = Math.max(afterGesture, filling ? 0 : this.launchRestUntil ?? 0);
     if (deadline > Date.now()) {
-      target = await this.settled(await this.steadied(target, operation, input, filling, deadline), operation, input, filling, false);
+      target = await this.settled(await this.steadied(target, operation, input, filling, deadline, pick), operation, input, filling, false, pick);
       if (filling && !target.takesText) throw refuseFill(target);
     }
     this.skippedStabilizationAt = 0;
@@ -2204,7 +2205,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const run = async (): Promise<unknown> => {
       let target: NodeBinding;
       if (covered === undefined) {
-        ({ target, steadyUntil } = await this.aimed(entry, action.kind, operation, input, refuseFill));
+        const pick = action.kind === 'tap' && action.position !== undefined && entry.locatedBy !== undefined
+          ? (index: readonly ProjectedNode[]): ProjectedNode => this.onlyMatch(entry.locatedBy!, entry, index, false)
+          : undefined;
+        ({ target, steadyUntil } = await this.aimed(entry, action.kind, operation, input, refuseFill, pick));
         tryStartedAt = Date.now() - target.read.durationMs;
       } else {
         const { locatedBy } = covered;
@@ -2225,8 +2229,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       sendingFrom = Date.now();
       if (toggle && target.node.states?.checked === (action.kind === 'check')) return;
       switch (action.kind) {
-        case 'tap':
-          return input.press(client, { ...await this.tapTarget(target, operation, input, 'press', true), ...settle });
+        case 'tap': {
+          if (action.position === undefined) {
+            return input.press(client, { ...await this.tapTarget(target, operation, input, 'press', true), ...settle });
+          }
+          const point = this.pointWithin(target, action.position);
+          if (this.options.platform === 'ios') await this.tapSnapshot(operation, input, point);
+          return input.press(client, { ...point, ...settle });
+        }
         case 'focus':
           return this.focusField(client, target, operation, input);
         case 'doubleTap':

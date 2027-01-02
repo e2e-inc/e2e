@@ -34,6 +34,8 @@ export type ChildProcessOutbound = ServiceCallMessage | WorkerToMain
   | { readonly type: 'commit-host'; readonly id: number; readonly allocation: HostAllocation | 'abandoned' }
   | { readonly type: 'release-host'; readonly id: number };
 
+export type ProgressStreamMode = 'none' | 'boundaries' | 'full';
+
 export interface WorkerBootstrap {
   readonly configPath: string;
   readonly projectRoot: string;
@@ -50,7 +52,7 @@ export interface WorkerBootstrap {
   readonly debug: boolean;
   readonly aiTrace: boolean;
   readonly holdSteps: boolean;
-  readonly streamProgress?: boolean;
+  readonly streamProgress?: ProgressStreamMode;
   readonly services: Readonly<Record<string, ServiceWire>>;
 }
 

@@ -29,7 +29,14 @@ export class DriverLink {
 
   get seesFrames(): boolean {
     const kind = this.driver?.session.device.kind;
-    return kind === 'simulator' || kind === 'emulator';
+    return kind === 'simulator' || kind === 'emulator' || kind === 'device';
+  }
+
+  get seesPastFrames(): boolean {
+    const device = this.driver?.session.device;
+    if (!this.seesFrames || device?.platform !== 'android') return false;
+    const major = Number.parseInt(device.osVersion ?? '', 10);
+    return Number.isFinite(major) && major >= 14;
   }
 
   async command<T>(label: string, run: Run<T>, operation: Operation): Promise<T> {
