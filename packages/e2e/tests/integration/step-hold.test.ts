@@ -211,6 +211,39 @@ describe('reading the held screen', () => {
     expect(screens).toEqual([expect.stringContaining('button "Submit"')]);
   }, 60_000);
 
+  it('reads the screen a held step or pause belongs to, not the focused one', async () => {
+    const screens: (string | undefined)[] = [];
+    const { engine } = createFakeEngine({ screens: { open: true }, gadget: true });
+    const { outcome, project } = await runProject(
+      {
+        'tests/popup.e2e.ts': `import { test } from 'e2e';
+test('pauses on a second screen', async ({ screen, context }) => {
+  await screen.navigate('/first');
+  const popup = await context.newScreen();
+  await popup.navigate('/popup');
+  await popup.pause();
+  await context.gadget.within('span', popup.getByRole('list')).waitFor();
+});
+`,
+      },
+      {
+        config: { targets: [{ name: 'fake', engine }] },
+        runOptions: {
+          hold: {
+            steps: true,
+            ask: async (step, { readScreen }) => {
+              if (step.label === '/popup' || step.kind === 'pause' || step.api === 'locator.waitFor') screens.push(await readScreen());
+            },
+          },
+        },
+      },
+    );
+    project.cleanup();
+
+    expect(resultByTitle(outcome, 'pauses on a second screen').status).toBe('passed');
+    expect(screens).toEqual(Array.from({ length: 3 }, () => `${FAKE_APP_URL}/\nbutton "Submit"`));
+  }, 60_000);
+
   it('shows distinct pause IDs and the screen of each paused worker', async () => {
     const stepGate = new StepGate(() => {}, { holdSteps: false });
     const names = ['alpha', 'beta', 'gamma'];

@@ -836,7 +836,8 @@ export class TargetExecutor implements SerialHost {
             },
             heldTools ?? await loadTools(),
           ),
-          readScreen: (signal: AbortSignal) => readHeldScreen(session, { signal, timeoutMs: this.config.actionTimeout, origin: 'test' }, screens),
+          readScreen: (signal: AbortSignal, screenId: string | undefined) =>
+            readHeldScreen(session, { signal, timeoutMs: this.config.actionTimeout, origin: 'test', ...(screenId === undefined ? {} : { screenId }) }, screens),
         });
       }
       publishAttempt(

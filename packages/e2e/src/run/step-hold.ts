@@ -125,8 +125,8 @@ export interface StepHoldContext {
   /**
    * Reads the screen at the held step or pause. The result starts with the
    * location when available, then lists one line per node. The lines are
-   * redacted and bounded like those on the trace page. Steps held together
-   * share one read.
+   * redacted and bounded like those on the trace page. Steps held together on
+   * one screen share one read.
    *
    * It returns `undefined` if the screen can't be read, or if it's called
    * after the wait has ended.
@@ -179,36 +179,38 @@ export class AttemptHolds {
 export interface AttemptStepHolds extends Pick<AttemptHoldsOptions, 'timeout' | 'signal'> {
   readonly attempt: Pick<StepHold, 'target' | 'testId' | 'agent' | 'repeat' | 'title'>;
   readonly ask: (step: StepHold, signal: AbortSignal, readScreen: HoldReads['readScreen']) => Promise<void>;
-  readonly readScreen: (signal: AbortSignal) => Promise<string | undefined>;
+  readonly readScreen: (signal: AbortSignal, screenId: string | undefined) => Promise<string | undefined>;
 }
 
 export function holdAttemptSteps(options: AttemptStepHolds): AttemptHolds {
   const { attempt, ask, readScreen } = options;
-  let heldScreen: Promise<string | undefined> | undefined;
+  const heldScreens = new Map<string | undefined, Promise<string | undefined>>();
   return new AttemptHolds({
     timeout: options.timeout,
     signal: options.signal,
-    ask: async (step, signal) => {
+    ask: async ({ screenId, ...step }, signal) => {
       await ask(
         { ...step, ...attempt },
         signal,
         () => {
+          let heldScreen = heldScreens.get(screenId);
           if (heldScreen === undefined) {
-            const request = readScreen(signal).then((screen) => {
-              if (screen === undefined && heldScreen === request) {
-                heldScreen = undefined;
+            const request = readScreen(signal, screenId).then((screen) => {
+              if (screen === undefined && heldScreens.get(screenId) === request) {
+                heldScreens.delete(screenId);
               }
 
               return screen;
             });
             heldScreen = request;
+            heldScreens.set(screenId, request);
           }
 
           return heldScreen;
         },
       );
     },
-    onResume: () => (heldScreen = undefined),
+    onResume: () => heldScreens.clear(),
   });
 }
 

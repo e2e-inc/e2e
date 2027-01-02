@@ -390,7 +390,7 @@ export function joinedLocator(context: ScreenContext, candidate: unknown, api: s
   const { expression, context: given } = ownedLocator(context, candidate, api);
   const screen = given.engine.screen;
   if (screen === undefined || context.engine.screen !== undefined) return { expression, context };
-  return { expression, context: { ...context, engine: context.engine.onScreen(screen) } };
+  return { expression, context: { ...context, engine: context.engine.onScreen(screen), steps: context.steps.onScreen(screen) } };
 }
 
 class LocatorImpl extends QueriesImpl implements Locator {

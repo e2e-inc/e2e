@@ -13,6 +13,7 @@ import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { resolveSecretValue, sessionLedger } from './secrecy.ts';
 import { appLifecycle, createApp, type AppLifecycle } from './app.ts';
 import { engineStepFactory } from './engine-steps.ts';
+import { FIRST_SCREEN } from '../engine/contract.ts';
 import { lazily, pinnedEngine } from './screen-lifecycle.ts';
 import { createSessionContext, ownScreen, type OwnerlessContext, type ScreenExtender } from './context.ts';
 import type { AttemptBudget } from './budget.ts';
@@ -121,7 +122,7 @@ export function createScreenContext(wiring: ScreenWiring): ScreenContext {
 }
 
 export function pinnedScreenContext(context: ScreenContext): ScreenContext {
-  return context.engine.session.windows.addressable ? { ...context, engine: pinnedEngine(context.engine) } : context;
+  return context.engine.session.windows.addressable ? { ...context, engine: pinnedEngine(context.engine), steps: context.steps.onScreen(FIRST_SCREEN) } : context;
 }
 
 function clientSurface(environment: EngineMemberEnvironment) {
