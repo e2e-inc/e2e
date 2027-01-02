@@ -15,6 +15,7 @@ mod control;
 mod doctor;
 mod emulator;
 mod input;
+mod network;
 mod protocol;
 mod tree;
 mod video;
@@ -510,14 +511,22 @@ impl MobileSession for AndroidSession {
     }
 
     fn set_wifi(&mut self, enabled: bool, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.switch_wifi(enabled, call))?;
-        // The caller's choice stands from here on.
-        self.airplane_disabled_wifi = false;
-        Ok(())
+        self.changing(|session| {
+            session.switch_wifi(enabled, call)?;
+            // The caller's choice stands from here on.
+            session.airplane_disabled_wifi = false;
+            if enabled {
+                network::wait_for_network(&session.device, true, call)?;
+            }
+            Ok(())
+        })
     }
 
     fn set_airplane_mode(&mut self, enabled: bool, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.switch_airplane_mode(enabled, call))
+        self.changing(|session| {
+            session.switch_airplane_mode(enabled, call)?;
+            network::wait_for_network(&session.device, !enabled, call)
+        })
     }
 
     fn fold(&mut self, pose: FoldPose, call: &Call) -> Outcome<()> {
