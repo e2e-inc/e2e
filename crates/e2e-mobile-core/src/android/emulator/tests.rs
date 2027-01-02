@@ -239,3 +239,20 @@ fn an_emulator_that_booted_leaves_a_lock_screen_unless_it_has_a_credential() {
         assert_eq!((leave_lock_screen(&device, &call(5000)), sent.load(Ordering::SeqCst)), (Ok(left), dismissals));
     }
 }
+
+#[test]
+fn wait_until_booted_fails_fast_on_unauthorized_or_no_permissions_phones() {
+    for (state, expected_hint) in [("unauthorized", "USB debugging"), ("no permissions", "USB permissions")] {
+        let listing = format!("R58M123\t{state}\n");
+        let adb = FakeAdb::new(move |asked, stream| {
+            if asked == "host:track-devices" {
+                let _ = write!(stream, "{:04x}{listing}", listing.len());
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+        let failure = wait_until_booted_with(&adb.server, "R58M123", None, &call(10_000), Duration::ZERO).unwrap_err();
+        assert_eq!(failure.code, DriverErrorCode::EngineFailure, "{failure:?}");
+        assert!(failure.message.contains(state), "{failure:?}");
+        assert!(failure.hint.as_deref().unwrap_or("").contains(expected_hint), "{failure:?}");
+    }
+}
