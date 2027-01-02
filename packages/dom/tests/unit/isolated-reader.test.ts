@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CLOSED_SHADOW_ROOTS_KEY } from '../../src/document-scripts.ts';
 import { isolatedReader } from '../helpers/isolated-reader.ts';
 
-const recordIn = (world: object) => Reflect.get(world, Symbol.for(CLOSED_SHADOW_ROOTS_KEY)) as WeakMap<object, unknown> & { readonly count: number } | undefined;
+const recordIn = (world: object) => Reflect.get(world, Symbol.for(CLOSED_SHADOW_ROOTS_KEY)) as WeakMap<object, unknown> & { readonly count: number; readonly anyCount: number } | undefined;
 
 describe('closed shadow roots recorded in an isolated world', () => {
   it('records each closed root once under its host, however often the scripts run', () => {
@@ -17,7 +17,7 @@ describe('closed shadow roots recorded in an isolated world', () => {
     const open = new Element();
     open.attachShadow({ mode: 'open' });
     expect(recordIn(isolated)).toBe(record);
-    expect([record.get(before), record.get(after), record.get(open), record.count]).toEqual([beforeRoot, afterRoot, undefined, 2]);
+    expect([record.get(before), record.get(after), record.get(open), record.count, record.anyCount]).toEqual([beforeRoot, afterRoot, undefined, 2, 3]);
   });
 
   it('keeps one record when its script runs again before the hook, and when another channel installs both', () => {
