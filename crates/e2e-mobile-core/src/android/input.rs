@@ -617,34 +617,10 @@ impl Screen for AndroidSession {
         Ok(self.geometry)
     }
 
-    /// Checks an untargeted Android point against the display dimensions, refreshing `Display` before refusing so
-    /// a valid rotated coordinate without a prior snapshot is not rejected.
+    /// An app can turn the screen without a snapshot in between, so the point is held against the display as it is now.
     fn point_pixels(&mut self, point: Point, call: &Call) -> Outcome<Point> {
-        if self.display_switched {
-            self.read_tree(call)?;
-        }
-        let inside = |viewport: ViewportSize| {
-            viewport.width <= 0.0
-                || viewport.height <= 0.0
-                || ((0.0..=viewport.width + 0.5).contains(&point.x) && (0.0..=viewport.height + 0.5).contains(&point.y))
-        };
-        if !inside(self.geometry.viewport()) {
-            self.refresh_display(call)?;
-            let viewport = self.geometry.viewport();
-            if !inside(viewport) {
-                return Err(DriverFailure::new(
-                    DriverErrorCode::ElementNotActionable,
-                    format!(
-                        "{}: point ({}, {}) is outside the {}x{} screen",
-                        call.label(),
-                        point.x.round(),
-                        point.y.round(),
-                        viewport.width.round(),
-                        viewport.height.round()
-                    ),
-                ));
-            }
-        }
+        self.refresh_display(call)?;
+        self.need_on_screen(point, call)?;
         Ok(self.geometry.pixels(point))
     }
 }
@@ -728,27 +704,21 @@ impl AndroidSession {
         Ok(())
     }
 
-    fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, past: f64, call: &Call) -> Outcome<()> {
-        let viewport = self.geometry.viewport();
-        let from_units = self.geometry.units(from);
-        if viewport.width > 0.0 && viewport.height > 0.0 {
-            for point in [from_units, to] {
-                let inside = (0.0..=viewport.width + 0.5).contains(&point.x) && (0.0..=viewport.height + 0.5).contains(&point.y);
-                if !inside {
-                    return Err(DriverFailure::new(
-                        DriverErrorCode::ElementNotActionable,
-                        format!(
-                            "{}: point ({}, {}) is outside the {}x{} screen",
-                            call.label(),
-                            point.x.round(),
-                            point.y.round(),
-                            viewport.width.round(),
-                            viewport.height.round()
-                        ),
-                    ));
-                }
-            }
+    /// Refuses a point outside the display as it was last measured.
+    fn need_on_screen(&self, point: Point, call: &Call) -> Outcome<()> {
+        let ViewportSize { width, height } = self.geometry.viewport();
+        let is_unmeasured = width <= 0.0 || height <= 0.0;
+        if is_unmeasured || (0.0..=width + 0.5).contains(&point.x) && (0.0..=height + 0.5).contains(&point.y) {
+            return Ok(());
         }
+        let (x, y, width, height) = (point.x.round(), point.y.round(), width.round(), height.round());
+        Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, format!("{}: point ({x}, {y}) is outside the {width}x{height} screen", call.label())))
+    }
+
+    fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, past: f64, call: &Call) -> Outcome<()> {
+        let from_units = self.geometry.units(from);
+        self.need_on_screen(from_units, call)?;
+        self.need_on_screen(to, call)?;
         if let Some(top) = self.geometry.gesture_top().filter(|top| from_units.y >= *top) {
             return Err(DriverFailure::new(
                 DriverErrorCode::ElementNotActionable,

@@ -994,6 +994,10 @@ fn fills(status: impl Fn(u8) -> u8 + Send + Sync + 'static) -> (Asked, FakeAdb, 
                     server::answer(stream, id, 0, false, &server::hello());
                     continue;
                 }
+                if operation == Operation::Display as u8 {
+                    server::answer(stream, id, 0, false, &display([1080, 2400, 420, 0, 0]));
+                    continue;
+                }
                 log.lock().unwrap().push((operation, arguments));
                 let answer = if operation == Operation::Focus as u8 { Wire::default().int(1).0 } else { Vec::new() };
                 server::answer(stream, id, status(operation), false, &answer);
@@ -2638,16 +2642,20 @@ fn a_field_that_is_found_by_its_view_is_tapped_as_far_from_its_center_as_its_cle
 fn a_point_after_a_fold_is_measured_on_the_display_that_came_on() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
+    let folded = Arc::new(AtomicBool::new(false));
+    let is_folded = folded.clone();
     let (_adb, mut session) = phone(
         |_, _| false,
         move |operation, arguments| {
             log.lock().unwrap().push((operation, arguments.to_vec()));
-            if operation == Operation::Tree as u8 { screen(320, &[]) } else { Vec::new() }
+            let density = if is_folded.load(Ordering::SeqCst) { 320 } else { 420 };
+            if operation == Operation::Display as u8 { display([1080, 2400, density, 0, 0]) } else { Vec::new() }
         },
     );
     let tap = TapParams { point: Point { x: 100.0, y: 200.0 }, target: None };
     session.tap(&tap, &call(5000)).unwrap();
     session.display_switched = true;
+    folded.store(true, Ordering::SeqCst);
     session.tap(&tap, &call(5000)).unwrap();
     session.tap(&tap, &call(5000)).unwrap();
     let seen = seen.lock().unwrap();
@@ -2657,7 +2665,7 @@ fn a_point_after_a_fold_is_measured_on_the_display_that_came_on() {
         .map(|(_, arguments)| [0, 4].map(|at| f32::from_be_bytes(arguments[at..at + 4].try_into().unwrap())))
         .collect();
     assert_eq!(touches, [[262.5, 525.0], [200.0, 400.0], [200.0, 400.0]]);
-    assert_eq!(seen.iter().filter(|(operation, _)| *operation == Operation::Tree as u8).count(), 1, "one look at the new display does");
+    assert!(seen.iter().all(|(operation, _)| *operation != Operation::Tree as u8), "the display alone tells its measures");
 }
 
 #[test]
@@ -2827,19 +2835,32 @@ fn untargeted_tap_multi_tap_long_press_and_hover_refuse_offscreen_points_after_d
     );
     session.read_tree(&call(5000)).unwrap();
     let off = Point { x: 600.0, y: 200.0 };
-    for failure in [
-        session.tap(&TapParams { point: off, target: None }, &call(5000)).unwrap_err(),
-        session.multi_tap(&MultiTapParams { point: off, target: None, count: 2 }, &call(5000)).unwrap_err(),
-        session.long_press(&LongPressParams { point: off, target: None, duration_ms: 500 }, &call(5000)).unwrap_err(),
-        session.hover(off, &call(5000)).unwrap_err(),
-    ] {
+    let actions: [fn(&mut AndroidSession, Point) -> Outcome<()>; 4] = [
+        |session, point| session.tap(&TapParams { point, target: None }, &call(5000)),
+        |session, point| session.multi_tap(&MultiTapParams { point, target: None, count: 2 }, &call(5000)),
+        |session, point| session.long_press(&LongPressParams { point, target: None, duration_ms: 500 }, &call(5000)),
+        |session, point| session.hover(point, &call(5000)),
+    ];
+    for act in actions {
+        let failure = act(&mut session, off).unwrap_err();
         assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false), "{failure:?}");
         assert!(failure.message.contains("outside the 411x914 screen"), "{failure:?}");
     }
     assert_eq!(touches.load(Ordering::SeqCst), 0);
 
-    // After rotation to landscape (914x411 dp), refreshing the display accepts the same x=600 point.
+    // The app turns to landscape (914x411 dp) by itself. A point that only the last portrait tree holds is refused.
+    let stale = session.geometry.units(Point { x: 500.0, y: 2000.0 });
     rotated.store(true, Ordering::SeqCst);
+    for act in actions {
+        session.read_tree(&call(5000)).unwrap();
+        let failure = act(&mut session, stale).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false), "{failure:?}");
+        assert!(failure.message.contains("outside the 914x411 screen"), "{failure:?}");
+    }
+    assert_eq!(touches.load(Ordering::SeqCst), 0);
+
+    // One that only the landscape screen holds goes through.
+    session.read_tree(&call(5000)).unwrap();
     session.tap(&TapParams { point: off, target: None }, &call(5000)).unwrap();
     assert_eq!(touches.load(Ordering::SeqCst), 1);
 }
