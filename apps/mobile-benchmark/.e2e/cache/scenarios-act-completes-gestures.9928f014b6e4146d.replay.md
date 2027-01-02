@@ -9,7 +9,7 @@ model: openai/gpt-6-luna-fast
 key: 9928f014b6e4146d4b614ae4917074d5554e343aacdea5cc42d02a50a823acf6
 call: c5b3ef0d84cede92c5f76fff90a925cbe2cc127f82c0610c7674312c3bcdeddf
 keyed-by: cacheSchema=23302a03 policyVersion=0caa88c2 project=12f74505 platform=48ee0460 engineName=d524c1a0 appIdentity=8ead0e4a agentContextDigest=f5f6d9ce
-checksum: d27723e04b83fa24cc111489b32992fe18ab81d4cb515b66af1e1ae459c45f02
+checksum: ef502578facdee4560141319f63aa8d779efbefda585cc34ce144424038cf0d4
 summary: Long-pressed the first target, swiped the card left, and double-tapped the last target. The app now shows “All gestures completed.”
 ---
 

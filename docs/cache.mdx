@@ -151,7 +151,7 @@ For preview URLs that change on every deploy, set a stable
 | Mode | Replays | Records | Default |
 | --- | --- | --- | --- |
 | `'read-write'` | yes | yes | locally |
-| `'read-only'` | yes | no | in CI when `cache` is unset |
+| `'read-only'` | yes | no | in CI when no mode is set |
 | `'off'` | no | no | `--no-cache` for one run |
 
 ```ts title="e2e.config.ts fragment"
@@ -159,6 +159,10 @@ cache: 'off',
 // or
 cache: { mode: 'read-write', dir: '.e2e/cache' },
 ```
+
+The CI default also covers a custom
+[`cache.store`](/reference/config#store): set `mode: 'read-write'` to let CI
+write to it.
 
 `--no-cache` turns off caching for one run. Interactive `e2e explore` and
 `e2e mcp` sessions don't use the cache (except when MCP runs a test with
@@ -185,7 +189,10 @@ tracked:
 CI defaults to `read-only`, so recordings only change on local runs when a step
 is new, heals, or gets evicted. Recordings you
 [edit by hand](/reference/config#review-and-edit-recordings) are never
-overwritten or evicted.
+overwritten or evicted. Your edits are tied to the cache key, though: after you
+rename the test, reword the instruction, or change anything else that
+[must match](#what-must-match), the step records again into a new file, and you
+carry the edits over yourself. Some `e2e` upgrades change the key too.
 
 <Warning>
 A recording is code, and it runs with your permissions, like a test file. Review
@@ -246,6 +253,12 @@ Strict mode applies to `agent.act`. `agent.assert`, `agent.waitFor`, and
 `agent.extract` still call the model. For CI with no model key, use recorded
 `agent.act` steps and `expect()` locator assertions.
 </Note>
+
+A step is recorded whole or not at all. If one of its actions or checks has no
+stable locator, as on a screen with weak accessibility or one the agent can only
+see as a screenshot, the step has no recording and fails with `REPLAY_MISSING`.
+Tag those tests and leave them out of the strict run:
+`--strict-cache --exclude-tag live`.
 
 ## Rerun a test while you fix it
 

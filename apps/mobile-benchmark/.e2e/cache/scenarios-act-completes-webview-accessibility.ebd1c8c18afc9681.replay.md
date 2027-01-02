@@ -9,7 +9,7 @@ model: openai/gpt-6-luna-fast
 key: ebd1c8c18afc96810fefb8a7e641899d0786f459dc87867b95f5b99a91a4419a
 call: 46111cdbce61da22a13b3b324af63eeeae8648ada9c37ba731fcddce0c595816
 keyed-by: cacheSchema=23302a03 policyVersion=0caa88c2 project=12f74505 platform=48ee0460 engineName=d524c1a0 appIdentity=8ead0e4a agentContextDigest=f5f6d9ce
-checksum: 080b01e521a48a0db9fd17daa82fb45f0dfca7ced8bf28d4709eb42bf37f01c5
+checksum: 97832e9bd3d9e0a90594475b01177ea268ae968d270293cd6e69aca63b9d052d
 summary: Entered coupon code TA-BENCH-50, accepted the terms, and applied the coupon. The page shows “Coupon applied.”
 ---
 

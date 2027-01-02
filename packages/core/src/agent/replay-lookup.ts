@@ -1,6 +1,6 @@
 import type { AgentCacheContext, CacheWrite, ClaimedKey } from '../cache/context.ts';
-import { keyContextChanges } from '../cache/identity.ts';
 import type { RecordedModel } from '../cache/provenance.ts';
+import { rekeyedBy } from '../cache/rekeyed.ts';
 import { parseReplay, recordingSlug, recordingTitle, serializeReplay, type ReplayRecording } from '../cache/replay-file.ts';
 import type { CacheReadResult } from '../cache/store.ts';
 import { errorMessage } from '../internal/errors.ts';
@@ -69,7 +69,9 @@ export class ReplayEntry {
     if (!isPlainObject(found)) return this.invalid('cache.store.read() returned no result');
     if (found.status === 'miss') {
       this.version = null;
-      return { status: 'miss', reason: cache.replayEligible ? 'no-entry' : 'retry' };
+      if (!cache.replayEligible) return { status: 'miss', reason: 'retry' };
+      const left = await cache.recordings?.editsLeftBehind(this.claim);
+      return { status: 'miss', reason: 'no-entry', ...(left === undefined ? {} : { detail: this.detail(left) }) };
     }
     if (found.status === 'invalid') return this.invalid(found.reason);
     if (typeof found.source !== 'string' || typeof found.version !== 'string') return this.invalid('cache.store.read() returned a hit without a string source and a string version');
@@ -147,14 +149,13 @@ export class ReplayEntry {
       const what = lookup.detail ?? 'the recording is not valid';
       return new AgentError('REPLAY_STALE', this.edited ? `fix or delete the edited recording. ${what}` : `${what}, and ${STRICT_HANDS_OFF_NOTHING}; ${strict === false ? '' : strict.advice}`);
     }
-    const previous = strict === false ? undefined : await strict.recordings?.underAnotherKey(this.key, this.claim.call);
+    const previous = await this.cache.recordings?.underAnotherKey(this.claim);
+    const left = lookup.detail === undefined ? '' : `. ${lookup.detail}`;
     if (previous === 'unlisted') return unavailable;
     if (previous !== undefined && strict !== false) {
-      const changes = keyContextChanges(previous.keyedBy, this.claim.context);
-      const why = changes.length === 0 ? "an earlier act, the runner, the engine, the app, or the agent's context changed after it was recorded" : `${changes.join(', ')} changed after it was recorded`;
-      return new AgentError('REPLAY_STALE', `the recording of this step no longer replays: the store holds it under another cache key (key ${previous.key}), since ${why}, and ${STRICT_HANDS_OFF_NOTHING}; ${strict.advice}`);
+      return new AgentError('REPLAY_STALE', `the recording of this step no longer replays: the store holds it under another cache key (key ${previous.key}), since ${rekeyedBy(previous, this.claim)}, and ${STRICT_HANDS_OFF_NOTHING}; ${strict.advice}${left}`);
     }
-    return new AgentError('REPLAY_MISSING', `this step has no recording, and ${STRICT_HANDS_OFF_NOTHING}; ${advice}. If a read-write run saved nothing, its cache detail says why`);
+    return new AgentError('REPLAY_MISSING', `this step has no recording, and ${STRICT_HANDS_OFF_NOTHING}; ${advice}. If a read-write run saved nothing, its cache detail says why${left}`);
   }
 
   staleError(reason: string, detail: string | undefined): AgentError {

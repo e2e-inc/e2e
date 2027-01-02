@@ -9,7 +9,7 @@ model: openai/gpt-6-luna-fast
 key: c4c005083099ff892a36c948f23a4f9b26b1c5ff0401398f339b0699b66d4838
 call: e1e357100f8cd1f1ad8bee4ce8bd0442b49c6f2584f1103e3cfb4e3f664fc79f
 keyed-by: cacheSchema=23302a03 policyVersion=0caa88c2 project=12f74505 platform=48ee0460 engineName=d524c1a0 appIdentity=8ead0e4a agentContextDigest=f5f6d9ce
-checksum: dbef5d98b356088795ba1fffcc8b66011d80fc117ed034a7fcd9b292d7e2fbad
+checksum: 89d84947678c17d04db7c0492d9349cc3f5e147f6d01e2e12d2505171b33e7f6
 summary: Completed the code-entry flow and reached the Access granted state.
 ---
 

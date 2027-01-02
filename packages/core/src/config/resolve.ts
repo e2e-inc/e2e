@@ -149,7 +149,7 @@ export function resolveCacheConfig(
     );
   }
   if (cli.cache !== undefined) mode = cli.cache;
-  if (ci && mode === 'read-write' && !explicit && store === undefined) mode = 'read-only';
+  if (ci && mode === 'read-write' && !explicit) mode = 'read-only';
   const cliStrict = cli.cacheStrict === true;
   if (mode === 'off' && (cliStrict || (strict && cli.cache === undefined))) {
     throw new ConfigurationError(

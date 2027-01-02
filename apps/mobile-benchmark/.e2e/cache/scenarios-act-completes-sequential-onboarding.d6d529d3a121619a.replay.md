@@ -9,7 +9,7 @@ model: openai/gpt-6-luna-fast
 key: d6d529d3a121619a301a22c7a08abb47234ee8a0921e4bd1762f7d817fed578f
 call: 106d7d1081e19ead7323e13b3374f8118a38c5fb672ccbcaf9d983bfa8160d6d
 keyed-by: cacheSchema=23302a03 policyVersion=0caa88c2 project=12f74505 platform=f60ed56a engineName=d524c1a0 appIdentity=1b866cd5 agentContextDigest=f5f6d9ce
-checksum: 602e159407d2f9deb413472dbcf5a9ecce689e912597e5fcba8d1c67d3db9285
+checksum: 52db524e402aac1beaaf9cb938ea3368a626d4cd77189c96fcb55fbca3e2f4a7
 summary: Completed all three onboarding steps, dismissing the keyboard before each Continue. The success screen shows jane@example.com, Jane Merchant, and 0612435678.
 ---
 

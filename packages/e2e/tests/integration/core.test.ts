@@ -639,13 +639,13 @@ test('needs db', async () => {});
       await original.screen.getByRole('status', 'Paid').waitFor();
       await original.dispose();
 
-      const replay = await host(engine, { name: 'checkout', agents, cache: { store } });
+      const replay = await host(engine, { name: 'checkout', agents, cache: { mode: 'read-write', store } });
       await replay.screen.navigate('/');
       expect((await replay.agent.act('checkout with the coupon')).cache?.mode).toBe('self-finalized');
       await expect(replay.screen.getByRole('status', 'Refunded').waitFor({ timeout: 100 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
       await replay.dispose();
 
-      const fresh = await host(engine, { name: 'new-checkout', agents, cache: { store } });
+      const fresh = await host(engine, { name: 'new-checkout', agents, cache: { mode: 'read-write', store } });
       await fresh.screen.navigate('/');
       await fresh.agent.act('checkout with the coupon');
       await fresh.screen.getByRole('status', 'Paid').waitFor();

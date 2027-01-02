@@ -46,6 +46,7 @@ export interface StagedReplay {
 export interface ClaimedKey {
   readonly key: string;
   readonly call: string;
+  readonly callIn: (testId: string) => string;
   readonly context: KeyContext;
   readonly testId: string;
   readonly targetId: string;
@@ -55,7 +56,8 @@ export interface AgentCacheContext {
   readonly mode: 'read-only' | 'read-write';
   readonly store: CacheStore;
   readonly replayEligible: boolean;
-  readonly strict: false | { readonly advice: string; readonly recordAdvice: string; readonly recordings?: StoredRecordings };
+  readonly strict: false | { readonly advice: string; readonly recordAdvice: string };
+  readonly recordings?: StoredRecordings | undefined;
   claimKey(
     kind: ReplayKind,
     instruction: string,
@@ -150,8 +152,8 @@ export function createAgentCacheContext(options: {
         : {
             advice: recordingAdvice(options.cache, options.cache.strict, options.projectRoot, 'stale'),
             recordAdvice: recordingAdvice(options.cache, options.cache.strict, options.projectRoot, 'missing'),
-            ...(options.recordings === undefined ? {} : { recordings: options.recordings }),
           },
+    recordings: options.recordings,
     claimKey: (kind, instruction, params, agent) => {
       const signature = callSignature(kind, instruction, params);
       const parts = buildReplayKey({
@@ -165,7 +167,15 @@ export function createAgentCacheContext(options: {
       });
       const key = replayKeyHash(parts, previousKey);
       if (kind === 'act') previousKey = key;
-      return { key, call: callDigest(parts), context: keyFingerprint(parts), testId: options.testId, targetId: options.target.targetId };
+      options.recordings?.claim(key);
+      return {
+        key,
+        call: callDigest(parts),
+        callIn: (testId) => callDigest({ ...parts, testId }),
+        context: keyFingerprint(parts),
+        testId: options.testId,
+        targetId: options.target.targetId,
+      };
     },
     staged: [],
   };

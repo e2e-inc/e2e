@@ -1159,7 +1159,7 @@ export interface ModelInstance {
   readonly doGenerate: (...args: never[]) => unknown;
 }
 
-/** Replay cache posture. In CI an unset mode is `read-only`, unless `cache.store` is set. */
+/** Replay cache posture. In CI an unset mode is `read-only`, with a custom `cache.store` too. */
 export type CacheMode = 'off' | 'read-only' | 'read-write';
 
 /**

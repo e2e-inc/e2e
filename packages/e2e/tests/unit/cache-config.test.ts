@@ -89,11 +89,12 @@ describe('cache config resolution', () => {
     );
   });
 
-  it('demotes only an unset mode in CI, honoring explicit modes and host-supplied stores', () => {
+  it('demotes only an unset mode in CI, with a custom store too, and honors explicit modes', () => {
     const ci = { ...BASE_ENV, CI: '1' };
     const store = memoryStore();
     expect(resolve(APP, ci).cache.mode).toBe('read-only');
     expect(resolve({ ...APP, cache: { dir: 'shared' } }, ci).cache.mode).toBe('read-only');
+    expect(resolve({ ...APP, cache: { store } }, ci).cache).toMatchObject({ mode: 'read-only', store });
     expect(resolve({ ...APP, cache: 'off' }, ci).cache.mode).toBe('off');
     expect(resolve({ ...APP, cache: 'read-write' }, ci).cache.mode).toBe('read-write');
     expect(resolve({ ...APP, cache: { mode: 'read-write' } }, ci).cache.mode).toBe('read-write');

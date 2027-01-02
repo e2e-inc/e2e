@@ -2177,7 +2177,8 @@ cache: 'read-write', // default: 'read-write' locally, 'read-only' in CI
 | `'off'` | Disables both. |
 
 - An explicit mode overrides the default. Set `'read-write'` explicitly when
-  CI restores the cache from its own cache service.
+  CI restores the cache from its own cache service, or should write to a custom
+  `store`.
 - `--no-cache` wins over both and disables caching for the run.
 
 #### `store`
@@ -2189,7 +2190,10 @@ cache: { store: createStore(cacheUrl) },
 ```
 
 - Each worker constructs its own.
-- Exempt from the CI demotion: it states its own trust through `writable`.
+- CI replays from it but doesn't write to it, as with the file store, unless
+  you set [`mode: 'read-write'`](#mode). Only do that when everyone who can
+  start a CI run may change what later runs execute.
+- `writable: false` keeps every run from writing to it, whatever the mode.
 - `--cache-dir` beside it is `INVALID_CONFIG`, and `E2E_CACHE_DIR` is ignored.
 - `read` returns `{ status: 'miss' }` for a key it doesn't hold,
   `{ status: 'invalid', reason }` for an entry it can't read, or
@@ -2487,7 +2491,7 @@ Each `act` step includes cache details in the
 
 | Reason | What happened | What to do |
 | --- | --- | --- |
-| `no-entry` | No recording matches this step and params. | The next verified pass records it. |
+| `no-entry` | No recording matches this step and params. | The next verified pass records it. If the step detail names a file with [hand edits](#review-and-edit-recordings), carry them over. |
 | `retry` | Retries skip replay and call the model (unless `--strict-cache` is on). | Nothing. |
 | `invalid-entry` | The file can't be read, doesn't parse, or belongs to another step. | Check the step detail. Fix the file or delete it. |
 | `action-failed` | The code failed, for example because a control is gone, a locator matches several, or the step [didn't start where the recording did](#where-a-replay-may-start). | If the UI changed, the next passing run updates the recording. |
@@ -2670,11 +2674,23 @@ While an edited file is broken, the step calls the model on every run, or
 fails if the file stopped after an action or under `--strict-cache`. Fix it, or
 delete it to record the step again. `e2e cache ls` marks edited files.
 
+Your edits belong to one cache key: the test, target, instruction, params,
+agent, and [the rest of what must match](/cache#what-must-match), earlier acts
+in the test included. Rename the test, reword the instruction, or upgrade to an
+`e2e` version that changes how steps are replayed, and the step records again
+into a new file. The edited file stays where it is, unused.
+
+- Carry the edits over to the new file, then delete the old one.
+- The step's cache detail names the edited file it left behind. With a custom
+  [`store`](#store) it can't.
+- Keep a flow that must survive such changes in a regular test file, as
+  [`screen`](/reference/screen) code.
+
 Prettier formats the code in Markdown files. Changing only quotes, spaces,
-indentation, line breaks, or trailing commas doesn't count as an edit. These
-do: whitespace inside a string, template, or regular expression, a line break
-that changes what the code does, such as one after `return`, and any other
-change, such as an added semicolon. To keep a formatter away from recordings,
+indentation, line breaks, trailing commas, or the semicolons at the end of
+statements doesn't count as an edit. These do: whitespace inside a string,
+template, or regular expression, a line break or semicolon that changes what
+the code does, such as a line break after `return`, and any other change. To keep a formatter away from recordings,
 add `.e2e/` to its ignore file.
 
 A recording has no static `import`. Use the names above, and put shared code

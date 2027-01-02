@@ -9,7 +9,7 @@ model: openai/gpt-6-luna-fast
 key: 97cfccfc8dffdd63abf08d5a28c9e5630cff7f0669769eb6bcedb4bde2638c36
 call: 64b3f1972e8c405785329ba5cbeb861ed2e2592f27a59b7aa3516e360ae694e3
 keyed-by: cacheSchema=23302a03 policyVersion=0caa88c2 project=12f74505 platform=f60ed56a engineName=d524c1a0 appIdentity=1b866cd5 agentContextDigest=f5f6d9ce
-checksum: 61b52a48b53c7f72e7ed1c7dfc2339e55ece66126846bff4f8505252626c0375
+checksum: 65f2a6a6d550f0ff5bdb4f320f76d40fa5b6626b8f403659ab22813ce9c5cfc8
 summary: Scrolled the virtualized list to Row 0512 and tapped it. The screen confirms “Found Row 0512.”
 ---
 

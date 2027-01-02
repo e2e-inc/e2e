@@ -9,7 +9,7 @@ model: openai/gpt-6-luna-fast
 key: 6b7100a1bba27e3c805628d048731643f3c025bd3f63368900c9669a571d5386
 call: e95e8f2c4a1ddfaa5bb38ca548e50caa9de9b610827c4b58f37e3f8af2324a5c
 keyed-by: cacheSchema=23302a03 policyVersion=0caa88c2 project=2413a78c platform=4b5e57f6 engineName=4b5e57f6 appIdentity=460b8b67 agentContextDigest=5f9d32db
-checksum: 8e25ecf37d8a85791800f95c0d760caed1a15bbcde1d8d0535dc9b535eae51f9
+checksum: 557ec22f88ba87781418eccb9748f736bd051a98a07adb6d77d04f27c4d38237
 summary: Picked Express delivery; the delivery controls were replaced by the selected summary and a Change delivery button.
 ---
 

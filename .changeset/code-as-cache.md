@@ -20,7 +20,10 @@ await expect(screen.getByRole('status')).toHaveText('1 item');
 - A replay sends nothing when the step starts on another route than the recording did, or when the recorded outcome is already on the screen.
 - [Project tools](https://e2e.com/docs/tools#cached-runs) run again on a replay, `mutates: true` ones included.
 - A step isn't recorded when the agent types a value made during the run, such as a one-time code. Read it in the test and pass it with `unique()`.
+- A step is recorded whole or not at all. One with no stable locator for an action or a check, such as on a screen with weak accessibility or only pixels, has no recording. Leave it out of `--strict-cache` runs, for example with a tag.
 - `agent.assert()` is no longer recorded, and calls the model on every run.
+- In CI, `cache.mode` now defaults to `read-only` with a custom `cache.store` too. Set `mode: 'read-write'` to let CI write to the store.
+- Hand edits are tied to the cache key. When a renamed test, a reworded instruction, or an upgrade changes the key, the step records again and its cache detail names the edited file to carry over.
 - Custom executors record a step when they act through `ctx.actions` and return `verify` on a passed verdict.
 - `CacheStore` reads and writes source text with a version that changes on every write. `write` and `delete` must refuse a change when the version moved.
 - In `report-v1.schema.json`, a step's `cache` no longer has `derived` or `notRecorded`. Its `reason` is never `truncated`, `wrong-context`, `gap`, `target-not-found`, `target-ambiguous`, or `viewport-changed`, and its `write` is never `no-change` but can be `superseded` or `not-recorded`.

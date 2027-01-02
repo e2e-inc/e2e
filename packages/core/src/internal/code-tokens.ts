@@ -129,13 +129,16 @@ export function tokensOf(code: string): readonly Token[] {
 }
 
 const ENDS_AT_NEW_LINE = /^(?:async|break|continue|return|yield)$/u;
+const NEEDS_SEMICOLON_AFTER = /^(?:accessor|async|break|continue|do|else|get|return|set|static|yield)$/u;
+const CONTINUES_STATEMENT = /^(?:[([`/.]|\+\+?|--?)/u;
 
 export function withoutLayout(code: string): string {
   const tokens = tokensWithComments(code);
   const inCode = tokens.filter(({ kind }) => kind !== 'comment');
   const trailing = new Set(inCode.filter((token, index) => isMark(token, ',') && !isMark(inCode[index - 1], ',') && !isMark(inCode[index - 1], '[') && isCloser(inCode[index + 1])));
+  const optional = optionalSemicolons(code, inCode);
   let previous: Token | undefined;
-  return JSON.stringify(tokens.filter((token) => !trailing.has(token)).map((token) => {
+  return JSON.stringify(tokens.filter((token) => !trailing.has(token) && !optional.has(token)).map((token) => {
     const { kind, value, start, end, newLine } = token;
     const raw = code.slice(start, end);
     if (kind === 'comment') return raw.replace(/\s+/gu, ' ').trimEnd();
@@ -143,6 +146,22 @@ export function withoutLayout(code: string): string {
     previous = token;
     const text = /^["']/u.test(raw) ? JSON.stringify(value) : raw;
     return endsStatement ? `\n${text}` : text;
+  }));
+}
+
+function optionalSemicolons(code: string, tokens: readonly Token[]): ReadonlySet<Token> {
+  const before = new Map(tokens.map((token, index) => [token, tokens[index - 1]]));
+  const endsCondition = ({ opener }: Token): boolean => {
+    const last = opener && before.get(opener);
+    const word = last?.kind === 'word' && last.value === 'await' ? before.get(last) : last;
+    return word?.kind === 'word' && TAKES_CONDITION.test(word.value) && !isMemberDot(before.get(word));
+  };
+  return new Set(tokens.filter((token, index) => {
+    const previous = tokens[index - 1];
+    const next = tokens[index + 1];
+    if (!isMark(token, ';') || previous === undefined || isMark(token.parent, '(')) return false;
+    if (previous.kind === 'word' ? NEEDS_SEMICOLON_AFTER.test(previous.value) : isMark(previous, ')') && endsCondition(previous)) return false;
+    return next === undefined || !CONTINUES_STATEMENT.test(code.slice(next.start, next.end));
   }));
 }
 

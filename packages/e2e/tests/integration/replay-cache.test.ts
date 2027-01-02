@@ -5,7 +5,7 @@ import type { StepCacheInfo } from '@e2e-dev/core/lib/run/steps';
 import type { CacheStore, E2EConfig } from '../../src/index.ts';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
-import { onlyReplay, replayFiles } from '../helpers/replay-files.ts';
+import { editReplay, onlyReplay, replayFiles } from '../helpers/replay-files.ts';
 import { counterTarget, createProject, runExisting, webTarget, type FixtureProject, type RunOutcome, type RunOptions } from '../helpers/run-project.ts';
 import { createScriptedInstance } from '../helpers/scripted-model.ts';
 import { startShopApp } from '../helpers/shop-app.ts';
@@ -188,6 +188,30 @@ ${SHOWS_TWO}`).replaceAll("'fail-once'", "new URL('../fail-once', import.meta.ur
     expect((await run({ config: rekeyed({ [ACT]: twoTaps }) })).exitCode).toBe(0);
     expect(replayFiles(project!)).toHaveLength(2);
     expect((await run({ strictCache: true, config: rekeyed({}) })).exitCode).toBe(0);
+  });
+
+  it.each([
+    { left: 'another context', says: "the agent's context (its context, or the test's agentContext) changed", context: 'The counter starts at zero.' },
+    { left: 'another title', says: 'the same step of "tests/count.e2e.ts::counts"', from: "test('counts'", to: "test('counts up'" },
+    { left: 'another instruction', says: 'another instruction, params, or agent of this test', from: `agent.act('${ACT}')`, to: "agent.act('tap it twice')" },
+  ])('says where hand edits are that were left behind under $left', async ({ says, context, from = '', to = '' }) => {
+    open(acting(SHOWS_TWO));
+    await run();
+    editReplay(project!, '\n```\n', '\nawait app.open;\n```\n');
+    const edited = onlyReplay(project!);
+    expect((await run()).caches[0]?.[0]?.detail).toBeUndefined();
+
+    write(acting(SHOWS_TWO).replace(from, to));
+    const agents = () => ({ default: { model: stepModel({ [ACT]: twoTaps, 'tap it twice': twoTaps }).model, ...(context === undefined ? {} : { context }) } });
+    const name = path.basename(edited.file);
+    const strict = await run({ strictCache: true, config: { agents: agents() } });
+    expect(strict.outcome.results[0]?.attempts[0]?.error?.message).toContain(name);
+
+    const { caches, exitCode } = await run({ config: { agents: agents() } });
+    expect(exitCode).toBe(0);
+    expect(caches[0]).toMatchObject([{ mode: 'missed', reason: 'no-entry', write: 'saved', detail: expect.stringContaining(name) }]);
+    expect(caches[0]?.[0]?.detail).toContain(says);
+    expect(replayFiles(project!).find(({ file }) => file === edited.file)?.source).toBe(edited.source);
   });
 
   it('records each target apart, and serves the second repeat from the first', async () => {

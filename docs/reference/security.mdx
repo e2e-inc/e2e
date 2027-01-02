@@ -451,7 +451,7 @@ A recording is JavaScript that runs without a model. It isn't signed.
 | Project tools | A replay calls your tools again, mutating ones included. Inputs are checked against the tool's schema first. A step isn't recorded when a tool's input or output held a secret. |
 | Agent | An entry recorded by one agent never replays for another. The agent's context is stored only as a hash of its redacted text. |
 | Concurrent runs | A write or delete applies only if the file hasn't changed since the run read it. |
-| CI | A cache mode you didn't set becomes `read-only`, unless you configure a `cache.store`. |
+| CI | A cache mode you didn't set becomes `read-only`, with a custom `cache.store` too. |
 | Git | `e2e init` ignores `.e2e/cache/`. If you [commit recordings](/cache#commit-the-replay-cache), review them first. |
 | `cache.store` | Receives every recorded file and supplies every replayed one. e2e checks what comes back, but it runs as code, so trust the store like your repository. |
 

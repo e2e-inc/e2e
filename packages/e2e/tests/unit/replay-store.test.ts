@@ -281,6 +281,32 @@ await expect(row).toHaveText(\`a  \${count + 1}\`);
     expect(parseReplay(formatted)).toMatchObject({ status: 'hit', edited: false, recording: { test: "tests/a.e2e.ts::says 'hi': now", summary: "It's done: \"ok\"" } });
   });
 
+  it('is not edited by a formatter that drops the semicolons', () => {
+    const source = replaySource({ body: `const row = screen.getByRole('row');
+for (let i = 0; i < count; i++) { await row.tap(); }
+if (count > 1) { await Promise.all([row.tap()]); }
+await row.tap();
+['a', 'b'].forEach(press);
+(await row.all()).at(0);
+await expect(row).toHaveText('a; b');` });
+    const formatted = source.replace(/```js\n[\s\S]*$/u, `\`\`\`js
+const row = screen.getByRole('row')
+for (let i = 0; i < count; i++) {
+  await row.tap()
+}
+if (count > 1) {
+  await Promise.all([row.tap()])
+}
+await row.tap()
+;['a', 'b'].forEach(press)
+;(await row.all()).at(0)
+await expect(row).toHaveText('a; b')
+\`\`\`
+`);
+    expect(formatted).not.toBe(source);
+    expect(parseReplay(formatted)).toMatchObject({ status: 'hit', edited: false });
+  });
+
   const CODE = "const row = screen.getByRole('row', 'Mug  2');\nif (count > 1) { await row.tap({ timeout: 5 }); }\nawait expect(row).toHaveText(`a  ${count + 1}`); // the total\nlet a = [,]\n++b;\n// off\nawait row.press('a');";
 
   it.each([
@@ -294,6 +320,8 @@ await expect(row).toHaveText(\`a  \${count + 1}\`);
     ['an added statement', 'if (count', 'await row.tap();\nif (count'],
     ['a removed statement', 'await row.tap({ timeout: 5 });', ''],
     ['a hole in a list', '[,]', '[]'],
+    ['a semicolon that splits a call', 'row.press(', 'row.press;('],
+    ['a semicolon that empties a condition', '(count > 1) {', '(count > 1); {'],
     ['a line break that ends a statement', ']\n++b', '] ++b'],
     ['a line break that ends a comment', '// off\n', '// off '],
   ])('is edited by %s', (_what, from, to) => {

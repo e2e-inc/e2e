@@ -9,7 +9,7 @@ model: openai/gpt-6-luna-fast
 key: c89c39eed5762fcd9814ba081ae7b37bc80ecc0a970ab0a011d222e83ad891b9
 call: 5dc664dabf9d05baa99451a35224debf6f918af8f1945d454858e3f0875f6b90
 keyed-by: cacheSchema=23302a03 policyVersion=0caa88c2 project=2413a78c platform=4b5e57f6 engineName=4b5e57f6 appIdentity=460b8b67 agentContextDigest=5f9d32db
-checksum: de9b65a8b1ecc3324a7ebe8e0dc34154837b6576056194b3283ba0d5690099bf
+checksum: b3bbe4e151349adb869d8d63fb85373f7ae81b605dac3082e2e8748a33469f3a
 summary: Right-clicked report.pdf to open its action menu, selected Rename, and the file list now shows summary.pdf with status “report.pdf renamed to summary.pdf.”
 ---
 
