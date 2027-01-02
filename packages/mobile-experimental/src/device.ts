@@ -307,7 +307,7 @@ export function contextMembers(held: RevocableHandle<NativeMobileSurface>, step:
       else if (checked) throw unsupported(`context.setAirplaneMode(true) cuts an Android device's radios; ${IOS_OFFLINE}`);
     }, (enabled: unknown) => (typeof enabled === 'boolean' ? String(enabled) : typeof enabled)),
     setPermission: resource('setPermission', async (call, permission: DevicePermission, state: PermissionState) => {
-      await held.value.setPermission(permission, state, call);
+      await held.value.apps.setPermission(permission, state, call);
     }, (permission) => permission),
     setLocation: setting('setLocation', async (driver, call, coordinates: { latitude: number; longitude: number }) => driver.setLocation(requireCoordinates(coordinates), call)),
     clearLocation: setting('clearLocation', (driver, call) => driver.clearLocation(call)),

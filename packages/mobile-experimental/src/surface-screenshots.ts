@@ -12,37 +12,26 @@ export function rejectPartialScreenshot(options: EngineScreenshotOptions): void 
   if (options.clip !== undefined) throw unsupported('a device screenshot captures the whole screen; it takes no clip');
 }
 
-export class SurfaceScreenshots {
-  private readonly isAndroid: boolean;
+async function capture(link: DriverLink, normalizeStatusBar: boolean, operation: Operation, budget: InputBudget): Promise<Uint8Array<ArrayBuffer>> {
+  const shot = await runCommand('screenshot', () => budget.read((call) => link.requireDriver().screenshot({ normalizeStatusBar }, call)), operation.signal, link.where);
+  return bufferToUint8Array(shot.data);
+}
 
-  constructor(
-    { platform }: MobileOptions,
-    private readonly link: DriverLink,
-  ) {
-    this.isAndroid = platform === 'android';
-  }
+export async function screenshotImage(link: DriverLink, operation: Operation, budget: InputBudget): Promise<Blob> {
+  const data = await capture(link, false, operation, budget);
+  if (operation.signal.aborted) throw cancelled('screenshot cancelled');
+  return new Blob([data], { type: 'image/png' });
+}
 
-  async image(operation: Operation, budget: InputBudget): Promise<Blob> {
-    const data = await this.capture(false, operation, budget);
+export async function screenshotPixels(link: DriverLink, platform: MobileOptions['platform'], screen: Screen, comparable: boolean, operation: Operation, budget: InputBudget): Promise<ObservationPixels | undefined> {
+  let data: Uint8Array;
+  try {
+    data = await capture(link, comparable, operation, budget);
+  } catch (cause) {
     if (operation.signal.aborted) throw cancelled('screenshot cancelled');
-    return new Blob([data], { type: 'image/png' });
+    if (cause instanceof EngineError && UNANSWERED.has(cause.code)) throw cause;
+    return undefined;
   }
-
-  async pixels(screen: Screen, comparable: boolean, operation: Operation, budget: InputBudget): Promise<ObservationPixels | undefined> {
-    let data: Uint8Array;
-    try {
-      data = await this.capture(comparable, operation, budget);
-    } catch (cause) {
-      if (operation.signal.aborted) throw cancelled('screenshot cancelled');
-      if (cause instanceof EngineError && UNANSWERED.has(cause.code)) throw cause;
-      return undefined;
-    }
-    if (operation.signal.aborted) throw cancelled('screenshot cancelled');
-    return { data, mediaType: 'image/png', ...(this.isAndroid ? { scale: screen.capture.raw.scale } : {}) };
-  }
-
-  private async capture(normalizeStatusBar: boolean, operation: Operation, budget: InputBudget): Promise<Uint8Array<ArrayBuffer>> {
-    const shot = await runCommand('screenshot', () => budget.read((call) => this.link.requireDriver().screenshot({ normalizeStatusBar }, call)), operation.signal, this.link.where);
-    return bufferToUint8Array(shot.data);
-  }
+  if (operation.signal.aborted) throw cancelled('screenshot cancelled');
+  return { data, mediaType: 'image/png', ...(platform === 'android' ? { scale: screen.capture.raw.scale } : {}) };
 }

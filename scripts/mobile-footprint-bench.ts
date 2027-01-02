@@ -286,10 +286,11 @@ async function runWorkerSuite(root: string, suite: SuiteName): Promise<TrialMetr
 
   if (suite === 'screenshot') {
     const shotsMod = await loadModule(root, 'surface-screenshots.js');
-    const SurfaceScreenshots = shotsMod['SurfaceScreenshots'] as new (opts: unknown, link: unknown) => {
-      pixels: (screen: unknown, comparable: boolean, op: unknown, budget: unknown) => Promise<{ data: Uint8Array }>;
-      image: (op: unknown, budget: unknown) => Promise<Blob>;
-    };
+    type Pixels = (screen: unknown, comparable: boolean, op: unknown, budget: unknown) => Promise<{ data: Uint8Array }>;
+    type Image = (op: unknown, budget: unknown) => Promise<Blob>;
+    const screenshotPixels = shotsMod['screenshotPixels'] as ((link: unknown, platform: string, ...rest: Parameters<Pixels>) => ReturnType<Pixels>) | undefined;
+    const screenshotImage = shotsMod['screenshotImage'] as ((link: unknown, ...rest: Parameters<Image>) => ReturnType<Image>) | undefined;
+    const SurfaceScreenshots = shotsMod['SurfaceScreenshots'] as (new (opts: unknown, link: unknown) => { pixels: Pixels; image: Image }) | undefined;
     const payload = Buffer.alloc(3 * 1024 * 1024, 0x5a);
     const fakeLink = {
       where: 'ios',
@@ -297,19 +298,30 @@ async function runWorkerSuite(root: string, suite: SuiteName): Promise<TrialMetr
         screenshot: () => Promise.resolve({ ok: true, value: { data: payload, width: 1206, height: 2622, scale: 3 } }),
       }),
     };
-    const shots = new SurfaceScreenshots({ platform: 'ios' }, fakeLink);
     const op = { signal: new AbortController().signal };
     const budget = { read: async (fn: (call: unknown) => Promise<{ value: unknown }>) => (await fn({ timeoutMs: 5000 })).value };
     const screen = { capture: { raw: { scale: 3 } } };
-    await shots.pixels(screen, false, op, budget);
+    let pixels: Pixels;
+    let image: Image;
+    if (screenshotPixels !== undefined && screenshotImage !== undefined) {
+      pixels = (...rest) => screenshotPixels(fakeLink, 'ios', ...rest);
+      image = (...rest) => screenshotImage(fakeLink, ...rest);
+    } else if (SurfaceScreenshots !== undefined) {
+      const shots = new SurfaceScreenshots({ platform: 'ios' }, fakeLink);
+      pixels = (...rest) => shots.pixels(...rest);
+      image = (...rest) => shots.image(...rest);
+    } else {
+      throw new Error(`surface-screenshots.js in ${root} exports neither screenshotPixels/screenshotImage nor SurfaceScreenshots`);
+    }
+    await pixels(screen, false, op, budget);
     runGc();
     const cpu0 = process.cpuUsage();
     const t0 = performance.now();
     let total = 0;
     for (let i = 0; i < 60; i += 1) {
-      const px = await shots.pixels(screen, false, op, budget);
+      const px = await pixels(screen, false, op, budget);
       total += px.data.byteLength;
-      const blob = await shots.image(op, budget);
+      const blob = await image(op, budget);
       total += blob.size;
     }
     const wallMs = performance.now() - t0;
