@@ -1,5 +1,6 @@
-import type { EngineStorageData } from '@e2e-dev/core/engine';
+import { ConfigurationError, type EngineStorageData } from '@e2e-dev/core/engine';
 import { z } from 'zod';
+import { checkSnapshot } from '../errors.ts';
 import type { MobilePlatform } from '../options.ts';
 import { invalidState, unsupported } from '../support.ts';
 import { captureAndroidState, clearAndroidState, restoreAndroidState, type AndroidAppStateData } from './android.ts';
@@ -72,7 +73,11 @@ async function clearMobileState(context: MobileStateContext, signal: AbortSignal
     : clearAndroidState(context, runner, signal);
 }
 
-export async function parseMobileAppState(
+export function parseMobileAppState(...args: Parameters<typeof readMobileAppState>): ReturnType<typeof readMobileAppState> {
+  return checkSnapshot(readMobileAppState(...args));
+}
+
+async function readMobileAppState(
   storage: EngineStorageData,
   expectedPlatform: MobilePlatform,
   expectedAppId: string,
@@ -92,10 +97,10 @@ export async function parseMobileAppState(
   }
   const manifest = parsed.data;
   if (manifest.platform !== expectedPlatform) {
-    throw invalidState(`saved session is for platform "${manifest.platform}", not "${expectedPlatform}"`);
+    throw new ConfigurationError('SESSION_MISMATCH', `saved session is for platform "${manifest.platform}", not "${expectedPlatform}"`);
   }
   if (manifest.appId !== expectedAppId) {
-    throw invalidState(`saved session is for a different app than "${expectedAppId}"`);
+    throw new ConfigurationError('SESSION_MISMATCH', `saved session is for a different app than "${expectedAppId}"`);
   }
 
   if (manifest.platform === 'android') {

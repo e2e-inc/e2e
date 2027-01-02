@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { EngineError, type EngineStorageData } from '@e2e-dev/core/engine';
+import { checkSnapshot } from '../errors.ts';
 import { invalidState, unsupported } from '../support.ts';
 import { MAX_STATE_UNCOMPRESSED_BYTES, packMobileStateBlob } from './codec.ts';
 import {
@@ -184,7 +185,7 @@ export async function restoreAndroidState(
   runner: StateCommandRunner,
   signal: AbortSignal,
 ): Promise<void> {
-  const tarBuffer = await validateAndroidTar(data.dataTar);
+  const tarBuffer = await checkSnapshot(validateAndroidTar(data.dataTar));
   const adb = resolveAdbBinary(context.env, runner.hostPlatform);
   const execOpts: CommandExecOptions = { env: context.env, signal };
   await assertAndroidInstalled(adb, context.deviceId, context.appId, runner, execOpts, context.hasAppPath);

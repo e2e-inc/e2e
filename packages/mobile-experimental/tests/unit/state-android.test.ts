@@ -221,7 +221,7 @@ describe('Android state capture and restore', () => {
       [{ path: 'data.tar', data: Buffer.from(secret) }],
     );
     await expect(hCorrupt.handle.storage!.set(badRestore, stateCall())).rejects.toMatchObject({
-      code: 'INVALID_STATE', message: 'session state archive is invalid',
+      code: 'SESSION_INVALID', message: 'session state archive is invalid',
     });
     await endAttempt(hCorrupt);
     expect(corrupt.calls.filter((call) => call.includes('rm -rf'))).toHaveLength(1);

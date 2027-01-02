@@ -155,7 +155,7 @@ describe('mobile session state lifecycle', () => {
     ];
     for (const bad of badStates) {
       const err = await h.handle.storage!.set(bad, stateCall()).catch((cause: unknown) => cause);
-      expect(err).toMatchObject({ code: 'INVALID_STATE' });
+      expect(err).toMatchObject({ code: 'SESSION_INVALID' });
       const msg = (err as Error).message;
       expect(msg).not.toContain('secretKeyName');
       expect(msg).not.toContain('SECRET_FORMAT_SENTINEL_999');
@@ -163,10 +163,10 @@ describe('mobile session state lifecycle', () => {
     const wrongPlatform = await packMobileStateBlob({ platform: 'android', appId: 'com.example.app' }, []);
     const wrongApp = await packMobileStateBlob({ platform: 'ios', appId: 'com.secret.SENTINEL_APP_999' }, []);
     await expect(h.handle.storage!.set(wrongPlatform, stateCall())).rejects.toMatchObject({
-      code: 'INVALID_STATE', message: 'saved session is for platform "android", not "ios"',
+      code: 'SESSION_MISMATCH', message: 'saved session is for platform "android", not "ios"',
     });
     await expect(h.handle.storage!.set(wrongApp, stateCall())).rejects.toMatchObject({
-      code: 'INVALID_STATE', message: 'saved session is for a different app than "com.example.app"',
+      code: 'SESSION_MISMATCH', message: 'saved session is for a different app than "com.example.app"',
     });
     await endAttempt(h);
     expect(calls).toEqual([]);

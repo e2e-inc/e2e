@@ -153,7 +153,7 @@ describe('iOS simulator state capture and restore', () => {
       badStates.push([await packMobileStateBlob(manifest, [{ path: 'container.tar', data }]), /must not replace required directory/]);
     }
     for (const [bad, reason] of badStates) {
-      await expect(hR.handle.storage!.set(bad, stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(reason) });
+      await expect(hR.handle.storage!.set(bad, stateCall())).rejects.toMatchObject({ code: 'SESSION_INVALID', message: expect.stringMatching(reason) });
     }
     await endAttempt(hR);
     expect(r.calls.some((c) => c.includes('terminate') || c.includes('defaults'))).toBe(false);
@@ -312,13 +312,13 @@ describe('iOS simulator state capture and restore', () => {
     const callsBefore = calls.length;
     await expect(
       parseMobileAppState(captured, 'ios', 'com.example.app', { maxCompressedBytes: compressedLimit }),
-    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    ).rejects.toMatchObject({ code: 'SESSION_INVALID' });
     await expect(
       parseMobileAppState(captured, 'ios', 'com.example.app', { maxUncompressedBytes: data.containerTar.length + 64 }),
-    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    ).rejects.toMatchObject({ code: 'SESSION_INVALID' });
     await expect(
       restoreIosState(data, context, runner, signal, { maxUncompressedBytes: data.containerTar.length + 64 }),
-    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    ).rejects.toMatchObject({ code: 'SESSION_INVALID' });
     expect(calls.slice(callsBefore).some((c) => c.includes('terminate'))).toBe(false);
   });
 

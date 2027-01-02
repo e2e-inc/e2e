@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { EngineError, type EngineStorageData } from '@e2e-dev/core/engine';
-import { cancelled } from '../errors.ts';
+import { cancelled, checkSnapshot, sessionInvalid } from '../errors.ts';
 import { invalidState, unsupported } from '../support.ts';
 import {
   isValidGroupId,
@@ -186,22 +186,22 @@ export async function restoreIosState(
   const consumeRestore = (bytes: number): void => {
     remainingUncompressed -= bytes;
     if (remainingUncompressed < 0) {
-      throw invalidState('iOS session state exceeds the session state limit');
+      throw sessionInvalid('iOS session state exceeds the session state limit');
     }
   };
-  await validateTarBuffer(data.containerTar, {
+  await checkSnapshot(validateTarBuffer(data.containerTar, {
     protectedPaths: IOS_DATA_PROTECTED,
     requireDirs: new Set(IOS_DATA_ENSURE_DIRS),
     maxUncompressedBytes: remainingUncompressed,
-  });
+  }));
   consumeRestore(data.containerTar.length);
   for (const buf of data.preferences.values()) consumeRestore(buf.length);
   for (const groupTar of data.appGroups.values()) {
-    await validateTarBuffer(groupTar, {
+    await checkSnapshot(validateTarBuffer(groupTar, {
       protectedPaths: IOS_GROUP_PROTECTED,
       requireDirs: new Set(['Library', ...IOS_GROUP_CLEAR_DIRS]),
       maxUncompressedBytes: remainingUncompressed,
-    });
+    }));
     consumeRestore(groupTar.length);
   }
   for (const prefsMap of data.appGroupPreferences.values()) {
@@ -210,13 +210,13 @@ export async function restoreIosState(
   if (data.keychainDb !== undefined) {
     consumeRestore(data.keychainDb.length);
     if (!isValidSqliteDatabase(data.keychainDb)) {
-      throw invalidState('iOS simulator keychain snapshot is not a valid SQLite database');
+      throw sessionInvalid('iOS simulator keychain snapshot is not a valid SQLite database');
     }
   }
 
-  await validatePlistMap(data.preferences, 'iOS preferences', runner, execOpts);
+  await checkSnapshot(validatePlistMap(data.preferences, 'iOS preferences', runner, execOpts));
   for (const [groupId, prefs] of data.appGroupPreferences) {
-    await validatePlistMap(prefs, `iOS App Group preferences (${groupId})`, runner, execOpts);
+    await checkSnapshot(validatePlistMap(prefs, `iOS App Group preferences (${groupId})`, runner, execOpts));
   }
 
   const dataDir = await resolveIosDataContainer(context.deviceId, context.appId, runner, execOpts, context.hasAppPath);
