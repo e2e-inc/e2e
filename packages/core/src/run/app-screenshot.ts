@@ -49,8 +49,15 @@ export async function captureAppScreenshot(engine: LocatorEngine, artifactsDir: 
   const relative = await screenshot(label, engine.operation());
   const file = artifactFile(artifactsDir, relative);
   let kept = false;
+  const crop = screenshotScale === undefined
+    ? clip
+    : {
+        ...clip,
+        width: clip.x + clip.width >= viewport.width ? clip.width + 0.5 : clip.width,
+        height: clip.y + clip.height >= viewport.height ? clip.height + 0.5 : clip.height,
+      };
   try {
-    if (!(await cutScreenshotFile(file, viewport.width, clip, `${API} with a clip`, engine.signal, screenshotScale))) {
+    if (!(await cutScreenshotFile(file, viewport.width, crop, `${API} with a clip`, engine.signal, screenshotScale))) {
       throw new TestError('INVALID_ARGUMENT', `${API} clip ${describeClip(clip)} covers less than one pixel of the screenshot; give it a larger width and height`);
     }
     kept = true;
