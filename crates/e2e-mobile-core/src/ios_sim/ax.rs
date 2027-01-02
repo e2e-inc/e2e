@@ -62,7 +62,7 @@ mod attribute {
 }
 
 /// UIKit builds an element for every row of a table, on screen or not, so a very long list needs an end.
-const MAX_CHILDREN: u32 = 1000;
+const MAX_CHILDREN: u32 = 4096;
 const MAX_DEPTH: u32 = 250;
 /// How many levels a read has that ends with what each window of an app holds.
 const WINDOWS_DEPTH: u32 = 3;
@@ -103,16 +103,28 @@ struct Keys {
     element: Retained<NSString>,
 }
 
+impl Keys {
+    fn new() -> Self {
+        Self {
+            attributes: ns("UIAccessibilitySnapshotKeyAttributes"),
+            children: ns("UIAccessibilitySnapshotKeyChildren"),
+            element: ns("UIAccessibilitySnapshotKeyElement"),
+        }
+    }
+}
+
 pub struct App {
     element: Id,
     pub pid: i32,
 }
 
+#[derive(Default)]
 pub struct Elements {
     pub list: Vec<Element>,
     /// Some element had more children, or was deeper, than was read.
     pub truncated: bool,
     pub keyboard_truncated: bool,
+    pub child_limit: Option<u32>,
 }
 
 impl Accessibility {
@@ -123,12 +135,7 @@ impl Accessibility {
         if !responds(device.object(), sel!(sendAccessibilityRequestAsync:completionQueue:completionHandler:)) {
             return Err(DriverFailure::engine("this version of CoreSimulator cannot read the accessibility tree").with_hint("install Xcode 26 or later"));
         }
-        let keys = Keys {
-            attributes: ns("UIAccessibilitySnapshotKeyAttributes"),
-            children: ns("UIAccessibilitySnapshotKeyChildren"),
-            element: ns("UIAccessibilitySnapshotKeyElement"),
-        };
-        Ok(Self { device: device.clone(), keys, restarted: false, modals: Modals::default(), overflow_cache: Mutex::new(None) })
+        Ok(Self { device: device.clone(), keys: Keys::new(), restarted: false, modals: Modals::default(), overflow_cache: Mutex::new(None) })
     }
 
     /// Asks the bridge, and answers `None` when it had nothing to say.
@@ -317,32 +324,36 @@ impl Accessibility {
     fn read(&self, element: &AnyObject, attributes: &[i64], max_depth: u32, extent: Extent, call: &Call) -> Outcome<Option<Elements>> {
         let Some(root) = self.raw_tree(element, attributes, max_depth, extent, call)? else { return Ok(None) };
         guard("reading the accessibility tree", || {
-            let mut read = Elements { list: Vec::with_capacity(256), truncated: false, keyboard_truncated: false };
+            let mut read = Elements { list: Vec::with_capacity(256), ..Elements::default() };
             if let Some(root) = as_dict(&root) {
-                self.flatten(root, 0, false, &mut read);
+                Self::flatten(&self.keys, root, 0, false, &mut read);
             }
             Ok(Some(read).filter(|read| !read.list.is_empty()))
         })
     }
 
-    fn flatten(&self, from: &Dict, depth: u32, in_keyboard: bool, into: &mut Elements) {
+    fn flatten(keys: &Keys, from: &Dict, depth: u32, in_keyboard: bool, into: &mut Elements) {
         let mut in_keyboard = in_keyboard;
-        if let Some(attributes) = from.objectForKey(&self.keys.attributes)
+        if let Some(attributes) = from.objectForKey(&keys.attributes)
             && let Some(attributes) = as_dict(&attributes)
         {
             let element = element(attributes, depth);
             in_keyboard |= element.class == KEYBOARD_WINDOW || element.kind == kind::KEYBOARD;
             into.list.push(element);
         }
-        let children = from.objectForKey(&self.keys.children);
+        let children = from.objectForKey(&keys.children);
         let children = children.as_ref().and_then(|children| children.downcast_ref::<NSArray>());
-        let cut = depth + 1 >= MAX_DEPTH || children.is_some_and(|children| children.len() > MAX_CHILDREN as usize);
+        let capped = children.is_some_and(|children| children.len() > MAX_CHILDREN as usize);
+        if capped {
+            into.child_limit = Some(MAX_CHILDREN);
+        }
+        let cut = depth + 1 >= MAX_DEPTH || capped;
         into.truncated |= cut;
         into.keyboard_truncated |= cut && (depth <= 1 || in_keyboard);
         let Some(children) = children else { return };
         for child in children.iter().take(MAX_CHILDREN as usize) {
             if let Some(child) = as_dict(&child) {
-                self.flatten(child, depth + 1, in_keyboard, into);
+                Self::flatten(keys, child, depth + 1, in_keyboard, into);
             }
         }
     }
@@ -512,6 +523,7 @@ impl Accessibility {
             let own_window = web.is_none() && inner.list.first().is_some_and(|root| root.frame.x == 0.0 && root.frame.y == 0.0);
             let (dx, dy) = if own_window { (host.x, host.y) } else { (0.0, 0.0) };
             whole.truncated |= inner.truncated;
+            whole.child_limit = whole.child_limit.or(inner.child_limit);
             whole.list.extend(inner.list.into_iter().skip(1).map(|mut element| {
                 element.depth += depth;
                 element.frame.x += dx;
@@ -749,6 +761,34 @@ mod tests {
     fn only_the_home_screen_is_read_with_what_is_behind_a_modal_screen() {
         assert!(Extent::of_front(Some("SpringBoard")).behind_modals, "the sheet of Face ID is among it");
         assert!(![Some("Preferences"), None].into_iter().any(|process| Extent::of_front(process).behind_modals));
+    }
+
+    #[test]
+    fn a_long_page_keeps_its_first_children_and_reports_the_limit_only_when_it_omits_one() {
+        let keys = Keys::new();
+        let labelled = |label: &str| {
+            let attributes = NSDictionary::from_retained_objects(&[&*NSNumber::new_i64(attribute::LABEL)], &[ns(label)]);
+            dict(&[("UIAccessibilitySnapshotKeyAttributes", &attributes)])
+        };
+        let row = labelled("Item");
+        let button = labelled("Checkout");
+        let read = |rows| {
+            let mut items = vec![&*row; rows];
+            items.push(&*button);
+            let page = dict(&[("UIAccessibilitySnapshotKeyChildren", &NSArray::from_slice(&items))]);
+            let mut elements = Elements::default();
+            Accessibility::flatten(&keys, as_dict(&page).unwrap(), 0, false, &mut elements);
+            elements
+        };
+        let full = read(4095);
+        assert_eq!(full.list.last().unwrap().label, "Checkout");
+        assert!(!full.truncated);
+        assert_eq!(full.child_limit, None);
+        let cut = read(4096);
+        assert_eq!(cut.list.len(), 4096);
+        assert_eq!(cut.list.last().unwrap().label, "Item");
+        assert!(cut.truncated && cut.keyboard_truncated);
+        assert_eq!(cut.child_limit, Some(4096));
     }
 
     #[test]

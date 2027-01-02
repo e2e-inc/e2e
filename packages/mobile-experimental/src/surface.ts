@@ -1,5 +1,6 @@
 import {
   EngineError,
+  InfrastructureError,
   raceAbort,
   type EngineCall,
   type EngineDisposeOptions,
@@ -483,6 +484,12 @@ export class NativeMobileSurface {
     const onEvent = handle?.traced === true ? handle.onEvent : undefined;
     if (onEvent !== undefined) tellHarness(() => onEvent({ type: 'snapshot', snapshot: this.describeScreen(screen) }));
     const matches = resolveExpression(expression, screen.index, this.options.platform);
+    const { childLimit } = screen.capture.raw;
+    if (matches.length === 0 && childLimit !== undefined) {
+      const failure = new InfrastructureError('ENGINE_FAILURE', `cannot confirm a missing match because the iOS accessibility tree is incomplete: an element has more than ${childLimit} children`);
+      if (operation.signal.aborted) throw failure;
+      throw new EngineError('NODE_STALE', failure.message, { retryable: true, cause: failure });
+    }
     for (const entry of matches) this.located.set(entry.id, bindNode(entry, screen, expression));
     for (const oldest of this.located.keys()) {
       if (this.located.size <= MAX_LOCATED_REFS) break;

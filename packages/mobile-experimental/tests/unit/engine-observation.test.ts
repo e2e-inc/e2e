@@ -571,6 +571,49 @@ describe('a screen the driver cannot read yet', () => {
     await expectScreen(missing).toBeHidden();
   });
 
+  it('waits for a button after a slow first read of a capped iOS screen', async () => {
+    const h = harness();
+    await using context = await launch(h.engine, { timeout: 5_000 });
+    await context.app.open();
+    autoAdvanceTimers();
+    const capped = { ...SETTINGS_SNAPSHOT, truncated: true, childLimit: 4096 };
+    const before = { ...capped, nodes: capped.nodes.filter((node) => node.label !== 'Back') };
+    const back = context.screen.getByRole('button', 'Back');
+    for (const act of [() => expectScreen(back).toBeVisible({ timeout: 5_000 }), () => back.tap({ timeout: 5_000 })]) {
+      let first = true;
+      h.fake.respond('snapshot', () => {
+        if (!first) return capped;
+        first = false;
+        vi.advanceTimersByTime(3_500);
+        return before;
+      });
+      await act();
+    }
+    expect(h.fake.tapped()).toEqual(['Back']);
+  });
+
+  it('cannot confirm absence past the iOS child limit', async () => {
+    const h = harness();
+    await using context = await launch(h.engine, { timeout: 5_000 });
+    await context.app.open();
+    autoAdvanceTimers();
+    let reads = 0;
+    h.fake.respond('snapshot', () => {
+      reads += 1;
+      return { ...SETTINGS_SNAPSHOT, truncated: true, childLimit: 4096 };
+    });
+
+    const missing = context.screen.getByText('Missing');
+    const incomplete = { code: 'ENGINE_FAILURE', message: expect.stringContaining('4096') };
+    await expect(missing.count()).rejects.toMatchObject(incomplete);
+    expect(reads).toBe(1);
+    await expect(expectScreen(missing).toHaveCount(0, { timeout: 300 })).rejects.toMatchObject(incomplete);
+    await expect(expectScreen(missing).toBeHidden({ timeout: 300 })).rejects.toMatchObject(incomplete);
+
+    h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, truncated: true }));
+    expect(await missing.count()).toBe(0);
+  });
+
   it('never passes an absence on an Android screen whose windows do not answer', async () => {
     const h = harness({ platform: 'android' });
     await using context = await launch(h.engine, { timeout: 5_000 });

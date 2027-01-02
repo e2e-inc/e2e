@@ -480,6 +480,7 @@ impl Capture {
             keyboard,
             gesture_top: None,
             truncated: self.truncated,
+            child_limit: None,
         };
         match service {
             Some(service) => under_service(app, service),

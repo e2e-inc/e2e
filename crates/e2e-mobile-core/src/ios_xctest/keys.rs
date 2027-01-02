@@ -341,6 +341,7 @@ mod tests {
             keyboard: KeyboardInfo::Visible { frame: Rect { x: 0.0, y: 500.0, width: 400.0, height: 300.0 } },
             gesture_top: None,
             truncated: false,
+            child_limit: None,
         }
     }
 
