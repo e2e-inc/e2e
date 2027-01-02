@@ -2354,6 +2354,24 @@ describe('deterministic actions', () => {
       expect(topOf(8)).toBeLessThanOrEqual(440);
     });
 
+    it('takes one extra centring pass when a capped scrollIntoView drag leaves a row clipped to an edge sliver', async () => {
+      const h = harness({ platform: 'android', settle: false, transition: 0 });
+      const scrolled = () => (pans(h) as { readonly from: { readonly y: number }; readonly to: { readonly y: number } }[]).reduce((sum, { from, to }) => sum + from.y - to.y, 0);
+      const rowTop = () => 1289 - scrolled();
+      h.fake.respond('snapshot', () => ({
+        ...LIST_SNAPSHOT,
+        nodes: [
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 390, height: 844 } },
+          { depth: 1, role: 'android.widget.ScrollView', hiddenAbove: scrolled() > 0, hiddenBelow: true, rect: { x: 0, y: 100, width: 390, height: 600 } },
+          { depth: 2, role: 'android.widget.Button', label: 'Far target', viewId: 99, rect: { x: 0, y: rowTop(), width: 390, height: 48 } },
+        ],
+      }));
+      await openHandle(h);
+      await scrollMatch(h, labelled('Far target'));
+      expect(rowTop()).toBeGreaterThanOrEqual(100);
+      expect(rowTop() + 48).toBeLessThanOrEqual(700);
+    });
+
     it.each([
       { it: 'fails when the target stays under the keyboard at the end of its list, though look-alikes are in view', products: 4, scrolled: 55, code: 'NOT_ACTIONABLE' },
       { it: 'finds the target by its locator once the drag changed how many look-alikes there are', products: 5, scrolled: 300, code: undefined },
