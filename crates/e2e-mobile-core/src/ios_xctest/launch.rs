@@ -7,11 +7,11 @@ use super::build::{self, Artifact};
 use super::client::{Client, Greeting, Link, Route};
 use super::devicectl;
 use super::installs::Installs;
-use super::signing::{Keys, Signing, explain};
+use super::signing::{Keys, Signing, Teams, explain};
 use super::simctl;
 use super::tool;
 use super::usbmuxd::Usbmuxd;
-use crate::call::Call;
+use crate::call::{Call, CancelToken};
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -19,6 +19,7 @@ use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How long a runner stays with nobody asking for anything, in seconds.
@@ -34,11 +35,12 @@ const CLEANUP: Duration = Duration::from_secs(5);
 pub struct Launcher {
     /// Holds the builds, and one file for each device's runner.
     root: PathBuf,
+    teams: Arc<Teams>,
 }
 
 impl Default for Launcher {
     fn default() -> Self {
-        Self { root: std::env::home_dir().unwrap_or_else(std::env::temp_dir).join(".e2e/ios-runner") }
+        Self { root: std::env::home_dir().unwrap_or_else(std::env::temp_dir).join(".e2e/ios-runner"), teams: Arc::default() }
     }
 }
 
@@ -71,7 +73,7 @@ pub struct Running {
 }
 
 impl Place {
-    pub fn new(udid: &str, keys: &impl Keys) -> Outcome<Self> {
+    fn new(udid: &str, keys: &impl Keys, teams: &Teams) -> Outcome<Self> {
         if crate::driver::is_simulator(udid) {
             return Ok(Self { udid: udid.into(), signing: None });
         }
@@ -79,7 +81,7 @@ impl Place {
             return Err(DriverFailure::invalid_config(format!("deviceId \"{udid}\" is not the UDID of an iPhone or iPad"))
                 .with_hint("list them with: xcrun devicectl list devices"));
         }
-        Ok(Self { udid: udid.into(), signing: Some(Signing::resolve(Some(udid), keys)?) })
+        Ok(Self { udid: udid.into(), signing: Some(Signing::resolve_with(Some(udid), keys, teams)?) })
     }
 
     pub fn is_phone(&self) -> bool {
@@ -119,8 +121,17 @@ impl Launcher {
         serde_json::from_slice(&std::fs::read(self.file(udid, "json")).ok()?).ok()
     }
 
+    pub fn place(&self, udid: &str, keys: &impl Keys) -> Outcome<Place> {
+        Place::new(udid, keys, &self.teams)
+    }
+
     /// Attaches to the runner that is up, or starts one. A runner built from other sources or with another Xcode is replaced.
     pub fn open(&self, place: &Place, call: &Call) -> Outcome<Running> {
+        // Another team may sign by now, after a certificate was revoked or a profile was added.
+        self.attach_or_start(place, call).inspect_err(|_| self.teams.forget())
+    }
+
+    fn attach_or_start(&self, place: &Place, call: &Call) -> Outcome<Running> {
         let key = build::current_key(place.signing.as_ref())?;
         if let Some(running) = self.attach(place, &key, call)? {
             return Ok(running);
@@ -227,11 +238,12 @@ impl Launcher {
 
     fn start_on_phone(&self, place: &Place, artifact: &Artifact, signing: &Signing, call: &Call) -> Outcome<Running> {
         let udid = &place.udid;
-        let phone = devicectl::find(udid, call)?;
-        if let Some(obstacle) = phone.obstacle() {
-            return Err(obstacle);
-        }
-        if devicectl::is_locked(udid, call).unwrap_or(false) {
+        let ready = |call: &Call| {
+            let phone = devicectl::find(udid, call)?;
+            phone.obstacle().map_or(Ok(phone), Err)
+        };
+        let (phone, locked) = at_once(ready, |call| devicectl::is_locked(udid, call), call)?;
+        if locked.unwrap_or(false) {
             return Err(DriverFailure::engine(format!("{} is locked", phone.name)).with_hint("unlock it, and turn Auto-Lock off").retryable());
         }
         let cabled = Usbmuxd::system().has(udid);
@@ -283,6 +295,27 @@ impl Launcher {
         xcodebuild.arg(&results).stdin(Stdio::null()).stdout(output.try_clone().map_err(failed)?).stderr(output);
         xcodebuild.process_group(0).spawn().map_err(failed)
     }
+}
+
+/// Asks two things at once, as if the second came after the first: a failure of the first is the answer, and ends the
+/// second, which can take long to say nothing about a phone that is not there.
+fn at_once<A, B: Send>(first: impl FnOnce(&Call) -> Outcome<A>, second: impl FnOnce(&Call) -> B + Send, call: &Call) -> Outcome<(A, B)> {
+    let stop = CancelToken::default();
+    let own = Call::new(call.label(), call.remaining(), stop.clone());
+    std::thread::scope(|scope| {
+        let second = scope.spawn(|| second(&own));
+        let first = first(call).and_then(|first| {
+            while !second.is_finished() {
+                call.wait(Duration::from_millis(5))?;
+            }
+            Ok(first)
+        });
+        if first.is_err() {
+            stop.cancel();
+        }
+        let second = second.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        Ok((first?, second))
+    })
 }
 
 /// A process id is used again after its process ends, so one from a file may be anyone's.
@@ -338,13 +371,79 @@ mod tests {
 
     #[test]
     fn a_phone_needs_a_team_and_a_simulator_does_not() {
-        assert!(!Place::new("8A1B2C3D-0000-4000-8000-00000000000F", &Bare(None)).unwrap().is_phone());
-        let refused = Place::new("00008150-001A2B3C4D5E6F70", &Bare(None)).unwrap_err();
+        let place = |udid, keys: &Bare| Launcher::default().place(udid, keys);
+        assert!(!place("8A1B2C3D-0000-4000-8000-00000000000F", &Bare(None)).unwrap().is_phone());
+        let refused = place("00008150-001A2B3C4D5E6F70", &Bare(None)).unwrap_err();
         assert_eq!(refused.code, DriverErrorCode::InvalidConfig);
         let team = Bare(Some("ABCDE12345"));
-        assert_eq!(Place::new("00008150-001A2B3C4D5E6F70", &team).unwrap().signing.unwrap().bundle_prefix, "dev.e2e.abcde12345");
+        assert_eq!(place("00008150-001A2B3C4D5E6F70", &team).unwrap().signing.unwrap().bundle_prefix, "dev.e2e.abcde12345");
         // The id is part of file names and of xcodebuild's destination.
-        assert!(Place::new("../x,name=y", &team).is_err());
+        assert!(place("../x,name=y", &team).is_err());
+    }
+
+    fn a_call() -> Call {
+        Call::new("openSession", Duration::from_secs(60), CancelToken::default())
+    }
+
+    /// A question whose answer never comes, and which ends with its call alone.
+    fn unanswered(call: &Call) -> DriverErrorCode {
+        call.wait(Duration::from_secs(60)).unwrap_err().code
+    }
+
+    #[test]
+    fn two_questions_are_asked_at_once_and_each_has_its_answer() {
+        let (asks, asked) = std::sync::mpsc::channel();
+        // The first one answers only once the second one is asked, and the second one may fail.
+        let first = |_: &Call| asked.recv_timeout(Duration::from_secs(30)).map_err(|_| DriverFailure::engine("they ran in turn"));
+        let second = move |_: &Call| asks.send("phone").map_err(|_| ()).and(Err::<bool, _>(()));
+        assert_eq!(at_once(first, second, &a_call()), Ok(("phone", Err(()))));
+    }
+
+    #[test]
+    fn the_first_failure_is_the_answer_and_ends_the_second_question() {
+        let mut ended = None;
+        let failure = at_once(|_| Err::<(), _>(DriverFailure::engine("not connected").retryable()), |call| ended = Some(unanswered(call)), &a_call());
+        assert_eq!(failure, Err(DriverFailure::engine("not connected").retryable()));
+        assert_eq!(ended, Some(DriverErrorCode::Cancelled));
+    }
+
+    #[test]
+    fn a_cancel_or_the_deadline_of_the_call_ends_both_questions() {
+        let cancelled = a_call();
+        let mut ended = None;
+        let first = |call: &Call| {
+            call.token().cancel();
+            Ok(())
+        };
+        assert_eq!(at_once(first, |call| ended = Some(unanswered(call)), &cancelled).unwrap_err().code, DriverErrorCode::Cancelled);
+        assert_eq!(ended, Some(DriverErrorCode::Cancelled));
+        let late = Call::new("openSession", Duration::from_millis(50), CancelToken::default());
+        assert_eq!(at_once(|_| Ok(()), unanswered, &late).unwrap_err().code, DriverErrorCode::Timeout);
+    }
+
+    #[test]
+    fn a_failed_start_has_the_keychain_asked_again() {
+        /// A Mac whose certificate is another one each time it is asked.
+        struct Renewed(std::cell::Cell<u32>);
+        impl Keys for Renewed {
+            fn variable(&self, _: &str) -> Option<String> {
+                None
+            }
+            fn identities(&self) -> Outcome<Vec<Identity>> {
+                self.0.set(self.0.get() + 1);
+                Ok(vec![Identity { team: format!("TEAM00000{}", self.0.get()), issued: "20250101000000Z".into() }])
+            }
+            fn profiles(&self) -> Vec<Profile> {
+                Vec::new()
+            }
+        }
+        let launcher = Launcher { root: "/dev/null/no-folder".into(), teams: Arc::default() };
+        let keys = Renewed(std::cell::Cell::new(0));
+        let place = || launcher.place("00008150-001A2B3C4D5E6F70", &keys).unwrap();
+        let team = |place: &Place| place.signing.as_ref().unwrap().team.clone();
+        assert_eq!([team(&place()), team(&place())], ["TEAM000001", "TEAM000001"]);
+        assert!(launcher.open(&place(), &a_call()).is_err());
+        assert_eq!(team(&place()), "TEAM000002");
     }
 
     #[test]

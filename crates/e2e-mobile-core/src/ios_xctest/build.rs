@@ -8,17 +8,21 @@ use crate::call::Call;
 use crate::types::{DriverFailure, Outcome};
 use plist::{Dictionary, Value};
 use sha2::{Digest, Sha256};
-use std::fs::{File, TryLockError};
+use std::fs::{DirEntry, File, Metadata, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// The start of the runner's bundle ids on a simulator, which needs no signature.
 const SIMULATOR_PREFIX: &str = "dev.e2e.mobile";
 const TARGET: &str = "E2EMobileRunner";
+const PLAN: &str = "runner.xctestrun";
+const PLATFORMS: [&str; 2] = ["iphoneos", "iphonesimulator"];
+/// How many builds of each platform stay. Each change of the sources, the Xcode, or the signature makes another one.
+const KEPT: usize = 5;
 
 macro_rules! sources {
     ($($path:literal),* $(,)?) => {
@@ -103,7 +107,8 @@ fn key(xcode: &str, signing: Option<&Signing>, sources: &[(&str, &[u8])]) -> Str
         field(path.as_bytes());
         field(content);
     }
-    let platform = if signing.is_some() { "iphoneos" } else { "iphonesimulator" };
+    let [phone, simulator] = PLATFORMS;
+    let platform = if signing.is_some() { phone } else { simulator };
     format!("{platform}-{}", hash.finalize().iter().take(10).map(|byte| format!("{byte:02x}")).collect::<String>())
 }
 
@@ -122,6 +127,11 @@ impl Artifact {
     /// The app that hosts the runner.
     pub fn app(&self) -> PathBuf {
         self.dir.join(if self.phone { "Release-iphoneos" } else { "Release-iphonesimulator" }).join(format!("{TARGET}-Runner.app"))
+    }
+
+    /// Held by the one process that builds it.
+    fn turn(&self) -> PathBuf {
+        self.dir.with_extension("lock")
     }
 
     fn installs(&self) -> PathBuf {
@@ -146,7 +156,7 @@ impl Artifact {
     }
 
     fn plan(&self) -> PathBuf {
-        self.dir.join("runner.xctestrun")
+        self.dir.join(PLAN)
     }
 
     pub fn profile(&self) -> Option<Profile> {
@@ -214,6 +224,12 @@ fn patch(plan: &mut Value, environment: &[(&str, String)]) -> Outcome<()> {
 /// The runner, built first when it is not there. One process builds while the others that need the same build wait. No
 /// other build takes its place until the file is dropped, so keep that until the runner is installed.
 pub fn ensure(cache: &Path, key: String, signing: Option<&Signing>, udid: Option<&str>, call: &Call) -> Outcome<(Artifact, File)> {
+    let found = find_or_build(cache, key, signing, udid, call)?;
+    prune(cache, &found.0.key, call);
+    Ok(found)
+}
+
+fn find_or_build(cache: &Path, key: String, signing: Option<&Signing>, udid: Option<&str>, call: &Call) -> Outcome<(Artifact, File)> {
     let artifact = Artifact::at(cache, key, signing);
     private_dir(cache)?;
     let installing = artifact.keep(call)?;
@@ -221,7 +237,7 @@ pub fn ensure(cache: &Path, key: String, signing: Option<&Signing>, udid: Option
         return Ok((artifact, installing));
     }
     drop(installing);
-    let _turn = lock(&cache.join(format!("{}.lock", artifact.key)), call)?;
+    let _turn = lock(&artifact.turn(), call)?;
     let installing = artifact.keep(call)?;
     if artifact.is_usable(udid) {
         return Ok((artifact, installing));
@@ -246,13 +262,80 @@ pub fn ensure(cache: &Path, key: String, signing: Option<&Signing>, udid: Option
     Ok((artifact, installing))
 }
 
+/// Removes all but the newest builds of each platform. One that cannot be removed now stays for a later prune.
+fn prune(cache: &Path, current: &str, call: &Call) {
+    let Ok(entries) = std::fs::read_dir(cache) else { return };
+    let builds: Vec<_> = entries.flatten().filter_map(|entry| Some((build_age(&entry)?, entry.file_name().into_string().ok()?))).collect();
+    for platform in PLATFORMS {
+        let mut own: Vec<_> = builds.iter().filter(|(_, key)| is_build_of(platform, key)).collect();
+        own.sort_by(|one, other| other.cmp(one));
+        for (_, key) in own.into_iter().skip(KEPT).filter(|(_, key)| key != current) {
+            if call.check().is_err() {
+                return;
+            }
+            remove_unused(cache, key);
+        }
+    }
+}
+
+/// Whether a build has its plan, and when it was made or last started on a phone, which writes a plan into it. One with no
+/// plan is what a killed prune left.
+fn build_age(entry: &DirEntry) -> Option<(bool, SystemTime)> {
+    let about = entry.metadata().ok().filter(Metadata::is_dir)?;
+    Some((entry.path().join(PLAN).exists(), about.modified().ok()?))
+}
+
+fn is_build_of(platform: &str, name: &str) -> bool {
+    let hash = name.strip_prefix(platform).and_then(|rest| rest.strip_prefix('-'));
+    hash.is_some_and(|hash| hash.len() == 20 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// Removes a build that nobody makes, installs, or runs.
+fn remove_unused(cache: &Path, key: &str) {
+    let build = Artifact::at(cache, key.to_owned(), None);
+    let alone = |path: &Path| lock_file(path).ok().filter(|file| file.try_lock().is_ok());
+    let Some(_turn) = alone(&build.turn()) else { return };
+    let Some(_installs) = alone(&build.installs()) else { return };
+    // Only now: a session is saved before its build is let go.
+    if !running_builds(cache).is_ok_and(|running| running.iter().all(|used| used != key)) {
+        return;
+    }
+    // With no plan, what is left of it when this process is killed is never taken for a build.
+    let unplanned = std::fs::remove_file(build.plan());
+    if unplanned.map_or_else(|error| error.kind() == ErrorKind::NotFound, |()| true) {
+        let _ = std::fs::remove_dir_all(&build.dir);
+    }
+    // Its lock files stay. Another process may have one open, and would lock it while a third locks a new one.
+}
+
+/// The builds that the last runner of each device came from.
+fn running_builds(cache: &Path) -> std::io::Result<Vec<String>> {
+    let sessions = match std::fs::read_dir(cache.join("sessions")) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        sessions => sessions?,
+    };
+    let mut keys = Vec::new();
+    for entry in sessions {
+        let path = entry?.path();
+        if path.extension().is_some_and(|extension| extension == "json") {
+            let saved = serde_json::from_slice::<serde_json::Value>(&std::fs::read(path)?).unwrap_or_default();
+            keys.extend(saved["key"].as_str().map(str::to_owned));
+        }
+    }
+    Ok(keys)
+}
+
 /// A lock that every process on the machine shares, and that the system releases when its holder ends.
 pub fn lock(path: &Path, call: &Call) -> Outcome<File> {
     lock_as(path, File::try_lock, call)
 }
 
+fn lock_file(path: &Path) -> Outcome<File> {
+    File::options().create(true).truncate(false).write(true).mode(0o600).open(path).map_err(failed("cannot open", path))
+}
+
 fn lock_as(path: &Path, try_lock: fn(&File) -> Result<(), TryLockError>, call: &Call) -> Outcome<File> {
-    let file = File::options().create(true).truncate(false).write(true).mode(0o600).open(path).map_err(failed("cannot open", path))?;
+    let file = lock_file(path)?;
     loop {
         match try_lock(&file) {
             Ok(()) => return Ok(file),
@@ -316,7 +399,7 @@ fn build(artifact: &Artifact, scratch: &Path, signing: Option<&Signing>, udid: O
         let shown = if errors.is_empty() { tool::tail(&log, 8) } else { errors.join("\n") };
         return Err(DriverFailure::engine(format!("Xcode could not build the XCTest runner:\n{shown}")));
     };
-    std::fs::rename(&plan, products.join("runner.xctestrun")).map_err(failed("cannot move", &plan))?;
+    std::fs::rename(&plan, products.join(PLAN)).map_err(failed("cannot move", &plan))?;
     artifact.replace(&products, call)
 }
 
@@ -382,6 +465,96 @@ mod tests {
         });
         assert_eq!(std::fs::read_to_string(artifact.plan()).unwrap(), "new");
         std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    /// APFS lists it before the plan, so what removes a build without a look at the plan removes this first.
+    const TESTS: &str = "Runner.xctest";
+
+    /// A cache that is removed with its test.
+    struct Cache(PathBuf);
+
+    impl Cache {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("e2e-prune-{name}-{}", std::process::id()));
+            private_dir(&root.join("sessions")).unwrap();
+            Self(root)
+        }
+
+        /// Adds a build last used `age` minutes ago.
+        fn add(&self, platform: &str, age: u64) -> String {
+            let key = format!("{platform}-{age:020x}");
+            std::fs::create_dir_all(self.0.join(&key).join(TESTS)).unwrap();
+            std::fs::write(self.0.join(&key).join(TESTS).join("code"), "code").unwrap();
+            std::fs::write(self.0.join(&key).join("runner.xctestrun"), "plan").unwrap();
+            let used = std::time::SystemTime::now() - Duration::from_secs(age * 60);
+            File::open(self.0.join(&key)).unwrap().set_modified(used).unwrap();
+            key
+        }
+
+        /// Takes a build that is there, as every start of a runner does.
+        fn ensure(&self, key: &str) {
+            let call = Call::new("openSession", Duration::from_secs(60), crate::call::CancelToken::default());
+            assert_eq!(ensure(&self.0, key.into(), None, None, &call).unwrap().0.key, key);
+        }
+
+        fn is_whole(&self, key: &str) -> bool {
+            let build = self.0.join(key);
+            build.join("runner.xctestrun").exists() && build.join(TESTS).join("code").exists()
+        }
+    }
+
+    impl Drop for Cache {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_newest_builds_of_each_platform_stay_and_so_does_the_one_in_use() {
+        let cache = Cache::new("newest");
+        let [phone, simulator] = ["iphoneos", "iphonesimulator"].map(|platform| (1..=8).map(|age| cache.add(platform, age)).collect::<Vec<_>>());
+        for other in ["iphoneos-mine", "notes"] {
+            std::fs::create_dir(cache.0.join(other)).unwrap();
+        }
+        // A prune that was killed left it with no plan, and it takes the place of no build.
+        std::fs::remove_file(cache.0.join(&phone[0]).join("runner.xctestrun")).unwrap();
+        cache.ensure(&simulator[7]);
+        let kept = |keys: &[String]| keys.iter().map(|key| cache.0.join(key).exists()).collect::<Vec<_>>();
+        assert_eq!(kept(&phone), [false, true, true, true, true, true, false, false]);
+        assert_eq!(kept(&simulator), [true, true, true, true, true, false, false, true]);
+        assert!(cache.is_whole(&simulator[7]) && ["iphoneos-mine", "notes", "sessions"].iter().all(|other| cache.0.join(other).exists()));
+    }
+
+    #[test]
+    fn a_build_that_another_worker_or_a_runner_uses_stays() {
+        let cache = Cache::new("used");
+        let keys: Vec<_> = (1..=10).map(|age| cache.add("iphoneos", age)).collect();
+        let (installed, built, runs, unused) = (&keys[6], &keys[7], &keys[8], &keys[9]);
+        let call = Call::new("openSession", Duration::from_secs(60), crate::call::CancelToken::default());
+        let installing = Artifact::at(&cache.0, installed.clone(), None).keep(&call).unwrap();
+        let building = lock(&cache.0.join(format!("{built}.lock")), &call).unwrap();
+        let sessions = cache.0.join("sessions");
+        std::fs::write(sessions.join("PHONE.json"), format!(r#"{{"key":"{runs}","port":1}}"#)).unwrap();
+        std::fs::write(sessions.join("OTHER.json"), "cut of").unwrap();
+        cache.ensure(&keys[0]);
+        assert!([installed, built, runs].iter().all(|key| cache.is_whole(key)));
+        assert!(!cache.0.join(unused).exists());
+        drop((installing, building));
+        cache.ensure(&keys[0]);
+        assert_eq!([installed, built, runs].map(|key| cache.0.join(key).exists()), [false, false, true]);
+    }
+
+    #[test]
+    fn a_build_that_cannot_be_removed_fails_no_session_and_stays_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let cache = Cache::new("denied");
+        let keys: Vec<_> = (1..=7).map(|age| cache.add("iphoneos", age)).collect();
+        let allow = |mode| std::fs::set_permissions(cache.0.join(&keys[5]), std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::remove_dir(cache.0.join("sessions")).unwrap();
+        allow(0o500);
+        cache.ensure(&keys[0]);
+        allow(0o700);
+        assert!(cache.is_whole(&keys[5]) && !cache.0.join(&keys[6]).exists());
     }
 
     /// Runs a program that has a part of the runner in it which needs no XCTest.
