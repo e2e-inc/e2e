@@ -124,15 +124,15 @@ describe('snapshot projection', () => {
     const projected = projectSnapshot(
       rawNodes(
         [
-          { depth: 0, role: 'android.widget.FrameLayout', bundleId: 'com.android.settings', rect: { x: 0, y: 0, width: 914, height: 411 } },
-          { depth: 1, role: 'android.widget.Button', bundleId: 'com.android.settings', label: 'Back', rect: { x: 16, y: 16, width: 48, height: 48 } },
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 914, height: 411 } },
+          { depth: 1, role: 'android.widget.Button', label: 'Back', rect: { x: 16, y: 16, width: 48, height: 48 } },
           { depth: 0, role: 'android.widget.FrameLayout', bundleId: 'com.android.systemui', rect: { x: 0, y: 0, width: 48, height: 411 } },
           { depth: 1, role: 'android.widget.ImageView', bundleId: 'com.android.systemui', label: 'Home', rect: { x: 0, y: 165, width: 48, height: 80 } },
           { depth: 0, role: 'android.widget.FrameLayout', bundleId: launcher, windowTitle: 'Pasek nawigacji', rect: { x: 866, y: 0, width: 48, height: 411 } },
           { depth: 1, role: 'android.widget.ImageView', bundleId: launcher, identifier: `${launcher}:id/recent_apps`, label: 'Recents', rect: { x: 868, y: 62, width: 44, height: 71 } },
           { depth: 1, role: 'android.widget.ImageView', bundleId: launcher, identifier: `${launcher}:id/back`, label: 'Back', rect: { x: 868, y: 276, width: 44, height: 71 } },
-          { depth: 0, role: 'android.widget.FrameLayout', bundleId: 'com.android.settings', rect: { x: 0, y: 0, width: 80, height: 411 } },
-          { depth: 1, role: 'android.widget.Button', bundleId: 'com.android.settings', label: 'Rail', rect: { x: 16, y: 80, width: 48, height: 48 } },
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 80, height: 411 } },
+          { depth: 1, role: 'android.widget.Button', label: 'Rail', rect: { x: 16, y: 80, width: 48, height: 48 } },
         ],
         landscape,
       ),
@@ -144,6 +144,24 @@ describe('snapshot projection', () => {
     );
     const names = projected.index.map((entry) => entry.node.name).filter((name) => name !== undefined);
     expect(names).toEqual(['Back', 'Rail']);
+
+    const onLauncher = projectSnapshot(
+      rawNodes(
+        [
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 914, height: 411 } },
+          { depth: 1, role: 'android.widget.TextView', label: 'Chrome', rect: { x: 100, y: 100, width: 100, height: 100 } },
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 866, y: 0, width: 48, height: 411 } },
+          { depth: 1, role: 'android.widget.ImageView', identifier: `${launcher}:id/recent_apps`, label: 'Recents', rect: { x: 868, y: 62, width: 44, height: 71 } },
+        ],
+        landscape,
+      ),
+      {
+        mintId: () => `n${++counter}`,
+        viewport: landscape,
+        app: launcher,
+      },
+    );
+    expect(onLauncher.index.map((entry) => entry.node.name).filter((name) => name !== undefined)).toEqual(['Chrome']);
   });
 
   it('normalizes XCTest PascalCase element types onto the role vocabulary', () => {

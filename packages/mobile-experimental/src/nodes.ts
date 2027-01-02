@@ -447,9 +447,9 @@ function isSystemBar(
     if (inEdgeBand && width < screen.width * STATUS_ICON_MAX_WIDTH_SHARE && displayOnly()) return true;
     return isEdgeBarStrip(rect, screen);
   }
-  const foreignChrome = node.bundleId !== undefined && node.bundleId !== appBundleId;
-  if (!foreignChrome || !isEdgeBarStrip(rect, screen)) return false;
-  return NAV_BAR_TITLES.has(node.windowTitle ?? '') || hasNavChrome();
+  if (!isEdgeBarStrip(rect, screen)) return false;
+  const foreign = node.bundleId !== undefined && node.bundleId !== appBundleId;
+  return (foreign && NAV_BAR_TITLES.has(node.windowTitle ?? '')) || hasNavChrome();
 }
 
 function isBehind(keyboard: Rect | undefined, rect: Rect | undefined, screen: ViewportSize, android: boolean): boolean {
