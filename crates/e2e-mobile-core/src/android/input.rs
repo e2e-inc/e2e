@@ -320,9 +320,9 @@ pub(super) trait Screen {
     }
 
     /// The same from a read that `began` just now. Answers with the last screen it read too.
-    fn aim_from(&mut self, mut read: Sighting, began: Instant, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, Option<Followed>, Tree)> {
+    fn aim_from(&mut self, mut read: Sighting, mut began: Instant, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, Option<Followed>, Tree)> {
         let viewport = self.geometry().viewport();
-        let now = Instant::now();
+        let mut now = Instant::now();
         let may_coast = self.drawing().is_some_and(|drawing| drawing.may_coast(now));
         if read.quiet
             && let Placement::Still(rect) = BoundsTracker::new(viewport).observe(read.seen, now, now, true)
@@ -335,7 +335,9 @@ pub(super) trait Screen {
             {
                 drawing.rested();
             }
+            began = Instant::now();
             read = self.place_of(target, call)?;
+            now = Instant::now();
             if read.seen.is_some_and(|seen| seen.reach == Reach::Open && in_place(&rect, &seen.rect)) {
                 return Ok((read.beside.unwrap_or_else(|| self.geometry().pixels(rect.center())), None, read.tree));
             }
