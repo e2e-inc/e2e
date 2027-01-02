@@ -7,9 +7,11 @@ use crate::ios_tree::{
 };
 use crate::settle::Seen;
 use crate::types::*;
+use crate::typing::may_call_keyboard;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::time::Duration;
 
 /// Raw values of `XCUIElementType`.
 pub mod kind {
@@ -678,6 +680,15 @@ fn boards(elements: &[Element], screen: Rect) -> impl Iterator<Item = &Element> 
 
 pub fn shows_keyboard(elements: &[Element], viewport: ViewportSize) -> bool {
     board(elements, &viewport.rect()).is_some()
+}
+
+pub fn keyboard_to_dismiss(elements: &[Element], viewport: ViewportSize, since_action: Option<Duration>, quiet: bool) -> Option<bool> {
+    if shows_keyboard(elements, viewport) {
+        return Some(true);
+    }
+    let Some(since_action) = since_action else { return Some(false) };
+    let waiting = elements.iter().any(|element| element.is_field() && (element.is_focused() || !element.frame.clip(&viewport.rect()).is_empty()));
+    (!may_call_keyboard(since_action, false, quiet, waiting)).then_some(false)
 }
 
 /// Whether the popover for numbers is there, which an iPad shows for a field that gets the focus after keys were typed.
@@ -2757,6 +2768,21 @@ mod tests {
             assert_eq!(tree.keyboard, KeyboardInfo::Visible { frame: Rect { x: 75.0, y: 238.0, width: 724.0, height: 162.0 } });
             assert!(node(&tree, "Back").hittable && !node(&tree, "Log in").hittable);
         }
+    }
+
+    #[test]
+    fn dismissal_waits_for_a_pushed_field_before_it_takes_focus() {
+        let mut elements = app();
+        let check = |elements: &[Element], ms| keyboard_to_dismiss(elements, SCREEN, Some(Duration::from_millis(ms)), true);
+        assert_eq!(check(&elements, 100), None);
+        assert_eq!(check(&elements, 600), Some(false));
+        elements.push(el(2, TEXT_FIELD, "Name", [20.0, 100.0, 320.0, 44.0]));
+        assert_eq!(check(&elements, 600), None);
+        assert_eq!(check(&elements, 1500), Some(false));
+        assert_eq!(keyboard_to_dismiss(&elements, SCREEN, None, true), Some(false), "a second dismissal has no new input to wait for");
+        elements.push(el(2, KEYBOARD, "", [0.0, 559.0, 390.0, 227.0]));
+        assert_eq!(check(&elements, 700), Some(true));
+        assert_eq!(keyboard_to_dismiss(&elements, SCREEN, None, true), Some(true), "the keyboard came back on its own");
     }
 
     #[test]
