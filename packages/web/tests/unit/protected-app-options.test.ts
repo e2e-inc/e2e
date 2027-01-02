@@ -228,6 +228,20 @@ describe('web({ initScripts })', () => {
 });
 
 describe('web({ screencast })', () => {
+  it('only accepts field masking on the local Chromium recorder', () => {
+    const app = { url: 'https://app.example' };
+    const screencast = { maskFields: true };
+    expect(() => web({ app, screencast })).not.toThrow();
+    const connect = { cdpEndpoint: () => 'ws://127.0.0.1:9222' };
+    const provider = { name: 'remote', acquire: async () => { throw new Error('unused'); }, release: async () => {} };
+    expect(() => web({ app, connect, screencast })).toThrow(/local Chromium/);
+    expect(() => web({ app, browser: provider, screencast })).toThrow(/local Chromium/);
+    for (const browser of ['firefox', 'webkit'] as const) {
+      expect(() => web({ app, browser, screencast })).toThrow(/local Chromium/);
+    }
+    expect(() => web({ app, screencast: { maskFields: 'yes' } } as unknown as WebOptions)).toThrow(/boolean/);
+  });
+
   it('rejects a fractional or empty size, a quality outside 0-100, and an unknown key as INVALID_CONFIG', () => {
     for (const screencast of [null, [], 'on', 1, new Date()]) {
       expect(() => web({ screencast } as unknown as Parameters<typeof web>[0])).toThrow(/must be a plain object/);
@@ -241,6 +255,12 @@ describe('web({ screencast })', () => {
       expect(() => web({ screencast } as unknown as Parameters<typeof web>[0])).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
     }
     expect(() => web({ screencast: { mode: 'on' } } as unknown as Parameters<typeof web>[0])).toThrow(/which attempts record is the config's video/);
+  });
+
+  it('keeps a size and quality that are not enumerable', () => {
+    const size = { width: 192, height: 128 };
+    const screencast = Object.defineProperties({}, { size: { value: size }, quality: { value: 40 } });
+    expect(webSettings({ screencast }, {}, undefined).screencast).toEqual({ size, quality: 40, maskFields: false });
   });
 
   it('refuses the old video key, naming screencast', () => {

@@ -30,7 +30,7 @@ export interface ArtifactRecord {
   /**
    * Mirrors report-1: how much of the file the runner rewrote. A screenshot
    * and a video are `incomplete`, since they show whatever the screen
-   * showed; a download is `incomplete` too, bytes the app served and the runner did not rewrite,
+   * showed, even with video field masking; a download is `incomplete` too, bytes the app served and the runner did not rewrite,
    * unless the file is text the session's ledger was run over, which makes
    * it `complete`. report-1 also admits an
    * `incomplete` artifact without a `path`: a video a hosted service keeps,

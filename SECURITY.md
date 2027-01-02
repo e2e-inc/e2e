@@ -35,6 +35,15 @@ These help prevent accidental secret leaks, though they are not hard boundaries:
 - Framework text output, app logs, and reports replace registered secret values (and their JSON- or URL-encoded forms) known at capture time with `<secret:name>`. Transformed, partial, or truncated values can still slip through, and `server()` process logs are written raw.
 - Recorded network and app navigation lines strip URL userinfo, query strings, and fragments, except a hash route such as `#/settings` in a navigation. Traced network logs keep bounded 4xx/5xx response bodies only on retained traces. Unregistered tokens or PII in URL paths and error bodies are not scrubbed.
 
+## Video recordings
+
+Recordings are unmasked by default. On local Chromium,
+[`web({ screencast: { maskFields: true } })`](https://e2e.com/docs/reference/web#screencast)
+hides inputs, textareas and selects while recording a single document.
+The recorder withholds the video if it cannot verify the mask. Custom
+editors, system UI and secrets displayed elsewhere can still appear.
+Treat every recording as sensitive.
+
 ## Your responsibility
 
 - **App output is your data.** Screenshots, video, downloads, server logs, error bodies, and any secret the app shows on screen can reach your model provider and test artifacts. Use test accounts if you want to avoid exposing real data, and treat artifacts like CI logs.

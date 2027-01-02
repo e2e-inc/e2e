@@ -102,6 +102,7 @@ These calls fail with `POLICY_DENIED`.
 | A mutating project tool requesting an observation | Observe in a separate call. |
 | `vision: 'only'` when there are no pixels | There is nothing to fall back to. |
 | `context.setCookies` with a cookie URL that isn't `http:` or `https:` | Only a web origin holds cookies. |
+| A Chromium recording when the recorder can't verify [field masking](/reference/web#screencast) | The entire recording is withheld. |
 | `toPassVideoReview()` once the process has declared or learned an app secret, even after its session closes | The recording is unmasked, so it can't be shown to be free of the secret. |
 | An agent, executor, or MCP `upload` of a file outside the project root, a hidden file, or a file under a hidden directory | Only project files, and the sample files e2e ships (`sample:photo.png` and the rest), can leave the computer through a form. |
 | An MCP `screenshot` `path` outside the project root, hidden, or under a hidden directory | A session writes only project files, and never over `.git` or `.e2e`. |
@@ -364,7 +365,10 @@ Redaction matches strings. These pass through:
 - a screenshot, including one sent to the model: it masks nothing, so any
   value the app shows is in the image. It is labeled
   `redaction: "incomplete"`,
-- video: it masks nothing and is labeled `redaction: "incomplete"`. A
+- video: recordings are unmasked by default and always labeled
+  `redaction: "incomplete"`. Local Chromium can [hide moving form
+  controls](/reference/web#screencast) during capture. Values repeated in
+  ordinary text or drawn on a canvas can still appear. A
   recording a hosted browser or device service keeps stays with that
   service, and the report holds only its URL. Experimental
   [`toPassVideoReview`](/reference/expect#video-assertions-experimental) uploads

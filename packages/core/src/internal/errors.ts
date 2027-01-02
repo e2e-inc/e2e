@@ -11,6 +11,12 @@ import {
 
 export { ConfigurationError, E2EError, type E2EErrorOptions, type ErrorCategory, type ErrorDetails } from './error-classes.ts';
 
+export function videoWasDiscarded(cause: unknown): boolean | undefined {
+  if (!(cause instanceof Error) || !('videoDiscarded' in cause)) return undefined;
+  const discarded = cause.videoDiscarded;
+  return typeof discarded === 'boolean' ? discarded : undefined;
+}
+
 export function errorMessage(cause: unknown): string {
   try {
     const message: unknown = cause instanceof Error ? cause.message : cause;

@@ -48,7 +48,7 @@ export function webSettings(
     launch: options.webMcp === true ? { args: [WEBMCP_LAUNCH_ARG] } : {},
     viewport,
     deviceScaleFactor: options.deviceScaleFactor,
-    screencast: options.screencast ?? {},
+    screencast: { ...obj({ size: options.screencast?.size, quality: options.screencast?.quality }), maskFields: options.screencast?.maskFields ?? false },
     headers: app.headers === undefined ? undefined : lowercaseNames(app.headers),
     credentialOrigins: app.credentialOrigins,
     testIdAttribute: options.testIdAttribute ?? DEFAULT_TEST_ID_ATTRIBUTE,

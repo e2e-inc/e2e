@@ -335,6 +335,10 @@ export class Session {
     });
   }
 
+  isTargetDetached(): boolean {
+    return this.detached && !this.connection.isClosed();
+  }
+
   isDetached(): boolean {
     return this.detached;
   }
