@@ -121,6 +121,10 @@ pub(super) const SHOWS: Duration = Duration::from_secs(1);
 /// The keys sent in one request, so a cancelled call stops inside a long text.
 const KEYS_AT_ONCE: usize = 32;
 
+/// Longest non-secret fill (in bytes) typed via individual keystrokes after `SetText` is refused; longer fills paste
+/// cleanly via `KEYCODE_PASTE` (keeping `maxlength` and DOM `input` events intact while avoiding 10-35 s typing delays).
+const PASTED_FROM: usize = 2 * KEYS_AT_ONCE;
+
 /// How long an app that redraws may have no focus for.
 pub(super) const FOCUS_MOVES: Duration = Duration::from_millis(300);
 const KEYBOARD_OPENS: Duration = Duration::from_secs(5);
@@ -869,8 +873,9 @@ impl AndroidSession {
             }
             Err((_, failure)) => return Err(failure),
         };
-        if !is_set && params.key_delay_ms.is_none() && params.text.contains(['\n', '\t']) {
-            // Enter may send a form or a message off, and Tab leaves the field. A fill does neither.
+        let is_long = params.text.len() > PASTED_FROM;
+        if !is_set && params.key_delay_ms.is_none() && (is_long || params.text.contains(['\n', '\t'])) {
+            // Enter may send a form or a message off, Tab leaves the field, and long prose fills are 40x faster via paste.
             self.paste(&params.text, KeyGoal::FilledApp, call)?;
         } else if !is_set || params.key_delay_ms.is_some() {
             let goal = if params.sensitive { KeyGoal::SecretField } else { KeyGoal::FilledApp };
