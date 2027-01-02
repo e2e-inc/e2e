@@ -138,9 +138,9 @@ fn whole(pieces: &Receiver<Vec<u8>>, call: &Call) -> String {
 }
 
 /// What the launcher takes before the arguments of the engine. `am instrument` of the CLI opens no control socket and draws
-/// without the GPU, and `run` with an app does both, so these make the one like the other.
+/// without the GPU, and `run` with an app does both, so these make the one like the other while keeping headless audio off.
 const SETTINGS: [&str; 4] =
-    ["control_socket = on", "sysprop = droidsim.renderer=auto", "sysprop = droidsim.audio=auto", "sysprop = droidsim.anr_timeout_ms=5000"];
+    ["control_socket = on", "sysprop = droidsim.renderer=auto", "sysprop = droidsim.audio=null", "sysprop = droidsim.anr_timeout_ms=5000"];
 
 /// The time zone of Java in an engine. No setting or property moves it.
 const ZONE: &str = "UTC";
@@ -530,7 +530,12 @@ pub mod tests {
         let arguments = std::fs::read_to_string(directory.join("pid.args")).unwrap();
         let socket = directory.join("e2e.sock");
         let (launcher, engine) = arguments.split_once("\n--\n--instrument=").expect("the engine's own arguments follow the launcher's");
-        assert!(launcher.starts_with("--no-metrics\napksim\n--\nrun\n--instance\ndemo\n") && launcher.contains("\n--set\ncontrol_socket = on"), "{launcher}");
+        assert!(
+            launcher.starts_with("--no-metrics\napksim\n--\nrun\n--instance\ndemo\n")
+                && launcher.contains("\n--set\ncontrol_socket = on")
+                && launcher.contains("\n--set\nsysprop = droidsim.audio=null"),
+            "{launcher}"
+        );
         assert_eq!(engine, format!("dev.e2e.android/.EngineInstrumentation\n-w\n--headless\n-e\nsocket\n{}\n", socket.display()));
         std::fs::remove_dir_all(directory).unwrap();
     }
