@@ -53,7 +53,6 @@ export interface ObservationFeedOptions {
 
 export class ObservationFeed {
   private newest: AgentObservation | undefined;
-  private opening: AgentObservation | undefined;
   private readonly recent: PastScreen[] = [];
   private pendingChange: PendingChange | undefined;
   private pixelsDecided: string | undefined;
@@ -103,14 +102,6 @@ export class ObservationFeed {
     return this.newest;
   }
 
-  probe(mode: SettleMode, clock?: SettleClock): Promise<AgentObservation> {
-    return this.queue.run(async () => {
-      const observation = await this.observeNow(mode, false, true, clock);
-      if (this.accounting.metrics.actionSteps === 0) this.opening = observation;
-      return observation;
-    }, clock?.signal);
-  }
-
   async settleNow(mode: SettleMode): Promise<void> {
     await this.observeNow(mode, false);
   }
@@ -144,12 +135,7 @@ export class ObservationFeed {
     return this.queue.run(async () => {
       this.accounting.checkpoint();
       const pixels = options.pixels === true && this.options.pixelsAllowed;
-      const opening = this.opening;
-      this.opening = undefined;
-      const reusable = opening !== undefined && opening === this.newest && this.accounting.metrics.actionSteps === 0 &&
-        (!pixels || opening.pixels !== undefined);
-      if (reusable) this.runtime.engine.session.throwPending();
-      return await this.view(reusable ? opening : await this.observeNow('held-still', pixels), options);
+      return await this.view(await this.observeNow('held-still', pixels), options);
     });
   }
 
@@ -254,13 +240,12 @@ export class ObservationFeed {
     };
   }
 
-  private async observeNow(mode: SettleMode, pixels: boolean, diagnostic = false, clock?: SettleClock): Promise<AgentObservation> {
-    this.opening = undefined;
+  private async observeNow(mode: SettleMode, pixels: boolean): Promise<AgentObservation> {
     this.accounting.checkpoint();
     const observation = await instrumentPhase(
       this.runtime,
       { api: this.accounting.api, kind: 'observation', phase: 'agent.observe' },
-      () => this.captureSettled(mode, pixels, undefined, diagnostic, clock),
+      () => this.captureSettled(mode, pixels),
       observationDetail,
     );
     this.publish(observation);
@@ -325,7 +310,6 @@ export class ObservationFeed {
   }
 
   private async capture(pixels: boolean, diagnostic = false, clock?: SettleClock): Promise<AgentObservation> {
-    this.opening = undefined;
     const raw = await retryingObserve({
       capture: () => {
         const base = this.accounting.operation();

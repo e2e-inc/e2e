@@ -46,5 +46,4 @@ export const SETTLE_AFTER: Record<CommittedActionName | 'tool', SettleAfter> = {
   script: { changeWaitMs: FULL_CHANGE_WAIT_MS, look: 'held-still' },
 };
 
-export const ACTION_CHANGE_WAIT_MS = FULL_CHANGE_WAIT_MS;
 export const MAX_TARGETED_ACTION_MS = 15_000;

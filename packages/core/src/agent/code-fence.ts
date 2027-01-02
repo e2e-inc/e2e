@@ -24,7 +24,6 @@ type Details = Partial<ActionDetails[keyof ActionDetails]>;
 
 interface Dispatch {
   readonly action: ActionName | `tool:${string}`;
-  readonly api?: string;
   details?: Details;
 }
 

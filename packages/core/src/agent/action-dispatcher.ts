@@ -6,7 +6,7 @@ import { refuseUrlCredentials } from '../internal/urls.ts';
 import { requireKey } from '../internal/keys.ts';
 import { SCROLL_INTO_VIEW_LIMIT_MS, scrollIntoViewGaveUp, SWIPE } from '../internal/swipe.ts';
 import { sleep } from '../internal/time.ts';
-import { clampToViewport, isInViewport, requireFinitePoint, requireViewportSize, viewportShare } from '../internal/geometry.ts';
+import { clampToViewport, isInViewport, requireFinitePoint, requireViewportSize } from '../internal/geometry.ts';
 import type { ClickOptions, JsonValue, ScrollDirection, Secret } from '../types.ts';
 import { isTapActionName, PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName, type NodeActionName, type PointActionName, type PointPathActionName } from './action-names.ts';
 import type { ActionHooks } from './action-hooks.ts';
@@ -67,7 +67,7 @@ function requireScrollDirection(direction: unknown): asserts direction is Scroll
   }
 }
 
-type PagedList = Pick<Extract<RecordableAction, { name: 'scrollUntil' }>, 'node' | 'spans' | 'locator' | 'within'>;
+type PagedList = Pick<Extract<RecordableAction, { name: 'scrollUntil' }>, 'node' | 'locator' | 'within'>;
 
 export interface ActionDispatcherOptions {
   readonly readOnly?: boolean;
@@ -291,7 +291,7 @@ export class ActionDispatcher {
       const instrumented = () => instrumentPhase(this.runtime, { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name }, body);
       let value: T;
       try {
-        value = call.mutates && recording !== undefined ? await recording.dispatch('tools', call.name, instrumented, () => false) : await instrumented();
+        value = call.mutates && recording !== undefined ? await recording.dispatch('tools', call.name, instrumented) : await instrumented();
       } catch (cause) {
         recording?.toolFailed(cause);
         throw cause;
@@ -444,14 +444,9 @@ export class ActionDispatcher {
     await this.runAction('scroll', async () => {
       const resolved = resolveScrollTarget(this.feed, target);
       if (resolved === undefined) return viewport();
-      return this.targeted(target, async (node, observation) => {
+      return this.targeted(target, async (node) => {
         await this.send((session) => session.perform(node.ref, { kind: 'swipe', direction, ...SWIPE }, this.accounting.actionOperation()));
-        return {
-          name: 'scroll',
-          direction,
-          node,
-          ...(node.rect === undefined ? {} : { spans: viewportShare(node.rect, observation.viewport) }),
-        };
+        return { name: 'scroll', direction, node };
       }, resolved);
     });
   }
@@ -558,11 +553,11 @@ export class ActionDispatcher {
       await this.watchScroll(() => session.swipe(swipe, this.accounting.actionOperation()));
       return { paged: {}, within: undefined };
     }
-    const { node, observation } = resolved;
+    const { node } = resolved;
     const placed = await this.placementOf(resolved);
     const { session } = this;
     await this.watchScroll(() => session.perform(node.ref, swipe, this.accounting.actionOperation()));
-    return { paged: { node, ...placed, ...(node.rect === undefined ? {} : { spans: viewportShare(node.rect, observation.viewport) }) }, within: list };
+    return { paged: { node, ...placed }, within: list };
   }
 
   private async watchScroll(run: () => Promise<void>): Promise<void> {

@@ -33,7 +33,7 @@ export function spellWithParams(all: readonly ParamTemplate[], ambiguous: Readon
   };
 }
 
-export function jsonCode(value: unknown, spell: Spell): string {
+function jsonCode(value: unknown, spell: Spell): string {
   if (typeof value === 'string') return spell(value);
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map((item) => jsonCode(item, spell)).join(', ')}]`;

@@ -127,7 +127,7 @@ export class StepRecording {
     this.why ??= why;
   }
 
-  async dispatch<T>(port: ReplayPort, name: string, run: () => Promise<T>, isUnsent: (cause: unknown) => boolean): Promise<T> {
+  async dispatch<T>(port: ReplayPort, name: string, run: () => Promise<T>, isUnsent: (cause: unknown) => boolean = () => false): Promise<T> {
     const { machine } = this.options;
     if (!this.open()) throw new AgentError('POLICY_DENIED', `${name} was refused: this step's actions may already have gone through, so it can only look now`);
     if (this.lines.length === 0 && this.options.feed.latest?.kind === 'semantic') {
@@ -144,7 +144,7 @@ export class StepRecording {
         machine.send(['reject']);
         if (!isUnsent(cause)) this.refuse('an action failed after it may have changed the screen');
       } else {
-        machine.send(isUnsent(cause) ? ['reject'] : ['result', false]);
+        machine.send(['result', false]);
       }
       throw cause;
     }

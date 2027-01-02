@@ -34,14 +34,12 @@ export type RecordableAction =
       readonly name: 'scroll';
       readonly direction: ScrollDirection;
       readonly node?: RedactedNode;
-      readonly spans?: number;
     } & Placement)
   | ({
       readonly name: 'scrollUntil';
       readonly text: string;
       readonly direction: ScrollDirection;
       readonly node?: RedactedNode;
-      readonly spans?: number;
       readonly screens: number;
       readonly durationMs?: number;
       readonly found?: FoundLocator | undefined;
@@ -120,14 +118,6 @@ function namedAfterTwinOf(container: RedactedNode, branch: RedactedNode | undefi
     return child.ref.id !== branch.ref.id && child.role === branch.role;
   }
   return false;
-}
-
-export function parentsOf(nodes: ReadonlyMap<string, RedactedNode>): ReadonlyMap<string, string> {
-  const parents = new Map<string, string>();
-  for (const node of nodes.values()) {
-    for (const child of node.children ?? []) parents.set(child.ref.id, node.ref.id);
-  }
-  return parents;
 }
 
 interface PlacedTarget extends LabeledTarget {

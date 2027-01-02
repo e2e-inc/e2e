@@ -34,7 +34,7 @@ export function registerCacheCommand(program: Command): void {
   cacheSubcommand(
     'ls',
     'list the cached recordings',
-    'Print one row per recording: the test and target it was recorded for, the kind of step, how many actions its code ran, and its .replay.md file, marked (edited) when changed by hand.',
+    'Print one row per recording: the test and target it was recorded for, how many actions its code ran, and its .replay.md file, marked (edited) when changed by hand.',
   );
   cacheSubcommand(
     'clear',

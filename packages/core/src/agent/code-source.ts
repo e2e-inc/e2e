@@ -51,7 +51,6 @@ export function describeCodeError(cause: unknown, firstLine = 1): string {
 }
 
 function showValue(value: unknown): string {
-  if (typeof value === 'string') return value;
   try {
     return JSON.stringify(value) ?? String(value);
   } catch {

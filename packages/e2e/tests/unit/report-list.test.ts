@@ -755,7 +755,7 @@ describe('ListReporter', () => {
       expect(lines.some((line) => line.includes('undefined'))).toBe(false);
     });
 
-    it('tallies the trace cache under the AI row by step, leaving zero counts out', () => {
+    it('tallies the replay cache under the AI row by step, leaving zero counts out', () => {
       const { lines, output } = capture();
       const reporter = plainReporter(output);
       reporter.handle(runStarted({ model: 'openai/gpt-5.6-luna-fast' }));
@@ -2555,7 +2555,7 @@ describe('ListReporter goldens', () => {
     snap('a model turn with its reasoning, then thinking again');
     reporter.handle(step('pays', { phase: 'replay', api: 'agent.act', active: true }));
     reporter.handle(step('pays', { phase: 'event', api: 'agent.act', event: { kind: 'engine', name: 'tap', detail: 'tap button "Confirm"', startedAt: at, durationMs: 31, status: 'passed' } }));
-    snap('the trace cache replaying');
+    snap('the replay cache replaying');
     reporter.handle(step('pays', { phase: 'replay', api: 'agent.act', active: false }));
     snap('the cache handing off to the model');
     reporter.handle(step('pays', { phase: 'end', kind: 'agent', api: 'agent.act', label: 'pay', status: 'passed', durationMs: 30_000, modelCalls: 2 }));
