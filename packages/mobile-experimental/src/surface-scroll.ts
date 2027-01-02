@@ -82,6 +82,7 @@ const MODAL_MIN_SIDE = 40;
 const MODAL_MAX_SHARE = 0.9;
 const MODAL_INSET_WIDTH = 0.95;
 const MODAL_TOP_INSET = 0.1;
+const TASKBAR_MAX_SHARE = 0.2;
 
 interface ModalWindow {
   readonly windowId: string;
@@ -91,12 +92,12 @@ interface ModalWindow {
 function modalWindow(screen: Screen, platform: MobileOptions['platform']): ModalWindow | undefined {
   if (platform !== 'android') return undefined;
   const { viewport, capture: { raw } } = screen;
-  const windows = new Map<string, { minX: number; minY: number; maxX: number; maxY: number; hittable: boolean }>();
+  const windows = new Map<string, { minX: number; minY: number; maxX: number; maxY: number; hittable: boolean; foreign: boolean }>();
   for (const node of raw.nodes) {
     if (node.onKeyboard || node.behind || node.bundleId === ANDROID_SYSTEM_UI || node.windowId === undefined) continue;
     let entry = windows.get(node.windowId);
     if (entry === undefined) {
-      entry = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, hittable: false };
+      entry = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, hittable: false, foreign: node.bundleId !== undefined && node.bundleId !== raw.appBundleId };
       windows.set(node.windowId, entry);
     }
     if (node.invisible) continue;
@@ -108,6 +109,9 @@ function modalWindow(screen: Screen, platform: MobileOptions['platform']): Modal
       if (x + width > entry.maxX) entry.maxX = x + width;
       if (y + height > entry.maxY) entry.maxY = y + height;
     }
+  }
+  for (const [id, { foreign, minY }] of windows) {
+    if (foreign && Number.isFinite(minY) && minY >= viewport.height * (1 - TASKBAR_MAX_SHARE)) windows.delete(id);
   }
   const hittable = [...windows.entries()].filter(([, w]) => w.hittable && Number.isFinite(w.minX));
   if (hittable.length !== 1) return undefined;

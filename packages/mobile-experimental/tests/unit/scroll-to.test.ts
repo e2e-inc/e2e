@@ -464,6 +464,29 @@ describe('scrollTo on the device surface', () => {
     expect(swipes).toEqual(swipes.map(() => expect.objectContaining({ from: { x: 195, y: 620 } })));
   });
 
+  it('scrolls inside an open dialog when the launcher draws a bottom taskbar or 3-button nav bar', async () => {
+    const dialog = { x: 440, y: 200, width: 400, height: 360 };
+    const app = { bundleId: 'com.example.app' };
+    const taskbar = { windowId: 'taskbar', bundleId: 'com.google.android.apps.nexuslauncher', hittable: true };
+    const h = harness({ platform: 'android', transition: 0 });
+    h.fake.respond('snapshot', () => ({
+      appBundleId: app.bundleId,
+      unit: 'dp' as const,
+      viewport: { width: 1280, height: 800 },
+      nodes: [
+        { depth: 0, role: 'androidx.recyclerview.widget.RecyclerView', windowId: 'main', ...app, scrollable: true, hittable: false, rect: { x: 0, y: 0, width: 1280, height: 800 } },
+        { depth: 0, role: 'android.widget.FrameLayout', windowId: 'dialog', ...app, hittable: true, rect: dialog },
+        { depth: 0, role: 'android.widget.FrameLayout', ...taskbar, rect: { x: 0, y: 740, width: 1280, height: 60 } },
+      ],
+    }));
+    h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    await openHandle(h);
+    const { root } = await h.handle.observe!({}, operation());
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+    const [swipe] = h.fake.of('swipe') as { from: { y: number } }[];
+    expect(swipe!.from.y).toBeLessThan(dialog.y + dialog.height);
+  });
+
   it('refuses a node with no area on screen as having no bounds, not as covered by a keyboard', async () => {
     const h = await opened();
     const { root } = await h.handle.observe!({}, operation());
