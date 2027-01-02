@@ -47,6 +47,18 @@ fn virtual_devices_are_listed_with_the_reason_why_no_other_is() {
     assert_eq!(list_all(&adb.server, &[], &call(5000)).unwrap_err().code, DriverErrorCode::EngineFailure);
 }
 
+#[test]
+fn booting_an_unknown_serial_fails_as_invalid_config() {
+    let adb = FakeAdb::new(|asked, stream| {
+        if asked == "host:devices-l" {
+            let _ = stream.write_all(b"0000");
+        }
+    });
+    let err = boot_on(&adb.server, &[], "emulator-9999", &call(5000)).unwrap_err();
+    assert_eq!(err.code, DriverErrorCode::InvalidConfig);
+    assert!(err.message.contains("emulator-9999 is neither a connected device nor a virtual device"), "{}", err.message);
+}
+
 fn config(serial: &str) -> DeviceSessionConfig {
     DeviceSessionConfig { platform: Platform::Android, device_id: serial.into(), backend: None, coordinates: None }
 }

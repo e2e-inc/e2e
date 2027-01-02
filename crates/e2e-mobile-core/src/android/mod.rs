@@ -150,6 +150,27 @@ fn list_all(server: &Server, avds: &[emulator::Avd], call: &Call) -> Outcome<Dev
     Ok(list)
 }
 
+fn boot_on(server: &Server, avds: &[emulator::Avd], device_id: &str, call: &Call) -> Outcome<DeviceInfo> {
+    let listed = server.devices(call)?;
+    refuse_droidsim(server, &listed, device_id, call)?;
+    if listed.iter().any(|device| device.serial == device_id) {
+        return emulator::wait_until_booted(server, device_id, None, call);
+    }
+    let avd = avds.iter().find(|avd| avd.name == device_id);
+    let avd = avd.ok_or_else(|| {
+        DriverFailure::invalid_config(format!("{}: {device_id} is neither a connected device nor a virtual device of this machine", call.label()))
+            .with_hint("name a serial from `adb devices` or a virtual device from `emulator -list-avds`")
+    })?;
+    let described = describe_all(server, &listed, call);
+    let running = described.into_iter().find(|device| device.kind != DeviceKind::Device && device.name == avd.name.replace('_', " "));
+    // While one starts, only its console knows its name. Android runs no second one.
+    let starting = || listed.iter().find(|device| emulator::avd_of(&device.serial, call).as_ref() == Some(&avd.name)).map(|device| device.serial.clone());
+    match running.map(|device| device.id).or_else(starting) {
+        Some(serial) => emulator::wait_until_booted(server, &serial, None, call),
+        None => emulator::boot(server, &avd.name, call),
+    }
+}
+
 impl MobileBackend for Android {
     fn list_devices(&self, call: &Call) -> Outcome<DeviceList> {
         let server = Server::new();
@@ -159,24 +180,8 @@ impl MobileBackend for Android {
 
     fn boot(&self, device_id: &str, call: &Call) -> Outcome<DeviceInfo> {
         let server = Server::new();
-        let listed = server.devices(call)?;
-        refuse_droidsim(&server, &listed, device_id, call)?;
-        if listed.iter().any(|device| device.serial == device_id) {
-            return emulator::wait_until_booted(&server, device_id, None, call);
-        }
-        let avd = emulator::avds().into_iter().find(|avd| avd.name == device_id && server.is_local());
-        let avd = avd.ok_or_else(|| {
-            DriverFailure::invalid_argument(format!("{}: {device_id} is neither a connected device nor a virtual device of this machine", call.label()))
-                .with_hint("name a serial from `adb devices` or a virtual device from `emulator -list-avds`")
-        })?;
-        let described = describe_all(&server, &listed, call);
-        let running = described.into_iter().find(|device| device.kind != DeviceKind::Device && device.name == avd.name.replace('_', " "));
-        // While one starts, only its console knows its name. Android runs no second one.
-        let starting = || listed.iter().find(|device| emulator::avd_of(&device.serial, call).as_ref() == Some(&avd.name)).map(|device| device.serial.clone());
-        match running.map(|device| device.id).or_else(starting) {
-            Some(serial) => emulator::wait_until_booted(&server, &serial, None, call),
-            None => emulator::boot(&server, &avd.name, call),
-        }
+        let avds = if server.is_local() { emulator::avds() } else { Vec::new() };
+        boot_on(&server, &avds, device_id, call)
     }
 
     fn booted_from(&self, device_id: &str, call: &Call) -> Vec<String> {
