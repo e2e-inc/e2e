@@ -23,7 +23,7 @@
     "@react-native-menu/menu": "2.4.1",
     "@react-native-picker/picker": "2.11.4",
     "@react-native-segmented-control/segmented-control": "2.5.7",
-    "@react-navigation/bottom-tabs": "7.23.0",
+    "@react-navigation/bottom-tabs": "7.24.0",
     "@react-navigation/drawer": "7.15.0",
     "@react-navigation/material-top-tabs": "7.8.5",
     "@react-navigation/native": "7.5.5",
