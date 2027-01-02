@@ -1099,7 +1099,7 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
         { depth: 1, role: 'android.widget.Button', label: 'Source', rect: { x: 20, y: 100, width: 100, height: 48 } },
         { depth: 1, role: 'android.widget.Button', label: 'Offscreen', rect: { x: 20, y: 920, width: 100, height: 48 } },
         { depth: 1, role: 'android.widget.Button', label: 'UnderKB', hittable: false, rect: { x: 20, y: 620, width: 100, height: 48 } },
-        { depth: 1, role: 'android.widget.Button', label: 'BottomBar', rect: { x: 20, y: 816, width: 100, height: 24 } },
+        { depth: 1, role: 'android.widget.Button', label: 'BottomBar', hittable: false, underGestures: true, rect: { x: 20, y: 816, width: 100, height: 24 } },
       ],
     }));
     await openHandle(h);
@@ -1122,5 +1122,6 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     before = h.fake.calls.length;
     await h.handle.perform!(bottomBar.ref, { kind: 'hover' }, operation());
     expect(h.fake.of('hover', before)).toHaveLength(1);
+    expect(h.fake.of('swipe', before)).toEqual([]);
   });
 });
