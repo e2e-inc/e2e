@@ -253,6 +253,18 @@ fn a_field_shows_its_value_unless_it_is_a_hint_or_a_secret() {
     let named = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![described])]), false).nodes.remove(0);
     assert_eq!((named.content_description.as_deref(), named.placeholder.as_deref()), (Some("Name field"), Some("Email")));
 
+    // A content-desc that is the node's only text is preserved; one that repeats visible text or an empty field's hint is dropped.
+    let icon = Node { description: Some("Close".into()), ..node(0, bits::CLICKABLE, [0, 0, 100, 100]) };
+    let echoed = Node { text: Some("Save".into()), description: Some("Save".into()), ..node(0, bits::CLICKABLE, [0, 0, 100, 100]) };
+    let empty_described = Node { text: None, description: Some("Email".into()), hint: Some("Email".into()), ..node(0, bits::EDITABLE, [0, 0, 100, 100]) };
+    let empty_distinct = Node { text: None, description: Some("Work email".into()), hint: Some("Email".into()), ..node(0, bits::EDITABLE, [0, 0, 100, 100]) };
+    let descs: Vec<Option<String>> = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![icon, echoed, empty_described, empty_distinct])]), false)
+        .nodes
+        .into_iter()
+        .map(|node| node.content_description)
+        .collect();
+    assert_eq!(descs, [Some("Close".into()), None, None, Some("Work email".into())]);
+
     // Android calls a field that is disabled or read-only not editable.
     let locked = |class: &str| Node { class: Some(class.into()), text: Some("Locked".into()), ..node(0, 0, [0, 0, 100, 100]) };
     let locked = ["android.widget.EditText", "android.widget.AutoCompleteTextView", "android.widget.TextView"].map(locked);
@@ -271,6 +283,8 @@ fn a_control_with_a_range_reads_the_words_of_its_app_or_else_the_number() {
     };
     let cases = [
         ("a SeekBar, whose state is its share of the range", slider([0.0, 100.0, 30.0], Some("30%"), Some("Volume")), Some("Volume"), "30"),
+        ("a SeekBar in Arabic-Indic digits", slider([0.0, 100.0, 30.0], Some("\u{663}\u{660}\u{66a}"), Some("Volume")), Some("Volume"), "30"),
+        ("a SeekBar in Persian digits", slider([0.0, 100.0, 30.0], Some("\u{6f3}\u{6f0}%"), Some("Volume")), Some("Volume"), "30"),
         ("a SeekBar of another range", slider([0.0, 200.0, 60.0], Some("30%"), None), None, "60"),
         ("a Material 3 Slider that snapped to a step", slider([0.0, 100.0, 30.000002], Some("30.0"), None), None, "30"),
         ("a Compose progress bar", slider([0.0, 1.0, 0.3], Some("30 percent."), None), None, "0.3"),
@@ -300,6 +314,16 @@ fn a_control_with_a_range_reads_the_words_of_its_app_or_else_the_number() {
     let state = Node { state: Some("In progress".into()), ..node(0, 0, [0, 0, 100, 100]) };
     let nodes = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![state])]), false).nodes;
     assert_eq!(nodes[0].value.as_deref(), Some("In progress"));
+
+    // A Spinner exposes its visible selected child text as its value in both full and interactive trees.
+    let spinner = vec![
+        Node { class: Some("android.widget.Spinner".into()), description: Some("Country".into()), ..node(0, bits::CLICKABLE, [0, 0, 200, 60]) },
+        Node { class: Some("android.widget.TextView".into()), text: Some("Poland".into()), ..node(1, 0, [0, 0, 200, 60]) },
+        Node { class: Some("android.widget.TextView".into()), text: Some("Hidden".into()), bits: bits::ENABLED, ..node(1, 0, [0, 0, 200, 60]) },
+    ];
+    let interpreted = interpret(tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, spinner)]));
+    assert_eq!(read(&interpreted, false).nodes[0].value.as_deref(), Some("Poland"));
+    assert_eq!(read(&interpreted, true).nodes[0].value.as_deref(), Some("Poland"));
 }
 
 #[test]
@@ -326,12 +350,16 @@ fn what_a_disabled_control_holds_is_disabled_with_it() {
         // A layout that turned off a gesture of its own, as a `SwipeRefreshLayout` does to stop a pull to refresh.
         off(node(1, 0, [0, 200, 500, 600])),
         node(2, 0, [0, 200, 500, 300]),
+        // A disabled React Native touchable (ViewGroup, focusable, non-clickable) and its text label.
+        off(Node { class: Some("android.view.ViewGroup".into()), ..node(1, bits::FOCUSABLE, [0, 300, 500, 400]) }),
+        node(2, 0, [0, 300, 500, 400]),
     ];
     let read = read(&disable_contents(tree(vec![window(APPLICATION, 1, "android", WHOLE, nodes)])), false);
     let enabled: Vec<bool> = read.nodes.iter().map(|node| node.enabled).collect();
     assert_eq!(enabled[..9], [true, false, false, false, true, true, true, true, true], "a button and a checkbox in the row speak for themselves");
-    assert_eq!(enabled[9..], [false, true], "what a disabled layout holds is as live as before");
-    assert!(!read.nodes[3].hittable && read.nodes[5].hittable && read.nodes[10].hittable);
+    assert_eq!(enabled[9..11], [false, true], "what a disabled layout holds is as live as before");
+    assert_eq!(enabled[11..], [false, false], "a disabled focusable ViewGroup hands disabled down to its label");
+    assert!(!read.nodes[3].hittable && read.nodes[5].hittable && read.nodes[10].hittable && !read.nodes[12].hittable);
 }
 
 /// The tabs of react-native-tab-view, which draws each label twice and fades one of them out, and the page beside the open one.

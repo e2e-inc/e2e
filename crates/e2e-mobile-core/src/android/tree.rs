@@ -129,10 +129,35 @@ pub fn interpret(tree: Tree) -> Tree {
     let mut tree = fold_roles(tree);
     for window in &mut tree.windows {
         let parents = parents(&window.nodes);
+        read_spinners_in(&mut window.nodes);
         hide_faded_drawings_in(&mut window.nodes, &parents);
         disable_contents_in(&mut window.nodes, &parents);
     }
     tree
+}
+
+/// Copies a Spinner's visible selected child text into its own state so `inputValue()` and `toHaveValue()` read the
+/// selected option even when interactive snapshots omit the child TextView.
+fn read_spinners_in(nodes: &mut [Node]) {
+    for at in 0..nodes.len() {
+        let node = &nodes[at];
+        let is_spinner = node.class.as_deref().is_some_and(|class| class.ends_with("Spinner"));
+        if !is_spinner || node.has(bits::EDITABLE) || node.state.is_some() || node.range.is_some() {
+            continue;
+        }
+        let depth = node.depth;
+        let shown: Vec<&str> = nodes[at + 1..]
+            .iter()
+            .take_while(|child| child.depth > depth)
+            .filter(|child| child.has(bits::VISIBLE) && !child.has(bits::PASSWORD))
+            .filter_map(|child| child.text.as_deref().or(child.description.as_deref()))
+            .filter(|text| !text.is_empty())
+            .collect();
+        let value = shown.join(", ");
+        if !value.is_empty() {
+            nodes[at].state = Some(value);
+        }
+    }
 }
 
 /// Gives each control of Jetpack Compose its role. Compose leaves the control an `android.view.View`, and names the role on a
@@ -182,18 +207,21 @@ fn hide_faded_drawings_in(nodes: &mut [Node], parents: &[Option<usize>]) {
 /// Marks what a disabled control holds as disabled with it. Android disables one view at a time: the row of a menu is disabled
 /// and its title is not, though both are grey and a tap on either does nothing. What takes a touch of its own, can be checked,
 /// or scrolls says so for itself, since a disabled group still passes touches on to what is in it.
-/// Only a control hands its state down: a view that takes touches or can be checked, as a disabled menu row and a disabled
-/// `Pressable` of React Native both still say they do. A layout that is disabled and takes none has turned off a gesture of
-/// its own, as a `SwipeRefreshLayout` does to stop a pull to refresh, and what it holds is as live as before.
+/// Only a control hands its state down: a clickable/checkable view, a `Button` subclass, or a focusable non-scrollable
+/// `ViewGroup`/`View` container (such as a React Native disabled touchable whose clickable flag was cleared). A plain disabled
+/// layout that takes none (such as `SwipeRefreshLayout`) keeps its children live.
 fn disable_contents_in(nodes: &mut [Node], parents: &[Option<usize>]) {
     let mut handed_down: Vec<bool> = Vec::with_capacity(nodes.len());
     for (node, &parent) in nodes.iter_mut().zip(parents) {
         let is_control = takes_touches(node) || node.has(bits::CHECKABLE);
+        let was_control =
+            node.has(bits::FOCUSABLE) && !node.has(bits::SCROLLABLE) && matches!(node.class.as_deref(), Some("android.view.ViewGroup" | PLAIN_VIEW))
+                || node.class.as_deref().is_some_and(|class| class.ends_with("Button"));
         let inherits = !is_control && !node.has(bits::SCROLLABLE) && parent.is_some_and(|parent| handed_down[parent]);
         if inherits {
             node.bits &= !bits::ENABLED;
         }
-        handed_down.push(inherits || is_control && !node.has(bits::ENABLED));
+        handed_down.push(inherits || (is_control || was_control) && !node.has(bits::ENABLED));
     }
 }
 
@@ -371,6 +399,7 @@ impl Range {
     /// or holds another sign: "30 prosenttia" in Finnish, "30パーセント。" in Japanese, "Процентов: 30." in Russian.
     fn is_restated_by(self, state: &str) -> bool {
         const MARKS: [char; 3] = ['\u{200e}', '\u{200f}', '\u{61c}'];
+        let state = &latin_digits(state);
         let [number] = numbers(state)[..] else { return false };
         let is_bare = state.trim().chars().all(|letter| letter.is_ascii_digit() || ['.', ',', '-', '\u{2212}'].contains(&letter));
         let writes_percent = |letter: char| letter.is_alphanumeric() || letter.is_whitespace() || "%\u{66a}.,".contains(letter) || MARKS.contains(&letter);
@@ -385,8 +414,20 @@ impl Range {
 
     /// Whether a text names where the control stands.
     fn is_named_in(self, text: &str) -> bool {
-        numbers(text).into_iter().any(|number| self.is_at(number))
+        let text = latin_digits(text);
+        numbers(&text).into_iter().any(|number| self.is_at(number))
     }
+}
+
+/// Converts non-ASCII decimal digits (Arabic-Indic, Persian, Devanagari, Bengali, Tibetan, Myanmar) and the Arabic
+/// decimal separator to ASCII so localized range percentages (such as `"٣٠٪"`) match their numeric value.
+fn latin_digits(text: &str) -> String {
+    const ZEROS: [char; 6] = ['\u{660}', '\u{6f0}', '\u{966}', '\u{9e6}', '\u{f20}', '\u{1040}'];
+    let latin = |letter: char| {
+        let digit = ZEROS.iter().find_map(|&zero| (letter as u32).checked_sub(zero as u32).filter(|digit| *digit < 10));
+        digit.map_or(if letter == '\u{66b}' { '.' } else { letter }, |digit| char::from(b'0' + digit as u8))
+    };
+    text.chars().map(latin).collect()
 }
 
 /// What a node says of itself beside its text: its description, and its state. The state of a control with a range is the
@@ -420,8 +461,10 @@ fn raw(node: &Node, window: &Window, app: Option<&str>, index: u32, geometry: &G
         () if is_field => node.text.clone().filter(|_| !hint_showing),
         () => state,
     };
-    // The text of a field is its value and no name, so a description that reads the same still names it, and its hint does not.
-    let is_repeat = |description: &String| label.as_ref() == Some(description) && !(is_field && node.text.is_some());
+    // Drop content_description only when it repeats visible text (or an empty field's hint), not when it is the only text.
+    let is_repeat = |description: &String| {
+        if is_field { node.text.is_none() && node.hint.as_ref() == Some(description) } else { node.text.as_ref() == Some(description) }
+    };
     let checked = if node.has(bits::MIXED) { Checked::Mixed(Mixed::Mixed) } else { Checked::State(node.has(bits::CHECKED)) };
     RawNode {
         role_description: node.role_description.clone(),
