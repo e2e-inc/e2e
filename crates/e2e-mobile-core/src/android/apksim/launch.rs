@@ -104,16 +104,20 @@ impl ApksimSession {
             error.downcast::<DriverFailure>().unwrap_or_else(broken)
         })?;
         // A locale change forces a relaunch while callers omit declared launch arguments for a running app; carry them over
-        // even if an earlier locale-triggered start timed out before bringing the app up.
-        let carried = if !params.relaunch && !locale_matches && params.arguments.is_empty() {
+        // only for a locale-triggered relaunch (and across retries if that start fails, including after `setLocale(null)`),
+        // never after an explicit stop.
+        let locale_relaunch = !params.relaunch && ((front.as_ref() == Some(&package) && !locale_matches) || self.pending_locale_relaunch);
+        let carried = if locale_relaunch && params.arguments.is_empty() {
             self.launched_arguments.as_ref().filter(|(pkg, _)| pkg == &package).map(|(_, args)| args.clone())
         } else {
             None
         };
         let ended = self.stop(call)?;
+        self.pending_locale_relaunch = locale_relaunch;
         let relaunch_params = carried.map(|arguments| AppOpenParams { arguments, ..params.clone() });
         let effective = relaunch_params.as_ref().unwrap_or(params);
         self.start(&cli, &package, effective, call).map_err(|failure| if ended { failure.delivered() } else { failure })?;
+        self.pending_locale_relaunch = false;
         Ok(self.about(&package))
     }
 
@@ -317,6 +321,10 @@ impl ApksimSession {
     }
 
     pub(super) fn stop_app(&mut self, package: &str, call: &Call) -> Outcome<()> {
+        if self.launched_arguments.as_ref().is_some_and(|(pkg, _)| pkg == package) {
+            self.launched_arguments = None;
+            self.pending_locale_relaunch = false;
+        }
         let own = self.engine.as_ref().filter(|engine| !engine.has_ended()).and(self.hosted.as_ref()).map(|(hosted, _)| hosted.clone());
         let front = if let Some(hosted) = own {
             match self.front(&call.capped(cli::QUITS)) {

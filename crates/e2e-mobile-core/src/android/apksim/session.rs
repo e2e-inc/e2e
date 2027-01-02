@@ -182,6 +182,7 @@ pub struct ApksimSession {
     pub(super) locale: Option<String>,
     pub(super) launched_locale: Option<String>,
     pub(super) launched_arguments: Option<(String, Vec<String>)>,
+    pub(super) pending_locale_relaunch: bool,
 }
 
 impl ApksimSession {
@@ -209,6 +210,7 @@ impl ApksimSession {
             locale: None,
             launched_locale: None,
             launched_arguments: None,
+            pending_locale_relaunch: false,
         };
         if session.control.answers(call)? {
             session.look(call)?;
