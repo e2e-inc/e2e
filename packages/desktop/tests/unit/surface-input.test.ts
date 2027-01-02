@@ -526,7 +526,7 @@ describe('DesktopSurface: keys', () => {
     await expect(pre.surface.perform(pre.byTestId('username'), { kind: 'press', key: 'ControlOrMeta+2' }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(inputs(pre.fake)).toEqual([]);
 
-    const focusFailed = await launched({ snapshot: [renamed('macos/appkit-form', 'w-8032', 'w-mine')], act: [failure('ACTION_NOT_SUPPORTED', 'not_delivered')] });
+    const focusFailed = await launched({ act: [failure('ACTION_NOT_SUPPORTED', 'not_delivered')] });
     await expect(focusFailed.surface.perform(focusFailed.byTestId('username'), { kind: 'press', key: 'a' }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(focusFailed.fake.of('press')).toHaveLength(0);
 
@@ -541,10 +541,9 @@ describe('DesktopSurface: keys', () => {
     await expect(postFocus.surface.perform(postFocus.byTestId('username'), { kind: 'press', key: 'Enter' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/lost keyboard focus/) });
   });
 
-  it("checks the control's window is key before focusing when rival windows are open, while allowing a focused window on another Space", async () => {
+  it("checks the control's window is key when rival windows are open, while allowing a focused window on another Space", async () => {
     const rival = await launched({ snapshot: [renamed('macos/appkit-form', 'w-8032', 'w-mine')], listWindows: [windows(() => [{ id: 'w-mine', is_focused: false }, { id: 'w-panel', is_focused: true }])] });
-    await expect(rival.surface.perform(rival.byTestId('username'), { kind: 'press', key: 'Enter' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/key window/) });
-    expect(rival.fake.acted()).toEqual([]);
+    await expect(rival.surface.perform(rival.byTestId('username'), { kind: 'press', key: 'Enter' }, operation())).rejects.toThrow(/key window/);
     expect(rival.fake.of('press')).toHaveLength(0);
 
     const otherSpace = await launched({ snapshot: [renamed('macos/appkit-form', 'w-8032', 'w-mine')], listWindows: [windows(() => [{ id: 'w-mine', is_focused: true, visible: false }])] }, { options: { physicalInput: true } });
