@@ -51,6 +51,7 @@ import {
   mayTakeText,
   menuTriggerOf,
   projectSnapshot,
+  viewportOf,
   ROOT_ID,
   screenRoot,
   screenTitle,
@@ -549,6 +550,9 @@ export interface SurfaceSettings {
 export function surfaceSettings(options: MobileOptions): SurfaceSettings {
   rejectUnknownKeys('mobile()', options, MOBILE_OPTION_KEYS);
   checkCoordinates(options);
+  if (options.platform === 'harmonyos' && options.snapshot === 'interactive') {
+    throw new ConfigurationError('INVALID_CONFIG', 'mobile: HarmonyOS requires `snapshot: \'full\'` (the default); interactive snapshots can omit the inputs needed to identify private labels');
+  }
   return {
     settleOptions: settleOptions(options.settle),
     transitionMs: transitionMs(options.transition),
@@ -818,6 +822,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     let boot: Promise<unknown> | undefined;
     let booted: Awaited<ReturnType<AgentDeviceClient['devices']['boot']>>;
     try {
+      if (this.options.platform === 'harmonyos') {
+        const phone = await this.pool.harmonyPhone(this.client, binding, session, signal);
+        this.device = { deviceId: phone.id };
+        this.bound = { session, deviceId: phone.id, deviceName: phone.name };
+        this.driving.devices.push(phone.id);
+        this.installedApp = binding.installedApp;
+        return;
+      }
       booted = await this.command('boot', (client) => (boot = client.devices.boot(bootRequest(this.selection()))), signal);
     } catch (cause) {
       const client = this.client;
@@ -1456,9 +1468,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       const app = options.app ?? this.pinnedApp;
       if (app === undefined) throw unsupported(`app.open() needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
       const running = this.handle?.launched.has(app) === true;
-      if (running && options.restart !== true && (options.launchArguments !== undefined || options.permissions !== undefined)) {
-        const hint = app === this.pinnedApp && this.device?.attached !== true ? ' or call app.close() first' : '';
-        throw new TestError('INVALID_ARGUMENT', `the app is already running; pass { restart: true }${hint}`);
+      if (options.launchArguments !== undefined || options.permissions !== undefined) {
+        if (this.options.platform === 'harmonyos') throw unsupported('HarmonyOS does not support app.open() with launch arguments or permission presets.');
+        if (running && options.restart !== true) {
+          const hint = app === this.pinnedApp && this.device?.attached !== true ? ' or call app.close() first' : '';
+          throw new TestError('INVALID_ARGUMENT', `the app is already running; pass { restart: true }${hint}`);
+        }
       }
       await this.openReadable(app, obj({ relaunch: !running || options.restart === true, launchArguments: options.launchArguments, permissions: options.permissions }), signal, budget);
     });
@@ -1495,6 +1510,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private async install(appPath: string | undefined, options: InstallAppOptions, signal: AbortSignal): Promise<InstalledApp> {
+    if (this.options.platform === 'harmonyos') throw unsupported('app.install is unavailable on HarmonyOS. Install the signed app before the run and set app.bundleId.');
     const build = appPath ?? this.app.appPath;
     if (build === undefined) throw invalidState("installApp needs a build: pass a path, or name one with the engine's app.appPath");
     const resolved = path.resolve(this.projectRoot, build);
@@ -1547,6 +1563,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private async uninstall(app: string | undefined, signal: AbortSignal): Promise<boolean> {
+    if (this.options.platform === 'harmonyos') throw unsupported('app.uninstall is unavailable on HarmonyOS. Install the signed app before the run and set app.bundleId.');
     const target = this.appArgument('uninstallApp', app);
     const result = await this.appCommand(`uninstall ${target}`, (client) => client.apps.uninstall({ ...this.selection(), app: target }), signal);
     const removed = typeof result['appId'] === 'string' ? result['appId'] : target;
@@ -1660,12 +1677,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private project(raw: Capture, keyboardCheck = false): ProjectedScreen {
-    const projection = projectSnapshot(raw.nodes ?? [], {
+    const arkUI = this.options.platform === 'harmonyos';
+    const withheld = arkUI && isTruncated(raw);
+    const projection = projectSnapshot(withheld ? [] : raw.nodes ?? [], {
+      arkUI,
       mintId: () => {
         this.idCounter += 1;
         return `n${this.idCounter}`;
       },
-      viewport: raw.viewport,
+      viewport: raw.viewport ?? (withheld ? viewportOf(raw.nodes ?? []) : undefined),
       refsGeneration: raw.refsGeneration,
       keyboard: keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport),
     });
@@ -2494,7 +2514,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   private softKey(key: string): SoftKey {
-    const sent = softKey(key);
+    const sent = softKey(key, this.options.platform);
     const provider = this.device?.client?.leaseProvider;
     if (sent.kind === 'delete' && this.options.platform === 'android' && provider !== undefined && PROVIDER_TEXT_BACKENDS.has(provider)) {
       throw unsupported(

@@ -19,6 +19,24 @@ const foreign = defineEngine({
 });
 
 describe('agent tool pack', () => {
+  it('omits unsupported tools on HarmonyOS and blocks direct dispatch from a mixed pack', async () => {
+    const h = harness({ platform: 'harmonyos', device: 'HDC-A' });
+    const ios = harness({ platform: 'ios' }).engine;
+    for (const [create, names] of [[mobileTools, ['alert', 'open_app']], [tvTools, ['tv_remote']], [foldTools, ['fold']]] as const) {
+      expect(create(h.engine)).toEqual({});
+      const mixed = create(ios, h.engine);
+      expect(Object.keys(mixed).toSorted()).toEqual(names);
+      for (const defined of Object.values(mixed)) expect(defined.annotations.platforms).toEqual(['ios']);
+    }
+    h.fake.respond('devices.list', () => [{ id: 'HDC-A', name: 'Phone', platform: 'harmonyos', kind: 'device', target: 'mobile', booted: true }]);
+    await h.start();
+    await h.open();
+    const before = h.fake.calls.length;
+    const tools = mobileTools(ios, h.engine);
+    await expect(tools.open_app!.tool.execute!({}, { toolCallId: 'test', messages: [], context: undefined })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.fake.calls.length).toBe(before);
+  });
+
   it('scopes every tool to the platforms of its engines and rejects a foreign handle', () => {
     const ios = harness({ platform: 'ios' }).engine;
     const android = harness({ platform: 'android' }).engine;

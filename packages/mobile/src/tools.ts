@@ -64,11 +64,18 @@ function appUnderTest(surface: AgentDeviceSurface): string {
 
 const abort = (options: { abortSignal?: AbortSignal }): AbortSignal | undefined => options.abortSignal;
 
-function pack(engines: readonly Engine[]): { active: () => AgentDeviceSurface; annotate: (mutates: boolean) => ToolAnnotations } {
+function pack(engines: readonly Engine[]): { active: () => AgentDeviceSurface; annotate: (mutates: boolean) => ToolAnnotations } | undefined {
   const runtimes = engines.map(requireRuntime);
-  const platforms = [...new Set(runtimes.map((runtime) => runtime.options.platform))];
+  const platforms = [...new Set(runtimes.map((runtime) => runtime.options.platform))].filter((platform) => platform !== 'harmonyos');
+  if (platforms.length === 0) return undefined;
   return {
-    active: () => runningSurface(runtimes),
+    active: () => {
+      const surface = runningSurface(runtimes);
+      if (surface.options.platform === 'harmonyos') {
+        throw new EngineError('UNSUPPORTED_CAPABILITY', 'device tool packs are unavailable on the local HarmonyOS target', { retryable: false });
+      }
+      return surface;
+    },
     annotate: (mutates) => ({ mutates, platforms }),
   };
 }
@@ -87,7 +94,9 @@ function pack(engines: readonly Engine[]): { active: () => AgentDeviceSurface; a
 export function mobileTools(
   ...engines: readonly [Engine, ...Engine[]]
 ): Readonly<Record<string, DefinedTool>> {
-  const { active, annotate } = pack(engines);
+  const tools = pack(engines);
+  if (tools === undefined) return {};
+  const { active, annotate } = tools;
 
   return {
     open_app: defineTool(
@@ -139,7 +148,9 @@ export function mobileTools(
 export function tvTools(
   ...engines: readonly [Engine, ...Engine[]]
 ): Readonly<Record<string, DefinedTool>> {
-  const { active, annotate } = pack(engines);
+  const tools = pack(engines);
+  if (tools === undefined) return {};
+  const { active, annotate } = tools;
   return {
     tv_remote: defineTool(
       deviceTool({
@@ -179,7 +190,9 @@ const FOLDED: Readonly<Record<FoldPose, string>> = {
 export function foldTools(
   ...engines: readonly [Engine, ...Engine[]]
 ): Readonly<Record<string, DefinedTool>> {
-  const { active, annotate } = pack(engines);
+  const tools = pack(engines);
+  if (tools === undefined) return {};
+  const { active, annotate } = tools;
   return {
     fold: defineTool(
       deviceTool({

@@ -50,6 +50,7 @@ interface OpenSession {
   readonly deviceId: string;
   readonly deviceName: string;
   readonly kind: string | undefined;
+  readonly target: string | undefined;
 }
 
 export interface AttachedSession extends OpenSession {
@@ -69,7 +70,7 @@ async function listSessions(client: AgentDeviceClient, signal: AbortSignal): Pro
     if (typeof entry !== 'object' || entry === null) return [];
     const { name, address, device } = entry as { name?: unknown; address?: unknown; device?: unknown };
     if (typeof name !== 'string' || typeof device !== 'object' || device === null) return [];
-    const { id, name: deviceName, platform, kind } = device as { id?: unknown; name?: unknown; platform?: unknown; kind?: unknown };
+    const { id, name: deviceName, platform, kind, target } = device as { id?: unknown; name?: unknown; platform?: unknown; kind?: unknown; target?: unknown };
     if (typeof id !== 'string' || typeof platform !== 'string') return [];
     return [{
       name,
@@ -78,6 +79,7 @@ async function listSessions(client: AgentDeviceClient, signal: AbortSignal): Pro
       deviceId: id,
       deviceName: typeof deviceName === 'string' && deviceName !== '' ? deviceName : id,
       kind: typeof kind === 'string' ? kind : undefined,
+      target: typeof target === 'string' ? target : undefined,
     }];
   });
 }
@@ -135,6 +137,9 @@ export async function attachTarget(runtime: MobileRuntime, signal: AbortSignal, 
       'INVALID_CONFIG',
       `agent-device session "${requested}" runs on ${matched.deviceName}, an ${matched.platform} device, but ${target} drives ${platform}; pick an ${matched.platform} target with --target, or attach an ${platform} session`,
     );
+  }
+  if (platform === 'harmonyos' && (matched.kind !== 'device' || matched.target !== 'mobile')) {
+    throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `HarmonyOS requires a physical phone. Choose a phone session instead of "${requested}".`);
   }
   const pinned = context.device ?? nonBlank(process.env[DEVICE_VARIABLE]);
   if (pinned !== undefined && pinned.toLowerCase() !== matched.deviceId.toLowerCase() && pinned.toLowerCase() !== matched.deviceName.toLowerCase()) {
