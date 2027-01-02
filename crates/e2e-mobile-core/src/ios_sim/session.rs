@@ -301,25 +301,34 @@ struct Aim {
     moves: bool,
 }
 
-/// Sets the keyboards of a device.
-type SetKeyboards = Box<dyn Fn(&Keyboards, &Call) -> Outcome<()>>;
+/// Sets the keyboards of a device, skipping fields that already match `current`.
+type SetKeyboards = Box<dyn Fn(Option<&Keyboards>, &Keyboards, &Call) -> Outcome<()>>;
 
 /// The keyboards the device had before this session changed them. They are put back when it closes, or else when its thread
 /// lets go of the device: a close that ran out of time behind a stuck call never gets to it.
 struct FirstKeyboards {
     saved: Option<Keyboards>,
+    applied: Option<Keyboards>,
     put_back: SetKeyboards,
 }
 
 impl FirstKeyboards {
     fn of(device: Device) -> Self {
-        let put_back = move |keyboards: &Keyboards, call: &Call| if device.is_booted() { device.set_keyboards(keyboards, call) } else { Ok(()) };
-        Self { saved: None, put_back: Box::new(put_back) }
+        let put_back = move |current: Option<&Keyboards>, keyboards: &Keyboards, call: &Call| {
+            if device.is_booted() { device.set_keyboards_from(current, keyboards, call) } else { Ok(()) }
+        };
+        Self { saved: None, applied: None, put_back: Box::new(put_back) }
     }
 
     fn restore(&mut self, call: &Call) -> Outcome<()> {
         let Some(first) = &self.saved else { return Ok(()) };
-        (self.put_back)(first, call).map_err(|failure| not_put_back("keyboards", failure))?;
+        if self.applied.as_ref().is_some_and(|applied| applied.same_as(first)) {
+            self.saved = None;
+            self.applied = None;
+            return Ok(());
+        }
+        let applied = self.applied.take();
+        (self.put_back)(applied.as_ref(), first, call).map_err(|failure| not_put_back("keyboards", failure))?;
         self.saved = None;
         Ok(())
     }
@@ -440,6 +449,8 @@ impl State {
             next.first_locale = self.first_locale.take();
             next.video = self.video.take();
             std::mem::swap(&mut next.first_keyboards, &mut self.first_keyboards);
+            // Preferences may have changed across a reboot, so re-apply US keys on the next action.
+            next.first_keyboards.applied = None;
             *self = next;
         }
         Ok(())
@@ -490,11 +501,26 @@ impl State {
 
     /// Text is typed by the keys of a US keyboard, which mean other characters under another language's layout.
     fn set_us_keys(&mut self, call: &Call) -> Outcome<()> {
-        let saved = &mut self.first_keyboards.saved;
-        if saved.is_none() {
-            *saved = Some(self.device.keyboards(call)?);
+        if self.first_keyboards.saved.is_none() {
+            let prefs = self.device.global_preferences(call)?;
+            let desired = self.device.us_keyboards(prefs.keyboards.list.as_deref(), prefs.locale.languages.as_deref());
+            self.first_keyboards.saved = Some(prefs.keyboards.clone());
+            self.first_keyboards.applied = None;
+            self.device.set_keyboards_from(Some(&prefs.keyboards), &desired, call)?;
+            self.first_keyboards.applied = Some(desired);
+            return Ok(());
         }
-        self.device.set_us_keys(saved.as_ref().and_then(|first| first.list.as_deref()), call)
+        self.refresh_us_keys(None, call)
+    }
+
+    fn refresh_us_keys(&mut self, languages: Option<Option<&str>>, call: &Call) -> Outcome<()> {
+        let list = self.first_keyboards.saved.as_ref().and_then(|first| first.list.as_deref());
+        let fetched = if list.is_none() && languages.is_none() { self.device.global_preferences(call)?.locale.languages } else { None };
+        let desired = self.device.us_keyboards(list, languages.unwrap_or(fetched.as_deref()));
+        let current = self.first_keyboards.applied.take();
+        self.device.set_keyboards_from(current.as_ref(), &desired, call)?;
+        self.first_keyboards.applied = Some(desired);
+        Ok(())
     }
 
     fn settle(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
@@ -1540,9 +1566,9 @@ impl State {
         self.first_locale.get_or_insert_with(|| (previous.clone(), before.clone()));
         let touched = self.touched.clone();
         let set = change(&touched, call, || {
-            self.device.set_locale(&setting, call)?;
+            self.device.set_locale_from(Some(&before), &setting, call)?;
             // The keyboard on the screen follows the language.
-            if self.tv { Ok(()) } else { self.set_us_keys(call) }
+            if self.tv { Ok(()) } else { self.refresh_us_keys(Some(setting.languages.as_deref()), call) }
         });
         if let Err(failure) = set {
             let restored = self.device.set_locale(&before, &call.cleanup(RESTORE_LIMIT));
@@ -2115,18 +2141,35 @@ mod tests {
         Keyboards { list: Some("(emoji)".into()), expanded: None }
     }
 
-    /// The keyboards a device had, and what was put back so far. The first `failures` tries fail.
-    fn keyboards(failures: usize) -> (FirstKeyboards, mpsc::Receiver<Keyboards>) {
+    /// The keyboards a device had, and what was put back so far (recording whether `current` was passed). The first `failures` tries fail.
+    fn keyboards(failures: usize) -> (FirstKeyboards, mpsc::Receiver<(Option<Keyboards>, Keyboards)>) {
         let (sent, put_back) = mpsc::channel();
         let tries = Cell::new(0);
-        let put_back_by = move |keyboards: &Keyboards, _: &Call| {
+        let put_back_by = move |current: Option<&Keyboards>, keyboards: &Keyboards, _: &Call| {
             tries.set(tries.get() + 1);
             if tries.get() <= failures {
                 return Err(DriverFailure::engine("no answer"));
             }
-            sent.send(keyboards.clone()).map_err(|_| DriverFailure::engine("nobody listens"))
+            sent.send((current.cloned(), keyboards.clone())).map_err(|_| DriverFailure::engine("nobody listens"))
         };
-        (FirstKeyboards { saved: Some(emoji()), put_back: Box::new(put_back_by) }, put_back)
+        let applied = Keyboards { list: Some("(\"en_US@hw=US\",\"emoji\")".into()), expanded: Some("1".into()) };
+        (FirstKeyboards { saved: Some(emoji()), applied: Some(applied), put_back: Box::new(put_back_by) }, put_back)
+    }
+
+    #[test]
+    fn keyboards_that_did_not_change_are_not_written_back_on_close() {
+        let call = Call::new("close", Duration::from_secs(60), CancelToken::default());
+        let (sent, put_back) = mpsc::channel();
+        let put_back_by =
+            move |_: Option<&Keyboards>, keyboards: &Keyboards, _: &Call| sent.send(keyboards.clone()).map_err(|_| DriverFailure::engine("nobody listens"));
+        let mut first = FirstKeyboards {
+            saved: Some(Keyboards { list: Some("(\n \"en_US@hw=US\",\n emoji\n)".into()), expanded: Some("1".into()) }),
+            applied: Some(Keyboards { list: Some("(\"en_US@hw=US\",\"emoji\")".into()), expanded: Some("1".into()) }),
+            put_back: Box::new(put_back_by),
+        };
+        assert_eq!(first.restore(&call), Ok(()));
+        drop(first);
+        assert_eq!(put_back.iter().count(), 0);
     }
 
     #[test]
@@ -2135,12 +2178,17 @@ mod tests {
         let (mut first, put_back) = keyboards(0);
         assert_eq!(first.restore(&call), Ok(()));
         drop(first);
-        assert_eq!(put_back.iter().collect::<Vec<_>>(), [emoji()], "once");
+        let written: Vec<_> = put_back.iter().collect();
+        assert_eq!(written.len(), 1, "once");
+        assert_eq!(written[0].1, emoji());
+        assert!(written[0].0.is_some(), "first restore diffs against applied");
         let (mut first, put_back) = keyboards(1);
         let failure = first.restore(&call).expect_err("no answer");
         assert_eq!(failure.message, "the keyboards the device had could not be put back: no answer");
         drop(first);
-        assert_eq!(put_back.iter().count(), 1);
+        let retried: Vec<_> = put_back.iter().collect();
+        assert_eq!(retried.len(), 1);
+        assert_eq!(retried[0], (None, emoji()), "retry after a failed restore writes unconditionally");
     }
 
     #[test]
@@ -2149,8 +2197,9 @@ mod tests {
         let (kept, call) = (Arc::downgrade(&device), |ms| Call::new("close", Duration::from_millis(ms), CancelToken::default()));
         let (sent, put_back) = mpsc::channel();
         let mut worker = Worker::start("test".into(), Arc::default(), device, &call(5000), move |_| {
-            let put_back = move |_: &Keyboards, _: &Call| sent.send(kept.strong_count()).map_err(|_| DriverFailure::engine("nobody listens"));
-            Ok(FirstKeyboards { saved: Some(Keyboards::default()), put_back: Box::new(put_back) })
+            let put_back =
+                move |_: Option<&Keyboards>, _: &Keyboards, _: &Call| sent.send(kept.strong_count()).map_err(|_| DriverFailure::engine("nobody listens"));
+            Ok(FirstKeyboards { saved: Some(Keyboards::default()), applied: None, put_back: Box::new(put_back) })
         })
         .unwrap_or_else(|failure| panic!("{failure}"));
         let (started_tx, started_rx) = mpsc::channel::<()>();
