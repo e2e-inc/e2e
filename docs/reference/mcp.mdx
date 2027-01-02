@@ -312,6 +312,9 @@ Test lines: 2, 1 failed.
 - A call waits, matches, and fails as it does in a test, and a
   function you pass, such as a `context.route` handler, is called like a
   test's.
+- A handler registered with [`screen.addHandler()`](/reference/screen#screen-addhandler)
+  stays active until the `run_code` call ends or you remove it. `test_lines`
+  includes a reminder to add the handler to the test.
 - `return` a JSON value to get it back. `console.log` lines come back too.
 - A line that fails throws the error a test gets, with its `code`. Uncaught,
   it stops the code and the result is an error result. The app stays where

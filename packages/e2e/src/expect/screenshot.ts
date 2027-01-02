@@ -4,7 +4,7 @@ import type { LocatorExpression } from '@e2e-dev/core/lib/engine/surface';
 import { writeFileAtomic } from '@e2e-dev/core/lib/internal/atomic-write';
 import { InfrastructureError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { compareImages, decodePng, diffPng, encodePng, equalBytes, requireImageCodec, type ImageComparison, type ImageTolerance } from '@e2e-dev/core/lib/internal/image';
-import { pollReads, type Deadline, type ReadWindow } from '@e2e-dev/core/lib/internal/time';
+import { isOperationTimeout, pollReads, type Deadline, type ReadWindow } from '@e2e-dev/core/lib/internal/time';
 import { describeExpression } from '@e2e-dev/core/lib/locator/expression';
 import type { ScreenContext } from '@e2e-dev/core/lib/locator/screen';
 import { writeNumberedArtifact } from '@e2e-dev/core/lib/run/artifacts';
@@ -68,14 +68,29 @@ export async function expectScreenshot(
   }
   await context.steps.run('assertion', api, label, async () => {
     const deadline = context.engine.deadline(call.timeout ?? context.engine.assertionTimeout);
-    const reads = context.engine.reads(deadline);
+    const reads = context.engine.reads(deadline, 'capture');
     const captureOnce = screenshotCapturer(context, { api, target: call.target, scale: call.scale, masks: call.masks, maskRegions: call.maskRegions, maskColor: call.maskColor }, reads);
-    const capture = (): Promise<Capture> => captureOnce().catch((error: unknown) => {
+    const capture = (): Promise<Capture> => checkedCapture().catch((error: unknown) => {
       throw labelAmbiguous(error, message);
     });
     requireImageCodec();
     const run: Run = { context, store, heading, call, stored, reads, capture };
     const expected = existsSync(file) ? await readStored(api, stored, !negated && store.update) : undefined;
+    async function checkedCapture(): Promise<Capture> {
+      const shot = await captureOnce();
+      if ('missing' in shot) return shot;
+      try {
+        if (await context.engine.checkOverlays(reads)) return { missing: 'an overlay appeared while taking the screenshot' };
+      } catch (cause) {
+        if (negated || run.store.update || expected === undefined) throw cause;
+        if (!deadline.expired() || !isOperationTimeout(cause) || context.engine.isHandlerFailure(cause)) throw cause;
+        const comparison = await compareCaptured(expected, shot.image, call.tolerance);
+        if (comparison.kind !== 'match') throw await mismatch(run, expected, shot.image, comparison, shot.moved, cause);
+        throw cause;
+      }
+      shot.keepBoxes();
+      return shot;
+    }
     if (expected !== undefined && (negated || !store.update) && store.written.has(file)) {
       throw failure(heading, `${stored.shown} was written earlier in this run and is not reviewed yet: look at it, commit it, and run again`, stored, 'unreviewed stored screenshot');
     }

@@ -152,6 +152,7 @@ calls on `context` run only in a browser, so a test that uses them declares
 | Playwright | e2e |
 | --- | --- |
 | `click()`, `dblclick()`, `tap()` | `click()`, `dblclick()`, `tap()`. On a `touchscreen` target, `tap()` and `doubleTap()` send touch input while `click()` and `dblclick()` stay mouse clicks |
+| `page.addLocatorHandler()`, `page.removeLocatorHandler()` | Use [`const remove = screen.addHandler(accept, button => button.tap())`](/reference/screen#screen-addhandler) for recurring overlays. Call `remove()` to unregister the handler. A handler cannot interrupt an action already in progress. |
 | `click({ button: 'right' })`, `click({ delay })` | `secondaryTap()`, `longPress({ duration })` |
 | `click({ position })`, `click({ modifiers })`, `click({ clickCount: 3 })` | `click({ position })`, `click({ modifiers })`, `click({ count: 3 })` |
 | `fill()`, `pressSequentially()`, `clear()`, `focus()`, `blur()`, `hover()`, `check()`, `uncheck()`, `dragTo()`, `setInputFiles(path)`, `selectOption({ label })` or `{ value }` | the same, without `force`, `trial`, or `position` |
@@ -328,7 +329,6 @@ purpose. Use the workaround, or keep the test in Playwright.
 | `waitForFunction()` | `expect.poll` over `screen.evaluate` |
 | `page.on('request')`, `page.requests()`, `response.ok()` | Use [`context.trackRequests(pattern?)`](/reference/web#trackrequests) to record matching requests, inspect `tracker.requests()`, wait after an action with `tracker.waitFor()`, or count calls with `await expect.poll(() => tracker.count).toBe(n)`. For a single upcoming request, use `context.waitForRequest` or `context.waitForResponse`. For `response.ok()`, use `expect(response).toBeOK()`, or read the `ok` property. Older versions of `@e2e-dev/web` may leave `ok` unset. Both pass on a 200 to 299 status only, where Playwright's `ok()` also passes on status `0` |
 | `route.fulfill({ response })`, `route.abort(code)`, `route.fetch(options)`, `request.postDataJSON()` | Pass `status`, `headers`, and `body` from `route.fetch()` to `route.fulfill()`. For `postDataJSON()`, read `postData` on the `WebRequest`: `undefined` with no body, where Playwright returns `null`; `JSON.parse` it for JSON, `Object.fromEntries(new URLSearchParams(postData))` for a form |
-| `page.addLocatorHandler()` | Dismiss the overlay in `beforeEach`, or set its consent cookie with `context.setCookies` |
 | `setGeolocation()`, `grantPermissions()` | A `context.addInitScript` stub; `app.permissions` in `web()` |
 | `ignoreHTTPSErrors`, `proxy`, `channel`, `launchOptions` | Serve the app over `http`; start the browser yourself and attach with `web({ connect })` |
 

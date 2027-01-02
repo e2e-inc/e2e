@@ -24,7 +24,7 @@ export interface CapturedImage {
   rgba(): Promise<RgbaImage>;
 }
 
-export type Capture = { readonly image: CapturedImage; readonly moved?: string } | { readonly missing: string };
+export type Capture = { readonly image: CapturedImage; readonly moved: string | undefined; keepBoxes(): void } | { readonly missing: string };
 
 function decodedImage(image: RgbaImage): CapturedImage {
   const resolved = Promise.resolve(image);
@@ -40,6 +40,8 @@ interface Cut {
   readonly fullPage: boolean;
   readonly keep: Keep | undefined;
 }
+
+const OVERLAY_DURING_CAPTURE = { missing: 'an overlay appeared while taking the screenshot' };
 
 interface Keep {
   readonly box: ImageBox;
@@ -62,7 +64,10 @@ interface Boxes {
 
 export function screenshotCapturer(context: ScreenContext, request: CaptureRequest, reads: ReadWindow): () => Promise<Capture> {
   const state: CaptureState = { scrolls: context.engine.session.actions.has('scrollIntoView'), scrolled: false, wholePage: undefined, previous: undefined, unscrolled: undefined };
-  return () => captureOnce(context, request, reads, state);
+  return async () => {
+    await context.engine.checkOverlays(reads);
+    return captureOnce(context, request, reads, state);
+  };
 }
 
 async function captureOnce(context: ScreenContext, request: CaptureRequest, reads: ReadWindow, state: CaptureState): Promise<Capture> {
@@ -89,6 +94,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
     } catch (cause) {
       if (!refused(cause)) throw cause;
       state.wholePage = false;
+      if (whole.dismissed) return OVERLAY_DURING_CAPTURE;
     }
   }
   const { pixels } = observation;
@@ -96,8 +102,12 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   const masks = await maskBoxes(context, request, reads);
   let crop: ImageBox | undefined;
   const done = (image: CapturedImage, painted: readonly (readonly ImageBox[])[]): Capture => {
-    const moved = movedSince(state, request, { target: crop, masks: painted });
-    return moved === undefined ? { image } : { image, moved };
+    const current = { target: crop, masks: painted };
+    return {
+      image,
+      moved: movedSince(state.previous, request, current),
+      keepBoxes() { state.previous = current; },
+    };
   };
   const pixelScale = pixels.scale > 0 ? pixels.scale : 1;
   const native = request.scale === 'device' || pixelScale === 1;
@@ -150,9 +160,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
   return done(decodedImage(paintBoxes(image, boxes, request.maskColor)), painted);
 }
 
-function movedSince(state: CaptureState, request: CaptureRequest, current: Boxes): string | undefined {
-  const { previous } = state;
-  state.previous = current;
+function movedSince(previous: Boxes | undefined, request: CaptureRequest, current: Boxes): string | undefined {
   if (previous === undefined) return undefined;
   if (request.target.kind === 'locator' && !sameBoxes([previous.target], [current.target])) {
     return `${describeExpression(request.target.expression)} moved between the last two screenshots, so its crop never held still. If an animation moves it, compare a container that holds still, or stop the animation first`;
@@ -255,36 +263,39 @@ function exceeds(box: ImageBox, viewport: ImageSize): boolean {
   return box.width > viewport.width || box.height > viewport.height;
 }
 
-async function matchCut(context: ScreenContext, expression: LocatorExpression, reads: ReadWindow, state: CaptureState): Promise<Cut | { readonly missing: string }> {
+async function matchCut(context: ScreenContext, expression: LocatorExpression, reads: ReadWindow, state: CaptureState): Promise<(Cut & { readonly dismissed: boolean }) | { readonly missing: string }> {
   const { engine } = context;
   const shown = describeExpression(expression);
   let { node } = await engine.tryRead(expression, reads, 'empty');
-  if (node !== null && state.scrolls && !state.scrolled) {
-    try {
-      await engine.performUntil(expression, { kind: 'scrollIntoView' }, reads.deadline);
-    } catch (cause) {
-      if (!isE2EError(cause)) throw cause;
-      const late = cause.code === 'ACTION_FAILED' && cause.cause === undefined && reads.deadline.expired();
-      if (late || scrollIntoViewGaveUp(cause.cause)) {
-        const engineError = asEngineError(cause.cause);
-        if (engineError?.code === 'NOT_ACTIONABLE') state.unscrolled = engineError.message;
-        const reason = state.unscrolled ?? 'it was not in view and still before the timeout';
-        return { missing: `${shown} cannot be cropped: ${reason}. If an animation moves it, compare a container that holds still, or stop the animation first` };
+  let dismissed = false;
+  if (node !== null && state.scrolls && (!state.scrolled || !reads.deadline.expired())) {
+    if (!state.scrolled) {
+      try {
+        await engine.performUntil(expression, { kind: 'scrollIntoView' }, reads.deadline);
+      } catch (cause) {
+        if (!isE2EError(cause) || engine.isHandlerFailure(cause)) throw cause;
+        const late = cause.code === 'ACTION_FAILED' && cause.cause === undefined && reads.deadline.expired();
+        if (late || scrollIntoViewGaveUp(cause.cause)) {
+          const engineError = asEngineError(cause.cause);
+          if (engineError?.code === 'NOT_ACTIONABLE') state.unscrolled = engineError.message;
+          const reason = state.unscrolled ?? 'it was not in view and still before the timeout';
+          return { missing: `${shown} cannot be cropped: ${reason}. If an animation moves it, compare a container that holds still, or stop the animation first` };
+        }
+        if (cause.code !== 'LOCATOR_NOT_FOUND') throw cause;
       }
-      if (cause.code !== 'LOCATOR_NOT_FOUND') throw cause;
+      state.scrolled = true;
+    } else {
+      try {
+        await engine.session.perform(node.ref, { kind: 'scrollIntoView' }, engine.readOperation(Math.min(reads.deadline.remaining(), SCROLL_INTO_VIEW_LIMIT_MS)));
+      } catch (cause) {
+        if (asEngineError(cause)?.code !== 'NODE_STALE' && !scrollIntoViewGaveUp(cause)) throw translateLocatorError(cause, expression);
+      }
     }
-    state.scrolled = true;
-    ({ node } = await engine.tryRead(expression, reads, 'empty'));
-  } else if (node !== null && state.scrolls && !reads.deadline.expired()) {
-    try {
-      await engine.session.perform(node.ref, { kind: 'scrollIntoView' }, engine.readOperation(Math.min(reads.deadline.remaining(), SCROLL_INTO_VIEW_LIMIT_MS)));
-    } catch (cause) {
-      if (asEngineError(cause)?.code !== 'NODE_STALE' && !scrollIntoViewGaveUp(cause)) throw translateLocatorError(cause, expression);
-    }
+    dismissed = await engine.checkOverlays(reads) === true;
     ({ node } = await engine.tryRead(expression, reads, 'empty'));
   }
   if (node === null) return { missing: `no node matches ${shown}` };
   if (!isNodeVisible(node) || node.rect === undefined) return { missing: `${shown} is not visible` };
   const wholePage = state.wholePage === true;
-  return { fullPage: wholePage, keep: { box: node.rect, scrolls: wholePage, outside: () => ({ missing: `${shown} is outside the ${wholePage ? 'page' : 'viewport'}` }) } };
+  return { fullPage: wholePage, dismissed, keep: { box: node.rect, scrolls: wholePage, outside: () => ({ missing: `${shown} is outside the ${wholePage ? 'page' : 'viewport'}` }) } };
 }

@@ -23,6 +23,19 @@ async function driveScreenAndApp(behavior: FakeEngineBehavior): Promise<readonly
 }
 
 describe('the screen an operation names', () => {
+  it('keeps a handler on the screen that made its locator, separate from the listed windows', async () => {
+    const fake = createFakeEngine({ screens: {} });
+    const { fixtures } = await attemptFixtures(fake.engine);
+    fake.screens!.add('Popup');
+    const [first, popup] = await (fixtures.context as WindowContext).screens();
+    const trigger = fixtures.screen.getByRole('button');
+    expect(() => popup!.addHandler(trigger, (button) => button.tap())).toThrow(expect.objectContaining({ code: 'INVALID_LOCATOR' }));
+    fixtures.screen.addHandler(trigger, () => { throw new Error('First window only'); });
+    await popup!.getByRole('button').tap();
+    await first!.getByRole('button').tap();
+    await expect(fixtures.context.screen.getByRole('button').tap()).rejects.toThrow('First window only');
+  });
+
   it('preserves a navigation policy refusal even when the malformed URL names a transport error', async () => {
     const { fixtures } = await attemptFixtures(createFakeEngine(BEHAVIOR).engine);
     await expect(fixtures.screen.navigate('https://[ENOTFOUND')).rejects.toMatchObject({ code: 'POLICY_DENIED' });

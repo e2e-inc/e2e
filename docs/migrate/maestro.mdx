@@ -191,7 +191,7 @@ on purpose.
 
 | Maestro | Use today |
 | --- | --- |
-| `optional: true` | `if (await locator.isVisible())` or try/catch; the report shows no warning |
+| `optional: true` | Check `if (await locator.isVisible())` once or use `try/catch` for an expected failure. The report shows no warning for a skipped step. For a recurring overlay, use [`screen.addHandler()`](/reference/screen#screen-addhandler). |
 | `executionOrder` | One `describe(..., { serial: true })` that calls each flow as a function |
 | `retry: { maxRetries, commands }` | A `for` loop with try/catch; `expect.poll` for a value, `{ retries }` for the whole test |
 | Android process death with `killApp` | `context.home()`, then `adb shell am kill <package>`, then `app.open()` |

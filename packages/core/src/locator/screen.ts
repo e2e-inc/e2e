@@ -96,6 +96,11 @@ export function createScreen(context: ScreenContext): ScreenScope {
   const input = new ScreenInput(context);
   const screen: ScreenScope = {
     ...boundQueries(new QueriesImpl(context, undefined, undefined)),
+    addHandler(locator, handler) {
+      const { expression } = ownedLocator(context, locator, 'screen.addHandler');
+      if (typeof handler !== 'function') throw new TestError('INVALID_ARGUMENT', 'screen.addHandler requires a handler function');
+      return context.engine.addHandler(expression, () => handler(locator));
+    },
     tapAt: input.tapAt.bind(input),
     doubleTapAt: input.doubleTapAt.bind(input),
     swipe: input.swipe.bind(input),
@@ -321,19 +326,23 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
         details: locatorDetails(internals.expression, deadline.elapsed()),
         ...(cause === undefined ? {} : { cause }),
       });
-    const reads = engine.reads(deadline);
+    const reads = engine.reads(deadline, 'handleOverlays');
     let sampled = false;
     let swiped = false;
     let stale = 0;
     let gaveUp: { readonly cause: unknown } | undefined;
     for (;;) {
-      const window = gaveUp === undefined ? reads : reads.confirming(POLL_INTERVAL_MS);
+      let window = reads;
       let node: SemanticNode | null;
       try {
+        if (gaveUp !== undefined) {
+          await engine.checkOverlays(reads);
+          window = reads.confirming(POLL_INTERVAL_MS);
+        }
         ({ node } = await engine.tryRead(internals.expression, window));
         sampled = true;
       } catch (cause) {
-        if (!sampled) throw cause;
+        if (!sampled || engine.isHandlerFailure(cause)) throw cause;
         const confirmationTimedOut = gaveUp !== undefined && deadline.expired() && isOperationTimeout(cause);
         if (window.cutOff(cause) || confirmationTimedOut) throw notVisible(gaveUp?.cause ?? cause);
         throw cause;
@@ -362,6 +371,7 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
         await swipeStep(deadline, swiped);
         swiped = true;
       } catch (cause) {
+        if (engine.isHandlerFailure(cause)) throw cause;
         if (deadline.expired() || (isOperationTimeout(cause) && deadline.remaining() < POLL_INTERVAL_MS) || isInputBudgetTimeout(cause)) {
           throw notVisible(cause);
         }
@@ -728,7 +738,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
       await samples.record(engine, () =>
         pollReads({
           deadline,
-          reads: engine.reads(deadline),
+          reads: engine.reads(deadline, 'handleOverlays'),
           signal: engine.signal,
           negated: false,
           evaluate: async (reads) => {

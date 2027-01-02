@@ -1,13 +1,14 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { decodeSync, encodeSync } from '@swc/anyfiles-image';
-import { aroundEach, describe, expect, it } from 'vitest';
-import type { EngineObserveOptions, ObservationPixels, SemanticNode } from '@e2e-dev/core/lib/engine/index';
+import { aroundEach, describe, expect, it, vi } from 'vitest';
+import { resolveExpression, type EngineObserveOptions, type ObservationPixels, type SemanticNode } from '@e2e-dev/core/lib/engine/index';
 import type { E2EConfig } from '../../src/index.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
 import { createFakeEngine, FAKE_APP_URL, type FakeEngineHandle } from '../helpers/fake-engine.ts';
+import { gate } from '../helpers/gate.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
-import { runExisting, runProject, type RunOutcome } from '../helpers/run-project.ts';
+import { createProject, runExisting, runProject, type RunOutcome } from '../helpers/run-project.ts';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 
 type Rgb = readonly [number, number, number];
@@ -1244,6 +1245,271 @@ test('negated', async ({ screen }) => {
     },
     30_000,
   );
+
+  it('surfaces a handler failure while scrolling the screenshot target into view', async () => {
+    const banner: SemanticNode = { ref: { id: 'banner', revision: '' }, role: 'button', name: 'Accept' };
+    let armed = false;
+    let showing = false;
+    const fake = createFakeEngine({
+      tree: TREE,
+      locate: (expression) => {
+        const matches = resolveExpression(expression, showing ? [...TREE.children!, banner] : TREE.children!);
+        if (armed && matches.some((node) => node.name === 'Submit')) showing = true;
+        return matches;
+      },
+      pixels: () => ({ pixels: screenPng(WHITE, BLUE) }),
+    });
+    const test = `import { test, expect } from 'e2e';
+
+test('checkout', async ({ screen }) => {
+  await screen.navigate('/');
+  screen.addHandler(screen.getByRole('button', 'Accept'), () => screen.getByRole('button', 'Close').tap({ timeout: 30 }));
+  await expect(screen.getByRole('button', 'Submit')).toHaveScreenshot('order');
+});
+`;
+    const options = { appUrl: FAKE_APP_URL, config: fakeConfig(fake) };
+    const { project, outcome } = await runProject({ 'tests/order.e2e.ts': test }, { ...options, runOptions: { updateSnapshots: true } });
+    try {
+      expect(attemptOf(outcome, 'checkout').error).toBeUndefined();
+      armed = true;
+      const attempt = attemptOf(await runExisting(project, options), 'checkout');
+      expect(attempt.error).toMatchObject({ code: 'LOCATOR_NOT_FOUND', message: expect.stringContaining('Close') });
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  function compareWithHandler(fake: FakeEngineHandle, baseline: Uint8Array, assertion: string) {
+    return compareStored(fake, baseline, `
+      screen.addHandler(screen.getByRole('button', 'Accept'), button => button.tap());
+      ${assertion}`);
+  }
+
+  async function compareStored(fake: FakeEngineHandle, baseline: Uint8Array, steps: string) {
+    const project = createProject({ 'tests/home.e2e.ts': `import { test, expect } from 'e2e';
+
+test('home', async ({ screen }) => {
+  await screen.navigate('/');
+  ${steps}
+});
+` });
+    try {
+      const directory = path.join(project.dir, 'tests', 'home.e2e.ts-snapshots');
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(path.join(directory, `home${SUFFIX}.png`), baseline);
+      return attemptOf(await runExisting(project, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) }), 'home');
+    } finally {
+      project.cleanup();
+    }
+  }
+
+  async function compareWithSlowOverlay(matcher: 'toHaveScreenshot' | 'not.toHaveScreenshot') {
+    let captured = false;
+    const fake = createFakeEngine({
+      tree: TREE,
+      locate: (_expression, call) => {
+        vi.setSystemTime(Date.now() + (captured ? call.timeoutMs : 500));
+        if (captured) throw engineFailure('OPERATION_TIMEOUT', 'overlay lookup timed out');
+        return [];
+      },
+      pixels: () => {
+        captured = true;
+        return { pixels: screenPng(WHITE, RED) };
+      },
+    });
+    return compareWithHandler(fake, screenPng(WHITE, BLUE).data, `await expect(screen).${matcher}('home', { timeout: 1_000 });`);
+  }
+
+  it('keeps the screenshot diff when the next overlay lookup runs out of time', async () => {
+    const attempt = await compareWithSlowOverlay('toHaveScreenshot');
+    expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining(`${BUTTON.width * BUTTON.height} pixels`) });
+    expect(attempt.artifacts.map((artifact) => path.posix.basename(artifact.path ?? ''))).toContain('home-diff.png');
+  }, 30_000);
+
+  it('does not accept a screenshot difference when the next overlay lookup runs out of time', async () => {
+    const attempt = await compareWithSlowOverlay('not.toHaveScreenshot');
+    expect(attempt.error).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('Accept') });
+  }, 30_000);
+
+  it('shares the expired screenshot allowance across masks with an inactive handler', async () => {
+    const budgets: number[] = [];
+    const fake = createFakeEngine({
+      tree: TREE,
+      locate: (expression, call) => {
+        if (expression.kind === 'query' && expression.query.kind === 'testId') {
+          budgets.push(call.timeoutMs);
+          vi.setSystemTime(Date.now() + 100);
+        }
+        return [];
+      },
+      pixels: () => {
+        vi.setSystemTime(Date.now() + 2_000);
+        return { pixels: screenPng(WHITE, BLUE) };
+      },
+    });
+    const attempt = await compareWithHandler(fake, screenPng(WHITE, BLUE).data, `await expect(screen).toHaveScreenshot('home', {
+    timeout: 2_000, mask: [screen.getByTestId('clock'), screen.getByTestId('date')],
+  });`);
+    expect(attempt.error).toBeUndefined();
+    expect(budgets).toHaveLength(2);
+    expect(budgets[1]).toBe(budgets[0]! - 100);
+  }, 30_000);
+
+  it.each(['screen', 'locator', 'scrolled locator'])('dismisses the overlay before saving a %s screenshot', async (subject) => {
+    const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
+    const covered = subject === 'scrolled locator' ? [accept, ...TREE.children!] : [accept];
+    let showing = subject !== 'scrolled locator';
+    let capturedOverlay = false;
+    const fake = createFakeEngine({
+      tree: TREE,
+      locate: (expression) => resolveExpression(expression, showing ? covered : TREE.children!),
+      perform: (ref, action) => {
+        if (ref.id === 'accept') showing = false;
+        if (subject === 'scrolled locator' && action.kind === 'scrollIntoView') showing = true;
+      },
+      pixels: () => {
+        capturedOverlay ||= showing;
+        return { pixels: screenPng(WHITE, showing ? RED : BLUE) };
+      },
+    });
+    const test = `import { test, expect } from 'e2e';
+
+test('checkout', async ({ screen }) => {
+  await screen.navigate('/');
+  screen.addHandler(screen.getByRole('button', 'Accept'), button => button.tap());
+  await expect(${subject === 'screen' ? 'screen' : "screen.getByRole('button', 'Submit')"}).toHaveScreenshot('order');
+});
+`;
+    const { project, outcome } = await runProject({ 'tests/order.e2e.ts': test }, {
+      appUrl: FAKE_APP_URL, config: fakeConfig(fake), runOptions: { updateSnapshots: true },
+    });
+    try {
+      expect(attemptOf(outcome, 'checkout').error).toBeUndefined();
+      expect(capturedOverlay).toBe(false);
+      const image = readPng(path.join(project.dir, 'tests', 'order.e2e.ts-snapshots', `order${SUFFIX}.png`));
+      expect(countColor(image, BLUE)).toBe(BUTTON.width * BUTTON.height);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it.each(['screen', 'locator without scrolling', 'scrolled locator', 'tall locator'])('does not count an overlay revealed during capture as a change to a %s', async (subject) => {
+    const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
+    const height = subject === 'tall locator' ? 800 : BUTTON.height;
+    const submit = { ...TREE.children![0]!, rect: { ...BUTTON, height } };
+    let showing = false;
+    let dismissed = false;
+    const fake = createFakeEngine({
+      tree: TREE,
+      ...(subject === 'locator without scrolling' ? { actions: ['tap'] as const } : {}),
+      locate: (expression) => resolveExpression(expression, showing ? [accept, submit] : [submit]),
+      perform: (ref) => {
+        if (ref.id === 'accept') {
+          dismissed = true;
+          showing = false;
+        }
+      },
+      pixels: () => {
+        showing = !dismissed;
+        return { pixels: screenPng(WHITE, showing ? RED : WHITE) };
+      },
+    });
+    const visibleHeight = Math.min(height, HEIGHT - BUTTON.y);
+    const data = new Uint8Array(BUTTON.width * visibleHeight * 4).fill(255);
+    const baseline = subject === 'screen' ? screenPng(WHITE, WHITE).data : encodeSync({ width: BUTTON.width, height: visibleHeight, data }, { format: 'png' });
+    const target = subject === 'screen' ? 'screen' : "screen.getByRole('button', 'Submit')";
+    const attempt = await compareWithHandler(fake, baseline,
+      `await expect(${target}).not.toHaveScreenshot('home', { timeout: 1_000 });`);
+    expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining('screen still matches') });
+    expect(dismissed).toBe(true);
+  }, 30_000);
+
+  it.each(['returns', 'stays shifted'])('compares mask positions across a discarded overlay when the mask %s', async (position) => {
+    const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
+    const clock = TREE.children![1]!;
+    const shifted = { ...clock, rect: { ...clock.rect!, y: 80 } };
+    let frame = 0;
+    let showing = false;
+    const fake = createFakeEngine({
+      tree: TREE,
+      locate: (expression) => resolveExpression(expression, showing ? [accept, shifted] : [frame >= 3 && position === 'stays shifted' ? shifted : clock]),
+      perform: () => { showing = false; },
+      pixels: () => {
+        frame += 1;
+        showing = frame === 2;
+        if (frame === 3) vi.setSystemTime(Date.now() + 2_000);
+        return { pixels: screenPng(WHITE, RED) };
+      },
+    });
+    const attempt = await compareWithHandler(fake, screenPng(WHITE, BLUE).data,
+      `await expect(screen).toHaveScreenshot('home', { mask: [screen.getByTestId('clock')], timeout: 1_000 });`);
+    expect(attempt.error?.code).toBe('ASSERTION_FAILED');
+    expect(attempt.error?.message).toContain(position === 'returns' ? '--update-snapshots' : 'the mask getByTestId("clock") moved');
+  }, 30_000);
+
+  it.each(['before', 'during'])('discards pixels when a parallel tap uses a handler registered %s capture', async (when) => {
+    const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
+    const submitted = gate();
+    let showing = false;
+    let dismissed = false;
+    const fake = createFakeEngine({
+      tree: TREE,
+      locate: async (expression) => {
+        if (expression.kind === 'query' && expression.query.kind === 'testId') await submitted.promise;
+        if (!showing && !dismissed) return [];
+        return resolveExpression(expression, showing ? [accept] : TREE.children!);
+      },
+      perform: (ref) => {
+        if (ref.id === 'accept') {
+          showing = false;
+          dismissed = true;
+        }
+        if (ref.id === 'button') submitted.open();
+      },
+      pixels: () => {
+        showing = !dismissed;
+        return { pixels: screenPng(WHITE, showing ? RED : BLUE) };
+      },
+    });
+    const attempt = await compareStored(fake, screenPng(WHITE, BLUE).data, `
+      const accept = screen.getByRole('button', 'Accept');
+      async function submit() {
+        ${when === 'during' ? 'await accept.waitFor();' : ''}
+        screen.addHandler(accept, button => button.tap());
+        await screen.getByRole('button', 'Submit').tap();
+      }
+      await Promise.all([
+        submit(),
+        expect(screen).not.toHaveScreenshot('home', { mask: [screen.getByTestId('tooltip')], timeout: 1_000 }),
+      ]);`);
+    expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining('screen still matches') });
+    expect(dismissed).toBe(true);
+  }, 30_000);
+
+  it('preserves a timed-out handler tap registered after the first screenshot sample', async () => {
+    const accept: SemanticNode = { ref: { id: 'accept', revision: '' }, role: 'button', name: 'Accept' };
+    let captured = false;
+    const fake = createFakeEngine({
+      tree: TREE,
+      locate: (expression) => resolveExpression(expression, captured ? [accept] : []),
+      pixels: () => {
+        if (!captured) vi.setSystemTime(Date.now() + 2_000);
+        captured = true;
+        return { pixels: screenPng(WHITE, BLUE) };
+      },
+      perform: (_ref, _action, call) => {
+        vi.setSystemTime(Date.now() + call.timeoutMs);
+        throw engineFailure('OPERATION_TIMEOUT', 'Accept tap timed out');
+      },
+    });
+    const attempt = await compareStored(fake, screenPng(WHITE, BLUE).data, `
+      const accept = screen.getByRole('button', 'Accept');
+      await Promise.all([
+        expect(screen).not.toHaveScreenshot('home', { timeout: 3_000 }),
+        accept.waitFor().then(() => screen.addHandler(accept, button => button.tap({ timeout: 100 }))),
+      ]);`);
+    expect(attempt.error).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('Accept') });
+  }, 30_000);
 
   it(
     'fails a locator under a missing frame as an assertion, not a missing locator',

@@ -29,11 +29,13 @@ import { keyLabel, requireKey } from '../internal/keys.ts';
 import { isPixelPoint, resolveScreenPoint } from '../internal/geometry.ts';
 import { describeExpression, expressionHints, filterSpine } from './expression.ts';
 import { pinnedScreenHint } from './pinned-hint.ts';
-import { abortError, cancelledError, Deadline, MAX_TIMER_MS, pollDelay, pollReads, ReadWindow, sleep, StepDeadline, stepTimeout } from '../internal/time.ts';
+import { ScreenHandlers } from './handlers.ts';
+import { abortError, cancelledError, Deadline, MAX_TIMER_MS, POLL_INTERVAL_MS, pollDelay, pollReads, ReadWindow, sleep, StepDeadline, stepTimeout } from '../internal/time.ts';
 import { timestamp } from '../internal/ids.ts';
 import { obj } from '../internal/objects.ts';
 import { targetLabel } from '../cache/trace.ts';
 import type { AttemptBudget } from '../run/budget.ts';
+import { trackOverlayInput } from '../run/operation-scope.ts';
 import type { StepEvent } from '../run/steps.ts';
 import type { ScreenPoint } from '../types.ts';
 
@@ -92,7 +94,41 @@ interface Resolved {
   readonly waitedMs: number;
 }
 
+type OverlayMode = 'handleOverlays' | 'capture';
+
+class TriggerReads extends ReadWindow {
+  override timeoutMs(): number {
+    return this.deadline.expired() ? this.confirming(POLL_INTERVAL_MS).timeoutMs() : super.timeoutMs();
+  }
+}
+
+class OverlayReads extends ReadWindow {
+  private lookup?: TriggerReads;
+
+  constructor(deadline: Deadline, private readonly budget: Deadline, private readonly handlers: ScreenHandlers, readonly mode: OverlayMode) {
+    super(deadline, budget);
+  }
+
+  check(signal: AbortSignal): Promise<boolean> | undefined {
+    if (this.mode === 'handleOverlays' && this.handlers.empty) return undefined;
+    this.lookup ??= new TriggerReads(this.deadline, this.budget);
+    return this.handlers.check(this.lookup, signal);
+  }
+
+  override timeoutMs(): number {
+    if (this.mode === 'capture' || !this.lookup || !this.deadline.expired()) return super.timeoutMs();
+    return this.confirming(0).timeoutMs();
+  }
+
+  override cutOff(cause: unknown): boolean {
+    if (this.handlers.failed(cause)) return false;
+    return super.cutOff(cause) || (this.deadline.expired() && this.lookup?.cutOff(cause) === true);
+  }
+}
+
 export class LocatorEngine {
+  private readonly overlays = new ScreenHandlers();
+
   private constructor(
     private readonly shared: SharedOptions,
     readonly screen: string | undefined,
@@ -117,6 +153,14 @@ export class LocatorEngine {
 
   forAgent(): LocatorEngine {
     return new LocatorEngine(this.shared, this.screen, 'agent');
+  }
+
+  addHandler(expression: LocatorExpression, run: () => void | Promise<void>): () => void {
+    return this.overlays.add({
+      label: describeExpression(expression),
+      visible: async (reads, signal) => isNodeVisible((await this.readOne(expression, reads, 'empty', signal)).node),
+      run,
+    });
   }
 
   setDefaultTimeouts(timeouts: { readonly action: number; readonly assertion: number; readonly lifecycle?: number; readonly navigation?: number }): () => void {
@@ -173,8 +217,17 @@ export class LocatorEngine {
     return hint;
   }
 
-  reads(deadline: Deadline): ReadWindow {
-    return new ReadWindow(deadline, this.options.budget.deadline);
+  reads(deadline: Deadline, mode?: OverlayMode): ReadWindow {
+    const cap = this.options.budget.deadline;
+    return mode ? new OverlayReads(deadline, cap, this.overlays, mode) : new ReadWindow(deadline, cap);
+  }
+
+  isHandlerFailure(cause: unknown): boolean {
+    return this.overlays.failed(cause);
+  }
+
+  checkOverlays(reads: ReadWindow, signal: AbortSignal = this.signal): Promise<boolean> | undefined {
+    return reads instanceof OverlayReads ? reads.check(signal) : this.overlays.check(reads, signal);
   }
 
   deadline(timeoutMs?: number): StepDeadline {
@@ -254,13 +307,20 @@ export class LocatorEngine {
     let retried: unknown;
     const startedMs = Date.now();
     for (;;) {
+      let resolving = false;
       try {
+        if (reads instanceof OverlayReads && reads.mode === 'handleOverlays') {
+          const check = reads.check(signal);
+          if (check) await check;
+        }
+        resolving = true;
         return await reads.read((timeoutMs) => {
           const operation = { ...this.readOperation(timeoutMs), signal };
           return this.session.locateNodes(expression, diagnostic ? diagnosticCall(operation) : operation);
         });
       } catch (cause) {
         if (retried !== undefined && reads.cutOff(cause)) throw translateLocatorError(retried, expression, true);
+        if (!resolving) throw cause;
         const engineError = asEngineError(cause);
         if (engineError?.retryable === true) {
           if (missingFrame === 'empty' && engineError.code === 'FRAME_NOT_FOUND') return [];
@@ -278,7 +338,7 @@ export class LocatorEngine {
   }
 
   async resolveExactlyOne(expression: LocatorExpression, deadline: Deadline): Promise<NodeRef> {
-    return (await this.resolveCounted(expression, this.reads(deadline))).node.ref;
+    return (await this.resolveCounted(expression, this.reads(deadline, 'handleOverlays'))).node.ref;
   }
 
   private async resolveCounted(expression: LocatorExpression, reads: ReadWindow): Promise<Resolved> {
@@ -488,7 +548,7 @@ export class LocatorEngine {
     for (;;) {
       if (deadline.expired()) return fail(this.lateAction(action.kind, 'the screen'));
       try {
-        await this.session.perform(root, action, this.operationWithin(deadline));
+        await trackOverlayInput(this.session.perform(root, action, this.operationWithin(deadline)));
         break;
       } catch (cause) {
         const engineError = asEngineError(cause);
@@ -598,7 +658,7 @@ export class LocatorEngine {
       throw failure;
     }
     try {
-      await this.session.performAt(point, action, this.operationWithin(deadline));
+      await trackOverlayInput(this.session.performAt(point, action, this.operationWithin(deadline)));
     } catch (cause) {
       const failure = translateLocatorError(cause);
       record(this.signal.aborted ? 'cancelled' : 'failed', failure.code);
@@ -609,17 +669,17 @@ export class LocatorEngine {
 
   async typeText(text: string, timeoutMs?: number): Promise<void> {
     this.requireKeyboard('keyboard.type');
-    await this.session.keyboard.type(text, { replace: false }, this.operationWithin(this.deadline(timeoutMs)));
+    await trackOverlayInput(this.session.keyboard.type(text, { replace: false }, this.operationWithin(this.deadline(timeoutMs))));
   }
 
   async pressKey(key: string, timeoutMs?: number): Promise<void> {
     this.requireKeyboard('keyboard.press');
     requireKey(key, keyLabel(key));
-    await this.session.keyboard.press(key, this.operationWithin(this.deadline(timeoutMs)));
+    await trackOverlayInput(this.session.keyboard.press(key, this.operationWithin(this.deadline(timeoutMs))));
   }
 
   async dismissKeyboard(timeoutMs?: number): Promise<void> {
-    await this.session.keyboard.dismiss(this.operationWithin(this.deadline(timeoutMs)));
+    await trackOverlayInput(this.session.keyboard.dismiss(this.operationWithin(this.deadline(timeoutMs))));
   }
 
   private requireKeyboard(api: string): void {
@@ -651,7 +711,7 @@ export class LocatorEngine {
       }
       if (deadline.expired()) throw timedOut(index);
       try {
-        await this.session.keyboard.type(chunk, { replace: false }, this.operationWithin(deadline));
+        await trackOverlayInput(this.session.keyboard.type(chunk, { replace: false }, this.operationWithin(deadline)));
       } catch (cause) {
         throw translateLocatorError(cause, expression);
       }
@@ -669,7 +729,7 @@ export class LocatorEngine {
     const startedAt = timestamp();
     const startedMs = Date.now();
     let stale = 0;
-    const reads = this.reads(deadline);
+    const reads = this.reads(deadline, 'handleOverlays');
     for (;;) {
       const { node, waitedMs } = await resolve(reads);
       const { ref } = node;
@@ -682,7 +742,7 @@ export class LocatorEngine {
         throw failure;
       }
       try {
-        await this.session.perform(ref, resolved, this.operationWithin(deadline));
+        await trackOverlayInput(this.session.perform(ref, resolved, this.operationWithin(deadline)));
       } catch (cause) {
         const engineError = asEngineError(cause);
         if (

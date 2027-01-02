@@ -649,6 +649,7 @@ if ('path' in video) console.log(video.path);
 | [`screen.swipe`](#screen-swipe) | `Promise<void>` |
 | [`screen.scrollUntilVisible`](#screen-scrolluntilvisible) | `Promise<void>` |
 | [`screen.scrollTo`](#screen-scrollto) | `Promise<void>` |
+| [`screen.addHandler`](#screen-addhandler) | `() => void` |
 
 #### `screen.tapAt`
 
@@ -890,6 +891,60 @@ inside the page, call it on the list: [`scrollTo`](#scrollto).
 | `INVALID_ARGUMENT` | An edge it does not know, or an option other than `timeout`. |
 | `ACTION_FAILED` | The edge was not reached before the timeout: `scrollTo('bottom') did not reach the edge within 30000ms (the content was still moving after 24 drags when the budget ran out)`. The parentheses hold the engine's reason. |
 | `UNSUPPORTED_CAPABILITY` | The engine does not list `scrollTo` in its actions, as the desktop engine does not. |
+
+#### `screen.addHandler`
+
+Dismiss an overlay that can appear at different points in a test. If it
+always appears at the same step, tap its button there instead.
+
+```ts
+addHandler(locator: Locator, handler: (locator: Locator) => void | Promise<void>): () => void;
+```
+
+```ts
+const accept = screen.getByRole('button', 'Accept cookies');
+const remove = screen.addHandler(accept, (button) => button.tap());
+
+await screen.navigate('/');
+await screen.getByRole('button', 'Order').tap();
+remove();
+```
+
+- Register in `beforeEach` to cover each test. Use the same
+  [screen object](/reference/context#which-screen-a-call-goes-to) for the
+  trigger and the actions it protects. Each object returned by
+  `context.screens()` needs its own handler, even for the same window.
+- e2e checks the trigger before a locator action, while waiting for its target,
+  during `locator.waitFor()` and locator assertions, and before and after each
+  capture in a screenshot assertion. If a handler dismisses an overlay after
+  capture, e2e discards the image and retries within the assertion timeout.
+- Each check looks up the trigger even when nothing matches. Agent actions
+  and read calls like `isVisible()` and `textContent()` do not run handlers.
+- Once an action starts, a handler cannot interrupt it. A banner can still
+  block a tap while the browser waits for the button to stop moving or become
+  uncovered. If the button starts disabled, use
+  `screen.getByRole('button', { name: 'Order', disabled: false })` so e2e
+  keeps checking for the banner until the button is enabled.
+- When the trigger is visible, e2e calls the handler with that locator and
+  waits for it to disappear or become hidden. Both use the calling step's
+  timeout. A concurrent step keeps its own timeout. If the handler has
+  returned, that step waits for the overlay to close without tapping again.
+- Await every action inside the handler. Once it returns, e2e rejects new
+  actions from it. If it throws, the steps waiting for it fail with that error.
+  If a banner can close on its own, check `await button.isVisible()` inside
+  the handler before tapping. A tap can still fail if the button disappears
+  after the check.
+- Handlers run one at a time. After an overlay closes, e2e checks again from
+  the first registered handler. Actions inside a handler do not trigger other
+  handlers. Call `remove()` before tapping the trigger yourself. Removing a
+  handler does not cancel a dismissal already in progress.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_LOCATOR` | The trigger isn't a locator from this screen. |
+| `INVALID_ARGUMENT` | The handler isn't a function. |
+| `LOCATOR_AMBIGUOUS` | The trigger matches more than one element. |
+| `ACTION_FAILED` | The handler times out or the overlay stays visible. |
 
 </Fold>
 

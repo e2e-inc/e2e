@@ -592,6 +592,12 @@ export type ScreenScope = Omit<Screen, ScreenLifecycleMember>;
 export type ScreenLifecycleMember = 'screenshot' | 'startRecording' | 'stopRecording' | 'navigate' | 'back';
 
 export interface Screen extends ScreenQueries {
+  /**
+   * Runs the handler when the locator is visible before a locator action,
+   * wait or assertion on this screen. The handler must dismiss the overlay
+   * within the calling step's timeout. Returns a function that removes it.
+   */
+  addHandler(locator: Locator, handler: (locator: Locator) => void | Promise<void>): () => void;
   /** Opens a URL or path on this screen, or a deep link on mobile. Rejects with UNSUPPORTED_CAPABILITY on engines without navigation. */
   navigate(url: string, options?: ActionOptions): Promise<void>;
   /** Goes back once, using the action timeout. Rejects with UNSUPPORTED_CAPABILITY where unavailable. */

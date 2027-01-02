@@ -226,6 +226,9 @@ void (async () => {
 })();
 
 void (screen.tree() satisfies Promise<string>);
+void (screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap()) satisfies () => void);
+// @ts-expect-error a handler needs a locator as its trigger
+screen.addHandler('Accept', () => {});
 void (screen.debug({ timeout: 1000 }) satisfies Promise<void>);
 // @ts-expect-error tree reads the whole screen; a locator does not scope it
 void screen.getByRole('list').tree();

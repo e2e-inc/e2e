@@ -22,7 +22,15 @@ test('filled text inputs report their values', QUICK, async ({ context, screen }
 
 test('modal flow confirms through the native alert', QUICK, async ({ context, screen }) => {
   await openScenario(context, 'Modal Flow');
-  await screen.getByTestId('open-modal-button').tap();
+  const open = screen.getByTestId('open-modal-button');
+  const close = screen.getByTestId('close-modal-button');
+  await open.tap();
+  await expect(close).toBeVisible();
+  const remove = screen.addHandler(close, (button) => button.tap());
+  await expect(close).toBeHidden();
+  remove();
+
+  await open.tap();
   await screen.getByTestId('continue-button').tap();
   await screen.getByRole('button', /^confirm$/i).tap();
   await expect(screen.getByTestId('success-message')).toHaveText('Flow completed');

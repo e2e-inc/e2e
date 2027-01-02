@@ -31,8 +31,9 @@ export async function captureMatch(
     deadline,
     signal: engine.signal,
     negated: false,
-    reads: engine.reads(deadline),
+    reads: engine.reads(deadline, 'capture'),
     evaluate: async (reads) => {
+      await engine.checkOverlays(reads);
       if (deadline.expired()) return false;
       let file: string | undefined;
       try {
@@ -61,6 +62,7 @@ export async function captureMatch(
         kept = relative;
         return true;
       } catch (cause) {
+        if (engine.isHandlerFailure(cause)) throw cause;
         if (asEngineError(cause)?.retryable === true && !deadline.expired()) return false;
         throw translateLocatorError(cause, expression);
       } finally {

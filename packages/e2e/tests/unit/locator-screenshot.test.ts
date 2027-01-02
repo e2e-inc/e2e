@@ -78,6 +78,44 @@ function isAll(image: RgbaImage, color: readonly number[]): boolean {
 }
 
 describe('locator.screenshot', () => {
+  it('keeps the moving target diagnosis when a later capture times out with a handler registered', async () => {
+    let captures = 0;
+    const box = { x: 10, y: 20, width: 30, height: 15 };
+    const nodes = () => [card({ ...box, x: box.x + captures })];
+    const { screen } = await screenOver({
+      locate: (expression) => resolveExpression(expression, nodes()),
+      observe: () => snapshot(nodes(), { viewport: VIEWPORT }),
+      screenshot: () => {
+        captures += 1;
+        if (captures > 1) throw new EngineError('OPERATION_TIMEOUT', 'capture timed out', { retryable: false });
+        return pngOf(screenImage(1, box));
+      },
+      artifactsDir,
+      timeoutMs: 90,
+    });
+    screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap());
+    await expect(screen.getByTestId('card').screenshot()).rejects.toMatchObject({
+      code: 'LOCATOR_NOT_FOUND', message: expect.stringContaining('kept moving'),
+    });
+  });
+
+  it('dismisses an overlay before capturing a locator on an engine without scrollIntoView', async () => {
+    const box = { x: 10, y: 20, width: 30, height: 15 };
+    let node: SemanticNode = { ref: { id: 'consent', revision: '' }, role: 'button', name: 'Accept' };
+    const { screen } = await screenOver({
+      actions: ['tap'],
+      locate: (expression) => resolveExpression(expression, [node]),
+      observe: () => snapshot([node], { viewport: VIEWPORT }),
+      perform: () => { node = card(box); },
+      screenshot: () => pngOf(screenImage(1, box)),
+      artifactsDir,
+      timeoutMs: 1_000,
+    });
+    screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap());
+    const capture = screen.getByTestId('card').screenshot('card').then((file) => decodePng(readFileSync(file)));
+    await expect(capture.then((image) => isAll(image, RED))).resolves.toBe(true);
+  });
+
   it('keeps the match and nothing around it, and returns the absolute path', async () => {
     const box = { x: 10, y: 20, width: 30, height: 15 };
     const { card: locator } = await screenWith(screenImage(1, box), () => card(box));
