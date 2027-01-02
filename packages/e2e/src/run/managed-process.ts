@@ -61,9 +61,40 @@ function processGroupRunning(child: ChildProcess): boolean {
   if (child.pid === undefined) return false;
   try {
     process.kill(-child.pid, 0);
-    return true;
   } catch {
     return false;
+  }
+  if (process.platform !== 'linux' || (child.exitCode === null && child.signalCode === null)) return true;
+  return !onlyZombies(child.pid);
+}
+
+function onlyZombies(group: number): boolean {
+  const zombies = zombieMembers(group);
+  return zombies !== undefined && zombies.length > 0 && zombieMembers(group)?.join() === zombies.join();
+}
+
+function zombieMembers(group: number): string[] | undefined {
+  const zombies: string[] = [];
+  try {
+    for (const entry of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      const { 0: state, 2: pgrp, 17: threads } = processStat(entry);
+      if (Number(pgrp) !== group) continue;
+      if (state !== 'Z' || Number(threads) > 1) return undefined;
+      zombies.push(entry);
+    }
+  } catch {
+    return undefined;
+  }
+  return zombies;
+}
+
+function processStat(pid: string): readonly string[] {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+  } catch {
+    return [];
   }
 }
 
