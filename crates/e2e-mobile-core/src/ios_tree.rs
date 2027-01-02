@@ -337,21 +337,67 @@ pub fn put_behind(nodes: &mut Vec<RawNode>, behind: Vec<RawNode>, bundle_id: &st
     nodes.extend(behind.into_iter().map(hidden));
 }
 
+const REFUSES: [&str; 21] = [
+    "don't allow",
+    "cancel",
+    "not now",
+    "no",
+    "close",
+    "ask app not to track",
+    "deny",
+    "later",
+    "dismiss",
+    "decline",
+    "skip",
+    "no thanks",
+    "no, thanks",
+    "no thank you",
+    "never",
+    "maybe later",
+    "remind me later",
+    "ask me later",
+    "not yet",
+    "not interested",
+    "reject",
+];
+
+/// Whether a label, as `plain` gives it, says no.
+fn refuses(label: &str) -> bool {
+    REFUSES.contains(&label) || label.starts_with("don't ") || label.starts_with("ask app not to")
+}
+
 /// The button of an alert whose label says that it accepts or dismisses it. `None` in a language not listed here, where the
-/// place of a button has to tell.
-pub fn alert_button(labels: &[&str], action: AlertAction) -> Option<usize> {
+/// place of a button has to tell, and when more than one button may be the one that accepts.
+fn alert_button(labels: &[&str], action: AlertAction) -> Option<usize> {
     // What people tap, the likeliest first.
     const ACCEPTS: [&str; 9] = ["allow while using app", "allow full access", "allow", "ok", "open", "continue", "yes", "install", "allow once"];
-    const REFUSES: [&str; 11] = ["don't allow", "cancel", "not now", "no", "close", "ask app not to track", "deny", "later", "dismiss", "decline", "skip"];
     let labels: Vec<String> = labels.iter().map(|label| plain(label)).collect();
     let named = |known: &[&str]| known.iter().find_map(|known| labels.iter().position(|label| label == known));
-    let refuses = |label: &String| REFUSES.contains(&label.as_str()) || label.starts_with("don't ") || label.starts_with("ask app not to");
     match action {
-        // Beside a button that refuses, any other one agrees.
-        AlertAction::Accept => named(&ACCEPTS).or_else(|| labels.iter().any(refuses).then(|| labels.iter().position(|label| !refuses(label))).flatten()),
-        AlertAction::Dismiss => named(&REFUSES).or_else(|| labels.iter().position(refuses)),
+        AlertAction::Accept => named(&ACCEPTS).or_else(|| {
+            let mut others = labels.iter().enumerate().filter(|(_, label)| !refuses(label)).map(|(at, _)| at);
+            // Beside a button that refuses, the only other one agrees.
+            others.next().filter(|_| labels.iter().any(|label| refuses(label)) && others.next().is_none())
+        }),
+        AlertAction::Dismiss => named(&REFUSES).or_else(|| labels.iter().position(|label| refuses(label))),
     }
 }
+
+/// The button that accepts or dismisses an alert, by its label and else by where it is. `None` when a button refuses and no
+/// other one is sure to accept: a guess may press one that declines in words not listed here. Each button of a sheet is one
+/// of its actions, so there the first that does not refuse accepts.
+pub fn alert_choice(labels: &[&str], frames: &[Rect], action: AlertAction, is_sheet: bool) -> Option<usize> {
+    alert_button(labels, action).or_else(|| match action {
+        AlertAction::Accept if labels.len() > 1 && labels.iter().any(|label| refuses(&plain(label))) => {
+            is_sheet.then(|| labels.iter().position(|label| !refuses(&plain(label)))).flatten()
+        }
+        _ => alert_button_by_place(frames, action),
+    })
+}
+
+/// Why an alert is not accepted.
+pub const NONE_ACCEPTS: &str = "the alert shows a button that declines it and no button that is known to accept it";
+pub const NONE_ACCEPTS_HINT: &str = "tap the button to press, found by its label";
 
 /// The button that cancels a sheet which a tap beside it dismisses too. Every other button of such a sheet is one of its
 /// actions, whatever it is called: "Don't Save" throws the changes away.
@@ -429,7 +475,7 @@ fn plain(label: &str) -> String {
 
 /// The button that accepts or dismisses an alert by where it is, for labels that `alert_button` does not know. UIKit puts
 /// the button that goes on last in a row, on the right, and a stack of them with the one that cancels at the end.
-pub fn alert_button_by_place(frames: &[Rect], action: AlertAction) -> Option<usize> {
+fn alert_button_by_place(frames: &[Rect], action: AlertAction) -> Option<usize> {
     let first = frames.first()?;
     let row = frames.iter().all(|frame| (frame.y - first.y).abs() < 1.0);
     let buttons = frames.iter().enumerate();
@@ -615,6 +661,9 @@ mod tests {
             (&["No", "Cancel", "Yes"], Some(2), Some(1)),
             (&["OK"], Some(0), None),
             (&["Cancel"], None, Some(0)),
+            (&["Later", "No thanks", "Rate now"], Some(2), Some(0)),
+            (&["Never", "Later", "Rate"], Some(2), Some(1)),
+            (&["Later", "Nah", "Rate now"], None, Some(0)),
             (&["Abbrechen", "Weiter"], None, None),
             (&[], None, None),
         ] {
@@ -631,6 +680,19 @@ mod tests {
         assert_eq!(both(&[frame(8.0, 700.0), frame(8.0, 766.0)]), (Some(0), Some(1)), "a sheet with one action, over the one that cancels");
         assert_eq!(both(&[frame(66.0, 499.0)]), (Some(0), Some(0)));
         assert_eq!(both(&[]), (None, None));
+    }
+
+    #[test]
+    fn an_alert_that_may_decline_in_unknown_words_is_not_accepted_by_a_guess() {
+        let accepts = |labels: &[&str], is_sheet| {
+            let frames: Vec<Rect> = (0..labels.len()).map(|at| Rect { x: 66.0, y: 400.0 + 44.0 * at as f64, width: 270.0, height: 44.0 }).collect();
+            alert_choice(labels, &frames, AlertAction::Accept, is_sheet)
+        };
+        assert_eq!(accepts(&["Later", "Nah", "Rate now"], false), None);
+        assert_eq!(accepts(&["Not now", "No thanks"], false), None, "every button declines");
+        assert_eq!(accepts(&["Close"], false), Some(0), "the only button does both");
+        assert_eq!(accepts(&["Weiter", "Abbrechen"], false), Some(0), "no label is known, so the place tells");
+        assert_eq!(accepts(&["Cancel", "Delete draft", "Archive"], true), Some(1), "a sheet offers actions");
     }
 
     #[test]

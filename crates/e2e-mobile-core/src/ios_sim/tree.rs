@@ -2,8 +2,8 @@
 
 use super::device::{LinkPrompt, is_running};
 use crate::ios_tree::{
-    self, AROUND_POPOVER, Asked, BANNER, CLEAR_PART, Drawn, ElementType, Found, NO_WAY_OUT, NO_WAY_OUT_HINT, Nested, PRESENTATION, PRESENTED, Spoken,
-    is_controller, name_held_alone, spoken, subtree_ends, toggled,
+    self, AROUND_POPOVER, Asked, BANNER, CLEAR_PART, Drawn, ElementType, Found, NO_WAY_OUT, NO_WAY_OUT_HINT, NONE_ACCEPTS, NONE_ACCEPTS_HINT, Nested,
+    PRESENTATION, PRESENTED, Spoken, is_controller, name_held_alone, spoken, subtree_ends, toggled,
 };
 use crate::settle::Seen;
 use crate::types::*;
@@ -1343,13 +1343,19 @@ fn fits(format: &str, text: &str) -> bool {
     rest.is_empty()
 }
 
-/// A sheet of actions that nothing dismisses but one of its actions.
-#[derive(Debug, PartialEq)]
-pub struct NoWayOut;
+/// Why no tap answers an alert that shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NoAnswer {
+    /// A sheet of actions that nothing dismisses but one of its actions.
+    NoWayOut,
+    /// An alert with a button that declines it and none that is sure to accept it.
+    NoneAccepts,
+}
 
 /// What accepts or dismisses the alert in front. `None` when no alert shows.
-pub fn alert_answer(elements: &[Element], action: AlertAction) -> Option<Result<Answer, NoWayOut>> {
+pub fn alert_answer(elements: &[Element], action: AlertAction) -> Option<Result<Answer, NoAnswer>> {
     let at = alert_at(elements)?;
+    let is_sheet = elements[at].kind == SHEET;
     let mut buttons: Vec<&Element> = Vec::new();
     for element in alert(elements)? {
         if element.kind == BUTTON && !element.frame.is_empty() && !buttons.iter().any(|known| known.frame == element.frame) {
@@ -1361,39 +1367,42 @@ pub fn alert_answer(elements: &[Element], action: AlertAction) -> Option<Result<
     // Each button of a sheet is one of its actions unless it cancels it, so neither a name that refuses nor the last place
     // is what dismisses one. A tap beside it does, where there is room for one.
     let beside = around_alert(elements).map(|_| Answer::Around);
-    if action == AlertAction::Dismiss && (elements[at].kind == SHEET || beside.is_some()) {
-        return Some(ios_tree::cancel_button(&labels).map(button).or(beside).ok_or(NoWayOut));
+    if action == AlertAction::Dismiss && (is_sheet || beside.is_some()) {
+        return Some(ios_tree::cancel_button(&labels).map(button).or(beside).ok_or(NoAnswer::NoWayOut));
     }
     let frames: Vec<Rect> = buttons.iter().map(|button| button.frame).collect();
-    ios_tree::alert_button(&labels, action).or_else(|| ios_tree::alert_button_by_place(&frames, action)).map(|at| Ok(button(at)))
+    if buttons.is_empty() {
+        return None;
+    }
+    Some(ios_tree::alert_choice(&labels, &frames, action, is_sheet || beside.is_some()).map(button).ok_or(NoAnswer::NoneAccepts))
 }
 
 /// Looks for what answers an alert in one read of the screen after the other.
 pub struct AlertSearch {
     action: AlertAction,
-    found: Option<Result<(Answer, Vec<Element>), NoWayOut>>,
-    /// The first read of a sheet that showed no way out. From then on no other alert is answered.
-    sheet: Option<Vec<Element>>,
+    found: Option<Result<(Answer, Vec<Element>), NoAnswer>>,
+    /// The first read of an alert that showed nothing to answer it with. From then on no other alert is answered.
+    unanswered: Option<Vec<Element>>,
 }
 
 impl AlertSearch {
     pub fn new(action: AlertAction) -> Self {
-        Self { action, found: None, sheet: None }
+        Self { action, found: None, unanswered: None }
     }
 
     /// Takes the next read, and says whether the search is over.
     pub fn read(&mut self, elements: Vec<Element>) -> bool {
-        if self.sheet.as_ref().is_some_and(|sheet| alert(&elements).is_some() && !is_still(&elements, sheet)) {
+        if self.unanswered.as_ref().is_some_and(|first| alert(&elements).is_some() && !is_still(&elements, first)) {
             self.found = None;
             return true;
         }
         self.found = match alert_answer(&elements, self.action) {
             None => None,
             Some(Ok(answer)) => Some(Ok((answer, elements))),
-            Some(Err(NoWayOut)) => {
-                // One that is still coming up may not show its way out yet.
-                self.sheet.get_or_insert(elements);
-                Some(Err(NoWayOut))
+            Some(Err(why)) => {
+                // One that is still coming up may not show all its buttons yet.
+                self.unanswered.get_or_insert(elements);
+                Some(Err(why))
             }
         };
         matches!(self.found, Some(Ok(_)))
@@ -1403,9 +1412,10 @@ impl AlertSearch {
     pub fn answer(self) -> Outcome<(Answer, Vec<Element>)> {
         match self.found {
             Some(Ok(found)) => Ok(found),
-            Some(Err(NoWayOut)) => Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, NO_WAY_OUT).with_hint(NO_WAY_OUT_HINT)),
+            Some(Err(NoAnswer::NoWayOut)) => Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, NO_WAY_OUT).with_hint(NO_WAY_OUT_HINT)),
+            Some(Err(NoAnswer::NoneAccepts)) => Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, NONE_ACCEPTS).with_hint(NONE_ACCEPTS_HINT)),
             // Not one to try again: that would answer what took its place.
-            None if self.sheet.is_some() => Err(DriverFailure::new(DriverErrorCode::ElementNotFound, "the sheet went away before it was dismissed")),
+            None if self.unanswered.is_some() => Err(DriverFailure::new(DriverErrorCode::ElementNotFound, "the alert went away before it was answered")),
             None => Err(DriverFailure::new(DriverErrorCode::ElementNotFound, "no alert is on the screen").retryable()),
         }
     }
@@ -3010,7 +3020,7 @@ mod tests {
         assert_eq!(alert_button(&unsaved, AlertAction::Accept).map(|button| button.label).as_deref(), Some("Save"));
         // A sheet that fills the width of an older iPhone has nothing around it to tap, and its last button is an action too.
         let full = [app(), vec![el(2, SHEET, "Delete this draft?", card), el(3, BUTTON, "Delete draft", first), el(3, BUTTON, "Archive", second)]].concat();
-        assert_eq!(alert_answer(&full, AlertAction::Dismiss), Some(Err(NoWayOut)));
+        assert_eq!(alert_answer(&full, AlertAction::Dismiss), Some(Err(NoAnswer::NoWayOut)));
         assert_eq!(alert_button(&full, AlertAction::Accept).map(|button| button.label).as_deref(), Some("Delete draft"));
     }
 
