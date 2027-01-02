@@ -39,7 +39,7 @@ const CLEAR_LOOK_GAP: Duration = Duration::from_millis(250);
 
 /// Removes an app's data files while keeping `lib` untouched and emptying `cache`/`code_cache` in place so their
 /// setgid `u0_a*_cache` directory ownership is preserved.
-const WIPE: &str = r#"for e in * .[!.]* ..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; case "$e" in lib) continue;; cache|code_cache) if [ -d "$e" ] && [ ! -L "$e" ]; then (cd "$e" && for c in * .[!.]* ..?*; do [ -e "$c" ] || [ -L "$c" ] || continue; rm -rf -- "./$c" 2>/dev/null || true; done); continue; fi;; esac; rm -rf -- "./$e" 2>/dev/null && continue; [ -L "./$e" ] || find "./$e" -type d -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf -- "./$e" || exit $?; done"#;
+const WIPE: &str = r#"for e in * .[!.]* ..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; case "$e" in lib) continue;; cache|code_cache) if [ -d "$e" ] && [ ! -L "$e" ]; then (cd "$e" && for c in * .[!.]* ..?*; do [ -e "$c" ] || [ -L "$c" ] || continue; rm -rf -- "./$c" 2>/dev/null && continue; [ -L "./$c" ] || find "./$c" -type d -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf -- "./$c" || exit $?; done) || exit $?; continue; fi;; esac; rm -rf -- "./$e" 2>/dev/null && continue; [ -L "./$e" ] || find "./$e" -type d -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf -- "./$e" || exit $?; done"#;
 
 /// What became of a lock screen that was asked to make way.
 enum Lock {
@@ -439,6 +439,10 @@ impl AndroidSession {
     /// restored session snapshot remains readable. `pm clear` deletes Keystore keys too. Only a debuggable app (`run-as`)
     /// or rooted device (`su 0`) permits direct file wipe; returns `false` to fall back to `pm clear` otherwise.
     fn wipe_data(&mut self, package: &str, call: &Call) -> Outcome<bool> {
+        // Below Android 13, `cmd package clear-permission-flags` is unavailable so only `pm clear` forgets denied flags.
+        if self.hello.sdk < 33 {
+            return Ok(false);
+        }
         let user = self.user(call)?;
         let as_app = format!("run-as {} --user {user}", quote(package));
         let mut shell = None;
