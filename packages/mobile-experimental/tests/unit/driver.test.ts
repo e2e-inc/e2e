@@ -194,7 +194,7 @@ it('app methods and pressButton/pressRemote refuse non-string, symbol, bigint, a
     expect(typeof `${options.name} ${options.label?.(...args)}`).toBe('string');
     return stepFactory()(options, run)(...args);
   };
-  const ext = handle.extend!(step);
+  const ext = handle.extend!(step, {} as never);
   const cycle: Record<string, unknown> = {};
   cycle.self = cycle;
   await expect(ext.app.isInstalled(123 as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
