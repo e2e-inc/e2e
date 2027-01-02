@@ -137,6 +137,29 @@ describe('serial members', () => {
     expect(attempts.at(-1)?.durationMs).toBe(0);
   });
 
+  it('takes the passing attempt of a flaky member, not a later cut retry', () => {
+    const report = structuredClone(REPORT);
+    const group = report.run.serialGroups[0]!;
+    const [failed, cut] = group.attempts;
+    const member = failed!.members[0]!;
+    const passed = {
+      ...cut!,
+      id: 'passed-attempt',
+      index: 1,
+      cutRetry: false,
+      status: 'passed' as const,
+      durationMs: 40,
+      members: [{ ...member, id: 'passed-member', status: 'passed' as const, durationMs: 40 }],
+    };
+    const laterCut = { ...cut!, index: 2, members: [{ ...cut!.members[0]!, id: 'cut-member' }] };
+    group.attempts = [failed!, passed, laterCut];
+    group.status = 'flaky';
+    const result = report.run.results.find((each) => each.serialGroupId === group.id)!;
+    result.status = 'flaky';
+    const model = buildModel({ report, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} });
+    expect(verdictAttempt(result, model.attempts(result))?.durationMs).toBe(40);
+  });
+
   it('shows the hook that blocked a rerun without offering a failure prompt for the skipped member', () => {
     const report = structuredClone(REPORT);
     const group = report.run.serialGroups[0]!;

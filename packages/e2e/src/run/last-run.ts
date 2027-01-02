@@ -207,6 +207,18 @@ function groupVerdict(attempts: readonly ReportSerialAttempt[]): ReportSerialGro
   return last === 'passed' && reached.some((attempt) => attempt.status !== 'passed') ? 'flaky' : last;
 }
 
+function ownStatus(result: ReportResult, group: ReportSerialGroup): ReportResult {
+  if (result.status !== 'passed' && result.status !== 'flaky') return result;
+  const own = group.attempts
+    .filter((attempt, index) => !(attempt.cutRetry ?? isCutSerialRetry(attempt.status, index, true)))
+    .flatMap((attempt) => attempt.members?.filter((member) => member.testId === result.testId) ?? []);
+  const passed = own.findLastIndex((member) => member.status === 'passed');
+  if (passed === -1) return result;
+  const failedBefore = own.slice(0, passed).some((member) => member.status === 'failed' || member.status === 'timed-out');
+  const { skip: _skip, ...withoutSkip } = result;
+  return { ...withoutSkip, status: failedBefore ? 'flaky' : 'passed' };
+}
+
 export function retainCollectedHistory(report: Report1Document, collection: RerunCollection): Report1Document {
   const { results, serialGroups, carried, ...run } = report.run;
   const retained = results.filter((result) => retainable(result, collection));
@@ -217,43 +229,48 @@ export function retainCollectedHistory(report: Report1Document, collection: Reru
   const groups = new Set(kept.map((result) => result.serialGroupId));
   const memberKey = (result: ReportResult): string => `${result.serialGroupId}\u0000${result.testId}`;
   const keptMembers = new Set(kept.map(memberKey));
-  const clearedGroups = new Map<string | undefined, ReportSerialGroup['status']>();
+  const clearedGroups = new Set<string>();
   const keepMembers = (group: ReportSerialGroup): ReportSerialGroup[] => {
+    const originalMembers = group.memberTestIds ?? [...new Set(group.attempts.flatMap((attempt) => attempt.members?.map((member) => member.testId) ?? []))];
     const has = (testId: string): boolean =>
       keptMembers.has(`${group.id}\u0000${testId}`) || stillRunnable({ testId, targetId: group.targetId, file: group.file }, collection);
-    if (group.memberTestIds.every(has)) return [group];
+    if (originalMembers.every(has)) return [group];
     const pruned = group.attempts.map((attempt) => withoutRetired(attempt, has));
     const attempts = pruned.filter((attempt) => attempt.members.length > 0);
     if (group.status !== 'skipped' && attempts.length === 0) return [];
-    const listed = group.memberTestIds.filter(has);
+    const listed = originalMembers.filter(has);
     const memberTestIds = listed.length > 0 ? listed : [...new Set(attempts.flatMap((attempt) => attempt.members.map((member) => member.testId)))];
     if (memberTestIds.length === 0) return [];
     const cleared = group.status !== 'skipped' && pruned.some((attempt, index) => attempt.status !== group.attempts[index]?.status);
+    if (cleared) clearedGroups.add(group.id);
     const status = cleared ? groupVerdict(attempts) : group.status;
-    if (cleared) clearedGroups.set(group.id, status);
     return [{ ...group, status, memberTestIds, attempts }];
   };
-  const withGroupVerdict = (result: ReportResult): ReportResult => {
-    const status = clearedGroups.get(result.serialGroupId);
-    const passes = (value: ReportResult['status'] | undefined): boolean => value === 'passed' || value === 'flaky';
-    return status !== undefined && passes(status) && passes(result.status) ? { ...result, status } : result;
-  };
   const retainedGroups = serialGroups.filter((group) => groups.has(group.id)).flatMap(keepMembers);
-  const settled = retained.map(withGroupVerdict);
+  const retainedCarriedGroups = carried?.serialGroups.filter((group) => groups.has(group.id)).flatMap(keepMembers);
+  const retainMemberStatuses = (rows: readonly ReportResult[], groupRows: readonly ReportSerialGroup[]): ReportResult[] => {
+    const byId = new Map(groupRows.map((group) => [group.id, group]));
+    return rows.map((result) => {
+      const group = result.serialGroupId === undefined ? undefined : byId.get(result.serialGroupId);
+      return group === undefined || !clearedGroups.has(group.id) ? result : ownStatus(result, group);
+    });
+  };
+  const retainedResults = retainMemberStatuses(retained, retainedGroups);
+  const retainedCarriedResults = retainMemberStatuses(retainedCarried ?? [], retainedCarriedGroups ?? []);
   return {
     ...report,
     run: {
       ...run,
-      results: settled,
+      results: retainedResults,
       serialGroups: retainedGroups,
-      summary: summarizeResults(settled, retainedGroups),
-      usage: { ...run.usage, discoveredResults: retained.length },
+      summary: summarizeResults(retainedResults, retainedGroups),
+      usage: { ...run.usage, discoveredResults: retainedResults.length },
       ...(carried === undefined || retainedCarried === undefined || retainedCarried.length === 0
         ? {}
         : {
             carried: {
-              results: retainedCarried,
-              serialGroups: carried.serialGroups.filter((group) => groups.has(group.id)).flatMap(keepMembers),
+              results: retainedCarriedResults,
+              serialGroups: retainedCarriedGroups ?? [],
               errors: carried.errors.filter((error) => retainedCarried.some((result) => inHookScope(result, error))),
             },
           }),

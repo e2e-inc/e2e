@@ -242,10 +242,7 @@ function renderResult(result: ReportResult, groups: ReadonlyMap<string, ReportSe
   const { before, represented, after } = representedAttempts(view.attempts, view.verdict);
   const agent = result.agent === 'default' ? '' : ` [${result.agent}]`;
   const status = ctrfStatus(result.status);
-  const flaky =
-    result.serialGroupId === undefined
-      ? result.status === 'flaky'
-      : represented?.status === 'passed' && before.some((attempt) => attempt.status === 'failed' || attempt.status === 'timed-out');
+  const flaky = result.status === 'flaky';
   const expected = result.attempts.find((attempt) => attempt.id === represented?.id)?.expectedFailure;
   const error = represented?.error;
   const reason = resultMessage(result, status, view.final, represented);

@@ -489,14 +489,14 @@ test.describe('flow', { serial: true${skip ? ', skip: true' : ''} }, () => {
     expect(text).not.toContain(`${retired?.id}:`);
   });
 
-  it('counts a remaining serial member with its group once the member that made both flaky retires', async () => {
+  it('keeps a serial member that never failed passed after the member that failed retires', async () => {
     const flow = (...members: string[]): string =>
       `import { existsSync, writeFileSync } from 'node:fs';\nimport { test } from 'e2e';\ntest.describe('flow', { serial: true, retries: 1 }, () => {\n${members.join('\n')}\n});\n`;
     const passes = "test('a', async () => {});";
     const failsOnce =
       "test('b', async () => { const ran = new URL('./ran', import.meta.url); if (!existsSync(ran)) { writeFileSync(ran, ''); throw new Error('failed b'); } });";
     const created = project({ 'tests/flow.e2e.ts': flow(passes, failsOnce), 'e2e.config.ts': configSource([fakeTarget('g')]) });
-    expect((await runIt(created)).report.run.summary).toMatchObject({ flaky: 2 });
+    expect((await runIt(created)).report.run.summary).toMatchObject({ passed: 1, flaky: 1 });
 
     writeFileSync(path.join(created.dir, 'tests/flow.e2e.ts'), flow(passes));
     await runIt(created, { lastFailed: true, passWithNoTests: true });

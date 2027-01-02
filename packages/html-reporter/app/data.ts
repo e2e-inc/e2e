@@ -110,8 +110,11 @@ function attemptViews(result: Result, groups: ReadonlyMap<string, readonly Index
 }
 
 export function verdictAttempt(result: Result, attempts: readonly AttemptView[]): AttemptView | undefined {
-  const failed = result.status === 'failed' || result.status === 'timed-out';
-  const reached = (status: AttemptView['status']) => (failed ? status === 'failed' || status === 'timed-out' : status === result.status);
+  const reached = (status: AttemptView['status']): boolean => {
+    if (result.status === 'failed' || result.status === 'timed-out') return status === 'failed' || status === 'timed-out';
+    if (result.status === 'flaky') return status === 'passed';
+    return status === result.status;
+  };
   return attempts.findLast((attempt) => !attempt.cutRetry && reached(attempt.status)) ?? attempts.at(-1);
 }
 

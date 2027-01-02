@@ -11,8 +11,8 @@ import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { buildReport } from '../../src/report/build.ts';
 import { outcome } from '../../src/report/outcome.ts';
 import { RealmManager } from '../../src/run/realm.ts';
-import type { AttemptRecord, ResultRecord, SerialAttemptRecord, SerialGroupRecord } from '../../src/run/records.ts';
-import { runSerialUnit, type SerialHost } from '../../src/run/serial.ts';
+import type { AttemptRecord, AttemptStatus, ResultRecord, SerialAttemptRecord, SerialGroupRecord } from '../../src/run/records.ts';
+import { memberResults, runSerialUnit, type SerialHost } from '../../src/run/serial.ts';
 import { plainSuiteHooks } from '../helpers/suite-hooks.ts';
 import { openEngineSession } from '../helpers/engine-session.ts';
 import { stubEngine } from '../helpers/fake-engine.ts';
@@ -149,5 +149,97 @@ describe('serial attempt record provenance', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('serial member status', () => {
+  const target = makeTarget('web', 0);
+  const pairs = serialPairs(target);
+
+  function group(
+    status: SerialGroupRecord['status'],
+    attempts: readonly { status?: SerialAttemptRecord['status']; cutRetry?: boolean; members: readonly AttemptStatus[] }[],
+  ): SerialGroupRecord {
+    return {
+      id: 'tests/a.e2e.ts::wizard',
+      serialId: 'tests/a.e2e.ts::wizard',
+      declarationIndex: 0,
+      file: 'tests/a.e2e.ts',
+      titlePath: ['wizard'],
+      targetId: 'web',
+      platform: 'web',
+      agent: 'default',
+      repeat: 0,
+      memberTestIds: pairs.map((pair) => pair.test.id),
+      status,
+      attempts: attempts.map((attempt, index) => {
+        const id = `attempt-${index}`;
+        return {
+          id,
+          cutRetry: attempt.cutRetry ?? false,
+          index,
+          status: attempt.status ?? 'failed',
+          startedAt: '2026-01-01T00:00:00.000Z',
+          durationMs: 0,
+          artifacts: [],
+          secondaryErrors: [],
+          cleanup: 'complete',
+          members: attempt.members.map((memberStatus, memberIndex) => ({
+            id: `${id}:member:${memberIndex}`,
+            index: memberIndex,
+            testId: pairs[memberIndex]!.test.id,
+            status: memberStatus,
+            startedAt: '2026-01-01T00:00:00.000Z',
+            durationMs: 0,
+            steps: [],
+            secondaryErrors: [],
+            ...(memberStatus === 'skipped' ? { skip: { cause: 'serial-predecessor-failed' as const, reason: 'earlier member failed' } } : {}),
+          })),
+        };
+      }),
+    };
+  }
+
+  const cases: readonly {
+    readonly title: string;
+    readonly status: SerialGroupRecord['status'];
+    readonly attempts: readonly { readonly members: readonly AttemptStatus[] }[];
+    readonly expected: readonly ResultRecord['status'][];
+  }[] = [
+    {
+      title: 'a member that never failed passes in a flaky group',
+      status: 'flaky',
+      attempts: [{ members: ['passed', 'failed'] }, { members: ['passed', 'passed'] }],
+      expected: ['passed', 'flaky'],
+    },
+    {
+      title: 'a member that timed out and then passed is flaky',
+      status: 'flaky',
+      attempts: [{ members: ['timed-out', 'skipped'] }, { members: ['passed', 'passed'] }],
+      expected: ['flaky', 'passed'],
+    },
+    {
+      title: 'a member that failed again stays failed',
+      status: 'failed',
+      attempts: [{ members: ['failed', 'skipped'] }, { members: ['failed', 'skipped'] }],
+      expected: ['failed', 'skipped'],
+    },
+    {
+      title: 'a member that failed and then passed is flaky when the group fails later',
+      status: 'failed',
+      attempts: [{ members: ['failed', 'skipped'] }, { members: ['passed', 'failed'] }],
+      expected: ['flaky', 'failed'],
+    },
+  ];
+  it.each(cases)('$title', ({ status, attempts, expected }) => {
+    expect(memberResults(group(status, attempts), pairs).map((result) => result.status)).toEqual(expected);
+  });
+
+  it('ignores a cut retry when deciding a member status', () => {
+    const record = group('failed', [
+      { members: ['passed', 'failed'] },
+      { cutRetry: true, status: 'failed', members: ['failed', 'skipped'] },
+    ]);
+    expect(memberResults(record, pairs).map((result) => result.status)).toEqual(['passed', 'failed']);
   });
 });

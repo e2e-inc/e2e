@@ -1815,7 +1815,7 @@ describe('scheduler fault handling', () => {
     expect(collected.results[0]!.attempts).toEqual(finished);
   });
 
-  it('a forced interrupt keeps the group attempts a serial group finished and their retry verdict', async () => {
+  it('a forced interrupt keeps the group attempts a serial group finished and each member\'s own verdict', async () => {
     const target = makeTarget('web', 0);
     const pairs = serialPairs(target);
     const runs = [groupRun(pairs, 0, ['passed', 'failed']), groupRun(pairs, 1, ['passed', 'passed'])];
@@ -1825,7 +1825,7 @@ describe('scheduler fault handling', () => {
     expect(collected.serialGroups).toHaveLength(1);
     expect(collected.serialGroups[0]!.status).toBe('flaky');
     expect(collected.serialGroups[0]!.attempts).toEqual(runs);
-    expect(collected.results.map((result) => result.status)).toEqual(['flaky', 'flaky']);
+    expect(collected.results.map((result) => result.status)).toEqual(['passed', 'flaky']);
   });
 
   it('a forced interrupt mid group attempt keeps the members that attempt finished', async () => {

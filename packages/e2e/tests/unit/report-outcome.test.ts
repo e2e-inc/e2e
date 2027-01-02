@@ -77,6 +77,43 @@ describe('serial verdict attempt', () => {
     expect(attemptsLine(reportResult({ status: 'flaky' }), result)).toBeUndefined();
   });
 
+  it('does not attribute a sibling failure to a passing member', () => {
+    const error = reportError({ message: 'sibling failed' });
+    const failed = serialAttempt(0, 'failed', 1250);
+    failed.error = error;
+    failed.members = [
+      { ...failed.members[0]!, status: 'passed' },
+      { ...failed.members[0]!, id: 'sibling-member', testId: 'sibling', status: 'failed', error },
+    ];
+    const result = serialOutcome([failed, serialAttempt(1, 'passed', 40)]);
+    expect(result.attempts[0]).toMatchObject({ ran: true, status: 'passed', error: undefined });
+    expect(result.failedAttempts).toBe(0);
+    expect(result.lastFailed).toBeUndefined();
+  });
+
+  it('takes the passing attempt of a flaky member, not a later cut retry', () => {
+    const failed = serialAttempt(0, 'failed', 1250);
+    failed.members = [{ ...failed.members[0]!, status: 'failed', error: reportError({ message: 'member failed' }) }];
+    const passed = serialAttempt(1, 'passed', 40);
+    const cut = serialAttempt(2, 'failed', 0);
+    cut.cutRetry = true;
+    cut.members = [{ ...cut.members[0]!, status: 'failed', error: reportError({ phase: 'launch', message: 'launch failed' }) }];
+    const result = serialOutcome([failed, passed, cut], 'flaky');
+    expect(result.verdict.status).toBe('passed');
+    expect(result.verdict.durationMs).toBe(40);
+    expect(result.final.durationMs).toBe(0);
+  });
+
+  it('keeps the hook error on a serial member a failed beforeAll skipped', () => {
+    const error = reportError({ code: 'HOOK_FAILED', phase: 'beforeAll', message: 'beforeAll failed: database is down' });
+    const hookFailed = serialAttempt(0, 'failed', 0);
+    hookFailed.error = error;
+    hookFailed.members = [{ ...hookFailed.members[0]!, status: 'skipped', skip: { cause: 'hook-failed', reason: 'beforeAll failed: database is down' } }];
+    const result = serialOutcome([hookFailed], 'skipped');
+    expect(result.verdict.error).toBe(error);
+    expect(result.attempts[0]).toMatchObject({ status: 'skipped', error });
+  });
+
   it.each([
     { cause: 'serial-predecessor-failed', reason: '"signs in" failed in this group attempt' },
     { cause: 'explicit', reason: 'first attempt only' },

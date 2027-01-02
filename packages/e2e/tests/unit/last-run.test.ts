@@ -372,7 +372,7 @@ describe('retainCollectedHistory', () => {
     expect(group).toMatchObject({ status: 'flaky', attempts: [{ status: 'failed' }, { status: 'passed' }] });
   });
 
-  it('gives a remaining member that passed the recomputed verdict of its group, and leaves the others their own', () => {
+  it("keeps each remaining member's own status while recomputing its group", () => {
     const skippedItself = { skip: { cause: 'explicit', reason: 'not today' } };
     const failedB = { status: 'failed', error: { code: 'ERROR', message: 'failed b' }, artifacts: [] };
     const history = (rows: Row[], attempts: Row[], status = 'failed') => {
@@ -389,7 +389,7 @@ describe('retainCollectedHistory', () => {
           { ...failedB, id: 'retry', members: [member('a', 'passed'), member('c', 'skipped', skippedItself), member('b', 'failed')] },
         ],
       ),
-    ).toMatchObject({ results: ['flaky', 'skipped'], summary: { flaky: 1, passed: 0 } });
+    ).toMatchObject({ results: ['flaky', 'skipped'], summary: { flaky: 1, skipped: 1 } });
     expect(
       history(
         [{ id: 'a', status: 'passed' }, { id: 'c', status: 'failed' }, { id: 'b', status: 'skipped', ...blocked }],
@@ -399,6 +399,16 @@ describe('retainCollectedHistory', () => {
         ],
       ),
     ).toMatchObject({ results: ['passed', 'failed'] });
+    expect(
+      history(
+        [{ id: 'a', status: 'flaky' }, { id: 'b', status: 'flaky' }],
+        [
+          { ...failedB, id: 'first', members: [member('a', 'passed'), member('b', 'failed')] },
+          { id: 'retry', status: 'passed', members: [member('a', 'passed'), member('b', 'passed')], artifacts: [] },
+        ],
+        'flaky',
+      ),
+    ).toMatchObject({ results: ['passed'], summary: { passed: 1, flaky: 0 } });
     const settled = { id: 'only', status: 'passed', members: [member('a', 'passed'), member('b', 'passed')], artifacts: [] };
     expect(history([{ id: 'a', status: 'flaky' }, { id: 'b', status: 'passed' }], [settled], 'passed')).toMatchObject({ results: ['flaky'] });
   });
@@ -407,6 +417,26 @@ describe('retainCollectedHistory', () => {
     const crashed = { skip: { cause: 'infrastructure-unavailable', reason: 'worker crashed' } };
     const attempt = { id: 'attempt', status: 'failed', error: { code: 'WORKER_CRASHED', message: 'worker crashed' }, members: [member('b', 'skipped', crashed), member('a', 'skipped', crashed)], artifacts: [] };
     expect(retained(attempt)).toMatchObject({ status: 'failed', attempts: [{ status: 'failed', error: attempt.error }] });
+  });
+
+  it('keeps a folded pass after an interrupted rerun while an unrelated test retires', () => {
+    const group = {
+      id: 'group',
+      status: 'passed',
+      memberTestIds: ['a'],
+      attempts: [
+        { id: 'first', status: 'passed', members: [member('a', 'passed')], artifacts: [] },
+        { id: 'rerun', status: 'interrupted', cutRetry: false, members: [member('a', 'interrupted')], artifacts: [] },
+      ],
+    };
+    const results = [
+      { id: 'a', status: 'passed', serialGroupId: 'group' },
+      { id: 'unrelated', status: 'passed' },
+    ];
+    const collection = { testIds: new Set(['a']), uncollectedFiles: new Set<string>(), targetIds: new Set(['web']) };
+    const pruned = retainCollectedHistory(document(results, [], { serialGroups: [group] }), collection).run;
+    expect(pruned.results.map((result) => [result.testId, result.status])).toEqual([['a', 'passed']]);
+    expect(pruned.summary.passed).toBe(1);
   });
 
   it('takes the verdict of a later run that was interrupted, which is no retry', () => {

@@ -346,7 +346,7 @@ test.describe('flow', { serial: true, retries: 2 }, () => {
     const first = await run(project, config);
     expect(first.report.run.serialGroups[0]?.attempts.map((attempt) => attempt.status)).toEqual(['failed', 'failed', 'passed']);
     expect(first.report.run.serialGroups[0]?.attempts[1]).toMatchObject({ cutRetry: true, error: { phase: 'launch', message: 'lost on retry' } });
-    expect(first.report.run.results.map((result) => result.status)).toEqual(['skipped', 'flaky']);
+    expect(first.report.run.results.map((result) => result.status)).toEqual(failed ? ['skipped', 'passed'] : ['skipped', 'flaky']);
     expect(first.outcome.exitCode).toBe(failed ? 1 : 0);
     expect(executed((await run(project, config)).report)).toEqual(failed ? ['checkout', 'optional'] : []);
   });

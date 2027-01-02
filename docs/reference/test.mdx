@@ -1048,6 +1048,9 @@ describe('checkout', { serial: true }, () => {
   fails to launch. Then the first member fails with that error, and the rest
   skip with cause `serial-predecessor-failed`. When the run is interrupted
   during the launch, every member skips instead.
+- Each member's status comes from its own attempts: a member that failed or
+  timed out and then passed is `flaky`, and one that passed every time is
+  `passed`, even when its group's status differs.
 - If a retry is interrupted or never reaches its members, they keep the
   verdicts and durations of the last attempt that ran them.
 - If a member fails and `afterAll` also fails, the group stops without a

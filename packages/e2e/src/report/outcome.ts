@@ -157,5 +157,6 @@ function memberArtifacts(attempt: ReportSerialAttempt, testId: string): OwnedArt
 
 function reachedVerdict(result: ReportResult['status'], attempt: AttemptView['status']): boolean {
   if (result === 'failed' || result === 'timed-out') return attempt === 'failed' || attempt === 'timed-out';
+  if (result === 'flaky') return attempt === 'passed';
   return attempt === result;
 }

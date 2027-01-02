@@ -100,7 +100,7 @@ function serialMember(testId: string, overrides: Partial<SerialMemberRecord> = {
 
 function serialGroup(
   id: string,
-  attempts: { members: SerialMemberRecord[]; error?: SerialMemberRecord['error'] }[],
+  attempts: { members: SerialMemberRecord[]; error?: SerialMemberRecord['error']; cutRetry?: boolean }[],
   overrides: Partial<SerialGroupRecord> = {},
 ): RunEventFact {
   const group: SerialGroupRecord = {
@@ -117,7 +117,7 @@ function serialGroup(
     status: 'passed',
     attempts: attempts.map((entry, index) => ({
       id: `group-attempt-${index}`,
-      cutRetry: false,
+      cutRetry: entry.cutRetry ?? false,
       index,
       status: entry.error === undefined ? 'passed' : 'failed',
       startedAt: new Date(0).toISOString(),
@@ -1144,6 +1144,36 @@ describe('ListReporter', () => {
       reporter.handle(runFinished({ status: 'failed', exitCode: 1 }));
       expect(lines).toContain('ASSERTION_FAILED: plan step failed');
       expect(lines.find((line) => line.trimStart().startsWith('AI'))).toContain('1.0k tokens · 1 model calls · typesafe-ai/jev');
+    });
+
+    it('does not show a launch error from a cut retry for a passing member', () => {
+      const { lines, output } = capture();
+      const reporter = plainReporter(output);
+      reporter.handle(plan([{ file: 'tests/case.e2e.ts', tests: 2 }]));
+      const retryFailure = { category: 'test' as const, code: 'ASSERTION_FAILED', message: 'check failed', retryable: false };
+      const launchError = { category: 'infrastructure' as const, code: 'LAUNCH_FAILED', message: 'device lost on retry', retryable: true };
+      reporter.handle(
+        serialGroup(
+          'g1',
+          [
+            { members: [serialMember('m1'), serialMember('m2', { status: 'failed', error: retryFailure })], error: retryFailure },
+            {
+              members: [
+                serialMember('m1', { status: 'failed', durationMs: 0, error: launchError }),
+                serialMember('m2', { status: 'skipped', durationMs: 0, skip: { cause: 'serial-predecessor-failed', reason: 'earlier member failed' } }),
+              ],
+              error: launchError,
+              cutRetry: true,
+            },
+          ],
+          { status: 'failed' },
+        ),
+      );
+      reporter.handle(finished(result({ status: 'failed', id: 'm2', title: ['wizard', 'step 2'], declarationIndex: 1, serialGroupId: 'g1' })));
+
+      expect(lines).toContain('   × |chromium| tests/case.e2e.ts > wizard > step 2 100ms');
+      expect(lines).toContain('     → check failed');
+      expect(lines).not.toContain('     → device lost on retry');
     });
 
     it('tallies the models serial members reported on the AI row beside an ordinary result’s', () => {

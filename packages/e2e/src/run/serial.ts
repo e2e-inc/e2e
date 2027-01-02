@@ -121,22 +121,29 @@ function newSerialGroup(members: readonly TestTargetPair[], target: ResolvedTarg
 }
 
 export function memberResults(group: SerialGroupRecord, members: readonly TestTargetPair[]): ResultRecord[] {
-  const verdicts = new Map<string, SerialMemberRecord>();
+  const records = new Map<string, SerialMemberRecord[]>();
   for (const attempt of group.attempts) {
-    if (!attempt.cutRetry) for (const member of attempt.members) verdicts.set(member.testId, member);
+    if (attempt.cutRetry) continue;
+    for (const member of attempt.members) {
+      const own = records.get(member.testId);
+      if (own === undefined) records.set(member.testId, [member]);
+      else own.push(member);
+    }
   }
   return members.map((member) => {
-    const memberRecord = verdicts.get(member.test.id);
+    const own = records.get(member.test.id) ?? [];
+    const memberRecord = own.at(-1);
     let status: ResultStatus;
     let skip: SkipInfo | undefined;
-    if (memberRecord?.status === 'skipped') {
-      status = 'skipped';
-      skip = memberRecord.skip;
-    } else if (group.status === 'passed' || group.status === 'flaky') {
-      status = group.status;
-    } else if (memberRecord === undefined) {
+    if (memberRecord === undefined) {
       status = 'skipped';
       skip = { cause: 'serial-predecessor-failed', reason: 'group attempt did not reach this member' };
+    } else if (memberRecord.status === 'skipped') {
+      status = 'skipped';
+      skip = memberRecord.skip;
+    } else if (memberRecord.status === 'passed') {
+      const failedBefore = own.slice(0, -1).some((record) => record.status === 'failed' || record.status === 'timed-out');
+      status = failedBefore ? 'flaky' : 'passed';
     } else {
       status = memberRecord.status;
     }

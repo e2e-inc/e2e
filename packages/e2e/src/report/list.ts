@@ -184,7 +184,7 @@ function serialMemberDetails(group: SerialGroupRecord, testId: string, passed: b
     attempt,
     member: attempt.members.find((member) => member.testId === testId),
   }));
-  const last = runs.findLast((run) => run.attempt.status !== 'interrupted') ?? runs.at(-1);
+  const last = runs.findLast((run) => !run.attempt.cutRetry && run.attempt.status !== 'interrupted') ?? runs.at(-1);
   const own = last?.member;
   const neverRan = own === undefined || own.status === 'skipped';
   const steps = runs.map((run) => run.member?.steps ?? []);

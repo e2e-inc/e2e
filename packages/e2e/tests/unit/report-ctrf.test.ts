@@ -444,9 +444,9 @@ describe('renderCtrfReport', () => {
       const first = groupAttempt('group-attempt-1', [member('test-1'), member('test-2', { status: 'failed', error: reportError({ message: 'card declined' }) })], { status: 'failed', error: reportError({ message: 'card declined' }) });
       const second = groupAttempt('group-attempt-2', [member('test-1', { id: 'test-1-member-2' }), member('test-2', { id: 'test-2-member-2' })], { index: 1 });
       const serial = group([first, second], 'flaky');
-      const document = render(doc({ serialGroups: [serial], results: memberResults(serial, ['flaky', 'flaky']) }));
+      const document = render(doc({ serialGroups: [serial], results: memberResults(serial, ['passed', 'flaky']) }));
       const [adds, pays] = document.results.tests as Json[];
-      expect(adds).toMatchObject({ status: 'passed', rawStatus: 'flaky', attemptId: 'test-1-member-2', retries: 1 });
+      expect(adds).toMatchObject({ status: 'passed', rawStatus: 'passed', attemptId: 'test-1-member-2', retries: 1 });
       expect(adds).not.toHaveProperty('flaky');
       expect(adds!.retryAttempts[0]).toEqual(expect.objectContaining({ status: 'passed' }));
       expect(adds!.retryAttempts[0]).not.toHaveProperty('message');
@@ -466,7 +466,7 @@ describe('renderCtrfReport', () => {
       ], { index: 1, status: 'failed', error: launch, cutRetry: true });
       const last = groupAttempt('last', [member('test-1', { id: 'last-1' }), member('test-2', { id: 'last-2' })], { index: 2 });
       const serial = group([first, cut, last], 'flaky');
-      const document = render(doc({ serialGroups: [serial], results: memberResults(serial, ['flaky', 'flaky']) }));
+      const document = render(doc({ serialGroups: [serial], results: memberResults(serial, ['passed', 'flaky']) }));
       const [adds, pays] = document.results.tests as Json[];
       expect(adds).not.toHaveProperty('flaky');
       expect(adds).toMatchObject({ retries: 1, retryAttempts: [{ status: 'passed' }] });
@@ -499,7 +499,7 @@ describe('renderCtrfReport', () => {
       const first = groupAttempt('group-attempt-1', [member('test-1'), member('test-2', { status: 'failed', error: reportError({ message: 'card declined' }) })], { status: 'failed' });
       const cut = groupAttempt('group-attempt-2', [member('test-1', { id: 'test-1-member-2', status: 'interrupted', error: reportError({ category: 'interrupted', code: 'INTERRUPTED' }) }), member('test-2', { id: 'test-2-member-2', status: 'skipped', durationMs: 0, skip })], { index: 1, status: 'interrupted', cutRetry: true });
       const serial = group([first, cut], 'failed');
-      const [, pays] = tests(doc({ serialGroups: [serial], results: memberResults(serial, ['failed', 'failed']) }));
+      const [, pays] = tests(doc({ serialGroups: [serial], results: memberResults(serial, ['passed', 'failed']) }));
       expect(pays).toMatchObject({ status: 'failed', attemptId: 'test-2-member', message: 'card declined' });
       expect(pays).not.toHaveProperty('extra');
     });
@@ -516,7 +516,7 @@ describe('renderCtrfReport', () => {
       const first = groupAttempt('group-attempt-1', [member('test-1', { status: 'timed-out', error: reportError({ code: 'TEST_TIMEOUT' }) }), member('test-2', { status: 'skipped', durationMs: 0, skip: { cause: 'serial-predecessor-failed', reason: 'earlier failed' } })], { status: 'timed-out' });
       const second = groupAttempt('group-attempt-2', [member('test-1', { id: 'test-1-member-2' }), member('test-2', { id: 'test-2-member-2' })], { index: 1 });
       const serial = group([first, second], 'flaky');
-      const [adds] = tests(doc({ serialGroups: [serial], results: memberResults(serial, ['flaky', 'flaky']) }));
+      const [adds] = tests(doc({ serialGroups: [serial], results: memberResults(serial, ['flaky', 'passed']) }));
       expect(adds).toMatchObject({ flaky: true, retries: 1 });
     });
 
@@ -553,7 +553,7 @@ describe('renderCtrfReport', () => {
       const first = groupAttempt('group-attempt-1', [member('test-1', { status: 'failed', error: reportError() }), member('test-2', { status: 'skipped', durationMs: 0, skip })], { status: 'failed' });
       const second = groupAttempt('group-attempt-2', [member('test-1', { id: 'test-1-member-2' }), member('test-2', { id: 'test-2-member-2' })], { index: 1 });
       const serial = group([first, second], 'flaky');
-      const [adds, pays] = tests(doc({ serialGroups: [serial], results: memberResults(serial, ['flaky', 'flaky']) }));
+      const [adds, pays] = tests(doc({ serialGroups: [serial], results: memberResults(serial, ['flaky', 'passed']) }));
       expect(adds).toMatchObject({ flaky: true, retries: 1 });
       expect(pays).toMatchObject({ attemptId: 'test-2-member-2' });
       expect(pays).not.toHaveProperty('retryAttempts');
