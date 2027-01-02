@@ -42,6 +42,9 @@ describe('normalizeBaseUrl', () => {
     expect(navigationLabel('https:/user:pass@host/x')).toBe('https://host/x');
     expect(navigationLabel('/orders/42?token=secret')).toBe('/orders/42');
     expect(navigationLabel('/orders/alice@example.com')).toBe('/orders/alice@example.com');
+    expect(navigationLabel('mailto:qa@example.com')).toBe('mailto:qa@example.com');
+    expect(navigationLabel('mailto:qa@example.com?subject=hi')).toBe('mailto:qa@example.com');
+    expect(navigationLabel('mailto:user:pass@host')).toBe('');
   });
 
   it('treats root-terminated localhost names as loopback, not remote HTTP', () => {

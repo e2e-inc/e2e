@@ -163,6 +163,8 @@ export function redactUrlsInText(text: string): string {
     .replace(NAMED_QUERY_VALUE, trailing);
 }
 
+const MAILTO_LINK = /^mailto:[^/?#:]*(?:[?#]|$)/i;
+
 /**
  * Shared redaction rule for HTTP(S) URLs and custom-scheme deep links:
  * strips credentials, query strings, and fragments; keeps relative paths as
@@ -171,7 +173,8 @@ export function redactUrlsInText(text: string): string {
 export function navigationLabel(input: unknown, base?: string): string {
   if (typeof input !== 'string') return '';
   const trimmed = input.trim();
-  if (base === undefined && !/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed) && /^\/?[^/?#]*@/.test(trimmed)) return '';
+  const hasSchemeAuthority = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed);
+  if (base === undefined && !MAILTO_LINK.test(trimmed) && !hasSchemeAuthority && /^\/?[^/?#]*@/.test(trimmed)) return '';
   const parsed = (base === undefined ? URL.parse(trimmed) : null) ?? URL.parse(trimmed, base ?? 'https://example.invalid/');
   if (parsed === null) return '';
   if (parsed.username !== '' || parsed.password !== '') {
