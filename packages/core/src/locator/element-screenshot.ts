@@ -57,7 +57,8 @@ export async function captureMatch(
           return false;
         }
         const visible = visiblePart(after, viewport);
-        if (visible === undefined || !(await cutScreenshotFile(file, viewport.width, visible, 'locator.screenshot()', engine.signal, screenshotScale))) {
+        const cropBox = screenshotScale === undefined ? visible : after;
+        if (visible === undefined || cropBox === undefined || !(await cutScreenshotFile(file, viewport.width, cropBox, 'locator.screenshot()', engine.signal, screenshotScale))) {
           missing = `locator is outside the screenshot the engine took, so it has no pixels to capture: ${shown}`;
           return false;
         }
