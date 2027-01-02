@@ -251,6 +251,9 @@ describe('locator expressions over a device snapshot', () => {
       { depth: 2, role: 'android.view.View', label: 'Code' },
       { depth: 2, role: 'android.widget.EditText', placeholder: 'Code', identifier: 'code1', editable: true },
       { depth: 2, role: 'android.widget.EditText', placeholder: 'Code', identifier: 'code2', editable: true },
+      { depth: 2, role: 'android.view.View', label: 'Address' },
+      { depth: 3, role: 'android.widget.EditText', placeholder: 'City', identifier: 'city', editable: true },
+      { depth: 2, role: 'android.widget.EditText', placeholder: 'Address', identifier: 'addr', editable: true },
       { depth: 1, role: 'android.widget.TextView', label: 'Native' },
       { depth: 1, role: 'android.widget.Switch', label: 'Native' },
     ]);
@@ -259,6 +262,8 @@ describe('locator expressions over a device snapshot', () => {
     expect(pick('Phone')).toEqual([['textbox', 'phone']]);
     expect(pick('Code')).toEqual([['textbox', 'code1'], ['textbox', 'code2']]);
     expect(pick('Native')).toEqual([['text', undefined], ['switch', undefined]]);
+    const scopedCity: LocatorExpression = { kind: 'query', scope: query('label', 'Address'), query: { kind: 'label', value: exact('City') } };
+    expect(resolveExpression(scopedCity, index, 'android').map((entry) => entry.node.testId)).toEqual(['city']);
   });
 });
 

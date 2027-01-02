@@ -192,7 +192,7 @@ function dropWebLabels(matches: ProjectedNode[]): ProjectedNode[] {
     );
   if (controls.length === 0) return matches;
   return matches.filter((entry) => {
-    if (!WEB_LABEL_ROLES.has(entry.node.role ?? '')) return true;
+    if (!WEB_LABEL_ROLES.has(entry.node.role ?? '') || entry.subtreeEnd !== entry.pos + 1) return true;
     const webView = webViewOf(entry);
     if (webView === undefined) return true;
     return !controls.some((control) =>
