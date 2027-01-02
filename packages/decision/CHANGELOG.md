@@ -1,5 +1,32 @@
 # @e2e-dev/decision
 
+## 0.3.5
+
+### Patch Changes
+
+- Speed up screenshot comparison and resizing, and install a much smaller native image library. ([#2653](https://github.com/e2e-inc/e2e/pull/2653))
+
+- Add support for diffs up to 450 kB in `decisionFilter`, when you turn on Jev's long context. ([#3393](https://github.com/e2e-inc/e2e/pull/3393))
+  
+  ```ts
+  decisionFilter({
+    model: typeSafeAi.decisionModel('jev-latest'),
+    providerOptions: { typesafe: { longContext: true } },
+  });
+  ```
+  
+  See [Test filters](https://e2e.com/docs/filters).
+
+- Add recordings to `decisionExecutor`: a step replays without a model when one visible text proves that it worked. ([#3477](https://github.com/e2e-inc/e2e/pull/3477))
+
+- Fix `decisionFilter` skipping tests when a change touches a setup file listed in `sessions`. ([#2689](https://github.com/e2e-inc/e2e/pull/2689))
+
+- Fix `decisionExecutor()`: ([#4306](https://github.com/e2e-inc/e2e/pull/4306))
+  
+  - It no longer types the full stop that ends an instruction.
+  - It can upload a file through a button that opens a file chooser.
+  - `vision: false` on `agent.assert` wins over the executor's `vision: true`, and `vision: 'only'` fails with `POLICY_DENIED` when no screenshot is available.
+
 ## 0.3.4
 
 ### Patch Changes

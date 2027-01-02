@@ -1,5 +1,13 @@
 # @e2e-dev/browser-run
 
+## 0.1.2
+
+### Patch Changes
+
+- Fix a hosted browser that kept running, and billing, when a run was cancelled while the browser was still starting. ([#3516](https://github.com/e2e-inc/e2e/pull/3516))
+
+- Fix the minimum `@e2e-dev/web` version, which is 0.16.0. ([#3239](https://github.com/e2e-inc/e2e/pull/3239))
+
 ## 0.1.1
 
 ### Patch Changes

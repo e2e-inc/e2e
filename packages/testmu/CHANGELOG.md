@@ -1,5 +1,18 @@
 # @e2e-dev/testmu
 
+## 0.1.0
+
+### Minor Changes
+
+- **Breaking:** Require `@e2e-dev/mobile` 0.14.0 or newer, and upgrade `agent-device` to 0.22.22. ([#2907](https://github.com/e2e-inc/e2e/pull/2907))
+  
+  #### Migration
+  
+  ```diff
+  - "@e2e-dev/mobile": "^0.13.1"
+  + "@e2e-dev/mobile": "^0.14.0"
+  ```
+
 ## 0.0.9
 
 ### Patch Changes

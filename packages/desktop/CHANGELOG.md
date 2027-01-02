@@ -1,5 +1,147 @@
 # @e2e-dev/desktop
 
+## 0.2.0
+
+### Minor Changes
+
+- **Breaking:** Read only the rows that a macOS list or table draws. Rows outside the visible part have no content until you scroll to them. ([#2825](https://github.com/e2e-inc/e2e/pull/2825))
+  
+  #### Migration
+  
+  ```diff
+  - await screen.getByText('Row 150').tap();
+  + await screen.getByRole('list').scrollUntilVisible(screen.getByText('Row 150'));
+  + await screen.getByText('Row 150').tap();
+  ```
+  
+  See [Visibility](https://e2e.com/docs/reference/desktop#visibility).
+
+- **Breaking:** Stop painting password fields black in screenshots, and stop refusing screenshots with `POLICY_DENIED` when a field can't be covered. ([#4450](https://github.com/e2e-inc/e2e/pull/4450))
+  
+  Reports, `toHaveScreenshot`, MCP sessions, and images sent to your model provider now show a password field as the app draws it, usually as dots. Text snapshots still leave its value out. Electron screenshots also show embedded frames instead of black boxes.
+  
+  #### Migration
+  
+  Update the stored screenshots that show a password field with `e2e run --update-snapshots`, or mask the field yourself:
+  
+  ```diff
+  - await expect(screen).toHaveScreenshot('sign-in.png');
+  + await expect(screen).toHaveScreenshot('sign-in.png', {
+  +   mask: [screen.getByLabel('Password')],
+  + });
+  ```
+  
+  Reports and `artifacts.store` now label screenshots `redaction: 'incomplete'`, so a store that keeps only `complete` artifacts skips them. See [Screenshots after a secret fill](https://e2e.com/docs/reference/security#screenshots-after-a-secret-fill).
+
+- **Breaking:** Replace the `desktop` fixture with `app`, `context`, and `screen`, and take the app in `desktop({ app })`. ([#2903](https://github.com/e2e-inc/e2e/pull/2903))
+  
+  #### Migration
+  
+  ```diff
+  - engine: desktop(),
+  - app: { bundleId: 'com.example.notes' },
+  + engine: desktop({ app: { bundleId: 'com.example.notes' } }),
+  ```
+  
+  ```diff
+  - test('opens settings', async ({ desktop, screen }) => {
+  -   await desktop.waitForWindow(() => screen.getByText('Settings').tap());
+  -   await desktop.keyboard.press('Escape');
+  -   await desktop.closeApp();
+  + test('opens settings', async ({ app, context, screen }) => {
+  +   await app.open();
+  +   const settings = await context.waitForScreen(() => screen.getByText('Settings').tap());
+  +   await settings.keyboard.press('Escape');
+  +   await app.close();
+    });
+  ```
+  
+  | Removed | Use |
+  | --- | --- |
+  | `desktop.windows()` | `context.screens()` |
+  | `desktop.window({ title })` | `context.waitForScreen({ title })` |
+  | `desktop.waitForWindow(trigger)` | `context.waitForScreen(trigger)` |
+  | `desktop.keyboard` | `screen.keyboard` |
+  | `desktop.closeApp()` | `app.close()` |
+  | `desktop.platform` | `context.platform` |
+  
+  `@e2e-dev/desktop` now requires `e2e` and `@e2e-dev/core` 0.27.0 or newer. See the [desktop reference](https://e2e.com/docs/reference/desktop).
+
+- **Breaking:** Replace `momentum` with `distance` and `duration` on `swipe()` and `scrollUntilVisible()`. ([#2178](https://github.com/e2e-inc/e2e/pull/2178))
+  
+  `distance` is the fraction of the container to scroll, up to `1`. `screen.swipe()` and `screen.scrollUntilVisible()` now scroll the container under the center of the screen, and `scrollUntilVisible()` scrolls the element it finds into view.
+  
+  #### Migration
+  
+  ```diff
+  - await screen.swipe({ direction: 'down', momentum: 'fast' });
+  + await screen.swipe({ direction: 'down', distance: 1 });
+  - await screen.scrollUntilVisible(row, { momentum: 'none' });
+  + await screen.scrollUntilVisible(row, { distance: 0.5 });
+  ```
+  
+  On the web, `'fast'` scrolled 1.5 viewports, so swipe twice to go further than one container. On a device, lower `duration` when you want a fling. See [screen.swipe](https://e2e.com/docs/reference/screen#screen-swipe).
+
+### Patch Changes
+
+- Update the errors for a missing or broken config, no tests, a file that does not load, and a failed browser download to say how to fix them. ([#4283](https://github.com/e2e-inc/e2e/pull/4283))
+
+- Speed up screenshot comparison and resizing, and install a much smaller native image library. ([#2653](https://github.com/e2e-inc/e2e/pull/2653))
+
+- Add `desktop({ attach: true })` to test a macOS app that is already running, without quitting it at the end. ([#2729](https://github.com/e2e-inc/e2e/pull/2729))
+  
+  ```ts
+  desktop({ attach: true, app: { bundleId: 'com.apple.finder' } });
+  ```
+  
+  See the [desktop reference](https://e2e.com/docs/reference/desktop).
+
+- Allow Select All, Copy, Cut, and Paste through `press()` in a macOS app in the background, and restore your clipboard after the test. See [Clipboard](https://e2e.com/docs/reference/desktop#clipboard). ([#2872](https://github.com/e2e-inc/e2e/pull/2872))
+
+- Fix text and state reads on desktop: ([#4709](https://github.com/e2e-inc/e2e/pull/4709))
+  
+  - `toHaveText()` on a table, list, row, or window reads the text inside it, not only its name.
+  - Very long macOS lists no longer fail with `LOCATOR_NOT_FOUND`.
+  - `not.toBeVisible()` fails when the window cannot be read, instead of passing.
+  - `press()` fails when the shortcut's menu item is disabled.
+  - `fill()` accepts decimal values on sliders.
+
+- Speed up `desktop()` startup for tests that take no screenshots. ([#5073](https://github.com/e2e-inc/e2e/pull/5073))
+
+- Fix runs with two or more `desktop()` targets failing before the first test, and an app that quits early leaving its helper processes running. ([#4690](https://github.com/e2e-inc/e2e/pull/4690))
+
+- Add `screen.mouse` with `move`, `down`, and `up`, for drags that pause before the release. It needs `desktop({ physicalInput: true })`. ([#3211](https://github.com/e2e-inc/e2e/pull/3211))
+  
+  ```ts
+  await screen.mouse.move(120, 300);
+  await screen.mouse.down();
+  await screen.mouse.move(240, 300);
+  await expect(screen.getByTestId('preview')).toHaveText('50%');
+  await screen.mouse.up();
+  ```
+  
+  See [screen.mouse](https://e2e.com/docs/reference/desktop#screen-mouse).
+
+- Speed up macOS accessibility reads by about 10%. ([#4357](https://github.com/e2e-inc/e2e/pull/4357))
+
+- Speed up desktop snapshots for windows with many controls. ([#5055](https://github.com/e2e-inc/e2e/pull/5055))
+
+- Add support for macOS menu bar items and apps that have no window or Dock icon. A menu bar item is a `menuitem` inside `menubar`. ([#2745](https://github.com/e2e-inc/e2e/pull/2745))
+
+- Add support for macOS toolbar pop-up menus and for `selectOption()` on combo boxes. ([#3251](https://github.com/e2e-inc/e2e/pull/3251))
+
+- Allow `screen.keyboard.type()` in windows without an editable field, such as Calculator, and in read-only controls, such as Terminal. ([#3257](https://github.com/e2e-inc/e2e/pull/3257))
+
+- Add experimental Windows x64 support to `@e2e-dev/desktop`. ([#2625](https://github.com/e2e-inc/e2e/pull/2625))
+  
+  ```ts
+  targets: [{ name: 'win', engine: desktop({ app: { appPath: 'build/App.exe' } }) }],
+  ```
+  
+  `context.platform` is `macos` or `windows`. See [Desktop](https://e2e.com/docs/desktop).
+
+- Fix `locator.tap({ position })` and `locator.click({ position })` under `physicalInput: true` tapping before an element stops moving. Positioned taps now wait for the element's bounds to stop changing before clicking, failing with `ACTION_FAILED` if movement continues until the timeout or if a moving element without a stable identity matches two or more identical elements. ([#3959](https://github.com/e2e-inc/e2e/pull/3959))
+
 ## 0.1.1
 
 ### Patch Changes

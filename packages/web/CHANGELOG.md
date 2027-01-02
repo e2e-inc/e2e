@@ -1,5 +1,324 @@
 # @e2e-dev/web
 
+## 0.18.0
+
+### Minor Changes
+
+- **Breaking:** Drive Chromium, Firefox, and WebKit directly over CDP, and remove the `playwright-core` dependency. ([#4005](https://github.com/e2e-inc/e2e/pull/4005))
+  
+  Chromium is a pinned Chrome for Testing build. Firefox and WebKit are pinned standalone builds from `downloads.e2e.com`, checked with SHA-256.
+  
+  #### Migration
+  
+  Update the browser cache in CI:
+  
+  ```diff
+  - path: ~/.cache/ms-playwright
+  + path: ~/.cache/e2e/browsers
+  ```
+  
+  - Set `E2E_BROWSERS_PATH` instead of `PLAYWRIGHT_BROWSERS_PATH`, and `E2E_DOWNLOAD_HOST` instead of `PLAYWRIGHT_DOWNLOAD_HOST`. To download through a proxy, set `NODE_USE_ENV_PROXY=1` with `HTTPS_PROXY`.
+  - Firefox and WebKit run headless on macOS arm64, Linux x64 and arm64, and Windows x64. `--headed`, other hosts, and `file:` app URLs fail with `UNSUPPORTED_CAPABILITY`. Use Chromium there.
+  - On Linux, Firefox needs glibc 2.39 or newer (Ubuntu 24.04), and WebKit needs a non-root user and unprivileged user namespaces.
+  - `webMcp` works only in Chromium. WebKit no longer supports `timezoneId`. Firefox no longer accepts the `local-network-access`, `push`, and `screen-wake-lock` permissions.
+  - `surfaceOf()` takes a context instead of an engine and returns CDP sessions instead of Playwright objects:
+  
+  ```diff
+  - const title = await surfaceOf(engine)!.page().title();
+  + const session = surfaceOf(context)!.page();
+  + const { result } = await session.send<{ result: { value: string } }>('Runtime.evaluate', { expression: 'document.title' });
+  ```
+  
+  - A Chromium locator with more than 50,000 candidate elements fails with `ENGINE_FAILURE`. Narrow it with `.first()`, `{ within }`, or a more specific selector.
+  - A cookie set with a `url` now defaults to the RFC 6265 path: `https://example.com/api/login` gives `/api`, not `/api/`. Pass `domain` and `path` to choose another.
+  
+  See [Installing browsers](https://e2e.com/docs/reference/web#installing-browsers) and [surfaceOf](https://e2e.com/docs/reference/web#surfaceof).
+
+- **Breaking:** Stop painting password fields black in screenshots, and stop refusing screenshots with `POLICY_DENIED` when a field can't be covered. ([#4450](https://github.com/e2e-inc/e2e/pull/4450))
+  
+  Reports, `toHaveScreenshot`, MCP sessions, and images sent to your model provider now show a password field as the app draws it, usually as dots. Text snapshots still leave its value out. Electron screenshots also show embedded frames instead of black boxes.
+  
+  #### Migration
+  
+  Update the stored screenshots that show a password field with `e2e run --update-snapshots`, or mask the field yourself:
+  
+  ```diff
+  - await expect(screen).toHaveScreenshot('sign-in.png');
+  + await expect(screen).toHaveScreenshot('sign-in.png', {
+  +   mask: [screen.getByLabel('Password')],
+  + });
+  ```
+  
+  Reports and `artifacts.store` now label screenshots `redaction: 'incomplete'`, so a store that keeps only `complete` artifacts skips them. See [Screenshots after a secret fill](https://e2e.com/docs/reference/security#screenshots-after-a-secret-fill).
+
+- **Breaking:** Send `app.headers` only to the app's origin and to `app.credentialOrigins`, also after a redirect. ([#4444](https://github.com/e2e-inc/e2e/pull/4444))
+  
+  They are no longer forwarded to an identity provider, or when `app.url` redirects from `http:` to `https:` or to `www`.
+  
+  #### Migration
+  
+  Use the final URL as `app.url`, or list each redirect target that needs the headers:
+  
+  ```diff
+    web({
+      app: {
+        url: 'https://preview.example.com',
+        headers: { 'x-preview-token': process.env.PREVIEW_TOKEN ?? '' },
+  +     credentialOrigins: ['https://login.preview.example.com'],
+      },
+    });
+  ```
+  
+  A header the browser sets itself, such as `Cookie` or `Referer`, now fails with `INVALID_CONFIG`. Use `context.setCookies()` for cookies. See [`credentialOrigins`](https://e2e.com/docs/reference/web#credentialorigins).
+
+- **Breaking:** Replace the `browser` fixture with `context` and `screen`, and take the app in `web({ app })`. ([#2903](https://github.com/e2e-inc/e2e/pull/2903))
+  
+  #### Migration
+  
+  ```diff
+  - engine: web({ basicAuth, headers, webmcp: true }),
+  - app: { url: 'http://localhost:3000' },
+  + engine: web({ app: { url: 'http://localhost:3000', basicAuth, headers }, webMcp: true }),
+  ```
+  
+  ```diff
+  - test('exports a report', async ({ app, browser, screen }) => {
+  -   await app.open('/reports');
+  -   await browser.locator('#export').tap();
+  -   await expect(browser).toHaveURL('/reports/export');
+  -   await browser.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
+  + test('exports a report', async ({ context, screen }) => {
+  +   await screen.navigate('/reports');
+  +   await screen.locator('#export').tap();
+  +   await expect(screen).toHaveURL('/reports/export');
+  +   await context.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
+    });
+  ```
+  
+  | Removed | Use |
+  | --- | --- |
+  | `app.open(path)`, `browser.goto(path)` | `screen.navigate(path)` |
+  | `browser.locator()`, `frameLocator()`, `evaluate()`, `url()`, `title()`, `waitForURL()`, `reload()`, `back()`, `forward()`, `keyboard`, `mouse` | the same names on `screen` |
+  | `browser.tabs()` | `context.screens()` |
+  | `browser.waitForPopup(trigger)` | `context.waitForScreen(trigger)` |
+  | `browser.newTab()` | `context.newScreen()` |
+  | `expect(browser).toHaveURL()`, `toHaveTitle()` | `expect(screen).toHaveURL()`, `toHaveTitle()` |
+  | `expect(browser).toHaveClass(locator, name)` | `expect(locator).toHaveClass(name)` |
+  | `browser.webmcp`, `web({ webmcp })` | `screen.webMcp`, `web({ webMcp })` |
+  | `browser.name`, `browser.version` | `context.metadata.browser`, `context.metadata.version` |
+  | `absolutePath` on a download | `path`, which is now absolute |
+  | any other `browser` method | the same name on `context` |
+  
+  - `screen.frameLocator()` returns a `FrameScreen` that extends `ScreenQueries` instead of `Screen`, so viewport methods like `tapAt()`, `swipe()`, and `screenshot()` no longer exist on the frame scope. Use the parent `screen` for viewport input and locators inside the frame for element actions or screenshots.
+  - `WebResponse` and `PageResponse` now require `ok` and `statusText` fields.
+  - `screen.navigate()` resolves at `DOMContentLoaded`. Pass `{ waitUntil: 'load' }` for the old default of `browser.goto()`.
+  - `app.open()` opens the first tab at `app.url`, and only activates it when it is already open. Use `screen.navigate('/')` to go home.
+  - `context.waitForRequest()`, `waitForResponse()`, and `waitForDownload()` listen across all tabs.
+  - `app.basicAuth.password` is a plain string or `undefined`, not `secrets.get()`. e2e redacts it for you.
+  
+  `@e2e-dev/web` now requires `e2e` and `@e2e-dev/core` 0.27.0 or newer. See the [web reference](https://e2e.com/docs/reference/web).
+
+- **Breaking:** Replace `momentum` with `distance` and `duration` on `swipe()` and `scrollUntilVisible()`. ([#2178](https://github.com/e2e-inc/e2e/pull/2178))
+  
+  `distance` is the fraction of the container to scroll, up to `1`. `screen.swipe()` and `screen.scrollUntilVisible()` now scroll the container under the center of the screen, and `scrollUntilVisible()` scrolls the element it finds into view.
+  
+  #### Migration
+  
+  ```diff
+  - await screen.swipe({ direction: 'down', momentum: 'fast' });
+  + await screen.swipe({ direction: 'down', distance: 1 });
+  - await screen.scrollUntilVisible(row, { momentum: 'none' });
+  + await screen.scrollUntilVisible(row, { distance: 0.5 });
+  ```
+  
+  On the web, `'fast'` scrolled 1.5 viewports, so swipe twice to go further than one container. On a device, lower `duration` when you want a fling. See [screen.swipe](https://e2e.com/docs/reference/screen#screen-swipe).
+
+- **Breaking:** Fail `screen.back()`, `screen.forward()`, and the agent's `back` with `ACTION_FAILED` when the tab has no page in that direction. `browser.back()` and `browser.forward()` used to resolve without moving. ([#2964](https://github.com/e2e-inc/e2e/pull/2964))
+  
+  #### Migration
+  
+  Remove the call, or navigate first so there is a page to go to:
+  
+  ```diff
+  - await browser.goto('/orders');
+  - await browser.forward();
+  + await screen.navigate('/orders');
+  ```
+  
+  See [reload, back, forward](https://e2e.com/docs/reference/web#reload-back-forward).
+
+### Patch Changes
+
+- Update the errors for a missing or broken config, no tests, a file that does not load, and a failed browser download to say how to fix them. ([#4283](https://github.com/e2e-inc/e2e/pull/4283))
+
+- Speed up screenshot comparison and resizing, and install a much smaller native image library. ([#2653](https://github.com/e2e-inc/e2e/pull/2653))
+
+- Add `app.logs` and `app.errors` to read console output and uncaught errors on web and Electron, and `screen.logs` and `screen.errors` for one tab or window. ([#2113](https://github.com/e2e-inc/e2e/pull/2113))
+  
+  ```ts
+  const logs = app.logs.watch();
+  await screen.getByRole('button', 'Place order').tap();
+  await expect(screen.getByText('Order placed')).toBeVisible();
+  
+  expect(await app.errors.snapshot()).toEqual([]);
+  expect((await logs.snapshot()).filter((entry) => entry.level === 'error')).toEqual([]);
+  ```
+  
+  `subscribe(listener)` calls back for each entry as it arrives. On Electron, the logs include the main process. A kept trace also saves them, redacted, as [log files](https://e2e.com/docs/reference/config#app-log-files). See [`app.logs`](https://e2e.com/docs/reference/app#logs).
+
+- Add `{ within }` to `screen.locator()` on the web, to search with CSS or XPath inside another locator. ([#2334](https://github.com/e2e-inc/e2e/pull/2334))
+  
+  ```ts
+  const row = screen.getByRole('row').filter({ hasText: 'Coffee' });
+  const price = screen.locator('td.price', { within: row });
+  ```
+  
+  See [locator](https://e2e.com/docs/reference/web#locator).
+
+- Fix `uncheck()` passing without a click on Firefox and WebKit when a `role="checkbox"` element keeps its checked state only in `ElementInternals`, and `check()` failing on it once it was checked. ([#4772](https://github.com/e2e-inc/e2e/pull/4772))
+
+- Fix blank iframes in Chromium screenshots: a cross-origin frame that had just scrolled back into view, for example through `locator.screenshot()`, was captured before it painted. ([#4774](https://github.com/e2e-inc/e2e/pull/4774))
+
+- Add `e2e doctor` checks for the Chromium sandbox, a display for `--headed`, the system glibc for Firefox, `E2E_DOWNLOAD_HOST`, and an empty `app.basicAuth.password`. ([#4517](https://github.com/e2e-inc/e2e/pull/4517))
+
+- Fix `boundingBox()`, positioned taps, and element screenshots in Firefox for a stroked SVG shape that is scaled or rotated around its own box with `transform-box: fill-box`, or sits in a group that is. The box was off by an amount that grew with the shape's position. ([#4769](https://github.com/e2e-inc/e2e/pull/4769))
+
+- Stop spawning an unused `about:blank` startup renderer process in headless Chromium launches and disable extra background Chromium features (`--disable-sync`, `--disable-stack-profiler`, `--disable-gpu-shader-disk-cache`). ([#4817](https://github.com/e2e-inc/e2e/pull/4817))
+
+- Reduce idle waiting CPU and full-DOM scan overhead during web locator waits, URL waits, and element actions. ([#4855](https://github.com/e2e-inc/e2e/pull/4855))
+
+- Reduce Chromium memory usage during normal runs by enabling 200 MB durable response buffers only when `context.trackRequests()` or `context.waitForResponse()` is used. ([#4828](https://github.com/e2e-inc/e2e/pull/4828))
+
+- Reduce CPU and renderer memory usage during vision observations while preserving full caret and animation masking for screenshots and visual assertions. ([#4858](https://github.com/e2e-inc/e2e/pull/4858))
+
+- Reduce worker memory footprint by sharing one lightweight crash-cleanup watchdog per worker instead of spawning separate Node.js watchdog processes for the browser and scratch directory. ([#4802](https://github.com/e2e-inc/e2e/pull/4802))
+
+- Fix `boundingBox()` returning `null` or a cut-off box for an element in an iframe that the iframe scrolls partly or fully out of view. It now returns the element's whole box, as it does for an element below the fold of the page and as Playwright does. The agent's view and positioned actions still use the part the iframe shows. ([#4698](https://github.com/e2e-inc/e2e/pull/4698))
+
+- Add the `fullPage`, `clip`, `maskRegions`, and `scale` options to `toHaveScreenshot`. `screen.screenshot()` takes `fullPage` and `clip` too. ([#2405](https://github.com/e2e-inc/e2e/pull/2405))
+  
+  ```ts
+  await expect(screen).toHaveScreenshot('dashboard.png', {
+    fullPage: true,
+    maskRegions: [{ x: 420, y: 120, width: 300, height: 180 }],
+  });
+  await expect(screen.getByRole('button', 'Pay')).toHaveScreenshot('pay.png', { scale: 'device' });
+  ```
+  
+  `fullPage` works on web and Electron. See [Screenshot options](https://e2e.com/docs/reference/expect#screenshot-options).
+
+- Report a Chromium that closes gracefully between steps, such as after `Browser.close` from a provider or a `SIGTERM`, as `ENGINE_FAILURE` instead of `APP_NOT_OPEN`, as a killed browser is. `context.screens()` and `context.waitForScreen()` now also fail at once with `ENGINE_FAILURE` when the browser is lost, instead of seeing no screens until the wait times out. ([#4759](https://github.com/e2e-inc/e2e/pull/4759))
+
+- Fix `getByRole()`, `getByLabel()`, and `toHaveAccessibleName()` to compute names as Playwright does. A locator that relied on an old name can stop matching. ([#3845](https://github.com/e2e-inc/e2e/pull/3845))
+  
+  - An element hidden from the accessibility tree has no name.
+  - The text of a `status` element, the `title` of a `<time>`, and `aria-placeholder` no longer give a name.
+  - A `<summary>` takes its name from its content, an `<optgroup>` from its `label`, and an unlabelled file input is named "Choose File".
+  - The text of an icon with `role="presentation"` is left out.
+  - Exact `getByLabel()` finds a field whose label is hidden or holds an `aria-hidden` marker, such as "Email *". An `aria-label` wins over a `<label>`.
+  - `getByPlaceholder()` ignores extra whitespace.
+
+- Add `web({ dedicatedProcess: true })` to give each client its own local browser process. By default, clients share the browser and keep separate cookies and storage. ([#3098](https://github.com/e2e-inc/e2e/pull/3098))
+  
+  ```ts
+  const bob = await launch({ name: 'bob', overrides: { dedicatedProcess: true } });
+  ```
+  
+  See [dedicatedProcess](https://e2e.com/docs/reference/web#dedicatedprocess).
+
+- Fix a malformed link URL showing its username and password on the observed screen. It now shows only its scheme. ([#4738](https://github.com/e2e-inc/e2e/pull/4738))
+
+- Add network requests to web traces, and a Network tab to the HTML report. ([#2881](https://github.com/e2e-inc/e2e/pull/2881))
+  
+  A kept trace lists each request with its status and timing, and the redacted body of a 4xx or 5xx response. See [Debugging](https://e2e.com/docs/debugging).
+
+- Speed up `click()`, `fill()`, `press()`, `check()`, and `uncheck()` and browser context setup on Chromium by sending fewer DevTools messages. ([#4734](https://github.com/e2e-inc/e2e/pull/4734))
+
+- Speed up secret redaction, locator resolution, mobile tree queries, and Chromium role filtering on large pages. ([#4733](https://github.com/e2e-inc/e2e/pull/4733))
+
+- Speed up `e2e` commands, worker startup, test collection, and locators and `agent.act()` on large pages. Workers use less memory, and runs on Node 22 no longer get slower with every test. ([#4363](https://github.com/e2e-inc/e2e/pull/4363))
+
+- Fix `locator.tap({ position })` and `locator.click({ position })` tapping before an element stops moving. Positioned taps now wait for the element to stop moving, plus any containing frame on Chromium touch, refuse hidden elements or frames, and fail with `ACTION_FAILED` if movement continues until the timeout. ([#3959](https://github.com/e2e-inc/e2e/pull/3959))
+  
+  Also fix iframe scroll retries inside scaled scroll containers such as `transform: scale(1.5)` scrolling by the wrong distance.
+
+- Fix `pressSequentially()` failing with `LOCATOR_NOT_FOUND` ("node became stale") after a CDP reconnect until the next screen observation. It focuses its own field, so it now types right away. ([#4753](https://github.com/e2e-inc/e2e/pull/4753))
+
+- Add the `ProviderRecordContext`, `ProviderRecording`, `ProviderRecordingResult`, and `ProviderRecordingStopContext` types to `@e2e-dev/web` and `@e2e-dev/mobile`, for authors of browser and device providers. ([#2990](https://github.com/e2e-inc/e2e/pull/2990))
+
+- Fix Chromium sending the full page URL, query included, as `Referer` to another origin after a redirect when `app.headers` is set or a route calls `route.continue({ headers })`. The browser's referrer policy now applies, as it does without them. ([#4749](https://github.com/e2e-inc/e2e/pull/4749))
+
+- Fix `route.fetch()` failing when the page sends a cookie or header with characters such as `東京`, and garbling non-ASCII response headers and cookies such as `name=José`. ([#4736](https://github.com/e2e-inc/e2e/pull/4736))
+
+- Speed up `screen.locator()` with a selector-only `within` scope on large pages. In the main frame, only matches inside the scope count toward the 50,000-candidate limit. ([#5060](https://github.com/e2e-inc/e2e/pull/5060))
+
+- Fix `screen.screenshot()` and the failure screenshot timing out on Chromium and Electron while a navigation waits for its response. They now capture the page still showing. ([#4696](https://github.com/e2e-inc/e2e/pull/4696))
+
+- Fix `context.setCookies()` failing with `ENGINE_FAILURE` when the browser refuses a cookie, such as a `value` with a `;`. It now fails with `INVALID_ARGUMENT` and names the field when it can. ([#4344](https://github.com/e2e-inc/e2e/pull/4344))
+
+- Fix text reads such as `toHaveText()` missing text in open shadow roots, in `<input type="submit">`, and in `content-visibility: auto` rows below the fold. ([#3400](https://github.com/e2e-inc/e2e/pull/3400))
+
+- Fix Chromium sending a shared worker's requests without `app.headers`, and leaving them out of `context.trackRequests()`, `context.waitForRequest()`, and `context.waitForResponse()`. ([#4748](https://github.com/e2e-inc/e2e/pull/4748))
+
+- Fix element states and values: ([#3669](https://github.com/e2e-inc/e2e/pull/3669))
+  
+  - `toHaveValue()` and `toBeChecked()` on a `<label>` read the control it labels.
+  - `toHaveValue()` refuses an `<option>`, and reads custom combobox widgets.
+  - `aria-disabled` counts only on roles that support it.
+  - An open `<details>` reads as expanded.
+  - `toBeFocused()` passes on a custom element whose shadow root holds focus.
+  - `boundingBox()` includes the stroke of an SVG shape.
+  - `selectOption()` with an unknown option says that the option was not found.
+
+- Fix `swipe()`, `screen.swipe()`, and the agent's scroll tool not moving a scroll-snap carousel or feed on Chromium when its slides are as large as the container, with or without a small gap between them. The swipe reported success while Chromium snapped back to the slide it started on. ([#4773](https://github.com/e2e-inc/e2e/pull/4773))
+
+- Fix `tap()` and other clicks on Firefox passing while a view transition waits for its update callback, although the click reached the page root and not the element. They now wait until the update callback finishes, as on Chromium and WebKit. ([#4767](https://github.com/e2e-inc/e2e/pull/4767))
+
+- Fix `screen.tree()` and agent observations leaving out inline SVG, MathML, `aria-owns` items, and shadow root text, and showing text the page hides or masks. ([#3581](https://github.com/e2e-inc/e2e/pull/3581))
+
+- Fix `screen.tree()` listing the fallback content of an `<iframe>`, `<progress>`, or `<meter>`, which the browser never paints. ([#4757](https://github.com/e2e-inc/e2e/pull/4757))
+
+- Fix `web({ connect })` and hosted browser connection errors showing tokens from the endpoint URL. They now name only its origin. ([#4738](https://github.com/e2e-inc/e2e/pull/4738))
+
+- Fix hosted browsers that kept running when a run was cancelled or a lease arrived late, and replace a browser that dropped before its worker restarted. ([#3173](https://github.com/e2e-inc/e2e/pull/3173))
+
+- Fix secret fills typing into a plain text field when the app replaces a password field with it as the field takes focus. A `fill()` with a secret, or an agent's secret fill, now fails instead. ([#4476](https://github.com/e2e-inc/e2e/pull/4476))
+
+- Speed up web runs: tests start faster in local headless Chromium, and locators, actions, and observations need fewer browser round trips. ([#4647](https://github.com/e2e-inc/e2e/pull/4647))
+
+- Add `web({ touchscreen: true })` to emulate a touchscreen in Chromium. ([#2114](https://github.com/e2e-inc/e2e/pull/2114))
+  
+  It turns on touch only and doesn't emulate a phone's viewport, user agent, or scale factor. `tap()`, `doubleTap()`, `screen.tapAt()`, and `screen.doubleTapAt()` send touch taps, while `click()`, `dblclick()`, `hover()`, `secondaryTap()`, and `screen.mouse` stay mouse input. Firefox and WebKit fail at config load with `UNSUPPORTED_CAPABILITY`.
+  
+  ```ts
+  export default defineConfig({
+    targets: [{ name: 'web', engine: web({ touchscreen: true, app: { url: 'http://localhost:3000' } }) }],
+  });
+  ```
+  
+  See [touchscreen](https://e2e.com/docs/reference/web#touchscreen).
+
+- Add `context.trackRequests()` to record matching page requests from every tab without intercepting them, and a `{ times }` option on `context.route()` to answer only the first matching requests. ([#2895](https://github.com/e2e-inc/e2e/pull/2895))
+  
+  ```ts
+  const orders = await context.trackRequests({ method: 'POST', url: '**/api/orders' });
+  await screen.getByRole('button', 'Place order').tap();
+  
+  const created = await orders.waitFor();
+  expect(created.response?.status).toBe(201);
+  expect(await created.response!.json()).toMatchObject({ status: 'created' });
+  await expect.poll(() => orders.count).toBe(1);
+  
+  await context.route('**/api/retry', (route) => route.fulfill({ status: 503 }), { times: 2 });
+  ```
+  
+  See [trackRequests](https://e2e.com/docs/reference/web#trackrequests) and [route](https://e2e.com/docs/reference/web#route).
+
+- Fix `web({ userAgent })` on a Chromium that e2e launches: shared and service workers now report it as `navigator.userAgent` instead of the browser's own. ([#4750](https://github.com/e2e-inc/e2e/pull/4750))
+
+- Updated dependencies:
+  - @e2e-dev/dom@0.0.1
+
 ## 0.17.2
 
 ### Patch Changes

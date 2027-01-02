@@ -1,5 +1,47 @@
 # @e2e-dev/html-reporter
 
+## 0.0.5
+
+### Patch Changes
+
+- Add a link to the [flaky test guide](https://e2e.com/docs/debugging#flaky-tests) to GitHub job summaries and CI reports with flaky tests. ([#4604](https://github.com/e2e-inc/e2e/pull/4604))
+
+- Change test code in the HTML report to a highlighted code block, and open a failed test on the attempt that failed. ([#3221](https://github.com/e2e-inc/e2e/pull/3221))
+
+- Speed up search and grouping in large HTML reports. ([#5073](https://github.com/e2e-inc/e2e/pull/5073))
+
+- Speed up source file reads and serial group lookups in HTML reports. ([#5055](https://github.com/e2e-inc/e2e/pull/5055))
+
+- Fix HTML report search so it finds words inside Japanese, Chinese and Thai titles, and path fragments like `/checkout` and `.e2e.ts`. ([#4776](https://github.com/e2e-inc/e2e/pull/4776))
+
+- Fix the minimum `e2e` version, which is 0.25.0. ([#3239](https://github.com/e2e-inc/e2e/pull/3239))
+
+- Add `htmlReport()` to render the report in memory, and `media: 'screenshots'` for a smaller file. ([#3167](https://github.com/e2e-inc/e2e/pull/3167))
+  
+  ```ts
+  import { htmlReporter } from '@e2e-dev/html-reporter';
+  
+  export default {
+    reporters: ['list', htmlReporter({ media: 'screenshots' })],
+  };
+  ```
+  
+  See [HTML report](https://e2e.com/docs/html-report#share-it-from-ci).
+
+- Fix reports that showed the wrong details: ([#2923](https://github.com/e2e-inc/e2e/pull/2923))
+  
+  - The markdown summary listed screenshots of other tests in a `serial` group, blamed a member for a sibling's failure, and divided cached tokens by input plus output.
+  - The reason for a skipped `serial` member named the wrong test.
+  - `e2e merge-reports` counted setup runs on other shards as retries in CTRF.
+
+- Add network requests to web traces, and a Network tab to the HTML report. ([#2881](https://github.com/e2e-inc/e2e/pull/2881))
+  
+  A kept trace lists each request with its status and timing, and the redacted body of a 4xx or 5xx response. See [Debugging](https://e2e.com/docs/debugging).
+
+- Add a warning to terminal, markdown, and HTML reports when the machine was short of CPU or memory during the run. `report.json` has the numbers in `run.systemLoad`. ([#2824](https://github.com/e2e-inc/e2e/pull/2824))
+
+- Fix `--last-failed` dropping serial test attempts in `report-with-reruns.json` when a same-named group on another target appears or disappears, `serial: true` moves between nested `describe` blocks, or a rerun stops early. Each test now shows its own errors, and the CLI and HTML reporter agree on interrupted retries in older reports. ([#3763](https://github.com/e2e-inc/e2e/pull/3763))
+
 ## 0.0.4
 
 ### Patch Changes

@@ -1,5 +1,13 @@
 # @e2e-dev/smol
 
+## 0.1.5
+
+### Patch Changes
+
+- Update the browser image of `smol()` to `mcr.microsoft.com/playwright:v1.66.0-noble`. ([#3318](https://github.com/e2e-inc/e2e/pull/3318))
+
+- Fix `smol()` leaving a machine running after a cancelled start, and failing a lease because another client was cancelled. ([#3483](https://github.com/e2e-inc/e2e/pull/3483))
+
 ## 0.1.4
 
 ### Patch Changes

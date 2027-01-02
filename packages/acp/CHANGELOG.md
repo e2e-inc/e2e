@@ -1,5 +1,42 @@
 # @e2e-dev/acp
 
+## 0.1.6
+
+### Patch Changes
+
+- Add support for `agent.act(..., { tools })` and for replay checks to every ACP executor. Both need `e2e` 0.27.0 or newer. ([#2774](https://github.com/e2e-inc/e2e/pull/2774))
+
+- Bump `@agentclientprotocol/sdk` to 2.15.0 and `@modelcontextprotocol/server` to 2.6.0. ([#2816](https://github.com/e2e-inc/e2e/pull/2816))
+
+- Fix errors from coding agents: an agent that crashes now fails the step with its exit code and error, and `--debug` transcripts include tool arguments and results. ([#3938](https://github.com/e2e-inc/e2e/pull/3938))
+
+- Add an `effort` setting to every ACP executor. A value the agent does not offer fails with `INVALID_CONFIG`. ([#3360](https://github.com/e2e-inc/e2e/pull/3360))
+  
+  ```ts
+  codex({ model: 'gpt-6.3-astra', effort: 'high' });
+  ```
+  
+  See [Use your coding agent](https://e2e.com/docs/subscriptions#use-your-coding-agent).
+
+- Skip starting an MCP tool server or stdio relay for tool-less ACP judgment sessions, and drop large echoed outputs from retained ACP tool call state. ([#4836](https://github.com/e2e-inc/e2e/pull/4836))
+
+- Fix `claudeCode()` and `codex()` failing to find their adapters under Yarn Plug'n'Play, and keep `E2E_OAUTH_CREDENTIALS` out of the agent's environment. ([#2717](https://github.com/e2e-inc/e2e/pull/2717))
+
+- Change cached `agent.act` steps to run read-only project tools again during replay instead of skipping them. When a tool returns something else, the step goes back to the agent, or fails with `REPLAY_MISSING` under `--strict-cache`. ([#2659](https://github.com/e2e-inc/e2e/pull/2659))
+
+- Add the `devin()` and `antigravity()` presets to run agent steps on Devin CLI and Antigravity CLI. ([#2737](https://github.com/e2e-inc/e2e/pull/2737))
+  
+  ```ts
+  import { antigravity, devin } from '@e2e-dev/acp';
+  
+  agents: {
+    devin: { executor: devin({ model: 'swe' }) },
+    agy: { executor: antigravity() },
+  }
+  ```
+  
+  `WINDSURF_API_KEY` and `GEMINI_API_KEY` are redacted. See [Use your coding agent](https://e2e.com/docs/subscriptions#use-your-coding-agent).
+
 ## 0.1.5
 
 ### Patch Changes
