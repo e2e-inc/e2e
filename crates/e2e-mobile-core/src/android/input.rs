@@ -273,6 +273,39 @@ pub(super) trait Screen {
         Ok(self.geometry())
     }
 
+    /// Re-reads the display measures before refusing a point as off-screen, in case the screen rotated.
+    fn refresh_geometry(&mut self, call: &Call) -> Outcome<Geometry> {
+        self.current_geometry(call)
+    }
+
+    /// Converts an untargeted point to pixels after checking that it lies on the screen.
+    fn point_pixels(&mut self, point: Point, call: &Call) -> Outcome<Point> {
+        let mut geometry = self.current_geometry(call)?;
+        let inside = |viewport: ViewportSize| {
+            viewport.width <= 0.0
+                || viewport.height <= 0.0
+                || ((0.0..=viewport.width + 0.5).contains(&point.x) && (0.0..=viewport.height + 0.5).contains(&point.y))
+        };
+        if !inside(geometry.viewport()) {
+            geometry = self.refresh_geometry(call)?;
+            let viewport = geometry.viewport();
+            if !inside(viewport) {
+                return Err(DriverFailure::new(
+                    DriverErrorCode::ElementNotActionable,
+                    format!(
+                        "{}: point ({}, {}) is outside the {}x{} screen",
+                        call.label(),
+                        point.x.round(),
+                        point.y.round(),
+                        viewport.width.round(),
+                        viewport.height.round()
+                    ),
+                ));
+            }
+        }
+        Ok(geometry.pixels(point))
+    }
+
     /// Where to act, in pixels: where a tap reaches the target, or the point as given.
     fn aim(&mut self, point: Point, target: Option<&NodeTarget>, call: &Call) -> Outcome<Point> {
         self.aim_for(point, target, 1, call)
@@ -282,7 +315,7 @@ pub(super) trait Screen {
     fn aim_for(&mut self, point: Point, target: Option<&NodeTarget>, touches: u32, call: &Call) -> Outcome<Point> {
         match target {
             Some(target) => Ok(self.aim_at(target, touches, call)?.0),
-            None => Ok(self.current_geometry(call)?.pixels(point)),
+            None => self.point_pixels(point, call),
         }
     }
 
@@ -611,6 +644,11 @@ impl Screen for AndroidSession {
         }
         Ok(self.geometry)
     }
+
+    fn refresh_geometry(&mut self, call: &Call) -> Outcome<Geometry> {
+        self.refresh_display(call)?;
+        Ok(self.geometry)
+    }
 }
 
 impl AndroidSession {
@@ -681,7 +719,7 @@ impl AndroidSession {
     }
 
     pub(super) fn hover_at(&mut self, point: Point, call: &Call) -> Outcome<()> {
-        let at = self.current_geometry(call)?.pixels(point);
+        let at = self.point_pixels(point, call)?;
         self.agent.request(Operation::Hover, &Arguments::default().float(at.x).float(at.y), call).map(drop)
     }
 

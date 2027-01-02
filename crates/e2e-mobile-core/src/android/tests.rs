@@ -2802,6 +2802,49 @@ fn swipe_reports_out_of_bounds_before_the_bottom_gesture_strip() {
 }
 
 #[test]
+fn untargeted_tap_multi_tap_long_press_and_hover_refuse_offscreen_points_after_display_refresh() {
+    let portrait = [1080, 2400, 420, 0, 84];
+    let landscape = [2400, 1080, 420, 1, 84];
+    let rotated = Arc::new(AtomicBool::new(false));
+    let is_landscape = rotated.clone();
+    let touches = Arc::new(AtomicU32::new(0));
+    let sent = touches.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                let mut tree = screen(420, &[]);
+                tree[..20].copy_from_slice(&display(portrait));
+                tree
+            }
+            _ if operation == Operation::Display as u8 => display(if is_landscape.load(Ordering::SeqCst) { landscape } else { portrait }),
+            op if op == Operation::Touch as u8 || op == Operation::Hover as u8 => {
+                sent.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+    );
+    session.read_tree(&call(5000)).unwrap();
+    let off = Point { x: 600.0, y: 200.0 };
+    for failure in [
+        session.tap(&TapParams { point: off, target: None }, &call(5000)).unwrap_err(),
+        session.multi_tap(&MultiTapParams { point: off, target: None, count: 2 }, &call(5000)).unwrap_err(),
+        session.long_press(&LongPressParams { point: off, target: None, duration_ms: 500 }, &call(5000)).unwrap_err(),
+        session.hover(off, &call(5000)).unwrap_err(),
+    ] {
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false), "{failure:?}");
+        assert!(failure.message.contains("outside the 411x914 screen"), "{failure:?}");
+    }
+    assert_eq!(touches.load(Ordering::SeqCst), 0);
+
+    // After rotation to landscape (914x411 dp), refreshing the display accepts the same x=600 point.
+    rotated.store(true, Ordering::SeqCst);
+    session.tap(&TapParams { point: off, target: None }, &call(5000)).unwrap();
+    assert_eq!(touches.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn only_the_first_slice_of_a_wait_starts_to_look_anew() {
     let anew = Arc::new(Mutex::new(Vec::new()));
     let log = anew.clone();
