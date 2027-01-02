@@ -904,29 +904,43 @@ pub fn hide_cut_off(nodes: &mut [RawNode], candidates: &[usize], hits: &[Option<
 }
 
 /// Marks what is wholly scrolled away or off the screen, since iOS does not say so. What still shows a child is not.
+///
+/// A table that has not laid out a row yet places the row where it will be, and what is in the row at the start of the
+/// table, on the screen. So what lies apart from a cell that is off the screen does not show, and takes no tap.
 fn mark_invisible(nodes: &mut [RawNode], viewport: ViewportSize) {
     let screen = viewport.rect();
     // The scrollers around the current node, with their depth and the part of them that shows.
     let mut around: Vec<(u32, Rect)> = Vec::new();
+    // The cells around the current node that are off the screen, with their depth.
+    let mut cells_off: Vec<(u32, Rect)> = Vec::new();
     let mut parents: Vec<usize> = Vec::new();
     for at in 0..nodes.len() {
         let depth = nodes[at].depth;
         while around.last().is_some_and(|(outer, _)| *outer >= depth) {
             around.pop();
         }
+        while cells_off.last().is_some_and(|(outer, _)| *outer >= depth) {
+            cells_off.pop();
+        }
         while parents.last().is_some_and(|parent| nodes[*parent].depth >= depth) {
             parents.pop();
         }
-        let part = nodes[at].rect.clip(around.last().map_or(&screen, |(_, part)| part));
-        let empty = nodes[at].rect.is_empty();
-        nodes[at].invisible = !empty && part.is_empty();
-        if !empty && !part.is_empty() {
+        let rect = nodes[at].rect;
+        let part = rect.clip(around.last().map_or(&screen, |(_, part)| part));
+        let empty = rect.is_empty();
+        let strayed = !empty && cells_off.iter().any(|(_, cell)| !cell.overlaps(&rect));
+        nodes[at].invisible = !empty && part.is_empty() || strayed;
+        nodes[at].hittable &= !strayed;
+        if !empty && !nodes[at].invisible {
             for parent in parents.iter().rev() {
                 nodes[*parent].invisible = false;
             }
         }
         if nodes[at].scrollable && !nodes[at].overflows && !empty {
             around.push((depth, part));
+        }
+        if nodes[at].role == "Cell" && !empty && part.is_empty() {
+            cells_off.push((depth, rect));
         }
         parents.push(at);
     }
@@ -1688,6 +1702,37 @@ mod tests {
         );
         let gone: Vec<_> = read.nodes.iter().filter(|node| node.invisible).filter_map(|node| node.label.as_deref()).collect();
         assert_eq!(gone, ["Far above", "Above the list", "Next page"]);
+    }
+
+    /// As an iPhone 16 lists a UIKit table of 300 rows before its first scroll.
+    #[test]
+    fn a_row_that_is_not_laid_out_yet_does_not_show_by_what_it_holds() {
+        let read = snapshot(
+            1,
+            json!([
+                [0, 2, 0, 0, 0, 400, 800],
+                [1, 46, 0, 0, 100, 400, 600],
+                [2, 75, 0, 0, 200, 400, 50, "row-2"],
+                [3, 1, 0, 0, 200, 400, 50],
+                [4, 9, 0, 350, 212, 25, 25, "", "More 2"],
+                [3, 9, 0, 380, 255, 20, 20, "", "Floats below row 2"],
+                [2, 75, 0, 0, 690, 400, 50, "row-cut"],
+                [3, 9, 0, 350, 680, 25, 25, "", "More cut"],
+                [3, 9, 0, 350, 712, 25, 25, "", "Under the edge"],
+                [2, 75, 0, 0, 720, 400, 50, "row-next"],
+                [3, 9, 0, 350, 690, 25, 40, "", "Hangs into view"],
+                [3, 9, 0, 0, 100, 25, 25, "", "More next"],
+                [2, 75, 0, 0, 15961, 400, 53, "row-299"],
+                [3, 1, 0, 0, 0, 0, 0],
+                [4, 1, 0, 0, 100, 400, 53],
+                [5, 9, 0, 0, 100, 25, 25, "", "More 299"],
+                [3, 48, 0, 0, 100, 60, 20, "", "Row 299"],
+                [1, 9, 0, 0, 720, 400, 40, "", "Footer"]
+            ]),
+        );
+        let gone: Vec<_> = read.nodes.iter().filter(|node| node.invisible).map(|node| node.index).collect();
+        assert_eq!(gone, [8, 11, 12, 14, 15, 16]);
+        assert_eq!(hittable(&read), ["More 2", "Floats below row 2", "More cut", "Hangs into view", "Footer"]);
     }
 
     #[test]
