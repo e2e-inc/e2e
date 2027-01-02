@@ -90,7 +90,7 @@ export function checkLinkBase(value: unknown): string | undefined {
 export function joinLink(linkBase: string, link: string): string {
   if (HAS_SCHEME.test(link)) return link;
   const tail = link.replace(/^\/+/, '');
-  if (linkBase.endsWith('://')) return `${linkBase}${tail}`;
+  if (linkBase.endsWith('://') || /^[A-Za-z][A-Za-z0-9+.-]*:$/.test(linkBase)) return `${linkBase}${tail}`;
   return `${linkBase.replace(/\/+$/, '')}/${tail}`;
 }
 

@@ -105,6 +105,8 @@ describe('joinLink', () => {
     expect(joinLink('https://shop.example.com/app/', 'orders/42')).toBe('https://shop.example.com/app/orders/42');
     expect(joinLink('shopapp://', '/orders/42')).toBe('shopapp://orders/42');
     expect(joinLink('shopapp://shop', '/orders/42')).toBe('shopapp://shop/orders/42');
+    expect(joinLink('tel:', '5559876')).toBe('tel:5559876');
+    expect(joinLink('mailto:', 'user@example.com')).toBe('mailto:user@example.com');
   });
 
   it('opens an absolute link as given', () => {
