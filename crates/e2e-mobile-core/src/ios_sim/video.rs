@@ -33,6 +33,9 @@ const ENCODER_CATCHES_UP: Duration = Duration::from_secs(1);
 /// How long a mark stays after the finger lifted. A tap alone is shorter than a frame.
 const LINGER: Duration = Duration::from_millis(150);
 
+/// How long transient screen-read glitches are tolerated before ending the recording (for example if the simulator shut down).
+const GLITCH: Duration = Duration::from_secs(1);
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Time {
@@ -125,10 +128,23 @@ impl Recording {
             .spawn(run)
             .map_err(|error| DriverFailure::engine(format!("could not start a thread: {error}")))?;
         let recording = Self { path, stop: Some(stop), ended };
+        let discard = |recording: &Self, failure: DriverFailure| {
+            if let Some(stop) = &recording.stop {
+                let _ = stop.send(());
+            }
+            Err(failure)
+        };
         loop {
             match first.recv_timeout(super::device::TICK) {
-                Ok(()) => return Ok(recording),
-                Err(RecvTimeoutError::Timeout) => call.check()?,
+                Ok(()) => match call.check() {
+                    Ok(()) => return Ok(recording),
+                    Err(failure) => return discard(&recording, failure),
+                },
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Err(failure) = call.check() {
+                        return discard(&recording, failure);
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     let failed = recording.ended.recv_timeout(Duration::from_secs(1)).ok().and_then(Result::err);
                     return Err(failed.unwrap_or_else(|| DriverFailure::engine("the recording ended before its first frame")));
@@ -172,11 +188,27 @@ impl Drop for Recording {
     }
 }
 
+fn screen_size_with_retry(screen: &Screen, stopped: &Receiver<()>) -> Outcome<(usize, usize)> {
+    let mut glitch: Option<Instant> = None;
+    loop {
+        match screen.size() {
+            Ok(size) => return Ok(size),
+            Err(failure) if failure.retryable && glitch.get_or_insert_with(Instant::now).elapsed() < GLITCH => match stopped.recv_timeout(FRAME) {
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(()) => return Err(DriverFailure::new(DriverErrorCode::Cancelled, "recording cancelled")),
+                Err(RecvTimeoutError::Disconnected) => return Err(failure),
+            },
+            Err(failure) => return Err(failure),
+        }
+    }
+}
+
 fn record(path: &Path, screen: &Screen, touches: Option<&Touches>, stopped: &Receiver<()>, first: impl FnOnce()) -> Outcome<Duration> {
-    let mut writer = Writer::open(path, screen.size()?, screen.orientation())?;
+    let mut writer = Writer::open(path, screen_size_with_retry(screen, stopped)?, screen.orientation())?;
     let started = Instant::now();
     let mut first = Some(first);
     let mut last: Option<(u64, Option<Point>)> = None;
+    let mut glitch: Option<Instant> = None;
     let finger = || {
         let mark = (*touches?.finger.lock().unwrap_or_else(PoisonError::into_inner))?;
         mark.lifted.is_none_or(|lifted| lifted.elapsed() < LINGER).then_some(mark.at)
@@ -188,6 +220,7 @@ fn record(path: &Path, screen: &Screen, touches: Option<&Touches>, stopped: &Rec
             let mark = now.1.map(|at| (at, touches.map_or(1.0, |touches| touches.scale)));
             match autoreleasepool(|_| writer.add(started.elapsed(), |buffer| buffer.fill(screen, mark))) {
                 Ok(true) => {
+                    glitch = None;
                     last = Some(now);
                     if let Some(first) = first.take() {
                         first();
@@ -195,21 +228,54 @@ fn record(path: &Path, screen: &Screen, touches: Option<&Touches>, stopped: &Rec
                 }
                 // The encoder is behind: the next round tries again.
                 Ok(false) => {}
+                Err(failure) if failure.retryable && glitch.get_or_insert_with(Instant::now).elapsed() < GLITCH => {}
                 Err(failure) => break Err(failure),
             }
         }
         match stopped.recv_timeout(FRAME.saturating_sub(taken.elapsed())) {
             Err(RecvTimeoutError::Timeout) => {}
-            _ => break Ok(()),
+            Ok(()) => break Err(DriverFailure::new(DriverErrorCode::Cancelled, "recording cancelled")),
+            Err(RecvTimeoutError::Disconnected) => break Ok(()),
         }
     };
-    let length = started.elapsed();
-    // A simulator that shut down ends its recording, whose file still holds all that came before.
-    let finished = writer.finish(length);
-    if last.is_none() {
-        return Err(outcome.and(finished).err().unwrap_or_else(|| DriverFailure::engine("the recording has no frames")));
+    let ended_at = glitch.filter(|_| outcome.is_err()).unwrap_or_else(Instant::now);
+    let length = ended_at.saturating_duration_since(started);
+    let result = match finish_plan(last.is_some(), writer.failure(), outcome, length) {
+        Finish::Cancel(failure) => {
+            writer.cancel();
+            Err(failure)
+        }
+        Finish::Complete(length) => writer.finish(length).map(|()| length),
+    };
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
     }
-    finished.map(|()| length)
+    result
+}
+
+#[derive(Debug, PartialEq)]
+enum Finish {
+    Cancel(DriverFailure),
+    Complete(Duration),
+}
+
+/// Decides whether to cancel or finalize the `AVAssetWriter` after the frame loop exits.
+/// A cancelled start, non-retryable frame error, zero written frames, or a failed `AVAssetWriter` always cancels and removes
+/// the file instead of waiting on `finishWritingWithCompletionHandler:`. Retryable screen-loss shutdowns with a healthy writer
+/// finalize frames written so far, letting `finish()` surface any finalization failure directly.
+fn finish_plan(has_frames: bool, writer_failure: Option<DriverFailure>, outcome: Outcome<()>, length: Duration) -> Finish {
+    if let Err(failure) = &outcome
+        && !failure.retryable
+    {
+        return Finish::Cancel(failure.clone());
+    }
+    if !has_frames {
+        return Finish::Cancel(outcome.err().or(writer_failure).unwrap_or_else(|| DriverFailure::engine("the recording has no frames")));
+    }
+    if let Some(writer_failure) = writer_failure {
+        return Finish::Cancel(writer_failure);
+    }
+    Finish::Complete(length)
 }
 
 struct Writer {
@@ -323,6 +389,19 @@ impl Writer {
         wait.recv_timeout(Duration::from_secs(20)).map_err(|_| DriverFailure::engine("the video file was not finished in time"))?;
         let status: isize = guard("finishing the recording", || Ok(unsafe { msg_send![&*self.writer, status] }))?;
         if status == COMPLETED { Ok(()) } else { Err(why(&self.writer, "finishing the recording")) }
+    }
+
+    fn failure(&self) -> Option<DriverFailure> {
+        const FAILED: isize = 3;
+        let failed = guarded(|| Some(unsafe { msg_send![&*self.writer, status] })).is_some_and(|status: isize| status == FAILED);
+        failed.then(|| why(&self.writer, "recording a frame"))
+    }
+
+    fn cancel(self) {
+        let _ = guard("cancelling the recording", || unsafe {
+            let _: () = msg_send![&*self.writer, cancelWriting];
+            Ok(())
+        });
     }
 }
 
@@ -448,6 +527,28 @@ mod tests {
         assert_eq!(corners(Orientation::PortraitUpsideDown), ((100.0, 200.0), (100.0, 0.0)));
         assert_eq!(corners(Orientation::LandscapeLeft), ((0.0, 100.0), (200.0, 100.0)));
         assert_eq!(corners(Orientation::LandscapeRight), ((200.0, 0.0), (0.0, 0.0)));
+    }
+
+    #[test]
+    fn a_failed_writer_or_cancelled_start_cancels_while_a_shutdown_keeps_its_frames() {
+        let len = Duration::from_millis(800);
+        let encoder = || DriverFailure::engine("disk full");
+        let async_err = || DriverFailure::engine("recording a frame: out of space");
+        let shutdown = || DriverFailure::engine("the simulator's screen has no picture").retryable();
+        let cancelled = || DriverFailure::new(DriverErrorCode::Cancelled, "recording cancelled");
+        assert_eq!(finish_plan(true, None, Ok(()), len), Finish::Complete(len));
+        assert_eq!(finish_plan(true, Some(async_err()), Err(encoder()), len), Finish::Cancel(encoder()), "failed writer surfaces loop error");
+        assert_eq!(finish_plan(true, None, Err(encoder()), len), Finish::Cancel(encoder()), "non-retryable frame error is never swallowed");
+        assert_eq!(finish_plan(true, Some(async_err()), Ok(()), len), Finish::Cancel(async_err()), "async writer failure surfaces AVAssetWriter error");
+        assert_eq!(finish_plan(true, Some(async_err()), Err(shutdown()), len), Finish::Cancel(async_err()), "writer failure beats retryable screen error");
+        assert_eq!(finish_plan(true, None, Err(shutdown()), len), Finish::Complete(len), "healthy writer keeps frames on shutdown");
+        assert_eq!(finish_plan(true, None, Err(cancelled()), len), Finish::Cancel(cancelled()), "discarded start cancels even if a frame landed");
+        assert_eq!(finish_plan(false, None, Err(shutdown()), len), Finish::Cancel(shutdown()), "zero frames cancels without waiting on finish");
+        assert_eq!(
+            finish_plan(false, None, Ok(()), len),
+            Finish::Cancel(DriverFailure::engine("the recording has no frames")),
+            "stopping with zero frames cancels"
+        );
     }
 
     #[test]
