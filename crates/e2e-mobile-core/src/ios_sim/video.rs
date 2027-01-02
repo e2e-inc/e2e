@@ -245,7 +245,7 @@ fn record(path: &Path, screen: &Screen, touches: Option<&Touches>, stopped: &Rec
             writer.cancel();
             Err(failure)
         }
-        Finish::Complete(length, fallback) => writer.finish(length).map(|()| length).map_err(|finish| fallback.unwrap_or(finish)),
+        Finish::Complete(length) => writer.finish(length).map(|()| length),
     };
     if result.is_err() {
         let _ = std::fs::remove_file(path);
@@ -256,13 +256,13 @@ fn record(path: &Path, screen: &Screen, touches: Option<&Touches>, stopped: &Rec
 #[derive(Debug, PartialEq)]
 enum Finish {
     Cancel(DriverFailure),
-    Complete(Duration, Option<DriverFailure>),
+    Complete(Duration),
 }
 
 /// Decides whether to cancel or finalize the `AVAssetWriter` after the frame loop exits.
 /// A cancelled start, non-retryable frame error, zero written frames, or a failed `AVAssetWriter` always cancels and removes
 /// the file instead of waiting on `finishWritingWithCompletionHandler:`. Retryable screen-loss shutdowns with a healthy writer
-/// finalize frames written so far, keeping the loop error as the root cause if `finish()` also fails.
+/// finalize frames written so far, letting `finish()` surface any finalization failure directly.
 fn finish_plan(has_frames: bool, writer_failure: Option<DriverFailure>, outcome: Outcome<()>, length: Duration) -> Finish {
     if let Err(failure) = &outcome
         && !failure.retryable
@@ -275,7 +275,7 @@ fn finish_plan(has_frames: bool, writer_failure: Option<DriverFailure>, outcome:
     if let Some(writer_failure) = writer_failure {
         return Finish::Cancel(writer_failure);
     }
-    Finish::Complete(length, outcome.err())
+    Finish::Complete(length)
 }
 
 struct Writer {
@@ -536,12 +536,12 @@ mod tests {
         let async_err = || DriverFailure::engine("recording a frame: out of space");
         let shutdown = || DriverFailure::engine("the simulator's screen has no picture").retryable();
         let cancelled = || DriverFailure::new(DriverErrorCode::Cancelled, "recording cancelled");
-        assert_eq!(finish_plan(true, None, Ok(()), len), Finish::Complete(len, None));
+        assert_eq!(finish_plan(true, None, Ok(()), len), Finish::Complete(len));
         assert_eq!(finish_plan(true, Some(async_err()), Err(encoder()), len), Finish::Cancel(encoder()), "failed writer surfaces loop error");
         assert_eq!(finish_plan(true, None, Err(encoder()), len), Finish::Cancel(encoder()), "non-retryable frame error is never swallowed");
         assert_eq!(finish_plan(true, Some(async_err()), Ok(()), len), Finish::Cancel(async_err()), "async writer failure surfaces AVAssetWriter error");
         assert_eq!(finish_plan(true, Some(async_err()), Err(shutdown()), len), Finish::Cancel(async_err()), "writer failure beats retryable screen error");
-        assert_eq!(finish_plan(true, None, Err(shutdown()), len), Finish::Complete(len, Some(shutdown())), "healthy writer keeps frames on shutdown");
+        assert_eq!(finish_plan(true, None, Err(shutdown()), len), Finish::Complete(len), "healthy writer keeps frames on shutdown");
         assert_eq!(finish_plan(true, None, Err(cancelled()), len), Finish::Cancel(cancelled()), "discarded start cancels even if a frame landed");
         assert_eq!(finish_plan(false, None, Err(shutdown()), len), Finish::Cancel(shutdown()), "zero frames cancels without waiting on finish");
         assert_eq!(
