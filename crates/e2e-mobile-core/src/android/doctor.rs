@@ -259,14 +259,13 @@ fn avd_problem(avd: &Avd, sdk_roots: &[PathBuf], host_arches: &[&str]) -> Option
     let prop = |key: &str| {
         config.lines().find_map(|line| line.split_once('=').filter(|(name, _)| name.trim() == key).map(|(_, value)| value.trim())).filter(|v| !v.is_empty())
     };
-    if !sdk_roots.is_empty() {
-        let sysdirs: Vec<&str> = ["image.sysdir.1", "image.sysdir.2"].into_iter().filter_map(prop).collect();
-        if !sysdirs.is_empty() && !sysdirs.iter().any(|sysdir| sysdir_exists(sysdir, sdk_roots)) {
-            return Some((
-                format!("{} system image {} is not installed", avd.name, sysdirs[0]),
-                "install the system image with sdkmanager or in Android Studio's SDK Manager, and check ANDROID_HOME",
-            ));
-        }
+    let sysdirs: Vec<&str> = ["image.sysdir.1", "image.sysdir.2"].into_iter().filter_map(prop).collect();
+    let checkable: Vec<&str> = sysdirs.into_iter().filter(|sysdir| Path::new(sysdir).is_absolute() || !sdk_roots.is_empty()).collect();
+    if !checkable.is_empty() && !checkable.iter().any(|sysdir| sysdir_exists(sysdir, sdk_roots)) {
+        return Some((
+            format!("{} system image {} is not installed", avd.name, checkable[0]),
+            "install the system image with sdkmanager or in Android Studio's SDK Manager, and check ANDROID_HOME",
+        ));
     }
     if !host_arches.is_empty()
         && let Some(raw_arch) = prop("abi.type").or_else(|| prop("hw.cpu.arch"))
