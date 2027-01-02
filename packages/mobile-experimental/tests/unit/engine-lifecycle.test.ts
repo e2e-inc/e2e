@@ -908,26 +908,26 @@ describe('lifecycle', () => {
     expect(snapshots).toBe(1);
   });
 
+  const sysBack = { index: 2, role: 'android.widget.ImageView', label: 'Back', touchable: true, bundleId: 'com.android.systemui', rect: { x: 0, y: 860, width: 100, height: 54 }, depth: 0 };
+  const shell = {
+    ...SETTINGS_SNAPSHOT,
+    appBundleId: 'com.google.android.contacts',
+    nodes: [
+      { index: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 411, height: 914 }, depth: 0 },
+      { index: 1, role: 'android.widget.LinearLayout', identifier: 'android:id/content', rect: { x: 0, y: 0, width: 411, height: 914 }, depth: 1 },
+      sysBack,
+    ],
+  };
+  const drawn = {
+    ...shell,
+    nodes: [
+      ...shell.nodes,
+      { index: 3, role: 'android.widget.TextView', label: 'Search contacts', rect: { x: 16, y: 60, width: 300, height: 48 }, depth: 2 },
+    ],
+  };
+
   it('waits for Android app content when openApp lands on a blank shell, retries unreadable reads, respects disposal, and caps permanently bare screens', async () => {
     vi.useFakeTimers();
-    const sysBack = { index: 2, role: 'android.widget.ImageView', label: 'Back', touchable: true, bundleId: 'com.android.systemui', rect: { x: 0, y: 860, width: 100, height: 54 }, depth: 0 };
-    const shell = {
-      ...SETTINGS_SNAPSHOT,
-      appBundleId: 'com.google.android.contacts',
-      nodes: [
-        { index: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 411, height: 914 }, depth: 0 },
-        { index: 1, role: 'android.widget.LinearLayout', identifier: 'android:id/content', rect: { x: 0, y: 0, width: 411, height: 914 }, depth: 1 },
-        sysBack,
-      ],
-    };
-    const drawn = {
-      ...shell,
-      nodes: [
-        ...shell.nodes,
-        { index: 3, role: 'android.widget.TextView', label: 'Search contacts', rect: { x: 16, y: 60, width: 300, height: 48 }, depth: 2 },
-      ],
-    };
-
     const h = harness({ platform: 'android', bundleId: 'com.google.android.contacts' });
     let fullCalls = 0;
     h.fake.respond('snapshot', (params) => {
@@ -985,5 +985,44 @@ describe('lifecycle', () => {
     });
     await openHandle(ios);
     expect(iosFullCalls).toBe(0);
+  });
+
+  it('app.open() cancels a stalled full read of a blank Android screen after 3 s and reads again', async () => {
+    vi.useFakeTimers();
+    const h = harness({ platform: 'android', bundleId: 'com.google.android.contacts' });
+    await h.start();
+    await h.open();
+    const stalled: AbortSignal[] = [];
+    h.fake.respond('snapshot', (params, call) => {
+      if (params?.interactiveOnly === true) return { ...shell, nodes: [sysBack] };
+      if (stalled.length > 0) return drawn;
+      stalled.push(call.signal);
+      return new Promise(() => undefined);
+    });
+    const opening = h.handle.openApp!(undefined, { ...operation(), timeoutMs: 10_000 });
+    await vi.advanceTimersByTimeAsync(2_900);
+    expect(stalled.map((signal) => signal.aborted)).toEqual([false]);
+    await vi.advanceTimersByTimeAsync(600);
+    await opening;
+    expect(stalled.map((signal) => signal.aborted)).toEqual([true]);
+  });
+
+  it('app.open() fails with the last read failure when no full read of a blank Android screen is answered', async () => {
+    vi.useFakeTimers();
+    const h = harness({ platform: 'android', bundleId: 'com.google.android.contacts' });
+    await h.start();
+    await h.open();
+    h.fake.respond('snapshot', (params) => {
+      if (params?.interactiveOnly === true) return { ...shell, nodes: [sysBack] };
+      throw unreadable();
+    });
+    const started = Date.now();
+    const rejected = expect(h.handle.openApp!(undefined, { ...operation(), timeoutMs: 10_000 })).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringMatching(/its screen stayed unreadable: .*no content to read yet/),
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await rejected;
+    expect(Date.now() - started).toBeLessThanOrEqual(10_000);
   });
 });

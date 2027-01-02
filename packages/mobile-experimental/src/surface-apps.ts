@@ -90,7 +90,7 @@ interface AppsHost {
   readonly options: MobileOptions;
   readonly link: DriverLink;
   readonly rest: ScreenRest;
-  readonly readInteractive: (operation: Operation, input: InputBudget) => Promise<Capture>;
+  readonly readSnapshot: (operation: Operation, input: InputBudget, interactiveOnly: boolean) => Promise<Capture>;
   readonly screenReplaced: () => void;
 }
 
@@ -267,16 +267,15 @@ export class SurfaceApps {
       if (signal.aborted) throw cancelled(`${label} cancelled`);
       try {
         const read = boundedCall({ signal, timeoutMs: until.remaining() });
-        const { raw } = await this.host.readInteractive(read, this.host.rest.inputBudget(label, read));
+        const { raw } = await this.host.readSnapshot(read, this.host.rest.inputBudget(label, read), true);
         instead = await this.inFrontInstead(app, raw, read);
         sameHandle();
         if (instead === undefined) {
-          if (this.platform === 'android' && !hasAndroidContent(raw)) {
-            await this.waitForAndroidContent(label, sameHandle, until, signal);
-          }
-          return;
+          last = this.platform === 'android' && !hasAndroidContent(raw) ? await this.waitForAndroidContent(label, sameHandle, until, signal) : undefined;
+          if (last === undefined) return;
+        } else {
+          away ??= new Deadline(LAUNCH_FRONT_CAP_MS);
         }
-        away ??= new Deadline(LAUNCH_FRONT_CAP_MS);
       } catch (cause) {
         if (signal.aborted) throw cause;
         if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') break;
@@ -301,29 +300,30 @@ export class SurfaceApps {
     });
   }
 
-  private async waitForAndroidContent(label: string, sameHandle: () => void, until: Deadline, signal: AbortSignal): Promise<void> {
+  private async waitForAndroidContent(label: string, sameHandle: () => void, until: Deadline, signal: AbortSignal): Promise<Error | undefined> {
     const cap = new Deadline(Math.min(ANDROID_CONTENT_CAP_MS, Math.floor(until.remaining() / 2)));
-    while (!cap.expired() && !until.expired()) {
+    let readable = false;
+    let unread: Error | undefined;
+    while (!cap.expired()) {
       sameHandle();
       if (signal.aborted) throw cancelled(`${label} cancelled`);
-      let full: RawSnapshot | undefined;
       try {
-        const read = boundedCall({ signal, timeoutMs: Math.min(cap.remaining(), until.remaining()) });
-        full = await this.link.command('snapshot', (driver, call) => driver.snapshot({ interactiveOnly: false }, call), read);
+        const read = boundedCall({ signal, timeoutMs: cap.remaining() });
+        const { raw } = await this.host.readSnapshot(read, this.host.rest.inputBudget(label, read), false);
+        if (hasAndroidContent(raw)) return undefined;
+        readable = true;
       } catch (cause) {
         sameHandle();
-        if (signal.aborted) throw cause;
-        if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') return;
-        if (!isUnreadableScreen(cause)) throw cause;
+        const timedOut = cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT';
+        if (signal.aborted || (!timedOut && !isUnreadableScreen(cause))) throw cause;
+        unread = cause as Error;
       }
-      sameHandle();
-      if (signal.aborted) throw cancelled(`${label} cancelled`);
-      if (full !== undefined && hasAndroidContent(full)) return;
-      if (Math.min(cap.remaining(), until.remaining()) <= ANDROID_CONTENT_POLL_MS) return;
+      if (cap.remaining() <= ANDROID_CONTENT_POLL_MS) break;
       await sleep(ANDROID_CONTENT_POLL_MS, signal);
     }
     sameHandle();
     if (signal.aborted) throw cancelled(`${label} cancelled`);
+    return readable ? undefined : unread;
   }
 
   private launchedId(app: string): string {
