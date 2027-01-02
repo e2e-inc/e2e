@@ -87,7 +87,7 @@ describe('assertLaunchArgumentsFor', () => {
 
   it("refuses Apple's arguments in an object on Android, and nothing else", () => {
     for (const name of ['AppleLanguages', 'AppleLocale', 'AppleKeyboards', 'AppleFirstWeekday', 'AppleTextDirection', 'NSDoubleLocalizedStrings']) {
-      const advice = name === 'AppleLanguages' || name === 'AppleLocale' ? 'set the language with context.setLocale()' : 'omit it on Android';
+      const advice = name === 'AppleLanguages' || name === 'AppleLocale' ? 'omit it on Android and set the language with context.setLocale()' : 'omit it on Android';
       expect(() => assertLaunchArgumentsFor('android', label, { [name]: 'x' })).toThrowError(
         expect.objectContaining({ code: 'INVALID_CONFIG', message: `${label}.${name} is an iOS launch argument, and Android reads none of Apple's; ${advice}` }),
       );

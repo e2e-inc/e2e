@@ -39,7 +39,7 @@ export function assertLaunchArgumentsFor(platform: MobilePlatform, label: string
   if (platform !== 'android' || launchArguments === undefined || Array.isArray(launchArguments)) return;
   for (const [name, value] of Object.entries(launchArguments)) {
     if (IOS_ONLY_ARGUMENTS.has(name)) {
-      const advice = IOS_LOCALE_ARGUMENTS.has(name) ? 'set the language with context.setLocale()' : 'omit it on Android';
+      const advice = IOS_LOCALE_ARGUMENTS.has(name) ? 'omit it on Android and set the language with context.setLocale()' : 'omit it on Android';
       fail(code, `${label}.${name} is an iOS launch argument, and Android reads none of Apple's; ${advice}`);
     }
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') continue;
