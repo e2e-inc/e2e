@@ -1374,9 +1374,10 @@ impl State {
             let url = params.url.as_deref().ok_or_else(|| DriverFailure::invalid_argument("openApp takes an app, a url, or both"))?;
             let before = self.accessibility.front(call)?.pid;
             let started = Instant::now();
-            self.open_url(url, None, None, call)?;
-            // Preserve the overall 3.2 s window for a cold app to come forward when the 1.2 s prompt wait was skipped.
-            let wait = Duration::from_millis(3200).saturating_sub(started.elapsed()).max(Duration::from_secs(2));
+            let skipped_prompt = self.open_url(url, None, None, call)?;
+            // Preserve the overall 3.2 s window for a cold app only when the 1.2 s custom-scheme prompt wait was skipped.
+            let wait =
+                if skipped_prompt { Duration::from_millis(3200).saturating_sub(started.elapsed()).max(Duration::from_secs(2)) } else { Duration::from_secs(2) };
             // The app that is in front may handle the link itself, so no change is an answer too.
             self.until(wait, call, |state, call| Ok(state.accessibility.frontmost(call)?.is_some_and(|front| !front.is_home() && front.pid != before)))?;
             return self.foreground_app(call)?.ok_or_else(|| {
@@ -1485,13 +1486,13 @@ impl State {
 
     /// Opens a link, and answers the question whether to leave the app in front for the one that handles it. An app the link
     /// `starts` is up only after that question, so it ends the wait for one, also when it asks for a permission first.
-    fn open_url(&mut self, url: &str, starts: Option<&str>, in_front: Option<&str>, call: &Call) -> Outcome<()> {
+    fn open_url(&mut self, url: &str, starts: Option<&str>, in_front: Option<&str>, call: &Call) -> Outcome<bool> {
         let web = url.split_once(':').is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"));
         // Read before opening: LaunchServices writes an approval only after a prompt is answered.
         let unasked = !web && starts.is_none() && self.opens_unasked(url, in_front);
         change(&self.touched, call, || self.device.open_url(url))?;
         if web || unasked {
-            return Ok(());
+            return Ok(unasked);
         }
         let mut found = None;
         self.until(if starts.is_some() { LINK_STARTS } else { Duration::from_millis(1200) }, call, |state, call| {
@@ -1505,7 +1506,8 @@ impl State {
             found = tree::link_button(&asked, state.link_prompts()).map(|button| (button, asked));
             Ok(found.is_some() || (alert && starts.map_or(Ok(None), |app| state.device.app_pid(app, call))?.is_some()))
         })?;
-        found.map_or(Ok(()), |(button, asked)| self.answer(&Answer::Button(Box::new(button)), &asked, call))
+        found.map_or(Ok(()), |(button, asked)| self.answer(&Answer::Button(Box::new(button)), &asked, call))?;
+        Ok(false)
     }
 
     fn opens_unasked(&self, url: &str, in_front: Option<&str>) -> bool {
