@@ -120,7 +120,7 @@ describe('output', () => {
       const project = createProject({
         'tests/a-fail.e2e.ts': FAILING_TEST,
         'tests/b-hold.e2e.ts': HELD_TEST,
-        'e2e.config.ts': workerFakeConfigSource(1, STATUS_REPORTER).replace('storage: true', 'artifacts: true'),
+        'e2e.config.ts': workerFakeConfigSource(1, STATUS_REPORTER, 'artifacts: true'),
       });
       const release = path.join(project.dir, 'release');
       const running = runExistingWithConfigFile(project, { appUrl: FAKE_APP_URL });

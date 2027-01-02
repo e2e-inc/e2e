@@ -1,4 +1,4 @@
-import { rm } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
 import { validateOutput, type CliOverrides, type ResolvedTarget } from '../config/project.ts';
@@ -1081,6 +1081,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       try {
         if (keep === undefined) await rm(layout.results, { recursive: true, force: true });
         else await pruneArtifacts(layout.results, keep);
+        await mkdir(layout.results, { recursive: true });
       } catch (cause) {
         recordFailure(cause, 'launch');
         return false;
