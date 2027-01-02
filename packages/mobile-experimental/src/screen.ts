@@ -331,9 +331,11 @@ export interface NodeBinding {
   readonly byTestId: boolean;
 }
 
+const DIALOG_ROLES: ReadonlySet<string | undefined> = new Set(['alert', 'alertdialog', 'dialog']);
+
 function isInDialog(entry: ProjectedNode): boolean {
   for (let container = entry.parent; container !== undefined; container = container.parent) {
-    if (container.node.role === 'dialog' || container.node.role === 'alert') return true;
+    if (DIALOG_ROLES.has(container.node.role)) return true;
   }
   return false;
 }

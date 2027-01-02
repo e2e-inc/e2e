@@ -1,6 +1,6 @@
 //! What a snapshot says, from the elements the accessibility reader delivers.
 
-use super::device::{LinkPrompt, is_running};
+use super::device::{LinkPrompt, PageWords, is_running};
 use crate::ios_tree::{
     self, AROUND_POPOVER, Asked, BANNER, CLEAR_PART, Drawn, ElementType, Found, NO_WAY_OUT, NO_WAY_OUT_HINT, Nested, PRESENTATION, PRESENTED, Spoken,
     is_controller, name_held_alone, spoken, subtree_ends, toggled,
@@ -40,6 +40,8 @@ pub mod kind {
     pub const PAGE_INDICATOR: u16 = ElementType::PageIndicator as u16;
     pub const PROGRESS_INDICATOR: u16 = ElementType::ProgressIndicator as u16;
     pub const ACTIVITY_INDICATOR: u16 = ElementType::ActivityIndicator as u16;
+    pub const COMBO_BOX: u16 = ElementType::ComboBox as u16;
+    pub const MENU_ITEM: u16 = ElementType::MenuItem as u16;
     pub const PICKER_WHEEL: u16 = ElementType::PickerWheel as u16;
     pub const SWITCH: u16 = ElementType::Switch as u16;
     pub const TOGGLE: u16 = ElementType::Toggle as u16;
@@ -71,6 +73,7 @@ mod trait_bit {
     pub const STATIC_TEXT: u32 = 6;
     pub const NOT_ENABLED: u32 = 8;
     pub const HEADING: u32 = 16;
+    pub const WEB_CONTENT: u32 = 17;
     pub const TEXT_ENTRY: u32 = 18;
     pub const PICKER: u32 = 19;
     pub const IS_EDITING: u32 = 21;
@@ -78,7 +81,9 @@ mod trait_bit {
     pub const SECURE: u32 = 24;
     pub const TAB_BUTTON: u32 = 28;
     pub const WEB_CONTENT_MAP: u32 = 36;
+    pub const POPUP_BUTTON: u32 = 40;
     pub const TEXT_AREA: u32 = 47;
+    pub const MENU_ITEM: u32 = 52;
     pub const TOGGLE_BUTTON: u32 = 53;
     pub const ALERT: u32 = 56;
 }
@@ -120,6 +125,20 @@ const CARD: &str = "card:";
 /// The app that draws the home screen, and what the system shows over an app.
 const HOME_SCREEN: &str = "com.apple.springboard";
 
+/// The `UIAccessibilityContainerType` that WebKit gives a dialog. No public header lists it.
+const DIALOG_CONTAINER: i64 = 16;
+
+/// What WebKit says of an element of a page beside its traits.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PageFacts {
+    /// It has `aria-pressed`.
+    pub stays_pressed: bool,
+    /// It has `aria-haspopup`.
+    pub has_popup: bool,
+    /// Its `UIAccessibilityContainerType`, or 0.
+    pub container: i64,
+}
+
 /// One element, with its frame on the screen.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Element {
@@ -135,6 +154,9 @@ pub struct Element {
     pub label: String,
     pub identifier: String,
     pub value: String,
+    pub page: PageFacts,
+    /// The role that WebKit says only in the label, in the words of `RawNode::role_description`.
+    pub described: Option<&'static str>,
     pub placeholder: String,
     /// The same for as long as the element lives. Empty when the system does not say.
     pub address: String,
@@ -229,12 +251,39 @@ impl Element {
 
     /// Whether it takes a tap itself, unlike a view that only holds others.
     fn takes_tap(&self) -> bool {
-        self.identifier != AROUND_POPOVER && (matches!(self.kind, BUTTON | LINK) || self.is_field() || self.toggles())
+        self.identifier != AROUND_POPOVER && (matches!(self.kind, BUTTON | LINK | COMBO_BOX | MENU_ITEM) || self.is_field() || self.toggles())
     }
 
     /// Whether UIKit itself says that it is on or off.
     fn toggles(&self) -> bool {
-        matches!(self.kind, SWITCH | TOGGLE | CHECK_BOX | RADIO_BUTTON) || (self.kind == BUTTON && self.has(trait_bit::TOGGLE_BUTTON))
+        matches!(self.kind, SWITCH | TOGGLE | CHECK_BOX | RADIO_BUTTON) || (matches!(self.kind, BUTTON | MENU_ITEM) && self.has(trait_bit::TOGGLE_BUTTON))
+    }
+
+    /// The level of a heading of a page, which WebKit gives as the value of the heading and of all that is in it.
+    fn heading_level(&self) -> Option<u8> {
+        let may_say_it = self.has(trait_bit::WEB_CONTENT) && self.has(trait_bit::HEADING) && !self.has(trait_bit::TOGGLE_BUTTON);
+        let has_no_value = matches!(self.kind, OTHER | STATIC_TEXT | LINK | IMAGE | BUTTON);
+        if may_say_it && has_no_value { self.value.parse().ok() } else { None }
+    }
+
+    /// Takes the role off the label of an element of a page. WebKit has no trait for a dialog or an alert, and ends the label
+    /// with a word for it in the language of the device: `Delete item, web dialog`, or the word alone for one with no name.
+    /// A page that describes the role in its own words leaves WebKit's out.
+    pub fn name_in_page<'a>(&mut self, words: impl Fn() -> &'a [PageWords]) {
+        // A heading has no role at the end of its label, and may itself be named `alert`.
+        let is_plain = self.kind == OTHER && self.page.container == 0 && !self.has(trait_bit::HEADING);
+        if !self.has(trait_bit::WEB_CONTENT) || self.label.is_empty() || !(self.kind == DIALOG || is_plain) {
+            return;
+        }
+        let (name, role) = self.label.rsplit_once(", ").unwrap_or(("", &self.label));
+        let is = |word: fn(&PageWords) -> &String| words().iter().any(|words| word(words) == role);
+        self.described = match self.kind {
+            DIALOG if is(|words| &words.alert_dialog) => Some("alert dialog"),
+            DIALOG if is(|words| &words.dialog) => None,
+            OTHER if is(|words| &words.alert) => Some("alert"),
+            _ => return,
+        };
+        self.label = name.to_owned();
     }
 }
 
@@ -270,9 +319,9 @@ pub fn aim_at_dates(elements: &mut [Element]) {
 /// Maps UIKit's automation type to an `XCUIElementType`, as XCTest does: the tables are the ones of XCTAutomationSupport
 /// (`XCTElementTypeFromAXAutomationType` and `XCTElementTypeFromClassAndTraits`) on iOS 27. The second covers what UIKit
 /// leaves without a type, such as the fields of a web page.
-pub fn element_kind(automation: u16, traits: u64, class: &str) -> u16 {
+pub fn element_kind(automation: u16, traits: u64, class: &str, page: PageFacts) -> u16 {
     use trait_bit::*;
-    const BY_TRAIT: [(u32, u16); 12] = [
+    const BY_TRAIT: [(u32, u16); 13] = [
         (ALERT, kind::ALERT),
         (TEXT_AREA, TEXT_VIEW),
         (KEYBOARD_KEY, KEY),
@@ -283,6 +332,8 @@ pub fn element_kind(automation: u16, traits: u64, class: &str) -> u16 {
         (BUTTON, kind::BUTTON),
         // A tab of the bar that floats at the top of an iPad.
         (TAB_BUTTON, kind::BUTTON),
+        // What opens a menu on a web page.
+        (POPUP_BUTTON, kind::BUTTON),
         (LINK, kind::LINK),
         (IMAGE, kind::IMAGE),
         (STATIC_TEXT, kind::STATIC_TEXT),
@@ -291,8 +342,10 @@ pub fn element_kind(automation: u16, traits: u64, class: &str) -> u16 {
     match automation {
         // An alert is typed as a sheet whatever its style.
         3..=8 if has(ALERT) => kind::ALERT,
-        // A checkbox of a web page, which has no UIKit class. A toggle button of UIKit stays a button.
-        kind::BUTTON if has(TOGGLE_BUTTON) && class == "NSObject" => SWITCH,
+        // WebKit may say of an item of a menu that it is a button too, or that it opens a menu.
+        0 | kind::BUTTON if has(WEB_CONTENT) && has(MENU_ITEM) => kind::MENU_ITEM,
+        // A checkbox of a web page, which has no UIKit class. A toggle button of UIKit or of a page stays a button.
+        kind::BUTTON if has(TOGGLE_BUTTON) && class == "NSObject" && !page.stays_pressed => SWITCH,
         // The title in the header of a SwiftUI group takes the type of the group.
         DISCLOSURE_TRIANGLE if has(STATIC_TEXT) && !has(BUTTON) => kind::STATIC_TEXT,
         // A text that its app says is a link, as React Native does for a `Text` with that role. UIKit types it by what it draws.
@@ -300,6 +353,9 @@ pub fn element_kind(automation: u16, traits: u64, class: &str) -> u16 {
         0 if has(TEXT_ENTRY) && has(SECURE) => SECURE_TEXT_FIELD,
         // A range input of a web page.
         0 if class == "UISlider" => SLIDER,
+        // A `<select>` has the trait of a button that opens a menu, and says of no menu that it opens one.
+        0 if has(WEB_CONTENT) && has(POPUP_BUTTON) && !page.has_popup => COMBO_BOX,
+        0 if has(WEB_CONTENT) && page.container == DIALOG_CONTAINER => DIALOG,
         0 => BY_TRAIT.iter().find(|(bit, _)| has(*bit)).map_or(OTHER, |(_, kind)| *kind),
         1..=8 => [APPLICATION, WINDOW, SHEET, DRAWER, GROUP, kind::ALERT, DIALOG, REMOTE][usize::from(automation) - 1],
         kind => kind,
@@ -554,17 +610,23 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
             |bit: u32| open.iter().rev().skip(1).map(|(holder, ..)| &elements[*holder]).any(|holder| holder.has(bit) && holder.label.contains(&element.label));
         let is_content = [trait_bit::STATIC_TEXT, trait_bit::IMAGE, trait_bit::HEADING].into_iter().any(|bit| element.has(bit));
         let kind = if element.kind == LINK && is_content && is_part_of(trait_bit::LINK) {
-            element_kind(0, element.traits & !(1 << trait_bit::LINK), &element.class)
+            element_kind(0, element.traits & !(1 << trait_bit::LINK), &element.class, element.page)
         } else {
             element.kind
         };
         // WebKit gives the fields of a page the trait of one that takes text whether they are read-only or not.
         let in_page = open.iter().rev().skip(1).any(|(holder, ..)| elements[*holder].kind == WEB_VIEW);
+        // A button that is a heading as well stays a button, as the header of a SwiftUI group that opens is: the role says
+        // what a tap does.
+        let heading = element.has(trait_bit::HEADING) && kind != BUTTON && !is_part_of(trait_bit::HEADING);
+        let level = element.heading_level();
+        let level_of_heading = level.filter(|_| heading).map(|level| format!("heading level {level}"));
+        let stays_pressed = element.page.stays_pressed;
         nodes.push(RawNode {
             subrole: text(&element.class),
-            role_description: role.map(str::to_owned),
+            role_description: level_of_heading.or(element.described.or(role).map(str::to_owned)),
             label: text(&element.label),
-            value: if secure { None } else { text(&element.value) },
+            value: if secure || level.is_some() || stays_pressed { None } else { text(&element.value) },
             identifier: text(&element.identifier),
             placeholder: text(&element.placeholder),
             // UIKit makes the view that dims a screen three times as wide and as tall as the screen. All of it that is there
@@ -572,15 +634,13 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
             rect: if element.class == DIMMING { element.frame.clip(&screen) } else { element.frame },
             enabled,
             selected: element.has(trait_bit::SELECTED),
-            checked: if element.toggles() { toggled(&element.value) } else { checked },
+            checked: if stays_pressed || element.toggles() { toggled(&element.value) } else { checked },
             expanded: element.expanded.filter(|_| element.kind != STATIC_TEXT),
             focused: element.is_focused(),
             secure,
             editable: element.takes_text().filter(|_| !in_page),
             hint_showing: element.shows_hint(),
-            // A button that is a heading as well stays a button, as the header of a SwiftUI group that opens is: the role says
-            // what a tap does.
-            heading: element.has(trait_bit::HEADING) && kind != BUTTON && !is_part_of(trait_bit::HEADING),
+            heading,
             scrollable: element.is_scroller(),
             overflows: element.overflows,
             hidden_above: above,
@@ -638,7 +698,7 @@ fn is_interactive(element: &Element) -> bool {
         [ANY, OTHER, GROUP, WINDOW, STATUS_BAR, PAGE_INDICATOR, PROGRESS_INDICATOR, ACTIVITY_INDICATOR, IMAGE, STATIC_TEXT, REMOTE];
     // An accessible view with no role is how a button looks when its app never said that it is one.
     let named = element.kind == OTHER && !(element.label.is_empty() && element.value.is_empty());
-    named || element.is_focused() || !TEXT_AND_LAYOUT.contains(&element.kind)
+    named || element.described.is_some() || element.is_focused() || !TEXT_AND_LAYOUT.contains(&element.kind)
 }
 
 /// Which elements belong to the software keyboard: all that its window holds, but for the views as large as the screen
@@ -1479,25 +1539,121 @@ mod tests {
 
     #[test]
     fn a_type_comes_from_uikit_or_from_the_traits() {
-        assert_eq!(name(element_kind(1, 0, "")), "Application");
-        assert_eq!(name(element_kind(9, 0, "")), "Button");
-        assert_eq!(name(element_kind(3, 1 << 56, "")), "Alert");
-        assert_eq!(name(element_kind(0, 1 << 18, "")), "TextField");
-        assert_eq!(name(element_kind(0, 1 << 18 | 1 << 24, "")), "SecureTextField");
-        assert_eq!(name(element_kind(0, 1 << 6, "")), "StaticText");
-        assert_eq!(name(element_kind(9, 1 | 1 << 53, "NSObject")), "Switch");
-        assert_eq!(name(element_kind(9, 1 | 1 << 53, "UIButton")), "Button");
-        assert_eq!(name(element_kind(0, 1 << 28, "_UIFloatingTabBarItemView")), "Button");
-        assert_eq!(name(element_kind(0, 0, "UISlider")), "Slider");
-        assert_eq!(name(element_kind(0, 0, "")), "Other");
-        assert_eq!(name(element_kind(8, 0, "")), "Other", "content of another process has no name of its own");
+        assert_eq!(name(element_kind(1, 0, "", PageFacts::default())), "Application");
+        assert_eq!(name(element_kind(9, 0, "", PageFacts::default())), "Button");
+        assert_eq!(name(element_kind(3, 1 << 56, "", PageFacts::default())), "Alert");
+        assert_eq!(name(element_kind(0, 1 << 18, "", PageFacts::default())), "TextField");
+        assert_eq!(name(element_kind(0, 1 << 18 | 1 << 24, "", PageFacts::default())), "SecureTextField");
+        assert_eq!(name(element_kind(0, 1 << 6, "", PageFacts::default())), "StaticText");
+        assert_eq!(name(element_kind(9, 1 | 1 << 53, "NSObject", PageFacts::default())), "Switch");
+        assert_eq!(name(element_kind(9, 1 | 1 << 53, "UIButton", PageFacts::default())), "Button");
+        assert_eq!(name(element_kind(0, 1 << 28, "_UIFloatingTabBarItemView", PageFacts::default())), "Button");
+        assert_eq!(name(element_kind(0, 0, "UISlider", PageFacts::default())), "Slider");
+        assert_eq!(name(element_kind(0, 0, "", PageFacts::default())), "Other");
+        assert_eq!(name(element_kind(8, 0, "", PageFacts::default())), "Other", "content of another process has no name of its own");
         // `kAXLaunchIconTrait`, for which XCTest answers Icon as well.
-        assert_eq!(name(element_kind(0, 1 << 22, "")), "Icon");
-        assert_eq!(name(element_kind(22, 0, "")), "TabBar");
-        let group = |traits| name(element_kind(DISCLOSURE_TRIANGLE, traits, "UIResponder"));
+        assert_eq!(name(element_kind(0, 1 << 22, "", PageFacts::default())), "Icon");
+        assert_eq!(name(element_kind(22, 0, "", PageFacts::default())), "TabBar");
+        let group = |traits| name(element_kind(DISCLOSURE_TRIANGLE, traits, "UIResponder", PageFacts::default()));
         assert_eq!([group(1), group(1 << 6)], ["DisclosureTriangle", "StaticText"], "a group, and the title in its header");
-        let text = |traits| name(element_kind(STATIC_TEXT, traits, "UIView"));
+        let text = |traits| name(element_kind(STATIC_TEXT, traits, "UIView", PageFacts::default()));
         assert_eq!([text(1 << 6), text(1 << 6 | 1 << 1)], ["StaticText", "Link"], "a text, and one that its app says is a link");
+    }
+
+    /// Traits, values and labels that iOS 26.5 reads from a page in Safari.
+    #[test]
+    fn a_page_says_its_roles_by_traits_by_facts_and_at_the_end_of_labels() {
+        use trait_bit::*;
+        const GERMAN: [&str; 3] = ["Hinweis", "Webdialog", "Webwarndialog"];
+        let [alert, dialog, alert_dialog] = GERMAN.map(str::to_owned);
+        let words = [PageWords { alert, dialog, alert_dialog }, PageWords::english()];
+        let pressed = PageFacts { stays_pressed: true, ..Default::default() };
+        let popup = PageFacts { has_popup: true, ..Default::default() };
+        let container = |container| PageFacts { container, ..Default::default() };
+        let plain = PageFacts::default();
+        let in_page = |automation: u16, bits: &[u32], label: &str, value: &str, page: PageFacts| {
+            let traits = bits.iter().fold(1 << WEB_CONTENT, |traits, bit| traits | 1 << bit);
+            let kind = element_kind(automation, traits, "NSObject", page);
+            let mut element = Element { traits, page, value: value.into(), ..el(3, kind, label, [20.0, 120.0, 200.0, 30.0]) };
+            element.name_in_page(|| &words);
+            [app(), vec![el(2, WEB_VIEW, "", [0.0, 100.0, 390.0, 600.0]), element]].concat()
+        };
+        let read_as = |automation: u16, bits: &[u32], label: &str, value: &str, page: PageFacts| {
+            let node = read(&in_page(automation, bits, label, value, page), SCREEN, false).nodes.remove(3);
+            (node.role, node.role_description, node.label, node.value)
+        };
+        let node = |role: &str, described: Option<&str>, label: Option<&str>, value: Option<&str>| {
+            (role.to_owned(), described.map(str::to_owned), label.map(str::to_owned), value.map(str::to_owned))
+        };
+        assert_eq!(read_as(9, &[BUTTON, TOGGLE_BUTTON], "Bold", "1", pressed), node("Button", None, Some("Bold"), None));
+        let states = [("0", Checked::State(false)), ("1", Checked::State(true)), ("2", Checked::Mixed(Mixed::Mixed))];
+        for (value, checked) in states {
+            let node = read(&in_page(9, &[BUTTON, TOGGLE_BUTTON], "Bold", value, pressed), SCREEN, false).nodes.remove(3);
+            assert_eq!((node.role.as_str(), node.checked), ("Button", Some(checked)));
+        }
+        assert_eq!(read_as(9, &[BUTTON, TOGGLE_BUTTON], "Terms", "1", plain), node("Switch", None, Some("Terms"), Some("1")), "a checkbox");
+        assert_eq!(read_as(0, &[POPUP_BUTTON], "Actions", "", popup), node("Button", None, Some("Actions"), None));
+        assert_eq!(read_as(0, &[POPUP_BUTTON], "Color", "One", plain), node("ComboBox", None, Some("Color"), Some("One")), "a select");
+        for (automation, bits) in [(0, &[trait_bit::MENU_ITEM][..]), (0, &[trait_bit::MENU_ITEM, BUTTON]), (9, &[trait_bit::MENU_ITEM, BUTTON])] {
+            assert_eq!(read_as(automation, bits, "Rename", "", plain), node("MenuItem", None, Some("Rename"), None), "{automation} {bits:?}");
+        }
+        assert_eq!(read_as(0, &[trait_bit::MENU_ITEM, POPUP_BUTTON], "Share", "", popup), node("MenuItem", None, Some("Share"), None));
+        assert_eq!(read_as(0, &[], "Delete item, web dialog", "", container(16)), node("Dialog", None, Some("Delete item"), None));
+        assert_eq!(read_as(0, &[], "Webdialog", "", container(16)), node("Dialog", None, None, None), "one with no name");
+        assert_eq!(read_as(0, &[], "Warn, web alert dialog", "", container(16)), node("Dialog", Some("alert dialog"), Some("Warn"), None));
+        assert_eq!(read_as(0, &[], "Panel, one", "", container(16)), node("Dialog", None, Some("Panel, one"), None), "one with `aria-roledescription`");
+        assert_eq!(read_as(0, &[], "alert", "", plain), node("Other", Some("alert"), None, None));
+        assert_eq!(read_as(0, &[], "Karte, Hinweis", "", plain), node("Other", Some("alert"), Some("Karte"), None));
+        assert_eq!(read_as(0, &[], "Price, alert", "", container(256)), node("Other", None, Some("Price, alert"), None), "a group named so");
+        let acted_on = read(&in_page(0, &[], "alert", "", plain), SCREEN, true).nodes;
+        assert_eq!(acted_on.last().unwrap().role_description.as_deref(), Some("alert"), "an alert with no name is kept among what a user acts on");
+    }
+
+    #[test]
+    fn a_heading_of_a_page_says_its_level_and_what_is_in_it_has_no_value() {
+        use trait_bit::*;
+        let words = [PageWords::english()];
+        let part = |depth, bits: &[u32], label: &str, value: &str| {
+            let traits = bits.iter().fold(1 << WEB_CONTENT | 1 << HEADING, |traits, bit| traits | 1 << bit);
+            let automation = if bits.contains(&trait_bit::BUTTON) { 9 } else { 0 };
+            let kind = element_kind(automation, traits, "NSObject", PageFacts::default());
+            let mut element = Element { traits, value: value.into(), ..el(depth, kind, label, [20.0, 120.0, 200.0, 30.0]) };
+            element.name_in_page(|| &words);
+            element
+        };
+        let app_heading = Element { traits: 1 << HEADING, value: "2".into(), ..el(2, OTHER, "Steps", [0.0, 50.0, 390.0, 30.0]) };
+        let page = [
+            el(2, WEB_VIEW, "", [0.0, 100.0, 390.0, 600.0]),
+            part(3, &[], "Payment failed", "2"),
+            part(4, &[STATIC_TEXT], "Payment failed", "2"),
+            part(3, &[], "Details", "3"),
+            part(4, &[trait_bit::BUTTON], "Details", "3"),
+            part(3, &[], "Size", "2"),
+            part(4, &[trait_bit::BUTTON, TOGGLE_BUTTON], "Large", "1"),
+            part(4, &[POPUP_BUTTON], "Size", "2"),
+            part(3, &[], "alert", "2"),
+            part(4, &[STATIC_TEXT], "alert", "2"),
+        ];
+        let tree = read(&[app(), vec![app_heading], page.to_vec()].concat(), SCREEN, false);
+        let read: Vec<_> = tree.nodes.iter().skip(2).map(|node| (node.role.as_str(), node.role_description.as_deref(), node.value.as_deref())).collect();
+        assert_eq!(
+            read,
+            [
+                ("Other", None, Some("2")),
+                ("WebView", None, None),
+                ("Other", Some("heading level 2"), None),
+                ("StaticText", None, None),
+                ("Other", Some("heading level 3"), None),
+                ("Button", None, None),
+                ("Other", Some("heading level 2"), None),
+                ("Switch", None, Some("1")),
+                ("ComboBox", None, Some("2")),
+                ("Other", Some("heading level 2"), None),
+                ("StaticText", None, None),
+            ]
+        );
+        let named_alert: Vec<_> = tree.nodes.iter().filter(|node| node.label.as_deref() == Some("alert")).map(|node| node.heading).collect();
+        assert_eq!(named_alert, [true, false], "a heading named so keeps its name, and its text is not a second heading");
     }
 
     /// Traits of a React Native `Text` with `accessibilityRole="link"` on iOS 26.2, which lists its words again under it.
@@ -1508,7 +1664,7 @@ mod tests {
             traits: SPOKEN,
             class: class.into(),
             identifier: identifier.into(),
-            ..el(depth, element_kind(STATIC_TEXT, SPOKEN, class), "Billing help", [129.0, 301.0, 75.0, 18.0])
+            ..el(depth, element_kind(STATIC_TEXT, SPOKEN, class, PageFacts::default()), "Billing help", [129.0, 301.0, 75.0, 18.0])
         };
         let elements = [app(), vec![part(2, "UIView", "link-out"), part(3, "UIAccessibilityElement", "")]].concat();
         let tree = read(&elements, SCREEN, false);
@@ -2046,7 +2202,7 @@ mod tests {
             (4, ANCHOR | TITLE, "Terms", 400.0),
             (5, ANCHOR | TITLE | WORDS, "Terms", 400.0),
         ] {
-            elements.push(Element { traits, ..el(depth, element_kind(0, traits, "NSObject"), label, [20.0, y, 200.0, 30.0]) });
+            elements.push(Element { traits, ..el(depth, element_kind(0, traits, "NSObject", PageFacts::default()), label, [20.0, y, 200.0, 30.0]) });
         }
         let tree = read(&elements, SCREEN, false);
         let page: Vec<_> = tree.nodes.iter().skip_while(|node| node.role != "WebView").skip(1).map(|node| (node.role.as_str(), node.heading)).collect();

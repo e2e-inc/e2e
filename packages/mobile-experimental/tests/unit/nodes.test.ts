@@ -492,6 +492,30 @@ describe('snapshot projection', () => {
     }
   });
 
+  it('projects what an iOS web page says of its selects, dialogs, alerts, pressed buttons, and heading levels', () => {
+    const { index } = project([
+      { depth: 0, role: 'WebView' },
+      { depth: 1, role: 'ComboBox', label: 'Color', value: 'One' },
+      { depth: 1, role: 'Dialog', label: 'Delete item' },
+      { depth: 1, role: 'Other', roleDescription: 'alert', label: 'Card' },
+      { depth: 1, role: 'Dialog', roleDescription: 'alert dialog', label: 'Warning' },
+      { depth: 1, role: 'Button', label: 'Bold', checked: false },
+      { depth: 1, role: 'Button', label: 'Some', checked: 'mixed' },
+      { depth: 1, role: 'Other', roleDescription: 'heading level 2', label: 'Payment failed', heading: true },
+      { depth: 0, role: 'Button', label: 'Native toggle', checked: true },
+    ]);
+    expect(index.slice(1).map(({ node: { role, name, value, states, level } }) => ({ role, name, value, states, level }))).toEqual([
+      { role: 'combobox', name: 'Color', value: 'One' },
+      { role: 'dialog', name: 'Delete item' },
+      { role: 'alert', name: 'Card' },
+      { role: 'alertdialog', name: 'Warning' },
+      { role: 'button', name: 'Bold', states: { pressed: false } },
+      { role: 'button', name: 'Some' },
+      { role: 'heading', name: 'Payment failed', level: 2 },
+      { role: 'button', name: 'Native toggle', states: { checked: true } },
+    ]);
+  });
+
   it('keeps the value of an iOS field whose text is also its label, and drops only the Android text view echo', () => {
     const projected = project([
       { depth: 0, role: 'Application', label: 'Benchmark' },
