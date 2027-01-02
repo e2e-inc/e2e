@@ -85,7 +85,7 @@ pub fn play_for(path: &Path, played: Duration) -> Result<()> {
         std::io::copy(&mut src, &mut file)?;
         file.seek(SeekFrom::Start(at))?;
         file.write_all(&bytes)?;
-        drop(file);
+        drop((src, file));
         fs::rename(&copy, path)
     })();
     replaced.inspect_err(|_| drop(fs::remove_file(&copy)))
