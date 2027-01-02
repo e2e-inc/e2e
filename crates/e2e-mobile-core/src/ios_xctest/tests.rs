@@ -1345,14 +1345,19 @@ fn a_tap_on_the_box_of_a_checkbox_that_was_disabled_under_a_cover_is_not_sent() 
 /// A list on the phone coasts some 250 points after a finger that lifts at speed, which is how a step of
 /// `scrollUntilVisible` went past a row.
 #[test]
-fn a_swipe_as_long_as_a_step_through_a_list_slows_to_a_stop() {
+fn a_step_through_a_list_is_quick_and_slows_to_a_stop() {
     let runner = Runner::start(|_, _| Answer::Json(Value::Null));
     let mut session = runner.session();
     let swipe = |duration_ms| SwipeParams { from: Point { x: 200.0, y: 600.0 }, to: Point { x: 200.0, y: 160.0 }, duration_ms };
-    session.swipe(&swipe(800), &call(5000)).unwrap();
-    assert_eq!(runner.requests().pop().unwrap()["slows"], true, "a step");
-    session.swipe(&swipe(300), &call(5000)).unwrap();
-    assert_eq!(runner.requests().pop().unwrap()["slows"], false, "a fling");
+    for (asked, takes, slows) in [(800, 300, true), (300, 300, false), (799, 799, false), (801, 801, true), (1500, 1500, true)] {
+        session.swipe(&swipe(asked), &call(5000)).unwrap();
+        let sent = runner.requests().pop().unwrap();
+        assert_eq!((&sent["durationMs"], &sent["slows"]), (&json!(takes), &json!(slows)), "a swipe of {asked} ms");
+    }
+    let drag = DragParams { from: Point { x: 200.0, y: 600.0 }, to: Point { x: 200.0, y: 160.0 }, target: None, hold_ms: 600, duration_ms: 800 };
+    session.drag(&drag, &call(5000)).unwrap();
+    let sent = runner.requests().pop().unwrap();
+    assert_eq!((&sent["durationMs"], &sent["slows"]), (&json!(800), &json!(false)), "a carried element");
 }
 
 #[test]

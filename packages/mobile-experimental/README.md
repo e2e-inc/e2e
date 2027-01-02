@@ -379,8 +379,9 @@ A swipe of 800 ms, the default for scrolling, takes 400 ms there. It ends just
 as slowly, so the content stops where it would have. This is timing only and
 changes no setting.
 
-On a physical iPhone or iPad a swipe of 800 ms or longer takes its full time
-and slows to a stop the same way, so a list rests where it was dragged.
+On a physical iPhone or iPad a swipe of 800 ms takes 300 ms and a longer one its
+full time. Both slow to a stop the same way, so a list rests where it was
+dragged.
 
 ### Drags on Android
 

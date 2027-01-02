@@ -24,6 +24,9 @@ use std::time::{Duration, Instant};
 /// From this long on a swipe is a step through a list, not a fling: the finger slows to a stop, so that the list rests
 /// where it was dragged.
 const STEP_MS: u32 = 800;
+/// What a swipe of just that length takes, which is a step of `scrollUntilVisible` unless its caller chose another. The
+/// finger goes as far and stops as softly, so the list rests where it would after the full time.
+const STEP_PACE_MS: u32 = 300;
 /// How fast text is typed, in characters a second. Apps start to lose characters well above it.
 const TYPING_RATE: u32 = 60;
 /// The time between two keys for an app that lost some.
@@ -1755,6 +1758,7 @@ impl Session {
     fn stroke(&mut self, from: Point, to: Point, hold_ms: u32, duration_ms: u32, call: &Call) -> Outcome<()> {
         // A list that coasts goes further than the step, and a row can go past between two of them.
         let slows = hold_ms == 0 && duration_ms >= STEP_MS;
+        let duration_ms = if slows && duration_ms == STEP_MS { STEP_PACE_MS } else { duration_ms };
         let request =
             json!({ "op": "drag", "x": from.x, "y": from.y, "toX": to.x, "toY": to.y, "holdMs": hold_ms, "durationMs": duration_ms.max(1), "slows": slows });
         self.act(request, call).map(drop)
