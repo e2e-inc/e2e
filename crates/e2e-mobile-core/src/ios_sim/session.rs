@@ -8,6 +8,7 @@ use super::device::{
 use super::field::{Focused, Keyboard, POLL, Target, Touch, check_typeable, focused, needs_paste, needs_shift, took_paste};
 use super::hid::{self, Ending, Hid};
 use super::pasteboard::Pasteboard;
+use super::places::Places;
 use super::pulse::Pulse;
 use super::screen::Screen;
 use super::tree::{self, AlertSearch, Answer, Element};
@@ -39,7 +40,7 @@ const MOTION_LIMIT: Duration = Duration::from_millis(400);
 const TRANSITION: Duration = Duration::from_secs(3);
 
 /// How long an app may say that a view controller comes or goes before that tells an animation of a view that repeats: twice
-/// as long as UIKit's own take.
+/// as long as UIKit's own take. An element that jumped while one repeats is given as long to arrive.
 const REPEATS: Duration = Duration::from_secs(1);
 
 /// How long a swipe back waits for the screen to come in. A push takes about half a second.
@@ -205,23 +206,33 @@ struct State {
 
 /// For how long the app has said that it is in a transition. UIKit says so while a view controller comes or goes, when the
 /// app takes no touch, and of every animation of a view as well, so an app with one that repeats says so for as long as it
-/// runs, and takes every touch all the while.
+/// runs, and takes every touch all the while but those on a view that it moves itself.
 #[derive(Default)]
 struct Transition {
     /// Since when every look found it so with the same view controllers, which their app and a sum of them tell apart.
     said: GoingOn<(i32, u64)>,
+    /// Where its elements were meanwhile.
+    places: Places,
 }
 
 impl Transition {
     /// Takes what a look found. View controllers that changed are on their way from then on, and so are the ones found after
     /// nobody looked for as long as one may take.
-    fn note(&mut self, drops: bool, controllers: (i32, u64), now: Instant) {
+    fn note(&mut self, drops: bool, controllers: (i32, u64), elements: &[Element], now: Instant) {
         self.said.note(drops, controllers, now, TRANSITION);
+        if drops { self.places.note(elements, now) } else { self.places.forget() }
     }
 
     /// Whether the app said so for longer than a view controller takes, which only an animation that repeats does.
     fn repeats(&self, now: Instant) -> bool {
         self.said.lasted(REPEATS, now)
+    }
+
+    /// Whether the app may drop a touch that waits since `started`: on the element at that position of the last look, or on
+    /// any when there is none to ask about. One that jumps again and again is waited for no longer than one that jumped once.
+    fn drops(&self, element: Option<(usize, &Element)>, started: Instant, now: Instant) -> bool {
+        let lately = |at: Instant| now.saturating_duration_since(at) < REPEATS;
+        !self.repeats(now) || lately(started) && element.and_then(|(at, element)| self.places.jumped(at, element)).is_some_and(lately)
     }
 }
 
@@ -655,7 +666,10 @@ impl State {
         {
             self.holds_text = None;
         }
-        self.transition.note(tree::drops_touches(&elements.list), (app.pid, tree::controllers(&elements.list)), Instant::now());
+        if may_coast(self.in_motion) {
+            self.transition.places.forget();
+        }
+        self.transition.note(tree::drops_touches(&elements.list), (app.pid, tree::controllers(&elements.list)), &elements.list, Instant::now());
         Ok(Look {
             app,
             list: elements.list,
@@ -671,16 +685,18 @@ impl State {
         let started = Instant::now();
         loop {
             let look = self.look(call)?;
-            if !self.waits_for_transition(&look, started) {
+            if !self.waits_for_transition(&look, None, started) {
                 return Ok(look);
             }
             call.wait(POLL)?;
         }
     }
 
-    /// Whether a touch that waits since `started` has to wait on: the app drops it while a view controller comes or goes.
-    fn waits_for_transition(&self, look: &Look, started: Instant) -> bool {
-        tree::drops_touches(&look.list) && started.elapsed() < TRANSITION && !self.transition.repeats(Instant::now())
+    /// Whether a touch that waits since `started` has to wait on: the app drops it while a view controller comes or goes, and
+    /// while it moves the element of the look that the touch is for.
+    fn waits_for_transition(&self, look: &Look, element: Option<usize>, started: Instant) -> bool {
+        let element = element.map(|at| (at, &look.list[at]));
+        tree::drops_touches(&look.list) && started.elapsed() < TRANSITION && self.transition.drops(element, started, Instant::now())
     }
 
     /// An app that is busy gets until the end of the call.
@@ -910,18 +926,23 @@ impl State {
         let mut read = |state: &mut Self| {
             let look = match known.take() {
                 Some(look) => look,
-                None => state.look(call)?,
+                None => {
+                    if may_coast(in_motion) {
+                        state.transition.places.forget();
+                    }
+                    state.look(call)?
+                }
             };
             turned = look.orientation != orientation;
             if turned {
                 return Err(DriverFailure::engine("the device turned"));
             }
-            let dropped = state.waits_for_transition(&look, started);
             let tree = tree::read(&look.list, viewport, false);
             let app = target.bundle_id.as_ref().and_then(|_| state.describe(look.app.pid)).map(|app| app.bundle_id);
             let found = target.find(&tree.nodes, app.as_deref());
             listed = found.map(|node| node.index as usize);
             element = listed.map(|node| tree.sources[node]);
+            let dropped = state.waits_for_transition(&look, element, started);
             tap = found.map(|node| (tree.taps[node.index as usize], node.rect));
             let mut seen = found.map(|node| tree.seen(target, node.index as usize));
             let asks = asks_about_points(look.orientation, look.app.pid);
@@ -1004,6 +1025,7 @@ impl State {
             self.hid.step(from.upright, to, over, &self.screen, || self.keeps_up(call), call)?
         };
         self.in_motion = Some(Instant::now() + if stays { SPRINGS_BACK } else { COAST });
+        self.transition.places.forget();
         Ok(())
     }
 
@@ -1011,7 +1033,9 @@ impl State {
         const REST: Duration = Duration::from_millis(100);
         let from = self.aim(params.from, params.target.as_ref(), call)?;
         let to = self.aim_within(params.to, from.orientation)?;
-        self.hid.drag(from.upright, to, ms(params.hold_ms), ms(params.duration_ms), Ending::Rested(REST), call)
+        self.hid.drag(from.upright, to, ms(params.hold_ms), ms(params.duration_ms), Ending::Rested(REST), call)?;
+        self.transition.places.forget();
+        Ok(())
     }
 
     /// Where a finger that is down ends up. It may go no further than the edge of the screen.
@@ -1564,6 +1588,7 @@ impl State {
                 self.until(Duration::from_millis(500), call, |state, _| Ok(state.screen.frames() > before + 2))?;
             }
             self.screen.settle(&SettleParams { quiet_ms: 60, timeout_ms: 1000 }, Duration::ZERO, call)?;
+            self.transition.places.forget();
         }
         Ok(())
     }
@@ -1742,6 +1767,12 @@ fn drops_shift(os_version: &str) -> bool {
 /// Whether the process is the one that draws the home screen.
 fn is_home(pid: i32) -> bool {
     process_name(pid).is_some_and(|name| draws_home(&name))
+}
+
+/// Whether a list may still coast after the last swipe. A finger set it on its way, so no jump of what is in it is one that
+/// the app animates.
+fn may_coast(in_motion: Option<Instant>) -> bool {
+    in_motion.is_some_and(|end| Instant::now() < end)
 }
 
 /// Whether accessibility can be asked what lies at a point of the screen of this app. A point is asked about as the app has
@@ -2091,19 +2122,38 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         let (screen, sheet) = ((7, 1), (7, 2));
         let mut transition = Transition::default();
-        transition.note(true, screen, at(0));
-        transition.note(true, screen, at(900));
+        transition.note(true, screen, &[], at(0));
+        transition.note(true, screen, &[], at(900));
         assert!(!transition.repeats(at(900)), "a view controller may still be on its way");
         assert!(transition.repeats(at(1000)));
-        transition.note(true, sheet, at(1100));
+        transition.note(true, sheet, &[], at(1100));
         assert!(!transition.repeats(at(2000)), "a sheet comes in while the animation runs");
         assert!(transition.repeats(at(2100)));
-        transition.note(false, sheet, at(2200));
-        transition.note(true, sheet, at(2300));
+        transition.note(false, sheet, &[], at(2200));
+        transition.note(true, sheet, &[], at(2300));
         assert!(!transition.repeats(at(3200)), "the animation ended in between");
-        transition.note(true, sheet, at(5400));
+        transition.note(true, sheet, &[], at(5400));
         assert!(!transition.repeats(at(6300)), "nobody looked for as long as a view controller may take");
         assert!(transition.repeats(at(6400)));
+    }
+
+    #[test]
+    fn a_control_that_slides_in_beside_an_animation_that_repeats_gets_no_touch_until_it_arrived() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let button = |address: &str, x| Element { address: address.into(), frame: Rect { x, y: 420.0, width: 120.0, height: 48.0 }, ..Element::default() };
+        let (other, before, after) = (button("0x1", 20.0), button("0x2", 20.0), button("0x2", 230.0));
+        let mut transition = Transition::default();
+        transition.note(true, (7, 1), &[other.clone(), before.clone()], at(0));
+        transition.note(true, (7, 1), &[other.clone(), before.clone()], at(1000));
+        assert!(!transition.drops(Some((1, &before)), at(1000), at(1000)), "only the animation runs");
+        transition.note(true, (7, 1), &[other.clone(), after.clone()], at(1500));
+        assert!(!transition.drops(Some((0, &other)), at(1500), at(1500)), "this one stays");
+        assert!(!transition.drops(None, at(1500), at(1500)));
+        transition.note(true, (7, 1), &[other, after.clone()], at(2400));
+        assert!(transition.drops(Some((1, &after)), at(1500), at(2499)));
+        assert!(!transition.drops(Some((1, &after)), at(1500), at(2500)));
+        assert!(!transition.drops(Some((1, &after)), at(1400), at(2400)), "a touch waits for it for a second in all");
     }
 
     #[test]

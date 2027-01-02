@@ -554,20 +554,21 @@ covers them. These parts differ:
   again, for up to a second. So does an action on Android in the two and a half
   seconds after a swipe or a drag, while a list may still be coasting, and the
   first one after the app shows other views, such as a list in place of a
-  spinner. On an iOS
-  simulator, a change of screen that an app animates for longer than a second
-  reads as an animation that repeats, so a touch can go out before it ends, and
-  the app drops it. A control that itself keeps moving, such as a
-  button that glides back and forth, is pressed where it is heading once it has
-  moved for a second. One that moves too fast for its size, so that the press
-  could land beside it, still fails with `the element never stopped moving`. So
-  do `doubleTap()` and `tap({ count })` with more than one tap, which all go to
-  one point: they wait for the control to hold still. An
-  action on an element found by its test ID goes out
-  even when the element's own text keeps changing, such as a row with a
-  counter. `scrollTo()` reaches the edge of a list whose rows change by
-  themselves, such as rows with a timer or a pulsing dot. In `@e2e-dev/mobile`
-  those changes read as movement and it drags until the timeout.
+  spinner. On an iOS simulator, an action on a control that the engine just saw
+  move or come in beside a loop waits for up to a second, because iOS drops
+  touches on a view while the app animates it. An animation of the control or a
+  change of screen that takes longer than a second reads as one that repeats, so
+  a touch can go out before it ends, and the app drops it. A control that itself
+  keeps moving, such as a button that glides back and forth, is pressed where it
+  is heading once it has moved for a second. One that moves too fast for its
+  size, so that the press could land beside it, still fails with `the element
+  never stopped moving`. So do `doubleTap()` and `tap({ count })` with more than
+  one tap, which all go to one point: they wait for the control to hold still.
+  An action on an element found by its test ID goes out even when the element's
+  own text keeps changing, such as a row with a counter. `scrollTo()` reaches
+  the edge of a list whose rows change by themselves, such as rows with a timer
+  or a pulsing dot. In `@e2e-dev/mobile` those changes read as movement and it
+  drags until the timeout.
 - **`context.foregroundApp()` on iOS** reads the device, so after
   `context.home()` it fails with `APP_NOT_OPEN` instead of naming the app the
   test opened.
