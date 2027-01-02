@@ -571,6 +571,7 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
   const semanticDeadline = options?.pixelFallback === true ? deadline - Math.min(PIXEL_FALLBACK_RESERVE_MS, (deadline - Date.now()) / 4) : deadline;
   const pixelOptions = {
     fullPage: options?.fullPage === true,
+    mask: options?.comparable === true,
     ...(options?.scale === undefined ? {} : { scale: options.scale }),
     ...(settings.deviceScaleFactor === undefined ? {} : { deviceScaleFactor: settings.deviceScaleFactor }),
   };
