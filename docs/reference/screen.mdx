@@ -1291,8 +1291,8 @@ await screen.getByLabel('City').pressSequentially('War', { delay: 50 });
   short at it and no character is sent past it.
 - The step records the locator, not the text, like `fill`.
 - On the web and in Electron, a field that already has focus takes the text
-  at its caret. An `email` or `number` input has no caret position to set, so
-  the browser decides where the text goes.
+  at its caret. On Firefox, an `email` input with `multiple`, `minlength`, or
+  `maxlength` keeps the caret where the browser puts it.
 
 | Throws | When |
 | --- | --- |
