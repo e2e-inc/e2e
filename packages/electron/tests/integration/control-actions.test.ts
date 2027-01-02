@@ -222,7 +222,7 @@ describe('controls', () => {
     await expect(screen.getByRole('textbox', { name: 'Other' })).toHaveValue('');
   });
 
-  it('focuses and presses into the field that the page-defined focus() of a custom element focuses, and appends to a prefilled field with its own focus()', async () => {
+  it('focuses and presses into the field that the page-defined focus() of a custom element with its own matches list focuses, and appends to a prefilled field with its own focus()', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title>
       <my-field></my-field>
       <input aria-label="Other">
@@ -236,6 +236,7 @@ describe('controls', () => {
           constructor() {
             super();
             this.attachShadow({ mode: 'open' }).innerHTML = '<input aria-label="Inner">';
+            this.matches = [];
           }
           focus() {
             this.shadowRoot.querySelector('input').focus();

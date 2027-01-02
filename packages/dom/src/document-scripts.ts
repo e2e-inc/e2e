@@ -388,5 +388,5 @@ export const FOCUS_CUSTOM_ELEMENT: string = `function (resetSelection) {
   if (resetSelection && typeof this.setSelectionRange === 'function') {
     try { this.setSelectionRange(0, 0); } catch {}
   }
-  return this.matches(':focus-within');
+  return Element.prototype.matches.call(this, ':focus-within');
 }`;
