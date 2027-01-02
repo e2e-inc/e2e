@@ -49,10 +49,7 @@ const MICRO_METRICS: readonly MicroMetricName[] = [
 interface TrialResult {
   readonly samples: Record<MetricName, readonly number[]>;
   readonly cpuMs: number;
-  readonly userMs: number;
-  readonly sysMs: number;
   readonly peakRssMb: number;
-  readonly endRssMb: number;
   readonly wallMs: number;
 }
 
@@ -129,34 +126,42 @@ interface EngineLike {
   start: (options: Record<string, unknown>) => Promise<WorkerLike>;
 }
 
+interface RawCallLike {
+  readonly timeoutMs: number;
+  readonly signal: AbortSignal;
+}
+
+interface RawEnvelope<T = unknown> {
+  readonly ok: boolean;
+  readonly value?: T;
+  readonly error?: unknown;
+}
+
+interface RawSnapshotLike {
+  readonly appBundleId?: string;
+  readonly nodes: readonly { readonly identifier?: string }[];
+}
+
+interface RawSessionLike {
+  openApp: (
+    params: {
+      readonly bundleId: string;
+      readonly relaunch: boolean;
+      readonly arguments: readonly string[];
+      readonly environment: Record<string, string>;
+    },
+    call: RawCallLike,
+  ) => Promise<RawEnvelope>;
+  closeApp: (bundleId: string, call: RawCallLike) => Promise<RawEnvelope>;
+  snapshot: (params: { readonly interactiveOnly: boolean }, call: RawCallLike) => Promise<RawEnvelope<RawSnapshotLike>>;
+  close: (call: RawCallLike) => Promise<RawEnvelope>;
+}
+
 interface NativeDriverLike {
   openSession: (
     cfg: { readonly platform: Platform; readonly deviceId: string },
-    call: { readonly timeoutMs: number; readonly signal: AbortSignal },
-  ) => Promise<{
-    readonly ok: boolean;
-    readonly value?: {
-      openApp: (
-        params: {
-          readonly bundleId: string;
-          readonly relaunch: boolean;
-          readonly arguments: readonly string[];
-          readonly environment: Record<string, string>;
-        },
-        call: { readonly timeoutMs: number; readonly signal: AbortSignal },
-      ) => Promise<{ readonly ok: boolean; readonly error?: unknown }>;
-      closeApp: (
-        bundleId: string,
-        call: { readonly timeoutMs: number; readonly signal: AbortSignal },
-      ) => Promise<unknown>;
-      snapshot: (
-        params: { readonly interactiveOnly: boolean },
-        call: { readonly timeoutMs: number; readonly signal: AbortSignal },
-      ) => Promise<{ readonly ok: boolean; readonly value?: { readonly nodes: readonly unknown[] }; readonly error?: unknown }>;
-      close: (call: { readonly timeoutMs: number; readonly signal: AbortSignal }) => Promise<unknown>;
-    };
-    readonly error?: unknown;
-  }>;
+    call: RawCallLike,
+  ) => Promise<RawEnvelope<RawSessionLike>>;
 }
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
@@ -267,6 +272,46 @@ async function waitGone(
     }
     await sleepMs(100);
   }
+}
+
+async function waitRawReady(
+  session: RawSessionLike,
+  bundleId: string,
+  testId: string,
+  signal: AbortSignal,
+  deadlineMs = 20_000,
+): Promise<void> {
+  const until = performance.now() + deadlineMs;
+  let last = 'no snapshot finished';
+  for (;;) {
+    const remaining = until - performance.now();
+    if (remaining <= 0) {
+      throw new Error(`raw snapshot did not show "${testId}" in ${bundleId} within ${deadlineMs} ms (${last})`);
+    }
+    const shot = await session.snapshot({ interactiveOnly: false }, { timeoutMs: remaining, signal });
+    if (shot.ok && shot.value !== undefined) {
+      const { appBundleId, nodes } = shot.value;
+      if (appBundleId === bundleId && nodes.some((node) => node.identifier === testId)) return;
+      last = `last saw ${nodes.length} nodes in ${appBundleId ?? 'an unknown app'}`;
+    } else {
+      last = `last snapshot failed: ${JSON.stringify(shot.error)}`;
+    }
+    await sleepMs(Math.min(100, Math.max(0, until - performance.now())));
+  }
+}
+
+async function closeRaw(session: RawSessionLike, bundleId: string, signal: AbortSignal): Promise<readonly string[]> {
+  const call = { timeoutMs: 10_000, signal };
+  const failures: string[] = [];
+  const steps = [
+    ['closeApp', () => session.closeApp(bundleId, call)],
+    ['close', () => session.close(call)],
+  ] as const;
+  for (const [name, run] of steps) {
+    const result = await run().catch((error: unknown): RawEnvelope => ({ ok: false, error: String(error) }));
+    if (!result.ok) failures.push(`raw ${name} failed: ${JSON.stringify(result.error)}`);
+  }
+  return failures;
 }
 
 async function actOn(
@@ -505,18 +550,19 @@ async function runLiveTrial(
       if (!opened.ok) {
         throw new Error(`raw openApp failed: ${JSON.stringify(opened.error)}`);
       }
-      const warm = await rawSession.snapshot({ interactiveOnly: false }, { timeoutMs: 20_000, signal: ac.signal });
-      if (!warm.ok) throw new Error(`raw warmup snapshot failed: ${JSON.stringify(warm.error)}`);
+      await waitRawReady(rawSession, bundleId, 'Login Form', ac.signal);
       for (let i = 0; i < 5; i += 1) {
         const shot = await time('snapshot-raw', () =>
           rawSession.snapshot({ interactiveOnly: false }, { timeoutMs: 20_000, signal: ac.signal }),
         );
         if (!shot.ok) throw new Error(`raw snapshot failed: ${JSON.stringify(shot.error)}`);
       }
-    } finally {
-      await rawSession.closeApp(bundleId, { timeoutMs: 10_000, signal: ac.signal }).catch(() => undefined);
-      await rawSession.close({ timeoutMs: 10_000, signal: ac.signal }).catch(() => undefined);
+    } catch (error) {
+      for (const failure of await closeRaw(rawSession, bundleId, ac.signal)) process.stderr.write(`${failure}\n`);
+      throw error;
     }
+    const closeFailures = await closeRaw(rawSession, bundleId, ac.signal);
+    if (closeFailures.length > 0) throw new Error(closeFailures.join('; '));
   } finally {
     if (handle !== undefined) await handle.dispose({ signal: ac.signal }).catch(() => undefined);
     if (worker !== undefined) await worker.dispose({ signal: ac.signal }).catch(() => undefined);
@@ -525,16 +571,12 @@ async function runLiveTrial(
   const wallMs = performance.now() - wall0;
   const cpu = process.cpuUsage(cpu0);
   const ru = process.resourceUsage();
-  const mem = process.memoryUsage();
   const peakRssMb = ru.maxRSS / 1024;
 
   return {
     samples,
     cpuMs: round2((cpu.user + cpu.system) / 1000),
-    userMs: round2(cpu.user / 1000),
-    sysMs: round2(cpu.system / 1000),
     peakRssMb: round2(peakRssMb),
-    endRssMb: round2(mem.rss / (1024 * 1024)),
     wallMs: round2(wallMs),
   };
 }
