@@ -122,7 +122,7 @@ fn is_whole(shown: &str, text: &str) -> bool {
 }
 
 impl ApksimSession {
-    fn finish_server(&mut self, call: &Call) -> Outcome<()> {
+    pub(super) fn finish_server(&mut self, call: &Call) -> Outcome<()> {
         if let Some(server) = &mut self.server {
             server.finish_pending(call)?;
         }

@@ -389,6 +389,8 @@ impl ApksimSession {
     }
 
     fn settled(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
+        // Wait for any timed-out in-app gesture to finish before counting quiet frames.
+        self.finish_server(call)?;
         let started = Instant::now();
         let (quiet, limit) = (Duration::from_millis(params.quiet_ms.into()), Duration::from_millis(params.timeout_ms.into()));
         let (seen, mut calm) = self.watch(call)?;
