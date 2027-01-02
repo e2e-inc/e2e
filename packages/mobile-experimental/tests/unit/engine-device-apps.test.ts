@@ -349,6 +349,27 @@ describe('context apps and settings', () => {
     expect(h.fake.of('installApp', beforeReinstall)).toEqual([{ path: '/project/b/App.app', reinstall: true, bundleId: 'com.acme.shop' }]);
   });
 
+  it('uses the installed package for an Android update by dotted display name', async () => {
+    const h = harness({ platform: 'android' }, false);
+    h.fake.respond('listApps', () => [{ bundleId: 'dev.e2e.notes', name: 'Notes.io' }]);
+    await openHandle(h);
+    await appFor(h).install('/project/b/Notes.apk', { app: 'Notes.io' });
+    expect(h.fake.lastArgs('installApp')).toEqual({ path: '/project/b/Notes.apk', reinstall: false, bundleId: 'dev.e2e.notes' });
+  });
+
+  it('clears storage and resets permissions by dotted display name before the first open', async () => {
+    const h = harness({ bundleId: 'Notes.io' });
+    h.fake.respond('listApps', () => [{ bundleId: 'dev.e2e.notes', name: 'Notes.io' }]);
+    h.fake.respond('clearAppData', (id) => {
+      if (id !== 'dev.e2e.notes') throw new Refusal('APP_NOT_INSTALLED', 'unknown bundle id');
+    });
+    await h.start();
+    const handle = await h.open();
+    await handle.reset!(operation());
+    expect(h.fake.lastArgs('clearAppData')).toBe('dev.e2e.notes');
+    expect(h.fake.lastArgs('setPermission')).toEqual({ bundleId: 'dev.e2e.notes', permission: 'all', state: 'reset' });
+  });
+
   it('opens a dotted display name by its installed id and keeps that id for close and navigation', async () => {
     const h = harness({ bundleId: 'Notes.io' });
     const notes = { bundleId: 'dev.e2e.notes', name: 'Notes.io' };
@@ -359,6 +380,7 @@ describe('context apps and settings', () => {
     });
     h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, appBundleId: notes.bundleId }));
     const handle = await openHandle(h);
+    await appFor(h).install('/project/b/Other.app');
     await handle.closeApp!(operation());
     expect(h.fake.lastArgs('closeApp')).toBe('dev.e2e.notes');
     await navigatorFor(h)('notes://inbox');

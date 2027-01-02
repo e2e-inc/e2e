@@ -385,7 +385,7 @@ export class SurfaceApps {
   closeApp(operation: Operation): Promise<void> {
     return this.lifecycle(operation.signal, async () => {
       const { pinnedApp: pinned, open } = this;
-      const running = pinned !== undefined && open?.launched.has(pinned) === true ? await this.findApp(pinned, operation) : undefined;
+      const running = pinned === undefined ? undefined : open?.launched.get(pinned);
       if (running === undefined && open?.session === undefined) return;
       if (running !== undefined) await this.appCommand('app.close', (driver, call) => driver.closeApp(running, call), operation);
       this.forget(running, true);
@@ -484,7 +484,7 @@ export class SurfaceApps {
     if (reinstall && app === undefined) {
       throw invalidState("reinstall needs an app: pass `app`, or pin one with the engine's app.bundleId or app.appPath");
     }
-    const bundleId = app === undefined || !reinstall ? app : await this.findApp(app, operation, true);
+    const bundleId = app !== undefined && (reinstall || (this.platform === 'android' && isBundleId(app))) ? await this.findApp(app, operation, true) : app;
     const named = bundleId !== undefined && isBundleId(bundleId) ? { bundleId } : {};
     const installed = await this.appCommand(`install ${resolved}`, (driver, call) => driver.installApp({ path: resolved, reinstall, ...named }, call), operation);
     this.open?.resolvedIds.clear();
@@ -549,9 +549,9 @@ export class SurfaceApps {
     return this.lifecycle(operation.signal, async () => {
       const app = this.pinnedApp;
       if (app === undefined) throw unsupported(`context.storage.clear() needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
-      const bundleId = await this.bundleIdOf(app, operation, 'clear app state of');
-      await this.appCommand('clear app state', (driver, call) => driver.clearAppData(bundleId, call), operation).catch((error: unknown) => {
-        throw appNotInstalled(error, app, this.link.where, 'clear app state of');
+      const bundleId = await this.withApp(app, operation, 'clear app state of', async (id) => {
+        await this.appCommand('clear app state', (driver, call) => driver.clearAppData(id, call), operation);
+        return id;
       });
       this.forget(app, true);
       if (this.platform !== 'ios') return;
