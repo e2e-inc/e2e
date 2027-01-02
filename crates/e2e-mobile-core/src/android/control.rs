@@ -823,6 +823,7 @@ impl AndroidSession {
                 && first.settled
                 && first.waited_ms < 250.0
             {
+                self.changed_at = Instant::now();
                 let _ = finish(self)?;
             }
         }
