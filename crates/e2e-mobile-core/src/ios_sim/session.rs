@@ -188,6 +188,7 @@ struct State {
     link_prompts: Option<Vec<LinkPrompt>>,
     /// When the last operation that acts on the device ended. What it set off may not have been drawn yet.
     acted: Instant,
+    dismissed_at: Option<Instant>,
     seen: Option<LastLook>,
     /// The screen as it last came to rest, and when that was seen, until the next operation that acts on the device.
     rested: Option<(Thumbnail, Instant)>,
@@ -418,6 +419,7 @@ impl State {
             holds_text: None,
             link_prompts: None,
             acted: Instant::now(),
+            dismissed_at: None,
             seen: None,
             rested: None,
             resumed: Cell::new(None),
@@ -1134,12 +1136,13 @@ impl State {
         if self.tv {
             return Ok(());
         }
-        let look = self.look(call)?;
-        if !look.shows_keyboard() {
-            let on_its_way = CALLS_KEYBOARD.saturating_sub(self.acted.elapsed());
-            if focused(&look.list).is_none() || !self.until(on_its_way, call, |state, call| Ok(state.look(call)?.shows_keyboard()))? {
-                return Ok(());
-            }
+        let pending = (self.dismissed_at != Some(self.acted)).then_some(self.acted);
+        let shown = call.until(CALLS_KEYBOARD, POLL, || {
+            let look = self.look(call)?;
+            Ok(tree::keyboard_to_dismiss(&look.list, look.viewport, pending.map(|at| at.elapsed()), self.quiet_for() >= AT_REST))
+        })?;
+        if shown != Some(true) {
+            return Ok(());
         }
         if self.device.family() == Some(Family::Pad) && self.press_to_hide_keyboard(call)? {
             return Ok(());
@@ -1923,7 +1926,12 @@ impl MobileSession for Session {
     }
 
     fn dismiss_keyboard(&mut self, call: &Call) -> Outcome<()> {
-        act!(self, call, |state, call| state.dismiss_keyboard(call))
+        self.0.act(call, |state, call| {
+            state.ready(call)?;
+            state.acting(call, |state| state.dismiss_keyboard(call))?;
+            state.dismissed_at = Some(state.acted);
+            Ok(())
+        })
     }
 
     fn back(&mut self, call: &Call) -> Outcome<()> {
