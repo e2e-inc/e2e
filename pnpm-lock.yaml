@@ -1366,8 +1366,8 @@ importers:
   packages/otel:
     dependencies:
       '@ai-sdk/otel':
-        specifier: 1.0.206
-        version: 1.0.206(zod@4.6.7)
+        specifier: 1.0.211
+        version: 1.0.211(ai@7.1.15(zod@4.6.7))
       '@opentelemetry/api':
         specifier: 1.10.0
         version: 1.10.0
@@ -1573,9 +1573,11 @@ packages:
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/otel@1.0.206':
-    resolution: {integrity: sha512-HYPtVioUunK7iOTTuUpPLqIyhjk8cgHxjV5xgvyPApYPCJw9Nu08aNYUVVMy8yt1KcSFtoLPmObLiU1KAqeYng==}
+  '@ai-sdk/otel@1.0.211':
+    resolution: {integrity: sha512-RwAc3UJeRInFcwsPkUal/asqp0dKcj+TojWCy4/DpvCiK+rRbxsM67POJnOT4GTfS6NZ1zFDrlzkF9eVr+E+gg==}
     engines: {node: '>=22'}
+    peerDependencies:
+      ai: ^7.1.20
 
   '@ai-sdk/provider-utils@5.0.96':
     resolution: {integrity: sha512-/Yj9xAWB2n/hC5PGYnQZJwahxo0Q5/oTbyX59AC8bscProOFbJ9flhFHHy0iaY/bWifKSziaeZYeimqn0EY5Rg==}
@@ -8509,13 +8511,11 @@ snapshots:
       '@ai-sdk/provider-utils': 5.0.99(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/otel@1.0.206(zod@4.6.7)':
+  '@ai-sdk/otel@1.0.211(ai@7.1.15(zod@4.6.7))':
     dependencies:
       '@ai-sdk/provider': 4.0.43
       '@opentelemetry/api': 1.9.1
       ai: 7.1.15(zod@4.6.7)
-    transitivePeerDependencies:
-      - zod
 
   '@ai-sdk/provider-utils@5.0.96(zod@4.6.7)':
     dependencies:
