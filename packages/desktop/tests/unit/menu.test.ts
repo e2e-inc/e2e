@@ -895,13 +895,16 @@ describe('app.menu.click()', () => {
       closedAttached = true;
     });
     await vi.waitFor(() => expect(attached.fake.of('cancelInput').map((call) => call.args[0])).toContain(attachedInputId));
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(attached.fake.of('releaseClipboard')).toHaveLength(0);
+    expect(attached.fake.of('forgetProcess')).toHaveLength(0);
     expect(closedAttached).toBe(false);
 
     releaseAttached();
     await closingAttached;
     expect(closedAttached).toBe(true);
+    expect(attached.fake.of('releaseClipboard')).toHaveLength(1);
+    expect(attached.fake.of('forgetProcess').map((call) => call.args[0])).toEqual([attachedPid]);
     await pendingAttached;
     expect(attached.fake.of('menuClick')).toHaveLength(1);
 
@@ -927,13 +930,16 @@ describe('app.menu.click()', () => {
         closedApp = true;
       });
     await vi.waitFor(() => expect(launched.fake.of('cancelInput').map((call) => call.args[0])).toContain(launchedInputId));
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(launched.fake.of('processesCarrying')).toHaveLength(0);
+    expect(launched.fake.of('forgetProcess')).toHaveLength(0);
     expect(closedApp).toBe(false);
 
     releaseLaunched();
     await closingApp;
     expect(closedApp).toBe(true);
+    expect(launched.fake.of('processesCarrying')).toHaveLength(1);
+    expect(launched.fake.of('forgetProcess').map((call) => call.args[0])).toEqual([launched.fake.pid]);
     await pendingLaunched;
     expect(launched.fake.of('menuClick')).toHaveLength(1);
   });
