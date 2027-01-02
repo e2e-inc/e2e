@@ -26,7 +26,7 @@ impl<T: Read + Write + Send> Wire for T {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
-    /// A simulator on this Mac's loopback, or a phone inside CoreDevice's tunnel.
+    /// A phone inside CoreDevice's tunnel.
     Tcp { host: String, port: u16 },
     /// A phone on a cable.
     Usb { udid: String, port: u16 },

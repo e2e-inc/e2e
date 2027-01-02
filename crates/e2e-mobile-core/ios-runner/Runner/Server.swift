@@ -52,7 +52,7 @@ final class Server {
   private var lastUse = Date()
   private var answer: ([String: Any]) -> Response = { _ in Response(json: "null") }
 
-  /// Binds loopback unless `anyInterface`: a simulator shares its Mac's loopback, and usbmuxd connects to a phone's.
+  /// Binds loopback unless `anyInterface`: usbmuxd connects to the phone's loopback.
   init(port: UInt16, anyInterface: Bool, token: String, idle: TimeInterval) throws {
     self.token = Array(token.utf8)
     self.idle = idle

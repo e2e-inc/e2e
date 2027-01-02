@@ -1,8 +1,8 @@
 //! iPhones and iPads as CoreDevice sees them, through `devicectl`.
 
+use super::app::{inspect, not_installed};
 use super::installs::{Found, Installs};
 use super::session::Host;
-use super::simctl::{inspect, not_installed};
 use super::tool::{self, Output};
 use crate::call::Call;
 use crate::types::*;

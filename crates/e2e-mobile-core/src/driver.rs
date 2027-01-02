@@ -230,7 +230,7 @@ fn backends_of(platform: Platform) -> &'static [DeviceBackend] {
 }
 
 /// A simulator's id is a UUID, and a phone's never is.
-pub(crate) fn is_simulator(udid: &str) -> bool {
+fn is_simulator(udid: &str) -> bool {
     let parts: Vec<usize> = udid.split('-').map(str::len).collect();
     parts == [8, 4, 4, 4, 12] && udid.chars().all(|char| char.is_ascii_hexdigit() || char == '-')
 }
@@ -475,7 +475,7 @@ impl SessionManager {
     pub fn open_session(&self, config: &DeviceSessionConfig, ticket: &Ticket) -> Outcome<SessionInfo> {
         let call = &ticket.call;
         validate(config)?;
-        let backend = config.backend.unwrap_or_else(|| backend_of(config.platform, &config.device_id));
+        let backend = backend_of(config.platform, &config.device_id);
         let claimed = call.until(self.handoff, HANDOFF_POLL, || match self.claim(config) {
             Err(failure) if failure.code == DriverErrorCode::DeviceBusy => Ok(None),
             claimed => claimed.map(Some),
@@ -647,17 +647,7 @@ fn validate(config: &DeviceSessionConfig) -> Outcome<()> {
     if config.platform == Platform::Ios && config.coordinates.is_some() {
         return Err(DriverFailure::invalid_config("coordinates is an Android option: an iOS session always measures in points"));
     }
-    let named = backend_of(config.platform, &config.device_id);
-    match config.backend {
-        Some(backend) if !backends_of(config.platform).contains(&backend) => {
-            Err(DriverFailure::invalid_config(format!("the {} backend does not drive this platform", backend_name(backend))))
-        }
-        // The XCTest runner drives simulators too.
-        Some(backend) if config.platform == Platform::Android && named != backend => {
-            Err(DriverFailure::invalid_config(format!("the {} backend has no device {}", backend_name(backend), config.device_id)))
-        }
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 fn backend_name(backend: DeviceBackend) -> &'static str {

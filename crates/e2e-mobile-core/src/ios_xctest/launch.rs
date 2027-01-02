@@ -8,7 +8,6 @@ use super::client::{Client, Greeting, Link, Route};
 use super::devicectl;
 use super::installs::Installs;
 use super::signing::{Keys, Signing, explain};
-use super::simctl;
 use super::tool;
 use super::usbmuxd::Usbmuxd;
 use crate::call::Call;
@@ -26,8 +25,6 @@ const IDLE_SECONDS: u32 = 600;
 const POLL: Duration = Duration::from_millis(15);
 /// A runner that answers at all answers its first ping within this.
 const ANSWER: Duration = Duration::from_secs(5);
-/// How long ending a runner that no session can use may take.
-const CLEANUP: Duration = Duration::from_secs(5);
 
 /// Starts and finds the runners of this machine.
 #[derive(Clone, Debug)]
@@ -47,12 +44,12 @@ impl Default for Launcher {
 #[serde(rename_all = "camelCase")]
 struct Saved {
     key: String,
-    /// The host of a runner in a tunnel; none for a simulator's or a cabled phone's.
+    /// Only a runner in a CoreDevice tunnel needs a host address.
     host: Option<String>,
     port: u16,
     token: String,
     /// The `xcodebuild` that keeps a phone's runner alive.
-    keeper: Option<u32>,
+    keeper: u32,
     device: DeviceInfo,
 }
 
@@ -60,8 +57,7 @@ struct Saved {
 #[derive(Clone, Debug)]
 pub struct Place {
     pub udid: String,
-    /// `None` for a simulator.
-    signing: Option<Signing>,
+    signing: Signing,
 }
 
 pub struct Running {
@@ -72,18 +68,11 @@ pub struct Running {
 
 impl Place {
     pub fn new(udid: &str, keys: &impl Keys) -> Outcome<Self> {
-        if crate::driver::is_simulator(udid) {
-            return Ok(Self { udid: udid.into(), signing: None });
-        }
         if udid.is_empty() || !udid.chars().all(|char| char.is_ascii_alphanumeric() || char == '-') {
             return Err(DriverFailure::invalid_config(format!("deviceId \"{udid}\" is not the UDID of an iPhone or iPad"))
                 .with_hint("list them with: xcrun devicectl list devices"));
         }
-        Ok(Self { udid: udid.into(), signing: Some(Signing::resolve(Some(udid), keys)?) })
-    }
-
-    pub fn is_phone(&self) -> bool {
-        self.signing.is_some()
+        Ok(Self { udid: udid.into(), signing: Signing::resolve(Some(udid), keys)? })
     }
 }
 
@@ -121,29 +110,25 @@ impl Launcher {
 
     /// Attaches to the runner that is up, or starts one. A runner built from other sources or with another Xcode is replaced.
     pub fn open(&self, place: &Place, call: &Call) -> Outcome<Running> {
-        let key = build::current_key(place.signing.as_ref())?;
+        let key = build::current_key(&place.signing)?;
         if let Some(running) = self.attach(place, &key, call)? {
             return Ok(running);
         }
-        let (artifact, _installing) = build::ensure(&self.root, key, place.signing.as_ref(), place.is_phone().then_some(place.udid.as_str()), call)?;
+        let (artifact, _installing) = build::ensure(&self.root, key, &place.signing, &place.udid, call)?;
         build::private_dir(&self.root.join("sessions"))?;
         // Two processes that open one device at once would start two runners, and each would end the other's.
         let _turn = build::lock(&self.file(&place.udid, "lock"), call)?;
         if let Some(running) = self.attach(place, &artifact.key, call)? {
             return Ok(running);
         }
-        match &place.signing {
-            None => self.start_on_simulator(place, &artifact, call),
-            Some(signing) => self.start_on_phone(place, &artifact, signing, call),
-        }
+        self.start(place, &artifact, call)
     }
 
     fn attach(&self, place: &Place, key: &str, call: &Call) -> Outcome<Option<Running>> {
         let Some(saved) = self.saved(&place.udid).filter(|saved| saved.key == key) else { return Ok(None) };
         let route = match saved.host {
             Some(host) => Route::Tcp { host, port: saved.port },
-            None if place.is_phone() => Route::Usb { udid: place.udid.clone(), port: saved.port },
-            None => Route::Tcp { host: "127.0.0.1".into(), port: saved.port },
+            None => Route::Usb { udid: place.udid.clone(), port: saved.port },
         };
         let link = Link { route, token: saved.token };
         match greet(&link, call) {
@@ -152,9 +137,9 @@ impl Launcher {
         }
     }
 
-    fn save(&self, artifact: &Artifact, running: &Running, keeper: Option<u32>) -> Outcome<()> {
+    fn save(&self, artifact: &Artifact, running: &Running, keeper: u32) -> Outcome<()> {
         let (host, port) = match &running.link.route {
-            Route::Tcp { host, port } => ((!host.starts_with("127.")).then(|| host.clone()), *port),
+            Route::Tcp { host, port } => (Some(host.clone()), *port),
             Route::Usb { port, .. } => (None, *port),
         };
         let saved = Saved { key: artifact.key.clone(), host, port, token: running.link.token.clone(), keeper, device: running.device.clone() };
@@ -162,70 +147,7 @@ impl Launcher {
         build::private_file(&self.file(&running.device.id, "json"), &saved)
     }
 
-    /// Launches the runner's app itself: it finds the test daemon on its own, and needs only the path to the XCTest
-    /// frameworks, which a simulator loads from this Mac.
-    fn start_on_simulator(&self, place: &Place, artifact: &Artifact, call: &Call) -> Outcome<Running> {
-        let udid = &place.udid;
-        let device = simctl::find(udid, call)?;
-        if !device.booted {
-            return Err(DriverFailure::engine(format!("{}: the simulator {} is not booted", call.label(), device.name))
-                .with_hint(format!("boot it: xcrun simctl boot {udid}")));
-        }
-        self.install_on_simulator(udid, artifact, call)?;
-        let port = free_port()?;
-        let link = Link { route: Route::Tcp { host: "127.0.0.1".into(), port }, token: token()? };
-        let platform = tool::developer_dir().join("Platforms/iPhoneSimulator.platform/Developer");
-        let platform = platform.display();
-        // It is under the simulator's own data folder.
-        let log = "/tmp/e2e-runner.log";
-        let mut launch = simctl::simctl(&["launch", "--terminate-running-process"])?;
-        launch.args([format!("--stdout={log}"), format!("--stderr={log}")]).args([udid, &artifact.bundle_id]);
-        launch.env("SIMCTL_CHILD_DYLD_FRAMEWORK_PATH", format!("{platform}/Library/Frameworks:{platform}/Library/PrivateFrameworks"));
-        launch.env("SIMCTL_CHILD_DYLD_LIBRARY_PATH", format!("{platform}/usr/lib"));
-        for (name, value) in environment(port, &link.token, false) {
-            launch.env(format!("SIMCTL_CHILD_{name}"), value);
-        }
-        let running = (|| {
-            let started = tool::run(&mut launch, call)?;
-            if !started.ok {
-                return Err(DriverFailure::engine(format!("{}: the XCTest runner did not start: {}", call.label(), started.complaint())));
-            }
-            let greeting = wait_until_ready(&link, Duration::from_secs(60), call, || None).map_err(|failure| {
-                let home = std::env::home_dir().unwrap_or_default();
-                let said = std::fs::read(home.join("Library/Developer/CoreSimulator/Devices").join(udid).join("data").join(log.trim_start_matches('/')))
-                    .unwrap_or_default();
-                with_log(failure, &String::from_utf8_lossy(&said))
-            })?;
-            let running = Running { link, device, greeting };
-            self.save(artifact, &running, None).map(|()| running)
-        })();
-        if running.is_err()
-            && let Ok(mut terminate) = simctl::simctl(&["terminate", udid, &artifact.bundle_id])
-        {
-            // Nobody else knows its token.
-            let _ = tool::run(&mut terminate, &call.cleanup(CLEANUP));
-        }
-        running
-    }
-
-    /// Installs the runner unless the simulator has this very build, which a file inside the installed app says.
-    fn install_on_simulator(&self, udid: &str, artifact: &Artifact, call: &Call) -> Outcome<()> {
-        let installed = || Ok(simctl::container(udid, &artifact.bundle_id, "app", call)?.map(|app| app.join("e2e-build")));
-        if installed()?.is_some_and(|mark| std::fs::read_to_string(mark).is_ok_and(|key| key == artifact.key)) {
-            return Ok(());
-        }
-        let output = tool::run(simctl::simctl(&["install", udid])?.arg(artifact.app()), call)?;
-        if !output.ok {
-            return Err(DriverFailure::engine(format!("{}: the XCTest runner could not be installed: {}", call.label(), output.complaint())));
-        }
-        if let Some(mark) = installed()? {
-            // Without it, the next start installs the same build again.
-            let _ = std::fs::write(mark, &artifact.key);
-        }
-        Ok(())
-    }
-
-    fn start_on_phone(&self, place: &Place, artifact: &Artifact, signing: &Signing, call: &Call) -> Outcome<Running> {
+    fn start(&self, place: &Place, artifact: &Artifact, call: &Call) -> Outcome<Running> {
         let udid = &place.udid;
         let phone = devicectl::find(udid, call)?;
         if let Some(obstacle) = phone.obstacle() {
@@ -239,7 +161,7 @@ impl Launcher {
         let route =
             if cabled { Route::Usb { udid: udid.clone(), port } } else { Route::Tcp { host: devicectl::tunnel_address(udid, call)?.to_string(), port } };
         let link = Link { route, token: token()? };
-        if let Some(keeper) = self.saved(udid).and_then(|saved| saved.keeper).filter(|keeper| is_xcodebuild(*keeper, call)) {
+        if let Some(keeper) = self.saved(udid).map(|saved| saved.keeper).filter(|keeper| is_xcodebuild(*keeper, call)) {
             tool::end_group(keeper);
         }
         // The probes above answer without what they could not ask in time.
@@ -254,11 +176,11 @@ impl Launcher {
             Err(failure) => {
                 tool::end(&mut keeper);
                 call.check()?;
-                return Err(explain(&log(), signing).unwrap_or_else(|| with_log(failure, &log())));
+                return Err(explain(&log(), &place.signing).unwrap_or_else(|| with_log(failure, &log())));
             }
         };
         let running = Running { link, device: phone.info(), greeting };
-        if let Err(failure) = self.save(artifact, &running, Some(keeper.id())) {
+        if let Err(failure) = self.save(artifact, &running, keeper.id()) {
             tool::end(&mut keeper);
             return Err(failure);
         }
@@ -337,12 +259,11 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_needs_a_team_and_a_simulator_does_not() {
-        assert!(!Place::new("8A1B2C3D-0000-4000-8000-00000000000F", &Bare(None)).unwrap().is_phone());
+    fn a_phone_needs_a_team_and_a_valid_udid() {
         let refused = Place::new("00008150-001A2B3C4D5E6F70", &Bare(None)).unwrap_err();
         assert_eq!(refused.code, DriverErrorCode::InvalidConfig);
         let team = Bare(Some("ABCDE12345"));
-        assert_eq!(Place::new("00008150-001A2B3C4D5E6F70", &team).unwrap().signing.unwrap().bundle_prefix, "dev.e2e.abcde12345");
+        assert_eq!(Place::new("00008150-001A2B3C4D5E6F70", &team).unwrap().signing.bundle_prefix, "dev.e2e.abcde12345");
         // The id is part of file names and of xcodebuild's destination.
         assert!(Place::new("../x,name=y", &team).is_err());
     }

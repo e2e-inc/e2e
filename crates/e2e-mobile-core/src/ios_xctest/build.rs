@@ -2,7 +2,7 @@
 //!
 //! The driver carries the runner's sources, since an npm package holds the compiled driver alone.
 
-use super::signing::{Profile, Signing, explain, runner_id};
+use super::signing::{Profile, Signing, explain};
 use super::tool;
 use crate::call::Call;
 use crate::types::{DriverFailure, Outcome};
@@ -16,8 +16,6 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// The start of the runner's bundle ids on a simulator, which needs no signature.
-const SIMULATOR_PREFIX: &str = "dev.e2e.mobile";
 const TARGET: &str = "E2EMobileRunner";
 
 macro_rules! sources {
@@ -46,8 +44,6 @@ pub struct Artifact {
     /// What it was built from, and for.
     pub key: String,
     dir: PathBuf,
-    phone: bool,
-    pub bundle_id: String,
 }
 
 fn failed(what: &str, path: &Path) -> impl Fn(std::io::Error) -> DriverFailure {
@@ -87,7 +83,7 @@ pub fn private_file(path: &Path, content: &[u8]) -> Outcome<()> {
 }
 
 /// Names a build by everything that changes it.
-fn key(xcode: &str, signing: Option<&Signing>, sources: &[(&str, &[u8])]) -> String {
+fn key(xcode: &str, signing: &Signing, sources: &[(&str, &[u8])]) -> String {
     let mut hash = Sha256::new();
     let mut field = |bytes: &[u8]| {
         // Its length keeps one field from running into the next.
@@ -95,33 +91,24 @@ fn key(xcode: &str, signing: Option<&Signing>, sources: &[(&str, &[u8])]) -> Str
         hash.update(bytes);
     };
     field(xcode.as_bytes());
-    match signing {
-        Some(signing) => [signing.team.as_str(), &signing.bundle_prefix].iter().for_each(|part| field(part.as_bytes())),
-        None => field(b"simulator"),
-    }
+    field(signing.team.as_bytes());
+    field(signing.bundle_prefix.as_bytes());
     for (path, content) in sources {
         field(path.as_bytes());
         field(content);
     }
-    let platform = if signing.is_some() { "iphoneos" } else { "iphonesimulator" };
-    format!("{platform}-{}", hash.finalize().iter().take(10).map(|byte| format!("{byte:02x}")).collect::<String>())
+    format!("iphoneos-{}", hash.finalize().iter().take(10).map(|byte| format!("{byte:02x}")).collect::<String>())
 }
 
 /// The name of the build this machine needs now, which tells whether a runner that is up came from it.
-pub fn current_key(signing: Option<&Signing>) -> Outcome<String> {
+pub fn current_key(signing: &Signing) -> Outcome<String> {
     let (_, build) = tool::xcode_version()?;
     Ok(key(&format!("{build} {}", tool::developer_dir().display()), signing, &SOURCES))
 }
 
 impl Artifact {
-    fn at(cache: &Path, key: String, signing: Option<&Signing>) -> Self {
-        let prefix = signing.map_or(SIMULATOR_PREFIX, |signing| &signing.bundle_prefix);
-        Self { dir: cache.join(&key), key, phone: signing.is_some(), bundle_id: runner_id(prefix) }
-    }
-
-    /// The app that hosts the runner.
-    pub fn app(&self) -> PathBuf {
-        self.dir.join(if self.phone { "Release-iphoneos" } else { "Release-iphonesimulator" }).join(format!("{TARGET}-Runner.app"))
+    fn at(cache: &Path, key: String) -> Self {
+        Self { dir: cache.join(&key), key }
     }
 
     fn installs(&self) -> PathBuf {
@@ -149,14 +136,9 @@ impl Artifact {
         self.dir.join("runner.xctestrun")
     }
 
-    pub fn profile(&self) -> Option<Profile> {
-        Profile::read(&self.app().join("embedded.mobileprovision"))
-    }
-
-    /// Whether the build is there, and a phone would still run it.
-    fn is_usable(&self, udid: Option<&str>) -> bool {
-        let signed = || self.profile().is_some_and(|profile| !profile.has_expired() && udid.is_none_or(|udid| profile.covers_device(udid)));
-        self.plan().exists() && (!self.phone || signed())
+    fn is_usable(&self, udid: &str) -> bool {
+        let profile = self.dir.join("Release-iphoneos").join(format!("{TARGET}-Runner.app/embedded.mobileprovision"));
+        self.plan().exists() && Profile::read(&profile).is_some_and(|profile| !profile.has_expired() && profile.covers_device(udid))
     }
 
     /// A copy of the test plan that carries one session's environment.
@@ -213,8 +195,8 @@ fn patch(plan: &mut Value, environment: &[(&str, String)]) -> Outcome<()> {
 
 /// The runner, built first when it is not there. One process builds while the others that need the same build wait. No
 /// other build takes its place until the file is dropped, so keep that until the runner is installed.
-pub fn ensure(cache: &Path, key: String, signing: Option<&Signing>, udid: Option<&str>, call: &Call) -> Outcome<(Artifact, File)> {
-    let artifact = Artifact::at(cache, key, signing);
+pub fn ensure(cache: &Path, key: String, signing: &Signing, udid: &str, call: &Call) -> Outcome<(Artifact, File)> {
+    let artifact = Artifact::at(cache, key);
     private_dir(cache)?;
     let installing = artifact.keep(call)?;
     if artifact.is_usable(udid) {
@@ -235,7 +217,7 @@ pub fn ensure(cache: &Path, key: String, signing: Option<&Signing>, udid: Option
     built?;
     let installing = artifact.keep(call)?;
     if !artifact.is_usable(udid) {
-        let team = signing.map(|signing| signing.team.as_str()).unwrap_or_default();
+        let team = &signing.team;
         return Err(DriverFailure::invalid_config(format!(
             "the runner is built, and the profile that signs it does not include this device or has expired (team {team})"
         ))
@@ -262,35 +244,27 @@ fn lock_as(path: &Path, try_lock: fn(&File) -> Result<(), TryLockError>, call: &
     }
 }
 
-fn arguments(project: &Path, output: &Path, signing: Option<&Signing>, udid: Option<&str>) -> Vec<String> {
+fn arguments(project: &Path, output: &Path, signing: &Signing, udid: &str) -> Vec<String> {
     let mut arguments: Vec<String> = ["build-for-testing", "-quiet", "-scheme", TARGET, "-project"].map(Into::into).into();
     arguments.extend([project.display().to_string(), "-derivedDataPath".into(), output.display().to_string()]);
     // The user's Xcode may put products in a folder of its own, and then not in the one above.
     arguments.push("-IDEBuildLocationStyle=Unique".into());
     // Xcode registers only the phone it builds for.
-    let registers = udid.filter(|_| signing.is_some_and(|signing| signing.update_profiles));
-    let platform = registers.map_or_else(
-        || if signing.is_some() { "generic/platform=iOS".to_owned() } else { "generic/platform=iOS Simulator".to_owned() },
-        |udid| format!("id={udid}"),
-    );
-    arguments.extend(["-destination".into(), platform]);
-    if registers.is_some() {
-        arguments.extend(["-destination-timeout", "20", "-allowProvisioningDeviceRegistration"].map(Into::into));
+    let destination = if signing.update_profiles { format!("id={udid}") } else { "generic/platform=iOS".into() };
+    arguments.extend(["-destination".into(), destination]);
+    if signing.update_profiles {
+        arguments.extend(["-destination-timeout", "20", "-allowProvisioningDeviceRegistration", "-allowProvisioningUpdates"].map(Into::into));
     }
-    arguments.extend(["COMPILER_INDEX_STORE_ENABLE=NO", "DEBUG_INFORMATION_FORMAT=dwarf"].map(Into::into));
-    // A simulator runs on this Mac, whose chip may not be an iPhone's.
-    let chip = if signing.is_none() && std::env::consts::ARCH == "x86_64" { "x86_64" } else { "arm64" };
-    arguments.extend([format!("ARCHS={chip}"), "ONLY_ACTIVE_ARCH=NO".into()]);
-    if let Some(Signing { team, bundle_prefix, update_profiles }) = signing {
-        arguments.extend([format!("DEVELOPMENT_TEAM={team}"), "CODE_SIGN_STYLE=Automatic".into(), format!("E2E_BUNDLE_PREFIX={bundle_prefix}")]);
-        if *update_profiles {
-            arguments.push("-allowProvisioningUpdates".into());
-        }
-    }
+    arguments.extend(["COMPILER_INDEX_STORE_ENABLE=NO", "DEBUG_INFORMATION_FORMAT=dwarf", "ARCHS=arm64", "ONLY_ACTIVE_ARCH=NO"].map(Into::into));
+    arguments.extend([
+        format!("DEVELOPMENT_TEAM={}", signing.team),
+        "CODE_SIGN_STYLE=Automatic".into(),
+        format!("E2E_BUNDLE_PREFIX={}", signing.bundle_prefix),
+    ]);
     arguments
 }
 
-fn build(artifact: &Artifact, scratch: &Path, signing: Option<&Signing>, udid: Option<&str>, call: &Call) -> Outcome<()> {
+fn build(artifact: &Artifact, scratch: &Path, signing: &Signing, udid: &str, call: &Call) -> Outcome<()> {
     let project = scratch.join("source");
     for (path, content) in SOURCES {
         let path = project.join(path);
@@ -309,7 +283,7 @@ fn build(artifact: &Artifact, scratch: &Path, signing: Option<&Signing>, udid: O
         .find(|path| path.extension().is_some_and(|extension| extension == "xctestrun"));
     let Some(plan) = plan.filter(|_| ran.ok) else {
         let log = format!("{}\n{}", String::from_utf8_lossy(&ran.stdout), ran.stderr);
-        if let Some(explained) = signing.and_then(|signing| explain(&log, signing)) {
+        if let Some(explained) = explain(&log, signing) {
             return Err(explained);
         }
         let errors: Vec<&str> = log.lines().filter(|line| line.contains("error:")).take(6).collect();
@@ -361,7 +335,7 @@ mod tests {
     #[test]
     fn a_new_build_waits_for_the_installs_of_the_one_it_replaces() {
         let cache = std::env::temp_dir().join(format!("e2e-build-{}", std::process::id()));
-        let artifact = Artifact::at(&cache, "iphoneos-1".into(), None);
+        let artifact = Artifact::at(&cache, "iphoneos-1".into());
         let products = cache.join("products");
         for (dir, content) in [(&artifact.dir, "old"), (&products, "new")] {
             std::fs::create_dir_all(dir).unwrap();
@@ -422,28 +396,25 @@ mod tests {
     fn a_build_is_named_by_everything_that_changes_it() {
         let team = |team: &str, prefix: &str, update| Signing { team: team.into(), bundle_prefix: prefix.into(), update_profiles: update };
         let source: [(&str, &[u8]); 1] = [("a", b"b")];
-        let base = key("27A1", None, &source);
-        assert!(base.starts_with("iphonesimulator-") && base.len() == "iphonesimulator-".len() + 20);
-        assert_eq!(base, key("27A1", None, &source));
         let mine = team("AAAAAAAAAA", "dev.e2e.a", false);
+        let base = key("27A1", &mine, &source);
+        assert!(base.starts_with("iphoneos-") && base.len() == "iphoneos-".len() + 20);
+        assert_eq!(base, key("27A1", &team("AAAAAAAAAA", "dev.e2e.a", true), &source));
         let all = [
             base,
-            key("27A2", None, &source),
-            key("27A1", None, &[("ab", b"")]),
-            key("27A1", Some(&mine), &source),
-            key("27A1", Some(&team("BBBBBBBBBB", "dev.e2e.a", false)), &source),
-            key("27A1", Some(&team("AAAAAAAAAA", "dev.e2e.b", false)), &source),
+            key("27A2", &mine, &source),
+            key("27A1", &mine, &[("ab", b"")]),
+            key("27A1", &team("BBBBBBBBBB", "dev.e2e.a", false), &source),
+            key("27A1", &team("AAAAAAAAAA", "dev.e2e.b", false), &source),
         ];
         assert_eq!(all.iter().collect::<std::collections::HashSet<_>>().len(), all.len());
-        // It says how to get a profile, and the build is the same.
-        assert_eq!(key("27A1", Some(&team("AAAAAAAAAA", "dev.e2e.a", true)), &source), all[3]);
     }
 
     #[test]
     fn xcode_changes_the_apple_account_only_when_told_to() {
         let built = |update_profiles| {
             let signing = Signing { team: "AAAAAAAAAA".into(), bundle_prefix: "dev.e2e.a".into(), update_profiles };
-            arguments(Path::new("/p"), Path::new("/o"), Some(&signing), Some("00008150-001A2B3C4D5E6F70"))
+            arguments(Path::new("/p"), Path::new("/o"), &signing, "00008150-001A2B3C4D5E6F70")
         };
         let to = |arguments: &[String]| arguments[arguments.iter().position(|argument| argument == "-destination").unwrap() + 1].clone();
         assert!(!built(false).iter().any(|argument| argument.contains("rovisioning")));
@@ -451,12 +422,7 @@ mod tests {
         assert!(["-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration"].iter().all(|flag| built(true).iter().any(|argument| argument == flag)));
         assert_eq!(to(&built(true)), "id=00008150-001A2B3C4D5E6F70", "Xcode registers no phone for a generic build");
         assert!(built(false).contains(&"E2E_BUNDLE_PREFIX=dev.e2e.a".into()));
-    }
-
-    /// Xcode takes the setting only with its `=`.
-    #[test]
-    fn the_products_go_where_the_driver_looks_whatever_xcode_is_set_to() {
-        assert!(arguments(Path::new("/p"), Path::new("/o"), None, None).contains(&"-IDEBuildLocationStyle=Unique".into()));
+        assert!(built(false).contains(&"-IDEBuildLocationStyle=Unique".into()));
     }
 
     #[test]

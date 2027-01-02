@@ -54,7 +54,6 @@ pub struct DeviceInfo {
     pub name: String,
     pub platform: Platform,
     pub kind: DeviceKind,
-    /// The backend that lists the device, and drives it unless a session names another.
     pub backend: DeviceBackend,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub os_version: Option<String>,
@@ -93,10 +92,6 @@ pub enum AndroidCoordinates {
 pub struct DeviceSessionConfig {
     pub platform: Platform,
     pub device_id: String,
-    /// Omitted, the platform decides: an Android id that starts with `apksim:` is one of apksim's, and an iOS
-    /// one that is a UUID is a simulator's.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub backend: Option<DeviceBackend>,
     /// Android only; `dp` when omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coordinates: Option<AndroidCoordinates>,

@@ -841,7 +841,7 @@ impl AndroidSession {
             // browser redraws can exceed 1 s, so wait for 150 ms of quiet up to 2 s and retry once if the first settle saw no frames.
             self.changed_at = Instant::now();
             let capped = call.capped(Duration::from_secs(2));
-            let finish = |session: &mut Self| match session.wait_still(&SettleParams { quiet_ms: 150, timeout_ms: 2000 }, &capped) {
+            let finish = |session: &mut Self| match session.wait_for_frames(&SettleParams { quiet_ms: 150, timeout_ms: 2000 }, &capped) {
                 Ok(result) => call.check().map(|()| Some(result)).map_err(DriverFailure::delivered),
                 Err(failure) if failure.code == DriverErrorCode::Timeout && !call.remaining().is_zero() => {
                     call.check().map(|()| None).map_err(DriverFailure::delivered)
@@ -851,7 +851,7 @@ impl AndroidSession {
             if let Some(first) = finish(self)?
                 && first.frames == 0
                 && first.settled
-                && first.waited_ms < 250.0
+                && self.changed_at.elapsed() < Duration::from_millis(250)
             {
                 self.changed_at = Instant::now();
                 let _ = finish(self)?;
