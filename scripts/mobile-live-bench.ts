@@ -136,6 +136,19 @@ interface NativeDriverLike {
   ) => Promise<{
     readonly ok: boolean;
     readonly value?: {
+      openApp: (
+        params: {
+          readonly bundleId: string;
+          readonly relaunch: boolean;
+          readonly arguments: readonly string[];
+          readonly environment: Record<string, string>;
+        },
+        call: { readonly timeoutMs: number; readonly signal: AbortSignal },
+      ) => Promise<{ readonly ok: boolean; readonly error?: unknown }>;
+      closeApp: (
+        params: { readonly bundleId: string },
+        call: { readonly timeoutMs: number; readonly signal: AbortSignal },
+      ) => Promise<unknown>;
       snapshot: (
         params: { readonly interactiveOnly: boolean },
         call: { readonly timeoutMs: number; readonly signal: AbortSignal },
@@ -480,19 +493,29 @@ async function runLiveTrial(
     });
 
     const rawOpen = await driver.openSession({ platform, deviceId }, { timeoutMs: 30_000, signal: ac.signal });
-    if (rawOpen.ok && rawOpen.value !== undefined) {
-      const rawSession = rawOpen.value;
-      try {
-        await rawSession.snapshot({ interactiveOnly: false }, { timeoutMs: 20_000, signal: ac.signal });
-        for (let i = 0; i < 5; i += 1) {
-          const shot = await time('snapshot-raw', () =>
-            rawSession.snapshot({ interactiveOnly: false }, { timeoutMs: 20_000, signal: ac.signal }),
-          );
-          if (!shot.ok) throw new Error(`raw snapshot failed: ${JSON.stringify(shot.error)}`);
-        }
-      } finally {
-        await rawSession.close({ timeoutMs: 10_000, signal: ac.signal }).catch(() => undefined);
+    if (!rawOpen.ok || rawOpen.value === undefined) {
+      throw new Error(`raw openSession failed: ${JSON.stringify(rawOpen.error)}`);
+    }
+    const rawSession = rawOpen.value;
+    try {
+      const opened = await rawSession.openApp(
+        { bundleId, relaunch: true, arguments: [], environment: {} },
+        { timeoutMs: 30_000, signal: ac.signal },
+      );
+      if (!opened.ok) {
+        throw new Error(`raw openApp failed: ${JSON.stringify(opened.error)}`);
       }
+      const warm = await rawSession.snapshot({ interactiveOnly: false }, { timeoutMs: 20_000, signal: ac.signal });
+      if (!warm.ok) throw new Error(`raw warmup snapshot failed: ${JSON.stringify(warm.error)}`);
+      for (let i = 0; i < 5; i += 1) {
+        const shot = await time('snapshot-raw', () =>
+          rawSession.snapshot({ interactiveOnly: false }, { timeoutMs: 20_000, signal: ac.signal }),
+        );
+        if (!shot.ok) throw new Error(`raw snapshot failed: ${JSON.stringify(shot.error)}`);
+      }
+    } finally {
+      await rawSession.closeApp({ bundleId }, { timeoutMs: 10_000, signal: ac.signal }).catch(() => undefined);
+      await rawSession.close({ timeoutMs: 10_000, signal: ac.signal }).catch(() => undefined);
     }
   } finally {
     if (handle !== undefined) await handle.dispose({ signal: ac.signal }).catch(() => undefined);
