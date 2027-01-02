@@ -188,9 +188,20 @@ impl BoundsTracker {
         // was read reaches it whether it stopped there or went twice as far, and one that leaves it may reach something else.
         let touch = at.unwrap_or(rect.center());
         let lands = Point { x: touch.x + there.x - rect.x, y: touch.y + there.y - rect.y };
-        let reaches = there.is_finite() && rect.contains(lands) && self.viewport.contains(lands) && (!anchored || from.contains(lands));
+        let anchored_holds = !anchored || (from.contains(lands) && project_edges(&from, &rect, ahead / took).contains(lands));
+        let reaches = there.is_finite() && rect.contains(lands) && self.viewport.contains(lands) && anchored_holds;
         if reaches { Placement::Passing(there) } else { Placement::Moving }
     }
+}
+
+/// Projects each edge of `rect` forward by `factor` times its change from `from`, so a shrinking edge-clipped element
+/// whose center will have slid off the touch point before `LANDS` is not treated as still.
+fn project_edges(from: &Rect, rect: &Rect, factor: f64) -> Rect {
+    let left = rect.x + (rect.x - from.x) * factor;
+    let right = (rect.x + rect.width) + ((rect.x + rect.width) - (from.x + from.width)) * factor;
+    let top = rect.y + (rect.y - from.y) * factor;
+    let bottom = (rect.y + rect.height) + ((rect.y + rect.height) - (from.y + from.height)) * factor;
+    Rect { x: left, y: top, width: (right - left).max(0.0), height: (bottom - top).max(0.0) }
 }
 
 /// Since when every look at the screen found the same thing going on, such as frames being drawn or an app in a transition,
