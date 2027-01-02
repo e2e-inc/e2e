@@ -271,7 +271,7 @@ export class SurfaceApps {
         instead = await this.inFrontInstead(app, raw, read);
         sameHandle();
         if (instead === undefined) {
-          last = this.platform === 'android' && !hasAndroidContent(raw) ? await this.waitForAndroidContent(label, sameHandle, until, signal) : undefined;
+          last = this.platform === 'android' && !hasAndroidContent(raw) ? await this.waitForAndroidContent(label, sameHandle, until, signal, last) : undefined;
           if (last === undefined) return;
         } else {
           away ??= new Deadline(LAUNCH_FRONT_CAP_MS);
@@ -300,10 +300,10 @@ export class SurfaceApps {
     });
   }
 
-  private async waitForAndroidContent(label: string, sameHandle: () => void, until: Deadline, signal: AbortSignal): Promise<Error | undefined> {
+  private async waitForAndroidContent(label: string, sameHandle: () => void, until: Deadline, signal: AbortSignal, before: Error | undefined): Promise<Error | undefined> {
     const cap = new Deadline(Math.min(ANDROID_CONTENT_CAP_MS, Math.floor(until.remaining() / 2)));
     let readable = false;
-    let unread: Error | undefined;
+    let unread = before;
     while (!cap.expired()) {
       sameHandle();
       if (signal.aborted) throw cancelled(`${label} cancelled`);

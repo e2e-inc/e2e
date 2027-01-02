@@ -1030,4 +1030,36 @@ describe('lifecycle', () => {
     await rejected;
     expect(Date.now() - started).toBeLessThanOrEqual(10_000);
   });
+
+  it('app.open() keeps an earlier full read failure when a slow read of a blank Android screen leaves no time for another', async () => {
+    vi.useFakeTimers();
+    const h = harness({ platform: 'android', bundleId: 'com.google.android.contacts' });
+    await h.start();
+    await h.open();
+    const slow = deferred();
+    let fullReads = 0;
+    let slowRead: AbortSignal | undefined;
+    h.fake.respond('snapshot', async (params, call) => {
+      if (params?.interactiveOnly === true) {
+        if (fullReads > 0) {
+          slowRead = call.signal;
+          await slow.promise;
+        }
+        return { ...shell, nodes: [sysBack] };
+      }
+      fullReads += 1;
+      throw unreadable();
+    });
+    const rejected = expect(h.handle.openApp!(undefined, { ...operation(), timeoutMs: 10_000 })).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringMatching(/its screen stayed unreadable: .*no content to read yet/),
+    });
+    await vi.advanceTimersByTimeAsync(9_749);
+    const readsBefore = fullReads;
+    slow.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await rejected;
+    expect(slowRead?.aborted).toBe(false);
+    expect(fullReads).toBe(readsBefore);
+  });
 });
