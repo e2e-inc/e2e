@@ -253,6 +253,7 @@ function classKind(entry: ProjectedNode, platform: MobilePlatform): string | und
   const node = entry.raw;
   const full = foldedRole(roleOrElement(node));
   const name = platform === 'android' ? full.slice(full.lastIndexOf('.') + 1) : full;
+  if (platform === 'android' && name === 'view' && node.roleDescription?.toLowerCase() === 'menu pop up button') return 'combobox';
   const kind = platform === 'android' && name === 'textview' ? 'text' : CLASS_KINDS.get(name);
   if (node.subrole === FLOATING_TAB_BAR) return 'tab-bar';
   if (node.subrole === FLOATING_TAB) return 'tab';

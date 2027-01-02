@@ -64,6 +64,11 @@ export function mayTakeText(node: SemanticNode): boolean {
   return children.length > 0 && children.every((child) => child.role === 'text' && child.children === undefined);
 }
 
+export function isPicker({ kind, node: { role, states } }: ProjectedNode): boolean {
+  if (role !== 'combobox' || states?.readonly === false) return false;
+  return states?.disabled !== true || ANDROID_ROLE_MAP[kind] !== 'textbox';
+}
+
 const FIELD_ROLES: ReadonlySet<string> = new Set(['textbox', 'searchbox']);
 
 export function withEmptyState(node: SemanticNode): SemanticNode {
@@ -259,7 +264,9 @@ function roleOf(kind: string, android: boolean, subrole: string | undefined, par
 }
 
 function pressedRole(source: RawNode, kind: string, android: boolean, role: string | undefined): string | undefined {
-  return android && kind === 'image-view' && source.touchable === true ? 'button' : role;
+  if (android && kind === 'image-view' && source.touchable === true) return 'button';
+  if (android && kind === 'view' && source.roleDescription?.toLowerCase() === 'menu pop up button') return 'combobox';
+  return role;
 }
 
 function containerKind(parent: ProjectedNode | undefined): string | undefined {
