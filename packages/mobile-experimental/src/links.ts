@@ -70,7 +70,8 @@ export function linkLabel(input: string): string {
   return url.href;
 }
 
-export function appLabel(app: string): string {
+export function appLabel(app: unknown): string {
+  if (typeof app !== 'string') return typeof app;
   return isLink(app) ? LINK_PLACEHOLDER : app;
 }
 

@@ -9,5 +9,6 @@ const HARDWARE_BUTTONS = Object.keys({
 
 export function requireHardwareButton(button: unknown): asserts button is HardwareButton {
   if (typeof button === 'string' && HARDWARE_BUTTONS.includes(button)) return;
-  throw new TestError('INVALID_ARGUMENT', `context.pressButton(${JSON.stringify(button)}): not a hardware button; press one of ${HARDWARE_BUTTONS.join(', ')}`);
+  const shown = typeof button === 'string' ? JSON.stringify(button) : typeof button;
+  throw new TestError('INVALID_ARGUMENT', `context.pressButton(${shown}): not a hardware button; press one of ${HARDWARE_BUTTONS.join(', ')}`);
 }

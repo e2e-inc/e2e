@@ -48,22 +48,31 @@ function wireTimeout(timeoutMs: number): number | undefined {
   return Math.min(MAX_TIMEOUT_MS, Math.max(1, Math.ceil(timeoutMs)));
 }
 
-function findNonFiniteNumber(value: unknown, at: string, seen = new Set<object>()): string | undefined {
-  if (typeof value === 'number') return Number.isFinite(value) ? undefined : at;
-  if (typeof value !== 'object' || value === null || seen.has(value)) return undefined;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) {
-      const bad = findNonFiniteNumber(value[i], `${at}[${i}]`, seen);
+function findBadWireArg(value: unknown, at: string, ancestors = new Set<object>(), cleared = new Set<object>()): string | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? undefined : `${at} must be a finite number`;
+  if (typeof value === 'function' || typeof value === 'symbol' || typeof value === 'bigint') return `${at} must not be ${typeof value}`;
+  if (typeof value !== 'object' || value === null || cleared.has(value)) return undefined;
+  if (ancestors.has(value)) return `${at} must not be circular`;
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        if (value[i] === undefined) return `${at}[${i}] must not be undefined`;
+        const bad = findBadWireArg(value[i], `${at}[${i}]`, ancestors, cleared);
+        if (bad !== undefined) return bad;
+      }
+      cleared.add(value);
+      return undefined;
+    }
+    for (const [key, entry] of Object.entries(value)) {
+      const bad = findBadWireArg(entry, `${at}.${key}`, ancestors, cleared);
       if (bad !== undefined) return bad;
     }
+    cleared.add(value);
     return undefined;
+  } finally {
+    ancestors.delete(value);
   }
-  for (const [key, entry] of Object.entries(value)) {
-    const bad = findNonFiniteNumber(entry, `${at}.${key}`, seen);
-    if (bad !== undefined) return bad;
-  }
-  return undefined;
 }
 
 const CLOSE_LATE_SESSION_MS = 10_000;
@@ -77,11 +86,9 @@ export function nativeDriver(load: () => NativeMobileDriver = loadNativeDriver):
     const wiredTimeout = wireTimeout(timeoutMs);
     if (wiredTimeout === undefined) return refused('INVALID_ARGUMENT', 'timeoutMs must not be NaN');
     for (let i = 0; i < args.length; i += 1) {
-      if (args[i] === undefined || typeof args[i] === 'function' || typeof args[i] === 'symbol') {
-        return refused('INVALID_ARGUMENT', `params must not be ${typeof args[i]}`);
-      }
-      const bad = findNonFiniteNumber(args[i], 'params');
-      if (bad !== undefined) return refused('INVALID_ARGUMENT', `${bad} must be a finite number`);
+      if (args[i] === undefined) return refused('INVALID_ARGUMENT', 'params must not be undefined');
+      const bad = findBadWireArg(args[i], 'params');
+      if (bad !== undefined) return refused('INVALID_ARGUMENT', bad);
     }
     const requestId = randomUUID();
     const cancel = (): void => {

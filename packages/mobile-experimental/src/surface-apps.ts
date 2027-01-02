@@ -494,6 +494,9 @@ export class SurfaceApps {
   }
 
   private async install(appPath: string | undefined, options: InstallAppOptions, operation: Operation): Promise<InstalledApp> {
+    if (appPath !== undefined && typeof appPath !== 'string') {
+      throw new TestError('INVALID_ARGUMENT', `app.install(): path must be a string, got ${typeof appPath}`);
+    }
     const build = appPath ?? this.declared.appPath;
     if (build === undefined) throw invalidState("app.install() needs a build: pass a path, or name one with the engine's app.appPath");
     const resolved = path.resolve(this.projectRoot, build);
@@ -552,6 +555,9 @@ export class SurfaceApps {
   }
 
   private appArgument(method: string, app: string | undefined): string {
+    if (app !== undefined && typeof app !== 'string') {
+      throw new TestError('INVALID_ARGUMENT', `${method}: app must be a string, got ${typeof app}`);
+    }
     const target = app ?? this.pinnedApp;
     if (target === undefined) {
       throw invalidState(`${method} needs an app: pass a bundle id or package, pin one with the engine's app.bundleId, or ${UNINSTALLED_BUILD}`);

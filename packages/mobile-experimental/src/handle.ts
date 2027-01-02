@@ -94,7 +94,13 @@ export function sessionHandle(held: RevocableHandle<NativeMobileSurface>): Mobil
         metadata: deviceMetadata(held),
         app: {
           install: step(
-            { name: 'app.install', label: (appPath?: string) => appPath ?? held.current?.apps.declared.appPath ?? 'appPath' },
+            {
+              name: 'app.install',
+              label: (appPath?: string) => {
+                if (typeof appPath === 'string') return appPath;
+                return appPath === undefined ? (held.current?.apps.declared.appPath ?? 'appPath') : typeof appPath;
+              },
+            },
             (call, appPath?: string, options?: InstallAppOptions) => held.value.apps.installApp(appPath, options ?? {}, call),
           ),
           uninstall: step({ name: 'app.uninstall', label: appId }, (call, app?: string) => held.value.apps.uninstallApp(app, call)),
