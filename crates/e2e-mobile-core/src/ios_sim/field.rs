@@ -514,6 +514,10 @@ pub trait Keyboard: Sized {
         if !shifts || !self.drops_shift() {
             return work(self);
         }
+        self.with_hardware_keys(target, call, work)
+    }
+
+    fn with_hardware_keys<T>(&mut self, target: Option<&Target>, call: &Call, work: impl FnOnce(&mut Self) -> Outcome<T>) -> Outcome<T> {
         self.switched(target, call, |state| {
             let done = work(state)?;
             call.wait(READ)?;
@@ -558,8 +562,8 @@ pub trait Keyboard: Sized {
             }
             state.fill_focused(text, params, on, call)
         };
-        if in_page && filled && clears {
-            return self.switched(Some(target), call, fill);
+        if in_page && filled {
+            return self.with_hardware_keys(Some(target), call, fill);
         }
         self.with_shift(needs_shift(text) || filled, Some(target), call, fill)
     }
@@ -667,15 +671,8 @@ pub trait Keyboard: Sized {
                 let reacts = reacts || (like_hint && matches!(state.takes_more(rest.by_ref().take(1), named, pace.max(SLOW_PACE), call)?, More::Taken));
                 Ok((left, state.enter(rest.as_str(), target, params.sensitive, Instant::now(), pace.max(SLOW_PACE), call)?, reacts))
             };
-            (old, may_leave, reacts) = if surely {
-                self.switched(Some(target), call, |state| {
-                    let done = again(state)?;
-                    call.wait(READ)?;
-                    Ok(done)
-                })?
-            } else {
-                self.with_shift(true, Some(target), call, again)?
-            };
+            (old, may_leave, reacts) =
+                if surely { self.with_hardware_keys(Some(target), call, again)? } else { self.with_shift(true, Some(target), call, again)? };
         }
     }
 
@@ -1274,8 +1271,8 @@ mod tests {
 
     #[test]
     fn a_web_field_that_misses_the_caret_move_is_emptied_even_when_shift_works() {
-        for (secure, text) in [(false, ""), (true, "newcode"), (false, "Zürich")] {
-            let mut form = Form { drops_shift: false, in_page: true, secure, sensitive: secure, ..Form::holding("hello world") };
+        for (secure, text) in [(false, ""), (false, "abc"), (true, "newcode"), (false, "Zürich")] {
+            let mut form = Form { drops_shift: false, in_page: true, full: 12, secure, sensitive: secure, ..Form::holding("hello world") };
             form.fill(text).expect("the page takes Command+A");
             assert_eq!(form.values[0], text);
         }
