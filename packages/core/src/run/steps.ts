@@ -444,6 +444,7 @@ export class StepRecorder {
   private retainSteps: number | undefined;
   // oxlint-disable-next-line no-unused-private-class-members -- read and written through `this.report`, another StepRecorder
   private opened = 0;
+  private latestEndMs = -Infinity;
   private readonly hold: RecorderHold | undefined;
   private readonly report: StepRecorder;
   private readonly actor: string | undefined;
@@ -939,6 +940,8 @@ export class StepRecorder {
   }
 
   private publishEnd(record: StepRecord, verifies?: true): void {
+    const endMs = Date.parse(record.startedAt) + record.durationMs;
+    if (Number.isFinite(endMs)) this.latestEndMs = Math.max(this.latestEndMs, endMs);
     this.onProgress?.({
       phase: 'end',
       kind: record.kind,
@@ -1095,18 +1098,26 @@ export class StepRecorder {
     if (startedAt === undefined) return undefined;
     const eventMs = Date.parse(startedAt);
     if (!Number.isFinite(eventMs)) return undefined;
+    const mayCover = eventMs <= this.latestEndMs || this.activeAt(eventMs);
     let fallback: StepRecord | undefined;
     for (let index = this.steps.length - 1; index >= 0; index -= 1) {
       const candidate = this.steps[index]!;
       if (candidate.actor !== this.actor || candidate.kind === 'step') continue;
       const stepMs = Date.parse(candidate.startedAt);
       if (!Number.isFinite(stepMs) || stepMs > eventMs) continue;
-      if (this.active.has(candidate.id) || eventMs <= stepMs + candidate.durationMs) {
+      if (!mayCover || this.active.has(candidate.id) || eventMs <= stepMs + candidate.durationMs) {
         return candidate;
       }
       fallback ??= candidate;
     }
     return fallback;
+  }
+
+  private activeAt(eventMs: number): boolean {
+    for (const { record } of this.active.values()) {
+      if (record.kind !== 'step' && Date.parse(record.startedAt) <= eventMs) return true;
+    }
+    return false;
   }
 
   private networkLine(network: AppNetworkEvent): string {

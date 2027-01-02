@@ -4,8 +4,10 @@ import { stripVTControlCharacters } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { defineEngine } from '@e2e-dev/core/lib/engine/index';
 import { createFakeEngine, startWith } from '../helpers/fake-engine.ts';
+import { judgment } from '../helpers/fake-model.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { runProject, type FixtureProject } from '../helpers/run-project.ts';
+import { createScriptedInstance, scriptedResult } from '../helpers/scripted-model.ts';
 import { snapshot } from '../helpers/snapshot.ts';
 
 describe('list reporter output', () => {
@@ -48,6 +50,51 @@ describe('list reporter output', () => {
       const summary = readFileSync(path.join(project.dir, '.e2e', 'summary.md'), 'utf8');
       expect(summary).toContain('**Repeats:** 1 of 2 tests passed all 3 runs');
       expect(summary).toContain(`\`tests/repeat.e2e.ts\` fails every other &lt;b&gt;attempt&lt;/b&gt;: ${line}`);
+    } finally {
+      stdoutWrite.mockRestore();
+      project?.cleanup();
+    }
+  });
+
+  it('prints each agent step under every test.step open around it when stdout is not a terminal', async () => {
+    const written: string[] = [];
+    const stdoutWrite = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    let project: FixtureProject | undefined;
+    try {
+      const run = await runProject(
+        { 'tests/steps.e2e.ts': `import { test } from 'e2e';
+          test('pays', async ({ app, agent, screen }) => {
+            await app.open();
+            await agent.assert('signed in');
+            await test.step('Check out', async () => {
+              await screen.navigate('/cart');
+              await test.step('Pay', async () => {
+                await screen.navigate('/pay');
+                await agent.assert('paid');
+              });
+              await agent.assert('receipt shown');
+            });
+          });` },
+        {
+          config: engineConfig(createFakeEngine().engine, {
+            agents: { default: { model: createScriptedInstance('test', 'judge', async () => scriptedResult([{ type: 'text', text: JSON.stringify(judgment(true, 'yes')) }], 'stop')) } },
+            cache: 'off',
+          }),
+          runOptions: { quiet: false },
+        },
+      );
+      project = run.project;
+      stdoutWrite.mockRestore();
+      expect(run.outcome.exitCode, JSON.stringify(run.outcome.results[0]?.attempts[0]?.error)).toBe(0);
+      const rows = stripVTControlCharacters(written.join('')).split('\n').filter((row) => row.includes('agent.assert'));
+      expect(rows.map((row) => row.trim().replace(/" .*$/u, '"'))).toEqual([
+        '✓ pays > agent.assert "signed in"',
+        '✓ pays > Check out > Pay > agent.assert "paid"',
+        '✓ pays > Check out > agent.assert "receipt shown"',
+      ]);
     } finally {
       stdoutWrite.mockRestore();
       project?.cleanup();

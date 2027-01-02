@@ -57,26 +57,30 @@ interface StandbySlot {
 }
 
 export class StandbyWorker {
-  static start(projectRoot: string, env: NodeJS.ProcessEnv, count = 1): StandbyWorker | undefined {
+  private readonly slots: StandbySlot[] = [];
+
+  static start(projectRoot: string, env: NodeJS.ProcessEnv): StandbyWorker | undefined {
     if (onBun || env.NODE_OPTIONS || env.NODE_DEBUG || env.NODE_DEBUG_NATIVE) return undefined;
-    const total = Math.max(1, Math.min(count, MAX_STANDBY_WORKERS));
-    const forked = workerEnv(env);
-    const slots: StandbySlot[] = [];
-    for (let index = 0; index < total; index += 1) {
+    const standby = new StandbyWorker(projectRoot, workerEnv(env));
+    standby.fill(1);
+    return standby;
+  }
+
+  private constructor(private readonly projectRoot: string, private readonly env: NodeJS.ProcessEnv) {}
+
+  fill(count: number): void {
+    while (this.slots.length < Math.min(count, MAX_STANDBY_WORKERS)) {
       try {
-        const child = forkWorker(projectRoot, forked);
+        const child = forkWorker(this.projectRoot, this.env);
         const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
         child.unref();
         child.channel?.unref();
-        slots.push({ child, closed, state: 'waiting' });
+        this.slots.push({ child, closed, state: 'waiting' });
       } catch {
         break;
       }
     }
-    return slots.length === 0 ? undefined : new StandbyWorker(slots, forked);
   }
-
-  private constructor(private readonly slots: StandbySlot[], private readonly env: NodeJS.ProcessEnv) {}
 
   adopt(env: NodeJS.ProcessEnv): ChildProcess | undefined {
     if (!isDeepStrictEqual(env, this.env)) {
@@ -123,6 +127,10 @@ export class StandbyWorker {
       closing.push(slot.closed);
     }
     await Promise.all(closing);
+  }
+
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.discard();
   }
 
   private ref(child: ChildProcess): void {
