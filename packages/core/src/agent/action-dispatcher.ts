@@ -456,7 +456,7 @@ export class ActionDispatcher {
 
   private async switchTab(tab: number): Promise<void> {
     if (!Number.isSafeInteger(tab) || tab < 1) {
-      throw new TestError('INVALID_ARGUMENT', 'switchTab requires a tab number from 1');
+      throw new TestError('INVALID_ARGUMENT', `switchTab requires a ${this.runtime.target.screenKind ?? 'tab'} number from 1`);
     }
     await this.runAction('switchTab', async () => {
       await this.session.app.switchTab(tab - 1, this.accounting.operation());
@@ -466,7 +466,7 @@ export class ActionDispatcher {
 
   private async closeTab(tab: number): Promise<void> {
     if (!Number.isSafeInteger(tab) || tab < 1) {
-      throw new TestError('INVALID_ARGUMENT', 'closeTab requires a tab number from 1');
+      throw new TestError('INVALID_ARGUMENT', `closeTab requires a ${this.runtime.target.screenKind ?? 'tab'} number from 1`);
     }
     await this.runAction('closeTab', async () => {
       await this.session.app.closeTab(tab - 1, this.accounting.operation());
@@ -710,6 +710,7 @@ export class ActionDispatcher {
     this.assertAllowed(name);
     this.options.trace()?.beforeDispatch();
     const { redact } = this.runtime;
+    const screenKind = this.runtime.target.screenKind ?? 'tab';
     let action: RecordableAction;
     try {
       action = await this.inFlight(() =>
@@ -717,7 +718,7 @@ export class ActionDispatcher {
           this.runtime,
           { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name },
           body,
-          (committed) => ({ detail: describeAction(committed, redact).summary }),
+          (committed) => ({ detail: describeAction(committed, redact, screenKind).summary }),
         ),
       );
     } catch (cause) {
@@ -731,7 +732,7 @@ export class ActionDispatcher {
     else if (action.screens > 0) this.actedFrom = undefined;
     this.armAfter(action);
     this.recordTrace(action);
-    await this.notify(action.name, (fields) => actionEvent(action, { ...fields, summary: describeAction(action, redact).summary }));
+    await this.notify(action.name, (fields) => actionEvent(action, { ...fields, summary: describeAction(action, redact, screenKind).summary }));
   }
 
   private recordTrace(action: RecordableAction): void {

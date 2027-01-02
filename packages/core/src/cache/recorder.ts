@@ -1,7 +1,7 @@
 import { canVerify, readChecks, type ReplayCheck } from './checks.ts';
 import { describeAction, type DescribedAction, type PlacedPoint, type RecordableAction } from '../agent/actions.ts';
 import type { RedactedNode } from '../agent/observation.ts';
-import type { ViewportPoint } from '../engine/surface.ts';
+import type { ScreenKind, ViewportPoint } from '../engine/surface.ts';
 import type { JsonValue } from '../types.ts';
 import { isRelocatableDescriptor } from './relocate.ts';
 import {
@@ -33,6 +33,7 @@ const NO_SUMMARY = 'step passed';
 export interface TraceRecorderOptions {
   readonly redact: (text: string) => string;
   readonly maxActions?: number;
+  readonly screenKind?: ScreenKind;
 }
 
 export type CompletedToolCall = {
@@ -46,9 +47,11 @@ export class TraceRecorder {
   private truncated = false;
   private readonly redact: (text: string) => string;
   private readonly maxActions: number;
+  private readonly screenKind: ScreenKind;
 
   constructor(options: TraceRecorderOptions) {
     this.redact = options.redact;
+    this.screenKind = options.screenKind ?? 'tab';
     this.maxActions = Math.min(options.maxActions ?? MAX_TRACE_ACTIONS, MAX_TRACE_ACTIONS);
   }
 
@@ -66,7 +69,7 @@ export class TraceRecorder {
 
   record(action: RecordableAction, path?: string, alertDigest?: string): void {
     if (!this.endsAtGap) {
-      const described = describeAction(action, this.redact);
+      const described = describeAction(action, this.redact, this.screenKind);
       if (described.unsafeTarget === true) this.truncated = true;
       const recorded = this.toRecorded(action, described);
       const onPath = this.anchorPath(path);

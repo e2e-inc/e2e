@@ -234,6 +234,7 @@ class ActDispatch {
             maxActions: this.accounting.maxActions,
             hasExplicitTimeout: spec.timeout !== undefined,
             step,
+            screenKind: runtime.target.screenKind ?? 'tab',
           });
   }
 

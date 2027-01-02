@@ -163,7 +163,7 @@ export class DesktopSurface {
   private copied: string | undefined;
   private chosenWindow: string | undefined;
   private readonly points = new PointWindows();
-  private readonly openWindows = new OpenWindows({ locked: () => this.requireDriver().screenLocked() === true, appName: () => this.appProcess.appName });
+  private readonly openWindows: OpenWindows;
   private readonly bindings = new Map<string, NodeBinding>();
   private readonly ids = new Map<string, string>();
   private sequence = 0;
@@ -189,7 +189,12 @@ export class DesktopSurface {
     readonly options: ResolvedDesktopOptions,
     readonly platform: DesktopPlatform,
     private readonly loadDriver: () => DesktopDriver = loadNativeDriver,
-  ) {}
+  ) {
+    this.openWindows = new OpenWindows(
+      { locked: () => this.requireDriver().screenLocked() === true, appName: () => this.appProcess.appName },
+      options.maxDepth,
+    );
+  }
 
   async start(options: SurfaceStartOptions): Promise<void> {
     if (this.options.attach && this.platform !== 'macos') {
@@ -527,7 +532,8 @@ export class DesktopSurface {
   async screens(operation: Pick<EngineCall, 'signal' | 'timeoutMs' | 'screenId'>): Promise<EngineScreenList> {
     if (operation.screenId !== undefined) this.requireApp();
     const windows = await this.ownWindows(operation, operation.screenId === undefined ? 'whileRunning' : 'appMustRun');
-    const listed = this.openWindows.inOrder(windows);
+    const chosen = this.activeChoice(windows);
+    const listed = this.openWindows.inOrder(windows, chosen);
     const { pid } = this.appProcess;
     if (listed.length === 0 && pid !== undefined && (await this.appProcess.running(pid))) this.unlessLocked();
     const active = this.activeWindow(windows)?.id;
@@ -551,7 +557,12 @@ export class DesktopSurface {
   }
 
   private named({ screenId }: Pick<EngineCall, 'screenId'>, windows: readonly RawWindow[]): CallWindow {
-    return this.openWindows.resolve(screenId, windows);
+    if (screenId === undefined) return { kind: 'active' };
+    const sheets = this.openWindows.attachedIds(windows, this.activeChoice(windows));
+    return this.openWindows.resolve(
+      screenId,
+      windows.filter((window) => !sheets.has(window.id)),
+    );
   }
 
   private activeChoice(windows: readonly RawWindow[]): string | undefined {
@@ -565,7 +576,7 @@ export class DesktopSurface {
 
   private activeWindow(windows: readonly RawWindow[]): RawWindow | undefined {
     const chosen = this.activeChoice(windows);
-    return chosen === undefined ? byPreference(windows)[0] : windows.find((window) => window.id === chosen);
+    return chosen === undefined ? byPreference(windows, this.openWindows.attachedIds(windows))[0] : windows.find((window) => window.id === chosen);
   }
 
   async closeApp(signal: AbortSignal, timeoutMs: number): Promise<void> {
@@ -718,7 +729,7 @@ export class DesktopSurface {
       if (scope !== STATUS_ITEMS && !open.has(scope)) this.ids.delete(identity);
     }
     this.points.keep(open);
-    const candidates = target === undefined ? byPreference(windows) : windows.filter((window) => window.id === target);
+    const candidates = target === undefined ? byPreference(windows, this.openWindows.attachedIds(windows)) : windows.filter((window) => window.id === target);
     const read = { windows, candidates: candidates.length, where };
     const failures: DriverFailure[] = [];
     const { pid } = this.appProcess;
@@ -786,7 +797,7 @@ export class DesktopSurface {
     try {
       const windows = await this.read('list windows', operation, (driver) => driver.listWindows(pid));
       const own = windows.filter((window) => window.pid === undefined || window.pid === pid);
-      this.openWindows.see(own);
+      this.openWindows.see(own, this.chosenWindow);
       return own;
     } catch (cause) {
       if (!(cause instanceof DriverFailure && NO_WINDOW_CODES.has(cause.code))) throw translate(cause, 'list windows', false);
@@ -817,7 +828,7 @@ export class DesktopSurface {
       return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'window' }, viewport: { width: 0, height: 0 } };
     }
     this.remember(screen.bindings.values());
-    const listed = this.openWindows.inOrder(read.windows);
+    const listed = this.openWindows.inOrder(read.windows, this.activeChoice(read.windows));
     const active = listed.findIndex((window) => window.id === screen.windowId);
     const pixels = options?.pixels === true ? await this.pixelsFor(screen, operation).catch((cause: unknown) => {
       if (cause instanceof EngineError && (cause.code === 'OPERATION_TIMEOUT' || cause.code === 'CANCELLED')) throw cause;

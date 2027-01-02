@@ -1,5 +1,5 @@
 import type { ParamTemplate } from '../cache/template.ts';
-import type { ViewportPoint, ViewportSize } from '../engine/surface.ts';
+import type { ScreenKind, ViewportPoint, ViewportSize } from '../engine/surface.ts';
 import { enclosingRow, firstLeafText, ownLabel, rowLabel, rowTitle, sectionHeading } from './container-label.ts';
 import { redactNode, type RedactedNode } from './observation.ts';
 import { normalizeReading } from './reading.ts';
@@ -195,7 +195,7 @@ function actionEnds(action: RecordableAction): { target?: ActionEnd; destination
   return {};
 }
 
-export function describeAction(action: RecordableAction, redact: (text: string) => string): DescribedAction {
+export function describeAction(action: RecordableAction, redact: (text: string) => string, screenKind: ScreenKind = 'tab'): DescribedAction {
   const { target: targetPlace, destination: destinationPlace } = actionEnds(action);
   const target = describePlaced(targetPlace, redact);
   const destination = describePlaced(destinationPlace, redact);
@@ -247,9 +247,9 @@ export function describeAction(action: RecordableAction, redact: (text: string) 
       case 'resize':
         return `resize the viewport to ${String(action.size.width)}x${String(action.size.height)}`;
       case 'switchTab':
-        return `switch to tab ${String(action.tab + 1)}`;
+        return `switch to ${screenKind} ${String(action.tab + 1)}`;
       case 'closeTab':
-        return `close tab ${String(action.tab + 1)}`;
+        return `close ${screenKind} ${String(action.tab + 1)}`;
       case 'typeText':
         return `type ${safe(action.value)} into the focused field${action.replace ? ', replacing its value' : ''}`;
       case 'pressKey':
