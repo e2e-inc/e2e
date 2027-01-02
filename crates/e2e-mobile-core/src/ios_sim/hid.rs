@@ -25,6 +25,10 @@ const TARGET_KEYBOARD: u32 = 0x64;
 /// Between two moves of a finger: 120 Hz, as a real screen reports them.
 const MOVE: Duration = Duration::from_micros(8333);
 
+/// Between a finger lift and the next touch down. The simulator drops a new touch-down that arrives right after the previous
+/// lift; this gives it time to clear while keeping two taps inside double-tap windows.
+const RETOUCH: Duration = Duration::from_millis(45);
+
 /// Between two keys. UIKit's keyboard queue can deadlock an app for good when many keys arrive at once in a web view, and a
 /// field takes about this long per character anyway.
 pub const KEY_PACE: Duration = Duration::from_millis(8);
@@ -374,7 +378,7 @@ pub struct Hid {
     size: ViewportSize,
     /// Set by input the device can react to.
     touched: Arc<AtomicBool>,
-    /// Where a finger is on the upright screen, for a recording that shows it.
+    /// Where a finger is on the upright screen, for a recording that shows it and for spacing the next touch.
     finger: Arc<Mutex<Option<Mark>>>,
     suspect: bool,
 }
@@ -444,14 +448,19 @@ impl Hid {
     }
 
     /// Puts a finger down, which lifts when it is dropped, so that a cancelled gesture leaves none on the screen.
-    fn finger_down(&self, at: Point, edge: Edge) -> Outcome<Finger<impl Fn(Point, Phase) -> Outcome<()>>> {
+    fn finger_down(&self, at: Point, edge: Edge, call: &Call) -> Outcome<Finger<impl Fn(Point, Phase) -> Outcome<()>>> {
+        let lifted = self.finger.lock().unwrap_or_else(PoisonError::into_inner).and_then(|mark| mark.lifted);
+        let wait = retouch_wait(lifted, Instant::now());
+        if !wait.is_zero() {
+            call.wait(wait)?;
+        }
         Finger::down(at, move |at, phase| self.touch(at, phase, edge))
     }
 
     /// `at` is a point of the upright screen, as in every gesture here.
     pub fn press(&self, at: Point, hold: Duration, call: &Call) -> Outcome<()> {
         call.check()?;
-        let finger = self.finger_down(at, Edge::None)?;
+        let finger = self.finger_down(at, Edge::None, call)?;
         if !hold.is_zero() {
             call.wait(hold)?;
         }
@@ -462,7 +471,7 @@ impl Hid {
     pub fn drag(&self, from: Point, to: Point, hold: Duration, over: Duration, ending: Ending, call: &Call) -> Outcome<()> {
         call.check()?;
         let edge = edge_of(from, to, self.size);
-        let mut finger = self.finger_down(from, edge)?;
+        let mut finger = self.finger_down(from, edge, call)?;
         if !hold.is_zero() {
             call.wait(hold)?;
         }
@@ -482,7 +491,7 @@ impl Hid {
         const CREEPS: usize = 3;
         const GAP: Duration = Duration::from_millis(50);
         call.check()?;
-        let mut finger = self.finger_down(from, edge_of(from, to, self.size))?;
+        let mut finger = self.finger_down(from, edge_of(from, to, self.size), call)?;
         let (x, y) = (to.x - from.x, to.y - from.y);
         let length = x.hypot(y);
         let mut held_up: Option<Instant> = None;
@@ -582,6 +591,11 @@ impl Hid {
         let waited = call.wait(Duration::from_millis(50));
         self.send(Message::usage(usage, false, uptime_ns()), 1).and(waited)
     }
+}
+
+/// How long to wait before putting a finger down again after the previous lift.
+fn retouch_wait(lifted: Option<Instant>, now: Instant) -> Duration {
+    lifted.map_or(Duration::ZERO, |lifted| RETOUCH.saturating_sub(now.saturating_duration_since(lifted)))
 }
 
 /// Sends a touch, and notes where it left the finger once it arrived.
@@ -764,6 +778,15 @@ mod tests {
         assert_eq!(state(Phase::Move, Edge::None), (4, 1));
         assert_eq!(state(Phase::Up, Edge::None), (3, 0));
         assert_eq!(state(Phase::Move, Edge::Bottom), (0x0104_0004, 1));
+    }
+
+    #[test]
+    fn a_new_touch_waits_for_the_retouch_gap_only_right_after_a_lift() {
+        let now = Instant::now();
+        assert_eq!(retouch_wait(None, now), Duration::ZERO);
+        assert_eq!(retouch_wait(Some(now), now), Duration::from_millis(45));
+        assert_eq!(retouch_wait(Some(now - Duration::from_millis(10)), now), Duration::from_millis(35));
+        assert_eq!(retouch_wait(Some(now - Duration::from_millis(45)), now), Duration::ZERO);
     }
 
     #[test]
