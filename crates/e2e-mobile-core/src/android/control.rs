@@ -220,10 +220,10 @@ impl AndroidSession {
         // A link may leave an app that already ran for another one.
         if params.url.is_none() || starts {
             let front = self.wait_for_front(&package, link.is_none() && !reclaimed, began, call).map_err(DriverFailure::delivered)?;
-            self.opened = Some(package);
+            self.has_opened(package);
             return Ok(front);
         }
-        self.opened = Some(package.clone());
+        self.has_opened(package.clone());
         let front = self.front(call).ok().flatten().filter(|front| front.bundle_id == package);
         Ok(front.unwrap_or(ForegroundAppInfo { bundle_id: package, name: None }))
     }
@@ -394,7 +394,7 @@ impl AndroidSession {
         if self.agent.attempt(Operation::HasCrashed, &Arguments::default().text(package), call)?.map_or(Ok(false), |answer| Reader::new(&answer).flag())? {
             return Ok(true);
         }
-        if self.hello.sdk < 30 || self.opened.as_deref() != Some(package) || !self.is_gone(package, call) {
+        if self.hello.sdk < 30 || !self.not_ended.contains(package) || !self.is_gone(package, call) {
             return Ok(false);
         }
         let Ok(user) = self.user(call) else {
@@ -411,7 +411,13 @@ impl AndroidSession {
         self.device.shell(&format!("pidof {}", quote(package)), call).is_ok_and(|answer| answer.text().is_empty())
     }
 
+    fn has_opened(&mut self, package: String) {
+        self.not_ended.insert(package.clone());
+        self.opened = Some(package);
+    }
+
     fn has_ended(&mut self, package: &str) {
+        self.not_ended.remove(package);
         self.opened.take_if(|opened| opened == package);
     }
 

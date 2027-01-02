@@ -651,6 +651,48 @@ fn an_app_at_its_crash_dialog_is_left_for_a_relaunch_with_the_options_it_starts_
 }
 
 #[test]
+fn an_app_that_crashed_without_a_dialog_behind_another_app_is_left_for_a_relaunch() {
+    let crashed = Arc::new(AtomicBool::new(false));
+    let shown = Arc::new(Mutex::new("dev.app"));
+    let (gone, started) = (crashed.clone(), shown.clone());
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        let app = if asked.contains("com.android.settings") { "com.android.settings" } else { "dev.app" };
+        let printed = |text: &str| [packet(1, text.as_bytes()), packet(3, &[0])].concat();
+        let answer = match words(asked) {
+            Some(command) if command.starts_with("package resolve-activity") => format!("{app}/.Main").into_bytes(),
+            Some(command) if command.starts_with("activity start-activity") => {
+                *started.lock().unwrap() = app;
+                format!("Status: ok\nActivity: {app}/.Main").into_bytes()
+            }
+            Some(command) if command.starts_with("activity force-stop") => {
+                gone.store(false, Ordering::SeqCst);
+                return false;
+            }
+            None if asked.contains("pidof") => printed(if app == "dev.app" && gone.load(Ordering::SeqCst) { "" } else { "4242" }),
+            None if asked.contains("dumpsys activity exit-info 'dev.app'") => {
+                printed("ApplicationExitInfo #0:\n  pid=4242 user=0\n  process=dev.app reason=4 (APP CRASH(EXCEPTION)) status=0\n")
+            }
+            _ => return false,
+        };
+        stream.write_all(&answer).is_ok()
+    };
+    let (_adb, mut session) = phone(service, move |operation, _| match operation {
+        value if value == Operation::Foreground as u8 => front(*shown.lock().unwrap(), 7, false),
+        _ => Vec::new(),
+    });
+    let bring_forward = |app: &str| AppOpenParams { bundle_id: Some(app.into()), relaunch: false, ..relaunch() };
+    session.open_app(&relaunch(), &call(5000)).unwrap();
+    session.open_app(&bring_forward("com.android.settings"), &call(5000)).unwrap();
+    crashed.store(true, Ordering::SeqCst);
+    assert_eq!(session.open_app(&bring_forward("dev.app"), &call(5000)).unwrap_err().code, DriverErrorCode::AppCrashed);
+
+    session.open_app(&relaunch(), &call(5000)).unwrap();
+    session.stop_app("dev.app", &call(5000)).unwrap();
+    crashed.store(true, Ordering::SeqCst);
+    assert_eq!(session.open_app(&bring_forward("dev.app"), &call(5000)).map(|front| front.bundle_id), Ok("dev.app".into()));
+}
+
+#[test]
 fn an_app_that_crashes_as_it_starts_is_not_open_under_its_crash_dialog() {
     let service = |asked: &str, stream: &mut TcpStream| {
         words(asked).is_some_and(|command| command.starts_with("package resolve-activity")) && stream.write_all(b"dev.app/.Main").is_ok()

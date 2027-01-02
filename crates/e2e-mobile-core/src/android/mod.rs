@@ -30,7 +30,7 @@ pub(crate) use apksim::Apksim;
 use control::StandIn;
 use input::{Drawing, Notifications, Screen, keycode};
 use protocol::{Arguments, Hello, KeyGoal, Operation, Tree};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use tree::{Gap, Geometry};
 use video::{Recording, Touches};
@@ -228,6 +228,8 @@ struct AndroidSession {
     app_names: HashMap<String, Option<String>>,
     /// The app this session opened and did not end since.
     opened: Option<String>,
+    /// Every app this session opened and did not end since. One that another app covers may still crash.
+    not_ended: HashSet<String>,
     /// The notifications on the screen, which Android takes no touch on at first.
     notifications: Notifications,
     /// The Android user in front, whom packages belong to.
@@ -292,6 +294,7 @@ impl AndroidSession {
             drawing: Drawing::default(),
             app_names: HashMap::new(),
             opened: None,
+            not_ended: HashSet::new(),
             notifications: Notifications::default(),
             user: None,
             recording: None,
