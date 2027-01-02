@@ -67,7 +67,6 @@ interface BoundDevice {
   readonly session: string;
   readonly deviceId: string;
   readonly deviceName: string;
-  readonly kind: DeviceInfo['kind'];
 }
 
 interface SurfaceStart {
@@ -145,6 +144,10 @@ export class NativeMobileSurface {
     return this.bound;
   }
 
+  get deviceKind(): DeviceInfo['kind'] | undefined {
+    return this.link.driver?.session.device.kind;
+  }
+
   get drives(): readonly string[] {
     return [this.device?.deviceId, this.bound?.deviceId].filter((id) => id !== undefined);
   }
@@ -183,12 +186,12 @@ export class NativeMobileSurface {
     this.link.where = `session ${session} on ${binding.device}`;
     const driver = await openDevice(this.access, binding.deviceId, { signal, timeoutMs: OPEN_DEVICE_MS });
     this.link.driver = driver;
-    const { id, name, kind } = driver.session.device;
+    const { id, name } = driver.session.device;
     this.stateLifecycle.attach(this.storageBackend(driver), {
       slot: { directory: resource.receiptDir ?? receiptDirectory(), device: `${platform}:${id}` },
     });
     await this.stateLifecycle.drainAndScrub({ signal });
-    this.bound = { session, deviceId: id, deviceName: name, kind };
+    this.bound = { session, deviceId: id, deviceName: name };
   }
 
   private storageBackend(driver: OpenMobileDriver): StorageBackend | undefined {

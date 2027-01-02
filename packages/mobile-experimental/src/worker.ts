@@ -251,8 +251,9 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
 }
 
 function devicesOf(surface: NativeMobileSurface): readonly DrivenDevice[] {
-  const { deviceName, kind } = surface.boundDevice;
-  return surface.drives.map((id) => ({ id, name: deviceName, booted: true, kind }));
+  const { deviceName } = surface.boundDevice;
+  const kind = surface.deviceKind;
+  return surface.drives.map((id) => ({ id, name: deviceName, booted: true, ...(kind === undefined ? {} : { kind }) }));
 }
 
 async function disposeHeld({ surface, release }: HeldSurface, options: EngineDisposeOptions): Promise<void> {
