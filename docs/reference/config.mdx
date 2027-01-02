@@ -116,7 +116,7 @@ export default {
 | [`agents`](#agents) | `Record<string, AgentConfig \| undefined>` | `default`, no model |
 | [`filters`](#filters) | `TestFilter[]` | - |
 | [`services`](#services) | `ServiceMap` | - |
-| [`cache`](#cache) | `CacheMode \| CacheConfig` | `'read-write'`, `'read-only'` in CI |
+| [`cache`](#cache) | `CacheMode \| CacheConfig` | `'read-write'`, or `'read-only'` for the file store in CI |
 | [`credentials`](#credentials) | `Record<string, CredentialConfig \| undefined>` | - |
 | [`secrets`](#secrets) | `Record<string, SecretConfig \| undefined>` | - |
 | [`telemetry`](#telemetry) | `boolean` | `true` |
@@ -1695,6 +1695,7 @@ A filter is `{ name, filter(tests, context) }`. `filter` gets one
 | `TestFilterContext.projectRoot` | Absolute project root, spelled as on disk like `changes.root`. |
 | `TestFilterContext.configFile` | The config file the run loaded, relative to `changes.root` like `changes.files`. `undefined` for a config object or a file outside the repository. |
 | `TestFilterContext.signal` | Aborts when the run is interrupted, or with a `TimeoutError` after 5 minutes. |
+| `TestFilterContext.startModelCall` | Optional during a run. Call before sending a model request, then call the returned function once with its usage. See [custom filters](/filters). |
 | `TestFilterContext.log` | Prints one progress line. |
 | `TestFilterContext.redact` | Replaces every fixed-value secret and credential password in `text`. |
 | `TestFilterChanges.base` | The merge base of the `--changed-since` ref and `HEAD`. |
@@ -2157,7 +2158,7 @@ A bare string is shorthand for `{ mode }`: `cache: 'read-only'`. See
 
 | Option | Type | Default |
 | --- | --- | --- |
-| [`mode`](#mode) | `CacheMode` | `'read-write'`, `'read-only'` in CI |
+| [`mode`](#mode) | `CacheMode` | `'read-write'`, or `'read-only'` for the file store in CI |
 | [`store`](#store) | `CacheStore` | the file store at `dir` |
 | [`dir`](#dir) | `string` | `'.e2e/cache'` |
 | [`strict`](#strict) | `boolean` | `false` |
@@ -2167,7 +2168,7 @@ A bare string is shorthand for `{ mode }`: `cache: 'read-only'`. See
 What the replay cache reads and writes.
 
 ```ts
-cache: 'read-write', // default: 'read-write' locally, 'read-only' in CI
+cache: 'read-write', // The file store defaults to 'read-only' in CI.
 ```
 
 | Mode | Does |
@@ -2180,6 +2181,34 @@ cache: 'read-write', // default: 'read-write' locally, 'read-only' in CI
   CI restores the cache from its own cache service.
 - `--no-cache` wins over both and disables caching for the run.
 
+In `read-write` mode, a failed attempt cannot replace a recording it saw
+while replaying or saving. The same step can keep calling the agent until a
+later run refreshes the entry. A failure that
+[`test.fail`](/reference/test#test-fail) expects does not block a step that a
+check confirmed before it.
+
+A failed cleanup also stops e2e from replacing an existing recording, even
+if the test passes. In a serial group, e2e waits for the shared session to
+close before replacing recordings. If cleanup succeeds, a later test
+failure does not block a confirmed replacement from a passing test.
+
+When [`open_session {test}`](/reference/mcp#running-a-test) runs a test, e2e
+saves recordings as soon as the test body ends. `afterEach` hooks and fixture
+teardown run later, when the session closes, so a failure there does not stop
+the replacement.
+
+A retry usually skips replay, and a failed retry cannot save a new
+recording. Calling `test.skip` or `test.fixme` after a check passes still
+allows the confirmed step to replace a stale recording.
+
+The runner can still evict a broken replay. Canceling a run discards pending
+cache changes. A store operation already in progress can still finish, and
+earlier evictions remain in effect.
+
+If a worker exits unexpectedly, the report can omit writes that reached
+the store. Rerun the serial group in `read-write` mode to restore missing
+recordings.
+
 #### `store`
 
 A custom entry store that replaces the file store.
@@ -2189,7 +2218,9 @@ cache: { store: createStore(cacheUrl) },
 ```
 
 - Each worker constructs its own.
-- Exempt from the CI demotion: it states its own trust through `writable`.
+- A custom store defaults to `'read-write'` even in CI. Set `mode: 'read-only'`
+  to replay without writing. Set `writable: false` on the store to prevent
+  all writes and deletes, including evictions and metadata updates.
 - `--cache-dir` beside it is `INVALID_CONFIG`, and `E2E_CACHE_DIR` is ignored.
 - `read` returns `{ status: 'miss' }` for a key it doesn't hold, or
   `{ status: 'hit', entry, bytes }`. `entry` wraps the trace that `write`
@@ -2254,7 +2285,7 @@ two, which keep locks, backups, and temporary files out of Git:
 !.e2e/cache/*.replay.yaml
 ```
 
-CI stays `read-only` unless `cache: 'read-write'` is set. See
+The file store defaults to `'read-only'` in CI unless you set a mode. See
 [Caching](/cache#commit-the-replay-cache).
 
 </Fold>
@@ -2307,7 +2338,7 @@ CI mode is on unless `CI` is unset, blank, `0`, or `false`.
 | --- | --- | --- |
 | `retries` | `0` | `1` |
 | `workers` | half the cores | `1` |
-| `cache` | `read-write` | `read-only` when unset |
+| `cache` | `read-write` | `read-only` when unset for the file store, `read-write` for a custom store |
 | `test.only`, `describe.only` | allowed | `ONLY_IN_CI`, exit code 2, on a test a selected target's `tests` and `grep` include |
 | `server({ reuseExisting })` | honored | ignored, with a notice |
 
@@ -2482,7 +2513,7 @@ In the JSON report, `step.cache.write` records what happened to the entry:
 | --- | --- |
 | `saved` | Recorded for future runs. |
 | `kept` | Existing entry left as is, including any file [you edited](#review-and-edit-recordings). |
-| `unconfirmed` | Not saved because the test failed before a later check confirmed the step (including a failed [`expect.soft`](/reference/expect#soft-assertions)). |
+| `unconfirmed` | Not saved because the test failed before a later check confirmed the step (including a failed [`expect.soft`](/reference/expect#soft-assertions)), an attempt or cleanup failure blocked replacing the existing recording, or a retry failed. |
 | `evicted` | Deleted because the replay failed, needed repair, or wasn't confirmed before a failure. Edited files and runs where the model couldn't be reached are never evicted; flow failures (`MODEL_OUTPUT_INVALID`, `CONTEXT_OVERFLOW`, `MODEL_REFUSED`, `STEP_TIMEOUT`, or an `afterEach` failure) still evict. |
 | `no-change` | Not saved because the step had no valid replay checks, they were all true before the step (including steps that only touch a [cross-origin iframe](/reference/web#framelocator)), the engine couldn't confirm an action happened, or an unexpected alert appeared. |
 | `not-written` | Not saved because the cache store rejected it or failed to write it (for example, exceeding the size limit). |
@@ -2615,9 +2646,10 @@ E2E_CACHE_DIR=~/.cache/my-app/e2e bunx e2e run
 ```
 </CodeGroup>
 
-- Writes are atomic, so parallel runs can share the directory. A failing run in
-  any checkout evicts the shared entry, and different branches with the same
-  app identity overwrite each other.
+- Each file write is atomic, but reading an entry and then writing or deleting
+  it are separate operations. Checkouts racing on the same key, including
+  different branches with the same app identity, can overwrite or evict a newer
+  recording. Use a single writer and set other checkouts to `read-only`.
 - While the override is set, a cache committed in `cache.dir` isn't read. Keep
   one directory per project so `--strict-cache` doesn't mix entries across
   repos.

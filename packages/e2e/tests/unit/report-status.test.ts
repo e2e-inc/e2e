@@ -117,7 +117,7 @@ describe('step labels', () => {
 });
 
 describe('result source', () => {
-  const config = { projectRoot: '/repo/app', targets: [] } as unknown as ResolvedConfig;
+  const config = { projectRoot: '/repo/app', targets: [], cache: { mode: 'off', strict: false } } as unknown as ResolvedConfig;
 
   function declaredAt(file: string): ResultRecord {
     const plain = failedResult(productFailure);

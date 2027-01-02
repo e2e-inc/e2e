@@ -136,6 +136,20 @@ describe('the steps on a trace page', () => {
     expect(stepLines(page!.text, 2)).toEqual(['expect gave up after 50 reads in 5.0s: text "$10" (1 match) x50']);
   });
 
+  it('explains how to confirm a replacement that was not saved', async () => {
+    const step = reportStep({
+      index: 0,
+      kind: 'agent',
+      api: 'agent.act',
+      cache: { mode: 'missed', reason: 'target-not-found', replayedActions: 0, totalActions: 1, write: 'unconfirmed', entry: ENTRY },
+    });
+    const [page] = await pagesOf(reportResult({ status: 'failed', attempts: [reportAttempt({ status: 'failed', steps: [step] })] }));
+    const [cache] = stepLines(page!.text, 1);
+    expect(cache).toContain(
+      'recording not saved: no later check confirmed the step, or the attempt or its cleanup failed. A failed attempt cannot replace an existing recording or save one on a retry. A failure that test.fail expects does not block it. A stale recording may already be deleted',
+    );
+  });
+
   it('say a replay that cache.strict stopped partway got no hand-off to the agent', async () => {
     const step = reportStep({
       index: 0,

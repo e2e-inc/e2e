@@ -37,6 +37,17 @@ function artifact(id: string, overrides: { [K in keyof Artifact]?: Artifact[K] |
 }
 
 describe('renderCtrfReport', () => {
+  it('keeps a partial cost when older reports lack pricing counters', () => {
+    const document = render(doc({ usage: { ...doc().run.usage, estimatedCostUsd: 0.25, modelCostStatus: 'partial' } }));
+    expect(document.extra[KEY].usage).toMatchObject({ estimatedCostUsd: 0.25, modelCostStatus: 'partial' });
+  });
+
+  it('omits the amount when an input flags a cost overflow', () => {
+    const document = render(doc({ usage: { ...doc().run.usage, estimatedCostUsd: 0.25, modelCostStatus: 'overflow' } }));
+    expect(document.extra[KEY].usage.modelCostStatus).toBe('overflow');
+    expect(document.extra[KEY].usage).not.toHaveProperty('estimatedCostUsd');
+  });
+
   it('renders an empty run as a CTRF 0.3.0 document naming e2e, its run id and the run in extra', () => {
     const document = render(
       doc({
@@ -46,7 +57,7 @@ describe('renderCtrfReport', () => {
         runner: { name: 'e2e', version: '1.2.3' },
         environment: { trustNoticeShown: false, os: 'darwin 25.1.0', arch: 'arm64', runtime: 'node' },
         git: { commit: 'a'.repeat(40), branch: 'main' },
-        usage: { ...doc().run.usage, modelTokens: 10, modelCachedTokens: 4, estimatedCostUsd: 0.5 },
+        usage: { ...doc().run.usage, modelTokens: 10, modelCalls: 3, pricedModelCalls: 2, modelCachedTokens: 4, estimatedCostUsd: 0.5 },
       }),
     );
     expect(document).toMatchObject({
@@ -61,7 +72,7 @@ describe('renderCtrfReport', () => {
         tests: [],
         environment: { commit: 'a'.repeat(40), branchName: 'main', osPlatform: 'darwin', osRelease: '25.1.0' },
       },
-      extra: { [KEY]: { runId: RUN_ID, status: 'passed', exitCode: 0, projectDigest: '0'.repeat(64), usage: { modelTokens: 10, modelCachedTokens: 4, estimatedCostUsd: 0.5 } } },
+      extra: { [KEY]: { runId: RUN_ID, status: 'passed', exitCode: 0, projectDigest: '0'.repeat(64), usage: { modelTokens: 10, modelCalls: 3, pricedModelCalls: 2, modelCachedTokens: 4, estimatedCostUsd: 0.5 } } },
     });
     expect(document).not.toHaveProperty('runId');
     expect(document.results).not.toHaveProperty('errors');

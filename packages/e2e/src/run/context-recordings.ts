@@ -1,10 +1,18 @@
-import type { AttemptStatus } from './records.ts';
 import { canonicalDigest } from '@e2e-dev/core/lib/internal/ids';
 import { replayIdentity } from '@e2e-dev/core/lib/run/sessions';
 import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
-import { createAgentCacheContext, settleStagedTraces, type AgentCacheContext, type AttemptSettlement, type CacheWrite } from '@e2e-dev/core/lib/cache/context';
+import { createAgentCacheContext, settleStagedTraces, type AgentCacheContext, type AttemptSettlement, type CacheWrite, type SurvivedFailure } from '@e2e-dev/core/lib/cache/context';
+import { isFailedStatus, type AttemptRecord, type AttemptStatus } from './records.ts';
 
 type AttemptCacheIdentity = Omit<Parameters<typeof createAgentCacheContext>[0], 'actor'>;
+
+function reportWrites(steps: AttemptRecord['steps'], writes: ReadonlyMap<number, CacheWrite>): void {
+  if (writes.size === 0) return;
+  for (const step of steps) {
+    const write = writes.get(step.index);
+    if (step.cache !== undefined && write !== undefined) step.cache.write = write;
+  }
+}
 
 export class ContextRecordings {
   private readonly held: AgentCacheContext[] = [];
@@ -26,24 +34,38 @@ export class ContextRecordings {
     return cache;
   }
 
-  async settle(attempt: {
+  reportDecisions(steps: AttemptRecord['steps']): void {
+    const writes = new Map<number, CacheWrite>();
+    for (const cache of this.held) {
+      for (const entry of cache.staged) {
+        if (entry.kind === 'decided') writes.set(entry.step.index, entry.outcome);
+      }
+    }
+    reportWrites(steps, writes);
+  }
+
+  async settle(outcome: {
     status: AttemptStatus;
-    failed: boolean;
+    signal: AbortSignal;
     lastVerifiedStepIndex: number;
-    lastVerifiedAtFailure: number;
+    lastVerifiedAtFailure: number | undefined;
     implicatesUnconfirmed: boolean;
-    survived?: AttemptSettlement['survived'];
-  }): Promise<ReadonlyMap<number, CacheWrite>> {
-    const settlement: AttemptSettlement | undefined = attempt.status === 'interrupted' ? undefined : {
-      passed: attempt.status === 'passed' && !attempt.failed,
-      lastVerifiedStepIndex: attempt.failed ? attempt.lastVerifiedAtFailure : attempt.lastVerifiedStepIndex,
-      implicatesUnconfirmed: !attempt.failed || attempt.implicatesUnconfirmed,
-      ...(attempt.survived === undefined ? {} : { survived: attempt.survived }),
+    survived: readonly SurvivedFailure[];
+    steps?: AttemptRecord['steps'];
+  }, cleanup?: AttemptRecord['cleanup']): Promise<void> {
+    const { status, lastVerifiedAtFailure } = outcome;
+    const settlement: AttemptSettlement | undefined = status === 'interrupted' ? undefined : {
+      signal: outcome.signal,
+      passed: status === 'passed' && lastVerifiedAtFailure === undefined,
+      failed: isFailedStatus(status) || cleanup === 'failed',
+      lastVerifiedStepIndex: lastVerifiedAtFailure ?? outcome.lastVerifiedStepIndex,
+      implicatesUnconfirmed: lastVerifiedAtFailure === undefined || outcome.implicatesUnconfirmed,
+      survived: outcome.survived,
     };
     const writes = new Map<number, CacheWrite>();
     for (const cache of this.held) {
       for (const [index, write] of await settleStagedTraces(cache, settlement)) writes.set(index, write);
     }
-    return writes;
+    if (outcome.steps !== undefined) reportWrites(outcome.steps, writes);
   }
 }

@@ -288,6 +288,20 @@
                     }
                   }
                 ],
+                "model": {
+                  "provider": "example",
+                  "model": "model-A",
+                  "endpoint": "provider-default",
+                  "adapterVersion": "1",
+                  "policyVersion": "1",
+                  "calls": 1,
+                  "pricedCalls": 1,
+                  "estimatedCostUsd": 0.25,
+                  "tokenAccounting": "provider",
+                  "peakTokensPerCall": 120,
+                  "inputTokens": 100,
+                  "outputTokens": 20
+                },
                 "metrics": {
                   "modelCalls": 1,
                   "actionSteps": 1,
@@ -527,6 +541,19 @@
                     "detail": "tap button \"Close\""
                   }
                 ],
+                "model": {
+                  "provider": "example",
+                  "model": "model-A",
+                  "endpoint": "provider-default",
+                  "adapterVersion": "1",
+                  "policyVersion": "1",
+                  "calls": 1,
+                  "pricedCalls": 0,
+                  "tokenAccounting": "provider",
+                  "peakTokensPerCall": 120,
+                  "inputTokens": 100,
+                  "outputTokens": 20
+                },
                 "metrics": {
                   "modelCalls": 1,
                   "actionSteps": 1,
@@ -758,10 +785,16 @@
       "artifactBytes": 8,
       "downloads": 0,
       "events": 0,
-      "modelTokens": 0,
+      "modelTokens": 240,
       "modelCachedTokens": 0,
-      "maxModelCallsInStep": 0,
-      "maxActionStepsInStep": 0
+      "modelCalls": 2,
+      "pricedModelCalls": 1,
+      "modelCostStatus": "partial",
+      "estimatedCostUsd": 0.25,
+      "noModel": false,
+      "strictCache": false,
+      "maxModelCallsInStep": 1,
+      "maxActionStepsInStep": 1
     },
     "changes": {
       "base": "0123456789abcdef0123456789abcdef01234567",

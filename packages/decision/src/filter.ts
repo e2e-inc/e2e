@@ -123,7 +123,7 @@ async function judge(given: readonly TestFilterCandidate[], context: TestFilterC
   if (Buffer.byteLength(raw) > limits.diff) return result({}, relevance, `the diff is over ${limits.diff / 1000} kB, so the decision filter left nothing out`);
   const diff = context.redact(raw);
   const { batches, tooLarge } = pack(await subjects(tests, context), Buffer.byteLength(diff), limits.state);
-  const { answers, spend, failures } = await askAll(batches, diff, options, signal);
+  const { answers, spend, failures } = await askAll(batches, diff, options, context);
   if (spend.calls === 0 && failures.length > 0) throw new Error(firstLine(failures[0]), { cause: failures[0] });
   const verdict = verdicts(tests, answers);
   const unjudged = verdict.missed.length === 0 ? undefined : `${modelId} did not judge ${testsIn(verdict.missed)}: ${unjudgedBecause(failures, tooLarge)}`;
@@ -238,8 +238,9 @@ async function askAll(
   batches: readonly Batch[],
   diff: string,
   options: DecisionFilterOptions,
-  signal: AbortSignal,
+  context: TestFilterContext,
 ): Promise<{ readonly answers: Answers; readonly spend: Spend; readonly failures: readonly unknown[] }> {
+  const { signal } = context;
   const stop = new AbortController();
   const abortSignal = AbortSignal.any([signal, stop.signal]);
   const answers: Answers = { tests: new Map(), setups: new Map() };
@@ -249,6 +250,7 @@ async function askAll(
   const work = async (): Promise<void> => {
     for (let batch = batches[next++]; batch !== undefined && !stop.signal.aborted; batch = batches[next++]) {
       try {
+        const finish = context.startModelCall?.();
         const { probabilities, usage, providerMetadata } = await decideBooleans(
           options,
           { diff, testFiles: batch.testFiles },
@@ -261,6 +263,7 @@ async function askAll(
           else answers.setups.set(question.file, probability);
         });
         const cost = readCost(providerMetadata);
+        finish?.({ inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, estimatedCostUsd: cost });
         spend.calls += 1;
         spend.tokens += (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
         if (cost === undefined) spend.uncosted = true;

@@ -164,6 +164,11 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
       requireVideoReview(label);
       requireOutsideRead(label);
       const context = currentAttempt() ?? runningSuiteHook();
+      if (context?.refuseModel !== undefined) {
+        const refused = new AgentError('MODEL_DISALLOWED', `${label} needs a live model. Use a locator check or run without --no-model.`);
+        context.refuseModel(refused);
+        throw refused;
+      }
       const signal = anySignal([trackSignal, context?.budget.signal]);
       rejectUnknownOptions(label, options, ['reference', 'duration', 'native']);
       if (!options?.native) throw new TestError('INVALID_ARGUMENT', `${label} requires native video review.`);

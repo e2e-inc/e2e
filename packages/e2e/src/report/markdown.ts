@@ -155,7 +155,7 @@ function filtersSection(run: ReportRun, manyTargets: boolean, counts: ReadonlyMa
 }
 
 function modelCalls(step: ReportStep): number {
-  return step.metrics?.modelCalls ?? 0;
+  return step.metrics?.modelCalls ?? step.model?.calls ?? 0;
 }
 
 function agentTotals(steps: readonly ReportStep[]): { steps: number; replayed: number; calls: number } {
@@ -167,32 +167,48 @@ function agentTotals(steps: readonly ReportStep[]): { steps: number; replayed: n
   };
 }
 
-function modelInput(run: ReportRun): { input: number; cached: number } {
+function modelUsage(run: ReportRun): { input: number; cached: number; calls: number | undefined } {
   const steps = [
     ...run.results.flatMap((result) => result.attempts.flatMap((attempt) => attempt.steps)),
     ...[...new Map(run.serialGroups.flatMap((group) => group.attempts).map((attempt) => [attempt.id, attempt])).values()].flatMap((attempt) => attempt.members.flatMap((member) => member.steps)),
   ];
   let input = 0;
   let cached = 0;
+  let calls = 0;
+  let tokens = 0;
   for (const step of steps) {
+    calls += modelCalls(step);
+    tokens += (step.model?.inputTokens ?? 0) + (step.model?.outputTokens ?? 0);
     input += step.model?.inputTokens ?? 0;
     cached += step.model?.cacheReadTokens ?? 0;
   }
-  return { input, cached };
+  const covered = run.usage.modelCalls === undefined
+    ? run.usage.modelCostStatus === undefined && run.usage.modelTokens <= tokens
+    : run.usage.modelCalls === calls;
+  return { input, cached: covered ? cached : 0, calls: run.usage.modelCalls ?? (covered ? calls : undefined) };
 }
 
 function spendLine(run: ReportRun, entries: readonly Entry[]): string | undefined {
   const totals = agentTotals(entries.flatMap((entry) => entry.final.final.steps));
-  if (totals.steps === 0 && run.usage.modelTokens === 0) return undefined;
+  const { modelCalls: reportedCalls, pricedModelCalls, modelCostStatus, estimatedCostUsd } = run.usage;
+  const usage = modelUsage(run);
+  const { calls } = usage;
+  const hasActivity = totals.steps > 0 || run.usage.modelTokens > 0 || (calls ?? 0) > 0;
+  if (!hasActivity && !run.usage.noModel && estimatedCostUsd === undefined && modelCostStatus === undefined) return undefined;
   const parts = [plural(totals.steps, 'agent step')];
   if (totals.replayed > 0) parts.push(`${totals.replayed} replayed from cache`);
-  if (totals.calls > 0) parts.push(plural(totals.calls, 'model call'));
+  if (calls !== undefined && calls > 0) parts.push(plural(calls, 'model call'));
+  else if (run.usage.noModel) parts.push('0 model calls ($0.00)');
   if (run.usage.modelTokens > 0) {
-    const { input, cached } = modelInput(run);
+    const { input, cached } = usage;
     const share = cached === 0 || input === 0 ? '' : ` (${Math.round((cached / input) * 100)}% cached)`;
     parts.push(`${formatTokens(run.usage.modelTokens)} tokens${share}`);
   }
-  if (run.usage.estimatedCostUsd !== undefined) parts.push(formatCost(run.usage.estimatedCostUsd));
+  if (estimatedCostUsd !== undefined && modelCostStatus !== 'overflow') {
+    parts.push(formatCost(estimatedCostUsd, pricedModelCalls, reportedCalls, modelCostStatus === 'partial'));
+  } else if (modelCostStatus !== undefined || (calls !== undefined && calls > 0 && pricedModelCalls !== undefined)) {
+    parts.push('cost unavailable');
+  }
   return parts.join(' · ');
 }
 

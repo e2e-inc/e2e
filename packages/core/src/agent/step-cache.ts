@@ -110,7 +110,7 @@ const TOOL_STOPS: Readonly<Record<NonNullable<ReplayOutcome['toolStop']>['kind']
   },
 };
 
-const STRICT_HANDS_OFF_NOTHING = 'cache.strict hands no step to the agent';
+const STRICT_HANDS_OFF_NOTHING = 'strict replay hands no step to the agent';
 
 export class StepTraceSession {
   private readonly host: StepCacheHost;
@@ -712,7 +712,7 @@ export class StepTraceSession {
     if (trace.startPath === undefined && !opensWithNavigate(trace)) return 'skipped';
     const { trace: templated, detail } = templateTrace(trace, this.options, this.startNodes);
     if (templated === undefined) return this.skipBinding(detail);
-    this.cache.staged.push({ kind: 'write', keyHash: this.keyHash, trace: templated, step: this.options.step, prompt: this.prompt, redact: this.options.redact });
+    this.cache.staged.push({ kind: 'write', keyHash: this.keyHash, trace: templated, step: this.options.step, prompt: this.prompt, redact: this.options.redact, replacement: this.readEntryHit });
     return 'staged';
   }
 

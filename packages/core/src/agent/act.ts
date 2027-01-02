@@ -13,10 +13,11 @@ import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { withAbort, withTimeout } from '../internal/time.ts';
 import type { ActionHook, ActOptions, AgentTool, AssertOptions, BeforeActionHook, ActResult, AgentErrorCode, JsonValue, ModelInstance, Secret, VisionMode } from '../types.ts';
 import { AgentError, isAgentErrorCode, toAgentError } from './error.ts';
+import { wasNeverSent } from './model/missing-credential.ts';
 import { redactParams, validateActOptions, validateInstruction, validateParams, validateVerdict } from './act-validation.ts';
 import { resolveBoundedBudget, resolveTimeout } from './call-options.ts';
 import { RUNTIME_CODES, type StepExecutorContext, type StepVerdict } from './executor.ts';
-import { requireLiveModel, type AgentContext, type AgentSelection } from './invocation.ts';
+import { requireLiveModel, requireModelAccess, type AgentContext, type AgentSelection } from './invocation.ts';
 import { projectPriorSteps, serializeLedger } from './ledger.ts';
 import { asSdkLanguageModel } from './ai-sdk.ts';
 import { isUnservedModelError, unservedModelError } from './model/sdk.ts';
@@ -139,6 +140,7 @@ async function dispatchAgentStep(
       } catch (cause) {
         const error = unservedModelError(cause) ?? toAgentError(cause);
         if (isUnservedModelError(error)) runtime.reportUnservedModel(error);
+        if (wasNeverSent(error)) dispatch.uncountModelCall();
         throw dispatch.settleThrown(error);
       }
       const evidence = await dispatch.captureEvidence();
@@ -379,6 +381,10 @@ class ActDispatch {
     });
   }
 
+  uncountModelCall(): void {
+    this.accounting.metrics.modelCalls -= 1;
+  }
+
   settleThrown(error: AgentError): AgentError {
     if (!RUNTIME_CODES.has(error.code)) return error;
     const hardStop = this.accounting.hardStop;
@@ -429,6 +435,13 @@ class ActDispatch {
   private async dispatchStep(): Promise<StepVerdict> {
     const replayed = await this.stepCache?.begin();
     if (replayed !== undefined) return replayed;
+    if (this.runtime.config.noModel && this.spec.kind === 'act' && this.runtime.cache !== undefined && this.agent.executor.cache === 'off') {
+      throw new AgentError(
+        'MODEL_DISALLOWED',
+        `executor "${this.agent.executor.name}" declares cache: 'off', so this step has no recording to replay, and --no-model forbids running it; use an executor that records, or run this step without --no-model and cache.strict`,
+      );
+    }
+    requireModelAccess(this.runtime, this.spec.api);
     if (this.spec.kind === 'act' && this.runtime.cache !== undefined && this.runtime.cache.strict !== false) {
       throw new AgentError(
         'REPLAY_MISSING',

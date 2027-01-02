@@ -21,6 +21,7 @@ import type {
 } from '../run/steps.ts';
 import type { AgentTool, JsonValue, VisionMode } from '../types.ts';
 import { AgentError } from './error.ts';
+import { wasNeverSent } from './model/missing-credential.ts';
 import { ModelUsage, reasoningField, tokenFields } from './usage.ts';
 import type { ExecutorAttempt, StepExecutor } from './executor.ts';
 import {
@@ -49,6 +50,12 @@ export interface AgentSelection {
   readonly judge: () => ModelAdapter;
   readonly agentContext: string | undefined;
   readonly tools?: () => Readonly<Record<string, AgentTool>>;
+}
+
+export function requireModelAccess(runtime: AgentContext, api: string): void {
+  if (runtime.config.noModel) {
+    throw new AgentError('MODEL_DISALLOWED', `${api} needs a live model or executor. Use a deterministic check or run without --no-model.`);
+  }
 }
 
 export function requireLiveModel(agent: AgentSelection, api: string): void {
@@ -226,7 +233,7 @@ export class Invocation {
     this.metrics.contextBytes = tokenUpperBound(this.agent.agentContext ?? '');
     for (;;) {
       this.checkDeadline();
-      this.consumeModelCall();
+      this.requireModelCall();
       const prompt = this.runtime.redact(
         buildPrompt({
           ...request.prompt,
@@ -254,6 +261,12 @@ export class Invocation {
             providerOptions: this.agent.config.providerOptions,
             signal: this.runtime.engine.signal,
             timeoutMs: Math.max(1, this.deadline.remaining()),
+            onDispatch: () => {
+              this.metrics.modelCalls += 1;
+            },
+          }).catch((cause: unknown) => {
+            if (wasNeverSent(cause)) this.metrics.modelCalls -= 1;
+            throw cause;
           }),
         (generated) => ({
           count: this.usage.record(generated.usage),
@@ -343,14 +356,13 @@ export class Invocation {
     return this.usage.report({ ...provenance, policyVersion: POLICY_VERSION }, this.metrics.modelCalls);
   }
 
-  private consumeModelCall(): void {
+  private requireModelCall(): void {
     if (this.metrics.modelCalls >= this.options.maxModelCalls) {
       throw new AgentError(
         'STEP_BUDGET_EXHAUSTED',
         `${this.options.api} exhausted its model-call budget of ${this.options.maxModelCalls}`,
       );
     }
-    this.metrics.modelCalls += 1;
   }
 }
 

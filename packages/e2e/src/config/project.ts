@@ -60,6 +60,7 @@ export interface CliOverrides {
   assertionTimeout?: number;
   cache?: CacheMode;
   cacheStrict?: boolean;
+  noModel?: boolean;
   updateSnapshots?: boolean;
   output?: string;
   cacheDir?: string;
@@ -266,6 +267,7 @@ export function resolveProjectConfig(input: ProjectConfig, options: ConfigOption
     agent,
     agents,
     cache,
+    noModel: cli.noModel === true,
     updateSnapshots: cli.updateSnapshots === true,
     limits,
     ignoreSnapshots: cli.ignoreSnapshots === true || configIgnoreSnapshots === true,

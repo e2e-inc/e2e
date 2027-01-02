@@ -8,7 +8,7 @@ import type { E2EConfig } from '../../src/index.ts';
 import { loopCalls } from '../helpers/fake-loop-model.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { createProject, runExisting, webTarget, type FixtureProject } from '../helpers/run-project.ts';
-import { cacheConfig, entriesFor, expectReplayed, FLOWS, flowsModel, flowsSuite, onlyActStep } from '../helpers/trace-cache.ts';
+import { cacheConfig, entriesFor, expectReplayed, FLOWS, flowsModel, flowsSuite, onlyActStep, readEntries, replaceRecording } from '../helpers/trace-cache.ts';
 
 const sessionModule = new URL('../../dist/session/host.js', import.meta.url).href;
 const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/session/host.ts');
@@ -672,6 +672,31 @@ test('blocked setup', () => test.setTimeout(10_000));
 
     afterAll(() => {
       project?.cleanup();
+    });
+
+    it('keeps the original recording when a session repairs it but the test unexpectedly passes', async () => {
+      const source = flowsSuite([counter], 'record');
+      const file = 'tests/flows.e2e.ts';
+      const isolated = createProject({ [file]: source });
+      try {
+        const config = cacheConfig(flowsModel([counter]));
+        expect((await runExisting(isolated, { appUrl: app.url, config })).exitCode).toBe(0);
+        const recording = (await readEntries(isolated))[0]!;
+        const entryFile = recording.file;
+        await replaceRecording(recording, { ...recording.entry.payload, startPath: '/previous' });
+        const stale = readFileSync(entryFile, 'utf8');
+        writeFileSync(path.join(isolated.dir, file), source.replace('test(', 'test.fail('));
+
+        const sessions = inProcessHost(isolated, config);
+        const before = loopCalls.length;
+        const opened = await sessions.open({ test: file });
+        await sessions.close('done');
+        expect(opened.text).toContain('UNEXPECTED_PASS');
+        expect(loopCalls.length).toBeGreaterThan(before);
+        expect(readFileSync(entryFile, 'utf8')).toBe(stale);
+      } finally {
+        isolated.cleanup();
+      }
     });
 
     it("records a session's agent steps for the next session and for e2e run", async () => {

@@ -23,7 +23,7 @@ the agent takes over from the current screen. See
 The run summary shows how often e2e reused a recording:
 
 ```text
-           AI  4.1k tokens · 2 model calls · openai/gpt-6-luna-fast
+           AI  4.1k tokens · cost unavailable · 2 model calls · openai/gpt-6-luna-fast
         Cache  4 replayed · 1 handed off · 1 missed · 1 not saved
 ```
 
@@ -131,8 +131,8 @@ screens by their [screen title](/reference/mobile#replay-cache-on-a-device).
 
 | Mode | Replays | Records | Default |
 | --- | --- | --- | --- |
-| `'read-write'` | yes | yes | locally |
-| `'read-only'` | yes | no | in CI when `cache` is unset |
+| `'read-write'` | yes | yes | locally and for custom stores in CI |
+| `'read-only'` | yes | no | for the file store in CI |
 | `'off'` | no | no | `--no-cache` for one run |
 
 ```ts title="e2e.config.ts fragment"
@@ -221,11 +221,31 @@ refresh a stale or missing step, run the test locally in `read-write` mode
 without `--strict-cache` (turn `cache.strict` off if your config sets it) and
 commit the updated `.replay.yaml` file.
 
-<Note>
-Strict mode applies to `agent.act`. An `agent.assert` without a matching
-recording still calls the judge. For CI with no model key, use recorded
-`agent.act` steps and `expect()` locator assertions.
-</Note>
+### Run without a model
+
+Use `e2e run --no-model` in CI to replay recorded actions and check their
+effects with locator assertions. A missing or stale recording fails as it
+does with `--strict-cache`. The runner never writes the cache.
+
+Strict mode applies only to `agent.act`. Under `--strict-cache`, an
+`agent.assert` without a matching recording still calls the judge, and
+`agent.waitFor` and `agent.extract` always call the model. With `--no-model`,
+all three fail with `MODEL_DISALLOWED`, even when a
+[recorded assertion](#assertion-checks) or a [custom executor](/executors)
+could answer them. So does
+[`toPassVideoReview`](/reference/expect#video-assertions-experimental). Under
+`--no-model`, catching this error or a missing or stale replay still fails the
+test. Put tests that need live judgments
+in a separate run, for example with `--tag live` after running
+`e2e run --no-model --exclude-tag live`.
+
+Use `--no-model --no-cache` to run deterministic tests with replay off.
+An `agent.act` that needs live execution fails with `MODEL_DISALLOWED`.
+
+The flag and the `0 model calls ($0.00)` summary cover the runner's own
+model calls. Project code can make independent requests, including from
+a separate `@e2e-dev/core` session. Keep model credentials out of the
+replay job.
 
 ## Rerun a test while you fix it
 

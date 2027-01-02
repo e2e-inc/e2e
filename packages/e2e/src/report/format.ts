@@ -87,8 +87,10 @@ export function formatTokens(count: number): string {
   return `${(count / 1_000_000).toFixed(1)}M`;
 }
 
-export function formatCost(costUsd: number): string {
-  return `$${costUsd.toFixed(costUsd < 0.1 ? 4 : 2)}`;
+export function formatCost(costUsd: number, priced?: number, calls?: number, partial = false): string {
+  const price = `$${costUsd.toFixed(costUsd < 0.1 ? 4 : 2)}`;
+  if (priced !== undefined && calls !== undefined && priced < calls) return `${price} (partial, ${calls - priced} unpriced)`;
+  return partial ? `${price} (partial)` : price;
 }
 
 export function padTitle(pc: Colors, title: string): string {
@@ -158,6 +160,7 @@ export function stateString(pc: Colors, counters: Counters): string {
 
 export interface AiUsage {
   calls: number;
+  pricedCalls: number;
   tokens: number;
   inputTokens: number;
   cachedTokens: number;
@@ -165,11 +168,12 @@ export interface AiUsage {
 }
 
 export function emptyUsage(): AiUsage {
-  return { calls: 0, tokens: 0, inputTokens: 0, cachedTokens: 0, costUsd: undefined };
+  return { calls: 0, pricedCalls: 0, tokens: 0, inputTokens: 0, cachedTokens: 0, costUsd: undefined };
 }
 
 export function addUsage(into: AiUsage, usage: AiUsage): void {
   into.calls += usage.calls;
+  into.pricedCalls += usage.pricedCalls;
   into.tokens += usage.tokens;
   into.inputTokens += usage.inputTokens;
   into.cachedTokens += usage.cachedTokens;
@@ -178,13 +182,16 @@ export function addUsage(into: AiUsage, usage: AiUsage): void {
 
 function addStepsUsage(usage: AiUsage, steps: readonly StepRecord[]): void {
   for (const step of steps) {
+    usage.calls += step.metrics?.modelCalls ?? step.model?.calls ?? 0;
     if (step.model === undefined) continue;
-    usage.calls += step.model.calls;
+    usage.pricedCalls += step.model.pricedCalls ?? 0;
     usage.tokens += step.model.inputTokens + step.model.outputTokens;
     usage.inputTokens += step.model.inputTokens;
     usage.cachedTokens += step.model.cacheReadTokens ?? 0;
     if (step.model.estimatedCostUsd !== undefined) {
       usage.costUsd = (usage.costUsd ?? 0) + step.model.estimatedCostUsd;
+    } else if (step.model.pricedCalls) {
+      usage.costUsd = Infinity;
     }
   }
 }
@@ -201,13 +208,16 @@ export function sumUsage(items: readonly { readonly usage: AiUsage }[]): AiUsage
   return total;
 }
 
-export function usageText(usage: AiUsage): string | undefined {
+export function usageText(usage: AiUsage, reportMissingCost = false): string | undefined {
   if (usage.calls === 0) return undefined;
   const cached =
     usage.cachedTokens > 0 && usage.inputTokens > 0
       ? ` · ${String(Math.round((usage.cachedTokens / usage.inputTokens) * 100))}% cached`
       : '';
-  const cost = usage.costUsd === undefined ? '' : ` · ${formatCost(usage.costUsd)}`;
+  let cost = reportMissingCost ? ' · cost unavailable' : '';
+  if (usage.costUsd !== undefined && Number.isFinite(usage.costUsd)) {
+    cost = ` · ${formatCost(usage.costUsd, usage.pricedCalls, usage.calls)}`;
+  }
   return `${formatTokens(usage.tokens)} tokens${cached}${cost}`;
 }
 
@@ -292,7 +302,12 @@ export function stepsModelTally(stepLists: readonly (readonly StepRecord[])[]): 
   return counts;
 }
 
-export function modelsText(counts: ModelTally): string | undefined {
+export function modelsText(counts: ModelTally, totalCalls?: number): string | undefined {
+  if (totalCalls !== undefined) {
+    let named = 0;
+    for (const count of counts.values()) named += count;
+    if (named !== totalCalls) return undefined;
+  }
   const [first, ...rest] = [...counts].toSorted(([labelA, callsA], [labelB, callsB]) => callsB - callsA || labelA.localeCompare(labelB));
   if (first === undefined) return undefined;
   if (rest.length === 0) return bounded(first[0]);

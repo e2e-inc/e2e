@@ -474,10 +474,12 @@ describe('foldLastRun', () => {
     });
     const before = { ...firstPass, run: { ...firstPass.run, usage: usage(5, { modelCachedTokens: 2, estimatedCostUsd: 0.25 }) } };
     const after = { ...rerun, run: { ...rerun.run, usage: usage(3) } };
-    expect(foldLastRun(after, before).run.usage).toEqual({
+    const folded = foldLastRun(after, before);
+    expect(folded.run.usage).toEqual({
       discoveredResults: 5, maxAgentContextBytes: 5, maxLedgerBytes: 5, maxObservationBytes: 5, artifactBytes: 8, downloads: 8, events: 8, modelTokens: 8,
-      maxModelCallsInStep: 5, maxActionStepsInStep: 5, modelCachedTokens: 2, estimatedCostUsd: 0.25,
+      maxModelCallsInStep: 5, maxActionStepsInStep: 5, modelCachedTokens: 2, estimatedCostUsd: 0.25, modelCostStatus: 'partial',
     });
+    expect(renderMarkdownReport(folded)).toContain('$0.25 (partial)');
   });
 
   it('keeps no skip on a row whose kept verdict is not skipped, and keeps an earlier pass of a test the rerun never reached', () => {

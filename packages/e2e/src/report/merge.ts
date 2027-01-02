@@ -2,7 +2,7 @@ import { combineExitCodes } from '@e2e-dev/core/lib/internal/errors';
 import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import type { CiInfo } from '../internal/ci.ts';
 import { compareTests, statusOf, type Report1Document, type ReportMerge, type ReportMergeShard, type ReportResult, type ReportSerialGroup } from './build.ts';
-import { combineReportUsage, runDuration, testKey } from './fold.ts';
+import { combineReportUsage, runDuration, testKey, usageWithKnownGaps } from './fold.ts';
 import { mergedAttempt } from './merge-artifacts.ts';
 import type { ShardInput } from './merge-input.ts';
 import { summarizeResults } from './summary.ts';
@@ -216,7 +216,7 @@ export function mergeShardReports(shards: readonly ShardInput[], ci?: CiInfo): M
   const resultExitCode = interruptedHistory ? 130 : testExitCode;
   const exitCode = combineExitCodes([...runs.map((run) => run.exitCode), resultExitCode]);
   const status = mergedStatus(exitCode, runs, errors.length > 0);
-  const usage = runs.slice(1).reduce((total, run) => combineReportUsage(total, run.usage, results.length), { ...first.usage, discoveredResults: results.length });
+  const usage = runs.slice(1).reduce((total, run) => combineReportUsage(total, usageWithKnownGaps(run), results.length), { ...usageWithKnownGaps(first), discoveredResults: results.length });
   const times = runs.map((run) => [run.startedAt, run.finishedAt] as const);
   const startedAt = times.map(([start]) => start).toSorted()[0]!;
   const finishedAt = times.map(([, finish]) => finish).toSorted().at(-1)!;

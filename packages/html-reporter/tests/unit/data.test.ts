@@ -7,6 +7,7 @@ import {
   buildModel,
   compileSearch,
   formatBytes,
+  formatCost,
   formatDuration,
   formatTokens,
   loadWarnings,
@@ -40,6 +41,13 @@ describe('the run summary', () => {
         target: undefined,
       }),
     );
+
+  it('marks the estimate as partial when older runs lack call counts', () => {
+    const usage = { ...REPORT.run.usage };
+    delete usage.modelCalls;
+    delete usage.pricedModelCalls;
+    expect(renderList({ ...REPORT.run, usage })).toContain('$0.25 (partial)');
+  });
 
   it('orders files by the worst visible result, including failures in nested suites', () => {
     const [passed, skipped, failed] = REPORT.run.results;
@@ -221,6 +229,22 @@ describe('a failed test whose retry the run interrupted', () => {
     expect(view(null)).toContain('card declined');
     expect(view(null)).not.toContain('run interrupted');
     expect(view('2')).toContain('run interrupted in phase body');
+  });
+});
+
+describe('formatCost', () => {
+  it('labels a known gap without inventing an unpriced count for mixed report versions', () => {
+    expect(formatCost(0.25, undefined, undefined, 'partial')).toBe('$0.25 (partial)');
+    expect(formatCost(undefined, undefined, undefined, 'partial')).toBe('cost unavailable');
+    expect(formatCost(undefined, undefined, undefined, 'overflow')).toBe('cost unavailable');
+    expect(formatCost(0.25, undefined, undefined, 'overflow')).toBe('cost unavailable');
+  });
+
+  it('distinguishes partial, missing, free and legacy amounts', () => {
+    expect(formatCost(0.25, 1, 2)).toBe('$0.25 (partial, 1 unpriced)');
+    expect(formatCost(undefined, 0, 2)).toBe('cost unavailable');
+    expect(formatCost(0, 2, 2)).toBe('$0.0000');
+    expect(formatCost(0.25, undefined, undefined)).toBe('$0.25');
   });
 });
 

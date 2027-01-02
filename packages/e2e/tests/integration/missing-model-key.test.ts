@@ -69,6 +69,7 @@ describe('a run with no model key', () => {
         { status: 'failed', attempts: 1, code: 'MODEL_UNAVAILABLE', message: expect.stringMatching(NO_KEY) },
         { status: 'passed', attempts: 1, code: undefined, message: undefined },
       ]);
+      expect(outcome.report.run.usage).toMatchObject({ modelCalls: 0, pricedModelCalls: 0 });
       expect(JSON.stringify(outcome.report)).not.toContain('the provider rejected the credential');
       expect(requests).toBe(0);
     } finally {

@@ -59,6 +59,7 @@ export function createModelAdapter(model: ResolvedModel | undefined, agentName =
         abortSignal: call.signal,
         timeout: call.timeoutMs,
       } as const;
+      call.onDispatch?.();
       try {
         const result =
           schema === undefined

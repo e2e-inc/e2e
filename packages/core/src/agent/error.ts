@@ -21,6 +21,7 @@ export const AGENT_CODE_TABLE: Readonly<
   TEST_SETUP_FAILED: { category: 'configuration', blockedCategory: 'test_setup' },
   APP_NOT_OPEN: { category: 'test', blockedCategory: 'test_setup' },
   POLICY_DENIED: { category: 'configuration', blockedCategory: 'test_setup' },
+  MODEL_DISALLOWED: { category: 'configuration', modelUnreachable: true },
   INVALID_CONFIG: { category: 'configuration' },
   MODEL_UNAVAILABLE: { category: 'configuration', blockedCategory: 'automation', modelUnreachable: true },
   AUTOMATION_UNSUPPORTED: { category: 'test', blockedCategory: 'automation' },

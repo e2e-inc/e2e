@@ -10,6 +10,8 @@ describe('model usage accounting', () => {
     usage.record({ inputTokens: 20, outputTokens: 7, estimatedCostUsd: 0.2 });
     expect(usage.report(provenance, 2)).toMatchObject({ tokenAccounting: 'provider', inputTokens: 30, outputTokens: 10, peakTokensPerCall: 27 });
     expect(usage.report(provenance, 2).estimatedCostUsd).toBeCloseTo(0.3);
+    usage.record({ inputTokens: 1, outputTokens: 2 });
+    expect(usage.report(provenance, 3)).toMatchObject({ calls: 3, pricedCalls: 2 });
   });
 
   it.each([{ inputTokens: 1 }, { inputTokens: 1, outputTokens: 2, accounting: 'adapter-upper-bound' as const }])('keeps mixed usage non-authoritative after later complete reports: %j', (partial) => {

@@ -136,6 +136,33 @@ it('rejects windows past the stop request before decoding or uploading', async (
   }
 });
 
+it('refuses a video review under --no-model before uploading, even when the test catches the error', async () => {
+  const review = `
+  const side = { videos, start: 0 };
+  ${nativeReview}
+  const refused = expect(side).toPassVideoReview({ reference: side, duration: 200, native });`;
+  const caught = `${recording}${review}
+  await assert.rejects(refused, { code: 'MODEL_DISALLOWED' });
+  assert.equal(calls, 0);
+});
+test('uncaught', { video: 'off' }, async ({ app, screen }) => {
+  await app.open();
+  await screen.startRecording();
+  const videos = await screen.stopRecording();${review}
+  await refused;
+});`;
+  const fake = createFakeEngine({ video: true });
+  const { project, outcome } = await runProject({ 'tests/video.e2e.ts': caught }, { config: engineConfig(fake.engine), runOptions: { noModel: true } });
+  try {
+    expect(outcome.exitCode).toBe(2);
+    for (const title of ['check recording', 'uncaught']) {
+      expect(resultByTitle(outcome, title).attempts).toMatchObject([{ status: 'failed', error: { code: 'MODEL_DISALLOWED' }, secondaryErrors: [] }]);
+    }
+  } finally {
+    project.cleanup();
+  }
+});
+
 it('denies native video review for a file app without any secrets', async () => {
   const project = createProject({
     'index.html': '<h1>Private material</h1>',

@@ -33,6 +33,7 @@ export function createExecutorJudge(executor: AnsweringExecutor, attempt: Execut
       const deadline = AbortSignal.timeout(call.timeoutMs);
       const signal = AbortSignal.any([call.signal, deadline]);
       let answer: ExecutorAnswer;
+      call.onDispatch?.();
       try {
         answer = await withAbort(() => executor.answer({ system: call.system, prompt, images, attempt, signal }), signal, () => new Error('aborted'));
       } catch (cause) {
