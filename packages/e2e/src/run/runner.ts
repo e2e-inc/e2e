@@ -1097,17 +1097,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       const allocation = allocations.get(target);
       return { reservedResources: engines.reservedResources(engine), count: allocation?.workers ?? 0, limit: allocation?.limit };
     });
-    const NON_STEP_REPORTERS = new Set<BuiltinReporter>(['dot', 'line', 'json', 'junit', 'markdown', 'ctrf']);
-    const streamProgress =
-      options.onEvent !== undefined ||
-      options.hold?.steps === true ||
-      options.tests?.explore !== undefined ||
-      activeReporters.some((reporter) => {
-        const onEvent: unknown = Reflect.get(reporter, 'onEvent');
-        if (onEvent === undefined) return false;
-        const mark = builtinMark(reporter);
-        return mark === undefined || mark.onEvent !== onEvent || !NON_STEP_REPORTERS.has(mark.id);
-      });
+    const streamProgress = progressStreamMode(options, activeReporters);
     const workerOptions = {
       runId, rerunDir, headed: options.headed ?? false, holdSteps: options.hold?.steps === true,
       streamProgress,
@@ -1305,6 +1295,26 @@ function standbyWorkerCount(
   if (hasNarrowingFilter(options) || discovered.hasLineFilter) return 1;
   if (parallel) return workers;
   return Math.min(workers, pairs);
+}
+
+const NON_STEP_REPORTERS = new Set<BuiltinReporter>(['dot', 'line', 'json', 'junit', 'markdown', 'ctrf']);
+
+function progressStreamMode(options: RunOptions, reporters: readonly Reporter[]): 'none' | 'boundaries' | 'full' {
+  if (options.onEvent !== undefined || options.hold?.steps === true || options.tests?.explore !== undefined) return 'full';
+  let mode: 'none' | 'boundaries' = 'none';
+  for (const reporter of reporters) {
+    const onEvent: unknown = Reflect.get(reporter, 'onEvent');
+    if (onEvent === undefined) continue;
+    const mark = builtinMark(reporter);
+    if (mark === undefined || mark.onEvent !== onEvent) return 'full';
+    if (NON_STEP_REPORTERS.has(mark.id)) continue;
+    if (mark.id === 'list' && mark.stream !== undefined && process[mark.stream].isTTY !== true) {
+      mode = 'boundaries';
+      continue;
+    }
+    return 'full';
+  }
+  return mode;
 }
 
 function plannedWorkers(plans: readonly TargetWorkPlan[], runWorkers: number): number {

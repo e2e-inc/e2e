@@ -10,7 +10,7 @@ import { encodeResult, type StepProgress } from '../records.ts';
 import type { HoldReads, StepHold } from '../step-hold.ts';
 import type { HeldTestTools } from './held-test-tools.ts';
 import { countsTowardFailureLimit, disappearedResult, pairKey } from '../units.ts';
-import type { MainToWorker, RunUnitMessage, WorkerToMain } from './protocol.ts';
+import type { MainToWorker, ProgressStreamMode, RunUnitMessage, WorkerToMain } from './protocol.ts';
 
 type LoadTests = (unit: RunUnitMessage, reusable: ModuleRegistration | undefined) => Promise<{
   readonly tests: ReadonlyMap<string, CollectedTest>;
@@ -23,7 +23,12 @@ export interface TargetWorkerDeps extends Pick<TargetExecutorOptions,
   readonly workerSlot: number;
   readonly loadTests: LoadTests;
   readonly holdSteps: boolean;
-  readonly streamProgress?: boolean;
+  readonly streamProgress?: ProgressStreamMode;
+}
+
+function isBoundaryProgress(progress: StepProgress): boolean {
+  if (progress.phase !== 'start' && progress.phase !== 'end') return false;
+  return progress.kind === 'agent' || progress.kind === 'step';
 }
 
 type CleanupErrorMessage = Extract<WorkerToMain, { type: 'cleanup-error' }>;
@@ -71,7 +76,7 @@ export class TargetWorker {
 
   start(): void {
     this.enqueue(async () => {
-      const { loadTests, workerSlot, holdSteps, streamProgress = true, ...options } = await this.bootstrap();
+      const { loadTests, workerSlot, holdSteps, streamProgress = 'full', ...options } = await this.bootstrap();
       this.loadTests = loadTests;
       this.limitInterruptedCleanup(options.config.cleanupTimeout);
       this.executor = new TargetExecutor({
@@ -143,12 +148,14 @@ export class TargetWorker {
             });
           },
           onAttemptEnd: () => this.host.emit({ type: 'attempt-end' }),
-          ...(streamProgress
-            ? {
-                onProgress: (pair: TestTargetPair, progress: StepProgress) =>
-                  this.host.emit({ type: 'progress', testId: pair.test.id, agent: pair.agent, repeat: pair.repeat, progress }),
-              }
-            : {}),
+          ...(streamProgress === 'none'
+            ? {}
+            : {
+                onProgress: (pair: TestTargetPair, progress: StepProgress) => {
+                  if (streamProgress === 'boundaries' && !isBoundaryProgress(progress)) return;
+                  this.host.emit({ type: 'progress', testId: pair.test.id, agent: pair.agent, repeat: pair.repeat, progress });
+                },
+              }),
           onWorkerFixtureError: (runError) => this.host.emitCleanupError({ type: 'cleanup-error', runError }),
           onRunAbort: (runError) => {
             this.interruptController.abort();
