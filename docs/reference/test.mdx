@@ -1321,8 +1321,8 @@ cleanup, the fixture can start a new screen wait, run UI steps, read
 locators, call `test.step`, or send requests.
 
 A late `use` call never starts the test body. Contexts opened with
-`launch()` keep their own cancellation signal. The worker shutdown deadline
-still applies.
+`launch()` stay usable during cleanup for up to `cleanupTimeout`, counted
+from the interrupt. The worker shutdown deadline still applies.
 
 A mistake that fails at collection is one run error with the file and line of
 the code, and no test runs. A test that does not run on a target is not

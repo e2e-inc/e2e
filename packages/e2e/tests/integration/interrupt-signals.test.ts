@@ -575,7 +575,7 @@ test('interrupted', async ({ row }) => log('body'));
     });
   }, 60_000);
 
-  it('keeps a guest cancelled during interrupted fixture cleanup', async () => {
+  it('keeps a guest usable during interrupted fixture cleanup', async () => {
     const file = `import { appendFileSync } from 'node:fs';
 import { expect, test as base } from 'e2e';
 ${LOG_HELPER}
@@ -601,7 +601,7 @@ test('interrupted', async ({ row }) => log('body'));
       expect(attempt?.error?.code).toBe('INTERRUPTED');
       expect(attempt?.steps.filter((step) => step.api === 'app.logs.snapshot')).toMatchObject([
         { status: 'passed' },
-        { actor: 'guest', status: 'cancelled', error: { code: 'CANCELLED' } },
+        { actor: 'guest', status: 'passed' },
       ]);
       expect(run.events()).not.toContain('body');
     });
