@@ -58,6 +58,21 @@ describe('values and states read from the DOM', () => {
     }
   });
 
+  it('finds a control in a closed shadow root whose host a same-origin frame created and the page adopted', async () => {
+    const page = `<body><div id="page"></div><iframe srcdoc="<p>frame</p>"></iframe><script>
+      var parent = document.getElementById('page');
+      document.querySelector('iframe').addEventListener('load', (event) => {
+        const host = event.target.contentDocument.createElement('div');
+        host.attachShadow({ mode: 'closed' }).innerHTML = '<button>Adopted</button>';
+        parent.append(host);
+      });
+    </script></body>`;
+    await using context = await launchApp(oneWindow(page));
+    await context.app.open();
+
+    await expect(context.screen.getByRole('button', 'Adopted')).toBeVisible();
+  });
+
   it('reads a hidden editing host\'s text and a hidden switch\'s checked state', async () => {
     const page = '<body><div contenteditable hidden data-testid="editor">Hidden <b>text</b></div><div role="switch" aria-checked="true" data-testid="switch" hidden>Wi-Fi</div></body>';
     await using context = await launchApp(oneWindow(page));

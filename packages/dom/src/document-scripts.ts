@@ -23,19 +23,48 @@ export const CLOSED_SHADOW_ROOTS_KEY = 'e2e.closedShadowRoots';
  * nothing the page can observe about the root itself. Declarative
  * `<template shadowrootmode="closed">` roots are parsed rather than attached
  * and stay out of reach.
+ *
+ * A script can move a host into a same-origin frame, or out of one, after it
+ * attached the root, so a document keeps no record of its own when an
+ * ancestor frame it can reach has one: its record reads and writes the
+ * topmost such ancestor's, and every same-origin frame below that ancestor
+ * sees each root, wherever its host is now.
  */
 export const CLOSED_SHADOW_ROOTS_INIT_SCRIPT = `(() => {
   const key = Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)});
-  if (Object.prototype.hasOwnProperty.call(globalThis, key)) return;
+  const hasOwn = Object.prototype.hasOwnProperty;
+  if (hasOwn.call(globalThis, key)) return;
+  const parentOf = Object.getOwnPropertyDescriptor(globalThis, 'parent')?.get;
+  let home;
+  for (let frame = globalThis; ; ) {
+    let above;
+    try {
+      above = parentOf.call(frame);
+    } catch {
+      break;
+    }
+    if (above === null || above === frame) break;
+    frame = above;
+    try {
+      if (hasOwn.call(frame, key)) home = frame[key];
+    } catch {}
+  }
+  const { get, set } = WeakMap.prototype;
   const roots = new WeakMap();
-  Object.defineProperty(roots, 'count', { value: 0, enumerable: false, configurable: false, writable: true });
+  if (home === undefined) {
+    Object.defineProperty(roots, 'count', { value: 0, enumerable: false, configurable: false, writable: true });
+  } else {
+    Object.defineProperty(roots, 'count', { get: () => home.count, enumerable: false, configurable: false });
+    Object.defineProperty(roots, 'get', { value: (host) => get.call(home, host), enumerable: false, configurable: false, writable: false });
+  }
   Object.defineProperty(globalThis, key, { value: roots, enumerable: false, configurable: false, writable: false });
+  const record = home ?? roots;
   const attachShadow = Element.prototype.attachShadow;
   Element.prototype.attachShadow = function (init) {
     const root = attachShadow.call(this, init);
     if (root.mode === 'closed') {
-      roots.set(this, root);
-      roots.count += 1;
+      set.call(record, this, root);
+      record.count += 1;
     }
     return root;
   };
@@ -160,6 +189,13 @@ export interface IsolatedReaderScripts {
  * retarget `FocusEvent.relatedTarget` when dispatching a `ShadowRoot` on
  * `visualViewport`; Chromium, Firefox, WebKit, and Lightpanda do not.
  *
+ * Each frame has its own isolated world, so the closed roots of same-origin
+ * frames are shared the same way: the `receiver` of the topmost ancestor
+ * frame it can reach keeps them, the `receiver` of a frame below it passes
+ * each root up and asks there for the root of a host. Until the top one has
+ * a root, a frame below asks it whether it has one at most once a task, and
+ * asks for no host.
+ *
  * Both can run again on a document that has them, on another channel too: the
  * first `receiver` keeps the records, and a later one only answers for its
  * channel, so the `hook` that asks there leaves the page as it is. The records
@@ -186,13 +222,73 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
     return;
   }
   publish(${JSON.stringify(ISOLATED_READER_KEY)}, new Set([channel]));
+  const hostOf = Object.getOwnPropertyDescriptor(ShadowRoot.prototype, 'host').get;
+  const isRoot = (node) => {
+    try {
+      hostOf.call(node);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const ask = (target, kind, node) => !target.dispatchEvent(new FocusEvent(channel + kind, { cancelable: true, relatedTarget: node, view: window }));
+  let home;
+  for (let frame = window; frame.parent !== null && frame.parent !== frame; ) {
+    frame = frame.parent;
+    try {
+      if (ask(frame.visualViewport, ':home', null)) home = frame.visualViewport;
+    } catch {}
+  }
   const roots = new WeakMap();
-  Object.defineProperty(roots, 'count', { value: 0, enumerable: false, configurable: false, writable: true });
-  on(':closed-root', (root) => {
-    if (!(root instanceof ShadowRoot)) return;
-    roots.set(root.host, root);
-    roots.count += 1;
-  });
+  if (home === undefined) {
+    Object.defineProperty(roots, 'count', { value: 0, enumerable: false, configurable: false, writable: true });
+    on(':home');
+    on(':closed-root', (root) => {
+      if (!isRoot(root)) return;
+      roots.set(hostOf.call(root), root);
+      roots.count += 1;
+    });
+    visualViewport.addEventListener(channel + ':roots?', (event) => {
+      if (roots.count !== 0) event.preventDefault();
+    });
+    visualViewport.addEventListener(channel + ':root-of', (event) => {
+      const root = roots.get(event.relatedTarget);
+      if (root !== undefined && event.view !== null) ask(event.view.visualViewport, ':root', root);
+    });
+  } else {
+    let homeHasRoots = false;
+    let askedThisTask = false;
+    const homeHas = () => {
+      if (homeHasRoots || askedThisTask) return homeHasRoots;
+      askedThisTask = true;
+      queueMicrotask(() => {
+        askedThisTask = false;
+      });
+      homeHasRoots = ask(home, ':roots?', null);
+      return homeHasRoots;
+    };
+    let reply;
+    on(':root', (root) => {
+      reply = isRoot(root) ? root : undefined;
+    });
+    on(':closed-root', (root) => {
+      if (isRoot(root)) ask(home, ':closed-root', root);
+    });
+    Object.defineProperty(roots, 'count', { get: () => (homeHas() ? 1 : 0), enumerable: false, configurable: false });
+    Object.defineProperty(roots, 'get', {
+      value: (host) => {
+        if (!homeHas()) return undefined;
+        reply = undefined;
+        ask(home, ':root-of', host);
+        const root = reply;
+        reply = undefined;
+        return root;
+      },
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    });
+  }
   const order = new WeakMap();
   const watched = new WeakSet();
   const pending = [];

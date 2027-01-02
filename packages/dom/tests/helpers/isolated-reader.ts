@@ -1,12 +1,15 @@
 import { isolatedReaderScripts } from '../../src/document-scripts.ts';
 
 class FakeShadowRoot extends EventTarget {
-  readonly host: FakeElement;
+  readonly #host: FakeElement;
   readonly #mode: string;
   constructor(host: FakeElement, mode: string) {
     super();
-    this.host = host;
+    this.#host = host;
     this.#mode = mode;
+  }
+  get host(): FakeElement {
+    return this.#host;
   }
   get mode(): string {
     return this.#mode;
@@ -51,7 +54,9 @@ export function isolatedReader(page: Readonly<Record<string, unknown>> = {}) {
       this.#onclick = typeof handler === 'function' ? handler : null;
     }
   };
-  const shared = { visualViewport, FocusEvent, EventTarget: PausableViewport, Element, HTMLElement, ShadowRoot: FakeShadowRoot, HTMLDialogElement: undefined, ...page };
+  const window: { readonly visualViewport: PausableViewport; readonly length: 0; parent?: object } = { visualViewport, length: 0 };
+  window.parent = window;
+  const shared = { window, visualViewport, FocusEvent, EventTarget: PausableViewport, Element, HTMLElement, ShadowRoot: FakeShadowRoot, HTMLDialogElement: undefined, ...page };
   const main: object = { ...shared, Event, Reflect, Object };
   const isolated: object = { ...shared };
   const run = (world: object, source: string) => void new Function('globalThis', `with (globalThis) { ${source} }`)(world);
