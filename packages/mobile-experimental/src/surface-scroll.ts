@@ -125,8 +125,11 @@ function modalWindow(screen: Screen, platform: MobileOptions['platform']): Modal
       if (y + height > entry.maxY) entry.maxY = y + height;
     }
   }
-  for (const [id, { foreign, minY }] of windows) {
-    if (foreign && Number.isFinite(minY) && minY >= viewport.height * (1 - TASKBAR_MAX_SHARE)) windows.delete(id);
+  const edgeX = viewport.width * TASKBAR_MAX_SHARE;
+  const edgeY = viewport.height * TASKBAR_MAX_SHARE;
+  for (const [id, { foreign, minX, minY, maxX }] of windows) {
+    const atEdge = minY >= viewport.height - edgeY || minX >= viewport.width - edgeX || maxX <= edgeX;
+    if (foreign && Number.isFinite(minX) && atEdge) windows.delete(id);
   }
   const hittable = [...windows.entries()].filter(([, w]) => w.hittable && Number.isFinite(w.minX));
   if (hittable.length !== 1) return undefined;

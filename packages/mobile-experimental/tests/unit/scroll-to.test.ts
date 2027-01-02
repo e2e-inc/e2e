@@ -611,19 +611,22 @@ describe('scrollTo on the device surface', () => {
     expect(swipes).toEqual(swipes.map(() => expect.objectContaining({ from: { x: 195, y: 620 } })));
   });
 
-  it('scrolls inside an open dialog when the launcher draws a bottom taskbar or 3-button nav bar', async () => {
-    const dialog = { x: 440, y: 200, width: 400, height: 360 };
+  it.each([
+    { edge: 'bottom', viewport: { width: 1280, height: 800 }, dialog: { x: 440, y: 200, width: 400, height: 360 }, bar: { x: 0, y: 740, width: 1280, height: 60 } },
+    { edge: 'right', viewport: { width: 914, height: 411 }, dialog: { x: 257, y: 120, width: 400, height: 170 }, bar: { x: 866, y: 0, width: 48, height: 411 } },
+    { edge: 'left', viewport: { width: 914, height: 411 }, dialog: { x: 257, y: 120, width: 400, height: 170 }, bar: { x: 0, y: 0, width: 48, height: 411 } },
+  ])('scrolls inside an open dialog when the launcher draws a taskbar or 3-button nav bar at the $edge edge', async ({ viewport, dialog, bar }) => {
     const app = { bundleId: 'com.example.app' };
     const taskbar = { windowId: 'taskbar', bundleId: 'com.google.android.apps.nexuslauncher', hittable: true };
     const h = harness({ platform: 'android', transition: 0 });
     h.fake.respond('snapshot', () => ({
       appBundleId: app.bundleId,
       unit: 'dp' as const,
-      viewport: { width: 1280, height: 800 },
+      viewport,
       nodes: [
-        { depth: 0, role: 'androidx.recyclerview.widget.RecyclerView', windowId: 'main', ...app, scrollable: true, hittable: false, rect: { x: 0, y: 0, width: 1280, height: 800 } },
+        { depth: 0, role: 'androidx.recyclerview.widget.RecyclerView', windowId: 'main', ...app, scrollable: true, hittable: false, rect: { x: 0, y: 0, ...viewport } },
         { depth: 0, role: 'android.widget.FrameLayout', windowId: 'dialog', ...app, hittable: true, rect: dialog },
-        { depth: 0, role: 'android.widget.FrameLayout', ...taskbar, rect: { x: 0, y: 740, width: 1280, height: 60 } },
+        { depth: 0, role: 'android.widget.FrameLayout', ...taskbar, rect: bar },
       ],
     }));
     h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
