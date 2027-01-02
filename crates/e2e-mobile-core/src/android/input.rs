@@ -619,7 +619,27 @@ impl AndroidSession {
     }
 
     fn move_finger(&mut self, from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, past: f64, call: &Call) -> Outcome<()> {
-        if let Some(top) = self.geometry.gesture_top().filter(|top| self.geometry.units(from).y >= *top) {
+        let viewport = self.geometry.viewport();
+        let from_units = self.geometry.units(from);
+        if viewport.width > 0.0 && viewport.height > 0.0 {
+            for point in [from_units, to] {
+                let inside = (0.0..=viewport.width + 0.5).contains(&point.x) && (0.0..=viewport.height + 0.5).contains(&point.y);
+                if !inside {
+                    return Err(DriverFailure::new(
+                        DriverErrorCode::ElementNotActionable,
+                        format!(
+                            "{}: point ({}, {}) is outside the {}x{} screen",
+                            call.label(),
+                            point.x.round(),
+                            point.y.round(),
+                            viewport.width.round(),
+                            viewport.height.round()
+                        ),
+                    ));
+                }
+            }
+        }
+        if let Some(top) = self.geometry.gesture_top().filter(|top| from_units.y >= *top) {
             return Err(DriverFailure::new(
                 DriverErrorCode::ElementNotActionable,
                 format!("{}: it starts in the strip at the bottom of the screen where Android takes a drag for Home or Recents", call.label()),

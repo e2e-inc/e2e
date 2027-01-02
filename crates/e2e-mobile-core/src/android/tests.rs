@@ -2558,6 +2558,34 @@ fn a_swipe_after_a_turn_starts_above_the_strip_of_the_display_as_it_is_now() {
 }
 
 #[test]
+fn swipe_reports_out_of_bounds_before_the_bottom_gesture_strip() {
+    let portrait = [1080, 2400, 420, 0, 84];
+    let drags = Arc::new(AtomicU32::new(0));
+    let sent = drags.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            _ if operation == Operation::Display as u8 => display(portrait),
+            _ => {
+                sent.fetch_add(u32::from(operation == Operation::Drag as u8), Ordering::SeqCst);
+                Vec::new()
+            }
+        },
+    );
+    // Start point well below the 411x914 dp screen reports out-of-bounds, not the gesture strip.
+    let err = session.swipe(&SwipeParams { from: Point { x: 200.0, y: 1200.0 }, to: Point { x: 200.0, y: 100.0 }, duration_ms: 300 }, &call(5000)).unwrap_err();
+    assert_eq!((err.code, err.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(err.message.contains("outside the 411x914 screen"), "{err:?}");
+
+    // End point below the screen is also rejected before sending a drag.
+    let err_to =
+        session.swipe(&SwipeParams { from: Point { x: 200.0, y: 400.0 }, to: Point { x: 200.0, y: 1200.0 }, duration_ms: 300 }, &call(5000)).unwrap_err();
+    assert_eq!((err_to.code, err_to.delivered), (DriverErrorCode::ElementNotActionable, false));
+    assert!(err_to.message.contains("outside the 411x914 screen"), "{err_to:?}");
+    assert_eq!(drags.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn only_the_first_slice_of_a_wait_starts_to_look_anew() {
     let anew = Arc::new(Mutex::new(Vec::new()));
     let log = anew.clone();
