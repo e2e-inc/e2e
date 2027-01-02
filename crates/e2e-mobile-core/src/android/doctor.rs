@@ -1,12 +1,12 @@
 //! What a machine, and one device, need before a session can open.
 
-use super::adb::{Listed, Server, adb_binary, quiet, sdk_tool};
+use super::adb::{Listed, Server, adb_binary, quiet, sdk_roots, sdk_tool};
 use super::emulator::{self, Avd};
 use crate::call::Call;
 use crate::types::{DoctorCheck, DoctorStatus, DriverErrorCode, Outcome};
 use std::ffi::OsStr;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -23,12 +23,13 @@ pub(super) fn check(name: &str, status: DoctorStatus, detail: impl Into<String>,
     DoctorCheck { name: name.into(), status, detail: detail.into(), hint: hint.map(str::to_owned), on_device: false }
 }
 
-fn is_found(tool: &OsStr) -> bool {
+fn find_tool(tool: &OsStr) -> Option<PathBuf> {
     let path = Path::new(tool);
     if path.is_absolute() || path.components().count() > 1 {
-        return path.is_file();
+        return path.is_file().then(|| path.to_path_buf());
     }
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|directory| directory.join(tool).is_file()))
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths).map(|dir| dir.join(tool)).find(|candidate| candidate.is_file())
 }
 
 /// The devices a session could open on. With none of them, and none to boot, no test can run.
@@ -99,7 +100,7 @@ fn accel_check(code: Option<i32>, stdout: &str, stderr: &str) -> DoctorCheck {
 
 fn check_acceleration(call: &Call) -> Outcome<Option<DoctorCheck>> {
     let checker = sdk_tool("emulator", "emulator-check");
-    if !is_found(&checker) {
+    if find_tool(&checker).is_none() {
         return Ok(None);
     }
     let mut child = match quiet(&checker).arg("accel").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
@@ -161,14 +162,125 @@ fn check_acceleration(call: &Call) -> Outcome<Option<DoctorCheck>> {
 
 pub fn examine(server: &Server, serial: Option<&str>, call: &Call) -> Outcome<Vec<DoctorCheck>> {
     let adb = adb_binary();
-    let has_adb = is_found(&adb);
+    let has_adb = find_tool(&adb).is_some();
     let avds = emulator::avds();
     let emulator = sdk_tool("emulator", "emulator");
-    let has_emulator = is_found(&emulator);
+    let resolved_emulator = find_tool(&emulator);
+    let has_emulator = resolved_emulator.is_some();
     let accel = if has_emulator && server.is_local() { check_acceleration(call)? } else { None };
-    examine_with(server, serial, call, has_adb.then_some(adb.as_os_str()), has_emulator, &avds, accel)
+    let mut roots = sdk_roots();
+    if let Some(root) = resolved_emulator.as_deref().and_then(sdk_root_of)
+        && !roots.iter().any(|existing| existing == root)
+    {
+        roots.push(root.to_path_buf());
+    }
+    let host_arches = resolved_emulator.as_deref().map(host_qemu_arches).unwrap_or_default();
+    examine_with(server, serial, call, has_adb.then_some(adb.as_os_str()), has_emulator, &avds, accel, &roots, &host_arches)
 }
 
+fn sdk_root_of(emulator_path: &Path) -> Option<&Path> {
+    if !emulator_path.is_absolute() {
+        return None;
+    }
+    let dir = emulator_path.parent()?;
+    dir.file_name().and_then(|name| name.to_str()).filter(|name| name.eq_ignore_ascii_case("emulator")).and_then(|_| dir.parent())
+}
+
+fn host_qemu_arches(emulator_path: &Path) -> Vec<&'static str> {
+    if !emulator_path.is_absolute() {
+        return Vec::new();
+    }
+    let Some(qemu_dir) = emulator_path.parent().map(|dir| dir.join("qemu")) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(qemu_dir) else {
+        return Vec::new();
+    };
+    let mut arches = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if (name.ends_with("-x86_64") || name.ends_with("-x86")) && !arches.contains(&"x86_64") {
+            arches.push("x86_64");
+        } else if (name.ends_with("-aarch64") || name.ends_with("-arm64")) && !arches.contains(&"arm64") {
+            arches.push("arm64");
+        }
+    }
+    arches
+}
+
+fn avd_arch_family(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "x86_64" | "x86" => Some("x86_64"),
+        "arm64-v8a" | "arm64" | "aarch64" => Some("arm64"),
+        _ => None,
+    }
+}
+
+fn join_sysdir(root: &Path, sysdir: &str) -> PathBuf {
+    let mut joined = root.to_path_buf();
+    for part in sysdir.split(['/', '\\']).filter(|part| !part.is_empty()) {
+        joined.push(part);
+    }
+    joined
+}
+
+fn sysdir_exists(sysdir: &str, roots: &[PathBuf]) -> bool {
+    let direct = Path::new(sysdir);
+    if direct.is_absolute() {
+        return direct.is_dir();
+    }
+    roots.iter().any(|root| join_sysdir(root, sysdir).is_dir())
+}
+
+fn avd_problem(avd: &Avd, sdk_roots: &[PathBuf], host_arches: &[&str]) -> Option<(String, &'static str)> {
+    let dir = avd.directory.as_deref()?;
+    if !dir.is_dir() {
+        return Some((
+            format!("{} points at missing directory {}", avd.name, dir.display()),
+            "recreate the virtual device in Android Studio or with avdmanager",
+        ));
+    }
+    let config_path = dir.join("config.ini");
+    let raw = match std::fs::read(&config_path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Some((format!("{} is missing config.ini", avd.name), "recreate the virtual device in Android Studio or with avdmanager"));
+        }
+        Err(err) => {
+            return Some((format!("{} could not read config.ini: {err}", avd.name), "check file permissions or recreate the virtual device in Android Studio"));
+        }
+    };
+    let config = String::from_utf8_lossy(&raw);
+    let prop = |key: &str| {
+        config.lines().find_map(|line| line.split_once('=').filter(|(name, _)| name.trim() == key).map(|(_, value)| value.trim())).filter(|v| !v.is_empty())
+    };
+    if !sdk_roots.is_empty() {
+        let sysdirs: Vec<&str> = ["image.sysdir.1", "image.sysdir.2"].into_iter().filter_map(prop).collect();
+        if !sysdirs.is_empty() && !sysdirs.iter().any(|sysdir| sysdir_exists(sysdir, sdk_roots)) {
+            return Some((
+                format!("{} system image {} is not installed", avd.name, sysdirs[0]),
+                "install the system image with sdkmanager or in Android Studio's SDK Manager, and check ANDROID_HOME",
+            ));
+        }
+    }
+    if !host_arches.is_empty()
+        && let Some(raw_arch) = prop("abi.type").or_else(|| prop("hw.cpu.arch"))
+        && let Some(family) = avd_arch_family(raw_arch)
+        && !host_arches.contains(&family)
+    {
+        return Some((
+            format!("{} uses {raw_arch} which does not match this host's emulator architecture", avd.name),
+            "create a virtual device with a system image matching this machine's CPU architecture",
+        ));
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
 fn examine_with(
     server: &Server,
     serial: Option<&str>,
@@ -177,6 +289,8 @@ fn examine_with(
     has_emulator: bool,
     avds: &[Avd],
     accel: Option<DoctorCheck>,
+    sdk_roots: &[PathBuf],
+    host_arches: &[&str],
 ) -> Outcome<Vec<DoctorCheck>> {
     use DoctorStatus::*;
     let mut checks = Vec::new();
@@ -189,10 +303,23 @@ fn examine_with(
             Some("install Android's platform-tools and set ANDROID_HOME"),
         ),
     });
-    checks.push(match (has_emulator, avds.len()) {
-        (true, 0) => check("android emulator", Warn, "no virtual device is set up", Some("create one in Android Studio's device manager, or connect a phone")),
-        (true, count) => check("android emulator", Pass, format!("virtual devices: {count}"), None),
-        (false, _) => check("android emulator", Warn, "the emulator is not installed, so only connected devices can be used", None),
+    let broken: Vec<(&Avd, (String, &'static str))> = if has_emulator && server.is_local() {
+        avds.iter().filter_map(|avd| avd_problem(avd, sdk_roots, host_arches).map(|problem| (avd, problem))).collect()
+    } else {
+        Vec::new()
+    };
+    let bootable_avds = avds.len().saturating_sub(broken.len());
+    checks.push(match (has_emulator, avds.len(), broken.len()) {
+        (true, 0, _) => {
+            check("android emulator", Warn, "no virtual device is set up", Some("create one in Android Studio's device manager, or connect a phone"))
+        }
+        (true, count, 0) => check("android emulator", Pass, format!("virtual devices: {count}"), None),
+        (true, count, bad) => {
+            let summary = broken.iter().map(|(_, (detail, _))| detail.as_str()).collect::<Vec<_>>().join("; ");
+            let hint = broken.first().map(|(_, (_, hint))| *hint);
+            check("android emulator", Warn, format!("{bootable_avds} of {count} virtual device(s) ready ({bad} broken: {summary})"), hint)
+        }
+        (false, _, _) => check("android emulator", Warn, "the emulator is not installed, so only connected devices can be used", None),
     });
     if let Some(accel) = accel {
         checks.push(accel);
@@ -210,7 +337,7 @@ fn examine_with(
     }
     let devices = super::android_devices(server, call)?;
     let Some(serial) = serial else {
-        checks.push(pool(&devices, has_emulator && server.is_local() && !avds.is_empty()));
+        checks.push(pool(&devices, has_emulator && server.is_local() && bootable_avds > 0));
         return Ok(checks);
     };
     let found = match devices.iter().find(|device| device.serial == serial) {
@@ -229,6 +356,8 @@ fn examine_with(
                     format!("{serial} is a virtual device, but the Android emulator is not installed"),
                     Some("install the Android emulator and set ANDROID_HOME"),
                 )
+            } else if let Some((_, (detail, hint))) = broken.iter().find(|(avd, _)| avd.name == serial) {
+                check("android device", Fail, detail.clone(), Some(hint))
             } else {
                 check("android device", Pass, format!("{serial} is a virtual device that is not running"), None)
             }
@@ -324,7 +453,7 @@ mod tests {
                     let _ = stream.write_all(&[packet(1, props.as_bytes()), packet(3, &[0])].concat());
                 }
             });
-            examine_with(&adb.server, Some(serial), &call(5000), Some(OsStr::new("/usr/bin/adb")), has_emulator, avds, None)
+            examine_with(&adb.server, Some(serial), &call(5000), Some(OsStr::new("/usr/bin/adb")), has_emulator, avds, None, &[], &[])
                 .unwrap()
                 .into_iter()
                 .find(|c| c.name == "android device")
@@ -364,5 +493,80 @@ mod tests {
         let stopped_no_emu = run("", "", "Pixel_9", false, &avds);
         assert_eq!(stopped_no_emu.status, DoctorStatus::Fail);
         assert!(stopped_no_emu.detail.contains("emulator is not installed"));
+    }
+
+    #[test]
+    fn examine_diagnoses_missing_avd_dir_config_system_image_and_mismatched_arch() {
+        let root = std::env::temp_dir().join(format!("e2e-doctor-avd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sdk = root.join("sdk");
+        let sys_ok = sdk.join("system-images/android-36/google_apis/x86_64");
+        std::fs::create_dir_all(&sys_ok).unwrap();
+
+        let make_avd = |name: &str, config: Option<&str>| {
+            let dir = root.join(format!("{name}.avd"));
+            std::fs::create_dir_all(&dir).unwrap();
+            if let Some(cfg) = config {
+                std::fs::write(dir.join("config.ini"), cfg).unwrap();
+            }
+            Avd { name: name.into(), directory: Some(dir) }
+        };
+
+        let healthy = make_avd("Good_AVD", Some("image.sysdir.1=system-images/android-36/google_apis/x86_64/\nabi.type=x86_64\n"));
+        let backslash_ok = make_avd("Win_AVD", Some("image.sysdir.1=system-images\\android-36\\google_apis\\x86_64\\\nabi.type=x86_64\n"));
+        let sysdir2_ok = make_avd(
+            "Fallback_AVD",
+            Some("image.sysdir.1=system-images/android-99/google_apis/x86_64/\nimage.sysdir.2=system-images/android-36/google_apis/x86_64/\nabi.type=x86_64\n"),
+        );
+        let missing_dir = Avd { name: "Missing_Dir".into(), directory: Some(root.join("gone.avd")) };
+        let missing_cfg = make_avd("Missing_Cfg", None);
+        let missing_img = make_avd("Missing_Img", Some("image.sysdir.1=system-images/android-99/google_apis/x86_64/\nabi.type=x86_64\n"));
+        let wrong_arch = make_avd("Wrong_Arch", Some("image.sysdir.1=system-images/android-36/google_apis/x86_64/\nabi.type=arm64-v8a\n"));
+
+        assert_eq!(sdk_root_of(Path::new("emulator")), None);
+        assert!(host_qemu_arches(Path::new("emulator")).is_empty());
+        assert_eq!(sdk_root_of(&sdk.join("emulator/emulator")), Some(sdk.as_path()));
+        std::fs::create_dir_all(sdk.join("emulator/qemu/linux-x86_64")).unwrap();
+        assert_eq!(host_qemu_arches(&sdk.join("emulator/emulator")), vec!["x86_64"]);
+        assert_eq!(avd_arch_family("armeabi-v7a"), None);
+
+        let run_with = |listing: &'static str, serial: Option<&str>, avds: &[Avd]| {
+            let adb = FakeAdb::new(move |asked, stream| {
+                if asked == "host:version" {
+                    let _ = write!(stream, "00040029");
+                } else if asked == "host:devices-l" {
+                    let _ = write!(stream, "{:04x}{listing}", listing.len());
+                }
+            });
+            examine_with(&adb.server, serial, &call(5000), Some(OsStr::new("/usr/bin/adb")), true, avds, None, std::slice::from_ref(&sdk), &["x86_64"]).unwrap()
+        };
+
+        let check_named = |avd: &Avd, expected_status: DoctorStatus, needle: &str| {
+            let checks = run_with("", Some(&avd.name), std::slice::from_ref(avd));
+            let dev = checks.iter().find(|c| c.name == "android device").unwrap();
+            assert_eq!(dev.status, expected_status, "{dev:?}");
+            assert!(dev.detail.contains(needle), "{dev:?}");
+        };
+        check_named(&healthy, DoctorStatus::Pass, "not running");
+        check_named(&backslash_ok, DoctorStatus::Pass, "not running");
+        check_named(&sysdir2_ok, DoctorStatus::Pass, "not running");
+        check_named(&missing_dir, DoctorStatus::Fail, "missing directory");
+        check_named(&missing_cfg, DoctorStatus::Fail, "missing config.ini");
+        check_named(&missing_img, DoctorStatus::Fail, "not installed");
+        check_named(&wrong_arch, DoctorStatus::Fail, "arm64-v8a");
+
+        let all_bad = run_with("", None, std::slice::from_ref(&missing_img));
+        assert_eq!(all_bad.iter().find(|c| c.name == "android emulator").unwrap().status, DoctorStatus::Warn);
+        assert_eq!(all_bad.iter().find(|c| c.name == "android devices").unwrap().status, DoctorStatus::Fail);
+
+        let with_phone = run_with("R58M123 device model:Pixel_9\n", None, std::slice::from_ref(&missing_img));
+        assert_eq!(with_phone.iter().find(|c| c.name == "android emulator").unwrap().status, DoctorStatus::Warn);
+        assert_eq!(with_phone.iter().find(|c| c.name == "android devices").unwrap().status, DoctorStatus::Pass);
+
+        let mixed = run_with("", None, &[healthy, missing_img]);
+        assert_eq!(mixed.iter().find(|c| c.name == "android emulator").unwrap().status, DoctorStatus::Warn);
+        assert_eq!(mixed.iter().find(|c| c.name == "android devices").unwrap().status, DoctorStatus::Warn);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
