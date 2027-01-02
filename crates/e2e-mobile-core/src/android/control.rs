@@ -282,7 +282,7 @@ impl AndroidSession {
     /// Waits until the app is in front, or under a prompt of the system. Settings resumes when the app over it is ended, and
     /// may open its next page after Android said that the app started. `reclaims` asks the app forward once when that happens.
     fn wait_for_front(&mut self, package: &str, mut reclaims: bool, call: &Call) -> Outcome<ForegroundAppInfo> {
-        let (mut other, mut lost, mut checked_task) = (None, None::<Instant>, false);
+        let (mut other, mut lost, mut checked_foreign) = (None, None::<Instant>, None::<String>);
         let front = call.until(COMES_TO_FRONT, POLL, || {
             let front = self.foreground(call)?;
             // Android names a crashed app as the one in front when a screen from before is left under the crash dialog.
@@ -298,9 +298,9 @@ impl AndroidSession {
                     lost = lost.filter(|_| taken).or_else(|| taken.then(Instant::now));
                     if let Some(foreign) = shown.as_deref()
                         && (!reclaims || lost.is_some_and(|since| since.elapsed() >= FRONT_LOST))
-                        && !checked_task
+                        && checked_foreign.as_deref() != Some(foreign)
                     {
-                        checked_task = true;
+                        checked_foreign = Some(foreign.to_owned());
                         if self.own_task_hosts(package, foreign, call)? {
                             return Ok(Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None, pid: None }));
                         }
@@ -309,6 +309,7 @@ impl AndroidSession {
                         reclaims = false;
                         if self.has_screen(package, call)? {
                             self.ask_forward(package, call)?;
+                            checked_foreign = None;
                         }
                     }
                     other = shown;
