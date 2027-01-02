@@ -161,6 +161,14 @@ impl Device {
         languages.filter_map(|language| plist::from_file(language.path().join("SchemeApproval.strings")).ok()).chain([LinkPrompt::english()]).collect()
     }
 
+    /// The bundle identifier already approved to open `url`'s scheme from CoreSimulator without a confirmation prompt.
+    pub fn approved_app(&self, url: &str) -> Option<String> {
+        let (scheme, _) = url.split_once(':').filter(|(scheme, _)| !scheme.is_empty())?;
+        let data = string_of(self.object(), sel!(dataPath))?;
+        let value = plist::Value::from_file(Path::new(&data).join("Library/Preferences/com.apple.launchservices.schemeapproval.plist")).ok()?;
+        approved_in(&value, scheme)
+    }
+
     /// What WebKit calls the elements of a page that it has no trait for, in every language it knows.
     pub fn page_words(&self) -> Vec<PageWords> {
         let framework = self.runtime_root().map(|root| root.join("System/Library/PrivateFrameworks/WebCore.framework"));
@@ -771,6 +779,15 @@ fn app(bundle_id: &str, info: &Dict) -> App {
     }
 }
 
+const SCHEME_APPROVAL_PREFIX: &str = "com.apple.CoreSimulator.CoreSimulatorBridge-->";
+
+fn approved_in(plist: &plist::Value, scheme: &str) -> Option<String> {
+    plist.as_dictionary()?.iter().find_map(|(key, value)| {
+        let listed = key.strip_prefix(SCHEME_APPROVAL_PREFIX)?;
+        (listed == scheme).then(|| value.as_string().filter(|id| !id.is_empty()).map(str::to_owned)).flatten()
+    })
+}
+
 /// The texts of one language for the question whether to open a link, in which `%@` is the name of an app.
 #[derive(serde::Deserialize)]
 pub struct LinkPrompt {
@@ -1292,5 +1309,19 @@ mod tests {
         assert!(preference_files(&linked_root).expect("linked root").is_empty());
 
         std::fs::remove_dir_all(&root).expect("removed");
+    }
+
+    #[test]
+    fn scheme_approval_matches_core_simulator_opener_case_sensitively() {
+        let mut dict = plist::Dictionary::new();
+        dict.insert("com.apple.mobilesafari-->other".into(), plist::Value::String("com.example.other".into()));
+        dict.insert(format!("{SCHEME_APPROVAL_PREFIX}e2e-benchmark"), plist::Value::String("dev.e2e.benchmark".into()));
+        dict.insert(format!("{SCHEME_APPROVAL_PREFIX}empty"), plist::Value::String(String::new()));
+        let value = plist::Value::Dictionary(dict);
+        assert_eq!(approved_in(&value, "e2e-benchmark").as_deref(), Some("dev.e2e.benchmark"));
+        assert_eq!(approved_in(&value, "E2E-BENCHMARK"), None, "LaunchServices checks approval keys case-sensitively");
+        assert_eq!(approved_in(&value, "other"), None, "another opener's approval does not apply");
+        assert_eq!(approved_in(&value, "empty"), None);
+        assert_eq!(approved_in(&value, "missing"), None);
     }
 }
