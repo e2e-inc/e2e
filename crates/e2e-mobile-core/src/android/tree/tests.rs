@@ -709,3 +709,33 @@ fn chrome_indeterminate_checkbox_state_description_maps_to_mixed() {
     let t = tree(vec![window(APPLICATION, 1, "com.android.chrome", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), cb])]);
     assert_eq!(read(&t, false).nodes[1].checked, Some(Checked::Mixed(Mixed::Mixed)));
 }
+
+#[test]
+fn chrome_number_inputs_split_accessible_name_and_numeric_value() {
+    let spin = |text: Option<&str>, state: Option<&str>| Node {
+        class: Some("android.widget.EditText".into()),
+        role_description: Some("spin button".into()),
+        text: text.map(str::to_owned),
+        state: state.map(str::to_owned),
+        ..node(1, bits::EDITABLE | bits::CLICKABLE, [0, 100, 400, 180])
+    };
+    let parsed = interpret(tree(vec![window(
+        APPLICATION,
+        1,
+        "com.android.chrome",
+        WHOLE,
+        vec![
+            node(0, 0, [0, 0, 1080, 2400]),
+            spin(Some("Quantity"), None),
+            spin(Some("42, Quantity"), None),
+            spin(Some("42, Amount, USD"), None),
+            spin(Some("-3.14"), None),
+            spin(Some("Quantity"), Some("99")),
+        ],
+    )]));
+    let pairs: Vec<_> = parsed.windows[0].nodes[1..].iter().map(|n| (n.text.as_deref(), n.description.as_deref())).collect();
+    assert_eq!(
+        pairs,
+        [(None, Some("Quantity")), (Some("42"), Some("Quantity")), (Some("42"), Some("Amount, USD")), (Some("-3.14"), None), (Some("99"), Some("Quantity")),]
+    );
+}

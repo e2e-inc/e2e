@@ -133,6 +133,7 @@ pub fn interpret(tree: Tree) -> Tree {
         read_spinners_in(&mut window.nodes);
         hide_faded_drawings_in(&mut window.nodes, &parents);
         disable_contents_in(&mut window.nodes, &parents);
+        split_number_fields_in(&mut window.nodes);
     }
     tree
 }
@@ -157,6 +158,52 @@ fn read_spinners_in(nodes: &mut [Node]) {
         let value = shown.join(", ");
         if !value.is_empty() {
             nodes[at].state = Some(value);
+        }
+    }
+}
+
+fn is_number_text(value: &str) -> bool {
+    !value.is_empty()
+        && value.bytes().any(|byte| byte.is_ascii_digit())
+        && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'.' | b',' | b'-' | b'+' | b'e' | b'E'))
+}
+
+/// Android Chrome joins an `<input type="number">` value and accessible name into `text` (`"42, Quantity"`, or
+/// `"Quantity"` when empty; Chrome 145+ exposes the numeric value in `state`). Splitting them once in `interpret` keeps
+/// snapshots, locators, `inputValue()`, and `fill()`/`clear()` confirmation consistent.
+fn split_number_fields_in(nodes: &mut [Node]) {
+    for node in nodes {
+        if !node.has(bits::EDITABLE) || node.has(bits::PASSWORD) || node.has(bits::HINT_SHOWING) {
+            continue;
+        }
+        if !node.role_description.as_deref().is_some_and(|desc| desc.eq_ignore_ascii_case("spin button")) {
+            continue;
+        }
+        if node.description.as_deref().is_some_and(|desc| !desc.is_empty()) {
+            continue;
+        }
+        let Some(raw) = node.text.as_deref().filter(|text| !text.is_empty()) else {
+            continue;
+        };
+        if let Some(state) = node.state.as_deref().filter(|state| is_number_text(state)) {
+            if !is_number_text(raw) {
+                node.description = Some(raw.to_owned());
+                node.text = Some(state.to_owned());
+            }
+            continue;
+        }
+        if is_number_text(raw) {
+            continue;
+        }
+        if let Some((head, tail)) = raw.split_once(", ")
+            && is_number_text(head)
+            && !tail.is_empty()
+        {
+            node.description = Some(tail.to_owned());
+            node.text = Some(head.to_owned());
+        } else {
+            node.description = Some(raw.to_owned());
+            node.text = None;
         }
     }
 }
