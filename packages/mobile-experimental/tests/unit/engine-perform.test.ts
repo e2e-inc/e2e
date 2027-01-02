@@ -1085,4 +1085,54 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     await expect(launching).rejects.toMatchObject({ code: 'CANCELLED' });
     finish.resolve();
   });
+
+  it('taps a position at the node corner plus offset, refuses off-screen or keyboard-covered points, and follows the located control', async () => {
+    autoAdvanceTimers();
+    const h = harness({ platform: 'ios', transition: 120 });
+    await openHandle(h);
+    const { locate, perform } = h.handle;
+    if (locate === undefined || perform === undefined) throw new Error('the experimental mobile handle has no locate or perform');
+    expect(h.handle.actions?.position).toBe(true);
+
+    const slider = {
+      ...SETTINGS_SNAPSHOT,
+      viewport: { width: 390, height: 844 },
+      keyboard: { state: 'visible' as const, frame: { x: 0, y: 560, width: 390, height: 284 } },
+      nodes: [
+        SETTINGS_NODES[0]!,
+        { id: 1, parent: 0, role: 'Other', label: 'Row', rect: { x: 10, y: 500, width: 200, height: 120 } },
+      ],
+    };
+    h.fake.respond('snapshot', () => slider);
+    const row = await observed(h, 'Row');
+    const before = h.fake.calls.length;
+    await expect(perform(row.ref, { kind: 'tap', position: { x: 98, y: 80 } }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    await expect(perform(row.ref, { kind: 'tap', position: { x: 500, y: 10 } }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(h.fake.of('tap', before)).toEqual([]);
+    const testCall = (): EngineCall => ({ ...operation(), origin: 'test' });
+    await perform(row.ref, { kind: 'tap', position: { x: 98, y: 5 } }, testCall());
+    expect(h.fake.of('tap', before)).toEqual([{ point: { x: 108, y: 505 } }]);
+
+    const pair = (firstY: number, secondY: number) => ({
+      ...SETTINGS_SNAPSHOT,
+      viewport: { width: 390, height: 844 },
+      keyboard: { state: 'absent' as const },
+      nodes: [
+        SETTINGS_NODES[0]!,
+        { id: 10, parent: 0, role: 'Button', label: 'Delete', rect: { x: 40, y: firstY, width: 80, height: 40 } },
+        { id: 11, parent: 0, role: 'Button', label: 'Delete', rect: { x: 40, y: secondY, width: 80, height: 40 } },
+      ],
+    });
+    h.fake.respond('snapshot', () => pair(200, 300));
+    const secondDelete = {
+      kind: 'index',
+      index: 1,
+      source: { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: 'Delete', exact: true } } },
+    } as const;
+    const [located] = await locate(secondDelete, testCall());
+    h.fake.respond('snapshot', () => pair(310, 410));
+    const afterPair = h.fake.calls.length;
+    await perform(located!.ref, { kind: 'tap', position: { x: 5, y: 6 } }, testCall());
+    expect(h.fake.of('tap', afterPair)).toEqual([{ point: { x: 45, y: 416 } }]);
+  });
 });

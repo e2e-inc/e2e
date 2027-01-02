@@ -823,7 +823,7 @@ describe('coordinate input', () => {
     const engine = engineOf({
       observe: async () => { observes.push(1); return snapshot([node]); },
       locate: async () => { locates.push(1); return [node]; },
-      actions: { kinds: ['tap', 'scrollIntoView'] },
+      actions: { kinds: ['tap', 'scrollIntoView'], position: true },
       perform: async (_ref, action) => { performed.push(action.kind); },
       pointerActions: { kinds: ['tap', 'doubleTap', 'swipeTo'] },
       performAt: async (point, action, operation) => {
@@ -913,7 +913,9 @@ describe('coordinate input', () => {
     await expect(fixtures.screen.doubleTapAt({ x: 1, y: 1 })).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('the "doubleTap" action at a point'),
     });
-    await expect(fixtures.screen.getByLabel('Pad').tap({ position: { x: 1, y: 1 } })).rejects.toMatchObject(unsupported);
+    await expect(fixtures.screen.getByLabel('Pad').tap({ position: { x: 1, y: 1 } })).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('actions.position'),
+    });
     await expect(fixtures.screen.swipe({ from: { x: 1, y: 1 }, to: { x: 1, y: 9 } })).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('the "swipeTo" action at a point'),
     });

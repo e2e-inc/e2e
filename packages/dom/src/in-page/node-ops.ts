@@ -21,6 +21,8 @@ export interface WantedOption {
   readonly index?: number;
 }
 
+type CornerProbe = { readonly ok: true; readonly node: Dom.RawNodeData } | { readonly ok: false; readonly reason: string };
+
 type TouchLanding = 'unseen' | 'touched' | 'missed' | 'clicked' | 'clickMissed';
 
 export type ScrollAlign = 'start' | 'center' | 'end' | 'nearest';
@@ -126,6 +128,8 @@ export interface NodeOps {
   scrollToEdge(edge: 'top' | 'bottom' | 'left' | 'right'): Promise<{ readonly state: 'settled' | 'moved' | 'detached'; readonly from: number; readonly extent: number }>;
   probeStable(enabled: boolean, scrolls: boolean): Promise<{ readonly kind: 'noBox' } | { readonly kind: 'moving' } | { readonly kind: 'needsScroll' } | { readonly kind: 'probed'; readonly probe: ActionableProbe }>;
   probeActionable(enabled: boolean, scrolls: boolean, align?: ScrollAlign): Promise<ActionableProbe>;
+  probeCorner(): Promise<CornerProbe>;
+  readNode(): Dom.RawNodeData;
   swipeBox(vertical: boolean, align?: ScrollAlign): ActionableProbe;
   swipeArea(align?: ScrollAlign): Promise<SwipeArea>;
   aimWithin(left: number, top: number, right: number, bottom: number, pageOnly: boolean): ActionableProbe;
@@ -1952,6 +1956,22 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (box === null) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
       if (pageOnly) return aim(box, { left, top, right, bottom });
       return aim(box, { left: Math.max(0, left), top: Math.max(0, top), right: Math.min(viewWidth(), right), bottom: Math.min(viewHeight(), bottom) });
+    },
+    async probeCorner() {
+      rawScrollIntoView.call(live(), { block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      const before = ops.readNode();
+      const { box, moving } = await ops.stableBox(true);
+      if (box === null) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
+      if (moving) return { ok: false, reason: 'it is still moving' };
+      const after = ops.readNode();
+      if (after.states.hidden || after.rect === null) return { ok: false, reason: 'it is not visible' };
+      const corner = after.origin ?? after.rect;
+      const was = before.origin ?? before.rect;
+      if (was?.x !== corner.x || was.y !== corner.y) return { ok: false, reason: 'it is still moving' };
+      return { ok: true, node: after };
+    },
+    readNode() {
+      return readSemanticsFunction(live(), { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } });
     },
     swipeBox(vertical, align) {
       const ready = ops.checkEnabled(false);

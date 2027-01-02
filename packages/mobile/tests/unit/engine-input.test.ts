@@ -1051,6 +1051,65 @@ describe('deterministic actions', () => {
     expect(h.fake.methods().filter((method) => method === 'interactions.press')).toHaveLength(presses);
   });
 
+  it('taps a position on a control that came with the last action where a fresh snapshot lists it once the budget has passed, and refuses one that is hidden there', async () => {
+    autoAdvanceTimers();
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    const { perform } = h.handle;
+    if (perform === undefined) throw new Error('the mobile handle has no perform');
+    const submit = (y: number, ref: string, visibleToUser = true) => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [
+        ...SETTINGS_NODES,
+        { ref, index: 10, parentIndex: 0, depth: 1, type: 'android.widget.Button', label: 'Submit', identifier: 'submit', visibleToUser, rect: { x: 20, y, width: 350, height: 44 } },
+      ],
+    });
+    await perform((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    const startedAt = Date.now();
+    h.fake.respond('capture.snapshot', () => submit(2000, '@e11'));
+    const inFlight = await observed(h, 'Submit');
+    h.fake.respond('capture.snapshot', () => submit(600, '@e42'));
+    await perform(inFlight.ref, { kind: 'tap', position: { x: 5, y: 6 } }, test());
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(120);
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ x: 25, y: 606 });
+
+    h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
+    await perform((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    h.fake.respond('capture.snapshot', () => submit(2000, '@e11'));
+    const hiding = await observed(h, 'Submit');
+    h.fake.respond('capture.snapshot', () => submit(600, '@e42', false));
+    const presses = h.fake.methods().filter((method) => method === 'interactions.press').length;
+    await expect(perform(hiding.ref, { kind: 'tap', position: { x: 5, y: 6 } }, test())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    expect(h.fake.methods().filter((method) => method === 'interactions.press')).toHaveLength(presses);
+  });
+
+  it('follows the located control by its locator instead of nearest lookalike when a list shifts during a positioned tap wait', async () => {
+    autoAdvanceTimers();
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    const { locate, perform } = h.handle;
+    if (locate === undefined || perform === undefined) throw new Error('the mobile handle has no locate or perform');
+    const pair = (firstY: number, secondY: number) => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [
+        SETTINGS_NODES[0],
+        { ref: '@e10', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.Button', label: 'Delete', visibleToUser: true, rect: { x: 40, y: firstY, width: 80, height: 40 } },
+        { ref: '@e11', index: 2, parentIndex: 0, depth: 1, type: 'android.widget.Button', label: 'Delete', visibleToUser: true, rect: { x: 40, y: secondY, width: 80, height: 40 } },
+      ],
+    });
+    await perform((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    h.fake.respond('capture.snapshot', () => pair(200, 300));
+    const secondDelete = {
+      kind: 'index',
+      index: 1,
+      source: { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: 'Delete', exact: true } } },
+    } as const;
+    const [located] = await locate(secondDelete, test());
+    h.fake.respond('capture.snapshot', () => pair(310, 410));
+    await perform(located!.ref, { kind: 'tap', position: { x: 5, y: 6 } }, test());
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ x: 45, y: 416 });
+  });
+
   it('does not tap a recycled ref when a native button becomes a tab during relocation', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 120 });

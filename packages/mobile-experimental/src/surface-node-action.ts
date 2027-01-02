@@ -6,15 +6,16 @@ import {
   type LocatorAction,
   type LocatorExpression,
   type NodeRef,
+  type ViewportPoint,
 } from '@e2e-dev/core/engine';
 import { DEFAULT_LONG_PRESS_MS } from './actions.ts';
 import type { OpenMobileDriver } from './driver.ts';
 import { afterCover, covered as coveredRefusal, isCoveredRefusal, isUnreadableScreen, staleOr } from './errors.ts';
-import { typesIntoNode } from './keyboard.ts';
+import { refuseKeyboard, typesIntoNode } from './keyboard.ts';
 import { resolveExpression } from './locate.ts';
 import { isWithin, mayTakeText, type ProjectedNode } from './nodes.ts';
 import { bindNode, samePlace, systemAlert, type Aim, type NodeBinding, type Screen } from './screen.ts';
-import { behindAnotherApp, inGestureStrip, notActionable, sleep, underKeyboard, underSystemAlert, unsupported, type InputBudget } from './support.ts';
+import { behindAnotherApp, contains, inGestureStrip, notActionable, shownViewport, sleep, underKeyboard, underSystemAlert, unsupported, type InputBudget } from './support.ts';
 import { confirmChecked } from './surface-checked.ts';
 import { pressKey, type Reached } from './surface-press.ts';
 import type { SurfaceHost } from './surface-rest.ts';
@@ -132,7 +133,7 @@ export class NodeAction {
     if (GESTURES.has(action.kind)) this.refuseUnderAlert(target);
     switch (action.kind) {
       case 'tap':
-        return this.tap(target, true);
+        return action.position === undefined ? this.tap(target, true) : this.tapWithin(target, action.position);
       case 'focus':
         return this.focus(target);
       case 'doubleTap':
@@ -184,6 +185,24 @@ export class NodeAction {
   private async tap(target: NodeBinding, control = false): Promise<unknown> {
     const { aim } = await this.reach(target, control);
     return this.input.send((call) => this.driver.tap(aim, call));
+  }
+
+  private async tapWithin(target: NodeBinding, offset: ViewportPoint): Promise<unknown> {
+    if (target.node.states?.hidden === true) throw notActionable(`node ${target.id} is not visible on screen to tap within`);
+    const corner = target.node.origin ?? target.node.rect;
+    if (corner === undefined) throw notActionable(`node ${target.id} has no bounds to tap within`);
+    const point = { x: corner.x + offset.x, y: corner.y + offset.y };
+    const { options, rest } = this.host;
+    const screen = options.platform === 'ios' ? await this.host.checkKeyboard(this.operation, this.input) : rest.latest;
+    if (screen !== undefined) {
+      const { width, height } = shownViewport(screen.viewport, options.platform);
+      if (!contains({ x: 0, y: 0, width, height }, point)) {
+        throw notActionable(`tap at position failed: point (${point.x}, ${point.y}) is outside the ${width}x${height} screen. Nothing was sent.`);
+      }
+      if (options.platform === 'ios') refuseKeyboard(`tap at position failed: point (${point.x}, ${point.y})`, point, screen);
+    }
+    this.before = screen ?? rest.latest;
+    return this.input.send((call) => this.driver.tap({ point }, call));
   }
 
   private async focus(target: NodeBinding): Promise<unknown> {
@@ -246,12 +265,15 @@ export class NodeAction {
       throw new EngineError('NODE_STALE', `recheck focus on node ${target.id} after the transition`, { retryable: true });
     }
     const swipesOn = kind === 'swipe' && rest.continuesSwipe;
-    if (deterministic) target = await rest.settled(target, operation, input, filling, reads, undefined, swipesOn);
-    else if (reads) target = await rest.relocated(target, operation, input, filling);
+    const pick = this.action.kind === 'tap' && this.action.position !== undefined && this.entry.locatedBy !== undefined
+      ? (index: readonly ProjectedNode[]): ProjectedNode => this.onlyMatch(this.entry.locatedBy!, this.entry, index, false)
+      : undefined;
+    if (deterministic) target = await rest.settled(target, operation, input, filling, reads, pick, swipesOn);
+    else if (reads) target = await rest.relocated(target, operation, input, filling, pick);
     this.requireField(target);
     if (deterministic) {
       this.steadyUntil = rest.steadyUntil(filling);
-      target = await this.steadied(target);
+      target = await this.steadied(target, pick);
       this.requireField(target);
       rest.forgetGesture();
     }
