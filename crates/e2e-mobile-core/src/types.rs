@@ -1032,6 +1032,13 @@ impl DriverFailure {
         self
     }
 
+    pub fn warning(&self) -> String {
+        match self.hint.as_deref().filter(|hint| !hint.is_empty()) {
+            Some(hint) => format!("{}. Hint: {hint}", self.message.trim_end_matches('.')),
+            None => self.message.clone(),
+        }
+    }
+
     /// The same failure after input may have reached the device.
     pub fn delivered(mut self) -> Self {
         self.delivered = true;

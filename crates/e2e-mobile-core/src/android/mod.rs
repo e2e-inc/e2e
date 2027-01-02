@@ -138,7 +138,7 @@ fn list_all(server: &Server, avds: &[emulator::Avd], call: &Call) -> Outcome<Dev
         Ok(listed) => DeviceList::from(describe_all(server, &listed, call)),
         // The virtual devices of this machine are there to boot although no ADB server is.
         Err(failure) if avds.is_empty() || failure.code != DriverErrorCode::EngineFailure => return Err(failure),
-        Err(failure) => DeviceList { devices: Vec::new(), warnings: vec![failure.message] },
+        Err(failure) => DeviceList { devices: Vec::new(), warnings: vec![failure.warning()] },
     };
     call.check()?;
     for avd in avds {
