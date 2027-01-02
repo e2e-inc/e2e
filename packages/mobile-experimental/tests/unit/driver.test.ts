@@ -144,13 +144,37 @@ it('returns an INVALID_ARGUMENT envelope instead of calling native for undefined
     ok: false,
     error: { code: 'INVALID_ARGUMENT', delivered: false },
   });
+  expect(await session.value.biometric({ sensor: Symbol('s') as never, result: 'match' }, call(new AbortController().signal))).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENT', delivered: false },
+  });
+  expect(await session.value.setAppearance(1n as unknown as 'dark', call(new AbortController().signal))).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENT', delivered: false },
+  });
+  const circular: Record<string, unknown> = { x: 1, y: 2 };
+  circular.self = circular;
+  expect(await session.value.tap!({ point: circular as never }, call(new AbortController().signal))).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENT', delivered: false },
+  });
+  expect(await session.value.openApp({ bundleId: 'com.example', arguments: [undefined as never], environment: {}, relaunch: false }, call(new AbortController().signal))).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENT', delivered: false },
+  });
+  expect(await session.value.openApp({ bundleId: 'com.example', arguments: new Float64Array([Number.NaN]) as never, environment: {}, relaunch: false }, call(new AbortController().signal))).toMatchObject({
+    ok: false,
+    error: { code: 'INVALID_ARGUMENT', delivered: false },
+  });
   expect(fake.calls).toHaveLength(before);
 
+  const shared = { x: 1, y: 2 };
+  expect(await session.value.swipe!({ from: shared, to: shared, durationMs: 100 }, call(new AbortController().signal))).toMatchObject({ ok: true });
   expect(await session.value.tap!({ point: { x: 1, y: 2 } }, call(new AbortController().signal, Number.POSITIVE_INFINITY))).toMatchObject({ ok: true });
   expect((fake.calls.at(-1)!.args.at(-1) as { timeoutMs: number }).timeoutMs).toBe(2 ** 31 - 1);
 });
 
-it.each(['setAppearance', 'setOrientation', 'fold', 'alert'] as const)('context.%s refuses a symbol or undefined with INVALID_ARGUMENT once its step label is built', async (method) => {
+it.each(['setAppearance', 'setOrientation', 'fold', 'alert', 'setPermission', 'pressRemote'] as const)('context.%s refuses a symbol or undefined with INVALID_ARGUMENT once its step label is built', async (method) => {
   const fake = addon();
   const handle = await opened(fake);
   const step: EngineStepFactory = (options, run) => async (...args) => {
@@ -158,9 +182,26 @@ it.each(['setAppearance', 'setOrientation', 'fold', 'alert'] as const)('context.
     return stepFactory()(options, run)(...args);
   };
   const device = contextOn(handle, step);
-  await expect(device[method](Symbol('value') as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-  await expect(device[method](undefined as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  await expect((device[method] as (arg: unknown, second?: unknown) => Promise<unknown>)(Symbol('value'), 'grant')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  await expect((device[method] as (arg: unknown, second?: unknown) => Promise<unknown>)(undefined, 'grant')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   expect(fake.calls.filter((sent) => sent.method === method)).toEqual([]);
+});
+
+it('app methods and pressButton/pressRemote refuse non-string, symbol, bigint, and circular arguments with INVALID_ARGUMENT once step labels are built', async () => {
+  const fake = addon();
+  const handle = await opened(fake);
+  const step: EngineStepFactory = (options, run) => async (...args) => {
+    expect(typeof `${options.name} ${options.label?.(...args)}`).toBe('string');
+    return stepFactory()(options, run)(...args);
+  };
+  const ext = handle.extend!(step);
+  const cycle: Record<string, unknown> = {};
+  cycle.self = cycle;
+  await expect(ext.app.isInstalled(123 as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  await expect(ext.app.uninstall(Symbol('x') as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  await expect(ext.app.install(Symbol('x') as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  await expect(ext.context.pressButton({ a: 1n } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  await expect(ext.context.pressRemote(cycle as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
 });
 
 it.each<[string, (driver: MobileDriver, given: DriverCall) => Promise<unknown>]>([

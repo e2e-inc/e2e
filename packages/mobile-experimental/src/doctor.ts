@@ -144,6 +144,8 @@ async function buildCheck(
     return answer('does not exist; build the app or fix the path');
   }
   if (platform === 'android') return answer(await androidBuildProblem(build, entry.isFile(), apksim));
+  const iosProblem = await iosBuildProblem(build, entry.isDirectory(), entry.isFile(), kinds);
+  if (iosProblem !== undefined) return answer(iosProblem);
   if (!build.toLowerCase().endsWith('.app')) return answer(undefined);
   let info: AppInfo;
   try {
@@ -157,6 +159,36 @@ async function buildCheck(
 
 const NON_APK_EXTENSIONS = ['.aab', '.apks', '.xapk'] as const;
 
+async function zipHeaderProblem(build: string, label: string, ext: string): Promise<string | undefined> {
+  const header = Buffer.alloc(4);
+  try {
+    const file = await open(build, 'r');
+    try {
+      const { bytesRead } = await file.read(header, 0, 4, 0);
+      const isZip = bytesRead === 4 && header[0] === 0x50 && header[1] === 0x4b && header[2] === 0x03 && header[3] === 0x04;
+      return isZip ? undefined : `is not a valid ${label} file (missing ZIP header); rebuild the ${ext} and check the path`;
+    } finally {
+      await file.close();
+    }
+  } catch (cause) {
+    return `could not be read (${message(cause)})`;
+  }
+}
+
+async function iosBuildProblem(build: string, isDirectory: boolean, isFile: boolean, kinds: readonly IosTargetKind[]): Promise<string | undefined> {
+  const simulator = kinds.includes('simulator');
+  const lower = build.toLowerCase();
+  if (lower.endsWith('.app')) {
+    return isDirectory ? undefined : 'is not an .app bundle directory; point app.appPath at a built .app';
+  }
+  if (lower.endsWith('.ipa')) {
+    if (!isFile) return 'is not an .ipa archive file; point app.appPath at a built .ipa';
+    return zipHeaderProblem(build, '.ipa', '.ipa');
+  }
+  if (simulator) return 'is neither an .app nor an .ipa; point app.appPath at a built .app or .ipa';
+  return undefined;
+}
+
 async function androidBuildProblem(build: string, isFile: boolean, apksim: boolean): Promise<string | undefined> {
   if (!isFile) return 'is not an APK file; point app.appPath at a built .apk';
   const lower = build.toLowerCase();
@@ -166,19 +198,7 @@ async function androidBuildProblem(build: string, isFile: boolean, apksim: boole
   if (apksim && !lower.endsWith('.apk')) {
     return 'must end with .apk for apksim targets; point app.appPath at a built .apk';
   }
-  const header = Buffer.alloc(4);
-  try {
-    const file = await open(build, 'r');
-    try {
-      const { bytesRead } = await file.read(header, 0, 4, 0);
-      const isZip = bytesRead === 4 && header[0] === 0x50 && header[1] === 0x4b && header[2] === 0x03 && header[3] === 0x04;
-      return isZip ? undefined : 'is not a valid APK file (missing ZIP header); rebuild the .apk and check the path';
-    } finally {
-      await file.close();
-    }
-  } catch (cause) {
-    return `could not be read (${message(cause)})`;
-  }
+  return zipHeaderProblem(build, 'APK', '.apk');
 }
 
 function sdkProblem({ platforms }: AppInfo, kinds: readonly IosTargetKind[]): string | undefined {

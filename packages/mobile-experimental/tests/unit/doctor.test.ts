@@ -102,7 +102,7 @@ describe('doctor', () => {
 
   it('checks the build appPath names instead of an installed app', async () => {
     dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
-    writeFileSync(path.join(dir, 'App.app'), '');
+    mkdirSync(path.join(dir, 'App.app'));
     const present = doctorHarness({ appPath: 'App.app', bundleId: 'com.example.app' });
     const checks = await present.engine.doctor!(info(present, dir));
     expect(checks[0]).toEqual({ id: 'app-path', status: 'pass', message: path.join(dir, 'App.app') });
@@ -354,6 +354,29 @@ describe('doctor', () => {
     const h = doctorHarness({ platform: 'android', appPath, bundleId: 'com.example.app' });
     h.fake.list({ id: 'emulator-5554', name: 'Pixel 6' });
     h.fake.respond('doctor', () => ({ ok: true, checks: [] }));
+    expect((await h.engine.doctor!(info(h, dir)))[0]).toEqual({ id: 'app-path', status: 'pass', message: appPath });
+  });
+
+  it.each([
+    { name: '.app regular file', file: 'Fake.app', bytes: Buffer.alloc(0), text: 'not an .app bundle directory' },
+    { name: '.ipa folder', file: 'Fake.ipa', bytes: undefined, text: 'not an .ipa archive file' },
+    { name: '.ipa without ZIP header', file: 'Bad.ipa', bytes: Buffer.from('not a zip'), text: 'missing ZIP header' },
+    { name: 'non-.app/.ipa on simulator', file: 'Fake.zip', bytes: Buffer.from([0x50, 0x4b, 0x03, 0x04]), text: 'neither an .app nor an .ipa' },
+  ] as const)('rejects invalid iOS simulator app.appPath for $name', async ({ file, bytes, text }) => {
+    dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
+    const appPath = path.join(dir, file);
+    if (bytes === undefined) mkdirSync(appPath);
+    else writeFileSync(appPath, bytes);
+    const h = doctorHarness({ appPath, bundleId: 'com.example.app' });
+    const [check] = await h.engine.doctor!(info(h, dir));
+    expect(check).toEqual({ id: 'app-path', status: 'fail', message: expect.stringContaining(text) });
+  });
+
+  it('accepts an iOS .ipa archive with a valid ZIP header', async () => {
+    dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
+    const appPath = path.join(dir, 'App.ipa');
+    writeFileSync(appPath, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00]));
+    const h = doctorHarness({ appPath, bundleId: 'com.example.app' });
     expect((await h.engine.doctor!(info(h, dir)))[0]).toEqual({ id: 'app-path', status: 'pass', message: appPath });
   });
 });

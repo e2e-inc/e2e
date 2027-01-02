@@ -22,5 +22,6 @@ export const REMOTE_KEYS = Object.keys({
 
 export function requireRemoteKey(key: unknown): asserts key is RemoteKey {
   if (typeof key === 'string' && (REMOTE_KEYS as readonly string[]).includes(key)) return;
-  throw new TestError('INVALID_ARGUMENT', `context.pressRemote(${JSON.stringify(key)}): not a remote key; press one of ${REMOTE_KEYS.join(', ')}`);
+  const shown = typeof key === 'string' ? JSON.stringify(key) : typeof key;
+  throw new TestError('INVALID_ARGUMENT', `context.pressRemote(${shown}): not a remote key; press one of ${REMOTE_KEYS.join(', ')}`);
 }

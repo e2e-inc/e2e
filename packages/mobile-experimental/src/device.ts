@@ -308,7 +308,7 @@ export function contextMembers(held: RevocableHandle<NativeMobileSurface>, step:
     }, (enabled: unknown) => (typeof enabled === 'boolean' ? String(enabled) : typeof enabled)),
     setPermission: resource('setPermission', async (call, permission: DevicePermission, state: PermissionState) => {
       await held.value.apps.setPermission(permission, state, call);
-    }, (permission) => permission),
+    }, (permission: DevicePermission, _state: PermissionState) => stringLabel(permission)),
     setLocation: setting('setLocation', async (driver, call, coordinates: { latitude: number; longitude: number }) => driver.setLocation(requireCoordinates(coordinates), call)),
     clearLocation: setting('clearLocation', (driver, call) => driver.clearLocation(call)),
     setAppearance: onScreen('setAppearance', (driver, call, mode: 'light' | 'dark') => driver.setAppearance(mode, call), stringLabel),
@@ -332,7 +332,7 @@ export function contextMembers(held: RevocableHandle<NativeMobileSurface>, step:
     pressRemote: resource('pressRemote', async (call, key: RemoteKey) => {
       requireRemoteKey(key);
       await held.value.pressOnDevice('context.pressRemote', (driver, bounded) => driver.pressRemote(key, bounded), call);
-    }, (key) => key),
+    }, stringLabel),
     pressButton: resource('pressButton', async (call, button: HardwareButton) => {
       requireHardwareButton(button);
       await held.value.pressOnDevice('context.pressButton', (driver, bounded) => driver.pressButton(button, bounded), call);
