@@ -203,6 +203,31 @@ describe('check', () => {
   });
 });
 
+describe('tap', () => {
+  it('fails as not actionable at its deadline when the point it reads keeps missing the element', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    let misses = 0;
+    const devtools = new (class extends DevTools {
+      override async callOn<K extends keyof NodeOps>(_page: PageTarget, _backendNodeId: number, name: K, ..._args: Parameters<NodeOps[K]>): Promise<ReturnType<NodeOps[K]>> {
+        if (name === 'probeActionable') return { ok: true, point: { x: 5, y: 5 }, ownBox: { x: 0, y: 0, width: 10, height: 10 } } as ReturnType<NodeOps[K]>;
+        if (name === 'ownTreeHit') return false as ReturnType<NodeOps[K]>;
+        if (name !== 'hitTest') throw new Error(`the test has no answer for ${name}`);
+        misses += 1;
+        if (misses > 50) throw new Error('the tap kept reading points past its deadline');
+        vi.setSystemTime(Date.now() + 100);
+        return { ok: false, reason: 'the element moved' } as ReturnType<NodeOps[K]>;
+      }
+    })();
+    const window = { page: new PageTarget('1', answeringSession(), 'file:///1.html'), serial: 1 };
+    const context: ActionContext = { devtools, windows: new Windows(), projectRoot: '/', screen: undefined, touchscreen: false, chromiumMajor: undefined };
+
+    const tapped = withBudget({ timeoutMs: 1_000, signal: new AbortController().signal, origin: 'test' }, 'tap', (budget) =>
+      performOnNode(context, window, 1, { kind: 'tap' }, budget));
+
+    await expect(tapped).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('the element moved') });
+  });
+});
+
 describe('pressKey', () => {
   it('fails at once when the browser connection drops after a navigation while the key is sent, not at its deadline', async () => {
     let receive: (message: unknown) => void = () => undefined;

@@ -60,6 +60,87 @@ describe('a tap', () => {
     await expect(screen.getByRole('status')).toHaveText('Saved');
   });
 
+  it('taps the button a pointer move or a held modifier shifts, not the one the shift slides under the pointer', async () => {
+    await using context = await launchApp(oneWindow(`<style>body { margin: 0 } #panel { display: none; height: 60px } #bar:hover #panel { display: block } #row { display: flex; flex-direction: column } button { width: 200px; height: 40px } body.shift #save { order: 1 }</style>
+      <div id="bar" style="width: 200px"><span>More options</span><div id="panel">Panel</div></div>
+      <div id="row">
+        <button id="save" onclick="document.querySelector('output').textContent = 'Saved'">Save</button>
+        <button style="height: 80px" onclick="document.querySelector('output').textContent = 'Deleted'">Delete</button>
+      </div>
+      <output></output>
+      <script>
+        addEventListener('keydown', (event) => event.key === 'Shift' && document.body.classList.add('shift'));
+        addEventListener('keyup', (event) => event.key === 'Shift' && document.body.classList.remove('shift'));
+      </script>`));
+    await context.app.open();
+    const output = context.screen.getByRole('status');
+
+    await context.screen.getByText('More options').hover();
+    await context.screen.getByRole('button', 'Save').tap();
+    await expect(output).toHaveText('Saved');
+
+    await context.screen.evaluate(() => (document.querySelector('output')!.textContent = ''));
+    await context.screen.getByRole('button', 'Save').tap({ modifiers: ['Shift'], timeout: 5_000 });
+    await expect(output).toHaveText('Saved');
+
+    await context.screen.evaluate(() => (document.querySelector('output')!.textContent = ''));
+    await context.screen.getByText('More options').hover();
+    await context.screen.getByRole('button', 'Save').tap({ modifiers: ['Alt'], timeout: 5_000 });
+    await expect(output).toHaveText('Saved');
+  });
+
+  it('retries a press the layout shift blocked even when the pointer move opened an alert that closed before the check', async () => {
+    await using context = await launchApp(oneWindow(`<style>body { margin: 0 } #panel { display: none; height: 60px } #bar:hover #panel { display: block } button { display: block; width: 200px; height: 40px }</style>
+      <div id="bar" style="width: 200px"><span>More options</span><div id="panel">Panel</div></div>
+      <button onmouseover="this.onmouseover = null; alert('Hover')" onclick="document.querySelector('output').textContent = 'Saved'">Save</button>
+      <button style="height: 80px" onclick="document.querySelector('output').textContent = 'Deleted'">Delete</button>
+      <output></output>`));
+    await context.app.open();
+    await context.onDialog('accept');
+
+    await context.screen.getByText('More options').hover();
+    await context.screen.getByRole('button', 'Save').tap();
+    await expect(context.screen.getByRole('status')).toHaveText('Saved');
+  });
+
+  it('finishes the click of a tap before it returns when the press opens an alert', async () => {
+    await using context = await launchApp(oneWindow(`<button onmousedown="alert('Pressed')" onclick="document.querySelector('output').textContent = 'Saved'">Save</button><output></output>`));
+    await context.app.open();
+    const order: string[] = [];
+    let tapping: Promise<void> = Promise.resolve();
+    await context.onDialog(async (dialog) => {
+      await new Promise((resolve) => {
+        void tapping.then(resolve);
+        setTimeout(resolve, 500);
+      });
+      order.push('answered');
+      await dialog.accept();
+    });
+
+    tapping = context.screen.getByRole('button', 'Save').tap().then(() => {
+      order.push('tapped');
+    });
+    await tapping;
+    expect(order).toEqual(['answered', 'tapped']);
+    expect(await context.screen.evaluate(() => document.querySelector('output')!.textContent)).toBe('Saved');
+  });
+
+  it('fails a tap without sending its held modifier again when the keydown replaces the target', async () => {
+    await using context = await launchApp(oneWindow(`<button>Save</button>
+      <script>
+        addEventListener('keydown', (event) => {
+          if (event.key !== 'Shift') return;
+          document.body.dataset.keydowns = String(Number(document.body.dataset.keydowns ?? 0) + 1);
+          const button = document.querySelector('button');
+          button.replaceWith(button.cloneNode(true));
+        });
+      </script>`));
+    await context.app.open();
+
+    await expect(context.screen.getByRole('button', 'Save').tap({ modifiers: ['Shift'], timeout: 3_000 })).rejects.toThrow(/the node went away while the input was sent/);
+    expect(await context.screen.evaluate(() => document.body.dataset['keydowns'])).toBe('1');
+  });
+
   it('reads and acts on the document a javascript: link puts in place', async () => {
     const replacement = '<title>Replacement</title><label><input type=checkbox>After</label>';
     await using context = await launchApp(oneWindow(`<a href="javascript:'${replacement}'">Replace</a>`));

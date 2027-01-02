@@ -465,6 +465,7 @@ describe('a touchscreen', () => {
     expect(time(move) - time(start)).toBeGreaterThanOrEqual(45);
     expect(kinds(sent).at(-1)).toBe('TouchEvent touchEnd');
     expect(sent.at(-2)?.touchPoints).toEqual([{ x: 200, y: 150 }]);
+    expect(time(sent.at(-2)) - time(sent.at(-3))).toBeGreaterThanOrEqual(50);
     expect(sent.some((event) => event.method === 'Input.dispatchMouseEvent')).toBe(false);
   });
 

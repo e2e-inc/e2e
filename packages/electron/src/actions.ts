@@ -1,7 +1,7 @@
 import { statSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
-import { dragStartPoint, insideToward, withoutIndexes } from '@e2e-dev/dom';
+import { dragStartPoint, insideToward, withoutIndexes, type PressVerdict } from '@e2e-dev/dom';
 import { checkedInAxTree } from '@e2e-dev/dom/cdp';
 import {
   EngineError,
@@ -221,7 +221,61 @@ async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondary
     await touchTap(step.budget, step.window, () => actionablePoint(step, true, { stable: true }), count, modifiers);
     return;
   }
-  await click(step.budget, step.window, await actionablePoint(step, true), { clickCount: count, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
+  await clickNode(step, { clickCount: count, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
+}
+
+async function clickNode(step: Step, options: { readonly clickCount: number; readonly button: MouseButton; readonly modifiers: readonly string[] }): Promise<void> {
+  const { devtools, window, backendNodeId, budget } = step;
+  const { page } = window;
+  const { modifiers, ...pointer } = options;
+  const sentBefore = budget.sent;
+  let read: ViewportPoint | undefined = await actionablePoint(step, true);
+  await closingOwnWindow(budget, window, () =>
+    withModifiers(budget, window, modifiers, async () => {
+      const keyed = budget.sent;
+      for (;;) {
+        const at = read ?? (await actionablePoint(step, true));
+        read = undefined;
+        const hit = await devtools.callOn(page, backendNodeId, 'hitTest', at.x, at.y);
+        if (!hit.ok) {
+          if (await devtools.callOn(page, backendNodeId, 'ownTreeHit', at.x, at.y)) return click(budget, window, at, pointer);
+          if (step.deadline.expired()) throw notActionable(`the element cannot take the action: ${hit.reason}`);
+          budget.check();
+          continue;
+        }
+        await devtools.callOn(page, backendNodeId, 'guardPress');
+        let open = false;
+        let opened: () => void = () => undefined;
+        const stopOpening = page.session.on('Page.javascriptDialogOpening', () => {
+          open = true;
+          opened();
+        });
+        const stopClosed = page.session.on('Page.javascriptDialogClosed', () => {
+          open = false;
+        });
+        let verdict: PressVerdict = { ok: true, blocked: 0 };
+        try {
+          await click(budget, window, at, pointer);
+        } finally {
+          const guarded = devtools.callOn(page, backendNodeId, 'pressGuarded').catch((): PressVerdict => ({ ok: true, blocked: 0 }));
+          const dialog = new Promise<PressVerdict>((resolve) => {
+            opened = () => resolve({ ok: true, blocked: 0 });
+            if (open) opened();
+          });
+          verdict = await Promise.race([guarded, dialog]).finally(() => {
+            stopOpening();
+            stopClosed();
+          });
+        }
+        if (verdict.ok) return;
+        const missed = `the element moved, was covered, or stopped taking the action as the pointer pressed it: ${verdict.reason}`;
+        if (sentBefore || verdict.blocked < 2 * pointer.clickCount) throw stale(missed);
+        if (!keyed) budget.withdraw();
+        if (step.deadline.expired()) throw notActionable(`the element cannot take the action: ${missed}`);
+      }
+    }),
+    () => budget.sent,
+  );
 }
 
 function primaryTap(step: Step, at: ViewportPoint): Promise<void> {
@@ -856,7 +910,7 @@ async function click(budget: Budget, window: AppWindow, at: ViewportPoint, optio
   await closingOwnWindow(budget, window, () => withModifiers(budget, window, modifiers, () => budget.send(() => window.page.mouse.click(at.x, at.y, button, clickCount, budget))));
 }
 
-async function closingOwnWindow(budget: Budget, window: AppWindow, input: () => Promise<void>): Promise<void> {
+async function closingOwnWindow(budget: Budget, window: AppWindow, input: () => Promise<void>, sent: () => boolean = () => true): Promise<void> {
   const { page } = window;
   const navigations = page.documentNavigations;
   await checkOpen(budget, window);
@@ -865,7 +919,7 @@ async function closingOwnWindow(budget: Budget, window: AppWindow, input: () => 
   } catch (cause) {
     if (budget.call.signal.aborted || cause instanceof EngineError) throw cause;
     const closed = page.isClosed() || closedWindow(cause);
-    if (closed && (await closedAlone(page, budget, navigations))) return;
+    if (closed && sent() && (await closedAlone(page, budget, navigations))) return;
     throw cause;
   }
 }
@@ -1154,11 +1208,9 @@ async function touchDrag(
       const panned = pan === undefined || pan >= length ? undefined : whole({ x: from.x + ((to.x - from.x) * pan) / length, y: from.y + ((to.y - from.y) * pan) / length });
       const moves = panned === undefined ? between(from, steps) : [panned, ...between(panned, steps - 1)];
       if (durationMs === undefined) {
-        const last = moves.pop();
         moves.forEach((point) => send(point));
         await Promise.all(replies);
         await holdFinger(budget, TOUCH_REST_MS);
-        if (last !== undefined) await move(last);
         await move(to);
       } else {
         const started = performance.now();
