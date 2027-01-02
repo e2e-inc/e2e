@@ -456,9 +456,9 @@ impl AndroidSession {
         self.stop_app(package, call)?;
         let reset = PermissionParams { bundle_id: package.to_owned(), permission: Permission::All, state: PermissionState::Reset };
         match self.change_permission(&reset, call) {
-            // Before Android 13 only `pm clear` forgets what was denied for good.
-            Err(failure) if failure.code == DriverErrorCode::UnsupportedCapability => return Ok(false),
-            changed => changed?,
+            Ok(()) => {}
+            Err(failure) if matches!(failure.code, DriverErrorCode::Timeout | DriverErrorCode::Cancelled) => return Err(failure),
+            Err(_) => return Ok(false),
         }
         for folder in ["user", "user_de"] {
             let wipe = format!("cd {} && {{ {WIPE}; }}", quote(&format!("/data/{folder}/{user}/{package}")));
