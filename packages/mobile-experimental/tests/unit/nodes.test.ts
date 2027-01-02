@@ -516,6 +516,30 @@ describe('snapshot projection', () => {
     ]);
   });
 
+  it('projects Android WebView aria-pressed toggle buttons as button[pressed] and table <th> as columnheader/rowheader', () => {
+    const projected = project([
+      { depth: 0, role: 'android.widget.FrameLayout' },
+      { depth: 1, role: 'android.widget.ToggleButton', label: 'Native', checked: true },
+      { depth: 1, role: 'android.webkit.WebView' },
+      { depth: 2, role: 'android.widget.ToggleButton', roleDescription: 'toggle button', label: 'Bold', value: 'Off' },
+      { depth: 2, role: 'android.widget.ToggleButton', roleDescription: 'toggle button', label: 'Italic', checked: true },
+      { depth: 2, role: 'android.widget.ToggleButton', roleDescription: 'switch', label: 'Dark mode', checked: true },
+      { depth: 2, role: 'android.view.View', roleDescription: 'column header', label: 'Name', heading: true },
+      { depth: 2, role: 'android.view.View', roleDescription: 'row header', label: 'Row 1', heading: true },
+      { depth: 2, role: 'android.view.View', label: 'Title', heading: true },
+    ]);
+    const byName = (name: string) => projected.index.find((entry) => entry.node.name === name)!.node;
+    expect(byName('Native')).toMatchObject({ role: 'switch', states: { checked: true } });
+    expect(byName('Bold')).toMatchObject({ role: 'button', states: { pressed: false } });
+    expect(byName('Bold').states?.checked).toBeUndefined();
+    expect(byName('Italic')).toMatchObject({ role: 'button', states: { pressed: true } });
+    expect(byName('Dark mode')).toMatchObject({ role: 'switch', states: { checked: true } });
+    expect(byName('Dark mode').states?.pressed).toBeUndefined();
+    expect(byName('Name').role).toBe('columnheader');
+    expect(byName('Row 1').role).toBe('rowheader');
+    expect(byName('Title').role).toBe('heading');
+  });
+
   it('keeps the value of an iOS field whose text is also its label, and drops only the Android text view echo', () => {
     const projected = project([
       { depth: 0, role: 'Application', label: 'Benchmark' },

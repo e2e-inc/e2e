@@ -233,18 +233,34 @@ function rolesOf(entry: ProjectedNode, platform: MobilePlatform): readonly [stri
 const TEXT_ENTRY_KINDS: ReadonlySet<string> = new Set(['text-field', 'text-view', 'search', 'combobox']);
 
 const HEADING_LINK_DESCRIPTION = /^heading(?: [1-6])? link(?: visited)?$/;
+const HEADER_CELL_KINDS: ReadonlyMap<string, string> = new Map([
+  ['column header', 'columnheader'],
+  ['row header', 'rowheader'],
+]);
+
+function sitsInWebView(entry: ProjectedNode): boolean {
+  for (let ancestor = entry.parent; ancestor !== undefined; ancestor = ancestor.parent) {
+    if (ancestor.kind === 'web-view') return true;
+  }
+  return false;
+}
 
 function kindOf(entry: ProjectedNode, platform: MobilePlatform): string {
   const node = entry.raw;
   const kind = classKind(entry, platform);
   if (node.editable === true) return kind !== undefined && TEXT_ENTRY_KINDS.has(kind) ? kind : 'text-field';
-  if (node.roleDescription !== undefined && HEADING_LINK_DESCRIPTION.test(normalize(node.roleDescription))) {
+  const normalizedDesc = node.roleDescription === undefined ? undefined : normalize(node.roleDescription);
+  if (normalizedDesc !== undefined && HEADING_LINK_DESCRIPTION.test(normalizedDesc)) {
     const parentDesc = entry.parent?.raw.roleDescription;
     return parentDesc !== undefined && HEADING_LINK_DESCRIPTION.test(normalize(parentDesc)) ? 'link' : 'heading';
   }
+  const headerCell = normalizedDesc === undefined ? undefined : HEADER_CELL_KINDS.get(normalizedDesc);
+  if (headerCell !== undefined) return headerCell;
   if (node.heading) return 'heading';
-  const described = node.roleDescription === undefined ? undefined : DESCRIBED_KINDS.get(normalize(node.roleDescription));
-  return described ?? kind ?? plainSpelling(roleOrElement(node));
+  const described = normalizedDesc === undefined ? undefined : DESCRIBED_KINDS.get(normalizedDesc);
+  if (described !== undefined) return described;
+  if (platform === 'android' && entry.kind === 'button' && sitsInWebView(entry) && foldedRole(roleOrElement(node)).endsWith('togglebutton')) return 'button';
+  return kind ?? plainSpelling(roleOrElement(node));
 }
 
 const TAB_BUTTONS: ReadonlySet<string | undefined> = new Set(['_UITabButton', 'UITabBarButton']);

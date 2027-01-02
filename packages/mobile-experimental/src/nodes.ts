@@ -269,14 +269,25 @@ function containerKind(parent: ProjectedNode | undefined): string | undefined {
 }
 
 const HEADING_DESCRIPTION = /^heading(?: [1-6])?$/;
+const HEADER_CELL_DESCRIPTIONS: ReadonlyMap<string, string> = new Map([
+  ['column header', 'columnheader'],
+  ['row header', 'rowheader'],
+]);
+
+function toggleState(source: RawNode, role: string | undefined, value: string | undefined, webToggle: boolean): boolean | undefined {
+  if (source.checked === 'mixed') return undefined;
+  return source.checked ?? checkedOf(webToggle ? 'switch' : role, value);
+}
 
 function describedRole(source: RawNode, echoesLink: boolean): string | undefined {
+  const description = source.roleDescription?.toLowerCase();
+  const headerCell = description === undefined ? undefined : HEADER_CELL_DESCRIPTIONS.get(description);
+  if (headerCell !== undefined) return headerCell;
   if (source.heading) return 'heading';
-  if (source.roleDescription === undefined) return undefined;
+  if (description === undefined) return undefined;
   if (describesLink(source)) return echoesLink ? undefined : 'link';
-  const lower = source.roleDescription.toLowerCase();
-  if (HEADING_DESCRIPTION.test(lower)) return 'heading';
-  return REACT_NATIVE_ROLE_DESCRIPTIONS[lower];
+  if (HEADING_DESCRIPTION.test(description)) return 'heading';
+  return REACT_NATIVE_ROLE_DESCRIPTIONS[description];
 }
 
 function describesLink(node: RawNode): boolean {
@@ -446,7 +457,9 @@ type NodeStates = NonNullable<SemanticNode['states']>;
 type MutableStates = { -readonly [Key in keyof NodeStates]: NodeStates[Key] };
 
 function isWebToggle(source: RawNode, parent: ProjectedNode | undefined): boolean {
-  if (source.role !== 'Button' || source.checked === undefined) return false;
+  const iosPressed = source.role === 'Button' && source.checked !== undefined;
+  const androidToggle = kindOf(source) === 'toggle-button';
+  if (!iosPressed && !androidToggle) return false;
   for (let ancestor = parent; ancestor !== undefined; ancestor = ancestor.parent) {
     if (ancestor.kind === 'web-view') return true;
   }
@@ -508,7 +521,9 @@ export function projectSnapshot(
   const build = (position: number, parent: ProjectedNode | undefined, parentOnKeyboard: boolean): SemanticNode => {
     const source = raw[position] as RawNode;
     const id = options.mintId();
-    const kind = kindOf(source);
+    const described = describedRole(source, echoedTexts.has(position));
+    const webToggle = described === undefined && isWebToggle(source, parent);
+    const kind = webToggle ? 'button' : kindOf(source);
     const onKeyboard = parentOnKeyboard || source.onKeyboard;
     const rect = rectOf(source);
     const android = isAndroidClass(source.role);
@@ -519,7 +534,7 @@ export function projectSnapshot(
     const fieldValue = spelled === undefined ? source.value : spelled.value;
     const value = source.hintShowing ? '' : fieldValue;
     const secure = kind === SECURE_KIND || source.secure;
-    const checked = source.checked === 'mixed' ? undefined : source.checked ?? checkedOf(role, value);
+    const checked = toggleState(source, role, value, webToggle);
     const identifier = nonEmpty(source.identifier);
     const kids = children.get(position) ?? [];
     const blank = editable && !secure && (value === undefined || value === '') && nonEmpty(source.placeholder) === undefined;
@@ -569,7 +584,7 @@ export function projectSnapshot(
     if (source.focused) states.focused = true;
     if (source.invisible || projected.behindKeyboard) states.hidden = true;
     if (secure) states.secure = true;
-    applyToggleState(states, checked, isWebToggle(source, parent));
+    applyToggleState(states, checked, webToggle);
     const expanded = source.expanded ?? spelled?.expanded;
     if (expanded !== undefined) states.expanded = expanded;
     const readonly = readOnlyState(role, source.editable);
