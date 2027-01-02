@@ -233,10 +233,10 @@ function rolesOf(entry: ProjectedNode, platform: MobilePlatform): readonly [stri
 const TEXT_ENTRY_KINDS: ReadonlySet<string> = new Set(['text-field', 'text-view', 'search', 'combobox']);
 
 const HEADING_LINK_DESCRIPTION = /^heading(?: [1-6])? link(?: visited)?$/;
-const HEADER_CELL_KINDS: Readonly<Record<string, string>> = {
-  'column header': 'columnheader',
-  'row header': 'rowheader',
-};
+const HEADER_CELL_KINDS: ReadonlyMap<string, string> = new Map([
+  ['column header', 'columnheader'],
+  ['row header', 'rowheader'],
+]);
 
 function sitsInWebView(entry: ProjectedNode): boolean {
   for (let ancestor = entry.parent; ancestor !== undefined; ancestor = ancestor.parent) {
@@ -254,7 +254,7 @@ function kindOf(entry: ProjectedNode, platform: MobilePlatform): string {
     const parentDesc = entry.parent?.raw.roleDescription;
     return parentDesc !== undefined && HEADING_LINK_DESCRIPTION.test(normalize(parentDesc)) ? 'link' : 'heading';
   }
-  const headerCell = normalizedDesc === undefined ? undefined : HEADER_CELL_KINDS[normalizedDesc];
+  const headerCell = normalizedDesc === undefined ? undefined : HEADER_CELL_KINDS.get(normalizedDesc);
   if (headerCell !== undefined) return headerCell;
   if (node.heading) return 'heading';
   const described = normalizedDesc === undefined ? undefined : DESCRIBED_KINDS.get(normalizedDesc);
