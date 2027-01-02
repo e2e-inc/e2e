@@ -102,6 +102,8 @@ struct Link {
     awake: Option<Awake>,
     /// The part of the replies that arrived and was not used.
     inbox: Vec<u8>,
+    /// Reused across receives so every RPC does not allocate a fresh 64 KiB read buffer.
+    scratch: Vec<u8>,
     /// The request whose call gave up on its reply. The server is at it still, and takes no other before it is done.
     unanswered: Option<u32>,
 }
@@ -238,7 +240,7 @@ impl Agent {
         host.line_after(READY, call).map_err(|failure| Unstarted { failure, refused: host.has_exited() })?;
         let socket = self.device.open(&format!("localabstract:{socket}"), call)?;
         let awake = awake.and_then(|awake| awake.hold(call));
-        self.link = Some(Link { socket, _host: host, awake, inbox: Vec::new(), unanswered: None });
+        self.link = Some(Link { socket, _host: host, awake, inbox: Vec::new(), scratch: vec![0; 64 * 1024], unanswered: None });
         Ok(())
     }
 
@@ -357,20 +359,19 @@ impl Agent {
 impl Link {
     /// Waits for the reply to one request.
     fn receive(&mut self, id: u32, call: &Call) -> Outcome<Reply> {
-        let mut chunk = vec![0; 64 * 1024];
         loop {
             while let Some(reply) = protocol::reply(&mut self.inbox)? {
                 if reply.id == id {
                     return Ok(reply);
                 }
             }
-            match self.socket.read_some(&mut chunk, call)? {
+            match self.socket.read_some(&mut self.scratch, call)? {
                 0 => {
                     return Err(DriverFailure::engine(format!("{}: the server on the device ended", call.label()))
                         .with_hint("the device may have restarted, or another automation tool took its UiAutomation connection")
                         .retryable());
                 }
-                count => self.inbox.extend_from_slice(&chunk[..count]),
+                count => self.inbox.extend_from_slice(&self.scratch[..count]),
             }
         }
     }
