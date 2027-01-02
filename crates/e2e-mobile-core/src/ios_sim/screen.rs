@@ -122,7 +122,7 @@ impl Screen {
                 let _locked = Locked::new(surface).ok_or_else(|| DriverFailure::engine("the simulator's screen could not be locked").retryable())?;
                 let (width, height, stride) = (IOSurfaceGetWidth(surface), IOSurfaceGetHeight(surface), IOSurfaceGetBytesPerRow(surface));
                 let base = IOSurfaceGetBaseAddress(surface);
-                if base.is_null() || stride < width * 4 {
+                if base.is_null() || width == 0 || height == 0 || width.checked_mul(4).is_none_or(|row| stride < row) || stride.checked_mul(height).is_none() {
                     Err(DriverFailure::engine("the simulator's screen could not be read").retryable())
                 } else {
                     let data = std::slice::from_raw_parts(base, stride * height);

@@ -396,7 +396,7 @@ impl State {
         let accessibility = Accessibility::connect(&device)?;
         let pulse = Pulse::connect(&device, call)?;
         let boot = device.boot_id();
-        let drops_shift = !tv && device.os_version().is_some_and(|version| drops_shift(&version));
+        let drops_shift = !tv && device.os_version().is_none_or(|version| drops_shift(&version));
         let first_keyboards = FirstKeyboards::of(device.clone());
         let status_bar = StatusBar::of(device.clone());
         let mut state = Self {
@@ -460,8 +460,8 @@ impl State {
         if !self.hid.is_suspect() || self.tv {
             return Ok(());
         }
-        let middle = self.size.width / 2.0;
-        let (from, to) = (Point { x: middle, y: self.size.height - 1.0 }, Point { x: middle, y: self.size.height - 40.0 });
+        let orientation = self.screen.orientation();
+        let (from, to) = input_probe_drag(orientation, self.viewport(orientation), self.size);
         let reacts = |state: &mut Self, act: &dyn Fn(&Self) -> Outcome<()>| {
             let before = state.screen.frames();
             act(state)?;
@@ -1794,11 +1794,21 @@ fn timed_out<T>(failure: DriverFailure, call: &Call) -> Outcome<Option<T>> {
     if failure.code == DriverErrorCode::Timeout { Ok(None) } else { Err(failure) }
 }
 
+/// Computes the upright-screen endpoints for `test_input`'s short drag from the current bottom home-indicator edge so
+/// opening a session in landscape or upside-down never swipes across app controls.
+fn input_probe_drag(orientation: Orientation, viewport: ViewportSize, upright: ViewportSize) -> (Point, Point) {
+    let middle = viewport.width / 2.0;
+    (
+        hid::upright(Point { x: middle, y: viewport.height - 1.0 }, orientation, upright),
+        hid::upright(Point { x: middle, y: viewport.height - 40.0 }, orientation, upright),
+    )
+}
+
 /// On iOS 26, a key pressed with Shift arrives without it unless a hardware keyboard is attached: `A` types `a`, and a
-/// selection only moves the caret. Command arrives either way. iOS 27 needs no keyboard, and older systems count as iOS 26,
-/// since attaching one does no harm.
+/// selection only moves the caret. Command arrives either way. iOS 27 needs no keyboard, and older or unknown systems count as
+/// iOS 26, since attaching one does no harm.
 fn drops_shift(os_version: &str) -> bool {
-    os_version.split('.').next().and_then(|major| major.parse::<u32>().ok()).is_some_and(|major| major < 27)
+    os_version.split('.').next().and_then(|major| major.parse::<u32>().ok()).is_none_or(|major| major < 27)
 }
 
 /// Whether accessibility can be asked what lies at a point of the screen of this app. A point is asked about as the app has
@@ -2201,7 +2211,17 @@ mod tests {
 
     #[test]
     fn shift_needs_a_hardware_keyboard_before_ios_27() {
-        assert_eq!(["18.6", "26.2", "26.5.1", "27.0", "28"].map(drops_shift), [true, true, true, false, false]);
+        assert_eq!(["", "beta", "18.6", "26.2", "26.5.1", "27.0", "28"].map(drops_shift), [true, true, true, true, true, false, false]);
+    }
+
+    #[test]
+    fn input_probe_drag_stays_on_the_current_bottom_edge_in_every_orientation() {
+        let ipad = ViewportSize { width: 1032.0, height: 1376.0 };
+        let sideways = ViewportSize { width: 1376.0, height: 1032.0 };
+        assert_eq!(input_probe_drag(Orientation::Portrait, ipad, ipad), (Point { x: 516.0, y: 1375.0 }, Point { x: 516.0, y: 1336.0 }));
+        assert_eq!(input_probe_drag(Orientation::PortraitUpsideDown, ipad, ipad), (Point { x: 516.0, y: 1.0 }, Point { x: 516.0, y: 40.0 }));
+        assert_eq!(input_probe_drag(Orientation::LandscapeLeft, sideways, ipad), (Point { x: 1.0, y: 688.0 }, Point { x: 40.0, y: 688.0 }));
+        assert_eq!(input_probe_drag(Orientation::LandscapeRight, sideways, ipad), (Point { x: 1031.0, y: 688.0 }, Point { x: 992.0, y: 688.0 }));
     }
 
     fn emoji() -> Keyboards {
