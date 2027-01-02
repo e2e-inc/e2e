@@ -219,4 +219,37 @@ describe('Android state capture and restore', () => {
     await endAttempt(hCorrupt);
     expect(corrupt.calls.filter((call) => call.includes('rm -rf'))).toHaveLength(1);
   });
+
+  it('reports ENGINE_FAILURE on ADB disconnects during access probing without false-matching package names', async () => {
+    const cases: readonly { readonly name: string; readonly match: (args: readonly string[]) => boolean; readonly reply: { exitCode: number; stdout: string; stderr: string } }[] = [
+      { name: 'pm path eof', match: (a) => a.includes('pm') && a.includes('path'), reply: { exitCode: 255, stdout: '', stderr: '' } },
+      { name: 'get-current-user', match: (a) => a.includes('get-current-user'), reply: { exitCode: 1, stdout: '', stderr: "error: device 'emulator-5554' not found\n" } },
+      { name: 'run-as', match: (a) => a.includes('run-as'), reply: { exitCode: 1, stdout: '', stderr: 'adb.exe: device offline\n' } },
+      { name: 'id -u', match: (a) => a.includes('id') && !a.includes('su'), reply: { exitCode: 1, stdout: '', stderr: 'error: closed\n' } },
+      { name: 'su 0 id -u eof', match: (a) => a.includes('su'), reply: { exitCode: 255, stdout: '', stderr: '' } },
+      { name: 'get-current-user non-zero', match: (a) => a.includes('get-current-user'), reply: { exitCode: 1, stdout: '', stderr: "Can't find service: activity\n" } },
+    ];
+    for (const { name, match, reply } of cases) {
+      const base = createAndroidRunner({ access: 'none', captureStdout: Buffer.alloc(0) }).runner;
+      const droppingRunner: typeof base = {
+        ...base,
+        execText: async (file, args, options) => (match(args) ? reply : base.execText(file, args, options)),
+      };
+      const h = await bootStateHarness({ platform: 'android', bundleId: 'com.example.app', runner: droppingRunner });
+      await expect(h.handle.storage!.get(stateCall()), name).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    }
+
+    const closedPkgMock = createAndroidRunner({ access: 'root', captureStdout: Buffer.alloc(0) });
+    const closedPkgRunner: typeof closedPkgMock.runner = {
+      ...closedPkgMock.runner,
+      execText: async (file, args, options) => {
+        if (args.includes('run-as')) {
+          return { exitCode: 1, stdout: '', stderr: 'run-as: package not debuggable: com.acme.closedbeta\n' };
+        }
+        return closedPkgMock.runner.execText(file, args, options);
+      },
+    };
+    const hClosedPkg = await bootStateHarness({ platform: 'android', bundleId: 'com.acme.closedbeta', runner: closedPkgRunner });
+    await expect(hClosedPkg.handle.storage!.get(stateCall())).resolves.toBeDefined();
+  });
 });
