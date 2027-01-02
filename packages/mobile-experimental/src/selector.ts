@@ -1,4 +1,4 @@
-import { EngineError } from '@e2e-dev/core/engine';
+import { TestError } from '@e2e-dev/core/engine';
 import type { ProjectedNode } from './nodes.ts';
 import type { MobilePlatform } from './options.ts';
 import { parseChain, type SelectorChain } from './selector-chain.ts';
@@ -20,7 +20,7 @@ function parsed(raw: string): SelectorChain {
   try {
     chain = parseChain(raw);
   } catch (cause) {
-    throw new EngineError('ENGINE_FAILURE', `invalid selector ${JSON.stringify(raw)}: ${(cause as Error).message}`, { retryable: false, cause });
+    throw new TestError('INVALID_LOCATOR', `invalid selector ${JSON.stringify(raw)}: ${(cause as Error).message}`, { cause });
   }
   if (selectorCache.size >= SELECTOR_CACHE_LIMIT) {
     const oldest = selectorCache.keys().next().value;

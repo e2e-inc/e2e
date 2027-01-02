@@ -81,7 +81,7 @@ describe('a form on each platform', () => {
   }
 
   it('rejects a ref, which is not a selector', () => {
-    expect(() => compileSelector('@e3', 'ios')).toThrowError(expect.objectContaining({ code: 'ENGINE_FAILURE' }));
+    expect(() => compileSelector('@e3', 'ios')).toThrowError(expect.objectContaining({ code: 'INVALID_LOCATOR' }));
   });
 });
 
@@ -144,7 +144,7 @@ describe('the selector grammar', () => {
     ['label~=/a/g', 'is not a pattern flag'],
     ['label~=/(/', 'does not compile'],
   ])('refuses %j and says why', (selector, reason) => {
-    expect(() => compileSelector(selector, 'ios')).toThrowError(expect.objectContaining({ code: 'ENGINE_FAILURE', message: expect.stringContaining(reason) }));
+    expect(() => compileSelector(selector, 'ios')).toThrowError(expect.objectContaining({ code: 'INVALID_LOCATOR', category: 'test', message: expect.stringContaining(reason) }));
   });
 
   it('reads the flags of a node, and tells off from not checkable', () => {
