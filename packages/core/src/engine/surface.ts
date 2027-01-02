@@ -128,6 +128,7 @@ interface ObservationMetadata {
   readonly revision: string;
   readonly capturedAt: string;
   readonly viewport: ViewportSize;
+  readonly screenshotScale?: number;
 }
 
 export interface SessionApp {

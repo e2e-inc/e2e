@@ -442,9 +442,11 @@ export class NativeMobileSurface {
   private describeScreen(screen: Screen): EngineSnapshot {
     const viewport = shownViewport(screen.viewport, this.options.platform);
     const location = screenLocation(this.apps.location(screen.capture.raw), screenTitle(screen));
+    const scale = screen.capture.raw.scale;
     return {
       root: screenRoot(screen.roots, viewport),
       viewport,
+      ...(this.options.platform === 'android' && scale > 0 ? { screenshotScale: scale } : {}),
       ...(screen.capture.raw.truncated ? { truncated: true } : {}),
       ...(location === undefined ? {} : { location }),
     };

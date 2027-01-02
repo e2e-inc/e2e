@@ -615,6 +615,12 @@ export interface EngineSnapshot {
    */
   readonly location?: string;
   /**
+   * Pixels per semantic viewport unit in the engine's screenshots, when
+   * `viewport` is rounded or narrower than the full screenshot image. Omit when
+   * `imageWidth / viewport.width` already matches the coordinate scale.
+   */
+  readonly screenshotScale?: number;
+  /**
    * The tree under one root whose id is stable across observations, before
    * and after a restart or `reset`: `perform(root, swipe)` is the viewport
    * swipe.

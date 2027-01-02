@@ -624,6 +624,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         ...(snapshot.location === undefined ? {} : { location: snapshot.location }),
         ...(tabs === undefined ? {} : { tabs }),
         viewport: snapshot.viewport,
+        ...(snapshot.screenshotScale === undefined ? {} : { screenshotScale: snapshot.screenshotScale }),
       };
       if (snapshot.treeUnavailable === true) {
         if (!fallback || snapshot.pixels === undefined) {
