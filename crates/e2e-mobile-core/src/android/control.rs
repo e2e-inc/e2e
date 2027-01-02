@@ -226,7 +226,17 @@ impl AndroidSession {
     /// over whatever came to the front meanwhile. The app is then asked forward once more, without the wait. A link has no
     /// `package` to hold in front: the app may hand it to another one, which is then where the link went.
     fn start(&mut self, command: &[&str], package: Option<&str>, call: &Call) -> Outcome<(String, bool)> {
-        let Some(package) = package else { return Ok((self.device.cmd(command, call)?, false)) };
+        let Some(package) = package else {
+            let answer = self.device.cmd(command, call)?;
+            if answer.contains("unable to resolve Intent") {
+                return Err(DriverFailure::new(
+                    DriverErrorCode::ElementNotActionable,
+                    format!("{}: Android found no screen that opens the link", call.label()),
+                )
+                .with_hint("check the intent filters of the app that the link is for"));
+            }
+            return Ok((answer, false));
+        };
         let (agent, mut away) = (&mut self.agent, None::<Instant>);
         let answer = self.device.cmd_while(command, FRONT_LOOK, call, || {
             let front = Reader::new(&agent.request(Operation::Foreground, &Arguments::default(), call)?).foreground()?.package;

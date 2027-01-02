@@ -237,6 +237,23 @@ fn a_relaunch_that_ended_the_app_and_did_not_start_it_is_delivered() {
     assert!(!session.open_app(&bring_back, &call(5000)).unwrap_err().delivered, "nothing was ended");
 }
 
+#[test]
+fn a_link_that_nothing_opens_is_no_failure_of_the_engine() {
+    for bundle_id in [None, Some("dev.app".to_owned())] {
+        let (_adb, mut session) = printing(|command| match command {
+            command if command.starts_with("package path") => Some("package:/data/app/dev.app/base.apk"),
+            command if command.starts_with("activity start-activity") => {
+                Some("Starting: Intent { dat=nope://secret }\nError: Activity not started, unable to resolve Intent { dat=nope://secret flg=0x10000000 }")
+            }
+            _ => None,
+        });
+        let link = AppOpenParams { bundle_id, url: Some("nope://secret".into()), relaunch: false, ..relaunch() };
+        let failure = session.open_app(&link, &call(5000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
+        assert!(!failure.message.contains("secret"), "{}", failure.message);
+    }
+}
+
 /// What the server says is in front.
 fn front(package: &str, pid: i32, home: bool) -> Vec<u8> {
     Wire::default().text(package).text(package).int(pid).byte(home.into()).0
