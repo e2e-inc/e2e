@@ -12,7 +12,7 @@ use crate::android::tree::{Geometry, snapshot};
 use crate::android::{CLEANUP, confirm};
 use crate::call::{Call, CancelToken};
 use crate::driver::MobileSession;
-use crate::frames::{FrameTracker, PixelOrder, Pixels, Thumbnail};
+use crate::frames::{FrameTracker, Thumbnail};
 use crate::types::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -511,23 +511,8 @@ impl ApksimSession {
     }
 }
 
-/// The pixels of a PNG as RGBA, and its width and height.
-fn pixels(image: &[u8], call: &Call) -> Outcome<(Vec<u8>, usize, usize)> {
-    let strange = |error: png::DecodingError| DriverFailure::engine(format!("{}: the apksim engine sent a picture that cannot be read: {error}", call.label()));
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(image));
-    decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
-    let mut reader = decoder.read_info().map_err(strange)?;
-    let mut data = vec![0; reader.output_buffer_size().unwrap_or_default()];
-    let info = reader.next_frame(&mut data).map_err(strange)?;
-    if info.color_type != png::ColorType::Rgba {
-        return Err(DriverFailure::engine(format!("{}: the apksim engine sent a picture with no colors", call.label())));
-    }
-    Ok((data, info.width as usize, info.height as usize))
-}
-
 fn thumbnail(image: &[u8], call: &Call) -> Outcome<Thumbnail> {
-    let (data, width, height) = pixels(image, call)?;
-    Thumbnail::from_pixels(Pixels { data: &data, width, height, stride: width * 4, order: PixelOrder::Rgba })
+    Thumbnail::from_png(image).map_err(|failure| DriverFailure::engine(format!("{}: {}", call.label(), failure.message)))
 }
 
 impl Screen for ApksimSession {

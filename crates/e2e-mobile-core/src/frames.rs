@@ -104,6 +104,64 @@ impl Thumbnail {
         Ok(Self { width: columns, height: rows, cells })
     }
 
+    /// Reads a PNG row by row and samples four pixels per 8x8 cell without materializing the full RGBA image.
+    #[cfg(unix)]
+    pub fn from_png(data: &[u8]) -> Outcome<Self> {
+        let unreadable = |error: png::DecodingError| DriverFailure::engine(format!("a PNG frame could not be read: {error}"));
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+        decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+        let mut reader = decoder.read_info().map_err(unreadable)?;
+        let (width, height, interlaced) = {
+            let info = reader.info();
+            (info.width as usize, info.height as usize, info.interlaced)
+        };
+        let (color_type, _) = reader.output_color_type();
+        if color_type != png::ColorType::Rgba {
+            return Err(DriverFailure::engine("a PNG frame has no colors"));
+        }
+        if width < CELL || height < CELL {
+            return Err(DriverFailure::engine(format!("a frame of {width}x{height} pixels is too small to compare")));
+        }
+        if interlaced {
+            let mut full = vec![0; reader.output_buffer_size().unwrap_or_default()];
+            let info = reader.next_frame(&mut full).map_err(unreadable)?;
+            return Self::from_pixels(Pixels {
+                data: &full,
+                width: info.width as usize,
+                height: info.height as usize,
+                stride: info.line_size,
+                order: PixelOrder::Rgba,
+            });
+        }
+        let (columns, rows) = (width / CELL, height / CELL);
+        let (near, far) = (CELL / 4, CELL * 3 / 4);
+        let mut sums = vec![0u16; columns * rows];
+        let sampled_rows = rows * CELL;
+        for y in 0..height {
+            let Some(row) = reader.next_row().map_err(unreadable)? else {
+                return Err(DriverFailure::engine("a PNG frame ended early"));
+            };
+            if y >= sampled_rows {
+                continue;
+            }
+            let offset = y % CELL;
+            if offset != near && offset != far {
+                continue;
+            }
+            let pixels = row.data();
+            let base = (y / CELL) * columns;
+            for col in 0..columns {
+                let x0 = (col * CELL + near) * 4;
+                let x1 = (col * CELL + far) * 4;
+                let pair = brightness(pixels[x0], pixels[x0 + 1], pixels[x0 + 2]) + brightness(pixels[x1], pixels[x1 + 1], pixels[x1 + 2]);
+                sums[base + col] += pair as u16;
+            }
+        }
+        let _ = reader.next_row().map_err(unreadable)?;
+        let cells = sums.into_iter().map(|sum| (sum / 4) as u8).collect();
+        Ok(Self { width: columns, height: rows, cells })
+    }
+
     /// Reads a JPEG at an eighth of its size, which skips most of the decoding: a block's average is stored on its own.
     #[cfg(target_os = "macos")]
     pub fn from_jpeg(data: &[u8]) -> Outcome<Self> {
