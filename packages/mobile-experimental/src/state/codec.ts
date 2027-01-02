@@ -8,10 +8,56 @@ import { invalidState } from '../support.ts';
 const gunzipAsync = promisify(gunzipCb);
 const codecs = zlibCodecs();
 
+function isZeroBlock(buf: Buffer, offset: number): boolean {
+  for (let i = 0; i < 512; i += 1) {
+    if (buf[offset + i] !== 0) return false;
+  }
+  return true;
+}
+
+function parseTarSize(header: Buffer): number {
+  if ((header[124]! & 0x80) !== 0) {
+    let size = 0;
+    for (let i = 125; i < 136; i += 1) {
+      size = size * 256 + header[i]!;
+    }
+    return size;
+  }
+  const raw = header.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim();
+  if (raw === '') return 0;
+  if (!/^[0-7]+$/.test(raw)) return -1;
+  return Number.parseInt(raw, 8);
+}
+
+function assertCompleteTar(bytes: Buffer): void {
+  if (bytes.length === 0) return;
+  if (bytes.length < 1024 || bytes.length % 512 !== 0) {
+    throw invalidState('session state archive is invalid');
+  }
+  let offset = 0;
+  while (offset + 512 <= bytes.length) {
+    if (isZeroBlock(bytes, offset)) {
+      if (offset + 1024 <= bytes.length && isZeroBlock(bytes, offset + 512)) return;
+      throw invalidState('session state archive is invalid');
+    }
+    const size = parseTarSize(bytes.subarray(offset, offset + 512));
+    if (size < 0 || !Number.isSafeInteger(size)) {
+      throw invalidState('session state archive is invalid');
+    }
+    const next = offset + 512 + Math.ceil(size / 512) * 512;
+    if (next > bytes.length) {
+      throw invalidState('session state archive is invalid');
+    }
+    offset = next;
+  }
+  throw invalidState('session state archive is invalid');
+}
+
 export function assertRawTar(bytes: Buffer): void {
   if (codecs.some((codec) => codec.detect(bytes))) {
     throw invalidState('expected an uncompressed tar archive inside mobile session state');
   }
+  assertCompleteTar(bytes);
 }
 
 export const MOBILE_STATE_FORMAT = 'mobile-app-state';
