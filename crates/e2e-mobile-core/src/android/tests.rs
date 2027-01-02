@@ -353,6 +353,31 @@ fn a_second_start_that_android_refuses_leaves_an_app_that_may_be_open() {
 const TASKS: &str = "  taskId=8: com.android.settings/com.android.settings.Settings bounds=[0,0][1080,2424] userId=0 visible=true\n  \
      taskId=7: dev.app/dev.app.Main bounds=[0,0][1080,2424] userId=0 visible=false topActivity=ComponentInfo{dev.app/dev.app.Main}";
 
+#[test]
+fn open_app_succeeds_when_apps_own_visible_task_hosts_a_foreign_top_activity() {
+    let hosted = "  taskId=7: com.android.settings/.Settings bounds=[0,0][1080,2424] userId=0 visible=true topActivity=ComponentInfo{com.google.android.settings.intelligence/.SearchActivity}";
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        let answer = match words(asked) {
+            Some(command) if command.starts_with("package resolve-activity") => b"com.android.settings/.Settings".to_vec(),
+            Some(command) if command.starts_with("package path") => b"package:/system/priv-app/Settings/Settings.apk".to_vec(),
+            Some(command) if command.starts_with("activity start-activity") => b"Status: ok\nActivity: com.android.settings/.Settings".to_vec(),
+            Some(command) if command == "activity stack list" => hosted.as_bytes().to_vec(),
+            _ => return false,
+        };
+        stream.write_all(&answer).is_ok()
+    };
+    let (_adb, mut session) =
+        phone(
+            service,
+            |operation, _| {
+                if operation == Operation::Foreground as u8 { front("com.google.android.settings.intelligence", 9, false) } else { Vec::new() }
+            },
+        );
+    let params = AppOpenParams { bundle_id: Some("com.android.settings".into()), relaunch: false, ..relaunch() };
+    let opened = session.open_app(&params, &call(10_000)).unwrap();
+    assert_eq!(opened.bundle_id, "com.android.settings");
+}
+
 /// A phone that says every app started, and has Settings in front until `forward` ran for the start that came after the first.
 /// `tasks` is what it prints of the tasks while the app's process runs, and nothing when it does not.
 fn loses_the_front(tasks: &'static str, forward: impl Fn(&mut TcpStream) -> bool + Send + Sync + 'static) -> (FakeAdb, AndroidSession) {

@@ -262,10 +262,27 @@ impl AndroidSession {
         }))
     }
 
+    /// Whether `package`'s own visible task for the active user currently has `shown` as its top activity (such as
+    /// Settings hosting `com.google.android.settings.intelligence`, an in-task Custom Tab, or an auth screen).
+    fn own_task_hosts(&mut self, package: &str, shown: &str, call: &Call) -> Outcome<bool> {
+        let user = self.user(call)?;
+        let tasks = self.device.cmd(&["activity", "stack", "list"], call)?;
+        let component = format!(": {package}/");
+        let top = format!("topActivity=ComponentInfo{{{shown}/");
+        Ok(tasks.lines().any(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("taskId=")
+                && trimmed.contains(&component)
+                && trimmed.contains("visible=true")
+                && task_matches_user(trimmed, &user)
+                && trimmed.contains(&top)
+        }))
+    }
+
     /// Waits until the app is in front, or under a prompt of the system. Settings resumes when the app over it is ended, and
     /// may open its next page after Android said that the app started. `reclaims` asks the app forward once when that happens.
     fn wait_for_front(&mut self, package: &str, mut reclaims: bool, call: &Call) -> Outcome<ForegroundAppInfo> {
-        let (mut other, mut lost) = (None, None::<Instant>);
+        let (mut other, mut lost, mut checked_task) = (None, None::<Instant>, false);
         let front = call.until(COMES_TO_FRONT, POLL, || {
             let front = self.foreground(call)?;
             // Android names a crashed app as the one in front when a screen from before is left under the crash dialog.
@@ -279,6 +296,15 @@ impl AndroidSession {
                 shown => {
                     let taken = shown.is_some() && !front.is_home;
                     lost = lost.filter(|_| taken).or_else(|| taken.then(Instant::now));
+                    if let Some(foreign) = shown.as_deref()
+                        && (!reclaims || lost.is_some_and(|since| since.elapsed() >= FRONT_LOST))
+                        && !checked_task
+                    {
+                        checked_task = true;
+                        if self.own_task_hosts(package, foreign, call)? {
+                            return Ok(Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None, pid: None }));
+                        }
+                    }
                     if reclaims && lost.is_some_and(|since| since.elapsed() >= FRONT_LOST) {
                         reclaims = false;
                         if self.has_screen(package, call)? {
