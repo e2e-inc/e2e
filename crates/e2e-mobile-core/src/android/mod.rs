@@ -112,18 +112,9 @@ fn describe(server: &Server, listed: &Listed, call: &Call) -> DeviceInfo {
     // All of them take as long as one does.
     let read = || Some(server.device(&listed.serial, &limited).ok()?.shell("getprop", &limited).ok()?.text());
     let properties = if listed.is_ready() { read() } else { None }.unwrap_or_default();
-    let [release, characteristics, avd, kernel_avd, qemu, kernel_qemu, model] = [
-        "ro.build.version.release",
-        "ro.build.characteristics",
-        "ro.boot.qemu.avd_name",
-        "ro.kernel.qemu.avd_name",
-        "ro.boot.qemu",
-        "ro.kernel.qemu",
-        "ro.product.model",
-    ]
-    .map(|name| property(&properties, name));
-    let avd = avd.or(kernel_avd);
-    let is_emulator = qemu == Some("1") || kernel_qemu == Some("1");
+    let [release, characteristics, avd, qemu, model] =
+        ["ro.build.version.release", "ro.build.characteristics", "ro.boot.qemu.avd_name", "ro.boot.qemu", "ro.product.model"]
+            .map(|name| property(&properties, name));
     DeviceInfo {
         id: listed.serial.clone(),
         name: avd
@@ -132,7 +123,7 @@ fn describe(server: &Server, listed: &Listed, call: &Call) -> DeviceInfo {
             .or_else(|| listed.model.clone())
             .unwrap_or_else(|| listed.serial.clone()),
         platform: Platform::Android,
-        kind: kind_of(&listed.serial, characteristics.unwrap_or_default(), is_emulator),
+        kind: kind_of(&listed.serial, characteristics.unwrap_or_default(), qemu == Some("1")),
         backend: DeviceBackend::Android,
         os_version: release.map(str::to_owned),
         booted: listed.is_ready(),

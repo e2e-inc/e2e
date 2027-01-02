@@ -36,12 +36,9 @@ fn a_device_says_all_about_itself_in_one_answer_or_keeps_the_name_adb_has() {
     assert_eq!(described("R58M123", "device", phone), ("Pixel 10a".into(), Some("17".into()), DeviceKind::Device, asked.clone()));
     assert_eq!(described("R58M123", "offline", phone), ("Pixel 10a".into(), None, DeviceKind::Device, vec![]));
 
-    // A phone's ro.product.model preserves punctuation (like hyphens) that `adb devices -l` turns into underscores,
-    // and older emulators expose AVD metadata under ro.kernel.qemu.*.
+    // A phone's ro.product.model preserves punctuation (like hyphens) that `adb devices -l` turns into underscores.
     let samsung = "[ro.product.model]: [SM-G991B]\n[ro.build.version.release]: [15]\n";
-    assert_eq!(described("R58M123", "device", samsung), ("SM-G991B".into(), Some("15".into()), DeviceKind::Device, asked.clone()));
-    let old_emu = "[ro.kernel.qemu]: [1]\n[ro.kernel.qemu.avd_name]: [Pixel_4_API_30]\n[ro.build.version.release]: [11]\n";
-    assert_eq!(described("10.0.0.2:5555", "device", old_emu), ("Pixel 4 API 30".into(), Some("11".into()), DeviceKind::Emulator, asked));
+    assert_eq!(described("R58M123", "device", samsung), ("SM-G991B".into(), Some("15".into()), DeviceKind::Device, asked));
 }
 
 #[test]
