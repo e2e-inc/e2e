@@ -32,7 +32,7 @@ interface FreeDeviceStart extends WorkerSettings {
   readonly device?: string | undefined;
 }
 
-type DrivenDevice = Pick<DeviceInfo, 'id' | 'name' | 'booted'>;
+type DrivenDevice = Pick<DeviceInfo, 'id' | 'name' | 'booted'> & Partial<Pick<DeviceInfo, 'kind'>>;
 
 interface HeldSurface {
   readonly surface: NativeMobileSurface;
@@ -251,7 +251,8 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
 }
 
 function devicesOf(surface: NativeMobileSurface): readonly DrivenDevice[] {
-  return surface.drives.map((id) => ({ id, name: surface.boundDevice.deviceName, booted: true }));
+  const { deviceName, kind } = surface.boundDevice;
+  return surface.drives.map((id) => ({ id, name: deviceName, booted: true, kind }));
 }
 
 async function disposeHeld({ surface, release }: HeldSurface, options: EngineDisposeOptions): Promise<void> {

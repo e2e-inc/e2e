@@ -171,6 +171,10 @@ describe('prepare', () => {
       plus.fake.list(candidate);
       await expect(plus.prepare()).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
     }
+
+    const physicalParens = harness({ platform: 'android', device: 'Galaxy S24 (5G)' });
+    physicalParens.fake.list({ id: 'R58M123', name: 'Galaxy S24 5G', kind: 'device', booted: true });
+    await expect(physicalParens.prepare()).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
   });
 
   it('with nothing booted boots the phone on the newest OS, before a tablet or a TV', async () => {

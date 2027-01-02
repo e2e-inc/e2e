@@ -40,6 +40,7 @@ import { ScreenRest } from './surface-rest.ts';
 import { rejectPartialScreenshot, SurfaceScreenshots } from './surface-screenshots.ts';
 import { surfaceSettings, type SurfaceSettings } from './surface-settings.ts';
 import { AttemptVideos, VideoRecorder } from './video.ts';
+import type { DeviceInfo } from './wire.ts';
 
 export type { AppLaunchOptions, InstallAppOptions, InstalledApp } from './surface-apps.ts';
 
@@ -66,6 +67,7 @@ interface BoundDevice {
   readonly session: string;
   readonly deviceId: string;
   readonly deviceName: string;
+  readonly kind: DeviceInfo['kind'];
 }
 
 interface SurfaceStart {
@@ -181,12 +183,12 @@ export class NativeMobileSurface {
     this.link.where = `session ${session} on ${binding.device}`;
     const driver = await openDevice(this.access, binding.deviceId, { signal, timeoutMs: OPEN_DEVICE_MS });
     this.link.driver = driver;
-    const { id, name } = driver.session.device;
+    const { id, name, kind } = driver.session.device;
     this.stateLifecycle.attach(this.storageBackend(driver), {
       slot: { directory: resource.receiptDir ?? receiptDirectory(), device: `${platform}:${id}` },
     });
     await this.stateLifecycle.drainAndScrub({ signal });
-    this.bound = { session, deviceId: id, deviceName: name };
+    this.bound = { session, deviceId: id, deviceName: name, kind };
   }
 
   private storageBackend(driver: OpenMobileDriver): StorageBackend | undefined {
