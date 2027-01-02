@@ -238,10 +238,12 @@ struct Opened {
 }
 
 impl Opened {
-    fn still_open(&self, home_in_front: bool) -> Outcome<bool> {
-        let running = is_running(self.pid);
-        if running || !home_in_front {
-            return Ok(running);
+    fn keep_tracking(&self, front_pid: i32, home_in_front: bool) -> Outcome<bool> {
+        if front_pid == self.pid || is_running(self.pid) {
+            return Ok(true);
+        }
+        if !home_in_front {
+            return Ok(false);
         }
         Err(DriverFailure::new(DriverErrorCode::AppCrashed, format!("{} is no longer running", self.bundle_id))
             .with_hint("the app may have crashed; check its crash report in Console"))
@@ -763,7 +765,7 @@ impl State {
     fn behind(&mut self, look: &Look, call: &Call) -> Outcome<Option<(String, Vec<Element>)>> {
         let Some(opened) = self.opened.as_mut() else { return Ok(None) };
         let home = look.app.is_home();
-        if !opened.still_open(home)? {
+        if !opened.keep_tracking(look.app.pid, home)? {
             self.opened = None;
             return Ok(None);
         }
@@ -2301,12 +2303,14 @@ mod tests {
     fn an_app_exit_only_fails_snapshots_of_the_home_screen() {
         let mut app = std::process::Command::new("/bin/cat").stdin(std::process::Stdio::piped()).spawn().expect("start the app");
         let opened = Opened { pid: app.id() as i32, bundle_id: "dev.e2e.notes".into(), behind: Behind::default() };
-        assert!(opened.still_open(true).expect("a live app can be behind the home screen"));
+        let other_pid = std::process::id() as i32;
+        assert!(opened.keep_tracking(other_pid, true).expect("a live app can be behind the home screen"));
         app.wait().expect("the app exits when stdin closes");
-        assert!(!opened.still_open(false).expect("Settings stays readable when a permission change ends the app"));
-        let failure = opened.still_open(true).expect_err("the home screen cannot stand in for an app that exited");
+        assert!(opened.keep_tracking(opened.pid, false).expect("the snapshot captured the app just before it exited"));
+        let failure = opened.keep_tracking(other_pid, true).expect_err("the home screen cannot stand in for an app that exited");
         assert_eq!(failure.code, DriverErrorCode::AppCrashed);
         assert!(failure.message.contains("dev.e2e.notes"));
+        assert!(!opened.keep_tracking(other_pid, false).expect("Settings stays readable when a permission change ends the app"));
     }
 
     #[test]
