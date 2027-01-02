@@ -1330,10 +1330,10 @@ pub fn face_user(elements: &mut [Element], orientation: Orientation, upright: Vi
     crate::facing::face_user(elements.iter_mut().map(|element| (element.depth, &mut element.frame)), orientation, upright);
 }
 
-/// Turns the software keyboard's frames into the interface's. While an app is in landscape, iOS lists the window of the
-/// keyboard, and all in it, as on the screen held upright.
+/// Turns the software keyboard's frames into the interface's. While an app is rotated (landscape or upside down), iOS lists
+/// the window of the keyboard, and all in it, as on the screen held upright.
 pub fn turn_keyboard(elements: &mut [Element], orientation: Orientation, upright: ViewportSize) {
-    if !matches!(orientation, Orientation::LandscapeLeft | Orientation::LandscapeRight) {
+    if orientation == Orientation::Portrait {
         return;
     }
     let ends = subtree_ends(elements);
@@ -3032,6 +3032,25 @@ mod tests {
         elements.push(el(2, KEYBOARD, "", [0.0, 559.0, 390.0, 227.0]));
         assert_eq!(check(&elements, 700), Some(true));
         assert_eq!(keyboard_to_dismiss(&elements, SCREEN, None, true), Some(true), "the keyboard came back on its own");
+    }
+
+    #[test]
+    fn a_keyboard_on_an_upside_down_ipad_covers_the_bottom_of_the_screen() {
+        let ipad = ViewportSize { width: 1032.0, height: 1376.0 };
+        let mut upside_down = vec![
+            el(0, APPLICATION, "App", [0.0, 0.0, 1032.0, 1376.0]),
+            el(1, WINDOW, "", [0.0, 0.0, 1032.0, 1376.0]),
+            el(2, TEXT_FIELD, "Username", [24.0, 143.0, 984.0, 44.0]),
+            el(2, BUTTON, "Bottom", [24.0, 1100.0, 984.0, 44.0]),
+            Element { class: KEYBOARD_WINDOW.into(), ..el(1, WINDOW, "", [0.0, 0.0, 1032.0, 1376.0]) },
+            el(2, KEYBOARD, "", [0.0, 3.0, 1032.0, 400.0]),
+            el(3, KEY, "q", [954.0, 336.0, 66.0, 44.0]),
+        ];
+        turn_keyboard(&mut upside_down, Orientation::PortraitUpsideDown, ipad);
+        let ipad_tree = read(&upside_down, ipad, false);
+        assert_eq!(ipad_tree.keyboard, KeyboardInfo::Visible { frame: Rect { x: 0.0, y: 973.0, width: 1032.0, height: 400.0 } });
+        assert_eq!(node(&ipad_tree, "q").rect, Rect { x: 12.0, y: 996.0, width: 66.0, height: 44.0 });
+        assert!(node(&ipad_tree, "Username").hittable && !node(&ipad_tree, "Bottom").hittable);
     }
 
     #[test]
