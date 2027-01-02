@@ -45,6 +45,7 @@ final class Screen {
 
   private final UiAutomation ui;
   private final Object lock = new Object();
+  private final Png encoder = new Png();
   private ImageReader reader;
   private Frames framesReader;
   private Object mirror;
@@ -325,7 +326,8 @@ final class Screen {
   void shot(Writer reply, boolean png, int quality) throws Exception {
     Bitmap bitmap = capture();
     try {
-      if (!bitmap.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, quality, reply.out)) {
+      boolean written = png && encoder.write(bitmap, reply.out);
+      if (!written && !bitmap.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, quality, reply.begin().out)) {
         throw new Refusal(Refusal.FAILED, "Android could not encode the screenshot");
       }
       reply.number(bitmap.getWidth()).number(bitmap.getHeight());
