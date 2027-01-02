@@ -291,7 +291,7 @@ impl Writer {
         let Some((buffer, at)) = &self.last else { return Ok(length) };
         let end = length.saturating_sub(FRAME).max(*at + FRAME);
         let waited = Instant::now();
-        for again in [end - FRAME, end].into_iter().filter(|again| again > at) {
+        for again in [end - FRAME, end].into_iter().filter(|again| again.as_micros() > at.as_micros()) {
             let add = || unsafe {
                 let ready: Bool = msg_send![&*self.input, isReadyForMoreMediaData];
                 if ready.as_bool() { self.append(buffer, again).map(|()| true) } else { Ok(false) }
