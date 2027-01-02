@@ -28,6 +28,8 @@ const CALL = 'function (...args) { return this(...args); }';
 const OWN_OPS: Record<keyof OwnNodeOps, true> = {
   ownTreePoint: true,
   ownTreeHit: true,
+  guestPoint: true,
+  isRendered: true,
   checkEditable: true,
   setValue: true,
   selectContents: true,

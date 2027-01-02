@@ -974,9 +974,14 @@ These hold on an Electron target and differ from a web target.
   window, so [`context.waitForScreen()`](/reference/context#waitforscreen) reaches it.
   Keyboard input to that screen first focuses its `<webview>` element in the
   host window, and fails with `ACTION_FAILED` when the element cannot take
-  focus. In a packaged app built with the `EnableNodeCliInspectArguments`
-  fuse off, the engine finds the element by the guest's URL, so input also
-  fails when two `<webview>` elements in one window show the same URL.
+  focus. `tap()`, `check()`, `hover()`, and `longPress()` on an element of
+  that screen wait until its `<webview>` element is visible, not inert, and
+  not covered at that element in the host window. While the host window
+  hides the `<webview>`, every element of its guest counts as hidden. In a
+  packaged app built with the `EnableNodeCliInspectArguments` fuse off, the
+  engine finds the element by the guest's URL. When two `<webview>` elements
+  in one window show the same URL, keyboard input to the guest fails, and
+  the engine skips these checks.
   Keyboard input to the host window while its `<webview>` has focus, such
   as after a `tapAt()` into the guest, goes to the guest.
 - Routes and cookies. Use `session.defaultSession` in

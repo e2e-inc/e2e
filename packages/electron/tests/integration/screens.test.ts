@@ -245,6 +245,59 @@ describe('screens', () => {
     await expect(hostField).toHaveValue('');
   });
 
+  it('waits to tap a <webview> guest while a host overlay in the same control covers the <webview>, scrolls a scaled host pane to it, hides the guest while the host hides it, and keeps role matches in a zero-size <webview>', async () => {
+    const guest = dataUrl('<title>Guest</title><button onclick="this.textContent = \'Paid\'">Pay</button>');
+    const host = `<title>Host</title><div role="button"><div style="height: 200px; overflow: auto; transform: scale(0.5); transform-origin: 0 0"><div style="height: 300px"></div><webview src="${guest}" style="width: 400px; height: 200px"></webview></div><div id="cover" style="position: fixed; inset: 0; background: black"></div></div>`;
+    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, webPreferences: { webviewTag: true } }).loadURL(${JSON.stringify(dataUrl(host))}));`);
+    await context.app.open();
+    const screen = await context.waitForScreen({ title: 'Guest' });
+    const pay = screen.getByRole('button', 'Pay');
+
+    await expect(pay.tap({ timeout: 1_000 })).rejects.toThrow(/<webview> that shows it would not receive the click/);
+    const tapped = pay.tap({ timeout: 15_000 });
+    await context.screen.evaluate(() => document.getElementById('cover')!.remove());
+    await tapped;
+    await expect(screen.getByRole('button', 'Paid')).toBeVisible();
+
+    await context.screen.evaluate(() => {
+      document.querySelector<HTMLElement>('webview')!.style.visibility = 'hidden';
+    });
+    await expect(screen.getByText('Paid')).toBeHidden();
+    await expect(screen.getByRole('button', 'Paid')).toHaveCount(0);
+
+    await context.screen.evaluate(() => {
+      const webview = document.querySelector<HTMLElement>('webview')!;
+      webview.style.visibility = '';
+      webview.style.width = '0';
+      webview.style.height = '0';
+    });
+    await expect(screen.getByRole('button', 'Paid')).toHaveCount(1);
+    await expect(screen.getByRole('button', 'Paid')).toBeHidden();
+  });
+
+  it('scrolls a <webview> guest element in a closed shadow root out from under a host header that covers the top of the <webview>', async () => {
+    const guest = dataUrl('<title>Guest</title><body style="margin: 0"><div style="height: 1000px"></div><button onclick="this.textContent = \'Paid\'">Pay</button><div style="height: 1000px"></div><script>scrollTo(0, 1000)</script></body>');
+    const webview = `<webview src="${guest}" style="width: 400px; height: 300px"></webview>`;
+    const host = `<title>Host</title><body style="margin: 0"><div style="position: fixed; top: 0; width: 100%; height: 80px; background: gray; z-index: 1"></div><div id="box"></div><script>document.getElementById('box').attachShadow({ mode: 'closed' }).innerHTML = ${JSON.stringify(webview)};</script></body>`;
+    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, webPreferences: { webviewTag: true } }).loadURL(${JSON.stringify(dataUrl(host))}));`);
+    await context.app.open();
+    const screen = await context.waitForScreen({ title: 'Guest' });
+
+    await screen.getByRole('button', 'Pay').tap({ timeout: 10_000 });
+    await expect(screen.getByRole('button', 'Paid')).toBeVisible();
+  });
+
+  it('scrolls the host page to move a <webview> guest element that cannot scroll out from under a host header', async () => {
+    const guest = dataUrl('<title>Guest</title><body style="margin: 0"><button style="height: 30px" onclick="this.textContent = \'Paid\'">Pay</button></body>');
+    const host = `<title>Host</title><body style="margin: 0"><div style="position: fixed; top: 0; width: 100%; height: 80px; background: gray; z-index: 1"></div><div style="height: 300px"></div><webview src="${guest}" style="width: 400px; height: 200px"></webview><div style="height: 2000px"></div><script>scrollTo(0, 260)</script></body>`;
+    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, webPreferences: { webviewTag: true } }).loadURL(${JSON.stringify(dataUrl(host))}));`);
+    await context.app.open();
+    const screen = await context.waitForScreen({ title: 'Guest' });
+
+    await screen.getByRole('button', 'Pay').tap({ timeout: 10_000 });
+    await expect(screen.getByRole('button', 'Paid')).toBeVisible();
+  });
+
   it.skipIf(process.platform === 'win32')('finds the <webview> of a guest by its URL in an app with no inspector, and refuses keys when two <webview> elements show that URL', async () => {
     await using context = await launchApp(WEBVIEWS, {}, { executable: noInspectorBinary() });
     await context.app.open();

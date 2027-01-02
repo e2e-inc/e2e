@@ -81,6 +81,20 @@ export async function hitTest(target: Pick<WaitTarget, 'devtools' | 'window' | '
   return hit.ok || (await devtools.callOn(window.page, backendNodeId, 'ownTreeHit', x, y)) ? { ok: true } : hit;
 }
 
+async function webviewRefuses({ devtools, window }: WaitTarget, point: ViewportPoint, scroll: boolean, align: ScrollAlign | undefined): Promise<{ readonly reason: string; readonly covered: boolean } | undefined> {
+  if (!window.page.isGuest()) return undefined;
+  const webview = await window.page.webview();
+  if (webview === undefined) return undefined;
+  const shown = await devtools.callOn(webview.page, webview.backendNodeId, 'checkFrameOwner', true);
+  if (!shown.ok) return { reason: shown.reason, covered: false };
+  const viewport = await window.page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  const at = await devtools.callOn(webview.page, webview.backendNodeId, 'guestPoint', point.x, point.y, viewport.width, viewport.height, scroll, ...(align === undefined ? ([] as const) : ([align] as const)));
+  if (at === null) return { reason: 'the <webview> that shows it is not visible', covered: false };
+  if (await devtools.callOn(webview.page, webview.backendNodeId, 'ownTreeHit', at.x, at.y)) return undefined;
+  const hit = await devtools.callOn(webview.page, webview.backendNodeId, 'hitTest', at.x, at.y);
+  return { reason: `the <webview> that shows it would not receive the click${hit.ok ? '' : `: ${hit.reason}`}`, covered: true };
+}
+
 export async function actionablePoint(
   target: WaitTarget,
   enabled: boolean,
@@ -91,10 +105,15 @@ export async function actionablePoint(
   let point: ViewportPoint | undefined;
   let covered = false;
   let retries = 0;
-  const shown = async (at: ViewportPoint): Promise<ViewportPoint | string> => {
+  const shown = async (at: ViewportPoint, align: ScrollAlign | undefined): Promise<ViewportPoint | string> => {
     const refusal = blockedAt(await window.page.placement(), at);
-    covered = refusal !== undefined && refusal !== HIDDEN_VIEW;
-    return refusal ?? at;
+    if (refusal !== undefined) {
+      covered = refusal !== HIDDEN_VIEW;
+      return refusal;
+    }
+    const refused = await webviewRefuses(target, at, scroll, align);
+    covered = refused?.covered === true;
+    return refused?.reason ?? at;
   };
   const probe = async (): Promise<ViewportPoint | string> => {
     if (covered && scroll) retries += 1;
@@ -111,11 +130,11 @@ export async function actionablePoint(
       }
       probed = await devtools.callOn(window.page, backendNodeId, 'probeActionable', enabled, false);
     }
-    if (probed.ok) return await shown(hundredths(probed.point));
+    if (probed.ok) return await shown(hundredths(probed.point), align);
     if (probed.covered === true) {
       const { box } = await devtools.callOn(window.page, backendNodeId, 'stableBox', false);
       const own = box === null ? null : await devtools.callOn(window.page, backendNodeId, 'ownTreePoint', box);
-      if (own !== null) return await shown(hundredths(own));
+      if (own !== null) return await shown(hundredths(own), align);
     }
     covered = probed.covered === true || probed.outside === true;
     return probed.reason;
