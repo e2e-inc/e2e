@@ -31,6 +31,7 @@ import type { ElectronMainModule, ElectronMenuItem } from './fixtures.ts';
 import { closedWindow, invalidState, notActionable, tornDown } from './errors.ts';
 import { checkJsonArgument, EvaluateError, functionSource } from './evaluate.ts';
 import { ensureFfmpeg } from './ffmpeg.ts';
+import { nextFrame } from './in-page/node-ops.ts';
 import { menuItems, pressMenuPath } from './menu.ts';
 import { nativeCombo } from './native-keys.ts';
 import { locateIn, readWindow, snapshotOf, type ReadContext, type WindowRead } from './locate.ts';
@@ -50,6 +51,7 @@ const CRASH_RELOAD_WAIT_MS = 2_000;
 const WINDOW_POLL_MS = 50;
 
 const TRACE_READ_MS = 1_000;
+const DOWNLOAD_FRAMES_MS = 1_000;
 
 const DRAW_MS = 1_000;
 
@@ -693,6 +695,8 @@ export class ElectronSurface {
     }
     if (operation.signal.aborted) throw callAborted(operation.signal, 'context.waitForDownload');
     if (deadline.expired()) throw timedOut();
+    const twoFrames = (window: AppWindow): Promise<unknown> => answerWithin(window.page.evaluate(nextFrame).then(() => window.page.evaluate(nextFrame)), Math.min(DOWNLOAD_FRAMES_MS, deadline.remaining()));
+    await raceAbort(() => Promise.all(this.windowList.open().map(twoFrames)), operation.signal, 'context.waitForDownload');
     if (data !== undefined) this.emit({ type: 'download', data, suggestedFilename: finished.filename });
     return { path: finished.path, suggestedFilename: finished.filename };
   }

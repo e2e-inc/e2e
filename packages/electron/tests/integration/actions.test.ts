@@ -321,7 +321,7 @@ describe('setInputFiles', () => {
     writeFileSync(path.join(folder, 'a.txt'), 'a');
     writeFileSync(path.join(folder, 'sub', 'b.txt'), 'b');
 
-    const listed = "document.querySelector('output').textContent = [...this.files].map((file) => file.webkitRelativePath).sort().join(',')";
+    const listed = "document.querySelector('output').textContent = [...this.files].map((file) => file.webkitRelativePath).sort().join(','); this.value = ''";
     const page = `<body>
       <input type="file" webkitdirectory data-testid="folder" onchange="${listed}">
       <input type="file" data-testid="plain" onchange="document.querySelector('output').textContent = 'plain'">

@@ -1,4 +1,4 @@
-import { statSync, type Stats } from 'node:fs';
+import { readdirSync, statSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
 import { dragStartPoint, insideToward, withoutIndexes } from '@e2e-dev/dom';
@@ -481,11 +481,11 @@ async function selectOption(step: Step, action: ActionOf<'selectOption'>): Promi
 
 async function setInputFiles(step: Step, action: ActionOf<'setInputFiles'>): Promise<void> {
   const files = action.paths.map((file) => path.resolve(step.context.projectRoot, file));
-  let directory = false;
+  let directory: string | undefined;
   for (const file of files) {
     const stat = statOf(file);
     if (stat === undefined) throw new TestError('INVALID_ARGUMENT', `setInputFiles: no file at ${file}`);
-    if (stat.isDirectory() && files.length === 1) directory = true;
+    if (stat.isDirectory() && files.length === 1) directory = file;
     else if (stat.isDirectory()) throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${file} is a directory; pass the files themselves, or one directory alone`);
     else if (!stat.isFile()) throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${file} is not a regular file; pass the files themselves`);
   }
@@ -506,7 +506,7 @@ async function setInputFilePayloads(step: Step, action: ActionOf<'setInputFilePa
   await attachFiles(step, files.length, (backendNodeId, inDocument) => step.devtools.callOn(step.window.page, backendNodeId, 'setFiles', files, inDocument));
 }
 
-async function attachFiles(step: Step, count: number, attach: (backendNodeId: number, inDocument: boolean) => Promise<unknown>, directory = false): Promise<void> {
+async function attachFiles(step: Step, count: number, attach: (backendNodeId: number, inDocument: boolean) => Promise<unknown>, directory?: string): Promise<void> {
   if ((await step.devtools.callOn(step.window.page, step.backendNodeId, 'fileInputState', count)).kind === 'chooser') return await chooseFiles(step, count, attach, directory);
   await waitReady(step, 'checkFileInput');
   const takes = await step.devtools.callOn(step.window.page, step.backendNodeId, 'fileInputState', count);
@@ -516,9 +516,9 @@ async function attachFiles(step: Step, count: number, attach: (backendNodeId: nu
   else await sendFiles(step, step.backendNodeId, true, attach, directory);
 }
 
-async function sendFiles(step: Step, backendNodeId: number, inDocument: boolean, attach: (backendNodeId: number, inDocument: boolean) => Promise<unknown>, directory: boolean): Promise<void> {
+async function sendFiles(step: Step, backendNodeId: number, inDocument: boolean, attach: (backendNodeId: number, inDocument: boolean) => Promise<unknown>, directory: string | undefined): Promise<void> {
   const { devtools, window, budget } = step;
-  if (!directory) {
+  if (directory === undefined) {
     await budget.send(() => attach(backendNodeId, inDocument));
     return;
   }
@@ -535,20 +535,29 @@ async function sendFiles(step: Step, backendNodeId: number, inDocument: boolean,
       return;
     }
     const late = (): EngineError => new EngineError('OPERATION_TIMEOUT', "the input did not take the folder's files before the step's timeout ran out", { retryable: false });
-    await budget.send(() => withTimeout(settled(), Math.max(1, step.deadline.remaining()), late));
+    const upload = await budget.send(() => withTimeout(settled(), Math.max(1, step.deadline.remaining()), late));
+    if (upload.cancelled && upload.folder !== path.basename(directory) && holdsFile(directory)) throw new TestError('ACTION_FAILED', "setInputFiles: the file input did not take the folder's files; a file chooser that the app opened earlier may still be open");
   } finally {
     await devtools.callOn(window.page, backendNodeId, 'unwatchUpload').catch(() => undefined);
   }
 }
 
-async function checkFolderUpload(step: Step, backendNodeId: number, count: number, directory: boolean): Promise<void> {
-  if (count === 0) return;
-  const { directory: folders } = await step.devtools.callOn(step.window.page, backendNodeId, 'fileInputKind');
-  if (directory && !folders) throw new TestError('INVALID_ARGUMENT', 'setInputFiles: the file input takes no directory: it has no webkitdirectory attribute; pass the files themselves');
-  if (!directory && folders) throw new TestError('INVALID_ARGUMENT', 'setInputFiles: the file input takes a directory: it has a webkitdirectory attribute; pass the path of one directory');
+function holdsFile(directory: string): boolean {
+  try {
+    return readdirSync(directory, { recursive: true, withFileTypes: true }).some((entry) => entry.isFile());
+  } catch {
+    return false;
+  }
 }
 
-async function chooseFiles(step: Step, count: number, attach: (backendNodeId: number, inDocument: boolean) => Promise<unknown>, directory: boolean): Promise<void> {
+async function checkFolderUpload(step: Step, backendNodeId: number, count: number, directory: string | undefined): Promise<void> {
+  if (count === 0) return;
+  const { directory: folders } = await step.devtools.callOn(step.window.page, backendNodeId, 'fileInputKind');
+  if (directory !== undefined && !folders) throw new TestError('INVALID_ARGUMENT', 'setInputFiles: the file input takes no directory: it has no webkitdirectory attribute; pass the files themselves');
+  if (directory === undefined && folders) throw new TestError('INVALID_ARGUMENT', 'setInputFiles: the file input takes a directory: it has a webkitdirectory attribute; pass the path of one directory');
+}
+
+async function chooseFiles(step: Step, count: number, attach: (backendNodeId: number, inDocument: boolean) => Promise<unknown>, directory: string | undefined): Promise<void> {
   const { session } = step.window.page;
   let opened: (event: Protocol.Page.FileChooserOpenedEvent) => void = () => undefined;
   const chooser = new Promise<Protocol.Page.FileChooserOpenedEvent>((resolve) => {

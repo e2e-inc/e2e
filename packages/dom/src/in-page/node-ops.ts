@@ -76,6 +76,11 @@ interface AttachedFile {
   readonly relativePath: string;
 }
 
+interface SettledUpload {
+  readonly cancelled: boolean;
+  readonly folder: string | undefined;
+}
+
 interface PendingUpload {
   readonly files: FileList;
   readonly length: number;
@@ -135,7 +140,7 @@ export interface NodeOps {
   checkState(want: boolean): CheckState;
   fileInputState(count: number): FileInputState;
   watchUpload(): void;
-  uploadSettled(): Promise<void>;
+  uploadSettled(): Promise<SettledUpload>;
   unwatchUpload(): void;
   checkFileInput(): Readiness;
 }
@@ -190,7 +195,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const retainedUploads = () => globalWeakMap<object, unknown>('e2e.retainedUploadFiles');
   const touchWatches = () => globalWeakMap<Element, { landing: TouchLanding; readonly stop: () => void }>('e2e.touchWatches');
   const pressGuards = () => globalWeakMap<Element, { verdict: Readiness | undefined; blocked: number; readonly stop: () => void }>('e2e.pressGuards');
-  const uploadWatches = () => globalWeakMap<Element, { readonly settled: Promise<void>; readonly stop: () => void }>('e2e.uploadWatches');
+  const uploadWatches = () => globalWeakMap<Element, { readonly settled: Promise<SettledUpload>; readonly stop: () => void }>('e2e.uploadWatches');
   const live = (beforeMutation = true): Element => {
     if (owner?.isConnected !== true) {
       throw new Error(beforeMutation ? 'Node is detached before action: it is no longer in the document' : 'Node is detached: it is no longer in the document');
@@ -1332,19 +1337,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const watches = uploadWatches();
       watches.get(input)?.stop();
       const types = ['input', 'change', 'cancel'];
-      let resolve = (): void => undefined;
-      const settled = new Promise<void>((done) => {
+      let resolve = (_upload: SettledUpload): void => undefined;
+      const settled = new Promise<SettledUpload>((done) => {
         resolve = done;
       });
-      const stop = (): void => {
+      const stop = (event?: Event): void => {
         for (const type of types) EventTarget.prototype.removeEventListener.call(input, type, stop, true);
-        resolve();
+        resolve({ cancelled: event?.type === 'cancel', folder: input.files?.[0]?.webkitRelativePath.split('/')[0] });
       };
       for (const type of types) EventTarget.prototype.addEventListener.call(input, type, stop, true);
       watches.set(input, { settled, stop });
     },
     uploadSettled() {
-      return (owner === null ? undefined : uploadWatches().get(owner))?.settled ?? Promise.resolve();
+      return (owner === null ? undefined : uploadWatches().get(owner))?.settled ?? Promise.resolve({ cancelled: false, folder: undefined });
     },
     unwatchUpload() {
       if (owner === null) return;
