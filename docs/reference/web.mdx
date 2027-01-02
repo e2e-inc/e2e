@@ -1778,12 +1778,11 @@ the active tab as it is, unless it closes that tab.
 [`context.newScreen(url?)`](/reference/context#newscreen) opens one, blank
 or at `url`.
 
-If the local browser closes while a call is reading the open tabs, the call
-fails with `ENGINE_FAILURE`. This applies to `context.screens()`,
+If the local browser closes before or during a call that reads the open tabs,
+the call fails with `ENGINE_FAILURE`. This applies to `context.screens()`,
 `context.waitForScreen()`, `screen.isClosed()`, `screen.isActive()`, and
-`screen.close()`. If the local browser is already closed, `context.screens()`
-returns `[]`. With `connect.reconnectEndpoint`, `screen.close()` also fails with
-`ENGINE_FAILURE` when the connection drops before the browser confirms the
+`screen.close()`. With `connect.reconnectEndpoint`, `screen.close()` also fails
+with `ENGINE_FAILURE` when the connection drops before the browser confirms the
 close. The tab may still be open, so check `context.screens()`.
 
 The agent acts on the active tab. A tab the app opens stays in the

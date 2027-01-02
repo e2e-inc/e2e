@@ -198,18 +198,15 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       expect(after[1]).toBe(kept ? popup : undefined);
     });
 
-    it('treats screens as closed when the local browser closed before the listing', async () => {
+    it('fails screen listings and closes with ENGINE_FAILURE when the local browser closed before the call', async () => {
       using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
       await using context = await open();
       const handle = await launched.mock.results.at(-1)!.value;
       await context.app.open();
       const popup = await context.newScreen();
       handle.target(undefined).page.connection.close();
-      await expect(context.screens()).resolves.toEqual([]);
-      expect(await context.screen.isClosed()).toBe(true);
-      expect(await popup.isClosed()).toBe(true);
-      await popup.close();
-      await context.screen.close();
+      const calls = [() => context.screens(), () => context.screen.isClosed(), () => popup.isClosed(), () => popup.close(), () => context.screen.close()];
+      for (const run of calls) await expect(run()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     });
 
     it.each(['tab', 'browser'])('distinguishes a closed tab from a lost browser when the %s closes during listing', async (closed) => {
