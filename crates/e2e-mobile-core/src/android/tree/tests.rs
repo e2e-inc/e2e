@@ -141,8 +141,14 @@ fn a_resting_material_sheet_takes_the_taps_meant_for_what_is_under_it() {
         let title = Node { text: Some("Now playing".into()), ..node(2, 0, [40, 1940, 1040, 2000]) };
         tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), button.clone(), sheet, title])])
     };
+    let collapsed = {
+        let sheet = drawn(2, bits::COLLAPSED, [0, 1900, 1080, 2400]);
+        let title = Node { text: Some("Now playing".into()), ..node(2, 0, [40, 1940, 1040, 2000]) };
+        tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), button.clone(), sheet, title])])
+    };
     let hittable = |tree: &Tree| read(tree, false).nodes.iter().map(|node| node.hittable).collect::<Vec<_>>();
     assert_eq!(hittable(&over(vec!["Expand the bottom sheet".into()])), [true, false, true, true]);
+    assert_eq!(hittable(&collapsed), [true, false, true, true]);
     assert_eq!(hittable(&over(Vec::new())), [true; 4]);
 }
 

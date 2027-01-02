@@ -624,7 +624,7 @@ fn takes_touches(node: &Node) -> bool {
 /// A Material sheet is none of these, since what holds it takes its touches, and all it says is how to expand or collapse it:
 /// an action of its own. A wrapper that lets touches through offers none.
 fn blocks_touches(node: &Node) -> bool {
-    takes_touches(node) || node.has(bits::FOCUSABLE | bits::SCROLLABLE) || !node.actions.is_empty()
+    takes_touches(node) || node.has(bits::FOCUSABLE | bits::SCROLLABLE | bits::EXPANDED | bits::COLLAPSED) || !node.actions.is_empty()
 }
 
 /// The smallest side, in pixels, of a part of a view that a tap aims at.
