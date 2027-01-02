@@ -22,6 +22,8 @@ mod usbmuxd;
 use crate::call::Call;
 use crate::driver::{Claim, MobileBackend, OpenedSession};
 use crate::types::*;
+pub(crate) use installs::{Found, Installs};
+pub(crate) use simctl::inspect;
 use std::sync::Arc;
 pub(crate) use tool::{developer_dir, run};
 

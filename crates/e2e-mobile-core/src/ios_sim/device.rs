@@ -316,6 +316,11 @@ impl Device {
         attempt!("uninstalling the app", self.object(), uninstallApplication: &*ns(bundle_id), withOptions: &*dict(&[]))
     }
 
+    pub fn installs(&self) -> crate::ios_xctest::Installs {
+        let root = std::env::home_dir().unwrap_or_else(std::env::temp_dir);
+        crate::ios_xctest::Installs { file: root.join(".e2e/ios-sim/installs").join(format!("{}.json", self.udid().to_uppercase())) }
+    }
+
     /// Starts the app, or brings a running one to the front, and answers its process id.
     pub fn launch(&self, bundle_id: &str, arguments: &[String], environment: &BTreeMap<String, String>, relaunch: bool) -> Outcome<i32> {
         guard("launching the app", || {
@@ -975,6 +980,19 @@ impl Drop for Build {
         if let Some(directory) = &self.unpacked {
             let _ = std::fs::remove_dir_all(directory);
         }
+    }
+}
+
+/// Reads the bundle identifier of a `.app` or `.ipa` without unpacking the archive, so an identical install can skip `ditto`.
+pub fn build_id(raw: &str, call: &Call) -> Option<String> {
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return None;
+    }
+    match path.extension().and_then(|extension| extension.to_str()) {
+        Some("app") => bundle_info(path).map(|info| info.bundle_id).filter(|id| !id.is_empty()),
+        Some("ipa") => crate::ios_xctest::inspect(raw, call).ok().map(|info| info.bundle_id).filter(|id| !id.is_empty()),
+        _ => None,
     }
 }
 
