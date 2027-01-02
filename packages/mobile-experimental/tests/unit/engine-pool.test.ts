@@ -250,6 +250,31 @@ describe('prepare', () => {
     expect(driven((await h.prepare({ demand: 7 })).resources)).toEqual(['R58M12ABCDE', '1A2B3C4D', '5E6F7A8B', 'emulator-5554', 'R58M999', 'ZY226', 'NOK1']);
   });
 
+  it('skips same-name simulators held by this worker and another session on a launch override', async () => {
+    const name = 'iPhone 17';
+    const twins = [{ id: 'newer', name, osVersion: '27.0' }, { id: 'older', name, osVersion: '26.5' }];
+    const h = harness({ device: name });
+    h.fake.list(...twins, { id: 'claimed', name, osVersion: '26.6' });
+    h.fake.holdElsewhere('claimed');
+    const first = await h.prepare();
+    expect(driven(first.resources)).toEqual(['newer']);
+    await h.start({ resource: first.resources![0]! });
+    await h.open();
+    expect(surfaceOf(await h.open({ overrides: { device: name } }))!.boundDevice).toMatchObject({ deviceId: 'older' });
+
+    const other = harness({ device: name });
+    other.fake.list(...twins);
+    other.fake.holdElsewhere('newer');
+    expect(driven((await other.prepare({ overrides: { device: name } })).resources)).toEqual(['older']);
+    await expect(other.prepare({ overrides: { device: 'newer' } })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  });
+
+  it('fills at most one slot per configured entry even when several devices match', async () => {
+    const h = harness({ device: ['iPhone 17', 'iPad'] });
+    h.fake.list({ id: 'A', name: 'iPhone 17' }, { id: 'B', name: 'iPhone 17' }, 'iPad');
+    expect(driven((await h.prepare({ demand: 2, reservedResources: ['iPad'] })).resources)).toEqual(['A']);
+  });
+
   it('knows an iPhone that is reserved for this run by its UDID in either case', async () => {
     const h = harness({ device: 'iPhone 17' });
     h.fake.list({ id: '00008150-001A2B3C4D5E6F70', name: 'iPhone 17', kind: 'device' });
