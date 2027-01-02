@@ -266,9 +266,10 @@ fn an_element_whose_text_keeps_changing_its_width_is_met_once_that_outlasts_a_sl
     };
     let ticks = meet(|read| [90.0, 100.0, 96.0][read as usize % 3]);
     assert!(ticks[..21].iter().all(|placement| *placement == Placement::Moving), "one that slides in behind an edge grows too: {ticks:?}");
-    assert!(matches!(ticks[22], Placement::Passing(met) if met.x == 10.0 && met.width == 100.0), "{:?}", ticks[22]);
+    assert!(matches!(ticks[22], Placement::Passing(met) if met.x == 10.0 && met.width == 90.0), "{:?}", ticks[22]);
+    // Oscillating between wide (200) and narrow (40) aims inside the common 40-wide overlap so taps land in both phases.
     let halves = meet(|read| if read % 2 == 0 { 200.0 } else { 40.0 });
-    assert!(halves[22..].iter().step_by(2).all(|placement| *placement == Placement::Moving), "its center was off it a read ago: {halves:?}");
+    assert!(matches!(halves[22], Placement::Passing(met) if met.x == 10.0 && met.width == 40.0), "{:?}", halves[22]);
 }
 
 #[test]

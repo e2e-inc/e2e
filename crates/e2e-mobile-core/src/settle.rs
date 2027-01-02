@@ -93,6 +93,8 @@ pub struct BoundsTracker {
     coasts_until: Option<Instant>,
     /// Since when every read found it somewhere else, and how fast it went between the last two, per second.
     moves: Option<(Instant, Option<(f64, f64)>)>,
+    /// Common intersection across anchored width/height changes so a tap aims inside even the narrowest phase.
+    anchored_overlap: Option<Rect>,
     /// It was last met on its way where something was over it, ahead of where it was read.
     covered_ahead: bool,
     /// It gets more than one touch, so it is not met on its way.
@@ -101,7 +103,7 @@ pub struct BoundsTracker {
 
 impl BoundsTracker {
     pub fn new(viewport: ViewportSize) -> Self {
-        Self { viewport, first: None, coasts_until: None, moves: None, covered_ahead: false, must_rest: false }
+        Self { viewport, first: None, coasts_until: None, moves: None, anchored_overlap: None, covered_ahead: false, must_rest: false }
     }
 
     /// For an element that a fling may have set in motion, until `end` at the latest. A list slows down until it moves less
@@ -128,11 +130,11 @@ impl BoundsTracker {
     /// one read of a screen that `screen_still` says has settled. Pass `None` when the element was not there.
     pub fn observe(&mut self, seen: Option<Seen>, began: Instant, ended: Instant, screen_still: bool) -> Placement {
         let Some(Seen { rect, reach, at }) = seen.filter(|seen| seen.reach != Reach::Dropped) else {
-            (self.first, self.moves) = (None, None);
+            (self.first, self.moves, self.anchored_overlap) = (None, None, None);
             return seen.map_or(Placement::Moving, |seen| Placement::Blocked(seen.reach));
         };
         if !rect.is_finite() || !self.viewport.width.is_finite() || !self.viewport.height.is_finite() {
-            (self.first, self.moves) = (None, None);
+            (self.first, self.moves, self.anchored_overlap) = (None, None, None);
             return Placement::OutOfReach;
         }
         let coasts = self.coasts_until.is_some_and(|end| began < end);
@@ -148,11 +150,12 @@ impl BoundsTracker {
             let moved = before.filter(|_| self.first != before && !coasts && !self.must_rest && reach == Reach::Open);
             return moved.map_or(Placement::Moving, |(from, then)| self.follow(from, then, (rect, at), began, ended));
         }
+        let common = self.anchored_overlap.take().and_then(|kept| intersect_rects(&kept, &rect)).filter(|kept| at.is_none() && !kept.is_empty());
         self.moves = None;
         match reach {
             _ if rect.is_empty() || !rect.overlaps(&self.viewport.rect()) => Placement::OutOfReach,
             // One that an edge cuts off takes a tap on the part that shows, which its backend aims at.
-            Reach::Open => Placement::Still(rect),
+            Reach::Open => Placement::Still(common.unwrap_or(rect)),
             _ if !self.viewport.contains(rect.center()) => Placement::OutOfReach,
             blocked => Placement::Blocked(blocked),
         }
@@ -170,6 +173,11 @@ impl BoundsTracker {
         let took = ended.saturating_duration_since(then).as_secs_f64().max(f64::EPSILON);
         let moved = (rect.center().x - from.center().x, rect.center().y - from.center().y);
         let anchored = is_anchored(&from, &rect);
+        if anchored {
+            self.anchored_overlap = intersect_rects(&self.anchored_overlap.unwrap_or(from), &rect);
+        } else {
+            self.anchored_overlap = None;
+        }
         let stays = anchored || moved.0.abs() <= BOUNDS_DRIFT && moved.1.abs() <= BOUNDS_DRIFT;
         let speed = if stays { (0.0, 0.0) } else { (moved.0 / took, moved.1 / took) };
         let (since, last) = self.moves.unwrap_or((began, None));
@@ -183,15 +191,30 @@ impl BoundsTracker {
         }
         // The read shows the element as it was at some time in it.
         let ahead = ((ended.saturating_duration_since(began)) / 2 + LANDS).as_secs_f64();
-        let there = Rect { x: rect.x + speed.0 * ahead, y: rect.y + speed.1 * ahead, ..rect };
+        let target = if anchored && at.is_none() {
+            let Some(common) = self.anchored_overlap.filter(|common| common.width >= 1.0 && common.height >= 1.0) else {
+                return Placement::Moving;
+            };
+            common
+        } else {
+            Rect { x: rect.x + speed.0 * ahead, y: rect.y + speed.1 * ahead, ..rect }
+        };
         // When in the read it was seen and when the touch lands are both reckoned. A touch that stays on the element as it
         // was read reaches it whether it stopped there or went twice as far, and one that leaves it may reach something else.
         let touch = at.unwrap_or(rect.center());
-        let lands = Point { x: touch.x + there.x - rect.x, y: touch.y + there.y - rect.y };
+        let lands = if anchored && at.is_none() { target.center() } else { Point { x: touch.x + target.x - rect.x, y: touch.y + target.y - rect.y } };
         let anchored_holds = !anchored || (from.contains(lands) && project_edges(&from, &rect, ahead / took).contains(lands));
-        let reaches = there.is_finite() && rect.contains(lands) && self.viewport.contains(lands) && anchored_holds;
-        if reaches { Placement::Passing(there) } else { Placement::Moving }
+        let reaches = target.is_finite() && rect.contains(lands) && self.viewport.contains(lands) && anchored_holds;
+        if reaches { Placement::Passing(target) } else { Placement::Moving }
     }
+}
+
+fn intersect_rects(a: &Rect, b: &Rect) -> Option<Rect> {
+    let left = a.x.max(b.x);
+    let top = a.y.max(b.y);
+    let right = (a.x + a.width).min(b.x + b.width);
+    let bottom = (a.y + a.height).min(b.y + b.height);
+    (right > left && bottom > top).then_some(Rect { x: left, y: top, width: right - left, height: bottom - top })
 }
 
 /// Projects each edge of `rect` forward by `factor` times its change from `from`, so a shrinking edge-clipped element
