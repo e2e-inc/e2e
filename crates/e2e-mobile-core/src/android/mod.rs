@@ -392,6 +392,7 @@ impl MobileSession for AndroidSession {
             self.learn_name(&app, call)?;
             snapshot.app_name = self.app_names.get(&app).cloned().flatten();
         }
+        self.refuse_crashed(snapshot.app_bundle_id.as_deref(), call)?;
         Ok(snapshot)
     }
 

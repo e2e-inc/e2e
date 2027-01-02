@@ -978,6 +978,25 @@ fn a_read_that_a_change_of_the_screen_tore_is_done_again_and_a_gap_that_stays_is
     }
 }
 
+#[test]
+fn a_screen_left_by_an_app_that_crashed_is_refused() {
+    for (opened, crashed, refused) in [(Some("dev.shop"), true, true), (Some("dev.shop"), false, false), (Some("dev.app"), true, false), (None, true, false)] {
+        let (_adb, mut session) = phone(
+            |_, _| false,
+            move |operation, _| match operation {
+                _ if operation == Operation::Tree as u8 => screen(420, &[]),
+                _ if operation == Operation::App as u8 => Wire::default().text("dev.app").text("App").text("1").byte(0).0,
+                _ if operation == Operation::HasCrashed as u8 => vec![crashed.into()],
+                _ => Vec::new(),
+            },
+        );
+        session.opened = opened.map(str::to_owned);
+        let failure = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).err();
+        let expected = refused.then_some((DriverErrorCode::AppCrashed, false, false));
+        assert_eq!(failure.map(|failure| (failure.code, failure.delivered, failure.retryable)), expected, "{opened:?}, {crashed}");
+    }
+}
+
 /// The opcode and the body of every request the device server got.
 type Asked = Arc<Mutex<Vec<(u8, Vec<u8>)>>>;
 

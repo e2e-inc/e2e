@@ -593,6 +593,17 @@ impl AndroidSession {
         Ok(front.package.filter(|_| !leftover).map(|bundle_id| ForegroundAppInfo { bundle_id, name: front.label }))
     }
 
+    /// Fails once the app this session opened crashed and another one shows. What a test looks for is then gone for no reason
+    /// of the app's own, and a check that it is hidden would pass on the home screen.
+    pub(super) fn refuse_crashed(&mut self, shown: Option<&str>, call: &Call) -> Outcome<()> {
+        let Some(opened) = self.opened.clone().filter(|opened| shown != Some(opened.as_str())) else { return Ok(()) };
+        if !self.has_crashed(&opened, call)? {
+            return Ok(());
+        }
+        Err(DriverFailure::new(DriverErrorCode::AppCrashed, format!("{}: {opened} crashed, and the screen shows what was behind it", call.label()))
+            .with_hint("relaunch the app, or look for its crash in logcat"))
+    }
+
     /// Android goes home a moment after it took the key, and the app stays in front until then.
     pub(super) fn go_home(&mut self, call: &Call) -> Outcome<()> {
         self.agent.key(keycode::HOME, 0, KeyGoal::Focus, call)?;
