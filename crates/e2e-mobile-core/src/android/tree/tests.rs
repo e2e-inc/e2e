@@ -14,12 +14,12 @@ fn window(kind: u8, layer: i32, package: &str, bounds: Bounds, mut nodes: Vec<No
 }
 
 fn tree(windows: Vec<Window>) -> Tree {
-    Tree { display: PHONE, quiet_ms: None, unseen_ms: None, content_hidden: false, windows }
+    Tree { display: PHONE, quiet_ms: None, unseen_ms: None, windows }
 }
 
 fn read(tree: &Tree, interactive_only: bool) -> RawSnapshot {
     let geometry = Geometry::new(tree.display, AndroidCoordinates::Dp);
-    snapshot(tree, &geometry, &SnapshotParams { interactive_only, for_screenshot: None }, &HashMap::new(), 1.0)
+    snapshot(tree, &geometry, &SnapshotParams { interactive_only }, &HashMap::new())
 }
 
 #[test]
@@ -433,7 +433,7 @@ fn a_tree_with_children_left_out_or_no_answer_is_truncated() {
     let partial = window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, bits::PARTIAL, [0, 0, 1080, 2400])]);
     assert!(read(&tree(vec![partial]), false).truncated);
     let silent = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, Vec::new())]), false);
-    assert!(silent.truncated && !silent.warnings.is_empty());
+    assert!(silent.truncated);
     let app = window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400])]);
     let keyboard = window(INPUT_METHOD, 2, "ime", WHOLE, vec![node(0, bits::PARTIAL, [0, 1600, 1080, 2400])]);
     assert!(!read(&tree(vec![app, keyboard]), false).truncated, "keys that come and go are no part of the app");

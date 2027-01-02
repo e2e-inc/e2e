@@ -494,19 +494,14 @@ pub enum Gap {
     Children(i32, u32),
 }
 
-pub fn snapshot(tree: &Tree, geometry: &Geometry, params: &SnapshotParams, app_names: &HashMap<String, Option<String>>, capture_ms: f64) -> RawSnapshot {
+pub fn snapshot(tree: &Tree, geometry: &Geometry, params: &SnapshotParams, app_names: &HashMap<String, Option<String>>) -> RawSnapshot {
     let app = app_of(&tree.windows);
     let mut nodes =
         if params.interactive_only { interactive(shown(tree, geometry).map(|(node, source, _)| (node, source))) } else { shown_nodes(tree, geometry) };
     (0..).zip(&mut nodes).for_each(|(index, node)| node.index = index);
     let is_whole = tree.windows.iter().any(holds_content) && gaps(tree).is_empty();
-    let mut warnings: Vec<String> = unanswered(tree).map(str::to_owned).into_iter().collect();
-    if tree.content_hidden {
-        warnings.push("a window on the screen forbids captures (FLAG_SECURE), so a screenshot shows it black".to_owned());
-    }
     RawSnapshot {
         nodes,
-        hidden_secure: None,
         viewport: geometry.viewport(),
         scale: geometry.scale(),
         unit: geometry.unit(),
@@ -516,8 +511,6 @@ pub fn snapshot(tree: &Tree, geometry: &Geometry, params: &SnapshotParams, app_n
         keyboard: keyboard(tree, geometry),
         gesture_top: geometry.gesture_top(),
         truncated: !is_whole,
-        warnings,
-        capture_ms,
     }
 }
 

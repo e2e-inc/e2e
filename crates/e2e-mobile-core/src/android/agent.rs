@@ -332,12 +332,8 @@ impl Agent {
         }
     }
 
-    /// `for_snapshot` asks as well whether a window forbids captures, which takes a capture to tell.
-    pub fn tree(&mut self, for_snapshot: bool, call: &Call) -> Outcome<Tree> {
-        /// The server can stop at a depth, or after some children of a node.
-        const NO_LIMIT: i32 = -1;
-        let arguments = Arguments::default().int(NO_LIMIT).int(NO_LIMIT).flag(for_snapshot);
-        let answer = self.request(Operation::Tree, &arguments, call)?;
+    pub fn tree(&mut self, call: &Call) -> Outcome<Tree> {
+        let answer = self.request(Operation::Tree, &Arguments::default(), call)?;
         Reader::new(&answer).tree().map(interpret)
     }
 

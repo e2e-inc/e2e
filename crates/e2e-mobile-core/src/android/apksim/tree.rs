@@ -114,7 +114,6 @@ impl Field {
 pub struct Views {
     pub tree: Tree,
     pub fields: Vec<Field>,
-    pub warnings: Vec<String>,
     /// The app was not told yet how the display turned, so its views are where they were.
     pub turning: bool,
 }
@@ -187,21 +186,16 @@ fn convert(dump: Dump) -> Views {
             },
             quiet_ms: None,
             unseen_ms: None,
-            content_hidden: false,
             windows: Vec::with_capacity(windows.len()),
         },
         fields: Vec::new(),
-        warnings: Vec::new(),
         turning,
     };
     for (at, (bounds, window)) in windows.iter().enumerate() {
         let mut nodes = Vec::new();
-        let mut walk = Walk { package: package.as_deref(), window: at, name: &window.name, nodes: &mut nodes, fields: &mut views.fields, empty_web: false };
+        let mut walk = Walk { package: package.as_deref(), window: at, name: &window.name, nodes: &mut nodes, fields: &mut views.fields };
         if let Some(root) = &window.root {
             walk.enter(root, None, 0, 0);
-        }
-        if walk.empty_web {
-            views.warnings.push("apksim says nothing of what a WebView shows, so its elements are missing here".to_owned());
         }
         views.tree.windows.push(Window {
             id: window_id(&window.name).unwrap_or(at as i32 + 1),
@@ -244,7 +238,7 @@ pub fn seen(tree: Tree) -> Views {
             .windows
             .iter()
             .any(|window| is_unrotated(window.bounds) || is_unrotated(window.touchable) || window.nodes.first().is_some_and(|root| is_unrotated(root.bounds)));
-    Views { tree, fields, warnings: Vec::new(), turning }
+    Views { tree, fields, turning }
 }
 
 /// Two fields of one name, as the rows of a list have, cannot be told apart.
@@ -275,7 +269,6 @@ struct Walk<'a> {
     name: &'a str,
     nodes: &'a mut Vec<Node>,
     fields: &'a mut Vec<Field>,
-    empty_web: bool,
 }
 
 /// Compose lists the element that stands for the whole view again under itself, and that one the next, and so on.
@@ -304,7 +297,6 @@ impl Walk<'_> {
         let children: Vec<&View> = view.children.iter().filter(|child| child.virtual_id != Some(HOST)).collect();
         let editable = view.selection.is_some() || class.is_some_and(is_field);
         let empty_web = class == Some("android.webkit.WebView") && children.is_empty() && view.shown;
-        self.empty_web |= empty_web;
         let set = [
             (view.shown, bits::VISIBLE),
             (view.enabled, bits::ENABLED),
@@ -519,7 +511,7 @@ mod tests {
             nodes: root.map(|bounds| vec![Node { bounds, ..Node::default() }]).unwrap_or_default(),
         };
         let landscape = Display { width: 2400, height: 1080, density_dpi: 420, rotation: 1, gesture_strip: 0 };
-        let tree_of = |display, window| Tree { display, quiet_ms: None, unseen_ms: None, content_hidden: false, windows: vec![window] };
+        let tree_of = |display, window| Tree { display, quiet_ms: None, unseen_ms: None, windows: vec![window] };
 
         let full_portrait = Bounds { left: 0, top: 0, right: 1080, bottom: 2400 };
         let full_landscape = Bounds { left: 0, top: 0, right: 2400, bottom: 1080 };

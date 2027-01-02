@@ -334,7 +334,6 @@ mod tests {
             app_name: None,
             app_bundle_id: None,
             nodes,
-            hidden_secure: None,
             viewport: ViewportSize { width: 400.0, height: 800.0 },
             scale: 3.0,
             unit: CoordinateUnit::Pt,
@@ -342,8 +341,6 @@ mod tests {
             keyboard: KeyboardInfo::Visible { frame: Rect { x: 0.0, y: 500.0, width: 400.0, height: 300.0 } },
             gesture_top: None,
             truncated: false,
-            warnings: Vec::new(),
-            capture_ms: 0.0,
         }
     }
 

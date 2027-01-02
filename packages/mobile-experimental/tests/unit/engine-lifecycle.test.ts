@@ -586,7 +586,7 @@ describe('lifecycle', () => {
 
   it('unpins the installed build when uninstallApp is given its display name', async () => {
     const h = harness({ appPath: './build/App.app' }, false);
-    h.fake.respond('listApps', () => [{ bundleId: 'com.example.app', name: 'Example', system: false }]);
+    h.fake.respond('listApps', () => [{ bundleId: 'com.example.app', name: 'Example' }]);
     await h.start();
     await h.open();
     await h.surface.installApp(undefined, {}, operation());
@@ -598,7 +598,7 @@ describe('lifecycle', () => {
     const h = harness();
     await openHandle(h);
     h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, appBundleId: 'com.example.app' }));
-    h.fake.respond('listApps', () => [{ bundleId: 'com.example.app', name: 'Example', system: false }]);
+    h.fake.respond('listApps', () => [{ bundleId: 'com.example.app', name: 'Example' }]);
     const about = await observed(h, 'About');
     await h.surface.uninstallApp('Example', operation());
     await expect(h.handle.perform!(about.ref, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
@@ -606,7 +606,7 @@ describe('lifecycle', () => {
 
   it('pins the package an Android install reports, or the one the caller names', async () => {
     const h = harness({ appPath: './build/app.apk', platform: 'android' }, false);
-    h.fake.respond('installApp', ({ bundleId = 'dev.example.app' }) => ({ bundleId, system: false }));
+    h.fake.respond('installApp', ({ bundleId = 'dev.example.app' }) => ({ bundleId }));
     await h.start();
     await h.open();
     expect(await h.surface.installApp(undefined, {}, operation())).toEqual({ app: 'dev.example.app', bundleId: 'dev.example.app' });

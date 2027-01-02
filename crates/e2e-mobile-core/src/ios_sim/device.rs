@@ -738,12 +738,7 @@ fn app(bundle_id: &str, info: &Dict) -> App {
     let groups = entry(info, "GroupContainers");
     let groups = groups.as_deref().and_then(as_dict).map(|groups| groups.to_vecs().1).unwrap_or_default();
     App {
-        info: InstalledAppInfo {
-            bundle_id: bundle_id.to_owned(),
-            name: text("CFBundleDisplayName").or_else(|| text("CFBundleName")),
-            version: text("CFBundleShortVersionString").or_else(|| text("CFBundleVersion")),
-            system: text("ApplicationType").is_some_and(|kind| kind != "User"),
-        },
+        info: InstalledAppInfo { bundle_id: bundle_id.to_owned(), name: text("CFBundleDisplayName").or_else(|| text("CFBundleName")) },
         bundle: entry_text(info, "Path").map(PathBuf::from),
         data: entry(info, "DataContainer").and_then(path),
         groups: groups.into_iter().filter_map(path).collect(),

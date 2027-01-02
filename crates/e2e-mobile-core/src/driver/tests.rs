@@ -616,12 +616,12 @@ fn an_ios_id_alone_says_which_backend_has_the_device() {
         ("a1b2c3d4e5f60718293a4b5c6d7e8f9001122334", DeviceBackend::IosXctest),
     ] {
         assert_eq!(manager.boot_device(Platform::Ios, id, &rig.ticket(None)).unwrap().backend, backend, "{id}");
-        assert_eq!(manager.open_session(&config(id), &rig.ticket(None)).unwrap().backend, backend, "{id}");
+        assert_eq!(manager.open_session(&config(id), &rig.ticket(None)).unwrap().device.backend, backend, "{id}");
         let report = manager.doctor(Platform::Ios, Some(id), &rig.ticket(None)).unwrap();
         assert_eq!(report.checks.iter().map(|check| check.name.as_str()).collect::<Vec<_>>(), [backend_name(backend)], "{id}");
     }
     let runner = DeviceSessionConfig { backend: Some(DeviceBackend::IosXctest), ..config("7C1B2C3D-0000-4000-8000-00000000000F") };
-    assert_eq!(manager.open_session(&runner, &rig.ticket(None)).unwrap().backend, DeviceBackend::IosXctest, "on request");
+    assert_eq!(manager.open_session(&runner, &rig.ticket(None)).unwrap().device.backend, DeviceBackend::IosXctest, "on request");
 }
 
 #[cfg(target_os = "macos")]
@@ -711,8 +711,8 @@ fn platform_backends_list_devices_concurrently_in_backend_order() {
 fn only_an_id_that_names_an_instance_reaches_apksim() {
     let rig = rig();
     let open = |device_id: &str| rig.manager.open_session(&DeviceSessionConfig { platform: Platform::Android, ..config(device_id) }, &rig.ticket(None));
-    assert_eq!(open("apksim:demo").unwrap().backend, DeviceBackend::Apksim);
-    assert_eq!(open("demo").unwrap().backend, DeviceBackend::Android);
+    assert_eq!(open("apksim:demo").unwrap().device.backend, DeviceBackend::Apksim);
+    assert_eq!(open("demo").unwrap().device.backend, DeviceBackend::Android);
     assert!(open("apksim:demo").expect_err("one session has the instance").retryable);
     let checked = |device_id| -> Vec<String> {
         rig.manager.doctor(Platform::Android, device_id, &rig.ticket(None)).unwrap().checks.into_iter().map(|check| check.name).collect()

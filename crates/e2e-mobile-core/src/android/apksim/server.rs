@@ -93,9 +93,7 @@ impl Server {
     }
 
     pub fn tree(&mut self, call: &Call) -> Outcome<Tree> {
-        /// The server can stop at a depth, or after some children of a node.
-        const NO_LIMIT: i32 = -1;
-        let answer = self.request(Operation::Tree, &Arguments::default().int(NO_LIMIT).int(NO_LIMIT).flag(false), call)?;
+        let answer = self.request(Operation::Tree, &Arguments::default(), call)?;
         Reader::new(&answer).tree().map(interpret)
     }
 }

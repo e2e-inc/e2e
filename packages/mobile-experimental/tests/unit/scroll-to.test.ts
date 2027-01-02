@@ -214,7 +214,7 @@ describe('scrollTo on the device surface', () => {
     const h = await onPhone();
     h.fake.respond('settle', () => {
       moving = [];
-      return { settled: true, waitedMs: 0, frames: 0 };
+      return { settled: true };
     });
     let offset = END - rowsLeft * ROW;
     let moving: number[] = [];
@@ -304,7 +304,7 @@ describe('scrollTo on the device surface', () => {
     h.fake.respond('settle', () => {
       waitsAfterRead.push(reads);
       atRest = true;
-      return { settled: true, waitedMs: 0, frames: 0 };
+      return { settled: true };
     });
     h.fake.respond('snapshot', () => {
       reads += 1;
@@ -344,7 +344,7 @@ describe('scrollTo on the device surface', () => {
 
     const modalScroll = harness({ platform: 'android', transition: 0 });
     modalScroll.fake.respond('snapshot', () => overBackground(false));
-    modalScroll.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    modalScroll.fake.respond('settle', () => ({ settled: true }));
     await openHandle(modalScroll);
     const { root } = await modalScroll.handle.observe!({}, operation());
     await modalScroll.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
@@ -352,7 +352,7 @@ describe('scrollTo on the device surface', () => {
 
     const modalSwipe = harness({ platform: 'android', transition: 0 });
     modalSwipe.fake.respond('snapshot', () => overBackground(false));
-    modalSwipe.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    modalSwipe.fake.respond('settle', () => ({ settled: true }));
     await openHandle(modalSwipe);
     const { root: swipeRoot } = await modalSwipe.handle.observe!({}, operation());
     await modalSwipe.handle.perform!(swipeRoot.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 300 }, operation());
@@ -360,7 +360,7 @@ describe('scrollTo on the device surface', () => {
 
     const toolbar = harness({ platform: 'android', transition: 0 });
     toolbar.fake.respond('snapshot', () => overBackground(true));
-    toolbar.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    toolbar.fake.respond('settle', () => ({ settled: true }));
     await openHandle(toolbar);
     const { root: toolbarRoot } = await toolbar.handle.observe!({}, operation());
     await toolbar.handle.perform!(toolbarRoot.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 300 }, operation());
@@ -376,7 +376,7 @@ describe('scrollTo on the device surface', () => {
         { depth: 0, role: 'android.widget.FrameLayout', windowId: 'main', hittable: true, rect: { x: 0, y: 48, width: 411, height: 500 } },
       ],
     }));
-    resized.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    resized.fake.respond('settle', () => ({ settled: true }));
     await openHandle(resized);
     const { root: resizedRoot } = await resized.handle.observe!({}, operation());
     await resized.handle.perform!(resizedRoot.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 300 }, operation());
@@ -399,7 +399,7 @@ describe('scrollTo on the device surface', () => {
     h.fake.respond('settle', async () => {
       await sleep(50);
       stretch = 0;
-      return { settled: true, waitedMs: 50, frames: 2 };
+      return { settled: true };
     });
     h.fake.respond('snapshot', () => list(stretch, true));
     await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(5_000));
@@ -422,7 +422,7 @@ describe('scrollTo on the device surface', () => {
     h.fake.respond('settle', async () => {
       await sleep(50);
       stretch = 0;
-      return { settled: true, waitedMs: 50, frames: 2 };
+      return { settled: true };
     });
     h.fake.respond('snapshot', () => list(stretch, true));
     await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(5_000));
@@ -457,7 +457,7 @@ describe('scrollTo on the device surface', () => {
       offset = Math.min(end, offset + 400);
       return null;
     });
-    h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    h.fake.respond('settle', () => ({ settled: true }));
     const { root } = await h.handle.observe!({}, operation());
     await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(10_000));
     expect(offset).toBe(end);
@@ -493,7 +493,7 @@ describe('scrollTo on the device surface', () => {
       rowOffset = Math.min(end, rowOffset + 2);
       return null;
     });
-    h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    h.fake.respond('settle', () => ({ settled: true }));
     const { root } = await h.handle.observe!({}, operation());
     await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(10_000));
     expect(rowOffset).toBe(end);

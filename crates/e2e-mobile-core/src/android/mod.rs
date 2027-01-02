@@ -236,12 +236,11 @@ struct AndroidSession {
 impl AndroidSession {
     /// The tree without the gaps of a screen that changed under the read: a view that went away while its parent still counted
     /// it, or a window that is on its way in or out. An app whose views always count wrong shows the same gaps again.
-    /// Only a read `for_screenshot` asks whether a window forbids captures, which costs the device a capture.
-    fn steady_tree(&mut self, for_screenshot: bool, call: &Call) -> Outcome<Tree> {
+    fn steady_tree(&mut self, call: &Call) -> Outcome<Tree> {
         let started = Instant::now();
         let mut gaps = Vec::new();
         loop {
-            let tree = self.agent.tree(for_screenshot, call)?;
+            let tree = self.agent.tree(call)?;
             self.drawing.note(&tree, Instant::now());
             let now = tree::gaps(&tree);
             let is_the_apps_own = now == gaps && !now.iter().any(|gap| matches!(gap, Gap::Window(_)));
@@ -369,16 +368,14 @@ impl MobileSession for AndroidSession {
     }
 
     fn snapshot(&mut self, params: &SnapshotParams, call: &Call) -> Outcome<RawSnapshot> {
-        let started = Instant::now();
-        let tree = self.steady_tree(params.for_screenshot == Some(true), call)?;
+        let tree = self.steady_tree(call)?;
         self.measure(tree.display);
         self.notifications.see(&tree, Instant::now());
         // An empty snapshot would say that nothing is on the screen.
         if let Some(why) = tree::unanswered(&tree) {
             return Err(DriverFailure::engine(format!("{}: {why}", call.label())).retryable());
         }
-        let capture_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let mut snapshot = tree::snapshot(&tree, &self.geometry, params, &self.app_names, capture_ms);
+        let mut snapshot = tree::snapshot(&tree, &self.geometry, params, &self.app_names);
         if let Some(app) = snapshot.app_bundle_id.clone() {
             self.learn_name(&app, call)?;
             snapshot.app_name = self.app_names.get(&app).cloned().flatten();

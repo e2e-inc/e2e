@@ -186,7 +186,7 @@ fn window_drawn(keyboard: Option<[i32; 4]>, density: i32, elements: &[(u32, &str
     let ints = |wire: Wire, values: [i32; 4]| values.into_iter().fold(wire, Wire::int);
     let null = 0xffff;
     let whole = [0, 0, 1080, 2400];
-    let mut wire = ints(Wire::default(), [1080, 2400, density, 0]).int(0).int(1000).int(-1).byte(0).short(1 + u16::from(keyboard.is_some()));
+    let mut wire = ints(Wire::default(), [1080, 2400, density, 0]).int(0).int(1000).int(-1).short(1 + u16::from(keyboard.is_some()));
     wire = ints(ints(wire.int(1).byte(1).byte(1).int(1), whole), whole).text("App").byte(1);
     let node = |wire: Wire, bits: u32, view: u16, bounds| ints(wire.int((bits ^ (bits::VISIBLE | bits::ENABLED)) as i32).int(view.into()), bounds).short(view);
     wire = node(wire, 0, 0, whole).text("android.view.View").text("dev.app").short(null).short(null).short(null).short(null).short(elements.len() as u16);
@@ -212,7 +212,7 @@ fn a_phone_stays_awake_for_a_session_and_is_as_before_once_that_is_closed() {
         let settings = Arc::new(Settings::new(Some("0"), refuses));
         let on_phone = settings.clone();
         let (_adb, mut session) = device(serial, move |asked, stream| on_phone.serve(asked, stream), |_, _| screen(420, &[]));
-        session.steady_tree(false, &call(5000)).unwrap();
+        session.steady_tree(&call(5000)).unwrap();
         session.close(&call(5000)).unwrap();
         assert_eq!(settings.changes(), changes, "{serial}, refuses: {refuses}");
     }
@@ -264,11 +264,11 @@ fn shows_after_a_start(locked: bool, shown: impl Fn(usize) -> Vec<u8> + Send + S
 fn an_app_is_open_once_it_is_in_front_or_under_a_prompt() {
     let (_adb, mut session) = shows_after_a_start(false, |look| if look < 2 { front("dev.launcher", 5, true) } else { front("dev.app", 7, false) });
     let opened = session.open_app(&relaunch(), &call(5000)).unwrap();
-    assert_eq!((opened.bundle_id.as_str(), opened.pid), ("dev.app", Some(7)));
+    assert_eq!(opened.bundle_id, "dev.app");
 
     let (_adb, mut session) = shows_after_a_start(false, |_| front("com.google.android.permissioncontroller", 9, false));
     let opened = session.open_app(&relaunch(), &call(5000)).unwrap();
-    assert_eq!((opened.bundle_id.as_str(), opened.pid), ("dev.app", None));
+    assert_eq!(opened.bundle_id, "dev.app");
 
     let (_adb, mut session) = shows_after_a_start(false, |_| front("dev.launcher", 5, true));
     let failure = session.open_app(&relaunch(), &call(60_000)).unwrap_err();
@@ -305,7 +305,7 @@ fn an_app_that_lost_the_front_to_another_as_it_started_is_asked_forward_again() 
     });
     let bring_forward = AppOpenParams { relaunch: false, ..relaunch() };
     let opened = session.open_app(&bring_forward, &call(30_000)).unwrap();
-    assert_eq!((opened.bundle_id.as_str(), opened.pid), ("dev.app", Some(7)));
+    assert_eq!(opened.bundle_id, "dev.app");
     let starts: Vec<_> = commands(&adb).into_iter().filter(|command| command.starts_with("activity start-activity ")).collect();
     assert!(matches!(&starts[..], [first, second] if first.contains(" -W ") && second.contains(" -f 0x10200000 ") && !second.contains(" -W ")), "{starts:?}");
 }
@@ -389,7 +389,7 @@ fn an_app_that_lost_the_front_after_it_started_is_asked_forward_once() {
     let brought = b"Warning: Activity not started, its current task has been brought to the front";
     let (adb, mut session) = loses_the_front(TASKS, |stream| stream.write_all(brought).is_ok());
     let opened = session.open_app(&relaunch(), &call(30_000)).unwrap();
-    assert_eq!((opened.bundle_id.as_str(), opened.pid), ("dev.app", Some(7)));
+    assert_eq!(opened.bundle_id, "dev.app");
     let starts = starts(&adb);
     assert!(matches!(&starts[..], [first, second] if first.contains(" -f 0x10208000 ") && second.contains(" -f 0x10200000 ")), "{starts:?}");
 
@@ -468,7 +468,7 @@ fn a_link_that_a_running_app_hands_to_a_browser_slow_to_draw_leaves_the_browser_
     let (adb, mut session) = phone(service, |operation, _| if operation == Operation::Foreground as u8 { front("dev.browser", 8, false) } else { Vec::new() });
     let link = AppOpenParams { url: Some("app://orders/42".into()), relaunch: false, ..relaunch() };
     let opened = session.open_app(&link, &call(30_000)).unwrap();
-    assert_eq!((opened.bundle_id.as_str(), opened.pid), ("dev.app", None));
+    assert_eq!(opened.bundle_id, "dev.app");
     let starts: Vec<_> = commands(&adb).into_iter().filter(|command| command.starts_with("activity start-activity ")).collect();
     assert!(matches!(&starts[..], [only] if only.contains(" -a android.intent.action.VIEW ")), "{starts:?}");
     assert!(!forward.load(Ordering::SeqCst));
@@ -722,7 +722,7 @@ fn screen_with_systemui_overlay(display_size: [i32; 2], root_bounds: [i32; 4], t
     let node = |wire: Wire, view: u16, bounds, package: &str| {
         ints(wire.int((bits::VISIBLE | bits::ENABLED) as i32).int(view.into()), bounds).short(view).text("android.widget.FrameLayout").text(package)
     };
-    let mut wire = ints(Wire::default(), [display_size[0], display_size[1], 420, 0]).int(0).int(1000).int(-1).byte(0).short(2);
+    let mut wire = ints(Wire::default(), [display_size[0], display_size[1], 420, 0]).int(0).int(1000).int(-1).short(2);
     wire = ints(ints(wire.int(1).byte(1).byte(1).int(1), whole), whole).text("App").byte(1);
     wire = node(wire, 0, whole, "dev.app").short(null).short(null).short(null).short(null).short(0);
     wire = ints(ints(wire.int(2).byte(3).byte(0).int(2), whole), touchable).text("NotificationShade").byte(u8::from(!empty_shade));
@@ -818,12 +818,12 @@ fn unlock_returns_ok_on_short_budget_when_overlay_stays_and_fails_on_cancel_or_d
 fn silent_screen() -> Vec<u8> {
     let whole = |wire: Wire| [0, 0, 1080, 2400].into_iter().fold(wire, Wire::int);
     let display = [1080, 2400, 420, 0, 0].into_iter().fold(Wire::default(), Wire::int);
-    whole(whole(display.int(1000).int(-1).byte(0).short(1).int(1).byte(1).byte(1).int(1))).text("App").byte(0).0
+    whole(whole(display.int(1000).int(-1).short(1).int(1).byte(1).byte(1).int(1))).text("App").byte(0).0
 }
 
 #[test]
 fn a_screen_no_window_answers_for_is_a_failure_to_retry_and_an_empty_one_is_not() {
-    let params = SnapshotParams { interactive_only: true, for_screenshot: None };
+    let params = SnapshotParams { interactive_only: true };
     let (_adb, mut session) = phone(|_, _| false, |operation, _| if operation == Operation::Tree as u8 { silent_screen() } else { Vec::new() });
     let failure = session.snapshot(&params, &call(5000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered, failure.retryable), (DriverErrorCode::EngineFailure, false, true));
@@ -840,7 +840,7 @@ fn a_screen_no_window_answers_for_is_a_failure_to_retry_and_an_empty_one_is_not(
 
 #[test]
 fn a_read_that_a_change_of_the_screen_tore_is_done_again_and_a_gap_that_stays_is_told() {
-    let params = SnapshotParams { interactive_only: false, for_screenshot: None };
+    let params = SnapshotParams { interactive_only: false };
     for (torn, expected) in [(1, (false, 2)), (usize::MAX, (true, 2))] {
         let reads = Arc::new(AtomicUsize::new(0));
         let asked = reads.clone();
@@ -858,27 +858,6 @@ fn a_read_that_a_change_of_the_screen_tore_is_done_again_and_a_gap_that_stays_is
         let read = session.snapshot(&params, &call(5000)).unwrap();
         assert_eq!((read.truncated, reads.load(Ordering::SeqCst)), expected);
     }
-}
-
-#[test]
-fn only_a_read_for_a_screenshot_asks_whether_a_window_forbids_captures() {
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let flags = asked.clone();
-    let (_adb, mut session) = phone(
-        |_, _| false,
-        move |operation, arguments| match operation {
-            _ if operation == Operation::Tree as u8 => {
-                flags.lock().unwrap().push(arguments.last().copied());
-                screen(420, &[])
-            }
-            _ if operation == Operation::App as u8 => Wire::default().text("dev.app").text("App").text("1").byte(0).0,
-            _ => Vec::new(),
-        },
-    );
-    for for_screenshot in [None, Some(false), Some(true)] {
-        session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot }, &call(5000)).unwrap();
-    }
-    assert_eq!(*asked.lock().unwrap(), [Some(0), Some(0), Some(1)]);
 }
 
 /// The opcode and the body of every request the device server got.
@@ -1024,7 +1003,7 @@ fn a_field_under_the_keyboard_takes_a_text_only_where_the_device_finds_the_focus
                 if operation == Operation::Bind as u8 && !has_focus { Err(3) } else { Ok(answer) }
             },
         );
-        let tree = session.agent.tree(false, &call(5000)).unwrap();
+        let tree = session.agent.tree(&call(5000)).unwrap();
         let node = tree::shown_nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
         let target = NodeTarget {
             role: node.role,
@@ -1069,7 +1048,7 @@ fn a_focused_field_takes_no_text_behind_an_overlay_or_under_another_parent() {
             Vec::new()
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let node = tree::shown_nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
     let target = NodeTarget {
         role: node.role,
@@ -1125,7 +1104,7 @@ fn a_field_that_a_tap_reaches_beside_a_cover_takes_text_with_and_without_the_foc
             if operation == Operation::Settle as u8 { Wire::default().byte(1).int(1).0 } else { Vec::new() }
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let node = tree::shown_nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
     let target = NodeTarget {
         role: node.role,
@@ -1166,7 +1145,7 @@ fn a_secret_for_a_password_field_stays_out_of_a_plain_one_in_its_place() {
                 if operation == Operation::Settle as u8 { Wire::default().byte(1).int(1).0 } else { Vec::new() }
             },
         );
-        let tree = session.agent.tree(false, &call(5000)).unwrap();
+        let tree = session.agent.tree(&call(5000)).unwrap();
         let node = tree::shown_nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
         let target = NodeTarget {
             role: node.role,
@@ -1296,7 +1275,7 @@ fn a_fill_reads_the_screen_again_only_where_the_first_look_does_not_tell_what_th
                 }
             },
         );
-        let tree = session.agent.tree(false, &call(5000)).unwrap();
+        let tree = session.agent.tree(&call(5000)).unwrap();
         sent.lock().unwrap().clear();
         let node = tree::shown_nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
         let target = NodeTarget {
@@ -1354,7 +1333,7 @@ fn an_answer_to_a_prompt_never_goes_to_the_one_that_took_its_place() {
         let ints = |wire: Wire, values: &[i32]| values.iter().copied().fold(wire, Wire::int);
         let whole = [0, 0, 1080, 2400];
         let null = 0xffff;
-        let wire = ints(Wire::default(), &[1080, 2400, 420, 0, 0, 1000, -1]).byte(0).short(1);
+        let wire = ints(Wire::default(), &[1080, 2400, 420, 0, 0, 1000, -1]).short(1);
         let wire = ints(ints(wire.int(window).byte(1).byte(1).int(1), &whole), &whole).text("Prompt").byte(1);
         let node = |wire: Wire, extra: u32, view: i32, bounds: [i32; 4], [class, id, text]: [&str; 3], children: u16| {
             let wire = ints(wire.int((bits::VISIBLE | bits::ENABLED | extra) as i32).int(view), &bounds).short(0);
@@ -1555,7 +1534,7 @@ fn a_tap_at_a_covered_element_waits_until_it_is_uncovered() {
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let nodes = tree::shown_nodes(&tree, &session.geometry);
     let node = nodes.iter().find(|node| node.label.as_deref() == Some("Submit") || node.value.as_deref() == Some("Submit")).unwrap();
     let target = NodeTarget {
@@ -1594,7 +1573,7 @@ fn screen_with_notification(title: &str) -> Vec<u8> {
     let node = |wire: Wire, bits: u32, view: u16, bounds, class: &str, package: &str| {
         ints(wire.int((bits | bits::VISIBLE | bits::ENABLED) as i32).int(view.into()), bounds).short(view).text(class).text(package)
     };
-    let mut wire = ints(Wire::default(), [1080, 2400, 420, 0]).int(0).int(1000).int(-1).byte(0).short(2);
+    let mut wire = ints(Wire::default(), [1080, 2400, 420, 0]).int(0).int(1000).int(-1).short(2);
     wire = ints(ints(wire.int(1).byte(1).byte(1).int(1), whole), whole).text("App").byte(1);
     wire = node(wire, 0, 0, whole, "android.view.View", "dev.app").short(null).short(null).short(null).short(null).short(0);
     wire = ints(ints(wire.int(2).byte(3).byte(0).int(2), whole), row).text("NotificationShade").byte(1);
@@ -1625,7 +1604,7 @@ fn a_tap_on_a_notification_that_just_came_in_waits_until_android_takes_it() {
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let nodes = tree::shown_nodes(&tree, &session.geometry);
     let title = nodes.iter().find(|node| node.identifier.as_deref() == Some("android:id/title")).unwrap();
     let target = NodeTarget {
@@ -1657,7 +1636,7 @@ fn a_tap_goes_to_the_button_that_shows_and_not_to_its_faded_copy() {
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let nodes = tree::shown_nodes(&tree, &session.geometry);
     let [_, button] = nodes.as_slice() else { panic!("{nodes:?}") };
     let target = NodeTarget {
@@ -1694,7 +1673,7 @@ fn frames_that_look_the_same_hold_a_tap_only_until_the_last_change_showed() {
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Submit")).unwrap();
     let target = NodeTarget {
         role: node.role,
@@ -1728,7 +1707,7 @@ fn a_screen_that_draws_on_by_itself_holds_a_tap_once_and_a_new_window_holds_the_
                 let mut tree = screen(420, &[("Submit", [0, 1000, 1080, 1100])]);
                 tree[20..28].copy_from_slice(&[0i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
                 // The id of its one window.
-                tree[31..35].copy_from_slice(&(1 + i32::from(shown.load(Ordering::SeqCst))).to_be_bytes());
+                tree[30..34].copy_from_slice(&(1 + i32::from(shown.load(Ordering::SeqCst))).to_be_bytes());
                 tree
             }
             _ if operation == Operation::Settle as u8 => {
@@ -1738,7 +1717,7 @@ fn a_screen_that_draws_on_by_itself_holds_a_tap_once_and_a_new_window_holds_the_
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Submit")).unwrap();
     let target = NodeTarget {
         role: node.role,
@@ -1758,7 +1737,7 @@ fn a_screen_that_draws_on_by_itself_holds_a_tap_once_and_a_new_window_holds_the_
     dialog.store(true, Ordering::SeqCst);
     session.tap(&tap, &call(5000)).unwrap();
     assert_eq!(waits.load(Ordering::SeqCst), 1, "a window that came may still be on its way");
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     session.drawing = Drawing::default();
     session.drawing.note(&tree, Instant::now() - Duration::from_secs(5));
     session.tap(&tap, &call(5000)).unwrap();
@@ -1786,7 +1765,7 @@ fn a_wait_that_saw_the_screen_draw_to_its_end_tells_the_next_tap_not_to_wait() {
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Submit")).unwrap();
     let target = NodeTarget {
         role: node.role,
@@ -1828,7 +1807,7 @@ fn a_short_wait_that_saw_the_screen_draw_does_not_join_a_look_from_long_before_i
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Submit")).unwrap();
     let target = NodeTarget {
         role: node.role,
@@ -1871,7 +1850,7 @@ fn a_screen_that_draws_after_a_swipe_holds_a_tap_until_a_fling_has_ended() {
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Submit")).unwrap();
     let target = NodeTarget {
         role: node.role,
@@ -1921,7 +1900,7 @@ fn a_row_that_goes_on_after_a_swipe_is_not_met_on_its_way_before_a_fling_has_end
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Row")).unwrap();
     let target = NodeTarget {
         role: node.role,
@@ -1971,7 +1950,7 @@ fn a_control_that_never_stops_takes_no_tap_where_something_is_over_it_ahead() {
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Row")).unwrap();
     assert!(node.hittable, "nothing is over its center");
     let target = NodeTarget {
@@ -2019,7 +1998,7 @@ fn a_control_that_never_stops_takes_no_two_taps_in_a_row() {
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Row")).unwrap();
     let target = NodeTarget {
         role: node.role,
@@ -2063,7 +2042,7 @@ fn covered_ahead_and_then(later: (u32, Option<i32>)) -> DriverFailure {
             tree
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Row")).unwrap();
     let target = NodeTarget {
         role: node.role,
@@ -2102,7 +2081,7 @@ fn checkbox_with_a_box(off: u32) -> Vec<u8> {
     use protocol::bits;
     let ints = |wire: Wire, values: [i32; 4]| values.into_iter().fold(wire, Wire::int);
     let (null, whole) = (0xffff, [0, 0, 1080, 2400]);
-    let mut wire = ints(Wire::default(), [1080, 2400, 420, 0]).int(0).int(1000).int(-1).byte(0).short(1);
+    let mut wire = ints(Wire::default(), [1080, 2400, 420, 0]).int(0).int(1000).int(-1).short(1);
     wire = ints(ints(wire.int(1).byte(1).byte(1).int(1), whole), whole).text("App").byte(1);
     let node = |wire: Wire, bits: u32, view: u16, bounds| ints(wire.int((bits ^ (bits::VISIBLE | bits::ENABLED)) as i32).int(view.into()), bounds).short(view);
     let plain = |wire: Wire, children: u16| wire.text("android.view.View").text("dev.app").short(null).short(null).short(null).short(null).short(children);
@@ -2131,7 +2110,7 @@ fn a_tap_on_the_box_of_a_checkbox_waits_while_the_checkbox_is_disabled() {
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let nodes = tree::shown_nodes(&tree, &session.geometry);
     let row = nodes.iter().position(|node| node.label.as_deref() == Some("Accept the terms")).unwrap();
     let (checkbox, small) = (nodes[row].clone(), nodes[row + 1].clone());
@@ -2179,7 +2158,7 @@ fn tap_card(timeout: u64, drawn: impl Fn(i32) -> Vec<(&'static str, [i32; 4])> +
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Card")).unwrap();
     assert!(node.hittable, "a part of it is clear");
     let target = NodeTarget {
@@ -2268,7 +2247,7 @@ fn a_screen_that_drew_on_by_itself_holds_a_tap_once_other_things_are_on_it() {
             _ => Vec::new(),
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Open")).unwrap();
     let target = NodeTarget {
         role: node.role,
@@ -2329,7 +2308,7 @@ fn a_field_on_a_screen_that_draws_on_is_tapped_by_its_view_and_one_on_a_still_sc
             if operation == Operation::Settle as u8 { Wire::default().byte(1).int(1).0 } else { Vec::new() }
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let fill_of = |node: RawNode| FillParams {
         point: node.rect.center(),
         text: "moving field".into(),
@@ -2352,7 +2331,7 @@ fn a_field_on_a_screen_that_draws_on_is_tapped_by_its_view_and_one_on_a_still_sc
     let (field, bar) = (fill_of(field), fill_of(bar));
     session.fill(&field, &call(5000)).unwrap();
     state.store(DRAWS, Ordering::SeqCst);
-    let draws = session.agent.tree(false, &call(5000)).unwrap();
+    let draws = session.agent.tree(&call(5000)).unwrap();
     watched(&mut session, &draws);
     session.fill(&field, &call(5000)).unwrap();
     session.fill(&bar, &call(5000)).unwrap();
@@ -2390,7 +2369,7 @@ fn a_field_that_is_found_by_its_view_is_tapped_as_far_from_its_center_as_its_cle
             if operation == Operation::Settle as u8 { Wire::default().byte(0).int(1).0 } else { Vec::new() }
         },
     );
-    let tree = session.agent.tree(false, &call(5000)).unwrap();
+    let tree = session.agent.tree(&call(5000)).unwrap();
     let node = tree::shown_nodes(&tree, &session.geometry).into_iter().nth(1).unwrap();
     assert!(node.hittable, "a part of the field is clear");
     let view = node.view_id.unwrap() as i32;
@@ -2571,7 +2550,7 @@ fn only_the_first_slice_of_a_wait_starts_to_look_anew() {
     );
     let params = SettleParams { quiet_ms: 100, timeout_ms: 60_000 };
     for _ in 0..2 {
-        assert_eq!(session.settle(&params, &call(5000)).unwrap().frames, 3);
+        assert!(session.settle(&params, &call(5000)).unwrap().settled);
     }
     assert_eq!(*anew.lock().unwrap(), [1, 0, 0, 1, 0, 0]);
 }
@@ -3498,7 +3477,7 @@ fn home_waits_for_the_launcher_which_is_in_front_only_while_an_app_is_open() {
         start && stream.write_all(b"dev.app/.Main").is_ok()
     };
     let (_adb, mut session) = phone(service, front);
-    assert_eq!(session.open_app(&relaunch(), &call(5000)).unwrap().pid, Some(7));
+    session.open_app(&relaunch(), &call(5000)).unwrap();
     session.home(&call(5000)).unwrap();
     assert_eq!(session.foreground_app(&call(5000)).unwrap().map(|app| app.bundle_id), Some("dev.launcher".into()));
     session.close_app("dev.app", &call(5000)).unwrap();

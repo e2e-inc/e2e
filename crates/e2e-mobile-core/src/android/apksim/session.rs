@@ -393,16 +393,15 @@ impl ApksimSession {
         let (quiet, limit) = (Duration::from_millis(params.quiet_ms.into()), Duration::from_millis(params.timeout_ms.into()));
         let (seen, mut calm) = self.watch(call)?;
         let mut seen = seen.clone();
-        let (mut frames, mut drawn_at, mut views) = (0, None::<Instant>, None);
+        let (mut drawn_at, mut views) = (None::<Instant>, None);
         let mut pictures = FrameTracker::new(quiet);
         loop {
             let now = Instant::now();
             let done = |this: &mut Self, settled, still_drawing| {
-                let result = SettleResult { settled, waited_ms: started.elapsed().as_secs_f64() * 1000.0, frames };
                 if this.server.is_some() {
                     this.drawing.waited(still_drawing, started);
                 }
-                Ok(result)
+                Ok(SettleResult { settled })
             };
             if !seen.pending && now.saturating_duration_since(calm.max(self.changed_at)) >= quiet {
                 return done(self, true, false);
@@ -424,7 +423,6 @@ impl ApksimSession {
             }
             let now = Instant::now();
             let drawn = latest.since(&seen);
-            frames += drawn.unwrap_or(1) as u32;
             seen = latest.clone();
             // Only a wait longer than a blink has to tell a caret from a change.
             let shows = if quiet >= BLINK { Some(self.read_tree(call)?) } else { None };
@@ -537,15 +535,11 @@ impl MobileSession for ApksimSession {
     }
 
     fn snapshot(&mut self, params: &SnapshotParams, call: &Call) -> Outcome<RawSnapshot> {
-        let started = Instant::now();
         let mut views = self.look(call).map_err(|failure| self.told(failure, call))?;
         self.drawing.note(&views.tree, Instant::now());
         self.secrets.hide(&mut views);
-        let mut views = self.mended(views, call).map_err(|failure| self.told(failure, call))?;
-        let capture_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let mut answer = snapshot(&views.tree, &self.geometry, params, &self.app_names, capture_ms);
-        answer.warnings.append(&mut views.warnings);
-        Ok(answer)
+        let views = self.mended(views, call).map_err(|failure| self.told(failure, call))?;
+        Ok(snapshot(&views.tree, &self.geometry, params, &self.app_names))
     }
 
     /// Nothing is drawn for a status bar, so none has to be made the same.

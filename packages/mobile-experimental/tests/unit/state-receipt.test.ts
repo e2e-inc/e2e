@@ -142,7 +142,7 @@ describe('storage receipts', () => {
         return app;
       }));
       for (const bundleId of ['com.example.a', 'com.example.b']) {
-        original.fake.respond('installApp', () => ({ bundleId, system: false }));
+        original.fake.respond('installApp', () => ({ bundleId }));
         await original.surface.installApp(build, {}, call);
         await handle.storage!.set(snapshot, call);
       }

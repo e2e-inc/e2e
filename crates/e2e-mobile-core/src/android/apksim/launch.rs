@@ -71,7 +71,7 @@ impl ApksimSession {
     }
 
     fn about(&self, package: &str) -> ForegroundAppInfo {
-        ForegroundAppInfo { bundle_id: package.to_owned(), name: self.app_names.get(package).cloned().flatten(), pid: None }
+        ForegroundAppInfo { bundle_id: package.to_owned(), name: self.app_names.get(package).cloned().flatten() }
     }
 
     pub(super) fn launch_app(&mut self, params: &AppOpenParams, call: &Call) -> Outcome<ForegroundAppInfo> {
@@ -345,7 +345,7 @@ impl ApksimSession {
         self.remember_names(&apps);
         let found = apps.iter().find(|app| app.info.bundle_id == package).map(|app| app.info.clone());
         self.listed = Some(apps);
-        Ok(found.unwrap_or(InstalledAppInfo { bundle_id: package, name: None, version: None, system: false }))
+        Ok(found.unwrap_or(InstalledAppInfo { bundle_id: package, name: None }))
     }
 
     pub(super) fn remove_app(&mut self, package: &str, call: &Call) -> Outcome<bool> {
@@ -437,7 +437,7 @@ mod tests {
         // A cached list from `install` is reused once by `host` when it contains the package, and ignored when it does not.
         session.hosted = None;
         session.listed = Some(vec![cli::App {
-            info: InstalledAppInfo { bundle_id: "dev.other".into(), name: Some("Other".into()), version: None, system: false },
+            info: InstalledAppInfo { bundle_id: "dev.other".into(), name: Some("Other".into()) },
             version_code: 1,
             entry: Some("dev.other.Main".into()),
             target: None,
@@ -449,13 +449,13 @@ mod tests {
         session.hosted = None;
         session.listed = Some(vec![
             cli::App {
-                info: InstalledAppInfo { bundle_id: "dev.app".into(), name: Some("Cached App".into()), version: None, system: false },
+                info: InstalledAppInfo { bundle_id: "dev.app".into(), name: Some("Cached App".into()) },
                 version_code: 1,
                 entry: Some("dev.app.Main".into()),
                 target: None,
             },
             cli::App {
-                info: InstalledAppInfo { bundle_id: artifacts::PACKAGE.into(), name: Some("Helper".into()), version: None, system: false },
+                info: InstalledAppInfo { bundle_id: artifacts::PACKAGE.into(), name: Some("Helper".into()) },
                 version_code: current,
                 entry: None,
                 target: Some("dev.app".into()),
@@ -579,7 +579,7 @@ mod tests {
                 waiting.wait(POLL).expect("engine did not end");
             }
             session.engine = Some(engine);
-            let failure = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap_err();
+            let failure = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap_err();
             assert_eq!(failure.code, DriverErrorCode::AppNotOpen);
             match expected {
                 Some(text) => assert!(failure.message.contains(text), "code {code}: {}", failure.message),

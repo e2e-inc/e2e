@@ -488,7 +488,7 @@ impl SessionManager {
             return Err(call.check().expect_err("a cancelled call fails its check"));
         }
         let session_id = format!("{}-{}", backend_name(backend), self.opened.fetch_add(1, Ordering::Relaxed) + 1);
-        let info = SessionInfo { session_id: session_id.clone(), device: opened.device, backend, unit: opened.unit, scale: opened.scale };
+        let info = SessionInfo { session_id: session_id.clone(), device: opened.device, unit: opened.unit, scale: opened.scale };
         lock(&self.sessions).insert(session_id, Arc::new(Slot::new(opened.session, claim, ticket.owner.clone())));
         // Its owner may have ended while it opened, and looked for its sessions before this one was there.
         if let Some(owner) = ticket.owner.as_ref().filter(|owner| owner.is_gone()) {

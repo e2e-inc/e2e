@@ -264,8 +264,7 @@ struct Front {
 
 impl From<Front> for ForegroundAppInfo {
     fn from(front: Front) -> Self {
-        // The runner has no process id to give when it uses public XCTest alone.
-        Self { bundle_id: front.bundle_id, name: None, pid: u32::try_from(front.pid).ok().filter(|pid| *pid > 0) }
+        Self { bundle_id: front.bundle_id, name: None }
     }
 }
 
@@ -377,8 +376,8 @@ impl Session {
     }
 
     fn read_tree(&mut self, request: Value, call: &Call) -> Outcome<RawSnapshot> {
-        let (capture, took) = self.read_capture(request, call)?;
-        Ok(self.shown(capture, took))
+        let capture = self.read_capture(request, call)?;
+        Ok(self.shown(capture))
     }
 
     /// A screen that was read, with what the session knows of it: the field that a fill saw take the words of its
@@ -397,19 +396,18 @@ impl Session {
         screen
     }
 
-    /// A screen as the runner read it, which took `took` milliseconds.
-    fn shown(&mut self, mut capture: Capture, took: f64) -> RawSnapshot {
+    /// A screen as the runner read it.
+    fn shown(&mut self, mut capture: Capture) -> RawSnapshot {
         self.firsts.stand_in(&mut capture);
-        self.note(capture.into_snapshot(took))
+        self.note(capture.into_snapshot())
     }
 
-    /// The runner's answer, and how many milliseconds it took.
-    fn read_capture(&mut self, request: Value, call: &Call) -> Outcome<(Capture, f64)> {
+    fn read_capture(&mut self, request: Value, call: &Call) -> Outcome<Capture> {
         let started = Instant::now();
         loop {
             let read = self.read::<Capture>(request.clone(), call);
             match read.and_then(|capture| self.around_popover(capture, &request, call)) {
-                Ok(capture) => return Ok((capture, started.elapsed().as_secs_f64() * 1000.0)),
+                Ok(capture) => return Ok(capture),
                 // An app that just started, or is busy, does not answer accessibility yet: with an error, or with no tree at all.
                 Err(failure) if NOT_ACCESSIBLE.iter().any(|said| failure.message.contains(said)) && started.elapsed() < ACCESSIBLE => {
                     call.wait(BOUNDS_GAP)?;
@@ -433,9 +431,9 @@ impl Session {
     /// The app in front. With it comes the app that the session opened, when `behind` asks for it and it is another one
     /// that still answers.
     fn front(&mut self, behind: bool, call: &Call) -> Outcome<(RawSnapshot, Option<Capture>)> {
-        let (mut capture, took) = self.read_capture(json!({ "op": "snapshot", "opened": self.app.as_ref().filter(|_| behind) }), call)?;
+        let mut capture = self.read_capture(json!({ "op": "snapshot", "opened": self.app.as_ref().filter(|_| behind) }), call)?;
         let opened = capture.take_opened();
-        Ok((self.shown(capture, took), opened))
+        Ok((self.shown(capture), opened))
     }
 
     /// The screen as the user sees it. The first key of a text goes by the newest one, since the focus may have moved on, and
@@ -450,7 +448,6 @@ impl Session {
     /// While a system alert is up, SpringBoard is the app in front, and its tree holds the home screen instead of the app
     /// that the alert covers.
     fn read_screen(&mut self, call: &Call) -> Outcome<RawSnapshot> {
-        let started = Instant::now();
         // An app that left the front is read once. iOS stops it a moment later, and a read that is out then gets no answer.
         let asks = self.behind.is_none();
         let (mut front, mut behind) = self.front(asks, call)?;
@@ -468,7 +465,7 @@ impl Session {
                 self.behind = None;
             } else if let Some(behind) = behind {
                 // It is listed as it answered. iOS stops it before a second read of what its popover hides could come back.
-                self.behind = Some(behind.into_snapshot(0.0).nodes);
+                self.behind = Some(behind.into_snapshot().nodes);
             }
             self.hide_cut_off(&mut front, call);
             return Ok(front);
@@ -479,12 +476,12 @@ impl Session {
             // The app under an alert still runs, so it answers the second read that a popover of its own needs.
             (Some(app), Some(behind)) => {
                 let behind = self.around_popover(behind, &json!({ "op": "snapshot", "app": app }), call)?;
-                Some(self.shown(behind, 0.0))
+                Some(self.shown(behind))
             }
             (Some(app), None) => Some(self.capture(Some(&app), call)?),
             // The alert is over another app or the home screen, and the app that the session opened is behind as before.
             (None, Some(behind)) => {
-                self.behind = Some(behind.into_snapshot(0.0).nodes);
+                self.behind = Some(behind.into_snapshot().nodes);
                 None
             }
             (None, None) => None,
@@ -494,11 +491,7 @@ impl Session {
             self.behind = None;
         }
         let mut shown = tree::over(under, front, alert);
-        if unread {
-            shown.truncated = true;
-            shown.warnings.push("a system alert covers the app, whose own elements were not read".into());
-        }
-        shown.capture_ms = started.elapsed().as_secs_f64() * 1000.0;
+        shown.truncated |= unread;
         Ok(shown)
     }
 
@@ -538,7 +531,7 @@ impl Session {
     fn banner_now(&mut self, call: &Call) -> Outcome<Option<Vec<RawNode>>> {
         let home = self.read::<Capture>(json!({ "op": "snapshot", "app": SPRINGBOARD }), call);
         call.check()?;
-        let banner = home.ok().and_then(|home| tree::banner(&home.into_snapshot(0.0).nodes));
+        let banner = home.ok().and_then(|home| tree::banner(&home.into_snapshot().nodes));
         self.no_banner = banner.is_none().then(Instant::now);
         Ok(banner)
     }
@@ -1336,7 +1329,7 @@ impl Session {
     fn secret_length(&mut self, field: &Filled, call: &Call) -> Outcome<Option<usize>> {
         let capture: Capture = self.read(json!({ "op": "snapshot" }), call)?;
         let length = capture.secret_length(field.point);
-        Ok(length.filter(|_| field.find(&capture.into_snapshot(0.0)).is_some()))
+        Ok(length.filter(|_| field.find(&capture.into_snapshot()).is_some()))
     }
 
     /// Whether the password field empties while the app catches up with the keys.
@@ -2187,7 +2180,7 @@ fn wait_for_front(client: &mut Client, bundle_id: &str, call: &Call) -> Outcome<
         // Neither may answer while the two change places, which is no alert.
         let screen = client.send(Effect::Read, json!({ "op": "snapshot" }), call).and_then(|reply| reply.read::<Capture>());
         let covered: Front = client.send(Effect::Read, json!({ "op": "foreground_app", "app": bundle_id }), call)?.read()?;
-        let alert = screen.is_ok_and(|screen| tree::alert(&screen.into_snapshot(0.0).nodes).is_some());
+        let alert = screen.is_ok_and(|screen| tree::alert(&screen.into_snapshot().nodes).is_some());
         Ok(Some(covered).filter(|covered| alert && covered.bundle_id == bundle_id))
     })?;
     front.ok_or_else(|| {
@@ -2310,8 +2303,8 @@ impl MobileSession for Session {
         let front = after_input(wait_for_front(&mut self.client, bundle_id, call))?;
         // An app answers accessibility once its first screen is up, and loses a tap that comes before.
         // So short a look lists no screen whole, and says nothing of what a modal one hides.
-        let (shallow, took) = after_input(self.read_capture(json!({ "op": "snapshot", "levels": 2 }), call))?;
-        self.note(shallow.into_snapshot(took));
+        let shallow = after_input(self.read_capture(json!({ "op": "snapshot", "levels": 2 }), call))?;
+        self.note(shallow.into_snapshot());
         // A first screen may give a field the focus as it comes in, and its keyboard shows after that.
         self.acted = Some(Instant::now());
         Ok(front.into())
@@ -2325,7 +2318,10 @@ impl MobileSession for Session {
         let mut front = || {
             let probe = call.capped(Duration::from_secs(1).min(call.remaining() / 2));
             let front: Front = self.read(json!({ "op": "foreground_app", "app": bundle_id }), &probe).ok()?;
-            if front.bundle_id == bundle_id { ForegroundAppInfo::from(front).pid } else { None }
+            if front.bundle_id != bundle_id {
+                return None;
+            }
+            u32::try_from(front.pid).ok().filter(|pid| *pid > 0)
         };
         let ended = host.terminate(bundle_id, &mut front, call);
         if ended.as_ref().is_err_and(|failure| !failure.delivered) {

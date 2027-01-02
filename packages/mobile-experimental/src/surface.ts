@@ -394,13 +394,13 @@ export class NativeMobileSurface {
     return this.apps.reset(operation);
   }
 
-  private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget, forScreenshot = false): Promise<Capture> {
+  private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<Capture> {
     const { rest } = this;
     const sameHandle = this.apps.sameHandle();
     if (signal.aborted) throw cancelled('snapshot cancelled');
     const startedAt = Date.now();
     const { action } = rest;
-    const raw = await this.link.timed('snapshot', runCommand('snapshot', () => budget.read((call) => this.requireDriver().snapshot({ interactiveOnly, ...(forScreenshot ? { forScreenshot } : {}) }, call)), signal, this.link.where));
+    const raw = await this.link.timed('snapshot', runCommand('snapshot', () => budget.read((call) => this.requireDriver().snapshot({ interactiveOnly }, call)), signal, this.link.where));
     sameHandle();
     if (!(raw.viewport.width > 0) || !(raw.viewport.height > 0)) {
       throw new EngineError('ENGINE_FAILURE', 'the device reported no screen size, so nothing on it can be placed', { retryable: false });
@@ -416,8 +416,8 @@ export class NativeMobileSurface {
     };
   }
 
-  private async readScreen(operation: Operation, input: InputBudget, interactiveOnly = false, forScreenshot = false): Promise<Screen> {
-    return this.project(await this.snapshot(operation.signal, interactiveOnly, input, forScreenshot));
+  private async readScreen(operation: Operation, input: InputBudget, interactiveOnly = false): Promise<Screen> {
+    return this.project(await this.snapshot(operation.signal, interactiveOnly, input));
   }
 
   private async checkKeyboard(operation: Operation, input: InputBudget): Promise<Screen> {

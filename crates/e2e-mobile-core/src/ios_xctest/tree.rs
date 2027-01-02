@@ -427,8 +427,8 @@ impl Capture {
         self.opened.take().map(|opened| *opened)
     }
 
-    pub fn into_snapshot(mut self, capture_ms: f64) -> RawSnapshot {
-        let service = self.over.take().map(|over| over.into_snapshot(0.0));
+    pub fn into_snapshot(mut self) -> RawSnapshot {
+        let service = self.over.take().map(|over| over.into_snapshot());
         let root = self.nodes.first().map(|row| row.rect).unwrap_or_default();
         let orientation = match self.orientation {
             1 => Orientation::Portrait,
@@ -473,7 +473,6 @@ impl Capture {
             app_name: nodes.first().and_then(|root| root.label.clone()),
             app_bundle_id: (!self.app.is_empty()).then_some(self.app),
             nodes,
-            hidden_secure: None,
             viewport,
             scale: self.scale,
             unit: CoordinateUnit::Pt,
@@ -481,8 +480,6 @@ impl Capture {
             keyboard,
             gesture_top: None,
             truncated: self.truncated,
-            warnings: Vec::new(),
-            capture_ms,
         };
         match service {
             Some(service) => under_service(app, service),
@@ -1104,7 +1101,7 @@ mod tests {
     fn snapshot(orientation: u8, rows: Value) -> RawSnapshot {
         let capture =
             json!({ "app": "com.example.shop", "orientation": orientation, "scale": 3.0, "screen": [400.0, 800.0], "truncated": false, "nodes": rows });
-        serde_json::from_value::<Capture>(capture).unwrap().into_snapshot(1.0)
+        serde_json::from_value::<Capture>(capture).unwrap().into_snapshot()
     }
 
     fn capture(app: &str, nodes: &[Value]) -> Capture {
@@ -1155,7 +1152,7 @@ mod tests {
             let nodes = [vec![app.clone()], around.to_vec(), parts].concat();
             let mut capture = capture("com.example.shop", &nodes);
             firsts.stand_in(&mut capture);
-            capture.into_snapshot(1.0)
+            capture.into_snapshot()
         };
         let mut screens = |parts: Vec<Value>| read(parts).nodes.into_iter().filter_map(|node| node.window_id).collect::<Vec<_>>();
         assert_eq!(screens(first()), ["3.4", "6.17"]);
@@ -1193,7 +1190,7 @@ mod tests {
             let top = [json!([0, 2, 0, 0, 0, 400, 800, "", "Shop"]), json!([1, 4, 0, 0, 0, 400, 800, "", "", "", "", "UIWindow", "window"])];
             let mut capture = capture(app, &[&top, rows].concat());
             firsts.stand_in(&mut capture);
-            let nodes = capture.into_snapshot(1.0).nodes;
+            let nodes = capture.into_snapshot().nodes;
             assert!(nodes.iter().enumerate().all(|(at, node)| node.index == at as u32));
             nodes.into_iter().filter_map(|node| node.window_id).collect()
         };
@@ -1355,7 +1352,7 @@ mod tests {
         ];
         let alone = capture(&[&popover]);
         assert!(alone.has_popover_alone() && !capture(&[&screen]).has_popover_alone() && !capture(&[&screen, &popover]).has_popover_alone());
-        let read = alone.with_screen_behind_popover(capture(&[&screen, &popover])).into_snapshot(1.0);
+        let read = alone.with_screen_behind_popover(capture(&[&screen, &popover])).into_snapshot();
         let taps: Vec<_> = read.nodes.iter().skip(1).filter_map(|node| Some((node.label.as_deref()?, node.hittable))).collect();
         assert_eq!(taps, [("date: 2026-01-01", false), ("Save", false), ("15", true), ("dismiss popup", true)]);
         // A date picker of a sheet, which hides the first presentation as well. What is listed for that one moves the rest down.
@@ -1373,7 +1370,7 @@ mod tests {
         let shown = |firsts: &mut Firsts, mut read: Capture| {
             read.nodes[1].address = Some("window".into());
             firsts.stand_in(&mut read);
-            let read = read.into_snapshot(1.0);
+            let read = read.into_snapshot();
             (read.nodes.iter().filter_map(|node| node.window_id.clone()).collect::<Vec<_>>(), read)
         };
         let mut firsts = Firsts::default();
@@ -1486,7 +1483,7 @@ mod tests {
         ]);
         let read = |app: &str, orientation: u8| {
             let capture = json!({ "app": app, "orientation": orientation, "scale": 3.0, "screen": [400.0, 800.0], "truncated": false, "nodes": rows });
-            serde_json::from_value::<Capture>(capture).unwrap().into_snapshot(1.0)
+            serde_json::from_value::<Capture>(capture).unwrap().into_snapshot()
         };
         let left = read(SPRINGBOARD, 3);
         assert_eq!(left.nodes[3].rect, Rect { x: 240.0, y: 10.0, width: 320.0, height: 360.0 });
@@ -1596,7 +1593,7 @@ mod tests {
         let read = |orientation: u8, screen: [f64; 2], root: [f64; 4]| {
             let rows = json!([[0, 2, 0, root[0], root[1], root[2], root[3]], [1, 9, 0, 600, 310, 104, 40, "", "Pay"]]);
             let capture = json!({ "app": "a", "orientation": orientation, "scale": 3.0, "screen": screen, "truncated": false, "nodes": rows });
-            let read = serde_json::from_value::<Capture>(capture).unwrap().into_snapshot(1.0);
+            let read = serde_json::from_value::<Capture>(capture).unwrap().into_snapshot();
             (read.viewport.width, read.viewport.height, read.nodes[1].hittable, read.nodes[1].invisible)
         };
         for orientation in [3, 4] {
@@ -1664,7 +1661,7 @@ mod tests {
                 [4, 20, 0, 520, 400, 40, 40, "", "q"],
             ],
         });
-        let read = serde_json::from_value::<Capture>(capture).unwrap().into_snapshot(1.0);
+        let read = serde_json::from_value::<Capture>(capture).unwrap().into_snapshot();
         assert_eq!(read.keyboard, KeyboardInfo::Visible { frame: Rect { x: 500.0, y: 320.0, width: 300.0, height: 240.0 } });
         assert!(read.nodes[2].hittable);
         assert!(!read.nodes[3].on_keyboard && !read.nodes[4].on_keyboard);
@@ -1693,9 +1690,9 @@ mod tests {
     #[test]
     fn a_cut_tree_does_not_say_that_the_keyboard_is_gone() {
         let mut cut = json!({ "app": "a", "orientation": 1, "scale": 3.0, "screen": [400.0, 800.0], "truncated": true, "nodes": [[0, 2, 0, 0, 0, 400, 800]] });
-        assert_eq!(serde_json::from_value::<Capture>(cut.clone()).unwrap().into_snapshot(1.0).keyboard, KeyboardInfo::Unknown);
+        assert_eq!(serde_json::from_value::<Capture>(cut.clone()).unwrap().into_snapshot().keyboard, KeyboardInfo::Unknown);
         cut["keyboardTruncated"] = json!(false);
-        let read = serde_json::from_value::<Capture>(cut).unwrap().into_snapshot(1.0);
+        let read = serde_json::from_value::<Capture>(cut).unwrap().into_snapshot();
         assert!(read.truncated);
         assert_eq!(read.keyboard, KeyboardInfo::Absent);
     }
@@ -1705,7 +1702,7 @@ mod tests {
         let read = |truncated: bool, role: u32| {
             let rows = json!([[0, 2, 0, 0, 0, 400, 800], [1, role, 0, 60, 300, 280, 180, "", "Allow?"]]);
             let capture = json!({ "app": "a", "orientation": 1, "scale": 3.0, "screen": [400.0, 800.0], "truncated": truncated, "nodes": rows });
-            serde_json::from_value::<Capture>(capture).unwrap().into_snapshot(1.0)
+            serde_json::from_value::<Capture>(capture).unwrap().into_snapshot()
         };
         for (app, system) in [(false, false), (false, true), (true, false), (true, true)] {
             assert_eq!(over(Some(read(app, 9)), read(system, 7), 1).truncated, app || system, "app {app}, system {system}");

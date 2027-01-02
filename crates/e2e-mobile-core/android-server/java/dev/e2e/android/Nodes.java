@@ -142,7 +142,7 @@ final class Nodes {
       List<AccessibilityWindowInfo> focused = new ArrayList<>();
       for (AccessibilityWindowInfo window : windows()) if (window.isFocused()) focused.add(window);
       List<AccessibilityNodeInfo> fields = new ArrayList<>();
-      for (Branch tree : trees(roots(focused), Tree.DEEPEST, Integer.MAX_VALUE)) addFields(tree, fields);
+      for (Branch tree : trees(roots(focused))) addFields(tree, fields);
       return fields;
     });
   }
@@ -151,11 +151,6 @@ final class Nodes {
     if (branch == null) return;
     if (branch.node.isEditable()) fields.add(branch.node);
     for (Branch child : branch.children) addFields(child, fields);
-  }
-
-  /** Runs `work` next to a read. */
-  <T> Future<T> aside(Callable<T> work) {
-    return helpers.submit(work);
   }
 
   /** A node and the children it was read with, which are null where the app did not give one. */
@@ -184,13 +179,13 @@ final class Nodes {
   }
 
   /** One tree for each root, which is null where the root is. */
-  List<Branch> trees(List<AccessibilityNodeInfo> roots, int maxDepth, int maxChildren) throws Exception {
+  List<Branch> trees(List<AccessibilityNodeInfo> roots) throws Exception {
     ArrayDeque<Gap> gaps = new ArrayDeque<>();
     List<Branch> trees = new ArrayList<>(roots.size());
-    for (AccessibilityNodeInfo root : roots) trees.add(root == null ? null : grow(root, 0, maxDepth, maxChildren, gaps));
+    for (AccessibilityNodeInfo root : roots) trees.add(root == null ? null : grow(root, 0, gaps));
     for (Gap gap; (gap = gaps.poll()) != null; ) {
       AccessibilityNodeInfo node = result(gap.answer, CHILD_SECONDS);
-      if (node != null) gap.parent.children[gap.at] = grow(node, gap.depth, maxDepth, maxChildren, gaps);
+      if (node != null) gap.parent.children[gap.at] = grow(node, gap.depth, gaps);
     }
     return trees;
   }
@@ -199,12 +194,12 @@ final class Nodes {
    * The part of a tree that is here already. What is missing is asked for on the way, all of it at once: an answer brings the
    * nodes below the one it is for, and not the ones beside it.
    */
-  private Branch grow(AccessibilityNodeInfo node, int depth, int maxDepth, int maxChildren, ArrayDeque<Gap> gaps) throws ReflectiveOperationException {
-    Branch branch = new Branch(node, depth >= maxDepth ? 0 : Math.min(node.getChildCount(), maxChildren));
+  private Branch grow(AccessibilityNodeInfo node, int depth, ArrayDeque<Gap> gaps) throws ReflectiveOperationException {
+    Branch branch = new Branch(node, depth >= Tree.DEEPEST ? 0 : node.getChildCount());
     for (int i = 0; i < branch.children.length; i++) {
       int at = i;
       AccessibilityNodeInfo child = held == null ? null : (AccessibilityNodeInfo) held.invoke(cache, node.getWindowId(), childId.invoke(node, at));
-      if (child != null) branch.children[at] = grow(child, depth + 1, maxDepth, maxChildren, gaps);
+      if (child != null) branch.children[at] = grow(child, depth + 1, gaps);
       else gaps.add(new Gap(branch, at, depth + 1, helpers.submit(() -> child(node, at))));
     }
     return branch;

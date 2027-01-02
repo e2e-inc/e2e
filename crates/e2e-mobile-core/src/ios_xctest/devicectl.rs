@@ -232,8 +232,7 @@ struct App {
 fn apps_in(listed: &Value) -> Vec<App> {
     let read = |app: &Value| {
         let text = |key: &str| app[key].as_str().filter(|text| !text.is_empty()).map(str::to_owned);
-        let system = !app["removable"].as_bool().unwrap_or(true) || app["builtByDeveloper"] == false && text("bundleIdentifier")?.starts_with("com.apple.");
-        let info = InstalledAppInfo { bundle_id: text("bundleIdentifier")?, name: text("name"), version: text("version"), system };
+        let info = InstalledAppInfo { bundle_id: text("bundleIdentifier")?, name: text("name") };
         Some(App { info, url: text("url").unwrap_or_default() })
     };
     listed.pointer("/result/apps").and_then(Value::as_array).into_iter().flatten().filter_map(read).collect()
@@ -493,7 +492,7 @@ mod tests {
             let app = || {
                 app_starts.send(()).unwrap();
                 met(&list_started);
-                let info = InstalledAppInfo { bundle_id: "com.example.shop".into(), name: None, version: None, system: false };
+                let info = InstalledAppInfo { bundle_id: "com.example.shop".into(), name: None };
                 Ok(App { info, url: "file:///private/var/1A/Shop.app/".into() })
             };
             let running = move || {
@@ -513,7 +512,6 @@ mod tests {
               "url": "file:///private/var/containers/Bundle/Application/1A/Shop.app/" },
             { "bundleIdentifier": "com.apple.Preferences", "name": "Settings", "version": "1.0", "removable": false, "builtByDeveloper": false, "url": "file:///Applications/Preferences.app/" },
         ] } }));
-        assert_eq!(apps.iter().map(|app| app.info.system).collect::<Vec<_>>(), [false, true]);
         let running = json!({ "result": { "runningProcesses": [
             { "processIdentifier": 10, "executable": "file:///private/var/containers/Bundle/Application/1A/Shop.app/Shop" },
             { "processIdentifier": 11, "executable": "file:///var/containers/Bundle/Application/1A/Shop.app/PlugIns/Share.appex/Share" },

@@ -78,15 +78,10 @@ pub fn not_installed(bundle_id: &str, call: &Call) -> DriverFailure {
 }
 
 /// What an app's `Info.plist` says about it.
-pub fn describe(info: &Value, system: bool) -> Option<InstalledAppInfo> {
+pub fn describe(info: &Value) -> Option<InstalledAppInfo> {
     let info = info.as_dictionary()?;
     let text = |key: &str| info.get(key).and_then(Value::as_string).filter(|text| !text.is_empty()).map(str::to_owned);
-    Some(InstalledAppInfo {
-        bundle_id: text("CFBundleIdentifier")?,
-        name: text("CFBundleDisplayName").or_else(|| text("CFBundleName")),
-        version: text("CFBundleShortVersionString").or_else(|| text("CFBundleVersion")),
-        system,
-    })
+    Some(InstalledAppInfo { bundle_id: text("CFBundleIdentifier")?, name: text("CFBundleDisplayName").or_else(|| text("CFBundleName")) })
 }
 
 /// Reads what an `.app` or `.ipa` says it is.
@@ -103,7 +98,7 @@ pub fn inspect(path: &str, call: &Call) -> Outcome<InstalledAppInfo> {
         let output = tool::run(Command::new("/usr/bin/unzip").args(["-p", path, "Payload/*.app/Info.plist", "-x", "Payload/*/*/*"]), call)?;
         Value::from_reader(std::io::Cursor::new(output.stdout)).ok()
     };
-    info.and_then(|info| describe(&info, false)).ok_or_else(|| refused("is not an iOS app: it has no Info.plist that names one"))
+    info.and_then(|info| describe(&info)).ok_or_else(|| refused("is not an iOS app: it has no Info.plist that names one"))
 }
 
 impl Host for Simctl {
@@ -154,8 +149,7 @@ impl Host for Simctl {
         let output = read(&["listapps", &self.udid], call)?;
         let unreadable = || DriverFailure::engine(format!("{}: simctl's list of apps could not be read", call.label()));
         let apps = Value::from_reader(std::io::Cursor::new(output.stdout)).map_err(|_| unreadable())?.into_dictionary().ok_or_else(unreadable)?;
-        let system = |app: &Value| app.as_dictionary().and_then(|app| app.get("ApplicationType")?.as_string()) != Some("User");
-        Ok(apps.values().filter_map(|app| describe(app, system(app))).collect())
+        Ok(apps.values().filter_map(describe).collect())
     }
 }
 

@@ -150,7 +150,6 @@ const ZONE: &str = "UTC";
 #[serde(rename_all = "camelCase")]
 struct Listed {
     package_name: String,
-    version_name: Option<String>,
     #[serde(default)]
     version_code: u64,
     label: Option<String>,
@@ -192,7 +191,7 @@ impl From<Listed> for App {
             entry: entry.map(|activity| activity.name.clone()),
             target: app.instrumentations.into_iter().find_map(|instrumentation| instrumentation.target_package),
             version_code: app.version_code,
-            info: InstalledAppInfo { bundle_id: app.package_name, name: app.label, version: app.version_name, system: false },
+            info: InstalledAppInfo { bundle_id: app.package_name, name: app.label },
         }
     }
 }

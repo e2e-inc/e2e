@@ -128,7 +128,7 @@ final class Core {
         device.hello(reply, host.name());
         return;
       case TREE:
-        tree.write(reply, in.readInt(), in.readInt(), in.readBoolean());
+        tree.write(reply);
         return;
       case TOUCH:
         input.touch(in.readFloat(), in.readFloat(), in.readInt(), in.readInt(), in.readInt(), in.readInt());

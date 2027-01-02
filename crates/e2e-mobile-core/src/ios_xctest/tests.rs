@@ -297,7 +297,7 @@ fn typing_on(shown: impl Fn(&str, bool) -> Value + Send + 'static, value: &str, 
 
 fn value_after(runner: &Runner, session: &mut Session) -> (Option<String>, Vec<String>) {
     let ops = runner.ops().into_iter().filter(|op| op != "snapshot" && *op != "springboard_at").collect();
-    let snapshot = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let snapshot = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let field = snapshot.nodes.into_iter().find(|node| node.role == "TextField").unwrap();
     (field.value.filter(|_| !field.hint_showing), ops)
 }
@@ -688,8 +688,8 @@ fn a_system_alert_is_shown_over_the_app_and_answered_by_its_labels() {
     });
     let mut session = runner.session();
     let open = AppOpenParams { bundle_id: Some("com.example.shop".into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
-    assert_eq!(session.open_app(&open, &call(10_000)).unwrap().pid, Some(42));
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    session.open_app(&open, &call(10_000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert_eq!(shown.app_bundle_id.as_deref(), Some("com.example.shop"));
     let hittable: Vec<_> = shown.nodes.iter().filter(|node| node.hittable).map(|node| (node.role.as_str(), node.bundle_id.as_deref())).collect();
     assert_eq!(hittable, [("Alert", Some("com.apple.springboard")), ("Button", Some("com.apple.springboard")), ("Button", Some("com.apple.springboard"))]);
@@ -844,7 +844,7 @@ fn a_tap_that_answers_a_system_alert_returns_once_the_app_is_in_front_again() {
     };
     session.tap(&TapParams { point: rect.center(), target: Some(allow) }, &call(10_000)).unwrap();
     assert!(runner.requests().iter().all(|request| request["app"] != "com.apple.springboard"), "no banner is looked for after a tap on an alert");
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert_eq!(shown.app_bundle_id.as_deref(), Some(SHOP));
     assert!(shown.nodes.iter().all(|node| !node.behind), "the app is not behind the one that drew the alert");
 }
@@ -911,7 +911,7 @@ fn a_tap_goes_where_accessibility_finds_the_node() {
     assert_eq!(under.message, "tap: something covers the element");
     let fill_under = FillParams { target: tap("box-under", "under", 290.0, 170.0).target, ..fill("new") };
     assert_eq!(session.fill(&fill_under, &call(600)).unwrap_err().message, under.message, "a fill is aimed as a tap is");
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let outside = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("box-outside")).unwrap();
     assert!(outside.invisible && !outside.hittable, "the pad is found where the box would be");
     let hidden: Vec<_> = shown.nodes.iter().filter(|node| node.role == "Button" && node.invisible).filter_map(|node| node.identifier.as_deref()).collect();
@@ -1058,7 +1058,7 @@ fn a_node_is_hidden_only_once_each_one_that_was_asked_about_has_an_answer() {
             Some("elements_at") => Answer::Json(json!([[1, 100, 250, 40, 20, "badge", "Badge"], row.clone()])),
             _ => Answer::Json(Value::Null),
         });
-        let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
         let asked = runner.requests().iter().filter(|request| request["op"] == "elements_at").count();
         (asked, shown.nodes[3..5].iter().map(|node| !node.invisible).collect::<Vec<_>>())
     };
@@ -1152,7 +1152,7 @@ fn accessibility_is_asked_about_no_point_on_the_home_screen_or_with_the_phone_on
             _ => Answer::Json(Value::Null),
         });
         let mut session = runner.session();
-        let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
         let outside = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("box-outside")).unwrap().clone();
         let named = NodeTarget { label: outside.label.clone(), ..target("Button", "box-outside", outside.rect) };
         let tapped = session.tap(&TapParams { point: outside.rect.center(), target: Some(named) }, &call(600)).map_err(|failure| failure.message);
@@ -1203,7 +1203,7 @@ fn a_node_that_is_found_where_it_lies_shows_in_a_view_that_something_is_found_on
         }
         _ => Answer::Json(Value::Null),
     });
-    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let read = |from: usize, to: usize| shown.nodes[from..to].iter().map(|node| (!node.invisible, node.hittable)).collect::<Vec<_>>();
     assert_eq!(read(4, 6), [(true, false), (false, false)], "the menu shows and takes no tap, and what has no name in it stays hidden");
     assert_eq!(read(6, 8), [(true, true), (true, true)], "the row that is found, with what it holds");
@@ -1798,7 +1798,7 @@ impl Host for Mac {
     }
 
     fn install(&self, _: &AppInstallParams, _: &Call) -> Outcome<InstalledAppInfo> {
-        Ok(InstalledAppInfo { bundle_id: "com.example.shop".into(), name: None, version: None, system: false })
+        Ok(InstalledAppInfo { bundle_id: "com.example.shop".into(), name: None })
     }
 
     /// It has every build, unless the app is removed first.
@@ -2015,7 +2015,7 @@ fn the_look_at_an_app_that_comes_back_leaves_what_its_modal_screen_hides_known()
     });
     let mut session = runner.session();
     let screens = |session: &mut Session| -> Vec<String> {
-        let read = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        let read = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
         read.nodes.into_iter().filter_map(|node| node.window_id).collect()
     };
     assert_eq!(screens(&mut session), ["root"]);
@@ -3200,7 +3200,7 @@ fn a_text_that_the_runner_typed_is_in_once_the_keyboard_is_back() {
     let (runner, content) = keyboard_over("", Then::Returns);
     let mut session = runner.session();
     session.fill(&fill(&"ab".repeat(15)), &call(20_000)).unwrap();
-    let after = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let after = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert!(matches!(after.keyboard, KeyboardInfo::Visible { .. }), "{:?}", after.keyboard);
     assert_eq!(*content.lock().unwrap(), "ab".repeat(15));
 }
@@ -3469,7 +3469,7 @@ fn taps_that_erase_a_text_go_out_once_and_only_in_the_time_that_the_call_has_for
         // Five taps would play on after the end of this call.
         let runner = holding(secure, None);
         let mut session = runner.session();
-        session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
         std::thread::sleep(Duration::from_millis(1100));
         let failure = session.fill(&fill(""), &call(800)).unwrap_err();
         assert_eq!((failure.code, failure.delivered, inputs(&runner)), (DriverErrorCode::ElementNotActionable, false, vec![]), "{}", failure.message);
@@ -4374,7 +4374,7 @@ fn the_app_the_session_opened_is_listed_behind_the_one_in_front_as_it_last_answe
     let mut session = runner.session();
     let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
     session.open_app(&open, &call(10_000)).unwrap();
-    let mut read = || session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let mut read = || session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert!(read().nodes.iter().all(|node| node.bundle_id.is_none() && !node.invisible));
     for away in [1, 2] {
         state.store(away, Ordering::SeqCst);
@@ -4423,7 +4423,7 @@ fn the_app_behind_stays_listed_through_a_system_alert_over_another_app() {
         let mut session = runner.session();
         let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
         session.open_app(&open, &call(10_000)).unwrap();
-        let mut read = || session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        let mut read = || session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
         read();
         for &away in path {
             state.store(away, Ordering::SeqCst);
@@ -4477,7 +4477,7 @@ fn the_screen_around_a_popover_is_read_while_the_app_the_session_opened_is_behin
     session.open_app(&open, &call(10_000)).unwrap();
     away.store(1, Ordering::SeqCst);
     runner.requests();
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let date = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("date")).expect("the text beside the popover");
     assert!(!date.hittable && !date.invisible && date.bundle_id.is_none());
     let order = shown.nodes.iter().find(|node| node.label.as_deref() == Some("Order 9")).expect("the app behind the browser");
@@ -4513,7 +4513,7 @@ fn the_screen_around_a_popover_is_read_under_a_system_alert() {
     let mut session = runner.session();
     let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
     session.open_app(&open, &call(10_000)).unwrap();
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let date = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("date")).expect("the text beside the popover");
     assert!(!date.hittable && !date.invisible && date.bundle_id.is_none());
     assert!(shown.nodes.iter().any(|node| node.role == "Alert" && node.hittable));
@@ -4540,7 +4540,7 @@ fn the_browser_that_a_service_draws_inside_the_app_is_listed_over_it_and_takes_t
     let mut session = runner.session();
     let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
     session.open_app(&open, &call(10_000)).unwrap();
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert_eq!(shown.app_bundle_id.as_deref(), Some(SHOP));
     let listed: Vec<_> = shown.nodes.iter().map(|node| (node.index, node.depth, node.role.as_str(), node.bundle_id.as_deref(), node.hittable)).collect();
     let expected = [
@@ -4584,7 +4584,7 @@ fn a_node_that_the_screen_cuts_off_takes_no_tap_under_the_browser_that_a_service
     let mut session = runner.session();
     let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
     session.open_app(&open, &call(10_000)).unwrap();
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let next = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("next")).unwrap();
     let named = NodeTarget { bundle_id: Some(SHOP.into()), label: Some("Next".into()), ..target("Button", "next", next.rect) };
     let tapped = session.tap(&TapParams { point: next.rect.center(), target: Some(named) }, &call(600));
@@ -4630,7 +4630,7 @@ fn the_banner_of_a_notification_is_listed_once_over_the_app_and_pressed_until_it
         }
     });
     let mut session = runner.session();
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert_eq!(shown.app_bundle_id.as_deref(), Some(SHOP));
     let titles: Vec<_> = shown.nodes.iter().filter(|node| node.label.as_deref() == Some("Order 9 is ready")).collect();
     let [title] = titles[..] else { panic!("{titles:?}") };
@@ -4643,7 +4643,7 @@ fn the_banner_of_a_notification_is_listed_once_over_the_app_and_pressed_until_it
     assert_eq!(runner.ops().iter().filter(|op| *op == "tap").count(), 2);
     // Once SpringBoard has no banner, the next read of the screen does not ask it again.
     let mut asked = || {
-        session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
         runner.requests().iter().filter(|request| request["app"] == "com.apple.springboard").count()
     };
     assert_eq!((asked(), asked()), (1, 0));
@@ -4682,7 +4682,7 @@ fn springboard_is_read_for_a_banner_unless_the_points_where_one_comes_down_are_n
                 _ => Answer::Json(Value::Null),
             }
         });
-        let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
         let requests = runner.requests();
         let probes: Vec<_> = requests.iter().filter(|request| request["op"] == "springboard_at").collect();
         let reads = requests.iter().filter(|request| request["app"] == SPRINGBOARD).count();
@@ -4743,7 +4743,7 @@ fn a_banner_on_the_home_screen_that_stays_is_pressed_again_right_after_a_read_th
         }
     });
     let mut session = runner.session();
-    session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     home.store(true, Ordering::SeqCst);
     let rect = Rect { x: 72.0, y: 73.0, width: 270.0, height: 18.0 };
     let title = NodeTarget { label: Some("Order 9 is ready".into()), bundle_id: Some(SPRINGBOARD.into()), ..target("StaticText", "NotificationTitle", rect) };
@@ -4772,7 +4772,7 @@ fn the_banner_of_a_notification_is_listed_over_the_browser_that_a_service_draws_
         }
         _ => Answer::Json(Value::Null),
     });
-    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let node = |label: &str| shown.nodes.iter().find(|node| node.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("no {label}"));
     let title = node("Order 9 is ready");
     assert!(title.hittable && title.bundle_id.as_deref() == Some(SPRINGBOARD));
@@ -4811,7 +4811,7 @@ fn the_screen_behind_a_popover_is_read_a_second_time_with_all_that_voiceover_doe
         let rows = if request["behind"] == true { [behind.as_slice(), &popover].concat() } else { popover.to_vec() };
         Answer::Json(screen("com.example.shop", rows))
     });
-    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let date = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("date")).expect("the text beside the popover");
     assert!(!date.hittable && !date.invisible);
     // The read of SpringBoard that follows looks for the banner of a notification, which no popover hides.
@@ -4830,7 +4830,7 @@ fn an_app_that_gives_no_tree_yet_is_read_again() {
         0 => Answer::Fail("the accessibility snapshot came back empty"),
         _ => Answer::Json(screen("com.example.shop", vec![json!([2, 9, 0, 20, 100, 360, 40, "", "Buy"])])),
     });
-    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert_eq!(shown.nodes.last().and_then(|node| node.label.as_deref()), Some("Buy"));
     // The read of SpringBoard that follows looks for the banner of a notification.
     let read = json!({ "op": "snapshot", "opened": null });
@@ -4846,7 +4846,6 @@ fn a_system_alert_whose_underlying_app_was_not_read_is_marked_truncated() {
             Answer::Json(screen("com.apple.springboard", alert))
         }
     });
-    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert!(shown.truncated);
-    assert!(shown.warnings.iter().any(|warning| warning.contains("own elements were not read")));
 }

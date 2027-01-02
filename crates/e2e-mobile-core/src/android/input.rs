@@ -520,7 +520,7 @@ fn tells_without_focus(tree: &Tree, view: u32, text: &str) -> bool {
 
 impl Screen for AndroidSession {
     fn read_tree(&mut self, call: &Call) -> Outcome<Tree> {
-        let tree = self.agent.tree(false, call)?;
+        let tree = self.agent.tree(call)?;
         self.measure(tree.display);
         self.notifications.see(&tree, Instant::now());
         Ok(tree)
@@ -541,7 +541,7 @@ impl Screen for AndroidSession {
     fn wait_still(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
         let started = Instant::now();
         let limit = Duration::from_millis(params.timeout_ms.into());
-        let (mut frames, mut first) = (0, true);
+        let mut first = true;
         loop {
             let left = limit.saturating_sub(started.elapsed()).min(call.remaining());
             let idle = self.changed_at.elapsed().as_millis().min(i32::MAX as u128) as u32;
@@ -551,9 +551,8 @@ impl Screen for AndroidSession {
             first = false;
             let answer = self.agent.request(Operation::Settle, &arguments, call)?;
             let step = Reader::new(&answer).settled()?;
-            frames += step.frames;
             if step.settled || started.elapsed() >= limit {
-                let result = SettleResult { settled: step.settled, waited_ms: started.elapsed().as_secs_f64() * 1000.0, frames };
+                let result = SettleResult { settled: step.settled };
                 self.drawing.waited(!result.settled, started);
                 return Ok(result);
             }
@@ -944,7 +943,6 @@ mod tests {
             display: Display { width: 1080, height: 2400, density_dpi: 420, rotation: 0, gesture_strip: 0 },
             quiet_ms: None,
             unseen_ms: None,
-            content_hidden: false,
             windows: vec![Window { id: 2, kind: 3, active: false, layer: 2, bounds: whole, touchable: row.bounds, title: None, nodes: vec![row] }],
         };
         let (on_it, under_it) = (Point { x: 540.0, y: 270.0 }, Point { x: 540.0, y: 900.0 });

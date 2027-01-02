@@ -142,7 +142,7 @@ fn texts(snapshot: &RawSnapshot) -> String {
     serde_json::to_string(&snapshot.nodes).unwrap()
 }
 
-const WHOLE: SnapshotParams = SnapshotParams { interactive_only: false, for_screenshot: None };
+const WHOLE: SnapshotParams = SnapshotParams { interactive_only: false };
 
 #[test]
 fn an_answer_is_read_whole_however_it_is_cut() {
@@ -480,7 +480,6 @@ fn a_compose_screen_becomes_the_tree_of_a_device() {
         ("android.widget.EditText", Rect { x: 24.0, y: 733.0 / 2.625, width: 954.0 / 2.625, height: 56.0 })
     );
     assert_eq!((node("greet").role.as_str(), node("greet").rect.center()), ("android.widget.Button", Point { x: 540.0 / 2.625, y: 985.0 / 2.625 }));
-    assert_eq!(screen.warnings, Vec::<String>::new(), "an empty field holds nothing back");
 }
 
 #[test]
@@ -498,7 +497,6 @@ fn a_web_view_whose_page_is_unknown_is_partial() {
     let views = views_of(WEB);
     let page = found(&views, |node| node.class.as_deref() == Some("android.webkit.WebView"));
     assert_eq!(page.iter().map(|node| node.has(bits::PARTIAL)).collect::<Vec<_>>(), [true]);
-    assert_eq!(views.warnings.len(), 1);
 }
 
 #[test]
@@ -778,9 +776,8 @@ const FIELD: u32 = bits::VISIBLE | bits::ENABLED | bits::EDITABLE;
 /// The start of a screen with one window, as the server writes it, up to the root that has `children`.
 fn one_window(title: &str, children: u16) -> Wire {
     let whole = [0, 0, 1080, 2400];
-    let wire = whole
-        .into_iter()
-        .fold(Wire::default().int(1080).int(2400).int(420).int(0).int(0).int(-1).int(-1).byte(0).short(1).int(1).byte(1).byte(1).int(0), Wire::int);
+    let wire =
+        whole.into_iter().fold(Wire::default().int(1080).int(2400).int(420).int(0).int(0).int(-1).int(-1).short(1).int(1).byte(1).byte(1).int(0), Wire::int);
     let wire = whole.into_iter().fold(wire, Wire::int).text(title).byte(1);
     wire_node(wire, bits::VISIBLE | bits::ENABLED, 1, whole, [Some("android.widget.FrameLayout"), None, None, None], children)
 }
@@ -821,7 +818,6 @@ fn an_app_this_driver_started_is_read_through_its_server_in_it() {
     assert_eq!((node("email-input").hint_showing, node("email-input").focused), (true, true));
     assert_eq!((node("password-input").secure, node("password-input").value.as_deref()), (true, None));
     assert_eq!((node("name-input").secure, texts(&screen).contains("Ada")), (false, true), "a field that is no password shows its text at once");
-    assert_eq!(screen.warnings, Vec::<String>::new());
     assert_eq!(*engine.asked.lock().unwrap(), ["layers"], "the views are not asked for, nor the keyboard");
 }
 
@@ -881,7 +877,6 @@ fn wait_until_filled_waits_for_app_content_beyond_wrapper_views() {
         display: crate::android::protocol::Display { width: 1080, height: 2400, density_dpi: 420, rotation: 0, gesture_strip: 0 },
         quiet_ms: None,
         unseen_ms: None,
-        content_hidden: false,
         windows: vec![crate::android::protocol::Window {
             id: 1,
             kind,
@@ -972,7 +967,7 @@ fn snapshot_retries_transient_torn_server_trees_and_stops_on_stable_gaps() {
 
     // First snapshot sees a transient PARTIAL node on read 1 and mends it on read 2, still hiding passwords.
     let clean = session.snapshot(&WHOLE, &call(5000)).unwrap();
-    assert!(!clean.truncated && clean.warnings.is_empty(), "{clean:?}");
+    assert!(!clean.truncated, "{clean:?}");
     let password = clean.nodes.iter().find(|node| node.identifier.as_deref() == Some("password-input")).unwrap();
     assert_eq!((password.secure, password.label.as_deref(), password.value.as_deref()), (true, None, None));
     assert_eq!(reads.load(Ordering::SeqCst), 2);
@@ -1515,14 +1510,12 @@ fn a_text_shows_only_once_its_field_is_known_to_be_no_password() {
     let mut session = engine.session();
     let screen = session.snapshot(&WHOLE, &call(5000)).unwrap();
     assert!(["ada", "s3cret", "later"].iter().all(|text| !texts(&screen).contains(text)));
-    assert!(screen.warnings.len() == 1 && screen.warnings[0].contains("3 field(s)"), "{:?}", screen.warnings);
 
     session.fill(&fill(0, "grace", false), &call(10_000)).unwrap();
     let refused = session.fill(&fill(1, "hunter2", false), &call(10_000)).unwrap_err();
     assert_eq!(refused.code, DriverErrorCode::UnsupportedCapability);
     let screen = session.snapshot(&WHOLE, &call(5000)).unwrap();
     assert!(texts(&screen).contains("grace") && !texts(&screen).contains("s3cret") && !texts(&screen).contains("later"));
-    assert!(screen.warnings.len() == 1 && screen.warnings[0].contains("1 field(s)"), "{:?}", screen.warnings);
 }
 
 #[test]
@@ -1846,7 +1839,7 @@ fn drawing(gray: impl Fn(u64) -> u8 + Send + 'static) -> FakeEngine {
 fn a_screen_that_never_stops_drawing_settles_once_it_looks_the_same() {
     let params = |timeout_ms| SettleParams { quiet_ms: 100, timeout_ms };
     let still = drawing(|_| 200).session().settle(&params(30_000), &call(60_000)).unwrap();
-    assert!(still.settled && still.frames > 0);
+    assert!(still.settled);
     let moving = drawing(|frame| if frame % 2 == 0 { 0 } else { 255 }).session().settle(&params(1_000), &call(60_000)).unwrap();
     assert!(!moving.settled);
 }
@@ -1882,7 +1875,7 @@ fn frame_watcher_tracks_quiet_time_between_calls_and_stops_cleanly() {
     }
     // Make exactly one zero-timeout settle call: it only passes because the background watcher already tracked the quiet window.
     let settled = session.settle(&SettleParams { quiet_ms: 100, timeout_ms: 0 }, &call(5000)).unwrap();
-    assert!(settled.settled && settled.frames == 0, "expected single zero-timeout settle to succeed, got {settled:?}");
+    assert!(settled.settled, "expected single zero-timeout settle to succeed, got {settled:?}");
     session.watcher = None;
     let count_after_stop = engine.asked.lock().unwrap().len();
     std::thread::sleep(Duration::from_millis(60));
@@ -1912,8 +1905,10 @@ fn the_time_an_engine_takes_to_answer_is_no_quiet_time() {
             ok(json!({ "root": { "id": 0, "buffer": { "frame": frame.min(2) } } }).to_string())
         }
     });
-    let settled = engine.session().settle(&SettleParams { quiet_ms: 100, timeout_ms: 30_000 }, &call(60_000)).unwrap();
-    assert!(settled.settled && settled.waited_ms >= 300.0, "{}", settled.waited_ms);
+    let mut session = engine.session();
+    let started = Instant::now();
+    let settled = session.settle(&SettleParams { quiet_ms: 100, timeout_ms: 30_000 }, &call(60_000)).unwrap();
+    assert!(settled.settled && started.elapsed() >= Duration::from_millis(300), "{:?}", started.elapsed());
 }
 
 #[test]
@@ -2094,13 +2089,7 @@ fn missing_or_zero_density_dpi_keeps_dp_coordinates_finite() {
         let views = read(dump.to_string().as_bytes(), &call(1000)).unwrap();
         assert_eq!(views.tree.display.density_dpi, 420);
         let geometry = crate::android::tree::Geometry::new(views.tree.display, AndroidCoordinates::Dp);
-        let snap = crate::android::tree::snapshot(
-            &views.tree,
-            &geometry,
-            &SnapshotParams { interactive_only: false, for_screenshot: None },
-            &std::collections::HashMap::new(),
-            1.0,
-        );
+        let snap = crate::android::tree::snapshot(&views.tree, &geometry, &SnapshotParams { interactive_only: false }, &std::collections::HashMap::new());
         assert_eq!((snap.scale, snap.viewport), (2.625, ViewportSize { width: 1080.0 / 2.625, height: 2400.0 / 2.625 }));
         assert_eq!(snap.nodes[0].rect, Rect { x: 40.0, y: 80.0, width: 80.0, height: 160.0 });
     }

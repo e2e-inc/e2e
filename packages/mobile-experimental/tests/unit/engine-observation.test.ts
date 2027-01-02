@@ -51,7 +51,7 @@ describe('observation', () => {
 
   it('locates a screen of the build installed from app.appPath on `app`', async () => {
     const h = harness({ appPath: './build/App.app' }, false);
-    h.fake.respond('installApp', () => ({ bundleId: 'com.example.app', system: false }));
+    h.fake.respond('installApp', () => ({ bundleId: 'com.example.app' }));
     h.fake.respond('openApp', () => ({ name: 'Example', bundleId: 'com.example.app' }));
     h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.app' }));
     await h.start();
@@ -63,7 +63,7 @@ describe('observation', () => {
 
   it('keeps `app` on the build under test when another build takes over its display name', async () => {
     const h = harness({ bundleId: 'Example' });
-    h.fake.respond('listApps', () => [{ bundleId: 'com.example.pr', name: 'Example', system: false }]);
+    h.fake.respond('listApps', () => [{ bundleId: 'com.example.pr', name: 'Example' }]);
     await openHandle(h);
     h.fake.respond('openApp', () => ({ name: 'Example', bundleId: 'com.example.pr' }));
     await h.handle.openApp!(undefined, operation());

@@ -861,7 +861,7 @@ describe('deterministic actions', () => {
     const h = harness({ platform, transition: 2_000 });
     h.fake.list({ id: deviceInfo(platform).id, kind });
     await openHandle(h);
-    h.fake.respond('settle', () => ({ settled, waitedMs: 0, frames: 0 }));
+    h.fake.respond('settle', () => ({ settled }));
     await sleep(2_100);
     await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
     const tappedAt = Date.now();
@@ -904,7 +904,7 @@ describe('deterministic actions', () => {
     h.fake.respond('snapshot', () => before);
     h.fake.respond('settle', async ({ quietMs }) => {
       await sleep(quietMs);
-      return { settled: true, waitedMs: quietMs, frames: 0 };
+      return { settled: true };
     });
     await openHandle(h);
     await sleep(2_100);
@@ -944,7 +944,7 @@ describe('deterministic actions', () => {
     h.fake.respond('snapshot', () => before);
     h.fake.respond('settle', async ({ quietMs }) => {
       await sleep(quietMs);
-      return { settled: true, waitedMs: quietMs, frames: 0 };
+      return { settled: true };
     });
     await openHandle(h);
     await sleep(2_100);
@@ -972,7 +972,7 @@ describe('deterministic actions', () => {
     h.fake.respond('snapshot', () => staged(['a'], 'none', ...modal, { ...SHEET_BUTTON, label: 'Row', rect: { x: 0, y: 700 - 10 * h.fake.of('swipe').length, width: 390, height: 44 } }, ...behind));
     h.fake.respond('settle', async ({ quietMs }) => {
       await sleep(quietMs);
-      return { settled: true, waitedMs: quietMs, frames: 0 };
+      return { settled: true };
     });
     await openHandle(h);
     await sleep(1_600);
@@ -1075,7 +1075,7 @@ describe('deterministic actions', () => {
     h.fake.respond('snapshot', () => androidStage({ 1: LIST, 2: SHEET_BUTTON.rect! }));
     h.fake.respond('settle', async ({ quietMs }) => {
       await sleep(quietMs);
-      return { settled: true, waitedMs: quietMs, frames: 0 };
+      return { settled: true };
     });
     await openHandle(h);
     await sleep(2_100);
@@ -1096,7 +1096,7 @@ describe('deterministic actions', () => {
     for (const scope of ['list', 'screen'] as const) {
       const h = harness({ platform: 'android', transition: 1_500 });
       h.fake.respond('snapshot', () => androidStage({ 1: LIST, 2: SHEET_BUTTON.rect! }));
-      h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+      h.fake.respond('settle', () => ({ settled: true }));
       await openHandle(h);
       await sleep(1_600);
       await h.handle.perform!((await scrollers[scope](h)).ref, { ...STEP, durationMs }, test());
@@ -1130,7 +1130,7 @@ describe('deterministic actions', () => {
     const h = harness({ platform: 'android', transition: 1_500 });
     let page = list(20, 100);
     h.fake.respond('snapshot', () => page);
-    h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    h.fake.respond('settle', () => ({ settled: true }));
     await openHandle(h);
     await sleep(1_600);
 
@@ -1247,7 +1247,7 @@ describe('deterministic actions', () => {
     h.fake.respond('snapshot', () => before);
     h.fake.respond('settle', async ({ quietMs }) => {
       await sleep(quietMs);
-      return { settled: true, waitedMs: quietMs, frames: 0 };
+      return { settled: true };
     });
     await openHandle(h);
     await sleep(150);
@@ -1284,7 +1284,7 @@ describe('deterministic actions', () => {
     h.fake.respond('snapshot', () => before);
     h.fake.respond('settle', async ({ quietMs }) => {
       await sleep(quietMs);
-      return { settled: true, waitedMs: quietMs, frames: 0 };
+      return { settled: true };
     });
     await openHandle(h);
     await sleep(150);
@@ -2711,7 +2711,7 @@ describe('deterministic actions', () => {
     const h = harness({ platform, transition: 2_000 });
     h.fake.respond('settle', async ({ quietMs }) => {
       await sleep(quietMs);
-      return { settled: true, waitedMs: quietMs, frames: 0 };
+      return { settled: true };
     });
     await openHandle(h);
     await sleep(2_100);
@@ -2820,7 +2820,7 @@ describe('deterministic actions', () => {
     if (rests) {
       h.fake.respond('settle', async ({ quietMs }) => {
         await sleep(quietMs);
-        return { settled: true, waitedMs: quietMs, frames: 0 };
+        return { settled: true };
       });
     }
     await openHandle(h);

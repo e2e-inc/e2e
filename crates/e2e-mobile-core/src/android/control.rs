@@ -217,7 +217,7 @@ impl AndroidSession {
         }
         self.opened = Some(package.clone());
         let front = self.front(call).ok().flatten().filter(|front| front.bundle_id == package);
-        Ok(front.unwrap_or(ForegroundAppInfo { bundle_id: package, name: None, pid: None }))
+        Ok(front.unwrap_or(ForegroundAppInfo { bundle_id: package, name: None }))
     }
 
     /// Runs the command that starts the app, and gives what Android said along with whether it already reclaimed the front.
@@ -274,8 +274,8 @@ impl AndroidSession {
                     .with_hint("look for its crash in logcat"));
             }
             Ok(match front.package {
-                Some(shown) if shown == package => Some(ForegroundAppInfo { bundle_id: shown, name: front.label, pid: front.pid }),
-                Some(shown) if PROMPTS.contains(&shown.as_str()) => Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None, pid: None }),
+                Some(shown) if shown == package => Some(ForegroundAppInfo { bundle_id: shown, name: front.label }),
+                Some(shown) if PROMPTS.contains(&shown.as_str()) => Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None }),
                 shown => {
                     let taken = shown.is_some() && !front.is_home;
                     lost = lost.filter(|_| taken).or_else(|| taken.then(Instant::now));
@@ -438,7 +438,7 @@ impl AndroidSession {
     pub(super) fn front(&mut self, call: &Call) -> Outcome<Option<ForegroundAppInfo>> {
         let front = self.foreground(call)?;
         let leftover = front.is_home && self.opened.is_none();
-        Ok(front.package.filter(|_| !leftover).map(|bundle_id| ForegroundAppInfo { bundle_id, name: front.label, pid: front.pid }))
+        Ok(front.package.filter(|_| !leftover).map(|bundle_id| ForegroundAppInfo { bundle_id, name: front.label }))
     }
 
     /// Android goes home a moment after it took the key, and the app stays in front until then.
@@ -1132,7 +1132,7 @@ const LAUNCHER: &str = "android.intent.category.LAUNCHER";
 const LEANBACK: &str = "android.intent.category.LEANBACK_LAUNCHER";
 
 fn installed_info(app: super::protocol::App) -> InstalledAppInfo {
-    InstalledAppInfo { bundle_id: app.package, name: app.label, version: app.version, system: app.system }
+    InstalledAppInfo { bundle_id: app.package, name: app.label }
 }
 
 /// The permissions of a user that `dumpsys package` lists as never to be asked for again.

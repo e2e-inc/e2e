@@ -108,7 +108,6 @@ pub struct DeviceSessionConfig {
 pub struct SessionInfo {
     pub session_id: String,
     pub device: DeviceInfo,
-    pub backend: DeviceBackend,
     pub unit: CoordinateUnit,
     /// Screen pixels per unit when the session opened. A snapshot carries its own, since a density can change.
     pub scale: f64,
@@ -350,9 +349,6 @@ impl RawNode {
 #[serde(rename_all = "camelCase")]
 pub struct RawSnapshot {
     pub nodes: Vec<RawNode>,
-    /// Where the secure fields are that `nodes` leaves out as hidden. A screenshot can still show one, so it is masked there.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hidden_secure: Option<Vec<Rect>>,
     pub viewport: ViewportSize,
     /// Screenshot pixels per unit of `rect`.
     pub scale: f64,
@@ -369,8 +365,6 @@ pub struct RawSnapshot {
     pub gesture_top: Option<f64>,
     /// Nodes were left out, so one that is missing here may still be on screen.
     pub truncated: bool,
-    pub warnings: Vec<String>,
-    pub capture_ms: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -412,10 +406,6 @@ pub struct InstalledAppInfo {
     pub bundle_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
-    /// Shipped with the system.
-    pub system: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -425,8 +415,6 @@ pub struct ForegroundAppInfo {
     pub bundle_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pid: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -435,9 +423,6 @@ pub struct ForegroundAppInfo {
 pub struct SnapshotParams {
     /// Leaves out nodes that only hold text or layout.
     pub interactive_only: bool,
-    /// Whether a screenshot goes with it, which needs `hidden_secure`. An iOS simulator is read a second time for that.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub for_screenshot: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -747,9 +732,6 @@ pub struct SettleParams {
 #[serde(rename_all = "camelCase")]
 pub struct SettleResult {
     pub settled: bool,
-    pub waited_ms: f64,
-    /// The frames compared.
-    pub frames: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -512,17 +512,16 @@ impl State {
     /// Waits as `Screen::settle` does, but for the time in which the app was held up.
     fn come_to_rest(&self, params: &SettleParams, mut still: Duration, call: &Call) -> Outcome<SettleResult> {
         let started = Instant::now();
-        let (mut held, mut frames) = (Duration::ZERO, 0);
+        let mut held = Duration::ZERO;
         loop {
             let left = (ms(params.timeout_ms) + held).saturating_sub(started.elapsed());
             let params = SettleParams { quiet_ms: params.quiet_ms, timeout_ms: left.as_millis() as u32 };
             let result = self.screen.settle_unless(&params, still, || self.stalls(call), call)?;
-            frames += result.frames;
             let asked = Instant::now();
             let sure = !result.settled || params.quiet_ms == 0 || self.keeps_up(call)?;
             held += asked.elapsed();
             if sure || held > HELD_UP {
-                return Ok(SettleResult { settled: sure && result.settled, waited_ms: started.elapsed().as_secs_f64() * 1000.0, frames });
+                return Ok(SettleResult { settled: sure && result.settled });
             }
             still = Duration::ZERO;
         }
@@ -726,7 +725,7 @@ impl State {
             return Some(info.clone());
         }
         let info = bundle_info(&bundle_of_process(pid)?)?;
-        let info = ForegroundAppInfo { bundle_id: info.bundle_id, name: info.name, pid: u32::try_from(pid).ok() };
+        let info = ForegroundAppInfo { bundle_id: info.bundle_id, name: info.name };
         if !is_home(pid) {
             self.app = Some((pid, info.clone()));
         }
@@ -803,22 +802,11 @@ impl State {
             put_behind(&mut tree.nodes, tree::read(&elements, viewport, params.interactive_only).nodes, &bundle_id);
         }
         let info = self.describe(app.pid);
-        let mut truncated = look.truncated || covered.as_ref().is_some_and(|(_, elements)| elements.truncated);
-        let mut hidden_secure = Vec::new();
-        if params.for_screenshot == Some(true) {
-            let everything = call.until(Duration::MAX, POLL, || self.accessibility.everything(app, call))?;
-            truncated |= everything.as_ref().is_none_or(|everything| everything.truncated);
-            let mut everything = everything.map(|everything| everything.list).unwrap_or_default();
-            if is_home(app.pid) {
-                tree::face_user(&mut everything, orientation, self.size);
-            }
-            hidden_secure = tree::secure_left_out(list, &everything);
-        }
+        let truncated = look.truncated || covered.as_ref().is_some_and(|(_, elements)| elements.truncated);
         let keyboard = if keyboard_truncated && tree.keyboard == KeyboardInfo::Absent { KeyboardInfo::Unknown } else { tree.keyboard };
         self.seen = Some(LastLook { look, at, frames });
         Ok(RawSnapshot {
             nodes: tree.nodes,
-            hidden_secure: Some(hidden_secure).filter(|fields| !fields.is_empty()),
             viewport,
             scale: self.scale,
             unit: CoordinateUnit::Pt,
@@ -828,8 +816,6 @@ impl State {
             keyboard,
             gesture_top: None,
             truncated,
-            warnings: Vec::new(),
-            capture_ms: started.elapsed().as_secs_f64() * 1000.0,
         })
     }
 
@@ -1375,7 +1361,7 @@ impl State {
                 self.wait_for_launch(pid, bundle_id, call)?;
             }
         }
-        let info = ForegroundAppInfo { bundle_id: bundle_id.clone(), name: app.info.name, pid: u32::try_from(pid).ok() };
+        let info = ForegroundAppInfo { bundle_id: bundle_id.clone(), name: app.info.name };
         self.app = Some((pid, info.clone()));
         self.opened = Some(Opened { pid, bundle_id: bundle_id.clone(), behind: Behind::default() });
         if let Some(url) = params.url.as_deref().filter(|_| first_link.is_none()) {

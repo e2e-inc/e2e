@@ -275,18 +275,6 @@ final class Screen {
     }
   }
 
-  /** Whether a window on the screen forbids captures of itself. False when this Android does not say. */
-  boolean hidesContent() {
-    if (captureMissing || Build.VERSION.SDK_INT < 34) return false;
-    try {
-      if (capture == null) capture = new Capture();
-      return capture.hasSecureLayers();
-    } catch (ReflectiveOperationException | RuntimeException missing) {
-      captureMissing = true;
-      return false;
-    }
-  }
-
   private Bitmap capture() throws Exception {
     if (!captureMissing && Build.VERSION.SDK_INT >= 34) {
       try {
@@ -331,7 +319,7 @@ final class Screen {
     }
 
     Bitmap picture() throws ReflectiveOperationException {
-      Object buffer = take(1f);
+      Object buffer = take();
       // The bitmap holds on to the pixels by itself.
       try (HardwareBuffer pixels = pixels(buffer)) {
         Bitmap bitmap = (Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
@@ -340,21 +328,14 @@ final class Screen {
       }
     }
 
-    boolean hasSecureLayers() throws ReflectiveOperationException {
-      Object buffer = take(1f / 16);
-      // The picture is of no use here, and its memory is not the heap's to count.
-      pixels(buffer).close();
-      return (Boolean) buffer.getClass().getMethod("containsSecureLayers").invoke(buffer);
-    }
-
     private static HardwareBuffer pixels(Object buffer) throws ReflectiveOperationException {
       return (HardwareBuffer) buffer.getClass().getMethod("getHardwareBuffer").invoke(buffer);
     }
 
     /** A `ScreenshotHardwareBuffer`. */
-    private Object take(float scale) throws ReflectiveOperationException {
+    private Object take() throws ReflectiveOperationException {
       Object arguments = builder.getConstructor().newInstance();
-      builder.getMethod("setFrameScale", float.class).invoke(arguments, scale);
+      builder.getMethod("setFrameScale", float.class).invoke(arguments, 1f);
       Object listener = createListener.invoke(null);
       captureDisplay.invoke(manager, 0, builder.getMethod("build").invoke(arguments), listener);
       Object buffer = getBuffer.invoke(listener);
