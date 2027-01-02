@@ -1578,16 +1578,21 @@ impl State {
 
     // Settings.
 
-    /// A permission can be several of the simulator's. iOS ends an app that runs while one changes, a moment later, so this
-    /// waits for that: an app opened before it would be ended too.
+    /// A permission can be several of the simulator's. iOS ends an app that runs while a TCC permission changes, a moment
+    /// later, so this waits for that: an app opened before it would be ended too. CoreLocation services deliver authorization
+    /// updates live without terminating the running process.
     fn set_permission(&mut self, params: &PermissionParams, call: &Call) -> Outcome<()> {
         let PermissionParams { bundle_id, permission, state } = params;
         self.device.app(bundle_id)?;
         let services = privacy_services(*permission)?;
-        let opened = self.app.as_ref().filter(|(pid, info)| info.bundle_id == *bundle_id && is_running(*pid)).map(|(pid, _)| *pid);
-        let running = match opened {
-            None => self.device.app_pid(bundle_id, call)?,
-            opened => opened,
+        let running = if services.iter().any(|service| service.starts_with("kTCCService")) {
+            let opened = self.app.as_ref().filter(|(pid, info)| info.bundle_id == *bundle_id && is_running(*pid)).map(|(pid, _)| *pid);
+            match opened {
+                None => self.device.app_pid(bundle_id, call)?,
+                opened => opened,
+            }
+        } else {
+            None
         };
         services.iter().try_for_each(|service| change(&self.touched, call, || self.device.set_privacy(service, bundle_id, *state, call)))?;
         if let Some(pid) = running
