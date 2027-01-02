@@ -25,8 +25,10 @@ export async function captureMatch(
     const { node } = await engine.tryRead(expression, reads);
     return isNodeVisible(node) ? node.rect : undefined;
   };
-  const viewportOf = async (reads: ReadWindow): Promise<ViewportSize> =>
-    (await reads.read((timeoutMs) => engine.session.observe(engine.readOperation(timeoutMs)))).viewport;
+  const frameOf = async (reads: ReadWindow): Promise<{ readonly viewport: ViewportSize; readonly screenshotScale: number | undefined }> => {
+    const { viewport, screenshotScale } = await reads.read((timeoutMs) => engine.session.observe(engine.readOperation(timeoutMs)));
+    return { viewport, screenshotScale };
+  };
   await pollReads({
     deadline,
     signal: engine.signal,
@@ -38,7 +40,7 @@ export async function captureMatch(
       try {
         const before = await boxOf(reads);
         if (before === undefined) return false;
-        const viewport = await viewportOf(reads);
+        const { viewport, screenshotScale } = await frameOf(reads);
         if (visiblePart(before, viewport) === undefined) {
           missing = `locator is outside the viewport, so it has no pixels to capture: ${shown}`;
           if (scrolls && !deadline.expired()) await engine.performUntil(expression, { kind: 'scrollIntoView' }, deadline);
@@ -48,13 +50,14 @@ export async function captureMatch(
         const relative = await requireScreenshot(engine.session.artifacts, 'locator.screenshot()')(label, engine.operationWithin(deadline));
         file = artifactFile(artifactsDir, relative);
         const after = await boxOf(reads);
-        const settled = await viewportOf(reads);
-        if (after === undefined || !sameBox(before, after) || settled.width !== viewport.width || settled.height !== viewport.height) {
+        const settled = await frameOf(reads);
+        const sameFrame = settled.viewport.width === viewport.width && settled.viewport.height === viewport.height && settled.screenshotScale === screenshotScale;
+        if (after === undefined || !sameBox(before, after) || !sameFrame) {
           missing = `locator or the viewport kept moving while its screenshot was taken: ${shown}`;
           return false;
         }
         const visible = visiblePart(after, viewport);
-        if (visible === undefined || !(await cutScreenshotFile(file, viewport.width, visible, 'locator.screenshot()', engine.signal))) {
+        if (visible === undefined || !(await cutScreenshotFile(file, viewport.width, visible, 'locator.screenshot()', engine.signal, screenshotScale))) {
           missing = `locator is outside the screenshot the engine took, so it has no pixels to capture: ${shown}`;
           return false;
         }

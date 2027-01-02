@@ -992,6 +992,7 @@ and `close_tab`, but no `tab N of M` line and no note that a tab opened.
 ```ts
 export interface EngineSnapshot {
   readonly location?: string;
+  readonly screenshotScale?: number;
   readonly root: SemanticNode;
   readonly viewport: ViewportSize;
   readonly truncated?: boolean;

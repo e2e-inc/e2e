@@ -165,4 +165,25 @@ describe('cutting a screenshot', () => {
     await expect(cut).rejects.toThrow('cancelled');
     expect(Buffer.compare(readFileSync(file), original)).toBe(0);
   });
+
+  it('uses screenshotScale instead of imageWidth / viewportWidth when the viewport is rounded', async () => {
+    const file = path.join(artifactsDir, 'screenshots', 'scaled.png');
+    const painted = { x: 20, y: 120, width: 40, height: 20 };
+    const image = { width: 201, height: 300, data: new Uint8Array(201 * 300 * 4) };
+    for (let y = painted.y * 2; y < (painted.y + painted.height) * 2; y += 1) {
+      for (let x = painted.x * 2; x < (painted.x + painted.width) * 2; x += 1) {
+        const at = (y * image.width + x) * 4;
+        image.data[at] = 10;
+        image.data[at + 1] = 200;
+        image.data[at + 2] = 30;
+        image.data[at + 3] = 255;
+      }
+    }
+    writeFileSync(file, pngOf(image));
+    expect(await cutScreenshotFile(file, 100, painted, 'locator.screenshot()', new AbortController().signal, 2)).toBe(true);
+    const cropped = await decodePng(readFileSync(file));
+    expect([cropped.width, cropped.height]).toEqual([80, 40]);
+    expect(Array.from(cropped.data.subarray(0, 4))).toEqual([10, 200, 30, 255]);
+    expect(Array.from(cropped.data.subarray(cropped.data.length - 4))).toEqual([10, 200, 30, 255]);
+  });
 });

@@ -59,13 +59,20 @@ export function describeClip(clip: ImageBox): string {
   return `{ x: ${clip.x}, y: ${clip.y}, width: ${clip.width}, height: ${clip.height} }`;
 }
 
-export async function cutScreenshotFile(file: string, viewportWidth: number, box: ImageBox, api: string, signal: AbortSignal): Promise<boolean> {
+export async function cutScreenshotFile(
+  file: string,
+  viewportWidth: number,
+  box: ImageBox,
+  api: string,
+  signal: AbortSignal,
+  screenshotScale?: number,
+): Promise<boolean> {
   const bytes = readFileSync(file);
   const size = readPngSize(bytes);
   if (size === undefined) {
     throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `${api} cuts a PNG of the viewport, and this engine's screenshot could not be read as one`);
   }
-  const scale = size.width / viewportWidth;
+  const scale = screenshotScale !== undefined && isFiniteNumber(screenshotScale) && screenshotScale > 0 ? screenshotScale : size.width / viewportWidth;
   const kept = clipBox(size, { x: box.x * scale, y: box.y * scale, width: box.width * scale, height: box.height * scale });
   if (kept === undefined) return false;
   let png: Uint8Array;

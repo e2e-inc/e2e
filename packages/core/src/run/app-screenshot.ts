@@ -44,13 +44,13 @@ export async function captureAppScreenshot(engine: LocatorEngine, artifactsDir: 
   const screenshot = requireScreenshot(engine.session.artifacts, API);
   if (fullPage) return screenshot(label, engine.operation(), { fullPage: true, ...(clip === undefined ? {} : { clip }) });
   if (clip === undefined) return screenshot(label, engine.operation());
-  const viewport = await engine.viewport(engine.deadline());
+  const { viewport, screenshotScale } = await engine.session.observe(engine.operationWithin(engine.deadline()));
   if (!overlapsViewport(clip, viewport)) throw clipOutsideViewport(API, clip, viewport);
   const relative = await screenshot(label, engine.operation());
   const file = artifactFile(artifactsDir, relative);
   let kept = false;
   try {
-    if (!(await cutScreenshotFile(file, viewport.width, clip, `${API} with a clip`, engine.signal))) {
+    if (!(await cutScreenshotFile(file, viewport.width, clip, `${API} with a clip`, engine.signal, screenshotScale))) {
       throw new TestError('INVALID_ARGUMENT', `${API} clip ${describeClip(clip)} covers less than one pixel of the screenshot; give it a larger width and height`);
     }
     kept = true;
