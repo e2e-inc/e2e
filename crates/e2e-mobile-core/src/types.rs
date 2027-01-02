@@ -1045,13 +1045,5 @@ impl std::fmt::Display for DriverFailure {
 
 impl std::error::Error for DriverFailure {}
 
-/// What every call answers: `{ ok: true, value }` or `{ ok: false, error }`.
-pub fn envelope<T: Serialize>(outcome: Outcome<T>) -> serde_json::Value {
-    match outcome {
-        Ok(value) => serde_json::json!({ "ok": true, "value": value }),
-        Err(error) => serde_json::json!({ "ok": false, "error": error }),
-    }
-}
-
 #[cfg(test)]
 mod tests;
