@@ -259,8 +259,8 @@ impl Accessibility {
         }
     }
 
-    /// The element that accessibility finds at a point of the screen, as VoiceOver does for a finger there. It sees no view
-    /// that is not an element, so a plain view in front of the one it names goes unnoticed.
+    /// The element that accessibility finds at a point of the screen held upright, as VoiceOver does for a finger there. It
+    /// sees no view that is not an element, so a plain view in front of the one it names goes unnoticed.
     pub fn element_at(&self, point: Point, call: &Call) -> Outcome<Option<Element>> {
         let display = NSNumber::new_u32(0);
         let at: Id = guard("naming a point", || Ok(unsafe { msg_send![class(c"NSValue")?, valueWithPoint: NSPoint { x: point.x, y: point.y }] }))?;
@@ -274,11 +274,11 @@ impl Accessibility {
 
     /// Marks the elements that a view they are in cuts off whole, by what accessibility finds where they lie. It can only
     /// be asked while `element_at` can: see where a tap asks. Once one does not answer, or `CUT_OFF_BUDGET` is spent, all
-    /// of them stay as they were read.
-    pub fn mark_cut_off(&self, list: &mut [Element], call: &Call) -> Outcome<()> {
+    /// of them stay as they were read. `upright` turns a point of the interface to where it is on the screen held upright.
+    pub fn mark_cut_off(&self, list: &mut [Element], upright: impl Fn(Point) -> Point, call: &Call) -> Outcome<()> {
         let asking = call.capped(CUT_OFF_BUDGET);
         let mut is_open = false;
-        mark_cut_off(list, |point| self.element_at(point, &asking).map_err(|_| is_open = true).ok());
+        mark_cut_off(list, |point| self.element_at(upright(point), &asking).map_err(|_| is_open = true).ok());
         if is_open { call.check() } else { Ok(()) }
     }
 

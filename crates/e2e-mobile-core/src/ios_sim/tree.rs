@@ -1109,8 +1109,10 @@ where
     let Some(asked) = Some(at).filter(is_named).or(holder.filter(is_named)) else { return Ok(Some(tap)) };
     let ends = subtree_ends(elements);
     // It is the app that is asked, and where another process draws it finds what is behind: in a browser inside the app,
-    // and under what the home screen draws over it, as the banner of a notification.
-    if element.system || elements[..at].iter().zip(&ends).any(|(holder, end)| *end > at && holder.kind == kind::REMOTE) {
+    // and under what the home screen draws over it, as the banner of a notification. In a web view of its own it finds what
+    // the page shows, also where the page cuts off what it scrolls.
+    let mut holders = elements[..at].iter().zip(&ends).filter(|(_, end)| **end > at).map(|(holder, _)| holder.kind);
+    if element.system || holders.find(|kind| matches!(*kind, WEB_VIEW | kind::REMOTE)) == Some(kind::REMOTE) {
         return Ok(Some(tap));
     }
     ios_tree::reached(screen.clip(&element.frame), tap, &mut Asking { elements, ends, at: asked, hit })
@@ -1877,6 +1879,20 @@ mod tests {
         let in_browser =
             super::reached(&browser, 2, None, Point { x: 46.0, y: 82.0 }, screen, |_| unreachable!("what another process draws is not asked about"));
         assert_eq!(in_browser.unwrap(), Some(Point { x: 46.0, y: 82.0 }));
+        // A box of a page that scrolls is no element, and still lists the rows that it cuts off, over what is below it.
+        let page = [
+            named(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]),
+            named(1, WEB_VIEW, "Page", [100.0, 100.0, 260.0, 260.0]),
+            named(2, kind::REMOTE, "", [100.0, 100.0, 260.0, 260.0]),
+            named(3, BUTTON, "Item 3", [100.0, 188.0, 260.0, 44.0]),
+            named(3, BUTTON, "Item 4", [100.0, 232.0, 260.0, 44.0]),
+            named(3, BUTTON, "Delete all", [100.0, 200.0, 260.0, 120.0]),
+        ];
+        let on_page = |at: usize| {
+            let finds = |point: Point| Ok(Some(page[if point.y < 200.0 { 3 } else { 5 }].clone()));
+            super::reached(&page, at, None, page[at].frame.center(), screen, finds).unwrap()
+        };
+        assert_eq!([on_page(3), on_page(4)], [Some(Point { x: 230.0, y: 192.4 }), None]);
         let under_banner =
             [el(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]), Element { system: true, ..el(1, BUTTON, "Messages", [8.0, 60.0, 386.0, 76.0]) }];
         let on_banner = super::reached(&under_banner, 1, None, Point { x: 201.0, y: 98.0 }, screen, |_| unreachable!("the app is not asked about a banner"));

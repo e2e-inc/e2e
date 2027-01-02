@@ -639,7 +639,7 @@ impl State {
             |facing| {
                 let (app, mut elements) = self.elements(call)?;
                 if asks_about_points(facing, &app) {
-                    self.accessibility.mark_cut_off(&mut elements.list, call)?;
+                    self.accessibility.mark_cut_off(&mut elements.list, |point| hid::upright(point, facing, self.size), call)?;
                 }
                 Ok(Some((app, elements)))
             },
@@ -935,7 +935,8 @@ impl State {
             {
                 let source = tree.sources[node.index as usize];
                 let holder = target.holder(&tree.nodes, node.index as usize).map(|holder| tree.sources[holder]);
-                match tree::reached(&look.list, source, holder, at, viewport.rect(), |point| state.accessibility.element_at(point, call))? {
+                let find = |point| state.accessibility.element_at(hid::upright(point, look.orientation, state.size), call);
+                match tree::reached(&look.list, source, holder, at, viewport.rect(), find)? {
                     Some(point) => (tap, open.at) = (Some((point, node.rect)), Some(point)),
                     None => open.reach = Reach::Covered,
                 }
@@ -1743,11 +1744,10 @@ fn drops_shift(os_version: &str) -> bool {
     os_version.split('.').next().and_then(|major| major.parse::<u32>().ok()).is_some_and(|major| major < 27)
 }
 
-/// Whether accessibility can be asked what lies at a point of the screen of this app. A point is asked about as the app has
-/// it, which is as the screen has it only while it stands upright: turned on its side, nothing is found where an element
-/// plainly is. The frames of the home screen are turned once read.
+/// Whether accessibility can be asked what lies at a point of the screen of this app. The home screen draws over the apps,
+/// and how it finds its elements while the device is turned was not seen. Nor was how an iPad held upside down finds any.
 fn asks_about_points(facing: Orientation, app: &App) -> bool {
-    facing == Orientation::Portrait && !app.is_home()
+    facing != Orientation::PortraitUpsideDown && !app.is_home()
 }
 
 /// Runs `read` until the interface faces the same way before and after it, since frames that were read while the device
