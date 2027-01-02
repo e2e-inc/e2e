@@ -334,8 +334,8 @@ impl Drop for FirstKeyboards {
 /// Sets the status bar of a device to a fixed look, or frees it again.
 type SetStatusBar = Box<dyn Fn(bool) -> Outcome<()>>;
 
-/// The fixed status bar of screenshots that are compared. It takes most of a second to be drawn, so it stays for the next
-/// one, until something acts on the device or this goes away.
+/// The fixed status bar of screenshots that are compared. It takes most of a second to be drawn, so it stays across
+/// actions until a plain screenshot, a recording, or the end of the session frees it.
 struct StatusBar {
     fixed: bool,
     set: SetStatusBar,
@@ -472,8 +472,6 @@ impl State {
     /// Runs an operation that acts on the device, after which nothing that was read before holds. Before the first one the
     /// device keeps its own settings, since a session may open only to see whether the device is free.
     fn acting<T>(&mut self, call: &Call, work: impl FnOnce(&mut Self) -> Outcome<T>) -> Outcome<T> {
-        // A clock that stands still is in no action's way.
-        let _ = self.status_bar.free();
         if !self.types {
             self.device.set_hardware_keyboard(false)?;
             self.device.set_literal_typing(call)?;
