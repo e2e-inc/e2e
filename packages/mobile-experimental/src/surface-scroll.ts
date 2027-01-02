@@ -68,7 +68,8 @@ function fromMiddle({ node: { rect } }: ProjectedNode, region: Rect): number {
 
 function isBehindPart(point: Point, region: Rect, scroller: ProjectedNode, index: readonly ProjectedNode[]): boolean {
   const middle = centreOf(region);
-  const isModal = ({ kind, raw }: ProjectedNode): boolean => MODAL_KINDS.has(kind) && !raw.onKeyboard && !raw.invisible && contains(raw.rect, middle);
+  const isModal = ({ kind, raw }: ProjectedNode): boolean =>
+    MODAL_KINDS.has(kind) && !raw.onKeyboard && !raw.invisible && raw.touchable !== false && raw.rect.width > 0 && raw.rect.height > 0 && contains(raw.rect, middle);
   if (index.slice(scroller.subtreeEnd).some(isModal)) return false;
   return [-1, 1].some((dy) => startClear({ ...point, dx: 0, dy }, region, scroller, index)[0]?.y !== point.y);
 }
@@ -182,8 +183,8 @@ export class SurfaceScroll {
     }
   }
 
-  async centre(target: NodeBinding, operation: EngineCall, input: InputBudget): Promise<void> {
-    await this.centreDown(target, operation, input);
+  async centre(target: NodeBinding, operation: EngineCall, input: InputBudget, clearCover = true): Promise<void> {
+    await this.centreDown(target, operation, input, clearCover);
     await this.centreAcross(target, operation, input);
   }
 
@@ -211,7 +212,7 @@ export class SurfaceScroll {
     }
   }
 
-  private async centreDown(target: NodeBinding, operation: EngineCall, input: InputBudget): Promise<void> {
+  private async centreDown(target: NodeBinding, operation: EngineCall, input: InputBudget, clearCover: boolean): Promise<void> {
     const { rest } = this.host;
     let screen = await this.fullScreen(operation, input);
     let found = refind(target, screen.index);
@@ -237,6 +238,7 @@ export class SurfaceScroll {
       const places = this.placesOf(entry, screen);
       const shown = places.filter((place) => isInView(place, region));
       if (shown[0] !== undefined) {
+        if (!clearCover) return;
         const last = left;
         left = fromMiddle(shown[0], region);
         const next: Centring | undefined = last - left < region.height * LEAST_PROGRESS ? undefined : this.uncovering(shown, screen);

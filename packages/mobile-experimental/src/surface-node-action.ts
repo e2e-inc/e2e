@@ -328,7 +328,7 @@ export class NodeAction {
 
   private async scrolledOutOfStrip(target: NodeBinding): Promise<NodeBinding> {
     const { filling, host: { rest }, input, operation, scroll } = this;
-    await scroll.centre(target, operation, input);
+    await scroll.centre(target, operation, input, false);
     if (!input.hasSent) return target;
     return rest.relocated(target, operation, input, filling, (index) => scroll.onlyPlaceOf(target, index));
   }
