@@ -134,6 +134,9 @@ const BIOMETRIC_PROMPT: Duration = Duration::from_millis(1200);
 /// Extra settle time after `authentication_ui` appears in accessibility so `coreauthd` finishes arming its matcher.
 const BIOMETRIC_ARM: Duration = Duration::from_millis(100);
 
+/// Budget kept in reserve from the optional Face ID prompt probe so arming and posting still run under tight deadlines.
+const BIOMETRIC_RESERVE: Duration = Duration::from_millis(200);
+
 pub fn boot(udid: &str, call: &Call) -> Outcome<DeviceInfo> {
     let device = Simulators::connect()?.find(udid)?;
     device.boot(call)?;
@@ -1608,9 +1611,10 @@ impl State {
         let verdict = if result == BiometricMatch::Match { "match" } else { "nomatch" };
         // A Darwin biometric notification is not queued; if posted before `coreauthd` arms the prompt, it is dropped.
         // Cap the entire polling loop so a slow accessibility bridge cannot exhaust the caller's budget before posting.
-        let shown = if sensor == BiometricSensor::FaceId {
-            let probe = call.capped(BIOMETRIC_PROMPT);
-            match self.until(BIOMETRIC_PROMPT, &probe, |state, probe| state.face_id_prompt_shown(probe)) {
+        let probe_budget = call.remaining().saturating_sub(BIOMETRIC_RESERVE).min(BIOMETRIC_PROMPT);
+        let shown = if sensor == BiometricSensor::FaceId && !probe_budget.is_zero() {
+            let probe = call.capped(probe_budget);
+            match self.until(probe_budget, &probe, |state, probe| state.face_id_prompt_shown(probe)) {
                 Ok(shown) => shown,
                 Err(_) => {
                     call.check()?;
