@@ -31,7 +31,7 @@ import type {
 import { FIRST_SCREEN, type EngineCall } from './contract.ts';
 import { MAX_UNSETTLED, PendingErrors } from './pending-errors.ts';
 import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
-import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, normalizeNetworkEvent, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
+import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, navigationLine, normalizeNetworkEvent, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
 import { callAborted, engineCall, raceAbort } from './timing.ts';
 import {
   EngineError,
@@ -518,7 +518,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       }
       case 'navigation': {
         const safe = redacted(event);
-        appLog.navigated(safe.line);
+        if (typeof safe.line === 'string') appLog.navigated(redacted({ ...safe, line: navigationLine(safe.line) }).line);
         tellRedacted(safe);
         return;
       }
@@ -552,6 +552,9 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     },
     get tapModifiers() {
       return handle?.actions?.modifiers === true;
+    },
+    get tapPosition() {
+      return handle?.actions?.position === true;
     },
     get domClasses() {
       return handle?.domClasses === true;
@@ -660,6 +663,12 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     },
     async perform(ref, action, operation) {
       if (!declared.actions.has(action.kind)) unsupported(`the "${action.kind}" action`);
+      if (action.kind === 'tap' && action.position !== undefined) {
+        if (!session.tapPosition) unsupported('position on the "tap" action');
+        if (action.modifiers !== undefined && action.modifiers.length > 0) {
+          throw new TestError('INVALID_ARGUMENT', 'a tap takes modifiers or a position, not both');
+        }
+      }
       let sent = action;
       if ('modifiers' in action && action.modifiers !== undefined && !session.tapModifiers) {
         if (action.modifiers.length > 0) unsupported(`modifiers on the "${action.kind}" action`);

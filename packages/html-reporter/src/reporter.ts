@@ -111,7 +111,7 @@ async function renderHtml(
   const media = await pageMedia(mode, run, outputFile, signal);
   const resultsDir = toPosix(path.relative(run.projectRoot, run.artifactsRoot)) || '.';
   const traces = Object.fromEntries([...run.traces].map(([id, trace]) => [id, toPosix(trace)]));
-  const sources = await sourceFrames(run.report, run.projectRoot, (text) => run.redact(text));
+  const sources = await sourceFrames(run.report, run.projectRoot, (text) => run.redact(text), signal);
   return embedPayload(template, { report: run.report, media, resultsDir, traces, sources });
 }
 
@@ -183,11 +183,17 @@ async function embedArtifacts(
   return files;
 }
 
+const SOURCE_BATCH_SIZE = 8;
 const FRAME_BEFORE = 2;
 const FRAME_AFTER = 2;
 const MAX_LINE_CHARS = 400;
 
-async function sourceFrames(report: Report, projectRoot: string, redact: (text: string) => string): Promise<Record<string, Record<string, string>>> {
+async function sourceFrames(
+  report: Report,
+  projectRoot: string,
+  redact: (text: string) => string,
+  signal: AbortSignal | undefined,
+): Promise<Record<string, Record<string, string>>> {
   const wanted = new Map<string, Set<number>>();
   collectSources(report.run, (file, line) => {
     const lines = wanted.get(file) ?? new Set<number>();
@@ -195,19 +201,29 @@ async function sourceFrames(report: Report, projectRoot: string, redact: (text: 
     wanted.set(file, lines);
   });
   const frames: Record<string, Record<string, string>> = {};
-  for (const [file, lines] of wanted) {
-    const absolute = path.resolve(projectRoot, file);
-    const inside = path.relative(projectRoot, absolute);
-    if (inside === '' || inside.startsWith('..') || path.isAbsolute(inside)) continue;
-    const text = await readFile(absolute, 'utf8').catch(() => undefined);
-    if (text === undefined) continue;
-    const all = text.split(/\r?\n/u);
-    frames[file] = Object.fromEntries(
-      [...lines].flatMap((line) => {
-        const content = all[line - 1];
-        return content === undefined ? [] : [[String(line), redact(content).slice(0, MAX_LINE_CHARS)]];
+  const entries = [...wanted];
+  for (let offset = 0; offset < entries.length; offset += SOURCE_BATCH_SIZE) {
+    const batch = entries.slice(offset, offset + SOURCE_BATCH_SIZE);
+    const contents = await Promise.all(
+      batch.map(async ([file]) => {
+        const absolute = path.resolve(projectRoot, file);
+        const inside = path.relative(projectRoot, absolute);
+        if (inside === '' || inside.startsWith('..') || path.isAbsolute(inside)) return undefined;
+        return readFile(absolute, { encoding: 'utf8', signal }).catch(() => undefined);
       }),
     );
+    signal?.throwIfAborted();
+    for (const [index, [file, lines]] of batch.entries()) {
+      const text = contents[index];
+      if (text === undefined) continue;
+      const all = text.split(/\r?\n/u);
+      frames[file] = Object.fromEntries(
+        [...lines].flatMap((line) => {
+          const content = all[line - 1];
+          return content === undefined ? [] : [[String(line), redact(content).slice(0, MAX_LINE_CHARS)]];
+        }),
+      );
+    }
   }
   return frames;
 }

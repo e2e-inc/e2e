@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -29,6 +30,7 @@ interface Settings {
   readonly step: EngineStepFactory;
   readonly onDisconnect: (handler: () => void) => () => void;
   readonly waiters: NetworkWaiters;
+  readonly persistent?: boolean;
 }
 
 type RouteArgs = Parameters<BrowserMembers['route']>;
@@ -72,6 +74,8 @@ interface RedirectHeaders {
   readonly browserAuthorization?: boolean;
 }
 
+type WorkerTarget = 'service_worker' | 'shared_worker';
+
 interface SessionState {
   readonly worker: boolean;
   readonly serviceWorker: boolean;
@@ -85,6 +89,7 @@ interface SessionState {
   pageUserAgent?: string;
   activeRoutes: number;
   intercepting: boolean;
+  fetchFixed?: boolean;
   bypassing: boolean;
   cacheDisabled: boolean;
   configuring?: Promise<void>;
@@ -190,6 +195,15 @@ function decodeBody(raw: Buffer, encodings: readonly string[]): Buffer | undefin
   return current;
 }
 
+function toWireHeaders(headers: HeadersMap): Record<string, string> {
+  return Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, Buffer.from(value).toString('latin1')]));
+}
+
+function fromWireHeader(value: string): string {
+  const bytes = Buffer.from(value, 'latin1');
+  return isUtf8(bytes) ? bytes.toString() : value;
+}
+
 function rawHttpRequest(
   url: string,
   method: string,
@@ -201,10 +215,9 @@ function rawHttpRequest(
     const parsed = new URL(url);
     const transport = parsed.protocol === 'https:' ? https : http;
     const bodyBuf = typeof payload === 'string' ? Buffer.from(payload) : payload;
-    const outHeaders: Record<string, string> = { ...headers };
-    if (bodyBuf !== undefined && outHeaders['content-length'] === undefined && outHeaders['transfer-encoding'] === undefined) {
-      outHeaders['content-length'] = String(bodyBuf.byteLength);
-    }
+    const { 'content-length': givenLength, ...outHeaders } = toWireHeaders(headers);
+    if (givenLength !== undefined) outHeaders['content-length'] = givenLength;
+    else if (bodyBuf !== undefined && outHeaders['transfer-encoding'] === undefined) outHeaders['content-length'] = String(bodyBuf.byteLength);
     const req = transport.request(parsed, { method, headers: outHeaders, signal }, (res) => {
       const chunks: Buffer[] = [];
       let completed = false;
@@ -227,10 +240,10 @@ function rawHttpRequest(
           if (value === undefined) continue;
           const lower = key.toLowerCase();
           if (lower === 'set-cookie') {
-            for (const entry of Array.isArray(value) ? value : [value]) setCookies.push(entry);
+            for (const entry of Array.isArray(value) ? value : [value]) setCookies.push(fromWireHeader(entry));
             responseHeaders['set-cookie'] = setCookies.join('\n');
           } else {
-            responseHeaders[lower] = Array.isArray(value) ? value.join(', ') : value;
+            responseHeaders[lower] = fromWireHeader(Array.isArray(value) ? value.join(', ') : value);
           }
         }
         let body: Buffer = rawBytes;
@@ -250,8 +263,8 @@ function rawHttpRequest(
       });
     });
     req.on('error', (err) => reject(err));
-    if (bodyBuf !== undefined) req.end(bodyBuf);
-    else req.end();
+    if (bodyBuf !== undefined) req.write(bodyBuf);
+    req.end();
   });
 }
 
@@ -404,7 +417,7 @@ function forgetRequest(state: SessionState, id: string): void {
   state.fetchIds.delete(id);
 }
 
-const REQUEST_KEPT = new Set(['origin', 'referer', 'access-control-request-headers', 'access-control-request-method']);
+const REQUEST_KEPT = new Set(['origin', 'access-control-request-headers', 'access-control-request-method']);
 
 const BODY_HEADERS = ['content-type', 'content-encoding', 'content-language', 'content-location'];
 
@@ -601,7 +614,7 @@ export class CdpNetworkManager {
     };
   }
 
-  async attachSession(session: Session, type: 'page' | 'worker' | 'service_worker' = 'page'): Promise<void> {
+  async attachSession(session: Session, type: 'page' | 'worker' | WorkerTarget = 'page'): Promise<void> {
     if (this.sessions.has(session)) return;
     const state: SessionState = {
       worker: type === 'worker', serviceWorker: type === 'service_worker', requests: new Map(), paused: new Map(), redirects: new Map(), fetchIds: new Map(), authAttempts: new Set(),
@@ -735,7 +748,7 @@ export class CdpNetworkManager {
     );
     try {
       const setup = [this.configure(session, state)];
-      if (type !== 'worker') setup.push(this.emulate(session));
+      if (type !== 'worker' && (this.offline || this.settings.persistent === true)) setup.push(this.emulate(session));
       else if (this.offline) setup.push(this.emulate(session).catch(() => undefined));
       if (type === 'page' && this.headers !== undefined) setup.push(this.blockRegistration(session, state));
       await Promise.all(setup);
@@ -753,11 +766,29 @@ export class CdpNetworkManager {
     state.registrationBlock = identifier;
   }
 
-  async attachServiceWorker(session: Session): Promise<void> {
+  async attachWorkerTarget(session: Session, type: WorkerTarget): Promise<void> {
     const enabled = Promise.all([session.send('Network.enable'), session.send('Runtime.enable')]);
-    await Promise.all([enabled, this.attachSession(session, 'service_worker')]);
+    await Promise.all([enabled, this.attachSession(session, type)]);
     session.on('Inspector.targetReloadedAfterCrash', () => void session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined));
+    const state = this.sessions.get(session);
+    if (type === 'shared_worker' && state !== undefined) {
+      await state.configuring?.catch(() => undefined);
+      state.fetchFixed = true;
+    }
     await session.send('Runtime.runIfWaitingForDebugger');
+  }
+
+  abandonSession(session: Session): void {
+    const state = this.sessions.get(session);
+    if (!state) return;
+    this.sessions.delete(session);
+    for (const remove of state.off) remove();
+    for (const request of state.requests.values()) request.finish?.('session detached');
+    state.requests.clear();
+    state.paused.clear();
+    state.redirects.clear();
+    state.authAttempts.clear();
+    state.fetchIds.clear();
   }
 
   async detachSession(session: Session): Promise<void> {
@@ -877,7 +908,7 @@ export class CdpNetworkManager {
       if (state.bypassing !== bypass) {
         changes.push(session.send('Network.setBypassServiceWorker', { bypass }).then(() => { state.bypassing = bypass; }));
       }
-      if (state.intercepting !== intercept) {
+      if (state.intercepting !== intercept && state.fetchFixed !== true) {
         const command = intercept ? session.send('Fetch.enable', { patterns: [{ urlPattern: '*' }], handleAuthRequests }) : session.send('Fetch.disable');
         changes.push(command.then(() => { state.intercepting = intercept; }));
       }
@@ -994,19 +1025,19 @@ export class CdpNetworkManager {
       }
     }
     const send = () => raceAbort(() => fetch(request.url, {
-      signal, method: request.method, headers, redirect: 'manual',
+      signal, method: request.method, headers: toWireHeaders(headers), redirect: 'manual',
       ...(payload === undefined ? {} : { body: payload }),
     }), signal, 'route.fetch');
     try {
       let result = await send();
       if (basicAuth && acceptsCredentials(result.status, result.headers.get('www-authenticate'))) {
         await result.body?.cancel();
-        await storeCookies(result.headers.getSetCookie(), result.url || request.url);
+        await storeCookies(result.headers.getSetCookie().map(fromWireHeader), result.url || request.url);
         await authorize(basicAuth);
         result = await send();
       }
-      const responseHeaders = Object.fromEntries(result.headers);
-      const setCookies = result.headers.getSetCookie();
+      const responseHeaders = Object.fromEntries([...result.headers].map(([name, value]) => [name, fromWireHeader(value)]));
+      const setCookies = result.headers.getSetCookie().map(fromWireHeader);
       if (setCookies.length) responseHeaders['set-cookie'] = setCookies.join('\n');
       await storeCookies(setCookies, result.url || request.url);
       if (result.bodyUsed) {

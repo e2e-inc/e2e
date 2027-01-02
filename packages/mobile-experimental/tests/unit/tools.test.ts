@@ -37,8 +37,8 @@ describe('agent tool pack', () => {
   it('dispatches to the engine with a handle open, and refuses with none', async () => {
     const iosH = await started({ platform: 'ios' });
     const androidH = await started({ platform: 'android', device: 'emulator-5554' });
-    iosH.fake.respond('listApps', () => [{ bundleId: 'com.apple.reminders', name: 'Reminders', system: true }]);
-    androidH.fake.respond('listApps', () => [{ bundleId: 'com.android.deskclock', name: 'Clock', system: true }]);
+    iosH.fake.respond('listApps', () => [{ bundleId: 'com.apple.reminders', name: 'Reminders' }]);
+    androidH.fake.respond('listApps', () => [{ bundleId: 'com.android.deskclock', name: 'Clock' }]);
     const [ios, android, iosFake, androidFake] = [iosH.engine, androidH.engine, iosH.fake, androidH.fake];
     const tools = mobileTools(ios, android);
     const run = async (name: string, input: unknown) =>

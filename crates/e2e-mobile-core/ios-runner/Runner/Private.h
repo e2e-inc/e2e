@@ -16,15 +16,17 @@ extern const NSInteger E2EFailureDelivered;
 /// The code of an error that says this Xcode has no such private call. Nothing was sent.
 extern const NSInteger E2EFailureMissing;
 
-/// A finger that goes down at `from`, moves off after `hold` seconds, reaches `to` in `move` more, and lifts at `lift`.
+/// A finger that goes down at `from`, moves off after `hold` seconds, reaches `to` in `move` more, and lifts at `lift`. One
+/// that `slows` comes to a stop there, so that a list it drags stays where it was dragged.
 typedef struct {
   CGPoint from, to;
   double start, hold, move, lift;
+  bool slows;
 } E2EStroke;
 
 @interface E2EPrivate : NSObject
 
-/// Which private paths this Xcode has: `touch`, `text`, `key`, `snapshot`, `screenshot`, `foreground`.
+/// Which private paths this Xcode has: `touch`, `taps`, `text`, `key`, `snapshot`, `screenshot`, `foreground`, `hit`.
 + (NSSet<NSString *> *)capabilities;
 
 /// Runs `block`; an Objective-C exception from XCTest becomes an error, marked delivered since the call was under way.
@@ -33,6 +35,12 @@ typedef struct {
 /// Plays strokes one after another, with no wait for the app to go idle. With `confirm` it returns once the app has
 /// handled the touch, and otherwise once testmanagerd has torn the event down.
 + (BOOL)touch:(const E2EStroke *)strokes count:(NSInteger)count confirm:(BOOL)confirm error:(NSError **)error;
+
+/// Taps each of `points` in turn: `hold` seconds down, and `gap` seconds up before the next. testmanagerd plays the
+/// fingers of an ordinary event back to back, so one touches in the instant the last one lifts, and it answers an event
+/// of one tap only 200 ms after the lift. This hands it one composed stream instead, which it plays with these times.
+/// Fails with `E2EFailureMissing` only when no stream went out.
++ (BOOL)taps:(NSArray<NSValue *> *)points hold:(double)hold gap:(double)gap error:(NSError **)error;
 
 /// Types into whatever has the focus, `rate` characters a second. A backspace erases.
 + (BOOL)type:(NSString *)text rate:(NSUInteger)rate error:(NSError **)error;
@@ -48,21 +56,53 @@ typedef struct {
 /// Hides the software keyboard, or shows it, as the key for it on a hardware keyboard does.
 + (BOOL)toggleKeyboard:(NSError **)error;
 
-/// One accessibility snapshot. The nodes conform to XCUIElementSnapshot.
-+ (nullable id<XCUIElementSnapshot>)snapshot:(pid_t)pid maxDepth:(NSInteger)maxDepth error:(NSError **)error;
+/// One accessibility snapshot. The nodes conform to XCUIElementSnapshot. With `behindModals` it has also what a modal
+/// view hides from VoiceOver, as a popover does with the screen around it. An app that iOS stops while it is asked never
+/// answers, and `timeout` is how many seconds it is waited for then: 0 for as long as XCTest waits.
++ (nullable id<XCUIElementSnapshot>)snapshot:(pid_t)pid maxDepth:(NSInteger)maxDepth behindModals:(BOOL)behindModals timeout:(NSTimeInterval)timeout error:(NSError **)error;
 
-/// What XCUIElementSnapshot leaves out: 1 has the keyboard focus, 2 is a heading.
+/// Waits until testmanagerd has answered for the event before, which is when it takes the next one. What is read after
+/// this is what that next event finds.
++ (BOOL)finish:(NSError **)error;
+
+/// What XCUIElementSnapshot leaves out: 1 has the keyboard focus, 2 is a heading, 8 is a link, 16 takes text, 32 is a
+/// text view.
 + (NSInteger)flagsOf:(id<XCUIElementSnapshot>)node;
+
+/// The UIKit class behind the element, or nil where this iOS does not report it.
++ (nullable NSString *)viewClassOf:(id<XCUIElementSnapshot>)node;
+
+/// What tells the element from all others of its app, and stays the same for as long as it lives. Nil where this Xcode does
+/// not say.
++ (nullable NSString *)addressOf:(id<XCUIElementSnapshot>)node;
 
 /// The point UIKit's hit test finds the element visible at before `deadline`, when accessibility reports one.
 /// Sets `timedOut` if the accessibility server did not reply in time.
 + (nullable NSValue *)visiblePointOf:(id<XCUIElementSnapshot>)node before:(NSDate *)deadline timedOut:(BOOL *)timedOut;
+
+/// Where the app says that a tap is for the element, read now and not when the snapshot was taken. Nil when accessibility
+/// does not report it by `deadline`, or this Xcode cannot ask.
++ (nullable NSValue *)activationPointOf:(id<XCUIElementSnapshot>)node before:(NSDate *)deadline;
+
+/// What accessibility finds at each of `points` of the screen, as VoiceOver does for a finger there: the element, read
+/// alone, `NSNull` where there is none, or `@NO` where the accessibility server did not answer by `deadline`, or where an
+/// element that it found could not be read.
++ (NSArray *)elementsAt:(NSArray<NSValue *> *)points before:(NSDate *)deadline;
+
+/// The process that drew what accessibility finds at each of `points`: `NSNull` where there is nothing, or `@NO` where there
+/// was no answer by `deadline`. What it finds is not read, since such a read takes a tenth of a second now and then.
++ (NSArray *)ownersAt:(NSArray<NSValue *> *)points before:(NSDate *)deadline;
 
 /// The apps in front, the topmost first. A system alert makes SpringBoard the one.
 + (NSArray<XCUIApplication *> *)foreground;
 
 /// The screen as testmanagerd encodes it: `public.png` or `public.jpeg`. Its pixels are always portrait.
 + (nullable NSData *)screenshot:(NSString *)type quality:(double)quality error:(NSError **)error;
+
+/// The screen as a JPEG, as `screenshot:` has it, for a thread that is not the main one. XCTest takes 110 ms there to
+/// notice an answer that comes in 30, so this waits for testmanagerd itself. Nil where it gave none within `seconds`:
+/// `screenshot:`, which is what an Xcode without this call gets, would wait much longer for the same one.
++ (nullable NSData *)frame:(double)quality within:(NSTimeInterval)seconds;
 
 @end
 

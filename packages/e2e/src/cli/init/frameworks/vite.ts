@@ -30,9 +30,13 @@ export const vite: Framework = {
     const dev = manifest.scripts?.[DEV_SCRIPT];
     if (dev === undefined) return unsupported(`package.json has no ${DEV_SCRIPT} script`);
     const commands = launchedCommands(dev);
-    const server = commands.findIndex((command) => command[0] === 'vite' && !OTHER_COMMANDS.has(command[1] ?? ''));
-    const command = commands[server];
-    if (command === undefined) return unsupported(`the ${DEV_SCRIPT} script does not start the Vite dev server`);
+    const server = commands.findIndex(({ words }) => words[0] === 'vite' && !OTHER_COMMANDS.has(words[1] ?? ''));
+    const launch = commands[server];
+    if (launch === undefined) return unsupported(`the ${DEV_SCRIPT} script does not start the Vite dev server`);
+    const { words: command, prefersScript } = launch;
+    if (prefersScript && manifest.scripts?.['vite'] !== undefined) {
+      return unsupported(`the ${DEV_SCRIPT} script runs the package.json vite script`);
+    }
     const options = command[1] === 'dev' || command[1] === 'serve' ? command.slice(2) : command.slice(1);
     const end = options.indexOf('--');
     const args = end === -1 ? options : options.slice(0, end);
@@ -40,7 +44,7 @@ export const vite: Framework = {
       return unsupported(`the ${DEV_SCRIPT} script names its own Vite config`);
     }
     const root = args.some((word, index) => !word.startsWith('-') && !isOptionValue(args[index - 1] ?? '', word));
-    if (root || commands.slice(0, server).some((earlier) => earlier[0] === 'cd')) {
+    if (root || commands.slice(0, server).some((earlier) => earlier.words[0] === 'cd')) {
       return unsupported(`the ${DEV_SCRIPT} script serves another directory`);
     }
     const flag = portFlag(args);

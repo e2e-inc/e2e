@@ -374,7 +374,7 @@ test('pauses later', { timeout: 30_000 }, async ({ screen }) => {
 `,
     });
     expect(e2e(dir, ['run', 'tests/pages.e2e.ts', '--step']).exitCode).toBe(0);
-    const run = start(dir, ['run', 'tests/pause.e2e.ts']);
+    const run = start(dir, ['run', 'tests/pause.e2e.ts', '--output', '.e2e-pause']);
     await run.shows('waiting for the other run');
 
     const other = e2e(dir, ['run', '--step', 'next']);
@@ -738,7 +738,7 @@ export default {
     const interrupt = new AbortController();
 
     const outcome = servePauses(
-      { cwd: dir, env: ENV, files: ['tests/pause.e2e.ts'], interruptSignal: interrupt.signal, processOutput: output.processOutput },
+      { cwd: dir, env: ENV, files: ['tests/pause.e2e.ts'], output: '.e2e-pause', interruptSignal: interrupt.signal, processOutput: output.processOutput },
       '0.0.0',
       () => interrupt.abort(),
       stdin,

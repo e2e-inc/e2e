@@ -59,8 +59,6 @@ export function screenOf({ nodes, viewport = PHONE, ...given }: ScreenFixture, p
     orientation: 'portrait',
     keyboard: { state: 'absent' },
     truncated: false,
-    warnings: [],
-    captureMs: 0,
     ...given,
   };
 }

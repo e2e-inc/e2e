@@ -403,7 +403,7 @@ describe('toContainEqual', () => {
     e2eExpect([new DataView(buffer)]).not.toContainEqual(new DataView(other));
     e2eExpect([buffer]).toContain(new Uint8Array([1, 2]).buffer);
     e2eExpect([buffer]).not.toContain(other);
-    failsWith(() => e2eExpect([buffer]).toContainEqual(other), 'expected [{}] to contain an item equal to {}');
+    failsWith(() => e2eExpect([buffer]).toContainEqual(other), 'expected ["ArrayBuffer { [Uint8Contents]: <01 02>, [byteLength]: 2 }"] to contain an item equal to ArrayBuffer { [Uint8Contents]: <01 03>, [byteLength]: 2 }');
     function* forever(): Generator<{ sku: string }> {
       yield { sku: 'a' };
       for (;;) yield { sku: 'b' };

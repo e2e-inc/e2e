@@ -2,8 +2,9 @@
 //! that its installer leaves empty.
 
 use crate::call::Call;
-use std::fs::File;
+use std::fs::{DirBuilder, File};
 use std::io::{Error, ErrorKind, Read, Result, Seek, SeekFrom, Take};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 
 /// The directories of Android's installer, and what an APK calls the same thing.
@@ -93,6 +94,34 @@ impl<R: Read> Read for Wanted<'_, R> {
     }
 }
 
+/// Removes `.e2e-<pid>` staging directories left behind by processes that are no longer running.
+fn sweep_stale_staging(lib: &Path) {
+    let Ok(entries) = std::fs::read_dir(lib) else { return };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|seen| seen.is_dir()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(".e2e-"))
+            .filter(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|pid| pid.parse::<libc::pid_t>().ok())
+            .filter(|pid| *pid > 0)
+        else {
+            continue;
+        };
+        if pid as u32 == std::process::id() {
+            continue;
+        }
+        // SAFETY: signal 0 only checks whether the process exists.
+        let gone = unsafe { libc::kill(pid, 0) == -1 } && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        if gone {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// Puts the libraries of the app in `directory` where the engine looks for them, unless some are there. They come in with one
 /// rename, so an engine that starts meanwhile sees all of them or none.
 pub fn unpack(directory: &Path, call: &Call) -> Result<()> {
@@ -103,13 +132,14 @@ pub fn unpack(directory: &Path, call: &Call) -> Result<()> {
         if !is_empty {
             continue;
         }
+        sweep_stale_staging(&lib);
         let mut apk = File::open(directory.join("base.apk"))?;
         let Some(libraries) = libraries(&mut apk, abi)?.filter(|libraries| !libraries.is_empty()) else { continue };
         let staging = lib.join(format!(".e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&staging);
-        let copied = std::fs::create_dir(&staging).and_then(|()| {
+        let copied = DirBuilder::new().mode(0o755).create(&staging).and_then(|()| {
             for library in &libraries {
-                let mut target = File::options().write(true).create_new(true).open(staging.join(&library.name))?;
+                let mut target = File::options().write(true).create_new(true).mode(0o644).open(staging.join(&library.name))?;
                 if std::io::copy(&mut Wanted(content(&mut apk, library)?, call), &mut target)? != library.size {
                     return Err(broken());
                 }
@@ -178,13 +208,24 @@ pub mod tests {
             ("classes.dex", b"five", 8),
             ("lib/arm64-v8a/libd.so", b"six", 0),
         ];
+        use std::os::unix::fs::PermissionsExt;
         let directory = app("names", &zip(&files));
+        // A stale staging directory (dead PID) is swept, while a live process's staging directory is preserved.
+        let stale = directory.join("lib").join(format!(".e2e-{}", i32::MAX));
+        let live = directory.join("lib").join(format!(".e2e-{}", std::os::unix::process::parent_id()));
+        std::fs::create_dir(&stale).unwrap();
+        std::fs::create_dir(&live).unwrap();
         unpack(&directory, &call(30_000)).unwrap();
         let place = directory.join("lib").join("arm64");
         let mut names: Vec<_> = std::fs::read_dir(&place).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         assert_eq!(names, ["liba.so", "libd.so"]);
         assert_eq!(std::fs::read(place.join("libd.so")).unwrap(), b"six");
+        assert_eq!(std::fs::metadata(&place).unwrap().permissions().mode() & 0o022, 0, "unpacked dir is not group/world writable");
+        assert_eq!(std::fs::metadata(place.join("libd.so")).unwrap().permissions().mode() & 0o133, 0, "unpacked .so is not writable by others or executable");
+        assert!(!stale.exists(), "stale staging directory is removed");
+        assert!(live.exists(), "live process staging directory is preserved");
+        std::fs::remove_dir_all(&live).unwrap();
         assert_eq!(std::fs::read_dir(directory.join("lib")).unwrap().count(), 1, "no staging directory is left");
         std::fs::remove_dir_all(directory).unwrap();
     }

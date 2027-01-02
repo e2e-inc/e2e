@@ -334,6 +334,32 @@ describe('applyTestFilters', () => {
     expect(received!.context.signal.aborted).toBe(true);
   });
 
+  it('redacts a secret that dropping color codes or collapsing whitespace puts back together', async () => {
+    const candidates = await candidatesOf('a');
+    const colored = `${SECRET.slice(0, 6)}\u001b[31m${SECRET.slice(6)}`;
+    const { scope: value, notices } = scope();
+    const applied = await applyTestFilters(
+      [
+        filterOf('throws', () => {
+          throw new Error(`rejected ${colored}`);
+        }),
+        filterOf('answers', (_tests, { log }) => {
+          log(`diff ${colored}`);
+          return { exclude: { [idOf(candidates, 'a')]: `reason ${colored}` }, note: `note ${colored}` };
+        }),
+      ],
+      candidates,
+      value,
+    );
+    const written = [...notices.map((notice) => notice.message), applied.decisions[1]!.note, applied.excluded.get(idOf(candidates, 'a'))!.reason];
+    expect(written).toEqual([
+      expect.stringMatching(/rejected <secret:[^>]+>$/),
+      expect.stringMatching(/^diff <secret:[^>]+>$/),
+      expect.stringMatching(/^note <secret:[^>]+>$/),
+      expect.stringMatching(/^reason <secret:[^>]+>$/),
+    ]);
+  });
+
   it('redacts static secrets, credential passwords, and provider keys across reasons, notes, log lines, and redact()', async () => {
     const key = 'sk-proj-filter-9e2b7d4a1c6f8035';
     registerProviderKey('filter.model-key', key);

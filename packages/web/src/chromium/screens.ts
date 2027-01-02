@@ -36,7 +36,7 @@ function listScreens(surface: ChromiumSurface, call: EngineCall, bound: 'deadlin
       if (connection.identity !== undefined) throw new EngineError('NODE_STALE', message, { retryable: true });
       if (tabs.length > 0) throw new EngineError('ENGINE_FAILURE', message, { retryable: false });
     }
-    if (call.screenId !== undefined && !listed.some(Boolean)) throw invalidState(NO_PAGE_OPEN);
+    if (surface.browserLost() || (call.screenId !== undefined && !listed.some(Boolean))) throw invalidState(NO_PAGE_OPEN);
     return {
       screens: listed.filter((screen) => screen !== undefined),
       primaryId: listed[tabs.findIndex((tab) => surface.isFirst(tab))]?.id,

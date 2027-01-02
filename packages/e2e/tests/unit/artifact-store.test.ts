@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ArtifactStore, StoredArtifact } from '../../src/types/artifacts.ts';
 import type { ResolvedTarget } from '../../src/config/project.ts';
 import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
-import { createAttemptArtifacts } from '../../src/run/artifacts.ts';
+import { createAttemptArtifacts, type AttemptArtifacts } from '../../src/run/artifacts.ts';
 import { buildReport } from '../../src/report/build.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 
@@ -19,6 +19,12 @@ function root(): string {
 afterEach(() => {
   for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
+
+function attemptArtifacts(options: Parameters<typeof createAttemptArtifacts>[0]): AttemptArtifacts {
+  const artifacts = createAttemptArtifacts(options);
+  mkdirSync(artifacts.dir, { recursive: true });
+  return artifacts;
+}
 
 function capturing(): ArtifactStore & { puts: StoredArtifact[] } {
   const puts: StoredArtifact[] = [];
@@ -34,7 +40,7 @@ function capturing(): ArtifactStore & { puts: StoredArtifact[] } {
 describe('createAttemptArtifacts with an ArtifactStore', () => {
   it('hands each artifact to the store as produced, with bytes, digest, and identity, and records the ref', async () => {
     const store = capturing();
-    const artifacts = createAttemptArtifacts({
+    const artifacts = attemptArtifacts({
       artifactsRoot: root(),
       segments: ['web', 'test-1', 'attempt-0'],
       attemptId: 'att-1',
@@ -68,7 +74,7 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
 
   it('hands the store the report-owning attempt id while artifact ids still mint from the member', async () => {
     const store = capturing();
-    const artifacts = createAttemptArtifacts({
+    const artifacts = attemptArtifacts({
       artifactsRoot: root(),
       segments: ['web', 'group', 'attempt-0'],
       attemptId: 'member-private',
@@ -83,7 +89,7 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
   });
 
   it('keeps the local record and omits ref when the store fails, without throwing', async () => {
-    const artifacts = createAttemptArtifacts({
+    const artifacts = attemptArtifacts({
       artifactsRoot: root(),
       segments: ['web', 't', 'attempt-0'],
       attemptId: 'a',
@@ -108,7 +114,7 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
       signals.push(signal);
       return new Promise<never>(() => undefined);
     };
-    const artifacts = createAttemptArtifacts({
+    const artifacts = attemptArtifacts({
       artifactsRoot: root(),
       segments: ['web', 't', 'attempt-0'],
       attemptId: 'a',
@@ -129,7 +135,7 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
   });
 
   it('ignores an empty ref', async () => {
-    const artifacts = createAttemptArtifacts({
+    const artifacts = attemptArtifacts({
       artifactsRoot: root(),
       segments: ['web', 't', 'attempt-0'],
       attemptId: 'a',
@@ -145,7 +151,7 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
   it('refuses a path outside the attempt directory before reading it or handing it to the store', async () => {
     const store = capturing();
     const artifactsRoot = root();
-    const artifacts = createAttemptArtifacts({ artifactsRoot, segments: ['web', 'test-1', 'attempt-0'], attemptId: 'att-1', store });
+    const artifacts = attemptArtifacts({ artifactsRoot, segments: ['web', 'test-1', 'attempt-0'], attemptId: 'att-1', store });
     const outside = path.join(artifactsRoot, 'outside.webm');
     writeFileSync(outside, 'not the attempt\'s');
     symlinkSync(outside, path.join(artifacts.dir, 'linked.webm'));
@@ -161,7 +167,7 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
 
   it('reports an artifact under its normalized path', async () => {
     const store = capturing();
-    const artifacts = createAttemptArtifacts({ artifactsRoot: root(), segments: ['web', 'test-1', 'attempt-0'], attemptId: 'att-1', store });
+    const artifacts = attemptArtifacts({ artifactsRoot: root(), segments: ['web', 'test-1', 'attempt-0'], attemptId: 'att-1', store });
     mkdirSync(path.join(artifacts.dir, 'video'));
     writeFileSync(path.join(artifacts.dir, 'video', 'one.webm'), 'inside');
     artifacts.sink.register('video', './video/../video/one.webm');
@@ -176,7 +182,7 @@ describe('artifact redaction labels', () => {
   it('marks files that never appeared incomplete and keeps reports schema-valid', async () => {
     const store = capturing();
     const attemptId = uuidv7();
-    const artifacts = createAttemptArtifacts({
+    const artifacts = attemptArtifacts({
       artifactsRoot: root(),
       segments: ['web', 'test-1', 'attempt-0'],
       attemptId,
@@ -259,7 +265,7 @@ describe('artifact redaction labels', () => {
 
   it('labels each kind by what the runner masked, and hands the store that label and a video\'s start time', async () => {
     const store = capturing();
-    const artifacts = createAttemptArtifacts({
+    const artifacts = attemptArtifacts({
       artifactsRoot: root(),
       segments: ['web', 'test-1', 'attempt-0'],
       attemptId: 'att-1',

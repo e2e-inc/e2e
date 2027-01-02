@@ -356,6 +356,57 @@ describe('video', () => {
     expect(existsSync(directory)).toBe(false);
   });
 
+  it('still waits for an immediate close and video cleanup when stop consumes the whole timeout, and imposes no cap when timeoutMs is omitted', async () => {
+    vi.useFakeTimers();
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), ms);
+      return controller.signal;
+    });
+    try {
+      const h = harness();
+      h.fake.respond('stopVideo', (_args, call) => {
+        if (call.signal.aborted) return Promise.reject(new Error('aborted'));
+        return new Promise((_resolve, reject) => {
+          call.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+      });
+      await openHandle(h);
+      await h.handle.artifacts!.startVideo!(operation());
+      const directory = path.dirname(requested(h));
+      const before = h.fake.calls.length;
+      let dirExistsAtSettle: boolean | undefined;
+      const disposing = h.worker.dispose({ signal: new AbortController().signal, timeoutMs: 0 }).then(() => {
+        dirExistsAtSettle = existsSync(directory);
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      await disposing;
+      expect(h.fake.methods(before)).toEqual(['stopVideo', 'close']);
+      expect(dirExistsAtSettle).toBe(false);
+
+      const unbounded = harness();
+      let finishClose: (() => void) | undefined;
+      // oxlint-disable-next-line e2e/no-test-sleep -- fake-timer delay modeling a stopVideo longer than 30 s
+      unbounded.fake.respond('stopVideo', () => new Promise<void>((resolve) => { setTimeout(resolve, 35_000); }));
+      unbounded.fake.respond('close', () => new Promise<void>((resolve) => { finishClose = resolve; }));
+      await openHandle(unbounded);
+      await unbounded.handle.artifacts!.startVideo!(operation());
+      const unboundedDir = path.dirname(requested(unbounded));
+      let settled = false;
+      const closing = unbounded.worker.dispose({ signal: new AbortController().signal }).then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(35_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(settled).toBe(false);
+      finishClose!();
+      await closing;
+      expect(settled).toBe(true);
+      expect(existsSync(unboundedDir)).toBe(false);
+    } finally {
+      timeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('removes the video directory when stop times out and native close fails', async () => {
     const h = harness();
     h.fake.respond('stopVideo', () => { throw new Refusal('TIMEOUT', 'the recorder is still finishing'); });

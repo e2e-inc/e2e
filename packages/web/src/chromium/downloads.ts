@@ -60,8 +60,15 @@ export class CdpDownloadManager {
   }
 
   private async enable(): Promise<string> {
-    const downloadPath = this.settings.downloads?.dir ?? this.scratch ?? await mkdtemp(path.join(this.settings.downloadRoot ?? this.settings.dir, 'browser-downloads-'));
-    if (this.settings.downloads === undefined) this.scratch = downloadPath;
+    let downloadPath: string;
+    if (this.settings.downloads !== undefined) {
+      downloadPath = this.settings.downloads.dir;
+    } else if (this.settings.downloadRoot === undefined) {
+      downloadPath = this.settings.dir;
+    } else {
+      downloadPath = this.scratch ?? await mkdtemp(path.join(this.settings.downloadRoot, 'browser-downloads-'));
+      this.scratch = downloadPath;
+    }
     await this.connection.root.send('Browser.setDownloadBehavior', {
       ...this.context, behavior: 'allowAndName', downloadPath, eventsEnabled: true,
     });

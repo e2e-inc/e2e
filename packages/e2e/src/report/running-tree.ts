@@ -133,11 +133,15 @@ export class RunningTree {
     const prompt = held === undefined ? [] : heldStepRows(this.pc, held.event, maxWidth).slice(0, budget);
     const current = [...this.stepRows(test, maxEvents, budget - prompt.length, now), ...prompt];
     const room = budget - current.length;
-    const rendered = (test.ran ?? test.steps).map((step) => stepLine(this.pc, step, { maxWidth, depth: step.groups.length }));
-    let finished: string[] = [];
+    const finished: string[] = [];
     if (room > 0) {
-      const folded = rendered.length - room + 1;
-      finished = folded > 1 ? [foldMarker(this.pc, folded, 'step'), ...rendered.slice(folded)] : rendered;
+      const steps = test.ran ?? test.steps;
+      const folded = steps.length > room ? steps.length - room + 1 : 0;
+      if (folded > 0) finished.push(foldMarker(this.pc, folded, 'step'));
+      for (let index = folded; index < steps.length; index += 1) {
+        const step = steps[index]!;
+        finished.push(stepLine(this.pc, step, { maxWidth, depth: step.groups.length }));
+      }
     }
     return [...finished, ...current].map((row) => `${DETAIL_INDENT}${row}`);
   }

@@ -143,7 +143,7 @@ mobile({ platform: 'ios', app, device: ['iPhone 17', 'iPhone 17 Pro'] });
   [provisionamento](#boot-and-prepare) que nenhuma outra sessão do agent-device
   detém, até o número de slots da execução. Um iPhone ou iPad pareado e
   alcançável (por USB ou pela rede) conta como inicializado. Se outras sessões
-  detêm todos os inicializados, o provisionamento falha.
+  detêm todos os inicializados, o provisionamento falha com `DEVICE_BUSY`.
   O provisionamento registra no log cada dispositivo escolhido com o ID dele,
   quando o ID difere do nome, e lista os outros dispositivos inicializados
   livres quando há mais inicializados do que os slots desta execução. Na CI
@@ -373,10 +373,11 @@ depois da inicialização no Android ou de gestos, descritas abaixo.
   controle faz a mesma verificação por até cerca de 2 segundos. Isso se aplica
   depois de `screen.swipe({ direction })`, `screen.swipe({ from, to })`,
   `locator.swipe({ direction })`, `screen.scrollUntilVisible()`,
-  `locator.scrollIntoView()` quando rolou a tela, e `tap({ position })`,
-  `click({ position })` ou capturas de tela de localizador quando rolaram a tela
-  para deixar o alvo visível. `screen.scrollTo()` e `locator.scrollTo()` não
-  acionam essa verificação.
+  `locator.scrollIntoView()` quando rolou a tela, e capturas de tela de
+  localizador quando rolaram a tela para deixar o alvo visível. Quando
+  `tap({ position })` ou `click({ position })` rola a tela para deixar o alvo
+  visível, essa verificação acontece dentro do próprio toque, antes de tocar.
+  `screen.scrollTo()` e `locator.scrollTo()` não acionam essa verificação.
 - Os passos do agente controlados pelo modelo usam [`settle`](#settle). As ações
   reproduzidas usam as mesmas esperas de `transition` que as ações de um teste.
 - Um gesto de deslizar na tela em um teste aguarda o fim do orçamento
@@ -391,11 +392,17 @@ depois da inicialização no Android ou de gestos, descritas abaixo.
   ações às cegas consecutivas em pontos aguardam entre si mesmo com a tela
   parada.
 - Um ponto definido a partir de uma leitura feita depois da última ação sai na
-  hora: uma porcentagem (ela lê o viewport), `tap({ position })`,
-  `click({ position })`, e um `tap_at` ou `swipe_at` reproduzido. As ações em
-  pontos aguardam o fim de `transition`, a menos que uma leitura da tela tenha
-  começado depois da última ação. `screen.keyboard.isShown()` não conta como
-  leitura, e as ações em pontos não comparam layouts.
+  hora: uma porcentagem (ela lê o viewport) e um `tap_at` ou `swipe_at`
+  reproduzido. As ações em pontos aguardam o fim de `transition`, a menos que
+  uma leitura da tela tenha começado depois da última ação.
+  `screen.keyboard.isShown()` não conta como leitura, e as ações em pontos não
+  comparam layouts.
+- `locator.tap({ position })` e `locator.click({ position })` esperam, como um
+  `tap()` comum, que as transições de tela terminem e que o controle pare de se
+  mover antes de tocar o ponto. Eles não esperam um controle que continua se
+  animando por conta própria, então o toque pode acontecer enquanto esse
+  controle se move. Se um controle visível ficar oculto, o toque falha com
+  `ACTION_FAILED` e não toca em nada.
 - A espera conta para o tempo limite da ação. Um tempo limite curto demais
   para o resto do orçamento, ou para o `duration` de um gesto de deslizar
   depois dele, falha com `ACTION_FAILED` e não envia nada.
@@ -603,8 +610,8 @@ próxima tentativa espera que eles terminem.
 | Membro do contrato | Em um dispositivo |
 | --- | --- |
 | `observe` | A árvore de acessibilidade com limites. Os tipos de elemento são mapeados para [Papéis](#roles); os accessibility identifiers do iOS e os resource ids do Android são mapeados para `testId` (veja [Test ids por framework](#test-ids-by-framework)), e os nós expõem `label`, `placeholder`, `resource-id`, `class` e, no Android, `content-desc` por meio de [`getAttribute`](/reference/screen#getattribute). No Android, as coordenadas usam dp por padrão, equivalentes aos pontos do iOS, ou pixels físicos com [`coordinates: 'px'`](#coordinates). |
-| `perform` | `tap`, `doubleTap`, `multiTap` (até `count: 200`), `longPress` (1 s por padrão), `fill`, `clear`, `hover`, `check`, `uncheck` (exige um estado `checked` informado; sem ele, `UNSUPPORTED_CAPABILITY`; o novo estado é confirmado depois do toque, veja [`check`](/reference/screen#check)), `press` (`Enter`, `Space`, `Backspace` ou um caractere), `swipe` (arrastos cronometrados), `scrollTo`, `scrollIntoView` (veja [Rolagem](#scrolling)), `dragTo` e `focus` em campos editáveis. Não suportados: `blur`, `selectOption`, `setInputFiles`, `secondaryTap` e `modifiers` de teclas. |
-| `performAt` | `tap`, `doubleTap`, `longPress` e `swipeTo` em coordenadas da tela (`screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })`). No Android, os pontos ficam em dp, a menos que [`coordinates: 'px'`](#coordinates) esteja definido. Sem `hover`, `secondaryTap` ou `dragTo` em um ponto sem nó. |
+| `perform` | `tap` (incluindo `position`), `doubleTap`, `multiTap` (até `count: 200`), `longPress` (1 s por padrão), `fill`, `clear`, `hover`, `check`, `uncheck` (exige um estado `checked` informado; sem ele, `UNSUPPORTED_CAPABILITY`; o novo estado é confirmado depois do toque, veja [`check`](/reference/screen#check)), `press` (`Enter`, `Space`, `Backspace` ou um caractere), `swipe` (arrastos cronometrados), `scrollTo`, `scrollIntoView` (veja [Rolagem](#scrolling)), `dragTo` e `focus` em campos editáveis. Não suportados: `blur`, `selectOption`, `setInputFiles`, `secondaryTap` e `modifiers` de teclas. |
+| `performAt` | `tap`, `doubleTap`, `longPress` e `swipeTo` em coordenadas da tela (`screen.tapAt`, `screen.doubleTapAt`, `screen.swipe({ from, to })`). No Android, os pontos ficam em dp, a menos que [`coordinates: 'px'`](#coordinates) esteja definido. Sem `hover`, `secondaryTap` ou `dragTo` em um ponto sem nó. |
 | `keyboard` | `type` e `press` no campo em foco, que são o `type` e o `press` do agente sem alvo e o fallback de `type_at` e `press_at`, e `dismiss`, o `dismiss_keyboard` do agente. |
 | `locate` | Toda consulta de `screen`. Consultas por texto e por rótulo respondem com a correspondência mais interna. No Android, uma consulta por test id, seja uma string ou uma RegExp, também corresponde a um resource id sem o prefixo `<package>:id/`, para qualquer pacote menos o `android` do framework, quando nada na tela corresponde ao id completo. `screen.locator('id=…')` é o seletor do agent-device e recebe o id completo. |
 | `navigate`, `back`, `openApp`, `closeApp`, `reset` | `navigate` abre um link no app fixado. `openApp` inicia o app ou o traz para o primeiro plano. Com `{ restart: true }`, inicia um processo novo. `closeApp` encerra o app e mantém o armazenamento dele. `reset` limpa o armazenamento. |
@@ -717,8 +724,8 @@ await app.open(); // return to the pinned app
   depois `await app.open()`. Em um simulador iOS local, isso também esvazia os
   App Groups do app, então outros apps que compartilham um grupo também perdem
   esses dados. Simuladores iOS reservados e remotos podem manter os dados dos
-  App Groups. Em qualquer simulador iOS, um valor de `UserDefaults` que o app
-  escreveu logo antes da chamada pode permanecer.
+  App Groups e um valor de `UserDefaults` que o app escreveu logo antes da
+  chamada.
 - Passe `app` como um bundle id, um pacote ou um nome de exibição para abrir
   outro app instalado nesta chamada. A mesma regra de reinicialização vale para
   esse app. Ele recebe só os argumentos e as permissões que você passa.
@@ -1088,10 +1095,10 @@ Todo método assíncrono é um passo registrado chamado `context.<method>`,
 limitado por `config.actionTimeout`. Os métodos que mudam a tela contam como
 ações para o orçamento de [`transition`](#transition); essa entrada lista
 quais são. Os métodos de dispositivo, exceto
-[`foregroundApp()`](#foregroundapp), podem rodar antes de `app.open()` sem
-iniciar um app; as leituras de tela continuam exigindo `app.open()` ou
-`screen.navigate()`. Depois de [`app.close()`](#close), os métodos que precisam
-de uma sessão ativa falham com `APP_NOT_OPEN` até um app abrir de novo.
+[`foregroundApp()`](#foregroundapp), podem rodar antes de `app.open()` e depois
+de [`app.close()`](#close) sem iniciar um app. As leituras de tela continuam
+exigindo `app.open()` ou `screen.navigate()`, e `foregroundApp()` falha com
+`APP_NOT_OPEN` depois de `app.close()` até um app abrir de novo.
 
 | Lança | Quando |
 | --- | --- |
@@ -1543,7 +1550,7 @@ Para bloquear a tela por um tempo, como faz o `lock(seconds)` do Appium, espere 
 
 Em um simulador de iPhone com tela sempre ativa, como o iPhone 17 Pro, `unlock()` pode deixar a tela apagada enquanto o dispositivo informa que está desbloqueado. Toques e leituras da tela continuam funcionando, mas uma captura de tela mostra o último quadro antes de a tela apagar, e no iOS 26.5 todo `fill` posterior nesse simulador falha na releitura pelo resto da execução. Um iPhone sem tela sempre ativa, como o iPhone 16e, não é afetado.
 
-A engine nunca desbloqueia o dispositivo por você. Um teste que falha com a tela bloqueada a mantém assim para o próximo teste nesse dispositivo, então desbloqueie em um bloco `finally` ou em `afterEach`. Os dois métodos rodam na sessão do app: depois de [`app.close()`](#close), eles falham com `APP_NOT_OPEN` até que `app.open()` ou `screen.navigate()` abra um app, então desbloqueie antes de fechar o app.
+A engine nunca desbloqueia o dispositivo por você. Um teste que falha com a tela bloqueada a mantém assim para o próximo teste nesse dispositivo, então desbloqueie em um bloco `finally` ou em `afterEach`.
 
 | Lança | Quando |
 | --- | --- |
@@ -1600,9 +1607,6 @@ expect(await context.isLocked()).toBe(false);
 - Retorna `false` quando nenhuma tela de bloqueio está ativa, inclusive em um
   dispositivo Android com o bloqueio de tela definido como None ou em um
   simulador iOS cuja tela apagou sem bloquear.
-- Roda na sessão do app, como `lock` e `unlock`: depois de
-  [`app.close()`](#close), falha com `APP_NOT_OPEN` até que `app.open()` ou
-  `screen.navigate()` abra um app.
 
 | Lança | Quando |
 | --- | --- |

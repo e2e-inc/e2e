@@ -22,8 +22,10 @@ import { create, entries, EntryData, extract, Header, UnpackBase, WriteEntry, ty
 import { invalidState } from '../support.ts';
 import {
   assertRawTar,
+  isCleanSnapshotPath,
   isEnoent,
   MAX_STATE_UNCOMPRESSED_BYTES,
+  readStreamBounded,
   SQLITE_HEADER,
 } from './codec.ts';
 
@@ -81,11 +83,6 @@ function matchesPrefix(relPath: string, keySet: ReadonlySet<string>, caseInsensi
 function normalizeEntryPath(rawPath: string): string {
   const stripped = rawPath.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
   return stripped === '.' ? '' : stripped;
-}
-
-function isSafeRelativePath(relPath: string): boolean {
-  if (relPath.length === 0 || relPath.includes('\0') || relPath.includes('\\') || relPath.startsWith('/')) return false;
-  return !relPath.split('/').some((seg) => seg === '' || seg === '.' || seg === '..');
 }
 
 function canExtract(entry: EntryData): boolean {
@@ -151,19 +148,8 @@ function removeTreeSafe(targetAbs: string): void {
   }
 }
 
-async function readStreamToBuffer(stream: ReadableStream<Uint8Array>, maxBytes: number, label: string): Promise<Buffer> {
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for await (const chunk of stream) {
-    total += chunk.byteLength;
-    if (total > maxBytes) {
-      throw new EngineError('ENGINE_FAILURE', `${label} exceeds the ${Math.floor(maxBytes / (1024 * 1024))} MiB session state limit`, {
-        retryable: false,
-      });
-    }
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
+function readTarStream(stream: ReadableStream<Uint8Array>, maxBytes: number, label: string): Promise<Buffer> {
+  return readStreamBounded(stream, maxBytes, `${label} exceeds the ${Math.floor(maxBytes / (1024 * 1024))} MiB session state limit`);
 }
 
 export async function packDirectory(rootDir: string, options: PackDirectoryOptions = {}): Promise<Buffer> {
@@ -326,7 +312,7 @@ export async function packDirectory(rootDir: string, options: PackDirectoryOptio
     inputs,
   );
 
-  const tarBuffer = await readStreamToBuffer(stream, maxUncompressed + 4 * 1024 * 1024, 'app data container');
+  const tarBuffer = await readTarStream(stream, maxUncompressed + 4 * 1024 * 1024, 'app data container');
   options.onUncompressedBytes?.(accountedBytes);
   return tarBuffer;
 }
@@ -361,7 +347,7 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
         await entry.bytes();
         continue;
       }
-      if (!isSafeRelativePath(rel)) {
+      if (!isCleanSnapshotPath(rel)) {
         throw invalidState('session state archive contains an invalid path');
       }
       const key = normalizeKey(rel, caseInsensitive);
@@ -401,8 +387,10 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
       if (totalBytes > maxUncompressed) {
         throw invalidState('session state archive exceeds the session state limit');
       }
-      const bytes = await entry.bytes();
-      androidEntries?.push(androidTarEntry(rel, entry, bytes));
+      if (androidEntries !== undefined) {
+        const bytes = await entry.bytes();
+        androidEntries.push(androidTarEntry(rel, entry, bytes));
+      }
     }
   } catch (cause) {
     if (cause instanceof EngineError) throw cause;
@@ -497,7 +485,7 @@ async function packAndroidTar(cleanEntries: WriteEntry[]): Promise<Buffer> {
     }
   }
   const stream = create({ noPax: true, preservePaths: true }, cleanEntries);
-  return readStreamToBuffer(stream, MAX_STATE_UNCOMPRESSED_BYTES, 'Android app data');
+  return readTarStream(stream, MAX_STATE_UNCOMPRESSED_BYTES, 'Android app data');
 }
 
 export async function canonicalizeAndroidTar(rawTar: Buffer): Promise<Buffer> {
@@ -515,7 +503,7 @@ export async function canonicalizeAndroidTar(rawTar: Buffer): Promise<Buffer> {
     const bytes = await entry.bytes();
     if (rel === '' && entry.type === 'Directory') continue;
     const type = entry.type === 'Link' ? 'File' : entry.type;
-    if (!ALLOWED_TAR_TYPES.has(type) || !isSafeRelativePath(rel) || matchesPrefix(rel, protectedKeys, false)) {
+    if (!ALLOWED_TAR_TYPES.has(type) || !isCleanSnapshotPath(rel) || matchesPrefix(rel, protectedKeys, false)) {
       throw invalidState('Android tar contains an invalid entry');
     }
     let clean: WriteEntry;

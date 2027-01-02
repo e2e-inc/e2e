@@ -140,6 +140,18 @@ describe('prepare', () => {
     expect(driven(resources)).toEqual(['U-17E', 'U-17P']);
   });
 
+  it('prefers booted phones over booted TVs when filling fewer slots than devices', async () => {
+    const tv = { id: 'emulator-5554', name: 'Android TV', kind: 'tv', booted: true } as const;
+    const phone = { id: 'emulator-5556', name: 'Pixel 9', kind: 'emulator', booted: true } as const;
+    const one = harness({ platform: 'android', device: undefined });
+    one.fake.list(tv, phone);
+    expect(driven((await one.prepare({ demand: 1 })).resources)).toEqual(['emulator-5556']);
+
+    const both = harness({ platform: 'android', device: undefined });
+    both.fake.list(tv, phone);
+    expect(driven((await both.prepare({ demand: 2 })).resources)).toEqual(['emulator-5556', 'emulator-5554']);
+  });
+
   it('with nothing booted boots the phone on the newest OS, before a tablet or a TV', async () => {
     const h = harness({ device: undefined });
     h.fake.list(
@@ -225,15 +237,84 @@ describe('prepare', () => {
   });
 
   it('reads a configured entry as a device id first, then as a name, case and separators aside, one device per entry', async () => {
-    const h = harness({ device: ['r58m12abcde', 'Pixel_8', 'pixel 8', 'Pixel 9'], platform: 'android' });
-    h.fake.list({ id: 'R58M12ABCDE', name: 'Pixel 8' }, { id: '1A2B3C4D', name: 'Pixel 8' }, { id: '5E6F7A8B', name: 'Pixel 8', booted: false }, { id: 'emulator-5554', name: 'Pixel_9' });
-    expect(driven((await h.prepare({ demand: 4 })).resources)).toEqual(['R58M12ABCDE', '1A2B3C4D', '5E6F7A8B', 'emulator-5554']);
+    const h = harness({ device: ['r58m12abcde', 'Pixel_8', 'pixel 8', 'Pixel 9', 'SM G991B', 'moto g 7 power', 'Nokia 6 1'], platform: 'android' });
+    h.fake.list(
+      { id: 'R58M12ABCDE', name: 'Pixel 8' },
+      { id: '1A2B3C4D', name: 'Pixel 8' },
+      { id: '5E6F7A8B', name: 'Pixel 8', booted: false },
+      { id: 'emulator-5554', name: 'Pixel_9' },
+      { id: 'R58M999', name: 'SM-G991B' },
+      { id: 'ZY226', name: 'moto g(7) power' },
+      { id: 'NOK1', name: 'Nokia 6.1' },
+    );
+    expect(driven((await h.prepare({ demand: 7 })).resources)).toEqual(['R58M12ABCDE', '1A2B3C4D', '5E6F7A8B', 'emulator-5554', 'R58M999', 'ZY226', 'NOK1']);
+  });
+
+  it('skips same-name simulators held by this worker and another session on a launch override', async () => {
+    const name = 'iPhone 17';
+    const twins = [{ id: 'newer', name, osVersion: '27.0' }, { id: 'older', name, osVersion: '26.5' }];
+    const h = harness({ device: name });
+    h.fake.list(...twins, { id: 'claimed', name, osVersion: '26.6' });
+    h.fake.holdElsewhere('claimed');
+    const first = await h.prepare();
+    expect(driven(first.resources)).toEqual(['newer']);
+    await h.start({ resource: first.resources![0]! });
+    await h.open();
+    expect(surfaceOf(await h.open({ overrides: { device: name } }))!.boundDevice).toMatchObject({ deviceId: 'older' });
+
+    const other = harness({ device: name });
+    other.fake.list(...twins);
+    other.fake.holdElsewhere('newer');
+    expect(driven((await other.prepare({ overrides: { device: name } })).resources)).toEqual(['older']);
+    await expect(other.prepare({ overrides: { device: 'newer' } })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  });
+
+  it('fills at most one slot per configured entry even when several devices match', async () => {
+    const h = harness({ device: ['iPhone 17', 'iPad'] });
+    h.fake.list({ id: 'A', name: 'iPhone 17' }, { id: 'B', name: 'iPhone 17' }, 'iPad');
+    expect(driven((await h.prepare({ demand: 2, reservedResources: ['iPad'] })).resources)).toEqual(['A']);
   });
 
   it('knows an iPhone that is reserved for this run by its UDID in either case', async () => {
     const h = harness({ device: 'iPhone 17' });
     h.fake.list({ id: '00008150-001A2B3C4D5E6F70', name: 'iPhone 17', kind: 'device' });
     await expect(h.prepare({ reservedResources: ['00008150-001a2b3c4d5e6f70'] })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  });
+
+  it('takes the free one of two devices with one name when the other is reserved for this run or driven by this worker', async () => {
+    const h = harness({ device: 'iPhone 17' });
+    h.fake.list({ id: 'U-A', name: 'iPhone 17' }, { id: 'U-B', name: 'iPhone 17' });
+    const first = await h.prepare();
+    expect(driven(first.resources)).toEqual(['U-A']);
+    expect(driven((await h.prepare({ targetName: 'other', reservedResources: ['U-A'] })).resources)).toEqual(['U-B']);
+    await expect(h.prepare({ overrides: { device: 'U-A' }, reservedResources: ['U-A'] })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(h.prepare({ reservedResources: ['U-A', 'U-B'] })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+
+    const worker = harness({ device: 'iPhone 17' });
+    worker.fake.list({ id: 'U-A', name: 'iPhone 17' }, { id: 'U-B', name: 'iPhone 17' });
+    await worker.start({ resource: (await worker.prepare()).resources![0]! });
+    await worker.open();
+    expect(surfaceOf(await worker.open())!.boundDevice).toMatchObject({ deviceId: 'U-B' });
+  });
+
+  it('takes a listed free device before the same-name twin of a reserved one', async () => {
+    const twins = [{ id: 'U-A', name: 'iPhone 17' }, { id: 'U-B', name: 'iPhone 17' }] as const;
+    const pad = { id: 'U-PAD', name: 'iPad' };
+    const h = harness({ device: ['iPhone 17', 'iPad'] });
+    h.fake.list(...twins, pad);
+    expect(driven((await h.prepare({ reservedResources: ['U-A'] })).resources)).toEqual(['U-PAD']);
+    expect(driven((await h.prepare({ targetName: 'other', reservedResources: ['U-A', 'U-PAD'] })).resources)).toEqual(['U-B']);
+
+    const unlisted = harness({ device: ['iPhone 17'] });
+    unlisted.fake.list(...twins, pad);
+    expect(driven((await unlisted.prepare({ reservedResources: ['U-A'] })).resources)).toEqual(['U-B']);
+
+    const worker = harness({ device: ['iPhone 17', 'iPad'] });
+    worker.fake.list(...twins, pad);
+    await worker.start({ resource: (await worker.prepare()).resources![0]! });
+    await worker.open();
+    expect(surfaceOf(await worker.open())!.boundDevice).toMatchObject({ deviceId: 'U-PAD' });
+    expect(surfaceOf(await worker.open())!.boundDevice).toMatchObject({ deviceId: 'U-B' });
   });
 
   it('lists no devices for a target that names its device by simulator UDID or emulator serial', async () => {
@@ -316,7 +397,7 @@ describe('a device another session holds', () => {
     h.fake.list('A', 'B');
     h.fake.holdElsewhere('A', 'B');
     await expect(h.prepare()).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
+      code: 'DEVICE_BUSY',
       retryable: false,
       message: expect.stringMatching(/another session drives the device B; no other ios device in the pool is free: boot another one, end the run or session that holds it, or name a free one/),
     });

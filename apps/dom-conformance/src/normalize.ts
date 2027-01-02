@@ -18,7 +18,7 @@ export interface Normalized {
 }
 
 const FIXTURE_ORIGIN = 'http://fixtures';
-const BOX_FIELDS = ['rect', 'origin', 'frameInset'] as const;
+const BOX_FIELDS = ['rect', 'origin', 'unclippedRect', 'frameInset'] as const;
 
 export function labelOf(node: { readonly role?: unknown; readonly name?: unknown }): string {
   return `${typeof node.role === 'string' ? node.role : 'none'} ${JSON.stringify(typeof node.name === 'string' ? node.name : '')}`;

@@ -55,7 +55,7 @@ function withinBudget<T>(operation: EngineCall, call: () => T | Promise<T>): Pro
   return withTimeout(Promise.resolve().then(call), operation.timeoutMs, () => new EngineError('OPERATION_TIMEOUT', 'operation timed out', { retryable: false }));
 }
 
-function makeEngine(script: ScreenScript, options: { actionTimeout?: number; budget?: AttemptBudget } = {}) {
+function makeEngine(script: ScreenScript, options: { actionTimeout?: number; budget?: AttemptBudget; tapPosition?: boolean } = {}) {
   const calls = { resolve: 0, nodes: 0, perform: 0, measure: 0 };
   const origins: (string | undefined)[] = [];
   const performed: unknown[] = [];
@@ -98,6 +98,7 @@ function makeEngine(script: ScreenScript, options: { actionTimeout?: number; bud
       },
       actions: new Set(LOCATOR_ACTION_KINDS),
       pointerActions: new Set(['tap']),
+      tapPosition: options.tapPosition ?? true,
       measuresViewport: true,
       async viewportIntersection() {
         const step = next(script.measure, 'measure');
@@ -395,25 +396,45 @@ describe('LocatorEngine perform contract', () => {
     expect(performed).toEqual([{ kind: 'scrollIntoView' }]);
   });
 
-  it('offsets a positioned tap from the node origin when it reports one, else its box corner', async () => {
-    const boxed: SemanticNode = { ...NODE, rect: { x: 10, y: 20, width: 100, height: 40 } };
-    const bordered: SemanticNode = { ...boxed, origin: { x: 18, y: 28 } };
-    const { engine, performed } = makeEngine({ nodes: [() => boxed, () => boxed, () => bordered, () => bordered] });
+  it('hands a positioned tap to the engine as a tap on the node with the offset, and sends no point', async () => {
+    const boxed: SemanticNode = { ...NODE, rect: { x: 10, y: 20, width: 100, height: 40 }, origin: { x: 18, y: 28 } };
+    const { engine, performed } = makeEngine({ nodes: Array.from({ length: 6 }, () => () => boxed) });
     await engine.performWithin(EXPRESSION, { x: 5, y: 6 }, { kind: 'tap' });
-    await engine.performWithin(EXPRESSION, { x: 5, y: 6 }, { kind: 'tap' });
-    expect(performed.filter((entry) => typeof entry === 'object' && entry !== null && 'point' in entry)).toEqual([
-      { point: { x: 15, y: 26 }, action: { kind: 'tap' } },
-      { point: { x: 23, y: 34 }, action: { kind: 'tap' } },
+    await engine.performWithin(EXPRESSION, { x: 5, y: 6 }, { kind: 'tap', pointer: 'mouse' });
+    expect(performed).toEqual([
+      { kind: 'scrollIntoView' },
+      { kind: 'tap', position: { x: 5, y: 6 } },
+      { kind: 'scrollIntoView' },
+      { kind: 'tap', pointer: 'mouse', position: { x: 5, y: 6 } },
     ]);
   });
 
-  it('polls a positioned tap until its node is visible with a box', async () => {
+  it('polls a positioned tap until its node is visible with a box and dispatches that ref without an extra read', async () => {
     const boxed: SemanticNode = { ...NODE, rect: { x: 10, y: 20, width: 100, height: 40 } };
     const hidden: SemanticNode = { ...boxed, states: { hidden: true } };
     const { engine, performed, calls } = makeEngine({ nodes: [() => boxed, () => NODE, () => hidden, () => boxed] });
     await engine.performWithin(EXPRESSION, { x: 1, y: 2 }, { kind: 'tap' });
     expect(calls.nodes).toBe(4);
-    expect(performed.at(-1)).toEqual({ point: { x: 11, y: 22 }, action: { kind: 'tap' } });
+    expect(performed.at(-1)).toEqual({ kind: 'tap', position: { x: 1, y: 2 } });
+  });
+
+  it('re-checks visibility and box after a stale positioned tap retry, and refuses without actions.position before scrolling', async () => {
+    const boxed: SemanticNode = { ...NODE, rect: { x: 10, y: 20, width: 100, height: 40 } };
+    const { engine: unsupported, performed: none } = makeEngine({ nodes: [() => boxed] }, { tapPosition: false });
+    await expect(unsupported.performWithin(EXPRESSION, { x: 1, y: 2 }, { kind: 'tap' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(none).toEqual([]);
+
+    const { engine, performed, calls } = makeEngine({
+      nodes: [() => boxed, () => boxed, () => NODE, () => boxed],
+      perform: [() => undefined, 'stale', () => undefined],
+    });
+    await engine.performWithin(EXPRESSION, { x: 1, y: 2 }, { kind: 'tap' });
+    expect(calls.nodes).toBe(4);
+    expect(performed).toEqual([
+      { kind: 'scrollIntoView' },
+      { kind: 'tap', position: { x: 1, y: 2 } },
+      { kind: 'tap', position: { x: 1, y: 2 } },
+    ]);
   });
 
   it('fails a positioned tap whose node never gets a box with LOCATOR_NOT_FOUND, no later than the deadline', async () => {

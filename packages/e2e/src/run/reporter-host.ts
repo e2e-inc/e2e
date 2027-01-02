@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { leaveWorkBehind } from '@e2e-dev/core/lib/internal/abandoned';
 import { errorMessage } from '@e2e-dev/core/lib/internal/errors';
+import { isStrictlyInside, onDiskPath } from '@e2e-dev/core/lib/internal/paths';
 import { isPromiseLike } from '../internal/promise-like.ts';
 import { budgetText, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { builtinId } from '../report/builtin-id.ts';
@@ -17,6 +18,7 @@ interface HostOptions {
   readonly quiet: boolean;
   readonly redact: (text: string) => string;
   readonly onEvent: RunEventSink | undefined;
+  readonly onReportFile?: ((file: string) => void) | undefined;
   readonly timeoutMs: number;
   readonly force: AbortSignal;
 }
@@ -24,7 +26,7 @@ interface HostOptions {
 interface ReporterHost {
   emit(fact: RunEventFact, audience?: 'viewers'): void;
   showsRun(): boolean;
-  finish(finished: FinishedRun): Promise<void>;
+  finish(finished: FinishedRun, outputBusy: boolean): Promise<void>;
 }
 
 function inContext<T>(reporter: Reporter, processOutput: RunnerOutput | undefined, hook: () => T, summary = false): T {
@@ -68,7 +70,7 @@ export function hostReporters(reporters: readonly Reporter[], options: HostOptio
       else processOutput.captured(write);
     },
   );
-  return { emit, showsRun, finish: (finished) => finishReporters(reporters, finished, options) };
+  return { emit, showsRun, finish: (finished, outputBusy) => finishReporters(reporters, finished, { ...options, outputBusy }) };
 }
 
 export function hasFinishedRunHook(reporter: Reporter): boolean {
@@ -96,7 +98,7 @@ function plainView(showsRun: () => boolean, { processOutput, quiet, redact }: Ho
 
 const FORCED_GRACE_MS = 5_000;
 
-export async function finishReporters(reporters: readonly Reporter[], finished: FinishedRun, { timeoutMs, force, processOutput }: Pick<HostOptions, 'timeoutMs' | 'force' | 'processOutput'>): Promise<void> {
+export async function finishReporters(reporters: readonly Reporter[], finished: FinishedRun, { timeoutMs, force, processOutput, onReportFile, outputBusy = false }: Pick<HostOptions, 'timeoutMs' | 'force' | 'processOutput' | 'onReportFile'> & { readonly outputBusy?: boolean }): Promise<void> {
   const say = (reporter: Reporter, detail: string): void => {
     process.stderr.write(`e2e: reporter "${reporter.name}" ${detail}\n`);
   };
@@ -140,7 +142,7 @@ export async function finishReporters(reporters: readonly Reporter[], finished: 
         say(reporter, 'returned something other than report files; wrote none');
         return [];
       }
-      return writeReportFiles(reporter, files, finished, say);
+      return writeReportFiles(reporter, files, finished, outputBusy, say, onReportFile);
     }),
   );
 
@@ -184,7 +186,9 @@ async function writeReportFiles(
   reporter: Reporter,
   files: readonly ReportFile[],
   finished: FinishedRun,
+  outputBusy: boolean,
   say: (reporter: Reporter, detail: string) => void,
+  onReportFile: ((file: string) => void) | undefined,
 ): Promise<ReporterSummary> {
   const rows: { label: string; text: string }[] = [];
   for (const file of files) {
@@ -194,6 +198,11 @@ async function writeReportFiles(
       continue;
     }
     try {
+      if (outputBusy && isStrictlyInside(onDiskPath(finished.outputDir), onDiskPath(target))) {
+        say(reporter, `did not write ${file.path}: another run is using the output directory`);
+        continue;
+      }
+      onReportFile?.(target);
       await writeTextReport(target, file.content);
     } catch (cause) {
       say(reporter, `could not write ${file.path}: ${errorMessage(cause)}`);

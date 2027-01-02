@@ -44,6 +44,22 @@ describe('opening the app', () => {
     expect(await withView.screens()).toHaveLength(1);
   });
 
+  it('opens on the page of the window, not on a view of the window that loads first', async () => {
+    await using context = await launchApp(`app.whenReady().then(() => {
+      const server = require('http').createServer((request, response) => setTimeout(() => response.end('<title>Main</title>'), 1500));
+      server.listen(0, '127.0.0.1', () => {
+        const window = new BrowserWindow({ show: false });
+        void window.loadURL('http://127.0.0.1:' + server.address().port + '/');
+        const view = new (require('electron').WebContentsView)();
+        window.contentView.addChildView(view);
+        void view.webContents.loadURL(${JSON.stringify(dataUrl('<title>Toolbar</title>'))});
+      });
+    });`);
+    await context.app.open();
+
+    expect(await context.screen.title()).toBe('Main');
+  });
+
   it('lists a <webview> guest as a separate screen that reloads and closes without its host, and gives an untitled guest or view no title of its host window', async () => {
     const page = '<title>Host</title><webview src="data:text/html,<title>Guest</title>"></webview><webview src="data:text/html,<p>Untitled</p>"></webview>';
     await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, webPreferences: { webviewTag: true } }).loadURL(${JSON.stringify(dataUrl(page))}));`);
@@ -350,6 +366,7 @@ describe('closing the app', () => {
     ['quits while the page is busy before its close reaches the main process', `app.on('window-all-closed', () => app.quit());`, 'setTimeout(() => { const end = Date.now() + 300; while (Date.now() < end); }); window.close()'],
     ['ends with app.exit()', `app.on('window-all-closed', () => app.exit(0));`, 'window.close()'],
     ['ends with process.exit()', `app.on('window-all-closed', () => process.exit(0));`, 'window.close()'],
+    ['puts off the quit to clean up first', `let cleaned = false; app.on('before-quit', (event) => { if (cleaned) return; event.preventDefault(); setTimeout(() => { cleaned = true; app.quit(); }, 500); }); app.on('window-all-closed', () => app.quit());`, 'window.close()'],
   ])('opens the app again when a tap closes its last window and the app %s', async (_case, quit, onclick) => {
     await using context = await launchApp(`${quit} ${oneWindow(`<title>Loaded</title><button onclick="${onclick}">Quit</button>`)}`);
     await context.app.open();

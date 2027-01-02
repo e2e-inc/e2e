@@ -3,7 +3,7 @@
 //! the engine's error contract, and reads `delivery` to tell an input that
 //! was refused from one that may have landed.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// Whether a failed input may have reached the app.
 ///
@@ -113,8 +113,12 @@ pub fn missing_option_message(subject: &str, wanted: &str, available: &[String])
 
 /// The envelope a call resolves with: `{ ok, data }` or `{ ok, error }`.
 pub fn envelope(outcome: Outcome<Value>) -> Value {
+    let mut response = Map::new();
+    response.insert("ok".into(), Value::Bool(outcome.is_ok()));
     match outcome {
-        Ok(data) => json!({ "ok": true, "data": data }),
+        Ok(data) => {
+            response.insert("data".into(), data);
+        }
         Err(failure) => {
             let delivery = match failure.delivery {
                 Delivery::NotDelivered => "not_delivered",
@@ -128,9 +132,10 @@ pub fn envelope(outcome: Outcome<Value>) -> Value {
             if let Some(details) = failure.details {
                 error["details"] = details;
             }
-            json!({ "ok": false, "error": error })
+            response.insert("error".into(), error);
         }
     }
+    Value::Object(response)
 }
 
 #[cfg(test)]
