@@ -23,18 +23,17 @@ struct Response {
     ok = false
   }
 
-  /// `u32 json length, u32 blob length, u8 ok, u32 zero`, the JSON, then the blob. Integers are big-endian.
-  var frame: Data {
+  /// `u32 json length, u32 blob length, u8 ok, u32 zero`, followed by the JSON. Sent ahead of `blob` so large payloads are not copied into a second buffer.
+  var header: Data {
     let body = Data(json.utf8)
-    var frame = Data(capacity: 13 + body.count + blob.count)
-    func word(_ value: UInt32) { withUnsafeBytes(of: value.bigEndian) { frame.append(contentsOf: $0) } }
+    var head = Data(capacity: 13 + body.count)
+    func word(_ value: UInt32) { withUnsafeBytes(of: value.bigEndian) { head.append(contentsOf: $0) } }
     word(UInt32(body.count))
     word(UInt32(blob.count))
-    frame.append(ok ? 1 : 0)
+    head.append(ok ? 1 : 0)
     word(0)
-    frame.append(body)
-    frame.append(blob)
-    return frame
+    head.append(body)
+    return head
   }
 }
 
@@ -43,13 +42,17 @@ struct Response {
 /// that this is the runner, before the client gives the token away.
 final class Server {
   private static let largestRequest = 1 << 20
+  /// How long an in-progress recording keeps running after its client disconnects without reconnecting.
+  private static let abandonedRecording: TimeInterval = 30
 
   private let listener: Int32
   private let token: [UInt8]
   private let idle: TimeInterval
   private let lock = NSLock()
   private var owner: Int32?
+  private var generation: UInt64 = 0
   private var lastUse = Date()
+  private var abandonedNotified = true
   private var answer: ([String: Any]) -> Response = { _ in Response(json: "null") }
 
   /// Binds loopback unless `anyInterface`: a simulator shares its Mac's loopback, and usbmuxd connects to a phone's.
@@ -71,16 +74,30 @@ final class Server {
     guard bound == 0, listen(listener, 16) == 0 else { throw Failure("cannot listen on port \(port): \(String(cString: strerror(errno)))") }
   }
 
-  /// Serves until no client has been connected for `idle` seconds.
-  func serve(_ answer: @escaping ([String: Any]) -> Response) {
+  /// Serves until no client has been connected for `idle` seconds. Calls `onAbandoned` once after a client stays
+  /// disconnected past `abandonedRecording` so background capture does not run for the whole idle window.
+  func serve(
+    _ answer: @escaping ([String: Any]) -> Response,
+    onAbandoned: @escaping (_ stillAbandoned: @escaping () -> Bool, _ sync: Bool) -> Void = { _, _ in }
+  ) {
     self.answer = answer
     var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
     while !lock.withLock({ owner == nil && -lastUse.timeIntervalSinceNow > idle }) {
+      let abandonedGeneration = lock.withLock { () -> UInt64? in
+        guard owner == nil, !abandonedNotified, -lastUse.timeIntervalSinceNow > Self.abandonedRecording else { return nil }
+        abandonedNotified = true
+        return generation
+      }
+      if let expected = abandonedGeneration {
+        onAbandoned({ self.lock.withLock { self.owner == nil && self.generation == expected } }, false)
+      }
       guard poll(&waiting, 1, 250) > 0 else { continue }
       let client = accept(listener, nil, nil)
       guard client >= 0 else { continue }
       Thread.detachNewThread { self.converse(client) }
     }
+    let exitGeneration = lock.withLock { generation }
+    onAbandoned({ self.lock.withLock { self.owner == nil && self.generation == exitGeneration } }, true)
     close(listener)
   }
 
@@ -98,7 +115,8 @@ final class Server {
       close(client)
     }
     while let head = Self.read(client, 4), let body = Self.read(client, Self.length(head)), let answer = respond(client, body) {
-      guard Self.send(client, answer.response.frame), !answer.last else { return }
+      let sent = Self.send(client, answer.response.header) && (answer.response.blob.isEmpty || Self.send(client, answer.response.blob))
+      guard sent, !answer.last else { return }
       if answer.trusted { deadline(client, seconds: 0) }
     }
   }
@@ -132,7 +150,11 @@ final class Server {
   private func claim(_ client: Int32) -> Bool {
     lock.withLock {
       guard owner == nil || owner == client else { return false }
-      owner = client
+      if owner != client {
+        owner = client
+        generation &+= 1
+        abandonedNotified = false
+      }
       return true
     }
   }

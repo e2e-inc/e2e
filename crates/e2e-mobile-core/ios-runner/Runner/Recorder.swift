@@ -77,6 +77,8 @@ final class Recorder: @unchecked Sendable {
   private var finished: Finished?
   private let ended = DispatchSemaphore(value: 0)
 
+  var isFinished: Bool { finished != nil }
+
   /// Starts to record with `first`, and goes on with what `frame` answers on a thread of its own.
   init(first: CGImage, turned: UIImage.Orientation, fingers: Fingers?, frame: @escaping @Sendable () -> CGImage?) throws {
     // H.264 has no odd sizes.
@@ -115,7 +117,7 @@ final class Recorder: @unchecked Sendable {
       if taken - began > Self.longest { break }
       autoreleasepool {
         // A frame that could not be taken or encoded is left out, and the one before it stays on the screen.
-        if let image = frame(), input.isReadyForMoreMediaData { _ = add(image, at: ProcessInfo.processInfo.systemUptime - began) }
+        if input.isReadyForMoreMediaData, let image = frame() { _ = add(image, at: ProcessInfo.processInfo.systemUptime - began) }
       }
       if writer.status == .failed {
         lock.withLock { failure = Failure("the recording failed: \(writer.error?.localizedDescription ?? "no reason given")", delivered: true) }
