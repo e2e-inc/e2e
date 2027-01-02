@@ -390,8 +390,8 @@ export async function watchSession(options: WatchSessionOptions): Promise<number
   const filterChangedFiles = (next: WatchTrigger | 'quit'): WatchTrigger | 'quit' | undefined => {
     if (next === 'quit' || next.kind !== 'files' || filters.file === undefined) return next;
     try {
-      const { files } = selectPositionals(scope?.projectRoot ?? options.cwd, next.files, [filters.file]);
-      return files.length === 0 ? undefined : { kind: 'files', files };
+      const { files, lines } = selectPositionals(scope?.projectRoot ?? options.cwd, next.files, [filters.file]);
+      return files.length === 0 ? undefined : { kind: 'files', files: files.flatMap((file) => lines.get(file)?.map((line) => `${file}:${line}`) ?? [file]) };
     } catch {
       return { kind: 'key', key: 'r' };
     }

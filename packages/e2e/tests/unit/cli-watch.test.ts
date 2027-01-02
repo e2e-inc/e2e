@@ -540,7 +540,10 @@ describe('watchSession', () => {
     expect(stdin.setRawMode).toHaveBeenLastCalledWith(false);
   });
 
-  it('keeps the p file filter when test files are saved', async () => {
+  it.each([
+    ['login', 'tests/login.e2e.ts'],
+    ['tests/login.e2e.ts:12', 'tests/login.e2e.ts:12'],
+  ])('keeps the p file filter %s when test files are saved', async (filter, selected) => {
     const stdin = fakeStdin();
     const listeners = new Map<string, (event: string, filename: string | null) => void>();
     const runs: RunOptions[] = [];
@@ -551,7 +554,7 @@ describe('watchSession', () => {
     writeFileSync(path.join(root, 'tests', 'login.e2e.ts'), '');
     const session = start({ base: { files: [] }, run, stdin, watch: fakeWatch(listeners) });
     await settle();
-    textMock.mockResolvedValueOnce('login');
+    textMock.mockResolvedValueOnce(filter);
     stdin.write('p');
     await settle();
     const emit = listeners.get(path.join(root, 'tests'))!;
@@ -561,7 +564,7 @@ describe('watchSession', () => {
     emit('change', 'login.e2e.ts');
     emit('change', 'a.e2e.ts');
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
-    expect(runs[2]!.files).toEqual(['tests/login.e2e.ts']);
+    expect(runs[2]!.files).toEqual([selected]);
     stdin.write('q');
     await expect(session).resolves.toBe(0);
   });
