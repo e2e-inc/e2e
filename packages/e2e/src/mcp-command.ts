@@ -3,7 +3,7 @@ import { errorMessage, exitCodeForCategory, classifyError } from '@e2e-dev/core/
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { serveMcp, type ServeOptions } from './mcp/server.ts';
 import { redirectProcessOutput, SessionOutput } from './session/output.ts';
-import { guardSessionProcess, readProjectTelemetry } from './session/process.ts';
+import { guardSessionProcess, readProjectTelemetry } from './session/process-guard.ts';
 import { mcpSessionEvent } from './telemetry/events.ts';
 import type { Telemetry } from './telemetry/telemetry.ts';
 

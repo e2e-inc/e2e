@@ -820,7 +820,7 @@ Test files, directories, or globs relative to the project root:
 
 | Option | Description |
 | --- | --- |
-| `--config <path>` | Explicit config path. Default: the nearest `e2e.config.ts`, `.mts`, `.js`, or `.mjs` (see [Loading](/reference/config#loading)). A missing file is `CONFIG_NOT_FOUND`. |
+| `--config <path>` | Explicit config path. Default: the nearest `e2e.config.ts`, `.mts`, `.js`, or `.mjs` (see [Loading](/reference/config#loading)). A missing file or a directory is `CONFIG_NOT_FOUND`. |
 | `--target <ids>` | Targets by name, comma-separated or repeated. Default: every configured target. Services with `autoStart: false` start only for the selected targets that name them. An unknown ID is `UNKNOWN_TARGET`. |
 | `--selection <file>` | Narrows the run to a [UTF-8 JSON selection](/filters#use-a-selection-from-ci) described by `schema/selection-v1.schema.json` in the package. The document path and its `include` entries resolve from the project root. Each entry must match a discovered `file` exactly, including case and forward slashes. A missing or invalid document, extra key, or unknown file is `INVALID_CONFIG`. An empty array selects no tests. File arguments and other filters narrow the selection further. Required setup tests still run. |
 | `--tag <tags>` | Only tests with the tags, comma-separated or repeated: any of them, or every one with `--tag-mode all`. |
@@ -848,7 +848,7 @@ Test files, directories, or globs relative to the project root:
 | `--assertion-timeout <ms>` | Replaces [`expect.timeout`](/reference/config#expect-timeout) for this run; an integer 1-2147483647, anything else is a usage error, exit 2. Default: the config, else `5000`. A matcher's own `timeout` still wins. |
 | `--max-failures <n>` | Stops the run once this many tests (at least 1) have failed or timed out. Tests running on other workers end `interrupted`. Tests not started, including the rest of the file whose test reached the limit, are skipped with cause `failure-limit` and the reason `run stopped after 3 failures (--max-failures 3)`. Exits 1, the failures' own code, not 130. |
 | `--max-duration <ms>` | Overrides [`maxDuration`](/reference/config#maxduration) for one run; an integer 1-2147483647. Default: the config. Exits 1, not 130. |
-| `--repeat-each <n>` | Runs every selected test this many times, at least 1. Default: `1`. Each run is its own result, with `repeat` 0 through `n - 1` and its own `id`. The list reporter titles later runs `(repeat #1)`, `(repeat #2)`, and puts their artifacts under a `repeat-<n>` directory. Setup tests run once. With the replay cache on, the first run records and the rest replay; add `--no-cache` to call the model each time. The `list` summary adds a `Repeats` row (`1 of 2 tests passed all 5 runs`) and one line per test that did not pass every run, naming the failed runs. The `markdown` page has the same tally. |
+| `--repeat-each <n>` | Runs every selected test this many times, at least 1. Default: `1`. Each run is its own result, with `repeat` 0 through `n - 1` and its own `id`. The list reporter titles later runs `(repeat #1)`, `(repeat #2)`. Each repeat gets a separate [result directory](/reference/config#what-a-run-captures). Tests in a serial group share one artifact directory per repeat. Setup tests run once. With the replay cache on, the first run records and the rest replay; add `--no-cache` to call the model each time. The `list` summary adds a `Repeats` row (`1 of 2 tests passed all 5 runs`) and one line per test that did not pass every run, naming the failed runs. The `markdown` page has the same tally. |
 | `--ignore-snapshots` | Turns on [`ignoreSnapshots`](/reference/config#ignoresnapshots) for this run: every [`toHaveScreenshot`](/reference/expect#screenshot-matchers) passes without comparing, and none is written. |
 | `--no-cache` | Turns the replay cache off for this run, whatever `config.cache` says. |
 | `--strict-cache` | Turns on `cache.strict` for this run. `agent.act` never calls a model: a recording that no longer replays fails with `REPLAY_STALE`, and a step with no replayable recording fails with `REPLAY_MISSING`. Retries replay too, and the run never writes the cache. With `--no-cache` it is `INVALID_CONFIG`. See [Fail on a stale recording](/cache#fail-on-a-stale-recording). |
@@ -1358,8 +1358,10 @@ Next: e2e run --step next to run it, e2e run --step rest to run the rest, or e2e
 Signals escalate.
 
 1. The first `SIGINT`, `SIGTERM`, or `SIGHUP` (a closed terminal) interrupts. The running test ends
-   `interrupted`; its `afterEach` hooks and session close run within the
-   cleanup budget. Tests not started
+   `interrupted`; its `afterEach` hooks, `afterAll` hooks, fixture teardown,
+   and session close still run. The e2e calls in them share one
+   [`cleanupTimeout`](/reference/config#cleanuptimeout), and any that outlast
+   it are cancelled. Tests not started
    are skipped with cause `infrastructure-unavailable` and the reason
    `run interrupted before execution`. So the report lists every planned
    test, and `--last-failed` reruns the interrupted and the unstarted ones.
@@ -1367,7 +1369,8 @@ Signals escalate.
    starts (during collection, an engine's `start`, or app startup) writes
    no report and leaves the previous one in place.
 2. A second `SIGINT` or `SIGTERM` forces. A repeated `SIGHUP` is ignored,
-   because shells send it twice when a terminal closes. Workers dispose their engines at once and are
+   because shells send it twice when a terminal closes. e2e calls still
+   running in cleanup are cancelled. Workers dispose their engines at once and are
    killed when the cleanup budget is spent. `server()` processes are killed
    without waiting out their `shutdownTimeout`. The report is still written,
    and so are `junit.xml`, `summary.md`, and `ctrf.json` when the `junit`,
@@ -1714,7 +1717,7 @@ $ npm install
 ...
 Upgraded: e2e 0.21.2, @e2e-dev/web 0.15.2, @e2e-dev/kernel 0.2.1
 Release notes: https://github.com/e2e-inc/e2e/releases/tag/e2e%400.21.2
-Updated the agent skill in .agents/skills/e2e/ (12 files)
+Updated the agent skill in .agents/skills/e2e/ (1 file)
 ```
 
 | Option | Description |

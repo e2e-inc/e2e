@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -6,7 +6,7 @@ import { DEFAULT_SHUTDOWN_TIMEOUT_MS, DEFAULT_STARTUP_TIMEOUT_MS, type SpawnedCo
 import type { NoticeLevel } from './events.ts';
 import { errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { bound } from '@e2e-dev/core/lib/internal/text';
-import { sleep } from '@e2e-dev/core/lib/internal/time';
+import { sleep, waitAtMost } from '@e2e-dev/core/lib/internal/time';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 
@@ -39,6 +39,12 @@ function childEnv(command: SpawnedCommand, source: NodeJS.ProcessEnv): Record<st
 }
 
 const live = new Set<ChildProcess>();
+const TASKKILL = path.win32.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+const TASKKILL_OPTIONS = { windowsHide: true, timeout: 4_000 } as const;
+
+function taskkillArgs(pid: number): string[] {
+  return ['/PID', String(pid), '/T', '/F'];
+}
 
 function signalProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   const pid = child.pid;
@@ -62,7 +68,21 @@ function processGroupRunning(child: ChildProcess): boolean {
 }
 
 export function killManagedProcessGroups(): void {
-  for (const child of live) signalProcessGroup(child, 'SIGKILL');
+  const deadline = performance.now() + TASKKILL_OPTIONS.timeout;
+  for (const child of live) {
+    if (process.platform === 'win32') {
+      if (child.pid === undefined || !processGroupRunning(child)) continue;
+      const timeout = Math.floor(deadline - performance.now());
+      if (timeout > 0 && spawnSync(TASKKILL, taskkillArgs(child.pid), { ...TASKKILL_OPTIONS, timeout, stdio: 'ignore' }).status === 0) continue;
+      signalProcessGroup(child, 'SIGKILL');
+      try {
+        fs.writeSync(2, 'e2e: [warning] Could not stop a Windows process tree. Child processes may still be running.\n');
+      } catch {
+      }
+      continue;
+    }
+    signalProcessGroup(child, 'SIGKILL');
+  }
 }
 
 const stopping = new Set<Promise<void>>();
@@ -86,15 +106,28 @@ function describeExit(exit: ExitStatus): string {
   return exit.code === null ? `was terminated by ${exit.signal}` : `exited with code ${exit.code}`;
 }
 
-async function answers(url: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+type ProbeResult = number | 'refused' | 'timeout' | 'unreachable';
+
+function isRefused(cause: unknown): boolean {
+  if (!(cause instanceof Error)) return false;
+  if ('code' in cause && cause.code === 'ECONNREFUSED') return true;
+  return isRefused(cause.cause) || (cause instanceof AggregateError && cause.errors.some(isRefused));
+}
+
+async function probeUrl(url: string, timeoutMs: number, signal?: AbortSignal): Promise<ProbeResult> {
   try {
     const timeout = AbortSignal.timeout(timeoutMs);
     const response = await fetch(url, { redirect: 'manual', signal: signal === undefined ? timeout : AbortSignal.any([timeout, signal]) });
     void response.body?.cancel().catch(() => undefined);
-    return response.status >= 200 && response.status <= 499;
-  } catch {
-    return false;
+    return response.status;
+  } catch (cause) {
+    if (cause instanceof Error && cause.name === 'TimeoutError') return 'timeout';
+    return isRefused(cause) ? 'refused' : 'unreachable';
   }
+}
+
+function isReady(result: ProbeResult): boolean {
+  return typeof result === 'number' && result >= 200 && result <= 499;
 }
 
 interface ManagedProcessHooks {
@@ -128,7 +161,8 @@ export class ManagedProcess {
     if (this.command.reuseExisting === true && !reuse) {
       this.hooks.notice?.('reuseExisting is ignored in CI, starting the server', 'warning');
     }
-    if (await answers(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, startupTimeout), signal)) {
+    const before = await probeUrl(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, startupTimeout), signal);
+    if (isReady(before)) {
       if (reuse) {
         this.hooks.notice?.(`reusing the process already serving ${displayUrl}`);
         return 'reused';
@@ -165,14 +199,17 @@ export class ManagedProcess {
     }
     this.child = child;
     live.add(child);
+    let patient: AbortController | undefined;
     let spawnError: Error | undefined;
     child.on('error', (error) => {
       spawnError = error;
+      patient?.abort();
     });
     let exit: ExitStatus | undefined;
     const exited = new Promise<void>((resolve) => {
       child.once('exit', (code, exitSignal) => {
         exit = { code, signal: exitSignal };
+        patient?.abort();
         resolve();
         const unexpected = this.watching;
         this.watching = false;
@@ -182,9 +219,38 @@ export class ManagedProcess {
       });
     });
 
-    const half = startupTimeout / 2;
+    const portWasFree = before === 'refused';
+    const half = Math.floor(startupTimeout / 2);
     let noticed = half < PROGRESS_NOTICE_MIN_MS;
     let pollMs = READY_POLL_MIN_MS;
+    let lastStatus: number | undefined;
+    let ready = false;
+    let answersSlowly = false;
+    let markReady = (): void => undefined;
+    const answered = new Promise<void>((resolve) => {
+      markReady = () => {
+        ready = true;
+        resolve();
+      };
+    });
+    const record = (result: ProbeResult): void => {
+      if (isReady(result)) markReady();
+      else if (result !== 'timeout') lastStatus = typeof result === 'number' ? result : undefined;
+    };
+    const probe = async (timeoutMs: number, remainingMs: number): Promise<void> => {
+      if (!portWasFree || !answersSlowly || patient !== undefined) {
+        const result = await probeUrl(readyUrl, timeoutMs, signal);
+        record(result);
+        if (result !== 'timeout' || timeoutMs === READY_PROBE_TIMEOUT_MS) answersSlowly = result === 'timeout';
+        return;
+      }
+      const own = new AbortController();
+      patient = own;
+      const result = await probeUrl(readyUrl, remainingMs, signal === undefined ? own.signal : AbortSignal.any([signal, own.signal]));
+      patient = undefined;
+      answersSlowly = false;
+      record(result);
+    };
     for (;;) {
       if (aborted()) {
         await this.stop(force);
@@ -200,10 +266,18 @@ export class ManagedProcess {
       if (exit !== undefined) {
         throw this.unreachable(`${this.label} ${describeExit(exit)} before becoming ready`, logOffset);
       }
+      if (ready) {
+        patient?.abort();
+        this.watching = true;
+        return;
+      }
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
         await this.stop(force);
-        throw this.unreachable(`${this.label} was not reachable at ${displayUrl} within ${startupTimeout} ms`, logOffset);
+        const message = lastStatus === undefined
+          ? `${this.label} was not reachable at ${displayUrl} within ${startupTimeout} ms`
+          : `${this.label} did not become ready within ${startupTimeout} ms. Last response from ${displayUrl} was HTTP ${lastStatus} (expected 200-499)`;
+        throw this.unreachable(message, logOffset);
       }
       if (!noticed && remaining <= half) {
         noticed = true;
@@ -213,11 +287,9 @@ export class ManagedProcess {
         );
       }
       const untilHalf = noticed ? Number.POSITIVE_INFINITY : Math.max(READY_POLL_MIN_MS, remaining - half);
-      if (await answers(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, remaining, untilHalf), signal)) {
-        if (exit !== undefined || aborted()) continue;
-        this.watching = true;
-        return;
-      }
+      const probeMs = Math.min(READY_PROBE_TIMEOUT_MS, remaining, untilHalf);
+      await waitAtMost(Promise.race([probe(probeMs, remaining), answered]), probeMs);
+      if (ready) continue;
       await Promise.race([
         sleep(Math.min(pollMs, untilHalf, Math.max(0, deadline - Date.now())), signal).catch(() => undefined),
         exited,
@@ -294,16 +366,32 @@ export class ManagedProcess {
   }
 
   private async terminate(child: ChildProcess, force?: AbortSignal): Promise<void> {
-    if (child.pid === undefined) {
+    const pid = child.pid;
+    if (pid === undefined) {
+      live.delete(child);
+      return;
+    }
+
+    const exited = child.exitCode !== null || child.signalCode !== null
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    if (process.platform === 'win32') {
+      if (processGroupRunning(child)) {
+        const error = await new Promise<Error | null>((resolve) => {
+          execFile(TASKKILL, taskkillArgs(pid), TASKKILL_OPTIONS, resolve);
+        });
+        if (error !== null) {
+          signalProcessGroup(child, 'SIGKILL');
+          this.hooks.notice?.(`${this.label} could not stop its Windows process tree. Child processes may still be running.`, 'warning');
+        }
+      }
+      await exited;
       live.delete(child);
       return;
     }
 
     const shutdownTimeout = this.command.shutdownTimeout ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     signalProcessGroup(child, 'SIGTERM');
-    const exited = child.exitCode !== null || child.signalCode !== null
-      ? Promise.resolve()
-      : new Promise<void>((resolve) => child.once('exit', () => resolve()));
     const timer = new AbortController();
     const timedOut = sleep(shutdownTimeout, timer.signal).then(
       () => 'timeout' as const,

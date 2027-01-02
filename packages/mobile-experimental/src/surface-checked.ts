@@ -5,7 +5,6 @@ import { findTapped, standsAlone, type NodeBinding, type Screen } from './screen
 import { notActionable, sleep, type InputBudget } from './support.ts';
 import type { SurfaceHost } from './surface-rest.ts';
 
-const CHECKED_POLL_MS = 100;
 const CHECKED_MARGIN_MS = 50;
 
 export async function confirmChecked(
@@ -13,6 +12,7 @@ export async function confirmChecked(
   entry: NodeBinding,
   wanted: boolean,
   pressed: Screen | undefined,
+  pollMs: number,
   operation: EngineCall,
   budget: InputBudget,
 ): Promise<void> {
@@ -55,7 +55,7 @@ export async function confirmChecked(
     if (checked === wanted) return;
     if (checked !== undefined) seenUnchanged = true;
     if (remainingMs <= CHECKED_MARGIN_MS) throw seenUnchanged ? unchanged('', unreadable) : unconfirmed(unreadable);
-    await sleep(Math.min(CHECKED_POLL_MS, remainingMs - CHECKED_MARGIN_MS), operation.signal);
+    await sleep(Math.min(pollMs, remainingMs - CHECKED_MARGIN_MS), operation.signal);
     if (operation.signal.aborted) throw cancelled(`${verb} cancelled`);
   }
 }

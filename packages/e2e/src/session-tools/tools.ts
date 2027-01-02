@@ -1,79 +1,35 @@
 import type { JSONSchema7, Tool, ToolExecutionOptions, ToolSet } from 'ai';
-import type { z } from 'zod';
 import { loadAiSdk, loadAiSdkIfInstalled, loadedAiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { GRAMMAR_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
 import type { ExecutorObservation } from '@e2e-dev/core/lib/agent/executor';
 import { isFailedResult } from '@e2e-dev/core/lib/agent/loop-guards';
 import { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
-import { codedMessage, ConfigurationError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { ConfigurationError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { describeIssue } from '@e2e-dev/core/lib/internal/standard-schema';
-import { redactError } from '@e2e-dev/core/lib/run/secrecy';
 import type { StandardSchemaV1 } from '@e2e-dev/core/lib/types';
 import { isPromiseLike } from '../internal/promise-like.ts';
+import {
+  textResult,
+  type McpContent,
+  type McpToolCallExtra,
+  type McpToolResult,
+} from './mcp-result.ts';
 import { sessionHints, type SessionGateway } from './surface.ts';
 import type { ToolContract } from './tool-contract.ts';
 
-export type McpContent =
-  | { readonly type: 'text'; readonly text: string }
-  | { readonly type: 'image'; readonly data: string; readonly mimeType: string };
-
-export interface McpToolResult {
-  readonly content: McpContent[];
-  readonly isError?: boolean;
-  [key: string]: unknown;
-}
-
-export interface McpToolCallExtra {
-  readonly signal: AbortSignal;
-}
-
-export interface McpToolSpec<Shape extends z.ZodRawShape = z.ZodRawShape> {
-  readonly name: string;
-  readonly description: string;
-  readonly inputSchema: z.ZodObject<Shape>;
-  readonly readOnly: boolean;
-  readonly openWorld: boolean;
-  call(args: z.infer<z.ZodObject<Shape>>, extra: McpToolCallExtra): Promise<McpToolResult>;
-}
-
-export function defineMcpTool<Shape extends z.ZodRawShape>(spec: McpToolSpec<Shape>): McpToolSpec<Shape> {
-  return spec;
-}
-
-export function textResult(text: string): McpToolResult {
-  return { content: [{ type: 'text', text }] };
-}
-
-export function errorResult(cause: unknown): McpToolResult {
-  return { content: [{ type: 'text', text: codedMessage(cause) }], isError: true };
-}
+export {
+  errorResult,
+  redactResult,
+  textResult,
+  type McpToolCallExtra,
+  type McpToolResult,
+} from './mcp-result.ts';
 
 export function actionResult(name: string, result: McpToolResult, recordedFailure: boolean): McpToolResult {
   if (!GRAMMAR_TOOL_NAMES.has(name)) return result;
   if (recordedFailure) return { ...result, isError: true };
   const lead = result.content.find((part) => part.type === 'text');
   return lead !== undefined && isFailedResult(name, lead.text) ? { ...result, isError: true } : result;
-}
-
-const SAFE_IMAGE_MIME = /^image\/[a-z0-9][a-z0-9.+-]*$/;
-
-function normalizeImageMimeType(mimeType: string, redact?: (text: string) => string): string {
-  const base = mimeType.toLowerCase().split(';')[0]?.trim() ?? '';
-  const normalized = base === 'image/jpg' ? 'image/jpeg' : base;
-  if (!SAFE_IMAGE_MIME.test(normalized)) return 'application/octet-stream';
-  if (redact !== undefined && redact(normalized) !== normalized) return 'application/octet-stream';
-  return normalized;
-}
-
-export function redactResult(result: McpToolResult, redact: (text: string) => string): McpToolResult {
-  return {
-    ...result,
-    content: result.content.map((part) =>
-      part.type === 'text'
-        ? { type: 'text', text: redact(part.text) }
-        : { type: 'image', data: part.data, mimeType: normalizeImageMimeType(part.mimeType, redact) },
-    ),
-  };
 }
 
 const FOLDED_NODES =
@@ -97,11 +53,20 @@ export function firstScreenLine(
 const CATALOG_SENTENCE_MAX = 160;
 
 export function toolJsonSchema(tool: ToolSet[string]): JSONSchema7 {
-  const sdk = loadedAiSdk();
-  const raw = sdk === undefined ? standardJsonSchema(tool.inputSchema) : sdk.asSchema(tool.inputSchema).jsonSchema;
+  const raw = standardJsonSchema(tool.inputSchema) ?? loadedAiSdk()?.asSchema(tool.inputSchema).jsonSchema;
   if (raw === undefined || isPromiseLike(raw)) return { type: 'object' };
   const { $schema: _draft, ...schema } = raw as JSONSchema7;
   return schema;
+}
+
+export async function ensureToolSchemasLoaded(tools: ToolSet): Promise<void> {
+  if (loadedAiSdk() !== undefined) return;
+  for (const tool of Object.values(tools)) {
+    if (standardJsonSchema(tool.inputSchema) === undefined) {
+      await loadAiSdkIfInstalled();
+      return;
+    }
+  }
 }
 
 interface StandardToolSchema extends StandardSchemaV1 {
@@ -116,7 +81,13 @@ function standardSchemaOf(schema: unknown): StandardToolSchema | undefined {
 }
 
 function standardJsonSchema(schema: unknown): unknown {
-  return standardSchemaOf(schema)?.['~standard'].jsonSchema?.input({ target: 'draft-07' });
+  const converter = standardSchemaOf(schema)?.['~standard'].jsonSchema;
+  if (typeof converter?.input !== 'function') return undefined;
+  try {
+    return converter.input({ target: 'draft-07' });
+  } catch {
+    return undefined;
+  }
 }
 
 export function catalogLine(
@@ -223,15 +194,34 @@ export async function invokeTool(
   return resultFromOutput(tool, await resolveOutput(await tool.execute(input, options)), input, options.toolCallId);
 }
 
+interface AsyncSafeParseSchema {
+  safeParseAsync(value: unknown): Promise<
+    | { readonly success: true; readonly data: unknown }
+    | { readonly success: false; readonly error: Error }
+  >;
+}
+
+function asyncSafeParseSchemaOf(schema: unknown): AsyncSafeParseSchema | undefined {
+  if (typeof schema !== 'object' || schema === null) return undefined;
+  return typeof (schema as Partial<AsyncSafeParseSchema>).safeParseAsync === 'function'
+    ? (schema as AsyncSafeParseSchema)
+    : undefined;
+}
+
 async function validateArgs(name: string, tool: ToolSet[string], args: Record<string, unknown>, gateway: SessionGateway): Promise<unknown> {
-  const sdk = await loadAiSdkIfInstalled();
+  const asyncZod = asyncSafeParseSchemaOf(tool.inputSchema);
+  if (asyncZod !== undefined) {
+    const result = await asyncZod.safeParseAsync(args);
+    if (result.success) return result.data;
+    throw invalidArgs(name, describeValidationError(result.error), gateway);
+  }
   const standard = standardSchemaOf(tool.inputSchema);
-  if (sdk === undefined && standard !== undefined) {
+  if (standard !== undefined) {
     const result = await standard['~standard'].validate(args);
     if (result.issues === undefined) return result.value;
     throw invalidArgs(name, result.issues.map(describeIssue).join('; '), gateway);
   }
-  const { asSchema } = sdk ?? (await loadAiSdk());
+  const { asSchema } = (await loadAiSdkIfInstalled()) ?? (await loadAiSdk());
   const schema = asSchema(tool.inputSchema);
   if (schema.validate === undefined) return args;
   const result = await schema.validate(args);
@@ -310,19 +300,4 @@ function contentFromModelOutput(output: ModelOutput): McpContent[] | undefined {
     default:
       return undefined;
   }
-}
-
-export function redacting(spec: McpToolSpec): McpToolSpec {
-  return {
-    ...spec,
-    call: async (args, extra) => {
-      let result: McpToolResult;
-      try {
-        result = await spec.call(args, extra);
-      } catch (cause) {
-        result = errorResult(cause);
-      }
-      return redactResult(result, redactError);
-    },
-  };
 }

@@ -94,6 +94,68 @@ export function readFrame(frame: Element): FrameRead {
   return { width, height, box, inset, scale: flat ? { x: ratio(rect.width, width), y: ratio(rect.height, height) } : null };
 }
 
+interface PlacedFrames {
+  readonly content: Rect;
+  readonly bounds: Rect;
+  readonly scale: FrameScale;
+}
+
+function clipRect(rect: Rect, bounds: Rect): Rect | undefined {
+  const x = Math.max(rect.x, bounds.x);
+  const y = Math.max(rect.y, bounds.y);
+  const width = Math.min(rect.x + rect.width, bounds.x + bounds.width) - x;
+  const height = Math.min(rect.y + rect.height, bounds.y + bounds.height) - y;
+  return width > 0 && height > 0 ? { x, y, width, height } : undefined;
+}
+
+export function placeFrames(frames: readonly FrameRead[]): PlacedFrames | null | undefined {
+  if (frames.length === 0) return undefined;
+  let scale: FrameScale = { x: 1, y: 1 };
+  let origin = { x: 0, y: 0 };
+  let content: Rect | undefined;
+  let bounds: Rect | undefined;
+  for (const frame of frames) {
+    if (frame.box === null || frame.scale === null) return null;
+    const border = {
+      x: origin.x + frame.box.x * scale.x,
+      y: origin.y + frame.box.y * scale.y,
+      width: frame.box.width * scale.x,
+      height: frame.box.height * scale.y,
+    };
+    scale = { x: scale.x * frame.scale.x, y: scale.y * frame.scale.y };
+    const inset = scaleRect(frame.inset, scale);
+    content = { x: border.x + inset.x, y: border.y + inset.y, width: inset.width, height: inset.height };
+    origin = { x: content.x, y: content.y };
+    bounds = bounds === undefined ? content : clipRect(content, bounds);
+    if (bounds === undefined) return null;
+  }
+  return content === undefined || bounds === undefined ? undefined : { content, bounds, scale };
+}
+
+export type Placed = { readonly rect: Rect; readonly corner: { readonly x: number; readonly y: number } };
+
+export function placedCorner(raw: RawNodeData, frames: readonly FrameRead[]): Placed | undefined {
+  if (raw.states.hidden || raw.rect === null) return undefined;
+  const placed = placeFrames(frames);
+  if (placed === null) return undefined;
+  if (placed === undefined) {
+    const corner = raw.origin ?? raw.rect;
+    return { rect: raw.rect, corner: { x: corner.x, y: corner.y } };
+  }
+  const scaled = scaleRect(raw.rect, placed.scale);
+  const shifted = { x: scaled.x + placed.content.x, y: scaled.y + placed.content.y, width: scaled.width, height: scaled.height };
+  const clipped = clipRect(shifted, placed.bounds);
+  if (clipped === undefined) return undefined;
+  const origin = raw.origin === null
+    ? { x: shifted.x, y: shifted.y }
+    : { x: raw.origin.x * placed.scale.x + placed.content.x, y: raw.origin.y * placed.scale.y + placed.content.y };
+  return { rect: clipped, corner: origin };
+}
+
+export function samePlace(a: Placed, b: Placed): boolean {
+  return a.rect.x === b.rect.x && a.rect.y === b.rect.y && a.rect.width === b.rect.width && a.rect.height === b.rect.height && a.corner.x === b.corner.x && a.corner.y === b.corner.y;
+}
+
 export function drawnRatio(drawn: number, laid: number): number {
   return laid > 0 && Math.abs(drawn - laid) >= 0.01 ? drawn / laid : 1;
 }
@@ -111,10 +173,11 @@ function scaleRect(rect: Rect, scale: FrameScale): Rect {
 export function scaledChild(child: FrameChild, scale: FrameScale): FrameChild {
   if (scale.x === 1 && scale.y === 1) return child;
   const place = (node: FrameChild['tree']): FrameChild['tree'] => {
-    const { rect, origin, children, ...rest } = node;
+    const { rect, origin, unclippedRect, children, ...rest } = node;
     return {
       ...rest,
       ...(rect === undefined ? {} : { rect: scaleRect(rect, scale) }),
+      ...(unclippedRect === undefined ? {} : { unclippedRect: scaleRect(unclippedRect, scale) }),
       ...(origin === undefined ? {} : { origin: { x: origin.x * scale.x, y: origin.y * scale.y } }),
       ...(children === undefined ? {} : { children: children.map(place) }),
     };
@@ -123,6 +186,6 @@ export function scaledChild(child: FrameChild, scale: FrameScale): FrameChild {
 }
 
 export function withoutBoxes(node: SemanticNode): SemanticNode {
-  const { rect: _rect, origin: _origin, children, ...rest } = node;
+  const { rect: _rect, origin: _origin, unclippedRect: _unclippedRect, children, ...rest } = node;
   return { ...rest, ...(children === undefined ? {} : { children: children.map(withoutBoxes) }) };
 }

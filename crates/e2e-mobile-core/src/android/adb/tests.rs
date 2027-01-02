@@ -1,7 +1,8 @@
 use super::*;
 use crate::call::CancelToken;
 use std::net::TcpListener;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::thread;
 
 /// An ADB server that answers from a script. `answer` gets each service a connection asks for, after its `OKAY` was sent.
@@ -36,6 +37,40 @@ fn finish(mut stream: TcpStream) {
     let _ = &mut stream;
 }
 
+/// Runs `script` as a command of a system service, which writes plain text. This packs the text and adds the packet that ends
+/// it, as adbd does, unless the script resets its stream.
+fn framed(stream: &mut TcpStream, script: impl FnOnce(&mut TcpStream)) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut plain = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut text = listener.accept().unwrap().0;
+    let (mut driver, mut input) = (stream.try_clone().unwrap(), text.try_clone().unwrap());
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            let _ = std::io::copy(&mut driver, &mut input);
+            let _ = input.shutdown(std::net::Shutdown::Write);
+        });
+        scope.spawn(move || {
+            let mut chunk = [0; 4096];
+            let lost = loop {
+                match text.read(&mut chunk) {
+                    Ok(0) => break false,
+                    Ok(count) => drop(stream.write_all(&packet(1, &chunk[..count]))),
+                    Err(_) => break true,
+                }
+            };
+            // adbd has this code for a success and a failure.
+            let _ = if lost { stream.shutdown(std::net::Shutdown::Both) } else { stream.write_all(&packet(3, &[1])) };
+        });
+        script(&mut plain);
+        drop(plain);
+    });
+}
+
+/// The name of a service that the scripts know, which write plain text to both kinds.
+fn unframed(service: &str) -> String {
+    service.strip_prefix("abb:").map_or_else(|| service.to_owned(), |arguments| format!("abb_exec:{arguments}"))
+}
+
 impl FakeAdb {
     pub fn new(answer: impl Fn(&str, &mut TcpStream) + Send + std::marker::Sync + 'static) -> Self {
         Self::refusing(|_| None, answer)
@@ -43,6 +78,22 @@ impl FakeAdb {
 
     /// The same, but a service that `refuse` has a reason for gets `FAIL` instead.
     pub fn refusing(
+        refuse: impl Fn(&str) -> Option<&'static str> + Send + std::marker::Sync + 'static,
+        answer: impl Fn(&str, &mut TcpStream) + Send + std::marker::Sync + 'static,
+    ) -> Self {
+        Self::on_the_wire(
+            "shell_v2,abb,abb_exec",
+            move |service| refuse(&unframed(service)),
+            move |service, stream| match service.starts_with("abb:") {
+                true => framed(stream, |plain| answer(&unframed(service), plain)),
+                false => answer(service, stream),
+            },
+        )
+    }
+
+    /// The same for a device with these features, whose every byte and service is the script's own.
+    fn on_the_wire(
+        features: &'static str,
         refuse: impl Fn(&str) -> Option<&'static str> + Send + std::marker::Sync + 'static,
         answer: impl Fn(&str, &mut TcpStream) + Send + std::marker::Sync + 'static,
     ) -> Self {
@@ -64,7 +115,7 @@ impl FakeAdb {
                         let _ = stream.write_all(b"OKAY");
                         if !service.starts_with("host:transport:") {
                             if service.ends_with(":features") {
-                                let _ = stream.write_all(b"0011shell_v2,abb_exec");
+                                let _ = write!(stream, "{:04x}{features}", features.len());
                             } else {
                                 script.1(&service, &mut stream);
                             }
@@ -82,9 +133,69 @@ impl FakeAdb {
         self.server.device("emulator-5554", &call(5000)).unwrap()
     }
 
-    /// The services asked for, without the ones that only reach a device.
+    /// The services asked for, without the ones that only reach a device, by the names that the scripts get.
     pub fn services(&self) -> Vec<String> {
+        self.services_on_the_wire().iter().map(|service| unframed(service)).collect()
+    }
+
+    fn services_on_the_wire(&self) -> Vec<String> {
         self.asked.lock().unwrap().iter().filter(|service| !service.starts_with("host")).cloned().collect()
+    }
+}
+
+/// The cable of a phone, for a `FakeAdb` to ask. One that was pulled is out until ADB's device list is watched, if it comes back.
+pub struct Cable {
+    is_out: AtomicBool,
+    comes_back: AtomicBool,
+    watched: (Mutex<bool>, Condvar),
+    /// What ADB refuses a service with while the cable is out, and what it lists.
+    refusal: &'static str,
+    listed: &'static str,
+}
+
+impl Cable {
+    pub fn new(refusal: &'static str, listed: &'static str) -> Arc<Self> {
+        Arc::new(Self { is_out: false.into(), comes_back: false.into(), watched: Default::default(), refusal, listed })
+    }
+
+    pub fn pull(&self) {
+        self.is_out.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_out(&self) -> bool {
+        self.is_out.load(Ordering::SeqCst)
+    }
+
+    pub fn comes_back(&self) {
+        self.comes_back.store(true, Ordering::SeqCst);
+    }
+
+    pub fn wait_until_watched(&self) {
+        drop(self.watched.1.wait_while(self.watched.0.lock().unwrap(), |watched| !*watched).unwrap());
+    }
+
+    pub fn refusal(&self, service: &str) -> Option<&'static str> {
+        (service.starts_with("host:transport:") && self.is_out()).then_some(self.refusal)
+    }
+
+    /// Answers what asks for the device list.
+    pub fn answer(&self, service: &str, stream: &mut TcpStream) {
+        let list = |is_out: bool| if is_out { self.listed } else { "emulator-5554\tdevice\n" };
+        let mut push = |is_out| drop(write!(stream, "{:04x}{}", list(is_out).len(), list(is_out)));
+        match service {
+            "host:devices-l" => push(self.is_out()),
+            "host:track-devices" => {
+                push(self.is_out());
+                *self.watched.0.lock().unwrap() = true;
+                self.watched.1.notify_all();
+                if self.comes_back.load(Ordering::SeqCst) {
+                    self.is_out.store(false, Ordering::SeqCst);
+                    push(false);
+                }
+                let _ = std::io::copy(stream, &mut std::io::sink());
+            }
+            _ => {}
+        }
     }
 }
 
@@ -101,7 +212,8 @@ fn the_device_list_keeps_devices_that_cannot_be_used() {
     let list = "emulator-5554          device product:sdk_gphone64 model:sdk_gphone64_arm64 device:emu64a transport_id:2\n\
                 R58M123                unauthorized usb:1-1 transport_id:3\n\
                 10.0.0.2:5555          offline\n\
-                8XV7N18\tno permissions (missing udev rules?); see [http://developer.android.com/tools/device.html]\n";
+                8XV7N18\tno permissions (missing udev rules?); see [http://developer.android.com/tools/device.html]\n\
+                adb-R58M123-9tP4nl (2)._adb-tls-connect._tcp device product:husky model:Pixel_8_Pro\n";
     let listed = parse_devices(list);
     let read: Vec<_> = listed.iter().map(|device| (device.serial.as_str(), device.state.as_str(), device.model.as_deref(), device.is_ready())).collect();
     assert_eq!(
@@ -110,7 +222,8 @@ fn the_device_list_keeps_devices_that_cannot_be_used() {
             ("emulator-5554", "device", Some("sdk gphone64 arm64"), true),
             ("R58M123", "unauthorized", None, false),
             ("10.0.0.2:5555", "offline", None, false),
-            ("8XV7N18", "no", None, false),
+            ("8XV7N18", "no permissions", None, false),
+            ("adb-R58M123-9tP4nl (2)._adb-tls-connect._tcp", "device", Some("Pixel 8 Pro"), true),
         ]
     );
 }
@@ -181,15 +294,84 @@ fn a_refusal_of_the_server_says_what_to_do_and_changed_nothing() {
 
 #[test]
 fn arguments_reach_a_service_as_they_are() {
-    let echo = |_: &str, stream: &mut TcpStream| stream.write_all(b" done \n").unwrap();
-    let adb = FakeAdb::new(echo);
-    let device = adb.device();
-    assert_eq!(device.ask(&["activity", "it's; rm -rf $HOME"], &call(5000)).unwrap(), "done");
-    // Without `abb_exec` a shell reads the words.
-    let old = Device { abb: false, ..device };
-    old.ask(&["activity", "it's; rm -rf $HOME"], &call(5000)).unwrap();
-    assert_eq!(adb.services(), ["abb_exec:activity\0it's; rm -rf $HOME", r"exec:cmd 'activity' 'it'\''s; rm -rf $HOME' 2>&1"]);
-    assert_eq!(old.ask(&["a\0b"], &call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument);
+    let done = |_: &str, stream: &mut TcpStream| stream.write_all(&[packet(1, b" done \n"), packet(3, &[1])].concat()).unwrap();
+    let asked = |features| {
+        let adb = FakeAdb::on_the_wire(features, |_| None, done);
+        assert_eq!(adb.device().ask(&["activity", "it's; rm -rf $HOME"], &call(5000)).unwrap(), "done");
+        adb.device().ask(&["activity", "--es", "a", "", "--es", "b", "it's; $HOME"], &call(5000)).unwrap();
+        adb.device().ask(&["activity", "--es", "empty", ""], &call(5000)).unwrap();
+        assert_eq!(adb.device().ask(&["a\0b"], &call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument);
+        adb.services_on_the_wire()
+    };
+    assert_eq!(
+        asked("shell_v2,abb,abb_exec"),
+        [
+            "abb:activity\0it's; rm -rf $HOME",
+            r"shell,v2,raw:cmd 'activity' '--es' 'a' '' '--es' 'b' 'it'\''s; $HOME' 2>&1",
+            "shell,v2,raw:cmd 'activity' '--es' 'empty' '' 2>&1",
+        ]
+    );
+    // Without `abb` a shell reads the words.
+    assert_eq!(
+        asked("shell_v2"),
+        [
+            r"shell,v2,raw:cmd 'activity' 'it'\''s; rm -rf $HOME' 2>&1",
+            r"shell,v2,raw:cmd 'activity' '--es' 'a' '' '--es' 'b' 'it'\''s; $HOME' 2>&1",
+            "shell,v2,raw:cmd 'activity' '--es' 'empty' '' 2>&1",
+        ]
+    );
+}
+
+#[test]
+fn a_service_command_is_done_at_its_last_packet_and_not_at_the_end_of_the_stream() {
+    for features in ["shell_v2,abb,abb_exec", "shell_v2"] {
+        let adb = FakeAdb::on_the_wire(
+            features,
+            |_| None,
+            |service, stream| {
+                let said = [packet(1, b"Failure [no app]\n"), packet(2, b"Error: no app\n"), packet(1, b"usage\n")].concat();
+                let packets = match service {
+                    whole if whole.contains("whole") => [said, packet(3, &[1])].concat(),
+                    silent if silent.contains("silent") => packet(3, &[1]),
+                    partial if partial.contains("partial") => said,
+                    _ => Vec::new(),
+                };
+                stream.write_all(&packets).unwrap();
+            },
+        );
+        let device = adb.device();
+        let in_order = "Failure [no app]\nError: no app\nusage";
+        for (name, answer) in [("whole", in_order), ("silent", "")] {
+            let command = ["package", name];
+            assert_eq!(device.ask(&command, &call(5000)).unwrap(), answer, "{features}");
+            assert_eq!(device.cmd(&command, &call(5000)).unwrap(), answer, "{features}");
+            assert_eq!(device.cmd_while(&command, Duration::from_secs(5), &call(5000), || Ok(true)).unwrap().as_deref(), Some(answer), "{features}");
+        }
+        // The cable came out.
+        for name in ["partial", "dropped"] {
+            let command = ["activity", name];
+            let read = device.ask(&command, &call(5000)).unwrap_err();
+            assert_eq!((read.code, read.delivered, read.retryable), (DriverErrorCode::EngineFailure, false, true), "{features}, {name}");
+            let change = device.cmd(&command, &call(5000)).unwrap_err();
+            assert_eq!((change.code, change.delivered, change.retryable), (DriverErrorCode::EngineFailure, true, false), "{features}, {name}");
+            let watched = device.cmd_while(&command, Duration::from_secs(5), &call(5000), || Ok(true)).unwrap_err();
+            assert_eq!((watched.code, watched.delivered), (DriverErrorCode::EngineFailure, true), "{features}, {name}");
+        }
+    }
+}
+
+/// Without the `abb` feature, commands go straight to a framed shell; with `abb`, a `closed` refusal is not replayed.
+#[test]
+fn a_device_without_abb_uses_a_framed_shell_and_closed_does_not_replay_mutations() {
+    let shell_only =
+        FakeAdb::on_the_wire("shell_v2,abb_exec", |_| None, |_, stream| stream.write_all(&[packet(1, b"Success\n"), packet(3, &[0])].concat()).unwrap());
+    assert_eq!(shell_only.device().cmd(&["package", "clear", "app"], &call(5000)).unwrap(), "Success");
+    assert_eq!(shell_only.services_on_the_wire(), ["shell,v2,raw:cmd 'package' 'clear' 'app' 2>&1"]);
+
+    let closed = FakeAdb::on_the_wire("shell_v2,abb,abb_exec", |service| service.starts_with("abb:").then_some("closed"), |_, _| {});
+    let failure = closed.device().cmd(&["package", "clear", "app"], &call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered, failure.retryable), (DriverErrorCode::EngineFailure, true, false));
+    assert_eq!(closed.services_on_the_wire(), ["abb:package\0clear\0app"]);
 }
 
 #[test]
@@ -282,6 +464,13 @@ fn an_install_that_ends_before_it_read_the_file_says_why() {
     assert!(short.message.contains("got shorter"), "{}", short.message);
 }
 
+#[test]
+fn an_install_whose_answer_never_came_may_have_happened() {
+    let adb = FakeAdb::new(|_, stream| drop(read_exact(stream, 3)));
+    let lost = adb.device().cmd_with_file(&["package", "install"], &b"abc"[..], 3, &call(5000)).unwrap_err();
+    assert_eq!((lost.code, lost.delivered), (DriverErrorCode::EngineFailure, true));
+}
+
 /// Takes a request and never answers it, until the driver goes away.
 fn hang(_: &str, stream: &mut TcpStream) {
     let _ = std::io::copy(stream, &mut std::io::sink());
@@ -319,6 +508,45 @@ fn a_connection_that_is_lost_is_made_anew_and_one_that_is_refused_is_not() {
     assert_eq!(tries(&[lost, lost, None]), (vec![1, 1, 2], Ok(())));
     assert_eq!(tries(&[Some(ErrorKind::ConnectionRefused)]), (vec![1], Err(ErrorKind::ConnectionRefused)));
     assert_eq!(tries(&[lost; 4]), (vec![1, 1, 2, 4], Err(ErrorKind::TimedOut)));
+}
+
+#[test]
+fn a_host_name_that_never_resolves_holds_no_call_past_its_end() {
+    let stalled = || {
+        let (answer, answers) = channel::<()>();
+        let look_up = move || {
+            let _ = answers.recv_timeout(Duration::from_secs(10));
+            Ok(vec![SocketAddr::from(([127, 0, 0, 1], DEFAULT_PORT))])
+        };
+        (answer, look_up)
+    };
+    let (_answer, look_up) = stalled();
+    assert_eq!(resolve("stalled-timeout:5037", look_up, &call(60)).unwrap_err().code, DriverErrorCode::Timeout);
+    // A second call for the same stalled host shares the in-flight lookup instead of spawning another thread.
+    let second_ran = Arc::new(AtomicBool::new(false));
+    let flag = second_ran.clone();
+    let second = move || {
+        flag.store(true, Ordering::SeqCst);
+        Ok(vec![SocketAddr::from(([127, 0, 0, 1], DEFAULT_PORT))])
+    };
+    assert_eq!(resolve("stalled-timeout:5037", second, &call(60)).unwrap_err().code, DriverErrorCode::Timeout);
+    assert!(!second_ran.load(Ordering::SeqCst), "repeated timeout must reuse the in-flight lookup");
+
+    let token = CancelToken::default();
+    let cancelled = Call::new("test", Duration::from_secs(60), token.clone());
+    let (_answer, look_up) = stalled();
+    thread::scope(|scope| {
+        let resolving = scope.spawn(|| resolve("stalled-cancel:5037", look_up, &cancelled));
+        token.cancel();
+        assert_eq!(resolving.join().unwrap().unwrap_err().code, DriverErrorCode::Cancelled);
+    });
+}
+
+#[test]
+fn a_server_is_reached_by_the_name_of_its_host() {
+    let adb = FakeAdb::new(|_, stream| stream.write_all(b"00040029").unwrap());
+    let named = Server { host: "localhost".into(), ..adb.server.clone() };
+    assert_eq!(named.version(&call(5000)).unwrap(), "0029");
 }
 
 #[test]
@@ -360,7 +588,7 @@ fn resetting(acknowledges: bool) -> Device {
             reset(&stream);
         }
     });
-    Device { server, serial: "emulator-5554".into(), abb: true }
+    Device { server, serial: "emulator-5554".into(), abb: true, abb_exec: true }
 }
 
 #[cfg(unix)]

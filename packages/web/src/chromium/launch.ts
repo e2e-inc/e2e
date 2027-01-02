@@ -8,7 +8,7 @@ import { ConfigurationError, EngineError, raceAbort, withTimeout } from '@e2e-de
 import { Connection, pipeTransport } from '@e2e-dev/dom/cdp';
 import { browserOfProduct, BROWSER_TITLES, CHROMIUM_SANDBOX_FAILURE, CHROMIUM_SANDBOX_PROBLEM, type BrowserLaunchOptions, type BrowserName, type CdpTarget } from '../browser-connection.ts';
 import { launchSupportProblem, projectEnv, runnableExecutable } from '../install.ts';
-import { connectionFailure, openCdpSocket, type ConnectOptions } from './cdp/socket.ts';
+import { openCdpSocket, type ConnectOptions } from './cdp/socket.ts';
 import { killGroup, startWatchdog, type Watchdog } from './watchdog.ts';
 
 const SAFARI_SUFFIX = ' Version/26.0 Safari/605.1.15';
@@ -31,6 +31,7 @@ interface LaunchOptions extends ConnectOptions {
   readonly headed: boolean;
   readonly chromiumSandbox: boolean;
   readonly deviceScaleFactor?: number | undefined;
+  readonly userAgent?: string | undefined;
   readonly launch?: BrowserLaunchOptions | undefined;
 }
 
@@ -91,7 +92,8 @@ function chromiumArgs(profile: string, options: LaunchOptions, fullBuild: boolea
   const enabled = new Set<string>();
   const disabled = new Set<string>();
   const args: string[] = [];
-  for (const arg of [...CHROMIUM_ARGS, ...(options.launch?.args ?? [])]) {
+  const userAgent = options.userAgent === undefined || !/^[\u0020-\u007e]*$/.test(options.userAgent) ? [] : [`--user-agent=${options.userAgent}`];
+  for (const arg of [...CHROMIUM_ARGS, ...userAgent, ...(options.launch?.args ?? [])]) {
     if (arg === '--remote-debugging-port' || arg.startsWith('--remote-debugging-port=')) continue;
     const match = /^--(enable|disable)-features=(.*)$/.exec(arg);
     if (!match) {
@@ -149,7 +151,7 @@ export async function connectChromium(target: CdpTarget, options: ConnectOptions
     return browserHandle(connection, version, async () => socket.close());
   } catch (cause) {
     socket.close();
-    throw connectionFailure(target, cause);
+    throw socket.failure(cause);
   }
 }
 

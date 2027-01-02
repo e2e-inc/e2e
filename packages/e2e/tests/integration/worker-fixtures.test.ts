@@ -248,8 +248,395 @@ test('retries with the same worker fixture', ({ value }) => {
     }
   }, 30_000);
 
+  it.each([false, true])('preserves literal fragments on every evaluation when a resolver rewrites a sibling (%s)', (rewriteSibling) => {
+    const fragments = ['#x?a=1', '#x&a=1', '#primary', '#primary', '#x?a=1', '#x&a=1'];
+    const project = createProject({
+      'e2e.config.ts': `${rewriteSibling ? "import './instrument.mjs';" : ''}\n${workerFakeConfigSource(1)}`,
+      'instrument.mjs': `
+import { registerHooks } from 'node:module';
+registerHooks({ resolve(specifier, context, next) {
+  const result = next(specifier, context);
+  return { ...result, url: result.url.replace(/#x$/, '#other') };
+} });
+`,
+      'shared.ts': `
+import { test as base } from 'e2e';
+import { appendFileSync } from 'node:fs';
+export const fragment = new URL(import.meta.url).hash;
+export const test = base.extend({
+  value: [async ({}, use) => {
+    appendFileSync('events.txt', 'setup ' + fragment + '\\n');
+    await use(fragment);
+    appendFileSync('events.txt', 'teardown ' + fragment + '\\n');
+  }, { scope: 'worker' }],
+});
+test.beforeEach(() => {});
+`,
+      ...Object.fromEntries(fragments.map((fragment, index) => [`tests/${index}.e2e.ts`, `
+import { expect } from 'e2e';
+import { test, fragment } from '../shared.ts${fragment}';
+import '../shared.ts#x';
+test('reads ${fragment}', ({ value }) => {
+  expect(fragment).toBe('${fragment}');
+  expect(value).toBe(fragment);
+});
+`])),
+    });
+    try {
+      runFixtureCLI(project.dir);
+      const events = readFileSync(path.join(project.dir, 'events.txt'), 'utf8').trim().split('\n');
+      expect(events.toSorted()).toEqual([...new Set(fragments)].flatMap((hash) => [`setup ${hash}`, `teardown ${hash}`]).toSorted());
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it.each(['require.resolve', 'next'])('reloads a fragment registrar after a hook probes with %s', (probe) => {
+    const project = createProject({
+      'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
+      'lookup.cts': "module.exports = () => require.resolve('./ordinary.ts');",
+      'instrument.mjs': `
+import lookup from './lookup.cts';
+import { registerHooks } from 'node:module';
+registerHooks({ resolve(specifier, context, next) {
+  const selected = next(specifier, context);
+  if (specifier === '../shared.ts#primary') {
+    ${probe === 'require.resolve' ? 'lookup();' : "next('../ordinary.ts', context);"}
+  }
+  return selected;
+} });
+`,
+      'shared.ts': "import { test } from 'e2e'; test('shared', () => {});",
+      'ordinary.ts': 'export const value = 1;',
+      'tests/a.e2e.ts': "import '../shared.ts#primary';",
+      'tests/b.e2e.ts': "import '../shared.ts#primary';",
+    });
+    try {
+      const report = runFixtureCLI(project.dir);
+      expect(report.run.results.map((result) => result.titlePath.at(-1))).toEqual(['shared', 'shared']);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it('does not reload an ordinary module when a hook probes a fragment registrar', () => {
+    const project = createProject({
+      'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
+      'instrument.mjs': `
+import { registerHooks } from 'node:module';
+registerHooks({ resolve(specifier, context, next) {
+  const selected = next(specifier, context);
+  if (specifier === '../ordinary.ts') next('../shared.ts#probe', context);
+  return selected;
+} });
+`,
+      'shared.ts': "import { test } from 'e2e'; test.beforeEach(() => {});",
+      'ordinary.ts': "if (new URL(import.meta.url).search) throw new Error('inherited the probe reload key');",
+      ...Object.fromEntries(['a', 'b'].map((file) => [`tests/${file}.e2e.ts`, `
+import { test } from 'e2e';
+import '../shared.ts';
+import '../ordinary.ts';
+test('local ${file}', () => {});
+`])),
+    });
+    try {
+      const report = runFixtureCLI(project.dir);
+      expect(report.run.results).toHaveLength(2);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it('collects tests and hooks in each file when a resolver adds a user e2e parameter to a fragment', () => {
+    const project = createProject({
+      'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
+      'instrument.mjs': `
+import { registerHooks } from 'node:module';
+registerHooks({ resolve(specifier, context, next) {
+  const result = next(specifier, context);
+  if (!result.url.endsWith('#primary')) return result;
+  const url = new URL(result.url);
+  url.searchParams.append('e2e', 'blue');
+  return { ...result, url: url.href };
+} });
+`,
+      'shared.ts': `
+import { test } from 'e2e';
+import { appendFileSync } from 'node:fs';
+test.beforeEach(() => {
+  appendFileSync('hooks.txt', new URL(import.meta.url).searchParams.get('e2e') + '\\n');
+});
+test('shared', () => {});
+`,
+      ...Object.fromEntries(['a', 'b'].map((file) => [`tests/${file}.e2e.ts`, `
+import { test } from 'e2e';
+import '../shared.ts#primary';
+test('local ${file}', () => {});
+`])),
+    });
+    try {
+      const report = runFixtureCLI(project.dir);
+      expect(report.run.results.map((result) => result.titlePath.at(-1) ?? '').toSorted()).toEqual(['local a', 'local b', 'shared', 'shared']);
+      expect(readFileSync(path.join(project.dir, 'hooks.txt'), 'utf8')).toBe('blue\nblue\nblue\nblue\n');
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it('collects a redirected fragment import even when a later probe changes the parent URL', () => {
+    const project = createProject({
+      'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
+      'instrument.mjs': `
+import { registerHooks } from 'node:module';
+registerHooks({ resolve(specifier, context, next) {
+  const result = next(specifier, context);
+  if (result.url.endsWith('#fallback')) return next('../ordinary.ts', context);
+  if (!result.url.endsWith('#alternate')) return result;
+  next('node:path', { ...context, parentURL: new URL('../node_modules/probe/index.js', context.parentURL).href });
+  return { ...result, url: result.url.replace('/shared.ts', '/alternate.ts') };
+} });
+`,
+      'shared.ts': "import { test } from 'e2e'; test.beforeEach(() => {});",
+      'alternate.ts': "import { test } from 'e2e'; test('redirected', () => {});",
+      'ordinary.ts': "if (new URL(import.meta.url).search) throw new Error('inherited a discarded reload key');",
+      ...Object.fromEntries(['a', 'b'].map((file) => [`tests/${file}.e2e.ts`, `
+import { test } from 'e2e';
+import '../shared.ts';
+import '../shared.ts#alternate';
+import '../shared.ts#fallback';
+test('local ${file}', () => {});
+`])),
+    });
+    try {
+      const report = runFixtureCLI(project.dir);
+      expect(report.run.results.map((result) => result.titlePath.at(-1) ?? '').toSorted()).toEqual(['local a', 'local b', 'redirected', 'redirected']);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it.each([false, true])('keeps worker fixtures by resolved fragment across files (importer-specific separator: %s)', (perFile) => {
+    const project = createProject({
+      'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
+      'instrument.mjs': `
+import { registerHooks } from 'node:module';
+const resolved = new Set();
+registerHooks({ resolve(specifier, context, next) {
+  const result = next(specifier, specifier.endsWith('#db') ? { ...context, importAttributes: { ...context.importAttributes } } : context);
+  if (!result.url.endsWith('#db')) return result;
+  const ampersand = ${perFile} ? new URL(context.parentURL).pathname.endsWith('/b.e2e.ts') : result.url.includes('?');
+  const url = result.url + (ampersand ? '&' : '?') + 'variant=1';
+  resolved.add(url);
+  return { ...result, url };
+}, load(url, context, next) {
+  if (url.includes('/shared.ts') && !resolved.has(url)) throw new Error('unexpected load URL: ' + url);
+  return next(url, context);
+} });
+`,
+      'shared.ts': `
+import { test as base } from 'e2e';
+import { appendFileSync } from 'node:fs';
+const fragment = new URL(import.meta.url).hash;
+export const test = base.extend({
+  value: [async ({}, use) => {
+    appendFileSync('events.txt', 'setup ' + fragment + '\\n');
+    await use(fragment);
+    appendFileSync('events.txt', 'teardown ' + fragment + '\\n');
+  }, { scope: 'worker' }],
+});
+test.beforeEach(() => {});
+`,
+      ...Object.fromEntries(['a', 'b'].map((file) => [`tests/${file}.e2e.ts`, `
+import { expect } from 'e2e';
+import { test } from '../shared.ts#db';
+test('reads the fixture in ${file}', async ({ value }) => {
+  expect((await import('../shared.ts#db')).test).toBe(test);
+  expect(value).toBe('${perFile && file === 'b' ? '#db&variant=1' : '#db?variant=1'}');
+});
+`])),
+    });
+    try {
+      runFixtureCLI(project.dir);
+      const fragments = perFile ? ['#db?variant=1', '#db&variant=1'] : ['#db?variant=1'];
+      const events = readFileSync(path.join(project.dir, 'events.txt'), 'utf8').trim().split('\n');
+      expect(events.toSorted()).toEqual(fragments.flatMap((hash) => [`setup ${hash}`, `teardown ${hash}`]).toSorted());
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it.each([
+    ['returns an unencoded fragment', "result.url.replace('#db', '#db?tenant=North 서울')", ''],
+    ['resolves another module first', "result.url + (result.url.includes('?') ? '&' : '?') + 'variant=1'", "import.meta.resolve('./other.ts');"],
+  ])('sets up a worker fixture once when a resolver %s', (_case, url, before) => {
+    const project = createProject({
+      'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
+      'instrument.mjs': `
+import { registerHooks } from 'node:module';
+registerHooks({ resolve(specifier, context, next) {
+  if (!specifier.endsWith('/shared.ts#db')) return next(specifier, context);
+  ${before}
+  const result = next(specifier, context);
+  return { ...result, url: ${url} };
+} });
+`,
+      'other.ts': 'export {};',
+      'shared.ts': `
+import { test as base } from 'e2e';
+import { appendFileSync } from 'node:fs';
+export const test = base.extend({
+  value: [async ({}, use) => {
+    appendFileSync('events.txt', 'setup\\n');
+    await use('value');
+    appendFileSync('events.txt', 'teardown\\n');
+  }, { scope: 'worker' }],
+});
+test.beforeEach(() => {});
+`,
+      ...Object.fromEntries(['a', 'b'].map((file) => [`tests/${file}.e2e.ts`, `
+import { test } from '../shared.ts#db';
+test('uses the fixture in ${file}', ({ value }) => {});
+`])),
+    });
+    try {
+      runFixtureCLI(project.dir);
+      expect(readFileSync(path.join(project.dir, 'events.txt'), 'utf8')).toBe('setup\nteardown\n');
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it.each([
+    ['gives a bare import the same fragment', "if (!url.hash) url.hash = '#primary';", ['', '#primary']],
+    ['gives a bare import the same fragment', "if (!url.hash) url.hash = '#primary';", ['#primary', '']],
+    ['drops the fragment', "url.hash = '';", ['', '#primary']],
+    ['sorts the parameters', "if (!url.hash) url.hash = '#primary';\n  url.searchParams.set('a', '1');\n  url.searchParams.sort();", ['', '#primary']],
+  ])('evaluates a module once per file when a resolver %s', (_case, rewrite, suffixes) => {
+    const project = createProject({
+      'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
+      'instrument.mjs': `
+import { registerHooks } from 'node:module';
+registerHooks({ resolve(specifier, context, next) {
+  const result = next(specifier, context);
+  if (!specifier.includes('/shared.ts')) return result;
+  const url = new URL(result.url);
+  ${rewrite}
+  url.searchParams.set('instrumented', '1');
+  return { ...result, url: url.href };
+} });
+`,
+      'shared.ts': "import { test } from 'e2e'; test('shared', () => {});",
+      ...Object.fromEntries(['a', 'b'].map((file) => [`tests/${file}.e2e.ts`, suffixes.map((suffix) => `import '../shared.ts${suffix}';`).join('\n')])),
+    });
+    try {
+      const report = runFixtureCLI(project.dir);
+      expect(report.run.results.map((result) => result.titlePath.at(-1))).toEqual(['shared', 'shared']);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it.each([
+    'file:///virtual/tenant%2Ftheme.mjs#primary',
+    'file:///virtual/100%/theme.mjs#primary',
+    'file://assets.example/theme.mjs#primary',
+  ])('loads a fragment import that a resolver redirects to %s', (generated) => {
+    const project = createProject({
+      'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
+      'instrument.mjs': `
+import { registerHooks } from 'node:module';
+const generated = ${JSON.stringify(generated)};
+registerHooks({ resolve(specifier, context, next) {
+  const result = next(specifier, context);
+  return specifier.endsWith('#primary') ? { ...result, url: generated } : result;
+}, load(url, context, next) {
+  return url === generated ? { format: 'module', source: "export const theme = 'generated';", shortCircuit: true } : next(url, context);
+} });
+`,
+      'theme.mjs': "export const theme = 'file';",
+      'tests/a.e2e.ts': `
+import { expect, test } from 'e2e';
+import { theme } from '../theme.mjs#primary';
+test('reads the generated theme', () => { expect(theme).toBe('generated'); });
+`,
+    });
+    try {
+      expect(runFixtureCLI(project.dir).run.results).toHaveLength(1);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it.each([
+    ['fragment import after a bare lookup', '#primary', "import.meta.resolve('../shared.ts');"],
+    ['bare import after a fragment lookup', '', "import.meta.resolve('../shared.ts');\nimport.meta.resolve('../shared.ts#primary');"],
+  ])('passes load the URL that resolve returned last for a %s', (_case, suffix, lookups) => {
+    const project = createProject({
+      'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
+      'instrument.mjs': `
+import { registerHooks } from 'node:module';
+let last;
+registerHooks({ resolve(specifier, context, next) {
+  const result = next(specifier, context);
+  if (!specifier.includes('/shared.ts')) return result;
+  const url = new URL(result.url);
+  url.hash = '#primary';
+  url.searchParams.set('instrumented', '1');
+  last = url.href;
+  return { ...result, url: last };
+}, load(url, context, next) {
+  if (url.includes('/shared.ts') && url !== last) throw new Error('unexpected load URL: ' + url);
+  return next(url, context);
+} });
+`,
+      'shared.ts': "import { test } from 'e2e'; test('shared', () => {});",
+      'tests/a.e2e.ts': `import '../shared.ts${suffix}';`,
+      'tests/b.e2e.ts': `${lookups}\nawait import('../shared.ts${suffix}');`,
+    });
+    try {
+      expect(runFixtureCLI(project.dir).run.results).toHaveLength(2);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
+  it('passes each resolved URL to load when imports share an attributes object', () => {
+    const project = createProject({
+      'e2e.config.ts': `import './instrument.mjs';\n${workerFakeConfigSource(1)}`,
+      'instrument.mjs': `
+import { registerHooks } from 'node:module';
+const importAttributes = {};
+const resolved = new Set();
+registerHooks({ resolve(specifier, context, next) {
+  const result = next(specifier, context);
+  if (!specifier.includes('/shared.ts#')) return result;
+  resolved.add(result.url);
+  return { ...result, importAttributes };
+}, load(url, context, next) {
+  if (url.includes('/shared.ts') && !resolved.has(url)) throw new Error('unexpected load URL: ' + url);
+  return next(url, context);
+} });
+`,
+      'shared.ts': "import { test } from 'e2e'; test.beforeEach(() => {});",
+      ...Object.fromEntries(['a', 'b'].map((file) => [`tests/${file}.e2e.ts`, `
+import { test } from 'e2e';
+import '../shared.ts#one';
+import '../shared.ts#two';
+test('local ${file}', () => {});
+`])),
+    });
+    try {
+      expect(runFixtureCLI(project.dir).run.results).toHaveLength(2);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
   it.each([
     ['sets a query parameter', "const url = new URL(result.url);\n  url.searchParams.set('instrumented', '1');\n  return { ...result, url: url.href };", ['?variant=one#one', '?variant=two#one']],
+    ['appends to an import with only a fragment', "return { ...result, url: result.url + (result.url.includes('?') ? '&' : '?') + 'instrumented=1' };", ['#variant', '?variant=two']],
+    ['checks URL.search with a question mark in the fragment', "return { ...result, url: result.url + (new URL(result.url).search ? '&' : '?') + 'instrumented=1' };", ['#primary?tenant=blue', '?variant=two#primary?tenant=blue']],
+    ['returns only the URL after appending to a fragment', "return { url: result.url + (result.url.includes('?') ? '&' : '?') + 'instrumented=1' };", ['#variant', '?variant=two']],
     ['sets a query parameter on an import with only a fragment', "const url = new URL(result.url);\n  url.searchParams.set('instrumented', '1');\n  return { ...result, url: url.href };", ['#variant', '?variant=two']],
     ['appends to the URL', "return { ...result, url: result.url + (result.url.includes('?') ? '&' : '?') + 'instrumented=1' };", ['', '?variant=two']],
     ['appends a literal ? query to the URL', "return { ...result, url: result.url + '?instrumented=1' };", ['?variant=one&keep=1', '?variant=two&keep=1']],

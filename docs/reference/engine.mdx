@@ -437,7 +437,8 @@ reaches the engine.
 | `screen` and `Locator` actions | `perform`, each only for a kind listed in `actions.kinds` |
 | `screen.swipe()` | `perform` with `swipe` on the observation root |
 | `modifiers` on a tap (`row.click({ modifiers: ['Shift'] })`) | `actions.modifiers: true`; the keys are held for the click |
-| `screen.tapAt`, `tap({ position })` | `performAt` with the `tap` pointer kind |
+| `tap({ position })` | `actions.position: true`; `perform` with `tap` receives `position` |
+| `screen.tapAt` | `performAt` with the `tap` pointer kind |
 | `screen.doubleTapAt` | `performAt` with the `doubleTap` pointer kind |
 | `screen.swipe({ from, to })` | `performAt` with the `swipeTo` pointer kind |
 | `locator.pressSequentially` | the `focus` action and `keyboard`; the harness composes `focus` then `keyboard.type` |
@@ -564,6 +565,7 @@ For scheduled targets, a provisioning failure ends the run before any test.
 | --- | --- |
 | A runner error class, such as a `ConfigurationError` for an option the engine cannot honour | The same code. |
 | An `EngineError` with code `CANCELLED` | A cancellation. |
+| An `EngineError` with code `DEVICE_BUSY` | Infrastructure `DEVICE_BUSY`. |
 | Any other `EngineError`, or a plain `Error` | Infrastructure `ENGINE_FAILURE`. |
 | An invalid result, or no capacity for scheduled work (`limit: 0` or empty `resources`) | Infrastructure `ENGINE_FAILURE`. |
 | An ID already reserved for the same engine, or a dedicated launch with `limit: 0` | Configuration `UNSUPPORTED_CAPABILITY`. |
@@ -845,7 +847,7 @@ export interface LogLocation {
 | `pageError` | An uncaught error from the app. Feeds `app.errors` and `screen.errors` when the handle declares `errors`. |
 | `network` | An observed network request: failed (`error`), answered with an error status, or (when `traced`) a completed API/document request with optional `resourceType`, `durationMs`, `startedAt`, `contentType`, and `responseBytes`, plus raw `responseBody` on 4xx/5xx responses only (core drops `responseBody` on 2xx/3xx and statusless errors); successful static resources and events past the network quotas are omitted. Consecutive identical repeats fold together, and core strips URL userinfo, query strings, and fragments and redacts `method`, URLs, `statusText`, `error`, `resourceType`, `contentType`, and `responseBody` through the secret ledger before clipping; reported failures and 4xx/5xx responses also enter the attempt's `appLog` (including `statusText` when present) subject to its quotas. |
 | `system` | The system the app runs on, such as a crash or an OS log. |
-| `navigation` | Where the app went on its own, as one line such as `navigated to /login`: a navigation the engine did not start, a tab, a frame. Shown under the step that was running. |
+| `navigation` | Where the app went on its own, as one line such as `navigated to /login`: a navigation the engine did not start, a tab, a frame. Shown under the step that was running, where core strips userinfo, query strings, and fragments other than a hash route such as `#/settings` from its URLs. |
 | `download` | A file the app downloaded, as a `Blob`. Core writes it into the attempt's folder, a text file redacted first; see [Redaction](#redaction). `openAsBlob(file)` from `node:fs` hands over a file on disk without reading it into memory; keep the file until the handle is disposed. Core keeps only a known extension of `suggestedFilename`. |
 | `snapshot` | A screen for the trace: the capture a `locate` matched against, or one read right after an action. That read is on the action's path, so bound it and skip it where it is expensive; it never fails the action. Refs in it are not valid for `perform`. Only when `traced` was set. |
 | `error` | A failure on a path no step awaited. See [`flush`](#flush). |
@@ -1086,8 +1088,8 @@ The runner checks the shape at runtime:
 
 A `SemanticNode` carries `ref`, and when the platform has them, `role`,
 `name`, `text`, `value`, `selection`, `testId`, `inputPurpose`, `states`,
-`level`, `attributes`, `rect`, `origin`, `selector`, `framePath`,
-`childrenOutOfView`, and `children`. `states` holds the flags the platform
+`level`, `attributes`, `rect`, `origin`, `unclippedRect`, `selector`,
+`framePath`, `childrenOutOfView`, and `children`. `states` holds the flags the platform
 reports, out of `checked`, `disabled`, `selected`, `expanded`, `pressed`,
 `focused`, `hidden`, `secure`, `readonly`, and `empty`.
 
@@ -1107,6 +1109,7 @@ reports, out of `checked`, `disabled`, `selected`, `expanded`, `pressed`,
 | `attributes` | Platform attributes: what `getAttribute` reads. Report a name the platform reads in any letter case, such as an HTML attribute's, in lower case: `getAttribute` tries the name as written, then in lower case. |
 | `rect` | The node's box in the top-level viewport's logical unit, the same space as `ViewportPoint`, for every node. An engine that measures a child document against its own viewport shifts the boxes by the boundary element's before reporting them. |
 | `origin` | The point an offset into the node is measured from, in `rect`'s space, when it is not `rect`'s top-left corner: a document element's padding box, inside its border, or the corner of a box a frame clipped `rect` from. `tap({ position })` adds the offset to it. |
+| `unclippedRect` | The node's whole box, in `rect`'s space, when a frame clips `rect` from it or leaves no `rect` because the box lies outside the frame. Absent when `rect` is the whole box. `boundingBox()` reports it. |
 | `selector` | A platform selector that addresses the node within its own document, when the platform has one. It is structural, not semantic: it survives the content changes that rename a node, and a runner may store it to re-find the node on a later run. It is never part of the node's identity, so what it resolves to is still checked before use. Anchor it on an attribute naming the node or one of its ancestors. Leave it out rather than make it positional all the way to the document root, since anything inserted above the node shifts such a path. |
 | `framePath` | The enclosing nested-document chain, as the selector of each boundary node, outermost first. Absent for nodes in the main document. |
 | `childrenOutOfView` | How many children the engine left out of `children` because they lie wholly out of view, such as the rows of a long list scrolled away; a scroll brings them into a later observation. Absent when every child read is listed. The harness shows it on the node's line, `(1125 more out of view)`, so the model does not take the rows listed for the whole list. |
@@ -1131,6 +1134,7 @@ honors in `actions.kinds` and `pointerActions.kinds`.
 export interface EngineActions {
   readonly kinds: readonly LocatorActionKind[];
   readonly modifiers?: boolean;
+  readonly position?: boolean;
 }
 
 export interface EnginePointerActions {
@@ -1139,12 +1143,20 @@ export interface EnginePointerActions {
 ```
 
 `actions.modifiers` says the tap kinds (`tap`, `doubleTap`, `multiTap`,
-`secondaryTap`) honor `modifiers`. The harness refuses `modifiers` before
-dispatch on a handle without it.
+`secondaryTap`) honor `modifiers`. `actions.position` says `tap` honors
+`position`. The harness refuses either before dispatch on a handle that does
+not declare it. When `actions.position` is true, `tap({ position })` sends
+`{ kind: 'tap', position }` to `perform`, and `click({ position })` also adds
+`pointer: 'mouse'`. The harness scrolls the node into view only when the handle
+declares `scrollIntoView`, and always waits for a visible box first. It never
+pairs `position` with `modifiers`. Your handle must wait for the node to stop
+moving, or at least run the same transition and post-action waits as a plain
+`tap`, then tap `SemanticNode.origin`, or the top-left corner of `rect`, plus
+that offset, without enabled or covering checks.
 
 | Kind | Fields | `actions.kinds` | `pointerActions.kinds` |
 | --- | --- | --- | --- |
-| `tap` | `modifiers?` on a node, `pointer?: 'mouse'` from `click()` | yes | yes |
+| `tap` | `modifiers?` on a node, `pointer?: 'mouse'` on a node from `click()`, `position?` on a node | yes | yes |
 | `doubleTap` | `modifiers?` on a node, `pointer?: 'mouse'` on a node from `dblclick()` or `click({ count: 2 })` | yes | yes |
 | `multiTap` | `count` (3 or more), `modifiers?`, `pointer?: 'mouse'` from `click({ count })` | yes | - |
 | `secondaryTap` | `modifiers?` on a node | yes | yes |
@@ -1221,7 +1233,13 @@ async perform(ref, action, call) {
 ```ts
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap';
+      readonly kind: 'tap';
+      readonly modifiers?: readonly KeyModifier[];
+      readonly pointer?: 'mouse';
+      readonly position?: ViewportPoint;
+    }
+  | {
+      readonly kind: 'doubleTap';
       readonly modifiers?: readonly KeyModifier[];
       readonly pointer?: 'mouse';
     }
@@ -1327,10 +1345,6 @@ export const LOCATOR_ACTION_KINDS = [
 Pointer actions use viewport coordinates when no semantic node is available.
 
 - `dragTo` ends at another point.
-- `click({ position })` sends `pointer: 'mouse'` on `tap`, while
-  `tap({ position })` and `screen.tapAt()` omit it. An engine that emulates a
-  touchscreen sends a mouse click for it; any other engine can ignore the
-  field.
 - `swipe` starts a scroll gesture at the given point.
 - `swipeTo` is the one kind with no node form: the finger's path from the
   point to `target`, a touch swipe on a device and a pointer drag on a
@@ -1345,8 +1359,7 @@ Pointer actions use viewport coordinates when no semantic node is available.
 
 ```ts
 export type PointerAction =
-  | { readonly kind: 'tap'; readonly pointer?: 'mouse' }
-  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
+  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
   | Omit<SwipeAction, 'continuation'>
@@ -1661,6 +1674,7 @@ each code to the error a test sees.
 | `UNSUPPORTED_CAPABILITY` | configuration `UNSUPPORTED_CAPABILITY` | no |
 | `INVALID_STATE` | `APP_NOT_OPEN` | no |
 | `APP_UNREACHABLE` | infrastructure `APP_UNREACHABLE` (core attaches a hint naming the app's service, or how to start one) | no |
+| `DEVICE_BUSY` | infrastructure `DEVICE_BUSY` (device is already held by another session or run) | no |
 | `ENGINE_FAILURE`, any non-`EngineError` | infrastructure `ENGINE_FAILURE` | no |
 
 #### `EngineError`
@@ -1687,6 +1701,7 @@ export type EngineErrorCode =
   | 'UNSUPPORTED_CAPABILITY'
   | 'INVALID_STATE'
   | 'APP_UNREACHABLE'
+  | 'DEVICE_BUSY'
   | 'ENGINE_FAILURE';
 ```
 
@@ -1768,7 +1783,7 @@ carrying a copy.
 
 | Export | Returns |
 | --- | --- |
-| [`matchesText`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `TextPattern`, `string` |
+| [`matchesText`, `compileTextMatcher`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `(actual: string) => boolean`, `TextPattern`, `string` |
 | [`resolveExpression`](#resolveexpression) | `SemanticNode[]` |
 | [`urlMatches`](#urlmatches) | `boolean` |
 | [`normalizeBaseUrl`, `resolveNavigationUrl`](#resolvenavigationurl) | `NormalizedBaseUrl`, `{ url }` |
@@ -1788,17 +1803,20 @@ carrying a copy.
 
 #### Text patterns
 
-`TextPattern` matching for `locate` and text matchers.
+Use `matchesText` for one value. To check many values against the same
+pattern, call `compileTextMatcher` once and reuse the returned predicate.
 
 ```ts
 export function toTextPattern(match: TextMatch, options?: { exact?: boolean }): TextPattern;
 export function matchesText(actual: string, pattern: TextPattern): boolean;
+export function compileTextMatcher(pattern: TextPattern): (actual: string) => boolean;
 export function describePattern(pattern: TextPattern): string;
 ```
 
 ```ts
 const pattern = toTextPattern(/total/i);
 matchesText('Order total', pattern); // true
+const totals = ['Tax', 'Order total'].filter(compileTextMatcher(pattern));
 describePattern(pattern); // '/total/i'
 ```
 

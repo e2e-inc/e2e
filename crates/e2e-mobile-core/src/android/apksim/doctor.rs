@@ -41,7 +41,15 @@ pub fn examine(device_id: Option<&str>, call: &Call) -> Outcome<Vec<DoctorCheck>
             false => check("android device", Pass, format!("{device_id} is ready, and no app runs in it"), None),
         },
         Ok(instance) => match instance.control().read_text("help", call).map(|help| misses(&help)) {
-            Ok(missing) if missing.is_empty() => check("android device", Pass, format!("{device_id} is ready, and an app runs in it"), None),
+            Ok(missing) if missing.is_empty() && instance.is_hosted() => {
+                check("android device", Pass, format!("{device_id} is ready, and an app runs in it with the e2e helper"), None)
+            }
+            Ok(missing) if missing.is_empty() => check(
+                "android device",
+                Warn,
+                format!("an app that something else started runs in {device_id}, with no e2e helper: no React Native `testID`, no `sensitive` fill"),
+                Some("start it with the helper: `app.open({ restart: true })`"),
+            ),
             Ok(missing) => check(
                 "android device",
                 Fail,
@@ -64,5 +72,43 @@ mod tests {
         let help = include_str!("fixtures/comp-help.reply");
         assert_eq!(misses(help), Vec::<&str>::new());
         assert_eq!(misses(&help.replace("dump-views", "views")), ["dump-views"]);
+    }
+
+    #[test]
+    fn is_hosted_compares_socket_timestamps_without_dialling_the_server() {
+        use std::os::unix::net::UnixListener;
+        use std::time::{Duration, SystemTime};
+        let directory = std::env::temp_dir().join(format!("e2e-apksim-hosted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let instance = super::super::instance::Instance { name: "demo".into(), directory: directory.clone() };
+        let control = directory.join("control.sock");
+        let server = instance.server_socket();
+        let stamp = |path: &std::path::Path, secs: u64| {
+            std::fs::File::create(path).unwrap().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+        };
+
+        // Missing server socket -> not hosted.
+        stamp(&control, 1_700_000_010);
+        assert!(!instance.is_hosted());
+
+        // Stale server socket older than control.sock -> not hosted.
+        stamp(&server, 1_700_000_005);
+        assert!(!instance.is_hosted());
+
+        // Equal or newer server socket -> hosted.
+        stamp(&server, 1_700_000_010);
+        assert!(instance.is_hosted());
+        stamp(&server, 1_700_000_015);
+        assert!(instance.is_hosted());
+
+        // A live listener at e2e.sock is never dialled by `is_hosted`.
+        std::fs::remove_file(&server).unwrap();
+        let listener = UnixListener::bind(&server).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert!(instance.is_hosted());
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 }

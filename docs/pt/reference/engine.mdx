@@ -441,7 +441,8 @@ As APIs voltadas aos testes que cada membro do handle sustenta. Um método de
 | Ações de `screen` e de `Locator` | `perform`, cada uma só para um tipo listado em `actions.kinds` |
 | `screen.swipe()` | `perform` com `swipe` na raiz da observação |
 | `modifiers` em um toque (`row.click({ modifiers: ['Shift'] })`) | `actions.modifiers: true`; as teclas ficam pressionadas durante o clique |
-| `screen.tapAt`, `tap({ position })` | `performAt` com o tipo de ponteiro `tap` |
+| `tap({ position })` | `actions.position: true`; `perform` com `tap` recebe `position` |
+| `screen.tapAt` | `performAt` com o tipo de ponteiro `tap` |
 | `screen.doubleTapAt` | `performAt` com o tipo de ponteiro `doubleTap` |
 | `screen.swipe({ from, to })` | `performAt` com o tipo de ponteiro `swipeTo` |
 | `locator.pressSequentially` | a ação `focus` e `keyboard`; o harness compõe `focus` e depois `keyboard.type` |
@@ -572,6 +573,7 @@ de qualquer teste.
 | --- | --- |
 | Uma classe de erro do runner, como um `ConfigurationError` para uma opção que a engine não consegue respeitar | O mesmo código. |
 | Um `EngineError` com o código `CANCELLED` | Um cancelamento. |
+| Um `EngineError` com o código `DEVICE_BUSY` | `DEVICE_BUSY` de infraestrutura. |
 | Qualquer outro `EngineError`, ou um `Error` simples | `ENGINE_FAILURE` de infraestrutura. |
 | Um resultado inválido, ou nenhuma capacidade para o trabalho agendado (`limit: 0` ou `resources` vazio) | `ENGINE_FAILURE` de infraestrutura. |
 | Um ID já reservado para a mesma engine, ou uma inicialização dedicada com `limit: 0` | `UNSUPPORTED_CAPABILITY` de configuração. |
@@ -858,7 +860,7 @@ export interface LogLocation {
 | `pageError` | Um erro não capturado do app. Alimenta `app.errors` e `screen.errors` quando o handle declara `errors`. |
 | `network` | Uma requisição de rede observada: que falhou (`error`), respondida com um status de erro ou (quando `traced`) uma requisição de API/documento concluída com `resourceType`, `durationMs`, `startedAt`, `contentType` e `responseBytes` opcionais, mais `responseBody` bruto apenas em respostas 4xx/5xx (o core descarta `responseBody` em 2xx/3xx e em erros sem status); recursos estáticos bem-sucedidos e eventos além das cotas de rede são omitidos. Repetições idênticas consecutivas são agrupadas, e o core remove userinfo, query strings e fragmentos de URL e oculta `method`, URLs, `statusText`, `error`, `resourceType`, `contentType` e `responseBody` pelo registro de segredos antes do corte; falhas relatadas e respostas 4xx/5xx também entram no `appLog` da tentativa (incluindo `statusText` quando presente), sujeitas às cotas dele. |
 | `system` | O sistema em que o app roda, como um crash ou um log do sistema operacional. |
-| `navigation` | Para onde o app foi por conta própria, como uma linha do tipo `navigated to /login`: uma navegação que a engine não iniciou, uma aba, um frame. Aparece sob o passo que estava rodando. |
+| `navigation` | Para onde o app foi por conta própria, como uma linha do tipo `navigated to /login`: uma navegação que a engine não iniciou, uma aba, um frame. Aparece sob o passo que estava rodando, onde o core remove userinfo, query strings e fragmentos das URLs da linha, exceto uma rota por hash como `#/settings`. |
 | `download` | Um arquivo que o app baixou, como um `Blob`. O core o escreve na pasta da tentativa, um arquivo de texto ocultado antes; veja [Ocultação](#redaction). `openAsBlob(file)` de `node:fs` entrega um arquivo em disco sem lê-lo para a memória; mantenha o arquivo até o handle ser descartado. O core mantém só uma extensão conhecida de `suggestedFilename`. |
 | `snapshot` | Uma tela para o trace: a captura em que um `locate` buscou correspondências, ou uma tela lida logo depois de uma ação. Essa leitura está no caminho da ação, então limite a leitura e pule-a onde ela for cara; ela nunca faz a ação falhar. As refs dessa tela não são válidas para `perform`. Só quando `traced` foi definido. |
 | `error` | Uma falha em um caminho que nenhum passo aguardou. Veja [`flush`](#flush). |
@@ -1103,10 +1105,10 @@ O runner verifica o formato em tempo de execução:
 
 Um `SemanticNode` traz `ref` e, quando a plataforma os tem, `role`, `name`,
 `text`, `value`, `selection`, `testId`, `inputPurpose`, `states`, `level`,
-`attributes`, `rect`, `origin`, `selector`, `framePath`, `childrenOutOfView` e
-`children`. `states` guarda as flags que a plataforma informa, entre
-`checked`, `disabled`, `selected`, `expanded`, `pressed`, `focused`, `hidden`,
-`secure`, `readonly` e `empty`.
+`attributes`, `rect`, `origin`, `unclippedRect`, `selector`, `framePath`,
+`childrenOutOfView` e `children`. `states` guarda as flags que a plataforma
+informa, entre `checked`, `disabled`, `selected`, `expanded`, `pressed`,
+`focused`, `hidden`, `secure`, `readonly` e `empty`.
 
 | Campo | Descrição |
 | --- | --- |
@@ -1124,6 +1126,7 @@ Um `SemanticNode` traz `ref` e, quando a plataforma os tem, `role`, `name`,
 | `attributes` | Atributos da plataforma: o que `getAttribute` lê. Informe em minúsculas um nome que a plataforma lê em qualquer caixa, como o de um atributo HTML: `getAttribute` tenta o nome como foi escrito e depois em minúsculas. |
 | `rect` | A caixa do nó na unidade lógica do viewport de nível superior, o mesmo espaço de `ViewportPoint`, para todo nó. Uma engine que mede um documento filho em relação ao viewport próprio dele desloca as caixas pela caixa do elemento de fronteira antes de informá-las. |
 | `origin` | O ponto a partir do qual um deslocamento dentro do nó é medido, no espaço de `rect`, quando não é o canto superior esquerdo de `rect`: a padding box de um elemento de documento, dentro da borda, ou o canto de uma caixa da qual um frame recortou `rect`. `tap({ position })` soma o deslocamento a esse ponto. |
+| `unclippedRect` | A caixa inteira do nó, no espaço de `rect`, quando um frame recorta `rect` dela ou não deixa nenhum `rect` porque a caixa fica fora do frame. Ausente quando `rect` é a caixa inteira. `boundingBox()` informa essa caixa. |
 | `selector` | Um seletor da plataforma que endereça o nó dentro do próprio documento, quando a plataforma tem um. Ele é estrutural, não semântico: sobrevive às mudanças de conteúdo que renomeiam um nó, e um runner pode armazená-lo para encontrar o nó de novo em uma execução posterior. Ele nunca faz parte da identidade do nó, então o resultado da resolução é verificado mesmo assim antes do uso. Ancore o seletor em um atributo que nomeia o nó ou um dos ancestrais dele. Deixe o seletor de fora em vez de torná-lo posicional até a raiz do documento, já que qualquer coisa inserida acima do nó desloca um caminho assim. |
 | `framePath` | A cadeia de documentos aninhados que envolve o nó, como o seletor de cada nó de fronteira, do mais externo para o mais interno. Ausente para nós no documento principal. |
 | `childrenOutOfView` | Quantos filhos a engine deixou de fora de `children` porque estão inteiramente fora de vista, como as linhas de uma lista longa que saíram da área visível com a rolagem; uma rolagem os traz para uma observação posterior. Ausente quando todo filho lido está listado. O harness mostra o valor na linha do nó, `(1125 more out of view)`, para que o modelo não tome as linhas listadas pela lista inteira. |
@@ -1149,6 +1152,7 @@ em `actions.kinds` e `pointerActions.kinds`.
 export interface EngineActions {
   readonly kinds: readonly LocatorActionKind[];
   readonly modifiers?: boolean;
+  readonly position?: boolean;
 }
 
 export interface EnginePointerActions {
@@ -1157,12 +1161,21 @@ export interface EnginePointerActions {
 ```
 
 `actions.modifiers` diz que os tipos de toque (`tap`, `doubleTap`, `multiTap`,
-`secondaryTap`) respeitam `modifiers`. O harness recusa `modifiers` antes do
-despacho em um handle sem esse campo.
+`secondaryTap`) respeitam `modifiers`. `actions.position` diz que `tap`
+respeita `position`. O harness recusa qualquer um dos dois antes do despacho em
+um handle que não o declara. Quando `actions.position` é true,
+`tap({ position })` envia `{ kind: 'tap', position }` para `perform`, e
+`click({ position })` também acrescenta `pointer: 'mouse'`. O harness só rola
+até o nó ficar visível quando o handle declara `scrollIntoView`, e sempre
+espera antes por uma caixa visível. Ele nunca combina `position` com
+`modifiers`. Seu handle precisa esperar o nó parar de se mover, ou pelo menos
+fazer as mesmas esperas de transição e pós-ação de um `tap` comum, e depois
+tocar em `SemanticNode.origin`, ou no canto superior esquerdo de `rect`, somado
+a esse deslocamento, sem verificar se o nó está habilitado ou coberto.
 
 | Tipo | Campos | `actions.kinds` | `pointerActions.kinds` |
 | --- | --- | --- | --- |
-| `tap` | `modifiers?` em um nó, `pointer?: 'mouse'` vindo de `click()` | sim | sim |
+| `tap` | `modifiers?` em um nó, `pointer?: 'mouse'` em um nó vindo de `click()`, `position?` em um nó | sim | sim |
 | `doubleTap` | `modifiers?` em um nó, `pointer?: 'mouse'` em um nó vindo de `dblclick()` ou de `click({ count: 2 })` | sim | sim |
 | `multiTap` | `count` (3 ou mais), `modifiers?`, `pointer?: 'mouse'` vindo de `click({ count })` | sim | - |
 | `secondaryTap` | `modifiers?` em um nó | sim | sim |
@@ -1242,7 +1255,13 @@ async perform(ref, action, call) {
 ```ts
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap';
+      readonly kind: 'tap';
+      readonly modifiers?: readonly KeyModifier[];
+      readonly pointer?: 'mouse';
+      readonly position?: ViewportPoint;
+    }
+  | {
+      readonly kind: 'doubleTap';
       readonly modifiers?: readonly KeyModifier[];
       readonly pointer?: 'mouse';
     }
@@ -1350,10 +1369,6 @@ As ações de ponteiro usam coordenadas do viewport quando não há nó semânti
 disponível.
 
 - `dragTo` termina em outro ponto.
-- `click({ position })` envia `pointer: 'mouse'` em `tap`, enquanto
-  `tap({ position })` e `screen.tapAt()` o omitem. Uma engine que emula uma
-  tela sensível ao toque envia um clique de mouse nesse caso; qualquer outra
-  engine pode ignorar o campo.
 - `swipe` inicia um gesto de rolagem no ponto dado.
 - `swipeTo` é o único tipo sem forma de nó: o caminho do dedo do ponto até
   `target`, um gesto de deslizar por toque em um dispositivo e um arrasto de
@@ -1368,8 +1383,7 @@ disponível.
 
 ```ts
 export type PointerAction =
-  | { readonly kind: 'tap'; readonly pointer?: 'mouse' }
-  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
+  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
   | Omit<SwipeAction, 'continuation'>
@@ -1693,6 +1707,7 @@ mapeia cada código para o erro que um teste vê.
 | `UNSUPPORTED_CAPABILITY` | `UNSUPPORTED_CAPABILITY` de configuração | não |
 | `INVALID_STATE` | `APP_NOT_OPEN` | não |
 | `APP_UNREACHABLE` | `APP_UNREACHABLE` de infraestrutura (o core anexa uma dica que nomeia o serviço do app, ou como iniciar um) | não |
+| `DEVICE_BUSY` | `DEVICE_BUSY` de infraestrutura (outra sessão ou execução já detém o dispositivo) | não |
 | `ENGINE_FAILURE`, qualquer erro que não seja `EngineError` | `ENGINE_FAILURE` de infraestrutura | não |
 
 #### `EngineError`
@@ -1719,6 +1734,7 @@ export type EngineErrorCode =
   | 'UNSUPPORTED_CAPABILITY'
   | 'INVALID_STATE'
   | 'APP_UNREACHABLE'
+  | 'DEVICE_BUSY'
   | 'ENGINE_FAILURE';
 ```
 
@@ -1801,7 +1817,7 @@ funções em vez de manter uma cópia própria.
 
 | Exportação | Retorna |
 | --- | --- |
-| [`matchesText`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `TextPattern`, `string` |
+| [`matchesText`, `compileTextMatcher`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `(actual: string) => boolean`, `TextPattern`, `string` |
 | [`resolveExpression`](#resolveexpression) | `SemanticNode[]` |
 | [`urlMatches`](#urlmatches) | `boolean` |
 | [`normalizeBaseUrl`, `resolveNavigationUrl`](#resolvenavigationurl) | `NormalizedBaseUrl`, `{ url }` |
@@ -1821,17 +1837,20 @@ funções em vez de manter uma cópia própria.
 
 #### Padrões de texto
 
-Correspondência de `TextPattern` para `locate` e para os matchers de texto.
+Use `matchesText` para um único valor. Para verificar muitos valores com o mesmo
+padrão, chame `compileTextMatcher` uma vez e reutilize o predicado retornado.
 
 ```ts
 export function toTextPattern(match: TextMatch, options?: { exact?: boolean }): TextPattern;
 export function matchesText(actual: string, pattern: TextPattern): boolean;
+export function compileTextMatcher(pattern: TextPattern): (actual: string) => boolean;
 export function describePattern(pattern: TextPattern): string;
 ```
 
 ```ts
 const pattern = toTextPattern(/total/i);
 matchesText('Order total', pattern); // true
+const totals = ['Tax', 'Order total'].filter(compileTextMatcher(pattern));
 describePattern(pattern); // '/total/i'
 ```
 

@@ -170,6 +170,24 @@ export function underKeyboard(what: string): string {
   return `${what} is under the soft keyboard; dismiss it first with screen.keyboard.dismiss(). Nothing was sent.`;
 }
 
+export function underSystemAlert(what: string, title: string | undefined): string {
+  const alert = title === undefined ? 'a system alert' : `the system alert ${JSON.stringify(title)}`;
+  return `${what} is under ${alert}; answer it first with context.alert('dismiss') or context.alert('accept'). Nothing was sent.`;
+}
+
+export function behindAnotherApp(what: string, app: string | undefined): string {
+  const owner = app === undefined ? 'the app that was opened' : app;
+  return `${what} is in ${owner}, which another app is in front of; bring it back first with context.app.open(). Nothing was sent.`;
+}
+
+export function startsGesture({ y }: Pick<Point, 'y'>, gestureTop: number | undefined): boolean {
+  return gestureTop !== undefined && y >= gestureTop;
+}
+
+export function inGestureStrip(what: string): string {
+  return `${what} lies in the strip at the bottom of the screen where a touch starts Android's Home or Recents gesture`;
+}
+
 export function unsupported(text: string): EngineError {
   return new EngineError('UNSUPPORTED_CAPABILITY', text, { retryable: false });
 }
@@ -206,6 +224,34 @@ export function dragWithin(box: Rect, direction: ScrollDirection, distance: numb
     : { x: start, y: box.y + box.height / 2, dx: travel, dy: 0 };
 }
 
+export interface HorizontalSpan {
+  readonly from: number;
+  readonly to: number;
+}
+
+export function clearOfBackEdges({ width, height }: ViewportSize, gestureTop: number | undefined): HorizontalSpan | undefined {
+  if (gestureTop === undefined) return undefined;
+  const edge = height - gestureTop;
+  if (edge <= 0 || edge * 2 >= width) return undefined;
+  return { from: edge, to: width - edge };
+}
+
+export function startInsideBackEdges(drag: Drag, region: Rect, span: HorizontalSpan | undefined): Drag {
+  if (span === undefined || drag.dy !== 0) return drag;
+  const least = Math.max(span.from, region.x) + 1;
+  const most = Math.min(span.to, region.x + region.width) - 1;
+  if (least > most) return drag;
+  const x = Math.min(Math.max(drag.x, least), most);
+  return x === drag.x ? drag : { ...drag, x };
+}
+
+export function startAboveGestures(drag: Drag, region: Rect, gestureTop: number | undefined, what: string): Drag {
+  if (gestureTop === undefined || !startsGesture(drag, gestureTop)) return drag;
+  const y = gestureTop - 1;
+  if (y <= region.y) throw notActionable(`${inGestureStrip(what)}, so no swipe can start on it. Nothing was sent.`);
+  return { ...drag, y };
+}
+
 const PX_TO_DP_ROUNDING = 0.01;
 
 export function centringDrags(rect: Rect, container: ScrollBox, unit: BoxUnit, covered = false): Drag[] {
@@ -231,7 +277,15 @@ export function screenLocation(app: string | undefined, title: string | undefine
   return parts.length === 0 ? undefined : parts.join(' / ');
 }
 
+export function bufferToUint8Array(data: Buffer): Uint8Array<ArrayBuffer> {
+  if (data.buffer instanceof ArrayBuffer && data.byteLength * 2 >= data.buffer.byteLength) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  }
+  return new Uint8Array(data);
+}
+
 export function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
   return new Promise((resolve) => {
     const timer = setTimeout(done, ms);
     function done(): void {

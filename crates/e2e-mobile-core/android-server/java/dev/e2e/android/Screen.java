@@ -10,10 +10,10 @@ import android.media.ImageReader;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.IBinder;
 import android.os.SystemClock;
 import android.view.Surface;
 import android.view.accessibility.AccessibilityEvent;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -59,11 +59,13 @@ final class Screen {
   private byte[] still;
   private Capture capture;
   private boolean captureMissing;
+  final Toasts toasts = new Toasts();
 
   Screen(UiAutomation ui) {
     this.ui = ui;
     ui.setOnAccessibilityEventListener(event -> {
       if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED) scrolled(event.getEventTime());
+      else if (event.getEventType() == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) toasts.announced(event);
     });
   }
 
@@ -112,6 +114,7 @@ final class Screen {
     boolean mirrored = watch();
     boolean settled;
     int first;
+    int count;
     synchronized (lock) {
       // Nothing looked at the screen between two waits, so the last one says nothing of what moves now.
       if (!mirrored && anew) {
@@ -119,24 +122,36 @@ final class Screen {
         changedAt = movedAt = started;
       }
       first = frames;
-      while (true) {
+    }
+    while (true) {
+      long wait;
+      synchronized (lock) {
         long now = SystemClock.uptimeMillis();
         long untilQuiet = Math.max(changedAt, floor) + quiet - now;
         long untilSpinner = Math.max(Math.max(movedAt, scrolledAt), floor) + Math.max(quiet, SPINNER_MS) - now;
         long left = Math.min(untilQuiet, untilSpinner);
         if (seenAt > floor) left = Math.min(left, Math.max(seenAt, scrolledAt) + Math.max(quiet, UNSEEN_MS) - now);
         settled = left <= 0;
-        if (settled || now >= deadline) break;
-        long wait = Math.max(1, Math.min(left, deadline - now));
-        if (mirrored) lock.wait(wait);
-        else {
-          SystemClock.sleep(Math.min(wait, POLL_MS));
-          Bitmap full = ui.takeScreenshot();
-          if (full != null) compare(cells(full));
+        if (settled || now >= deadline) {
+          count = frames - first;
+          break;
+        }
+        wait = Math.max(1, Math.min(left, deadline - now));
+        if (mirrored) {
+          lock.wait(wait);
+          continue;
         }
       }
-      reply.flag(settled).number(frames - first);
+      SystemClock.sleep(Math.min(wait, POLL_MS));
+      Bitmap full = ui.takeScreenshot();
+      if (full != null) {
+        byte[] next = cells(full);
+        synchronized (lock) {
+          compare(next);
+        }
+      }
     }
+    reply.flag(settled).number(count);
   }
 
   /** Starts to watch the screen. False when this Android cannot mirror it, so captures have to be compared instead. */
@@ -215,12 +230,21 @@ final class Screen {
     changedAt = movedAt = SystemClock.uptimeMillis();
   }
 
-  private static byte[] cells(Bitmap full) {
-    Bitmap soft = full.copy(Bitmap.Config.ARGB_8888, false);
-    Bitmap small = Bitmap.createScaledBitmap(soft, MIRROR_WIDTH, MIRROR_HEIGHT, true);
-    ByteBuffer buffer = ByteBuffer.allocate(small.getByteCount());
-    small.copyPixelsToBuffer(buffer);
-    return cells(buffer, small.getRowBytes(), MIRROR_WIDTH, MIRROR_HEIGHT);
+  private static byte[] cells(Bitmap full) throws Refusal {
+    Bitmap soft = null;
+    Bitmap small = null;
+    try {
+      soft = full.copy(Bitmap.Config.ARGB_8888, false);
+      if (soft == null) throw new Refusal(Refusal.FAILED, "Android could not read the screenshot");
+      small = Bitmap.createScaledBitmap(soft, MIRROR_WIDTH, MIRROR_HEIGHT, true);
+      ByteBuffer buffer = ByteBuffer.allocate(small.getByteCount());
+      small.copyPixelsToBuffer(buffer);
+      return cells(buffer, small.getRowBytes(), MIRROR_WIDTH, MIRROR_HEIGHT);
+    } finally {
+      if (small != null && small != soft) small.recycle();
+      if (soft != null) soft.recycle();
+      full.recycle();
+    }
   }
 
   private static byte[] cells(ByteBuffer pixels, int stride, int width, int height) {
@@ -237,26 +261,17 @@ final class Screen {
     return cells;
   }
 
-  /** Width, height, and the encoded picture. */
-  byte[] shot(boolean png, int quality) throws Exception {
+  /** The encoded picture, and then its width and height, so that the driver can cut them off and keep the picture in place. */
+  void shot(Writer reply, boolean png, int quality) throws Exception {
     Bitmap bitmap = capture();
-    ByteArrayOutputStream out = new ByteArrayOutputStream(1 << 18);
-    out.write(ByteBuffer.allocate(8).putInt(bitmap.getWidth()).putInt(bitmap.getHeight()).array());
-    if (!bitmap.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, quality, out)) {
-      throw new Refusal(Refusal.FAILED, "Android could not encode the screenshot");
-    }
-    return out.toByteArray();
-  }
-
-  /** Whether a window on the screen forbids captures of itself. False when this Android does not say. */
-  boolean hidesContent() {
-    if (captureMissing || Build.VERSION.SDK_INT < 34) return false;
     try {
-      if (capture == null) capture = new Capture();
-      return capture.hasSecureLayers();
-    } catch (ReflectiveOperationException | RuntimeException missing) {
-      captureMissing = true;
-      return false;
+      if (!bitmap.compress(png ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG, quality, reply.out)) {
+        throw new Refusal(Refusal.FAILED, "Android could not encode the screenshot");
+      }
+      reply.number(bitmap.getWidth()).number(bitmap.getHeight());
+    } finally {
+      // Its pixels are not on the heap, so they give the collector no reason to run.
+      bitmap.recycle();
     }
   }
 
@@ -304,23 +319,23 @@ final class Screen {
     }
 
     Bitmap picture() throws ReflectiveOperationException {
-      Object buffer = take(1f);
-      Bitmap bitmap = (Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
-      if (bitmap == null) throw new InvocationTargetException(null, "captureDisplay returned no picture");
-      return bitmap;
+      Object buffer = take();
+      // The bitmap holds on to the pixels by itself.
+      try (HardwareBuffer pixels = pixels(buffer)) {
+        Bitmap bitmap = (Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
+        if (bitmap == null) throw new InvocationTargetException(null, "captureDisplay returned no picture");
+        return bitmap;
+      }
     }
 
-    boolean hasSecureLayers() throws ReflectiveOperationException {
-      Object buffer = take(1f / 16);
-      // The picture is of no use here, and its memory is not the heap's to count.
-      ((HardwareBuffer) buffer.getClass().getMethod("getHardwareBuffer").invoke(buffer)).close();
-      return (Boolean) buffer.getClass().getMethod("containsSecureLayers").invoke(buffer);
+    private static HardwareBuffer pixels(Object buffer) throws ReflectiveOperationException {
+      return (HardwareBuffer) buffer.getClass().getMethod("getHardwareBuffer").invoke(buffer);
     }
 
     /** A `ScreenshotHardwareBuffer`. */
-    private Object take(float scale) throws ReflectiveOperationException {
+    private Object take() throws ReflectiveOperationException {
       Object arguments = builder.getConstructor().newInstance();
-      builder.getMethod("setFrameScale", float.class).invoke(arguments, scale);
+      builder.getMethod("setFrameScale", float.class).invoke(arguments, 1f);
       Object listener = createListener.invoke(null);
       captureDisplay.invoke(manager, 0, builder.getMethod("build").invoke(arguments), listener);
       Object buffer = getBuffer.invoke(listener);
@@ -329,7 +344,13 @@ final class Screen {
     }
   }
 
+  /**
+   * The window manager, asked of the service manager itself. `WindowManagerGlobal` hands out the same one, but from Android 17
+   * on its first look also reads the animator scale from `ApplicationSharedMemory`, which only a process that was started as
+   * an app is handed: under `app_process` that look throws, once.
+   */
   static Object windowManager() throws ReflectiveOperationException {
-    return Class.forName("android.view.WindowManagerGlobal").getMethod("getWindowManagerService").invoke(null);
+    Object binder = Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "window");
+    return Class.forName("android.view.IWindowManager$Stub").getMethod("asInterface", IBinder.class).invoke(null, binder);
   }
 }

@@ -54,6 +54,13 @@ function numberForJson(value: number): unknown {
   return Number.isFinite(value) ? value : `[${value}]`;
 }
 
+function printsAsEmptyObject(value: unknown): boolean {
+  return types.isMap(value) || types.isSet(value) || types.isAnyArrayBuffer(value) || types.isDataView(value)
+    || value instanceof URLSearchParams
+    || (typeof Headers === 'function' && value instanceof Headers)
+    || (typeof FormData === 'function' && value instanceof FormData);
+}
+
 export function format(value: unknown): string {
   return value === undefined ? 'undefined' : formatWithin(value, new Set());
 }
@@ -68,13 +75,14 @@ function formatWithin(value: unknown, open: Set<Error>): string {
   if (types.isRegExp(value)) return String(value);
   if (isError(value)) return describeError(value, open);
   try {
-    if (types.isMap(value) || types.isSet(value)) return inspectValue(value, open);
+    if (printsAsEmptyObject(value)) return inspectValue(value, open);
     const json = JSON.stringify(value, (_key, nested: unknown) => {
       if (nested === undefined) return '[undefined]';
       if (typeof nested === 'number') return numberForJson(nested);
       if (typeof nested === 'bigint') return `${nested}n`;
       if (vitestExpect().isAsymmetric(nested)) return describeMatcher(nested);
-      if (types.isMap(nested) || types.isSet(nested)) return inspectValue(nested, open);
+      if (types.isRegExp(nested)) return String(nested);
+      if (printsAsEmptyObject(nested)) return inspectValue(nested, open);
       return isError(nested) ? describeError(nested, open) : nested;
     });
     if (json !== undefined) return json;
@@ -87,6 +95,8 @@ function formatWithin(value: unknown, open: Set<Error>): string {
   }
 }
 
+const CREDENTIAL_HEADERS = new Set(['authorization', 'proxy-authorization', 'cookie', 'set-cookie']);
+
 function inspectsAs(text: () => string): object {
   return { [inspect.custom]: text };
 }
@@ -95,6 +105,14 @@ function forInspect(value: unknown, seen: Map<object, unknown>, open: Set<Error>
   if (typeof value !== 'object' || value === null) return value;
   if (vitestExpect().isAsymmetric(value)) return inspectsAs(() => describeMatcher(value));
   if (isError(value)) return inspectsAs(() => describeError(value, open));
+  if (typeof Headers === 'function' && value instanceof Headers) {
+    const copy = new Headers();
+    value.forEach((nested, name) => copy.append(name, CREDENTIAL_HEADERS.has(name) ? '[redacted]' : nested));
+    return copy;
+  }
+  if (types.isDataView(value)) {
+    return inspectsAs(() => inspect(new Uint8Array(value.buffer, value.byteOffset, value.byteLength), INSPECT_OPTIONS).replace(/^Uint8Array/, 'DataView'));
+  }
   const known = seen.get(value);
   if (known !== undefined) return known;
   const prototype = Reflect.getPrototypeOf(value);
@@ -124,14 +142,16 @@ function forInspect(value: unknown, seen: Map<object, unknown>, open: Set<Error>
   return copy;
 }
 
+const INSPECT_OPTIONS = {
+  depth: 8,
+  compact: true,
+  breakLength: Infinity,
+  maxArrayLength: 50,
+  maxStringLength: Infinity,
+};
+
 function inspectValue(value: unknown, open: Set<Error>): string {
-  return inspect(forInspect(value, new Map(), open), {
-    depth: 8,
-    compact: true,
-    breakLength: Infinity,
-    maxArrayLength: 50,
-    maxStringLength: Infinity,
-  });
+  return inspect(forInspect(value, new Map(), open), INSPECT_OPTIONS);
 }
 
 export function formatStrict(value: unknown): string {

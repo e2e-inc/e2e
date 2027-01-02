@@ -652,7 +652,9 @@ jobs:
       - run: node scripts/native/build-native.ts desktop --target x86_64-pc-windows-msvc
       - run: node scripts/native/build-native.ts mobile-experimental --target x86_64-pc-windows-msvc
       - name: Build
-        run: pnpm exec turbo run build --filter=e2e --filter=@e2e-dev/desktop --filter=@e2e-dev/mobile-experimental
+        run: pnpm exec turbo run build --filter=e2e --filter=@e2e-dev/web --filter=@e2e-dev/desktop --filter=@e2e-dev/mobile-experimental
+      - name: Windows server cleanup
+        run: pnpm --filter e2e exec vitest run tests/integration/services.test.ts -t 'releases the port between runs when a launcher starts the server'
       - name: Load the desktop addon through the engine
         env:
           REQUIRE_DESKTOP_NATIVE: '1'
@@ -750,7 +752,7 @@ jobs:
         if: ${{ startsWith(matrix.suite, 'integration ') }}
         env:
           SUITE: ${{ matrix.suite }}
-        run: pnpm exec turbo run --log-order=stream --log-prefix=none test:integration --filter=@e2e-dev/electron -- --shard "${SUITE#integration }"
+        run: pnpm exec turbo run --log-order=stream --log-prefix=none test:integration --filter=@e2e-dev/electron -- --shard "${SUITE#integration }" --maxWorkers=2
       - name: Electron testbed
         if: ${{ startsWith(matrix.suite, 'testbed ') }}
         env:

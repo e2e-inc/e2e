@@ -5,6 +5,19 @@ export function cancelled(text: string): EngineError {
   return new EngineError('CANCELLED', text, { retryable: false });
 }
 
+export function sessionInvalid(text: string, cause?: unknown): ConfigurationError {
+  return new ConfigurationError('SESSION_INVALID', text, { cause });
+}
+
+export async function checkSnapshot<T>(check: Promise<T>): Promise<T> {
+  try {
+    return await check;
+  } catch (cause) {
+    if (cause instanceof EngineError && cause.code === 'INVALID_STATE') throw sessionInvalid(cause.message, cause);
+    throw cause;
+  }
+}
+
 export class DriverCallError extends Error {
   constructor(readonly failure: DriverFailure) {
     super(failure.message);
@@ -62,6 +75,7 @@ export function translateError(cause: unknown, operation: string, where?: string
       return new ConfigurationError('INVALID_CONFIG', text, { cause });
     case 'INVALID_ARGUMENT':
       return new TestError('INVALID_ARGUMENT', text, options);
+    case 'SESSION_NOT_FOUND':
     case 'APP_NOT_OPEN':
     case 'APP_CRASHED':
       return new EngineError('INVALID_STATE', text, options);
@@ -73,6 +87,7 @@ export function translateError(cause: unknown, operation: string, where?: string
     case 'UNSUPPORTED_CAPABILITY':
       return new EngineError('UNSUPPORTED_CAPABILITY', text, options);
     case 'DEVICE_BUSY':
+      return new EngineError('DEVICE_BUSY', text, options);
     case 'ENGINE_FAILURE':
       return new EngineError('ENGINE_FAILURE', text, options);
   }

@@ -146,17 +146,17 @@ export class RealmManager {
 
   async leaveFinished(
     realm: Realm,
-    remaining: readonly TestTargetPair[],
+    pairs: readonly TestTargetPair[],
+    start = 0,
   ): Promise<SerializedError | undefined> {
-    const needed = new Set<Scope>();
-    for (const pair of remaining) {
-      const registered = findRegistered(realm, pair.test);
-      if (registered !== undefined) for (const scope of scopeChain(registered)) needed.add(scope);
+    const closing = new Set(realm.entered.keys());
+    for (let index = start; index < pairs.length && closing.size > 0; index += 1) {
+      const registered = findRegistered(realm, pairs[index]!.test);
+      if (registered !== undefined) for (const scope of scopeChain(registered)) closing.delete(scope);
     }
     return this.inRealm(realm, async (hooks) => {
       let failure: SerializedError | undefined;
-      for (const scope of [...realm.entered.keys()].toReversed()) {
-        if (needed.has(scope)) continue;
+      for (const scope of [...closing].toReversed()) {
         realm.entered.delete(scope);
         for (const hook of this.scopeHooks<SuiteHook>(realm, scope, 'afterAll').toReversed()) {
           try {

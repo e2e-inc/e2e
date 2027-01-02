@@ -149,7 +149,7 @@ export function tvTools(
     tv_remote: defineTool(
       deviceTool({
         description:
-          "Press a button on the TV's remote, up to 20 times in one call. A TV has no touch screen: the D-pad (up, down, left, right) moves the focus and select activates what is focused. back and menu leave a screen, home opens the launcher, and the media keys control playback (an Apple TV has none).",
+          "Press a button on the TV's remote, up to 20 times in one call. A TV has no touch screen: the D-pad (up, down, left, right) moves the focus and select activates what is focused. back and menu leave a screen, home opens the launcher, and the media keys control playback (an Apple TV takes only play-pause).",
         inputSchema: z.object({ key: z.enum(REMOTE_KEYS), times: z.number().int().min(1).max(20).optional() }),
         execute: async ({ key, times = 1 }, options) => {
           const surface = active();
@@ -174,12 +174,12 @@ const FOLDED: Readonly<Record<FoldPose, string>> = {
 };
 
 /**
- * The hinge as an agent tool, for engines that drive a foldable: the iPhone
- * Duo simulator or a foldable Android emulator. Spread it beside
- * `mobileTools`. It is a pack of its own, so a config with no foldable offers
- * no hinge. Tools are offered by platform: when a device without a hinge
- * shares the foldable's platform, put the pack on a named agent that the
- * foldable tests select, since that device answers `UNSUPPORTED_CAPABILITY`.
+ * The hinge as an agent tool, for engines that drive a foldable Android
+ * emulator. Spread it beside `mobileTools`. It is a pack of its own, so a
+ * config with no foldable offers no hinge. Tools are offered by platform: when
+ * a device without a hinge shares the foldable's platform, put the pack on a
+ * named agent that the foldable tests select, since that device answers
+ * `UNSUPPORTED_CAPABILITY`.
  */
 export function foldTools(
   ...engines: readonly [Engine, ...Engine[]]
@@ -189,7 +189,7 @@ export function foldTools(
     fold: defineTool(
       deviceTool({
         description:
-          'Fold or unfold a foldable device. closed puts the app on the outer (cover) display, open lays the inner display flat, and half-open bends it like a book. The app moves to the other display and can change its layout, so read the screen again before the next action. On the iPhone Duo simulator a fold takes 10 to 16 seconds.',
+          'Fold or unfold a foldable Android emulator. closed puts the app on the outer (cover) display, open lays the inner display flat, and half-open bends it like a book. The app moves to the other display and can change its layout, so read the screen again before the next action.',
         inputSchema: z.object({ pose: z.enum(FOLD_POSES) }),
         execute: async ({ pose }, options) => {
           await active().screenCommand('fold', (driver, call) => driver.fold(pose, call), toolCall(options));

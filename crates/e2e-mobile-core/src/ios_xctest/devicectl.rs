@@ -1,5 +1,6 @@
 //! iPhones and iPads as CoreDevice sees them, through `devicectl`.
 
+use super::installs::{Found, Installs};
 use super::session::Host;
 use super::simctl::{inspect, not_installed};
 use super::tool::{self, Output};
@@ -161,6 +162,7 @@ pub fn is_locked(udid: &str, call: &Call) -> Outcome<bool> {
 
 pub struct Devicectl {
     pub udid: String,
+    pub installs: Installs,
 }
 
 impl Devicectl {
@@ -182,6 +184,43 @@ impl Devicectl {
     fn app(&self, bundle_id: &str, call: &Call) -> Outcome<Option<App>> {
         Ok(self.apps(&["--bundle-id", bundle_id], call)?.into_iter().find(|app| app.info.bundle_id == bundle_id))
     }
+
+    /// An app and its processes. Each question takes devicectl a fifth of a second, so the two go at once.
+    fn find(&self, bundle_id: &str, call: &Call) -> Outcome<Option<Found>> {
+        let (app, running) = std::thread::scope(|scope| {
+            let running = scope.spawn(|| json(&["device", "info", "processes", "--device", &self.udid], call));
+            (self.app(bundle_id, call), running.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+        });
+        let (app, running) = (app?, running?);
+        Ok(app.map(|app| Found { pids: processes_of(&running, &app.url), url: app.url }))
+    }
+
+    fn end(&self, pids: &[u64], call: &Call) -> Outcome<()> {
+        for pid in pids {
+            let output = self.attempt(&["device", "process", "terminate", "--kill", "--pid", &pid.to_string()], call)?;
+            if !output.ok && !found_no_process(&output) {
+                return Err(failure(call, &output));
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends a build to the phone, and answers the folder iOS put it in.
+    fn send(&self, path: &str, bundle_id: &str, call: &Call) -> Outcome<Option<String>> {
+        let mut command = devicectl(&["--quiet", "--json-output", "/dev/stdout", "device", "install", "app", "--device", &self.udid, path])?;
+        let output = tool::act(&mut command, call)?;
+        if !output.ok {
+            return Err(failure(call, &output));
+        }
+        Ok(serde_json::from_slice(&output.stdout).ok().and_then(|answer| folder_in(&answer, bundle_id)))
+    }
+}
+
+/// The folder that an install put an app in, as `App::url` has it.
+fn folder_in(installed: &Value, bundle_id: &str) -> Option<String> {
+    let apps = installed.pointer("/result/installedApplications")?.as_array()?;
+    let app = apps.iter().find(|app| app["bundleID"] == bundle_id)?;
+    app["installationURL"].as_str().filter(|url| !url.is_empty()).map(str::to_owned)
 }
 
 struct App {
@@ -193,8 +232,7 @@ struct App {
 fn apps_in(listed: &Value) -> Vec<App> {
     let read = |app: &Value| {
         let text = |key: &str| app[key].as_str().filter(|text| !text.is_empty()).map(str::to_owned);
-        let system = !app["removable"].as_bool().unwrap_or(true) || app["builtByDeveloper"] == false && text("bundleIdentifier")?.starts_with("com.apple.");
-        let info = InstalledAppInfo { bundle_id: text("bundleIdentifier")?, name: text("name"), version: text("version"), system };
+        let info = InstalledAppInfo { bundle_id: text("bundleIdentifier")?, name: text("name") };
         Some(App { info, url: text("url").unwrap_or_default() })
     };
     listed.pointer("/result/apps").and_then(Value::as_array).into_iter().flatten().filter_map(read).collect()
@@ -212,11 +250,20 @@ fn processes_of(running: &Value, app: &str) -> Vec<u64> {
     if folder == "/" { Vec::new() } else { found.filter_map(inside).collect() }
 }
 
+/// The link an app is started with: it is the one the app reports as its first, which a link that comes once it runs is
+/// not. Only an app that is ended first is sure to start.
+fn first_link(params: &AppOpenParams) -> Option<&str> {
+    params.url.as_deref().filter(|_| params.relaunch)
+}
+
 /// What follows `devicectl device process launch`.
 fn launch_arguments(params: &AppOpenParams, bundle_id: &str) -> Outcome<Vec<String>> {
     let mut arguments = Vec::new();
     if params.relaunch {
         arguments.push("--terminate-existing".into());
+    }
+    if let Some(url) = first_link(params) {
+        arguments.extend(["--payload-url".into(), url.into()]);
     }
     if !params.environment.is_empty() {
         let environment = serde_json::to_string(&params.environment).map_err(|error| DriverFailure::invalid_argument(error.to_string()))?;
@@ -231,12 +278,39 @@ fn launch_arguments(params: &AppOpenParams, bundle_id: &str) -> Outcome<Vec<Stri
     Ok(arguments)
 }
 
+/// Ends the process that is in `front`, and looks for those of the app when there is none or it did not end. Each look takes
+/// devicectl a quarter of a second, so the two go at once.
+fn end_app(
+    front: Option<u32>,
+    end: impl Fn(u64) -> Outcome<Output>,
+    app: impl FnOnce() -> Outcome<App>,
+    running: impl FnOnce() -> Outcome<Value> + Send,
+    call: &Call,
+) -> Outcome<()> {
+    if let Some(pid) = front
+        && end(pid.into())?.ok
+    {
+        return Ok(());
+    }
+    let (app, running) = std::thread::scope(|scope| {
+        let running = scope.spawn(running);
+        (app(), running.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    });
+    let (app, running) = (app?, running?);
+    for (count, pid) in processes_of(&running, &app.url).into_iter().enumerate() {
+        // iOS ends an app's extensions by itself soon after the app.
+        let ended = end(pid).and_then(|output| if output.ok || found_no_process(&output) { Ok(()) } else { Err(failure(call, &output)) });
+        ended.map_err(|failure| if count > 0 { failure.delivered() } else { failure })?;
+    }
+    Ok(())
+}
+
 impl Host for Devicectl {
-    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<()> {
+    fn launch(&self, params: &AppOpenParams, bundle_id: &str, call: &Call) -> Outcome<bool> {
         let mut command = devicectl(&["--quiet", "device", "process", "launch", "--device", &self.udid])?;
         let output = tool::act(command.args(launch_arguments(params, bundle_id)?), call)?;
         if output.ok {
-            return Ok(());
+            return Ok(first_link(params).is_some());
         }
         if self.app(bundle_id, call).map_err(DriverFailure::delivered)?.is_none() {
             return Err(not_installed(bundle_id, call));
@@ -244,26 +318,30 @@ impl Host for Devicectl {
         Err(failure(call, &output).delivered())
     }
 
-    fn terminate(&self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        let app = self.app(bundle_id, call)?.ok_or_else(|| not_installed(bundle_id, call))?;
-        let running = json(&["device", "info", "processes", "--device", &self.udid], call)?;
-        for (count, pid) in processes_of(&running, &app.url).into_iter().enumerate() {
-            let ended = self.attempt(&["device", "process", "terminate", "--kill", "--pid", &pid.to_string()], call);
-            // iOS ends an app's extensions by itself soon after the app.
-            let ended = ended.and_then(|output| if output.ok || found_no_process(&output) { Ok(()) } else { Err(failure(call, &output)) });
-            ended.map_err(|failure| if count > 0 { failure.delivered() } else { failure })?;
-        }
-        Ok(())
+    fn terminate(&self, bundle_id: &str, front: &mut dyn FnMut() -> Option<u32>, call: &Call) -> Outcome<()> {
+        let end = |pid: u64| self.attempt(&["device", "process", "terminate", "--kill", "--pid", &pid.to_string()], call);
+        let app = || self.app(bundle_id, call)?.ok_or_else(|| not_installed(bundle_id, call));
+        let running = || json(&["device", "info", "processes", "--device", &self.udid], call);
+        end_app(front(), end, app, running, call)
     }
 
     fn install(&self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
+        self.install_once(params, call).map(|(app, _)| app)
+    }
+
+    fn install_once(&self, params: &AppInstallParams, call: &Call) -> Outcome<(InstalledAppInfo, bool)> {
         let app = inspect(&params.path, call)?;
         let old = params.bundle_id.as_deref().unwrap_or(&app.bundle_id);
-        tool::reinstall(|| Ok(params.reinstall && self.uninstall(old, call)?), || self.act(&["device", "install", "app", &params.path], call))?;
-        Ok(app)
+        let install = || {
+            let (path, id) = (&params.path, &app.bundle_id);
+            self.installs.install(params, id, || self.find(id, call), |pids| self.end(pids, call), || self.send(path, id, call), call)
+        };
+        let skipped = tool::reinstall(|| Ok(params.reinstall && self.uninstall(old, call)?), install)?;
+        Ok((app, skipped))
     }
 
     fn uninstall(&self, bundle_id: &str, call: &Call) -> Outcome<bool> {
+        self.installs.forget(bundle_id);
         if self.app(bundle_id, call)?.is_none() {
             return Ok(false);
         }
@@ -283,7 +361,11 @@ impl Host for Devicectl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::call::CancelToken;
     use serde_json::json;
+    use std::cell::RefCell;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
 
     fn legacy(udid: &str, platform: &str, state: &str, developer_mode: &str) -> Value {
         json!({
@@ -351,6 +433,26 @@ mod tests {
     }
 
     #[test]
+    fn an_app_that_is_started_anew_gets_its_link_at_launch_and_one_that_may_run_does_not() {
+        let words = |list: &[&str]| list.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+        let link = |relaunch| AppOpenParams {
+            bundle_id: None,
+            url: Some("shop://orders/42?ref=cold".into()),
+            relaunch,
+            arguments: Vec::new(),
+            environment: Default::default(),
+        };
+        assert_eq!(
+            launch_arguments(&link(true), "com.example.shop").unwrap(),
+            words(&["--terminate-existing", "--payload-url", "shop://orders/42?ref=cold", "com.example.shop"])
+        );
+        assert_eq!(first_link(&link(true)), Some("shop://orders/42?ref=cold"));
+        // devicectl only brings an app that runs to the front, and may then drop the link.
+        assert_eq!(launch_arguments(&link(false), "com.example.shop").unwrap(), words(&["com.example.shop"]));
+        assert_eq!(first_link(&link(false)), None);
+    }
+
+    #[test]
     fn the_tunnel_address_is_found_wherever_the_details_put_it() {
         let details = json!({ "result": { "connectionProperties": { "tunnelIPAddress": "fd4c:98be:21f7::1" } } });
         assert_eq!(address_in(&details), "fd4c:98be:21f7::1".parse().ok());
@@ -368,13 +470,48 @@ mod tests {
     }
 
     #[test]
+    fn the_app_in_front_is_ended_at_once_and_any_other_by_two_lookups_that_run_together() {
+        let call = Call::new("closeApp", Duration::from_secs(20), CancelToken::default());
+        let output = |ok: bool| Output { ok, stdout: Vec::new(), stderr: String::new() };
+        let ended = RefCell::new(Vec::new());
+        let only = |runs: u64| {
+            let ended = &ended;
+            move |pid: u64| {
+                ended.borrow_mut().push(pid);
+                Ok(output(pid == runs))
+            }
+        };
+        end_app(Some(41), only(41), || panic!("it was in front"), || panic!("it was in front"), &call).unwrap();
+        assert_eq!(ended.take(), [41]);
+
+        // The process in front does not end in the second case.
+        for (front, ends) in [(None, vec![42]), (Some(41), vec![41, 42])] {
+            // Each lookup answers once the other one has started.
+            let ((app_starts, app_started), (list_starts, list_started)) = (channel(), channel());
+            let met = |other: &Receiver<()>| other.recv_timeout(Duration::from_secs(10)).expect("the lookups run together");
+            let app = || {
+                app_starts.send(()).unwrap();
+                met(&list_started);
+                let info = InstalledAppInfo { bundle_id: "com.example.shop".into(), name: None };
+                Ok(App { info, url: "file:///private/var/1A/Shop.app/".into() })
+            };
+            let running = move || {
+                list_starts.send(()).unwrap();
+                met(&app_started);
+                Ok(json!({ "result": { "runningProcesses": [{ "processIdentifier": 42, "executable": "file:///var/1A/Shop.app/Shop" }] } }))
+            };
+            end_app(front, only(42), app, running, &call).unwrap();
+            assert_eq!(ended.take(), ends);
+        }
+    }
+
+    #[test]
     fn an_app_is_ended_by_the_processes_in_its_folder() {
         let apps = apps_in(&json!({ "result": { "apps": [
             { "bundleIdentifier": "com.example.shop", "name": "Shop", "version": "1.2", "removable": true, "builtByDeveloper": true,
               "url": "file:///private/var/containers/Bundle/Application/1A/Shop.app/" },
             { "bundleIdentifier": "com.apple.Preferences", "name": "Settings", "version": "1.0", "removable": false, "builtByDeveloper": false, "url": "file:///Applications/Preferences.app/" },
         ] } }));
-        assert_eq!(apps.iter().map(|app| app.info.system).collect::<Vec<_>>(), [false, true]);
         let running = json!({ "result": { "runningProcesses": [
             { "processIdentifier": 10, "executable": "file:///private/var/containers/Bundle/Application/1A/Shop.app/Shop" },
             { "processIdentifier": 11, "executable": "file:///var/containers/Bundle/Application/1A/Shop.app/PlugIns/Share.appex/Share" },
@@ -383,5 +520,14 @@ mod tests {
         ] } });
         assert_eq!(processes_of(&running, &apps[0].url), [10, 11]);
         assert!(processes_of(&running, "").is_empty());
+    }
+
+    #[test]
+    fn an_install_names_the_folder_as_the_list_of_apps_does() {
+        let url = "file:///private/var/containers/Bundle/Application/1A/Shop.app/";
+        let installed = json!({ "result": { "installedApplications": [{ "bundleID": "com.example.shop", "installationURL": url }] } });
+        let listed = json!({ "result": { "apps": [{ "bundleIdentifier": "com.example.shop", "url": url }] } });
+        assert_eq!(folder_in(&installed, "com.example.shop").as_deref(), Some(apps_in(&listed)[0].url.as_str()));
+        assert_eq!(folder_in(&installed, "com.example.other"), None);
     }
 }

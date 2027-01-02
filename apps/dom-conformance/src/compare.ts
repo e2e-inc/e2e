@@ -82,7 +82,7 @@ const POSITIONAL = new Set(['parent', 'depth']);
 
 const SILENT = new Set(['null', 'false', '""']);
 
-const SILENT_IN: Readonly<Record<string, string>> = { inputPurpose: '"none"', rect: '"box"', origin: '"box"' };
+const SILENT_IN: Readonly<Record<string, string>> = { inputPurpose: '"none"', rect: '"box"', origin: '"box"', unclippedRect: '"box"' };
 
 function saysOf(node: Placed): string {
   const fields = [...fieldsOf(node.entry)].filter(([field, value]) => !POSITIONAL.has(field) && field !== 'role' && field !== 'name' && !SILENT.has(value) && SILENT_IN[field] !== value);

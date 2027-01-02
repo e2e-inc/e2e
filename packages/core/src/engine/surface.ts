@@ -215,6 +215,7 @@ export interface TargetSession {
   readonly actions: ReadonlySet<LocatorActionKind>;
   readonly pointerActions: ReadonlySet<PointerActionKind>;
   readonly tapModifiers: boolean;
+  readonly tapPosition: boolean;
   readonly reportsLogs: boolean;
   readonly reportsErrors: boolean;
   readonly domClasses: boolean;
