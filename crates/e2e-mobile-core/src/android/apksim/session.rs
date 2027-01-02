@@ -611,6 +611,9 @@ impl MobileSession for ApksimSession {
     }
 
     fn caret_to_end(&mut self, call: &Call) -> Outcome<()> {
+        if self.server.is_none() {
+            return Ok(());
+        }
         self.changing(|session| session.ask(Operation::CaretToEnd, &Arguments::default(), call)?.map_err(|(_, failure)| failure).map(drop))
     }
 
