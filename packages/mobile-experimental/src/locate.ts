@@ -65,6 +65,7 @@ function resolve(
         matches.length === 0 && platform === 'android' && expression.query.kind === 'testId'
           ? collectMatches(ranges, index, compileQueryMatcher(expression.query, true))
           : matches;
+      if (expression.query.kind === 'placeholder') return deduplicatePlaceholders(resolved);
       return ECHOED_QUERY_KINDS.has(expression.query.kind) ? innermostOnly(resolved) : resolved;
     }
     case 'filter': {
@@ -161,6 +162,24 @@ function innermostOnly(matches: ProjectedNode[]): ProjectedNode[] {
     const next = matches[i + 1];
     return next === undefined || next.pos >= entry.subtreeEnd;
   });
+}
+
+function isInputNode(entry: ProjectedNode): boolean {
+  return entry.raw.editable === true || entry.node.role === 'textbox' || entry.node.role === 'combobox' || entry.node.role === 'searchbox';
+}
+
+function deduplicatePlaceholders(matches: ProjectedNode[]): ProjectedNode[] {
+  if (matches.length <= 1) return matches;
+  const kept: ProjectedNode[] = [];
+  for (const entry of matches) {
+    const parent = kept.at(-1);
+    if (parent !== undefined && entry.pos < parent.subtreeEnd) {
+      if (isInputNode(parent) && !isInputNode(entry)) continue;
+      kept.pop();
+    }
+    kept.push(entry);
+  }
+  return kept;
 }
 
 function nodeMatchesText(node: SemanticNode, matches: (text: string) => boolean): boolean {
