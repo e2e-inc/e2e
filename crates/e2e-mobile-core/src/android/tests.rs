@@ -2972,6 +2972,108 @@ fn a_turn_ends_once_the_screen_settled_and_no_later_than_its_call() {
 }
 
 #[test]
+fn set_appearance_skips_noop_and_settles_transitions() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Ends {
+        Settled,
+        Cancelled,
+        OutOfTime,
+    }
+    for ends in [Ends::Settled, Ends::Cancelled, Ends::OutOfTime] {
+        let dark = Arc::new(AtomicBool::new(false));
+        let waits = Arc::new(AtomicU32::new(0));
+        let (mode, waited) = (dark.clone(), waits.clone());
+        let token = crate::call::CancelToken::default();
+        let cancel = token.clone();
+        let (adb, mut session) = phone(
+            move |asked, stream| match words(asked).as_deref() {
+                Some("uimode night") => {
+                    let reply = if mode.load(Ordering::SeqCst) { "Night mode: yes\n" } else { "Night mode: no\n" };
+                    stream.write_all(reply.as_bytes()).is_ok()
+                }
+                Some("uimode night yes") => {
+                    mode.store(true, Ordering::SeqCst);
+                    stream.write_all(b"Night mode: yes\n").is_ok()
+                }
+                Some("uimode night no") => {
+                    mode.store(false, Ordering::SeqCst);
+                    stream.write_all(b"Night mode: no\n").is_ok()
+                }
+                _ => false,
+            },
+            move |operation, _| match operation {
+                _ if operation == Operation::Settle as u8 => {
+                    let looks = waited.fetch_add(1, Ordering::SeqCst) + 1;
+                    if ends == Ends::Cancelled {
+                        cancel.cancel();
+                    }
+                    Wire::default().byte((ends == Ends::Settled && looks == 3).into()).int(1).0
+                }
+                _ => Vec::new(),
+            },
+        );
+        // Already light: no mutation command and zero settles.
+        session.set_appearance(Appearance::Light, &call(5000)).unwrap();
+        assert_eq!(waits.load(Ordering::SeqCst), 0);
+        assert!(!commands(&adb).iter().any(|command| command == "uimode night no"));
+
+        let limit = Duration::from_millis(if ends == Ends::OutOfTime { 300 } else { 5000 });
+        let outcome = session.set_appearance(Appearance::Dark, &Call::new("setAppearance", limit, token));
+        let code = outcome.map_err(|failure| (failure.code, failure.delivered));
+        match ends {
+            Ends::Settled => {
+                assert_eq!((code, waits.load(Ordering::SeqCst)), (Ok(()), 3));
+                // Already dark after switching: second call is a fast no-op with zero extra settles.
+                session.set_appearance(Appearance::Dark, &call(5000)).unwrap();
+                assert_eq!(waits.load(Ordering::SeqCst), 3);
+            }
+            Ends::Cancelled => assert_eq!((code, waits.load(Ordering::SeqCst)), (Err((DriverErrorCode::Cancelled, true)), 1)),
+            Ends::OutOfTime => assert_eq!(code, Err((DriverErrorCode::Timeout, true))),
+        }
+    }
+
+    // If the first settle returns immediately with zero frames during the pre-redraw pause, set_appearance settles once more.
+    let waits = Arc::new(AtomicU32::new(0));
+    let waited = waits.clone();
+    let (_adb, mut session) = phone(
+        move |asked, stream| match words(asked).as_deref() {
+            Some("uimode night") => stream.write_all(b"Night mode: no\n").is_ok(),
+            Some("uimode night yes") => stream.write_all(b"Night mode: yes\n").is_ok(),
+            _ => false,
+        },
+        move |operation, _| match operation {
+            _ if operation == Operation::Settle as u8 => {
+                let n = waited.fetch_add(1, Ordering::SeqCst);
+                Wire::default().byte(1).int(if n == 0 { 0 } else { 10 }).0
+            }
+            _ => Vec::new(),
+        },
+    );
+    session.set_appearance(Appearance::Dark, &call(5000)).unwrap();
+    assert_eq!(waits.load(Ordering::SeqCst), 2);
+
+    // Unexpected response from `cmd uimode night <mode>` fails without waiting for frames.
+    let waits = Arc::new(AtomicU32::new(0));
+    let waited = waits.clone();
+    let (_adb, mut session) = phone(
+        move |asked, stream| match words(asked).as_deref() {
+            Some("uimode night") => stream.write_all(b"Night mode: no\n").is_ok(),
+            Some("uimode night yes") => stream.write_all(b"SecurityException: denied\n").is_ok(),
+            _ => false,
+        },
+        move |operation, _| {
+            if operation == Operation::Settle as u8 {
+                waited.fetch_add(1, Ordering::SeqCst);
+            }
+            Vec::new()
+        },
+    );
+    let err = session.set_appearance(Appearance::Dark, &call(5000)).unwrap_err();
+    assert_eq!(err.code, DriverErrorCode::EngineFailure);
+    assert_eq!(waits.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn a_place_that_could_not_be_set_up_leaves_the_phone_as_it_was() {
     for (mode, set_back, enabled) in [
         ("No operations.\nDefault mode: deny\n", "default", "true\n"),

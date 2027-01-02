@@ -726,8 +726,15 @@ impl AndroidSession {
 
     pub(super) fn switch_appearance(&mut self, appearance: Appearance, call: &Call) -> Outcome<()> {
         let mode = if appearance == Appearance::Dark { "yes" } else { "no" };
+        let wanted = format!("Night mode: {mode}");
+        if self.device.ask(&["uimode", "night"], call)?.contains(&wanted) {
+            return Ok(());
+        }
         let answer = self.device.cmd(&["uimode", "night", mode], call)?;
-        if answer.contains(&format!("Night mode: {mode}")) { Ok(()) } else { Err(said(call, "Android did not change its appearance", &answer)) }
+        if !answer.contains(&wanted) {
+            return Err(said(call, "Android did not change its appearance", &answer));
+        }
+        self.settle_visual_change(call)
     }
 
     /// The emulator's console, which listens on the machine the emulator runs on alone.
@@ -888,25 +895,31 @@ impl AndroidSession {
         });
         if turned.map_err(DriverFailure::delivered)?.is_some() && turns {
             // The display reports its new rotation before the turn is animated, and until that ends a tree has boxes of neither.
-            // A short quiet window can pass during the pre-animation pause before SurfaceFlinger emits rotation frames, and cold
-            // browser redraws can exceed 1 s, so wait for 150 ms of quiet up to 2 s and retry once if the first settle saw no frames.
-            self.changed_at = Instant::now();
-            let capped = call.capped(Duration::from_secs(2));
-            let finish = |session: &mut Self| match session.wait_still_counted(&SettleParams { quiet_ms: 150, timeout_ms: 2000 }, &capped) {
-                Ok(result) => call.check().map(|()| Some(result)).map_err(DriverFailure::delivered),
-                Err(failure) if failure.code == DriverErrorCode::Timeout && !call.remaining().is_zero() => {
-                    call.check().map(|()| None).map_err(DriverFailure::delivered)
-                }
-                Err(failure) => Err(failure.delivered()),
-            };
-            if let Some((first, frames, elapsed)) = finish(self)?
-                && frames == 0
-                && first.settled
-                && elapsed < Duration::from_millis(250)
-            {
-                self.changed_at = Instant::now();
-                let _ = finish(self)?;
+            self.settle_visual_change(call)?;
+        }
+        Ok(())
+    }
+
+    /// Waits for a system visual transition (such as rotation or light/dark mode) to redraw and settle.
+    /// A short quiet window can pass during the pre-animation pause before SurfaceFlinger emits transition frames, and cold
+    /// redraws can exceed 1 s, so wait for 150 ms of quiet up to 2 s and retry once if the first settle saw no frames.
+    fn settle_visual_change(&mut self, call: &Call) -> Outcome<()> {
+        self.changed_at = Instant::now();
+        let capped = call.capped(Duration::from_secs(2));
+        let finish = |session: &mut Self| match session.wait_still_counted(&SettleParams { quiet_ms: 150, timeout_ms: 2000 }, &capped) {
+            Ok(result) => call.check().map(|()| Some(result)).map_err(DriverFailure::delivered),
+            Err(failure) if failure.code == DriverErrorCode::Timeout && !call.remaining().is_zero() => {
+                call.check().map(|()| None).map_err(DriverFailure::delivered)
             }
+            Err(failure) => Err(failure.delivered()),
+        };
+        if let Some((first, frames, elapsed)) = finish(self)?
+            && frames == 0
+            && first.settled
+            && elapsed < Duration::from_millis(250)
+        {
+            self.changed_at = Instant::now();
+            let _ = finish(self)?;
         }
         Ok(())
     }
