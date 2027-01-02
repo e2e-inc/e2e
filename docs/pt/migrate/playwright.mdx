@@ -388,7 +388,7 @@ Playwright.
 | `getByTitle()` | `screen.locator('[title="Close"]')`. Um título é um atributo do DOM, então não tem consulta em `screen` |
 | `page.waitForLoadState()` | Uma asserção sobre o que a próxima página mostra. Uma navegação espera por `load`, e cada ação e asserção espera pelo seu nó |
 | `npx playwright codegen`, o Inspector | [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) deixa um agente de código controlar o app enquanto escreve o teste; `screen.debug()` exibe a árvore |
-| `{ force: true }`, `{ trial: true }` | `click({ position })` pula as verificações de acionabilidade; `toBeVisible()` e `toBeEnabled()` para uma simulação |
+| `{ force: true }`, `{ trial: true }` | `click({ position })` não verifica se o elemento está habilitado nem se está coberto, mas espera mesmo assim que o elemento pare de se mover. Use `toBeVisible()` e `toBeEnabled()` para uma simulação |
 | `ariaSnapshot()`, `toMatchAriaSnapshot()`, `toMatchSnapshot()` | `expect(await screen.tree()).toContain(...)`; um arquivo de fixture e `toEqual` |
 | `keyboard.insertText()`, `inputValue()` em um `<label>` | `fill()`; o próprio controle, localizado com `getByLabel` |
 | `use.connectOptions`, os modos de trace `retain-on-first-failure` e `retain-on-failure-and-retries` | `web({ connect })` por CDP e `trace: 'retain-on-failure'` |
