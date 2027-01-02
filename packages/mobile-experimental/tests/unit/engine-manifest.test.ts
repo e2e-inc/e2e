@@ -88,8 +88,8 @@ describe('manifest', () => {
 
   it('checks app.linkBase: an absolute URL or a bare scheme, no refused scheme, query, fragment, or padding, never echoed', () => {
     const validate = (linkBase: unknown) => mobile({ platform: 'ios', app: { bundleId: 'com.example.app', linkBase } as never });
-    for (const good of ['shopapp://', 'shopapp://shop', 'https://shop.example.com/app']) expect(() => validate(good), good).not.toThrow();
-    for (const bad of ['', ' ', 42, 'not a url', 'file:///etc/', 'javascript:x', 'intent://scan/', 'content://contacts/people/1', 'https://shop.example.com/?', 'shopapp://#', ' https://shop.example.com']) {
+    for (const good of ['shopapp://', 'shopapp://shop', 'https://shop.example.com/app', 'tel:5551234']) expect(() => validate(good), good).not.toThrow();
+    for (const bad of ['', ' ', 42, 'not a url', 'localhost:3000', 'shop.example.com:8443/app', 'file:///etc/', 'javascript:x', 'intent://scan/', 'content://contacts/people/1', 'https://shop.example.com/?', 'shopapp://#', ' https://shop.example.com']) {
       expect(() => validate(bad), String(bad)).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('app.linkBase') }));
     }
     expect(() => validate('https://shop.example.com/?token=secret-123')).toThrowError(expect.not.objectContaining({ message: expect.stringContaining('secret-123') }));

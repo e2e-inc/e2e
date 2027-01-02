@@ -69,10 +69,14 @@ export function appLabel(app: string): string {
 }
 
 const HAS_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const HOST_AND_PORT = /^(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):\d{1,5}(?:\/|$)/i;
 
 export function checkLinkBase(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'string' || value.trim() === '') throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase must be a non-empty string');
+  if (HOST_AND_PORT.test(value.trim())) {
+    throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase names a host and port with no scheme; write it with one, such as http://localhost:8081');
+  }
   let url: URL;
   try {
     url = new URL(value);
