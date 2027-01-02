@@ -227,7 +227,7 @@ export class SurfaceScroll {
         .map((drag) => startInsideBackEdges(startAboveGestures(drag, region, screen.read.gestureTop, `the container of node ${target.id}`), region, screen.read.backEdgeSpan));
       await this.pan(drags, SCROLL_STEP.durationMs, input, operation.signal);
       rest.noteGesture(operation);
-      await rest.settleScreen(input, operation.signal);
+      await rest.settleScreen(input, operation.signal, target.inWebPage);
     }
   }
 
@@ -252,7 +252,7 @@ export class SurfaceScroll {
       if (drags.length > 0) {
         await this.pan(drags, SCROLL_STEP.durationMs, input, operation.signal);
         rest.noteGesture(operation);
-        await rest.settleScreen(input, operation.signal);
+        await rest.settleScreen(input, operation.signal, entry.inWebPage);
         screen = await this.fullScreen(operation, input);
       }
       const places = this.placesOf(entry, screen);
