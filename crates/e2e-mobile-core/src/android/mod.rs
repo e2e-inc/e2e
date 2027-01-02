@@ -147,7 +147,8 @@ fn list_all(server: &Server, avds: &[emulator::Avd], call: &Call) -> Outcome<Dev
     };
     call.check()?;
     for avd in avds {
-        let runs = list.devices.iter().any(|device| device.kind != DeviceKind::Device && device.name == avd.name.replace('_', " "));
+        let wanted = avd.name.replace('_', " ");
+        let runs = list.devices.iter().any(|device| device.kind != DeviceKind::Device && device.name.replace('_', " ") == wanted);
         if !runs {
             list.devices.push(avd.info());
         }

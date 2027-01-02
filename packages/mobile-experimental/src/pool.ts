@@ -22,6 +22,10 @@ function normalizeDeviceName(name: string): string {
   return name.trim().toLowerCase().replaceAll(/[\s_-]+/g, ' ');
 }
 
+function normalizeLooseDeviceName(name: string): string {
+  return name.trim().toLowerCase().replaceAll(/[\s_()]+/g, ' ').replaceAll(/\s+/g, ' ').trim();
+}
+
 function newerFirst(a: PoolDevice, b: PoolDevice): number {
   const [left, right] = [a, b].map(({ osVersion }) => (osVersion ?? '').split('.').map((part) => Number.parseInt(part, 10) || 0)) as [number[], number[]];
   for (let part = 0; part < Math.max(left.length, right.length); part += 1) {
@@ -47,9 +51,11 @@ export function findDevice<Device extends PoolDevice>(named: string, listed: rea
   const byId = listed.find((device) => device.id.toLowerCase() === id);
   if (byId !== undefined) return byId;
   const name = normalizeDeviceName(named);
-  return listed
-    .filter((device) => normalizeDeviceName(device.name) === name)
-    .toSorted((a, b) => Number(taken.includes(a)) - Number(taken.includes(b)) || Number(b.booted) - Number(a.booted) || newerFirst(a, b))[0];
+  const rank = (a: Device, b: Device) => Number(taken.includes(a)) - Number(taken.includes(b)) || Number(b.booted) - Number(a.booted) || newerFirst(a, b);
+  const exact = listed.filter((device) => normalizeDeviceName(device.name) === name).toSorted(rank)[0];
+  if (exact !== undefined) return exact;
+  const loose = normalizeLooseDeviceName(named);
+  return listed.filter((device) => normalizeLooseDeviceName(device.name) === loose).toSorted(rank)[0];
 }
 
 function formatDevice({ id, name }: PoolDevice): string {
