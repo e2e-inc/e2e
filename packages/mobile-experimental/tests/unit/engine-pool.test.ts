@@ -237,7 +237,7 @@ describe('prepare', () => {
   });
 
   it('reads a configured entry as a device id first, then as a name, case and separators aside, one device per entry', async () => {
-    const h = harness({ device: ['r58m12abcde', 'Pixel_8', 'pixel 8', 'Pixel 9', 'SM G991B', 'moto g 7 power'], platform: 'android' });
+    const h = harness({ device: ['r58m12abcde', 'Pixel_8', 'pixel 8', 'Pixel 9', 'SM G991B', 'moto g 7 power', 'Nokia 6 1'], platform: 'android' });
     h.fake.list(
       { id: 'R58M12ABCDE', name: 'Pixel 8' },
       { id: '1A2B3C4D', name: 'Pixel 8' },
@@ -245,8 +245,9 @@ describe('prepare', () => {
       { id: 'emulator-5554', name: 'Pixel_9' },
       { id: 'R58M999', name: 'SM-G991B' },
       { id: 'ZY226', name: 'moto g(7) power' },
+      { id: 'NOK1', name: 'Nokia 6.1' },
     );
-    expect(driven((await h.prepare({ demand: 6 })).resources)).toEqual(['R58M12ABCDE', '1A2B3C4D', '5E6F7A8B', 'emulator-5554', 'R58M999', 'ZY226']);
+    expect(driven((await h.prepare({ demand: 7 })).resources)).toEqual(['R58M12ABCDE', '1A2B3C4D', '5E6F7A8B', 'emulator-5554', 'R58M999', 'ZY226', 'NOK1']);
   });
 
   it('knows an iPhone that is reserved for this run by its UDID in either case', async () => {
