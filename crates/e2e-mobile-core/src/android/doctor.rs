@@ -165,7 +165,7 @@ pub fn examine(server: &Server, serial: Option<&str>, call: &Call) -> Outcome<Ve
     let has_adb = find_tool(&adb).is_some();
     let avds = emulator::avds();
     let emulator = sdk_tool("emulator", "emulator");
-    let resolved_emulator = find_tool(&emulator);
+    let resolved_emulator = find_tool(&emulator).map(|path| std::fs::canonicalize(&path).unwrap_or(path));
     let has_emulator = resolved_emulator.is_some();
     let accel = if has_emulator && server.is_local() { check_acceleration(call)? } else { None };
     let mut roots = sdk_roots();
@@ -174,6 +174,7 @@ pub fn examine(server: &Server, serial: Option<&str>, call: &Call) -> Outcome<Ve
     {
         roots.push(root.to_path_buf());
     }
+    roots.retain(|root| root.is_dir());
     let host_arches = resolved_emulator.as_deref().map(host_qemu_arches).unwrap_or_default();
     examine_with(server, serial, call, has_adb.then_some(adb.as_os_str()), has_emulator, &avds, accel, &roots, &host_arches)
 }
