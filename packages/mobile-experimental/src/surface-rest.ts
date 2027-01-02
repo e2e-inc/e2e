@@ -406,10 +406,9 @@ export class ScreenRest {
   }
 
   async settleScreen(input: InputBudget, signal: AbortSignal, webPage = false): Promise<void> {
-    const base = this.settings.settleQuietMs;
-    const minQuiet = webPage && this.platform === 'android' ? WEB_BOUNDS_MS : 0;
-    let quietMs = base;
-    if (minQuiet > 0) quietMs = base === undefined ? minQuiet : Math.max(base, minQuiet);
+    const { settleQuietMs } = this.settings;
+    const waitsForWebBounds = webPage && this.platform === 'android' && settleQuietMs !== undefined && settleQuietMs > 0;
+    const quietMs = waitsForWebBounds ? Math.max(settleQuietMs, WEB_BOUNDS_MS) : settleQuietMs;
     const timeoutMs = Math.floor(Math.min(SETTLE_CAP_MS, input.remainingMs()));
     if (quietMs === undefined || timeoutMs <= 0 || signal.aborted) return;
     const driver = this.link.requireDriver();
