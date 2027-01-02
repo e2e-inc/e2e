@@ -5,7 +5,7 @@ import { realmSlot } from '../internal/realm-slot.ts';
 export interface OperationScope {
   readonly scope: { readonly over: boolean } | undefined;
   readonly readSignal?: AbortSignal;
-  readonly handlingOverlay?: true;
+  readonly overlayInput?: Set<Promise<unknown>>;
   readonly outlives?: true;
 }
 
@@ -16,13 +16,22 @@ export function operationSlot<T extends OperationScope>() {
 const slot = operationSlot<OperationScope>();
 
 export function inOverlayHandler(): boolean {
-  return slot.get(globalThis)?.getStore()?.handlingOverlay === true;
+  return slot.get(globalThis)?.getStore()?.overlayInput !== undefined;
 }
 
-export function runOverlayHandler<T>(signal: AbortSignal, run: () => T): T {
+export function runOverlayHandler<T>(signal: AbortSignal, overlayInput: Set<Promise<unknown>>, run: () => T): T {
   const storage = slot.getOrCreate(globalThis, () => new AsyncLocalStorage<OperationScope>());
   const owner = storage.getStore();
-  return storage.run({ ...owner, scope: owner?.scope, readSignal: signal, handlingOverlay: true }, run);
+  return storage.run({ ...owner, scope: owner?.scope, readSignal: signal, overlayInput }, run);
+}
+
+export function trackOverlayInput<T>(work: Promise<T>): Promise<T> {
+  const running = slot.get(globalThis)?.getStore()?.overlayInput;
+  if (running === undefined) return work;
+  running.add(work);
+  const ended = (): void => void running.delete(work);
+  work.then(ended, ended);
+  return work;
 }
 
 export function readSignal(): AbortSignal | undefined {

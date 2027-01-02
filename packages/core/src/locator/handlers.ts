@@ -27,14 +27,16 @@ class HandlerTimeout extends TestError {
   }
 }
 
-async function invoke(handler: Handler, reads: ReadWindow, signal: AbortSignal): Promise<void> {
+async function invoke(handler: Handler, reads: ReadWindow, signal: AbortSignal, cut: Promise<unknown>[]): Promise<void> {
   const { deadline } = reads;
   if (deadline.expired()) throw HandlerTimeout.hidden(handler);
   const callback = new AbortController();
   const scope = AbortSignal.any([signal, callback.signal]);
+  const running = new Set<Promise<unknown>>();
+  scope.addEventListener('abort', () => { cut.push(...running); }, { once: true });
   try {
     await withTimeout(
-      withAbort(() => runOverlayHandler(scope, async () => handler.run()), scope, cancelledError),
+      withAbort(() => runOverlayHandler(scope, running, async () => handler.run()), scope, cancelledError),
       deadline.remaining(),
       () => new HandlerTimeout(`the callback for ${handler.label} to finish`),
     );
@@ -93,13 +95,14 @@ export class ScreenHandlers {
         this.lastCheck.set(reads, this.current);
         return this.current !== initial;
       }
-      check.dismissal = this.dismiss(handler, closing !== undefined, reads, signal);
-      try {
-        const result = await check.dismissal;
-        if (result) throw result.error;
-      } finally {
-        this.current = {};
-      }
+      const cut: Promise<unknown>[] = [];
+      const dismissing = this.dismiss(handler, closing !== undefined, reads, signal, cut);
+      const release = (): void => { this.current = {}; };
+      check.dismissal = this.settled(handler, dismissing, cut);
+      const released = check.dismissal.then(release, release);
+      const result = await dismissing;
+      if (result) throw result.error;
+      await released;
       closing = undefined;
     }
   }
@@ -111,9 +114,24 @@ export class ScreenHandlers {
     return undefined;
   }
 
-  private async dismiss(handler: Handler, closing: boolean, reads: ReadWindow, signal: AbortSignal): Promise<Interrupted | undefined> {
+  private async settled(handler: Handler, dismissing: Promise<Interrupted | undefined>, cut: readonly Promise<unknown>[]): Promise<Interrupted | undefined> {
+    const interrupted = await dismissing;
+    if (interrupted === undefined) return undefined;
+    let sent = false;
+    for (const input of await Promise.allSettled(cut)) {
+      if (input.status === 'fulfilled') {
+        sent = true;
+      } else if (mayHaveCommitted(input.reason)) {
+        if (input.reason instanceof Error) this.failures.add(input.reason);
+        throw input.reason;
+      }
+    }
+    return sent ? { ...interrupted, closing: handler } : interrupted;
+  }
+
+  private async dismiss(handler: Handler, closing: boolean, reads: ReadWindow, signal: AbortSignal, cut: Promise<unknown>[]): Promise<Interrupted | undefined> {
     try {
-      if (!closing) await invoke(handler, reads, signal);
+      if (!closing) await invoke(handler, reads, signal, cut);
       closing = true;
       await waitForHidden(handler, reads, signal);
       return undefined;

@@ -35,6 +35,7 @@ import { timestamp } from '../internal/ids.ts';
 import { obj } from '../internal/objects.ts';
 import { targetLabel } from '../cache/trace.ts';
 import type { AttemptBudget } from '../run/budget.ts';
+import { trackOverlayInput } from '../run/operation-scope.ts';
 import type { StepEvent } from '../run/steps.ts';
 import type { ScreenPoint } from '../types.ts';
 
@@ -547,7 +548,7 @@ export class LocatorEngine {
     for (;;) {
       if (deadline.expired()) return fail(this.lateAction(action.kind, 'the screen'));
       try {
-        await this.session.perform(root, action, this.operationWithin(deadline));
+        await trackOverlayInput(this.session.perform(root, action, this.operationWithin(deadline)));
         break;
       } catch (cause) {
         const engineError = asEngineError(cause);
@@ -657,7 +658,7 @@ export class LocatorEngine {
       throw failure;
     }
     try {
-      await this.session.performAt(point, action, this.operationWithin(deadline));
+      await trackOverlayInput(this.session.performAt(point, action, this.operationWithin(deadline)));
     } catch (cause) {
       const failure = translateLocatorError(cause);
       record(this.signal.aborted ? 'cancelled' : 'failed', failure.code);
@@ -668,17 +669,17 @@ export class LocatorEngine {
 
   async typeText(text: string, timeoutMs?: number): Promise<void> {
     this.requireKeyboard('keyboard.type');
-    await this.session.keyboard.type(text, { replace: false }, this.operationWithin(this.deadline(timeoutMs)));
+    await trackOverlayInput(this.session.keyboard.type(text, { replace: false }, this.operationWithin(this.deadline(timeoutMs))));
   }
 
   async pressKey(key: string, timeoutMs?: number): Promise<void> {
     this.requireKeyboard('keyboard.press');
     requireKey(key, keyLabel(key));
-    await this.session.keyboard.press(key, this.operationWithin(this.deadline(timeoutMs)));
+    await trackOverlayInput(this.session.keyboard.press(key, this.operationWithin(this.deadline(timeoutMs))));
   }
 
   async dismissKeyboard(timeoutMs?: number): Promise<void> {
-    await this.session.keyboard.dismiss(this.operationWithin(this.deadline(timeoutMs)));
+    await trackOverlayInput(this.session.keyboard.dismiss(this.operationWithin(this.deadline(timeoutMs))));
   }
 
   private requireKeyboard(api: string): void {
@@ -710,7 +711,7 @@ export class LocatorEngine {
       }
       if (deadline.expired()) throw timedOut(index);
       try {
-        await this.session.keyboard.type(chunk, { replace: false }, this.operationWithin(deadline));
+        await trackOverlayInput(this.session.keyboard.type(chunk, { replace: false }, this.operationWithin(deadline)));
       } catch (cause) {
         throw translateLocatorError(cause, expression);
       }
@@ -741,7 +742,7 @@ export class LocatorEngine {
         throw failure;
       }
       try {
-        await this.session.perform(ref, resolved, this.operationWithin(deadline));
+        await trackOverlayInput(this.session.perform(ref, resolved, this.operationWithin(deadline)));
       } catch (cause) {
         const engineError = asEngineError(cause);
         if (

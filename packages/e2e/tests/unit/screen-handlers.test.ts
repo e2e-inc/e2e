@@ -534,35 +534,36 @@ describe('screen.addHandler', () => {
     }
   });
 
-  it('preserves ACTION_MAY_HAVE_COMMITTED instead of replaying the overlay tap for a concurrent waiter', async () => {
+  it.each([
+    ['may have been sent', ['rejected', 'rejected']],
+    ['was sent', ['rejected', 'fulfilled']],
+  ] as const)('does not tap the overlay again for a concurrent waiter when a cut-off tap %s', async (outcome, statuses) => {
     const started = gate();
-    const fail = gate();
+    let visible = true;
     let taps = 0;
+    const nodes = () => visible ? [consent, submit] : [submit];
     const { screen } = await screenOver({
-      locate: (expression) => resolveExpression(expression, [consent, submit]),
-      observe: () => snapshot([consent, submit]),
+      locate: (expression) => resolveExpression(expression, nodes()),
+      observe: () => snapshot(nodes()),
       actions: ['tap'],
-      perform: async () => {
+      perform: async (ref, _action, operation) => {
+        if (ref.id === 'submit') return;
         taps += 1;
         started.open();
-        await fail.promise;
-        vi.setSystemTime(Date.now() + 500);
-        throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'tap may have reached the app', {
-          retryable: false,
-          cause: new EngineError('OPERATION_TIMEOUT', 'tap timed out', { retryable: false }),
-        });
+        await new Promise<void>((resolve) => { operation.signal.addEventListener('abort', () => resolve(), { once: true }); });
+        await sleep(20);
+        if (outcome === 'may have been sent') throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'tap may have reached the app', { retryable: false });
+        setTimeout(() => { visible = false; }, 50);
       },
       timeoutMs: 1_000,
     });
     screen.addHandler(screen.getByRole('button', 'Accept'), (button) => button.tap());
     const order = screen.getByRole('button', 'Submit');
-    const short = expectFixture(order).toBeVisible({ timeout: 500 });
+    const short = expectFixture(order).toBeVisible({ timeout: 50 });
     await Promise.race([started.promise, short]);
-    const other = order.tap({ timeout: 500 });
-    fail.open();
-    const [first, second] = await Promise.allSettled([short, other]);
-    expect(first).toMatchObject({ status: 'rejected', reason: { message: expect.stringContaining('tap may have reached the app') } });
-    expect(second).toMatchObject({ status: 'rejected', reason: { message: expect.stringContaining('tap may have reached the app') } });
+    const results = await Promise.allSettled([short, order.tap({ timeout: 500 })]);
+    expect(results.map(({ status }) => status)).toEqual(statuses);
+    expect(results[0]).toMatchObject({ reason: { code: 'ACTION_FAILED', message: expect.stringContaining('Accept') } });
     expect(taps).toBe(1);
   });
 });
