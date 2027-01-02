@@ -31,11 +31,13 @@ final class Tree {
   private final UiAutomation ui;
   private final Screen screen;
   private final Nodes nodes;
+  private final Roles roles;
 
-  Tree(UiAutomation ui, Screen screen, Nodes nodes) {
+  Tree(UiAutomation ui, Screen screen, Nodes nodes, Roles roles) {
     this.ui = ui;
     this.screen = screen;
     this.nodes = nodes;
+    this.roles = roles;
   }
 
   void write(Writer reply) throws Exception {
@@ -77,7 +79,7 @@ final class Tree {
       reply.rect(bounds).rect(touchable(window, bounds)).text(window.getTitle());
       Nodes.Branch tree = trees.get(i);
       reply.flag(tree != null);
-      if (tree != null) node(reply, tree);
+      if (tree != null) node(reply, tree, roles.in(window));
     }
     if (toast != null) toast(reply, toast, front + 1);
   }
@@ -145,12 +147,12 @@ final class Tree {
     return root == null || root.getPackageName() == null ? null : root.getPackageName().toString();
   }
 
-  private void node(Writer reply, Nodes.Branch branch) throws Exception {
+  private void node(Writer reply, Nodes.Branch branch, Roles.Words words) throws Exception {
     AccessibilityNodeInfo node = branch.node;
     int came = 0;
     for (Nodes.Branch child : branch.children) came += child == null ? 0 : 1;
     boolean password = node.isPassword();
-    CharSequence role = node.getExtras().getCharSequence(ROLE_DESCRIPTION);
+    CharSequence role = words.english(node.getExtras().getCharSequence(ROLE_DESCRIPTION), node.getPackageName());
     // A switch says "On" there, which its checked state already tells.
     CharSequence state = Build.VERSION.SDK_INT >= 30 && !node.isCheckable() ? node.getStateDescription() : null;
     AccessibilityNodeInfo.RangeInfo range = node.getRangeInfo();
@@ -176,7 +178,7 @@ final class Tree {
       reply.out.writeFloat(range.getCurrent());
     }
     reply.out.writeShort(came);
-    for (Nodes.Branch child : branch.children) if (child != null) node(reply, child);
+    for (Nodes.Branch child : branch.children) if (child != null) node(reply, child, words);
   }
 
   /**
