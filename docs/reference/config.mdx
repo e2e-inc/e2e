@@ -2542,10 +2542,13 @@ it sends nothing and the step is a miss, or `REPLAY_STALE` under
 - **The route.** When a recording's first line acts on the current screen
   instead of navigating, its header holds the `route` the step started on. A
   `Pay` recorded on `/invoices/A` doesn't press `Pay` on `/drafts/B`. Hosts,
-  the base path, and query strings aren't compared, and generated ids match any
-  value. A recording with no `route` skips this check.
+  the base path, and query strings aren't compared. A segment that is a number
+  or a generated id matches any other, but `/checkout/step1` and
+  `/checkout/step2` are different routes. A recording with no `route` skips
+  this check.
 - **The outcome.** If every check at the end of the recording already passes,
-  the replay can't tell whether its actions worked, so it doesn't send them.
+  the replay can't tell whether its actions worked, so it doesn't send them. A
+  file you [edited by hand](#review-and-edit-recordings) skips this check.
 
 ### Limits and gaps
 

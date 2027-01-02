@@ -234,6 +234,20 @@ await expect(screen.getByRole('button', 'Pay now')).toBeVisible();`);
     expect(cacheOf(outcome)[0]).toMatchObject({ write: 'not-recorded', detail: expect.stringContaining(detail) });
   });
 
+  it('keeps a fixed param whose text holds the value of a unique one', async () => {
+    const sent: unknown[] = [];
+    const send = defineTool(tool({ description: 'Send', inputSchema: z.object({ from: z.string(), to: z.string() }), execute: async (input) => { sent.push(input); return 'sent'; } }), { mutates: true });
+    const from = (sender: string) => suite(`\n  await screen.navigate('/checkout');\n  await agent.act('send it from {sender}', { params: { sender: unique('${sender}'), recipient: 'alexsmith2@example.com' } });`);
+    project = createProject(from('alexsmith'));
+    await record({ 'send it from {sender}': {
+      turns: [[use('send', { from: 'alexsmith', to: 'alexsmith2@example.com' })], [press('Review order')]], verify: [{ role: 'button', name: 'Pay now', check: 'visible' }],
+    } }, { tools: { send } });
+    writeFileSync(path.join(project.dir, 'tests/shop.e2e.ts'), Object.values(from('bobsmith'))[0]!);
+
+    expect(failureOf((await run({}, { tools: { send }, strict: true })).outcome)).toBeUndefined();
+    expect(sent).toEqual([{ from: 'alexsmith', to: 'alexsmith2@example.com' }, { from: 'bobsmith', to: 'alexsmith2@example.com' }]);
+  });
+
   it('records nothing for a tool whose schema changed the input before the runner saw it', async () => {
     const paid: number[] = [];
     const pay = defineTool(tool({
@@ -1285,8 +1299,9 @@ describe('a replay sends nothing when the step starts somewhere else', () => {
   });
 
   it('refuses another route, and replays a recording that names none', async () => {
-    await record({ [BILL]: payBill });
+    await record({ [BILL]: { ...payBill, verify: [{ withinTestId: 'summary', role: 'status', name: 'Paid', check: 'count', expected: '1' }] } });
     expect(onlyReplay(project!).header['route']).toBe('/invoices/A');
+    expect(bodyOf()).toContain("expect(screen.getByTestId('summary').getByRole('status')).toHaveText('Paid');");
     const startAt = (route: string): void => writeFileSync(path.join(project!.dir, 'tests/shop.e2e.ts'), Object.values(billAt(route))[0]!);
 
     startAt('/drafts/B');
@@ -1309,6 +1324,42 @@ describe('a replay sends nothing when the step starts somewhere else', () => {
 
     expect(failureOf(outcome)).toContain('already on the screen before its first action');
     expect(app.charges).toEqual(['/invoices/A']);
+  });
+
+  it('runs a recording edited by hand on a screen that already shows its outcome', async () => {
+    await record({ [BILL]: payBill });
+    app.state.billPaid = true;
+    editReplay(project!, '.tap();', '.click();');
+
+    expect(failureOf((await run({}, { strict: true })).outcome)).toBeUndefined();
+    expect(app.charges).toEqual(['/invoices/A', '/invoices/A']);
+  });
+
+  it('sends nothing when the engine fails while it looks for the outcome', async () => {
+    const taps: string[] = [];
+    let broken = false;
+    const { engine } = createFakeEngine({
+      platform: 'ios',
+      actions: ['tap'],
+      onLocate: (_call, expression) => {
+        if (!broken || !JSON.stringify(expression).includes('status')) return;
+        broken = false;
+        throw new EngineError('ENGINE_FAILURE', 'the device went away', { retryable: false });
+      },
+      scene: () => {
+        const said: ScriptedNode = { id: 'said', role: 'status', text: 'Unpaid' };
+        return [{ id: 'pay', role: 'button', name: 'Pay', on: () => { taps.push('Pay'); said.text = 'Paid'; } }, said];
+      },
+    });
+    const target = { name: 'phone', engine };
+    project = createProject(suite(`\n  await app.open();\n  await agent.act('${BILL}');`));
+    await record({ [BILL]: payBill }, { target });
+    broken = true;
+
+    const { outcome } = await run({}, { target, strict: true });
+
+    expect(failureOf(outcome)).toContain('the device went away');
+    expect(taps).toEqual(['Pay']);
   });
 });
 

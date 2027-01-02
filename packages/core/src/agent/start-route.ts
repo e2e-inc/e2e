@@ -1,18 +1,19 @@
 import { bound, collapseText } from '../internal/text.ts';
 import { isMinted } from './locator-code.ts';
-import type { ParamTemplate } from './step-params.ts';
+import { splitAtWord, type ParamTemplate } from './step-params.ts';
 
 const MAX_ROUTE_CHARS = 240;
 const ANY = '*';
 const ADDRESS = /^[a-z][a-z\d+.-]*:\/\//iu;
 const HASH_ROUTE = /^#!?\//u;
-const FRESH_WORD = /^(?=.*\d)(?=.*[a-z])[a-z\d]{4,}$/iu;
+const RANDOM_WORD = /^(?=.*[a-z])(?=(?:.*\d){2})[a-z\d]{8,}$/iu;
+const NUMBERED_WORD = /^\p{L}+\p{N}{1,3}$/u;
 const VARYING = /[\p{L}\p{N}]*\p{N}[\p{L}\p{N}]*(?:[.,:/]\p{N}+)*/gu;
 
 export function routeOf(location: string, basePath: string | undefined, templates: readonly ParamTemplate[]): string {
   const route = ADDRESS.test(location) && URL.canParse(location)
     ? addressRoute(new URL(location), basePath).split('/').map((part) => pathPart(part, templates)).join('/')
-    : collapseText(withPointers(location, templates)).replace(VARYING, '#');
+    : collapseText(withPointers(location, templates)).replace(VARYING, (word) => (NUMBERED_WORD.test(word) ? word : '#'));
   return bound(route, MAX_ROUTE_CHARS);
 }
 
@@ -32,12 +33,12 @@ function addressRoute({ protocol, pathname, hash }: URL, basePath = '/'): string
 function pathPart(part: string, templates: readonly ParamTemplate[]): string {
   const named = withPointers(decoded(part), templates);
   if (named.includes('{{')) return named;
-  return isMinted(named) || named.split(/[^a-z\d]+/iu).some((word) => FRESH_WORD.test(word)) ? ANY : named;
+  return /^\d+$/u.test(named) || isMinted(named) || named.split(/[^a-z\d]+/iu).some((word) => RANDOM_WORD.test(word) && !NUMBERED_WORD.test(word)) ? ANY : named;
 }
 
 function withPointers(text: string, templates: readonly ParamTemplate[]): string {
   return templates.filter(({ value }) => value.length >= 3).toSorted((one, other) => other.value.length - one.value.length)
-    .reduce((named, { pointer, value }) => named.replaceAll(value, `{{${pointer.slice(1)}}}`), text);
+    .reduce((named, { pointer, value }) => splitAtWord(named, value).join(`{{${pointer.slice(1)}}}`), text);
 }
 
 function decoded(part: string): string {

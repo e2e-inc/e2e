@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { compileStatements, type CodeScope } from '../../src/agent/code-source.ts';
-import { actsFrom, statementsOf } from '../../src/agent/code-statements.ts';
+import { actsFrom, outcomeChecks, statementsOf } from '../../src/agent/code-statements.ts';
 
 const piecesOf = (code: string): string[] => statementsOf(code).map((statement) => statement.code.trim());
 
@@ -23,6 +23,19 @@ describe('statementsOf', () => {
     const scope = { screen: { see: async (value: unknown) => seen.push(value) } } as unknown as CodeScope;
     await compileStatements(statementsOf('await screen.see(1);\n// then\nawait screen.see(2);').map(({ code }) => code))(scope, (count) => seen.push(`passed ${String(count)}`));
     expect(seen).toEqual([1, 'passed 1', 2]);
+  });
+});
+
+describe('outcomeChecks', () => {
+  const held = "await expect(screen.getByRole('status')).toHaveText('Paid; thanks');";
+
+  it.each([
+    ['a check after an action', `await screen.getByText('Pay').tap();\n${held}`, [held]],
+    ['code that could not be split', `${held}\nconst n = services.audit.note('x');\nawait screen.getByText('Pay').tap();`, []],
+    ['a check that calls a tool', "await expect(tools.refund({})).resolves.toBe('refunded');", []],
+    ['a check that awaits something else', "await expect(screen.getByRole('status')).toHaveText(await screen.title());", []],
+  ])('finds only checks that do nothing but look in %s', (_what, code, checks) => {
+    expect(outcomeChecks(statementsOf(code))).toEqual(checks);
   });
 });
 

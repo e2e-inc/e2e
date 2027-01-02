@@ -2,12 +2,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { EngineStepFactory, EngineStepOptions } from '../engine/index.ts';
 import type { EngineCall, LocatorAction, NodeRef, PointerAction, SemanticNode, TargetSession, ViewportPoint, ViewportSize } from '../engine/surface.ts';
 import { markAbandonedRejection } from '../internal/abandoned.ts';
-import { asEngineError, classifyError, errorMessage, isE2EError, mayHaveCommitted, TestError } from '../internal/errors.ts';
+import { asEngineError, classifyError, errorMessage, isE2EError, mayHaveCommitted, TestError, translateEngineError } from '../internal/errors.ts';
 import { clampToViewport } from '../internal/geometry.ts';
 import { timestamp } from '../internal/ids.ts';
 import { refuseUrlCredentials } from '../internal/urls.ts';
 import { OperationQueue } from '../internal/operation-queue.ts';
-import { Deadline, pollDelay, sleep, withTimeout } from '../internal/time.ts';
+import { Deadline, isOperationTimeout, pollDelay, sleep, withTimeout } from '../internal/time.ts';
 import { isMarkedUnsent } from '../internal/unsent.ts';
 import { WatchedPromise } from '../internal/watched-promise.ts';
 import { AttemptBudget } from '../run/budget.ts';
@@ -448,8 +448,9 @@ export class CodeFence {
     try {
       await withTimeout(this.glances.run({ seen: false }, showsDone), timeoutMs, () => new TestError('ASSERTION_FAILED', 'the look for the outcome took too long'));
       return true;
-    } catch {
-      return false;
+    } catch (cause) {
+      if (isUnmet(cause)) return false;
+      throw cause;
     }
   }
 
@@ -606,6 +607,12 @@ function fencedSteps(steps: StepRecorder, run: StepRecorder['run']): StepRecorde
       return typeof value === 'function' ? (value.bind(target) as unknown) : value;
     },
   });
+}
+
+const UNMET_CODES: ReadonlySet<string> = new Set(['ASSERTION_FAILED', 'LOCATOR_NOT_FOUND', 'LOCATOR_AMBIGUOUS']);
+
+function isUnmet(cause: unknown): boolean {
+  return UNMET_CODES.has(translateEngineError(cause).code) || isOperationTimeout(cause);
 }
 
 function isStale(cause: unknown): boolean {

@@ -4,6 +4,7 @@ import { compileCheck } from '../../src/agent/compile-checks.ts';
 import { compileAction, compileTool, spellWithParams } from '../../src/agent/compile-replay.ts';
 import { findLocator, seenProber, seenTarget, type LineQuery, type SeenTarget } from '../../src/agent/locator-code.ts';
 import type { RedactedNode } from '../../src/agent/observation.ts';
+import type { ReplayCheck } from '../../src/cache/checks.ts';
 
 const spell = spellWithParams([
   { pointer: '/order/item name', value: 'Acme 42' },
@@ -51,6 +52,7 @@ describe('compileTool', () => {
   it.each([
     ['sendOtp', {}, 'await tools.sendOtp();'],
     ['send-otp', { to: 'Acme 42', 'x-y': [1, null] }, "await tools['send-otp']({ to: params.order['item name'], ['x-y']: [1, null] });"],
+    ['send', { to: 'zofia-9f3a1c2@shop.test', cc: 'zofia-9f3a1c@shop.test', say: 'zofia-9f3a1cさん' }, "await tools.send({ to: 'zofia-9f3a1c2@shop.test', cc: `${params.rows[0]}@shop.test`, say: `${params.rows[0]}さん` });"],
     ['set', JSON.parse('{ "__proto__": 1 }') as unknown, "await tools.set({ ['__proto__']: 1 });"],
   ])('calls %s with the input the agent sent', (name, input, code) => {
     expect(compileTool(name, input, spell)).toBe(code);
@@ -77,19 +79,30 @@ describe('findLocator for the only control of its kind', () => {
   it.each([
     ['names the row it is in', { title: 'Acme' }, "screen.getByRole('listitem').filter({ has: screen.getByText('Acme') }).getByRole('button', 'Pay')"],
     ['leaves out a title made for this run', { title: 'Order 48213' }, "screen.getByRole('button', 'Pay')"],
-    ['leaves out a title the control says itself', { title: 'Acme', name: 'Pay Acme' }, "screen.getByRole('button', 'Pay Acme')"],
-  ])('%s', async (_what, { title, name = 'Pay' }: { title: string; name?: string }, code) => {
-    const screen = screenOf(nodeOf('root', { role: 'document' }, [nodeOf('row', { role: 'listitem' }, [nodeOf('title', { text: title }), nodeOf('pay', { role: 'button', name })])]));
+    ['leaves out a title the control says itself', { title: 'Acme', name: 'Pay Acme', testId: 'row-a' }, "screen.getByRole('button', 'Pay Acme')"],
+    ['names the test id of a row whose title was made for this run', { title: 'Invoice 12345', testId: 'invoice-A' }, "screen.getByTestId('invoice-A').getByRole('button', 'Pay')"],
+    ['leaves out a test id made for this run', { title: 'Invoice 12345', testId: 'invoice-12345' }, "screen.getByRole('button', 'Pay')"],
+  ])('%s', async (_what, { title, name = 'Pay', testId }: { title: string; name?: string; testId?: string }, code) => {
+    const screen = screenOf(nodeOf('root', { role: 'document' }, [nodeOf('row', { role: 'listitem', testId }, [nodeOf('title', { text: title }), nodeOf('pay', { role: 'button', name })])]));
     expect(await findLocator(seenTarget('pay', screen)!, { spell, redact: (text) => text, probe: seenProber(false), ownRow: 'require' })).toMatchObject({ code });
   });
 });
 
 describe('compileCheck', () => {
-  it('keeps a check inside the container it names', async () => {
-    const screen = screenOf(nodeOf('root', { role: 'document' }, [nodeOf('a', { role: 'group', testId: 'invoice-A' }, [nodeOf('paid', { text: 'Paid' })])]));
+  it.each<[ReplayCheck, string]>([
+    [{ text: 'Paid', check: 'visible' }, "getByText('Paid')).toBeVisible();"],
+    [{ role: 'button', name: 'Paid', check: 'count', expected: '1' }, "getByRole('button', 'Paid')).toHaveCount(1);"],
+    [{ role: 'status', name: 'Paid', check: 'count', expected: '1' }, "getByRole('status')).toHaveText('Paid');"],
+    [{ role: 'status', name: 'Error', check: 'hidden' }, "getByRole('status').filter({ hasText: 'Error' })).toBeHidden();"],
+    [{ text: 'Error', check: 'hidden' }, "getByText('Error', { exact: false })).toBeHidden();"],
+    [{ text: 'Pa', check: 'hidden' }, "getByText('Pa')).toBeHidden();"],
+  ])('keeps the check %o inside the container it names', async (check, code) => {
+    const screen = screenOf(nodeOf('root', { role: 'document' }, [
+      nodeOf('a', { role: 'group', testId: 'invoice-A' }, [nodeOf('paid', { role: 'status', name: 'Paid', text: 'Paid' }), nodeOf('button', { role: 'button', name: 'Paid' })]),
+      nodeOf('log', { text: 'Error log' }),
+    ]));
     const locate = (target: SeenTarget, queries: readonly LineQuery[]) => findLocator(target, { queries, spell, redact: (text: string) => text, probe: seenProber(false) });
-    expect(await compileCheck({ withinTestId: 'invoice-A', text: 'Paid', check: 'visible' }, screen, locate, spell, true))
-      .toEqual({ code: "await expect(screen.getByTestId('invoice-A').getByText('Paid')).toBeVisible();" });
+    expect(await compileCheck({ withinTestId: 'invoice-A', ...check }, screen, locate, spell, true)).toEqual({ code: `await expect(screen.getByTestId('invoice-A').${code}` });
   });
 
   it('refuses an exact text check on a textless node instead of downgrading to testId visibility', async () => {

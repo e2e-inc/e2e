@@ -2,7 +2,7 @@ import { isReadonlyArray } from '../internal/objects.ts';
 import type { JsonValue, Secret } from '../types.ts';
 import { spellsAny } from './code-source.ts';
 
-const WORD_EDGE = /[\p{L}\p{N}]/u;
+const WORD_CHAR = /(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}])[\p{L}\p{N}]/u;
 
 export interface ParamTemplate {
   readonly pointer: string;
@@ -57,24 +57,41 @@ export function paramExpression(pointer: string): string {
   return `params${pointer.split('/').slice(1).map((part) => memberOf(part.replaceAll('~1', '/').replaceAll('~0', '~'))).join('')}`;
 }
 
-export function spelledParam(code: string, templates: readonly ParamTemplate[]): ParamTemplate | undefined {
-  return templates.find(({ value }) => spellsAny(code, [value]));
+export function spelledParam(code: string, templates: readonly ParamTemplate[], fixed: readonly string[] = []): ParamTemplate | undefined {
+  return templates.find(({ value }) => spellsAny(code, [value], fixed.filter((text) => splitAtWord(text, value).length === 1)));
 }
 
-export function ambiguousTemplates(templates: readonly ParamTemplate[], params: Params | undefined, instruction: string): ReadonlySet<ParamTemplate> {
+export function fixedTexts(templates: readonly ParamTemplate[], params: Params | undefined): readonly string[] {
   const pointers = new Set(templates.map(({ pointer }) => pointer));
   const fixed: string[] = [];
   mapParams(params ?? {}, (value, pointer) => {
     if (typeof value === 'string' && !pointers.has(pointer)) fixed.push(value);
     return undefined;
   });
-  return new Set(templates.filter((template) =>
-    templates.some((other) => other !== template && other.value === template.value) || [instruction, ...fixed].some((text) => holdsWord(text, template.value))));
+  return fixed;
 }
 
-function holdsWord(text: string, value: string): boolean {
-  for (let at = text.indexOf(value); at !== -1; at = text.indexOf(value, at + 1)) {
-    if (!WORD_EDGE.test(text[at - 1] ?? '') && !WORD_EDGE.test(text[at + value.length] ?? '')) return true;
+export function ambiguousTemplates(templates: readonly ParamTemplate[], texts: readonly string[]): ReadonlySet<ParamTemplate> {
+  return new Set(templates.filter((template) =>
+    templates.some((other) => other !== template && other.value === template.value) || texts.some((text) => splitAtWord(text, template.value).length > 1)));
+}
+
+export function splitAtWord(text: string, value: string): readonly string[] {
+  const pieces: string[] = [];
+  let from = 0;
+  for (let at = text.indexOf(value); at !== -1; at = text.indexOf(value, at)) {
+    const end = at + value.length;
+    if (joins(text, at) || joins(text, end)) {
+      at += 1;
+      continue;
+    }
+    pieces.push(text.slice(from, at));
+    from = end;
+    at = end;
   }
-  return false;
+  return [...pieces, text.slice(from)];
+}
+
+function joins(text: string, at: number): boolean {
+  return WORD_CHAR.test(text[at - 1] ?? '') && WORD_CHAR.test(text[at] ?? '');
 }

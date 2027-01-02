@@ -197,7 +197,7 @@ export async function findLocator(target: SeenTarget, search: LocatorSearch): Pr
   if (search.ownRow === undefined || 'reason' in found) return found;
   const { avoid = () => false, spell = JSON.stringify, textOnly = false } = search;
   const row = ownRow(target, { usable: (text) => !avoid(text), spell, textOnly });
-  if (row === undefined) return found;
+  if (row === undefined || row.scopes.length === 0) return found;
   for (const scope of row.scopes) {
     const inRow = scopedIn(scope, found);
     if (inRow === undefined) return found;
@@ -361,12 +361,14 @@ function ownRow(target: SeenTarget, { usable, spell, textOnly }: RowNaming): { r
   const name = readsWhole(within.name, OBSERVED_NAME_LIMIT);
   const whole = [...new Set([name, readsWhole(within.text, OBSERVED_TEXT_LIMIT)])].filter((text) => text !== undefined);
   const tells = (label: string): boolean => !countsRows(label) && !isMinted(label) && /\p{L}/u.test(label) && !tellsRow(node, label) && usable(label);
+  const byTestId = within.testId !== undefined && tells(within.testId) ? [queryCode({ testId: within.testId }, spell)] : [];
+  const row = (query: LineQuery): LocatorCode => queryCode({ role: within.role, ...query }, spell);
   if (title !== undefined && name !== title && (name === undefined || name.includes(title))) {
-    return tells(title) ? { within, scopes: [holding(queryCode({ role: within.role }, spell), title, spell)] } : undefined;
+    if (tellsRow(node, title)) return undefined;
+    return { within, scopes: [...(tells(title) ? [holding(row({}), title, spell)] : []), ...byTestId] };
   }
-  const labels = whole.filter(tells);
-  if (labels.length === 0) return undefined;
-  return { within, scopes: [...(name !== undefined && tells(name) ? [queryCode({ role: within.role, name }, spell)] : []), ...labels.map((text) => queryCode({ text }, spell))] };
+  const byName = name !== undefined && tells(name) ? [row({ name })] : [];
+  return { within, scopes: [...byName, ...whole.filter(tells).map((text) => queryCode({ text }, spell)), ...byTestId] };
 }
 
 function titleOf(row: RedactedNode, textOnly: boolean): string | undefined {

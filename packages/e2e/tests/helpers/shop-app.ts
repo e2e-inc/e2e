@@ -74,7 +74,7 @@ for (const button of document.querySelectorAll('button')) button.addEventListene
   $('said').textContent = 'Deleted ' + button.dataset.row;
 });`);
 
-const billPage = (paid: boolean): string => page('<h1>Bill</h1><div id="bill"></div><p id="said" role="status"></p>', `
+const billPage = (paid: boolean): string => page('<h1>Bill</h1><section data-testid="summary"><div id="bill"></div><p id="said" role="status"></p></section>', `
 const show = () => {
   $('said').textContent = ${paid ? "'Paid'" : "'Unpaid'"};
   $('bill').innerHTML = '<button>Pay</button>';

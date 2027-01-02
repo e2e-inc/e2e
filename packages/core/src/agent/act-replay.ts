@@ -177,7 +177,7 @@ export class ActReplay {
     const digest = (text: string): string => alertDigest(text, this.options.templates);
     const expected = new Set([...recording.alerts ?? [], ...(entry.cache.settledAlerts ?? []).map(digest)]);
     const watch = new AlertWatch({ glance: (signal, settled) => this.options.feed.glance(signal, settled), expected, digest });
-    const ran = await this.ran(this.run(statements, outcomeChecks(split), timeouts, watch));
+    const ran = await this.ran(this.run(statements, entry.edited ? [] : outcomeChecks(split), timeouts, watch));
     const alert = watch.unexpected;
     const known = [...recording.alerts ?? [], ...(alert === undefined ? [] : [digest(alert)])];
     const { block, thrown } = ran;

@@ -3,7 +3,7 @@ import { isNodeAction, type NodeActionName } from './action-names.ts';
 import type { FillSource, RecordableAction } from './actions.ts';
 import type { FoundLocator, Spell } from './locator-code.ts';
 import { SAMPLE_PREFIX } from './sample-files.ts';
-import { memberOf, paramExpression, quoteText, type ParamTemplate } from './step-params.ts';
+import { memberOf, paramExpression, quoteText, splitAtWord, type ParamTemplate } from './step-params.ts';
 
 export type Compiled = { readonly code: string } | { readonly why: string };
 
@@ -23,12 +23,12 @@ export function spellWithParams(all: readonly ParamTemplate[], ambiguous: Readon
   return (text) => {
     const whole = templates.find(({ value }) => value === text);
     if (whole !== undefined) return paramExpression(whole.pointer);
-    const embedded = templates.filter(({ value }) => value.length >= MIN_EMBEDDED_PARAM_CHARS && text.includes(value)).toSorted((one, other) => other.value.length - one.value.length);
+    const embedded = templates.filter(({ value }) => value.length >= MIN_EMBEDDED_PARAM_CHARS && splitAtWord(text, value).length > 1).toSorted((one, other) => other.value.length - one.value.length);
     if (embedded.length === 0) return quoteText(text);
     const spelled = (piece: string, [part, ...shorter]: readonly ParamTemplate[]): string =>
       part === undefined
         ? JSON.stringify(piece).slice(1, -1).replaceAll('\\"', '"').replace(/`|\$\{/gu, '\\$&')
-        : piece.split(part.value).map((rest) => spelled(rest, shorter)).join(`\${${paramExpression(part.pointer)}}`);
+        : splitAtWord(piece, part.value).map((rest) => spelled(rest, shorter)).join(`\${${paramExpression(part.pointer)}}`);
     return `\`${spelled(text, embedded)}\``;
   };
 }

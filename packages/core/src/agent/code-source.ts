@@ -68,8 +68,8 @@ export function codeContainsSecret(code: string, redact: (text: string) => strin
 
 const MIN_EMBEDDED_CHARS = 3;
 
-export function spellsAny(code: string, values: readonly string[]): boolean {
-  const literals = tokensOf(code).filter(({ kind }) => kind !== 'word' && kind !== 'mark').map(({ value }) => value.toLowerCase());
+export function spellsAny(code: string, values: readonly string[], except: readonly string[] = []): boolean {
+  const literals = tokensOf(code).filter(({ kind, value }) => kind !== 'word' && kind !== 'mark' && !except.includes(value)).map(({ value }) => value.toLowerCase());
   return values.map((value) => value.toLowerCase()).some((value) => literals.some((literal) =>
     literal.trim() === value.trim() || (value.length >= MIN_EMBEDDED_CHARS && literal.includes(value)),
   ));

@@ -23,8 +23,15 @@ export function isCheck(code: string): boolean {
   return CHECK.test(code.trim());
 }
 
+const RUNS_MORE: ReadonlySet<string> = new Set(['await', 'services', 'tools']);
+
 export function outcomeChecks(statements: readonly Statement[]): readonly string[] {
-  return statements.slice(statements.findLastIndex(({ code }) => !isCheck(code)) + 1).map(({ code }) => code.trim());
+  return statements.slice(statements.findLastIndex(({ code }) => !isCheck(code) || !onlyLooks(code)) + 1).map(({ code }) => code.trim());
+}
+
+function onlyLooks(code: string): boolean {
+  const [, ...rest] = tokensOf(code);
+  return !rest.some((token, index) => (token.kind === 'word' && RUNS_MORE.has(token.value)) || (token.parent === undefined && isMark(token, ';') && index < rest.length - 1));
 }
 
 export function startsOnScreen(codes: readonly string[]): boolean {

@@ -20,7 +20,7 @@ import type { ObservationFeed, Resolved } from './observation-feed.ts';
 import type { ReplayMachine, ReplayPort } from './replay-machine.ts';
 import type { StepAccounting } from './step-accounting.ts';
 import { routeOf } from './start-route.ts';
-import { ambiguousTemplates, paramExpression, spelledParam, type ParamTemplate } from './step-params.ts';
+import { ambiguousTemplates, fixedTexts, paramExpression, spelledParam, type ParamTemplate } from './step-params.ts';
 import { parseToolInput } from './tool.ts';
 
 const CHECK_CALL_MS = 3_000;
@@ -79,11 +79,13 @@ export class StepRecording {
   private readonly toolTexts = new Set<string>();
   private alerts: readonly string[] = [];
   private start: { readonly route: string | undefined } | undefined;
+  private readonly fixed: readonly string[];
   private readonly ambiguous: ReadonlySet<ParamTemplate>;
   private readonly spell;
 
   constructor(private readonly options: StepRecordingOptions) {
-    this.ambiguous = ambiguousTemplates(options.templates, options.params, options.instruction);
+    this.fixed = fixedTexts(options.templates, options.params);
+    this.ambiguous = ambiguousTemplates(options.templates, [options.instruction, ...this.fixed]);
     this.spell = spellWithParams(options.templates, this.ambiguous);
   }
 
@@ -256,7 +258,7 @@ export class StepRecording {
     if (!machine.state.staged) return { why: 'no check showed its outcome' };
     const body = [...this.lines, ...this.checks].join('\n');
     if (codeContainsSecret(body, runtime.redact)) return { why: 'the code holds a secret value' };
-    const spelled = spelledParam(body, templates);
+    const spelled = spelledParam(body, templates, this.fixed);
     if (spelled !== undefined) return { why: this.spelledWhy(spelled) };
     const { shownAlerts } = this.options.feed;
     const unlisted = shownAlerts.find(({ listed }) => !listed);
@@ -343,7 +345,7 @@ export class StepRecording {
       queries,
       ...(onlyQueries === true ? { onlyQueries: true } : {}),
       spell: this.spell,
-      avoid: (text) => text.includes('<secret:') || spelledParam(this.spell(text), templates) !== undefined,
+      avoid: (text) => text.includes('<secret:') || spelledParam(this.spell(text), templates, this.fixed) !== undefined,
     };
     const framed = (target.node.framePath?.length ?? 0) > 0;
     const dom = DOM_PLATFORMS.has(runtime.target.platform);
