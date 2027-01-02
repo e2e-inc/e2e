@@ -10,6 +10,8 @@ use crate::refs::{self, Entry, Home};
 use crate::roles;
 use crate::windows::{self, Rect};
 use serde::Serialize;
+use std::collections::HashSet;
+use std::hash::Hash;
 use std::time::Instant;
 
 mod chrome;
@@ -23,6 +25,14 @@ const MAX_NODES: usize = 8_000;
 /// The most children read under one node; the rest are left out, and the node says so. As many as a snapshot reads in
 /// all, so a long list costs only what the node budget already bounds, and a window cut short is one too large to read.
 pub(crate) const MAX_CHILDREN: usize = MAX_NODES;
+
+/// Hard cap on raw accessibility nesting depth (including transparent wrappers that do not spend `max_depth`),
+/// guarding against cyclic or pathological accessibility hierarchies while failing closed.
+const MAX_RAW_DEPTH: usize = 128;
+
+/// Maximum serialized `RawNode` tree depth before multi-child transparent wrappers are collapsed
+/// (each `RawNode` adds 2 JSON nesting levels, so 48 levels stays safely below NAPI/serde's 128 limit).
+const MAX_PRESERVED_TREE_DEPTH: usize = 48;
 
 /// Every attribute one request reads of a node.
 const ATTRIBUTES: [&str; 19] = [
@@ -131,6 +141,10 @@ pub struct RawSnapshot {
     root_unread: bool,
     /// True when the node budget stopped the read.
     truncated: bool,
+    /// True when a subtree was cut structurally (raw depth cap, `MAX_CHILDREN`, or an unreadable/inconsistent container)
+    /// independently of any transient stall or deadline.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    subtree_cut: bool,
     ref_count: usize,
     tree: RawNode,
     /// The window read; none for a read of the app's status items.
@@ -181,6 +195,8 @@ pub(crate) struct Walk {
     /// How many reads of an element that still exists failed; a parent whose subtree lost one is truncated.
     lost: usize,
     truncated: bool,
+    /// Whether any subtree hit a structural cut independently of transient stalls or the deadline.
+    subtree_cut: bool,
     refs: Vec<(String, Entry)>,
     /// The text of every text node read so far, in reading order, pruned ones too: a row or cell with no name of its
     /// own takes it from the text inside it.
@@ -480,6 +496,292 @@ fn outside(inner: Rect, outer: Rect) -> bool {
         || inner.y >= outer.y + outer.height
 }
 
+/// Whether `nodes.ts` drops this wrapper and lifts its children into its parent.
+/// Such a wrapper adds no level to the projected tree, so it does not spend `max_depth`,
+/// while `MAX_RAW_DEPTH` and `MAX_NODES` still bound the walk.
+fn transparent_wrapper(node: &RawNode) -> bool {
+    if node.ref_id.is_some() || node.native_id.is_some() || node.states.contains(&"secure") {
+        return false;
+    }
+    if node.name.is_some() || node.value.as_deref().is_some_and(|text| !text.trim().is_empty()) {
+        return false;
+    }
+    matches!(node.role, "group" | "unknown" | "layoutitem" | "matte" | "splitter")
+}
+
+/// Why depth bounds stop descending below a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DepthStop {
+    Continue,
+    /// Reached the caller-configured semantic `max_depth` (report `children_count` so `maxDepth` can be raised).
+    MaxDepth,
+    /// Reached the hard raw nesting guard `MAX_RAW_DEPTH` (report `subtree_truncated`, not `maxDepth`).
+    RawDepthCap,
+}
+
+/// The semantic level `node` sits at and whether depth limits stop before its children.
+/// Transparent wrappers keep their parent's semantic level so deeply nested anonymous containers
+/// do not exhaust `max_depth` on small windows; `MAX_RAW_DEPTH` still caps raw nesting against cycles.
+fn depth_at(parent_level: usize, raw_depth: usize, max_depth: usize, root: bool, node: &RawNode) -> (usize, DepthStop) {
+    let level = if !root && transparent_wrapper(node) { parent_level } else { parent_level + 1 };
+    let stop = if level >= max_depth {
+        DepthStop::MaxDepth
+    } else if raw_depth >= MAX_RAW_DEPTH {
+        DepthStop::RawDepthCap
+    } else {
+        DepthStop::Continue
+    };
+    (level, stop)
+}
+
+fn collapsible_transparent(node: &RawNode) -> bool {
+    transparent_wrapper(node) && node.children_count.is_none() && node.elided == 0 && !(node.states.contains(&"focused") && node.states.contains(&"disabled"))
+}
+
+fn lift_transparent_child(parent: &mut RawNode, child: RawNode, kept: &mut Vec<RawNode>) {
+    if child.subtree_truncated {
+        parent.subtree_truncated = true;
+    }
+    let hidden = child.states.contains(&"hidden");
+    let offscreen = !hidden && child.states.contains(&"offscreen");
+    for mut grandchild in child.children {
+        if hidden {
+            grandchild.states.retain(|state| *state != "offscreen");
+            if !grandchild.states.contains(&"hidden") {
+                grandchild.states.push("hidden");
+            }
+        } else if offscreen && !grandchild.states.contains(&"hidden") && !grandchild.states.contains(&"offscreen") {
+            grandchild.states.push("offscreen");
+        }
+        kept.push(grandchild);
+    }
+}
+
+fn collapse_single_child_transparent(node: &mut RawNode) {
+    let mut kept = Vec::with_capacity(node.children.len());
+    for mut child in std::mem::take(&mut node.children) {
+        collapse_single_child_transparent(&mut child);
+        if collapsible_transparent(&child) && child.children.len() <= 1 {
+            lift_transparent_child(node, child, &mut kept);
+        } else {
+            kept.push(child);
+        }
+    }
+    node.children = kept;
+}
+
+fn collapse_deep_transparent(node: &mut RawNode, depth: usize) -> usize {
+    let mut kept = Vec::with_capacity(node.children.len());
+    let mut max_child_height = 0;
+    for mut child in std::mem::take(&mut node.children) {
+        let child_height = collapse_deep_transparent(&mut child, depth + 1);
+        if collapsible_transparent(&child) && depth + child_height > MAX_PRESERVED_TREE_DEPTH {
+            max_child_height = max_child_height.max(child_height.saturating_sub(1));
+            lift_transparent_child(node, child, &mut kept);
+        } else {
+            max_child_height = max_child_height.max(child_height);
+            kept.push(child);
+        }
+    }
+    node.children = kept;
+    1 + max_child_height
+}
+
+/// Collapses redundant empty/single-child transparent wrappers and any deep transparent wrappers
+/// that would push serialized `RawNode` depth past `MAX_PRESERVED_TREE_DEPTH`, while preserving
+/// shallow multi-child anonymous group boundaries so `nodes.ts` can scope summary ordering and
+/// header-group heuristics before lifting wrappers.
+fn collapse_transparent(node: &mut RawNode) {
+    collapse_single_child_transparent(node);
+    collapse_deep_transparent(node, 1);
+}
+
+/// Counts an element's children when traversal stops before descending (`max_depth` or `MAX_RAW_DEPTH`).
+/// Falls back to a bounded 1-element ranged read and then `AXChildren` when `AXUIElementGetAttributeValueCount`
+/// is unsupported or fails, failing closed on stalls or unexplained errors.
+/// Returns `(count, stalled)`.
+fn count_children_for_stop(
+    count: impl FnOnce() -> Result<usize, ax::AXError>,
+    first_child: impl FnOnce() -> Result<bool, ax::AXError>,
+    all_count: impl FnOnce() -> Result<usize, ax::AXError>,
+) -> (usize, bool) {
+    match count() {
+        Ok(count) => (count, false),
+        Err(error) if missed(error) => (0, true),
+        Err(ax::AX_INVALID_ELEMENT | ax::AX_NO_VALUE) => (0, false),
+        Err(_) => {
+            match first_child() {
+                Ok(true) => return (1, false),
+                Err(error) if missed(error) => return (0, true),
+                Err(ax::AX_INVALID_ELEMENT) => return (0, false),
+                Ok(false) | Err(_) => {}
+            }
+            match all_count() {
+                Ok(count) => (count, false),
+                Err(error) if missed(error) => (0, true),
+                Err(_) => (0, false),
+            }
+        }
+    }
+}
+
+/// Result of reading a container's children.
+#[derive(Debug, PartialEq, Eq)]
+struct ChildrenRead<T> {
+    items: Vec<T>,
+    total: usize,
+    /// True when a stall or live-list mutation race made the read incomplete (`complete = false`, retryable on `locate`).
+    transient: bool,
+    /// True when the subtree could not be read whole and must stay truncated (`subtree_truncated = true`).
+    incomplete: bool,
+}
+
+/// Reads all children from an `AXChildren` array read, bounded by `max_children`.
+fn read_all_children<T>(max_children: usize, all: impl FnOnce() -> Result<Vec<T>, ax::AXError>) -> ChildrenRead<T> {
+    match all() {
+        Ok(items) => {
+            let total = items.len();
+            ChildrenRead { items: items.into_iter().take(max_children).collect(), total, transient: false, incomplete: false }
+        }
+        Err(error) if missed(error) => ChildrenRead { items: Vec::new(), total: 0, transient: true, incomplete: true },
+        Err(_) => ChildrenRead { items: Vec::new(), total: 0, transient: false, incomplete: false },
+    }
+}
+
+/// Validates an atomic `AXChildren` array read against duplicates and any elements already discovered during paging.
+/// On contradiction or duplicates, preserves every unique element discovered across both reads and marks the read
+/// incomplete and transient so screenshots stay fail-closed while locators can retry.
+fn validate_all_children<T: Eq + Hash + Clone>(
+    max_children: usize,
+    full: Vec<T>,
+    mut existing: Vec<T>,
+    seen: &mut HashSet<T>,
+    reported_total: usize,
+) -> ChildrenRead<T> {
+    let full_total = full.len();
+    let mut full_seen = HashSet::with_capacity(full_total);
+    let mut full_dups = false;
+    for item in &full {
+        if !full_seen.insert(item.clone()) {
+            full_dups = true;
+        }
+    }
+    let covers_seen = seen.iter().all(|item| full_seen.contains(item));
+    if !full_dups && covers_seen {
+        ChildrenRead { items: full.into_iter().take(max_children).collect(), total: full_total, transient: false, incomplete: false }
+    } else {
+        for item in full {
+            if seen.insert(item.clone()) && existing.len() < max_children {
+                existing.push(item);
+            }
+        }
+        let merged_total = reported_total.max(full_total).max(existing.len());
+        ChildrenRead { items: existing, total: merged_total, transient: true, incomplete: true }
+    }
+}
+
+/// Reads the children of a `roles::large` container (`table`, `outline`, `list`, `browser`, `grid`, `column`),
+/// taking the single-call `AXUIElementCopyAttributeValues` fast path when it returns all reported children atomically,
+/// paging with 1-element boundary overlap checks otherwise, and validating multi-page or partial reads against an
+/// atomic `AXChildren` read whenever `total <= max_children`.
+fn large_children<T: Eq + Hash + Clone>(
+    max_children: usize,
+    mut expired: impl FnMut() -> bool,
+    count: impl FnOnce() -> Result<usize, ax::AXError>,
+    mut range: impl FnMut(usize, usize) -> Result<Vec<T>, ax::AXError>,
+    all: impl FnOnce() -> Result<Vec<T>, ax::AXError>,
+) -> ChildrenRead<T> {
+    let mut total = match count() {
+        Ok(0) => return ChildrenRead { items: Vec::new(), total: 0, transient: false, incomplete: false },
+        Ok(total) => total,
+        Err(error) if missed(error) => return ChildrenRead { items: Vec::new(), total: 0, transient: true, incomplete: true },
+        Err(ax::AX_INVALID_ELEMENT | ax::AX_NO_VALUE) => return ChildrenRead { items: Vec::new(), total: 0, transient: false, incomplete: false },
+        Err(_) => {
+            if expired() {
+                return ChildrenRead { items: Vec::new(), total: 0, transient: false, incomplete: true };
+            }
+            return match all() {
+                Ok(full) => validate_all_children(max_children, full, Vec::new(), &mut HashSet::new(), 0),
+                Err(error) if missed(error) => ChildrenRead { items: Vec::new(), total: 0, transient: true, incomplete: true },
+                Err(_) => ChildrenRead { items: Vec::new(), total: 0, transient: false, incomplete: false },
+            };
+        }
+    };
+    let want = total.min(max_children);
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    let mut inconsistent = false;
+    let mut pages = 0usize;
+    while items.len() < want {
+        if expired() {
+            return ChildrenRead { items, total, transient: false, incomplete: true };
+        }
+        let overlap = usize::from(!items.is_empty());
+        let start = items.len() - overlap;
+        let remaining_cap = max_children - items.len() + overlap;
+        match range(start, remaining_cap) {
+            Ok(page) if page.is_empty() => break,
+            Ok(page) => {
+                pages += 1;
+                if overlap == 1 {
+                    if page.first() != items.last() {
+                        inconsistent = true;
+                        for item in page {
+                            if seen.insert(item.clone()) && items.len() < max_children {
+                                items.push(item);
+                            }
+                        }
+                        break;
+                    }
+                    if page.len() == 1 {
+                        break;
+                    }
+                }
+                let before = items.len();
+                let new_items = &page[overlap..];
+                let new_len = new_items.len();
+                for item in new_items {
+                    if !seen.insert(item.clone()) {
+                        inconsistent = true;
+                        continue;
+                    }
+                    if items.len() < max_children {
+                        items.push(item.clone());
+                    }
+                }
+                if !inconsistent && before + new_len > total {
+                    total = before + new_len;
+                }
+                if inconsistent {
+                    break;
+                }
+            }
+            Err(error) if missed(error) => return ChildrenRead { items, total, transient: true, incomplete: true },
+            Err(ax::AX_INVALID_ELEMENT) => return ChildrenRead { items: Vec::new(), total: 0, transient: false, incomplete: false },
+            Err(_) => break,
+        }
+    }
+    if pages == 1 && !inconsistent && items.len() >= want {
+        return ChildrenRead { items, total, transient: false, incomplete: false };
+    }
+    if total > max_children {
+        let incomplete = inconsistent || items.len() < want;
+        return ChildrenRead { items, total, transient: false, incomplete };
+    }
+    // `total <= max_children`, yet the ranged read took multiple pages (not atomic across list mutations),
+    // failed, shifted, duplicated, or returned fewer items than `count`: validate against one atomic `AXChildren`
+    // read so stable small containers avoid false truncation while mutations and contradictions fail closed.
+    if expired() {
+        return ChildrenRead { items, total, transient: false, incomplete: true };
+    }
+    match all() {
+        Ok(full) => validate_all_children(max_children, full, items, &mut seen, total),
+        Err(error) if missed(error) => ChildrenRead { items, total, transient: true, incomplete: true },
+        Err(ax::AX_INVALID_ELEMENT) => ChildrenRead { items: Vec::new(), total: 0, transient: false, incomplete: false },
+        Err(_) => ChildrenRead { items, total, transient: inconsistent, incomplete: true },
+    }
+}
+
 fn push(actions: &mut Vec<&'static str>, action: &'static str) {
     if !actions.contains(&action) {
         actions.push(action);
@@ -637,55 +939,36 @@ impl Walk {
 
     /// The children of an element, at most `MAX_CHILDREN`, and how many it has. `listed` is what the node's own read
     /// got of them, which then needs no request here.
-    fn children(&mut self, element: &Element, role: &str, listed: Option<ax::Listed>) -> (Vec<Element>, usize) {
-        match listed {
-            Some(Ok(children)) => {
-                let count = children.len();
-                return (children.into_iter().take(MAX_CHILDREN).collect(), count);
-            }
+    fn children(&mut self, element: &Element, role: &str, listed: Option<ax::Listed>) -> ChildrenRead<Element> {
+        let read = match listed {
+            Some(Ok(children)) => read_all_children(MAX_CHILDREN, || Ok(children)),
             // A long list that gave an error in their place is asked again below, for its count first.
-            Some(Err(error)) if !roles::large(role) => {
-                if missed(error) {
-                    self.lose();
-                }
-                return (Vec::new(), 0);
-            }
-            _ => {}
-        }
-        if roles::large(role) {
-            let count = match element.count("AXChildren") {
-                Ok(count) => count,
-                Err(error) => {
-                    if missed(error) {
-                        self.lose();
+            Some(Err(error)) if !roles::large(role) => read_all_children(MAX_CHILDREN, || Err(error)),
+            _ => {
+                let read_all = || match element.attribute("AXChildren") {
+                    Ok(Value::Array(items)) => {
+                        Ok(items.into_iter().filter_map(|item| if let Value::Element(element) = item { Some(element) } else { None }).collect())
                     }
-                    0
+                    Ok(_) => Ok(Vec::new()),
+                    Err(error) => Err(error),
+                };
+                if roles::large(role) {
+                    large_children(
+                        MAX_CHILDREN,
+                        || self.out_of_time(),
+                        || element.count("AXChildren"),
+                        |start, max| element.elements_from("AXChildren", start, max),
+                        read_all,
+                    )
+                } else {
+                    read_all_children(MAX_CHILDREN, read_all)
                 }
-            };
-            let children = if count == 0 {
-                Vec::new()
-            } else {
-                element.elements("AXChildren", MAX_CHILDREN).unwrap_or_else(|error| {
-                    if missed(error) {
-                        self.lose();
-                    }
-                    Vec::new()
-                })
-            };
-            return (children, count);
-        }
-        let children = match element.attribute("AXChildren") {
-            Ok(Value::Array(items)) => {
-                items.into_iter().filter_map(|item| if let Value::Element(element) = item { Some(element) } else { None }).collect::<Vec<_>>()
             }
-            Err(error) if missed(error) => {
-                self.lose();
-                Vec::new()
-            }
-            _ => Vec::new(),
         };
-        let count = children.len();
-        (children.into_iter().take(MAX_CHILDREN).collect(), count)
+        if read.transient {
+            self.lose();
+        }
+        read
     }
 
     /// A node's read. A test sets `failed` to make it answer with an AX error without asking an app.
@@ -708,19 +991,21 @@ impl Walk {
     }
 
     /// Reads one node and the levels under it. `None` for a node an interactive read leaves out, or one that is gone.
-    /// `clip` is the part of the screen the node can show in: the window, cut by every scroll area above it.
+    /// `parent_level` is the parent's semantic depth (0 for the window root), `raw_depth` is the raw accessibility
+    /// nesting depth (1 for the window root), and `clip` is the part of the screen the node can show in: the window,
+    /// cut by every scroll area above it.
     /// `apart` asks for the node's children in a request of their own, as the node of a long list needs. An item of one
     /// (`roles::large`) is asked for them only once it is known to be drawn, since an undrawn row builds its cells when
     /// they are read (`undrawn_row`). What a scroll area holds is most often the long list itself, whose children are
     /// counted first and read in part: all of a table of 100,000 rows in one answer takes half as long again.
-    pub(crate) fn node(&mut self, element: &Element, level: usize, root: bool, clip: Option<Rect>, apart: bool) -> Option<RawNode> {
+    pub(crate) fn node(&mut self, element: &Element, parent_level: usize, raw_depth: usize, root: bool, clip: Option<Rect>, apart: bool) -> Option<RawNode> {
         if self.nodes >= MAX_NODES {
             self.truncated = true;
             return None;
         }
         self.nodes += 1;
         // Once the app has left a request unanswered a stall is the app's, not one node's children: no second try.
-        let mut read = match self.read_node(element, level < self.max_depth && !apart, self.lost == 0) {
+        let mut read = match self.read_node(element, parent_level.saturating_add(1) < self.max_depth && raw_depth < MAX_RAW_DEPTH && !apart, self.lost == 0) {
             Ok(read) => read,
             // Still there, but the app did not answer: the read has a hole.
             Err(error) if !root && missed(error) => {
@@ -737,7 +1022,7 @@ impl Walk {
         let chrome = match &self.chrome {
             Some(chrome) => chrome.contains(element),
             None => roles::window_control_name(read.subrole.as_deref()).is_some(),
-        } || system_title_bar_control(level == 2, &read.ax_role, read.bounds, self.title_bar, || self.drawn_rects());
+        } || system_title_bar_control(raw_depth == 2, &read.ax_role, read.bounds, self.title_bar, || self.drawn_rects());
         if !root && chrome {
             return None;
         }
@@ -847,6 +1132,7 @@ impl Walk {
 
         let inner = inner_clip(role, read.bounds, clip);
         let content_from = self.content.len();
+        let (semantic_level, depth_stop) = depth_at(parent_level, raw_depth, self.max_depth, root, &node);
         if role == "scrollbar" {
             // A scroll bar's arrows and page areas are its parts, not controls of their own.
         } else if undrawn_row(&read.ax_role, node.states.contains(&"offscreen"), || element.count("AXVisibleChildren")) {
@@ -854,33 +1140,48 @@ impl Walk {
             // hole in the read. The row itself stays, hidden, so a scroll can bring it into view; `unread` says its
             // name, which a row takes from that content, is missing too, so it cannot stand for the row.
             node.states.push("unread");
-        } else if level >= self.max_depth {
-            let count = match element.count("AXChildren") {
-                Ok(count) => count,
-                Err(error) => {
-                    // A stalled count could hide children past the depth limit: the read has a hole.
-                    if missed(error) {
-                        self.lose();
-                        node.subtree_truncated = true;
-                    }
-                    0
+        } else if depth_stop != DepthStop::Continue {
+            let (count, stalled) = count_children_for_stop(
+                || element.count("AXChildren"),
+                || element.elements_from("AXChildren", 0, 1).map(|items| !items.is_empty()),
+                || match element.attribute("AXChildren") {
+                    Ok(Value::Array(items)) => Ok(items.into_iter().filter(|item| matches!(item, Value::Element(_))).count()),
+                    Ok(_) => Ok(0),
+                    Err(error) => Err(error),
+                },
+            );
+            if stalled {
+                self.lose();
+                node.subtree_truncated = true;
+            } else if count > 0 {
+                if depth_stop == DepthStop::MaxDepth {
+                    node.children_count = Some(count);
+                } else {
+                    node.subtree_truncated = true;
+                    self.subtree_cut = true;
                 }
-            };
-            if count > 0 {
-                node.children_count = Some(count);
             }
         } else if self.out_of_time() {
-            node.subtree_truncated = element.count("AXChildren").unwrap_or(0) > 0;
+            node.subtree_truncated = match element.count("AXChildren") {
+                Ok(count) => count > 0,
+                Err(ax::AX_INVALID_ELEMENT | ax::AX_NO_VALUE | ax::AX_ATTRIBUTE_UNSUPPORTED) => false,
+                Err(_) => true,
+            };
         } else {
             let lost = self.lost;
-            let (mut children, mut count) = self.children(element, role, read.children.take());
+            let was_timed_out = self.timed_out;
+            let read = self.children(element, role, read.children.take());
+            let (mut children, mut count) = (read.items, read.total);
             if !self.left_out.is_empty() {
                 let listed = children.len();
                 children.retain(|child| !self.left_out.contains(child));
-                count -= listed - children.len();
+                count = count.saturating_sub(listed - children.len());
             }
-            if count > children.len() {
+            if read.incomplete || count > children.len() {
                 node.subtree_truncated = true;
+                if count > MAX_CHILDREN || (!read.transient && (was_timed_out || !self.timed_out)) {
+                    self.subtree_cut = true;
+                }
             }
             let out_of_view = self.out_of_view(role, &children, inner);
             let mut listed = Vec::new();
@@ -899,7 +1200,7 @@ impl Walk {
                     node.subtree_truncated = true;
                     break;
                 }
-                if let Some(child) = self.node(child, level + 1, false, inner, roles::large(role) || role == "scrollarea") {
+                if let Some(child) = self.node(child, semantic_level, raw_depth + 1, false, inner, roles::large(role) || role == "scrollarea") {
                     node.children.push(child);
                     listed.push(index);
                 }
@@ -907,7 +1208,7 @@ impl Walk {
             if self.lost > lost {
                 node.subtree_truncated = true;
             }
-            self.defer(&mut node, level + 1, inner, listed, pending);
+            self.defer(&mut node, semantic_level, raw_depth + 1, inner, listed, pending);
         }
         if opens_menu_on_click(&read.ax_role) && !node.states.contains(&"expanded") && node.children.iter().any(|child| child.role == "menu") {
             node.states.push("expanded");
@@ -984,6 +1285,7 @@ impl Walk {
             root_unread: false,
             lost: 0,
             truncated: false,
+            subtree_cut: false,
             refs: Vec::new(),
             content: Vec::new(),
             deferred: Vec::new(),
@@ -998,7 +1300,8 @@ impl Walk {
     }
 
     /// The snapshot of a walk that read `tree`, its refs kept for the actions that name them.
-    pub(crate) fn finish(mut self, tree: RawNode, window: Option<WindowRef>) -> RawSnapshot {
+    pub(crate) fn finish(mut self, mut tree: RawNode, window: Option<WindowRef>) -> RawSnapshot {
+        collapse_transparent(&mut tree);
         let ref_count = self.refs.len();
         refs::insert_all(std::mem::take(&mut self.refs));
         RawSnapshot {
@@ -1007,6 +1310,7 @@ impl Walk {
             timed_out: self.timed_out,
             root_unread: self.root_unread,
             truncated: self.truncated,
+            subtree_cut: self.subtree_cut,
             ref_count,
             tree,
             window,
@@ -1462,7 +1766,7 @@ pub fn snapshot(request: Request, id: u32) -> Outcome<RawSnapshot> {
     walk.chrome = (!buttons.is_empty()).then_some(buttons);
     walk.title_bar = walk.chrome.as_deref().and_then(title_bar_band);
     let tree = walk
-        .node(&window, 1, true, window_bounds, false)
+        .node(&window, 0, 1, true, window_bounds, false)
         .map(|mut tree| {
             let mut expanded_origins = Vec::new();
             // Some AppKit/SwiftUI toolbar popup menus attach outside AXWindow's own AXChildren while open on screen.
@@ -1486,7 +1790,7 @@ pub fn snapshot(request: Request, id: u32) -> Outcome<RawSnapshot> {
                             tree.subtree_truncated = true;
                             break;
                         }
-                        if let Some(node) = walk.node(&menu, 2, false, None, false) {
+                        if let Some(node) = walk.node(&menu, 1, 2, false, None, false) {
                             if let Some(control) = origin {
                                 expanded_origins.push(control);
                             }
@@ -1510,7 +1814,10 @@ pub fn snapshot(request: Request, id: u32) -> Outcome<RawSnapshot> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_NODES, Request, Walk, content_name, expanded, inner_clip, level_of, missed, outside, selected, shown_value, undrawn_row};
+    use super::{
+        ChildrenRead, DepthStop, MAX_NODES, MAX_RAW_DEPTH, NativeId, RawNode, Request, Walk, collapse_transparent, content_name, count_children_for_stop,
+        depth_at, expanded, inner_clip, large_children, level_of, missed, outside, selected, shown_value, transparent_wrapper, undrawn_row,
+    };
     use crate::ax;
     use crate::refs::Home;
     use crate::windows::Rect;
@@ -1598,14 +1905,14 @@ mod tests {
         for error in [ax::AX_CANNOT_COMPLETE, ax::AX_FAILURE, ax::AX_NO_VALUE, ax::AX_ATTRIBUTE_UNSUPPORTED, ax::AX_NOT_IMPLEMENTED] {
             let mut walk = Walk::focused_on(&request(), Home::Window(1), None, false);
             walk.failed = Some(error);
-            let node = walk.node(&window, 1, true, None, false).unwrap_or_else(|| panic!("{error} left no window"));
+            let node = walk.node(&window, 0, 1, true, None, false).unwrap_or_else(|| panic!("{error} left no window"));
             assert_eq!(node.role, "window", "{error}");
             assert!(!walk.complete, "{error}");
             assert!(walk.root_unread, "{error}");
         }
         let mut closed = Walk::focused_on(&request(), Home::Window(1), None, false);
         closed.failed = Some(ax::AX_INVALID_ELEMENT);
-        assert!(closed.node(&window, 1, true, None, false).is_none());
+        assert!(closed.node(&window, 0, 1, true, None, false).is_none());
         assert!(!closed.root_unread);
     }
 
@@ -1833,5 +2140,414 @@ mod tests {
 
         // Unknown ref leaves tree unchanged.
         assert!(!mark_expanded_by_ref(&mut tree, "@s1:e99"));
+    }
+
+    #[test]
+    fn skips_transparent_wrappers_for_max_depth_while_keeping_semantic_nodes_and_raw_cap() {
+        let anonymous_group = RawNode { role: "group", ..RawNode::default() };
+        assert!(transparent_wrapper(&anonymous_group));
+
+        // 30 nested anonymous wrappers do not spend semantic max_depth = 24.
+        let mut level = 1;
+        for raw_depth in 2..=31 {
+            let (next_level, stop) = depth_at(level, raw_depth, 24, false, &anonymous_group);
+            assert_eq!((next_level, stop), (1, DepthStop::Continue));
+            level = next_level;
+        }
+        // A control nested inside those 30 wrappers sits at semantic level 2 and is not truncated.
+        let button = RawNode { role: "button", ref_id: Some("@s:e1".into()), ..RawNode::default() };
+        assert_eq!(depth_at(level, 32, 24, false, &button), (2, DepthStop::Continue));
+
+        // Any identity, name, value, ref, secure state, non-wrapper role, or root spends a semantic level.
+        let non_wrappers = [
+            RawNode { role: "group", name: Some("Sidebar".into()), ..RawNode::default() },
+            RawNode { role: "group", value: Some("hello".into()), ..RawNode::default() },
+            RawNode { role: "group", ref_id: Some("@s:e2".into()), ..RawNode::default() },
+            RawNode { role: "group", native_id: Some(NativeId { kind: "ax_identifier", value: "pane".into() }), ..RawNode::default() },
+            RawNode { role: "group", states: vec!["secure"], ..RawNode::default() },
+            RawNode { role: "scrollarea", ..RawNode::default() },
+        ];
+        for node in &non_wrappers {
+            assert!(!transparent_wrapper(node), "role={}", node.role);
+            assert_eq!(depth_at(23, 24, 24, false, node), (24, DepthStop::MaxDepth));
+        }
+
+        // Root always spends level 1; max_depth = 1 stops at root with MaxDepth.
+        assert_eq!(depth_at(0, 1, 1, true, &anonymous_group), (1, DepthStop::MaxDepth));
+        // Cyclic transparent wrappers stop fail-closed with RawDepthCap (not MaxDepth).
+        assert_eq!(depth_at(1, MAX_RAW_DEPTH, 24, false, &anonymous_group), (1, DepthStop::RawDepthCap));
+    }
+
+    #[test]
+    fn collapses_deep_transparent_wrappers_for_napi_serialization_and_propagates_truncation_and_visibility() {
+        fn json_depth(value: &serde_json::Value) -> usize {
+            match value {
+                serde_json::Value::Array(items) => 1 + items.iter().map(json_depth).max().unwrap_or(0),
+                serde_json::Value::Object(map) => 1 + map.values().map(json_depth).max().unwrap_or(0),
+                _ => 0,
+            }
+        }
+
+        // 80 nested anonymous groups (which would otherwise exceed NAPI's 128 JSON nesting limit)
+        // collapse into the parent while preserving semantic children, offscreen state, and subtree_truncated.
+        let mut inner = RawNode { role: "button", name: Some("Save".into()), ref_id: Some("@s:e1".into()), ..RawNode::default() };
+        for i in 0..80 {
+            let mut wrapper = RawNode { role: "group", children: vec![inner], ..RawNode::default() };
+            if i == 10 {
+                wrapper.states.push("offscreen");
+            }
+            if i == 0 {
+                wrapper.subtree_truncated = true;
+            }
+            inner = wrapper;
+        }
+        let mut root = RawNode { role: "window", name: Some("App".into()), children: vec![inner], ..RawNode::default() };
+        collapse_transparent(&mut root);
+        assert!(root.subtree_truncated);
+        assert_eq!(root.children.len(), 1);
+        assert_eq!(root.children[0].role, "button");
+        assert_eq!(root.children[0].name.as_deref(), Some("Save"));
+        assert!(root.children[0].states.contains(&"offscreen"));
+
+        let value = serde_json::to_value(&root).expect("serializes to JSON");
+        assert!(json_depth(&value) < 16, "collapsed tree JSON depth should stay tiny, got {}", json_depth(&value));
+
+        // A focused, disabled anonymous wrapper is kept so nodes.ts can record focusedDisabled and refuse typing.
+        let mut disabled_root = RawNode {
+            role: "window",
+            name: Some("App".into()),
+            children: vec![RawNode {
+                role: "group",
+                states: vec!["focused", "disabled"],
+                children: vec![RawNode {
+                    role: "group",
+                    children: vec![RawNode { role: "statictext", name: Some("Label".into()), ..RawNode::default() }],
+                    ..RawNode::default()
+                }],
+                ..RawNode::default()
+            }],
+            ..RawNode::default()
+        };
+        collapse_transparent(&mut disabled_root);
+        assert_eq!(disabled_root.children.len(), 1);
+        assert_eq!(disabled_root.children[0].role, "group");
+        assert!(disabled_root.children[0].states.contains(&"focused"));
+        assert!(disabled_root.children[0].states.contains(&"disabled"));
+        assert_eq!(disabled_root.children[0].children.len(), 1);
+        assert_eq!(disabled_root.children[0].children[0].role, "statictext");
+    }
+
+    #[test]
+    fn preserves_shallow_multi_child_anonymous_groups_while_collapsing_deep_chains() {
+        fn json_depth(value: &serde_json::Value) -> usize {
+            match value {
+                serde_json::Value::Array(items) => 1 + items.iter().map(json_depth).max().unwrap_or(0),
+                serde_json::Value::Object(map) => 1 + map.values().map(json_depth).max().unwrap_or(0),
+                _ => 0,
+            }
+        }
+
+        let text = |value: &str| RawNode { role: "statictext", value: Some(value.into()), ..RawNode::default() };
+
+        // Shallow anonymous groups holding multiple staticText siblings keep their group boundary
+        // so TypeScript summary ordering (`nodes.ts`) sees each group separately.
+        let mut summary_root = RawNode {
+            role: "window",
+            name: Some("Activity Monitor".into()),
+            children: vec![
+                RawNode { role: "group", children: vec![text("User"), text("16%")], ..RawNode::default() },
+                RawNode { role: "group", children: vec![text("Idle"), text("74%")], ..RawNode::default() },
+            ],
+            ..RawNode::default()
+        };
+        collapse_transparent(&mut summary_root);
+        assert_eq!(summary_root.children.len(), 2);
+        assert_eq!(summary_root.children[0].role, "group");
+        assert_eq!(summary_root.children[0].children.iter().map(|n| n.value.as_deref()).collect::<Vec<_>>(), vec![Some("User"), Some("16%")]);
+        assert_eq!(summary_root.children[1].role, "group");
+        assert_eq!(summary_root.children[1].children.iter().map(|n| n.value.as_deref()).collect::<Vec<_>>(), vec![Some("Idle"), Some("74%")]);
+
+        // Deep single-child wrapper chains above a summary group still collapse cleanly without
+        // flattening the inner multi-child summary group.
+        let mut wrapped = RawNode { role: "group", children: vec![text("User"), text("16%")], ..RawNode::default() };
+        for _ in 0..80 {
+            wrapped = RawNode { role: "group", children: vec![wrapped], ..RawNode::default() };
+        }
+        let mut wrapped_root = RawNode { role: "window", name: Some("App".into()), children: vec![wrapped], ..RawNode::default() };
+        collapse_transparent(&mut wrapped_root);
+        assert_eq!(wrapped_root.children.len(), 1);
+        assert_eq!(wrapped_root.children[0].role, "group");
+        assert_eq!(wrapped_root.children[0].children.iter().map(|n| n.value.as_deref()).collect::<Vec<_>>(), vec![Some("User"), Some("16%")]);
+
+        // Deeply nested multi-child anonymous groups collapse past the depth cap so JSON stays
+        // safely under NAPI/serde's 128 nesting limit while retaining every leaf node.
+        let mut deep = RawNode { role: "button", name: Some("Leaf".into()), ref_id: Some("@s:e1".into()), ..RawNode::default() };
+        for i in 0..80 {
+            deep = RawNode { role: "group", children: vec![text(&format!("item-{i}")), deep], ..RawNode::default() };
+        }
+        let mut deep_root = RawNode { role: "window", name: Some("Deep".into()), children: vec![deep], ..RawNode::default() };
+        collapse_transparent(&mut deep_root);
+        fn count_leaves(node: &RawNode) -> usize {
+            if node.children.is_empty() { 1 } else { node.children.iter().map(count_leaves).sum() }
+        }
+        assert_eq!(count_leaves(&deep_root), 81);
+        let value = serde_json::to_value(&deep_root).expect("serializes to JSON");
+        assert!(json_depth(&value) < 110, "deep multi-child tree JSON depth should stay below 110, got {}", json_depth(&value));
+    }
+
+    #[test]
+    fn reads_large_containers_across_pages_and_falls_back_without_false_truncation() {
+        let never = || false;
+        // Fast path: single ranged read requests up to max_children and returns all items without fallback.
+        let read = large_children(
+            8_000,
+            never,
+            || Ok(3),
+            |start, max| {
+                assert_eq!((start, max), (0, 8_000));
+                Ok(vec!["a", "b", "c"])
+            },
+            || panic!("unexpected fallback"),
+        );
+        assert_eq!(read, ChildrenRead { items: vec!["a", "b", "c"], total: 3, transient: false, incomplete: false });
+
+        // Children added after count() are still captured on a single ranged read up to max_children.
+        let read = large_children(
+            8_000,
+            never,
+            || Ok(2),
+            |start, max| {
+                assert_eq!((start, max), (0, 8_000));
+                Ok(vec!["a", "b", "c"])
+            },
+            || panic!("unexpected fallback"),
+        );
+        assert_eq!(read, ChildrenRead { items: vec!["a", "b", "c"], total: 3, transient: false, incomplete: false });
+
+        // Multi-page ranged read: re-reads 1 boundary element across pages and validates atomically against AXChildren.
+        let backing = ["a", "b", "c", "d", "e"];
+        let mut calls = 0;
+        let read = large_children(
+            8_000,
+            never,
+            || Ok(backing.len()),
+            |start, _max| {
+                calls += 1;
+                let end = (start + 3).min(backing.len());
+                Ok(backing[start..end].to_vec())
+            },
+            || Ok(backing.to_vec()),
+        );
+        assert_eq!(calls, 2);
+        assert_eq!(read, ChildrenRead { items: vec!["a", "b", "c", "d", "e"], total: 5, transient: false, incomplete: false });
+
+        // Multi-page container that grew after count() (3 -> 4 with appended secure child):
+        // atomic AXChildren validation captures the appended secure child instead of omitting it.
+        let grown = ["a", "b", "c", "secure"];
+        let read = large_children(
+            8_000,
+            never,
+            || Ok(3),
+            |start, _max| {
+                let end = (start + 2).min(grown.len());
+                Ok(grown[start..end].to_vec())
+            },
+            || Ok(grown.to_vec()),
+        );
+        assert_eq!(read, ChildrenRead { items: vec!["a", "b", "c", "secure"], total: 4, transient: false, incomplete: false });
+
+        // Small container where ranged read returns fewer items than count (or fails):
+        // falls back to AXChildren and avoids false count > children.len() truncation.
+        let read = large_children(8_000, never, || Ok(3), |start, _| Ok(if start == 0 { vec!["a", "b"] } else { vec!["b"] }), || Ok(vec!["a", "b"]));
+        assert_eq!(read, ChildrenRead { items: vec!["a", "b"], total: 2, transient: false, incomplete: false });
+
+        let read = large_children(8_000, never, || Ok(2), |_, _| Err(ax::AX_ATTRIBUTE_UNSUPPORTED), || Ok(vec!["file1", "file2"]));
+        assert_eq!(read, ChildrenRead { items: vec!["file1", "file2"], total: 2, transient: false, incomplete: false });
+
+        // Count unsupported falls back to AXChildren with duplicate validation.
+        let read = large_children(8_000, never, || Err(ax::AX_NOT_IMPLEMENTED), |_, _| panic!("unexpected range"), || Ok(vec!["row1"]));
+        assert_eq!(read, ChildrenRead { items: vec!["row1"], total: 1, transient: false, incomplete: false });
+        let dup_read = large_children(8_000, never, || Err(ax::AX_NOT_IMPLEMENTED), |_, _| panic!("unexpected range"), || Ok(vec!["btn", "btn"]));
+        assert_eq!(dup_read, ChildrenRead { items: vec!["btn"], total: 2, transient: true, incomplete: true });
+
+        // Gone element during ranged read or fallback leaves no false truncation.
+        let read = large_children::<&str>(8_000, never, || Ok(2), |_, _| Err(ax::AX_INVALID_ELEMENT), || panic!("unexpected fallback"));
+        assert_eq!(read, ChildrenRead { items: vec![], total: 0, transient: false, incomplete: false });
+        let read = large_children::<&str>(8_000, never, || Ok(2), |_, _| Err(ax::AX_FAILURE), || Err(ax::AX_INVALID_ELEMENT));
+        assert_eq!(read, ChildrenRead { items: vec![], total: 0, transient: false, incomplete: false });
+    }
+
+    #[test]
+    fn fails_closed_on_stalls_overlaps_deadlines_and_failed_fallbacks_in_large_containers() {
+        let never = || false;
+        // Count exceeding max_children keeps genuine truncation and skips full AXChildren fallback.
+        let read = large_children(
+            2,
+            never,
+            || Ok(5),
+            |start, max| {
+                assert_eq!((start, max), (0, 2));
+                Ok(vec!["a", "b"])
+            },
+            || panic!("must not read all children past max_children"),
+        );
+        assert!(read.total > read.items.len());
+        assert_eq!(read, ChildrenRead { items: vec!["a", "b"], total: 5, transient: false, incomplete: false });
+
+        // Stalls in count, range, or fallback always report transient = true (fail-closed, retryable).
+        assert!(large_children::<&str>(8_000, never, || Err(ax::AX_CANNOT_COMPLETE), |_, _| Ok(vec![]), || Ok(vec![])).transient);
+        assert!(large_children::<&str>(8_000, never, || Ok(2), |_, _| Err(ax::AX_CANNOT_COMPLETE), || Ok(vec![])).transient);
+        assert!(large_children::<&str>(8_000, never, || Ok(2), |_, _| Err(ax::AX_FAILURE), || Err(ax::AX_CANNOT_COMPLETE)).transient);
+
+        // Failed whole-array fallback (including AX_ATTRIBUTE_UNSUPPORTED and AX_NO_VALUE) preserves
+        // already-read children (such as a secure field) and keeps total > items.len() fail-closed.
+        for fallback_error in [ax::AX_ATTRIBUTE_UNSUPPORTED, ax::AX_NO_VALUE, ax::AX_FAILURE] {
+            let mut calls = 0;
+            let read = large_children(
+                8_000,
+                never,
+                || Ok(3),
+                |_, _| {
+                    calls += 1;
+                    if calls == 1 { Ok(vec!["secure"]) } else { Err(ax::AX_FAILURE) }
+                },
+                || Err(fallback_error),
+            );
+            assert_eq!(read, ChildrenRead { items: vec!["secure"], total: 3, transient: false, incomplete: true });
+            assert!(read.total > read.items.len());
+        }
+
+        // Contradictory whole-array fallback (omitting an already-read secure child or containing duplicates)
+        // never drops the secure child and stays fail-closed (incomplete: true, transient: true so locate retries).
+        for contradictory_full in [vec!["a", "b"], vec!["a", "a", "b"]] {
+            let mut calls = 0;
+            let read = large_children(
+                8_000,
+                never,
+                || Ok(3),
+                |_, _| {
+                    calls += 1;
+                    if calls == 1 { Ok(vec!["a", "secure"]) } else { Err(ax::AX_FAILURE) }
+                },
+                || Ok(contradictory_full.clone()),
+            );
+            assert!(read.incomplete);
+            assert!(read.transient);
+            assert!(read.items.contains(&"secure"));
+        }
+
+        // Repeated ranged pages never falsely satisfy count; they fall back to AXChildren
+        // when within max_children, or stay fail-closed if fallback fails.
+        let read = large_children(8_000, never, || Ok(3), |_, _| Ok(vec!["a"]), || Ok(vec!["a", "secure", "c"]));
+        assert_eq!(read, ChildrenRead { items: vec!["a", "secure", "c"], total: 3, transient: false, incomplete: false });
+
+        // Duplicate elements inside a ranged page fail closed when fallback fails.
+        let read = large_children(8_000, never, || Ok(3), |_, _| Ok(vec!["a", "b", "a"]), || Err(ax::AX_FAILURE));
+        assert_eq!(read, ChildrenRead { items: vec!["a", "b"], total: 3, transient: true, incomplete: true });
+
+        // Live list shifting across a page boundary ([a, b, secure] -> [b, secure, c]) is caught by
+        // the boundary element mismatch, preserves the secure child, and fails closed as transient.
+        let mut calls = 0;
+        let read = large_children(
+            8_000,
+            never,
+            || Ok(3),
+            |start, _| {
+                calls += 1;
+                if calls == 1 {
+                    assert_eq!(start, 0);
+                    Ok(vec!["a", "b"])
+                } else {
+                    assert_eq!(start, 1);
+                    Ok(vec!["secure", "c"])
+                }
+            },
+            || Ok(vec!["b", "secure", "c"]),
+        );
+        assert!(read.incomplete);
+        assert!(read.transient);
+        assert!(read.items.contains(&"secure"));
+
+        // Reorder preserving the boundary element ([a, b, secure] -> [secure, b, d]) is caught by
+        // the atomic AXChildren validation after multi-page assembly, preserves secure, and fails closed.
+        let mut calls = 0;
+        let read = large_children(
+            8_000,
+            never,
+            || Ok(3),
+            |start, _| {
+                calls += 1;
+                if calls == 1 {
+                    assert_eq!(start, 0);
+                    Ok(vec!["a", "b"])
+                } else {
+                    assert_eq!(start, 1);
+                    Ok(vec!["b", "d"])
+                }
+            },
+            || Ok(vec!["secure", "b", "d"]),
+        );
+        assert!(read.incomplete);
+        assert!(read.transient);
+        assert!(read.items.contains(&"secure"));
+
+        // Deadline expiration stops further ranged pages and skips the fallback read.
+        let mut checks = 0;
+        let mut range_calls = 0;
+        let read = large_children(
+            8_000,
+            || {
+                checks += 1;
+                checks > 1
+            },
+            || Ok(5),
+            |start, _| {
+                range_calls += 1;
+                assert_eq!(start, 0);
+                Ok(vec!["a"])
+            },
+            || panic!("must not call fallback after deadline"),
+        );
+        assert_eq!(range_calls, 1);
+        assert_eq!(read, ChildrenRead { items: vec!["a"], total: 5, transient: false, incomplete: true });
+
+        // Deadline expiration before fallback skips all().
+        let expired = std::cell::Cell::new(false);
+        let read = large_children::<&str>(
+            8_000,
+            || expired.get(),
+            || Ok(3),
+            |_, _| {
+                expired.set(true);
+                Err(ax::AX_FAILURE)
+            },
+            || panic!("must not call fallback after deadline"),
+        );
+        assert_eq!(read, ChildrenRead { items: vec![], total: 3, transient: false, incomplete: true });
+    }
+
+    #[test]
+    fn counts_children_at_depth_stop_when_count_is_unsupported_and_fails_closed() {
+        // Fast path: count() succeeds.
+        assert_eq!(count_children_for_stop(|| Ok(4), || panic!("unexpected range"), || panic!("unexpected all")), (4, false));
+        assert_eq!(count_children_for_stop(|| Ok(0), || panic!("unexpected range"), || panic!("unexpected all")), (0, false));
+
+        // Unsupported count() falls back to 1-element range check, then whole AXChildren.
+        assert_eq!(count_children_for_stop(|| Err(ax::AX_NOT_IMPLEMENTED), || Ok(true), || panic!("unexpected all")), (1, false));
+        assert_eq!(count_children_for_stop(|| Err(ax::AX_NOT_IMPLEMENTED), || Ok(false), || Ok(2)), (2, false));
+        assert_eq!(count_children_for_stop(|| Err(ax::AX_NOT_IMPLEMENTED), || Err(ax::AX_NO_VALUE), || Ok(1)), (1, false));
+
+        // Leaf elements whose count, range, and AXChildren all answer unsupported or AX_FAILURE report 0,
+        // matching read_all_children so SwiftUI leaves at maxDepth do not falsely report max_depth truncation.
+        assert_eq!(
+            count_children_for_stop(|| Err(ax::AX_ATTRIBUTE_UNSUPPORTED), || Err(ax::AX_ATTRIBUTE_UNSUPPORTED), || Err(ax::AX_ATTRIBUTE_UNSUPPORTED)),
+            (0, false)
+        );
+        assert_eq!(count_children_for_stop(|| Err(ax::AX_FAILURE), || Err(ax::AX_FAILURE), || Err(ax::AX_FAILURE)), (0, false));
+
+        // Stalls report stalled = true (fail-closed).
+        assert_eq!(count_children_for_stop(|| Err(ax::AX_CANNOT_COMPLETE), || Ok(false), || Ok(0)), (0, true));
+        assert_eq!(count_children_for_stop(|| Err(ax::AX_NOT_IMPLEMENTED), || Err(ax::AX_CANNOT_COMPLETE), || Ok(0)), (0, true));
+        assert_eq!(count_children_for_stop(|| Err(ax::AX_NOT_IMPLEMENTED), || Ok(false), || Err(ax::AX_CANNOT_COMPLETE)), (0, true));
     }
 }
