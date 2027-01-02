@@ -130,6 +130,22 @@ fn a_tap_goes_beside_what_lies_over_the_middle_of_a_view() {
     }
 }
 
+/// `BottomSheetBehavior` takes the touches of its sheet, which is a plain layout with the custom action "Expand". A wrapper
+/// of the same box that only places a button, as `pointerEvents="box-none"` does in React Native, has no action.
+#[test]
+fn a_resting_material_sheet_takes_the_taps_meant_for_what_is_under_it() {
+    let drawn = |order: u16, bits: u32, bounds: [i32; 4]| Node { drawing_order: order, ..node(1, bits, bounds) };
+    let button = drawn(1, bits::CLICKABLE, [300, 2200, 780, 2300]);
+    let over = |actions: Vec<String>| {
+        let sheet = Node { actions, ..drawn(2, 0, [0, 1900, 1080, 2400]) };
+        let title = Node { text: Some("Now playing".into()), ..node(2, 0, [40, 1940, 1040, 2000]) };
+        tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), button.clone(), sheet, title])])
+    };
+    let hittable = |tree: &Tree| read(tree, false).nodes.iter().map(|node| node.hittable).collect::<Vec<_>>();
+    assert_eq!(hittable(&over(vec!["Expand the bottom sheet".into()])), [true, false, true, true]);
+    assert_eq!(hittable(&over(Vec::new())), [true; 4]);
+}
+
 #[test]
 fn clear_part_rejects_undersized_or_empty_initial_bounds() {
     for bounds in [

@@ -621,8 +621,10 @@ fn takes_touches(node: &Node) -> bool {
 
 /// Whether a view blocks touches from reaching what lies under it. One that a screen reader stops at or that scrolls does so
 /// as well as one that acts on a tap: a sheet that rests over a list is read out as one thing and presses nothing under it.
+/// A Material sheet is none of these, since what holds it takes its touches, and all it says is how to expand or collapse it:
+/// an action of its own. A wrapper that lets touches through offers none.
 fn blocks_touches(node: &Node) -> bool {
-    takes_touches(node) || node.has(bits::FOCUSABLE | bits::SCROLLABLE)
+    takes_touches(node) || node.has(bits::FOCUSABLE | bits::SCROLLABLE) || !node.actions.is_empty()
 }
 
 /// The smallest side, in pixels, of a part of a view that a tap aims at.
