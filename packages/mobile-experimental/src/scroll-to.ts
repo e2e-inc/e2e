@@ -45,8 +45,9 @@ export async function dragToEdge(device: EdgeDevice, before: string | undefined)
   let doubted = false;
   let stalled = 0;
   let rested: string | undefined;
+  const restsEachDrag = device.springs && device.along === 'x';
   for (let passes = 0; ; passes += 1) {
-    const count = doubted ? 1 : Math.min(passes + 1, MAX_EDGE_DRAGS);
+    const count = doubted || restsEachDrag ? 1 : Math.min(passes + 1, MAX_EDGE_DRAGS);
     if (passes > 0 && device.remainingMs() < readMs + dragMs * count) {
       const reason = last === undefined
         ? `the screen was read with nodes left out (the tree was cut) after ${drags} drags, so the edge could not be confirmed`
@@ -75,6 +76,7 @@ export async function dragToEdge(device: EdgeDevice, before: string | undefined)
     if (
       probeStall
       || doubted
+      || restsEachDrag
       || (after === last ? !moreAhead : atEdge === true || (!flung && bounces(last, after, device.dragLength * MOST_BOUNCE)))
     ) {
       const waitMs = Math.min(REST_CAP_MS, device.remainingMs() - readMs);

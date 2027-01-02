@@ -152,6 +152,41 @@ describe('scrollTo on the device surface', () => {
     expect(drags).toBe(1);
   });
 
+  it.each(['left', 'right'] as const)('lets an iOS list come to rest after each drag to the %s, so a bounce neither hides its edge nor lets a drag swipe the screen back', async (edge) => {
+    const h = await opened();
+    const { root } = await h.handle.observe!({}, operation());
+    const end = 1_000;
+    const goal = edge === 'left' ? 0 : end;
+    let offset = edge === 'left' ? end : 0;
+    let bounce = 0;
+    let drags = 0;
+    let swipedBack = false;
+    h.fake.respond('swipe', () => {
+      drags += 1;
+      swipedBack ||= bounce < 0;
+      const next = offset + (edge === 'left' ? -400 : 400);
+      offset = Math.max(0, Math.min(end, next));
+      bounce = next === offset ? 0 : Math.sign(next - offset) * (120 + drags);
+      return null;
+    });
+    h.fake.respond('settle', () => {
+      bounce = 0;
+      return { settled: true };
+    });
+    h.fake.respond('snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: swipedBack
+        ? SETTINGS_NODES
+        : [
+            SETTINGS_NODES[0]!,
+            { depth: 1, role: 'ScrollView', label: 'Cards', rect: { x: 0, y: 100, width: PHONE.width, height: 112 } },
+            ...Array.from({ length: 10 }, (_, at) => ({ depth: 2, role: 'Button', label: `Card ${at}`, rect: { x: at * 148 - offset - bounce, y: 108, width: 140, height: 96 } })),
+          ],
+    }));
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge }, operation());
+    expect({ swipedBack, offset }).toEqual({ swipedBack: false, offset: goal });
+  });
+
   const ROW = 211;
   const END = 8 * ROW;
   const onPhone = async (): Promise<Harness> => {
@@ -572,7 +607,7 @@ describe('scrollTo on the device surface', () => {
       return { ...SETTINGS_SNAPSHOT, nodes: SETTINGS_NODES.map((node) => (node.label === 'Scroller' ? { ...node, label: says } : node)) };
     });
     await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'right' }, operation());
-    expect(drags).toBe(6);
+    expect(drags).toBe(4);
   });
 
   it('never reads a truncated capture as unchanged, so a capped tree does not end the scroll', async () => {
