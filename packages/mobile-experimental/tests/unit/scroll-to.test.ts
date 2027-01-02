@@ -272,6 +272,70 @@ describe('scrollTo on the device surface', () => {
     expect(h.fake.methods(before).filter((method) => method === 'swipe' || method === 'settle').slice(0, 2)).toEqual(begins);
   });
 
+  it('does not mistake repeated or sparse row labels for an edge bounce during fast flings, while still settling identical-row lists at a bouncing edge', async () => {
+    const h = await onPhone();
+    const longEnd = 4_000;
+    let offset = 0;
+    h.fake.respond('swipe', () => {
+      offset = Math.min(longEnd, offset + 530);
+      return null;
+    });
+    h.fake.respond('snapshot', () => {
+      const start = Math.floor(offset / ROW);
+      const visible: NodeFixture[] = [];
+      for (let row = start; row < start + 10; row += 1) {
+        const y = 100 + row * ROW - offset;
+        visible.push(
+          { depth: 2, role: 'StaticText', label: `Feed row ${row}`, rect: { x: 16, y, width: 200, height: 24 } },
+          { depth: 2, role: 'StaticText', label: 'note', rect: { x: 16, y: y + 24, width: 60, height: 16 } },
+          { depth: 2, role: 'Button', label: 'Like', rect: { x: 300, y, width: 70, height: 36 } },
+          ...(row % 10 === 0 ? [{ depth: 2, role: 'StaticText' as const, label: 'Sponsored', rect: { x: 220, y, width: 70, height: 16 } }] : []),
+        );
+      }
+      return {
+        ...SETTINGS_SNAPSHOT,
+        nodes: [
+          SETTINGS_NODES[0]!,
+          { depth: 1, role: 'Other', rect: { x: 0, y: 100, width: PHONE.width, height: 700 }, scrollable: true, hiddenBelow: offset < longEnd },
+          ...visible,
+        ],
+      };
+    });
+    const { root } = await h.handle.observe!({}, operation());
+    const before = h.fake.calls.length;
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+    expect(offset).toBe(longEnd);
+    expect(h.fake.of('settle', before).length).toBeLessThanOrEqual(2);
+
+    const repeated = await onPhone();
+    let bounce: number[] = [];
+    let drags = 0;
+    repeated.fake.respond('settle', () => {
+      bounce = [];
+      return { settled: true };
+    });
+    repeated.fake.respond('swipe', () => {
+      drags += 1;
+      bounce = [90 + drags * 10, 30];
+      return null;
+    });
+    repeated.fake.respond('snapshot', () => {
+      const shift = bounce.shift() ?? 0;
+      const items: NodeFixture[] = Array.from({ length: 6 }, (_, i) => ({
+        depth: 2,
+        role: 'Image',
+        rect: { x: 16, y: 100 + i * ROW - shift, width: 358, height: ROW - 8 },
+      }));
+      return {
+        ...SETTINGS_SNAPSHOT,
+        nodes: [SETTINGS_NODES[0]!, { depth: 1, role: 'Other', rect: { x: 0, y: 100, width: PHONE.width, height: 700 }, scrollable: true, hiddenBelow: true }, ...items],
+      };
+    });
+    const { root: repeatedRoot } = await repeated.handle.observe!({}, operation());
+    await repeated.handle.perform!(repeatedRoot.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+    expect(drags).toBeLessThanOrEqual(8);
+  });
+
   const CARDS = { x: 0, y: 100, width: PHONE.width, height: 600 };
   const cards = (offset: number, height: number, count: number, more?: boolean): ScreenFixture => ({
     ...SETTINGS_SNAPSHOT,
