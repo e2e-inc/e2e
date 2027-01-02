@@ -387,10 +387,23 @@ impl AndroidSession {
         Ok(())
     }
 
-    /// Whether the app sits at its crash dialog, where bringing it to the front does nothing. A device that cannot tell, as for
-    /// an app of another user, does not keep the app from opening.
+    /// Whether the app sits at its crash dialog, where bringing it to the front does nothing, or exited silently with a
+    /// crash after this session opened it. A device that cannot tell, as for an app of another user, does not keep the
+    /// app from opening.
     fn has_crashed(&mut self, package: &str, call: &Call) -> Outcome<bool> {
-        self.agent.attempt(Operation::HasCrashed, &Arguments::default().text(package), call)?.map_or(Ok(false), |answer| Reader::new(&answer).flag())
+        if self.agent.attempt(Operation::HasCrashed, &Arguments::default().text(package), call)?.map_or(Ok(false), |answer| Reader::new(&answer).flag())? {
+            return Ok(true);
+        }
+        if self.hello.sdk < 30 || self.opened.as_deref() != Some(package) || !self.is_gone(package, call) {
+            return Ok(false);
+        }
+        let Ok(user) = self.user(call) else {
+            return Ok(false);
+        };
+        let Ok(output) = self.device.shell(&format!("dumpsys activity exit-info {}", quote(package)), call) else {
+            return Ok(false);
+        };
+        Ok(newest_exit_was_crash(&output.text(), package, &user))
     }
 
     /// Whether the app does not run, as after a permission was taken from it, so that a link starts it.
@@ -1502,6 +1515,31 @@ fn sha256(mut file: &File, call: &Call) -> Outcome<String> {
             Err(error) => return Err(DriverFailure::engine(format!("{}: could not hash APK: {error}", call.label()))),
         }
     }
+}
+
+/// Checks the newest `ApplicationExitInfo` block for the main process and active user in `dumpsys activity exit-info`.
+/// Returns true only for Java crash (reason 4) or native crash (reason 5).
+pub(super) fn newest_exit_was_crash(output: &str, package: &str, user: &str) -> bool {
+    let want_user = format!("user={user}");
+    let want_process = format!("process={package}");
+    for block in output.split("ApplicationExitInfo #").skip(1) {
+        let mut has_user = false;
+        let mut has_process = false;
+        let mut is_crash = false;
+        for token in block.split_whitespace() {
+            if token == want_user {
+                has_user = true;
+            } else if token == want_process {
+                has_process = true;
+            } else if token == "reason=4" || token == "reason=5" {
+                is_crash = true;
+            }
+        }
+        if has_user && has_process {
+            return is_crash;
+        }
+    }
+    false
 }
 
 /// Actionable hint for common `pm install` failure codes.
