@@ -250,7 +250,8 @@ export class SurfaceScroll {
         }
         if (finishing || drags.length === 0 || regionSignature(screen.index, region) === before) return;
         const more = this.centring(shown[0], screen);
-        if (more === undefined || more.drags.length === 0 || input.remainingMs() <= SCROLL_STEP.durationMs * 2) return;
+        const neededMs = more === undefined ? 0 : more.drags.length * SCROLL_STEP.durationMs + 500;
+        if (more === undefined || more.drags.length === 0 || input.remainingMs() <= neededMs) return;
         finishing = true;
         centring = more;
         continue;
