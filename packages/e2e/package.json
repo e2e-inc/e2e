@@ -1,6 +1,6 @@
 {
   "name": "e2e",
-  "version": "0.26.1",
+  "version": "0.27.0",
   "description": "End-to-end testing framework for web, iOS, and Android. Use self-healing agent steps and exact locators. The runner works beside Playwright.",
   "mcpName": "io.github.e2e-inc/e2e",
   "keywords": [

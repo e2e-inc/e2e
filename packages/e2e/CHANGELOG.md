@@ -1,5 +1,763 @@
 # e2e
 
+## 0.27.0
+
+### Minor Changes
+
+- **Breaking:** Write `--ai-trace` as OpenTelemetry traces in OTLP JSON instead of the AI SDK devtools format. ([#2802](https://github.com/e2e-inc/e2e/pull/2802))
+  
+  #### Migration
+  
+  Install the recorder first. Without it, the command exits with code 2 before any test starts.
+  
+  ```diff
+  + npm install -D @e2e-dev/otel ai@^7.1.4
+    npx e2e run --ai-trace
+  - npx unbox-ai runs .e2e/ai-trace.json
+  + curl -H 'Content-Type: application/json' --data-binary @.e2e/ai-trace.json http://localhost:4318/v1/traces
+  ```
+  
+  See [AI traces](https://e2e.com/docs/reference/cli#output).
+
+- **Breaking:** Replace the `browser`, `device`, `electron`, and `desktop` fixtures with one `context` fixture, make tests open the app themselves, and pin `screen` to the first tab or window. ([#2689](https://github.com/e2e-inc/e2e/pull/2689))
+  
+  - Everything about the running app hangs off `context`: `context.screens()`, `context.waitForScreen()`, `context.storage`, `context.metadata`, and the engine's own methods, such as `context.cookies()` or `context.setPermission()`. `context.platform` narrows the type in a multi-engine config.
+  - `screen` stays on the first tab or window. It used to follow the active one, so a test that reads a popup through `screen` now reads the page behind it.
+  - Reading or acting on a screen before `app.open()` or `screen.navigate()`, or after `app.close()`, fails with `APP_NOT_OPEN`.
+  
+  #### Migration
+  
+  ```diff
+  - test('pays in the popup', async ({ app, screen, browser }) => {
+  -   await app.open('/cart');
+  -   await browser.waitForPopup(() => screen.getByRole('button', 'Pay').tap());
+  -   await screen.getByRole('button', 'Confirm').tap();
+  + test('pays in the popup', async ({ screen, context }) => {
+  +   await screen.navigate('/cart');
+  +   const popup = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
+  +   await popup.getByRole('button', 'Confirm').tap();
+    });
+  ```
+  
+  | Removed | Use |
+  | --- | --- |
+  | `app.open(path)` | `screen.navigate(path)` on web and mobile, `app.open()` on Electron and desktop |
+  | `app.restart()` | `app.open({ restart: true })` |
+  | `app.clearState()` | `context.storage.clear()`, then `app.open()` |
+  | `app.back()` | `screen.back()` on web, mobile, and Electron |
+  | `app.screenshot()` | `screen.screenshot()` |
+  | `app.startRecording()`, `app.stopRecording()` | `screen.startRecording()`, `screen.stopRecording()` |
+  | `locator.tapAt(point)` | `locator.tap({ position: point })` |
+  
+  - `context.waitForScreen()` does not activate the new screen. Call `popup.activate()` before `agent.act()` so the agent works in it.
+  - `screen` and `context` exist only inside a test. Move setup that used them in `beforeAll` or a worker fixture to `beforeEach` or a test fixture.
+  - Rename your own fixtures called `context` or `launch`.
+  - `UNSUPPORTED_ARTIFACT` was removed; catch `UNSUPPORTED_CAPABILITY` instead.
+  
+  Each engine's changelog lists the replacement for every method of its old fixture. See [Context](https://e2e.com/docs/reference/context).
+
+- **Breaking:** Replace the engine contract in `e2e/engine`. This affects only custom engines. ([#3168](https://github.com/e2e-inc/e2e/pull/3168))
+  
+  #### Migration
+  
+  ```diff
+  - export interface KioskEngine extends EngineHandle<{}, 'kiosk'> {}
+  + export interface KioskEngine extends Engine<undefined, 'kiosk'> {}
+  ```
+  
+  The `@e2e-dev/core` changelog for 0.27.0 lists the changes. Port the engine with [Writing an engine](https://e2e.com/docs/writing-an-engine).
+
+- **Breaking:** Move the app under test from the target into the engine call, and start it with a `server()` service instead of `app.command`. ([#3168](https://github.com/e2e-inc/e2e/pull/3168))
+  
+  #### Migration
+  
+  ```diff
+  - import { defineConfig } from 'e2e';
+  + import { defineConfig, server } from 'e2e';
+    import { web } from '@e2e-dev/web';
+  
+  + const app = server({
+  +   executable: 'pnpm',
+  +   args: ({ port }) => ['dev', '--port', String(port)],
+  +   autoStart: false,
+  + });
+  +
+    export default defineConfig({
+  +   services: { app },
+      targets: [{
+        name: 'web',
+  -     engine: web(),
+  -     app: {
+  -       url: 'http://127.0.0.1:0',
+  -       command: { executable: 'pnpm', args: ['dev', '--port', '{port}'] },
+  -       identity: 'shop',
+  -     },
+  +     engine: web({ app: { service: 'app' } }),
+  +     appIdentity: 'shop',
+      }],
+    });
+  ```
+  
+  - An app that is already running needs only `web({ app: { url } })`. Mobile, desktop, and Electron targets move `bundleId`, `appPath`, and `launchArguments` the same way.
+  - `app.identity` and `app.environment` become `appIdentity` and `environment` on the target. `environment` now always defaults to `'test'`. It used to be `'production'` for a deployed URL, so set it if you relied on that.
+  - `server()` waits until the server answers, picks a free port per run unless you set `port`, and is shared by every target that uses it. `autoStart: false` starts it only for targets that need it, as `command` did.
+  - Every target needs an `engine`, and the target's `platform` key is gone. `e2e init --engine none` is gone too. To test only an API, use a [small `defineEngine()` target](https://e2e.com/docs/api-testing#without-a-browser).
+  - In `e2e mcp`, pass the app to `open_session` in the engine options: `{ engine: { package: '@e2e-dev/web', options: { app: { url } } } }`.
+  
+  See [The app under test](https://e2e.com/docs/reference/config#the-app-under-test) and [`server()`](https://e2e.com/docs/reference/config#server).
+
+- **Breaking:** Fail with `INVALID_CONFIG` when one process loads two different versions of `@e2e-dev/core`, from 0.27.0 on. ([#2845](https://github.com/e2e-inc/e2e/pull/2845))
+  
+  #### Migration
+  
+  Keep `e2e` and `@e2e-dev/core` on the same version, and run the project's own binary:
+  
+  ```diff
+  - "@e2e-dev/core": "^0.26.1",
+  + "@e2e-dev/core": "^0.27.0",
+    "e2e": "^0.27.0"
+  ```
+
+- **Breaking:** Record network requests per step in `report.json` and `trace.md`, as a new step event with `kind: 'network'`. ([#2881](https://github.com/e2e-inc/e2e/pull/2881))
+  
+  #### Migration
+  
+  Update pinned copies of `report-v1.schema.json`, and handle the new kind in exhaustive switches:
+  
+  ```diff
+    switch (event.kind) {
+      case 'navigation':
+        return renderNavigation(event);
+  +   case 'network':
+  +     return renderNetwork(event);
+    }
+  ```
+  
+  See [Debugging](https://e2e.com/docs/debugging).
+
+- **Breaking:** Start independent `services` in parallel instead of one at a time in key order. ([#4190](https://github.com/e2e-inc/e2e/pull/4190))
+  
+  #### Migration
+  
+  List a service that must be ready first in `needs`:
+  
+  ```diff
+    services: {
+      db,
+      api: server({
+        executable: 'node',
+        args: ['server.mjs'],
+        port: 3000,
+  +     needs: { db },
+      }),
+    },
+  ```
+  
+  See [Use a service in another service](https://e2e.com/docs/services#use-a-service-in-another-service).
+
+- **Breaking:** Fix `locator.tap({ position })` and `locator.click({ position })` landing in the wrong spot while an element moves. The runner now sends `position` on `tap` to `perform` instead of calling `performAt`, gated by `actions.position: true`. ([#3959](https://github.com/e2e-inc/e2e/pull/3959))
+  
+  Custom engines that want to support positioned taps must declare `actions: { kinds: [...], position: true }` and honor `action.position` in `perform` (waiting for the node to stop moving before tapping its top-left corner plus the offset). Engines that do not declare `actions.position: true` now fail `tap({ position })` up front with `UNSUPPORTED_CAPABILITY` instead of falling back to `performAt`.
+  
+  #### Migration
+  
+  Declare `position: true` on `actions` and handle `action.position` in `perform`:
+  
+  ```diff
+  - actions: { kinds: ['tap'] },
+  + actions: { kinds: ['tap'], position: true },
+    async perform(ref, action) {
+      if (action.kind === 'tap') {
+  +     if (action.position) {
+  +       await tapNodeAtOffset(ref, action.position);
+  +       return;
+  +     }
+        await tapNode(ref);
+      }
+    }
+  ```
+
+- **Breaking:** Reduce the bundled agent skills to `e2e` and `create-verification-skill`, and remove the `e2e guide` command, the `e2e://guide/{topic}` MCP resources, and the `migrate-to-e2e` skill. ([#3101](https://github.com/e2e-inc/e2e/pull/3101))
+  
+  #### Migration
+  
+  ```diff
+  - npx e2e guide writing-tests
+  + cat node_modules/e2e/skills/e2e/SKILL.md
+  ```
+  
+  The skill points to the full docs in `node_modules/e2e/docs/`. `e2e init` and `e2e upgrade` remove the retired reference files from existing projects.
+
+- **Breaking:** Remove `openHost` and its types (`E2EHost`, `E2ESession`, `OpenHostOptions`, `OpenSessionOptions`, `StepRecord`) from `e2e/runner`. ([#2823](https://github.com/e2e-inc/e2e/pull/2823))
+  
+  #### Migration
+  
+  ```diff
+  - import { openHost } from 'e2e/runner';
+  + import { launch } from '@e2e-dev/core';
+  ```
+  
+  Call `launch(engine, { agents: { default: { model } } })`, then use `context.screen` and `context.agent`. See [@e2e-dev/core](https://e2e.com/docs/core).
+
+- **Breaking:** Stop painting password fields black in screenshots, and stop refusing screenshots with `POLICY_DENIED` when a field can't be covered. ([#4450](https://github.com/e2e-inc/e2e/pull/4450))
+  
+  Reports, `toHaveScreenshot`, MCP sessions, and images sent to your model provider now show a password field as the app draws it, usually as dots. Text snapshots still leave its value out. Electron screenshots also show embedded frames instead of black boxes.
+  
+  #### Migration
+  
+  Update the stored screenshots that show a password field with `e2e run --update-snapshots`, or mask the field yourself:
+  
+  ```diff
+  - await expect(screen).toHaveScreenshot('sign-in.png');
+  + await expect(screen).toHaveScreenshot('sign-in.png', {
+  +   mask: [screen.getByLabel('Password')],
+  + });
+  ```
+  
+  Reports and `artifacts.store` now label screenshots `redaction: 'incomplete'`, so a store that keeps only `complete` artifacts skips them. See [Screenshots after a secret fill](https://e2e.com/docs/reference/security#screenshots-after-a-secret-fill).
+
+- **Breaking:** Remove `read()` from the context of agent tools and custom executors. ([#3007](https://github.com/e2e-inc/e2e/pull/3007))
+  
+  #### Migration
+  
+  Check exact CSS in a web test instead. Tools and executors can still call `observe()`.
+  
+  ```diff
+  - const { style } = await getToolContext(options).read({ id }, { style: ['color'] });
+  - return style.color;
+  + const color = await screen.evaluate(() => getComputedStyle(document.querySelector('[role="alert"]')!).color);
+  + expect(color).toBe('rgb(255, 0, 0)');
+  ```
+  
+  Drop imports of `ExecutorReadOptions` and `ExecutorReadResult`.
+
+- **Breaking:** Store `agent.act()` recordings as editable YAML files that carry their own checks, and stop replaying the old JSON recordings. ([#3477](https://github.com/e2e-inc/e2e/pull/3477))
+  
+  The agent now picks checks that prove the step worked, so a passing test can save a recording without an assertion after it. Each `.replay.yaml` file shows the redacted prompt, the actions, and the checks, and e2e keeps your manual edits. `agent.assert()` can save checks too, and skips the model while the screen is unchanged. Swipes the agent makes with its new `swipe_at` tool replay too.
+  
+  #### Migration
+  
+  1. Run the suite once with a model and without `--strict-cache`.
+  2. Commit the new `.replay.yaml` files and delete the `.json` files in `.e2e/cache/`.
+  3. Track only active recordings in `.gitignore`:
+  
+  ```diff
+  - .e2e/cache/
+  + .e2e/cache/*
+  + !.e2e/cache/*.replay.yaml
+  ```
+  
+  - A date the agent works out itself, such as "tomorrow", is now recorded as typed. Compute dates in the test and pass them in `params`.
+  - Changing an earlier `agent.act()` prompt makes the later ones in that test miss.
+  - Recordings replay without a configured model. `MODEL_UNAVAILABLE` names the first call that needs one.
+  - A custom `CacheStore` must return `trace-2` entries from `read()`. Custom executors return `verify` on a passing verdict and call `ctx.actions.typeParam(target, pointer)` with the JSON Pointer from `ctx.step.inputParams` instead of passing fresh values to `actions.type()`, which prevents replay.
+  - Upgrade `@e2e-dev/acp` and `@e2e-dev/decision` with `e2e`. Older versions return no checks, so their steps are never recorded.
+  
+  See [Replace JSON recordings](https://e2e.com/docs/reference/config#replace-json-recordings).
+
+- **Breaking:** Return a standard Fetch `Response` from `request`, as soon as the headers arrive. ([#3404](https://github.com/e2e-inc/e2e/pull/3404))
+  
+  #### Migration
+  
+  ```diff
+    const response = await request.get('/api/orders');
+  - const type = response.headers['content-type'];
+  - const cookies = response.headers['set-cookie']?.split('\n');
+  - const bytes = await response.body();
+  + const type = response.headers.get('content-type');
+  + const cookies = response.headers.getSetCookie();
+  + const bytes = await response.clone().bytes();
+    const orders = await response.json();
+  ```
+  
+  - Read the body once, or call `clone()` first. `timeout` ends when the headers arrive.
+  - `json()` takes no type argument. Validate the result with `toMatchSchema`.
+  - `request.fetch` keeps the method's case, as Fetch does. Use `request.patch()` instead of `method: 'patch'`.
+  
+  `request` also accepts every Fetch body, including `FormData` and streams, plus `params` and `signal`. A failed call has an [`APIRequestError.kind`](https://e2e.com/docs/reference/request#telling-failures-apart) that tells timeouts, network failures, refused redirects, and aborts apart. In `e2e mcp`, `run_code` can use `request`.
+
+- **Breaking:** Rename the git, CI, and project fields in `report.json`. ([#2685](https://github.com/e2e-inc/e2e/pull/2685))
+  
+  #### Migration
+  
+  ```diff
+  - report.run.vcs?.branch
+  + report.run.git?.branch
+  - report.run.environment.ci
+  + Boolean(report.run.ci)
+  - report.run.project.configDigest
+  + report.run.project.digest
+  ```
+  
+  `run.ci` holds the provider, run ID, job, URL, and pull request on GitHub Actions, GitLab CI, CircleCI, and Buildkite, and is `{}` on another CI. Target records carry `appIdentity` instead of `baseOrigin`. In `ctrf.json`, `configDigest` is now `projectDigest`. `e2e merge-reports` rejects reports from older versions.
+
+- **Breaking:** Redact only whole secret values, as written, JSON-escaped, or URL-encoded. ([#4448](https://github.com/e2e-inc/e2e/pull/4448))
+  
+  Redaction no longer matches parts of a value, base64, other letter cases, or HTML escapes, so a secret `customer-83910` no longer hides the word `customer`. A `server()` startup error masks only registered secrets, not every `env` value. Text downloads over 16 MiB are kept as served and labeled `redaction: 'incomplete'`.
+  
+  #### Migration
+  
+  List a sensitive `env` value, or a part of a value that your app prints alone, under `secrets`:
+  
+  ```diff
+    export default defineConfig({
+  +   secrets: { dbPassword: process.env.DB_PASSWORD },
+      services: { api },
+      targets: [{ engine: web({ app: { service: 'api' } }) }],
+    });
+  ```
+  
+  For a provider key that a test loads itself, call `registerProviderKey(name, value)` from `e2e/agent`. See [Redaction](https://e2e.com/docs/reference/security#redaction).
+
+- **Breaking:** Fail `agent.act()` with `REPLAY_MISSING` (exit code 2) under `--strict-cache` or `cache.strict` when a recording is missing or incomplete, instead of calling the model. ([#2648](https://github.com/e2e-inc/e2e/pull/2648))
+  
+  #### Migration
+  
+  Record every `agent.act()` step before a strict run, or run tests without recordings separately:
+  
+  ```diff
+  - npx e2e run --strict-cache
+  + npx e2e run --strict-cache --exclude-tag live
+  + npx e2e run --tag live
+  ```
+  
+  `agent.assert`, `agent.waitFor`, `agent.extract`, `e2e explore`, and `e2e mcp` still call models. See [Fail on a stale recording](https://e2e.com/docs/cache#fail-on-a-stale-recording).
+
+- **Breaking:** Add `level` and `source` to `notice` events, and drop the service name, filter name, and `warning:` prefix from `message`. ([#3940](https://github.com/e2e-inc/e2e/pull/3940))
+  
+  #### Migration
+  
+  ```diff
+    onEvent(event) {
+      if (event.type !== 'notice') return;
+  -   if (event.message.startsWith('warning: ')) warnings.push(event.message);
+  -   if (event.message.startsWith('service "app": ')) appLines.push(event.message);
+  +   if (event.level === 'warning') warnings.push(event.message);
+  +   if (event.source.kind === 'service' && event.source.name === 'app') appLines.push(event.message);
+    },
+  ```
+  
+  See [Notices](https://e2e.com/docs/reference/reporters#notices).
+
+- **Breaking:** Replace `momentum` with `distance` and `duration` on `swipe()` and `scrollUntilVisible()`. ([#2178](https://github.com/e2e-inc/e2e/pull/2178))
+  
+  `distance` is the fraction of the container to scroll, up to `1`. `screen.swipe()` and `screen.scrollUntilVisible()` now scroll the container under the center of the screen, and `scrollUntilVisible()` scrolls the element it finds into view.
+  
+  #### Migration
+  
+  ```diff
+  - await screen.swipe({ direction: 'down', momentum: 'fast' });
+  + await screen.swipe({ direction: 'down', distance: 1 });
+  - await screen.scrollUntilVisible(row, { momentum: 'none' });
+  + await screen.scrollUntilVisible(row, { distance: 0.5 });
+  ```
+  
+  On the web, `'fast'` scrolled 1.5 viewports, so swipe twice to go further than one container. On a device, lower `duration` when you want a fling. See [screen.swipe](https://e2e.com/docs/reference/screen#screen-swipe).
+
+### Patch Changes
+
+- Add a `tools` option on `agent.act` for a tool that only one step needs, and let configured tools use running `services`. ([#2663](https://github.com/e2e-inc/e2e/pull/2663))
+  
+  ```ts
+  await agent.act('enter the verification code', {
+    tools: { readInbox: defineTool(/* ... */) },
+  });
+  ```
+  
+  In the config, write a tool as `({ services }) => defineTool(...)` to reach a service. See [Project tools](https://e2e.com/docs/tools#pass-a-tool-to-one-call).
+
+- Update the errors for a missing or broken config, no tests, a file that does not load, and a failed browser download to say how to fix them. ([#4283](https://github.com/e2e-inc/e2e/pull/4283))
+
+- Fix agent steps: ([#2632](https://github.com/e2e-inc/e2e/pull/2632))
+  
+  - Keep `agent.act` within `maxInputTokens` with large `params`, and within `maxModelCalls` on its last turn.
+  - Shorten the history on Anthropic's context limit error instead of failing, and report a 429 from Amazon Bedrock as `MODEL_PROVIDER_FAILED`.
+  - Let a step repeat one action on purpose, such as "increment the counter seven times".
+  - Insert text at the caret when the agent's `type` tool gets `replace: false`.
+  - Fail when the agent types into a native `<select>`, instead of reporting success.
+  - Report invalid agent settings as `INVALID_CONFIG` instead of `POLICY_DENIED`.
+
+- Change cached `agent.act` steps to run read-only project tools again during replay instead of skipping them. When a tool returns something else, the step goes back to the agent, or fails with `REPLAY_MISSING` under `--strict-cache`. ([#2659](https://github.com/e2e-inc/e2e/pull/2659))
+
+- Add `app.logs` and `app.errors` to read console output and uncaught errors on web and Electron, and `screen.logs` and `screen.errors` for one tab or window. ([#2113](https://github.com/e2e-inc/e2e/pull/2113))
+  
+  ```ts
+  const logs = app.logs.watch();
+  await screen.getByRole('button', 'Place order').tap();
+  await expect(screen.getByText('Order placed')).toBeVisible();
+  
+  expect(await app.errors.snapshot()).toEqual([]);
+  expect((await logs.snapshot()).filter((entry) => entry.level === 'error')).toEqual([]);
+  ```
+  
+  `subscribe(listener)` calls back for each entry as it arrives. On Electron, the logs include the main process. A kept trace also saves them, redacted, as [log files](https://e2e.com/docs/reference/config#app-log-files). See [`app.logs`](https://e2e.com/docs/reference/app#logs).
+
+- Add `attempt-started` and `attempt-finished` reporter events, and pass `artifact.file` and a `signal` with a 5-minute limit to `artifacts.store`. ([#2685](https://github.com/e2e-inc/e2e/pull/2685))
+  
+  `artifact.bytes` is deprecated. After a second Ctrl-C, reporters get 5 seconds to finish. See [Reporters](https://e2e.com/docs/reference/reporters).
+
+- Add `{ within }` to `screen.locator()` on the web, to search with CSS or XPath inside another locator. ([#2334](https://github.com/e2e-inc/e2e/pull/2334))
+  
+  ```ts
+  const row = screen.getByRole('row').filter({ hasText: 'Coffee' });
+  const price = screen.locator('td.price', { within: row });
+  ```
+  
+  See [locator](https://e2e.com/docs/reference/web#locator).
+
+- Fix cached `agent.act` steps acting on the wrong control when a same-named control has another test ID, covers the recorded point, or appears before the real one renders. Recordings also keep browsers, viewports, locales, and time zones apart. ([#2395](https://github.com/e2e-inc/e2e/pull/2395))
+
+- Cap pre-warmed standby workers to the number of discovered test files (except under `fullyParallel`), start none when no files match, and start at most one standby worker when narrowing a run with `--grep`, `--grep-invert`, `--tag`, `--exclude-tag`, `--last-failed`, `--since-last-run`, `--changed-since`, or a `file:line` target. ([#4812](https://github.com/e2e-inc/e2e/pull/4812))
+
+- Avoid resampling system load between sequential test files and skip streaming non-boundary step progress over worker IPC for the non-TTY `list` reporter. ([#4848](https://github.com/e2e-inc/e2e/pull/4848))
+
+- Fix the Claude Code plugin to register the e2e MCP server again. Remove an entry added by `e2e init --mcp` to avoid duplicate tools. The agent skill now uses `npx --no-install e2e`, so it never downloads a missing package. ([#2657](https://github.com/e2e-inc/e2e/pull/2657))
+
+- Fix e2e calls in `afterEach`, `afterAll`, and fixture teardown failing with `CANCELLED` once Ctrl-C, `--max-failures`, or `--max-duration` stops a run. They now share one `cleanupTimeout`, and a second Ctrl-C still cancels them. ([#4270](https://github.com/e2e-inc/e2e/pull/4270))
+
+- Add `e2e session` (`open`, `list`, `tools`, `call`, `close`) to open live app sessions and call their tools from the command line, without an MCP server. ([#3355](https://github.com/e2e-inc/e2e/pull/3355))
+
+- Cut `e2e upgrade` and `e2e doctor` startup cost by removing `yaml`, `zod`, and test-collection imports from their module graphs. ([#4837](https://github.com/e2e-inc/e2e/pull/4837))
+
+- Add `compileTextMatcher` so engines can reuse one text pattern across many nodes. ([#4733](https://github.com/e2e-inc/e2e/pull/4733))
+  
+  ```ts
+  import { compileTextMatcher, toTextPattern } from '@e2e-dev/core/engine';
+  
+  const matches = compileTextMatcher(toTextPattern(/total/i));
+  const totals = ['Tax', 'Order total'].filter(matches);
+  ```
+  
+  See [text patterns](https://e2e.com/docs/reference/engine#text-patterns).
+
+- Fix `--config <dir>` failing with Node's "Directory import is not supported" error. It now fails with `CONFIG_NOT_FOUND` and names the config file inside the directory to pass instead. ([#4781](https://github.com/e2e-inc/e2e/pull/4781))
+
+- Add `telemetry: false` in `e2e.config.ts` to turn off anonymous usage telemetry for a whole project. ([#2608](https://github.com/e2e-inc/e2e/pull/2608))
+  
+  Telemetry is now sent by a background process, so commands exit without waiting for it. It also counts results per browser and more kinds of errors. See [Telemetry](https://e2e.com/docs/telemetry).
+
+- Add the `DEVICE_BUSY` engine and runner infrastructure error code for devices already held by another session or run. ([#5014](https://github.com/e2e-inc/e2e/pull/5014))
+
+- Add the `launch` fixture to open more users, or another configured target, in the same test. ([#2969](https://github.com/e2e-inc/e2e/pull/2969))
+  
+  ```ts
+  test('approves the login', { targets: ['web'] }, async ({ screen, launch }) => {
+    const phone = await launch({ name: 'phone', target: 'ios' });
+    await screen.navigate('/login');
+    await phone.app.open();
+    await phone.screen.getByRole('button', 'Approve').tap();
+    await expect(screen.getByText('Welcome')).toBeVisible();
+  });
+  ```
+  
+  Each client has its own `screen`, `agent`, storage, video, and recordings, and its steps appear in the test's report. Pass `session` to start signed in. See [launch](https://e2e.com/docs/reference/context#launch).
+
+- Add `createTest(config)`, which types `test` with the targets and services of `e2e.config.ts`. `e2e init` now writes this file: ([#2842](https://github.com/e2e-inc/e2e/pull/2842))
+  
+  ```ts
+  // tests/e2e-fixtures.ts
+  import { createTest } from 'e2e';
+  import config from '../e2e.config.js';
+  
+  export const test = createTest(config);
+  ```
+  
+  Imports of `test` from `e2e` or an engine package still work. See [`createTest`](https://e2e.com/docs/reference/test#createtest).
+
+- Fix credentials showing in run output: a string given for a `credentials` entry in `e2e.config.ts` is no longer quoted in the config error, and the `navigated to` lines in reports and traces leave out URL userinfo, query strings, and fragments other than a hash route such as `#/settings`. ([#4738](https://github.com/e2e-inc/e2e/pull/4738))
+  
+  Secrets also stay redacted in run notices, test filter reasons, and agent step summaries whose color codes, line breaks, or extra spaces are cleaned up.
+
+- Fix value matchers that passed on different values: ([#3336](https://github.com/e2e-inc/e2e/pull/3336))
+  
+  - `toEqual` and `toMatchObject` need a separate match for every `Set` and `Map` entry. This is stricter than Jest and Vitest.
+  - `ArrayBuffer` and `DataView` compare by their bytes.
+  - `toMatchObject` compares `RegExp`, `URL`, `URLSearchParams`, `Headers`, `FormData`, and symbol keys instead of accepting any value.
+  - `toHaveLength`, `toHaveCount`, and number matchers fail at once with `INVALID_ARGUMENT` when the expected value is not a number.
+
+- Deprecate `e2e mcp --headless`. The flag has no effect, prints a warning, and will be removed no earlier than April 1, 2027. ([#2821](https://github.com/e2e-inc/e2e/pull/2821))
+
+- Add an `expect` group in `e2e.config.ts` for the defaults of assertions, `expect.poll`, and `toHaveScreenshot`. ([#2676](https://github.com/e2e-inc/e2e/pull/2676))
+  
+  ```ts
+  export default defineConfig({
+    expect: {
+      timeout: 10_000,
+      toPass: { timeout: 10_000 },
+      poll: { intervals: [100] },
+      toHaveScreenshot: { maxDiffPixelRatio: 0.01 },
+    },
+  });
+  ```
+  
+  The top-level `assertionTimeout` and `toPass` keys are deprecated and still work. See [expect](https://e2e.com/docs/reference/config#expect).
+
+- Fix value matcher failures that printed buffers, data views, URL search params, headers, form data, and a nested `RegExp` as `{}`. The values of `authorization`, `proxy-authorization`, `cookie`, and `set-cookie` headers are shown as `[redacted]`. ([#4272](https://github.com/e2e-inc/e2e/pull/4272))
+
+- Add `toThrow`, `toStrictEqual`, `toContainEqual`, `toBeInstanceOf`, `expect.closeTo`, `.resolves`, and `.rejects` to `expect()`. ([#2252](https://github.com/e2e-inc/e2e/pull/2252))
+  
+  ```ts
+  await expect(loadOrder(-1)).rejects.toThrow('no such order');
+  expect(result).toStrictEqual({ total: expect.closeTo(19.99, 2) });
+  ```
+  
+  See [Value matchers](https://e2e.com/docs/reference/expect#value-matchers).
+
+- Add the experimental `expect(candidate).toPassVideoReview()` matcher, which asks a video model whether a recorded action still looks like a reference recording. Import `e2e/experimental/video-review` to enable it. See [Compare motion](https://e2e.com/docs/visual-testing#compare-motion-experimental). ([#3326](https://github.com/e2e-inc/e2e/pull/3326))
+
+- Add console errors, uncaught exceptions, and failed requests to what `e2e explore` checks, so it reports problems the screen hides. ([#2718](https://github.com/e2e-inc/e2e/pull/2718))
+  
+  The new `read_app_log` tool name is reserved, so rename a project tool that uses it. See [Errors the screen hides](https://e2e.com/docs/explore#errors-the-screen-hides).
+
+- Add `failOnAppError` to fail a test with `APP_ERROR` when the app throws an error nothing caught, in the config, on a target, or in test and `describe` options. ([#2857](https://github.com/e2e-inc/e2e/pull/2857))
+  
+  ```ts
+  export default defineConfig({
+    failOnAppError: true,
+    targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
+  });
+  ```
+  
+  See [`failOnAppError`](https://e2e.com/docs/reference/config#failonapperror).
+
+- Speed up live `list` reporter updates for tests with many steps. ([#5030](https://github.com/e2e-inc/e2e/pull/5030))
+
+- Fix `boundingBox()` returning `null` or a cut-off box for an element in an iframe that the iframe scrolls partly or fully out of view. It now returns the element's whole box, as it does for an element below the fold of the page and as Playwright does. The agent's view and positioned actions still use the part the iframe shows. ([#4698](https://github.com/e2e-inc/e2e/pull/4698))
+
+- Add the `fullPage`, `clip`, `maskRegions`, and `scale` options to `toHaveScreenshot`. `screen.screenshot()` takes `fullPage` and `clip` too. ([#2405](https://github.com/e2e-inc/e2e/pull/2405))
+  
+  ```ts
+  await expect(screen).toHaveScreenshot('dashboard.png', {
+    fullPage: true,
+    maskRegions: [{ x: 420, y: 120, width: 300, height: 180 }],
+  });
+  await expect(screen.getByRole('button', 'Pay')).toHaveScreenshot('pay.png', { scale: 'device' });
+  ```
+  
+  `fullPage` works on web and Electron. See [Screenshot options](https://e2e.com/docs/reference/expect#screenshot-options).
+
+- Fix `e2e init` for `next dev --experimental-https`. Start the HTTPS server yourself and set `APP_URL` locally. CI still serves a production build when the scripts match. ([#4340](https://github.com/e2e-inc/e2e/pull/4340))
+
+- Add Claude Code (`--gateway claude-code`), Codex (`--gateway codex`), and a searchable model picker (`--model <id>`) to `e2e init`, and set up Vite apps on their own port. ([#2717](https://github.com/e2e-inc/e2e/pull/2717))
+  
+  It also uses the right port for Next.js next to another server, and no longer writes into a parent workspace package or breaks a `.codex/config.toml` with other tables.
+
+- Fix `e2e init` not recognizing a Vite dev script that runs through Bun, such as `bunx --bun vite`. A `vite` script that Bun or Yarn would run in place of the Vite binary is now reported as unsupported. ([#4882](https://github.com/e2e-inc/e2e/pull/4882))
+
+- Fix `e2e init` reading a glob such as `'**/dist/**'` in a Vite config as the start of a comment, which could hide `server.port` and write the wrong app URL. ([#4883](https://github.com/e2e-inc/e2e/pull/4883))
+
+- Add `--selection` to `e2e list` and `e2e run`, so CI can pass in the test files it picked. ([#3371](https://github.com/e2e-inc/e2e/pull/3371))
+  
+  ```sh
+  echo '{"include":["tests/login.e2e.ts"]}' > selection.json
+  npx e2e run --selection selection.json
+  ```
+  
+  `run()` in `e2e/runner` now takes every selection option of `list()`, such as `targets`, `tags`, and `shard`. See [Use a selection from CI](https://e2e.com/docs/filters#use-a-selection-from-ci).
+
+- Speed up `e2e run` on large suites by creating each test's and attempt's directory under `results/` when its first file is written, not when the test starts. ([#5059](https://github.com/e2e-inc/e2e/pull/5059))
+
+- Defer loading the session host and test runner modules in `e2e mcp` until the first tool call, cutting idle MCP server memory and startup time. ([#4815](https://github.com/e2e-inc/e2e/pull/4815))
+
+- Fix how tests skip, retry, and time out: ([#3530](https://github.com/e2e-inc/e2e/pull/3530))
+  
+  - A test, hook, or teardown that blocks the event loop past its timeout now fails.
+  - Code that a timed-out test left running no longer changes the next test.
+  - `test.skip(condition, reason)` does nothing when the condition is falsy, and fails when it is a promise or a function. `test.fixme`, `test.fail`, and `test.slow` do the same.
+  - A `serial` group keeps earlier results when a retry's `beforeAll` fails, and is not retried when `afterAll` fails too.
+  - `skip`, `platforms`, and `session` on a `describe` inside a `serial` group fail collection.
+
+- Reduce the time `e2e run` spends between tests in large files. ([#5029](https://github.com/e2e-inc/e2e/pull/5029))
+
+- Update the `list`, `line`, and `dot` reporters to print setup steps and notices in one labeled column above the tests: ([#3942](https://github.com/e2e-inc/e2e/pull/3942))
+  
+  ```text
+    service  app listening at http://127.0.0.1:51910/
+    service  app ready 46ms
+  ```
+  
+  Each test's `trace.md` is now written as soon as that test finishes. `--reporter` can be repeated, and `--reporter junit --reporter list` runs both.
+
+- Add more detail to failure messages: ([#3397](https://github.com/e2e-inc/e2e/pull/3397))
+  
+  - `LOCATOR_NOT_FOUND` lists up to three similar accessible names, and names the locator's options, such as `level` and `exact`.
+  - An action that times out says why the element was not ready.
+  - A failed `screen.navigate()` ends with the browser's reason, such as `net::ERR_ABORTED`.
+  - `AggregateError` shows each error it holds, and a thrown object shows its content instead of `[object Object]`.
+  - Reports name the line of the failing call instead of the `test()` line for assertions that time out.
+  - `expect` prints `undefined`, `-0`, `NaN`, `Map`, and `Set` values as they are.
+
+- Fix locators and waits: ([#3124](https://github.com/e2e-inc/e2e/pull/3124))
+  
+  - Reads and assertions stop at their deadline instead of checking once more after it.
+  - An assertion on a locator inside a missing frame keeps waiting and fails with `ASSERTION_FAILED`, so `expect.soft` keeps it.
+  - `expect.soft(locator)` continues the test when the locator matches more than one element.
+  - `getByRole(role, { expanded: false })` no longer matches a control that cannot expand on Electron, desktop, and mobile.
+  - `fill()` fails with `INVALID_ARGUMENT` when the value is not a string, such as an unset `process.env.PASSWORD`.
+  - `getAttribute()` and `toHaveAttribute()` work on password fields, except for `value`, and ignore the letter case of HTML attribute names.
+  - Agent screenshots and `vision` work on apps opened from a `file:` URL.
+
+- Fix reports that showed the wrong details: ([#2923](https://github.com/e2e-inc/e2e/pull/2923))
+  
+  - The markdown summary listed screenshots of other tests in a `serial` group, blamed a member for a sibling's failure, and divided cached tokens by input plus output.
+  - The reason for a skipped `serial` member named the wrong test.
+  - `e2e merge-reports` counted setup runs on other shards as retries in CTRF.
+
+- Update `e2e mcp`: ([#3237](https://github.com/e2e-inc/e2e/pull/3237))
+  
+  - Fold hidden elements and long lists in large screens. Folded elements still work by ID and in `run_code`.
+  - Write test lines for actions inside iframes, with `screen.frameLocator()`.
+  - Keep sessions apart when `--max-sessions` is above 1.
+
+- Add `lock` to keep tests that share a resource from overlapping across workers ([#4650](https://github.com/e2e-inc/e2e/pull/4650))
+  and targets in one run.
+  
+  ```ts
+  import { expect, test } from 'e2e';
+  
+  test('exports May', { lock: 'exports' }, async ({ request }) => {
+    expect(await request.post('/api/exports', { json: { month: 'May' } })).toBeOK();
+    const latest = await request.get('/api/exports/latest');
+    expect(await latest.json()).toMatchObject({ month: 'May' });
+  });
+  ```
+  
+  See [lock](https://e2e.com/docs/reference/test#lock).
+
+- Fix smaller problems in the CLI: ([#3532](https://github.com/e2e-inc/e2e/pull/3532))
+  
+  - `e2e run <file>` works when another file names a target or agent the config does not define.
+  - `e2e run` stops with `INVALID_CONFIG` instead of deleting tests inside its own output directories.
+  - `--last-failed` no longer ignores an unhandled rejection, or stays failed because of a target you removed.
+  - `e2e cache clear` continues after a file it cannot delete.
+  - `e2e explore` redacts secrets in its report, and prints valid JSON when the config logs.
+  - Bun projects get `bunx e2e` in suggested commands.
+  - The package includes `CHANGELOG.md`, so you can read breaking changes locally.
+
+- Update the npm description, keywords, and README to say when to use e2e, how it runs beside a Playwright suite, and what it won't fix. ([#4731](https://github.com/e2e-inc/e2e/pull/4731))
+
+- Fix `e2e login` and token refresh to reject redirects of token requests, strip terminal escapes from provider messages, and keep a refreshed token in memory when it cannot be saved. `opencodeConsole()` accepts only `https://opencode.ai`. ([#2740](https://github.com/e2e-inc/e2e/pull/2740))
+
+- Fix how a run stops: ([#3932](https://github.com/e2e-inc/e2e/pull/3932))
+  
+  - One Ctrl-C under `npm test` or `npx` no longer force-stops the run.
+  - `afterEach` hooks and the report still run when a package in the config exits on signals.
+  - Closing the terminal shuts down like Ctrl-C.
+  - `server()` waits until its process exits, and does not leave it running after a service throws.
+
+- Fix a second `e2e run` or `e2e explore` deleting the results of a run that is still using the same output directory. ([#4584](https://github.com/e2e-inc/e2e/pull/4584))
+  
+  The second run now fails with `RUNNER_BUSY` before it starts anything. Pass `--output <dir>` to run both at once.
+
+- Speed up `e2e merge-reports` and failure trace output by copying shard artifacts and writing trace pages concurrently. ([#4395](https://github.com/e2e-inc/e2e/pull/4395))
+
+- Speed up `e2e run` startup on multi-worker runs. ([#4734](https://github.com/e2e-inc/e2e/pull/4734))
+
+- Speed up `e2e` commands, worker startup, test collection, and locators and `agent.act()` on large pages. Workers use less memory, and runs on Node 22 no longer get slower with every test. ([#4363](https://github.com/e2e-inc/e2e/pull/4363))
+
+- Fix `expect.poll`, `toPass`, and `resolves` letting a test pass after an unhandled dialog or a failing `onDialog` handler. ([#4494](https://github.com/e2e-inc/e2e/pull/4494))
+  
+  A step that fails with such an error now fails the test with that error, as it does outside these matchers.
+
+- Fix a secret provider's value reaching the model, the replay cache, and the report as plain text when a later test in the same worker shows it. The last value each provider returned now stays redacted for the rest of the worker's tests. ([#4288](https://github.com/e2e-inc/e2e/pull/4288))
+
+- Retire idle worker processes once their target has no queued tests remaining, freeing workers and engines during long test tails instead of holding them until the run finishes. ([#4800](https://github.com/e2e-inc/e2e/pull/4800))
+
+- Retry tests that failed because of the engine, device, app, or model provider under `retries`, not only failed assertions. A missing model key now fails with `MODEL_UNAVAILABLE` (exit code 2) and is not retried. ([#2649](https://github.com/e2e-inc/e2e/pull/2649))
+
+- Fix duplicate worker fixture setup when a Node.js `resolve` hook appends a parameter to an import like `./db.ts#primary`. ([#3248](https://github.com/e2e-inc/e2e/pull/3248))
+  
+  If the hook redirects such an import to `node_modules` or to a URL that is not `file:`, tests and suite hooks declared there are collected only for the first test file that imports it.
+
+- Bump `@ai-sdk/provider` to 4.0.43, `@clack/prompts` to 1.9.1, `ajv` to 8.21.0, `@modelcontextprotocol/server` to 2.6.0, `oxc-parser` and `oxc-transform` to 0.163.0, `exsolve` to 1.3.1, and `get-tsconfig` to 4.14.8. ([#4254](https://github.com/e2e-inc/e2e/pull/4254))
+
+- Add a warning to terminal, markdown, and HTML reports when the machine was short of CPU or memory during the run. `report.json` has the numbers in `run.systemLoad`. ([#2824](https://github.com/e2e-inc/e2e/pull/2824))
+
+- Fix `toHaveScreenshot`: ([#3885](https://github.com/e2e-inc/e2e/pull/3885))
+  
+  - Count different pixels the same way as Playwright, so its `threshold` and `maxDiffPixels` values carry over.
+  - Compare the whole element when it is taller than the viewport, and scroll it into view again when the page shifts.
+  - Cover a masked element that is hidden but still takes space.
+  - Give tests whose titles differ only in symbols, such as `theme C` and `theme C++`, separate files when the screenshot has no name.
+
+- Fix secrets that could reach reports, terminal output, or model prompts: ([#4471](https://github.com/e2e-inc/e2e/pull/4471))
+  
+  - values with a trailing newline or an ANSI escape inside them, and values that span lines
+  - navigation errors with credentials or a query string in the URL
+  - test tags and tool descriptions
+  - text downloads such as `.md`, `.yaml`, and `.log`, or with an uppercase extension
+  - errors from a standalone `launch()`
+
+- Fix `--last-failed` dropping serial test attempts in `report-with-reruns.json` when a same-named group on another target appears or disappears, `serial: true` moves between nested `describe` blocks, or a rerun stops early. Each test now shows its own errors, and the CLI and HTML reporter agree on interrupted retries in older reports. ([#3763](https://github.com/e2e-inc/e2e/pull/3763))
+
+- Fix `server()` failing with `APP_UNREACHABLE` when `readyPath` takes longer than 2 seconds to answer, however long `startupTimeout` is. ([#4370](https://github.com/e2e-inc/e2e/pull/4370))
+
+- Fix `e2e run` and `e2e session close` waiting out `shutdownTimeout` (10 seconds by default) for a `server()` that already exited, when npm or pnpm started it in a Linux container without an init process. ([#4336](https://github.com/e2e-inc/e2e/pull/4336))
+
+- Fix `server()` reporting that the server was unreachable when it kept returning HTTP errors. The startup timeout now shows the last HTTP status. ([#4775](https://github.com/e2e-inc/e2e/pull/4775))
+
+- Add `autoStart` and `needs` to services, so a service starts only for the targets that need it and can use other services. ([#3223](https://github.com/e2e-inc/e2e/pull/3223))
+  
+  ```ts
+  const seed = defineService({
+    needs: { backend },
+    autoStart: false,
+    async *start({ services }) {
+      yield { user: await services.backend.createUser('ada') };
+    },
+  });
+  // in the config: services: { backend, seed }, targets: [{ engine, needs: { seed } }]
+  ```
+  
+  A target that does not list an `autoStart: false` service in `needs` gets `undefined` for it. See [Start a service only for targets that need it](https://e2e.com/docs/services#start-a-service-only-for-targets-that-need-it).
+
+- Skip loading the `ai` SDK when opening a live session or invoking session tools whose schemas implement Standard Schema, loading `ai` only for non-standard tool schemas or model calls. ([#4818](https://github.com/e2e-inc/e2e/pull/4818))
+
+- Add `e2e run --since-last-run` to skip tests that already passed against the current git working tree. `run()` and `list()` take `sinceLastRun`. See [`--since-last-run`](https://e2e.com/docs/reference/cli#since-last-run). ([#2459](https://github.com/e2e-inc/e2e/pull/2459))
+
+- Add `snapshotPathTemplate` to choose where `toHaveScreenshot` stores its files, and `ignoreSnapshots` (or `--ignore-snapshots`) to skip the comparisons. ([#2665](https://github.com/e2e-inc/e2e/pull/2665))
+  
+  ```ts
+  export default defineConfig({
+    snapshotPathTemplate: '__screenshots__/{testFilePath}/{arg}-{target}{ext}',
+    ignoreSnapshots: process.platform !== 'linux',
+  });
+  ```
+  
+  See [snapshotPathTemplate](https://e2e.com/docs/reference/config#snapshotpathtemplate).
+
+- Fix `agent.act()` retrying a tap on the wrong row after a list reorders. ([#3764](https://github.com/e2e-inc/e2e/pull/3764))
+  In rows numbered like "1", "Row 1 of 2" or "Item 1/2", the tap is retried only
+  if a test ID, a unique name or the row's own name shows it is the same button.
+  Otherwise it fails with `LOCATOR_NOT_FOUND`, even when the rows did not move.
+  A replacement that looks exactly like the old row can still be tapped.
+
+- Fix `server()` cleanup on Windows so a dev server started by a launcher releases its port after the run. ([#4445](https://github.com/e2e-inc/e2e/pull/4445))
+
+- Fix early `REPLAY_STALE` failures in strict replay when `agent.act` has an explicit `timeout` and a result arrives late on the expected screen. A mismatch can now take nearly the full timeout to fail. With an explicit `timeout`, a stalled read while checking the final screen now ends in `REPLAY_STALE`, so a retry no longer repeats the recorded actions. If no end screen could be read, the error now says so instead of telling you to re-record the step. ([#3406](https://github.com/e2e-inc/e2e/pull/3406))
+
+- Add a `targets` option to `test()` and `describe()`, and `tests`, `grep`, and `grepInvert` to config targets, to choose which tests run on which target. ([#2650](https://github.com/e2e-inc/e2e/pull/2650))
+  
+  ```ts
+  test('two users', { targets: ['chromium'] }, async ({ screen }) => {
+    /* ... */
+  });
+  ```
+  
+  Tests in one file can share a title when their `targets` or `platforms` do not overlap. See [Targets](https://e2e.com/docs/reference/config#targets).
+
+- Fix `REPLAY_MISSING` under `--strict-cache` giving advice about typed values for a recording that stops at a tool. It now names the tool and points to [what a replayable tool needs](https://e2e.com/docs/tools#cached-runs), or says to pass the value in the instruction or `params` when a read-only tool's input came from the screen. ([#4299](https://github.com/e2e-inc/e2e/pull/4299))
+  
+  A replayed step that calls a read-only tool now says its recording keeps no summary and names the tool, so later `agent.act` steps no longer read `step passed` as what it found.
+
+- Fix `e2e run --watch` rerunning without end when a reporter writes its file outside the output directory, such as `ctrf({ outputFile: 'ctrf-report.json' })`. A file that a reporter's `reportFiles` writes no longer counts as a change, from the first run on. ([#4761](https://github.com/e2e-inc/e2e/pull/4761))
+
+- Keep the interactive watch-mode file filter (including file:line selections) when saving test files, and skip saves outside that filter. ([#5048](https://github.com/e2e-inc/e2e/pull/5048))
+
+- Updated dependencies:
+  - @e2e-dev/core@0.27.0
+  - @e2e-dev/dom@0.0.1
+
 ## 0.26.1
 
 ### Patch Changes

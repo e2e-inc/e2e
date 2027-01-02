@@ -1,5 +1,13 @@
 # @e2e-dev/moli
 
+## 0.0.2
+
+### Patch Changes
+
+- Fix errors from a browser binary that exits before it is ready, which now include what it printed. ([#3784](https://github.com/e2e-inc/e2e/pull/3784))
+
+- Fix `moli()` giving two workers the same port when they start together. ([#3541](https://github.com/e2e-inc/e2e/pull/3541))
+
 ## 0.0.1
 
 ### Patch Changes

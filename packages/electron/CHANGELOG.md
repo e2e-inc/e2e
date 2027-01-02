@@ -1,5 +1,225 @@
 # @e2e-dev/electron
 
+## 0.2.0
+
+### Minor Changes
+
+- **Breaking:** Read roles, accessible names, text, and states in Electron apps the same way as `web()` and Playwright. ([#3184](https://github.com/e2e-inc/e2e/pull/3184))
+  
+  A list item, `status`, or `alert` no longer takes its text as its name, and a bare `contenteditable` element is no longer a `textbox`.
+  
+  #### Migration
+  
+  ```diff
+  - screen.getByRole('listitem', 'Row text')
+  - screen.getByRole('textbox') // <div contenteditable>
+  + screen.getByRole('listitem').filter({ hasText: 'Row text' })
+  + screen.locator('[contenteditable]') // or add role="textbox" in the app
+  ```
+
+- **Breaking:** Stop painting password fields black in screenshots, and stop refusing screenshots with `POLICY_DENIED` when a field can't be covered. ([#4450](https://github.com/e2e-inc/e2e/pull/4450))
+  
+  Reports, `toHaveScreenshot`, MCP sessions, and images sent to your model provider now show a password field as the app draws it, usually as dots. Text snapshots still leave its value out. Electron screenshots also show embedded frames instead of black boxes.
+  
+  #### Migration
+  
+  Update the stored screenshots that show a password field with `e2e run --update-snapshots`, or mask the field yourself:
+  
+  ```diff
+  - await expect(screen).toHaveScreenshot('sign-in.png');
+  + await expect(screen).toHaveScreenshot('sign-in.png', {
+  +   mask: [screen.getByLabel('Password')],
+  + });
+  ```
+  
+  Reports and `artifacts.store` now label screenshots `redaction: 'incomplete'`, so a store that keeps only `complete` artifacts skips them. See [Screenshots after a secret fill](https://e2e.com/docs/reference/security#screenshots-after-a-secret-fill).
+
+- **Breaking:** Replace the `electron` fixture with `app`, `context`, and `screen`, and take the app in `electron({ app })`. ([#2903](https://github.com/e2e-inc/e2e/pull/2903))
+  
+  #### Migration
+  
+  ```diff
+  - engine: electron(),
+  - app: { appPath: '.' },
+  + engine: electron({ app: { appPath: '.' } }),
+  ```
+  
+  ```diff
+  - test('opens settings', async ({ electron }) => {
+  -   await electron.launch({ launchArguments: ['--dev'] });
+  -   await electron.waitForWindow(() => electron.locator('#settings').tap());
+  -   await expect(electron).toHaveTitle('Settings');
+  + test('opens settings', async ({ app, context, screen }) => {
+  +   await app.open({ launchArguments: ['--dev'] });
+  +   const settings = await context.waitForScreen(() => screen.locator('#settings').tap());
+  +   await expect(settings).toHaveTitle('Settings');
+    });
+  ```
+  
+  | Removed | Use |
+  | --- | --- |
+  | `electron.launch(options)` | `app.open(options)` |
+  | `electron.windows()` | `context.screens()` |
+  | `electron.window(match)` | `context.waitForScreen(match)` |
+  | `electron.activeWindow()` | the screen in `context.screens()` whose `isActive()` resolves to `true` |
+  | `electron.waitForWindow(trigger)` | `context.waitForScreen(trigger)` |
+  | `electron.evaluate()`, `electron.userDataDir` | `app.evaluate()`, `app.userDataDir` |
+  | `electron.locator()`, `keyboard`, `mouse`, `waitForURL()` | the same names on `screen` |
+  | `expect(electron).toHaveClass(locator, name)` | `expect(locator).toHaveClass(name)` |
+  | `electron.waitForDownload()`, `onDialog()` | the same names on `context` |
+  | `absolutePath` on a download | `path`, which is now absolute |
+  
+  - `launchArguments`, `env`, and `cwd` passed to `app.open()` apply to that launch only. They used to stay for the rest of the test.
+  - `screen.navigate()` fails with `UNSUPPORTED_CAPABILITY`.
+  
+  `@e2e-dev/electron` now requires `e2e` and `@e2e-dev/core` 0.27.0 or newer. See the [Electron reference](https://e2e.com/docs/reference/electron).
+
+- **Breaking:** Replace `momentum` with `distance` and `duration` on `swipe()` and `scrollUntilVisible()`. ([#2178](https://github.com/e2e-inc/e2e/pull/2178))
+  
+  `distance` is the fraction of the container to scroll, up to `1`. `screen.swipe()` and `screen.scrollUntilVisible()` now scroll the container under the center of the screen, and `scrollUntilVisible()` scrolls the element it finds into view.
+  
+  #### Migration
+  
+  ```diff
+  - await screen.swipe({ direction: 'down', momentum: 'fast' });
+  + await screen.swipe({ direction: 'down', distance: 1 });
+  - await screen.scrollUntilVisible(row, { momentum: 'none' });
+  + await screen.scrollUntilVisible(row, { distance: 0.5 });
+  ```
+  
+  On the web, `'fast'` scrolled 1.5 viewports, so swipe twice to go further than one container. On a device, lower `duration` when you want a fling. See [screen.swipe](https://e2e.com/docs/reference/screen#screen-swipe).
+
+### Patch Changes
+
+- Speed up screenshot comparison and resizing, and install a much smaller native image library. ([#2653](https://github.com/e2e-inc/e2e/pull/2653))
+
+- Add `app.logs` and `app.errors` to read console output and uncaught errors on web and Electron, and `screen.logs` and `screen.errors` for one tab or window. ([#2113](https://github.com/e2e-inc/e2e/pull/2113))
+  
+  ```ts
+  const logs = app.logs.watch();
+  await screen.getByRole('button', 'Place order').tap();
+  await expect(screen.getByText('Order placed')).toBeVisible();
+  
+  expect(await app.errors.snapshot()).toEqual([]);
+  expect((await logs.snapshot()).filter((entry) => entry.level === 'error')).toEqual([]);
+  ```
+  
+  `subscribe(listener)` calls back for each entry as it arrives. On Electron, the logs include the main process. A kept trace also saves them, redacted, as [log files](https://e2e.com/docs/reference/config#app-log-files). See [`app.logs`](https://e2e.com/docs/reference/app#logs).
+
+- Fix `check()` and `uncheck()` on `electron()` reading a native checkbox the page removed during the click. When the page puts a new box in its place, the action now reads the box the locator finds: it passes when that box shows the wanted state, and fails with `ACTION_FAILED` when it does not. When the page replaces the box after the action read it unchanged, the error now says the control was replaced, as on `web()`, not that the node went away. ([#4764](https://github.com/e2e-inc/e2e/pull/4764))
+
+- Fix `screen.close()` on Electron skipping the window's `close` event. The app's close handler now runs, and a window that the handler keeps open, for example by hiding it, stays open. ([#4746](https://github.com/e2e-inc/e2e/pull/4746))
+
+- Fix clicks and key presses failing when they close their own window. Input and screenshots on a crashed window now fail with `APP_NOT_OPEN` instead of passing or timing out. ([#3063](https://github.com/e2e-inc/e2e/pull/3063))
+
+- Fix `Cannot find module 'devtools-protocol/types/protocol-mapping.js'` when you type-check with `skipLibCheck: false`. ([#3968](https://github.com/e2e-inc/e2e/pull/3968))
+
+- Fix `context.waitForDownload()` waiting for its whole timeout when a download is cancelled or the server answers with an error, and failing on very long file names. ([#4637](https://github.com/e2e-inc/e2e/pull/4637))
+
+- Fix `dragTo` on Electron so it drops on the target, as the web engine does, when the target must be scrolled into view, moves as the drag starts, or is re-rendered when the source is pressed. Before, it reported success without a drop or failed naming the source. ([#4744](https://github.com/e2e-inc/e2e/pull/4744))
+
+- Fix `Escape` not cancelling an HTML drag that `screen.mouse` holds. The page now gets `dragend` and no `keydown`, and `up` drops nothing, as on web. ([#4707](https://github.com/e2e-inc/e2e/pull/4707))
+
+- Fix `screen.evaluate()` and `app.evaluate()` returning `{}` for a class instance. A value with `toJSON()` returns its result, and a `Map`, `Set`, `Error`, or DOM element fails with `INVALID_ARGUMENT`. Errors keep their full message. ([#4706](https://github.com/e2e-inc/e2e/pull/4706))
+
+- Fix `screen` on Electron binding to a `WebContentsView` of a window when the view loads before the window's own page. `app.open()` now waits for the window's page. ([#4768](https://github.com/e2e-inc/e2e/pull/4768))
+
+- Fix form actions in Electron apps to behave as on the web: ([#2514](https://github.com/e2e-inc/e2e/pull/2514))
+  
+  - `fill()`, `check()`, and `selectOption()` work through a `<label>` and on custom elements.
+  - `check()` leaves a box alone when it reaches the wanted state while waiting, and fails when the app puts it back.
+  - `setInputFiles()` accepts folders. A file from memory has no disk path in the app.
+  - `selectOption()` matches labels with nonbreaking spaces and refuses disabled options.
+  - `fill()` refuses a non-numeric value on a range input.
+  - `pressSequentially()` types at the end of a prefilled field.
+  - Actions work in forms with fields named after DOM properties, such as `parentElement`.
+
+- Keep the right edge of a page in a `fullPage` or `clip` screenshot of an Electron window that shows a scrollbar. The window's scrollbars are hidden while the page is captured, so the image is as wide as the window and no longer cuts off the width of the scrollbar. ([#4758](https://github.com/e2e-inc/e2e/pull/4758))
+
+- Fix actions on Electron passing on a `WebContentsView` that the app hid or took out of its window, and on an element or a `tapAt()` point that another view of the window covers. Such actions now fail with `ACTION_FAILED`, and the hidden view's page reads as hidden. ([#4771](https://github.com/e2e-inc/e2e/pull/4771))
+
+- Speed up locators, actions, and assertions in Electron apps, and stop hidden Linux windows from stalling mouse moves. ([#3031](https://github.com/e2e-inc/e2e/pull/3031))
+
+- Fix opening and closing Electron apps: ([#3514](https://github.com/e2e-inc/e2e/pull/3514))
+  
+  - `app.open()` waits until the first window is ready for input, and fails with `APP_NOT_OPEN` when no page can load.
+  - It starts the app again after the app quit by itself.
+  - An app that opens a dialog at startup, relaunches itself, or ignores quit no longer hangs the test or stays running.
+  - `APP_NOT_OPEN` quotes the error the main script threw.
+  - `app.open({ restart: true })` keeps the cookies and storage the app just saved.
+
+- Allow agent steps, screenshots, and video on local `file:` pages outside the app's directory. ([#4448](https://github.com/e2e-inc/e2e/pull/4448))
+
+- Add `app.menu` to read and click the macOS menu bar, and `{ native: true }` to send a key through the system. ([#2732](https://github.com/e2e-inc/e2e/pull/2732))
+  
+  ```ts
+  await app.menu.click(['File', 'Save']);
+  await screen.keyboard.press('Meta+s', { native: true });
+  ```
+  
+  Both need macOS Accessibility permission. See the [Electron reference](https://e2e.com/docs/reference/electron).
+
+- Fix `screen.mouse` dropping nothing when one `move` carries an HTML drag onto a drop zone. `up` now drops there, as on web. ([#4707](https://github.com/e2e-inc/e2e/pull/4707))
+
+- Fix mouse input reporting pointer pressure 0 while a button is held. `screen.mouse`, `click()`, `tap()`, and other mouse gestures now report pressure 0.5 while pressed, as on web, so drawing surfaces that check pressure see the stroke. ([#4707](https://github.com/e2e-inc/e2e/pull/4707))
+
+- Fix `screen.mouse` ignoring arguments it does not support. `move(x, y, { steps })` moved in one step and `down({ clickCount: 2 })` sent a single press. These calls now fail with `INVALID_ARGUMENT`, as do `down` and `up` options other than `button`. ([#4707](https://github.com/e2e-inc/e2e/pull/4707))
+
+- Fix `not.toBeVisible()`, `toBeHidden()`, and `toHaveCount(0)` passing when an Electron app has no open window. They now fail with `APP_NOT_OPEN`. ([#4638](https://github.com/e2e-inc/e2e/pull/4638))
+
+- Fix `screen.tapAt()`, `screen.doubleTapAt()`, and an agent's point actions on `electron()` missing a cross-origin iframe right after `screen.reload()` or a navigation while the step passed. ([#4765](https://github.com/e2e-inc/e2e/pull/4765))
+
+- Fix `app.open()` on Electron returning at once while an app that put off its quit, for example to clean up first, is still quitting. It now waits for the app to exit and launches it again. ([#4752](https://github.com/e2e-inc/e2e/pull/4752))
+
+- Fix `screen.screenshot()` and `toHaveScreenshot()` on Electron leaving out the `WebContentsView`s that a window draws over the shown part of its page. ([#4771](https://github.com/e2e-inc/e2e/pull/4771))
+
+- Fix taps, hovers, drags, and swipes in Electron apps that landed on the wrong element or scrolled the wrong distance, such as in a clipped container, under a sticky header, or in a zoomed window. ([#4693](https://github.com/e2e-inc/e2e/pull/4693))
+
+- Fix `getByText()` on `electron()` matching an svg icon by its `<title>` as visible text. The match is now the hidden `<title>`, as on `web()`, so `toBeVisible()` fails and `tap()` no longer clicks the icon. `getByText(text, { visible: true })` now matches nothing when the innermost match is hidden, as on `web()`. ([#4754](https://github.com/e2e-inc/e2e/pull/4754))
+
+- Add `electron({ touchscreen: true })` to send taps, long presses, drags, and swipes as touch input. ([#2909](https://github.com/e2e-inc/e2e/pull/2909))
+  
+  ```ts
+  targets: [{ name: 'electron', engine: electron({ app: { appPath: '.' }, touchscreen: true }) }],
+  ```
+  
+  `click()`, `hover()`, and `screen.mouse` stay mouse input. See [touchscreen](https://e2e.com/docs/reference/electron#touchscreen).
+
+- Fix a terminal Ctrl+C ending a video recording early. The video now runs until `screen.stopRecording()` or the test's teardown stops it, instead of ending at the Ctrl+C or failing with `the video ... could not be finalized`. ([#4673](https://github.com/e2e-inc/e2e/pull/4673))
+
+- Fix Electron videos and screenshots: ([#4566](https://github.com/e2e-inc/e2e/pull/4566))
+  
+  - Videos no longer lose their end after a still period, or shrink a window that is much larger than the first one.
+  - Screenshots of a zoomed window show the whole window.
+  - Screenshots draw a paused animation at its end and hide the text caret inside shadow roots.
+
+- Fix typing and `screen.reload()` on a `<webview>` guest going to its host window. ([#4485](https://github.com/e2e-inc/e2e/pull/4485))
+
+- Fix `EPERM` errors on Windows when the test's app data is deleted, and `app.open()` failing with a relative `TMPDIR`. ([#3650](https://github.com/e2e-inc/e2e/pull/3650))
+
+- Add the `fullPage`, `clip`, `maskRegions`, and `scale` options to `toHaveScreenshot`. `screen.screenshot()` takes `fullPage` and `clip` too. ([#2405](https://github.com/e2e-inc/e2e/pull/2405))
+  
+  ```ts
+  await expect(screen).toHaveScreenshot('dashboard.png', {
+    fullPage: true,
+    maskRegions: [{ x: 420, y: 120, width: 300, height: 180 }],
+  });
+  await expect(screen.getByRole('button', 'Pay')).toHaveScreenshot('pay.png', { scale: 'device' });
+  ```
+  
+  `fullPage` works on web and Electron. See [Screenshot options](https://e2e.com/docs/reference/expect#screenshot-options).
+
+- Fix a malformed link URL showing its username and password on the observed screen. It now shows only its scheme. ([#4738](https://github.com/e2e-inc/e2e/pull/4738))
+
+- Fix `locator.tap({ position })` and `locator.click({ position })` tapping before an element stops moving. Both touch and mouse positioned taps now wait for movement to stop and fail with `ACTION_FAILED` if the element keeps moving until the timeout, while plain mouse clicks still do not wait. ([#3959](https://github.com/e2e-inc/e2e/pull/3959))
+
+- Fix `screen.screenshot()` and the failure screenshot timing out on Chromium and Electron while a navigation waits for its response. They now capture the page still showing. ([#4696](https://github.com/e2e-inc/e2e/pull/4696))
+
+- Fix `screen.tree()` listing the fallback content of an `<iframe>`, `<progress>`, or `<meter>`, which the browser never paints. ([#4757](https://github.com/e2e-inc/e2e/pull/4757))
+
+- Updated dependencies:
+  - @e2e-dev/dom@0.0.1
+
 ## 0.1.1
 
 ### Patch Changes

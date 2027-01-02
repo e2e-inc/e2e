@@ -1,5 +1,11 @@
 # @e2e-dev/integrations
 
+## 0.2.5
+
+### Patch Changes
+
+- Fix a hosted browser that kept running, and billing, when a run was cancelled while the browser was still starting. ([#3516](https://github.com/e2e-inc/e2e/pull/3516))
+
 ## 0.2.4
 
 ### Patch Changes

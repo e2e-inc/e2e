@@ -1,5 +1,34 @@
 # @e2e-dev/browserstack
 
+## 0.2.0
+
+### Minor Changes
+
+- **Breaking:** Require `@e2e-dev/mobile` 0.14.0 or newer, and upgrade `agent-device` to 0.22.22. ([#2907](https://github.com/e2e-inc/e2e/pull/2907))
+  
+  #### Migration
+  
+  ```diff
+  - "@e2e-dev/mobile": "^0.13.1"
+  + "@e2e-dev/mobile": "^0.14.0"
+  ```
+
+### Patch Changes
+
+- Add `local` and `localIdentifier` to `browserstack()` to send device traffic through a `BrowserStackLocal` tunnel on the machine that runs the tests. ([#3753](https://github.com/e2e-inc/e2e/pull/3753))
+  
+  ```ts
+  browserstack({
+    device: 'Google Pixel 9',
+    osVersion: '16.0',
+    app: 'bs://<app-id>',
+    local: true,
+    localIdentifier: 'ci-runner-1',
+  });
+  ```
+  
+  See [BrowserStack options](https://e2e.com/docs/integrations/browserstack#options).
+
 ## 0.1.1
 
 ### Patch Changes

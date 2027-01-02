@@ -1,5 +1,11 @@
 # @e2e-dev/notte
 
+## 0.0.2
+
+### Patch Changes
+
+- Speed up config loading by loading the provider's SDK only when a run uses it. ([#4396](https://github.com/e2e-inc/e2e/pull/4396))
+
 ## 0.0.1
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @e2e-dev/lightpanda
 
+## 0.0.4
+
+### Patch Changes
+
+- Fix errors from a browser binary that exits before it is ready, which now include what it printed. ([#3784](https://github.com/e2e-inc/e2e/pull/3784))
+
 ## 0.0.3
 
 ### Patch Changes

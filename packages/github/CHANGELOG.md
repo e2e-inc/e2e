@@ -1,5 +1,26 @@
 # @e2e-dev/github
 
+## 0.4.8
+
+### Patch Changes
+
+- Add a link to the [flaky test guide](https://e2e.com/docs/debugging#flaky-tests) to GitHub job summaries and CI reports with flaky tests. ([#4604](https://github.com/e2e-inc/e2e/pull/4604))
+
+- Add `artifact` and `comment` options to `github()` to publish an HTML or Markdown report in the pull request's Artifacts tab. ([#3167](https://github.com/e2e-inc/e2e/pull/3167))
+  
+  ```ts
+  import { github } from '@e2e-dev/github';
+  import { htmlReport } from '@e2e-dev/html-reporter';
+  
+  export default {
+    reporters: ['list', github({ artifact: htmlReport() })],
+  };
+  ```
+  
+  See [Pull request artifacts](https://e2e.com/docs/github#pull-request-artifacts).
+
+- Change `github()` to leave the pull request comment as it is when a run is interrupted. ([#3102](https://github.com/e2e-inc/e2e/pull/3102))
+
 ## 0.4.7
 
 ### Patch Changes

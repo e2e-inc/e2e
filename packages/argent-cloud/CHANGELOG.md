@@ -1,5 +1,23 @@
 # @e2e-dev/argent-cloud
 
+## 0.0.2
+
+### Patch Changes
+
+- Add Android emulators to `argent()`: use it as the `device` of an Android target, with an APK as `app.appPath`. ([#3765](https://github.com/e2e-inc/e2e/pull/3765))
+  
+  ```ts
+  mobile({
+    platform: 'android',
+    device: argent({ device: 'pixel_tablet', apiLevel: 36 }),
+    app: { appPath: './build/app-debug.apk' },
+  })
+  ```
+  
+  Android targets need `adb` from Android SDK Platform-Tools. `device` takes an Argent Cloud preset id, and the new `apiLevel` option picks the Android version. See the [Argent Cloud guide](https://e2e.com/docs/integrations/argent).
+
+- Bump `argent-cloud` to 1.10.2, and accept `agent-device` 0.22.22. ([#4254](https://github.com/e2e-inc/e2e/pull/4254))
+
 ## 0.0.1
 
 ### Patch Changes
