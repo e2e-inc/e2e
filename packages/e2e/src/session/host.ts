@@ -10,6 +10,7 @@ import { navigationLabel, redactUrlsInText } from '@e2e-dev/core/lib/internal/ur
 import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wire.ts';
 import { outputLayout } from '../run/output.ts';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { createSecretRegistryScope, withConfigSecretReferences, type SecretRegistryScope } from '@e2e-dev/core/lib/secrets';
 import { openStandaloneSession, type StandaloneSession } from './standalone.ts';
 import { ServicePool } from './service-pool.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
@@ -63,6 +64,7 @@ interface LiveSession {
   readonly outputDir: string;
   readonly openedAt: string;
   lastActivityAt: string;
+  readonly secrets: SecretRegistryScope;
   readonly owner: StandaloneSession;
   readonly commands: ReturnType<typeof openInteractiveSession>;
   readonly screen: ScreenPresenter;
@@ -95,8 +97,6 @@ type AttachedSession = {
 type Session = LiveSession | AttachedSession;
 
 type ConfigSource = { readonly file: string } | { readonly engine: EngineSession };
-
-const ENGINE_DEFAULTS = 'engine defaults, with no config file';
 
 export interface SessionHostOptions {
   readonly connectAttachment?: (id: string, sessionId: string, signal: AbortSignal, cwd?: string) => Promise<HeldTestAttachment>;
@@ -223,15 +223,20 @@ export class SessionHost {
 
     let saved: string | undefined;
     let ended: unknown;
-    let cleanupErrors;
+    let cleanupErrors: Awaited<ReturnType<StandaloneSession['close']>> = [];
     try {
-      await live.commands.close();
-      saved = await live.recorder?.saveOnClose().catch((cause: unknown) =>
-        `The running recording could not be saved: ${errorMessage(cause)}`,
-      );
-      ended = live.commands.signal.reason;
+      await live.secrets.run(async () => {
+        await live.commands.close();
+        saved = await live.recorder?.saveOnClose().catch((cause: unknown) =>
+          `The running recording could not be saved: ${errorMessage(cause)}`,
+        );
+        ended = live.commands.signal.reason;
+      });
     } finally {
-      cleanupErrors = await live.owner.close().finally(reportEnd);
+      cleanupErrors = await live.secrets.run(() => live.owner.close()).finally(() => {
+        live.secrets.close();
+        reportEnd();
+      });
     }
     const lines = [`Session ${live.id} closed (${reason}); ${live.actions} tool calls ran.`];
     if (saved !== undefined) lines.push(saved);
@@ -248,15 +253,17 @@ export class SessionHost {
     if (live.kind === 'attached') {
       return attachedCatalogInfo({ id: live.id, targetName: live.target.name, attachment: live.attachment }, this.hints, tool);
     }
-    return standaloneCatalogInfo(
-      {
-        id: live.id,
-        targetName: live.target.name,
-        catalog: live.catalog,
-        redact: live.owner.automation.agentRuntime.redact,
-      },
-      this.hints,
-      tool,
+    return live.secrets.run(() =>
+      standaloneCatalogInfo(
+        {
+          id: live.id,
+          targetName: live.target.name,
+          catalog: live.catalog,
+          redact: live.owner.automation.agentRuntime.redact,
+        },
+        this.hints,
+        tool,
+      ),
     );
   }
 
@@ -410,9 +417,13 @@ export class SessionHost {
   ): Promise<OpenSessionResult> {
     const opening = AbortSignal.any([this.shutdown.signal, ...(request === undefined ? [] : [request])]);
     const source = this.configSource(options);
-    this.sessions.claimConfig(id, 'file' in source ? `config ${source.file}` : ENGINE_DEFAULTS);
+    if ('file' in source) {
+      this.sessions.claimConfig(id, `config ${source.file}`);
+    }
     const graph = `${this.hints.gateway}-${id}`;
-    const config = 'file' in source ? await this.options.loadConfig(source.file, graph) : await this.options.loadEngineConfig(source.engine);
+    const config = 'file' in source
+      ? await this.options.loadConfig(source.file, graph)
+      : await withConfigSecretReferences(() => this.options.loadEngineConfig(source.engine));
     registerStaticSecrets(config.allSecrets);
     if (opening.aborted) throw abortError(opening, cancelledError);
     const named = 'file' in source ? (options.target ?? this.options.defaultTarget) : undefined;
@@ -422,6 +433,7 @@ export class SessionHost {
     const test = options.test === undefined ? undefined : await selectStandaloneTest(config, target, options.test, graph);
     if (opening.aborted) throw abortError(opening, cancelledError);
     const ttlMs = this.options.ttlMs ?? SESSION_TTL_MS;
+    const secrets = createSecretRegistryScope('file' in source ? config : undefined);
     const abort = new AbortController();
     const cancel = (): void => abort.abort();
     if (opening.aborted) cancel();
@@ -431,135 +443,141 @@ export class SessionHost {
     const opened: string[] = [];
     let openingApp = false;
 
-    try {
-      owner = await openStandaloneSession({
-        config,
-        target: { ...target, video: { mode: 'off', source: 'default' } },
-        headed,
-        env: this.options.env,
-        signal: abort.signal,
-        timeoutMs: ttlMs + CLOSE_GRACE_MS,
-        ...('file' in source && { services: { file: source.file, pool: this.services } }),
-        notice: (scope, message, level = 'info') => {
-          if (openingApp && scope === target.name) opened.push(message);
-          this.log(level, `${scope}: ${message}`);
-        },
-        test,
-      });
-      const { automation: attempt } = owner;
-      usage.resolvedBrowser(attempt.session.environment.read(attempt.agentRuntime.redact)?.['browser']);
-      let openedApp = false;
-      if (test === undefined && attempt.session.baseUrl === undefined && options.path !== undefined) {
-        if (!attempt.session.verbs.has('navigate')) {
-          throw new ConfigurationError('INVALID_ARGUMENT', `${this.hints.openName}: path opens a page by navigating, and target "${target.name}"'s engine has no navigate`);
+    return secrets.run(async () => {
+      try {
+        owner = await openStandaloneSession({
+          config,
+          target: { ...target, video: { mode: 'off', source: 'default' } },
+          headed,
+          env: this.options.env,
+          signal: abort.signal,
+          timeoutMs: ttlMs + CLOSE_GRACE_MS,
+          secrets,
+          ...('file' in source ? { services: { file: source.file, pool: this.services } } : {}),
+          notice: (scope, message, level = 'info') => {
+            if (openingApp && scope === target.name) opened.push(message);
+            this.log(level, `${scope}: ${message}`);
+          },
+          test,
+        });
+        const { automation: attempt } = owner;
+        usage.resolvedBrowser(attempt.session.environment.read(attempt.agentRuntime.redact)?.['browser']);
+        let openedApp = false;
+        if (test === undefined && attempt.session.baseUrl === undefined && options.path !== undefined) {
+          if (!attempt.session.verbs.has('navigate')) {
+            throw new ConfigurationError('INVALID_ARGUMENT', `${this.hints.openName}: path opens a page by navigating, and target "${target.name}"'s engine has no navigate`);
+          }
+          openingApp = true;
+          try {
+            openedApp = await openInitialApp(attempt.client.app);
+          } finally {
+            openingApp = false;
+          }
         }
-        openingApp = true;
-        try {
-          openedApp = await openInitialApp(attempt.client.app);
-        } finally {
-          openingApp = false;
+        const ran = await owner.test?.run();
+        const interactive = openInteractiveSession(
+          attempt.agentRuntime,
+          sessionSecretParams(config),
+          ttlMs,
+          {
+            runId: attempt.runId,
+            attemptId: attempt.attemptId,
+            deadline: attempt.budget.deadline,
+            reopenHint: this.hints.reopenHint,
+            onWork: this.options.trackWork,
+          },
+        );
+        commands = interactive;
+        const screen = sessionScreen();
+        const recorder = this.recorder(id, config, attempt);
+        let liveRef: LiveSession | undefined;
+        const recordFailure = (code: string, category: ErrorCategory): void => {
+          if (liveRef !== undefined) liveRef.lastFailure = { code, category };
+        };
+        const catalog = createSessionCatalog({
+          gateway: this.hints.gateway,
+          context: interactive.context,
+          screen,
+          session: attempt.session,
+          tools: attempt.agentRuntime.withEngineTools(resolveAgentTools(config.agent.tools, attempt.client.services, `agents.${config.agentNames[0]}`), `agents.${config.agentNames[0]}`),
+          redact: attempt.agentRuntime.redact,
+          projectRoot: config.projectRoot,
+          attemptDir: attempt.artifacts.dir,
+          recorder,
+          appBase: attempt.session.baseUrl,
+          fills: sessionFills(config),
+          testRan: test === undefined ? undefined : testLocation(test.pair.test),
+          hasAgent: config.agent.model !== undefined || config.agent.executor !== undefined,
+          locator: interactive.locator,
+          warn: (message) => this.log('warning', message),
+          onActionFailed: (cause) => {
+            const { code, category } = classifyError(cause);
+            recordFailure(code, category);
+          },
+          onRunCodeFailed: (code, cause) => {
+            recordFailure(code, cause === undefined ? 'test' : classifyError(cause).category);
+          },
+          runCode: { attempt: () => attempt, outsideAttempt: true },
+        });
+        await ensureToolSchemasLoaded(catalog.tools);
+        const now = new Date().toISOString();
+        const live: LiveSession = {
+          kind: 'standalone',
+          id,
+          target,
+          origin: 'file' in source ? this.hints.originConfig(source.file) : this.hints.originEngine(source.engine.package),
+          headed,
+          outputDir: config.output,
+          openedAt: now,
+          lastActivityAt: now,
+          secrets,
+          owner,
+          commands: interactive,
+          screen,
+          catalog,
+          recorder,
+          opened,
+          openedApp,
+          lastFailure: undefined,
+          idleTimer: undefined,
+          actions: 0,
+          telemetryAllowed: config.telemetry !== false,
+          usage,
+        };
+        liveRef = live;
+        const outcome = test === undefined || ran === undefined ? undefined : attempt.agentRuntime.redact(describeTestOutcome(test, ran, config.projectRoot, this.hints.gateway));
+        const screenLine = await this.firstScreen(live, outcome === undefined, options.path, (active) => {
+          openingApp = active;
+        });
+        const text = this.openingText(live, config, screenLine, outcome);
+        if (abort.signal.aborted) throw new InfrastructureError('CANCELLED', `opening session ${id} was cancelled`);
+        interactive.signal.throwIfAborted();
+        opening.removeEventListener('abort', cancel);
+        this.sessions.activate(live);
+        const { signal } = interactive;
+        signal.addEventListener('abort', () => this.endOnItsOwn(live, errorMessage(signal.reason), 'step'), { once: true });
+        this.touch(live);
+        return {
+          id,
+          target: target.name,
+          platform: target.platform,
+          engine: { name: target.engine.name, version: target.engine.version },
+          headed,
+          outputDir: config.output,
+          text,
+        };
+      } catch (cause) {
+        opening.removeEventListener('abort', cancel);
+
+        await commands?.close().catch((error: unknown) => this.log('warning', errorMessage(error)));
+        for (const error of (await owner?.close()) ?? []) {
+          this.log('warning', `cleanup after a failed open: ${error.code}: ${error.message}`);
         }
-      }
-      const ran = await owner.test?.run();
-      commands = openInteractiveSession(
-        attempt.agentRuntime,
-        sessionSecretParams(config),
-        ttlMs,
-        {
-          runId: attempt.runId,
-          attemptId: attempt.attemptId,
-          deadline: attempt.budget.deadline,
-          reopenHint: this.hints.reopenHint,
-          onWork: this.options.trackWork,
-        },
-      );
-      const screen = sessionScreen();
-      const recorder = this.recorder(id, config, attempt);
-      let liveRef: LiveSession | undefined;
-      const recordFailure = (code: string, category: ErrorCategory): void => {
-        if (liveRef !== undefined) liveRef.lastFailure = { code, category };
-      };
-      const catalog = createSessionCatalog({
-        gateway: this.hints.gateway,
-        context: commands.context,
-        screen,
-        session: attempt.session,
-        tools: attempt.agentRuntime.withEngineTools(resolveAgentTools(config.agent.tools, attempt.client.services, `agents.${config.agentNames[0]}`), `agents.${config.agentNames[0]}`),
-        redact: attempt.agentRuntime.redact,
-        projectRoot: config.projectRoot,
-        attemptDir: attempt.artifacts.dir,
-        recorder,
-        appBase: attempt.session.baseUrl,
-        fills: sessionFills(config),
-        testRan: test === undefined ? undefined : testLocation(test.pair.test),
-        hasAgent: config.agent.model !== undefined || config.agent.executor !== undefined,
-        locator: commands.locator,
-        warn: (message) => this.log('warning', message),
-        onActionFailed: (cause) => {
-          const { code, category } = classifyError(cause);
-          recordFailure(code, category);
-        },
-        onRunCodeFailed: (code, cause) => {
-          recordFailure(code, cause === undefined ? 'test' : classifyError(cause).category);
-        },
-        runCode: { attempt: () => attempt, outsideAttempt: true },
-      });
-      await ensureToolSchemasLoaded(catalog.tools);
-      const now = new Date().toISOString();
-      const live: LiveSession = {
-        kind: 'standalone',
-        id,
-        target,
-        origin: 'file' in source ? this.hints.originConfig(source.file) : this.hints.originEngine(source.engine.package),
-        headed,
-        outputDir: config.output,
-        openedAt: now,
-        lastActivityAt: now,
-        owner,
-        commands,
-        screen,
-        catalog,
-        recorder,
-        opened,
-        openedApp,
-        lastFailure: undefined,
-        idleTimer: undefined,
-        actions: 0,
-        telemetryAllowed: config.telemetry !== false,
-        usage,
-      };
-      liveRef = live;
-      const outcome = test === undefined || ran === undefined ? undefined : attempt.agentRuntime.redact(describeTestOutcome(test, ran, config.projectRoot, this.hints.gateway));
-      const screenLine = await this.firstScreen(live, outcome === undefined, options.path, (active) => {
-        openingApp = active;
-      });
-      const text = this.openingText(live, config, screenLine, outcome);
-      if (abort.signal.aborted) throw new InfrastructureError('CANCELLED', `opening session ${id} was cancelled`);
-      commands.signal.throwIfAborted();
-      opening.removeEventListener('abort', cancel);
-      this.sessions.activate(live);
-      const { signal } = commands;
-      signal.addEventListener('abort', () => this.endOnItsOwn(live, errorMessage(signal.reason), 'step'), { once: true });
-      this.touch(live);
-      return {
-        id,
-        target: target.name,
-        platform: target.platform,
-        engine: { name: target.engine.name, version: target.engine.version },
-        headed,
-        outputDir: config.output,
-        text,
-      };
-    } catch (cause) {
-      opening.removeEventListener('abort', cancel);
+        secrets.close();
 
-      await commands?.close().catch((error: unknown) => this.log('warning', errorMessage(error)));
-      for (const error of await owner?.close() ?? []) {
-        this.log('warning', `cleanup after a failed open: ${error.code}: ${error.message}`);
+        throw cause;
       }
-
-      throw cause;
-    }
+    });
   }
 
   private configSource(options: OpenSessionOptions): ConfigSource {
@@ -712,7 +730,7 @@ export class SessionHost {
   private run<T>(live: LiveSession, name: string, body: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
     this.touch(live);
     live.actions += 1;
-    return live.commands.run(name, body, signal);
+    return live.secrets.run(() => live.commands.run(name, body, signal));
   }
 }
 
