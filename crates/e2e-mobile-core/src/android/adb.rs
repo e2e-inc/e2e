@@ -286,6 +286,12 @@ fn refused(reason: &str, call: &Call) -> DriverFailure {
     }
 }
 
+/// Whether ADB gave the one refusal that does not tell that nothing ran: it says "closed" for a service the device does not
+/// have, and also when the device went away before it answered.
+fn is_closed(refusal: &DriverFailure) -> bool {
+    refusal.message.ends_with(": ADB refused: closed")
+}
+
 /// The host, when it names one, and the port of `tcp:<port>` or `tcp:<host>:<port>`.
 fn tcp_address(spec: &str) -> Option<(Option<&str>, u16)> {
     let address = spec.strip_prefix("tcp:")?;
@@ -539,7 +545,8 @@ impl Output {
 pub struct Device {
     server: Server,
     serial: String,
-    /// adbd runs a system service's command itself, with no shell and no process. Android 11 and later.
+    /// adbd runs a system service's command itself, with no shell and no process: in packets as `abb`, and with a raw stream
+    /// both ways as `abb_exec`. Android 11 and later.
     abb: bool,
 }
 
@@ -614,32 +621,23 @@ impl Device {
     /// Runs a system service's command that reads something, as `cmd` does, and answers with its text. The exit code is not
     /// to be had this way: adbd reports the same one for a success and a failure.
     pub fn ask(&self, arguments: &[&str], call: &Call) -> Outcome<String> {
-        let mut socket = self.open(&self.cmd_service(arguments, call)?, call)?;
-        let answer = socket.read_to_end(call)?;
-        Ok(String::from_utf8_lossy(&answer).trim().to_owned())
+        Ok(self.start_cmd(arguments, |failure| failure, call)?.wait(call)?.text())
     }
 
     /// Runs one that changes something, so a failure once it was sent is a delivered one.
     pub fn cmd(&self, arguments: &[&str], call: &Call) -> Outcome<String> {
-        let service = self.cmd_service(arguments, call)?;
-        let mut socket = self.reach(call)?;
-        socket.dispatch(&service, call).map_err(DriverFailure::delivered)??;
-        let answer = socket.read_to_end(call).map_err(DriverFailure::delivered)?;
-        Ok(String::from_utf8_lossy(&answer).trim().to_owned())
+        let shell = self.start_cmd(arguments, DriverFailure::delivered, call)?;
+        Ok(shell.wait(call).map_err(DriverFailure::delivered)?.text())
     }
 
     /// The same for a command whose answer may never come. Every `gap` that it has not ended, `waits` says whether to go on
     /// waiting, and `None` is that it said no.
     pub fn cmd_while(&self, arguments: &[&str], gap: Duration, call: &Call, mut waits: impl FnMut() -> Outcome<bool>) -> Outcome<Option<String>> {
-        let service = self.cmd_service(arguments, call)?;
-        let mut socket = self.reach(call)?;
-        socket.dispatch(&service, call).map_err(DriverFailure::delivered)??;
-        let mut answer = Vec::new();
-        let mut chunk = [0; 16 * 1024];
+        let mut shell = self.start_cmd(arguments, DriverFailure::delivered, call)?;
         loop {
-            match socket.read_some(&mut chunk, &call.capped(gap)) {
-                Ok(0) => return Ok(Some(String::from_utf8_lossy(&answer).trim().to_owned())),
-                Ok(count) => answer.extend_from_slice(&chunk[..count]),
+            match shell.advance(&call.capped(gap)) {
+                Ok(true) => return Ok(Some(shell.output.text())),
+                Ok(false) => {}
                 Err(failure) => {
                     call.check().map_err(DriverFailure::delivered)?;
                     if failure.code != DriverErrorCode::Timeout {
@@ -653,20 +651,32 @@ impl Device {
         }
     }
 
-    fn cmd_service(&self, arguments: &[&str], call: &Call) -> Outcome<String> {
-        if arguments.iter().any(|argument| argument.contains('\0')) {
-            return Err(DriverFailure::invalid_argument(format!("{}: an argument holds a NUL character", call.label())));
+    /// Starts a system service's command, whose end is a packet of its own. `sent` marks a failure of one that may have run.
+    fn start_cmd(&self, arguments: &[&str], sent: fn(DriverFailure) -> DriverFailure, call: &Call) -> Outcome<Shell> {
+        let shell = format!("shell,v2,raw:{}", cmd_line(arguments, call)?);
+        if !self.abb {
+            return self.send_cmd(&shell, sent, call);
         }
-        Ok(if self.abb {
-            format!("abb_exec:{}", arguments.join("\0"))
-        } else {
-            format!("exec:cmd {} 2>&1", arguments.iter().map(|argument| quote(argument)).collect::<Vec<_>>().join(" "))
-        })
+        match self.send_cmd(&format!("abb:{}", arguments.join("\0")), sent, call) {
+            // A device that is still there has no such service. One that is gone may have run the command.
+            Err(failure) if is_closed(&failure) => self.send_cmd(&shell, sent, call).map_err(sent),
+            started => started,
+        }
+    }
+
+    /// Leaves the input open: ending it could write to a connection that a quick command has already closed, and a reset
+    /// would take its answer along.
+    fn send_cmd(&self, service: &str, sent: fn(DriverFailure) -> DriverFailure, call: &Call) -> Outcome<Shell> {
+        let mut socket = self.reach(call)?;
+        socket.dispatch(service, call).map_err(sent)?.map_err(|refusal| if is_closed(&refusal) { sent(refusal) } else { refusal })?;
+        Ok(Shell { is_merged: true, ..Shell::new(socket) })
     }
 
     /// Runs a command that reads a file from its input, such as an install that streams its APK.
     pub fn cmd_with_file(&self, arguments: &[&str], mut file: impl Read, size: u64, call: &Call) -> Outcome<String> {
-        let mut socket = self.open(&self.cmd_service(arguments, call)?, call)?;
+        let line = cmd_line(arguments, call)?;
+        let service = if self.abb { format!("abb_exec:{}", arguments.join("\0")) } else { format!("exec:{line}") };
+        let mut socket = self.open(&service, call)?;
         let mut chunk = vec![0; SYNC_CHUNK];
         let mut left = size;
         while left > 0 {
@@ -690,12 +700,21 @@ impl Device {
             left -= count as u64;
         }
         let answer = socket.read_to_end(call).map_err(DriverFailure::delivered)?;
-        Ok(String::from_utf8_lossy(&answer).trim().to_owned())
+        // No packet ends this stream, but a command that got its whole file says what became of it.
+        if answer.is_empty() { Err(closed(call.label()).delivered()) } else { Ok(String::from_utf8_lossy(&answer).trim().to_owned()) }
     }
 
     pub fn sync(&self, call: &Call) -> Outcome<Sync> {
         Ok(Sync { socket: self.open("sync:", call)? })
     }
+}
+
+/// The shell command for a system service's command.
+fn cmd_line(arguments: &[&str], call: &Call) -> Outcome<String> {
+    if arguments.iter().any(|argument| argument.contains('\0')) {
+        return Err(DriverFailure::invalid_argument(format!("{}: an argument holds a NUL character", call.label())));
+    }
+    Ok(format!("cmd {} 2>&1", arguments.iter().map(|argument| quote(argument)).collect::<Vec<_>>().join(" ")))
 }
 
 /// Makes one word of a shell command out of any text.
@@ -710,6 +729,8 @@ pub struct Shell {
     /// The part of a packet that arrived.
     pending: Vec<u8>,
     ended: bool,
+    /// Both streams are kept as one, in the order they came.
+    is_merged: bool,
 }
 
 impl Shell {
@@ -722,7 +743,7 @@ impl Shell {
     const CLOSE_STDIN: [u8; 5] = [4, 0, 0, 0, 0];
 
     fn new(socket: Socket) -> Self {
-        Self { socket, output: Output::default(), pending: Vec::new(), ended: false }
+        Self { socket, output: Output::default(), pending: Vec::new(), ended: false, is_merged: false }
     }
 
     pub fn send_line(&mut self, call: &Call) -> Outcome<()> {
@@ -753,8 +774,8 @@ impl Shell {
             let length = u32::from_le_bytes([header[1], header[2], header[3], header[4]]) as usize;
             let Some(data) = rest.get(..length) else { break };
             match header[0] {
-                Self::STDOUT => self.output.stdout.extend_from_slice(data),
-                Self::STDERR => self.output.stderr.extend_from_slice(data),
+                Self::STDERR if !self.is_merged => self.output.stderr.extend_from_slice(data),
+                Self::STDOUT | Self::STDERR => self.output.stdout.extend_from_slice(data),
                 Self::EXIT => {
                     self.output.code = data.first().copied().unwrap_or(u8::MAX);
                     self.ended = true;
