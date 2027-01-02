@@ -1925,6 +1925,31 @@ WebKit needs a non-root user and unprivileged user namespaces for its
 Firefox and WebKit fail with `UNSUPPORTED_CAPABILITY` for `file:` app URLs.
 Serve the app over HTTP or HTTPS.
 
+Set `E2E_CHROMIUM=e2e` to run Chromium on the patched `e2e-browser` headless
+shell instead of Chrome for Testing. Set it for both the install command and
+the test run.
+
+<CodeGroup>
+```bash npm
+E2E_CHROMIUM=e2e npx @e2e-dev/web install chromium
+```
+
+```bash pnpm
+E2E_CHROMIUM=e2e pnpm exec e2e-web install chromium
+```
+
+```bash bun
+E2E_CHROMIUM=e2e bunx @e2e-dev/web install chromium
+```
+</CodeGroup>
+
+The build comes from `downloads.e2e.com`, is checked against a pinned SHA-256
+hash, and supports the same hosts as Firefox and WebKit. On local Chromium
+targets, an unsupported host or `--headed` fails with
+`UNSUPPORTED_CAPABILITY`, and any non-empty value other than `e2e` fails with
+`INVALID_CONFIG`. Firefox, WebKit, and targets that use
+[`connect`](#connect) or a browser provider ignore it.
+
 To preinstall a browser in CI or a container image, run the install command.
 
 <CodeGroup>

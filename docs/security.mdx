@@ -95,10 +95,10 @@ report unless `--allow-outdated`, and `e2e upgrade` reads the versions of
 the e2e packages the project lists.
 
 The web engine downloads missing builds from Chrome for Testing (Chromium)
-and `downloads.e2e.com` (Firefox and WebKit). Firefox, WebKit, and `ffmpeg`
-downloads are checked against pinned SHA-256 hashes. Chromium is pinned by
-version only. For those hosts and
-integration destinations, see
+and `downloads.e2e.com` (Firefox, WebKit, and Chromium with
+`E2E_CHROMIUM=e2e`). `downloads.e2e.com` and `ffmpeg` downloads are checked
+against pinned SHA-256 hashes. Chrome for Testing is pinned by version only.
+For those hosts and integration destinations, see
 [Outbound connections](/reference/security#outbound-connections).
 
 ## Report a vulnerability

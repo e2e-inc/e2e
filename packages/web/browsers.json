@@ -2,6 +2,38 @@
   "chromium": {
     "version": "161.0.8219.4"
   },
+  "e2e-chromium": {
+    "darwin-arm64": {
+      "version": "v0.5.10",
+      "url": "https://downloads.e2e.com/browser/releases/v0.5.10/e2e-browser-cdp-chromium-macos-arm64-e67e6e3acc10.tar.gz",
+      "sha256": "13fd085e5810a15b031533e9a81771c8c81af36afea588687531968285c97ae7",
+      "executable": "e2e-browser-cdp-chromium-macos-arm64-e67e6e3acc10/build/engines/chromium/headless_shell"
+    },
+    "linux-x64": {
+      "version": "v0.5.10",
+      "url": "https://downloads.e2e.com/browser/releases/v0.5.10/e2e-browser-cdp-chromium-linux-x64-e67e6e3acc10.tar.gz",
+      "sha256": "23d1e3e95215b3ae45f5139544735b00d178000860c381986f1115117b05681d",
+      "executable": "e2e-browser-cdp-chromium-linux-x64-e67e6e3acc10/build/engines/chromium/headless_shell"
+    },
+    "linux-arm64": {
+      "version": "v0.5.10",
+      "url": "https://downloads.e2e.com/browser/releases/v0.5.10/e2e-browser-cdp-chromium-linux-arm64-e67e6e3acc10.tar.gz",
+      "sha256": "c9aac536cbac8c72d989b38d34a162ab7781ae9dc31d37e0788da9a2f403d8a0",
+      "executable": "e2e-browser-cdp-chromium-linux-arm64-e67e6e3acc10/build/engines/chromium/headless_shell"
+    },
+    "win32-x64": {
+      "version": "v0.5.10",
+      "url": "https://downloads.e2e.com/browser/releases/v0.5.10/e2e-browser-cdp-chromium-windows-x64-e67e6e3acc10.zip",
+      "sha256": "54bc4c841dd0749a81ce995cda6f7da2ce90fa947265a82f37ebb04a6e8b3a08",
+      "executable": "e2e-browser-cdp-chromium-win-x64-e67e6e3acc10/build/engines/chromium/headless_shell.exe"
+    },
+    "win32-arm64": {
+      "version": "v0.5.10",
+      "url": "https://downloads.e2e.com/browser/releases/v0.5.10/e2e-browser-cdp-chromium-windows-x64-e67e6e3acc10.zip",
+      "sha256": "54bc4c841dd0749a81ce995cda6f7da2ce90fa947265a82f37ebb04a6e8b3a08",
+      "executable": "e2e-browser-cdp-chromium-win-x64-e67e6e3acc10/build/engines/chromium/headless_shell.exe"
+    }
+  },
   "firefox": {
     "darwin-arm64": {
       "version": "v0.5.9",

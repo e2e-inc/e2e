@@ -230,8 +230,9 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
       if (cause instanceof EngineError && (verb !== 'launch' || cause.code !== 'ENGINE_FAILURE' || cause.message.includes('web({ chromiumSandbox: false })'))) {
         throw cause;
       }
-      const gaps = verb === 'launch' ? await browserLibraryGaps(settings.browserName, projectEnv(this.projectRoot), this.headed, { signal }).catch(() => undefined) : undefined;
-      const problem = gaps && libraryGapsMessage(settings.browserName, gaps);
+      const env = projectEnv(this.projectRoot);
+      const gaps = verb === 'launch' ? await browserLibraryGaps(settings.browserName, env, this.headed, { signal }).catch(() => undefined) : undefined;
+      const problem = gaps && libraryGapsMessage(settings.browserName, gaps, env);
       if (problem === undefined && cause instanceof EngineError) throw cause;
       const reason = problem === undefined ? message(cause) : `${problem}\nlaunch error: ${message(cause)}`;
       if (gaps?.outdated.length) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `browser launch failed: ${reason}`, { cause });

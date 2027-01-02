@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { EngineError, InfrastructureError } from '@e2e-dev/core/engine';
 import type { BrowserName } from './browser-connection.ts';
+import { installCommand } from './install-command.ts';
 
 const CHROMIUM_LIBRARIES = [
   'libnspr4',
@@ -93,7 +94,7 @@ async function runAsRoot(args: readonly string[], names: readonly BrowserName[],
   if (code !== 0) {
     throw new InfrastructureError(
       'BROWSER_INSTALL_FAILED',
-      `"${args.slice(0, 2).join(' ')}" exited with code ${String(code)} while installing the system libraries the browser needs; fix the package manager error and re-run "npx @e2e-dev/web install ${names.join(' ')} --with-deps"`,
+      `"${args.slice(0, 2).join(' ')}" exited with code ${String(code)} while installing the system libraries the browser needs; fix the package manager error and re-run "${installCommand(names, process.env)} --with-deps" (pnpm: "${installCommand(names, process.env, 'pnpm exec e2e-web')} --with-deps")`,
     );
   }
 }

@@ -10,11 +10,11 @@ import { gzipSync } from 'node:zlib';
 import { launch } from '@e2e-dev/core';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { web } from '../../src/engine.ts';
-import { browserCheck, ensureBrowsersInstalled, installBrowsers, installedExecutable, browserLibraryGaps } from '../../src/install.ts';
+import { browserCheck, ensureBrowsersInstalled, installBrowsers, installedExecutable, browserLibraryGaps, runnableExecutable } from '../../src/install.ts';
 import { onHost } from '../helpers/host.ts';
 import { browserArchive, zipOf } from '../helpers/zip.ts';
 
-const PINNED = createRequire(import.meta.url)('../../browsers.json') as { chromium: { version: string }; firefox: Record<string, object> };
+const PINNED = createRequire(import.meta.url)('../../browsers.json') as { chromium: { version: string }; firefox: Record<string, object>; 'e2e-chromium': Record<string, object> };
 const VERSION = PINNED.chromium.version;
 const HOST = `${process.platform}-${process.arch}`;
 const FULL = `chromium-${VERSION}`;
@@ -424,6 +424,71 @@ describe('installBrowsers with a pinned build', () => {
       missing: ['libgtk-3.so.0'],
       outdated: [{ library: 'glibc', needed: '2.39', present: '2.35' }],
     });
+  });
+});
+
+describe('E2E_CHROMIUM', () => {
+  const names = ['e2e-chromium', 'firefox'] as const;
+  const pinned = names.map((name) => PINNED[name][HOST]);
+  const noGaps = () => ({ missing: [], outdated: [] });
+
+  beforeEach(() => {
+    for (const name of names) PINNED[name][HOST] = { version: 'v9', url: `https://downloads.test/${name}.zip`, sha256: '', executable: 'build/browser' };
+  });
+
+  afterEach(() => {
+    for (const [index, name] of names.entries()) {
+      const build = pinned[index];
+      if (build === undefined) delete PINNED[name][HOST];
+      else PINNED[name][HOST] = build;
+    }
+  });
+
+  it('runs only the verified e2e build, in its own directory, beside an installed Chrome for Testing', async () => {
+    serve((url) => archiveFor(url));
+    await installBrowsers(['chromium'], context(false));
+    await installBrowsers(['chromium'], context(true));
+    const stock = await runnableExecutable('chromium', env, false);
+
+    env['E2E_CHROMIUM'] = 'e2e';
+    const zip = zipOf([{ name: 'build/headless_shell', data: 'binary', mode: 0o100755 }]);
+    const download = serve(() => new Response(new Uint8Array(zip)));
+    const pin = (sha256: string) => {
+      PINNED['e2e-chromium'][HOST] = { version: 'v9', url: 'https://downloads.test/chromium.zip', sha256, executable: 'build/headless_shell' };
+    };
+
+    pin('0'.repeat(64));
+    expect(await runnableExecutable('chromium', env, false)).toBeUndefined();
+    expect(await browserCheck('chromium', env, false, { sandbox: false })).toEqual([
+      { id: 'browser', status: 'warn', message: expect.stringContaining('run "E2E_CHROMIUM=e2e npx @e2e-dev/web install chromium"') },
+    ]);
+    await expect(ensureBrowsersInstalled(['chromium'], { env })).rejects.toMatchObject({ code: 'BROWSER_INSTALL_FAILED', message: expect.stringContaining(`expected ${'0'.repeat(64)}`) });
+    expect(readdirSync(cache).toSorted()).toEqual([FULL, SHELL].toSorted());
+
+    pin(createHash('sha256').update(zip).digest('hex'));
+    await ensureBrowsersInstalled(['chromium'], { env });
+    expect(download.mock.calls.map(([url]) => url)).toEqual(['https://downloads.test/chromium.zip', 'https://downloads.test/chromium.zip']);
+    expect(readdirSync(cache).toSorted()).toEqual([FULL, SHELL, 'e2e-chromium-v9'].toSorted());
+    expect(await runnableExecutable('chromium', env, false)).toEqual({ executable: path.join(cache, 'e2e-chromium-v9', 'build', 'headless_shell'), fullBuild: false });
+    expect(await runnableExecutable('chromium', env, true)).toBeUndefined();
+    expect(await runnableExecutable('chromium', { ...env, E2E_CHROMIUM: '' }, false)).toEqual(stock);
+  });
+
+  it.each([
+    ['a headed run', 'e2e', true, true, 'UNSUPPORTED_CAPABILITY', 'headed mode is not supported with E2E_CHROMIUM=e2e'],
+    ['a host without an e2e build', 'e2e', false, false, 'UNSUPPORTED_CAPABILITY', `E2E_CHROMIUM=e2e has no build for ${HOST}`],
+    ['an unknown value', 'E2E', false, true, 'INVALID_CONFIG', 'E2E_CHROMIUM must be "e2e" or unset, got "E2E"'],
+  ])('refuses %s in the run and in doctor, before any download', async (_case, value, headed, hasBuild, code, text) => {
+    if (!hasBuild) delete PINNED['e2e-chromium'][HOST];
+    env['E2E_CHROMIUM'] = value;
+    vi.stubEnv('E2E_BROWSERS_PATH', cache);
+    vi.stubEnv('E2E_CHROMIUM', value);
+    const download = serve(() => new Response(null, { status: 404 }));
+    const message = expect.stringContaining(text);
+    await expect(launch(web({ app: { url: 'http://127.0.0.1' } }), { headed })).rejects.toMatchObject({ code, category: 'configuration', message });
+    expect(await browserCheck('chromium', env, headed, { sandbox: false })).toEqual([{ id: 'browser', status: 'fail', message }]);
+    expect(await browserCheck('firefox', env, false, { sandbox: false }, () => true, noGaps)).toEqual([{ id: 'browser', status: 'pass', message: 'firefox is installed' }]);
+    expect(download).not.toHaveBeenCalled();
   });
 });
 
