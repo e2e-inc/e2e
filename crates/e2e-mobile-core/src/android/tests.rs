@@ -2112,6 +2112,52 @@ fn a_screen_that_draws_after_a_swipe_holds_a_tap_until_a_fling_has_ended() {
     assert_eq!(waits.load(Ordering::SeqCst), 1, "no fling goes on for three seconds");
 }
 
+#[test]
+fn the_first_tap_after_a_swipe_settles_for_momentum_even_when_the_screen_looks_quiet() {
+    let settles = Arc::new(Mutex::new(Vec::<i32>::new()));
+    let logged = settles.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, arguments| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                let mut tree = screen(420, &[("Row 512", [0, 1000, 1080, 1100])]);
+                // Reports 150 ms of visual quiet (>= STILL = 100 ms), where React Native's FlatList JS momentum latch may still be active.
+                tree[20..28].copy_from_slice(&[150i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
+                tree
+            }
+            _ if operation == Operation::Settle as u8 => {
+                let quiet_ms = i32::from_be_bytes(arguments[0..4].try_into().unwrap());
+                logged.lock().unwrap().push(quiet_ms);
+                Wire::default().byte(1).int(1).0
+            }
+            _ => Vec::new(),
+        },
+    );
+    let tree = session.agent.tree(&call(5000)).unwrap();
+    let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Row 512")).unwrap();
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let tap = TapParams { point: node.rect.center(), target: Some(target) };
+    let swipe = SwipeParams { from: Point { x: 200.0, y: 600.0 }, to: Point { x: 200.0, y: 200.0 }, duration_ms: 800 };
+    session.swipe(&swipe, &call(5000)).unwrap();
+    // Simulate 150 ms elapsed since swipe so `is_quiet` returns true on the first read.
+    session.changed_at = Instant::now() - Duration::from_millis(150);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(*settles.lock().unwrap(), [250], "first tap after a swipe must settle for 250 ms quiet");
+    session.changed_at = Instant::now() - Duration::from_millis(150);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(*settles.lock().unwrap(), [250], "subsequent steady tap skips settle once coasting has rested");
+}
+
 /// A row of a list that a swipe flung goes on at a steady pace for a while, as a control does that glides by itself, and a
 /// tap that met it on its way would only stop the list. So it is waited for until a fling has ended, and a control that
 /// glides when no finger moved before is met.
