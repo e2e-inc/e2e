@@ -231,9 +231,10 @@ function bounces(before: string | undefined, after: string | undefined, furthest
   let near = 0;
   let far = 0;
   for (const [who, place] of now.unique) {
+    if (was.repeated.has(who)) continue;
     const from = was.unique.get(who);
     if (from === undefined) {
-      if (!was.repeated.has(who)) far += 1;
+      far += 1;
       continue;
     }
     const moved = Math.max(Math.abs(place[0] - from[0]), Math.abs(place[1] - from[1]));
@@ -243,8 +244,9 @@ function bounces(before: string | undefined, after: string | undefined, furthest
   }
   if (near + far > 0) return near * 2 > near + far;
   const moves: number[] = [];
-  for (const [who, [x, y]] of now.repeated) {
-    const from = was.repeated.get(who);
+  for (const [who, [x, y]] of now.last) {
+    if (!now.repeated.has(who) && !was.repeated.has(who)) continue;
+    const from = was.last.get(who);
     const moved = from === undefined ? 0 : Math.max(Math.abs(x - from[0]), Math.abs(y - from[1]));
     if (moved > 0) moves.push(moved);
   }
@@ -253,15 +255,17 @@ function bounces(before: string | undefined, after: string | undefined, furthest
 
 type Places = Map<string, readonly [x: number, y: number]>;
 
-function placesOf(signature: string): { readonly unique: Places; readonly repeated: Places } {
+function placesOf(signature: string): { readonly unique: Places; readonly last: Places; readonly repeated: ReadonlySet<string> } {
   const unique: Places = new Map();
-  const repeated: Places = new Map();
+  const last: Places = new Map();
+  const repeated = new Set<string>();
   for (const line of signature.split('\n')) {
     const [who, place] = whoAndPlace(line);
-    if (repeated.has(who) || unique.delete(who)) repeated.set(who, place);
+    last.set(who, place);
+    if (repeated.has(who) || unique.delete(who)) repeated.add(who);
     else unique.set(who, place);
   }
-  return { unique, repeated };
+  return { unique, last, repeated };
 }
 
 function whoAndPlace(line: string): [who: string, place: readonly [x: number, y: number]] {
