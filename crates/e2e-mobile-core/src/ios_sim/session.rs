@@ -131,6 +131,15 @@ const RESTORE_LIMIT: Duration = Duration::from_secs(5);
 /// How long an app that a link opens gets to start, or the one before it to end.
 const LINK_STARTS: Duration = Duration::from_secs(5);
 
+/// How long `biometric()` waits for SpringBoard's Face ID sheet to appear before posting a verdict.
+const BIOMETRIC_PROMPT: Duration = Duration::from_millis(1200);
+
+/// Extra settle time after `authentication_ui` appears in accessibility so `coreauthd` finishes arming its matcher.
+const BIOMETRIC_ARM: Duration = Duration::from_millis(100);
+
+/// Budget kept in reserve from the optional Face ID prompt probe so arming and posting still run under tight deadlines.
+const BIOMETRIC_RESERVE: Duration = Duration::from_millis(200);
+
 pub fn boot(udid: &str, call: &Call) -> Outcome<DeviceInfo> {
     let device = Simulators::connect()?.find(udid)?;
     device.boot(call)?;
@@ -1611,15 +1620,53 @@ impl State {
     }
 
     fn check_sensor(&self, sensor: BiometricSensor) -> Outcome<&'static str> {
-        let (capability, name, channel) = match sensor {
-            BiometricSensor::FaceId => ("pearl-id", "Face ID", "pearl"),
-            BiometricSensor::TouchId => ("touch-id", "Touch ID", "fingerTouch"),
+        let (capability, other, name, channel) = match sensor {
+            BiometricSensor::FaceId => ("pearl-id", "touch-id", "Face ID", "pearl"),
+            BiometricSensor::TouchId => ("touch-id", "pearl-id", "Touch ID", "fingerTouch"),
             BiometricSensor::Fingerprint => return Err(DriverFailure::unsupported("an iOS device has faceid or touchid, not fingerprint")),
         };
-        if self.device.has_capability(capability) == Some(false) {
+        let absent = self.tv
+            || self.device.has_capability(capability) == Some(false)
+            || (self.device.has_capability(capability).is_none() && self.device.has_capability(other) == Some(true));
+        if absent {
             return Err(DriverFailure::unsupported(format!("{} has no {name}", self.device.name())));
         }
         Ok(channel)
+    }
+
+    fn face_id_prompt_shown(&mut self, call: &Call) -> Outcome<bool> {
+        let Some(front) = self.accessibility.frontmost(call)? else { return Ok(false) };
+        if self.device.home_screen()? != Some(front.pid) {
+            return Ok(false);
+        }
+        let Some(elements) = self.accessibility.elements(&front, call)? else { return Ok(false) };
+        Ok(tree::only_authenticates(&elements.list))
+    }
+
+    fn biometric(&mut self, params: BiometricParams, call: &Call) -> Outcome<()> {
+        let BiometricParams { sensor, result } = params;
+        let channel = self.check_sensor(sensor)?;
+        let verdict = if result == BiometricMatch::Match { "match" } else { "nomatch" };
+        // A Darwin biometric notification is not queued; if posted before `coreauthd` arms the prompt, it is dropped.
+        // Cap the entire polling loop so a slow accessibility bridge cannot exhaust the caller's budget before posting.
+        let probe_budget = call.remaining().saturating_sub(BIOMETRIC_RESERVE).min(BIOMETRIC_PROMPT);
+        let shown = if sensor == BiometricSensor::FaceId && !probe_budget.is_zero() {
+            let probe = call.capped(probe_budget);
+            match self.until(probe_budget, &probe, |state, probe| state.face_id_prompt_shown(probe)) {
+                Ok(shown) => shown,
+                Err(_) => {
+                    call.check()?;
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        if shown {
+            call.wait(BIOMETRIC_ARM)?;
+        }
+        let notification = format!("com.apple.BiometricKit_Sim.{channel}.{verdict}");
+        change(&self.touched, call, || self.device.post(&notification))
     }
 
     fn start_video(&mut self, params: &VideoStartParams, call: &Call) -> Outcome<()> {
@@ -2069,11 +2116,8 @@ impl MobileSession for Session {
     }
 
     fn biometric(&mut self, params: &BiometricParams, call: &Call) -> Outcome<()> {
-        let BiometricParams { sensor, result } = *params;
-        set!(self, call, |state| {
-            let verdict = if result == BiometricMatch::Match { "match" } else { "nomatch" };
-            state.check_sensor(sensor).and_then(|channel| state.device.post(&format!("com.apple.BiometricKit_Sim.{channel}.{verdict}")))
-        })
+        let params = *params;
+        act!(self, call, |state, call| state.biometric(params, call))
     }
 
     fn enroll_biometric(&mut self, params: &EnrollBiometricParams, call: &Call) -> Outcome<()> {
