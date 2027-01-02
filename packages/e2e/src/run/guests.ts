@@ -4,6 +4,7 @@ import { markAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { classifyError, classifyErrors, InfrastructureError, TestError, withHint, type E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { keeps, type Keep } from './recording-modes.ts';
 import { withTimeout } from '@e2e-dev/core/lib/internal/time';
+import { currentOperationScope, type OperationScope } from '@e2e-dev/core/lib/run/operation-scope';
 import type { SessionOutputOptions } from '@e2e-dev/core/lib/run/automation-session';
 import { artifactFile } from '@e2e-dev/core/lib/run/artifacts';
 import { writeAppLogFile, type AttemptArtifacts, type ContextArtifacts } from './artifacts.ts';
@@ -34,6 +35,7 @@ type HeldVideo = { readonly actor: string } & (
 );
 
 interface Opening {
+  readonly operation: OperationScope | undefined;
   readonly onTimeout: (() => void) | undefined;
   work?: Promise<void>;
 }
@@ -76,7 +78,8 @@ export class AttemptGuestSessions {
       const error = opened.abandonRunning();
       return error === undefined ? [] : [classifyError(error)];
     });
-    for (let i = 0; i < this.opening.size; i++) {
+    for (const opening of this.opening.values()) {
+      if (opening.operation?.fixture?.wait !== undefined) continue;
       errors.push(new TestError('STEP_NOT_AWAITED', withHint('the test body returned before launch() finished', 'put `await` in front of it')));
     }
     await this.quiesce();
@@ -166,7 +169,7 @@ export class AttemptGuestSessions {
 
   session(made: GuestName, onTimeout?: () => void) {
     const opening = new AbortController();
-    const pending: Opening = { onTimeout };
+    const pending: Opening = { operation: currentOperationScope(), onTimeout };
     if (this.closing) opening.abort();
     else this.opening.set(opening, pending);
     const report = {

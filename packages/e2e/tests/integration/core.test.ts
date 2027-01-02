@@ -21,6 +21,7 @@ import { createFakeEngine, FAKE_APP, FAKE_STORAGE, type FakeEngineHandle } from 
 
 type FakeContext = Context<FakeEngineHandle['engine']>;
 import { gate } from '../helpers/gate.ts';
+import { resultByTitle, runProject } from '../helpers/run-project.ts';
 import { installFakeLoopModel, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { scripted, shop } from '../helpers/core-shop.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
@@ -216,6 +217,165 @@ test('needs db', async () => {});
 
     const reopened = await host(fake.engine);
     expect(reopened.platform).toBe('kiosk');
+  });
+
+  it('respects cancellation of an independently launched context during fixture setup', async () => {
+    const { outcome, project } = await runProject({
+      'tests/independent.e2e.ts': `import { expect, test as base } from 'e2e';
+import { launch } from '@e2e-dev/core';
+import { createFakeEngine } from '../../../helpers/fake-engine.ts';
+
+const test = base.extend({
+  row: async ({}, use) => {
+    const cancel = new AbortController();
+    await using context = await launch(createFakeEngine({ logs: true }).engine, { signal: cancel.signal });
+    await expect(context.app.logs.snapshot()).resolves.toEqual([]);
+    cancel.abort();
+    await expect(context.app.logs.snapshot()).rejects.toMatchObject({ code: 'CANCELLED' });
+    await use('ready');
+  },
+});
+test('independent context', async ({ row }) => { expect(row).toBe('ready'); });
+`,
+    }, { config: { targets: [{ name: 'fake', engine: createFakeEngine().engine }] } });
+    try {
+      const attempt = resultByTitle(outcome, 'independent context').attempts[0]!;
+      expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it('cancels an earlier fixture step when a later setup is interrupted', async () => {
+    const attemptModule = new URL('../../dist/session/standalone.js', import.meta.url).href;
+    const standaloneTestModule = new URL('../../dist/run/standalone-test.js', import.meta.url).href;
+    const resolveRunModule = new URL('../../dist/config/resolve-run.js', import.meta.url).href;
+    const { openStandaloneSession } = (await import(attemptModule)) as typeof import('../../src/session/standalone.ts');
+    const { selectStandaloneTest } = (await import(standaloneTestModule)) as typeof import('../../src/run/standalone-test.ts');
+    const { resolveConfig } = (await import(resolveRunModule)) as typeof import('../../src/config/resolve-run.ts');
+    const opening = gate();
+    const started = gate();
+    const next = gate();
+    const events: string[] = [];
+    const fake = createFakeEngine({
+      platform: 'kiosk', screens: {}, extend: () => () => ({ context: { opening, started, next, events } }),
+    });
+    const file = 'setup.e2e.ts';
+    writeFileSync(path.join(dir, file), `import { test as base } from 'e2e';
+const test = base.extend({
+  connection: async ({ context }, use) => {
+    const pending = context.waitForScreen(async () => {
+      context.opening.open();
+      await new Promise(() => {});
+    });
+    pending.catch((error) => context.events.push(error.code));
+    await context.opening.promise;
+    await use('open');
+    context.events.push('closed');
+  },
+  row: async ({ connection, context }, use) => {
+    context.started.open();
+    await context.next.promise;
+    await use(connection);
+    context.events.push('deleted');
+  },
+});
+test('interrupted setup', async ({ row }) => {});
+`);
+    const config = resolveConfig({
+      targets: [{ name: 'kiosk', engine: fake.engine }], tests: ['*.e2e.ts'], cleanupTimeout: 1_000,
+    }, { projectRoot: dir, env: {} });
+    const target = config.targets[0]!;
+    const cancel = new AbortController();
+    const session = await openStandaloneSession({
+      config, target, headed: false, env: {}, signal: cancel.signal, timeoutMs: 60_000, test: await selectStandaloneTest(config, target, file, file),
+    });
+    onTestFinished(async () => { await session.close(); });
+    const running = session.test!.run();
+    await Promise.race([started.promise, running]);
+    cancel.abort();
+    next.open();
+    await expect(running).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(await session.close()).toEqual([]);
+    expect(events).toEqual(['CANCELLED', 'deleted', 'closed']);
+  });
+
+  it('keeps assertions from an interrupted fixture out of the next session', async () => {
+    const attemptModule = new URL('../../dist/session/standalone.js', import.meta.url).href;
+    const standaloneTestModule = new URL('../../dist/run/standalone-test.js', import.meta.url).href;
+    const resolveRunModule = new URL('../../dist/config/resolve-run.js', import.meta.url).href;
+    const { openStandaloneSession } = (await import(attemptModule)) as typeof import('../../src/session/standalone.ts');
+    const { selectStandaloneTest } = (await import(standaloneTestModule)) as typeof import('../../src/run/standalone-test.ts');
+    const { resolveConfig } = (await import(resolveRunModule)) as typeof import('../../src/config/resolve-run.ts');
+    const started = gate();
+    const next = gate();
+    const queued = gate();
+    const fake = createFakeEngine({
+      platform: 'kiosk',
+      screens: {},
+      onNavigate: async () => {
+        started.open();
+        await next.promise;
+      },
+      extend: () => () => ({ context: { next, queued } }),
+    });
+    writeFileSync(path.join(dir, 'setup.e2e.ts'), `import { expect, test as base } from 'e2e';
+const test = base.extend({
+  row: async ({ context, screen }, use) => {
+    try {
+      await screen.navigate('https://example.test/Row');
+    } catch (cause) {
+      context.queued.open();
+      throw cause;
+    }
+    const pending = Promise.all([
+      expect.poll(() => 1, { timeout: 0 }).toBe(1),
+      expect(() => expect(1).toBe(1)).toPass({ timeout: 0 }),
+      context.screens(),
+    ]);
+    context.queued.open();
+    try {
+      expect.soft(1).toBe(2);
+    } finally {
+      await pending;
+    }
+    await use(1);
+  },
+});
+test('interrupted setup', { timeout: 2_000 }, async ({ row }) => {});
+`);
+    writeFileSync(path.join(dir, 'other.e2e.ts'), `import { test } from 'e2e';
+test('other session', async ({ context }) => {
+  context.next.open();
+  await context.queued.promise;
+});
+`);
+    const config = resolveConfig({
+      targets: [{ name: 'kiosk', engine: fake.engine }], tests: ['*.e2e.ts'], cleanupTimeout: 2_000,
+    }, { projectRoot: dir, env: {} });
+    const target = config.targets[0]!;
+    const open = async (file: string, signal: AbortSignal) => openStandaloneSession({
+      config, target, headed: false, env: {}, signal, timeoutMs: 60_000, test: await selectStandaloneTest(config, target, file, file),
+    });
+    const cancel = new AbortController();
+    const first = await open('setup.e2e.ts', cancel.signal);
+    onTestFinished(async () => { await first.close(); });
+    const second = await open('other.e2e.ts', new AbortController().signal);
+    try {
+      const running = first.test!.run();
+      await Promise.race([started.promise, running]);
+      const other = second.test!.run();
+      cancel.abort();
+      await expect(running).rejects.toMatchObject({ code: 'CANCELLED' });
+      const errors = await first.close();
+      expect(await other).toMatchObject({ status: 'passed', secondaryErrors: [] });
+      expect(errors).toMatchObject([{ phase: 'afterEach', code: 'ASSERTION_FAILED', message: 'expected 1 to be 2' }]);
+      expect(fake.operations.filter((op) => op.method === 'screens.list')).toMatchObject([{ handle: 0, abortedAtCall: false }]);
+    } finally {
+      next.open();
+      queued.open();
+      await second.close();
+    }
   });
 
   it('only records the passing checkout when a standalone test unexpectedly passes', async () => {

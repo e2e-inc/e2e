@@ -1318,6 +1318,41 @@ test('after the group too', async () => {});
     120_000,
   );
 
+  it('keeps the maxDuration reason when interrupting in-process fixture setup', async () => {
+    const { outcome, project } = await runProject({
+      'tests/pending.e2e.ts': `import { appendFileSync } from 'node:fs';
+import { test as base } from 'e2e';
+const log = (event: string) => appendFileSync(new URL('../events.txt', import.meta.url), event + '\\n');
+const gate = Promise.withResolvers<void>();
+const test = base.extend({
+  connection: async ({}, use) => {
+    await use('open');
+    log('closed');
+  },
+  row: async ({ connection }, use) => {
+    log('pending');
+    await gate.promise;
+    await use(connection);
+    await new Promise((resolve) => setImmediate(resolve));
+    log('deleted');
+  },
+});
+test.afterEach(() => gate.resolve());
+test('pending setup', async ({ row }) => log('body'));
+`,
+    }, { config: { maxDuration: 2_000, timeout: 8_000 } });
+    try {
+      expect(outcome.exitCode).toBe(1);
+      expect(outcome.report.run.errors).toMatchObject([{ code: 'RUN_TIMEOUT' }]);
+      const attempt = resultByTitle(outcome, 'pending setup').attempts[0]!;
+      expect(attempt).toMatchObject({ status: 'interrupted', error: { code: 'INTERRUPTED', phase: 'beforeEach' } });
+      expect(attempt.error?.message).toContain('run stopped at its time limit of 2000 ms (maxDuration)');
+      expect(readFileSync(path.join(project.dir, 'events.txt'), 'utf8').trim().split('\n')).toEqual(['pending', 'deleted', 'closed']);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
   it(
     'stops at maxDuration: the running test is interrupted, the rest skipped, RUN_TIMEOUT recorded, exit 1, and --last-failed runs them next',
     async () => {

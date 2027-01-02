@@ -3,7 +3,7 @@ import { ConfigurationError, errorMessage, TestError } from '@e2e-dev/core/lib/i
 import { isPlainObject, rejectUnknownKeys } from '@e2e-dev/core/lib/internal/options';
 import { abortError, cancelledError, Deadline, MAX_TIMER_MS, sleep, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import type { PublishedAttempt } from './attempt.ts';
-import { readSignal as pollReadSignal } from '@e2e-dev/core/lib/run/operation-scope';
+import { currentOperationScope, readSignal as pollReadSignal } from '@e2e-dev/core/lib/run/operation-scope';
 import { currentPollScope, isForbiddenRead, pollRead } from './poll-scope.ts';
 import { isRuntimeSkip } from '../internal/skip.ts';
 import { isPendingFailure } from '@e2e-dev/core/lib/engine/pending-errors';
@@ -77,6 +77,8 @@ function callStack(): string | undefined {
 }
 
 export function track<T>(label: string, work: (signal?: AbortSignal) => Promise<T>): Promise<T> {
+  const wait = currentOperationScope()?.fixture?.wait;
+  if (wait !== undefined) return wait.then(() => track(label, work));
   const scope = currentPollScope();
   const readSignal = pollReadSignal();
   if (scope === undefined) return work(readSignal);

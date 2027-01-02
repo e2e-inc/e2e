@@ -1,7 +1,9 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { isAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
+import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
+import { pollLineage } from '../../src/expect/poll-scope.ts';
 import { reportProgress, type StepProgress } from '../../src/run/records.ts';
 
 function recorder(): { steps: StepRecorder; heard: StepProgress[] } {
@@ -23,6 +25,29 @@ function gate(): { promise: Promise<void>; open: () => void; fail: (cause: Error
 }
 
 describe('StepRecorder.abandonRunning', () => {
+  it('distinguishes a late setup cancellation from a new cleanup cancellation', async () => {
+    const { steps } = recorder();
+    const fixture = pollLineage();
+    const navigation = gate();
+    const cleanup = gate();
+    const pending = fixture.run(() => steps.run('screen', 'screen.navigate', '/', () => navigation.promise));
+    fixture.interrupt(cleanup.promise);
+    expect(steps.abandonRunning()).toBeUndefined();
+    fixture.handOver(new AbortController().signal);
+    cleanup.open();
+
+    const late = new TestError('CANCELLED', 'navigation stopped');
+    navigation.fail(late);
+    await expect(pending).rejects.toBe(late);
+    expect(isAbandonedRejection(late)).toBe(true);
+
+    const fresh = new TestError('CANCELLED', 'cleanup stopped');
+    const followUp = fixture.run(() => steps.run('screen', 'screen.navigate', '/cleanup', () => Promise.reject(fresh)));
+    await expect(followUp).rejects.toBe(fresh);
+    expect(isAbandonedRejection(fresh)).toBe(false);
+    fixture.dispose();
+  });
+
   it('returns nothing when every step was awaited', async () => {
     const { steps } = recorder();
     await steps.run('app', 'app.open', '/', async () => {});

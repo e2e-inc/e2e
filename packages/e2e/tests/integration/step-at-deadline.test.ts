@@ -45,6 +45,17 @@ test('waits past its timeout', { timeout: 300 }, async ({ screen }) => {
 });
 `;
 
+const SETUP = `import { test as base } from 'e2e';
+
+const test = base.extend({
+  ready: async ({ screen }, use) => {
+    await screen.navigate('/pending');
+    await use(true);
+  },
+});
+test('waits past its timeout', { timeout: 300 }, async ({ ready }) => void ready);
+`;
+
 const AFTER = `import { afterEach, test } from 'e2e';
 
 afterEach(async ({ screen }) => {
@@ -71,6 +82,60 @@ describe('a step waiting on the engine at its deadline', () => {
           ['locator.waitFor', 'cancelled', 'CANCELLED'],
         ]);
       }
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it('times out fixture setup without reporting a missing await on the pending step', async () => {
+    const fake = createFakeEngine({ onNavigate: () => new Promise<void>(() => {}) });
+    const { outcome, project } = await runProject({ 'tests/setup.e2e.ts': SETUP }, { config: engineConfig(fake.engine, { cleanupTimeout: 1_000, retries: 0 }) });
+    try {
+      const attempt = resultByTitle(outcome, 'waits past its timeout').attempts[0]!;
+      expect(attempt.error).toMatchObject({ code: 'TEST_TIMEOUT', phase: 'beforeEach' });
+      expect(attempt.secondaryErrors).toEqual([]);
+      expect(attempt.steps.map((step) => step.api)).toEqual(['screen.navigate']);
+      expect(attempt.steps[0]?.error?.code).not.toBe('STEP_NOT_AWAITED');
+    } finally {
+      project.cleanup();
+    }
+  });
+
+  it('lets a screen trigger finish before fixture cleanup on a test timeout', async () => {
+    const events: string[] = [];
+    const fake = createFakeEngine({ screens: {}, extend: () => () => ({ context: { events } }) });
+    const file = `import { test as base } from 'e2e';
+const release = Promise.withResolvers<void>();
+const finished = Promise.withResolvers<void>();
+const test = base.extend({
+  row: async ({ context }, use) => {
+    let created = false;
+    try {
+      await context.waitForScreen(async () => {
+        await release.promise;
+        created = true;
+        context.events.push('created');
+        throw new Error('screen closed');
+      });
+      await use('row');
+    } finally {
+      if (created) context.events.push('deleted');
+      finished.resolve();
+    }
+  },
+});
+test.afterEach(async () => {
+  release.resolve();
+  await finished.promise;
+});
+test('waiting for the row', { timeout: 300 }, async ({ row, context }) => context.events.push('body'));
+`;
+    const { outcome, project } = await runProject({ 'tests/row.e2e.ts': file }, { config: engineConfig(fake.engine, { cleanupTimeout: 1_000, retries: 0 }) });
+    try {
+      const attempt = resultByTitle(outcome, 'waiting for the row').attempts[0]!;
+      expect(attempt.error).toMatchObject({ code: 'TEST_TIMEOUT', phase: 'beforeEach' });
+      expect(attempt.secondaryErrors).toEqual([]);
+      expect(events).toEqual(['created', 'deleted']);
     } finally {
       project.cleanup();
     }

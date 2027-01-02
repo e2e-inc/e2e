@@ -757,6 +757,78 @@ test(${JSON.stringify(title)}, async ({ screen }) => {
       project = createProject({
         'tests/slow-load.e2e.ts': polling('loads slowly', 'await new Promise((resolve) => setTimeout(resolve, 300));'),
         'tests/quick-load.e2e.ts': polling('loads quickly'),
+        'tests/held-fixture.e2e.ts': `import { appendFileSync } from 'node:fs';
+import { expect, test as base } from 'e2e';
+const log = (event: string) => appendFileSync(new URL('../fixture.log', import.meta.url), event + '\\n');
+const test = base.extend({
+  connection: async ({}, use) => {
+    await use('open');
+    log('closed');
+  },
+  row: async ({ connection, request, screen }, use) => {
+    await screen.navigate('/');
+    const button = screen.getByRole('button', { name: 'Increment' });
+    await expect(button).toBeVisible();
+    try {
+      await expect.poll(() => {
+        (globalThis as unknown as { f1Held(): void }).f1Held();
+        return connection;
+      }).toBe('ready');
+      await use(connection);
+    } finally {
+      const [state, response] = await Promise.all([
+        Promise.all([button.isVisible(), button.count(), button.textContent(), button.allTextContents()]),
+        request.delete('${app.url}/records/1'),
+      ]);
+      expect(state).toEqual([true, 1, 'Increment', ['Increment']]);
+      if (response.ok) log('deleted');
+    }
+  },
+});
+test('cancelled setup', { timeout: 2_000 }, async ({ row }) => log('body'));
+`,
+        'tests/worker-fixture.e2e.ts': `import { appendFileSync } from 'node:fs';
+import { test as base } from 'e2e';
+const log = (event: string) => appendFileSync(new URL('../worker.log', import.meta.url), event + '\\n');
+const test = base.extend({
+  connection: [async ({}, use) => {
+    await use('open');
+    log('closed');
+  }, { scope: 'worker' }],
+  row: [async ({ connection }, use) => {
+    const shared = globalThis as unknown as { f1Held(): void; f1Gate: Promise<void> };
+    shared.f1Held();
+    await shared.f1Gate;
+    await use(connection);
+    log('deleted');
+  }, { scope: 'worker' }],
+});
+test('cancelled worker setup', async ({ row }) => log('body'));
+`,
+        'tests/held-timeout.e2e.ts': `import { appendFileSync } from 'node:fs';
+import { expect, test as base } from 'e2e';
+const log = (event: string) => appendFileSync(new URL('../timed-out.log', import.meta.url), event + '\\n');
+const test = base.extend({
+  connection: async ({}, use) => {
+    await use('open');
+    log('closed');
+  },
+  row: async ({ connection }, use) => {
+    const shared = globalThis as unknown as { f1Held(): void; f1Gate: Promise<void> };
+    try {
+      await expect.poll(() => connection, { timeout: 10_000 }).toBe('never');
+      await use('row');
+    } finally {
+      log('cleaning');
+      shared.f1Held();
+      await shared.f1Gate;
+      log('deleted');
+    }
+  },
+});
+test.afterEach(() => log('after'));
+test('expired setup', { timeout: 250 }, async ({ row }) => log('body'));
+`,
         'tests/held.e2e.ts': `import { test } from 'e2e';
 
 test('holds its turn', async ({ screen }) => {
@@ -827,6 +899,55 @@ test('marks', async ({ screen }) => {
 
     const textOf = (result: { readonly content: readonly { readonly type: string; readonly text?: string }[] }): string =>
       result.content.map((part) => (part.type === 'text' ? (part.text ?? '') : '')).join('\n');
+
+    it('finishes fixture cleanup before closing a session cancelled during setup', async () => {
+      const sessions = inProcessHost(project);
+      const { held } = gate();
+      const cancel = new AbortController();
+      try {
+        const opening = sessions.open({ test: 'tests/held-fixture.e2e.ts' }, cancel.signal);
+        await Promise.race([held, opening]);
+        cancel.abort();
+        await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
+        expect(readFileSync(path.join(project.dir, 'fixture.log'), 'utf8').trim().split('\n')).toEqual(['deleted', 'closed']);
+      } finally {
+        await sessions.closeAll('done');
+      }
+    });
+
+    it('waits for worker setup when a held session is cancelled', async () => {
+      const sessions = inProcessHost(project);
+      const { held, release } = gate();
+      const cancel = new AbortController();
+      try {
+        const opening = sessions.open({ test: 'tests/worker-fixture.e2e.ts' }, cancel.signal);
+        await Promise.race([held, opening]);
+        cancel.abort();
+        setImmediate(() => setImmediate(release));
+        await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
+        expect(readFileSync(path.join(project.dir, 'worker.log'), 'utf8').trim().split('\n')).toEqual(['deleted', 'closed']);
+      } finally {
+        release();
+        await sessions.closeAll('done');
+      }
+    });
+
+    it('lets a timed-out fixture finish cleanup when the held session is then cancelled', async () => {
+      const sessions = inProcessHost(project);
+      const { held, release } = gate();
+      const cancel = new AbortController();
+      try {
+        const opening = sessions.open({ test: 'tests/held-timeout.e2e.ts' }, cancel.signal);
+        await Promise.race([held, opening]);
+        cancel.abort();
+        setImmediate(() => setImmediate(release));
+        await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
+        expect(readFileSync(path.join(project.dir, 'timed-out.log'), 'utf8').trim().split('\n')).toEqual(['cleaning', 'deleted', 'after', 'closed']);
+      } finally {
+        release();
+        await sessions.closeAll('done');
+      }
+    });
 
     it("keeps another session's run_code polls off the test that has its turn", async () => {
       const sessions = inProcessHost(project);

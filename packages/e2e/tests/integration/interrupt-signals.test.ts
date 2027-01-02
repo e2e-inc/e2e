@@ -49,6 +49,19 @@ export default {
           return {
             async observe() { return { location: 'app://fake/Home', root: node, viewport: { width: 1280, height: 720 } }; },
             async locate() { return [node]; },
+            logs: true,
+            async navigate(_url, { signal }) {
+              const cancelled = new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+              log('setup.started');
+              await cancelled;
+              await new Promise((resolve) => setImmediate(resolve));
+              log('navigated');
+            },
+            screens: {
+              async list() { return { screens: [{ id: 'home', title: 'Home' }], primaryId: 'home', activeId: 'home' }; },
+              async focus() {},
+              async close() {},
+            },
             async dispose() { log('close'); ${close} },
           };
         },
@@ -277,6 +290,420 @@ describe('interrupt signals against the CLI', () => {
       }),
     60_000,
   );
+
+  it('finishes an interrupted fixture before releasing its dependency when setup reaches use during cleanup', async () => {
+    const file = `import { appendFileSync } from 'node:fs';
+import { test as base } from 'e2e';
+${LOG_HELPER}
+const release = Promise.withResolvers<void>();
+const test = base.extend({
+  connection: async ({}, use) => {
+    await use('open');
+    log('connection.closed');
+  },
+  row: async ({ connection, screen }, use) => {
+    await test.step('create row', async () => {
+      await screen.navigate('app://fake/Row');
+      await release.promise;
+      log('row.created');
+    });
+    try {
+      await use(connection);
+    } finally {
+      await new Promise((resolve) => setImmediate(resolve));
+      await test.step('delete row', async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        log('row.deleted');
+      });
+    }
+  },
+});
+test.afterEach(() => release.resolve());
+test('interrupted', async ({ row }) => log('body'));
+`;
+    await withRunningCli({ files: { 'e2e.config.ts': config(), 'tests/setup.e2e.ts': file }, until: 'setup.started' }, async (run) => {
+      run.signalGroup('SIGINT');
+      expect(await run.exit, run.output()).toBe(130);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      expect(report.run.results[0]?.attempts[0]?.secondaryErrors).toEqual([]);
+      expect(run.events().filter((event) => ['navigated', 'row.created', 'row.deleted', 'connection.closed', 'body', 'close'].includes(event))).toEqual([
+        'navigated', 'row.created', 'row.deleted', 'connection.closed', 'close',
+      ]);
+    });
+  }, 60_000);
+
+  it('releases a pending screen callback in time for fixture cleanup on interrupt', async () => {
+    const file = `import { appendFileSync } from 'node:fs';
+import { test as base } from 'e2e';
+${LOG_HELPER}
+const resume = Promise.withResolvers<void>();
+const finished = Promise.withResolvers<void>();
+const test = base.extend({
+  connection: async ({}, use) => {
+    await use('open');
+    log('connection.closed');
+  },
+  row: async ({ connection, context, screen }, use) => {
+    try {
+      await context.waitForScreen(async () => {
+        log('waiting');
+        await resume.promise;
+        try {
+          await test.step('stale trigger', async () => log('stale step')).catch((error) => log('step.' + error.code));
+          await screen.getByRole('button').count().catch((error) => log('read.' + error.code));
+        } finally {
+          finished.resolve();
+        }
+      });
+      await use(connection);
+    } finally {
+      resume.resolve();
+      await finished.promise;
+      await context.waitForScreen({ title: 'Home' });
+      await test.step('delete row', async () => log('row.deleted'));
+    }
+  },
+});
+test('interrupted', async ({ row }) => log('body'));
+`;
+    await withRunningCli({ files: { 'e2e.config.ts': config(), 'tests/wait.e2e.ts': file }, until: 'waiting' }, async (run) => {
+      run.signalGroup('SIGINT');
+      expect(await run.exit, run.output()).toBe(130);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      const attempt = report.run.results[0]?.attempts[0];
+      expect(attempt?.error?.code).toBe('INTERRUPTED');
+      expect(attempt?.secondaryErrors).toEqual([]);
+      expect(attempt?.steps).toMatchObject([
+        { api: 'context.waitForScreen', status: 'cancelled', error: { code: 'CANCELLED' } },
+        { api: 'context.waitForScreen', status: 'passed' },
+        { api: 'test.step', status: 'passed' },
+      ]);
+      expect(run.events()).toEqual(expect.arrayContaining(['step.CANCELLED', 'read.CANCELLED']));
+      expect(run.events().filter((event) => ['row.deleted', 'connection.closed', 'body', 'stale step'].includes(event))).toEqual(['row.deleted', 'connection.closed']);
+    });
+  }, 60_000);
+
+  it.each(['locator', 'screens'])('keeps an interrupted setup read out of cleanup errors (%s)', async (kind) => {
+    const read = kind === 'locator' ? "screen.getByRole('button').textContent()" : 'context.screens()';
+    const source = `import { TestError } from 'e2e/engine';
+async function block(signal: AbortSignal) {
+  log('reading');
+  await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+  throw new TestError('CANCELLED', 'setup read cancelled');
+}
+${config()
+    .replace('async locate() {', 'async locate(_, { signal }) { await block(signal);')
+    .replace('async list() {', 'async list({ signal }) { await block(signal);')}`;
+    const file = `import { appendFileSync } from 'node:fs';
+import { test as base } from 'e2e';
+${LOG_HELPER}
+const test = base.extend({
+  row: async ({ context, screen }, use) => {
+    try {
+      await ${read};
+      await use('ready');
+    } finally {
+      log('deleted');
+    }
+  },
+});
+test('interrupted', async ({ row }) => log('body'));
+`;
+    await withRunningCli({ files: { 'e2e.config.ts': source, 'tests/read.e2e.ts': file }, until: 'reading' }, async (run) => {
+      run.signalGroup('SIGINT');
+      expect(await run.exit, run.output()).toBe(130);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      expect(report.run.results[0]?.attempts[0]).toMatchObject({ error: { code: 'INTERRUPTED' }, secondaryErrors: [] });
+      expect(run.events().filter((event) => event === 'deleted' || event === 'body')).toEqual(['deleted']);
+    });
+  }, 60_000);
+
+  it.each(['fixture', 'dependency', 'body'])('reports an unfinished screen wait on interrupt (%s)', async (owner) => {
+    const wait = `await Promise.all([
+      ${owner === 'dependency' ? 'page.pending' : 'watch(context)'},
+      expect.poll(() => { polling.resolve(); return false; }).toBe(true),
+    ]);`;
+    const file = `import { appendFileSync } from 'node:fs';
+import { expect, test as base } from 'e2e';
+${LOG_HELPER}
+const polling = Promise.withResolvers<void>();
+const watch = (context) => context.waitForScreen(async () => {
+  await polling.promise;
+  log('waiting');
+  await new Promise(() => {});
+});
+${owner === 'body' ? `base('body', async ({ context }) => { ${wait} });` : `
+const test = base.extend({
+  page: async ({ context }, use) => {
+    await use({ pending: watch(context) });
+  },
+  row: async ({ ${owner === 'dependency' ? 'page' : 'context'} }, use) => {
+    try {
+      ${wait}
+      await use('row');
+    } finally {
+      log('cleaned');
+    }
+  },
+});
+test('fixture', async ({ row }) => log('body'));`}`;
+    await withRunningCli({ files: { 'e2e.config.ts': config(), 'tests/screen.e2e.ts': file }, until: 'waiting' }, async (run) => {
+      run.signalGroup('SIGINT');
+      expect(await run.exit, run.output()).toBe(130);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      const attempt = report.run.results[0]?.attempts[0];
+      expect(attempt?.error?.code).toBe('INTERRUPTED');
+      expect(attempt?.steps).toMatchObject([{
+        api: 'context.waitForScreen',
+        status: owner === 'fixture' ? 'cancelled' : 'failed',
+        error: { code: owner === 'fixture' ? 'CANCELLED' : 'STEP_NOT_AWAITED' },
+      }]);
+      expect(run.events().filter((event) => event === 'cleaned' || event === 'body')).toEqual(owner === 'body' ? [] : ['cleaned']);
+    });
+  }, 60_000);
+
+  it.each([
+    ['step', 'passed'],
+    ['expected rejection', 'passed'],
+    ['cleanup failure', 'failed'],
+    ['cancelled cleanup', 'cancelled'],
+  ])('keeps a cancelled setup poll out of teardown errors (%s)', async (cleanup, status) => {
+    const file = `import { appendFileSync } from 'node:fs';
+import { expect, test as base } from 'e2e';
+import { TestError } from 'e2e/engine';
+${LOG_HELPER}
+const release = Promise.withResolvers<void>();
+const pollDone = Promise.withResolvers<void>();
+const cleanupStarted = Promise.withResolvers<void>();
+const test = base.extend({
+  connection: async ({}, use) => {
+    await use('open');
+    log('connection.closed');
+    throw new Error('connection cleanup failed');
+  },
+  row: async ({ connection }, use) => {
+    try {
+      await Promise.all([
+        test.step('parallel setup', () => new Promise(() => {})),
+        expect.poll(async () => {
+          await test.step('read row', async () => {
+            log('setup.started');
+            await pollDone.promise;
+          });
+          await release.promise;
+          return connection;
+        }).toBe('open'),
+      ]);
+      await use('row');
+    } finally {
+      pollDone.resolve();
+      cleanupStarted.resolve();
+      ${cleanup === 'expected rejection' ? "await expect(Promise.reject(new Error('gone'))).rejects.toThrow('gone');" : ''}
+      await test.step('delete row', async () => {
+        log('cleanup.started');
+        await new Promise((resolve) => setImmediate(resolve));
+        log('setup.finished');
+        ${cleanup === 'cleanup failure' ? "throw new Error('row cleanup failed');" : ''}
+        ${cleanup === 'cancelled cleanup' ? "throw new TestError('CANCELLED', 'row cleanup cancelled');" : ''}
+      });
+    }
+  },
+});
+test.afterEach(async () => {
+  release.resolve();
+  await cleanupStarted.promise;
+  log('after.finished');
+});
+test('interrupted', async ({ row }) => log('body'));
+`;
+    await withRunningCli({ files: { 'e2e.config.ts': config(), 'tests/setup.e2e.ts': file }, until: 'setup.started' }, async (run) => {
+      run.signalGroup('SIGINT');
+      expect(await run.exit, run.output()).toBe(130);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      const attempt = report.run.results[0]?.attempts[0];
+      expect(attempt?.error).toMatchObject({ code: 'INTERRUPTED', phase: 'beforeEach' });
+      expect(attempt?.steps.filter((step) => step.api === 'test.step').map((step) => step.status)).toEqual([
+        'cancelled', 'cancelled', status,
+      ]);
+      expect(attempt?.secondaryErrors.map((error) => [error.phase, error.code, error.message])).toEqual([
+        ...(cleanup === 'cleanup failure' ? [['afterEach', 'ERROR', 'row cleanup failed']] : []),
+        ...(cleanup === 'cancelled cleanup' ? [['afterEach', 'CANCELLED', 'row cleanup cancelled']] : []),
+        ['afterEach', 'ERROR', 'connection cleanup failed'],
+      ]);
+      expect(run.events().filter((event) => ['after.finished', 'cleanup.started', 'setup.finished', 'connection.closed', 'body'].includes(event))).toEqual([
+        'after.finished', 'cleanup.started', 'setup.finished', 'connection.closed',
+      ]);
+    });
+  }, 60_000);
+
+  it.each(['pending', 'earlier'])('checks who started the guest launch during interrupted setup (%s fixture)', async (owner) => {
+    const opening = `async launch({ signal }) {
+          if (opened) {
+            log('guest.opening');
+            await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+            await new Promise((resolve) => setImmediate(resolve));
+            log('guest.cancelled');
+            signal.throwIfAborted();
+          }
+          opened = true;`;
+    const source = `let opened = false;\n${config().replace('async launch() {', opening)}`;
+    const file = `import { appendFileSync } from 'node:fs';
+import { expect, test as base } from 'e2e';
+${LOG_HELPER}
+const test = base.extend({
+  connection: async ({ launch }, use) => {
+    ${owner === 'earlier' ? "void launch({ name: 'guest' }).catch(() => {});" : ''}
+    await use('open');
+  },
+  row: async ({ connection, launch }, use) => {
+    ${owner === 'pending' ? "await launch({ name: 'guest' });" : "await expect.poll(() => { log('polling'); return false; }, { timeout: 60_000 }).toBe(true);"}
+    await use(connection);
+  },
+});
+test('interrupted', async ({ row }) => log('body'));
+`;
+    await withRunningCli({ files: { 'e2e.config.ts': source, 'tests/guest.e2e.ts': file }, until: 'guest.opening' }, async (run) => {
+      if (owner === 'earlier') await waitFor(() => run.events().includes('polling'), 10_000, 'the row fixture to start polling');
+      run.signalGroup('SIGINT');
+      expect(await run.exit, run.output()).toBe(130);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      const attempt = report.run.results[0]?.attempts[0];
+      expect(attempt?.error?.code).toBe('INTERRUPTED');
+      expect(attempt?.secondaryErrors.map((error) => error.code)).toEqual(owner === 'pending' ? [] : ['STEP_NOT_AWAITED']);
+      expect(run.events()).toContain('guest.cancelled');
+      expect(run.events()).not.toContain('body');
+    });
+  }, 60_000);
+
+  it('keeps a guest usable during interrupted fixture cleanup', async () => {
+    const file = `import { appendFileSync } from 'node:fs';
+import { expect, test as base } from 'e2e';
+${LOG_HELPER}
+const test = base.extend({
+  row: async ({ app, launch }, use) => {
+    const guest = await launch({ name: 'guest' });
+    try {
+      await expect.poll(() => { log('polling'); return false; }).toBe(true);
+      await use('row');
+    } finally {
+      await app.logs.snapshot();
+      await guest.app.logs.snapshot();
+    }
+  },
+});
+test('interrupted', async ({ row }) => log('body'));
+`;
+    await withRunningCli({ files: { 'e2e.config.ts': config(), 'tests/guest.e2e.ts': file }, until: 'polling' }, async (run) => {
+      run.signalGroup('SIGINT');
+      expect(await run.exit, run.output()).toBe(130);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      const attempt = report.run.results[0]?.attempts[0];
+      expect(attempt?.error?.code).toBe('INTERRUPTED');
+      expect(attempt?.steps.filter((step) => step.api === 'app.logs.snapshot')).toMatchObject([
+        { status: 'passed' },
+        { actor: 'guest', status: 'passed' },
+      ]);
+      expect(run.events()).not.toContain('body');
+    });
+  }, 60_000);
+
+  it('reports a failed soft assertion while interrupted fixture setup waits for teardown', async () => {
+    const file = `import { appendFileSync } from 'node:fs';
+import { expect, test as base } from 'e2e';
+${LOG_HELPER}
+const release = Promise.withResolvers<void>();
+const test = base.extend({
+  row: async ({}, use) => {
+    log('setup.started');
+    await release.promise;
+    await expect.soft(Promise.resolve('stale')).resolves.toBe('ready');
+    await use('row');
+  },
+});
+test.afterEach(() => release.resolve());
+test('interrupted', async ({ row }) => log('body'));
+`;
+    await withRunningCli({ files: { 'e2e.config.ts': config(), 'tests/setup.e2e.ts': file }, until: 'setup.started' }, async (run) => {
+      run.signalGroup('SIGINT');
+      expect(await run.exit, run.output()).toBe(130);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      const attempt = report.run.results[0]?.attempts[0];
+      expect(attempt?.error).toMatchObject({ code: 'INTERRUPTED', phase: 'beforeEach' });
+      expect(attempt?.secondaryErrors).toMatchObject([{ code: 'ASSERTION_FAILED', phase: 'afterEach' }]);
+      expect(run.events()).not.toContain('body');
+    });
+  }, 60_000);
+
+  it.each([
+    ['test.step', `test.step('create row', async () => {
+      log('setup.started');
+      await new Promise(() => {});
+    })`],
+    ['screen.navigate', "screen.navigate('app://fake/Rows')"],
+  ])('limits a hung %s in interrupted fixture setup to its cleanup budget, reports it, and still closes the session', async (api, hangs) => {
+    const file = `import { appendFileSync } from 'node:fs';
+import { test as base } from 'e2e';
+${LOG_HELPER}
+const test = base.extend({
+  row: async ({ screen }, use) => {
+    await ${hangs};
+    await use('row');
+  },
+});
+test.afterEach(() => new Promise((resolve) => setTimeout(resolve, 500)));
+test('interrupted', async ({ row }) => log('body'));
+`;
+    const files = {
+      'e2e.config.ts': config().replace(`cleanupTimeout: ${CLEANUP_TIMEOUT_MS}`, 'cleanupTimeout: 1_500').replace('await cancelled;', 'await new Promise(() => {});'),
+      'tests/setup.e2e.ts': file,
+    };
+    await withRunningCli({ files, until: 'setup.started' }, async (run) => {
+      run.signalGroup('SIGINT');
+      expect(await run.exit, run.output()).toBe(130);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      expect(report.run.results[0]?.attempts[0]).toMatchObject({
+        status: 'interrupted',
+        steps: [{ api, status: 'cancelled', error: { code: 'CANCELLED' } }],
+        secondaryErrors: [{ code: 'CANCELLED', phase: 'afterEach', message: `${api} cancelled` }],
+      });
+      expect(run.events()).toContain('close');
+      expect(run.events()).not.toContain('body');
+    });
+  }, 60_000);
+
+  it('gives an interrupted fixture no new cleanup budget after a hook spent the shared one', async () => {
+    const file = `import { appendFileSync } from 'node:fs';
+import { expect, test as base } from 'e2e';
+${LOG_HELPER}
+const hangs = () => expect.poll(() => 1, { timeout: 600_000 }).toBe(2);
+const test = base.extend({
+  row: async ({}, use) => {
+    log('setup.started');
+    try {
+      await hangs();
+      await use('row');
+    } finally {
+      await hangs();
+    }
+  },
+});
+test.afterEach(hangs);
+test('interrupted', async ({ row }) => log('body'));
+`;
+    const files = {
+      'e2e.config.ts': config().replace(`cleanupTimeout: ${CLEANUP_TIMEOUT_MS}`, 'cleanupTimeout: 1_500'),
+      'tests/setup.e2e.ts': file,
+    };
+    await withRunningCli({ files, until: 'setup.started' }, async (run) => {
+      run.signalGroup('SIGINT');
+      expect(await run.exit, run.output()).toBe(130);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      expect(report.run.results[0]?.attempts[0]?.secondaryErrors.at(-1)).toMatchObject({
+        code: 'TEST_TIMEOUT', phase: 'afterEach', message: 'the 1500 ms cleanupTimeout, counted from the interrupt, ran out',
+      });
+      expect(run.events()).toContain('close');
+    });
+  }, 60_000);
 
   it('runs afterAll within its cleanup budget after an interrupt', async () => {
     const file = `${SLEEPING_TEST}

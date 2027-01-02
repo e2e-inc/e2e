@@ -18,7 +18,7 @@ import {
 import { lateExpectedFailureError, type ExpectedFailureInfo } from '../internal/expected-failure.ts';
 import { attemptStep, isRuntimeSkip, recordTeardownThrow, type CaughtRuntimeSkip } from '../internal/skip.ts';
 import { settleExpectedFailure } from './expected-failure.ts';
-import { Deadline, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
+import { cancelledError, Deadline, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { AttemptTimeout } from './attempt-timeout.ts';
 import { failsOnAppError, requireAppErrors, uncaughtAppErrorFailure } from './app-errors.ts';
@@ -225,7 +225,11 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
       const attemptFixtures = planAttemptFixtures(target, registered, {
         beforeEach: realms.hooksFor(realm, registered, 'beforeEach'),
         afterEach: realms.hooksFor(realm, registered, 'afterEach'),
-      }).open({ builtIns, pool: workerFixtures, signal: budget.signal });
+      }).open({
+        builtIns, pool: workerFixtures, signal: budget.signal,
+        interruption: () => env.signal.aborted ? cancelledError() : undefined,
+        sessionSignal: env.signal,
+      });
       fixtures = attemptFixtures;
       const polls = new PollScope('the test body');
       const publication = new AbortController();
@@ -417,9 +421,9 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
         }, publication.signal);
         steps.phase = 'afterEach';
         for (const hook of started.teardowns) {
-          const hookAbort = budget.enter(env.signal, config.cleanupTimeout);
+          const hookAbort = budget.enter(hook.signal ?? env.signal, config.cleanupTimeout);
           try {
-            await runHook(hook.label, hook.run, new AttemptTimeout(budget, config.cleanupTimeout, steps), () => hookAbort.abort());
+            await runHook(hook.label, () => hook.run(budget.signal), new AttemptTimeout(budget, config.cleanupTimeout, steps), () => hookAbort.abort());
           } catch (cause) {
             recordTeardownThrow(cause, started.skipped && errors.length === 0, (late) => errors.push(serialize(late, 'afterEach')));
           }

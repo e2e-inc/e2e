@@ -1,3 +1,5 @@
+import { getEventListeners } from 'node:events';
+import { currentOperationScope } from '@e2e-dev/core/lib/run/operation-scope';
 import { describe, expect, it, vi } from 'vitest';
 import { checkDeclaredFixtures, planAttempt, planSuiteHook, type FixturePlan } from '../../src/collect/fixture-plan.ts';
 import type { FixtureDefinition, SuiteHook, TestBody, TestHook } from '../../src/collect/registry.ts';
@@ -69,6 +71,7 @@ const plannedScope = (plan: FixturePlan, definition: FixtureDefinition): Fixture
 interface AttemptOptions {
   readonly pool?: WorkerFixturePool;
   readonly signal?: AbortSignal;
+  readonly sessionSignal?: AbortSignal;
   readonly target?: BuiltInTarget;
   readonly builtIns?: object;
   readonly hooks?: readonly TestHook[];
@@ -82,6 +85,7 @@ function attempt(chain: readonly FixtureDefinition[], names: readonly string[], 
     builtIns: attemptBuiltIns(options.builtIns ?? { platform: 'toy' }),
     pool: options.pool ?? new WorkerFixturePool(target),
     signal: options.signal,
+    sessionSignal: options.sessionSignal,
   });
   return { ...bound, body: () => call(bound, test) };
 }
@@ -500,6 +504,33 @@ describe('fixtures that extend a built-in', () => {
 });
 
 describe('test fixtures', () => {
+  it.each(['success', 'setup failure', 'teardown failure'])('releases the session listener after %s', async (outcome) => {
+    const session = new AbortController();
+    const row = fixture('row', async (_fixtures, use) => {
+      if (outcome === 'setup failure') throw new Error(outcome);
+      await use('ready');
+      if (outcome === 'teardown failure') throw new Error(outcome);
+    });
+    const bound = attempt([row], ['row'], { sessionSignal: session.signal });
+    const completion = bound.setUp().then(() => bound.teardowns()[0]!.run());
+    expect(await completion.then(() => 'success', (error: Error) => error.message)).toBe(outcome);
+    expect(getEventListeners(session.signal, 'abort')).toEqual([]);
+  });
+
+  it('forwards session cancellation until the fixture finishes teardown', async () => {
+    const session = new AbortController();
+    const row = fixture('row', async (_fixtures, use) => {
+      const setup = currentOperationScope()?.fixture?.signal;
+      await use('ready');
+      expect(setup?.aborted).toBe(false);
+      session.abort();
+      expect(setup?.aborted).toBe(true);
+    });
+    const bound = attempt([row], ['row'], { sessionSignal: session.signal });
+    await bound.setUp();
+    await bound.teardowns()[0]!.run();
+  });
+
   it('retains cleanup when the attempt aborts immediately after use provides a value', async () => {
     const abort = new AbortController();
     const log: string[] = [];

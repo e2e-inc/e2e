@@ -868,7 +868,11 @@ export class TargetExecutor implements SerialHost {
         attemptEnd.signal,
       );
 
-      const fixtures = fixturePlan.open({ builtIns, pool: this.workerFixtures, signal: attemptAbort.signal });
+      const interrupted = () => new E2EError('interrupted', 'INTERRUPTED', interruptedInPhase(this.interruptSignal, phase));
+      const fixtures = fixturePlan.open({
+        builtIns, pool: this.workerFixtures, signal: attemptAbort.signal,
+        interruption: () => this.interruptSignal.aborted ? interrupted() : undefined,
+      });
 
       const abandonNotAwaited = async (): Promise<E2EError[]> => {
         if (attemptEnd.signal.aborted) return [];
@@ -913,11 +917,7 @@ export class TargetExecutor implements SerialHost {
       };
 
       const work = this.options.isolated
-        ? withAbort(
-            runInPollScope(bodyPolls, mainWork),
-            this.interruptSignal,
-            () => new E2EError('interrupted', 'INTERRUPTED', interruptedInPhase(this.interruptSignal, phase)),
-          )
+        ? withAbort(runInPollScope(bodyPolls, mainWork), this.interruptSignal, interrupted)
         : runInPollScope(bodyPolls, mainWork);
       const body = Promise.race([
         work,
@@ -973,9 +973,11 @@ export class TargetExecutor implements SerialHost {
       enter('afterEach');
       const teardowns = fixtures.cleanup();
       for (const teardown of teardowns) {
-        const hookAbort = budget.enter(this.options.cleanupSignal, this.config.cleanupTimeout);
+        const { cleanupSignal } = this.options;
+        const hookSignal = teardown.signal === undefined ? cleanupSignal : AbortSignal.any([cleanupSignal, teardown.signal]);
+        const hookAbort = budget.enter(hookSignal, this.config.cleanupTimeout);
         try {
-          await runHook(teardown.label, teardown.run, new AttemptTimeout(budget, this.config.cleanupTimeout, steps), () =>
+          await runHook(teardown.label, () => teardown.run(budget.signal), new AttemptTimeout(budget, this.config.cleanupTimeout, steps), () =>
             hookAbort.abort(),
           );
         } catch (cause) {

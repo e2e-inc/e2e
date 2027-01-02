@@ -268,7 +268,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
           }
           await sleep(Math.min(POLL_INTERVAL_MS, deadline.remaining()), engine.signal);
         }
-      });
+      }, { cancelOnInterrupt: true });
     },
     ...(windows.opens
       ? {

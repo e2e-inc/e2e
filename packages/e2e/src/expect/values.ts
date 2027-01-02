@@ -19,6 +19,7 @@ import { isPendingFailure } from '@e2e-dev/core/lib/engine/pending-errors';
 import { format, formatStrict, isError } from './format.ts';
 import { isCloseTo, validDigits } from './close-to.ts';
 import { withMessage } from './heading.ts';
+import { currentOperationScope } from '@e2e-dev/core/lib/run/operation-scope';
 import { anySignal, checkOptions, retry, track } from './retry.ts';
 import { describeExpected, isInstance, matchesThrown } from './thrown.ts';
 import { collectionEquality } from './collection-equality.ts';
@@ -195,6 +196,8 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     }
 
     checkOptions(label, options);
+    const wait = currentOperationScope()?.fixture?.wait;
+    if (wait !== undefined) await wait;
     const context = currentAttempt() ?? runningSuiteHook();
     await retry((): unknown => Reflect.apply(block, undefined, []), (result) => {
       if ('error' in result) {
@@ -617,6 +620,14 @@ export const VALUE_MATCHER_NAMES = Object.keys(VALUE_MATCHERS) as ValueMatcherNa
 
 export type ValueMatcher = (this: unknown, ...args: unknown[]) => unknown;
 
+function observeRejection(actual: unknown): void {
+  if (!types.isPromise(actual)) return;
+  try {
+    void Promise.prototype.then.call(actual, undefined, () => undefined);
+  } catch {
+  }
+}
+
 async function settled(
   actual: unknown,
   kind: 'resolves' | 'rejects',
@@ -624,12 +635,7 @@ async function settled(
   signal: AbortSignal | undefined,
 ): Promise<{ readonly settledWith: unknown }> {
   if (signal?.aborted === true) {
-    if (types.isPromise(actual)) {
-      try {
-        void Promise.prototype.then.call(actual, undefined, () => undefined);
-      } catch {
-      }
-    }
+    observeRejection(actual);
     throw abortError(signal, cancelledError);
   }
   const then: unknown = (actual as { then?: unknown } | null | undefined)?.then;
@@ -662,14 +668,16 @@ function promised<T>(
   const matchers = Object.fromEntries(
     VALUE_MATCHER_NAMES.map((name) => [
       name,
-      (...args: unknown[]) =>
-        track(`expect(...).${kind}.${negated ? 'not.' : ''}${name}(...)`, async (trackSignal) => {
+      (...args: unknown[]) => {
+        if (currentOperationScope()?.fixture?.wait !== undefined) observeRejection(actual);
+        return track(`expect(...).${kind}.${negated ? 'not.' : ''}${name}(...)`, async (trackSignal) => {
           const signal = anySignal([trackSignal, (currentAttempt() ?? runningSuiteHook())?.budget.signal]);
           const { settledWith } = await settled(actual, kind, message, signal);
           if (signal?.aborted === true) throw abortError(signal, cancelledError);
           const expectation = new ValueExpectationImpl(settledWith, negated, message, kind);
           return (expectation[name] as ValueMatcher).apply(expectation, args);
-        }),
+        });
+      },
     ]),
   );
   return {
