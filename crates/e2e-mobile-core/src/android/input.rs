@@ -762,7 +762,7 @@ impl AndroidSession {
     }
 
     fn focused_field_text(&mut self, call: &Call) -> Option<String> {
-        let tree = self.read_tree(&call.capped(POLL)).ok()?;
+        let tree = self.read_tree(&call.capped(TYPED_WAIT)).ok()?;
         let field = tree.windows.iter().flat_map(|window| &window.nodes).find(|node| node.has(bits::FOCUSED) && node.has(bits::EDITABLE))?;
         if field.has(bits::PASSWORD) {
             return None;
@@ -774,7 +774,7 @@ impl AndroidSession {
     /// accessibility tree without failing when a field reformats, filters, or moves focus.
     fn wait_for_typed_text(&mut self, typed: &str, before: Option<&str>, call: &Call) -> Outcome<()> {
         let wait = call.capped(TYPED_WAIT);
-        let before_hits = before.map_or(0, |text| text.matches(typed).count());
+        let mut baseline = before.map(str::to_owned);
         let mut last_seen: Option<String> = None;
         let mut unchanged_since: Option<Instant> = None;
         let outcome = wait.until(TYPED_WAIT, POLL, || {
@@ -790,10 +790,15 @@ impl AndroidSession {
                 return Ok(Some(()));
             }
             let text = if field.has(bits::HINT_SHOWING) { "" } else { field.text.as_deref().unwrap_or("") };
-            if text.matches(typed).count() > before_hits {
+            let Some(prev) = baseline.as_deref() else {
+                baseline = Some(text.to_owned());
+                last_seen = Some(text.to_owned());
+                return Ok(None);
+            };
+            if text.matches(typed).count() > prev.matches(typed).count() {
                 return Ok(Some(()));
             }
-            let changed = before.is_none_or(|prev| prev != text);
+            let changed = prev != text;
             if changed && last_seen.as_deref() == Some(text) {
                 if unchanged_since.is_some_and(|since| since.elapsed() >= TYPED_SETTLES) {
                     return Ok(Some(()));
