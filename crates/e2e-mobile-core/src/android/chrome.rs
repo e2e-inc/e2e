@@ -11,16 +11,18 @@ const ARM: &str = r#"f=/data/local/tmp/chrome-command-line; s=--force-renderer-a
 [ "$(getprop ro.build.type)" != user ] && ! pidof "$p" >/dev/null || exit 0
 [ ! -e $f.e2e ] || mv $f.e2e $f
 if [ -e $f ]; then
-  if [ "$(cat $f)" != "_ $s=complete" ]; then
+  if [ -e $f.e2e.owned ] && [ "$(cat $f)" = "_ $s=complete" ]; then
+    :
+  else
     ! grep -q -e "$s" $f && [ -w $f ] && cp -p $f $f.e2e || exit 0
     w=$(cat $f); printf '%s %s\n' "${w:-_}" "$s=complete" > $f
   fi
 else
-  printf '_ %s\n' "$s=complete" > $f && chmod 644 $f
+  : > $f.e2e.owned && printf '_ %s\n' "$s=complete" > $f && chmod 644 $f
 fi
 echo armed"#;
 
-const DISARM: &str = "f=/data/local/tmp/chrome-command-line; if [ -e $f.e2e ]; then mv $f.e2e $f; else rm -f $f; fi";
+const DISARM: &str = "f=/data/local/tmp/chrome-command-line; if [ -e $f.e2e ]; then mv $f.e2e $f; else rm -f $f; fi; rm -f $f.e2e.owned";
 
 pub fn is_chrome(package: &str) -> bool {
     matches!(package, "com.android.chrome" | "com.chrome.beta" | "com.chrome.dev" | "com.chrome.canary" | "org.chromium.chrome")
