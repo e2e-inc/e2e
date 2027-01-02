@@ -521,7 +521,8 @@ export function projectSnapshot(
   const build = (position: number, parent: ProjectedNode | undefined, parentOnKeyboard: boolean): SemanticNode => {
     const source = raw[position] as RawNode;
     const id = options.mintId();
-    const webToggle = isWebToggle(source, parent);
+    const described = describedRole(source, echoedTexts.has(position));
+    const webToggle = described === undefined && isWebToggle(source, parent);
     const kind = webToggle ? 'button' : kindOf(source);
     const onKeyboard = parentOnKeyboard || source.onKeyboard;
     const rect = rectOf(source);

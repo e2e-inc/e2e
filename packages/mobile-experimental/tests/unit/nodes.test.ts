@@ -523,6 +523,7 @@ describe('snapshot projection', () => {
       { depth: 1, role: 'android.webkit.WebView' },
       { depth: 2, role: 'android.widget.ToggleButton', roleDescription: 'toggle button', label: 'Bold', value: 'Off' },
       { depth: 2, role: 'android.widget.ToggleButton', roleDescription: 'toggle button', label: 'Italic', checked: true },
+      { depth: 2, role: 'android.widget.ToggleButton', roleDescription: 'switch', label: 'Dark mode', checked: true },
       { depth: 2, role: 'android.view.View', roleDescription: 'column header', label: 'Name', heading: true },
       { depth: 2, role: 'android.view.View', roleDescription: 'row header', label: 'Row 1', heading: true },
       { depth: 2, role: 'android.view.View', label: 'Title', heading: true },
@@ -532,6 +533,8 @@ describe('snapshot projection', () => {
     expect(byName('Bold')).toMatchObject({ role: 'button', states: { pressed: false } });
     expect(byName('Bold').states?.checked).toBeUndefined();
     expect(byName('Italic')).toMatchObject({ role: 'button', states: { pressed: true } });
+    expect(byName('Dark mode')).toMatchObject({ role: 'switch', states: { checked: true } });
+    expect(byName('Dark mode').states?.pressed).toBeUndefined();
     expect(byName('Name').role).toBe('columnheader');
     expect(byName('Row 1').role).toBe('rowheader');
     expect(byName('Title').role).toBe('heading');

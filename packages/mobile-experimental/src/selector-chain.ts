@@ -257,9 +257,10 @@ function kindOf(entry: ProjectedNode, platform: MobilePlatform): string {
   const headerCell = normalizedDesc === undefined ? undefined : HEADER_CELL_KINDS[normalizedDesc];
   if (headerCell !== undefined) return headerCell;
   if (node.heading) return 'heading';
-  if (platform === 'android' && entry.kind === 'button' && sitsInWebView(entry) && foldedRole(roleOrElement(node)).endsWith('togglebutton')) return 'button';
   const described = normalizedDesc === undefined ? undefined : DESCRIBED_KINDS.get(normalizedDesc);
-  return described ?? kind ?? plainSpelling(roleOrElement(node));
+  if (described !== undefined) return described;
+  if (platform === 'android' && entry.kind === 'button' && sitsInWebView(entry) && foldedRole(roleOrElement(node)).endsWith('togglebutton')) return 'button';
+  return kind ?? plainSpelling(roleOrElement(node));
 }
 
 const TAB_BUTTONS: ReadonlySet<string | undefined> = new Set(['_UITabButton', 'UITabBarButton']);
