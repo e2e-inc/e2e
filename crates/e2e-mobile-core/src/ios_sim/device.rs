@@ -419,13 +419,10 @@ impl Device {
     pub fn clear_data(&self, app: &App, call: &Call) -> Outcome<()> {
         let data = app.data.as_ref().ok_or_else(|| DriverFailure::unsupported(format!("{} keeps its data where it cannot be cleared", app.info.bundle_id)))?;
         for container in std::iter::once(data).chain(&app.groups) {
-            let preferences = container.join("Library/Preferences");
-            for file in children(&preferences)? {
-                if file.extension().is_some_and(|extension| extension == "plist") {
-                    // A file with no keys is refused, and removed with the others.
-                    let _ = self.run_tool(DEFAULTS, &["delete", &file.to_string_lossy()], call);
-                    call.check()?;
-                }
+            for file in preference_files(container)? {
+                // A file with no keys is refused, and removed with the others.
+                let _ = self.run_tool(DEFAULTS, &["delete", &file.to_string_lossy()], call);
+                call.check()?;
             }
             for entry in children(container)? {
                 if entry.file_name().is_none_or(|name| !KEPT_IN_CONTAINER.iter().any(|kept| name == *kept)) {
@@ -730,6 +727,28 @@ fn remove(path: &Path) -> Outcome<()> {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(DriverFailure::engine(format!("{}: {error}", path.display()))),
         _ => Ok(()),
     }
+}
+
+/// Returns regular `.plist` files inside `container/Library/Preferences` safe to pass to `defaults delete`, skipping
+/// symlinks at the container root, `Library`, `Preferences`, and file levels.
+fn preference_files(container: &Path) -> Outcome<Vec<PathBuf>> {
+    let library = container.join("Library");
+    let preferences = library.join("Preferences");
+    for directory in [container, library.as_path(), preferences.as_path()] {
+        match std::fs::symlink_metadata(directory) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Ok(Vec::new()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(DriverFailure::engine(format!("{}: {error}", directory.display()))),
+        }
+    }
+    let mut files = Vec::new();
+    for file in children(&preferences)? {
+        if file.extension().is_some_and(|extension| extension == "plist") && std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
+            files.push(file);
+        }
+    }
+    Ok(files)
 }
 
 fn app(bundle_id: &str, info: &Dict) -> App {
@@ -1218,5 +1237,37 @@ mod tests {
         let kept = outside.join("kept").exists();
         std::fs::remove_dir_all(&root).expect("removed");
         assert!(kept);
+    }
+
+    #[test]
+    fn preference_files_skip_symlinks_at_every_level() {
+        let root = std::env::temp_dir().join(format!("e2e-prefs-{}", uptime_ns()));
+        let (container, outside) = (root.join("container"), root.join("outside"));
+        let prefs = container.join("Library/Preferences");
+        std::fs::create_dir_all(&prefs).expect("prefs");
+        std::fs::create_dir_all(outside.join("Preferences")).expect("outside");
+        let regular = prefs.join("app.plist");
+        let outside_plist = outside.join("Preferences/secret.plist");
+        std::fs::write(&regular, "").expect("regular");
+        std::fs::write(&outside_plist, "").expect("outside");
+        std::os::unix::fs::symlink(&outside_plist, prefs.join("linked.plist")).expect("link plist");
+
+        assert_eq!(preference_files(&container).expect("regular only"), vec![regular]);
+
+        let linked_prefs = root.join("linked-prefs");
+        std::fs::create_dir_all(linked_prefs.join("Library")).expect("lib");
+        std::os::unix::fs::symlink(outside.join("Preferences"), linked_prefs.join("Library/Preferences")).expect("link prefs");
+        assert!(preference_files(&linked_prefs).expect("linked prefs").is_empty());
+
+        let linked_lib = root.join("linked-lib");
+        std::fs::create_dir_all(&linked_lib).expect("container");
+        std::os::unix::fs::symlink(&outside, linked_lib.join("Library")).expect("link lib");
+        assert!(preference_files(&linked_lib).expect("linked lib").is_empty());
+
+        let linked_root = root.join("linked-root");
+        std::os::unix::fs::symlink(&container, &linked_root).expect("link root");
+        assert!(preference_files(&linked_root).expect("linked root").is_empty());
+
+        std::fs::remove_dir_all(&root).expect("removed");
     }
 }
