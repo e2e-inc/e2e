@@ -200,10 +200,11 @@ function sdkProblem({ platforms }: AppInfo, kinds: readonly IosTargetKind[]): st
 
 function nameProblem({ bundleId, displayName, bundleName }: AppInfo, target: string | undefined): string | undefined {
   if (target === undefined || target === '') return undefined;
+  const name = displayName ?? bundleName;
+  if (name?.toLowerCase() === target.toLowerCase()) return undefined;
   if (isBundleId(target)) {
     return bundleId === undefined || bundleId === target ? undefined : `has CFBundleIdentifier ${bundleId}, but app.bundleId is ${target}`;
   }
-  const name = displayName ?? bundleName;
-  if (name === undefined || name.toLowerCase() === target.toLowerCase()) return undefined;
+  if (name === undefined) return undefined;
   return `has ${displayName === undefined ? 'CFBundleName' : 'CFBundleDisplayName'} ${name}, but app.bundleId is ${target}`;
 }

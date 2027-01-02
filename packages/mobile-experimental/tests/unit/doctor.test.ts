@@ -289,6 +289,10 @@ describe('doctor', () => {
       message: dottedAppDir,
     });
 
+    const notesDir = writeAppBundle(dir, 'Notes.app', { ...named, CFBundleDisplayName: 'Notes.io' });
+    const notes = doctorHarness({ appPath: 'Notes.app', bundleId: 'notes.IO' });
+    expect((await notes.engine.doctor!(info(notes, dir)))[0]).toEqual({ id: 'app-path', status: 'pass', message: notesDir });
+
     const rejectedBundleName = doctorHarness({ appPath: 'SwiftUI.app', bundleId: 'HelloApp' });
     expect((await rejectedBundleName.engine.doctor!(info(rejectedBundleName, dir)))[0]).toEqual({
       id: 'app-path',
@@ -296,8 +300,8 @@ describe('doctor', () => {
       message: `app.appPath ${appDir} has CFBundleDisplayName With-SwiftUI, but app.bundleId is HelloApp`,
     });
 
-    const fallbackDir = writeAppBundle(dir, 'Fallback.APP', named);
-    const byBundleName = doctorHarness({ appPath: 'Fallback.APP', bundleId: 'helloapp' });
+    const fallbackDir = writeAppBundle(dir, 'Fallback.APP', { ...named, CFBundleName: 'Rocket.Chat' });
+    const byBundleName = doctorHarness({ appPath: 'Fallback.APP', bundleId: 'rocket.chat' });
     expect((await byBundleName.engine.doctor!(info(byBundleName, dir)))[0]).toEqual({
       id: 'app-path',
       status: 'pass',
