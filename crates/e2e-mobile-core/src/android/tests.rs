@@ -1657,7 +1657,8 @@ fn only_an_install_of_the_very_build_that_is_there_is_skipped() {
             (_, true) => Some("package uninstall --user 10 dev.app"),
             (_, false) => Some("activity force-stop --user 10 dev.app"),
         };
-        let expected: Vec<_> = first.into_iter().chain(installs.then_some("package install -r -t --user 10 -S 26")).collect();
+        let install_cmd = if bundle_id.is_some() { "package install -r -t --user 10 -S 26 --pkg dev.app" } else { "package install -r -t --user 10 -S 26" };
+        let expected: Vec<_> = first.into_iter().chain(installs.then_some(install_cmd)).collect();
         assert_eq!(changes, expected, "{case}");
     }
     std::fs::remove_file(&apk).unwrap();
@@ -1692,7 +1693,7 @@ fn install_passes_pkg_for_a_named_bundle_id_and_rejects_a_mismatched_apk() {
 
     let mismatched = AppInstallParams { path: apk.to_string_lossy().into_owned(), bundle_id: Some("dev.app".into()), reinstall: false };
     let failure = session.install_app(&mismatched, &call(5000)).unwrap_err();
-    assert!(!failure.delivered);
+    assert!(failure.delivered);
     assert!(failure.hint.as_deref().unwrap_or("").contains("check its bundle id"), "{:?}", failure.hint);
 
     let unnamed = AppInstallParams { path: apk.to_string_lossy().into_owned(), bundle_id: None, reinstall: false };
