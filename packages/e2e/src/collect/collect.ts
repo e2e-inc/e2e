@@ -20,15 +20,17 @@ import {
   type ModuleRegistration,
   type RegisteredTest,
 } from './registry.ts';
-import { parallelPlacements, type ParallelPlacement } from './parallel.ts';
+import { combinedLocks, parallelPlacements, type ParallelPlacement } from './parallel.ts';
 import type { SourceLocation } from '@e2e-dev/core/lib/internal/source';
 import type { TestIdentity } from '../run/records.ts';
+import { unnamedScreenshotTitle } from '../run/screenshots.ts';
 import type { TestOptions } from '../types/test.ts';
 
 export interface CollectedTest extends RegisteredTest, TestIdentity {
   readonly serialRoot: GroupNode | undefined;
   readonly parallel: ParallelPlacement;
   readonly selected: boolean;
+  readonly screenshotTitleShared: boolean;
 }
 
 export function testIdentity(test: CollectedTest): TestIdentity {
@@ -115,8 +117,18 @@ const NEAR_MISS_SUFFIXES = [
   '*.e2e.spec.ts',
 ];
 
-function findNearMissTestFiles(projectRoot: string, patterns: readonly string[]): string[] {
-  const { include, exclude } = compileGlobList(patterns);
+const E2E_SUFFIXES = [
+  '*.e2e.ts',
+  '*.e2e.mts',
+  '*.e2e.js',
+  '*.e2e.mjs',
+  '*.e2e.tsx',
+];
+
+function findNearMissTestFiles(projectRoot: string, patternLists: readonly (readonly string[])[]): string[] {
+  const compiled = patternLists.map((patterns) => compileGlobList(patterns));
+  const include = compiled.flatMap((entry) => entry.include);
+  const exclude = compiled.flatMap((entry) => entry.exclude);
   const prefixes = new Set(
     include.map((glob) => {
       const literal = literalPrefix(glob);
@@ -124,12 +136,14 @@ function findNearMissTestFiles(projectRoot: string, patterns: readonly string[])
       return literal.join('/');
     }),
   );
-  const candidates = [...prefixes].flatMap((prefix) =>
+  const scoped = [...prefixes].flatMap((prefix) =>
     NEAR_MISS_SUFFIXES.map((suffix) => (prefix === '' ? `**/${suffix}` : `${prefix}/**/${suffix}`)),
   );
-  return discoverFiles(projectRoot, candidates).filter(
-    (file) => ![...include, ...exclude].some((glob) => matchesGlob(glob, file)),
-  );
+  const elsewhere = E2E_SUFFIXES.map((suffix) => `**/${suffix}`);
+  const candidates = [...new Set([...scoped, ...elsewhere])];
+  return discoverFiles(projectRoot, [...candidates, '!**/dist/**', '!**/build/**'])
+    .filter((file) => ![...include, ...exclude].some((glob) => matchesGlob(glob, file)))
+    .toSorted(compareCodePoints);
 }
 
 interface TargetScope {
@@ -280,6 +294,23 @@ function deriveSerialIds(
   return resolved;
 }
 
+function sharedScreenshotTitles(tests: readonly RegisteredTest[]): boolean[] {
+  const groups = new Map<string, { readonly titlePath: string; readonly scope: TargetScope }[]>();
+  const entries = tests.map((registered) => {
+    const title = unnamedScreenshotTitle(registered.titlePath, false);
+    const group = groups.get(title) ?? [];
+    groups.set(title, group);
+    const entry = {
+      titlePath: JSON.stringify(registered.titlePath),
+      scope: resolveTargetScope([...groupChain(registered.group).map((node) => node.options), registered.options]),
+    };
+    group.push(entry);
+    return { entry, group };
+  });
+  return entries.map(({ entry, group }) => group.length > 1 && group.some((other) =>
+    other.titlePath !== entry.titlePath && other.scope.platforms?.length !== 0 && !scopesDisjoint(other.scope, entry.scope)));
+}
+
 function declaredIn(absolutePath: string, source: SourceLocation | undefined): boolean {
   if (source === undefined) return false;
   return source.file === absolutePath || realPath(source.file) === realPath(absolutePath);
@@ -301,16 +332,20 @@ function toCollectedTests(
       selected &&
       (lines === undefined || (declaredIn(absolutePath, registered.source) && lines.includes(registered.source!.line))),
   );
+  const shared = sharedScreenshotTitles(registration.tests);
   return registration.tests.map((registered, index) => {
     const serialRoot = serialRoots[index];
+    const groups = groupChain(registered.group);
     return {
       ...registered,
       file,
       id: ids[index]!,
       serialRoot,
-      parallel: placementOf(groupChain(registered.group)),
+      parallel: placementOf(groups),
+      locks: combinedLocks([registration, ...groups, registered]),
       serialId: serialRoot === undefined ? undefined : serialIds.get(serialRoot),
       selected: isSelected[index]!,
+      screenshotTitleShared: shared[index]!,
     };
   });
 }
@@ -324,11 +359,11 @@ export function relativeToRoot(
     ? platformPath.relative(projectRoot, filePath)
     : filePath;
   if (platformPath.isAbsolute(relative)) {
-    throw new CollectionError(`test file is outside the project root: ${filePath}`);
+    throw new CollectionError(`test file is outside the project root (${projectRoot}): ${filePath}; run from the directory holding e2e.config.* or pass --config <path>`);
   }
   const normalized = path.posix.normalize(relative.split(platformPath.sep).join('/'));
   if (normalized === '..' || normalized.startsWith('../')) {
-    throw new CollectionError(`test file is outside the project root: ${filePath}`);
+    throw new CollectionError(`test file is outside the project root (${projectRoot}): ${filePath}; run from the directory holding e2e.config.* or pass --config <path>`);
   }
   return normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
 }
@@ -482,18 +517,34 @@ export async function collectSetups(config: ResolvedConfig, signal?: AbortSignal
   return { files, tests: files.flatMap((entry) => entry.tests), nearMisses: [], unmatchedPositionals: [], uncollected };
 }
 
+export interface DiscoveredFiles {
+  readonly selectedByTarget: ReadonlyMap<string, number>;
+  readonly hasLineFilter: boolean;
+}
+
 export async function collect(
   config: ResolvedConfig,
   positionals: readonly string[] = [],
   graph?: string,
   selection?: FileSelection,
   signal?: AbortSignal,
+  onDiscovered?: (discovered: DiscoveredFiles) => void,
 ): Promise<Collection> {
   const { files: discovered, targetsOf } = discoverForTargets(config.projectRoot, config.targets);
   const included = selection === undefined ? undefined : await includedFiles(selection, config.projectRoot, discovered);
   const { files: selectedFiles, unmatched, lines } = selectPositionals(config.projectRoot, discovered, positionals);
   const selected = new Set(selectedFiles);
   const isSelected = (file: string): boolean => selected.has(file) && (included === undefined || included.has(file));
+  if (onDiscovered !== undefined) {
+    const selectedByTarget = new Map<string, number>();
+    for (const file of selectedFiles) {
+      if (included !== undefined && !included.has(file)) continue;
+      for (const targetName of targetsOf.get(file) ?? []) {
+        selectedByTarget.set(targetName, (selectedByTarget.get(targetName) ?? 0) + 1);
+      }
+    }
+    onDiscovered({ selectedByTarget, hasLineFilter: lines.size > 0 });
+  }
   const narrowed = positionals.length > 0 || included !== undefined;
   const skippable = (file: string): boolean => narrowed && !isSelected(file);
   const { files, uncollected } = await collectFiles(config, discovered, targetsOf, isSelected, skippable, lines, graph, signal);
@@ -503,7 +554,7 @@ export async function collect(
     tests: files.flatMap((file) => file.tests),
     nearMisses:
       discovered.length === 0
-        ? [...new Set(targetGlobLists(config.targets).flatMap((list) => findNearMissTestFiles(config.projectRoot, list.tests)))].toSorted(compareCodePoints)
+        ? findNearMissTestFiles(config.projectRoot, targetGlobLists(config.targets).map((list) => list.tests))
         : [],
     unmatchedPositionals: unmatched,
     uncollected,
@@ -526,14 +577,14 @@ async function collectFiles(
 ): Promise<{ files: CollectedFile[]; uncollected: UncollectedFile[] }> {
   const files: CollectedFile[] = [];
   const uncollected: UncollectedFile[] = [];
-  const { redact } = staticSecretLedger(config.allSecrets);
+  const secrets = staticSecretLedger(config.allSecrets);
   for (const file of discovered) {
     const absolutePath = path.join(config.projectRoot, file);
     const skippable = isSkippable(file);
     const targets = targetsOf.get(file)!;
     let registration: ModuleRegistration;
     try {
-      registration = await collectFile(absolutePath, 'collect', redact, graph, config, signal);
+      registration = await collectFile(absolutePath, 'collect', secrets, graph, config, signal);
     } catch (cause) {
       if (signal?.aborted === true) throw cause;
       if (isVersionSkewError(cause)) {

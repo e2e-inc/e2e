@@ -1,7 +1,7 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { LocatorExpression, SemanticQuery } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
-import { testPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { testPage, call, chromiumOf, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const PAGE = `
 <div><li class="x" data-testid="loose">loose</li></div>
@@ -29,6 +29,9 @@ const PAGE = `
 <h2>Orders</h2>
 <article><order-action></order-action><a href="#receipt" data-testid="receipt">Receipt</a></article>
 <article><button data-testid="cancel">Cancel</button></article>
+<video data-testid="v1"><source src="/1.mp4"><track src="/1.vtt"></video>
+<video data-testid="v2"><source src="/2.mp4"><track src="/2.vtt"></video>
+<video data-testid="v3"><source src="/3.mp4"></video>
 <script>
   document.querySelector('order-action').attachShadow({ mode: 'open' }).innerHTML = '<button data-testid="refund">Refund</button>';
   document.querySelector('seat-map').attachShadow({ mode: 'open' }).innerHTML = '<div id="row" data-testid="row"><button class="seat" data-testid="3a">3A</button></div>';
@@ -135,6 +138,13 @@ describe('a selector scoped inside a locator', () => {
     expect(await located(ownWrapperCss)).toEqual(['pair-1', 'pair-2']);
     const childWrapperButton: LocatorExpression = { kind: 'filter', source: css('section'), has: { kind: 'query', query: { kind: 'role', value: exact('button') }, scope: css('> .wrapper') } };
     expect(await located(childWrapperButton)).toEqual(['pair-1', 'pair-2']);
+    const withSource: LocatorExpression = { kind: 'filter', source: css('video'), has: css(':scope > source') };
+    expect(await located({ kind: 'filter', source: withSource, has: css(':scope > track') })).toEqual(['v1', 'v2']);
+    expect(await located({ kind: 'filter', source: withSource, hasNot: css(':scope > track') })).toEqual(['v3']);
+    const videos = query({ kind: 'testId', value: { kind: 'regexp', source: '^v\\d$', flags: '' } });
+    expect(await located(css(':scope > track', { kind: 'filter', source: videos, has: css(':scope > source') }))).toEqual([null, null]);
+    expect(await located({ kind: 'filter', source: css('video'), has: css(':scope > track >> nth=0') })).toEqual(['v1', 'v2']);
+    expect(await located({ kind: 'filter', source: css('video'), hasNot: css(':scope > track >> nth=0') })).toEqual(['v3']);
   });
 
   it('keeps children the page does not render under a semantic scope', async () => {
@@ -163,6 +173,42 @@ describe('a selector scoped inside a locator', () => {
     expect(await located(css('li', byRole('list', 'Shadow')))).toEqual(['s1']);
     expect(await located(css('xpath=./li', byRole('list', 'Shadow')))).toEqual(['s1']);
     expect(await located(css(':scope > li', byRole('list', 'Shadow')))).toEqual([]);
+  });
+
+  it('reads again when the page replaces a scope after the read', async () => {
+    const page = await testPage(handle);
+    const draw = () => {
+      document.getElementById('live')!.innerHTML = '<ul aria-label="Orders"><li data-testid="order"><span class="error" data-testid="error">Payment failed</span></li></ul>';
+    };
+    await page.evaluate(() => {
+      document.body.appendChild(document.createElement('div')).id = 'live';
+    });
+    await page.evaluate(draw);
+    const cdp = chromiumOf(handle).target(undefined).page;
+    const callFunction = cdp.callFunction.bind(cdp);
+    let redraw = false;
+    let redraws = 0;
+    const read = vi.spyOn(cdp, 'callFunction').mockImplementation(async (...args) => {
+      const result = await callFunction(...args);
+      if (redraw) {
+        redraw = false;
+        redraws += 1;
+        await page.evaluate(draw);
+      }
+      return result;
+    });
+    const locatedAfterRedraw = (expression: LocatorExpression) => {
+      redraw = true;
+      return located(expression);
+    };
+    try {
+      expect(await locatedAfterRedraw(css('.error', byRole('list', 'Orders')))).toEqual(['error']);
+      expect(await locatedAfterRedraw({ kind: 'filter', source: byRole('listitem'), has: css(':scope > .error') })).toEqual(['order']);
+      expect(redraws).toBe(2);
+    } finally {
+      read.mockRestore();
+      await page.evaluate(() => document.getElementById('live')?.remove());
+    }
   });
 
   it('refuses a display-value scope', async () => {

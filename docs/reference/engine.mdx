@@ -77,6 +77,8 @@ export default {
 
 ## Reference
 
+<Fold>
+
 ### defineEngine
 
 Returns an engine unchanged with its inferred `Resource`, `Platform`,
@@ -385,7 +387,7 @@ An undeclared verb is absent from the toolset.
 | `long_press` | `longPress` |
 | `right_click` | `secondaryTap` |
 | `hover` | `hover` |
-| `type` | `fill`; without a target, `keyboard` |
+| `type` | `fill` (plus `tap` and `keyboard` when `target` is passed with `replace: false`); without a target, `keyboard` |
 | `type_secret` | `fill` |
 | `press` | `press`; without a target, `keyboard` |
 | `select` | `selectOption` |
@@ -401,7 +403,7 @@ An undeclared verb is absent from the toolset.
 | `tap_at`, `hover_at` | the `tap` or `hover` kind, in `actions.kinds` or in `pointerActions.kinds` |
 | `drag_at` | the `dragTo` kind, in `actions.kinds` or in `pointerActions.kinds` |
 | `swipe_at` | the `swipeTo` kind in `pointerActions.kinds`, with no `dragTo` there |
-| `type_at` | `fill` or `keyboard` |
+| `type_at` | `fill` or `keyboard`; on a listed control with `replace: false`, `tap` and `keyboard` |
 | `press_at` | `press` or `keyboard` |
 | `select_at` | `selectOption` |
 | `dismiss_keyboard` | `keyboard.dismiss` |
@@ -843,7 +845,7 @@ export interface LogLocation {
 | `pageError` | An uncaught error from the app. Feeds `app.errors` and `screen.errors` when the handle declares `errors`. |
 | `network` | An observed network request: failed (`error`), answered with an error status, or (when `traced`) a completed API/document request with optional `resourceType`, `durationMs`, `startedAt`, `contentType`, and `responseBytes`, plus raw `responseBody` on 4xx/5xx responses only (core drops `responseBody` on 2xx/3xx and statusless errors); successful static resources and events past the network quotas are omitted. Consecutive identical repeats fold together, and core strips URL userinfo, query strings, and fragments and redacts `method`, URLs, `statusText`, `error`, `resourceType`, `contentType`, and `responseBody` through the secret ledger before clipping; reported failures and 4xx/5xx responses also enter the attempt's `appLog` (including `statusText` when present) subject to its quotas. |
 | `system` | The system the app runs on, such as a crash or an OS log. |
-| `navigation` | Where the app went on its own, as one line such as `navigated to /login`: a navigation the engine did not start, a tab, a frame. Shown under the step that was running. |
+| `navigation` | Where the app went on its own, as one line such as `navigated to /login`: a navigation the engine did not start, a tab, a frame. Shown under the step that was running, where core strips userinfo, query strings, and fragments other than a hash route such as `#/settings` from its URLs. |
 | `download` | A file the app downloaded, as a `Blob`. Core writes it into the attempt's folder, a text file redacted first; see [Redaction](#redaction). `openAsBlob(file)` from `node:fs` hands over a file on disk without reading it into memory; keep the file until the handle is disposed. Core keeps only a known extension of `suggestedFilename`. |
 | `snapshot` | A screen for the trace: the capture a `locate` matched against, or one read right after an action. That read is on the action's path, so bound it and skip it where it is expensive; it never fails the action. Refs in it are not valid for `perform`. Only when `traced` was set. |
 | `error` | A failure on a path no step awaited. See [`flush`](#flush). |
@@ -973,7 +975,6 @@ surface under test.
 | `screens` | `{ count, active }` |
 | [`treeUnavailable`](#pixel-fallback) | `true` |
 | `pixels` | `ObservationPixels` |
-| `maskedRegionCount` | `number` |
 
 Return the surface as it is right now. The runner mints the revision and
 stamps it onto every ref; it also owns secret redaction and the observation
@@ -988,14 +989,6 @@ The harness never lists screens to fill it in, so an engine that declares
 the `screens` group and leaves this out still gives the model `switch_tab`
 and `close_tab`, but no `tab N of M` line and no note that a tab opened.
 
-`maskedRegionCount` is the number of regions masked in the screenshot; the
-harness checks that it covers every secure node. An engine asked for pixels
-that cannot mask every secure node on screen omits `pixels` and still reports
-the regions it could mask. A count with no `pixels` always reads as withheld,
-even when the tree holds no secure node, since a tree read only in part can
-leave one out: `toHaveScreenshot` fails with `POLICY_DENIED` and the agent
-reads `MASKING_UNPROVEN`, not a missing screenshot.
-
 ```ts
 export interface EngineSnapshot {
   readonly location?: string;
@@ -1006,7 +999,6 @@ export interface EngineSnapshot {
   readonly screens?: { readonly count: number; readonly active: number };
   readonly treeUnavailable?: true;
   readonly pixels?: ObservationPixels;
-  readonly maskedRegionCount?: number;
 }
 
 export interface ObservationPixels {
@@ -1031,21 +1023,21 @@ export interface EngineObserveOptions {
 | `location` | Where the surface is, as an opaque address the platform understands: a URL on a document platform, the foreground screen or activity on a device, the front window on a desktop. The harness shows it to the model and the report, anchors trace replay on it, and applies the origin policy to it only when it parses as a URL. Omit it when the platform has no notion of a current location. |
 | `root` | The tree under one root the engine minted. The root's id must be stable for the surface across observations: `perform(root, swipe)` is the viewport swipe, and the harness addresses it from an earlier observation, possibly one taken before a `restart` or `reset`. So the root swipe must not depend on a live handle from that observation. A platform with several top-level elements, such as a device's windows, wraps them in a root of its own. |
 | `viewport` | The viewport size in the platform's logical unit: CSS pixels in a browser, points on iOS and macOS, and dp or physical pixels on Android. `SemanticNode.rect`, `ViewportPoint`, and `Engine.performAt` all use this unit. |
-| `keyboardVisible` | Whether an on-screen keyboard is showing, as the engine measured it apart from `root`. Set `false` when it measured none; omit it only when the engine did not measure it. |
-| `pixels` | Masked pixels, when requested and producible; omitted otherwise. |
+| `keyboardVisible` | Whether an on-screen keyboard is showing. Visible keys or dock buttons in the tree can establish `true`. Set `false` only when the platform confirms the keyboard is absent. Omit the field when visibility is unknown. |
+| `pixels` | The screen as it is drawn, when requested and producible; omitted otherwise. |
 | `pixels.data` | The PNG bytes. e2e reads the image's size from the PNG header; bytes without a readable PNG header fail the observation with `ENGINE_FAILURE`. |
 | `pixels.logicalWidth` | How many logical units (CSS pixels on web, points on native) wide the image is. e2e divides the image's pixel width by it for the scale. Defaults to `viewport.width`. |
 | `pixels.scale` | Image pixels per logical unit, for an engine that knows the ratio, such as a display's scale factor. When set to a finite positive number, e2e doesn't read `logicalWidth`. |
-| `options.pixels` | Requests masked pixels of the viewport, or of the whole page with `fullPage`, for the same revision as the tree. |
+| `options.pixels` | Requests pixels of the viewport, or of the whole page with `fullPage`, for the same revision as the tree. |
 | `options.pixelFallback` | Permits the [pixel fallback](#pixel-fallback). |
 | `options.comparable` | The pixels are compared against a stored screenshot: hold system chrome, such as a status bar's clock and battery, in a fixed state where the platform can. |
-| `options.fullPage` | With `pixels`, the whole scrollable page rather than the viewport. Mask every secure field on the page and count them all in `maskedRegionCount`: the harness checks the count against the tree's secure nodes, so a tree read only to the viewport proves nothing below it. Throw `UNSUPPORTED_CAPABILITY` when the surface cannot capture beyond the viewport. |
+| `options.fullPage` | With `pixels`, the whole scrollable page rather than the viewport. Throw `UNSUPPORTED_CAPABILITY` when the surface cannot capture beyond the viewport. |
 | `options.scale` | With `pixels`, the preferred pixel density to capture at: `'css'` (default) for one image pixel per logical pixel, or `'device'` for native device pixels. Engines that always capture at native density may ignore this preference and report the actual ratio through `pixels.scale` or `pixels.logicalWidth`; `toHaveScreenshot` still downscales to CSS pixels when `'css'` is requested. |
 
 Full-page pixels set `ObservationPixels.scroll` to how far the page is
 scrolled, in logical units, and `logicalWidth` to the page's width, or `scale`
 to image pixels per logical unit of the page. The harness moves every node rect by
-`scroll` to place masks on the page.
+`scroll` to place a `toHaveScreenshot` `mask` on the page.
 
 #### Truncated trees
 
@@ -1057,9 +1049,8 @@ whole.
 
 #### Pixel fallback
 
-When semantic capture times out, an engine may return masked pixels in place
-of the tree, but only when `pixelFallback` is true and it can prove
-screenshot masking without that capture.
+When semantic capture times out, an engine may return pixels in place of the
+tree, but only when `pixelFallback` is true.
 
 ```ts
 return {
@@ -1075,7 +1066,7 @@ return {
   semantic node evidence. Retire earlier node refs.
 - The flag tells missing semantic evidence from a valid empty tree. Never
   infer absence from it.
-- Without permission, pixels, or independent masking proof, propagate the
+- Without permission or pixels, propagate the
   capture failure. Cancellation, policy denial, and hard engine failures
   propagate too.
 - The runner permits fallback for `act` and for judgments with
@@ -1083,8 +1074,6 @@ return {
   screenshot even if the initial observation requested only a tree.
 - A step that loses semantic evidence cannot record or finish by replaying a
   trace.
-- Engines whose masks depend on their semantic capture cannot provide this
-  fallback.
 
 The runner checks the shape at runtime:
 
@@ -1097,8 +1086,8 @@ The runner checks the shape at runtime:
 
 A `SemanticNode` carries `ref`, and when the platform has them, `role`,
 `name`, `text`, `value`, `selection`, `testId`, `inputPurpose`, `states`,
-`level`, `attributes`, `rect`, `origin`, `selector`, `framePath`,
-`childrenOutOfView`, and `children`. `states` holds the flags the platform
+`level`, `attributes`, `rect`, `origin`, `unclippedRect`, `selector`,
+`framePath`, `childrenOutOfView`, and `children`. `states` holds the flags the platform
 reports, out of `checked`, `disabled`, `selected`, `expanded`, `pressed`,
 `focused`, `hidden`, `secure`, `readonly`, and `empty`.
 
@@ -1118,6 +1107,7 @@ reports, out of `checked`, `disabled`, `selected`, `expanded`, `pressed`,
 | `attributes` | Platform attributes: what `getAttribute` reads. Report a name the platform reads in any letter case, such as an HTML attribute's, in lower case: `getAttribute` tries the name as written, then in lower case. |
 | `rect` | The node's box in the top-level viewport's logical unit, the same space as `ViewportPoint`, for every node. An engine that measures a child document against its own viewport shifts the boxes by the boundary element's before reporting them. |
 | `origin` | The point an offset into the node is measured from, in `rect`'s space, when it is not `rect`'s top-left corner: a document element's padding box, inside its border, or the corner of a box a frame clipped `rect` from. `tap({ position })` adds the offset to it. |
+| `unclippedRect` | The node's whole box, in `rect`'s space, when a frame clips `rect` from it or leaves no `rect` because the box lies outside the frame. Absent when `rect` is the whole box. `boundingBox()` reports it. |
 | `selector` | A platform selector that addresses the node within its own document, when the platform has one. It is structural, not semantic: it survives the content changes that rename a node, and a runner may store it to re-find the node on a later run. It is never part of the node's identity, so what it resolves to is still checked before use. Anchor it on an attribute naming the node or one of its ancestors. Leave it out rather than make it positional all the way to the document root, since anything inserted above the node shifts such a path. |
 | `framePath` | The enclosing nested-document chain, as the selector of each boundary node, outermost first. Absent for nodes in the main document. |
 | `childrenOutOfView` | How many children the engine left out of `children` because they lie wholly out of view, such as the rows of a long list scrolled away; a scroll brings them into a later observation. Absent when every child read is listed. The harness shows it on the node's line, `(1125 more out of view)`, so the model does not take the rows listed for the whole list. |
@@ -1129,10 +1119,7 @@ reports, out of `checked`, `disabled`, `selected`, `expanded`, `pressed`,
 | `OBSERVED_NAME_LIMIT` | 256 | `name` |
 | `OBSERVED_TEXT_LIMIT` | 512 | `text`, and any `value` or `selection` the engine cuts |
 
-- An engine that cuts an observed field cuts it at exactly its limit. A field
-  exactly at its limit may have been cut; a shorter one, or a longer one the
-  engine left whole, is complete.
-- Keep the start and cut the end.
+- An engine cuts a longer field to its limit. Keep the start and cut the end.
 - Single-node reads are unbounded and always carry the full value.
 
 ### Actions
@@ -1213,8 +1200,11 @@ when it's already fully in view. For example, the web engine scrolls only when
 part of the node lies outside the viewport, and the mobile engine drags a node
 toward its container's middle only when an edge cuts it off.
 
-Only repeat viewport swipes inside `screen.scrollUntilVisible()` set
-`continuation: true`, so engines can shorten the wait between swipes.
+Engines can shorten the wait before a swipe marked `continuation: true`.
+`scrollUntilVisible()` sets it on repeat swipes, of the screen or of a locator.
+A replayed `scroll_to({ text })` can also set it on repeat viewport swipes
+after a complete screen read shows a new page of content. The first swipe
+always omits it.
 
 ```ts
 async perform(ref, action, call) {
@@ -1486,18 +1476,11 @@ export function kiosk(options: { host: string; app: { url: string } }): KioskEng
   [`resolveNavigationUrl`](#resolvenavigationurl), which allows any `http:` or
   `https:` URL and `about:blank`.
 - A `file:` `baseUrl` restricts `file:` navigation to files inside that file's
-  directory (never outside it or to a directory). If the page itself moves to
-  a local `file:` document outside that directory or to a directory listing,
-  an observation for the agent fails with `POLICY_DENIED`, and the trace and
-  failure evidence leave the screen out. A test's own reads still see the
-  tree. An http(s) page stays observable. For a file app, e2e never sends
-  screenshots to a model and never takes one automatically for a failure or an
-  assertion. A screenshot the test takes itself with `screen.screenshot()`
-  still works and is kept as an artifact.
-  The harness checks only the snapshot's `location`, so `observe` must
-  report the location of the top-level document it read, and leave out a
-  child document unless both the document read and the browser's URL for it
-  after the read are the app's. A URL taken before the read decides nothing.
+  directory (never outside it or to a directory).
+- `observe` reports the location of the top-level document it read, and
+  leaves out a child document unless both the document read and the browser's
+  URL for it after the read are the app's. A URL taken before the read decides
+  nothing.
 - To block a screen under its own rule, an engine throws
   `new ConfigurationError('POLICY_DENIED', reason)` from `observe` and
   `artifacts.screenshot`. It also throws from `locate` when `call.origin` is
@@ -1786,7 +1769,7 @@ carrying a copy.
 
 | Export | Returns |
 | --- | --- |
-| [`matchesText`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `TextPattern`, `string` |
+| [`matchesText`, `compileTextMatcher`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `(actual: string) => boolean`, `TextPattern`, `string` |
 | [`resolveExpression`](#resolveexpression) | `SemanticNode[]` |
 | [`urlMatches`](#urlmatches) | `boolean` |
 | [`normalizeBaseUrl`, `resolveNavigationUrl`](#resolvenavigationurl) | `NormalizedBaseUrl`, `{ url }` |
@@ -1806,17 +1789,20 @@ carrying a copy.
 
 #### Text patterns
 
-`TextPattern` matching for `locate` and text matchers.
+Use `matchesText` for one value. To check many values against the same
+pattern, call `compileTextMatcher` once and reuse the returned predicate.
 
 ```ts
 export function toTextPattern(match: TextMatch, options?: { exact?: boolean }): TextPattern;
 export function matchesText(actual: string, pattern: TextPattern): boolean;
+export function compileTextMatcher(pattern: TextPattern): (actual: string) => boolean;
 export function describePattern(pattern: TextPattern): string;
 ```
 
 ```ts
 const pattern = toTextPattern(/total/i);
 matchesText('Order total', pattern); // true
+const totals = ['Tax', 'Order total'].filter(compileTextMatcher(pattern));
 describePattern(pattern); // '/total/i'
 ```
 
@@ -2282,11 +2268,11 @@ keeps.
 | [`stopVideo(call)`](#videos) | `Promise<readonly VideoSegment[]>` |
 
 `screenshot` is required and returns a PNG as a `Blob` of type `image/png`;
-the harness names and writes the file. The screenshot is redacted: mask secure fields at the source.
+the harness names and writes the file. Capture the screen as it is drawn:
+the harness paints a `toHaveScreenshot` `mask` itself.
 With `options.fullPage`, capture the whole page at the
 density a viewport screenshot has, and cut it to `options.clip`, in the
-page's CSS pixels, when one is given. Mask every secure field on the page,
-not only those in the viewport. A `clip` of the viewport arrives without
+page's CSS pixels, when one is given. A `clip` of the viewport arrives without
 `fullPage`: the harness cuts it.
 
 | Throws | When |
@@ -2364,8 +2350,8 @@ returns before the next start.
 
 - Videos are unmasked and carry `redaction: 'incomplete'`.
 - A file a `download` event reports is the app's bytes. When the session
-  knows a secret value, the runner rewrites a text one (`.txt`, `.csv`,
-  `.json`, `.html`) and labels it `complete`.
+  knows a secret value, the runner replaces it in a text file of up to 16 MiB
+  (`.txt`, `.csv`, `.json`, `.html`) and labels the file `complete`.
 - Every other download keeps its bytes and carries
   `redaction: 'incomplete'`.
 
@@ -2636,6 +2622,8 @@ extend() {
   return { agentTools: { open_app: openAppTool(session) } };
 },
 ```
+
+</Fold>
 
 ## Related
 

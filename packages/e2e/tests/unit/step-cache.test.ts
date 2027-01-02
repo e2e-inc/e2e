@@ -8,7 +8,7 @@ import { instructionDigest, paramsDigest } from '@e2e-dev/core/lib/cache/identit
 import { recordedProvenance } from '@e2e-dev/core/lib/cache/recorder';
 import { StoredRecordings } from '@e2e-dev/core/lib/cache/rekeyed';
 import { FileCacheStore, MAX_CACHE_WIRE_BYTES } from '@e2e-dev/core/lib/cache/store';
-import { buildTraceEntry, TRACE_SCHEMA_VERSION, MAX_TRACE_DESCRIPTOR_CHARS, type ActionTrace, type DerivedReason, type TraceEntry } from '@e2e-dev/core/lib/cache/trace';
+import { buildTraceEntry, TRACE_SCHEMA_VERSION, MAX_TRACE_DESCRIPTOR_CHARS, type ActionTrace, type DerivedReason, type TraceEntry, type TraceTargetDescriptor } from '@e2e-dev/core/lib/cache/trace';
 import { failedStepOutcome, recordedVerdictOf, StepTraceSession, type StepCacheHost, type StepCacheOptions } from '@e2e-dev/core/lib/agent/step-cache';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import type { ExecutorActions, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
@@ -78,7 +78,7 @@ function makeHost(
   screens: (readonly SemanticNode[])[] = [[]],
 ): StepCacheHost {
   const nextScreen = async () => {
-    const path = paths.shift();
+    const path = paths.length > 1 ? paths.shift() : paths[0];
     return {
       kind: 'semantic' as const,
       nodes: nodeMap((screens.length > 1 ? screens.shift() : screens[0]) ?? []),
@@ -107,8 +107,8 @@ function makeSession(cache: AgentCacheContext, host: StepCacheHost, overrides: P
     executor: { name: 'test' },
     agent: { name: 'default', context: undefined },
     redact: (text) => text,
-    redactCut: (text) => text,
     maxActions: 25,
+    hasExplicitTimeout: false,
     step: { index: 1, firstCheck: 2, completionOrder: 1 },
     ...overrides,
   });
@@ -318,50 +318,6 @@ describe('StepTraceSession', () => {
     expect(stagedTrace(anchored).startPath).toBeUndefined();
   });
 
-  it('recognizes an unchanged alert when a newly registered secret masks its content', async () => {
-    const context = fakeContext(noEntry.store.read);
-    const ledger = new SecretLedger();
-    const status: SemanticNode = { ref: { id: 's', revision: 'r1' }, role: 'alert', name: 'Code token-2718-value' };
-    const button: SemanticNode = { ref: { id: 'b', revision: 'r1' }, role: 'button', name: 'Save marker' };
-    const screens = [[status, button], [status, button, savedMarker]];
-    const host: StepCacheHost = {
-      ...makeHost(['/storage', '/storage']),
-      observe: async () => ({
-        kind: 'semantic' as const,
-        nodes: redactedNodes((screens.length > 1 ? screens.shift() : screens[0]) ?? [], ledger),
-        viewport: { width: 1280, height: 720 },
-        path: '/storage',
-      }),
-    };
-    const session = makeSession(context, host, { redact: ledger.redact, redactCut: ledger.redactCut });
-    await session.begin();
-    ledger.register('token', 'token-2718-value');
-    session.record({ name: 'tap', node: redacted(button, ledger) });
-    await session.conclude('passed', 'saved the marker', undefined, [savedCheck]);
-    expect(stagedTrace(context).verify).toEqual([savedCheck]);
-  });
-
-  it('compares intermediate replay alerts after a tool registers a secret', async () => {
-    const ledger = new SecretLedger();
-    const alert: SemanticNode = { ref: { id: 'a', revision: '1' }, role: 'alert', name: 'Code token-2718-value' };
-    const paths = ['/home', '/cart', '/done'];
-    const host = makeHost(paths);
-    const context = entryContext({ actions: [
-      { name: 'navigate', url: '/cart', summary: 'open cart', alertDigest: alertDigest([redacted(alert)])! },
-      { name: 'navigate', url: '/done', summary: 'confirm' },
-    ] });
-    const session = makeSession(context, {
-      ...host,
-      actions: { ...host.actions, navigate: async () => { ledger.register('token', 'token-2718-value'); } },
-      observe: async () => {
-        const path = paths.shift() ?? '/done';
-        const nodes = redactedNodes(path === '/done' ? [savedMarker] : [alert], ledger);
-        return { kind: 'semantic', nodes, path, viewport: { width: 1280, height: 720 } };
-      },
-    }, { redact: ledger.redact, redactCut: ledger.redactCut });
-    expect(await session.begin()).toMatchObject({ status: 'passed' });
-  });
-
   it('stages validated checks on the same route, across navigation and after removal', async () => {
     const heading: SemanticNode = { ref: { id: 'h', revision: 'r1' }, role: 'heading', name: 'Storage' };
     const button: SemanticNode = { ref: { id: 'b', revision: 'r1' }, role: 'button', name: 'Save marker' };
@@ -554,6 +510,39 @@ describe('StepTraceSession', () => {
     expect(cache.staged.some((entry) => entry.kind === 'write')).toBe(false);
   });
 
+  it('names the check it rejects, with a reason of its own for each cause', async () => {
+    const ref = (id: string) => ({ id, revision: 'r1' });
+    const twin = (id: string): SemanticNode => ({ ref: ref(id), role: 'button', name: 'Set up', testId: 'setup' });
+    const cell: SemanticNode = { ref: ref('cell'), role: 'cell', text: 'Paid' };
+    const screen: SemanticNode[] = [
+      savedMarker,
+      { ref: ref('password'), role: 'textbox', name: 'Password', inputPurpose: 'password', states: { secure: true } },
+      twin('t1'),
+      twin('t2'),
+      { ref: ref('row'), role: 'row', children: [cell] },
+      cell,
+    ];
+    const host = makeHost(['/settings', '/settings'], [[], screen]);
+    let latest: Awaited<ReturnType<typeof host.observe>> | undefined;
+    const session = makeSession(fakeContext(noEntry.store.read), { ...host, latest: () => latest });
+    await session.begin();
+    session.record({ name: 'pressKey', key: 'Enter' });
+    latest = await host.observe('raw');
+    const saved = { node: 'm1', check: 'exact', expected: 'saved' };
+    const rejections = [
+      { ...saved, testId: 'marker' },
+      { node: 'm1', check: 'hidden' },
+      { node: 'gone', check: 'visible' },
+      { node: 'password', check: 'visible' },
+      { node: 't1', check: 'visible' },
+      { node: 'cell', check: 'exact', expected: 'Paid' },
+      { role: 'status', name: 'Marker', check: 'exact' },
+    ].map((bad) => session.recordChecks([saved, bad]));
+    for (const rejection of rejections.slice(0, -1)) expect(rejection).toMatch(/^verify\[1\] /u);
+    expect(rejections.at(-1)).toMatch(/^verify\[1\]\.expected: /u);
+    expect(new Set(rejections).size).toBe(rejections.length);
+  });
+
   it.each(['/home', '/billing'])('does not save a result already showing before the final action from %s', async (start) => {
     const cache = fakeContext(noEntry.store.read);
     const host = makeHost([start, '/billing', '/billing'], [[], [savedMarker], [savedMarker]]);
@@ -569,21 +558,16 @@ describe('StepTraceSession', () => {
     expect(session.cacheInfo?.detail).toContain('already-showing');
   });
 
-  it.each([
-    { role: 'heading', name: 'Payment', check: 'visible' },
-    { role: 'heading', check: 'exact', expected: 'Payment' },
-    { testId: 'title', check: 'exact', expected: 'Payment' },
-  ] as const)('does not accept a payment page heading as proof of payment (%j)', async (check) => {
-    const cache = fakeContext(noEntry.store.read);
-    const heading: SemanticNode = { ref: { id: 'h', revision: 'r1' }, role: 'heading', testId: 'title', name: 'Payment' };
-    const session = makeSession(cache, makeHost(['/cart', '/receipt'], [[], [heading, savedMarker]]), { instruction: 'Pay the invoice' });
+  it('records a value check picked on a username field', async () => {
+    const username = (value: string): SemanticNode => ({ ref: { id: 'username', revision: 'r1' }, role: 'textbox', name: 'Username', inputPurpose: 'username', value });
+    const host = makeHost(['/login', '/login'], [[username('')], [username('ada')]]);
+    let latest: Awaited<ReturnType<typeof host.observe>> | undefined;
+    const session = makeSession(fakeContext(noEntry.store.read), { ...host, latest: () => latest });
     await session.begin();
-    session.record({ name: 'tap', node: redacted({ ref: { id: 'p', revision: 'r1' }, role: 'button', name: 'Pay' }) });
-    await session.conclude('passed', 'paid', undefined, [check]);
-    expect(cache.staged.some((entry) => entry.kind === 'write')).toBe(false);
-    expect(session.cacheInfo?.detail).toContain('heading');
+    session.record({ name: 'typeText', value: 'ada', replace: false });
+    latest = await host.observe('raw');
+    expect(session.recordChecks([{ node: 'username', check: 'value', expected: 'ada' }])).toEqual([{ role: 'textbox', name: 'Username', check: 'value', expected: 'ada' }]);
   });
-
   it('does not record a submit that the agent verified only by the value it typed', async () => {
     const email: SemanticNode = { ref: { id: 'email', revision: 'r1' }, role: 'textbox', name: 'Email', value: 'a@b.c' };
     const cache = fakeContext(noEntry.store.read);
@@ -907,6 +891,24 @@ describe('StepTraceSession', () => {
       expect(pressKey).toHaveBeenCalledTimes(alert === added ? 2 : 1);
       expect(verdict?.status).toBe(alert === added ? 'passed' : undefined);
     }
+
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const missed = 'every recorded action ran, but the recorded end state did not show on /receipt: ';
+    for (const [path, last, detail] of [
+      ['/receipt', [savedMarker], undefined],
+      ['/receipt', [added, savedMarker], `${missed}unexpected-alert`],
+      ['/cart', [savedMarker], `${missed}destination unavailable`],
+    ] as const) {
+      const observed = makeHost(['/cart', '/cart', '/receipt', path], [[], [added], [added, savedMarker], [...last]]);
+      const fading = makeSession(entryContext(trace), {
+        ...observed,
+        remainingMs: () => 30_000,
+        actions: { pressKey: vi.fn() } as unknown as ExecutorActions,
+      });
+      expect((await fading.begin())?.status).toBe(detail === undefined ? 'passed' : undefined);
+      expect(fading.cacheInfo?.detail).toBe(detail);
+    }
   });
 
   it('stages nothing when a step changes nothing, and keeps a recording preflight did not exercise', async () => {
@@ -975,8 +977,8 @@ describe('StepTraceSession', () => {
     }
   });
 
-  it.each(['unchanged', 'new message', 'already saved', 'new count', 'different operation'])('rechecks the recorded constraints after a stale tap (%s)', async (state) => {
-    const counter = state === 'new count' || state === 'different operation';
+  it.each(['unchanged', 'new message', 'already saved', 'different operation'])('rechecks the recorded constraints after a stale tap (%s)', async (state) => {
+    const relabelled = state === 'different operation';
     const taps: string[] = [];
     const location = 'https://fixture.test/settings';
     const engine = defineEngine({
@@ -985,9 +987,8 @@ describe('StepTraceSession', () => {
         actions: { kinds: LOCATOR_ACTION_KINDS },
         observe: async () => {
           if (taps.length === 2) return engineSnapshot([savedMarker], { location });
-          if (counter) {
-            const label = state === 'new count' ? 'Checkout (5)' : 'Refund (5)';
-            return engineSnapshot([{ ref: { id: taps.length ? 'new' : 'old', revision: '' }, role: 'button', name: taps.length ? label : 'Checkout (3)', testId: 'checkout' }], { location });
+          if (relabelled) {
+            return engineSnapshot([{ ref: { id: taps.length ? 'new' : 'old', revision: '' }, role: 'button', name: taps.length ? 'Refund' : 'Checkout', testId: 'checkout' }], { location });
           }
           const text = taps.length && state === 'new message' ? 'Share location' : 'Record voice notes';
           return engineSnapshot([{ ref: { id: 'dialog', revision: '' }, role: 'alert', name: 'Permission', children: [
@@ -1001,18 +1002,117 @@ describe('StepTraceSession', () => {
         },
       }),
     });
-    const target = counter
-      ? { role: 'button', testId: 'checkout', actionLabelPattern: 'Checkout ({integer})' }
+    const target = relabelled
+      ? { role: 'button', testId: 'checkout', actionLabel: 'Checkout' }
       : { role: 'button', testId: 'allow', alertText: 'Record voice notes' };
     const context = entryContext({ startPath: location, actions: [{ name: 'tap', summary: 'tap', target }] });
     const { fixtures } = await attemptFixtures(engine, {
       cache: { ...context, mode: 'read-only', strict: { advice: 're-record', recordAdvice: 'record' } },
       config: { agents: { default: { executor: { name: 'test', async runStep() { throw new Error('unexpected hand-off'); } } } } },
     });
-    const succeeds = state === 'unchanged' || state === 'new count';
-    const [step] = await Promise.allSettled([fixtures.agent.act(counter ? 'check out' : 'allow voice notes')]);
+    const succeeds = state === 'unchanged';
+    const [step] = await Promise.allSettled([fixtures.agent.act(relabelled ? 'check out' : 'allow voice notes')]);
     expect(step).toMatchObject(succeeds ? { status: 'fulfilled' } : { status: 'rejected', reason: { code: 'REPLAY_STALE' } });
     expect(taps).toEqual(succeeds ? ['old', 'new'] : ['old']);
+  });
+
+  describe('a stale tap in a row numbered with a total', () => {
+    const firstRow = 'Row 1 of 2';
+    const secondRow = 'Row 2 of 2';
+    const sharedId = 'open';
+    interface RowItem { readonly key: string; readonly name: string; readonly testId?: string; readonly rowTestId?: string }
+
+    async function replayStaleTap(before: readonly RowItem[], after: readonly RowItem[], target: TraceTargetDescriptor) {
+      const location = 'https://fixture.test/orders';
+      const taps: string[] = [];
+      const screen = (items: readonly RowItem[]): SemanticNode[] => items.map((item, index) => ({
+        ref: { id: `row-${item.key}-${taps.length}`, revision: '' },
+        role: 'listitem',
+        ...(item.rowTestId === undefined ? {} : { testId: item.rowTestId }),
+        children: [
+          { ref: { id: `label-${item.key}-${taps.length}`, revision: '' }, role: 'text', text: index === 0 ? firstRow : secondRow },
+          {
+            ref: { id: `${item.key}-${taps.length}`, revision: '' },
+            role: 'button',
+            name: item.name,
+            ...(item.testId === undefined ? {} : { testId: item.testId }),
+          },
+        ],
+      }));
+      const engine = defineEngine({
+        name: 'fake', version: '1', platform: 'custom', appIdentity: () => 'fake',
+        start: startWith({
+          actions: { kinds: LOCATOR_ACTION_KINDS },
+          observe: async () => engineSnapshot(taps.length === 2 ? [savedMarker] : screen(taps.length ? after : before), { location }),
+          perform: async (ref) => {
+            taps.push(ref.id);
+            if (taps.length === 1) throw new EngineError('NODE_STALE', 'remounted', { retryable: true });
+          },
+        }),
+      });
+      const context = entryContext({ startPath: location, actions: [{ name: 'tap', summary: 'tap', target: { role: 'button', ...target } }] });
+      const { fixtures } = await attemptFixtures(engine, {
+        cache: { ...context, mode: 'read-only', strict: { advice: 're-record', recordAdvice: 'record' } },
+        config: { agents: { default: { executor: { name: 'test', async runStep() { throw new Error('unexpected hand-off'); } } } } },
+      });
+      const [step] = await Promise.allSettled([fixtures.agent.act('open the order')]);
+      return { step, taps };
+    }
+
+    const uniqueIds: readonly RowItem[] = [{ key: 'alpha', name: 'Open', testId: 'open-alpha' }, { key: 'beta', name: 'Open', testId: 'open-beta' }];
+    const rowIds: readonly RowItem[] = [
+      { key: 'alpha', name: 'Open', testId: sharedId, rowTestId: 'order-alpha' },
+      { key: 'beta', name: 'Open', testId: sharedId, rowTestId: 'order-beta' },
+    ];
+    const sharedIds: readonly RowItem[] = [{ key: 'alpha', name: 'Open', testId: sharedId }, { key: 'beta', name: 'Open', testId: sharedId }];
+    const namedButtons: readonly RowItem[] = [{ key: 'alpha', name: 'Save', testId: sharedId }, { key: 'beta', name: 'Cancel', testId: sharedId }];
+    const uniqueTarget: TraceTargetDescriptor = { testId: 'open-alpha', actionLabel: 'Open', within: firstRow };
+    const rowTarget: TraceTargetDescriptor = { testId: sharedId, actionLabel: 'Open', within: firstRow, withinTestId: 'order-alpha' };
+    const sharedTarget: TraceTargetDescriptor = { testId: sharedId, actionLabel: 'Open', within: firstRow };
+    const namedTarget: TraceTargetDescriptor = { testId: sharedId, actionLabel: 'Save', within: firstRow };
+
+    it.each([
+      { identity: 'its own test ID', items: uniqueIds, target: uniqueTarget },
+      { identity: "the row's test ID", items: rowIds, target: rowTarget },
+      { identity: 'a shared test ID and its own name', items: namedButtons, target: namedTarget },
+    ])('retries an unchanged button known by $identity', async ({ items, target }) => {
+      const { step, taps } = await replayStaleTap(items, items, target);
+      expect(step).toMatchObject({ status: 'fulfilled' });
+      expect(taps).toEqual(['alpha-0', 'alpha-1']);
+    });
+
+    it.each([
+      { identity: 'its own test ID', items: uniqueIds, target: uniqueTarget },
+      { identity: "the row's test ID", items: rowIds, target: rowTarget },
+      { identity: 'only a shared test ID', items: sharedIds, target: sharedTarget },
+      { identity: 'a shared test ID and its own name', items: namedButtons, target: namedTarget },
+    ])('never taps the row that took the place of a button known by $identity', async ({ items, target }) => {
+      const { step, taps } = await replayStaleTap(items, items.toReversed(), target);
+      expect(step).toMatchObject({ status: 'rejected', reason: { code: 'REPLAY_STALE' } });
+      expect(taps).toEqual(['alpha-0']);
+    });
+
+    it.each([
+      { change: 'leaves', after: rowIds.slice(0, 1) },
+      { change: 'renames its button', after: [rowIds[0]!, { ...rowIds[1]!, name: 'Close' }] },
+    ])("retries a button known by the row's test ID when a neighbour $change", async ({ after }) => {
+      const { step, taps } = await replayStaleTap(rowIds, after, rowTarget);
+      expect(step).toMatchObject({ status: 'fulfilled' });
+      expect(taps).toEqual(['alpha-0', 'alpha-1']);
+    });
+
+    it('stops when the row is gone and its lookalike moved into its place', async () => {
+      const { step, taps } = await replayStaleTap(sharedIds, sharedIds.slice(1), sharedTarget);
+      expect(step).toMatchObject({ status: 'rejected', reason: { code: 'REPLAY_STALE' } });
+      expect(taps).toEqual(['alpha-0']);
+    });
+
+    it('stops when the name that told a shared test ID apart is no longer unique', async () => {
+      const after: readonly RowItem[] = [{ key: 'beta', name: 'Save', testId: sharedId }, { key: 'alpha', name: 'Save', testId: sharedId }];
+      const { step, taps } = await replayStaleTap(namedButtons, after, namedTarget);
+      expect(step).toMatchObject({ status: 'rejected', reason: { code: 'REPLAY_STALE' } });
+      expect(taps).toEqual(['alpha-0']);
+    });
   });
 
   describe('replay on an engine', () => {
@@ -1106,6 +1206,23 @@ describe('StepTraceSession', () => {
       });
       expect(taps).toEqual(['Review']);
       expect(contexts).toMatchObject([{ verifyOnly: true, replayedPrefix: { replayedActions: ['tap Review'], stopReason: 'end-mismatch' } }]);
+    });
+
+    it('replays when the onAction look still saw the alert that the last action answered', async () => {
+      const taps: string[] = [];
+      let gone = false;
+      const { result, contexts } = await replayOnEngine({
+        actions: [tap('Review'), { ...tap('Allow'), alertDigest: alertDigest([redacted(alert)])! }],
+        screen: () => {
+          if (!taps.length) return [button('Review')];
+          return [...(gone ? [] : [alert]), taps.length === 1 ? button('Allow') : savedMarker];
+        },
+        perform: (id) => { taps.push(id); },
+        onAction: () => { gone = taps.length === 2; },
+      });
+      expect(taps).toEqual(['Review', 'Allow']);
+      expect(contexts).toEqual([]);
+      expect(result.cache).toMatchObject({ mode: 'self-finalized' });
     });
   });
 
@@ -1382,23 +1499,6 @@ function entryContext(overrides: Partial<ActionTrace>): AgentCacheContext {
 }
 
 describe('destination path settling', () => {
-  it('allows an issued number in a verified mobile title only on the recorded app', async () => {
-    const endPath = 'com.example / Order #4821';
-    const replay = (path: string, text: string, startPath = 'com.example / Cart') => makeSession(
-      entryContext({
-        startPath,
-        endPath,
-        verify: [{ role: 'heading', check: 'pattern', expected: 'Order #{integer}' }],
-      }),
-      makeHost([startPath, path], [[], [{ ...savedMarker, role: 'heading', text }]]),
-    ).begin();
-    expect(await replay('com.example / Order #4822', 'Order #4822')).toMatchObject({ status: 'passed' });
-    expect(await replay('com.other / Order #4822', 'Order #4822')).toBeUndefined();
-    expect(await replay('com.example / Order #4822', 'Order #4822', endPath)).toBeUndefined();
-    expect(await replay('com.example / Order #4822', 'Order #4823')).toBeUndefined();
-    expect(await replay('com.example / Order #4822', 'Order cancelled')).toBeUndefined();
-  });
-
   it('polls for a late destination up to the assertion timeout and respects a tighter step budget', async () => {
     vi.useFakeTimers();
     vi.setTimerTickMode('nextTimerAsync');
@@ -1494,6 +1594,13 @@ describe('settleStagedTraces and a re-recorded flow', () => {
     await flush('d'.repeat(64), gapTrace('pixels'));
     await flush('d'.repeat(64), gapTrace('minted-token'));
     expect(await readFile(gapFile, 'utf8')).toBe(gapWritten);
+
+    const toolGap = (derived?: DerivedReason): ActionTrace => ({ ...gapTrace(), actions: [{ name: 'tool', summary: 'tool lookup_code', ...(derived === undefined ? {} : { derived }) }] });
+    await flush('e'.repeat(64), toolGap());
+    await flush('e'.repeat(64), toolGap('whole-node'));
+    expect((await storedTrace(store, 'e'.repeat(64))).actions).toEqual([{ name: 'tool', summary: 'tool lookup_code', derived: 'whole-node' }]);
+    await flush('e'.repeat(64), toolGap('pixels'));
+    expect((await storedTrace(store, 'e'.repeat(64))).actions).toEqual([{ name: 'tool', summary: 'tool lookup_code', derived: 'whole-node' }]);
   });
 
   it('reports not-written when the store refuses an oversized confirmed recording', async () => {
@@ -1524,6 +1631,110 @@ describe('settleStagedTraces and a re-recorded flow', () => {
 
 describe('cache.strict', () => {
   const strict = (context: AgentCacheContext): AgentCacheContext => ({ ...context, mode: 'read-only', strict: { advice: 're-record it', recordAdvice: 'record it' } });
+
+  const endHost = (stepTimeoutMs: number, endScreen: (sinceStartMs: number) => readonly SemanticNode[], readsMs: readonly number[] = []) => {
+    const start = Date.now();
+    let acted = false;
+    let endReads = 0;
+    const host: StepCacheHost = {
+      ...makeHost([]),
+      actions: { navigate: async () => { acted = true; } } as unknown as ExecutorActions,
+      remainingMs: () => start + stepTimeoutMs - Date.now(),
+      observe: async () => {
+        const readMs = acted ? readsMs[endReads++] ?? 0 : 0;
+        if (readMs > 0) await new Promise<void>((resolve) => { setTimeout(resolve, readMs); });
+        return {
+          kind: 'semantic',
+          nodes: nodeMap(acted ? endScreen(Date.now() - start) : []),
+          viewport: { width: 1280, height: 720 },
+          path: acted ? '/customers' : '/pricing',
+        };
+      },
+    };
+    return { host, start, endReads: () => endReads };
+  };
+  const savedEntry = () => entryContext({ endPath: '/customers', verify: [savedCheck] });
+
+  it('waits past the assertion timeout only for an explicit timeout in strict replay', async () => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const ASSERTION_TIMEOUT_MS = 5_000;
+    const STEP_TIMEOUT_MS = 60_000;
+    const END_RESERVE_MS = 250;
+    const LATE_RESULT_MS = 22_000;
+
+    const implicit = endHost(STEP_TIMEOUT_MS, () => []);
+    await expect(makeSession(strict(savedEntry()), implicit.host).begin()).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+    expect(Date.now() - implicit.start).toBe(ASSERTION_TIMEOUT_MS);
+
+    const live = endHost(STEP_TIMEOUT_MS, () => []);
+    const liveSession = makeSession(savedEntry(), live.host, { hasExplicitTimeout: true });
+    expect(await liveSession.begin()).toBeUndefined();
+    expect(liveSession.replayedPrefix?.stopReason).toBe('end-mismatch');
+    expect(Date.now() - live.start).toBe(ASSERTION_TIMEOUT_MS);
+
+    const missing = endHost(STEP_TIMEOUT_MS, () => []);
+    await expect(makeSession(strict(savedEntry()), missing.host, { hasExplicitTimeout: true }).begin()).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+    expect(Date.now() - missing.start).toBe(STEP_TIMEOUT_MS - END_RESERVE_MS);
+
+    const late = endHost(STEP_TIMEOUT_MS, (elapsed) => (elapsed < LATE_RESULT_MS ? [] : [savedMarker]));
+    expect(await makeSession(strict(savedEntry()), late.host, { hasExplicitTimeout: true }).begin()).toMatchObject({ status: 'passed' });
+  });
+
+  it.each([
+    { name: 'the first end read stalls', readsMs: [20_000], shown: false, outcome: 'REPLAY_STALE' },
+    { name: 'a later end read stalls', readsMs: [0, 20_000], shown: false, outcome: 'REPLAY_STALE' },
+    { name: 'a matching read ends just before the timeout', readsMs: [9_500], shown: true, outcome: 'passed' },
+  ])('ends strict replay before an explicit timeout when $name', async ({ readsMs, shown, outcome }) => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const STEP_TIMEOUT_MS = 10_000;
+    const { host, endReads } = endHost(STEP_TIMEOUT_MS, () => (shown ? [savedMarker] : []), readsMs);
+    const ended = makeSession(strict(savedEntry()), host, { hasExplicitTimeout: true }).begin()
+      .then((verdict) => verdict?.status, (cause: unknown) => (cause as { code?: string }).code);
+    const timedOut = new Promise<string>((resolve) => { setTimeout(() => { resolve('STEP_TIMEOUT'); }, STEP_TIMEOUT_MS); });
+    expect(await Promise.race([ended, timedOut])).toBe(outcome);
+    expect(endReads()).toBe(readsMs.length);
+  });
+
+  it('blames the unread end screen, not the recording, when no end read finishes in time', async () => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const STEP_TIMEOUT_MS = 10_000;
+    const STALLED_READ_MS = 20_000;
+    const UNREAD = 'no complete screen could be read to check the result';
+    const failureOf = async (readsMs: readonly number[]) => {
+      const session = makeSession(strict(savedEntry()), endHost(STEP_TIMEOUT_MS, () => [], readsMs).host, { hasExplicitTimeout: true });
+      const cause = await session.begin().then(() => undefined, (error: unknown) => error as { code?: string; message: string });
+      return { code: cause?.code, message: cause?.message, detail: session.cacheInfo?.detail };
+    };
+
+    const unread = await failureOf([STALLED_READ_MS]);
+    expect(unread).toMatchObject({ code: 'REPLAY_STALE', message: expect.stringContaining(UNREAD), detail: expect.stringContaining(UNREAD) });
+    expect(unread.message).not.toContain('re-record');
+
+    const readOnce = await failureOf([0, STALLED_READ_MS]);
+    expect(readOnce).toMatchObject({ code: 'REPLAY_STALE', message: expect.stringContaining('re-record'), detail: expect.stringContaining('did not show') });
+  });
+
+  it('reads the end screen even with less than the reserve left, and stops at an alert that would disappear', async () => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const tight = endHost(200, () => [savedMarker]);
+    expect(await makeSession(strict(savedEntry()), tight.host, { hasExplicitTimeout: true }).begin()).toMatchObject({ status: 'passed' });
+
+    const ALERT_FROM_MS = 1_000;
+    const ALERT_UNTIL_MS = 4_000;
+    const failed: SemanticNode = { ref: { id: 'failed', revision: '' }, role: 'alert', name: 'Payment failed' };
+    const alerting = endHost(60_000, (elapsed) => {
+      if (elapsed < ALERT_FROM_MS) return [];
+      return elapsed < ALERT_UNTIL_MS ? [failed] : [savedMarker];
+    });
+    const session = makeSession(strict(savedEntry()), alerting.host, { hasExplicitTimeout: true });
+    await expect(session.begin()).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+    expect(session.cacheInfo?.detail).toContain('unexpected-alert');
+    expect(Date.now() - alerting.start).toBeLessThan(ALERT_UNTIL_MS);
+  });
 
   it('fails diverged, malformed, and wrong-context recordings with REPLAY_STALE and missed cacheInfo', async () => {
     const diverged = makeSession(strict(entryContext({ endPath: '/customers', verify: [savedCheck] })), makeHost(['/pricing', '/customers']));
@@ -1566,6 +1777,15 @@ describe('cache.strict', () => {
     await expect(stopped).rejects.toThrow('reaches an action that never replays (gap)');
     await expect(stopped).rejects.not.toThrow('record it');
     expect(gapSession.cacheInfo).toMatchObject({ mode: 'missed', reason: 'gap', replayedActions: 1, totalActions: 2 });
+
+    const typed = makeSession(strict(entryContext({ startPath: '/pricing', actions: [{ name: 'tool', summary: 'tool type (run-time value)', derived: 'minted-token' }] })), makeHost(['/pricing']));
+    await expect(typed.begin()).rejects.toThrow('pass the value it types in the instruction or params');
+
+    const fed = makeSession(strict(entryContext({ startPath: '/pricing', actions: [{ name: 'tool', summary: 'tool lookup_code', derived: 'whole-node' }] })), makeHost(['/pricing']));
+    await expect(fed.begin()).rejects.toThrow(/the tool "lookup_code", whose input held a value that is not in the instruction or params.*pass that value in the instruction or params/);
+
+    const called = makeSession(strict(entryContext({ startPath: '/pricing', actions: [{ name: 'tool', summary: 'tool seed_cart' }] })), makeHost(['/pricing']));
+    await expect(called.begin()).rejects.toThrow(/the tool "seed_cart", which a replay does not run.*tools#cached-runs/);
   });
 
   it('names the store, not the recording, when the store read rejects', async () => {

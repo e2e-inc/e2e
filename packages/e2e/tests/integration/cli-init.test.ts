@@ -21,7 +21,7 @@ const { collect } = await import(collectModule) as typeof import('../../src/coll
 const scaffoldModule = '../../dist/cli/init/scaffold.js';
 const { createScaffold } = await import(scaffoldModule) as typeof import('../../src/cli/init/scaffold.ts');
 const gatewaysModule = '../../dist/cli/init/gateways.js';
-const { GATEWAYS } = await import(gatewaysModule) as typeof import('../../src/cli/init/gateways.ts');
+const { GATEWAYS, parseGateways } = await import(gatewaysModule) as typeof import('../../src/cli/init/gateways.ts');
 
 const execFileAsync = promisify(execFile);
 const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -172,6 +172,25 @@ describe('initializing standalone projects', () => {
     expect(service?.service.autoStart).toBe(false);
   });
 
+  it('takes a fetched provider from a package of ours published after this release, and none that pins a package released with it', () => {
+    const provider = { label: 'Acme', hint: 'uses E2E_API_KEY', comment: 'Acme serves the model id.', keys: ['E2E_API_KEY'], expression: 'acme({model})', defaultModel: 'acme-1' };
+    const core = { ...provider, import: "import { acme } from '@e2e-dev/core';" };
+    const fetched = parseGateways({
+      providers: [
+        { ...core, id: 'pinned', dependencies: { '@e2e-dev/core': '^9.0.0' }, since: '0.1.0' },
+        { ...core, id: 'undated', dependencies: { '@e2e-dev/core': 'sibling' } },
+        { ...core, id: 'released', dependencies: { '@e2e-dev/core': 'sibling' }, since: '0.1.0' },
+        { ...provider, id: 'later', dependencies: { '@e2e-dev/gateway': '^1.0.0' }, import: "import { acme } from '@e2e-dev/gateway';" },
+        { ...provider, id: 'later-and-pinned', dependencies: { '@e2e-dev/gateway': '^1.0.0', '@e2e-dev/core': 'sibling' }, import: "import { acme } from '@e2e-dev/gateway';" },
+      ],
+    }, true);
+    const coreVersion = (JSON.parse(readFileSync(path.resolve(PACKAGE_ROOT, '..', 'core', 'package.json'), 'utf8')) as { version: string }).version;
+    expect(fetched.map((gateway) => [gateway.id, gateway.dependencies])).toEqual([
+      ['released', { '@e2e-dev/core': dependencyRange(coreVersion) }],
+      ['later', { '@e2e-dev/gateway': '^1.0.0' }],
+    ]);
+  });
+
   it.each([
     { host: 'darwin', platform: 'ios' },
     { host: 'linux', platform: 'android' },
@@ -254,7 +273,7 @@ describe('initializing standalone projects', () => {
       const coreVersion = (JSON.parse(readFileSync(path.resolve(PACKAGE_ROOT, '..', 'core', 'package.json'), 'utf8')) as { version: string }).version;
       expect(manifest.devDependencies['@e2e-dev/core']).toBe(dependencyRange(coreVersion));
       const recorded = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, 'dist', 'cli', 'init', 'sibling-versions.json'), 'utf8')) as Record<string, string>;
-      expect(Object.keys(recorded).toSorted()).toEqual(['@e2e-dev/acp', '@e2e-dev/core', '@e2e-dev/desktop', '@e2e-dev/electron', '@e2e-dev/mobile', '@e2e-dev/web']);
+      expect(Object.keys(recorded).toSorted()).toEqual(['@e2e-dev/acp', '@e2e-dev/core', '@e2e-dev/desktop', '@e2e-dev/electron', '@e2e-dev/mobile', '@e2e-dev/mobile-experimental', '@e2e-dev/web']);
       expect(manifest.devDependencies).not.toHaveProperty('playwright');
       expect(manifest.devDependencies.ai).toBe('^7.0.0');
       expect(manifest.scripts).toEqual({ 'test:e2e': 'e2e run' });

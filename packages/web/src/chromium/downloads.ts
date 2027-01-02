@@ -7,12 +7,12 @@ import {
   type EngineCall, type EngineEvent,
 } from '@e2e-dev/core/engine';
 import type { Protocol } from 'devtools-protocol';
+import type { Connection } from '@e2e-dev/dom/cdp';
 import type { DownloadedFile } from '../browser.ts';
 import { downloadTimeout } from '../downloads.ts';
 import { callTimedOut } from '../operation-budget.ts';
 import type { LeaseDownloads } from '../provider.ts';
 import { message, sanitizeFilename } from '../support.ts';
-import type { Connection } from './cdp/connection.ts';
 
 interface Settings {
   readonly dir: string;
@@ -60,8 +60,15 @@ export class CdpDownloadManager {
   }
 
   private async enable(): Promise<string> {
-    const downloadPath = this.settings.downloads?.dir ?? this.scratch ?? await mkdtemp(path.join(this.settings.downloadRoot ?? this.settings.dir, 'browser-downloads-'));
-    if (this.settings.downloads === undefined) this.scratch = downloadPath;
+    let downloadPath: string;
+    if (this.settings.downloads !== undefined) {
+      downloadPath = this.settings.downloads.dir;
+    } else if (this.settings.downloadRoot === undefined) {
+      downloadPath = this.settings.dir;
+    } else {
+      downloadPath = this.scratch ?? await mkdtemp(path.join(this.settings.downloadRoot, 'browser-downloads-'));
+      this.scratch = downloadPath;
+    }
     await this.connection.root.send('Browser.setDownloadBehavior', {
       ...this.context, behavior: 'allowAndName', downloadPath, eventsEnabled: true,
     });
@@ -128,7 +135,9 @@ export class CdpDownloadManager {
             if (state === 'inProgress' || !pending.delete(guid)) return;
             if (state === 'canceled') {
               const hint = this.settings.unserved;
-              reject(new EngineError('ENGINE_FAILURE', `download failed: canceled${hint === undefined ? '' : `; ${hint}`}`, { retryable: false }));
+              reject(hint === undefined
+                ? new TestError('ACTION_FAILED', 'download failed: the browser canceled the download before it finished')
+                : new EngineError('ENGINE_FAILURE', `download failed: canceled; ${hint}`, { retryable: false }));
             } else if (started.size === count && !pending.size) {resolve();}
           }),
         );

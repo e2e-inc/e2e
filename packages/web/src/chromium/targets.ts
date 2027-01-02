@@ -1,5 +1,8 @@
 import type { Protocol } from 'devtools-protocol';
-import type { Connection } from './cdp/connection.ts';
+import { withTimeout } from '@e2e-dev/core/engine';
+import type { Connection, Session } from '@e2e-dev/dom/cdp';
+
+const SPARE_TIMEOUT_MS = 10_000;
 
 type AttachHandler = (event: Protocol.Target.AttachedToTargetEvent) => void;
 
@@ -64,7 +67,7 @@ export class TargetRouter {
         return;
       }
     }
-    const owner = (targetInfo.type === 'page' || targetInfo.type === 'service_worker') && targetInfo.browserContextId !== undefined ? this.owners.get(targetInfo.browserContextId) : undefined;
+    const owner = (targetInfo.type === 'page' || targetInfo.type === 'service_worker' || targetInfo.type === 'shared_worker') && targetInfo.browserContextId !== undefined ? this.owners.get(targetInfo.browserContextId) : undefined;
     if (owner === undefined) {
       releaseTarget(this.connection, sessionId, await this.mayResume(targetInfo.browserContextId));
       return;
@@ -80,5 +83,77 @@ export class TargetRouter {
     if (contextId === undefined || this.owners.has(contextId)) return true;
     const defaultContext = await this.defaultContext;
     return defaultContext === undefined || defaultContext === contextId;
+  }
+}
+
+export class SpareContext {
+  private crashed = false;
+  private readonly unwatch: () => void;
+
+  private constructor(
+    private readonly connection: Connection,
+    readonly browserContextId: string,
+    private readonly event: Protocol.Target.AttachedToTargetEvent,
+    private readonly session: Session,
+    private readonly disown: () => void,
+  ) {
+    this.unwatch = session.on('Inspector.targetCrashed', () => { this.crashed = true; });
+  }
+
+  static async open(connection: Connection): Promise<SpareContext> {
+    const { root } = connection;
+    const router = TargetRouter.of(connection);
+    await router.enable();
+    const { browserContextId } = await root.send('Target.createBrowserContext', { disposeOnDetach: true });
+    let attach!: (spare: SpareContext) => void;
+    let unwatch = (): void => undefined;
+    const attached = new Promise<SpareContext>((resolve) => { attach = resolve; });
+    const disown = router.own(browserContextId, (event) => {
+      const spare = new SpareContext(connection, browserContextId, event, connection.session(event.sessionId), disown);
+      unwatch = spare.unwatch;
+      attach(spare);
+    });
+    try {
+      const [spare] = await withTimeout(
+        Promise.all([attached, root.send('Target.createTarget', { url: 'about:blank', browserContextId, background: true })]),
+        SPARE_TIMEOUT_MS,
+        () => new Error('the browser did not attach the spare tab in time'),
+      );
+      return spare;
+    } catch (cause) {
+      unwatch();
+      disown();
+      await root.send('Target.disposeBrowserContext', { browserContextId }).catch(() => undefined);
+      throw cause;
+    }
+  }
+
+  get targetId(): string {
+    return this.event.targetInfo.targetId;
+  }
+
+  get usable(): boolean {
+    return !this.crashed && !this.session.isDetached();
+  }
+
+  claim(handler: AttachHandler): () => void {
+    this.disown();
+    const release = TargetRouter.of(this.connection).own(this.browserContextId, handler);
+    handler(this.event);
+    return () => {
+      this.unwatch();
+      release();
+    };
+  }
+
+  handOver(): string | undefined {
+    this.unwatch();
+    return this.usable ? this.targetId : undefined;
+  }
+
+  async dispose(): Promise<void> {
+    this.unwatch();
+    this.disown();
+    await this.connection.root.send('Target.disposeBrowserContext', { browserContextId: this.browserContextId }).catch(() => undefined);
   }
 }

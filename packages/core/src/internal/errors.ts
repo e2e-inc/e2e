@@ -1,4 +1,4 @@
-import { stripVTControlCharacters } from 'node:util';
+import { inspect, stripVTControlCharacters } from 'node:util';
 import { ConfigurationError, E2E_ERROR_MARKER, E2EError, type E2EErrorOptions, type ErrorCategory, type ErrorDetails } from './error-classes.ts';
 import { realmSlot } from './realm-slot.ts';
 import { sourceLocation, type SourceLocation } from './source.ts';
@@ -14,7 +14,9 @@ export { ConfigurationError, E2EError, type E2EErrorOptions, type ErrorCategory,
 export function errorMessage(cause: unknown): string {
   try {
     const message: unknown = cause instanceof Error ? cause.message : cause;
-    return String(message);
+    const text = String(message);
+    if (typeof message !== 'object' || !text.includes('[object Object]')) return text;
+    return inspect(message, { depth: 8, compact: true, breakLength: Infinity, maxArrayLength: 50, maxStringLength: Infinity });
   } catch {
     return 'a value that cannot be shown as text';
   }
@@ -341,7 +343,7 @@ export function classifyError(value: unknown): E2EError {
   if (value instanceof Error) {
     return new TestError('ERROR', messageWithCauses(value), { cause: value });
   }
-  return new TestError('ERROR', String(value));
+  return new TestError('ERROR', errorMessage(value));
 }
 
 export function classifyErrors(value: unknown): E2EError[] {
@@ -413,26 +415,20 @@ function mapDetailText(details: ErrorDetails, rewrite: (text: string) => string)
   return mapped;
 }
 
-export function redactSerializedError(error: SerializedError, redact: (text: string) => string): SerializedError {
-  return {
-    ...error,
-    message: redact(error.message),
-    ...(error.details === undefined ? {} : { details: mapDetailText(error.details, redact) }),
-    ...(error.stack === undefined ? {} : { stack: redact(error.stack) }),
-  };
-}
-
 function boundedDetails(details: ErrorDetails, redact: (text: string) => string): ErrorDetails | undefined {
   const bounded = mapDetailText(details, (text) => recordedText(text, redact, MAX_DETAIL_BYTES));
   return Object.keys(bounded).length === 0 ? undefined : bounded;
 }
 
 // oxlint-disable-next-line no-control-regex -- the control range is the point
+const ANY_CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f]/;
+// oxlint-disable-next-line no-control-regex -- the control range is the point
 const CONTROL_PATTERN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const UTF8 = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
 
 export function sanitizeText(text: string): string {
+  if (!ANY_CONTROL_PATTERN.test(text)) return text;
   return stripVTControlCharacters(text).replace(CONTROL_PATTERN, '\uFFFD');
 }
 
@@ -440,6 +436,7 @@ export function sanitizeText(text: string): string {
 const RECORDED_CONTROL_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|\r(?!\n)/g;
 
 export function sanitizeRecordedText(text: string): string {
+  if (!ANY_CONTROL_PATTERN.test(text)) return text;
   return stripVTControlCharacters(text).replace(RECORDED_CONTROL_PATTERN, '\uFFFD');
 }
 

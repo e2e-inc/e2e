@@ -13,7 +13,10 @@ import { configuredNames } from './configured-names.ts';
 import { assertFixtureUse } from './fixture-use.ts';
 import { describeNoTests, FILTERED_REASON, nameFiles } from './no-tests.ts';
 import { groupChain, type ModuleRegistration } from './registry.ts';
+import { selectTargets } from './select-targets.ts';
 import { isOffTarget, type SkipInfo } from '../run/records.ts';
+
+export { selectTargets } from './select-targets.ts';
 
 export interface ResolvedTestOptions {
   readonly timeout: number;
@@ -198,9 +201,8 @@ function assertSerialAgentsAgree(
   }
 }
 
-function matchesTags(declared: readonly string[], tags: readonly string[] | undefined, tagMode: TagMode): boolean {
+function matchesTags(has: (tag: string) => boolean, tags: readonly string[] | undefined, tagMode: TagMode): boolean {
   if (tags === undefined || tags.length === 0) return true;
-  const has = (tag: string): boolean => declared.includes(tag);
   return tagMode === 'all' ? tags.every(has) : tags.some(has);
 }
 
@@ -242,25 +244,6 @@ function patternFilters(filters: SelectionFilters): { grep: readonly RegExp[] | 
   const present = (patterns: readonly RegExp[] | undefined): readonly RegExp[] | undefined =>
     patterns !== undefined && patterns.length > 0 ? patterns : undefined;
   return { grep: present(filters.grep), grepInvert: present(filters.grepInvert) };
-}
-
-export function selectTargets(
-  targets: readonly ResolvedTarget[],
-  targetIds: readonly string[] | undefined,
-): readonly ResolvedTarget[] {
-  if (targetIds === undefined || targetIds.length === 0) return targets;
-  const names = targets.map((target) => target.name);
-  const known = new Set(names);
-  for (const id of targetIds) {
-    if (!known.has(id)) {
-      throw new ConfigurationError(
-        'UNKNOWN_TARGET',
-        `unknown target ID "${id}"; the config declares ${names.map((name) => `"${name}"`).join(', ')}${didYouMean(id, names)}`,
-      );
-    }
-  }
-  const selected = new Set(targetIds);
-  return targets.filter((target) => selected.has(target.name));
 }
 
 export function select(
@@ -537,8 +520,11 @@ function filterReason(
 ): string | undefined {
   if (!test.selected) return excludedFiles.get(test.file) ?? FILTERED_REASON.line;
   if (focused.size > 0 && !focused.has(test)) return FILTERED_REASON.focus;
-  if (!matchesTags(test.tags, filters.tags, tagMode)) return FILTERED_REASON.tags;
-  if (filters.excludeTags?.some((tag) => test.tags.includes(tag)) === true) return FILTERED_REASON.excludedTag;
+  if (filters.tags !== undefined || filters.excludeTags !== undefined) {
+    const has = test.matchesOriginalTag ?? ((tag: string) => test.tags.includes(tag));
+    if (!matchesTags(has, filters.tags, tagMode)) return FILTERED_REASON.tags;
+    if (filters.excludeTags?.some(has)) return FILTERED_REASON.excludedTag;
+  }
   const { grep, grepInvert } = patternFilters(filters);
   if (grep !== undefined && !matchesAny(grep, grepText(test))) return FILTERED_REASON.grep;
   if (grepInvert !== undefined && matchesAny(grepInvert, grepText(test))) return FILTERED_REASON.grepInvert;

@@ -28,7 +28,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       }
     };
     server = createServer((request, response) => {
-      if (request.url === '/empty') return void response.writeHead(204).end();
+      if (request.url === '/empty' || request.url === '/empty?token=PRIVATE') return void response.writeHead(204).end();
       if (request.url === '/held') {
         held.push(response);
         return release();
@@ -88,8 +88,33 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
         </script>`);
         return;
       }
+      if (request.url === '/rebuilt-editor' || request.url === '/rebuilt-editor?microtask') {
+        const rebuild = "this.innerHTML = 'Before <b>New</b> after'";
+        response.end(`<!doctype html><div contenteditable onfocus="${request.url.endsWith('?microtask') ? `queueMicrotask(() => { ${rebuild} })` : rebuild}">Before <b>Old</b> after</div>`);
+        return;
+      }
       if (request.url === '/placeholder-field') {
         response.end(`<!doctype html><input id="temp" placeholder="Add item" onfocus="const field = document.createElement('input'); field.id = 'sku'; this.replaceWith(field); field.focus();">`);
+        return;
+      }
+      if (request.url === '/password-swap') {
+        response.end(`<!doctype html><input id="password" type="password" onfocus="const field = document.createElement('input'); field.id = 'password'; this.replaceWith(field); field.focus();">`);
+        return;
+      }
+      if (request.url === '/password-swap?retype') {
+        response.end(`<!doctype html><input id="password" type="password" onfocus="this.type = 'text'; const field = document.createElement('input'); field.id = 'password'; this.replaceWith(field); field.focus();">`);
+        return;
+      }
+      if (request.url === '/password-swap?select') {
+        response.end(`<!doctype html><input id="search"><input id="password" type="password" onfocus="const field = document.createElement('input'); field.type = 'password'; field.value = 'old'; field.onselect = () => search.focus(); this.replaceWith(field); field.focus();">`);
+        return;
+      }
+      if (request.url === '/password-retype') {
+        response.end(`<!doctype html><input id="password" type="password" onfocus="this.type = 'text';">`);
+        return;
+      }
+      if (request.url === '/password-swap?microtask') {
+        response.end(`<!doctype html><input id="search"><input id="password" type="password" onfocus="const field = document.createElement('input'); field.type = 'password'; this.replaceWith(field); field.focus(); queueMicrotask(() => search.focus());">`);
         return;
       }
       if (request.url === '/equation') {
@@ -163,7 +188,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     });
   });
 
-  it('allows test reads after a local page escapes its directory but withholds the screen from agents', async () => {
+  it('lets tests and agents read a local page a link opened outside the app directory', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'e2e-file-site-'));
     try {
       const index = path.join(root, 'site', 'index.html');
@@ -171,9 +196,10 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       writeFileSync(index, '<a href="../outside.html">Open file</a>');
       writeFileSync(path.join(root, 'outside.html'), '<h1>Private file</h1>');
       const engine = web({ app: { url: pathToFileURL(index).href } });
+      let seen = '';
       await using context = await launch(engine, {
         agents: { default: { executor: { name: 'reader', runStep: async (step) => {
-          await step.observe();
+          seen = (await step.observe()).text;
           return { status: 'passed', summary: 'read' };
         } } } },
       });
@@ -181,7 +207,8 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       expect(context.app.baseUrl).toBe(pathToFileURL(index).href);
       await context.screen.getByRole('link', { name: 'Open file' }).tap();
       await expect.poll(() => context.screen.tree()).toContain('Private file');
-      await expect(context.agent.act('Read this screen')).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+      await context.agent.act('Read this screen');
+      expect(seen).toContain('Private file');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -334,6 +361,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await using context = await launch(web({ app: { url } }));
     await context.app.open();
     await expect(context.screen.navigate('/empty')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await expect(context.screen.navigate('/empty?token=PRIVATE')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'navigation to /empty failed: net::ERR_ABORTED' });
     await expect(context.screen.navigate('/download')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
@@ -435,7 +463,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     const context = await open(TIMEOUT_MS);
     try {
       const started = Date.now();
-      await expect(context.screen.navigate('/hangs')).rejects.toMatchObject({ category: 'test' });
+      await expect(context.screen.navigate('/hangs#PRIVATE')).rejects.toMatchObject({ category: 'test', message: 'navigation to /hangs failed: operation timed out' });
       expect(Date.now() - started).toBeGreaterThanOrEqual(AT_TIMEOUT_MS);
       expect(Date.now() - started).toBeLessThan(TIMEOUT_MS + 2_000);
       await expect(context.screen.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
@@ -478,7 +506,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await context.screen.url()).toBe(`${url}/?step=pay`);
   });
 
-  it('reaches the field the app swaps in as it takes focus, for focus(), press() and fill()', async () => {
+  it('reaches the field the app swaps in as it takes focus, for focus(), press() and fill(), and fills the editor part it rebuilds', async () => {
     await using context = await open();
     const formula = context.screen.getByRole('textbox', { name: 'Formula bar' });
     const focusedSelection = () => context.screen.evaluate(() => {
@@ -503,6 +531,35 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await context.screen.navigate('/placeholder-field');
     await context.screen.locator('#temp').fill('Coffee');
     expect(await context.screen.locator('#sku').inputValue()).toBe('Coffee');
+    for (const rebuilt of ['/rebuilt-editor', '/rebuilt-editor?microtask']) {
+      await context.screen.navigate(rebuilt);
+      await context.screen.locator('b').fill('Typed');
+      expect(await context.screen.evaluate(() => document.querySelector('[contenteditable]')!.textContent), rebuilt).toBe('Before Typed after');
+    }
+  });
+
+  it('does not type a secret into a plain field when the app swaps or retypes a password field on focus', async () => {
+    await using context = await launch(web({ app: { url } }), { cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')), secrets: { PIN: 'swap-secret-4821' } });
+    const fields = () => context.screen.evaluate(() => [...document.querySelectorAll('input')].map((input) => [input.type, input.value]));
+    await context.screen.navigate('/password-swap');
+    await expect(context.screen.locator('#password').fill(secrets.get('PIN'))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    expect(await fields()).toEqual([['text', '']]);
+    await context.screen.navigate('/password-swap');
+    await context.screen.locator('#password').fill('plain');
+    expect(await fields()).toEqual([['text', 'plain']]);
+    await context.screen.navigate('/password-swap?microtask');
+    await expect(context.screen.locator('#password').fill(secrets.get('PIN'))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    expect(await fields()).toEqual([['text', ''], ['password', '']]);
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await context.screen.navigate('/password-swap?select');
+      await context.screen.locator('#password').fill(secrets.get('PIN'));
+      expect(await fields()).toEqual([['text', ''], ['password', 'swap-secret-4821']]);
+    }
+    for (const route of ['/password-swap?retype', '/password-retype']) {
+      await context.screen.navigate(route);
+      await expect(context.screen.locator('#password').fill(secrets.get('PIN')), route).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+      expect(await fields(), route).toEqual([['text', '']]);
+    }
   });
 
   it('acts in the frame the page mounts again as focus moves into the old one, for fill() and press(), in and out of process', async () => {

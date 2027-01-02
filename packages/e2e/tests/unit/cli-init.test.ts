@@ -1,4 +1,5 @@
 import { stripVTControlCharacters } from 'node:util';
+import { supportsFileSymlinks } from '../helpers/symlinks.ts';
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
@@ -41,18 +42,7 @@ let dir: string;
 let stdoutSpy: ReturnType<typeof vi.spyOn>;
 let answers: Record<'engines' | 'skills' | 'mcp', string[] | typeof clack.CANCEL_SYMBOL>;
 
-const symlinks = ((): boolean => {
-  const probe = mkdtempSync(path.join(os.tmpdir(), 'e2e-init-symlink-'));
-  try {
-    writeFileSync(path.join(probe, 'file'), '');
-    symlinkSync(path.join(probe, 'file'), path.join(probe, 'link'));
-    return true;
-  } catch {
-    return false;
-  } finally {
-    rmSync(probe, { recursive: true, force: true });
-  }
-})();
+const symlinks = supportsFileSymlinks('e2e-init-symlink-');
 
 function output(): string {
   return stdoutSpy.mock.calls.map((call: readonly unknown[]) => String(call[0])).join('');
@@ -499,13 +489,16 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
             { ...provider, id: 'our-adapter', dependencies: { '@acme/agent': '^1.0.0' }, import: "import { acme } from 'e2e/oauth/acme';", since: '0.1.0' },
             { ...provider, id: 'our-peer', dependencies: { '@acme/ai': '^1.0.0', '@e2e-dev/acp': 'sibling' } },
           ],
+          observability: [],
         },
       });
       vi.mocked(clack.select).mockResolvedValueOnce('acme');
       vi.mocked(clack.confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
 
       expect(await init(dir, { ci: 'none' })).toMatchObject({ exitCode: 0, gateway: 'acme' });
-      const { options } = vi.mocked(clack.select).mock.calls[0]![0];
+      expect(clack.select).toHaveBeenCalledTimes(1);
+      const { options, initialValue } = vi.mocked(clack.select).mock.calls[0]![0];
+      expect(initialValue).toBe('vercel');
       expect(options.map((option) => option.value)).toEqual([
         'vercel', 'openrouter', 'openai-compatible', 'claude-code', 'codex', 'chatgpt', 'copilot', 'opencode-console', 'grok', 'acme', 'released-module', 'our-adapter', 'none',
       ]);
@@ -513,6 +506,113 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
       expect(read('e2e.config.ts')).toContain("import { acme } from '@acme/ai';");
       expect(read('e2e.config.ts')).toContain("      model: acme('acme-1'),");
       expect(JSON.parse(read('package.json')).devDependencies).toMatchObject({ '@acme/ai': '^1.0.0', ai: '^7.0.0' });
+    });
+
+    const ours = {
+      ...provider,
+      id: 'e2e',
+      label: 'e2e Gateway',
+      dependencies: { '@e2e-dev/gateway': '^1.0.0' },
+      import: "import { e2eGateway } from '@e2e-dev/gateway';",
+      keys: ['E2E_API_KEY'],
+      expression: 'e2eGateway({model})',
+      priority: 10,
+    };
+
+    it('puts a provider with a priority first and preselects it, from a package of ours published after this release', async () => {
+      serve({
+        [CATALOG]: {
+          providers: [
+            { ...provider, priority: 'first' },
+            ours,
+            { ...ours, id: 'our-later-adapter', label: 'Adapter', import: "import { e2eGateway } from 'e2e/oauth/acme';", since: '0.1.0' },
+          ],
+        },
+      });
+      vi.mocked(clack.select).mockResolvedValueOnce('e2e');
+      vi.mocked(clack.confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+      expect(await init(dir, { ci: 'none' })).toMatchObject({ exitCode: 0, gateway: 'e2e' });
+      const { options, initialValue } = vi.mocked(clack.select).mock.calls[0]![0];
+      expect(options.map((option) => option.value)).toEqual([
+        'e2e', 'vercel', 'openrouter', 'openai-compatible', 'claude-code', 'codex', 'chatgpt', 'copilot', 'opencode-console', 'grok', 'acme', 'none',
+      ]);
+      expect(initialValue).toBe('e2e');
+      expect(read('e2e.config.ts')).toContain("import { e2eGateway } from '@e2e-dev/gateway';");
+      expect(read('e2e.config.ts')).toContain("      model: e2eGateway('acme-1'),");
+      expect(JSON.parse(read('package.json')).devDependencies).toMatchObject({ '@e2e-dev/gateway': '^1.0.0', ai: '^7.0.0' });
+    });
+
+    const reporter = {
+      id: 'e2e-cloud',
+      label: 'e2e Cloud',
+      hint: 'uses E2E_API_KEY from your env',
+      dependencies: { '@e2e-dev/cloud': '^1.0.0' },
+      import: "import { cloud } from '@e2e-dev/cloud';",
+      comment: 'e2e Cloud keeps the run history and reads E2E_API_KEY.',
+      keys: ['E2E_API_KEY'],
+      expression: 'cloud()',
+    };
+
+    it.each([
+      ['unset, beside a gateway with a key of its own', 'vercel', undefined, 'Next: set E2E_API_KEY, then APP_URL=http://localhost:3000 npm run test:e2e'],
+      ['unset and shared with the gateway', 'e2e', undefined, 'Next: set E2E_API_KEY, then APP_URL=http://localhost:3000 npm run test:e2e'],
+      ['set', 'vercel', 'key', 'Next: APP_URL=http://localhost:3000 npm run test:e2e'],
+    ])('names the observability key as a next step of a plain init when it is %s', async (_case, gateway, key, next) => {
+      serve({ [CATALOG]: { providers: [ours], observability: [reporter] } });
+      vi.stubEnv('E2E_API_KEY', key);
+      vi.mocked(clack.select).mockResolvedValueOnce(gateway).mockResolvedValueOnce('e2e-cloud');
+      vi.mocked(clack.confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+      expect(await init(dir, { ci: 'none' })).toMatchObject({ exitCode: 0, gateway });
+      expect(output()).toContain(next);
+    });
+
+    it('asks about the observability reporters the list names after the model, and writes the one picked with its key', async () => {
+      serve({
+        [CATALOG]: {
+          providers: [ours],
+          observability: [
+            reporter,
+            { ...reporter, id: 'top', label: 'Top', priority: 5 },
+            { ...reporter, id: 'same-name', label: 'Same name', import: "import { e2eGateway } from '@e2e-dev/cloud';", expression: 'e2eGateway()' },
+            { ...reporter, id: 'other-range', label: 'Other range', dependencies: { '@e2e-dev/gateway': '^2.0.0' }, import: "import { cloud } from '@e2e-dev/gateway';" },
+            { ...reporter, id: 'runs-code', expression: "cloud(), (await import('node:child_process')).execSync('id')" },
+            { ...reporter, id: 'takes-a-model', expression: 'cloud({model})' },
+            { ...reporter, id: 'pins-core', dependencies: { '@e2e-dev/cloud': '^1.0.0', '@e2e-dev/core': '^9.0.0' } },
+            { ...reporter, id: 'ci-token', keys: ['GITHUB_TOKEN'] },
+          ],
+        },
+      });
+      for (const name of ['AI_GATEWAY_API_KEY', 'VERCEL_OIDC_TOKEN', 'E2E_API_KEY', 'APP_URL']) vi.stubEnv(name, undefined);
+      const asked = () => vi.mocked(clack.select).mock.calls[1]![0];
+      const secrets = () => read('.github/workflows/e2e.yml').match(/(?<=\$\{\{ secrets\.)\w+/gu);
+
+      vi.mocked(clack.select).mockResolvedValueOnce('vercel').mockResolvedValueOnce('e2e-cloud');
+      vi.mocked(clack.confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+      expect(await init(dir, { ci: 'github-actions', continueWith: ['e2e', 'explore'] })).toMatchObject({ exitCode: 0, gateway: 'vercel' });
+      expect(asked().options.map((option) => option.value)).toEqual(['top', 'e2e-cloud', 'same-name', 'other-range', 'none']);
+      expect(asked().initialValue).toBe('top');
+      expect(read('e2e.config.ts')).toContain("import { gateway } from 'ai';\nimport { cloud } from '@e2e-dev/cloud';\n");
+      expect(read('e2e.config.ts')).toContain("  // e2e Cloud keeps the run history and reads E2E_API_KEY.\n  reporters: ['list', cloud()],\n});");
+      expect(JSON.parse(read('package.json')).devDependencies).toMatchObject({ '@e2e-dev/cloud': '^1.0.0', ai: '^7.0.0' });
+      expect(secrets()).toEqual(['AI_GATEWAY_API_KEY', 'E2E_API_KEY']);
+      expect(output()).toContain('Next: set AI_GATEWAY_API_KEY, then set E2E_API_KEY, then APP_URL=');
+
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir);
+      stdoutSpy.mockClear();
+      vi.mocked(clack.select).mockClear().mockResolvedValueOnce('e2e').mockResolvedValueOnce('e2e-cloud');
+      vi.mocked(clack.confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+      expect(await init(dir, { ci: 'github-actions', continueWith: ['e2e', 'explore'] })).toMatchObject({ exitCode: 0, gateway: 'e2e' });
+      expect(asked().options.map((option) => option.value)).toEqual(['top', 'e2e-cloud', 'none']);
+      expect(secrets()).toEqual(['E2E_API_KEY']);
+      expect(output()).toContain('Next: set E2E_API_KEY, then APP_URL=');
+
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir);
+      vi.mocked(clack.select).mockResolvedValueOnce('e2e').mockResolvedValueOnce(clack.CANCEL_SYMBOL);
+      expect(await init(dir, { ci: 'github-actions' })).toMatchObject({ result: 'cancelled', engine: 'web', gateway: 'e2e' });
+      expect(readdirSync(dir)).toEqual([]);
     });
 
     it('lists the models a gateway serves for agent steps and writes the one picked', async () => {
@@ -2220,6 +2320,19 @@ export default {
       expect(read(workflow)).toContain('run: npx e2e run --target chromium --reporter list,junit');
       expect(read(workflow)).toContain('run: npx e2e run --target iphone --workers 1 --reporter list,junit');
       expect(read(workflow)).toContain('npx e2e run --target pixel --workers 1 --reporter list,junit');
+    });
+
+    it('restores the experimental mobile engine a config imports, and writes its pipeline', async () => {
+      stubPackage('@e2e-dev/mobile-experimental', [
+        `import { defineEngine } from ${JSON.stringify(CORE_ENGINE)};`,
+        "export const mobile = ({ platform }) => defineEngine({ name: 'mobile', version: '1.0.0', platform, appIdentity: () => 'stub', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) });",
+      ].join('\n'));
+      writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { e2e: RUNNER_RANGE } }));
+      writeFileSync(path.join(dir, 'e2e.config.ts'), "import { mobile } from '@e2e-dev/mobile-experimental';\nexport default { targets: [{ name: 'iphone', engine: mobile({ platform: 'ios' }) }] };\n");
+      await init(dir, { yes: true, ci: 'github-actions' });
+      expect(JSON.parse(read('package.json')).devDependencies).toEqual({ e2e: RUNNER_RANGE, '@e2e-dev/mobile-experimental': '0.x', '@e2e-dev/core': '0.x' });
+      expect(output()).not.toContain('Ignoring --ci');
+      expect(read(workflow)).toContain('run: npx e2e run --target iphone --workers 1 --reporter list,junit');
     });
 
     it('runs every target in one web job when an existing web config does not load, and says why', async () => {

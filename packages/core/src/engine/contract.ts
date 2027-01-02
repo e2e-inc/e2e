@@ -157,14 +157,10 @@ export interface NodeRef {
 }
 
 /**
- * Per-field bounds an engine applies to observation-tree nodes. A field an
- * engine cuts is cut at exactly its limit: `name` at the name limit, `text`
- * and any `value` or `selection` it cuts at the text limit. So a field
- * exactly at its limit may have been cut; a shorter one, or a longer one the
- * engine left whole (the web engine's native input value), is complete. Keep the start and
- * cut the end: the harness redacts the leading part of a secret that a field
- * exactly at its limit ends with, which a whole-value match cannot see.
- * Single-node reads are unbounded and always carry the full value.
+ * Per-field bounds an engine applies to observation-tree nodes: `name` at the
+ * name limit, `text`, `value` and `selection` at the text limit. Keep the
+ * start and cut the end. Single-node reads are unbounded and always carry the
+ * full value.
  */
 export const OBSERVED_NAME_LIMIT = 256;
 export const OBSERVED_TEXT_LIMIT = 512;
@@ -261,6 +257,17 @@ export interface SemanticNode {
    */
   readonly origin?: ViewportPoint;
   /**
+   * The node's whole box, in `rect`'s space, when a frame clips `rect` from
+   * it or leaves no `rect` because the box lies outside the frame. Absent
+   * when `rect` is the whole box. `boundingBox()` reports it.
+   */
+  readonly unclippedRect?: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  };
+  /**
    * Platform selector that addresses this node within its own document, when
    * the platform has one. It is structural, not semantic: it survives the
    * content changes that rename a node, and a runner may store it to re-find
@@ -324,7 +331,7 @@ export interface ViewportIntersection {
 }
 
 /**
- * Masked viewport pixels captured for one observation revision.
+ * Viewport pixels captured for one observation revision.
  *
  * e2e reads the image's size off the PNG's header, so an engine reports only
  * how the image relates to the CSS pixels of `SemanticNode.rect`, the space
@@ -461,7 +468,7 @@ export type SwipeAction = {
    * both cases so `scrollUntilVisible` treats it as a timeout.
    */
   readonly durationMs: number;
-  /** Set on follow-up viewport swipes within the same `scrollUntilVisible` search, after re-checking the target. */
+  /** Set after rechecking the target on repeat swipes in `scrollUntilVisible()`, of the screen or of a locator, or in a replayed `scroll_to` text search. */
   readonly continuation?: true;
 };
 

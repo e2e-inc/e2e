@@ -254,7 +254,7 @@ export async function applyTestFilters(
 
 async function callFilter(filter: TestFilter, input: readonly TestFilterCandidate[], scope: TestFilterScope): Promise<FilterCall> {
   const { name } = filter;
-  const { redact, redactFragments } = staticOutputLedger(scope.secrets);
+  const { redact } = staticOutputLedger(scope.secrets);
   const interrupted = new E2EError('interrupted', 'INTERRUPTED', `interrupted while filter ${JSON.stringify(name)} ran`);
   if (scope.signal.aborted) throw interrupted;
   const budget = budgetText(scope.timeoutMs);
@@ -268,13 +268,13 @@ async function callFilter(filter: TestFilter, input: readonly TestFilterCandidat
     configFile: scope.configFile,
     signal,
     log: (line: unknown) => {
-      if (live) scope.notice({ source: { kind: 'filter', name }, level: 'info', message: cut(redact(String(line))) });
+      if (live) scope.notice({ source: { kind: 'filter', name }, level: 'info', message: cut(String(line), redact) });
     },
-    redact: (text: unknown) => redactFragments(String(text)),
+    redact: (text: unknown) => redact(String(text)),
   });
   const failed = (problem: string, detail: unknown, thrown?: ThrownScores): FilterCall => {
-    const ignored = thrown?.dropped === undefined ? '' : `, ignoring its relevance (${ellipsize(collapseText(redact(thrown.dropped)), MAX_DROPPED)})`;
-    return { outcome: 'failed', note: cut(`${problem}${ignored}, so it leaves nothing out: ${redact(errorMessage(detail))}`), relevance: thrown?.scores ?? [] };
+    const ignored = thrown?.dropped === undefined ? '' : `, ignoring its relevance (${cut(thrown.dropped, redact, MAX_DROPPED)})`;
+    return { outcome: 'failed', note: cut(`${problem}${ignored}, so it leaves nothing out: ${errorMessage(detail)}`, redact), relevance: thrown?.scores ?? [] };
   };
   try {
     return await scope.step(name, async () => {
@@ -285,7 +285,7 @@ async function callFilter(filter: TestFilter, input: readonly TestFilterCandidat
         if (scope.signal.aborted) throw cause;
         if (!deadline.signal.aborted) return failed('failed', cause, thrownScores(cause, input, scope.collectedIds, redact));
         leaveWorkBehind();
-        return { outcome: 'timed-out', note: cut(`did not finish within ${budget}, so it leaves nothing out`), relevance: [] };
+        return { outcome: 'timed-out', note: `did not finish within ${budget}, so it leaves nothing out`, relevance: [] };
       }
       try {
         return { outcome: 'answered', result: checkedResult(raw, input, scope.collectedIds, redact) };
@@ -314,8 +314,8 @@ export function filterSummary(record: ReportFilter): string | undefined {
   return `${filterDecision(record.candidates, record.excluded)}${note}`;
 }
 
-function cut(text: string): string {
-  return ellipsize(collapseText(text), MAX_FILTER_TEXT);
+function cut(text: string, redact: (text: string) => string, max = MAX_FILTER_TEXT): string {
+  return ellipsize(redact(collapseText(redact(text))), max);
 }
 
 function quoted(text: string, redact: (text: string) => string): string {
@@ -356,9 +356,9 @@ function checkedResult(
   if (note !== undefined && typeof note !== 'string') {
     throw new Error(`note must be a string, got ${describeValue(note)}`);
   }
-  const kept = cut(redact(note ?? ''));
+  const kept = cut(note ?? '', redact);
   return {
-    exclude: (entries as [string, string][]).filter(([id]) => ids.has(id)).map(([id, reason]) => [id, cut(redact(reason))]),
+    exclude: (entries as [string, string][]).filter(([id]) => ids.has(id)).map(([id, reason]) => [id, cut(reason, redact)]),
     relevance: scores,
     note: kept.length === 0 ? undefined : kept,
   };

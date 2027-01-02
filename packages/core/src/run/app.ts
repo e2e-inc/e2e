@@ -1,15 +1,17 @@
 import path from 'node:path';
 import { addMembers } from './context.ts';
-import { asEngineError, classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, isE2EError, TestError } from '../internal/errors.ts';
+import { asEngineError, classifyError, ConfigurationError, E2EError, errorMessage, hasCause, InfrastructureError, isE2EError, TestError } from '../internal/errors.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
 import { stepTimeout } from '../internal/time.ts';
-import { containsSensitiveUrl, hasResidualSensitiveUrl, navigationLabel, printableUrl, redactUrlsInText } from '../internal/urls.ts';
+import { navigationLabel, printableUrl, redactUrlsInText } from '../internal/urls.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import type { ResolvedTarget } from '../config/resolve.ts';
+import { keepPendingFailure } from '../engine/pending-errors.ts';
+import { diagnosticCall } from '../engine/surface.ts';
 import type { ActionOptions, App, ScreenScreenshotOptions, RecordedVideo, RecordingOptions } from '../types.ts';
 import { captureAppScreenshot, describeAppScreenshot, parseAppScreenshotCall } from './app-screenshot.ts';
 import type { ClientEnvironment } from './client.ts';
-import { sessionRecordings } from './recordings.ts';
+import { recordedPageEnding, sessionRecordings } from './recordings.ts';
 import { adoptSecrets, sessionLedger } from './secrecy.ts';
 import { rememberStorage, restorableStorage } from './storage-blob.ts';
 
@@ -44,15 +46,19 @@ function stackWithoutModuleFrames(stack: string): string {
     .join('\n');
 }
 
+function hasSensitiveUrl(text: string): boolean {
+  return redactUrlsInText(text) !== text;
+}
+
 function causeHasSensitiveUrl(cause: unknown, seen = new WeakSet<object>()): boolean {
   if (cause === null || cause === undefined) return false;
   if (typeof cause === 'object') {
     if (seen.has(cause)) return false;
     seen.add(cause);
   }
-  if (containsSensitiveUrl(errorMessage(cause))) return true;
+  if (hasSensitiveUrl(errorMessage(cause))) return true;
   if (cause instanceof Error) {
-    if (cause.stack !== undefined && containsSensitiveUrl(stackWithoutModuleFrames(cause.stack))) return true;
+    if (cause.stack !== undefined && hasSensitiveUrl(stackWithoutModuleFrames(cause.stack))) return true;
     if ('cause' in cause && cause.cause !== undefined && causeHasSensitiveUrl(cause.cause, seen)) return true;
     if (cause instanceof AggregateError && cause.errors.some((each) => causeHasSensitiveUrl(each, seen))) return true;
   }
@@ -69,6 +75,20 @@ function echoesNavigation(message: string, input: string): boolean {
 
 const SETUP_DIAGNOSTICS = new Set(['APP_URL_REQUIRED', 'TEST_SETUP_FAILED', 'POLICY_DENIED', 'INVALID_ARGUMENT']);
 
+const BROWSER_ERROR_TEXT = /^(?:net::ERR_[A-Z0-9_]{1,64}|Download is starting|Navigation failed \([A-Z0-9_]{1,64}\))$/;
+
+function navigationReason(cause: unknown): string | undefined {
+  if (asEngineError(cause)?.code === 'OPERATION_TIMEOUT') return classifyError(cause).message;
+  let reason: string | undefined;
+  hasCause(cause, (error) => {
+    const { errorText, replacement } = error as { readonly errorText?: unknown; readonly replacement?: unknown };
+    if (typeof errorText !== 'string' || !BROWSER_ERROR_TEXT.test(errorText)) return false;
+    reason = replacement === undefined ? errorText : `${errorText}: the page replaced it with its own navigation`;
+    return true;
+  });
+  return reason;
+}
+
 function failedOpen(target: Pick<ResolvedTarget, 'unreachableHint'>, base: LocatorEngine['session']['baseUrl'], url: string, cause: unknown): unknown {
   const resolved = URL.parse(url, base?.href);
   if (resolved !== null && ['http:', 'https:'].includes(resolved.protocol)) {
@@ -83,12 +103,16 @@ function failedOpen(target: Pick<ResolvedTarget, 'unreachableHint'>, base: Locat
   const setupDiagnostic = isE2EError(cause) && SETUP_DIAGNOSTICS.has(cause.code) && !echoesNavigation(cause.message, trimmed);
   if ((!sensitiveInput || setupDiagnostic) && !causeHasSensitiveUrl(cause)) return cause;
   const { category, code, retryable } = classifyError(cause);
-  const fallback = label === '' ? 'navigation failed' : `navigation to ${label} failed`;
-  if (sensitiveInput) return new E2EError(category, code, fallback, { retryable });
-  const scrubbed = redactUrlsInText(errorMessage(cause));
-  const safe = scrubbed.trim() === '' || hasResidualSensitiveUrl(scrubbed) ? fallback : scrubbed;
-  return new E2EError(category, code, safe, { retryable });
+  const reason = navigationReason(cause);
+  const fallback = `navigation${label === '' ? '' : ` to ${label}`} failed${reason === undefined ? '' : `: ${reason}`}`;
+  const scrubbed = sensitiveInput ? '' : redactUrlsInText(errorMessage(cause));
+  const error = new E2EError(category, code, scrubbed.trim() === '' ? fallback : scrubbed, { retryable });
+  keepPendingFailure(cause, error);
+  return error;
 }
+
+const SHOWN_SCREEN_BUDGET_MS = 250;
+const PAGE_KEEPING_CODES: ReadonlySet<string> = new Set(['SESSION_INVALID', 'UNSUPPORTED_CAPABILITY']);
 
 export type LifecycleEnvironment = Pick<ClientEnvironment, 'config' | 'steps' | 'target' | 'session' | 'artifacts'>;
 
@@ -99,6 +123,22 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
   const recordingOperation = () => {
     const { screenId: _screen, ...operation } = engine.operation();
     return operation;
+  };
+  const shownScreen = () => {
+    const operation = recordingOperation();
+    const timeoutMs = Math.min(operation.timeoutMs, SHOWN_SCREEN_BUDGET_MS);
+    return engine.session.windows.list(diagnosticCall({ ...operation, timeoutMs })).then(({ activeId }) => activeId, () => undefined);
+  };
+  const replacingPage = async (replace: () => Promise<void>): Promise<void> => {
+    const pageStayed = recordedPageEnding(engine.session);
+    if (pageStayed === undefined) return replace();
+    const shown = await shownScreen();
+    try {
+      await replace();
+    } catch (cause) {
+      if (isE2EError(cause) && PAGE_KEEPING_CODES.has(cause.code) && shown !== undefined && shown === (await shownScreen())) pageStayed();
+      throw cause;
+    }
   };
   const lifecycleMs = (): number => engine.lifecycleTimeout ?? config.timeout;
 
@@ -140,6 +180,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
       const { timeout: requested, ...given } = options ?? {};
       const timeout = stepTimeout(requested, 'app.open') ?? lifecycleMs();
       await steps.run('app', 'app.open', options?.restart === true ? '{ restart: true }' : '', async () => {
+        if (options?.restart === true) recordedPageEnding(engine.session);
         try {
           await engine.session.app.open(engine.operation(timeout), options === undefined ? undefined : given);
         } catch (cause) {
@@ -150,7 +191,10 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
     async close(options) {
       rejectUnknownOptions('app.close', options, ['timeout']);
       const timeout = stepTimeout(options?.timeout, 'app.close') ?? lifecycleMs();
-      await steps.run('app', 'app.close', '', () => engine.session.app.close(engine.operation(timeout)));
+      await steps.run('app', 'app.close', '', () => {
+        recordedPageEnding(engine.session);
+        return engine.session.app.close(engine.operation(timeout));
+      });
     },
     navigate: (url, options) => {
       const api = 'screen.navigate';
@@ -176,7 +220,8 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         }
       });
     },
-    clear: () => steps.run('app', 'context.storage.clear', '', () => engine.session.app.reset(engine.operation(lifecycleMs()))),
+    clear: () => steps.run('app', 'context.storage.clear', '', () =>
+      replacingPage(() => engine.session.app.reset(engine.operation(lifecycleMs())))),
     back: (options) => steps.run('app', 'screen.back', '', async () => {
       const api = 'screen.back';
       rejectUnknownOptions(api, options, ['timeout']);
@@ -220,7 +265,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         const secrets = restorableStorage(`${api}()`, data, target);
         const { restore } = storage('set');
         adoptSecrets(sessionLedger(environment.session, config.allSecrets), secrets);
-        await restore({ data }, engine.operation(lifecycleMs()));
+        await replacingPage(() => restore({ data }, engine.operation(lifecycleMs())));
       }),
     logs,
     errors,

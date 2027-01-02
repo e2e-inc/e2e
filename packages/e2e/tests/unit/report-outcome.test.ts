@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ReportResult, ReportSerialAttempt, ReportSerialGroup } from '../../src/report/build.ts';
+import { attemptsLine } from '../../src/report/failure-text.ts';
 import { outcome } from '../../src/report/outcome.ts';
 import { REPORT_AT, reportAttempt, reportError, reportResult } from '../helpers/report.ts';
 
@@ -39,6 +40,13 @@ describe('serial verdict attempt', () => {
     expect(result.attempts.map((attempt) => attempt.durationMs)).toEqual([1200, 300]);
   });
 
+  it('recognizes an interrupted retry in an older report even when the first attempt lacks this member', () => {
+    const other = serialAttempt(0, 'failed', 1200);
+    other.members = [{ ...other.members[0]!, testId: 'sibling' }];
+    const result = serialOutcome([other, serialAttempt(1, 'interrupted', 300)]);
+    expect(result.attempts.map((attempt) => attempt.cut)).toEqual([true]);
+  });
+
   it.each([true, false])('reads the runner decision when a failed retry cutRetry is %s', (cutRetry) => {
     const error = reportError({ message: 'member assertion failed' });
     const launchError = reportError({ message: 'retry launch failed' });
@@ -54,8 +62,23 @@ describe('serial verdict attempt', () => {
     expect(result.attempts).toHaveLength(2);
   });
 
+  it('keeps a failed retry launch in the group history without counting it as a member failure', () => {
+    const failed = serialAttempt(0, 'failed', 1250);
+    const error = reportError({ message: 'cart failed' });
+    failed.members = [{ ...failed.members[0]!, status: 'failed', error }];
+    const retry = serialAttempt(1, 'failed', 0);
+    retry.cutRetry = true;
+    const launch = reportError({ phase: 'launch', message: 'launch failed' });
+    retry.members = [{ ...retry.members[0]!, status: 'failed', error: launch }];
+    const result = serialOutcome([failed, retry, serialAttempt(2, 'passed', 40)], 'flaky');
+    expect(result.attempts[1]?.error).toBe(launch);
+    expect(result.failedAttempts).toBe(1);
+    expect(result.lastFailed?.error).toBe(error);
+    expect(attemptsLine(reportResult({ status: 'flaky' }), result)).toBeUndefined();
+  });
+
   it.each([
-    { cause: 'serial-predecessor-failed', reason: 'member 0 failed in this group attempt' },
+    { cause: 'serial-predecessor-failed', reason: '"signs in" failed in this group attempt' },
     { cause: 'explicit', reason: 'first attempt only' },
   ] as const)('does not count a skip ($cause) as a failure when a sibling triggers a retry', (skip) => {
     const skipped = serialAttempt(0, 'failed', 0);

@@ -165,7 +165,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     const fake = createFakeEngine({ onClose: () => { throw new Error('isolation did not close'); }, platform: 'kiosk' });
     const resolved = resolveProjectConfig({ targets: [{ name: 'kiosk', engine: fake.engine }] }, { projectRoot: dir, env: {} });
     const worker = await startHost({ config: resolved, target: resolved.targets[0]!, headed: false, signal: new AbortController().signal });
-    const output = ({ id, ledger }: SessionOutputOptions) => localArtifacts(path.join(dir, id), id, ledger);
+    const output = ({ id }: SessionOutputOptions) => localArtifacts(path.join(dir, id), id);
     await expect(launchSession(worker, {
       output, signal: new AbortController().signal,
       createCache: () => { throw new Error('profile rejected'); },
@@ -731,9 +731,10 @@ test('needs db', async () => {});
           return { code: 'code 1' };
         }, 'the read-only tool "read_code" threw when the replay ran it again'],
         ['returns what no cache can store', (round: number) => (round === 2 ? { code: 1n } : { code: 'code 1' }), 'the read-only tool "read_code" no longer replays'],
-      ])('fails the checkout under cache.strict with REPLAY_MISSING naming a read-only tool that %s', async (_label, read, message) => {
+        ['changes state', () => ({ code: 'code 1' }), 'the recording of this step stops at the tool "read_code"', true],
+      ])('fails the checkout under cache.strict with REPLAY_MISSING naming a tool that %s', async (_label, read, message, mutates = false) => {
         let round = 0;
-        const readCode = defineTool({ inputSchema: z.object({}), execute: async () => read(round) }, { mutates: false });
+        const readCode = defineTool({ inputSchema: z.object({}), execute: async () => read(round) }, { mutates });
         const run = checkout(['add', { toolName: 'read_code', input: {} }, 'pay'], (next) => {
           round = next;
           return { read_code: readCode };

@@ -3,13 +3,10 @@ import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { test } from '@e2e-dev/electron';
 import { credentials, expect } from 'e2e';
+import { failure } from './helpers.ts';
 
 interface PageGlobals {
   readonly document: { readonly title: string; querySelector(selector: string): { readonly type: string } | null };
-}
-
-function failure(promise: Promise<unknown>): Promise<unknown> {
-  return promise.then(() => undefined, (error: unknown) => error);
 }
 
 test.describe('app.open', () => {

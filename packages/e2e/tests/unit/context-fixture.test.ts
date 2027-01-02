@@ -3,7 +3,7 @@ import { inspect } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { isE2EError, launch, type WindowContext as LaunchedWindowContext } from '@e2e-dev/core';
-import { defineEngine, FIRST_SCREEN, type EngineExtension, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
+import { defineEngine, EngineError, FIRST_SCREEN, type EngineExtension, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
 import type { TestWindowContext as WindowContext } from '../../src/types/context.ts';
 import type { Locator, WindowScreen } from '@e2e-dev/core/lib/types';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
@@ -13,6 +13,7 @@ import { expect as check } from '../../src/expect/index.ts';
 import { parseScreenshotCall } from '../../src/expect/screenshot-call.ts';
 import { ATTEMPT_TARGET, attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
+import { failure } from '../helpers/failure.ts';
 import { openEngineSession } from '../helpers/engine-session.ts';
 import { createFakeEngine, startWith, type FakeEngineBehavior, type FakeEngineHandle, type FakeHandle } from '../helpers/fake-engine.ts';
 import { installFakeModel, judgment } from '../helpers/fake-model.ts';
@@ -29,15 +30,6 @@ async function windowed(behavior: FakeEngineBehavior = {}) {
       return fixtures.context as WindowContext;
     },
   };
-}
-
-async function failure(act: () => unknown): Promise<unknown> {
-  try {
-    await act();
-    return undefined;
-  } catch (error) {
-    return error;
-  }
 }
 
 const screensNamed = (fake: FakeEngineHandle, method: string): (string | undefined)[] =>
@@ -80,10 +72,18 @@ describe('the context fixture', () => {
   it('does not treat a deep link as the URL of an unreachable browser app', async () => {
     const { context, steps } = await windowed({
       device: true, links: true,
-      onNavigate: () => { throw new TestError('ACTION_FAILED', 'ECONNREFUSED on device'); },
+      onNavigate: () => { throw Object.assign(new TestError('ACTION_FAILED', 'ECONNREFUSED on device'), { errorText: 'failed for SECRET' }); },
     });
     await expect(context.screen.navigate('myapp://reset?token=SECRET#HASH')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'navigation to myapp://reset failed' });
     expect(JSON.stringify(steps.all())).not.toMatch(/SECRET|HASH|app\.url|app\.command/);
+  });
+
+  it('fails a toPass with a dialog error held for a navigation to a URL with a query, not retrying it away', async () => {
+    const { context, fake } = await windowed({ navigation: true });
+    await context.screen.navigate('https://app.test/');
+    fake.emit(0, { type: 'error', error: new EngineError('INVALID_STATE', 'unhandled confirm dialog: Sure?', { retryable: false }) });
+    await expect(check(() => context.screen.navigate('https://app.test/page?x=1')).toPass({ timeout: 5_000 }))
+      .rejects.toMatchObject({ code: 'APP_NOT_OPEN', message: 'navigation to https://app.test/page failed' });
   });
 
   it('reads its agent on first use, not when the context is made', async () => {
@@ -683,12 +683,12 @@ describe('engine members', () => {
     await expect(check(context.screen.getByText('Next')).not.toHaveClass('active')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 
-  it('does not expose a secure field through its class assertion', async () => {
+  it('answers a class assertion on a password field', async () => {
     const { context } = await windowed({
       domClasses: true,
       locate: () => [{ ref: { id: 'pin', revision: 'r1' }, role: 'textbox', states: { secure: true }, attributes: { class: 'valid' } }],
     });
-    await expect(check(context.screen.getByLabel('PIN')).toHaveClass('valid')).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    await expect(check(context.screen.getByLabel('PIN')).toHaveClass('valid')).resolves.toBeUndefined();
   });
 
   it('fails a matching class assertion if a dialog interrupted the read', async () => {

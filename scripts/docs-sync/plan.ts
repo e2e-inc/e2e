@@ -9,19 +9,19 @@ export interface CandidateCommit {
   otherFiles: string[];
 }
 
-export interface CandidateBatch {
+interface CandidateBatch {
   candidates: CandidateCommit[];
   evaluatedSha: string;
   hasMore: boolean;
 }
 
-export interface CommitDecision {
+interface CommitDecision {
   sha: string;
   action: 'pick' | 'skip';
   reason: string;
 }
 
-export interface PromptInput {
+interface PromptInput {
   candidates: readonly CandidateCommit[];
   mergeBase: string;
   targetSha: string;
@@ -79,8 +79,7 @@ export function resolveBaseSha(input: {
 export function parseCherryPickedCommits(logOutput: string): Set<string> {
   const picked = new Set<string>();
   for (const match of logOutput.matchAll(CHERRY_PICK_TRAILER)) {
-    const sha = match[1];
-    if (sha) picked.add(sha);
+    picked.add(match[1]!);
   }
   return picked;
 }

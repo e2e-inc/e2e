@@ -123,7 +123,7 @@ export interface TrackedResponseSource {
 }
 
 interface TrackerSink {
-  onRequest(key: object, facts: TrackedRequestFacts): void;
+  onRequest(key: object, facts: TrackedRequestFacts, ready?: Promise<void>): void;
   onResponse(key: object, source: TrackedResponseSource): void;
   onRequestFailed(key: object, errorText: string, durationMs: number): void;
   onDispose(): void;
@@ -180,8 +180,8 @@ export class RequestTrackerHub {
     };
   }
 
-  request(key: object, facts: TrackedRequestFacts): void {
-    for (const sink of Array.from(this.sinks)) sink.onRequest(key, facts);
+  request(key: object, facts: TrackedRequestFacts, ready?: Promise<void>): void {
+    for (const sink of Array.from(this.sinks)) sink.onRequest(key, facts, ready);
   }
 
   response(key: object, source: TrackedResponseSource): void {
@@ -402,6 +402,7 @@ export function createRequestTracker(
   let cursor = 0;
   let generation = 0;
   let pendingCount = 0;
+  let admitting = 0;
   let stopped = false;
   let bodyBudget = { remaining: MAX_TRACKER_BODY_BYTES };
 
@@ -502,39 +503,57 @@ export function createRequestTracker(
     notify();
   };
 
-  const sink: TrackerSink = {
-    onRequest(key, facts) {
-      if (stopped) return;
-      let matched: boolean;
-      try {
-        matched = pattern.matches(facts.request);
-      } catch (cause) {
-        hub.latchPredicateError(cause);
-        notify();
-        return;
-      }
-      if (!matched) return;
-      totalMatched += 1;
-      if (entries.length >= MAX_TRACKED_REQUESTS) {
-        notify();
-        return;
-      }
-      const entry: InternalEntry = {
-        request: facts.request,
-        resourceType: facts.resourceType,
-        startedAt: facts.startedAt,
-        durationMs: undefined,
-        state: 'pending',
-        responseStatus: undefined,
-        response: undefined,
-        loadBody: undefined,
-        error: undefined,
-        consumed: false,
-      };
-      entries.push(entry);
-      byRequest.set(key, entry);
-      pendingCount += 1;
+  const record = (key: object, facts: TrackedRequestFacts, sent: WebRequest): void => {
+    let matched: boolean;
+    try {
+      matched = pattern.matches(sent);
+    } catch (cause) {
+      hub.latchPredicateError(cause);
       notify();
+      return;
+    }
+    if (!matched) return;
+    totalMatched += 1;
+    if (entries.length >= MAX_TRACKED_REQUESTS) {
+      notify();
+      return;
+    }
+    const entry: InternalEntry = {
+      request: facts.request,
+      resourceType: facts.resourceType,
+      startedAt: facts.startedAt,
+      durationMs: undefined,
+      state: 'pending',
+      responseStatus: undefined,
+      response: undefined,
+      loadBody: undefined,
+      error: undefined,
+      consumed: false,
+    };
+    entries.push(entry);
+    byRequest.set(key, entry);
+    pendingCount += 1;
+    notify();
+  };
+
+  const sink: TrackerSink = {
+    onRequest(key, facts, ready) {
+      if (stopped) return;
+      if (ready === undefined) {
+        record(key, facts, facts.request);
+        return;
+      }
+      const sent = { ...facts.request };
+      const at = generation;
+      pendingCount += 1;
+      admitting += 1;
+      void ready.then(() => {
+        if (generation !== at) return;
+        admitting = Math.max(0, admitting - 1);
+        const { postData } = facts.request;
+        record(key, facts, postData === undefined ? sent : { ...sent, postData });
+        settle();
+      });
     },
 
     onResponse(key, source) {
@@ -565,6 +584,7 @@ export function createRequestTracker(
     onDispose() {
       stopped = true;
       pendingCount = 0;
+      admitting = 0;
       notify();
     },
   };
@@ -576,13 +596,6 @@ export function createRequestTracker(
     stopped = true;
     if (pendingCount === 0) detach();
     notify();
-  };
-
-  const canStillArrive = (stage: 'request' | 'settled'): boolean => {
-    if (hub.isDisposed) return false;
-    if (!stopped) return true;
-    if (stage === 'request') return false;
-    return entries.some((entry, idx) => idx >= cursor && !entry.consumed && entry.state === 'pending');
   };
 
   const waitForStep = step<
@@ -602,10 +615,11 @@ export function createRequestTracker(
       const { predicate, stage } = parseWaitArgs(first, second);
       const deadline = waitDeadline(call.timeoutMs);
       const waitMs = Math.round(deadline.remaining());
+      const failure = (message: string): TestError =>
+        new TestError('ACTION_FAILED', `${message}\nobserved: ${formatObserved(entries, totalMatched)}`);
       const timedOut = (): TestError =>
-        new TestError(
-          'ACTION_FAILED',
-          `tracker.waitFor exceeded its timeout of ${waitMs}ms waiting for ${stage === 'request' ? 'a request' : 'a settled request'} matching ${pattern.label}\nobserved: ${formatObserved(entries, totalMatched)}`,
+        failure(
+          `tracker.waitFor exceeded its timeout of ${waitMs}ms waiting for ${stage === 'request' ? 'a request' : 'a settled request'} matching ${pattern.label}`,
         );
 
       const evaluated = new WeakSet<InternalEntry>();
@@ -622,12 +636,12 @@ export function createRequestTracker(
       const hasPendingCandidate = (): boolean =>
         stage === 'settled' && entries.some((entry, idx) => idx >= cursor && !entry.consumed && entry.state === 'pending');
 
+      const isUnchecked = (entry: InternalEntry): boolean =>
+        !entry.consumed && !evaluated.has(entry) && !evaluating.has(entry) && (stage === 'request' || entry.state !== 'pending');
+
       const hasUncheckedCandidate = (): boolean => {
         for (let i = cursor; i < entries.length; i += 1) {
-          const entry = entries[i]!;
-          if (entry.consumed || evaluated.has(entry) || evaluating.has(entry)) continue;
-          if (stage === 'settled' && entry.state === 'pending') continue;
-          return true;
+          if (isUnchecked(entries[i]!)) return true;
         }
         return false;
       };
@@ -677,30 +691,38 @@ export function createRequestTracker(
               if (settled) return;
               if (hub.isDisposed) {
                 finish({
-                  error: new TestError(
-                    'ACTION_FAILED',
-                    `tracker.waitFor: browser context was closed before a matching ${stage === 'request' ? 'request' : 'settled request'} arrived for ${pattern.label}\nobserved: ${formatObserved(entries, totalMatched)}`,
+                  error: failure(
+                    `tracker.waitFor: browser context was closed before a matching ${stage === 'request' ? 'request' : 'settled request'} arrived for ${pattern.label}`,
                   ),
                 });
                 return;
               }
-              if (!canStillArrive(stage) && !hasCurrentEvaluation()) {
+              if (stopped && admitting === 0 && !hasPendingCandidate() && !hasCurrentEvaluation()) {
                 finish({
-                  error: new TestError(
-                    'ACTION_FAILED',
-                    `tracker.waitFor: tracker was stopped before a matching ${stage === 'request' ? 'request' : 'settled request'} arrived for ${pattern.label}\nobserved: ${formatObserved(entries, totalMatched)}`,
+                  error: failure(
+                    `tracker.waitFor: tracker was stopped before a matching ${stage === 'request' ? 'request' : 'settled request'} arrived for ${pattern.label}`,
                   ),
                 });
                 return;
               }
               if (totalMatched > entries.length && !hasCurrentEvaluation() && !hasPendingCandidate() && !hasUncheckedCandidate()) {
                 finish({
-                  error: new TestError(
-                    'ACTION_FAILED',
-                    `tracker.waitFor: retained history reached its ${MAX_TRACKED_REQUESTS}-request limit (${totalMatched} matched); call tracker.clear() before waiting for later requests\nobserved: ${formatObserved(entries, totalMatched)}`,
+                  error: failure(
+                    `tracker.waitFor: retained history reached its ${MAX_TRACKED_REQUESTS}-request limit (${totalMatched} matched); call tracker.clear() before waiting for later requests`,
                   ),
                 });
               }
+            };
+
+            const finishEvaluation = (entry: InternalEntry, scanGeneration: number): boolean => {
+              evaluating.delete(entry);
+              evaluated.add(entry);
+              if (settled || hub.isDisposed) return false;
+              if (scanGeneration !== generation) {
+                scan();
+                return false;
+              }
+              return true;
             };
 
             const scan = (): void => {
@@ -712,8 +734,7 @@ export function createRequestTracker(
               const scanGeneration = generation;
               for (let i = cursor; i < entries.length; i += 1) {
                 const entry = entries[i]!;
-                if (entry.consumed || evaluated.has(entry) || evaluating.has(entry)) continue;
-                if (stage === 'settled' && entry.state === 'pending') continue;
+                if (!isUnchecked(entry)) continue;
                 if (predicate === undefined) {
                   claim(entry);
                   return;
@@ -733,13 +754,7 @@ export function createRequestTracker(
                   .then(() => predicate(predicateView))
                   .then(
                     (matched) => {
-                      evaluating.delete(entry);
-                      evaluated.add(entry);
-                      if (settled || hub.isDisposed) return;
-                      if (scanGeneration !== generation) {
-                        scan();
-                        return;
-                      }
+                      if (!finishEvaluation(entry, scanGeneration)) return;
                       if (matched && !entry.consumed) {
                         claim(entry, returnedView);
                         return;
@@ -747,13 +762,7 @@ export function createRequestTracker(
                       checkStopped();
                     },
                     (cause: unknown) => {
-                      evaluating.delete(entry);
-                      evaluated.add(entry);
-                      if (settled || hub.isDisposed) return;
-                      if (scanGeneration !== generation) {
-                        scan();
-                        return;
-                      }
+                      if (!finishEvaluation(entry, scanGeneration)) return;
                       finish({ error: cause });
                     },
                   );
@@ -807,6 +816,7 @@ export function createRequestTracker(
       cursor = 0;
       generation += 1;
       pendingCount = 0;
+      admitting = 0;
       bodyBudget = { remaining: MAX_TRACKER_BODY_BYTES };
       if (stopped) detach();
       notify();

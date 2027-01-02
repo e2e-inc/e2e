@@ -297,6 +297,9 @@ describe('resolveExpression', () => {
     ];
     expect(ids(query('text', 'Save'), echoes)).toEqual(['label', 'button', 'toast']);
     const saveIn = (scope: LocatorExpression): LocatorExpression => ({ kind: 'query', query: { kind: 'text', value: exact('Save') }, scope });
+    const draft = (source: LocatorExpression): LocatorExpression => ({ kind: 'filter', source, hasText: exact('Draft') });
+    expect(ids(draft(query('text', 'Save')), echoes)).toEqual(['button']);
+    expect(ids(draft(saveIn(query('role', 'application'))), echoes)).toEqual(['button']);
     expect(ids(saveIn(query('text', 'Draft')), echoes)).toEqual([]);
     expect(ids(saveIn(query('role', 'application')), echoes)).toEqual([
       'label',

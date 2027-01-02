@@ -1,8 +1,11 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+import { sha256Hex } from '@e2e-dev/core/lib/internal/ids';
 import { runsFromCheckout } from '../../src/telemetry/checkout.ts';
 import { EVENT_CLI_SESSION, EVENT_RUN_COMPLETED, runCompletedEvent, type RunContext } from '../../src/telemetry/events.ts';
 import { POSTHOG_HOST, POSTHOG_PROJECT_KEY } from '../../src/telemetry/posthog.ts';
@@ -115,6 +118,7 @@ describe('Telemetry', () => {
     expect(properties['distinct_id']).toBe(TelemetryStore.open(configDir)!.anonymousId);
     expect(properties['session_id']).toBe(telemetry.sessionId);
     expect(properties['project_id']).toMatch(/^[a-f0-9]{64}$/u);
+    expect(properties['project_id_source']).toBe('root-commit');
     expect(properties['$lib_version']).toBe('1.2.3');
     expect(properties['$process_person_profile']).toBe(false);
     expect(properties['$geoip_disable']).toBe(true);
@@ -286,12 +290,12 @@ describe('Telemetry', () => {
   });
 
   it('drops a batch when a config turns telemetry off while the project lookup runs', async () => {
-    let lookedUp: (id: string) => void = () => undefined;
+    let lookedUp: (project: { readonly id: string; readonly source: 'root-commit' }) => void = () => undefined;
     const { telemetry, sent } = create({ projectId: () => new Promise((resolve) => (lookedUp = resolve)) });
     telemetry.session('run', []);
     const flushed = telemetry.flush();
     telemetry.applyConfig({ telemetry: false });
-    lookedUp('project');
+    lookedUp({ id: 'project', source: 'root-commit' });
     await flushed;
     expect(sent.calls).toEqual([]);
   });
@@ -356,6 +360,13 @@ describe('Telemetry', () => {
     expect(properties['ci']).toBe(true);
     expect(properties['ci_name']).toBe('github-actions');
     expect(properties['project_id']).toBeNull();
+    expect(properties['project_id_source']).toBeNull();
+
+    const withRepo = create({ env: { CI: 'true', GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'acme/app' } });
+    withRepo.telemetry.session('run', []);
+    await withRepo.telemetry.flush();
+    expect(withRepo.sent.calls[0]!.body.batch[0]!.properties['project_id']).toMatch(/^[a-f0-9]{64}$/u);
+    expect(withRepo.sent.calls[0]!.body.batch[0]!.properties['project_id_source']).toBe('ci-env');
   });
 
   it('attributes a coding agent shell that sets CI without a vendor to the machine', async () => {
@@ -462,17 +473,106 @@ describe('Telemetry', () => {
   });
 
   it('holds the project lookup to the same deadline as the request', async () => {
-    const stuck = create({ projectId: () => new Promise<string | undefined>(() => undefined) });
+    const stuck = create({ projectId: () => new Promise<undefined>(() => undefined) });
     stuck.telemetry.session('run', []);
     const started = Date.now();
     await stuck.telemetry.flush(50);
     expect(Date.now() - started).toBeLessThan(1_500);
     expect(stuck.sent.calls).toEqual([]);
 
-    const prompt = create({ projectId: async () => 'f'.repeat(64) });
+    const prompt = create({ projectId: async () => ({ id: 'f'.repeat(64), source: 'root-commit' }) });
     prompt.telemetry.session('run', []);
     await prompt.telemetry.flush();
     expect(prompt.sent.calls[0]!.body.batch[0]!.properties['project_id']).toBe('f'.repeat(64));
+    expect(prompt.sent.calls[0]!.body.batch[0]!.properties['project_id_source']).toBe('root-commit');
+  });
+
+  it('defers project lookup until a batch is actually sent', async () => {
+    let lookups = 0;
+    const projectId = async () => {
+      lookups += 1;
+      return { id: 'a'.repeat(64), source: 'root-commit' as const };
+    };
+    const disabled = create({ projectId });
+    disabled.telemetry.session('run', []);
+    disabled.telemetry.record(runCompletedEvent(sampleReport(), RUN));
+    disabled.telemetry.applyConfig({ telemetry: false });
+    await disabled.telemetry.flush();
+
+    const discarded = create({ projectId });
+    discarded.telemetry.session('run', []);
+    discarded.telemetry.discardSession();
+    await discarded.telemetry.flush();
+    expect(lookups).toBe(0);
+  });
+
+  it('dispatches batches in a detached background process without blocking flush and resolves git project_id out of band', async () => {
+    const cwd = tempDir();
+    const root = initRepo(cwd);
+    const configDir = tempDir();
+    const output: string[] = [];
+
+    let responded = false;
+    let releaseResponse: () => void = () => undefined;
+    const responseGate = new Promise<void>((resolve) => {
+      releaseResponse = resolve;
+    });
+    let resolveReceived: (body: SentBatch['body']) => void = () => undefined;
+    const received = new Promise<SentBatch['body']>((resolve) => {
+      resolveReceived = resolve;
+    });
+
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => void chunks.push(chunk));
+      req.on('end', () => {
+        resolveReceived(JSON.parse(Buffer.concat(chunks).toString('utf8')) as SentBatch['body']);
+        void responseGate.then(() => {
+          responded = true;
+          res.writeHead(200);
+          res.end();
+        });
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    onTestFinished(async () => {
+      releaseResponse();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const { port } = server.address() as AddressInfo;
+
+    const telemetry = new Telemetry({
+      version: '1.2.3',
+      env: {},
+      cwd,
+      configDir,
+      write: (text) => void output.push(text),
+      endpoint: `http://127.0.0.1:${port}/batch/`,
+    });
+    telemetry.notice();
+    telemetry.session('run', ['--headed']);
+    telemetry.endSession(0);
+
+    await telemetry.flush(60_000);
+    expect(responded).toBe(false);
+    expect(output).toHaveLength(1);
+    expect(output[0]).toContain('e2e collects anonymous usage telemetry');
+
+    const body = await received;
+    releaseResponse();
+    expect(body.api_key).toBe(POSTHOG_PROJECT_KEY);
+    expect(body.batch).toHaveLength(1);
+    const [item] = body.batch;
+    expect(item!.event).toBe(EVENT_CLI_SESSION);
+    expect(item!.properties).toMatchObject({
+      command: 'run',
+      flags: ['--headed'],
+      exit_code: 0,
+      session_id: telemetry.sessionId,
+      distinct_id: TelemetryStore.open(configDir)!.anonymousId,
+      project_id: sha256Hex(`git\n${root}`),
+      project_id_source: 'root-commit',
+    });
   });
 });
 

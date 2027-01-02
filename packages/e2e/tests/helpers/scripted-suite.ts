@@ -3,7 +3,7 @@ import type { AttemptRecord } from '../../src/run/records.ts';
 import { FAKE_APP_URL, type FakeEngineHandle } from './fake-engine.ts';
 import { engineConfig } from './fixture-config.ts';
 import { resultByTitle, runProject, type FixtureProject, type RunOutcome } from './run-project.ts';
-import { createScriptedEngine, scene, type ScriptedEngineScript } from './scripted-engine.ts';
+import { createScriptedEngine, scene } from './scripted-engine.ts';
 
 export interface ScriptedRun {
   readonly fake: FakeEngineHandle;
@@ -11,14 +11,14 @@ export interface ScriptedRun {
   readonly project: FixtureProject;
 }
 
-export function scriptedSuite(file: string, source: string, script: Omit<ScriptedEngineScript, 'scene'> = {}): ScriptedRun {
+export function scriptedSuite(file: string, source: string): ScriptedRun {
   let run: ScriptedRun | undefined;
   const ready = (): ScriptedRun => {
     if (run === undefined) throw new Error(`the scripted run of ${file} is read before its beforeAll finished`);
     return run;
   };
   beforeAll(async () => {
-    const fake = createScriptedEngine({ scene, ...script });
+    const fake = createScriptedEngine({ scene });
     const { outcome, project } = await runProject(
       { [`tests/${file}`]: source },
       { appUrl: FAKE_APP_URL, config: engineConfig(fake.engine, { actionTimeout: 300, assertionTimeout: 200 }) },

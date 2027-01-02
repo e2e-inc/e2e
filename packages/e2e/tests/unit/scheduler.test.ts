@@ -73,6 +73,7 @@ function makeTest(file: string, title: string, overrides: Partial<CollectedTest>
     parallel: { declared: false, ordered: undefined, suiteHooks: false },
     serialId: undefined,
     selected: true,
+    screenshotTitleShared: false,
     ...overrides,
   };
 }
@@ -135,6 +136,7 @@ interface FakeBehaviour {
   readonly ignoreTerminate?: boolean;
   readonly overrun?: Record<string, 'blocked' | 'slow-teardown'>;
   readonly attemptsBeforeOverrun?: readonly AttemptRecord[];
+  readonly lostAttempt?: { readonly testId: string; readonly lost: AttemptRecord; readonly delivered: AttemptRecord };
   readonly signalledInit?: { readonly workers: number; readonly signal: NodeJS.Signals };
 }
 
@@ -178,8 +180,48 @@ class FakeFleet {
   peakLive = 0;
   private readonly liveByTarget = new Map<string, number>();
   readonly peakLiveByTarget = new Map<string, number>();
+  private hungCount = 0;
+  private readonly waiters: (() => boolean)[] = [];
 
   constructor(private readonly behaviour: FakeBehaviour = {}) {}
+
+  private flushWaiters(): void {
+    for (let index = this.waiters.length - 1; index >= 0; index -= 1) {
+      if (this.waiters[index]!()) this.waiters.splice(index, 1);
+    }
+  }
+
+  private waitFor(ready: () => boolean): Promise<void> {
+    if (ready()) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      this.waiters.push(() => {
+        if (!ready()) return false;
+        resolve();
+        return true;
+      });
+    });
+  }
+
+  waitForHang(count = 1): Promise<void> {
+    return this.waitFor(() => this.hungCount >= count);
+  }
+
+  waitForControl(type: MainToWorker['type'], count = 1): Promise<void> {
+    return this.waitFor(() => this.controlMessages.filter((message) => message === type).length >= count);
+  }
+
+  waitForSpawn(count = 1): Promise<void> {
+    return this.waitFor(() => this.spawned.length >= count);
+  }
+
+  onControl(): void {
+    this.flushWaiters();
+  }
+
+  onHang(): void {
+    this.hungCount += 1;
+    this.flushWaiters();
+  }
 
   readonly spawn: SpawnUnitRunner = (targetName, workerSlot, events) => {
     const index = this.spawned.length;
@@ -190,6 +232,7 @@ class FakeFleet {
     const liveForTarget = (this.liveByTarget.get(targetName) ?? 0) + 1;
     this.liveByTarget.set(targetName, liveForTarget);
     this.peakLiveByTarget.set(targetName, Math.max(this.peakLiveByTarget.get(targetName) ?? 0, liveForTarget));
+    this.flushWaiters();
     return new FakeRunner(index, targetName, events, this, this.behaviour);
   };
 
@@ -244,6 +287,7 @@ class FakeRunner implements UnitRunner {
       this.fleet.controlMessages.push(message.type);
       this.fleet.controls.push({ worker: this.index, message });
       this.behaviour.onControl?.(message);
+      this.fleet.onControl();
     }
     if (message.type === 'interrupt') this.fleet.interruptSkips.push(message.skip);
     if (message.type === 'interrupt' && this.behaviour.exitSynchronouslyOnInterrupt === true) {
@@ -339,6 +383,7 @@ class FakeRunner implements UnitRunner {
         if (nextAttempt) this.events.onMessage({ type: 'attempt-start', ...pair, index: attempts.length });
       }
       if (this.behaviour.exitInsteadOfHang === true) setTimeout(() => this.end('code 7, signal null'), 0);
+      this.fleet.onHang();
       return;
     }
     setTimeout(() => this.completeUnit(message), this.behaviour.unitMsById?.[message.unitId] ?? this.behaviour.unitMs ?? 0);
@@ -396,6 +441,20 @@ class FakeRunner implements UnitRunner {
         if (this.exited) return;
         this.events.onMessage({ type: 'attempt-end' });
       }
+      const partial = this.behaviour.lostAttempt;
+      if (partial?.testId === pair.test.id) {
+        const key = { testId: pair.test.id, agent: pair.agent, repeat: pair.repeat };
+        this.events.onMessage({ type: 'pair-start', ...key, title: pair.test.id, file: pair.test.file, serialId: pair.test.serialId });
+        this.events.onMessage({ type: 'attempt-start', ...key, index: partial.lost.index });
+        this.events.onMessage({ type: 'attempt-start', ...key, index: partial.delivered.index });
+        this.events.onMessage({ type: 'attempt', ...key, attempt: partial.delivered });
+        this.events.onMessage({
+          type: 'result',
+          result: { test: pair.test, agent: pair.agent, repeat: pair.repeat, status: 'flaky', selected: true },
+          attemptCount: 2,
+        });
+        continue;
+      }
       const status = this.behaviour.status?.[pair.test.id] ?? 'passed';
       this.events.onMessage({
         type: 'result',
@@ -443,6 +502,7 @@ async function run(
     externalInterruptSignal?: AbortSignal;
     forceSignal?: AbortSignal;
     interruptGraceMs?: number;
+    interruptedCleanupMs?: number;
     forceGraceMs?: number;
     maxFailures?: number;
     timeLimit?: TimeLimit;
@@ -460,6 +520,7 @@ async function run(
     }),
     workers: overrides.workers ?? 2,
     interruptGraceMs: overrides.interruptGraceMs ?? 1_000,
+    interruptedCleanupMs: overrides.interruptedCleanupMs ?? 0,
     interruptSignal: overrides.interruptSignal ?? new AbortController().signal,
     ...(overrides.externalInterruptSignal === undefined ? {} : { externalInterruptSignal: overrides.externalInterruptSignal }),
     forceSignal: overrides.forceSignal ?? new AbortController().signal,
@@ -916,6 +977,107 @@ describe('scheduler disposal', () => {
     await running;
   });
 
+  it('passes a force on to a worker already shutting down in the final drain', async () => {
+    const target = makeTarget('web', 0);
+    const pair = makePair(makeTest('tests/a.e2e.ts', 'a'), target);
+    const force = new AbortController();
+    const fleet = new FakeFleet({
+      shutdownUntil: 'terminate',
+      onControl: (message) => { if (message.type === 'shutdown') queueMicrotask(() => force.abort()); },
+    });
+    await run(makeSelection([{ target, pairs: [pair] }]), makeCollection([pair.test.file], [pair]), fleet, { workers: 1, forceSignal: force.signal });
+    expect(fleet.killed).toEqual([]);
+    expect(fleet.controls.map(({ message }) => message.type)).toEqual(['shutdown', 'terminate']);
+  });
+
+  it('gives a worker already shutting down the interrupted cleanup time on top of its budget', async () => {
+    const target = makeTarget('web', 0);
+    const failing = makePair(makeTest('tests/a.e2e.ts', 'a'), target);
+    const next = makePair(makeTest('tests/b.e2e.ts', 'b'), target);
+    const fleet = new FakeFleet({ unitMs: 100, disposal: { delayMs: 450 }, status: { [failing.test.id]: 'failed' } });
+    const interrupt = new AbortController();
+
+    vi.useFakeTimers();
+    const running = run(
+      makeSelection([{ target, pairs: [failing, next] }]), makeCollection([failing.test.file, next.test.file], [failing, next]), fleet,
+      { workers: 1, interruptSignal: interrupt.signal, forceGraceMs: 300, interruptedCleanupMs: 200 },
+    );
+    await vi.advanceTimersByTimeAsync(150);
+    expect(fleet.controls).toMatchObject([{ worker: 0, message: { type: 'shutdown' } }]);
+    interrupt.abort();
+    await vi.runAllTimersAsync();
+    await running;
+
+    expect(fleet.killed).toEqual([]);
+    expect(fleet.completedDisposals).toContain(0);
+  });
+
+  it('counts the interrupted cleanup time from the first interrupt, not from a later one or the shutdown', async () => {
+    const target = makeTarget('web', 0);
+    const pair = makePair(makeTest('tests/a.e2e.ts', 'a'), target);
+    const fleet = new FakeFleet({ unitMs: 250, shutdownUntil: 'terminate' });
+    const interrupt = new AbortController();
+
+    vi.useFakeTimers();
+    const running = run(makeSelection([{ target, pairs: [pair] }]), makeCollection([pair.test.file], [pair]), fleet, {
+      workers: 1, interruptSignal: interrupt.signal, interruptGraceMs: 1_000, forceGraceMs: 300, interruptedCleanupMs: 200,
+      subscribeTargetFailures(receive) {
+        setTimeout(() => receive({ targetNames: ['web'], error: serializeError(classifyError(new Error('app exited'))) }), 1);
+        return () => undefined;
+      },
+    });
+    await vi.advanceTimersByTimeAsync(101);
+    interrupt.abort();
+    await vi.advanceTimersByTimeAsync(430);
+    expect(fleet.killed).toEqual([]);
+    await vi.advanceTimersByTimeAsync(40);
+    expect(fleet.killed).toEqual([0]);
+    await running;
+  });
+
+  it('keeps the extended kill of a stuck worker when a force follows the interrupt', async () => {
+    const target = makeTarget('web', 0);
+    const failing = makePair(makeTest('tests/a.e2e.ts', 'a'), target);
+    const next = makePair(makeTest('tests/b.e2e.ts', 'b'), target);
+    const fleet = new FakeFleet({ unitMs: 100, shutdownUntil: 'terminate', ignoreTerminate: true, status: { [failing.test.id]: 'failed' } });
+    const interrupt = new AbortController();
+    const force = new AbortController();
+
+    vi.useFakeTimers();
+    const running = run(
+      makeSelection([{ target, pairs: [failing, next] }]), makeCollection([failing.test.file, next.test.file], [failing, next]), fleet,
+      { workers: 1, interruptSignal: interrupt.signal, forceSignal: force.signal, forceGraceMs: 300, interruptedCleanupMs: 200 },
+    );
+    await vi.advanceTimersByTimeAsync(150);
+    interrupt.abort();
+    await vi.advanceTimersByTimeAsync(350);
+    force.abort();
+    await vi.advanceTimersByTimeAsync(80);
+    expect(fleet.killed).toEqual([]);
+    await vi.advanceTimersByTimeAsync(40);
+    expect(fleet.killed).toEqual([0]);
+    await vi.runAllTimersAsync();
+    await running;
+  });
+
+  it('does not push back the kill of a stuck worker when the force comes in the final drain', async () => {
+    vi.useFakeTimers();
+    const target = makeTarget('web', 0);
+    const pair = makePair(makeTest('tests/a.e2e.ts', 'a'), target);
+    const force = new AbortController();
+    const fleet = new FakeFleet({
+      shutdownUntil: 'terminate',
+      ignoreTerminate: true,
+      onControl: (message) => { if (message.type === 'shutdown') setTimeout(() => force.abort(), 6_000); },
+    });
+    const running = run(makeSelection([{ target, pairs: [pair] }]), makeCollection([pair.test.file], [pair]), fleet, {
+      workers: 1, forceSignal: force.signal, forceGraceMs: 7_000,
+    });
+    await vi.advanceTimersByTimeAsync(7_100);
+    expect(fleet.killed).toEqual([0]);
+    await running;
+  });
+
   it('kills a worker whose disposal outlasts its configured shutdown budget', async () => {
     const target = makeTarget('web', 0);
     const pair = makePair(makeTest('tests/a.e2e.ts', 'a'), target);
@@ -1082,6 +1244,52 @@ describe('scheduler capacity', () => {
 });
 
 describe('scheduler gating and dispatch', () => {
+  it('drops the locks of skipped dependents before choosing work for another worker', async () => {
+    const target = makeTarget('web', 0);
+    const files = ['tests/setup.e2e.ts', 'tests/holder.e2e.ts', 'tests/mixed.e2e.ts'];
+    const pairs = [
+      makePair(makeTest(files[0]!, 'login', { kind: 'setup', sessions: ['user'], id: 'setup::user' }), target),
+      makePair(makeTest(files[1]!, 'update', { locks: ['stock'] }), target),
+      makePair(makeTest(files[2]!, 'private', { locks: ['stock'] }), target, {
+        options: { ...defaultOptions, session: 'user' },
+      }),
+      makePair(makeTest(files[2]!, 'public'), target),
+    ];
+    const fleet = new FakeFleet({ status: { 'setup::user': 'failed' }, hangOn: ['file::web::tests/holder.e2e.ts'] });
+    const stop = new AbortController();
+    const running = run(makeSelection([{ target, pairs }]), makeCollection(files, pairs), fleet, {
+      workers: 3, interruptSignal: stop.signal, interruptGraceMs: 0,
+    });
+    await fleet.waitForHang();
+    stop.abort();
+    const { results } = await running;
+    expect(fleet.spawned).toHaveLength(3);
+    expect(results.find((result) => result.test.title === 'private')?.skip?.cause).toBe('setup-failed');
+  });
+
+  it.each([
+    { first: ['stock'], next: ['cart', 'stock'] },
+    { first: ['-exclusive-'], next: [] },
+    { first: [], next: ['-exclusive-'] },
+  ])('reserves $first before launching a worker for $next on another target', async ({ first, next }) => {
+    const files = ['tests/one.e2e.ts', 'tests/two.e2e.ts'];
+    const perTarget = [makeTarget('web', 0), makeTarget('mobile', 1)].map((target, index) => ({
+      target,
+      pairs: [makePair(makeTest(files[index]!, target.name, { locks: index === 0 ? first : next }), target)],
+    }));
+    const selection = makeSelection(perTarget);
+    const fleet = new FakeFleet({ hangOn: ['file::web::tests/one.e2e.ts'] });
+    const stop = new AbortController();
+    const running = run(selection, makeCollection(files, selection.pairs), fleet, {
+      workers: 2, interruptSignal: stop.signal, interruptGraceMs: 0,
+    });
+    await fleet.waitForHang();
+    stop.abort();
+    const { results } = await running;
+    expect(fleet.spawned.map((worker) => worker.targetName)).toEqual(['web']);
+    expect(results.find((result) => result.target.name === 'mobile')?.status).toBe('skipped');
+  });
+
   it('completes every setup before dispatching ordinary units', async () => {
     const target = makeTarget('web', 0);
     const setup = makePair(
@@ -1226,14 +1434,18 @@ function groupRun(pairs: readonly TestTargetPair[], index: number, statuses: rea
 async function runForcedInterrupt(pairs: TestTargetPair[], target: ResolvedTarget, fleet: FakeFleet): Promise<Collected> {
   const interrupt = new AbortController();
   const force = new AbortController();
-  const timers = [setTimeout(() => interrupt.abort(), 20), setTimeout(() => force.abort(), 40)];
+  const aborting = fleet.waitForHang().then(async () => {
+    interrupt.abort();
+    await fleet.waitForControl('interrupt');
+    force.abort();
+  });
   const collected = await run(
     makeSelection([{ target, pairs }]),
     makeCollection(['tests/a.e2e.ts'], pairs),
     fleet,
     { workers: 1, interruptSignal: interrupt.signal, forceSignal: force.signal, interruptGraceMs: 30_000 },
   );
-  for (const timer of timers) clearTimeout(timer);
+  await aborting;
   return collected;
 }
 
@@ -1378,6 +1590,59 @@ describe('scheduler fault handling', () => {
     ]);
   });
 
+  it('fails a test whose compact result is missing an attempt, even when the killed worker already sent the rest of its unit', async () => {
+    const target = makeTarget('web', 0);
+    const pairs = ['retried', 'next'].map((name, index) =>
+      makePair(makeTest('tests/a.e2e.ts', name, { declarationIndex: index }), target),
+    );
+    const fleet = new FakeFleet({
+      lostAttempt: { testId: 'tests/a.e2e.ts::retried', lost: FAILED_ATTEMPT, delivered: PASSED_RETRY },
+      killExitMs: 20,
+    });
+
+    vi.useFakeTimers();
+    const running = run(makeSelection([{ target, pairs }]), makeCollection(['tests/a.e2e.ts'], pairs), fleet, { workers: 1 });
+    await vi.runAllTimersAsync();
+    const collected = await running;
+
+    expect(collected.runErrors.map((runError) => runError.error.code)).toEqual(['WORKER_PROTOCOL']);
+    expect(fleet.killed).toEqual([0]);
+    expect(collected.results.map((result) => [result.test.title, result.status, result.skip?.cause])).toEqual([
+      ['retried', 'failed', undefined],
+      ['next', 'skipped', 'infrastructure-unavailable'],
+    ]);
+    expect(collected.results[0]!.attempts.map((attempt) => [attempt.index, attempt.status, attempt.error?.code])).toEqual([
+      [1, 'passed', undefined],
+      [0, 'failed', 'WORKER_CRASH'],
+    ]);
+  });
+
+  it('fails a test whose compact result is missing an attempt while the run is being interrupted', async () => {
+    const target = makeTarget('web', 0);
+    const pairs = ['retried', 'next'].map((name, index) =>
+      makePair(makeTest('tests/a.e2e.ts', name, { declarationIndex: index }), target),
+    );
+    const interrupt = new AbortController();
+    const fleet = new FakeFleet({
+      lostAttempt: { testId: 'tests/a.e2e.ts::retried', lost: FAILED_ATTEMPT, delivered: PASSED_RETRY },
+      unitMs: 20,
+    });
+
+    vi.useFakeTimers();
+    const running = run(makeSelection([{ target, pairs }]), makeCollection(['tests/a.e2e.ts'], pairs), fleet, { workers: 1, interruptSignal: interrupt.signal });
+    await vi.advanceTimersByTimeAsync(10);
+    interrupt.abort();
+    await vi.runAllTimersAsync();
+    const collected = await running;
+
+    expect(fleet.controlMessages).toContain('interrupt');
+    expect(collected.runErrors.map((runError) => runError.error.code)).toEqual(['WORKER_PROTOCOL']);
+    expect(collected.results.map((result) => [result.test.title, result.status, result.skip?.reason])).toEqual([
+      ['retried', 'failed', undefined],
+      ['next', 'skipped', 'run interrupted before execution'],
+    ]);
+  });
+
   it('records a boot failure once, skips remaining units, and stops spawning after the retry budget', async () => {
     const target = makeTarget('web', 0);
     const pairs = ['a', 'b', 'c', 'd'].map((name) =>
@@ -1512,7 +1777,11 @@ describe('scheduler fault handling', () => {
     const fleet = new FakeFleet({ hangOn: ['file::web::tests/a.e2e.ts', 'file::web::tests/b.e2e.ts'] });
     const interrupt = new AbortController();
     const force = new AbortController();
-    const timers = [setTimeout(() => interrupt.abort(), 20), setTimeout(() => force.abort(), 40)];
+    const aborting = fleet.waitForHang(2).then(async () => {
+      interrupt.abort();
+      await fleet.waitForControl('interrupt', 2);
+      force.abort();
+    });
 
     const started = Date.now();
     const collected = await run(
@@ -1521,7 +1790,7 @@ describe('scheduler fault handling', () => {
       fleet,
       { workers: 2, interruptSignal: interrupt.signal, forceSignal: force.signal, interruptGraceMs: 30_000 },
     );
-    for (const timer of timers) clearTimeout(timer);
+    await aborting;
 
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(fleet.controlMessages).toContain('interrupt');
@@ -1610,7 +1879,7 @@ describe('scheduler fault handling', () => {
       exitDuringNextAttemptOnInterrupt: true,
     });
     const interrupt = new AbortController();
-    const timer = setTimeout(() => interrupt.abort(), 20);
+    const aborting = fleet.waitForHang().then(() => interrupt.abort());
 
     const collected = await run(
       makeSelection([{ target, pairs }]),
@@ -1618,7 +1887,7 @@ describe('scheduler fault handling', () => {
       fleet,
       { workers: 1, interruptSignal: interrupt.signal, interruptGraceMs: 30_000 },
     );
-    clearTimeout(timer);
+    await aborting;
 
     expect(collected.runErrors.map((runError) => runError.error.code)).toEqual(['WORKER_EXIT']);
     expect(collected.results).toHaveLength(1);
@@ -1640,7 +1909,7 @@ describe('scheduler fault handling', () => {
         signalOnInterrupt: signal,
       });
       const interrupt = new AbortController();
-      const timer = setTimeout(() => interrupt.abort(), 20);
+      const aborting = fleet.waitForHang().then(() => interrupt.abort());
 
       const collected = await run(
         makeSelection([{ target, pairs }]),
@@ -1648,7 +1917,7 @@ describe('scheduler fault handling', () => {
         fleet,
         { workers: 1, interruptSignal: interrupt.signal, interruptGraceMs: 30_000 },
       );
-      clearTimeout(timer);
+      await aborting;
 
       expect(collected.runErrors).toEqual([]);
       expect(collected.results).toHaveLength(1);
@@ -1667,7 +1936,7 @@ describe('scheduler fault handling', () => {
     });
     const internalAbort = new AbortController();
     const externalInterrupt = new AbortController();
-    const timer = setTimeout(() => internalAbort.abort(), 20);
+    const aborting = fleet.waitForHang().then(() => internalAbort.abort());
 
     const collected = await run(
       makeSelection([{ target, pairs }]),
@@ -1680,7 +1949,7 @@ describe('scheduler fault handling', () => {
         interruptGraceMs: 30_000,
       },
     );
-    clearTimeout(timer);
+    await aborting;
 
     expect(collected.runErrors.map((runError) => runError.error.code)).toEqual(['WORKER_EXIT']);
     expect(collected.results).toHaveLength(1);
@@ -1694,7 +1963,11 @@ describe('scheduler fault handling', () => {
     const fleet = new FakeFleet({ hangOn: ['file::web::tests/a.e2e.ts'], ignoreTerminate: true });
     const interrupt = new AbortController();
     const force = new AbortController();
-    const timers = [setTimeout(() => interrupt.abort(), 20), setTimeout(() => force.abort(), 40)];
+    const aborting = fleet.waitForHang().then(async () => {
+      interrupt.abort();
+      await fleet.waitForControl('interrupt');
+      force.abort();
+    });
 
     const started = Date.now();
     const collected = await run(
@@ -1703,7 +1976,7 @@ describe('scheduler fault handling', () => {
       fleet,
       { workers: 1, interruptSignal: interrupt.signal, forceSignal: force.signal, interruptGraceMs: 30_000, forceGraceMs: 100 },
     );
-    for (const timer of timers) clearTimeout(timer);
+    await aborting;
 
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(fleet.live).toBe(0);
@@ -1717,7 +1990,7 @@ describe('scheduler fault handling', () => {
     );
     const fleet = new FakeFleet({ neverReady: ['web'] });
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20);
+    const aborting = fleet.waitForSpawn(2).then(() => controller.abort());
 
     const collected = await run(
       makeSelection([{ target, pairs }]),
@@ -1728,7 +2001,7 @@ describe('scheduler fault handling', () => {
       fleet,
       { workers: 2, interruptSignal: controller.signal },
     );
-    clearTimeout(timer);
+    await aborting;
 
     expect(fleet.spawned).toHaveLength(2);
     expect(fleet.unitsByWorker.flat()).toHaveLength(0);
@@ -1792,7 +2065,7 @@ describe('scheduler fault handling', () => {
     );
     const fleet = new FakeFleet({ hangOn: ['file::web::tests/running.e2e.ts'] });
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20);
+    const aborting = fleet.waitForHang().then(() => controller.abort());
 
     const collected = await run(
       makeSelection([{ target, pairs }]),
@@ -1803,7 +2076,7 @@ describe('scheduler fault handling', () => {
       fleet,
       { workers: 1, interruptSignal: controller.signal, interruptGraceMs: 10 },
     );
-    clearTimeout(timer);
+    await aborting;
 
     expect(fleet.unitsByWorker.flat().map((unit) => unit.unitId)).toEqual(['file::web::tests/running.e2e.ts']);
     expect(collected.results.map((result) => [result.test.title, result.status, result.skip?.cause])).toEqual([
@@ -1842,6 +2115,134 @@ describe('scheduler fault handling', () => {
       ['filter-me', false, 'skipped', { cause: 'filtered', reason: 'not selected' }],
       ['tests/b.e2e.ts::queued', true, 'skipped', { cause: 'infrastructure-unavailable', reason: 'run interrupted before execution' }],
     ]);
+    expect(collected.runErrors).toEqual([]);
+  });
+
+  it('retires idle workers once their target has no queued work left while preserving resources for an in-flight tail unit', async () => {
+    vi.useFakeTimers();
+    const target = makeTarget('web', 0);
+    const pairs = ['slow', 'fast'].map((name) => makePair(makeTest(`tests/${name}.e2e.ts`, name), target));
+    const fleet = new FakeFleet({
+      unitMsById: { 'file::web::tests/slow.e2e.ts': 100, 'file::web::tests/fast.e2e.ts': 10 },
+    });
+
+    const running = run(
+      makeSelection([{ target, pairs }]),
+      makeCollection(pairs.map((pair) => pair.test.file), pairs),
+      fleet,
+      { workers: 2 },
+    );
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(fleet.live).toBe(1);
+    expect(fleet.controls).toEqual([{ worker: 1, message: { type: 'shutdown', preserveResources: true } }]);
+
+    await vi.runAllTimersAsync();
+    const collected = await running;
+    expect(collected.results.map((result) => result.status)).toEqual(['passed', 'passed']);
+    expect(collected.runErrors).toEqual([]);
+  });
+
+  it('releases resources immediately when a target finishes while another target still has queued work', async () => {
+    vi.useFakeTimers();
+    const ios = makeTarget('ios', 0);
+    const web = makeTarget('web', 1);
+    const iosPair = makePair(makeTest('tests/ios-fast.e2e.ts', 'fast'), ios);
+    const webSetup = makePair(makeTest('tests/web.setup.e2e.ts', 'setup', { kind: 'setup', sessions: ['s'] }), web);
+    const webFile = makePair(makeTest('tests/web-a.e2e.ts', 'web-a'), web);
+    const allFiles = [iosPair, webSetup, webFile].map((pair) => pair.test.file);
+    const fleet = new FakeFleet({
+      unitMsById: {
+        'file::ios::tests/ios-fast.e2e.ts': 10,
+        'setup::web::tests/web.setup.e2e.ts::setup': 50,
+        'file::web::tests/web-a.e2e.ts': 10,
+      },
+    });
+
+    const running = run(
+      makeSelection([
+        { target: ios, pairs: [iosPair] },
+        { target: web, pairs: [webSetup, webFile] },
+      ]),
+      makeCollection(allFiles, [iosPair, webSetup, webFile]),
+      fleet,
+      { workers: 2 },
+    );
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(fleet.controls).toEqual([{ worker: 0, message: { type: 'shutdown' } }]);
+
+    await vi.runAllTimersAsync();
+    const collected = await running;
+    expect(collected.results.map((result) => result.status)).toEqual(['passed', 'passed', 'passed']);
+    expect(collected.runErrors).toEqual([]);
+  });
+
+  it('spawns a replacement worker when a hung tail unit reschedules after sibling idle workers retired', async () => {
+    vi.useFakeTimers();
+    const target = makeTarget('web', 0);
+    const first = makePair(makeTest('tests/tail.e2e.ts', 'hangs', { declarationIndex: 0 }), target);
+    const second = makePair(makeTest('tests/tail.e2e.ts', 'rescheduled', { declarationIndex: 1 }), target);
+    const fast = makePair(makeTest('tests/fast.e2e.ts', 'fast'), target);
+    const fleet = new FakeFleet({
+      unitMsById: { 'file::web::tests/fast.e2e.ts': 5 },
+      overrun: { [first.test.id]: 'blocked' },
+    });
+
+    const running = run(
+      makeSelection([{ target, pairs: [first, second, fast] }]),
+      makeCollection(['tests/tail.e2e.ts', 'tests/fast.e2e.ts'], [first, second, fast]),
+      fleet,
+      { workers: 2 },
+    );
+
+    await vi.advanceTimersByTimeAsync(10);
+    expect(fleet.controls).toEqual([{ worker: 1, message: { type: 'shutdown', preserveResources: true } }]);
+
+    await vi.runAllTimersAsync();
+    const collected = await running;
+    const byTitle = new Map(collected.results.map((result) => [result.test.title, result.status]));
+    expect(byTitle.get('fast')).toBe('passed');
+    expect(byTitle.get('hangs')).toBe('timed-out');
+    expect(byTitle.get('rescheduled')).toBe('passed');
+    expect(fleet.spawned).toHaveLength(3);
+  });
+
+  it('defers idle worker retirement to final drain when a locked unit is queued on another target', async () => {
+    vi.useFakeTimers();
+    const a = makeTarget('a', 0);
+    const b = makeTarget('b', 1);
+    const slow = makePair(makeTest('tests/a-slow.e2e.ts', 'slow'), a);
+    const fast = makePair(makeTest('tests/a-fast.e2e.ts', 'fast'), a);
+    const bSetup = makePair(makeTest('tests/b.setup.e2e.ts', 'setup', { kind: 'setup', sessions: ['s'] }), b);
+    const bLocked = makePair(makeTest('tests/b-locked.e2e.ts', 'locked', { locks: ['db'] }), b);
+    const all = [slow, fast, bSetup, bLocked];
+    const fleet = new FakeFleet({
+      unitMsById: {
+        'file::a::tests/a-slow.e2e.ts': 100,
+        'file::a::tests/a-fast.e2e.ts': 10,
+        'setup::b::tests/b.setup.e2e.ts::setup': 50,
+        'file::b::tests/b-locked.e2e.ts': 10,
+      },
+    });
+
+    const running = run(
+      makeSelection([
+        { target: a, pairs: [slow, fast] },
+        { target: b, pairs: [bSetup, bLocked] },
+      ]),
+      makeCollection(all.map((pair) => pair.test.file), all),
+      fleet,
+      { workers: 3 },
+    );
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(fleet.live).toBe(3);
+    expect(fleet.controls).toEqual([]);
+
+    await vi.runAllTimersAsync();
+    const collected = await running;
+    expect(collected.results.map((result) => result.status)).toEqual(['passed', 'passed', 'passed', 'passed']);
     expect(collected.runErrors).toEqual([]);
   });
 });

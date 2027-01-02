@@ -252,7 +252,7 @@ export function flowsModel(flows: readonly Flow[] = FLOWS): ModelInstance {
     const instruction = instructionOf(call);
     const flow = scripts.get(instruction);
     if (flow === undefined) throw new Error(`unscripted instruction: ${instruction}`);
-    if (flow.done.test(call.lastToolResult)) return [{ toolName: 'complete_step', input: { status: 'passed', verify: flow.verify(call), summary: `done: ${instruction}` } }];
+    if (flow.done.test(call.lastToolResult)) return [{ toolName: 'complete_step', input: { status: 'passed', verify: flow.verify(call), summary: `done: ${instruction} with ${JSON.stringify(paramsOf(call))}` } }];
     if (call.lastToolResult !== '') throw new Error(`"${instruction}" did not reach its end state:\n${call.lastToolResult}`);
     return flow.act(call);
   });

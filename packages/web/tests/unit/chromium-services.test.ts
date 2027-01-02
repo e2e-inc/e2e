@@ -6,16 +6,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { EngineError, TestError, withTimeout, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
-import { CLOSED_SHADOW_ROOTS_KEY, REGISTRY_KEY } from '@e2e-dev/dom';
+import { CLOSED_SHADOW_ROOTS_KEY, Ffmpeg, REGISTRY_KEY } from '@e2e-dev/dom';
+import type { Connection, Session } from '@e2e-dev/dom/cdp';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CdpPageLogTracker, installCdpAppLog } from '../../src/chromium/app-log.ts';
-import type { Connection, Session } from '../../src/chromium/cdp/connection.ts';
 import { clearCookies, getCookies, setCookies } from '../../src/chromium/cookies.ts';
 import { CdpDownloadManager, downloadCancelSignal } from '../../src/chromium/downloads.ts';
 import { isNavigationRaceError } from '../../src/chromium/errors.ts';
-import { Ffmpeg } from '../../src/chromium/ffmpeg.ts';
 import * as launch from '../../src/chromium/launch.ts';
-import { CdpNetworkManager } from '../../src/chromium/network.ts';
+import { CdpNetworkManager, NetworkWaiters } from '../../src/chromium/network.ts';
 import { CdpNetworkTrace } from '../../src/chromium/network-trace.ts';
 import { WORLD_NAME } from '../../src/chromium/page.ts';
 import { attachPersistentChromium } from '../../src/chromium/recovery.ts';
@@ -29,7 +28,6 @@ import { parseStorageState, serializeStorageState } from '../../src/storage-stat
 import { BackgroundHandlers } from '../../src/support.ts';
 import { chromiumOf, driverOf, fakeChromium, openHandle, startWorker, testPage } from '../helpers/harness.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
-import { blobBytes, decodePng } from '../helpers/png.ts';
 
 async function listen() {
   const hits: string[] = [];
@@ -111,6 +109,9 @@ async function listen() {
     } else if (req.url === '/cross') {
       const dest = req.headers.host === new URL(app.origin).host ? other : app;
       res.writeHead(302, { Location: dest.origin + '/echo' });
+      res.end();
+    } else if (req.url === '/cross-cors') {
+      res.writeHead(302, { Location: other.origin + '/cors-dynamic' });
       res.end();
     } else if (req.url === '/pending') {
       res.writeHead(200, { 'Content-Disposition': 'attachment; filename="pending.txt"' });
@@ -210,14 +211,15 @@ async function otherFrame(tab: Session) {
   return frameSession;
 }
 
-function network(protectedApp = false) {
+function network(protectedApp = false, headers: Record<string, string> = {}) {
   const errors: unknown[] = [];
   const manager = new CdpNetworkManager({
     handlers: new BackgroundHandlers((error) => errors.push(error)),
     resolveUrl, projectPath: (file) => path.join(dir, file), credentialScope: new Set([app.origin]),
-    ...(protectedApp ? { headers: { 'X-Gate': 'open' }, basicAuth: { username: 'a', password: 'b' } } : {}),
+    ...(protectedApp ? { headers: { 'X-Gate': 'open', ...headers }, basicAuth: { username: 'a', password: 'b' } } : {}),
     step: (_options, run) => (...args) => run(call(), ...args),
     onDisconnect: (handler) => connection.onClose(handler),
+    waiters: new NetworkWaiters(),
   });
   return { manager, errors };
 }
@@ -252,7 +254,7 @@ describe('direct Chromium services', () => {
   it('probes the headless build that failed to launch', async () => {
     const cause = new EngineError('ENGINE_FAILURE', 'Chromium exited before it answered', { retryable: false });
     using start = vi.spyOn(launch, 'launchChromium').mockRejectedValueOnce(cause);
-    using probe = vi.spyOn(install, 'missingBrowserLibraries').mockResolvedValueOnce(['libnss3.so']);
+    using probe = vi.spyOn(install, 'browserLibraryGaps').mockResolvedValueOnce({ missing: ['libnss3.so'], outdated: [] });
     await expect(startWorker()).rejects.toMatchObject({
       cause, code: 'ENGINE_FAILURE',
       message: expect.stringMatching(/libnss3\.so.*npx @e2e-dev\/web install chromium --with-deps.*\nlaunch error: Chromium exited/),
@@ -336,89 +338,6 @@ describe('direct Chromium services', () => {
       await worker.dispose({ signal: AbortSignal.timeout(10_000) });
       await prepared.dispose?.({ signal: AbortSignal.timeout(10_000) });
       await closeRemoteChrome(ownChrome);
-    }
-  });
-
-  it('retries screenshot capture with fresh masks when a child iframe navigates inside the capture window, without retrying invalid clips', async () => {
-    const { worker } = await startWorker({ app: { url: app.origin } });
-    try {
-      const opened = await openHandle(worker);
-      const surface = chromiumOf(opened.handle);
-      const tab = await testPage(surface);
-      await tab.setContent('<style>body{margin:0;background:white}</style><iframe id="sub" style="display:block;width:300px;height:120px;border:0" srcdoc="<p>v1</p>"></iframe>');
-      const cdpPage = surface.target(undefined).page;
-      await vi.waitFor(() => expect(cdpPage.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2));
-      const childBefore = cdpPage.frames().find((frame) => frame.frameId !== cdpPage.mainFrame)!;
-      const beforeWorldId = childBefore.mainWorldId;
-      const origSend = cdpPage.session.send.bind(cdpPage.session) as (method: string, params?: unknown) => Promise<unknown>;
-      let captureCount = 0;
-      using sendSpy = vi.spyOn(cdpPage.session, 'send').mockImplementation((async (method: string, params?: unknown) => {
-        if (method === 'Page.captureScreenshot') {
-          captureCount += 1;
-          if (captureCount === 1) {
-            await tab.evaluate(
-              `document.getElementById('sub').srcdoc = '<body style="margin:0;background:white"><input type="password" value="topsecret" style="position:fixed;inset:0;width:100vw;height:100vh;border:0;margin:0;background:white"></body>'`,
-            );
-            await vi.waitFor(() => {
-              const world = cdpPage.frame(childBefore.frameId)?.mainWorldId;
-              if (world === undefined || world === beforeWorldId) throw new Error('the child frame has not entered a new main world');
-            });
-          }
-        }
-        return origSend(method, params);
-      }) as typeof cdpPage.session.send);
-      const image = await opened.handle.artifacts!.screenshot!({}, call());
-      expect(captureCount).toBe(2);
-      const png = decodePng(await blobBytes(image));
-      const [r, g, b] = png.pixelAt(150, 60);
-      expect([r, g, b]).toEqual([0, 0, 0]);
-      sendSpy.mockRestore();
-
-      let layoutMetricsCount = 0;
-      const worldBeforeClip = cdpPage.frame(childBefore.frameId)?.mainWorldId;
-      using clipSpy = vi.spyOn(cdpPage.session, 'send').mockImplementation((async (method: string, params?: unknown) => {
-        if (method === 'Page.getLayoutMetrics') {
-          layoutMetricsCount += 1;
-          if (layoutMetricsCount === 1) {
-            await tab.evaluate(`document.getElementById('sub').srcdoc = '<p>clip-nav</p>'`);
-            await vi.waitFor(() => {
-              const world = cdpPage.frame(childBefore.frameId)?.mainWorldId;
-              if (world === undefined || world === worldBeforeClip) throw new Error('the child frame has not entered a new main world');
-            });
-          }
-        }
-        return origSend(method, params);
-      }) as typeof cdpPage.session.send);
-      await expect(
-        opened.handle.artifacts!.screenshot!({ clip: { x: 99_999, y: 99_999, width: 10, height: 10 } }, call(2_000)),
-      ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-      expect(layoutMetricsCount).toBe(1);
-      clipSpy.mockRestore();
-
-      let timeoutAttempts = 0;
-      const worldBeforeTimeout = cdpPage.frame(childBefore.frameId)?.mainWorldId;
-      using timeoutSpy = vi.spyOn(cdpPage.session, 'send').mockImplementation((async (method: string, params?: unknown) => {
-        if (method === 'Page.captureScreenshot') {
-          timeoutAttempts += 1;
-          if (timeoutAttempts === 1) {
-            await tab.evaluate(`document.getElementById('sub').srcdoc = '<p>nav-before-timeout</p>'`);
-            await vi.waitFor(() => {
-              const world = cdpPage.frame(childBefore.frameId)?.mainWorldId;
-              if (world === undefined || world === worldBeforeTimeout) throw new Error('the child frame has not entered a new main world');
-            });
-          } else {
-            return new Promise(() => {});
-          }
-        }
-        return origSend(method, params);
-      }) as typeof cdpPage.session.send);
-      await expect(
-        opened.handle.artifacts!.screenshot!({}, call(2_000)),
-      ).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT', message: expect.stringContaining('withheld') });
-      expect(timeoutAttempts).toBe(2);
-      timeoutSpy.mockRestore();
-    } finally {
-      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
     }
   });
 
@@ -735,6 +654,7 @@ describe('direct Chromium services', () => {
       handlers: new BackgroundHandlers((cause) => errors.push(cause)),
       step: (_options, run) => (...args) => run(call(), ...args),
       onDisconnect: (handler) => connection.onClose(handler),
+      waiters: new NetworkWaiters(),
     });
     await scoped.attachSession(session);
     other.preflights.length = 0;
@@ -746,7 +666,7 @@ describe('direct Chromium services', () => {
     expect(errors).toEqual([]);
   });
 
-  it('retains configured request headers across redirects and routes only the first hop', async () => {
+  it('scopes configured request headers to each redirect hop and routes only the first', async () => {
     const { manager, errors } = network(true);
     await manager.attachSession(session);
     await navigate(session);
@@ -757,9 +677,28 @@ describe('direct Chromium services', () => {
     });
     await manager.addRoute('**/echo', (route) => route.fulfill({ json: { intercepted: true } }), call());
     await navigate(session, app.origin + '/cross');
-    expect(await evaluate('JSON.parse(document.body.innerText).headers["x-gate"]')).toBe('open');
-    await navigate(session, other.origin + '/cross');
     expect(await evaluate('JSON.parse(document.body.innerText).headers["x-gate"]')).toBeUndefined();
+    await navigate(session, other.origin + '/cross');
+    expect(await evaluate('JSON.parse(document.body.innerText).headers["x-gate"]')).toBe('open');
+    expect(errors).toEqual([]);
+  });
+
+  it('leaves the headers of the page and of a route on a redirect that drops the configured ones', async () => {
+    const { manager, errors } = network(true, { 'User-Agent': 'gatekeeper' });
+    await manager.attachSession(session);
+    await navigate(session);
+    const agent = await evaluate('navigator.userAgent');
+    const echoed = `fetch('/cross-cors', {headers:{'X-Gate':'page'}}).then(r=>r.json()).then(r=>r.headers)`;
+    const seen = manager.waitForRequest(other.origin + '/cors-dynamic', undefined, call());
+    expect(await evaluate(echoed)).toMatchObject({ 'x-gate': 'page', 'user-agent': agent });
+    expect((await seen).headers).toMatchObject({ 'x-gate': 'page', 'user-agent': agent });
+
+    await manager.addRoute('/cross-cors', (route) => route.continue({ headers: { ...route.request.headers, 'X-Added': 'yes' } }), call());
+    const copied = await evaluate(echoed) as Record<string, string>;
+    expect([copied['x-added'], copied['x-gate'], copied['user-agent']]).toEqual(['yes', undefined, agent]);
+    await manager.clearRoutes();
+    await manager.addRoute('/cross-cors', (route) => route.continue({ headers: { ...route.request.headers, 'X-Gate': 'route' } }), call());
+    expect(await evaluate(echoed)).toMatchObject({ 'x-gate': 'route' });
     expect(errors).toEqual([]);
   });
 
@@ -781,18 +720,19 @@ describe('direct Chromium services', () => {
   });
 
   it('recognizes a worker redirect when only the Network ID survives across origins', async () => {
-    const { manager } = network(true);
+    const { manager } = network(true, { 'Content-Location': '/orders' });
     const worker = connection.session('redirect-worker');
     await manager.attachSession(session);
     await manager.attachSession(worker, 'worker');
     const routed: string[] = [];
     await manager.addRoute(/\/(cross|echo)$/, (route) => {
       routed.push(route.request.url);
-      return route.continue();
+      return route.continue({ headers: { ...route.request.headers, 'Content-Language': 'fr' } });
     }, call());
     using send = vi.spyOn(connection, 'send').mockResolvedValue({});
-    const first = { url: resolveUrl('/cross'), method: 'GET', headers: {} };
-    const second = { ...first, url: other.origin + '/echo' };
+    const first = { url: resolveUrl('/cross'), method: 'POST', headers: { 'content-type': 'text/plain' } };
+    const second = { url: other.origin + '/cross', method: 'GET', headers: { 'x-gate': 'open' } };
+    const third = { url: resolveUrl('/echo'), method: 'GET', headers: {} };
     const requestId = 'worker-request';
     const initiator = { type: 'script' };
     worker.emit('Network.requestWillBeSent', { requestId, request: first, initiator });
@@ -801,13 +741,55 @@ describe('direct Chromium services', () => {
       requestId, request: second, initiator, redirectResponse: { url: first.url, status: 302, headers: {} },
     });
     session.emit('Fetch.requestPaused', { requestId: 'second', networkId: requestId, request: second });
+    worker.emit('Network.requestWillBeSent', {
+      requestId, request: third, initiator, redirectResponse: { url: second.url, status: 302, headers: {} },
+    });
+    session.emit('Fetch.requestPaused', { requestId: 'third', networkId: requestId, request: third });
     worker.emit('Network.loadingFinished', { requestId });
     expect(routed).toEqual([first.url]);
+    expect(send, 'The redirected GET must drop the copied Content-Type and the configured headers').toHaveBeenCalledWith('Fetch.continueRequest', {
+      requestId: 'second', headers: [{ name: 'content-language', value: 'fr' }],
+    }, session.sessionId);
     expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
-      requestId: 'second', headers: [{ name: 'x-gate', value: 'open' }],
+      requestId: 'third',
+      headers: [
+        { name: 'content-language', value: 'fr' },
+        { name: 'x-gate', value: 'open' },
+        { name: 'content-location', value: '/orders' },
+      ],
     }, session.sessionId);
     expect(manager['sessions'].get(session)?.redirects.size).toBe(0);
     connection.detachSession(worker.sessionId);
+  });
+
+  it('strips the configured headers a browser carries onto a cross-origin redirect hop', async () => {
+    const { manager } = network(true, { 'User-Agent': 'gatekeeper', Authorization: 'Basic gate' });
+    await manager.attachSession(session);
+    using send = vi.spyOn(connection, 'send').mockResolvedValue({});
+    const first = { url: resolveUrl('/sign-in'), method: 'GET', headers: { 'User-Agent': 'browser', Authorization: 'Bearer page' } };
+    const second = {
+      url: other.origin + '/authorize', method: 'GET',
+      headers: { Accept: '*/*', 'X-Gate': 'open', 'User-Agent': 'gatekeeper', Authorization: 'Basic gate' },
+    };
+    const requestId = 'carried-redirect';
+    session.emit('Network.requestWillBeSent', { requestId, request: first, initiator: { type: 'script' } });
+    session.emit('Fetch.requestPaused', { requestId: 'first', networkId: requestId, request: first });
+    session.emit('Fetch.requestPaused', { requestId: 'second', networkId: requestId, redirectedRequestId: 'first', request: second });
+    session.emit('Fetch.requestPaused', { requestId: 'third', networkId: requestId, redirectedRequestId: 'second', request: second });
+    session.emit('Network.loadingFinished', { requestId });
+    session.emit('Fetch.requestPaused', {
+      requestId: 'preflight', networkId: 'preflight',
+      request: { ...second, method: 'OPTIONS', headers: { Accept: '*/*', 'Access-Control-Request-Method': 'GET', 'User-Agent': 'gatekeeper' } },
+    });
+    for (const id of ['second', 'third']) {
+      expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
+        requestId: id, headers: [{ name: 'Accept', value: '*/*' }, { name: 'User-Agent', value: 'browser' }],
+      }, session.sessionId);
+    }
+    expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
+      requestId: 'preflight',
+      headers: expect.arrayContaining([{ name: 'access-control-request-method', value: 'GET' }, { name: 'user-agent', value: 'browser' }]),
+    }, session.sessionId);
   });
 
   it('continues a cross-origin redirect hop paused before Chromium announces it, without routing it', async () => {
@@ -903,14 +885,37 @@ describe('direct Chromium services', () => {
     await manager.addRoute('/twice', async (route) => { await route.abort(); await route.fallback(); }, call());
     for (const name of ['stop', 'forgot', 'throw', 'twice']) {
       expect(await evaluate(`fetch('/${name}').catch(()=>'failed')`)).toBe('failed');
-      expect(manager.wasRouteAborted(resolveUrl(name))).toBe(true);
     }
     await vi.waitFor(() => expect(errors).toHaveLength(3));
     expect(errors.map(String)).toEqual([expect.stringContaining('returned without'), expect.stringContaining('route failed'), expect.stringContaining('already decided')]);
     expect(abort).toHaveBeenCalledTimes(4);
     await manager.clearRoutes();
     expect(await evaluate("fetch('/stop').then(r=>r.status)")).toBe(200);
-    expect(manager.wasRouteAborted(resolveUrl('/stop'))).toBe(false);
+  });
+
+  it('drops the decision of a route that settles after its session detached', async () => {
+    const { manager, errors } = network();
+    await manager.attachSession(session);
+    await navigate(session);
+    let entered!: () => void;
+    const handling = new Promise<void>((resolve) => { entered = resolve; });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let fulfilled: Promise<void> | undefined;
+    await manager.addRoute('/late', async (route) => {
+      entered();
+      await held;
+      fulfilled = route.fulfill({ body: 'late' });
+      await fulfilled;
+    }, call());
+    const loading = evaluate("fetch('/late').then(r => r.status, () => 'failed')");
+    await handling;
+    await manager.detachSession(session);
+    release();
+    await vi.waitFor(() => expect(fulfilled).toBeDefined());
+    await fulfilled;
+    await loading;
+    expect(errors).toEqual([]);
   });
 
   it('matches other tabs, waits for streamed bodies, preserves predicate failures and applies offline state', async () => {
@@ -980,11 +985,20 @@ describe('direct Chromium services', () => {
     expect(await names('http://example.test/application')).toEqual(['host']);
     expect(await names('http://child.example.test/app/a')).toEqual(['scope']);
     expect(await names('https://example.test/app')).toEqual(['host', 'scope', 'secure']);
-    await clearCookies(root, contextId, { name: /token/g, domain: '127.0.0.1', path: /^\/admin/ });
-    expect(await getCookies(root, contextId, [resolveUrl('/admin/login')])).toEqual([expect.objectContaining({ value: 'other', sameSite: 'Lax' })]);
-    await clearCookies(root, contextId);
+    await clearCookies(root, session, contextId, { name: /token/g, domain: '127.0.0.1', path: /^\/admin/ });
+    expect(await getCookies(root, contextId, [resolveUrl('/admin/login')])).toEqual([expect.objectContaining({ value: 'other' })]);
+    await clearCookies(root, session, contextId);
     expect(await getCookies(root, contextId)).toEqual([]);
     expect(await getCookies(root, sibling)).toHaveLength(5);
+  });
+
+  it('clears filtered cookies after the page session it was given detaches', async () => {
+    await setCookies(root, contextId, [{ name: 'gone', value: '1', domain: 'example.test' }, { name: 'kept', value: '1', domain: 'example.test' }], () => app.origin, resolveUrl);
+    const closing = await page(contextId);
+    await root.send('Target.closeTarget', { targetId: closing.targetId });
+    await vi.waitFor(() => expect(closing.session.isDetached()).toBe(true));
+    await clearCookies(root, closing.session, contextId, { name: 'gone' });
+    expect((await getCookies(root, contextId)).map(({ name }) => name)).toEqual(['kept']);
   });
 
   it('round-trips cookies, local storage, compound indexes and encoded IndexedDB records without touching the network', async () => {
@@ -998,6 +1012,8 @@ describe('direct Chromium services', () => {
           const store = open.result.createObjectStore('notes', {keyPath: 'id', autoIncrement: true});
           store.createIndex('compound',['topic', 'title'],{unique:true});
           store.add({topic:'news', title:'one'});
+          store.add({topic:'news', title:'two'});
+          store.delete(2);
           open.result.createObjectStore('bytes').add({data: new Uint8Array([0,255]), at:new Date(123), labels:new Set(['a'])}, 'k');
         };
         open.onsuccess = () => { open.result.close(); resolve(); };
@@ -1006,6 +1022,7 @@ describe('direct Chromium services', () => {
     })()`);
     const state = await exportStorageState(connection, contextId, [session, session]);
     expect(state.cookies).toMatchObject([{ name: 'test', value: 'yes' }]);
+    expect(state.cookies.map(({ sameSite }) => sameSite)).toEqual([undefined]);
     expect(state.origins).toMatchObject([{
       origin: app.origin, localStorage: [{ name: 'theme', value: 'dark' }],
       indexedDB: [{ name: 'notes', version: 2, stores: [
@@ -1014,7 +1031,7 @@ describe('direct Chromium services', () => {
           { k: 'at', v: { d: new Date(123).toJSON() } },
           { k: 'labels', v: { id: 2, s: ['a'] } },
         ] } }] },
-        { name: 'notes', keyPath: 'id', indexes: [{ keyPathArray: ['topic', 'title'] }], records: [{ value: { topic: 'news', id: 1 } }] },
+        { name: 'notes', keyPath: 'id', nextKey: 3, indexes: [{ keyPathArray: ['topic', 'title'] }], records: [{ value: { topic: 'news', id: 1 } }] },
       ] }],
     }]);
     const restored = await context();
@@ -1283,33 +1300,8 @@ describe('direct Chromium services', () => {
     }
   });
 
-  it.skipIf(process.platform === 'win32')('shares an async ffmpeg probe and lets one recording cancel independently', async () => {
-    const binaries = new Ffmpeg();
-    const env = { E2E_BROWSERS_PATH: dir };
-    const executable = path.join(dir, 'ffmpeg');
-    await writeFile(executable, `#!/bin/sh
-echo probe >> "$0.log"
-sleep 0.2
-echo libvpx-vp9
-`, { mode: 0o755 });
-    vi.stubEnv('PATH', dir + path.delimiter + process.env['PATH']);
-    try {
-      const cancelled = new AbortController();
-      const first = binaries.ensure(env, cancelled.signal);
-      const second = binaries.ensure(env, call().signal);
-      setImmediate(() => cancelled.abort());
-      await expect(first).rejects.toMatchObject({ code: 'CANCELLED' });
-      expect(await second).toBe('ffmpeg');
-      expect(await binaries.ensure(env, call().signal)).toBe('ffmpeg');
-      expect(await readFile(executable + '.log', 'utf8')).toBe('probe\n');
-    } finally {
-      binaries.dispose();
-      vi.unstubAllEnvs();
-    }
-  });
-
   it('rejects a failed encoder even if the output file contains bytes', async () => {
-    const binaries = new Ffmpeg();
+    const binaries = new Ffmpeg((message) => new Error(message));
     vi.spyOn(binaries, 'ensure').mockResolvedValue(process.execPath);
     const recorder = new VideoRecorder(dir, binaries);
     await navigate(session);
@@ -1318,8 +1310,32 @@ echo libvpx-vp9
     await expect(recorder.stop()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('could not be finalized') });
   });
 
+  it.skipIf(process.platform === 'win32')('sizes a default recording to the whole viewport when the page shows a scrollbar', async () => {
+    const binaries = new Ffmpeg((message) => new Error(message));
+    const fake = path.join(dir, 'fake-ffmpeg.mjs');
+    await writeFile(fake, `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+const out = process.argv.at(-1);
+writeFileSync(out + '.args', JSON.stringify(process.argv.slice(2)));
+process.stdin.resume();
+process.stdin.on('end', () => writeFileSync(out, 'webm-data'));
+`, { mode: 0o755 });
+    vi.spyOn(binaries, 'ensure').mockResolvedValue(fake);
+    await session.send('Emulation.setDeviceMetricsOverride', { width: 800, height: 600, deviceScaleFactor: 1, mobile: false });
+    await navigate(session, 'data:text/html,<style>::-webkit-scrollbar{width:16px}</style><body style="height:2000px">');
+    expect(await evaluate('innerWidth - document.documentElement.clientWidth')).toBe(16);
+    const recorder = new VideoRecorder(dir, binaries);
+    await recorder.arm(session);
+    await recorder.stop();
+    const args = JSON.parse(await readFile(path.join(dir, 'video.webm.args'), 'utf8')) as string[];
+    expect(args[args.indexOf('-vf') + 1]).toContain('pad=800:600:');
+    expect(args[args.indexOf('-threads') + 1]).toBe('2');
+    expect(args[args.indexOf('-filter_threads') + 1]).toBe('1');
+    expect(args[args.indexOf('-lag-in-frames') + 1]).toBe('0');
+  });
+
   it.skipIf(process.platform === 'win32')('feeds repeat frames before stop() while idle and gates idle ticks under stdin backpressure', async () => {
-    const binaries = new Ffmpeg();
+    const binaries = new Ffmpeg((message) => new Error(message));
     const fake = path.join(dir, 'fake-ffmpeg.mjs');
     await writeFile(fake, `#!/usr/bin/env node
 import { renameSync, writeFileSync } from 'node:fs';
@@ -1502,7 +1518,7 @@ process.stdin.on('end', () => {
   });
 
   it('gives a service worker in another renderer the configured user agent, locale and time zone', async () => {
-    const { worker } = await startWorker({ userAgent: 'Dispatch/23', locale: 'de-DE', timezoneId: 'Pacific/Chatham', app: { url: app.origin } });
+    const { worker } = await startWorker({ userAgent: 'Dispatch/23', locale: 'de-DE', timezoneId: 'nz-chat', app: { url: app.origin } });
     try {
       const tab = await testPage((await openHandle(worker)).handle);
       await tab.goto(resolveUrl('/isolated'));
@@ -1662,6 +1678,10 @@ process.stdin.on('end', () => {
     const failure = new Error('trigger');
     await expect(downloads.collectDownloads(async () => { throw failure; }, 1, 'context.waitForDownload', call())).rejects.toBe(failure);
     await expect(downloads.collectDownloads(async () => {}, 2, 'context.waitForDownloads', call(50))).rejects.toThrow('0 of 2 downloads');
+    await navigate(session);
+    await expect(downloads.collectDownloads(async () => {
+      await evaluate("const a = document.createElement('a'); a.href='/bad'; a.download='report.csv'; a.click()");
+    }, 1, 'context.waitForDownload', call())).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('canceled') });
   });
 
   it('gives concurrent waits distinct downloads from the same tab', async () => {

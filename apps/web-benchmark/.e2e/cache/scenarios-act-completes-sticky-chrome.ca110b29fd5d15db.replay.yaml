@@ -1,0 +1,42 @@
+# Edit checks and steps here. Delete this file to record again.
+
+format: trace-2
+test: tests-agent/scenarios.e2e.ts::act completes sticky-chrome
+target: web
+
+prompt: "Complete this scenario as the page instructs: scroll down to the accept button and accept the terms"
+summary: Scrolled the terms panel until the Accept terms button was clear of the sticky footer, then clicked it. The page shows “Terms accepted.”
+
+startPath: /e/sticky-chrome
+endPath: /e/sticky-chrome
+
+verify:
+  - testId: success-message
+    check: exact
+    expected: Terms accepted
+
+steps:
+  - name: scrollTo
+    summary: scroll button "Accept terms" into view
+    target:
+      role: button
+      name: Accept terms
+      testId: accept-button
+
+  - name: tap
+    summary: tap button "Accept terms"
+    target:
+      role: button
+      name: Accept terms
+      testId: accept-button
+
+metadata:
+  key: ca110b29fd5d15dbfa166b8f97a8aceeaa9e028a800c1fe080385d6c365e0239
+  recordedAt: 2026-12-18T22:32:47.469Z
+  call: 5cbbf359e77e88405276815222be7b12c2ce2a00a8633118dd5ce8f3561da492
+  context: da62c78e70ffad402413a78c4b5e57f64b5e57f6460b8b675f9d32db
+  recordedBy:
+    provider: gateway
+    model: openai/gpt-6-luna-fast
+
+# e2e-checksum: 2c41376d7c773a64d628f5b7fb85848fbf9439bb8594e2cf2a7096fdce3c1658

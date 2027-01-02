@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -9,12 +10,13 @@ import {
 } from '@e2e-dev/core/engine';
 import { urlPattern } from '@e2e-dev/dom';
 import type { Protocol } from 'devtools-protocol';
+import { ProtocolError, type Session } from '@e2e-dev/dom/cdp';
 import type { BrowserMembers, PageResponse, WebRequest, WebRoute } from '../browser.ts';
-import { configuredHeadersFor, lowercaseNames } from '../protected-app.ts';
+import { browserOwned, configuredHeadersFor, lowercaseNames } from '../protected-app.ts';
 import { parseContinue, parseFulfill, requireNoArguments, type ContinueDecision, type FulfillDecision } from '../route-options.ts';
 import { routeMethodMatches, routePatternsEqual, toRoutePattern, toWaitPattern, type NormalizedRoutePattern, type RouteLimit } from '../route-pattern.ts';
+import { raceTimeout } from '../network-trace.ts';
 import { message, type BackgroundHandlers } from '../support.ts';
-import { ProtocolError, type Session } from './cdp/connection.ts';
 import { isDisconnectedError } from './errors.ts';
 import { statusPhrase } from './status-phrase.ts';
 
@@ -27,6 +29,8 @@ interface Settings {
   readonly basicAuth?: { readonly username: string; readonly password: string } | undefined;
   readonly step: EngineStepFactory;
   readonly onDisconnect: (handler: () => void) => () => void;
+  readonly waiters: NetworkWaiters;
+  readonly persistent?: boolean;
 }
 
 type RouteArgs = Parameters<BrowserMembers['route']>;
@@ -46,6 +50,7 @@ interface Route {
 
 interface Interception {
   readonly request: WebRequest;
+  readonly authoritative?: boolean;
   announced?: WebRequest;
   continued?: ContinueDecision;
   fulfilled?: Buffer;
@@ -61,18 +66,30 @@ interface InFlight {
   finish?: (result: Session | string) => void;
 }
 
+interface RedirectHeaders {
+  readonly dropOnGet: readonly string[];
+  readonly headers: HeadersMap;
+  readonly beneathConfigured: HeadersMap | undefined;
+  readonly replace: boolean;
+  readonly browserAuthorization?: boolean;
+}
+
+type WorkerTarget = 'service_worker' | 'shared_worker';
+
 interface SessionState {
   readonly worker: boolean;
   readonly serviceWorker: boolean;
   readonly requests: Map<string, InFlight>;
   readonly paused: Map<string, Interception>;
-  readonly redirects: Map<string, { headers: HeadersMap; replace: boolean; browserAuthorization?: boolean }>;
+  readonly redirects: Map<string, RedirectHeaders>;
   readonly authAttempts: Set<string>;
   readonly fetchIds: Map<string, string>;
   readonly off: (() => void)[];
   registrationBlock?: string;
+  pageUserAgent?: string;
   activeRoutes: number;
   intercepting: boolean;
+  fetchFixed?: boolean;
   bypassing: boolean;
   cacheDisabled: boolean;
   configuring?: Promise<void>;
@@ -85,10 +102,21 @@ interface Candidate<T> {
 
 type Listener<T> = (request: WebRequest, make: (signal: AbortSignal) => Candidate<T>) => void;
 
+export class NetworkWaiters {
+  readonly requests = new Set<Listener<WebRequest>>();
+  readonly responses = new Set<Listener<PageResponse>>();
+}
+
+const POST_DATA_TIMEOUT_MS = 1_000;
+
+function decodeText(bytes: Buffer): string {
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+}
+
 function postDataOf(request: Protocol.Network.Request): string | undefined {
   const entries = request.postDataEntries;
   const text = entries !== undefined && entries.length > 0 && entries.every((entry) => entry.bytes !== undefined)
-    ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(Buffer.concat(entries.map((entry) => Buffer.from(entry.bytes!, 'base64'))))
+    ? decodeText(Buffer.concat(entries.map((entry) => Buffer.from(entry.bytes!, 'base64'))))
     : request.postData;
   return text || undefined;
 }
@@ -103,6 +131,42 @@ export function requestView(request: Protocol.Network.Request): WebRequest {
   const view = { url, method, headers: lowercaseNames(headers), ...(postData === undefined ? {} : { postData }) };
   requestViews.set(request, view);
   return view;
+}
+
+const postDataReads = new WeakMap<WebRequest, Promise<void>>();
+
+export function readPostData(session: Session, requestId: string, request: Protocol.Network.Request): Promise<void> | undefined {
+  const view = requestView(request);
+  if (request.hasPostData !== true || view.postData !== undefined) return undefined;
+  let read = postDataReads.get(view);
+  if (read === undefined) {
+    const sent = session.send('Network.getRequestPostData', { requestId });
+    read = raceTimeout(sent, Date.now() + POST_DATA_TIMEOUT_MS).then((reply) => {
+      const postData = reply && (reply.base64Encoded ? decodeText(Buffer.from(reply.postData, 'base64')) : reply.postData);
+      if (postData && view.postData === undefined) Object.assign(view, { postData });
+    });
+    postDataReads.set(view, read);
+  }
+  return read;
+}
+
+export class EventOrder {
+  private tail: Promise<unknown> | undefined;
+  private queued = 0;
+
+  turn(reading?: Promise<void>): Promise<void> | undefined {
+    if (reading === undefined && this.queued === 0) return undefined;
+    this.queued += 1;
+    const turn = Promise.all([this.tail, reading]).then(() => undefined);
+    this.tail = turn.then(() => { this.queued -= 1; });
+    return turn;
+  }
+
+  run(task: () => void, reading?: Promise<void>): void {
+    const turn = this.turn(reading);
+    if (turn === undefined) task();
+    else void turn.then(task).catch(() => undefined);
+  }
 }
 
 const NATIVE_FETCH = globalThis.fetch;
@@ -131,6 +195,15 @@ function decodeBody(raw: Buffer, encodings: readonly string[]): Buffer | undefin
   return current;
 }
 
+function toWireHeaders(headers: HeadersMap): Record<string, string> {
+  return Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, Buffer.from(value).toString('latin1')]));
+}
+
+function fromWireHeader(value: string): string {
+  const bytes = Buffer.from(value, 'latin1');
+  return isUtf8(bytes) ? bytes.toString() : value;
+}
+
 function rawHttpRequest(
   url: string,
   method: string,
@@ -142,10 +215,9 @@ function rawHttpRequest(
     const parsed = new URL(url);
     const transport = parsed.protocol === 'https:' ? https : http;
     const bodyBuf = typeof payload === 'string' ? Buffer.from(payload) : payload;
-    const outHeaders: Record<string, string> = { ...headers };
-    if (bodyBuf !== undefined && outHeaders['content-length'] === undefined && outHeaders['transfer-encoding'] === undefined) {
-      outHeaders['content-length'] = String(bodyBuf.byteLength);
-    }
+    const { 'content-length': givenLength, ...outHeaders } = toWireHeaders(headers);
+    if (givenLength !== undefined) outHeaders['content-length'] = givenLength;
+    else if (bodyBuf !== undefined && outHeaders['transfer-encoding'] === undefined) outHeaders['content-length'] = String(bodyBuf.byteLength);
     const req = transport.request(parsed, { method, headers: outHeaders, signal }, (res) => {
       const chunks: Buffer[] = [];
       let completed = false;
@@ -168,10 +240,10 @@ function rawHttpRequest(
           if (value === undefined) continue;
           const lower = key.toLowerCase();
           if (lower === 'set-cookie') {
-            for (const entry of Array.isArray(value) ? value : [value]) setCookies.push(entry);
+            for (const entry of Array.isArray(value) ? value : [value]) setCookies.push(fromWireHeader(entry));
             responseHeaders['set-cookie'] = setCookies.join('\n');
           } else {
-            responseHeaders[lower] = Array.isArray(value) ? value.join(', ') : value;
+            responseHeaders[lower] = fromWireHeader(Array.isArray(value) ? value.join(', ') : value);
           }
         }
         let body: Buffer = rawBytes;
@@ -191,8 +263,8 @@ function rawHttpRequest(
       });
     });
     req.on('error', (err) => reject(err));
-    if (bodyBuf !== undefined) req.end(bodyBuf);
-    else req.end();
+    if (bodyBuf !== undefined) req.write(bodyBuf);
+    req.end();
   });
 }
 
@@ -326,6 +398,11 @@ function headerEntries(headers: HeadersMap): Protocol.Fetch.HeaderEntry[] {
     (name === 'set-cookie' ? field.split('\n') : [field]).map((value) => ({ name, value })));
 }
 
+function requestEntries(headers: HeadersMap, paused: Protocol.Network.Headers): Protocol.Fetch.HeaderEntry[] {
+  const names = new Map(Object.keys(paused).map((name) => [name.toLowerCase(), name]));
+  return headerEntries(headers).map(({ name, value }) => ({ name: names.get(name) ?? name, value }));
+}
+
 function challengesBasic(header: string | null): boolean {
   const challenges = header?.replace(/"(?:[^"\\]|\\.)*"/g, '""') ?? '';
   return /(?:^|,)\s*basic(?:\s|,|$)/i.test(challenges);
@@ -340,14 +417,27 @@ function forgetRequest(state: SessionState, id: string): void {
   state.fetchIds.delete(id);
 }
 
-const BROWSER_HEADERS = new Set([
-  'accept-charset', 'accept-encoding', 'access-control-request-headers', 'access-control-request-method',
-  'connection', 'content-length', 'cookie', 'date', 'dnt', 'expect', 'host', 'keep-alive', 'origin', 'referer',
-  'set-cookie', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'via',
-]);
+const REQUEST_KEPT = new Set(['origin', 'access-control-request-headers', 'access-control-request-method']);
 
-function browserOwned(name: string): boolean {
-  return BROWSER_HEADERS.has(name) || /^(?:proxy-|sec-|:)/.test(name);
+const BODY_HEADERS = ['content-type', 'content-encoding', 'content-language', 'content-location'];
+
+function withoutConfigured(carried: HeadersMap, configured: HeadersMap, beneath: HeadersMap): HeadersMap {
+  const headers = { ...carried };
+  for (const name of Object.keys(configured)) {
+    const own = name === 'authorization' ? undefined : beneath[name];
+    if (own === undefined) delete headers[name];
+    else headers[name] = own;
+  }
+  return headers;
+}
+
+function redirectHeaders(request: WebRequest, carried: HeadersMap, replay: RedirectHeaders): HeadersMap {
+  const kept = replay.browserAuthorization && carried['authorization'] !== undefined ? { authorization: carried['authorization'] } : {};
+  const headers: Record<string, string> = { ...(replay.replace ? kept : carried), ...replay.headers };
+  if (request.method === 'GET') {
+    for (const name of replay.dropOnGet) delete headers[name];
+  }
+  return headers;
 }
 
 function continueHeaders(request: WebRequest, overrides: HeadersMap): HeadersMap {
@@ -359,10 +449,7 @@ function continueHeaders(request: WebRequest, overrides: HeadersMap): HeadersMap
     }
   }
   for (const [name, value] of Object.entries(request.headers)) {
-    const preflight = name === 'access-control-request-headers' || name === 'access-control-request-method';
-    if (name === 'origin' || name === 'referer' || name.startsWith('sec-') || preflight) {
-      headers[name] = value;
-    }
+    if (REQUEST_KEPT.has(name) || (name.startsWith('sec-') && browserOwned(name))) headers[name] = value;
   }
   return headers;
 }
@@ -481,10 +568,10 @@ function parseSetCookie(header: string, url: URL): Protocol.Network.CookieParam 
 
 export class CdpNetworkManager {
   private readonly sessions = new Map<Session, SessionState>();
-  private readonly requests = new Set<Listener<WebRequest>>();
-  private readonly responses = new Set<Listener<PageResponse>>();
+  private readonly order = new EventOrder();
+  private readonly requests: Set<Listener<WebRequest>>;
+  private readonly responses: Set<Listener<PageResponse>>;
   private readonly abortListeners = new Set<AbortListener>();
-  private readonly aborted = new Map<string, string>();
   private readonly heldDocuments = new Map<string, { readonly count: number; readonly url: string }>();
   private readonly readBody: ReadBody;
   private readonly headers: HeadersMap | undefined;
@@ -493,6 +580,8 @@ export class CdpNetworkManager {
 
   constructor(private readonly settings: Settings) {
     this.headers = settings.headers === undefined ? undefined : lowercaseNames(settings.headers);
+    this.requests = settings.waiters.requests;
+    this.responses = settings.waiters.responses;
     this.readBody = settings.step({ name: 'context.waitForResponse.body' }, readWithBudget);
   }
 
@@ -503,6 +592,14 @@ export class CdpNetworkManager {
 
   heldDocument(frameId: string): string | undefined {
     return this.heldDocuments.get(frameId)?.url;
+  }
+
+  fulfilledBody(requestId: string): Buffer | undefined {
+    for (const state of this.sessions.values()) {
+      const fulfilled = state.requests.get(requestId)?.interception?.fulfilled;
+      if (fulfilled !== undefined) return fulfilled;
+    }
+    return undefined;
   }
 
   private holdDocument(frameId: string, url: string): () => void {
@@ -517,28 +614,23 @@ export class CdpNetworkManager {
     };
   }
 
-  wasRouteAborted(url: string): boolean {
-    return this.aborted.has(url);
-  }
-
-  async attachSession(session: Session, type: 'page' | 'worker' | 'service_worker' = 'page'): Promise<void> {
+  async attachSession(session: Session, type: 'page' | 'worker' | WorkerTarget = 'page'): Promise<void> {
     if (this.sessions.has(session)) return;
     const state: SessionState = {
       worker: type === 'worker', serviceWorker: type === 'service_worker', requests: new Map(), paused: new Map(), redirects: new Map(), fetchIds: new Map(), authAttempts: new Set(),
       off: [], activeRoutes: 0, intercepting: false, bypassing: false, cacheDisabled: false,
     };
     this.sessions.set(session, state);
-    const announce = (sent: InFlight, paused?: Interception) => {
+    const announce = (sent: InFlight, paused?: Interception, waiting = sent.waiting) => {
       if (paused) {
         sent.interception = paused;
         const postData = sent.redirected ? paused.request.postData ?? sent.request.postData : sent.request.postData ?? paused.request.postData;
         Object.assign(sent.request, {
-          headers: { ...sent.request.headers, ...paused.request.headers },
+          headers: paused.authoritative ? paused.request.headers : { ...sent.request.headers, ...paused.request.headers },
           ...(postData === undefined ? {} : { postData }),
         });
         paused.announced = sent.request;
       }
-      const waiting = sent.waiting;
       delete sent.waiting;
       for (const listener of waiting ?? []) {
         if (this.requests.has(listener)) listener(sent.request, () => ({ view: sent.request }));
@@ -553,25 +645,29 @@ export class CdpNetworkManager {
       return state;
     };
     const finish = (id: string, failure?: string) => {
-      const owner = ownerOf(id);
-      const sent = owner.requests.get(id);
-      if (sent) announce(sent);
-      sent?.finish?.(failure ?? session);
-      if (owner.worker) forgetRequest(ownerOf(id, 'fetchIds'), id);
-      forgetRequest(owner, id);
-      if (owner !== state) forgetRequest(state, id);
+      const sent = ownerOf(id).requests.get(id);
+      this.order.run(() => {
+        const owner = ownerOf(id);
+        if (sent) announce(sent);
+        sent?.finish?.(failure ?? session);
+        if (owner.worker) forgetRequest(ownerOf(id, 'fetchIds'), id);
+        forgetRequest(owner, id);
+        if (owner !== state) forgetRequest(state, id);
+      });
     };
     state.off.push(
       session.on('Network.requestWillBeSent', ({ requestId, request, redirectResponse, initiator, type: resourceType, frameId }) => {
         if (initiator.type === 'preflight' || /^data:/i.test(request.url)) return;
         const previous = state.requests.get(requestId);
         if (previous && redirectResponse) {
-          announce(previous);
-          if (!state.serviceWorker) this.response(session, requestId, previous, redirectResponse);
-          previous.finish?.('Response body is unavailable for redirect responses');
+          const listeners = [...this.responses];
+          this.order.run(() => {
+            announce(previous);
+            if (!state.serviceWorker) this.response(session, requestId, previous, redirectResponse, listeners);
+            previous.finish?.('Response body is unavailable for redirect responses');
+          });
         }
         const view = requestView(request);
-        if (this.aborted.get(view.url) !== requestId) this.aborted.delete(view.url);
         const sent: InFlight = {
           request: view, redirected: redirectResponse !== undefined, resourceType, frameId: state.worker ? undefined : frameId,
           waiting: state.serviceWorker ? [] : [...this.requests],
@@ -580,13 +676,20 @@ export class CdpNetworkManager {
         const fetchState = state.worker && state.intercepting ? ownerOf(requestId, 'fetchIds') : state;
         const paused = fetchState.paused.get(requestId);
         fetchState.paused.delete(requestId);
-        if (paused || !state.intercepting || !/^https?:/.test(view.url)) announce(sent, paused);
+        if (paused || !state.intercepting || !/^https?:/.test(view.url)) {
+          const watched = !state.serviceWorker && !paused && (this.requests.size > 0 || this.responses.size > 0);
+          this.order.run(() => announce(sent, paused), watched ? readPostData(session, requestId, request) : undefined);
+        }
       }),
       session.on('Network.responseReceived', ({ requestId, response }) => {
         const sent = ownerOf(requestId).requests.get(requestId);
         if (sent) {
-          announce(sent);
-          if (!state.serviceWorker) this.response(session, requestId, sent, response);
+          const listeners = [...this.responses];
+          this.order.run(() => {
+            announce(sent);
+            if (!state.serviceWorker) this.response(session, requestId, sent, response, listeners);
+            if (this.sessions.get(session) !== state) sent.finish?.('session detached');
+          });
         }
       }),
       session.on('Network.loadingFinished', ({ requestId }) => finish(requestId)),
@@ -598,26 +701,36 @@ export class CdpNetworkManager {
         const preflightMatched = isPreflight && this.routes.some((route) =>
           route.limit?.spent !== true && route.matches(view.url) && routeMethodMatches(route.pattern, preflightMethod));
         const sent = event.networkId && !preflightMatched ? ownerOf(event.networkId).requests.get(event.networkId) : undefined;
-        const redirected = event.redirectedRequestId !== undefined || sent?.redirected === true || sent?.interception !== undefined;
-        const replay = redirected && event.networkId ? ownerOf(event.networkId, 'redirects').redirects.get(event.networkId) : undefined;
-        const kept = replay?.browserAuthorization && view.headers['authorization'] !== undefined ? { authorization: view.headers['authorization'] } : {};
-        const replayed = replay && continueHeaders(view, replay.replace ? { ...kept, ...replay.headers } : { ...view.headers, ...replay.headers });
+        const { redirects } = event.networkId ? ownerOf(event.networkId, 'redirects') : state;
+        const replay = event.networkId && !isPreflight ? redirects.get(event.networkId) : undefined;
+        const redirected = event.redirectedRequestId !== undefined || sent?.redirected === true || sent?.interception !== undefined || replay !== undefined;
+        const replayed = redirected && !isPreflight ? this.replayed(state, redirects, event.networkId, view, replay) : undefined;
+        if (!redirected && !isPreflight && view.headers['user-agent'] !== undefined) state.pageUserAgent = view.headers['user-agent'];
         const sentHeaders = replayed && { ...Object.fromEntries(Object.entries(view.headers).filter(([name]) => browserOwned(name))), ...replayed };
         const shown = sentHeaders === undefined ? view : { ...view, headers: sentHeaders };
-        const paused: Interception = { request: redirected ? shown : this.withConfigured(shown) };
+        const paused: Interception = {
+          request: redirected ? shown : this.withConfigured(shown),
+          ...(sentHeaders === undefined ? {} : { authoritative: true }),
+        };
         if (event.networkId && !preflightMatched) {
-          if (sent?.waiting) announce(sent, paused);
-          else state.paused.set(event.networkId, paused);
+          if (sent?.waiting) {
+            const { waiting } = sent;
+            delete sent.waiting;
+            sent.interception = paused;
+            this.order.run(() => announce(sent, paused, waiting));
+          } else {
+            state.paused.set(event.networkId, paused);
+          }
           const earlier = state.fetchIds.get(event.networkId);
           if (earlier !== undefined && earlier !== event.requestId) state.authAttempts.delete(earlier);
           state.fetchIds.set(event.networkId, event.requestId);
         }
         const dispatch = (): Promise<void> => {
           if (preflightMatched) return this.preflight(session, event.requestId, paused.request.headers);
-          if (isPreflight) return this.continuePreflight(session, event.requestId, paused.request);
+          if (isPreflight) return this.continuePreflight(session, state, event.requestId, paused.request);
           if (!redirected) return this.route(session, state, event, paused);
           return session.send('Fetch.continueRequest', {
-            requestId: event.requestId, ...(replayed === undefined ? {} : { headers: headerEntries(replayed) }),
+            requestId: event.requestId, ...(replayed === undefined ? {} : { headers: requestEntries(replayed, event.request.headers) }),
           });
         };
         const work = dispatch().catch(() => {
@@ -629,10 +742,13 @@ export class CdpNetworkManager {
         void this.authenticate(session, state, event).catch(() =>
           session.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Aborted' }).catch(() => undefined));
       }),
+      session.on('Page.frameNavigated', ({ frame }) => {
+        if (frame.parentId === undefined) void this.reapplyOffline();
+      }),
     );
     try {
       const setup = [this.configure(session, state)];
-      if (type !== 'worker') setup.push(this.emulate(session));
+      if (type !== 'worker' && (this.offline || this.settings.persistent === true)) setup.push(this.emulate(session));
       else if (this.offline) setup.push(this.emulate(session).catch(() => undefined));
       if (type === 'page' && this.headers !== undefined) setup.push(this.blockRegistration(session, state));
       await Promise.all(setup);
@@ -650,11 +766,29 @@ export class CdpNetworkManager {
     state.registrationBlock = identifier;
   }
 
-  async attachServiceWorker(session: Session): Promise<void> {
+  async attachWorkerTarget(session: Session, type: WorkerTarget): Promise<void> {
     const enabled = Promise.all([session.send('Network.enable'), session.send('Runtime.enable')]);
-    await Promise.all([enabled, this.attachSession(session, 'service_worker')]);
+    await Promise.all([enabled, this.attachSession(session, type)]);
     session.on('Inspector.targetReloadedAfterCrash', () => void session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined));
+    const state = this.sessions.get(session);
+    if (type === 'shared_worker' && state !== undefined) {
+      await state.configuring?.catch(() => undefined);
+      state.fetchFixed = true;
+    }
     await session.send('Runtime.runIfWaitingForDebugger');
+  }
+
+  abandonSession(session: Session): void {
+    const state = this.sessions.get(session);
+    if (!state) return;
+    this.sessions.delete(session);
+    for (const remove of state.off) remove();
+    for (const request of state.requests.values()) request.finish?.('session detached');
+    state.requests.clear();
+    state.paused.clear();
+    state.redirects.clear();
+    state.authAttempts.clear();
+    state.fetchIds.clear();
   }
 
   async detachSession(session: Session): Promise<void> {
@@ -679,6 +813,7 @@ export class CdpNetworkManager {
     reset.push(this.configure(session, state, true));
     if (this.offline) reset.push(this.emulate(session, false));
     await Promise.allSettled(reset);
+    await this.reapplyOffline();
   }
 
   waitForRequest(pattern: Parameters<BrowserMembers['waitForRequest']>[0], options: WaitOptions, call: EngineCall): Promise<WebRequest> {
@@ -689,8 +824,8 @@ export class CdpNetworkManager {
     return waitFor('waitForResponse', this.responses, pattern, options, call, () => this.settings.resolveUrl(''), this.settings.onDisconnect);
   }
 
-  private response(session: Session, requestId: string, sent: InFlight, response: Protocol.Network.Response): void {
-    if (!this.responses.size) return;
+  private response(session: Session, requestId: string, sent: InFlight, response: Protocol.Network.Response, listeners: readonly Listener<PageResponse>[]): void {
+    if (!listeners.some((listener) => this.responses.has(listener))) return;
     const { continued, fulfilled } = sent.interception ?? {};
     const request = continued ? { ...sent.request, ...continued } : sent.request;
     if (continued?.url) response = { ...response, url: continued.url };
@@ -709,7 +844,8 @@ export class CdpNetworkManager {
     };
     let pending: Promise<Buffer> | undefined;
     const read = () => pending ??= bytes();
-    for (const listener of this.responses) {
+    for (const listener of listeners) {
+      if (!this.responses.has(listener)) continue;
       listener(request, (signal) => responseCandidate(request, response, read, signal, this.readBody));
     }
   }
@@ -745,7 +881,14 @@ export class CdpNetworkManager {
   }
 
   private async refresh(): Promise<void> {
-    await Promise.all(Array.from(this.sessions, ([session, state]) => this.configure(session, state)));
+    await this.eachSession((session, state) => this.configure(session, state));
+  }
+
+  private async eachSession(apply: (session: Session, state: SessionState) => Promise<void>): Promise<void> {
+    await Promise.all(Array.from(this.sessions, ([session, state]) => apply(session, state).catch((cause: unknown) => {
+      if (cause instanceof ProtocolError && cause.message.endsWith('session detached')) return;
+      throw cause;
+    })));
   }
 
   private configure(session: Session, state: SessionState, detach = false): Promise<void> {
@@ -765,7 +908,7 @@ export class CdpNetworkManager {
       if (state.bypassing !== bypass) {
         changes.push(session.send('Network.setBypassServiceWorker', { bypass }).then(() => { state.bypassing = bypass; }));
       }
-      if (state.intercepting !== intercept) {
+      if (state.intercepting !== intercept && state.fetchFixed !== true) {
         const command = intercept ? session.send('Fetch.enable', { patterns: [{ urlPattern: '*' }], handleAuthRequests }) : session.send('Fetch.disable');
         changes.push(command.then(() => { state.intercepting = intercept; }));
       }
@@ -779,7 +922,11 @@ export class CdpNetworkManager {
 
   async setOffline(offline: boolean): Promise<void> {
     this.offline = offline;
-    await Promise.all([...this.sessions.keys()].map((session) => this.emulate(session)));
+    await this.eachSession((session) => this.emulate(session));
+  }
+
+  private async reapplyOffline(): Promise<void> {
+    if (this.offline) await this.eachSession((session) => this.emulate(session)).catch(() => undefined);
   }
 
   private emulate(session: Session, offline = this.offline): Promise<void> {
@@ -807,6 +954,22 @@ export class CdpNetworkManager {
 
   private configured(url: string): HeadersMap | undefined {
     return configuredHeadersFor(url, this.settings.credentialScope, this.headers);
+  }
+
+  private replayed(
+    state: SessionState, redirects: SessionState['redirects'], networkId: string | undefined, request: WebRequest, known: RedirectHeaders | undefined,
+  ): HeadersMap | undefined {
+    const configured = this.configured(request.url);
+    if (known === undefined && configured === undefined) return undefined;
+    const replay: RedirectHeaders = known ?? {
+      dropOnGet: request.method === 'GET' ? [] : BODY_HEADERS, headers: {}, beneathConfigured: undefined, replace: false,
+    };
+    const carried = replay.beneathConfigured === undefined
+      ? request.headers
+      : withoutConfigured(request.headers, this.headers ?? {}, replay.beneathConfigured);
+    const own = redirectHeaders(request, carried, replay);
+    if (networkId) redirects.set(networkId, { ...replay, beneathConfigured: configured || replay.beneathConfigured ? own : undefined });
+    return continueHeaders(request, this.withoutRefill(state, request.headers, { ...own, ...configured }, replay.beneathConfigured));
   }
 
   private withConfigured(request: WebRequest): WebRequest {
@@ -862,19 +1025,19 @@ export class CdpNetworkManager {
       }
     }
     const send = () => raceAbort(() => fetch(request.url, {
-      signal, method: request.method, headers, redirect: 'manual',
+      signal, method: request.method, headers: toWireHeaders(headers), redirect: 'manual',
       ...(payload === undefined ? {} : { body: payload }),
     }), signal, 'route.fetch');
     try {
       let result = await send();
       if (basicAuth && acceptsCredentials(result.status, result.headers.get('www-authenticate'))) {
         await result.body?.cancel();
-        await storeCookies(result.headers.getSetCookie(), result.url || request.url);
+        await storeCookies(result.headers.getSetCookie().map(fromWireHeader), result.url || request.url);
         await authorize(basicAuth);
         result = await send();
       }
-      const responseHeaders = Object.fromEntries(result.headers);
-      const setCookies = result.headers.getSetCookie();
+      const responseHeaders = Object.fromEntries([...result.headers].map(([name, value]) => [name, fromWireHeader(value)]));
+      const setCookies = result.headers.getSetCookie().map(fromWireHeader);
       if (setCookies.length) responseHeaders['set-cookie'] = setCookies.join('\n');
       await storeCookies(setCookies, result.url || request.url);
       if (result.bodyUsed) {
@@ -900,11 +1063,28 @@ export class CdpNetworkManager {
     });
   }
 
-  private continuePreflight(session: Session, requestId: string, request: WebRequest): Promise<void> {
+  private inherits(carried: HeadersMap, name: string): boolean {
+    return carried[name] !== undefined && carried[name] === this.headers?.[name]?.trim();
+  }
+
+  private withoutRefill(state: SessionState, carried: HeadersMap, sent: HeadersMap, beneath?: HeadersMap): HeadersMap {
+    const out = { ...sent };
+    if (out['user-agent'] === undefined && (this.headers?.['user-agent'] !== undefined || this.inherits(carried, 'user-agent'))) {
+      out['user-agent'] = beneath?.['user-agent'] ?? state.pageUserAgent ?? 'Mozilla/5.0';
+    }
+    if (out['accept-language'] === undefined && this.inherits(carried, 'accept-language')) {
+      out['accept-language'] = '*';
+    }
+    return out;
+  }
+
+  private continuePreflight(session: Session, state: SessionState, requestId: string, request: WebRequest): Promise<void> {
     const configured = this.configured(request.url);
+    const own = Object.fromEntries(Object.entries(request.headers).filter(([name]) => !this.inherits(request.headers, name)));
+    const changed = configured !== undefined || Object.keys(own).length < Object.keys(request.headers).length;
     return session.send('Fetch.continueRequest', {
       requestId,
-      ...(configured === undefined ? {} : { headers: headerEntries(continueHeaders(request, { ...request.headers, ...configured })) }),
+      ...(changed ? { headers: headerEntries(continueHeaders(request, this.withoutRefill(state, request.headers, { ...own, ...configured }))) } : {}),
     });
   }
 
@@ -913,11 +1093,11 @@ export class CdpNetworkManager {
     const { request } = interception;
     const resume = async ({ headers, postData, ...changes }: ContinueDecision = {}, recordContinued = false): Promise<void> => {
       const configured = this.configured(changes.url ?? request.url);
-      const shown = configured === undefined ? this.configured(request.url) : undefined;
-      const given = headers === undefined || shown === undefined
-        ? headers
-        : Object.fromEntries(Object.entries(lowercaseNames(headers)).filter(([name, value]) => shown[name] !== value));
-      const merged = given === undefined && configured === undefined ? undefined : { ...lowercaseNames(given ?? request.headers), ...configured };
+      const shown = this.configured(request.url);
+      const given = headers === undefined
+        ? undefined
+        : Object.fromEntries(Object.entries(lowercaseNames(headers)).filter(([name, value]) => shown?.[name] !== value));
+      const merged = given === undefined && configured === undefined ? undefined : { ...(given ?? request.headers), ...configured };
       if (merged && changes.url && new URL(changes.url).origin !== new URL(request.url).origin) {
         for (const name of ['cookie', 'authorization', 'proxy-authorization']) {
           if (configured?.[name] === undefined && merged[name] === request.headers[name]) delete merged[name];
@@ -933,21 +1113,25 @@ export class CdpNetworkManager {
         if (interception.announced) Object.assign(interception.announced, interception.continued);
       }
       if (networkId && merged) {
-        const overrides = { ...lowercaseNames(given ?? {}) };
+        const overrides = Object.fromEntries(Object.entries(given ?? {}).filter(([name, value]) => configured?.[name] !== value));
         const passedThrough = overrides['authorization'] !== undefined && overrides['authorization'] === request.headers['authorization'];
         if (passedThrough) delete overrides['authorization'];
-        state.redirects.set(networkId, { headers: { ...overrides, ...configured }, replace: given !== undefined, browserAuthorization: passedThrough });
+        const dropOnGet = (changes.method ?? request.method) === 'GET' ? [] : BODY_HEADERS.filter((name) =>
+          overrides[name] === undefined || overrides[name] === request.headers[name]);
+        state.redirects.set(networkId, {
+          dropOnGet, headers: overrides,
+          beneathConfigured: configured && lowercaseNames(event.request.headers),
+          replace: given !== undefined, browserAuthorization: passedThrough,
+        });
       }
       await session.send('Fetch.continueRequest', {
         requestId, ...changes,
-        ...(merged === undefined ? {} : { headers: headerEntries(continueHeaders(request, merged)) }),
+        ...(merged === undefined ? {} : { headers: requestEntries(continueHeaders(request, merged), event.request.headers) }),
         ...(postData === undefined ? {} : { postData: Buffer.from(postData).toString('base64') }),
       });
     };
     const abort = async (): Promise<void> => {
       const id = networkId ?? requestId;
-      this.aborted.set(request.url, id);
-      if (this.aborted.size > 256) this.aborted.delete(this.aborted.keys().next().value!);
       for (const listener of this.abortListeners) {
         try {
           listener(request.url, id, frameId, event.resourceType);
@@ -957,7 +1141,7 @@ export class CdpNetworkManager {
       await session.send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
     };
     const abortOnFailure = async (cause: unknown): Promise<void> => {
-      if (cause instanceof ProtocolError && (cause.message.endsWith('Invalid InterceptionId.') || isDisconnectedError(cause))) return;
+      if (cause instanceof ProtocolError && (cause.message.endsWith('Invalid InterceptionId.') || isDisconnectedError(cause) || this.sessions.get(session) !== state)) return;
       await abort().catch(() => undefined);
       throw cause;
     };
@@ -990,10 +1174,6 @@ export class CdpNetworkManager {
         },
         fulfill: (response) => decide('fulfill', () => {
           const parsed = parseFulfill(response, this.settings.projectPath);
-          if (networkId && parsed.status >= 300 && parsed.status < 400) {
-            const configured = this.configured(request.url);
-            if (configured !== undefined) state.redirects.set(networkId, { headers: { ...configured }, replace: false });
-          }
           return fulfill(session, requestId, interception, parsed);
         }),
         continue: (overrides) => decide('continue', () => {

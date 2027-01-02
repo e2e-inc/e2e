@@ -14,7 +14,7 @@ import { outputLayout } from './output.ts';
 import { TargetWorker, type TargetWorkerDeps } from './worker/session.ts';
 
 export interface InProcessRunnerOptions extends Pick<ChildProcessSpawnOptions,
-  'runId' | 'rerunDir' | 'headed' | 'holdSteps' | 'reserveHost' | 'resourceFor' | 'targetViews'> {
+  'runId' | 'rerunDir' | 'headed' | 'holdSteps' | 'streamProgress' | 'reserveHost' | 'resourceFor' | 'targetViews'> {
   readonly config: ResolvedConfig;
   readonly selection: Selection;
   readonly inMemory?: (InMemoryAttempts & { readonly registration: ModuleRegistration }) | undefined;
@@ -49,8 +49,9 @@ class InProcessRunner implements UnitRunner {
     this.worker = new TargetWorker(
       {
         emit: (message) => {
-          if (this.exited || (this.crashed && message.type !== 'shutdown-done')) return;
+          if (this.exited || (this.crashed && message.type !== 'shutdown-done')) return false;
           this.events.onMessage(message);
+          return true;
         },
         emitCleanupError: (message) => {
           if (!this.exited) this.events.onMessage(message);
@@ -98,6 +99,7 @@ class InProcessRunner implements UnitRunner {
   private close(): void {
     if (this.exited) return;
     this.closing = true;
+    this.worker.cancelCleanup();
     this.worker.handle({ type: 'shutdown' });
   }
 
@@ -133,6 +135,7 @@ class InProcessRunner implements UnitRunner {
       isolated: false,
       debug: this.options.debug,
       holdSteps: this.options.holdSteps,
+      ...(this.options.streamProgress === undefined ? {} : { streamProgress: this.options.streamProgress }),
       inMemory,
       servicesForTarget: serviceCopies((name) => this.options.targetViews.get(name)),
       loadTests: async (unit, reusable) => ({

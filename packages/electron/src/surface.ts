@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, openAsBlob } from 'node:fs';
 import { copyFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { callAborted, ConfigurationError, Deadline, EngineError, isTimeoutReason, parseKey, pollCondition, raceAbort, sleep, TestError, waitDeadline, withTimeout } from '@e2e-dev/core/engine';
+import { callAborted, Deadline, EngineError, isTimeoutReason, parseKey, pollCondition, raceAbort, sleep, TestError, waitDeadline, withTimeout } from '@e2e-dev/core/engine';
 import type {
   EngineCall,
   EngineDisposeOptions,
@@ -20,7 +20,7 @@ import type {
   ViewportPoint,
   VideoSegment,
 } from '@e2e-dev/core/engine';
-import { performAtPoint, performOnNode, pressKey, swipeWindow, typeText, type ActionContext } from './actions.ts';
+import { closedAlone, performAtPoint, performOnNode, pressKey, swipeWindow, typeText, type ActionContext } from './actions.ts';
 import { AppProcess, DISCARD_CLOSE_MS, RESTART_CLOSE_MS, type AppDownload, type AppEvents } from './app-process.ts';
 import { answerWithin, Budget, withBudget } from './budget.ts';
 import { screenshotBytes, withPixels } from './capture.ts';
@@ -28,15 +28,14 @@ import { desktopDriver, driverCall, requireAccessibility, type DesktopDriver } f
 import { DevTools } from './devtools.ts';
 import { DialogRouter, type DialogHandler } from './dialogs.ts';
 import type { ElectronMainModule, ElectronMenuItem } from './fixtures.ts';
-import { closedWindow, invalidState, notActionable } from './errors.ts';
+import { closedWindow, invalidState, notActionable, tornDown } from './errors.ts';
 import { checkJsonArgument, EvaluateError, functionSource } from './evaluate.ts';
 import { ensureFfmpeg } from './ffmpeg.ts';
-import { outsideApp } from './file-bound.ts';
 import { menuItems, pressMenuPath } from './menu.ts';
 import { nativeCombo } from './native-keys.ts';
 import { locateIn, readWindow, snapshotOf, type ReadContext, type WindowRead } from './locate.ts';
 import { checkLaunchOptions, type ElectronAppOptions, type LaunchExtra, type ResolvedElectronOptions } from './options.ts';
-import { retryWhileCommitting } from './page.ts';
+import { retryWhileCommitting, type PageTarget } from './page.ts';
 import { Recorder } from './video.ts';
 import { closedScreen, ROOT_ID, Windows, type AppWindow } from './windows.ts';
 
@@ -44,9 +43,15 @@ const FRAME_INPUT = new Set(['mouse.move', 'mouse.wheel', 'hover', 'longPress', 
 
 const TOUCH_FRAME_INPUT = new Set(['tap', 'doubleTap', 'multiTap', 'check', 'uncheck', 'setInputFiles', 'setInputFilePayloads']);
 
+const KEYBOARD_INPUT = new Set(['fill', 'clear', 'press', 'keyboard.type', 'keyboard.press', 'keyboard.insertText', 'keyboard.down', 'keyboard.up']);
+const FOCUSED_KEYBOARD_INPUT = new Set(['keyboard.type', 'keyboard.press', 'keyboard.insertText', 'keyboard.down', 'keyboard.up']);
+
 const CRASH_RELOAD_WAIT_MS = 2_000;
+const WINDOW_POLL_MS = 50;
 
 const TRACE_READ_MS = 1_000;
+
+const DRAW_MS = 1_000;
 
 const TITLE_MS = 1_000;
 const TITLE_FLOOR_MS = 100;
@@ -107,6 +112,7 @@ export class ElectronSurface {
   private disposed: Promise<void> | undefined;
   private readonly devtools = new DevTools();
   private readonly windowList = new Windows();
+  private readonly drawnFrames = new WeakMap<PageTarget, string>();
   private readonly dialogs: DialogRouter;
   private readonly app: AppProcess;
   private readonly events: AppEvents;
@@ -125,7 +131,7 @@ export class ElectronSurface {
         this.versions = facts;
       },
     };
-    this.userDataDir = mkdtempSync(path.join(tmpdir(), 'e2e-electron-'));
+    this.userDataDir = mkdtempSync(path.resolve(tmpdir(), 'e2e-electron-'));
   }
 
   private emit(event: EngineEvent): void {
@@ -240,11 +246,17 @@ export class ElectronSurface {
     return await this.inTarget(screen, deadline, (window) => readWindow(this.devtools, window, 'tree', this.readContext()));
   }
 
-  private async inTarget<T>(screen: string | undefined, deadline: Deadline, read: (window: AppWindow) => Promise<T>): Promise<T | undefined> {
+  private async inTarget<T>(screen: string | undefined, deadline: Deadline, read: (window: AppWindow) => Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
     let named: AppWindow | undefined;
     for (;;) {
       const where = this.windowList.resolve(screen);
-      if (where.kind === 'none') return undefined;
+      if (where.kind === 'none') {
+        if (deadline.expired()) return undefined;
+        if (!this.app.running) throw this.app.notRunning();
+        named = undefined;
+        await sleep(Math.min(WINDOW_POLL_MS, deadline.remaining()), signal);
+        continue;
+      }
       if (where.kind === 'closed') throw closedScreen(where.screen);
       const { window } = where;
       if (window.page.touchEmulationError !== undefined) throw window.page.touchEmulationError;
@@ -277,6 +289,17 @@ export class ElectronSurface {
     }
   }
 
+  private async readThroughNavigation(screen: string | undefined, budget: Budget): Promise<WindowRead | undefined> {
+    for (;;) {
+      try {
+        return await this.readTarget(screen, new Deadline(0));
+      } catch (cause) {
+        const navigated = cause instanceof EngineError ? cause.code === 'NODE_STALE' : tornDown(cause);
+        if (!navigated || !budget.live() || budget.waits.expired()) throw cause;
+      }
+    }
+  }
+
   private closedUnder(window: AppWindow, cause: unknown): boolean {
     if (!window.page.isClosed() && !closedWindow(cause)) return false;
     this.windowList.discard(window.page);
@@ -285,13 +308,12 @@ export class ElectronSurface {
 
   async observe(options: EngineObserveOptions, operation: EngineCall): Promise<EngineSnapshot> {
     if (!this.app.running) throw this.app.notRunning();
-    return await withBudget(operation, 'observe', async () => {
-      const raw = await this.readTarget(operation.screenId, new Deadline(0));
+    return await withBudget(operation, 'observe', async (budget) => {
+      const raw = await this.readThroughNavigation(operation.screenId, budget);
       if (raw === undefined) return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'document' }, viewport: { width: 0, height: 0 } };
-      this.requireInsideApp(raw.window);
       const snapshot = snapshotOf(raw, this.windowList.open());
       return options.pixels === true
-        ? await withPixels(this.devtools, raw, snapshot, {
+        ? await withPixels(raw, snapshot, {
           fullPage: options.fullPage === true,
           ...(options.scale === undefined ? {} : { scale: options.scale }),
         })
@@ -303,14 +325,10 @@ export class ElectronSurface {
     if (!this.app.running) throw this.app.notRunning();
     return await withBudget(operation, 'locate', async (budget) => {
       const traced = this.setup.traced === true;
-      const located = await this.inTarget(operation.screenId, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), async (window) => {
-        if (operation.origin === 'agent') this.requireInsideApp(window);
-        const read = await locateIn(this.devtools, window, expression, this.readContext(), traced);
-        if (operation.origin === 'agent') this.requireInsideApp(window);
-        return read;
-      });
-      if (located === undefined) return [];
-      if (traced && located.screen !== undefined && this.leftApp(located.screen.window) === undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(located.screen, this.windowList.open()) });
+      const located = await this.inTarget(operation.screenId, new Deadline(Math.min(CRASH_RELOAD_WAIT_MS, budget.waits.remaining())), (window) => locateIn(this.devtools, window, expression, this.readContext(), traced), operation.signal);
+      if (located === undefined) throw invalidState('the app has no open window');
+      if (traced && located.screen !== undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(located.screen, this.windowList.open()) });
+      this.windowList.rememberLocator(located.nodes.map((node) => node.ref), expression);
       return located.nodes;
     });
   }
@@ -319,7 +337,7 @@ export class ElectronSurface {
     if (this.setup.traced !== true) return;
     try {
       const raw = await answerWithin(this.readTarget(screen, new Deadline(0)), TRACE_READ_MS);
-      if (raw !== undefined && this.leftApp(raw.window) === undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(raw, this.windowList.open()) });
+      if (raw !== undefined) this.emit({ type: 'snapshot', snapshot: snapshotOf(raw, this.windowList.open()) });
     } catch {
     }
   }
@@ -340,25 +358,17 @@ export class ElectronSurface {
     return Number.isNaN(major) ? undefined : major;
   }
 
-  private leftApp(window: AppWindow): string | undefined {
-    return outsideApp(window.page.url(), this.app.appDirectory);
-  }
-
-  private requireInsideApp(window: AppWindow): void {
-    const left = this.leftApp(window);
-    if (left !== undefined) throw new ConfigurationError('POLICY_DENIED', left);
-  }
-
-  private requireWindow(operation: EngineCall): AppWindow {
+  private requireWindow(operation: EngineCall, { crashedOk = false }: { readonly crashedOk?: boolean } = {}): AppWindow {
     if (!this.app.running) throw this.app.notRunning();
     const where = this.windowList.resolve(operation.screenId);
     if (where.kind === 'none') throw invalidState('the app has no open window');
     if (where.kind === 'closed') throw closedScreen(where.screen);
     if (where.window.page.touchEmulationError !== undefined) throw where.window.page.touchEmulationError;
+    if (!crashedOk && this.windowList.isCrashed(where.window)) throw crashed();
     return where.window;
   }
 
-  private async act(operation: EngineCall, label: string, window: AppWindow, input: (budget: Budget) => Promise<void>): Promise<void> {
+  private async act(operation: EngineCall, label: string, window: AppWindow, input: (budget: Budget) => Promise<void>, native = false): Promise<void> {
     const { page } = window;
     let release: (() => void) | undefined;
     try {
@@ -369,6 +379,14 @@ export class ElectronSurface {
         if (hiddenThrottled && needsFrames && !(await this.app.windowVisible(page))) {
           budget.check();
           release = page.keepDrawing();
+        }
+        if (KEYBOARD_INPUT.has(label)) {
+          await page.takeKeyboard(() => budget.check());
+          budget.check();
+        }
+        if (!native && FOCUSED_KEYBOARD_INPUT.has(label)) {
+          await this.app.refocusWebview(page, () => budget.check());
+          budget.check();
         }
         await input(budget);
       }, budget.deadline));
@@ -398,13 +416,27 @@ export class ElectronSurface {
     const { window, node } = this.windowList.bind(ref, operation.screenId);
     await this.act(operation, action.kind, window, async (budget) => {
       this.windowList.bind(ref, operation.screenId);
-      return await performOnNode(this.actions(operation), window, await this.devtools.backendNodeOf(window.page, node), action, budget);
+      const expression = this.windowList.locatorOf(ref);
+      const locate = async (part: LocatorExpression): Promise<readonly NodeRef[]> => (await locateIn(this.devtools, window, part, this.readContext())).nodes.map((each) => each.ref);
+      const located = expression === undefined ? undefined : { ref, expression, locate };
+      return await performOnNode({ ...this.actions(operation), locate, ...(located === undefined ? {} : { located }) }, window, await this.devtools.backendNodeOf(window.page, node), action, budget);
     });
   }
 
   async performAt(point: ViewportPoint, action: PointerAction, operation: EngineCall): Promise<void> {
     const window = this.requireWindow(operation);
-    await this.act(operation, action.kind, window, (budget) => performAtPoint(this.actions(operation), window, point, action, budget));
+    await this.act(operation, action.kind, window, async (budget) => {
+      const { page } = window;
+      const { generation } = page;
+      const drawn = `${generation} ${page.childFrameNavigations}`;
+      if (this.drawnFrames.get(page) !== drawn) {
+        await page.captured(() => answerWithin(page.session.send('Page.captureScreenshot', { format: 'jpeg', quality: 1 }), Math.min(DRAW_MS, budget.deadline.remaining() / 2)));
+        if (page.isCrashed()) throw crashed();
+        if (page.generation !== generation) throw notActionable(`the window loaded another document before ${action.kind} was sent, so nothing was sent`);
+        this.drawnFrames.set(page, drawn);
+      }
+      await performAtPoint(this.actions(operation), window, point, action, budget);
+    });
   }
 
   async typeText(text: string, options: { readonly replace: boolean }, operation: EngineCall): Promise<void> {
@@ -418,7 +450,7 @@ export class ElectronSurface {
   }
 
   async pressNativeKey(key: string, operation: EngineCall): Promise<void> {
-    const window = this.requireWindow(operation);
+    const window = this.requireWindow(operation, { crashedOk: true });
     nativeCombo(key);
     const driver = nativeDriver('a native key press');
     await this.act(operation, 'keyboard.press', window, async (budget) => {
@@ -429,7 +461,7 @@ export class ElectronSurface {
       await driverCall(driver, budget, true, (call) => driver.press({ pid, windowId, combo, physical: false, ...call }));
       const pressed = parseKey(key)?.key;
       if (pressed !== undefined) window.page.keyboard.forget(pressed.kind === 'named' ? pressed.name : pressed.char);
-    });
+    }, true);
   }
 
   async menuItems(operation: EngineCall): Promise<readonly ElectronMenuItem[]> {
@@ -451,7 +483,7 @@ export class ElectronSurface {
   }
 
   async screens(operation: EngineCall): Promise<EngineScreenList> {
-    const screens = await this.windowList.screens(async (window) => (this.leftApp(window) === undefined ? this.windowTitle(window, operation) : ''));
+    const screens = await this.windowList.screens((window) => this.windowTitle(window, operation));
     if (operation.screenId !== undefined && !this.app.running) throw this.app.notRunning();
     return screens;
   }
@@ -494,17 +526,26 @@ export class ElectronSurface {
     const api = 'screen.evaluate';
     if (window.page.isClosed()) throw new TestError('ACTION_FAILED', `${api}: the window has closed`);
     checkJsonArgument(arg, api);
+    const navigations = window.page.documentNavigations;
     const run = window.page.evaluateInPage(functionSource(fn, api), arg).catch((cause: unknown) => {
       throw cause instanceof EvaluateError ? new TestError('EVALUATE_FAILED', `${api}: ${cause.message}`, { cause }) : cause;
     });
     run.catch(() => undefined);
-    return (await withBudget(operation, api, () => run)) as R;
+    return (await withBudget(operation, api, async (budget) => {
+      try {
+        return await run;
+      } catch (cause) {
+        if (!(cause instanceof TestError) && closedWindow(cause) && (await closedAlone(window.page, budget, navigations))) throw new TestError('ACTION_FAILED', `${api}: the window has closed`, { cause });
+        throw cause;
+      }
+    })) as R;
   }
 
   async reloadWindow(window: AppWindow, operation: EngineCall): Promise<void> {
     const api = 'screen.reload';
     if (window.page.isClosed()) throw new TestError('ACTION_FAILED', `${api}: the window has closed`);
-    await withBudget(operation, api, (budget) => window.page.reload(budget, operation.signal));
+    const { page } = window;
+    await withBudget(operation, api, (budget) => page.reload(budget, operation.signal, page.isGuest() ? () => this.app.reloadGuest(page, () => budget.check()) : undefined));
   }
 
   private async windowTitle(window: AppWindow, operation: EngineCall): Promise<string> {
@@ -516,7 +557,6 @@ export class ElectronSurface {
   }
 
   async currentTitle(window: AppWindow, operation: EngineCall): Promise<string> {
-    this.requireInsideApp(window);
     const { page } = window;
     const read = async (): Promise<string> => {
       const document = await page.title();
@@ -577,7 +617,7 @@ export class ElectronSurface {
   }
 
   async back(operation: EngineCall): Promise<void> {
-    const window = this.requireWindow(operation);
+    const window = this.requireWindow(operation, { crashedOk: true });
     await this.act(operation, 'back', window, async (budget) => {
       const { page } = window;
       const { session } = page;
@@ -607,6 +647,8 @@ export class ElectronSurface {
         },
         onTimeout: () => new EngineError('OPERATION_TIMEOUT', 'the window did not show its previous page in time', { retryable: false }),
       });
+      const failure = page.generation === before.document ? undefined : page.loadFailure();
+      if (failure !== undefined) throw failure;
     });
   }
 
@@ -637,13 +679,14 @@ export class ElectronSurface {
       onTimeout: timedOut,
     }), operation.signal, 'context.waitForDownload').catch((cause: unknown) => Promise.reject(blocked(cause)));
     if (finished === undefined) throw invalidState('the download was lost');
+    if (finished.state === 'interrupted') throw new TestError('ACTION_FAILED', `download failed: Electron interrupted the download of ${finished.filename} before it finished`);
     if (finished.state !== 'completed') throw new EngineError('ENGINE_FAILURE', `the download of ${finished.filename} was ${finished.state}`, { retryable: false });
     let data: Blob | undefined;
     try {
       const copies = path.join(this.scratch(), 'downloads');
       mkdirSync(copies, { recursive: true });
       this.downloads += 1;
-      const copy = path.join(copies, `${String(this.downloads)}${path.extname(finished.filename)}`);
+      const copy = path.join(copies, String(this.downloads));
       await copyFile(finished.path, copy);
       data = await openAsBlob(copy);
     } catch {
@@ -657,7 +700,7 @@ export class ElectronSurface {
   async screenshot(options: EngineScreenshotOptions, operation: EngineCall): Promise<Blob> {
     const window = this.requireWindow(operation);
     const region = options.fullPage === true || options.clip !== undefined ? options : undefined;
-    const png = await withBudget(operation, 'screenshot', () => screenshotBytes(this.devtools, window, () => this.leftApp(window), region));
+    const png = await withBudget(operation, 'screenshot', (budget) => screenshotBytes(window, region, budget.deadline));
     return new Blob([png], { type: 'image/png' });
   }
 
@@ -665,7 +708,7 @@ export class ElectronSurface {
     if (this.recorder !== undefined) throw invalidState('a video is already recording');
     const ffmpeg = await withBudget(operation, 'video start', () => ensureFfmpeg(this.setup.env, operation.signal));
     this.recordings += 1;
-    const recorder = new Recorder(ffmpeg, this.scratch(), path.join('video', `video-${this.recordings}.webm`), (page) => outsideApp(page.url(), this.app.appDirectory) === undefined);
+    const recorder = new Recorder(ffmpeg, this.scratch(), path.join('video', `video-${this.recordings}.webm`));
     this.recorder = recorder;
     recorder.follow(this.windowList.current()?.page);
   }

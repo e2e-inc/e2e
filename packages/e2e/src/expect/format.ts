@@ -47,6 +47,13 @@ function describeError(error: Error, open: Set<Error>): string {
   }
 }
 
+const { rawJSON } = JSON as typeof JSON & { readonly rawJSON: (text: string) => unknown };
+
+function numberForJson(value: number): unknown {
+  if (Object.is(value, -0)) return rawJSON('-0');
+  return Number.isFinite(value) ? value : `[${value}]`;
+}
+
 function printsAsEmptyObject(value: unknown): boolean {
   return types.isMap(value) || types.isSet(value) || types.isAnyArrayBuffer(value) || types.isDataView(value)
     || value instanceof URLSearchParams
@@ -55,11 +62,12 @@ function printsAsEmptyObject(value: unknown): boolean {
 }
 
 export function format(value: unknown): string {
-  return formatWithin(value, new Set());
+  return value === undefined ? 'undefined' : formatWithin(value, new Set());
 }
 
 function formatWithin(value: unknown, open: Set<Error>): string {
   if (typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'number') return Object.is(value, -0) ? '-0' : String(value);
   if (typeof value === 'bigint') return `${value}n`;
   if (typeof value === 'function') return `[Function ${value.name || 'anonymous'}]`;
   if (typeof value === 'symbol') return value.toString();
@@ -69,6 +77,8 @@ function formatWithin(value: unknown, open: Set<Error>): string {
   try {
     if (printsAsEmptyObject(value)) return inspectValue(value, open);
     const json = JSON.stringify(value, (_key, nested: unknown) => {
+      if (nested === undefined) return '[undefined]';
+      if (typeof nested === 'number') return numberForJson(nested);
       if (typeof nested === 'bigint') return `${nested}n`;
       if (vitestExpect().isAsymmetric(nested)) return describeMatcher(nested);
       if (types.isRegExp(nested)) return String(nested);

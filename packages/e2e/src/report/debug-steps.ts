@@ -1,7 +1,7 @@
 import { formatMs, table } from '@e2e-dev/core/lib/internal/debug';
 import type { ResultRecord, SerialGroupRecord } from '../run/records.ts';
 import type { StepRecord } from '@e2e-dev/core/lib/run/steps';
-import { stepModelLabel } from './format.ts';
+import { ellipsize, stepModelLabel } from './format.ts';
 
 export function agentStepTable(
   results: readonly ResultRecord[],
@@ -14,7 +14,7 @@ export function agentStepTable(
   const mixedModels = models.size > 1;
 
   const rows = steps.map((step) => [
-    truncate(step.label === '' ? step.api : `${step.api} ${JSON.stringify(step.label)}`, 64),
+    ellipsize(step.label === '' ? step.api : `${step.api} ${JSON.stringify(step.label)}`, 64),
     ...(mixedModels ? [viaLabel(step) ?? '-'] : []),
     formatMs(step.durationMs),
     formatMs(eventMs(step, 'model')),
@@ -92,11 +92,6 @@ function cachedShare(step: StepRecord): string {
   if (model.inputTokens === 0) return '0%';
   const share = Math.round((model.cacheReadTokens / model.inputTokens) * 100);
   return `${String(share)}% (${String(model.cacheReadTokens)})`;
-}
-
-function truncate(value: string, maxLength: number): string {
-  if (value.length <= maxLength) return value;
-  return `${value.slice(0, maxLength - 1)}…`;
 }
 
 function formatUsd(value: number): string {

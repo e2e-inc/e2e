@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { EngineCall, LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
+import type { LocatorExpression } from '@e2e-dev/core/engine';
+import { flatten } from '../helpers/dom-page.ts';
 import { web } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { testPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
@@ -28,10 +29,6 @@ const PAGE = `
   <h2 data-testid="don't">Don't "quote" a &gt;&gt; b</h2>
 `;
 
-function operation(): EngineCall {
-  return call({ timeoutMs: 30_000 });
-}
-
 function byRole(role: string, name?: string, exact = true): LocatorExpression {
   return {
     kind: 'query',
@@ -43,19 +40,13 @@ function byRole(role: string, name?: string, exact = true): LocatorExpression {
   };
 }
 
-function flatten(node: SemanticNode, out: SemanticNode[] = []): SemanticNode[] {
-  out.push(node);
-  for (const child of node.children ?? []) flatten(child, out);
-  return out;
-}
-
 describe('names with CSS generated content', () => {
   let app: FixtureApp;
   const engine = web({ app: { url: 'http://127.0.0.1/' } });
   let worker: AnyWorker | undefined;
   let opened: OpenedHandle | undefined;
   let handle: AnySurface;
-  const op = operation();
+  const op = call({ timeoutMs: 30_000 });
   const names = (expression: LocatorExpression) => handle.locate(expression, op).then((nodes) => nodes.map((node) => node.name));
 
   beforeAll(async () => {

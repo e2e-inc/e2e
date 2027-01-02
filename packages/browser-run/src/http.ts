@@ -32,16 +32,11 @@ function responseHint(status: number): string {
   return '';
 }
 
-export async function request(url: string, method: 'POST' | 'DELETE', headers: Record<string, string>, caller: AbortSignal, body?: string): Promise<Response> {
+export async function request(url: string, method: 'POST' | 'DELETE', headers: Record<string, string>, caller: AbortSignal): Promise<Response> {
   const deadline = Date.now() + 30_000;
   const budget = AbortSignal.timeout(30_000);
   const signal = AbortSignal.any([caller, budget]);
   const init: RequestInit = { method, headers: { ...headers }, signal: method === 'POST' ? budget : signal, redirect: 'error' };
-
-  if (body !== undefined) {
-    init.headers = { ...headers, 'Content-Type': 'application/json' };
-    init.body = body;
-  }
 
   for (let retry = 0; ; retry++) {
     signal.throwIfAborted();

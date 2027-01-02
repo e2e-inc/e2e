@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { web, type WebAppBaseOptions, type WebEngine, type WebOptions } from '../../src/index.ts';
 import { PROTECTED_CREDENTIAL, startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { driverOf, testPage, call, openHandle, startWorker, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { chromiumOf, driverOf, testPage, call, openHandle, startWorker, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 30_000 });
 
@@ -54,9 +54,12 @@ describe('app.headers and app.basicAuth', () => {
   });
 
   it('sends the headers to the app\'s origin only, on every context of the worker', async () => {
-    await withContext({ headers: { 'X-Fixture-Header': 'let-me-in' } }, app, async (context) => {
+    await withContext({ headers: { 'X-Fixture-Header': 'let-me-in', 'Sec-GPC': '1', DNT: '1' } }, app, async (context) => {
       expect(await headingAt(context, `${app.url}/headers`)).toBe('let-me-in');
+      expect(await headingAt(context, `${app.url}/headers?name=sec-gpc`)).toBe('1');
+      expect(await headingAt(context, `${app.url}/headers?name=dnt`)).toBe('1');
       expect(await headingAt(context, `${otherPort}/headers`)).toBe('none');
+      expect(await headingAt(context, `${otherSite}/headers?name=sec-gpc`)).toBe('none');
       expect(await headingAt(context, `${otherSite}/headers`)).toBe('none');
       await context.handle.reset(operation());
       expect(await headingAt(context, `${app.url}/headers`)).toBe('let-me-in');
@@ -78,12 +81,89 @@ describe('app.headers and app.basicAuth', () => {
     });
   });
 
-  it('follows the origin a request starts on through its redirects', async () => {
-    await withContext({ headers: { 'x-fixture-header': 'rides-redirects' } }, app, async (context) => {
-      app.redirects.set('/to-other-headers', `${otherSite}/headers`);
-      expect(await headingAt(context, `${app.url}/to-other-headers`)).toBe('rides-redirects');
-      other.redirects.set('/to-app-headers', `${app.url}/headers`);
-      expect(await headingAt(context, `${otherSite}/to-app-headers`)).toBe('none');
+  it('sends the headers on the redirect hops that land on an allowed origin, and no other', async () => {
+    app.redirects.set('/to-app', `${app.url}/headers`);
+    app.redirects.set('/to-listed', `${otherPort}/headers`);
+    app.redirects.set('/to-unlisted', `${otherSite}/headers`);
+    app.redirects.set('/away-and-back', `${otherSite}/to-app`);
+    app.redirects.set('/away-back-and-away', `${otherSite}/to-app-and-away`);
+    other.redirects.set('/to-app', `${app.url}/headers`);
+    other.redirects.set('/to-app-and-away', `${app.url}/to-unlisted`);
+    other.redirects.set('/to-app-origin', `${app.url}/headers?name=origin`);
+    await withContext({ headers: { 'X-Fixture-Header': 'per-hop' }, credentialOrigins: [otherPort] }, app, async (context) => {
+      await context.handle.navigate({ url: app.url }, operation());
+      const page = await testPage(context.handle);
+      const origin = (url: string) => page.evaluate((target) => fetch(target).then((response) => response.text()), url);
+      expect(await origin(`${otherSite}/to-app-origin`)).toContain('>null<');
+      expect(await origin(`${otherPort}/to-app-origin`)).toContain('>null<');
+      expect(await headingAt(context, `${app.url}/to-app`)).toBe('per-hop');
+      expect(await headingAt(context, `${app.url}/to-listed`)).toBe('per-hop');
+      expect(await headingAt(context, `${app.url}/to-unlisted`)).toBe('none');
+      expect(await headingAt(context, `${app.url}/away-and-back`)).toBe('per-hop');
+      expect(await headingAt(context, `${app.url}/away-back-and-away`)).toBe('none');
+      expect(await headingAt(context, `${otherSite}/to-app`)).toBe('per-hop');
+    });
+  });
+
+  it('leaves the Referer to the referrer policy when a request redirects to another origin', async () => {
+    app.redirects.set('/away-with-referer', `${otherSite}/headers?name=referer`);
+    await withContext({ headers: { 'x-fixture-header': 'referrer' } }, app, async (context) => {
+      await context.handle.navigate({ url: `${app.url}/headers?token=SECRET` }, operation());
+      const page = await testPage(context.handle);
+      const fetched = (url: string) => page.evaluate((target) => fetch(target).then((response) => response.text()), url);
+      expect(await fetched('/headers?name=referer')).toContain(`>${app.url}/headers?token=SECRET<`);
+      expect(await fetched('/away-with-referer')).toContain(`>${app.url}/<`);
+    });
+  });
+
+  it('scopes the headers to each redirect hop of a web worker request too', async () => {
+    app.redirects.set('/to-listed', `${otherPort}/headers`);
+    app.redirects.set('/to-unlisted', `${otherSite}/headers`);
+    await withContext({ headers: { 'x-fixture-header': 'from-worker' }, credentialOrigins: [otherPort] }, app, async (context) => {
+      await context.handle.navigate({ url: app.url }, operation());
+      const page = await testPage(context.handle);
+      const fetched = (url: string) => page.evaluate((target) => new Promise<string>((resolve) => {
+        const source = `fetch(${JSON.stringify(target)}).then((r) => r.text()).then(postMessage, (cause) => postMessage(String(cause)))`;
+        const worker = new Worker(URL.createObjectURL(new Blob([source])));
+        worker.addEventListener('message', ({ data }) => resolve(data as string));
+      }), url);
+      expect(await fetched(`${app.url}/to-listed`)).toContain('>from-worker<');
+      expect(await fetched(`${app.url}/to-unlisted`)).toContain('>none<');
+    });
+  });
+
+  it('sends the headers on a shared worker request to the app origin only, and tracks it', async () => {
+    app.redirects.set('/to-unlisted', `${otherSite}/headers`);
+    await withContext({ headers: { 'x-fixture-header': 'from-shared-worker' } }, app, async (context) => {
+      await context.handle.navigate({ url: app.url }, operation());
+      const tracker = await driverOf(context.handle).trackRequests(`${app.url}/headers`);
+      const page = await testPage(context.handle);
+      const fetched = (target: string) => page.evaluate((path) => new Promise<string>((resolve) => {
+        const shared = new SharedWorker(`/shared-worker.js?fetch=${path}`);
+        shared.port.addEventListener('message', ({ data }) => resolve(data as string));
+        shared.port.start();
+      }), target);
+      expect(await fetched('/headers')).toContain('>from-shared-worker<');
+      expect(await fetched('/to-unlisted')).toContain('>none<');
+      await expect.poll(() => tracker.requests().map((entry) => entry.url)).toEqual([`${app.url}/headers`]);
+    });
+  });
+
+  it('hears the requests of a shared worker that started before the first route', async () => {
+    await withContext({}, app, async (context) => {
+      await context.handle.navigate({ url: app.url }, operation());
+      const driver = driverOf(context.handle);
+      const page = await testPage(context.handle);
+      const held = `${app.url}/late-font?ms=60000`;
+      const fetchesHeld = () => driver.waitForRequest((request) => request.url === held, { timeout: 10_000 });
+      const connect = () => page.evaluate(() => {
+        const shared = new SharedWorker('/shared-worker.js?fetch=/late-font?ms=60000');
+        shared.port.start();
+      });
+      await Promise.all([fetchesHeld(), connect()]);
+      await driver.route('**/never', (route) => route.continue());
+      const [heard] = await Promise.all([fetchesHeld(), connect()]);
+      expect(heard.url).toBe(held);
     });
   });
 
@@ -162,8 +242,8 @@ describe('app.headers and app.basicAuth', () => {
         await route.fulfill({ status: upstream.status, headers: { 'content-type': 'text/html' }, body: await upstream.body() });
       });
       expect(await headingAt(context, `${app.url}/protected`)).toBe('Protected');
-      expect(retried).toBe('affinity=blue');
-      expect((await driver.cookies()).map(({ name, value }) => `${name}=${value}`)).toEqual(['affinity=blue']);
+      expect(retried).toBe('affinity=niebieską');
+      expect((await driver.cookies()).map(({ name, value }) => `${name}=${value}`)).toEqual(['affinity=niebieską']);
     }, PROTECTED_CREDENTIAL);
   });
 
@@ -186,11 +266,24 @@ describe('app.headers and app.basicAuth', () => {
     }, PROTECTED_CREDENTIAL);
   });
 
-  it('reports the configured user agent to the page, after a context reset too', async () => {
-    await withContext({ userAgent: 'Mozilla/5.0 e2e-probe agent' }, app, async (context) => {
+  it('reports the configured user agent to the page and its shared worker, after a context reset too', async () => {
+    await withContext({ userAgent: 'Mozilla/5.0 e2e-probe agent', viewport: { width: 1000, height: 700 } }, app, async (context) => {
       await context.handle.navigate({ url: app.url }, operation());
       const userAgent = async () => (await testPage(context.handle)).evaluate(() => navigator.userAgent);
       expect(await userAgent()).toBe('Mozilla/5.0 e2e-probe agent');
+      const inSharedWorker = await (await testPage(context.handle)).evaluate(() => new Promise<string>((resolve) => {
+        const source = 'onconnect = (event) => event.ports[0].postMessage(navigator.userAgent)';
+        const shared = new SharedWorker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+        shared.port.addEventListener('message', ({ data }) => resolve(data as string));
+        shared.port.start();
+      }));
+      expect(inSharedWorker).toBe('Mozilla/5.0 e2e-probe agent');
+      const { root } = (await chromiumOf(context.handle).worker.acquireBrowser(operation().signal)).connection;
+      const { targetInfos } = await root.send('Target.getTargets');
+      const page = targetInfos.find((info) => info.type === 'page' && info.url.startsWith(app.url));
+      const { windowId } = await root.send('Browser.getWindowForTarget', { targetId: page!.targetId });
+      const { bounds } = await root.send('Browser.getWindowBounds', { windowId });
+      expect([bounds.width, bounds.height]).toEqual([1000, 700]);
       await context.handle.reset(operation());
       await context.handle.navigate({ url: app.url }, operation());
       expect(await userAgent()).toBe('Mozilla/5.0 e2e-probe agent');

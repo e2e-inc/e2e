@@ -27,7 +27,6 @@ function makeRecorder(options: { maxActions?: number; secrets?: ReadonlyMap<stri
   const redact = createRedactor(options.secrets ?? new Map());
   return new TraceRecorder({
     redact,
-    redactCut: redact,
     ...(options.maxActions === undefined ? {} : { maxActions: options.maxActions }),
   });
 }
@@ -40,12 +39,11 @@ const conclusion = {
 };
 
 describe('TraceRecorder', () => {
-  it('keeps numbered locator IDs but refuses credentials in results and known secrets in IDs', () => {
+  it('keeps numbered locator IDs but refuses known secrets in IDs', () => {
     const recorder = makeRecorder({ secrets: new Map([['token', 'secret-locator']]) });
     recorder.record({ name: 'tap', node: upgradeButton });
     const result = { testId: 'step1Item2Status', withinTestId: 'order1Section2', check: 'exact', expected: 'Saved' } as const;
     expect(recorder.finalize({ ...conclusion, verify: [result] })?.verify).toEqual([result]);
-    expect(recorder.finalize({ ...conclusion, verify: [{ ...result, expected: 'Xk7q-R2p_Lm9Tz4w' }] })).toBeUndefined();
     expect(recorder.finalize({ ...conclusion, verify: [{ ...result, testId: 'secret-locator' }] })).toBeUndefined();
   });
 
@@ -138,7 +136,6 @@ describe('TraceRecorder', () => {
     expect(trace?.actions[1]?.summary).toBe('tap button "Upgrade"');
     expect(trace?.actions[2]?.summary).toBe('type "yearly" into button "Upgrade"');
     expect(trace?.startPath).toBe('/settings');
-    expect(recorder.finalize({ ...conclusion, summary: 'Generated aB3!kQ9#xZ2$mN7%' })?.summary).toBe('step passed');
     expect(trace?.truncated).toBeUndefined();
   });
 
@@ -147,7 +144,7 @@ describe('TraceRecorder', () => {
     const recorder = makeRecorder({ secrets });
     recorder.record({ name: 'typeSecret', node: passwordField, secret: 'member-password' });
     const redact = createRedactor(secrets);
-    recorder.record({ name: 'tap', node: redacted({ ...upgradeButton, name: 'Greeting hunter2' }, { redact, redactCut: redact }) });
+    recorder.record({ name: 'tap', node: redacted({ ...upgradeButton, name: 'Greeting hunter2' }, redact) });
     const trace = recorder.finalize({ ...conclusion, recordedBy: { provider: 'example', model: 'hunter2' } });
     expect(trace?.recordedBy).toEqual({ provider: 'example', model: '<secret:member-password>' });
     const serialized = JSON.stringify(trace);
@@ -159,8 +156,8 @@ describe('TraceRecorder', () => {
 
   it('masks a secret resolved after capture in both the node descriptor and its container key', () => {
     const ledger = new SecretLedger();
-    const recorder = new TraceRecorder({ redact: ledger.redact, redactCut: ledger.redactCut });
-    const field = redacted({ ...passwordField, states: {}, name: 'Code token-2718-value' }, ledger);
+    const recorder = new TraceRecorder({ redact: ledger.redact });
+    const field = redacted({ ...passwordField, states: {}, name: 'Code token-2718-value' }, ledger.redact);
     ledger.register('token', 'token-2718-value');
     recorder.record({ name: 'typeSecret', node: field, secret: 'token' });
     recorder.record({ name: 'tap', node: upgradeButton, within: 'Row token-2718-value' });

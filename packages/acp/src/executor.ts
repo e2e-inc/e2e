@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { AgentError, type ExecutorExtension, type JsonValue, type StepExecutor, type StepExecutorContext, type StepVerdict } from 'e2e';
+import { AgentError, type ExecutorExtension, type JsonValue, type ReplayedPrefix, type StepExecutor, type StepExecutorContext, type StepVerdict } from 'e2e';
 import { BASE_RULES, redactSecrets, redactStepText, VERDICT_RULES } from 'e2e/agent';
 import { ConfigurationError } from 'e2e/engine';
 import { claudeCodeLaunch, codexLaunch, registerSavedCodexLogin } from './presets.ts';
 import { antigravityLaunch, devinLaunch } from './native-presets.ts';
 import { holdSession, type HeldSession } from './held.ts';
 import { agentEnvironment, registerAgentProviderKeys, type AcpSession, type AgentLaunch, type TurnReport } from './session.ts';
-import { activeStep, missingTools, openingScreen, stepTools, unlistable, verdictOf, type ActiveStep, type ExtraTools, type StepSlot } from './tools.ts';
+import { activeStep, note, openingScreen, recordsChecks, stepTools, toolsNote, unlistable, verdictOf, type ActiveStep, type ExtraTools, type StepSlot } from './tools.ts';
 import type { ServedTool } from './mcp.ts';
 import type { AcpAgentOptions, AcpOptions, NativeAcpOptions } from './types.ts';
 import { createAnswer } from './judgment.ts';
@@ -22,8 +22,17 @@ const VERIFY_ONLY =
   'Verify only: this step\'s actions may already have run, and the runner could not confirm their outcome. Do not act: no tap, type, press, scroll, navigation, or tool that changes anything. ' +
   'Judge from the current screen alone whether it shows the outcome the step asks for: call complete_step with passed when it does, and failed when it does not or when you cannot tell.';
 
-const RECORDING =
-  'This step is recorded for replay: with a passed verdict, send verify as complete_step describes it, written from a screen you saw after your last action.';
+const REPLAY_STOPPED: Readonly<Record<string, string>> = {
+  gap: 'It stopped because the next recorded action cannot be replayed safely.',
+  'target-not-found': 'It stopped because the target of the next recorded action was not on the screen.',
+  'target-ambiguous': 'It stopped because more than one node matched the target of the next recorded action.',
+  'viewport-changed': 'It stopped because the screen is not the size the step was recorded at.',
+  'action-failed': 'It stopped because the next recorded action failed.',
+  'action-uncertain': 'It stopped because the next recorded action failed, and it may still have taken effect.',
+  'end-mismatch': 'It stopped because the outcome was already on the screen, or an alert appeared: the remaining recorded actions did not run.',
+} satisfies Record<ReplayedPrefix['stopReason'], string>;
+
+const REPLAY_RAN_ALL = 'Every recorded action ran, but the runner could not confirm the recorded outcome.';
 
 const LAST_TURN_GRACE_MS = 5_000;
 
@@ -119,6 +128,7 @@ function executor(name: string, options: AcpAgentOptions, agent: Agent): StepExe
       const { held, session, active, text } = await opened(ctx);
       held.agent.introduced = true;
       held.slot.active = active;
+      note(active, `> ${text}`);
       const cancel = () => session.cancel();
       ctx.signal.addEventListener('abort', cancel, { once: true });
       let report: TurnReport;
@@ -136,7 +146,7 @@ function executor(name: string, options: AcpAgentOptions, agent: Agent): StepExe
         if (active.denied !== undefined) held.agent.close();
         registerLogin();
       }
-      ctx.attachTranscript(transcript(text, active, report));
+      note(active, turnEnd(report));
       if (!ctx.signal.aborted) ctx.budgets.recordModelCall(turnUsage(session, report));
       if (active.halted !== undefined) throw active.halted;
       ctx.signal.throwIfAborted();
@@ -221,27 +231,31 @@ async function stepMessage(active: ActiveStep, tools: readonly ServedTool[], int
   if (verifyOnly) {
     parts.push(VERIFY_ONLY);
     if (!ctx.replayedPrefix) parts.push('No action ran in this step. Fail if the goal requires a new action or a fresh result.');
-  } else if (ctx.recordChecks !== undefined && step.kind === 'act') {
-    parts.push(RECORDING);
+  }
+  if (recordsChecks(ctx)) {
+    const seen = verifyOnly ? 'the current screen' : 'a screen you saw after your last action';
+    parts.push(`This step is recorded for replay: with a passed verdict, send verify as complete_step describes it, written from ${seen}.`);
   }
   const params = plainParams(step.params);
   if (params !== undefined) parts.push(`Parameters: ${JSON.stringify(params)}`);
-  if (step.inputParams?.length && ctx.target.verbs.has('type')) {
+  if (!verifyOnly && step.inputParams?.length && ctx.target.verbs.has('type')) {
     parts.push(`For listed fields, fill these fresh inputs with type_param using target and the exact JSON Pointer as param: ${JSON.stringify(step.inputParams)}`);
   }
-  if (step.secrets.length > 0) {
+  if (!verifyOnly && step.secrets.length > 0) {
     parts.push(`Secrets to fill with type_secret, by name: ${step.secrets.map((secret) => `${secret.name} (${secret.purpose})`).join(', ')}`);
   }
-  const missing = missingTools(active, tools);
-  if (missing.length > 0) parts.push(`Not offered in this step: ${missing.join(', ')}.`);
+  const toolsLine = toolsNote(active, tools);
+  if (toolsLine !== undefined) parts.push(toolsLine);
   if (ctx.ledger !== '') parts.push(`Steps completed so far in this test, including any replayed without you:\n${ctx.ledger}`);
   const prefix = ctx.replayedPrefix;
   if (prefix !== undefined) {
     const judge = verifyOnly ? 'Judge the current screen; do not act.' : undefined;
+    const ranAll = prefix.stopReason === 'end-mismatch' && prefix.replayedActions.length === prefix.totalActions;
+    const stopped = ranAll ? REPLAY_RAN_ALL : (REPLAY_STOPPED[prefix.stopReason] ?? `It stopped (${prefix.stopReason}).`);
     parts.push(
       prefix.replayedActions.length === 0
-        ? `A cached replay started this step and stopped (${prefix.stopReason}) before any recorded action completed. ${judge ?? 'Continue from the current screen.'}`
-        : `A cached replay already performed these actions for this step: ${prefix.replayedActions.join('; ')}. It stopped (${prefix.stopReason}). ${judge ?? 'Continue from the current screen; do not redo them.'}`,
+        ? `A cached replay started this step, and no recorded action completed. ${stopped} ${judge ?? 'Continue from the current screen.'}`
+        : `A cached replay already performed these actions for this step: ${prefix.replayedActions.join('; ')}. ${stopped} ${judge ?? 'Continue from the current screen; do not redo them.'}`,
     );
     if (prefix.uncertainAction !== undefined) {
       parts.push(`This replayed action may have taken effect although it failed: ${prefix.uncertainAction}. Check the screen before doing anything like it again.`);
@@ -294,10 +308,8 @@ function noConclusion(report: TurnReport): StepVerdict {
   };
 }
 
-function transcript(prompt: string, active: ActiveStep, report: TurnReport): string {
+function turnEnd(report: TurnReport): string {
   return [
-    `> ${prompt}`,
-    `tools: ${active.calls.join(', ') || 'none'}`,
     ...(report.rejected.length === 0 ? [] : [`rejected tools of the agent's own: ${report.rejected.join(', ')}`]),
     ...(report.ran.length === 0 ? [] : [`tools of the agent's own that ran without asking: ${report.ran.join(', ')}`]),
     `stop: ${report.stopReason}`,

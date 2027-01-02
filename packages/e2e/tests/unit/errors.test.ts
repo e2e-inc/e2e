@@ -8,7 +8,6 @@ import {
   exitCodeForCategory,
   InfrastructureError,
   messageWithCauses,
-  redactSerializedError,
   sanitizeRecordedText,
   sanitizeText,
   setErrorRedactor,
@@ -95,6 +94,16 @@ describe('classifyError', () => {
   it('wraps unknown errors as test failures', () => {
     expect(classifyError(new Error('nope')).category).toBe('test');
     expect(classifyError('string failure').category).toBe('test');
+  });
+
+  it('shows what a thrown object holds', () => {
+    const rejected = { code: '23505', message: 'duplicate key value' };
+    const shown = "{ code: '23505', message: 'duplicate key value' }";
+    expect(classifyError(rejected).message).toBe(shown);
+    expect(classifyError([rejected]).message).toBe(`[ ${shown} ]`);
+    expect(classifyError(new Error('seeding failed', { cause: rejected })).message).toBe(`seeding failed: ${shown}`);
+    expect(classifyError({ response: { data: { error: { code: '23505' } } } }).message).toBe("{ response: { data: { error: { code: '23505' } } } }");
+    expect(classifyError(new URL('https://example.com/seed')).message).toBe('https://example.com/seed');
   });
 
   it('keeps refused-connection details in direct aggregates and the fetch cause chain', () => {
@@ -347,13 +356,5 @@ describe('redacting an error a program catches itself', () => {
     delete stackless.stack;
     const copy = redactedCopy(stackless, (text) => text.replaceAll(import.meta.filename, '<secret:workspace>'));
     expect(inspect(copy, { showHidden: true })).not.toContain(import.meta.filename);
-  });
-
-  it('rewrites the message, details, and stack of a serialized error taken from another session\'s record', () => {
-    const serialized = redactSerializedError(
-      { category: 'test', code: 'ASSERTION_FAILED', message: 'saw hunter2-secret', retryable: false, details: { observed: 'hunter2-secret', matches: 1 }, stack: 'Error: saw hunter2-secret\n    at test' },
-      redact,
-    );
-    expect(serialized).toEqual({ category: 'test', code: 'ASSERTION_FAILED', message: 'saw <secret:pw>', retryable: false, details: { observed: '<secret:pw>', matches: 1 }, stack: 'Error: saw <secret:pw>\n    at test' });
   });
 });

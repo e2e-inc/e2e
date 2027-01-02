@@ -45,6 +45,7 @@ export interface ReadContext {
 
 const SELECTOR_TYPE = 'selector';
 const VALUED_TYPE = '\u0000valued';
+const SHOWN_TYPE = '\u0000shown';
 
 export function selectorExpression(selector: string): CustomLocatorExpression {
   return { kind: 'custom', type: SELECTOR_TYPE, value: selector };
@@ -53,6 +54,7 @@ export function selectorExpression(selector: string): CustomLocatorExpression {
 function expressionSelectors(expression: LocatorExpression, found = new Set<string>()): readonly string[] {
   switch (expression.kind) {
     case 'query':
+      if (expression.query.kind === 'text') found.add('svg title');
       if (expression.scope !== undefined) expressionSelectors(expression.scope, found);
       break;
     case 'filter':
@@ -73,36 +75,52 @@ function expressionSelectors(expression: LocatorExpression, found = new Set<stri
   return [...found];
 }
 
-function markDisplayValues(expression: LocatorExpression): LocatorExpression {
+type QueryExpression = Extract<LocatorExpression, { kind: 'query' }>;
+
+function rewriteQueries(expression: LocatorExpression, rewrite: (part: QueryExpression) => LocatorExpression | undefined): LocatorExpression {
   switch (expression.kind) {
     case 'query': {
-      const scope = expression.scope === undefined ? undefined : markDisplayValues(expression.scope);
-      if (expression.query.kind === 'displayValue') return { kind: 'custom', type: VALUED_TYPE, value: null, source: { kind: 'query', query: expression.query }, ...(scope === undefined ? {} : { scope }) };
-      return scope === expression.scope ? expression : { ...expression, ...(scope === undefined ? {} : { scope }) };
+      const scope = expression.scope === undefined ? undefined : rewriteQueries(expression.scope, rewrite);
+      const scoped = scope === expression.scope ? expression : { ...expression, ...(scope === undefined ? {} : { scope }) };
+      return rewrite(scoped) ?? scoped;
     }
     case 'filter': {
-      const source = markDisplayValues(expression.source);
-      const has = expression.has === undefined ? undefined : markDisplayValues(expression.has);
-      const hasNot = expression.hasNot === undefined ? undefined : markDisplayValues(expression.hasNot);
+      const source = rewriteQueries(expression.source, rewrite);
+      const has = expression.has === undefined ? undefined : rewriteQueries(expression.has, rewrite);
+      const hasNot = expression.hasNot === undefined ? undefined : rewriteQueries(expression.hasNot, rewrite);
       if (source === expression.source && has === expression.has && hasNot === expression.hasNot) return expression;
       return { ...expression, source, ...(has === undefined ? {} : { has }), ...(hasNot === undefined ? {} : { hasNot }) };
     }
     case 'index': {
-      const source = markDisplayValues(expression.source);
+      const source = rewriteQueries(expression.source, rewrite);
       return source === expression.source ? expression : { ...expression, source };
     }
     case 'union': {
-      const left = markDisplayValues(expression.left);
-      const right = markDisplayValues(expression.right);
+      const left = rewriteQueries(expression.left, rewrite);
+      const right = rewriteQueries(expression.right, rewrite);
       return left === expression.left && right === expression.right ? expression : { ...expression, left, right };
     }
     case 'custom': {
-      const source = expression.source === undefined ? undefined : markDisplayValues(expression.source);
-      const scope = expression.scope === undefined ? undefined : markDisplayValues(expression.scope);
+      const source = expression.source === undefined ? undefined : rewriteQueries(expression.source, rewrite);
+      const scope = expression.scope === undefined ? undefined : rewriteQueries(expression.scope, rewrite);
       if (source === expression.source && scope === expression.scope) return expression;
       return { ...expression, ...(source === undefined ? {} : { source }), ...(scope === undefined ? {} : { scope }) };
     }
   }
+}
+
+function markDisplayValues(expression: LocatorExpression): LocatorExpression {
+  return rewriteQueries(expression, ({ query, scope }) =>
+    query.kind === 'displayValue' ? { kind: 'custom', type: VALUED_TYPE, value: null, source: { kind: 'query', query }, ...(scope === undefined ? {} : { scope }) } : undefined,
+  );
+}
+
+function markShownText(expression: LocatorExpression): LocatorExpression {
+  return rewriteQueries(expression, (part) => {
+    if (part.query.kind !== 'text' || part.query.visible !== true) return undefined;
+    const { visible: _visible, ...query } = part.query;
+    return { kind: 'custom', type: SHOWN_TYPE, value: null, source: { ...part, query } };
+  });
 }
 
 export type ReadMode = 'tree' | 'all';
@@ -111,8 +129,9 @@ export async function readWindow(devtools: DevTools, window: AppWindow, mode: Re
   if (mode === 'all') return await readAll(devtools, window, context, undefined, false, false);
   const { page } = window;
   const { generation } = page;
-  const answer = await inDocument(window, generation, () => devtools.read(page, { ...readOptions(context), mode: treeMode(page) }, []));
-  return built(window, generation, answer, answer, true);
+  const [answer, placed] = await Promise.all([inDocument(window, generation, () => devtools.read(page, { ...readOptions(context), mode: treeMode(page) }, [])), page.placement()]);
+  if (page.generation !== generation) throw stale('the window loaded another document while it was read');
+  return built(window, generation, answer, answer, true, placed?.shown === false);
 }
 
 function filterFor(expression: LocatorExpression | undefined): AllCandidateFilter | undefined {
@@ -138,6 +157,7 @@ async function readAll(devtools: DevTools, window: AppWindow, context: ReadConte
   const filter = filterFor(expression);
   const { page } = window;
   const { generation } = page;
+  const placing = page.placement();
   const answer = await inDocument(window, generation, () =>
     devtools.read(
       page,
@@ -152,7 +172,10 @@ async function readAll(devtools: DevTools, window: AppWindow, context: ReadConte
   );
   const invalid = Object.entries(answer.invalid)[0];
   if (invalid !== undefined) throw new TestError('INVALID_LOCATOR', `${JSON.stringify(invalid[0])} is not a CSS selector: ${invalid[1]}`);
-  const read = built(window, generation, answer, answer, false);
+  if (expression !== undefined && answer.truncated) throw stale(`the window was read only in part (more than ${MAX_LOCATE_NODES} elements), so its matches may not be all of them`);
+  const hidden = (await placing)?.shown === false;
+  if (page.generation !== generation) throw stale('the window loaded another document while it was read');
+  const read = built(window, generation, answer, answer, false, hidden);
   const idOf = (id: string): string => nodeId(window, generation, id);
   const labels = new Map<string, readonly string[]>();
   const ariaReads = new Map<string, AriaRead>();
@@ -171,7 +194,7 @@ async function readAll(devtools: DevTools, window: AppWindow, context: ReadConte
     labels,
     ariaReads,
     valued: new Set((answer.valued ?? []).map(idOf)),
-    ...(answer.screen === undefined ? {} : { screen: built(window, generation, answer, answer.screen, true) }),
+    ...(answer.screen === undefined ? {} : { screen: built(window, generation, answer, answer.screen, true, hidden) }),
   };
 }
 
@@ -183,15 +206,16 @@ function treeMode(page: PageTarget): NonNullable<PageReadOptions['screen']> {
   return { kind: 'tree', maxNodes: MAX_OBSERVED_NODES, idSeed: page.reserveIds(MAX_OBSERVED_NODES), nameLimit: OBSERVED_NAME_LIMIT, textLimit: OBSERVED_TEXT_LIMIT };
 }
 
-function built(window: AppWindow, generation: number, answer: PageRead, part: PageNodes, observation: boolean): WindowRead {
+function built(window: AppWindow, generation: number, answer: PageRead, part: PageNodes, observation: boolean, hidden: boolean): WindowRead {
   const { nodes, ids } = part;
   if (!Array.isArray(ids) || ids.length !== nodes.length || nodes.length === 0) throw stale('the window has no document yet');
-  const tree = assembleTree(
+  const assembled = assembleTree(
     nodes,
     ids.map((id, index) => (observation && index === 0 ? ROOT_ID : nodeId(window, generation, id))),
     [],
     new Map(),
   );
+  const tree = hidden ? hide(assembled) : assembled;
   return {
     window,
     generation,
@@ -200,6 +224,10 @@ function built(window: AppWindow, generation: number, answer: PageRead, part: Pa
     url: window.page.url(),
     viewport: answer.viewport,
   };
+}
+
+function hide(node: SemanticNode): SemanticNode {
+  return { ...node, states: { ...node.states, hidden: true }, ...(node.children === undefined ? {} : { children: node.children.map(hide) }) };
 }
 
 export async function inDocument<T>(window: AppWindow, generation: number, read: () => Promise<T>): Promise<T> {
@@ -264,6 +292,7 @@ export async function locateIn(
     labels: (node: SemanticNode) => read.labels.get(node.ref.id),
     custom: (node: CustomLocatorExpression, candidates: readonly SemanticNode[], resolveInner: (inner: LocatorExpression) => readonly SemanticNode[]) => {
       if (node.type === VALUED_TYPE && node.source !== undefined) return resolveInner(node.source).filter((candidate) => read.valued.has(candidate.ref.id));
+      if (node.type === SHOWN_TYPE && node.source !== undefined) return resolveInner(node.source).filter((candidate) => candidate.states?.hidden !== true);
       if (node.type === ROLE_MARK && typeof node.value === 'string') {
         const marked = roleMarks.get(node.value);
         return marked === undefined ? [] : candidates.filter((candidate) => marked.has(candidate.ref.id));
@@ -275,7 +304,8 @@ export async function locateIn(
       return matched === undefined ? [] : candidates.filter((candidate) => matched.has(candidate.ref.id));
     },
   };
-  let resolvedExpression = valueQueries;
+  const queries = markShownText(valueQueries);
+  let resolvedExpression = queries;
   if (applyAria) {
     const roleById = new Map<string, SemanticNode>();
     const adjust = (node: SemanticNode): SemanticNode => {
@@ -353,9 +383,8 @@ export async function locateIn(
           };
       }
     };
-    resolvedExpression = rewriteRoles(valueQueries, [read.root]);
+    resolvedExpression = rewriteRoles(queries, [read.root]);
   }
   const nodes = resolveExpression(resolvedExpression, [read.root], resolveOptions);
-  if (read.truncated) throw stale(`the window was read only in part (more than ${MAX_LOCATE_NODES} elements), so its matches may not be all of them`);
   return { nodes, screen: read.screen };
 }

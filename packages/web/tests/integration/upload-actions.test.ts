@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { openDomPage, type DomPage } from '../helpers/dom-page.ts';
+import { startFixtureApp } from '../helpers/fixture-app.ts';
 import { call } from '../helpers/harness.ts';
 import { selectorNode } from '../helpers/locators.ts';
 
@@ -136,10 +137,30 @@ describe('uploading files', () => {
     },
   );
 
+  it.each([
+    ['disabled', '<input id="avatar" type="file" disabled>', 'it is disabled'],
+    ['inert', '<div inert><input id="avatar" type="file"></div>', 'it is inert'],
+  ])('refuses a file input that is %s and leaves it empty', async (_name, html, reason) => {
+    await page.setContent(`${html}${COUNT_CLICKS}`);
+    expect(await upload('#avatar')).toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining(reason) });
+    expect(await state()).toEqual({ files: '', clicks: 0 });
+  });
+
   it('fails when the button opens no file chooser', async () => {
     await page.setContent(`<button id="pick" type="button">Choose avatar</button><input id="avatar" type="file" hidden>${COUNT_CLICKS}`);
     const error = await upload('#pick');
     expect(error).toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('opened no file chooser') });
     expect((await state()).files).toBe('');
+  });
+
+  it('fails as not actionable when the button opens a File System Access picker', async () => {
+    const app = await startFixtureApp();
+    try {
+      await page.goto(`${app.url}/`);
+      await page.setContent(`<button id="pick" type="button" onclick="showOpenFilePicker().catch(() => {})">Choose avatar</button>`);
+      expect(await upload('#pick')).toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('belongs to no file input') });
+    } finally {
+      await app.close();
+    }
   });
 });

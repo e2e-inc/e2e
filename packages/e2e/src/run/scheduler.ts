@@ -23,12 +23,14 @@ import type { StepProgress } from './records.ts';
 import type { SpawnUnitRunner, UnitRunner } from './unit-runner.ts';
 import {
   INTERRUPTED_BEFORE_START,
+  availableWork,
   countsTowardFailureLimit,
   failureLimitSkip,
   nonRunResult,
   pairResult,
   setupFailedSkip,
   timeLimitSkip,
+  unitMembers,
   unstartedResult,
   type TargetWorkPlan,
   type TimeLimit,
@@ -83,6 +85,7 @@ export interface RunUnitsOptions {
   readonly maxFailures?: number;
   readonly timeLimit?: TimeLimit;
   readonly interruptGraceMs: number;
+  readonly interruptedCleanupMs: number;
   readonly interruptSignal: AbortSignal;
   readonly externalInterruptSignal?: AbortSignal | undefined;
   readonly forceSignal: AbortSignal;
@@ -169,9 +172,12 @@ class SchedulerWorker {
   becameReady = false;
   terminated = false;
   killed = false;
+  brokeProtocol = false;
   hung: WatchedAttempt | undefined;
   private killTimer: NodeJS.Timeout | undefined;
-  private unitGrace = false;
+  private killAt = 0;
+  private killLimit: 'unit' | 'shutdown' | 'force' | undefined;
+  private interruptedUntil: number | undefined;
   private watched: WatchedAttempt | undefined;
   private watchTimer: NodeJS.Timeout | undefined;
   private awaitingPong = false;
@@ -223,33 +229,46 @@ class SchedulerWorker {
 
   shutdown(graceMs: number, preserveResources: boolean): void {
     this.runner.send({ type: 'shutdown', ...(preserveResources ? { preserveResources: true } : {}) });
-    this.killAfter(graceMs);
+    const cleanupLeftMs = Math.max(0, (this.interruptedUntil ?? 0) - performance.now());
+    this.killAfter(graceMs + cleanupLeftMs, 'shutdown');
+  }
+
+  interrupt(skip: SkipInfo | undefined, cleanupMs: number): void {
+    this.runner.send({ type: 'interrupt', ...(skip === undefined ? {} : { skip }) });
+    if (this.interruptedUntil !== undefined) return;
+    this.interruptedUntil = performance.now() + cleanupMs;
+    if (this.killLimit !== 'shutdown') return;
+    const leftMs = this.killAt - performance.now();
+    this.clearKillTimer();
+    this.killAfter(leftMs + cleanupMs, 'shutdown');
   }
 
   terminate(graceMs: number): void {
     this.terminated = true;
     this.runner.send({ type: 'terminate' });
+    const leftMs = this.killLimit === 'shutdown' ? this.killAt - performance.now() : Number.POSITIVE_INFINITY;
     this.clearKillTimer();
-    this.killAfter(graceMs);
+    this.killAfter(Math.min(graceMs, leftMs), 'force');
   }
 
-  private killAfter(graceMs: number): void {
+  private killAfter(graceMs: number, limit: 'unit' | 'shutdown' | 'force'): void {
     if (this.killTimer !== undefined || !this.runner.alive) return;
+    const delayMs = Math.min(graceMs, MAX_TIMER_MS);
+    this.killLimit = limit;
+    this.killAt = performance.now() + delayMs;
     this.killTimer = setTimeout(() => {
       this.killed = true;
       this.runner.kill();
-    }, Math.min(graceMs, MAX_TIMER_MS));
+    }, delayMs);
     this.killTimer.unref();
   }
 
   graceUnit(graceMs: number): void {
-    if (this.killTimer !== undefined) return;
-    this.killAfter(graceMs);
-    this.unitGrace = this.killTimer !== undefined;
+    this.killAfter(graceMs, 'unit');
   }
 
   endUnitGrace(): void {
-    if (this.unitGrace) this.clearKillTimer();
+    if (this.killLimit === 'unit') this.clearKillTimer();
   }
 
   pairAttempts(key: string): PairAttempts {
@@ -271,7 +290,7 @@ class SchedulerWorker {
   }
 
   private clearKillTimer(): void {
-    this.unitGrace = false;
+    this.killLimit = undefined;
     if (this.killTimer === undefined) return;
     clearTimeout(this.killTimer);
     this.killTimer = undefined;
@@ -343,7 +362,12 @@ class Scheduler {
   private heldSince: number | undefined;
   private heldMs = 0;
 
-  constructor(private readonly options: RunUnitsOptions) {}
+  private readonly hasLocks: boolean;
+
+  constructor(private readonly options: RunUnitsOptions) {
+    const locked = (unit: WorkUnit): boolean => unit.locks !== undefined;
+    this.hasLocks = options.plans.some((plan) => plan.setupUnits.some(locked) || plan.fileUnits.some(locked));
+  }
 
   private get interrupting(): boolean {
     return this.options.interruptSignal.aborted || this.stopSkip !== undefined;
@@ -426,6 +450,7 @@ class Scheduler {
         }
         this.dispatch();
         if (this.isDone()) break;
+        this.retireIdleWorkers();
         await new Promise<void>((resolve) => {
           this.wake = resolve;
         });
@@ -607,7 +632,7 @@ class Scheduler {
 
   private interruptWorker(worker: SchedulerWorker, skip: SkipInfo | undefined): void {
     this.cancelHolds('the run was interrupted', (_, holder) => holder === worker);
-    worker.runner.send({ type: 'interrupt', ...(skip === undefined ? {} : { skip }) });
+    worker.interrupt(skip, this.options.interruptedCleanupMs);
     if (worker.state === 'busy') {
       worker.graceUnit(this.options.interruptGraceMs);
       return;
@@ -649,10 +674,9 @@ class Scheduler {
       this.updateHeldTime();
     }
     for (;;) {
-      const state = this.nextTarget();
-      if (state === undefined) return;
-      const unit = this.takeUnit(state);
-      if (unit === undefined) continue;
+      const next = this.takeNext();
+      if (next === undefined) return;
+      const { state, unit } = next;
       const worker = this.acquireWorker(state);
       if (worker === undefined) {
         this.returnUnit(state, unit);
@@ -670,23 +694,30 @@ class Scheduler {
     this.options.events.onActiveWorkers?.(this.workers.filter((candidate) => candidate.unit !== undefined).length);
   }
 
-  private nextTarget(): TargetState | undefined {
+  private takeNext(): { state: TargetState; unit: WorkUnit } | undefined {
+    const available = this.hasLocks
+      ? availableWork(this.workers.flatMap((worker) => worker.unit ?? worker.queued ?? []))
+      : undefined;
     for (const state of this.targets.values()) {
-      if (this.peekUnit(state) === undefined) continue;
-      if (this.canPlaceWork(state)) return state;
+      if (state.unavailable !== undefined) continue;
+      const queue = state.setupQueue.length > 0 ? state.setupQueue : state.fileQueue;
+      if (queue.length === 0 || (queue === state.fileQueue && this.hasPendingSetup(state))) continue;
+      if (!this.canPlaceWork(state)) continue;
+      for (let index = 0; index < queue.length; index++) {
+        const unit = this.runnableUnit(state, queue[index]!);
+        if (unit !== undefined && available !== undefined && !available(unit)) {
+          queue[index] = unit;
+          continue;
+        }
+        queue.splice(index, 1);
+        if (unit !== undefined) return { state, unit };
+        index--;
+      }
     }
     return undefined;
   }
 
-  private peekUnit(state: TargetState): WorkUnit | undefined {
-    if (state.unavailable !== undefined) return undefined;
-    if (state.setupQueue.length > 0) return state.setupQueue[0];
-    if (this.hasPendingSetup(state)) return undefined;
-    return state.fileQueue[0];
-  }
-
   private hasPendingSetup(state: TargetState): boolean {
-    if (state.setupQueue.length > 0) return true;
     return this.workers.some(
       (worker) =>
         worker.targetName === state.target.name &&
@@ -694,22 +725,16 @@ class Scheduler {
     );
   }
 
-  private takeUnit(state: TargetState): WorkUnit | undefined {
-    for (;;) {
-      const unit = this.peekUnit(state);
-      if (unit === undefined) return undefined;
-      if (unit.kind === 'setup') state.setupQueue.shift();
-      else state.fileQueue.shift();
-
-      const runnable = unit.pairs.filter((pair) => {
-        const skip = this.dependencySkip(state, pair);
-        if (skip === undefined) return true;
-        this.report(pairResult(pair, { status: 'skipped', selected: true, skip, attempts: [] }));
-        return false;
-      });
-      if (runnable.length === 0) continue;
-      return runnable.length === unit.pairs.length ? unit : { ...unit, pairs: runnable };
-    }
+  private runnableUnit(state: TargetState, unit: WorkUnit): WorkUnit | undefined {
+    if (state.failedSessions.size === 0) return unit;
+    const runnable = unit.pairs.filter((pair) => {
+      const skip = this.dependencySkip(state, pair);
+      if (skip === undefined) return true;
+      this.report(pairResult(pair, { status: 'skipped', selected: true, skip, attempts: [] }));
+      return false;
+    });
+    if (runnable.length === 0) return undefined;
+    return runnable.length === unit.pairs.length ? unit : { ...unit, ...unitMembers(runnable) };
   }
 
   private returnUnit(state: TargetState, unit: WorkUnit): void {
@@ -788,6 +813,17 @@ class Scheduler {
     return worker;
   }
 
+  private retireIdleWorkers(): void {
+    if (this.interrupting || this.hasLocks) return;
+    for (const worker of this.workers) {
+      if (worker.state !== 'idle' || worker.queued !== undefined) continue;
+      const state = this.targetState(worker);
+      if (state.setupQueue.length > 0 || state.fileQueue.length > 0) continue;
+      const preserve = this.workersOf(worker.targetName).some((other) => other.unit !== undefined || other.queued !== undefined);
+      this.retire(worker, preserve);
+    }
+  }
+
   private retire(worker: SchedulerWorker, preserveResources: boolean): void {
     if (worker.state === 'retired') return;
     worker.state = 'retired';
@@ -812,6 +848,7 @@ class Scheduler {
   }
 
   private onMessage(worker: SchedulerWorker, message: WorkerToMain): void {
+    if (worker.brokeProtocol) return;
     switch (message.type) {
       case 'ready': {
         if (worker.state === 'retired') break;
@@ -887,16 +924,7 @@ class Scheduler {
         break;
       }
       case 'result': {
-        const state = this.targetState(worker);
-        const result = decodeResult(message.result, state.target);
-        const key = pairKey(result.test.id, result.agent, result.repeat);
-        worker.reported.add(key);
-        worker.attempts.delete(key);
-        if (result.status !== 'passed' && result.status !== 'flaky' && result.status !== 'skipped') {
-          worker.sawFailure = true;
-        }
-        if (result.test.kind === 'setup') this.recordSetupOutcome(state, result);
-        if (this.report(result) && this.answersFailures) worker.runner.send({ type: 'continue' });
+        this.handleResult(worker, message);
         break;
       }
       case 'serial-group': {
@@ -982,6 +1010,39 @@ class Scheduler {
     for (const session of result.test.sessions) {
       state.failedSessions.set(session, result.test.id);
     }
+  }
+
+  private handleResult(worker: SchedulerWorker, message: Extract<WorkerToMain, { type: 'result' }>): void {
+    const state = this.targetState(worker);
+    const key = pairKey(message.result.test.id, message.result.agent, message.result.repeat);
+    const delivered = worker.attempts.get(key)?.finished;
+    if (message.result.attempts === undefined && (message.attemptCount === undefined || (delivered?.length ?? 0) !== message.attemptCount)) {
+      const seen = new Set(delivered?.map((attempt) => attempt.index));
+      let missing = 0;
+      while (seen.has(missing)) missing += 1;
+      worker.pairAttempts(key).running ??= missing;
+      worker.inFlightPair = key;
+      worker.brokeProtocol = true;
+      worker.killed = true;
+      this.options.events.onRunError({
+        error: serializeError(
+          new InfrastructureError(
+            'WORKER_PROTOCOL',
+            `worker left the attempts out of its result for "${message.result.test.id}": ${String(delivered?.length ?? 0)} arrived, ${String(message.attemptCount ?? 'no count')} declared`,
+          ),
+        ),
+      });
+      worker.runner.kill();
+      return;
+    }
+    const result = decodeResult(message.result, state.target, delivered);
+    worker.reported.add(key);
+    worker.attempts.delete(key);
+    if (result.status !== 'passed' && result.status !== 'flaky' && result.status !== 'skipped') {
+      worker.sawFailure = true;
+    }
+    if (result.test.kind === 'setup') this.recordSetupOutcome(state, result);
+    if (this.report(result) && this.answersFailures) worker.runner.send({ type: 'continue' });
   }
 
   private onExit(worker: SchedulerWorker, detail: string, signal: NodeJS.Signals | null, active: WatchedAttempt | undefined): void {
@@ -1092,7 +1153,7 @@ class Scheduler {
         this.report(finishedResult(pair, [...finished, hungAttempt(hung)]));
         continue;
       }
-      if (interrupted) {
+      if (interrupted && !(worker.brokeProtocol && key === worker.inFlightPair)) {
         if (appExited && running !== undefined) {
           this.report(finishedResult(pair, [...finished, interruptedAttempt(active?.pair === key ? active : undefined, running)]));
           continue;
@@ -1150,7 +1211,7 @@ class Scheduler {
         }),
       );
     }
-    if (rescheduled.length > 0) this.returnUnit(state, { ...unit, pairs: rescheduled });
+    if (rescheduled.length > 0) this.returnUnit(state, { ...unit, ...unitMembers(rescheduled) });
   }
 
   private markSessionsFailed(state: TargetState, pair: TestTargetPair): void {
@@ -1182,7 +1243,11 @@ class Scheduler {
     for (const worker of remaining) {
       if (worker.runner.alive) this.revokeReuse(worker);
     }
+    const onForce = (): void => this.broadcastForce();
+    this.options.forceSignal.addEventListener('abort', onForce, { once: true });
+    onForce();
     await Promise.all(remaining.map((worker) => worker.runner.exit));
+    this.options.forceSignal.removeEventListener('abort', onForce);
   }
 }
 

@@ -1,15 +1,6 @@
-import { readSemanticsFunction } from './in-page/read-semantics.ts';
-import { encodeJsonTransfer, type JsonTransfer } from './transfer.ts';
-
 /**
- * The one definition of a secure field.
- *
- * It is a selector rather than a predicate because it has to be applied from
- * two sides that cannot share code: the in-page reader matches elements
- * against it to mark nodes `secure`, and the engine hands the same string to
- * the screenshot masker. One string means the tree's redaction and the image's
- * redaction cannot describe different sets of elements, which is what the
- * runner's pixel-clearance check relies on.
+ * The one definition of a secure field: the in-page reader marks the nodes it
+ * matches `secure` and leaves their values out of the tree.
  */
 export const SECURE_FIELD_SELECTOR = 'input[type="password" i]';
 
@@ -77,6 +68,8 @@ export interface RawObservedNode extends RawNodeData {
   frameInset?: FrameInset;
   /** Out of the accessibility tree a role query reads: under `aria-hidden`, which may still paint, or hidden for ARIA as Playwright's role selector reads it; set only in an `all` read. */
   ariaHidden?: true;
+  /** This iframe renders nothing (not displayed, or `visibility` hides it), so its whole document is out of the accessibility tree; set only for iframes of an `all` read. */
+  frameHidden?: true;
   /** Overrides for role queries only. Locator reads can follow a label or button to another control. */
   ariaRead?: {
     role: string | null;
@@ -123,8 +116,13 @@ export interface RegistryObservation extends ObservedDocument {
 
 export type RawObservation = HandleObservation | RegistryObservation;
 
-/** Pattern used by a page-side `text` candidate filter. */
-export type TextFilterPattern =
+interface RoleNamePattern {
+  readonly source: string;
+  readonly flags: string;
+  readonly uppercase: boolean;
+}
+
+type TextFilterPattern =
   | { readonly kind: 'string'; readonly value: string; readonly exact: boolean }
   | { readonly kind: 'regexp'; readonly source: string; readonly flags: string };
 
@@ -134,12 +132,11 @@ export type TextFilterPattern =
  * layout reads on non-candidates.
  */
 export type AllCandidateFilter =
-  | { readonly kind: 'role'; readonly role: string }
+  | { readonly kind: 'role'; readonly role: string; readonly name?: RoleNamePattern; readonly level?: number }
   | { readonly kind: 'label' }
   | { readonly kind: 'testId'; readonly pattern?: TextFilterPattern }
   | { readonly kind: 'placeholder' }
   | { readonly kind: 'displayValue' }
-  | { readonly kind: 'text'; readonly pattern: TextFilterPattern }
   | { readonly kind: 'keep' }
   | { readonly kind: 'any'; readonly filters: readonly AllCandidateFilter[] };
 
@@ -178,43 +175,3 @@ export type SemanticResult<Mode extends SemanticMode, Registry extends string | 
     : Registry extends string
       ? RegistryObservation
       : HandleObservation;
-
-/** Options for one document's tree walk. */
-interface TreeReadOptions {
-  readonly testIdAttribute: string;
-  readonly secureFieldSelector: string;
-  readonly mode: Extract<SemanticMode, { kind: 'tree' }>;
-}
-
-/** One walked document and its `location.href`, taken in the same call as the walk. */
-interface DocumentObservation extends HandleObservation {
-  href: string;
-}
-
-/**
- * Walks a whole document from its root element in one in-page call. Built
- * from the reader's source, so the caller
- * evaluates it directly on a page or frame instead of first resolving a
- * `:root` locator - one fewer protocol round trip per document per capture.
- */
-// oxlint-disable-next-line typescript/no-implied-eval -- Playwright needs a self-contained function containing the reader source
-export const readDocumentSemanticsFunction = new Function(
-  'options',
-  `return { ...(${readSemanticsFunction.toString()})(document.documentElement, options), href: location.href };`,
-) as (options: TreeReadOptions) => DocumentObservation;
-
-/** A walked document's JSON data: everything but its live elements. */
-export type DocumentMetadata = Omit<DocumentObservation, 'elements'>;
-
-/**
- * Picks a `readDocumentSemanticsFunction` answer's JSON data, called on the
- * handle to that answer, and encodes it for transfer (`encodeJsonTransfer`,
- * with `base64` as its own): one string instead of every field of every
- * node encoded on its own across the protocol.
- */
-// oxlint-disable-next-line typescript/no-implied-eval -- Playwright needs a self-contained function containing the encoder source
-export const transferDocumentMetadataFunction = new Function(
-  'observation',
-  'base64',
-  `return (${encodeJsonTransfer.toString()})({ nodes: observation.nodes, ids: observation.ids, truncated: observation.truncated, href: observation.href }, base64);`,
-) as (observation: DocumentObservation, base64: boolean) => JsonTransfer<DocumentMetadata>;

@@ -1,6 +1,5 @@
 import path from 'node:path';
 import { createActionSession } from '@e2e-dev/core/lib/agent/action-session';
-import { loadAiSdkIfInstalled } from '@e2e-dev/core/lib/agent/ai-sdk';
 import type { AgentContext } from '@e2e-dev/core/lib/agent/invocation';
 import { OperationQueue } from '@e2e-dev/core/lib/internal/operation-queue';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
@@ -18,7 +17,7 @@ import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import type { SessionCatalog } from '../../session-tools/catalog.ts';
 import type { SessionRecorder } from '../../session-tools/recording.ts';
 import { sessionHints, type SessionGateway } from '../../session-tools/surface.ts';
-import { actionResult, catalogLine, catalogTool, describeToolDetail, errorResult, firstScreenLine, invokeTool, redactResult, sessionScreen, toolContract, unavailableSessionTool } from '../../session-tools/tools.ts';
+import { actionResult, catalogLine, catalogTool, describeToolDetail, ensureToolSchemasLoaded, errorResult, firstScreenLine, invokeTool, redactResult, sessionScreen, toolContract, unavailableSessionTool } from '../../session-tools/tools.ts';
 import { sessionFills, sessionSecretLines, sessionSecretParams } from '../../session-tools/secrets.ts';
 import { heldTestToolCallScope } from './held-test-tool-scope.ts';
 import type { StepAttachmentRequest, StepAttachmentResponse, StepHoldMessage } from './protocol.ts';
@@ -335,14 +334,13 @@ export class HeldTestTools {
     const [{ createSessionCatalog }, { SessionRecorder }] = await Promise.all([
       import('../../session-tools/catalog.ts'),
       import('../../session-tools/recording.ts'),
-      loadAiSdkIfInstalled(),
     ]);
 
     if (callSignal.aborted) {
       throw abortError(callSignal, cancelledError);
     }
 
-    const { artifacts, config, redact, redactCut } = this.options.runtime;
+    const { artifacts, config, redact } = this.options.runtime;
     const { signal } = attachment;
     const budget = {
       get signal() {
@@ -416,7 +414,7 @@ export class HeldTestTools {
       timeoutMs: 0,
       callSignal: () => budget.signal,
       attachScreenshot: async (pixels, label) => {
-        screenshots ??= localArtifacts(path.join(outputLayout(this.options.output).results, 'mcp', sessionId), sessionId, () => undefined).sink;
+        screenshots ??= localArtifacts(path.join(outputLayout(this.options.output).results, 'mcp', sessionId), sessionId).sink;
         const name = await writeScreenshot(screenshots.dir, label, pixels.data);
         const id = screenshots.register('screenshot', name);
         runtime.steps.attachArtifact(id);
@@ -426,14 +424,14 @@ export class HeldTestTools {
     });
     signal.addEventListener('abort', () => accounting.close(), { once: true });
 
-    return createSessionCatalog({
+    const catalog = createSessionCatalog({
       gateway: attachment.gateway,
       context,
       screen,
       locator: engine,
       session,
       tools: runtime.withEngineTools(resolveAgentTools(config.agent.tools, this.options.services, `agents.${config.agentNames[0]}`), `agents.${config.agentNames[0]}`),
-      redaction: { redact, redactCut },
+      redact,
       projectRoot: config.projectRoot,
       attemptDir: runtime.artifacts.dir,
       recorder: attachment.recorder,
@@ -466,6 +464,8 @@ export class HeldTestTools {
       warn: () => undefined,
       appBase: session.baseUrl,
     });
+    await ensureToolSchemasLoaded(catalog.tools);
+    return catalog;
   }
 
   private locator(budget: Pick<AttemptBudget, 'signal' | 'deadline'>): LocatorEngine {

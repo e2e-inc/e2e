@@ -1,10 +1,9 @@
 import type { Protocol } from 'devtools-protocol';
 import type { EngineEvent } from '@e2e-dev/core/engine';
+import { consoleText, exceptionEvent, levelOf, locationOf, releaseArguments, type Session } from '@e2e-dev/dom/cdp';
 import { pageLogSize } from '../app-log.ts';
 import type { BrowserName } from '../browser-connection.ts';
-import type { Session } from './cdp/connection.ts';
 import type { CdpNetworkTrace } from './network-trace.ts';
-import { consoleText, exceptionEvent, levelOf, locationOf } from './console-text.ts';
 import type { CdpPage } from './page.ts';
 
 interface Screen {
@@ -149,14 +148,9 @@ export function installCdpAppLog(
       went(`${logged.testPage() === targetId ? '' : 'a background tab '}navigated to ${url}`);
     }
   };
-  const release = (args: readonly { objectId?: string }[] | undefined): void => {
-    for (const arg of args ?? []) {
-      if (arg.objectId !== undefined) void session.send('Runtime.releaseObject', { objectId: arg.objectId }).catch(() => undefined);
-    }
-  };
   const off = [
     session.on('Runtime.consoleAPICalled', ({ args, type, stackTrace, timestamp }) => {
-      release(args);
+      releaseArguments(session, args);
       if (!live(timestamp)) return;
       const text = consoleText(args);
       if (!text.trim()) return;
@@ -164,7 +158,7 @@ export function installCdpAppLog(
       reportFrom({ type: 'console', text, level: levelOf(type), ...(location === undefined ? {} : { location }) });
     }),
     session.on('Log.entryAdded', ({ entry }) => {
-      release(entry.args);
+      releaseArguments(session, entry.args);
       if (entry.source === 'worker' || isFailedRequest(entry, logged.browser) || !live(entry.timestamp)) return;
       const { text, url, lineNumber } = entry;
       if (!text.trim()) return;

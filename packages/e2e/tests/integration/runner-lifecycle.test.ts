@@ -1,6 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { resultId } from '@e2e-dev/core/lib/internal/ids';
@@ -637,9 +639,11 @@ describe('soft failure then skip', () => {
         'tests/invalid.e2e.ts': `import { test } from 'e2e';\n\ntest('no body', 'not a function' as never);\n`,
         'tests/duplicate.e2e.ts': `import { test } from 'e2e';\n\ntest('twice', async () => {});\ntest('twice', async () => {});\n`,
         'tests/unknown-target.e2e.ts': `import { test } from 'e2e';\n\ntest('pays', { targets: ['ios'] }, async () => {});\n`,
+        'tests/vault.e2e.ts': `throw new Error('vault refused import-key\\u001b[31m-7Qz41');\n`,
       };
       const notices: string[] = [];
       const narrowed = await runProject(files, {
+        config: { secrets: { key: 'import-key-7Qz41' } },
         runOptions: { files: ['tests/good.e2e.ts'], onEvent: (event) => { if (event.type === 'notice' && event.source.kind === 'collect') notices.push(`${event.level}: ${event.message}`); } },
       });
       expect(narrowed.outcome.exitCode).toBe(0);
@@ -649,6 +653,7 @@ describe('soft failure then skip', () => {
         expect.stringMatching(/^warning: skipped tests\/duplicate\.e2e\.ts, which no positional selected and which failed to collect: duplicate title path twice/),
         expect.stringMatching(/^warning: skipped tests\/invalid\.e2e\.ts, which no positional selected and which failed to collect: test body function is required$/),
         expect.stringMatching(/^warning: skipped tests\/unknown-target\.e2e\.ts, which no positional selected and which failed to collect: test "pays" in tests\/unknown-target\.e2e\.ts names target "ios", which targets does not define/),
+        expect.stringMatching(/^warning: skipped tests\/vault\.e2e\.ts, which no positional selected and which failed to collect: vault refused <secret:key>/),
       ]);
       narrowed.project.cleanup();
 
@@ -949,7 +954,7 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
         ['failed', 'skipped'],
       ]);
       const step2 = resultByTitle(outcome, 'step 2 breaks first');
-      expect(step2).toMatchObject({ status: 'skipped', skip: { cause: 'serial-predecessor-failed' } });
+      expect(step2).toMatchObject({ status: 'skipped', skip: { cause: 'serial-predecessor-failed', reason: '"step 1 breaks on the retry" failed in this group attempt' } });
       expect(outcome.report.run.summary).toMatchObject({ selected: 2, executed: 2, failed: 1, skipped: 1 });
       project.cleanup();
     },
@@ -1255,6 +1260,27 @@ test('selected', async () => {});
       project.cleanup();
     }
   }, 120_000);
+
+  it('exits with the failure\'s own code when a worker fixture still waits on its teardown at --max-failures', async () => {
+    const { outcome, project } = await runProject({
+      'tests/limit.e2e.ts': `import { expect, test as base } from 'e2e';
+const test = base.extend({
+  tenant: [async ({}, use) => {
+    await use('tenant');
+    let polls = 0;
+    await expect.poll(() => ++polls, { intervals: [200] }).toBe(4);
+  }, { scope: 'worker' }],
+});
+test('fails', ({ tenant }) => { throw new Error('broken'); });
+`,
+    }, { runOptions: { maxFailures: 1 } });
+    try {
+      expect(outcome.report.run.errors).toEqual([]);
+      expect(outcome.exitCode).toBe(1);
+    } finally {
+      project.cleanup();
+    }
+  });
 
   it(
     'stops at --max-failures inside a serial group and reports each member once',
@@ -1838,6 +1864,29 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
     120_000,
   );
 
+  it.each(['nested', 'group'])('stops serial retries when the member and its %s afterAll fail together', async (scope) => {
+    const file = `import { test } from 'e2e';
+const reset = () => { throw new Error('reset failed'); };
+test.describe('checkout', { serial: true, retries: 1 }, () => {
+  ${scope === 'group' ? 'test.afterAll(reset);' : ''}
+  test.describe('cart', () => {
+    ${scope === 'nested' ? 'test.afterAll(reset);' : ''}
+    test('add item', () => { throw new Error('cart failed'); });
+  });
+  test('confirm', () => {});
+});`;
+    const { outcome, project } = await runProject({ 'tests/checkout.e2e.ts': file }, {});
+    try {
+      expect(outcome.report.run.serialGroups[0]?.attempts.map((attempt) => attempt.error?.message)).toEqual(['cart failed']);
+      expect(outcome.report.run.serialGroups[0]?.attempts[0]?.secondaryErrors).toMatchObject([{ code: 'HOOK_FAILED', phase: 'afterAll' }]);
+      expect(resultByTitle(outcome, 'confirm').skip?.cause).toBe('serial-predecessor-failed');
+      expect(outcome.report.run.errors).toMatchObject([{ code: 'HOOK_FAILED', phase: 'afterAll', message: 'afterAll failed: reset failed' }]);
+      expect(outcome.exitCode).toBe(1);
+    } finally {
+      project.cleanup();
+    }
+  }, 120_000);
+
   it(
     'runs member hooks for every serial member and closes nested scopes as members finish',
     async () => {
@@ -2011,4 +2060,278 @@ test('passes', async ({ app }) => { await app.open(); });
     120_000,
   );
 
+});
+
+describe('the standby worker', () => {
+  const processes = `import { subscribe } from 'node:diagnostics_channel';
+import { appendFileSync } from 'node:fs';
+
+const children = [];
+subscribe('child_process', ({ process: child }) => children.push(child));
+export const standbyWorker = () => children.find((handle) => handle.spawnargs?.some((arg) => arg.endsWith('entry.js')));
+export const log = (line) => appendFileSync(new URL('./processes.log', import.meta.url), line + '\\n');
+`;
+  const probe = `import { test } from 'e2e';
+import { log, standbyWorker } from '../processes.mjs';
+
+const standby = standbyWorker();
+if (standby !== undefined) log('standby ' + standby.pid);
+test('names its process', () => log('worker ' + process.pid + ' ' + process.env.SET_BY_SERVICE));
+`;
+
+  function configSource(whileStarting: string): string {
+    return `import { defineService, type E2EConfig } from 'e2e';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
+import { standbyWorker } from './processes.mjs';
+
+const api = defineService({
+  async *start() {
+    ${whileStarting}
+    yield {};
+  },
+});
+
+export default {
+  services: { api },
+  targets: [{ name: 'fake', engine: createFakeEngine().engine, needs: { api } }],
+  workers: 1,
+} satisfies E2EConfig;
+`;
+  }
+
+  function isAlive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function runWithStandby(testSource: string, whileStarting = '') {
+    vi.stubEnv('CI', '');
+    vi.stubEnv('NODE_OPTIONS', undefined);
+    vi.stubEnv('NODE_DEBUG', undefined);
+    vi.stubEnv('NODE_DEBUG_NATIVE', undefined);
+    vi.stubEnv('SET_BY_SERVICE', undefined);
+    const { outcome, project } = await runProjectWithConfigFile(
+      { 'processes.mjs': processes, 'tests/probe.e2e.ts': testSource },
+      { configSource: configSource(whileStarting), runOptions: { env: process.env } },
+    );
+    try {
+      const [standby, worker] = readFileSync(path.join(project.dir, 'processes.log'), 'utf8').trim().split('\n').map((line) => line.split(' '));
+      const standbyPid = Number(standby?.[1]);
+      return { outcome, standbyPid, standbyAlive: isAlive(standbyPid), workerPid: Number(worker?.[1]), workerEnv: worker?.[2] };
+    } finally {
+      project.cleanup();
+    }
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('runs the first unit in the process forked before collection', async () => {
+    const { outcome, standbyPid, workerPid } = await runWithStandby(probe);
+    expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(0);
+    expect(standbyPid).toBeGreaterThan(0);
+    expect(workerPid).toBe(standbyPid);
+  }, 60_000);
+
+  it.each([
+    { cause: 'a service changes the environment', whileStarting: "process.env.SET_BY_SERVICE = 'yes';", workerEnv: 'yes' },
+    {
+      cause: 'it dies before the first unit',
+      whileStarting: "await new Promise((resolve) => { const child = standbyWorker(); child.once('close', resolve); child.kill('SIGKILL'); });",
+      workerEnv: 'undefined',
+    },
+  ])('starts another worker when $cause', async ({ whileStarting, workerEnv }) => {
+    const ran = await runWithStandby(probe, whileStarting);
+    expect(ran.outcome.exitCode, JSON.stringify(ran.outcome.report.run.errors)).toBe(0);
+    expect(ran.outcome.report.run.errors).toEqual([]);
+    expect(ran.workerEnv).toBe(workerEnv);
+    expect(ran.workerPid).not.toBe(ran.standbyPid);
+    expect(ran.standbyAlive).toBe(false);
+  }, 60_000);
+
+  it('is gone when the run ends because collection fails', async () => {
+    const { outcome, standbyPid, standbyAlive } = await runWithStandby(`${probe}throw new Error('broken file');\n`);
+    expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(2);
+    expect(standbyPid).toBeGreaterThan(0);
+    expect(standbyAlive).toBe(false);
+  }, 60_000);
+
+  it.each([
+    {
+      need: 'the peak of setup and file units, before services start',
+      files: 1,
+      skippedFiles: 3,
+      behavior: { storage: true },
+      setup: "test.setup('sign in', { sessions: ['admin'] }, async ({ session }) => { await session.save('admin'); });",
+      options: "{ session: 'admin' }, ",
+      killedAtStart: 3,
+    },
+    {
+      need: 'the worker cap of the target, before the first test',
+      files: 2,
+      skippedFiles: 2,
+      behavior: { preparedWorkers: 1 },
+      setup: '',
+      options: '',
+      killedAtStart: 2,
+    },
+  ])('ends the standby workers beyond $need', async ({ files, skippedFiles, behavior, setup, options, killedAtStart }) => {
+    vi.stubEnv('CI', '');
+    vi.stubEnv('NODE_OPTIONS', undefined);
+    vi.stubEnv('NODE_DEBUG', undefined);
+    vi.stubEnv('NODE_DEBUG_NATIVE', undefined);
+    const pool = `import { subscribe } from 'node:diagnostics_channel';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+
+const file = new URL('./processes.log', import.meta.url);
+const children = [];
+const isWorker = (child) => child.spawnargs?.some((arg) => arg.endsWith('entry.js')) === true;
+const exits = () => readFileSync(file, 'utf8').split('\\n').filter((line) => line.startsWith('exit ')).length;
+export const log = (line) => { if (existsSync(new URL('.', file))) appendFileSync(file, line + '\\n'); };
+export const killed = () => children.filter((child) => isWorker(child) && (child.killed || child.exitCode !== null || child.signalCode !== null)).length;
+export const trimmed = async () => {
+  const end = Date.now() + 10_000;
+  while (exits() < 3 && Date.now() < end) await new Promise((resolve) => setImmediate(resolve));
+};
+subscribe('child_process', ({ process: child }) => {
+  children.push(child);
+  child.once('spawn', () => { if (isWorker(child)) log('standby ' + child.pid); });
+  child.once('exit', () => { if (isWorker(child)) log('exit ' + child.pid); });
+});
+`;
+    const waits = `import { test } from 'e2e';
+import { log, trimmed } from '../processes.mjs';
+
+${setup}
+test('names its process', ${options}async () => {
+  await trimmed();
+  log('worker ' + process.pid);
+});
+`;
+    const skipped = `import { test } from 'e2e';
+test.skip('skipped case', async () => {});
+`;
+    const { outcome, project } = await runProjectWithConfigFile(
+      {
+        'processes.mjs': pool,
+        ...Object.fromEntries(Array.from({ length: files }, (_, index) => [`tests/probe-${index}.e2e.ts`, waits])),
+        ...Object.fromEntries(Array.from({ length: skippedFiles }, (_, index) => [`tests/skip-${index}.e2e.ts`, skipped])),
+      },
+      {
+        configSource: `import { defineService, type E2EConfig } from 'e2e';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
+import { killed, log } from './processes.mjs';
+
+const api = defineService({
+  async *start() {
+    log('killed ' + killed());
+    yield {};
+  },
+});
+
+export default {
+  services: { api },
+  targets: [{ name: 'fake', engine: createFakeEngine(${JSON.stringify(behavior)}).engine, needs: { api } }],
+  workers: 4,
+} satisfies E2EConfig;
+`,
+        runOptions: { env: process.env },
+      },
+    );
+    try {
+      const lines = readFileSync(path.join(project.dir, 'processes.log'), 'utf8').trim().split('\n');
+      const values = (kind: string, from: readonly string[] = lines): number[] => from.filter((line) => line.startsWith(`${kind} `)).map((line) => Number(line.split(' ')[1]));
+      const standbys = values('standby');
+      const ended = values('exit', lines.slice(0, lines.findIndex((line) => line.startsWith('worker '))));
+      expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(0);
+      expect(outcome.report.run.errors).toEqual([]);
+      expect(standbys).toHaveLength(4);
+      expect(values('killed')).toEqual([killedAtStart]);
+      expect(ended).toHaveLength(3);
+      expect(new Set(values('worker'))).toEqual(new Set(standbys.filter((pid) => !ended.includes(pid))));
+      expect(standbys.filter(isAlive)).toEqual([]);
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
+
+  it.each([
+    { label: 'a single-file project', files: 1, runOptions: {} },
+    { label: 'a --grep filtered multi-file project', files: 4, runOptions: { grep: [/probe-0/] } },
+  ])('caps standby workers to 1 for $label', async ({ files, runOptions }) => {
+    vi.stubEnv('CI', '');
+    vi.stubEnv('NODE_OPTIONS', undefined);
+    vi.stubEnv('NODE_DEBUG', undefined);
+    vi.stubEnv('NODE_DEBUG_NATIVE', undefined);
+    const pool = `import { subscribe } from 'node:diagnostics_channel';
+import { appendFileSync, existsSync } from 'node:fs';
+
+const file = new URL('./processes.log', import.meta.url);
+const isWorker = (child) => child.spawnargs?.some((arg) => arg.endsWith('entry.js')) === true;
+export const log = (line) => { if (existsSync(new URL('.', file))) appendFileSync(file, line + '\\n'); };
+subscribe('child_process', ({ process: child }) => {
+  child.once('spawn', () => { if (isWorker(child)) log('standby ' + child.pid); });
+});
+`;
+    const testFiles = Object.fromEntries(
+      Array.from({ length: files }, (_, index) => [
+        `tests/probe-${index}.e2e.ts`,
+        `import { test } from 'e2e';
+test('probe-${index}', async () => {});
+`,
+      ]),
+    );
+    const { outcome, project } = await runProjectWithConfigFile(
+      { 'processes.mjs': pool, ...testFiles },
+      {
+        configSource: `import type { E2EConfig } from 'e2e';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
+import './processes.mjs';
+
+export default {
+  targets: [{ name: 'fake', engine: createFakeEngine().engine }],
+  workers: 4,
+} satisfies E2EConfig;
+`,
+        runOptions: { env: process.env, ...runOptions },
+      },
+    );
+    try {
+      const standbys = readFileSync(path.join(project.dir, 'processes.log'), 'utf8')
+        .trim()
+        .split('\n')
+        .filter((line) => line.startsWith('standby '));
+      expect(outcome.exitCode, JSON.stringify(outcome.report.run.errors)).toBe(0);
+      expect(standbys).toHaveLength(1);
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
+
+  it('does not keep the CLI alive when a test file never finishes loading', () => {
+    const project = createProject({
+      'e2e.config.ts': workerFakeConfigSource(1),
+      'tests/stuck.e2e.ts': `import { test } from 'e2e';
+await import('../helper.mjs');
+test('never collected', () => {});
+`,
+      'helper.mjs': "await import('./tests/stuck.e2e.ts');\n",
+    });
+    try {
+      const cli = spawnSync(process.execPath, [fileURLToPath(new URL('../../dist/cli/bin.js', import.meta.url)), 'run'], {
+        cwd: project.dir,
+        env: { ...process.env, CI: '', E2E_TELEMETRY_DISABLED: '1', NODE_OPTIONS: undefined, NODE_DEBUG: undefined, NODE_DEBUG_NATIVE: undefined },
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(cli.status, cli.stdout + cli.stderr).toBe(13);
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
 });

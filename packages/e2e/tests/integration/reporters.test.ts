@@ -80,7 +80,7 @@ describe('reporter objects', () => {
     }
   }, 120_000);
 
-  it('redacts the configured secrets, and fragments of them, in text a reporter brings from elsewhere', async () => {
+  it('redacts the configured secrets in text a reporter brings from elsewhere', async () => {
     const token = 'reporter-redact-token-42';
     let redacted: string | undefined;
     const outcome = await runExisting(project, {
@@ -88,15 +88,13 @@ describe('reporter objects', () => {
         ...engineConfig(createFakeEngine().engine),
         tests: 'tests/**/*.e2e.ts',
         secrets: { apiToken: token },
-        reporters: [{ name: 'reading', onRunFinished: async (run) => void (redacted = run.redact(`fill('${token}') then '${token.slice(3, 15)}'`)) }],
+        reporters: [{ name: 'reading', onRunFinished: async (run) => void (redacted = run.redact(`fill('${token}')`)) }],
         cache: 'off' as const,
       },
     });
 
     expect(outcome.exitCode).toBe(0);
-    expect(redacted).toBeDefined();
-    expect(redacted).not.toContain(token.slice(3, 15));
-    expect(redacted).toContain('apiToken');
+    expect(redacted).toBe("fill('<secret:apiToken>')");
   }, 120_000);
 
   it('still calls a reporter when the run was forced to stop before reporting, so it can say how the run ended', async () => {
@@ -306,9 +304,10 @@ describe('reporter objects', () => {
     expect(aborted).toBe(true);
   }, 120_000);
 
-  it('writes report files after a forced stop, but never over report.json', async () => {
+  it('writes report files after a forced stop, but never over report.json, and announces each one it writes', async () => {
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const force = new AbortController();
+    const announced: string[] = [];
     const forceAtFinish = (event: RunEvent): void => {
       if (event.type === 'run-finished') force.abort();
     };
@@ -327,11 +326,12 @@ describe('reporter objects', () => {
         ],
         cache: 'off' as const,
       },
-      runOptions: { forceSignal: force.signal, onEvent: forceAtFinish },
+      runOptions: { forceSignal: force.signal, onEvent: forceAtFinish, onReportFile: (file) => announced.push(file) },
     });
 
     expect(force.signal.aborted).toBe(true);
     expect(readFileSync(path.join(project.dir, 'reports', 'run.txt'), 'utf8')).toBe(outcome.report.run.status);
+    expect(announced).toEqual([path.join(project.dir, 'reports', 'run.txt')]);
     expect(JSON.parse(readFileSync(outcome.reportPath!, 'utf8'))).toEqual(outcome.report);
     const written = stderr.mock.calls.map((call) => String(call[0])).join('');
     expect(written).toContain(`e2e: reporter "pages" cannot write ${path.join(project.dir, '.e2e', 'report.json')}: it is the run's report`);

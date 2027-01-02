@@ -2,12 +2,12 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import picocolors from 'picocolors';
-import { z } from 'zod';
 import { installedPackage } from '../internal/installed-package.ts';
 import { detectWorkspacePackageManager, execCommand, installCommand, LOCKFILE_NAMES, type PackageManager } from '../internal/package-manager.ts';
 import { isCiMode } from '@e2e-dev/core/lib/config/ci';
+import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { insideProjectRoot, realpathOfExisting } from '@e2e-dev/core/lib/internal/paths';
-import { DEPENDENCY_SECTIONS, RUNNER } from '../internal/project-package.ts';
+import { DEPENDENCY_SECTIONS, RUNNER, SCOPE } from '../internal/project-package.ts';
 import { compareVersions, parseVersion, satisfies } from '../internal/semver.ts';
 import type { UpgradeOutcome, UpgradeResult } from '../telemetry/events.ts';
 import {
@@ -42,7 +42,6 @@ interface SpawnOutcome {
   readonly error?: Error | undefined;
 }
 
-const SCOPE = '@e2e-dev/';
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org/';
 const RELEASES_URL = 'https://github.com/e2e-inc/e2e/releases/tag/';
 const REGISTRY_TIMEOUT_MS = 15_000;
@@ -50,19 +49,63 @@ const SECTIONS = DEPENDENCY_SECTIONS;
 type Section = (typeof SECTIONS)[number];
 const NON_REGISTRY_SPEC = /^(?:workspace|link|file|portal|patch|catalog|npm|git|git\+[a-z]+|github|gitlab|bitbucket|https?):|[/\\]/u;
 
-const packumentSchema = z.looseObject({
-  'dist-tags': z.record(z.string(), z.string()).default({}),
-  versions: z.record(
-    z.string(),
-    z.looseObject({
-      dependencies: z.record(z.string(), z.string()).optional(),
-      peerDependencies: z.record(z.string(), z.string()).optional(),
-      peerDependenciesMeta: z.record(z.string(), z.looseObject({ optional: z.boolean().optional() })).optional(),
-      deprecated: z.string().optional(),
-    }),
-  ),
-});
-type Packument = z.infer<typeof packumentSchema>;
+interface PackumentVersion {
+  readonly dependencies?: Record<string, string> | undefined;
+  readonly peerDependencies?: Record<string, string> | undefined;
+  readonly peerDependenciesMeta?: Record<string, { readonly optional?: boolean | undefined }> | undefined;
+  readonly deprecated?: string | undefined;
+}
+
+interface Packument {
+  readonly 'dist-tags': Record<string, string>;
+  readonly versions: Record<string, PackumentVersion>;
+}
+
+function parseStringMap(value: unknown): Record<string, string> {
+  if (!isPlainObject(value)) throw new Error('expected object');
+  const out: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === '__proto__') continue;
+    if (typeof entry !== 'string') throw new Error('expected string');
+    out[key] = entry;
+  }
+  return out;
+}
+
+function parsePeerMeta(value: unknown): Record<string, { readonly optional?: boolean | undefined }> {
+  if (!isPlainObject(value)) throw new Error('expected object');
+  const out: Record<string, { readonly optional?: boolean | undefined }> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === '__proto__') continue;
+    if (!isPlainObject(entry)) throw new Error('expected object');
+    const optional = entry['optional'];
+    if (optional !== undefined && typeof optional !== 'boolean') throw new Error('expected boolean');
+    out[key] = optional === undefined ? {} : { optional };
+  }
+  return out;
+}
+
+function parsePackument(value: unknown): Packument {
+  if (!isPlainObject(value)) throw new Error('expected object');
+  const rawTags = value['dist-tags'];
+  const distTags = rawTags === undefined ? {} : parseStringMap(rawTags);
+  const rawVersions = value['versions'];
+  if (!isPlainObject(rawVersions)) throw new Error('expected versions');
+  const versions: Record<string, PackumentVersion> = {};
+  for (const [ver, entry] of Object.entries(rawVersions)) {
+    if (ver === '__proto__') continue;
+    if (!isPlainObject(entry)) throw new Error('expected version object');
+    const deprecated = entry['deprecated'];
+    if (deprecated !== undefined && typeof deprecated !== 'string') throw new Error('expected string');
+    versions[ver] = {
+      ...(entry['dependencies'] === undefined ? {} : { dependencies: parseStringMap(entry['dependencies']) }),
+      ...(entry['peerDependencies'] === undefined ? {} : { peerDependencies: parseStringMap(entry['peerDependencies']) }),
+      ...(entry['peerDependenciesMeta'] === undefined ? {} : { peerDependenciesMeta: parsePeerMeta(entry['peerDependenciesMeta']) }),
+      ...(deprecated === undefined ? {} : { deprecated }),
+    };
+  }
+  return { 'dist-tags': distTags, versions };
+}
 
 interface Declared {
   readonly name: string;
@@ -258,7 +301,8 @@ async function fetchPackument(registry: string, name: string, fetchImpl: typeof 
   if (response.status === 404 && name !== RUNNER) return undefined;
   if (!response.ok) throw new UpgradeError(`the registry at ${registry} answered ${response.status} for ${name}`, 'registry-failed', 3);
   try {
-    return packumentSchema.parse(await response.json());
+    const raw: unknown = await response.json();
+    return parsePackument(raw);
   } catch {
     throw new UpgradeError(`the registry at ${registry} sent metadata for ${name} that could not be read`, 'registry-failed', 3);
   }

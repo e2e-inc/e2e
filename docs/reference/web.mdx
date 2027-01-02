@@ -149,6 +149,8 @@ web({ chromiumSandbox: true }); // default: true on macOS and Windows, false on 
   see [Security](/security).
 - On Linux the sandbox needs unprivileged user namespaces, which root, most
   containers, and Ubuntu 23.10+ block. Set `true` on a host that allows them.
+  With `true`, [`e2e doctor`](/reference/cli#e2e-doctor) fails its `browser`
+  check on a Linux host where the sandbox cannot start.
 - Firefox and WebKit ignore this option.
 - A browser reached through `connect` or a provider is launched by its host,
   so it doesn't read this option.
@@ -240,8 +242,11 @@ web({ screencast: { size: { width: 800, height: 450 }, quality: 60 } });
 - Encoding `.webm` needs `ffmpeg` with VP9 (`libvpx-vp9`). e2e checks
   `E2E_FFMPEG_PATH`, then its cached pinned build, then `ffmpeg` on `PATH`; if
   none is found, the first recording downloads a SHA-256-verified pinned build
-  from GitHub Releases. A failed download fails the recording with
-  `BROWSER_INSTALL_FAILED`. On offline machines or platforms without a pinned
+  from GitHub Releases. A download that fails, or takes longer than 5
+  minutes, fails the recording with `BROWSER_INSTALL_FAILED`, and the next
+  recording tries again. With the default 60-second
+  [`launchTimeout`](/reference/config#launchtimeout), the recording start
+  stops waiting first. On offline machines or platforms without a pinned
   build, set `E2E_FFMPEG_PATH` or put a VP9-capable `ffmpeg` on `PATH`.
 
 ```ts
@@ -265,10 +270,16 @@ of Firefox or WebKit, or another compatible browser such as
 web({ connect: { cdpEndpoint: async () => 'ws://127.0.0.1:9222' } });
 ```
 
+For locators inside [closed shadow roots](#shadow-dom),
+run a compatible WebKit build on the remote endpoint. Installing WebKit
+locally does not update that endpoint.
+
 `reconnectEndpoint` opts into a persistent context; see
 [Recovering a CDP transport](#recovering-a-cdp-transport).
 
 Either resolver can return `{ endpoint, headers }` as a `CdpTarget` to authenticate the CDP handshake. These headers are separate from `web({ app: { headers } })`, which sends headers to the app.
+
+Credentials in the endpoint URL, such as `http://user:password@host:9222`, go to discovery and the handshake as basic auth, unless `headers` sets `Authorization`.
 
 e2e cannot set the window scale of a Chromium it connects to, so a mismatch
 with `deviceScaleFactor`, which defaults to 1, can cause actions inside nested
@@ -329,7 +340,8 @@ What survives:
 - Operations already dispatched are never retried.
 - Recovery clears old node references. Observation-derived `tapAt` and
   `doubleTapAt` calls, observation-root swipes, and focused engine keyboard input need a fresh
-  engine observation before they resume.
+  engine observation before they resume. A locator that focuses its field, as
+  `pressSequentially()` does, also lets keyboard input resume.
 - `screen.mouse` and `screen.keyboard` stay available without an agent
   observation. Read current geometry and focus with `screen.evaluate`
   before acting.
@@ -359,11 +371,15 @@ context instead. `app.open({ restart: true })` remains available.
 
 #### `headers`
 
-Headers declared on `app.headers` and added to every request that starts at
-the app's origin: the scheme, host, and port of `app.url`. A request that
-starts at another port, a subdomain, or any other host gets none, and so does
-a WebSocket handshake, even to the app's origin. A redirect keeps the headers
-its request started with, to any origin.
+Headers declared on `app.headers` and added to every request to the app's
+origin: the scheme, host, and port of `app.url`. A request to another port, a
+subdomain, or any other host gets none, and so does a WebSocket handshake,
+even to the app's origin. Each redirect is checked again: one that leaves the
+app's origin drops the headers, and one that lands on it gets them. To send
+them to a redirect target on another origin, list it in
+[`app.credentialOrigins`](#credentialorigins). When a redirect changes a POST
+to a GET, the browser may strip body headers such as `Content-Type` even if
+you set them in `app.headers`.
 
 ```ts
 web({
@@ -378,13 +394,15 @@ web({
   them.
 - Names are case-insensitive. A configured header replaces a request's own
   header of the same name.
+- Firefox does not send a configured `Sec-GPC`, and WebKit sends neither
+  `Sec-GPC` nor `DNT`.
 - `app.headers` and [`app.basicAuth`](#basicauth) are how a test reaches a
   [protected preview](/web#protected-previews).
 - See [request credentials](/reference/security#request-credentials).
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | `headers` passed to `web()` outside `app`, a `user-agent` entry beside [`userAgent`](#useragent), or an `accept-language` entry beside [`locale`](#locale). |
+| `INVALID_CONFIG` | `headers` passed to `web()` outside `app`, a `user-agent` entry beside [`userAgent`](#useragent), an `accept-language` entry beside [`locale`](#locale), or a header the browser sets itself, such as `Cookie`, `Referer`, `Origin`, `Host`, `Proxy-*`, or `Sec-*`. `Sec-GPC` and `Accept-Encoding` are allowed. Set cookies with [`setCookies`](#setcookies). |
 
 <Note>
 `app.headers` disables the browser's HTTP cache and blocks service workers.
@@ -428,8 +446,8 @@ reference fails with `INVALID_CONFIG` at config load.
 </Note>
 
 <Warning>
-The secret protection is text only. A page that renders the password on
-screen is not masked in screenshots or model pixels
+The secret protection is text only. Screenshots and model pixels show the
+password when a page renders it
 ([Security rules](/reference/security#secrets-in-app-basicauth)).
 </Warning>
 
@@ -437,7 +455,7 @@ screen is not masked in screenshots or model pixels
 
 More origins, declared on `app.credentialOrigins`, that receive
 [`app.headers`](#headers) and [`app.basicAuth`](#basicauth) beyond the app's
-own, such as an API on another host behind the same gate.
+own, such as an API or a redirect target on another host behind the same gate.
 
 ```ts
 web({
@@ -506,13 +524,17 @@ web({ touchscreen: true }); // default: false
   remaining drags.
 - A touch `dragTo()` sends touch events and doesn't trigger HTML drag-and-drop
   on `draggable="true"` elements.
+- A touch `longPress()` puts a finger down, waits `duration`, and lifts it.
+  Headless Chromium doesn't run its long-press gesture for that, so the press
+  ends as a tap: the page gets `click` and no `contextmenu`, and a long press
+  on a link follows it.
 
 | Throws | When |
 | --- | --- |
 | `INVALID_CONFIG` | `touchscreen` isn't a boolean, or `touchscreen: true` is set on a persistent context such as `connect.reconnectEndpoint` or a `scope: 'attempt'` provider. |
 | `UNSUPPORTED_CAPABILITY` | `touchscreen: true` on Firefox or WebKit. |
 | `ACTION_FAILED` | A touch swipe is too short to pan, lacks visible room, or, for a swipe on an element, starts under another element. A swipe between two points checks distance only. |
-| `ACTION_FAILED` | A touch `dragTo()` whose target is off screen or covered once the source is in view, since `dragTo()` doesn't scroll to the target. |
+| `ACTION_FAILED` | A touch `dragTo()` whose target is covered, or doesn't fit on screen together with the source, since `dragTo()` doesn't scroll once the finger is down. |
 | `ACTION_FAILED` | A tap, long press, drag, or swipe cut short by the action's `timeout`. The active touch is cancelled before the action fails. |
 
 #### `userAgent`
@@ -522,7 +544,11 @@ reports, for an app that switches into a test mode on a marker in the agent
 string. A phone agent string does not make the page a mobile
 device: where the page has client hints (a secure context),
 `navigator.userAgentData.mobile` stays `false` and `Sec-CH-UA-Mobile` stays
-`?0`, as on Playwright without `isMobile`.
+`?0`, as on Playwright without `isMobile`. On a Chromium that e2e does not
+launch ([`connect`](#connect) or a [provider](#hosted-browsers)), or with a
+`userAgent` that has a non-ASCII character, shared and service workers
+report the browser's own `navigator.userAgent`; their requests still send
+`userAgent`.
 
 ```ts
 web({ userAgent: 'Mozilla/5.0 e2e' }); // default: the browser's own
@@ -547,8 +573,13 @@ resolve local time against.
 web({ timezoneId: 'Europe/Berlin' }); // default: the machine's
 ```
 
+Names match in any case, and an alias such as `US/Pacific` runs as its
+canonical zone.
+
 `web({ browser: 'webkit', timezoneId })` fails with `UNSUPPORTED_CAPABILITY`
 until `e2e-browser` WebKit supports full time zone emulation.
+
+<ExampleBanner slug="calendar" />
 
 #### Media emulation
 
@@ -795,6 +826,8 @@ The errors are the same at the page and inside a frame:
 | `LOCATOR_NOT_FOUND` | No frame matches. |
 | `LOCATOR_AMBIGUOUS` | Several elements match, even if only one is an iframe. |
 
+<ExampleBanner slug="iframes" />
+
 <a id="goto" />
 
 #### `navigate`
@@ -923,6 +956,10 @@ When a tab's renderer crashes, calls on the tab fail at once
 with `ENGINE_FAILURE` until `screen.reload()` or `screen.navigate()` loads a
 new page in it. An action whose input already went out fails with
 `ACTION_FAILED`, since the input may have reached the app.
+While any tab is crashed, `context.route()`, `context.unroute()`,
+`context.unrouteAll()`, `context.emulateMedia()`, `context.addInitScript()`,
+`context.clock`, `context.setNetwork()`, and `context.storage.get()` fail the
+same way.
 Calls through `frameLocator()` into a cross-site iframe whose renderer
 crashed also fail at once with `ENGINE_FAILURE`, until the frame or the page
 loads a new document.
@@ -974,6 +1011,10 @@ await screen.mouse.up();
 and `up` press and release the primary button. Pressing `Escape`
 during an HTML drag cancels the drag, as it does for a user: the page gets
 `dragend` and no `keydown`, and `up` drops nothing.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_ARGUMENT` | `move` or `wheel` gets anything but two finite numbers, or a method gets an option, such as Playwright's `button` or `steps`. |
 
 #### WebMCP
 
@@ -1081,7 +1122,8 @@ A web target's `context` holds the operations shared by its tabs. Use
   `addInitScript`, and [`clock`](#clock).
 - `setViewport` sizes the active tab and every tab opened after it.
 - [`emulateMedia`](#media-emulation) changes media on all open and future tabs.
-- [`setNetwork`](#setnetwork) takes every tab and service worker offline.
+- [`setNetwork`](#setnetwork) takes every tab, shared worker, and service
+  worker offline.
 - A tab the app opens stays in the background until `activate` on its
   screen makes it active. See [Tabs](#tabs).
 - Every call is a recorded `context.<method>` step, such as `context.route`.
@@ -1185,6 +1227,9 @@ unless the configured headers set one. Its `body()` is decoded, while
 - A route answers requests made after it is registered, also on an open
   page. Register it before the page opens to answer a request the page
   makes as it loads.
+- On Chromium, a shared worker that started before the first route, with no
+  [`headers`](#headers) or `basicAuth` configured, keeps sending its
+  requests to the network. `waitForRequest` and `trackRequests` still see them.
 - A route survives `app.close()`, `app.open({ restart: true })`,
   `context.storage.clear()`, and session restore.
 - Routes run newest first.
@@ -1197,10 +1242,16 @@ unless the configured headers set one. Its `body()` is decoded, while
 - A `continue` URL goes through the same rule as `screen.navigate` and must keep the
   request's scheme. `continue` headers replace every request header, with
   the configured `headers` added on top. A `continue` header set to
-  `undefined` is dropped, also on redirects. When the `continue` URL leaves
-  the allowed origins, a header equal to a configured `headers` value is
-  dropped too; list the origin in [`credentialOrigins`](#credentialorigins)
-  to send it.
+  `undefined` is dropped, also on redirects. When the `continue` URL or a
+  redirect leaves the allowed origins, a header equal to a configured
+  `headers` value is dropped too; list the origin in
+  [`credentialOrigins`](#credentialorigins) to send it.
+- When a redirect turns a POST into a GET, e2e drops unchanged
+  `Content-Type`, `Content-Encoding`, `Content-Language`, and `Content-Location`
+  headers copied from `route.request.headers`. It keeps new or changed
+  values, and adds [`app.headers`](#headers) if the redirect lands on an
+  allowed origin.
+  The browser may still strip these headers.
 - A `fulfill` takes one of `json`, `body`, or `path`, or none for an empty
   body. A `body` is a string or bytes (`Buffer`, `Uint8Array`), sent as is.
   A `path` names a file relative to the project root, and its `Content-Type`
@@ -1273,7 +1324,7 @@ export interface WebRoute {
 | --- | --- |
 | `method` | As the page sent it. |
 | `headers` | Lower-cased names. The cookie headers the browser adds on its own are there only when a route intercepts the request, so always in `route.request`. |
-| `postData` | The body as text. Absent when the request has none. |
+| `postData` | The body as text. Absent when the request has none. On Chromium, the content of a file read from disk, such as one set with `setInputFiles()`, is left out of a multipart body, and a body that is only such a file is absent unless a route intercepts the request. |
 
 #### `unroute`
 
@@ -1303,8 +1354,8 @@ await context.unrouteAll();
 #### `waitForResponse`
 
 Waits for a response in any tab of the browser matching a [`route`](#route)
-pattern or a predicate. It hears page requests only, not a service worker's
-own fetches.
+pattern or a predicate. It hears page, frame, and worker requests, not a
+service worker's own fetches.
 
 ```ts
 const [created] = await Promise.all([
@@ -1381,8 +1432,8 @@ Upgrade `@e2e-dev/web` with `e2e`. Older engines may omit `ok` and `statusText`.
 
 Waits for a request from any tab of the browser matching a [`route`](#route)
 pattern or a predicate. It resolves when the page sends the request, before
-any response arrives. It hears page requests only, not a service worker's own
-fetches.
+any response arrives. It hears page, frame, and worker requests, not a service
+worker's own fetches.
 
 ```ts
 const [order] = await Promise.all([
@@ -1553,7 +1604,7 @@ await context.setCookies([{ url: 'http://localhost:3000', name: 'tz', value: 'UT
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | Not an array, a cookie the `Cookie` type does not allow (a wrong field type, neither or both of `url` and `domain`/`path`, a `domain` that is not a bare host, an `expires` that is not in seconds, an unknown key), or `sameSite: 'None'` without an effective `secure: true` (explicit `secure: true`, or an `https:` `url` with `secure` omitted). Nothing is set. |
+| `INVALID_ARGUMENT` | Not an array, a cookie the `Cookie` type does not allow (a wrong field type, neither or both of `url` and `domain`/`path`, a `domain` that is not a bare host, an `expires` that is not in seconds, an unknown key), a cookie the browser refuses, such as a `value` with a `;` or a `path` that does not start with `/`, or `sameSite: 'None'` without an effective `secure: true` (explicit `secure: true`, or an `https:` `url` with `secure` omitted). Nothing is set. |
 | `POLICY_DENIED` | An unparseable target or a forbidden scheme. Nothing is set. |
 
 ```ts
@@ -1608,6 +1659,10 @@ await screen.navigate('/');
 - The size holds for the rest of the attempt, through
   `app.open({ restart: true })` and `context.storage.clear()`.
 
+| Throws | When |
+| --- | --- |
+| `INVALID_ARGUMENT` | A size that is not `{ width, height }` in whole, non-negative pixels. |
+
 #### `setNetwork`
 
 Takes the browser offline, or back online, for the rest of the attempt.
@@ -1623,9 +1678,9 @@ await context.setNetwork('online');
 - Offline, a request that reaches the network fails as it does with no
   connection, and `navigator.onLine` is `false`. The open page gets an
   `offline` event.
-- It covers every tab, every tab opened after, and the page's service
-  workers. A worker can still answer from its cache, so `screen.reload()`
-  loads a page it cached.
+- It covers every tab, every tab opened after, and the page's shared and
+  service workers. A service worker can still answer from its cache, so
+  `screen.reload()` loads a page it cached.
 - The browser's HTTP cache still answers too, with a response that is still
   fresh. A navigation to a page no cache holds fails.
 - A connection that is already open, such as an event stream, stays open.
@@ -1757,10 +1812,13 @@ expect(csv).toContain('Invoice');
 
 | Throws | When |
 | --- | --- |
-| `ACTION_FAILED` | The download did not complete in time. A trigger that resolved in time but started no download fails with `no download started within <n>ms; the trigger resolved after <m>ms`. |
+| `ACTION_FAILED` | The download did not complete in time, or the browser canceled it, as Chromium does when the server answers with an error status. A trigger that resolved in time but started no download fails with `no download started within <n>ms; the trigger resolved after <m>ms`. |
+| `ENGINE_FAILURE` | Chromium canceled the download on a browser provider without [`downloads`](#downloads-on-the-provider). |
 
 A trigger still running at the timeout fails with the step timeout. One that
 throws fails with its own error.
+
+<ExampleBanner slug="file-upload" />
 
 #### `waitForDownloads`
 
@@ -1803,6 +1861,9 @@ await context.clock.fastForward('30:00'); // jumps 30 minutes, firing each due t
   It holds through navigation, `app.open({ restart: true })`, and
   `context.storage.clear()`, and
   ends with the attempt.
+- After `setFixedTime`, `pauseAt` keeps the fixed time in pages already
+  open, but a page loaded later drops it and shows the paused clock's time,
+  as in Playwright.
 - After `context.storage.clear()` or a session restore, a paused or fixed clock
   comes back as it was. A running one loses the real time that passed
   before the clear.
@@ -1886,13 +1947,19 @@ e2e-web install [chromium|firefox|webkit ...] [--with-deps] [--only-shell]
 | `--only-shell` | Limits Chromium to the headless shell. By default, installing Chromium gets both the headless shell and full build. |
 
 The command exits with `0` when the browser is installed, `1` when the
-install fails, and `2` for an unknown argument.
+install fails or the system's glibc is too old for the browser, and `2` for
+an unknown argument.
 
 On Linux, `--with-deps` requires `apt-get` when installing system packages.
 For Chromium, it also installs `xvfb` and extra fonts for screenshots.
 If Chromium is installed without its system libraries,
 [`e2e doctor`](/reference/cli#e2e-doctor) fails its `browser` check and
 launching the browser fails. Both errors name the missing libraries.
+If glibc is too old for the browser, `e2e doctor` names the version it needs
+and the one you have, and a run fails with `UNSUPPORTED_CAPABILITY`. Use a
+newer Linux release or container image.
+For an installed WebKit build, `e2e doctor` checks whether `bwrap` can
+create an unprivileged user namespace and mount `/proc`.
 
 Browsers go into one directory per user, shared by your projects:
 
@@ -1903,7 +1970,9 @@ Browsers go into one directory per user, shared by your projects:
 | Windows | `%LOCALAPPDATA%\e2e\browsers` |
 
 - Set `E2E_BROWSERS_PATH` to use another directory, such as one your CI
-  caches. Set it for both the install command and the test run.
+  caches. Set it for both the install command and the test run. The test
+  run resolves a relative path against the project root, so run the install
+  command from there.
 - Local [video recording](#screencast) uses a cached pinned `ffmpeg` or the
   system `ffmpeg` with `libvpx-vp9`. If neither is available, the first
   recording downloads a pinned build into the browser cache set by
@@ -2144,7 +2213,8 @@ bar included.
 its `stop` does one of two things:
 
 - Writes a file into the directory it gets and returns `{ file }`. e2e keeps
-  it as `video/<file>` beside the attempt's other artifacts.
+  it as a numbered file such as `video/001.mp4` beside the attempt's other
+  artifacts.
 - Returns `{ url, mediaType }` for a recording the service keeps. The
   report links to it.
 
@@ -2305,13 +2375,11 @@ characters from every name:
 When the semantic reader times out, agent observations can recover with a
 fresh viewport screenshot.
 
-- The screenshot masks secure fields in every reachable frame, open and
-  closed shadow roots included.
 - The observation reports unavailable semantics and clears earlier node
   references.
 - Recovery requires time left in the operation budget. `act` permits it;
   judgments require `vision: true` or `'only'`.
-- Failed masking, cancellation, and hard engine errors still stop the
+- Cancellation and hard engine errors still stop the
   observation.
 
 ## surfaceOf

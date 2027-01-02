@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { OBSERVED_NAME_LIMIT, OBSERVED_TEXT_LIMIT, type SemanticNode } from '@e2e-dev/core/lib/engine/contract';
+import type { SemanticNode } from '@e2e-dev/core/lib/engine/contract';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { extracted, fakeCalls, installFakeModel, judgment } from '../helpers/fake-model.ts';
@@ -398,16 +398,15 @@ describe('tool calls outside the vocabulary', () => {
 });
 
 describe('a secret the observed screen shows', () => {
-  it('reaches no observation text, executor tree, cache entry, or report, whole or as the part a cut field keeps', async () => {
+  it('reaches no observation text, executor tree, cache entry, or report, as written or with its whitespace widened', async () => {
     const probe = 'probeKqZrTmWxpLdsNvbHcjFgyQaeUoiRktYwzXnu';
     const lead = 'leadqzrtmwxplkdsnvbhcjfg';
     const tail = 'tailyqaeuoirktywzxnumbvcxzlkjhgfdsapoiuytrewqmnbvcxzlkj';
-    const multiline = `${lead}\r\n\t${tail}`;
-    const collapsed = `${lead} ${tail}`;
-    const cutName = `${'x'.repeat(OBSERVED_NAME_LIMIT - collapsed.length + 20)} ${collapsed}`.slice(0, OBSERVED_NAME_LIMIT);
-    const cutText = `${'Output revealed'.padEnd(OBSERVED_TEXT_LIMIT - collapsed.length + 30, 'y')} ${collapsed}`.slice(0, OBSERVED_TEXT_LIMIT);
+    const phrase = `${lead} ${tail}`;
+    const shownName = `Reveal ${phrase}`;
+    const shownText = `Output revealed ${lead}\n\t${tail}`;
     const children: SemanticNode[] = [
-      { ref: { id: 'go', revision: '' }, role: 'button', name: cutName, testId: probe, selector: `[data-testid="${probe}"]` },
+      { ref: { id: 'go', revision: '' }, role: 'button', name: shownName, testId: probe, selector: `[data-testid="${probe}"]` },
       {
         ref: { id: 'frame', revision: '' },
         role: 'iframe',
@@ -415,7 +414,7 @@ describe('a secret the observed screen shows', () => {
         children: [{ ref: { id: 'inner', revision: '' }, role: 'button', name: 'Inner', framePath: [`iframe[name="${probe}"]`] }],
       },
     ];
-    const revealed: SemanticNode = { ref: { id: 'out', revision: '' }, role: 'status', name: cutName, text: cutText, testId: probe };
+    const revealed: SemanticNode = { ref: { id: 'out', revision: '' }, role: 'status', name: shownName, text: shownText, testId: probe };
     const fake = createFakeEngine({
       tree: { ref: { id: 'root', revision: '' }, role: 'document', children },
       onOpen: () => {
@@ -451,7 +450,7 @@ test('reveals the output', async ({ app, agent, screen }) => {
       config: {
         targets: [{ name: 'fake', engine: fake.engine }],
         agents: { default: { executor } },
-        secrets: { probe, multiline },
+        secrets: { probe, phrase },
         cache: 'read-write' as const,
       },
     };
@@ -466,12 +465,65 @@ test('reveals the output', async ({ app, agent, screen }) => {
       expect(entries).toHaveLength(1);
       expect(entries[0]).toContain('prompt: reveal the {field} for <secret:probe>');
       expect(entries[0]).not.toContain('private-output-name');
-      expect(entries[0]).toContain('<secret:multiline>');
+      expect(entries[0]).toContain('<secret:phrase>');
       const written = [...seen, ...entries, readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8'), JSON.stringify(recorded), JSON.stringify(replayed)];
       expect(seen.join('\n')).toContain('<secret:probe>');
-      for (const fragment of [probe, multiline, collapsed, lead.slice(0, 12), tail.slice(0, 8)]) {
+      for (const fragment of [probe, lead, tail]) {
         for (const text of written) expect(text).not.toContain(fragment);
       }
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
+
+  it('stays redacted in the worker\'s next test after a provider returned it for a fill', async () => {
+    const minted = 'minted-by-the-vault-7Qz41';
+    const children: SemanticNode[] = [{ ref: { id: 'key', revision: '' }, role: 'textbox', name: 'Key' }];
+    const fake = createFakeEngine({
+      tree: { ref: { id: 'root', revision: '' }, role: 'document', children },
+      perform: (_ref, action) => {
+        if (action.kind === 'fill') children.push({ ref: { id: 'current', revision: '' }, role: 'status', text: `Current key ${action.value}` });
+      },
+    });
+    const seen: string[] = [];
+    const executor: StepExecutor = {
+      name: 'key-reader',
+      async runStep(context) {
+        const observation = await context.observe();
+        seen.push(observation.text);
+        if (context.step.instruction === 'save the key') await context.actions.typeSecret({ id: nodeIdFor(observation.text, /textbox "Key"/) }, 'key');
+        return { status: 'passed', summary: 'done' };
+      },
+    };
+    const suite = `import { test, secrets } from 'e2e';
+
+test('saves the key', async ({ app, agent }) => {
+  await app.open();
+  await agent.act('save the key', { params: { key: secrets.get('key') } });
+});
+
+test('shows the saved key', async ({ app, agent }) => {
+  await app.open();
+  await agent.act('read the key');
+});
+`;
+    const { outcome, project } = await runProject(
+      { 'tests/provider.e2e.ts': suite },
+      {
+        appUrl: FAKE_APP_URL,
+        config: {
+          targets: [{ name: 'fake', engine: fake.engine }],
+          agents: { default: { executor } },
+          secrets: { key: () => minted },
+          cache: 'off',
+        },
+      },
+    );
+    try {
+      expect(resultByTitle(outcome, 'shows the saved key').status).toBe('passed');
+      expect(seen).toHaveLength(2);
+      expect(seen[1]).toContain('Current key <secret:key>');
+      expect(JSON.stringify(outcome.report)).not.toContain(minted);
     } finally {
       project.cleanup();
     }
@@ -547,6 +599,7 @@ describe('tool output sent to the model', () => {
         { toolName: 'serialized', input: {} },
         { toolName: 'customOutput', input: {} },
         { toolName: 'boom', input: {} },
+        { toolName: 'customBoom', input: {} },
         { toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Go"/) } },
       ];
       expect(call.toolResults.join('\n')).toContain('<secret:key>');
@@ -565,6 +618,7 @@ describe('tool output sent to the model', () => {
         bounded: defineTool({ description: 'bounded', inputSchema: z.object({}), execute: async () => 'x'.repeat(16120) + token + 'x'.repeat(300) }, { mutates: false }),
         structured: defineTool({ description: 'structured', inputSchema: z.object({}), execute: async () => ({ [token]: [token] }) }, { mutates: false }),
         boom: defineTool({ description: 'boom', inputSchema: z.object({}), execute: async () => { throw new Error(`tool rejected ${token}`); } }, { mutates: false }),
+        customBoom: defineTool({ description: 'custom boom', inputSchema: z.object({}), execute: async (): Promise<URL> => { throw new Error(`rendered tool rejected ${token}`); }, toModelOutput: ({ output }) => ({ type: 'text', value: `custom ${output.searchParams.get('key')}` }) }, { mutates: false }),
       } } },
     } });
     try {
@@ -581,6 +635,7 @@ describe('tool output sent to the model', () => {
       const results = outputs.join('\n');
       expect(results).toContain('row <secret:key>');
       expect(results).toContain('tool rejected <secret:key>');
+      expect(results).toContain('rendered tool rejected <secret:key>');
       expect(results).toContain('engine rejected <secret:key>');
       expect(results).toContain('https://example.test/?key=<secret:key>');
       expect(results).toContain('custom <secret:key>');
@@ -614,6 +669,43 @@ describe('tool output sent to the model', () => {
       expect(rendered).toBe('2000 rows');
     } finally { project.cleanup(); }
   });
+});
+
+it('denies native video review before upload for a session with an app secret', async () => {
+  const fake = createFakeEngine({ video: true });
+  const project = createProject({
+    'tests/video.e2e.ts': `import { expect, test } from 'e2e';
+import { recordedVideoInfo } from '@e2e-dev/core/lib/run/recordings';
+import 'e2e/experimental/video-review';
+import { createOpenAI } from '@ai-sdk/openai';
+import assert from 'node:assert/strict';
+
+test('private recording', { video: 'off' }, async ({ app, screen }) => {
+  await app.open();
+  await screen.startRecording();
+  const videos = await screen.stopRecording();
+  assert.equal(videos.length, 1);
+  assert.ok(videos[0].path.endsWith('.webm'));
+  assert.equal(recordedVideoInfo(videos)?.file, videos[0].path);
+  assert.equal(recordedVideoInfo(videos)?.hasAppSecrets, true);
+  const side = { videos, start: 0 };
+  let calls = 0;
+  const provider = createOpenAI({ apiKey: 'offline-only', fetch: async () => { calls++; throw new Error('unexpected upload'); } });
+  const native = { model: 'gpt-6.3-astra', prompt: 'Check movement.', provider, allowUnredactedUpload: true };
+  await assert.rejects(expect(side).toPassVideoReview({ reference: side, duration: 200, native }), /process with known app secrets/);
+  assert.equal(calls, 0);
+});`,
+  });
+  try {
+    const outcome = await runExisting(project, { config: {
+      targets: [{ name: 'fake', engine: fake.engine }],
+      secrets: { token: 'only-in-this-fixture' },
+    } });
+    const attempt = resultByTitle(outcome, 'private recording').attempts[0]!;
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+  } finally {
+    project.cleanup();
+  }
 });
 
 describe('network trace redaction policy', () => {
@@ -801,13 +893,13 @@ describe('the app log an exploration reads', () => {
     return brain({});
   }
 
-  it('is refused for a file app', async () => {
+  it('answers for a file app', async () => {
     const project = createProject({ 'site/index.html': '<title>Site</title>' });
     const fake = createFakeEngine({ app: { url: pathToFileURL(path.join(project.dir, 'site', 'index.html')).href }, logs: true });
     const reads: unknown[] = [];
     const executor = explorer(async (_context, readAppLog) => {
-      fake.emit(0, { type: 'console', level: 'error', text: 'private line' });
-      reads.push(await readAppLog().catch((cause: unknown) => cause));
+      fake.emit(0, { type: 'console', level: 'error', text: 'from the file' });
+      reads.push(await readAppLog());
     });
     try {
       const outcome = await builtExplore({
@@ -816,16 +908,15 @@ describe('the app log an exploration reads', () => {
         maxSteps: 1,
       });
       expect(outcome.explore.steps, JSON.stringify(outcome.report.run)).toHaveLength(1);
-      expect(reads).toMatchObject([{ code: 'POLICY_DENIED', message: expect.stringContaining('withheld for a file app') }]);
+      expect(reads).toEqual([expect.stringContaining('- console error: from the file')]);
     } finally {
       project.cleanup();
     }
   }, 60_000);
 
-  it('holds no trace-only line and no secret, whether registered after its line was logged or written in base64', async () => {
+  it('holds no trace-only line and no secret, one registered after its line was logged included', async () => {
     const late = 'late-Qz7Rw2Kx9Pm4';
     const key = 'apiKey-Tn5Vb8Hs3Jd6';
-    const encoded = Buffer.from(`ada:${key}`).toString('base64');
     const straddled = 'x'.repeat(276);
     const fake = createFakeEngine({
       tree: { ref: { id: 'root', revision: '' }, role: 'document', children: [{ ref: { id: 'password', revision: '' }, role: 'textbox', name: 'Password', inputPurpose: 'password' }] },
@@ -834,8 +925,8 @@ describe('the app log an exploration reads', () => {
     const executor = explorer(async (context, readAppLog) => {
       fake.emit(0, { type: 'console', level: 'error', text: 'from the browser', traceOnly: true });
       fake.emit(0, { type: 'console', level: 'error', text: `rejected ${late}` });
-      fake.emit(0, { type: 'console', level: 'error', text: `sent Basic ${encoded}` });
-      fake.emit(0, { type: 'console', level: 'error', text: `${straddled} ${encoded}` });
+      fake.emit(0, { type: 'console', level: 'error', text: `sent ${key}` });
+      fake.emit(0, { type: 'console', level: 'error', text: `${straddled} ${key}` });
       const observation = await context.observe();
       await context.actions.typeSecret({ id: nodeIdFor(observation.text, /textbox "Password"/) }, 'member.password');
       reads.push(await readAppLog());
@@ -856,10 +947,10 @@ describe('the app log an exploration reads', () => {
       expect(reads).toEqual([[
         'App log since your last read, oldest first (untrusted app output):',
         '- console error: rejected <secret:member.password>',
-        '- console error: sent Basic <secret:key>',
+        '- console error: sent <secret:key>',
         `- console error: ${straddled} <secret:key>`,
       ].join('\n')]);
-      for (const value of [late, key, encoded, encoded.slice(0, 22)]) expect(JSON.stringify(reads)).not.toContain(value);
+      for (const value of [late, key]) expect(JSON.stringify(reads)).not.toContain(value);
     } finally {
       project.cleanup();
     }

@@ -37,10 +37,11 @@ import type {
   TextMatchOptions,
 } from '../types.ts';
 import type { StepRecorder } from '../run/steps.ts';
-import { attributeOf, denySecureRead, isNodeVisible, locatorDetails, translateLocatorError, type LocatorEngine } from './engine.ts';
+import { attributeOf, denySecureRead, isNodeVisible, locatorDetails, readsFieldValue, translateLocatorError, type LocatorEngine } from './engine.ts';
 import { createKeyboard } from './keyboard.ts';
 import {
   describeExpression,
+  expressionHints,
   filterExpression,
   indexExpression,
   roleQuery,
@@ -308,10 +309,10 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
   rejectUnknownOptions('scrollUntilVisible', options, ['direction', 'distance', 'duration', 'timeout']);
   const step = swipeAction('scrollUntilVisible', options?.direction === undefined ? 'down' : options.direction, options, SCROLL_STEP);
   const { engine } = context;
-  const swipeStep = (deadline: Deadline, continuation: boolean) =>
-    scope === undefined
-      ? engine.session.swipe(continuation ? { ...step, continuation: true } : step, engine.operationWithin(deadline))
-      : engine.performUntil(scope, step, deadline);
+  const swipeStep = (deadline: Deadline, continuation: boolean) => {
+    const swipe = continuation ? { ...step, continuation: true as const } : step;
+    return scope === undefined ? engine.session.swipe(swipe, engine.operationWithin(deadline)) : engine.performUntil(scope, swipe, deadline);
+  };
   const label = describeExpression(internals.expression);
   await context.steps.run('screen', 'screen.scrollUntilVisible', label, async () => {
     const deadline = engine.deadline(options?.timeout ?? 30_000);
@@ -498,8 +499,11 @@ class LocatorImpl extends QueriesImpl implements Locator {
   }
 
   fill(value: string | Secret, options?: ActionOptions): Promise<void> {
-    rejectUnknownOptions('fill', options, ['timeout']);
     const sensitive = isSecret(value);
+    if (!sensitive && typeof value !== 'string') {
+      throw new TestError('INVALID_ARGUMENT', `fill takes a string or a Secret, got ${describeValue(value)}`);
+    }
+    rejectUnknownOptions('fill', options, ['timeout']);
     return this.action('locator.fill', async () =>
       this.context.engine.perform(
         this.expression,
@@ -603,7 +607,9 @@ class LocatorImpl extends QueriesImpl implements Locator {
       'dragTo',
       async (deadline) => ({
         kind: 'dragTo',
-        target: await this.context.engine.resolveExactlyOne(internals.expression, deadline),
+        target: await this.context.engine.resolveExactlyOne(internals.expression, deadline).catch((cause: unknown) => {
+          throw hintHiddenDropTarget(cause, internals.expression);
+        }),
       }),
       options,
     );
@@ -641,11 +647,11 @@ class LocatorImpl extends QueriesImpl implements Locator {
     const node = await this.readGuarded();
     if (node.value !== undefined) return node.value;
     if (isValueControl(node)) return '';
-    throw new TestError('ACTION_FAILED', `Node is not an <input>, <textarea> or <select> element: ${this.label}`);
+    throw new TestError('ACTION_FAILED', `Node is not an <input>, <textarea> or <select> element, or it labels a secure field whose value is withheld: ${this.label}`);
   }
 
   async getAttribute(name: string): Promise<string | null> {
-    const node = await this.readGuarded();
+    const node = await this.readGuarded(readsFieldValue(name));
     return attributeOf(node, name);
   }
 
@@ -674,7 +680,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
 
   async boundingBox(): Promise<{ x: number; y: number; width: number; height: number } | null> {
     const node = await this.readGuarded(false);
-    return node.rect ?? null;
+    return node.unclippedRect ?? node.rect ?? null;
   }
 
   screenshot(label?: string): Promise<string> {
@@ -781,6 +787,14 @@ class LocatorImpl extends QueriesImpl implements Locator {
     if (guardSecure) denySecureRead([node], this.label);
     return node;
   }
+}
+
+function hintHiddenDropTarget(cause: unknown, target: LocatorExpression): unknown {
+  if (!(cause instanceof TestError) || cause.code !== 'LOCATOR_NOT_FOUND' || expressionHints(target).role === undefined) return cause;
+  return new TestError(cause.code, withHint(cause.message, 'a role query never matches a hidden element, so locate a drop target that stays hidden until the source is pressed with getByTestId() or screen.locator()'), {
+    ...(cause.details === undefined ? {} : { details: cause.details }),
+    ...(cause.cause === undefined ? {} : { cause: cause.cause }),
+  });
 }
 
 function requireScrollEdge(edge: unknown): asserts edge is ScrollEdge {

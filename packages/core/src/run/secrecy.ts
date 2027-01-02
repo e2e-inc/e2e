@@ -6,32 +6,20 @@ import { sharedSecretsBrand } from '../internal/brands.ts';
 import { ConfigurationError, ensureErrorRedactor, setErrorRedactor } from '../internal/errors.ts';
 import { isReadonlyArray } from '../internal/objects.ts';
 import { realmSlot } from '../internal/realm-slot.ts';
-import { createRedactor, SecretLedger, type SecretList, type SecretsBeside } from '../internal/redact.ts';
+import { SecretLedger, type SecretList, type SecretsBeside } from '../internal/redact.ts';
 import { requireSecret, unavailableCode } from '../secrets.ts';
 import type { Secret } from '../types.ts';
-
-export function pixelsProvenMasked(redaction: { readonly secureNodeCount: number; readonly maskedRegionCount: number }): boolean {
-  return redaction.maskedRegionCount >= redaction.secureNodeCount;
-}
-
-export function redactsDownloads(ledger: SecretLedger): boolean {
-  return ledger.redactsAnything;
-}
 
 interface SharedSecrets {
   readonly values: Map<string, { readonly entry: readonly [string, string]; owners: number }>;
   revision: number;
+  appSecretSeen?: true;
 }
 
 const sharedSlot = realmSlot<SharedSecrets>(sharedSecretsBrand);
 
 function shared(): SharedSecrets {
-  let state = sharedSlot.get(globalThis);
-  if (state === undefined) {
-    state = { values: new Map(), revision: 0 };
-    sharedSlot.set(globalThis, state);
-  }
-  return state;
+  return sharedSlot.getOrCreate(globalThis, () => ({ values: new Map(), revision: 0 }));
 }
 
 interface Sharing {
@@ -94,6 +82,7 @@ export const PROVIDER_KEY_VARIABLES: readonly string[] = [
   'CRUSOE_API_KEY',
   'DEEPINFRA_API_KEY',
   'DEEPSEEK_API_KEY',
+  'E2E_API_KEY',
   'FIREWORKS_API_KEY',
   'FRIENDLI_TOKEN',
   'GEMINI_API_KEY',
@@ -129,34 +118,21 @@ export const PROVIDER_KEY_VARIABLES: readonly string[] = [
 
 const MIN_PROVIDER_KEY_LENGTH = 20;
 
-const MAX_PROVIDER_KEY_LENGTH = 8192;
-
 const PROVIDER_KEY_NAME = /^[A-Za-z0-9_.-]+$/;
 
-interface ProviderKeys {
-  readonly values: Map<string, readonly [string, string]>;
-  readonly refused: Set<string>;
-}
+const providerKeySlot = realmSlot<Map<string, readonly [string, string]>>('e2e.providerKeys.v2');
 
-const providerKeySlot = realmSlot<ProviderKeys>('e2e.providerKeys.v1');
-
-function providerKeys(): ProviderKeys {
-  let state = providerKeySlot.get(globalThis);
-  if (state === undefined) {
-    state = { values: new Map(), refused: new Set() };
-    providerKeySlot.set(globalThis, state);
-  }
-  return state;
+function providerKeys(): Map<string, readonly [string, string]> {
+  return providerKeySlot.getOrCreate(globalThis, () => new Map());
 }
 
 /**
  * Makes every ledger in the process redact `value` as `<secret:name>` from
  * now on: a key a model provider or an agent signs in with, which is not a
  * secret of the app. Trimmed, as a provider reads it. A value shorter than
- * `MIN_PROVIDER_KEY_LENGTH` or longer than `MAX_PROVIDER_KEY_LENGTH` is left
- * alone, as is one no pattern can be built for, and one that is no string,
- * as an unset variable is. `name`
- * is what the marker shows: letters, digits, `_`, `.`, and `-`.
+ * `MIN_PROVIDER_KEY_LENGTH` is left alone, as is one that is no string, as an
+ * unset variable is. `name` is what the marker shows: letters, digits, `_`,
+ * `.`, and `-`.
  */
 export function registerProviderKey(name: string, value: string | null | undefined): void {
   if (!PROVIDER_KEY_NAME.test(name)) {
@@ -168,18 +144,7 @@ export function registerProviderKey(name: string, value: string | null | undefin
 function registerKey(name: string, value: string | null | undefined): void {
   if (typeof value !== 'string') return;
   const key = value.trim();
-  const length = secretLength(key);
-  if (length < MIN_PROVIDER_KEY_LENGTH || length > MAX_PROVIDER_KEY_LENGTH) return;
-  const state = providerKeys();
-  const id = `${name}\0${key}`;
-  if (state.values.has(id) || state.refused.has(id)) return;
-  try {
-    createRedactor([[name, key]]);
-  } catch {
-    state.refused.add(id);
-    return;
-  }
-  state.values.set(id, [name, key]);
+  if (secretLength(key) >= MIN_PROVIDER_KEY_LENGTH) providerKeys().set(`${name}\0${key}`, [name, key]);
 }
 
 /** Registers the provider keys `env` holds, under their variable names. */
@@ -189,15 +154,15 @@ export function registerProviderKeys(env: Readonly<Record<string, string | undef
 
 export const processSecretsBeside: SecretsBeside = {
   get revision() {
-    return shared().revision + providerKeys().values.size;
+    return shared().revision + providerKeys().size;
   },
   values: () => [...shared().values.values()].map((held) => held.entry),
-  providerKeys: () => [...providerKeys().values.values()],
+  providerKeys: () => [...providerKeys().values()],
 };
 
 const besideStatic: SecretsBeside = {
   get revision() {
-    return providerKeys().values.size;
+    return providerKeys().size;
   },
   values: () => [],
   providerKeys: () => processSecretsBeside.providerKeys(),
@@ -205,8 +170,20 @@ const besideStatic: SecretsBeside = {
 
 export const processSecrets = new SecretLedger([], processSecretsBeside);
 
+function registerAppSecret(name: string, value: string): void {
+  processSecrets.register(name, value);
+  noteAppSecret();
+}
+
+export function noteAppSecret(): void {
+  shared().appSecretSeen = true;
+}
+
+export function processHasSeenAppSecret(): boolean {
+  return shared().appSecretSeen === true;
+}
+
 export function redactError(text: string): string {
-  registerProviderKeys(process.env);
   return processSecrets.redact(text);
 }
 
@@ -219,7 +196,7 @@ function staticEntries(secrets: ResolvedConfig['allSecrets']): SecretList {
 
 const staticLedgers = new WeakMap<ResolvedConfig['allSecrets'], SecretLedger>();
 
-export function staticSecretLedger(secrets: ResolvedConfig['allSecrets']): Pick<SecretLedger, 'redact' | 'entries' | 'redactFragments'> {
+export function staticSecretLedger(secrets: ResolvedConfig['allSecrets']): Pick<SecretLedger, 'redact' | 'entries' | 'containsSecret'> {
   return staticLedger(secrets);
 }
 
@@ -245,13 +222,13 @@ export function redactProviderKeys(text: string): string {
 
 const staticOutputLedgers = new WeakMap<ResolvedConfig['allSecrets'], SecretLedger>();
 
-export function staticOutputLedger(secrets: ResolvedConfig['allSecrets']): Pick<SecretLedger, 'redact' | 'redactFragments'> {
+export function staticOutputLedger(secrets: ResolvedConfig['allSecrets']): Pick<SecretLedger, 'redact'> {
   let ledger = staticOutputLedgers.get(secrets);
   if (ledger === undefined) {
+    registerProviderKeys(process.env);
     ledger = new SecretLedger(staticSecretLedger(secrets).entries(), besideStatic);
     staticOutputLedgers.set(secrets, ledger);
   }
-  registerProviderKeys(process.env);
   return ledger;
 }
 
@@ -267,7 +244,7 @@ export function registerEngineRedactions(engines: Iterable<Pick<Engine, 'redacti
       }
       for (const value of entry.values) {
         validateRedactionValue(value, 'each engine.redactions() value');
-        processSecrets.register(entry.name, value);
+        registerAppSecret(entry.name, value);
         if (secrets !== undefined) {
           staticLedger(secrets).register(entry.name, value);
           staticOutputLedgers.get(secrets)?.register(entry.name, value);
@@ -280,13 +257,41 @@ export function registerEngineRedactions(engines: Iterable<Pick<Engine, 'redacti
 function seedProcess(secrets: ResolvedConfig['allSecrets']): SecretList {
   setErrorRedactor(redactError);
   registerProviderKeys(process.env);
+  if (secrets.size > 0) noteAppSecret();
   const entries = staticSecretLedger(secrets).entries();
   for (const [name, value] of entries) processSecrets.register(name, value);
   return entries;
 }
 
+interface RunSecrets {
+  readonly beside: SecretsBeside;
+  readonly keep: (name: string, value: string) => void;
+}
+
+function runSecrets(): RunSecrets {
+  const latest = new Map<string, string>();
+  let changes = 0;
+  return {
+    beside: {
+      get revision() {
+        return processSecretsBeside.revision + changes;
+      },
+      values: () => [...processSecretsBeside.values(), ...latest],
+      providerKeys: () => processSecretsBeside.providerKeys(),
+    },
+    keep: (name, value) => {
+      if (latest.get(name) === value) return;
+      latest.set(name, value);
+      changes += 1;
+    },
+  };
+}
+
+const runSecretsByConfig = new WeakMap<ResolvedConfig['allSecrets'], RunSecrets>();
+
 export function registerStaticSecrets(secrets: ResolvedConfig['allSecrets']): void {
   share(seedProcess(secrets));
+  if (!runSecretsByConfig.has(secrets)) runSecretsByConfig.set(secrets, runSecrets());
 }
 
 const launchSharing = new WeakMap<ResolvedConfig['allSecrets'], Sharing>();
@@ -301,7 +306,7 @@ const sharingByLedger = new WeakMap<SecretLedger, Sharing>();
 
 function learn(ledger: SecretLedger, name: string, value: string): void {
   if (ledger.register(name, value)) sharingByLedger.get(ledger)?.add(name, value);
-  processSecrets.register(name, value);
+  registerAppSecret(name, value);
 }
 
 export async function resolveSecretValue(
@@ -319,6 +324,7 @@ export async function resolveSecretValue(
     );
   }
   learn(ledger, secret.name, plaintext);
+  runSecretsByConfig.get(store.allSecrets)?.keep(secret.name, plaintext);
   return plaintext;
 }
 
@@ -331,7 +337,7 @@ export function sessionLedger(
   let ledger = ledgerBySession.get(session);
   if (ledger === undefined) {
     const own = seedProcess(secrets);
-    ledger = new SecretLedger(own, processSecretsBeside);
+    ledger = new SecretLedger(own, runSecretsByConfig.get(secrets)?.beside ?? processSecretsBeside);
     sharingByLedger.set(ledger, launchSharing.get(secrets) ?? share(own));
     ledgerBySession.set(session, ledger);
   }

@@ -1,7 +1,7 @@
 import { EngineError, pollCondition, sleep, type Deadline, type EngineCall, type ScrollDirection, type ViewportPoint } from '@e2e-dev/core/engine';
+import { activeUnder, nextFrame, RETRY_ALIGNS, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
 import { isPreMutationDetached, notActionable, stale } from './errors.ts';
-import { activeUnder, nextFrame, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
-import { newObjectGroup, type CdpPage } from './page.ts';
+import { newObjectGroup, type CdpPage, type ProbedRiders, type ProbedStable, type ProbeRiders } from './page.ts';
 
 export interface Box {
   readonly x: number;
@@ -22,6 +22,16 @@ export interface ActionableTarget {
   readonly point: ViewportPoint;
   readonly local: ViewportPoint;
   readonly ownBox: Box | null;
+  readonly guard?: { readonly id: number; readonly settledBefore: number };
+  readonly alreadyChecked?: boolean;
+  readonly watchId?: number;
+}
+
+export type ProbeCheck = NonNullable<ProbeRiders['check']>;
+
+export interface LocatedCheck {
+  readonly watch: number;
+  readonly confirm: () => Promise<void>;
 }
 
 type ReadinessCheck = { [K in keyof NodeOps]: ReturnType<NodeOps[K]> extends Readiness ? K : never }[keyof NodeOps];
@@ -53,20 +63,46 @@ export async function beforeDeadline<T>(target: NodeTarget, read: Promise<T>): P
   }
 }
 
-export async function waitReady<K extends ReadinessCheck>(target: NodeTarget, check: K, ...args: Parameters<NodeOps[K]>): Promise<void> {
+export function waitReady<K extends ReadinessCheck>(target: NodeTarget, check: K, ...args: Parameters<NodeOps[K]>): Promise<void> {
+  return waitFor(target, async () => (await op(target, check, ...args)) as Readiness, check === 'checkEditable' || check === 'checkSelect');
+}
+
+export async function waitFillable<T extends NodeTarget>(target: T, located?: LocatedCheck): Promise<T> {
+  if (target.frameId !== target.page.mainFrame) {
+    await waitReady(target, 'checkEditable');
+    return { ...target, registryId: (await target.page.followLabel(target.frameId, target.registryId)) ?? target.registryId };
+  }
+  let registryId = target.registryId;
+  let unconfirmed = located;
+  await waitFor(target, async () => {
+    for (;;) {
+      const check = unconfirmed;
+      unconfirmed = undefined;
+      const ready = await target.page.prepareFill(target.frameId, target.registryId, check?.watch ?? null);
+      if (ready !== 'changed') {
+        if (ready.ok) registryId = ready.controlId ?? target.registryId;
+        return ready;
+      }
+      await check?.confirm();
+    }
+  }, false);
+  return { ...target, registryId };
+}
+
+async function waitFor(target: NodeTarget, check: () => Promise<Readiness>, throughFrames: boolean): Promise<void> {
   let reason = '';
   await pollCondition({
     deadline: target.deadline,
     signal: target.call.signal,
     negated: false,
     evaluate: async () => {
-      const state = (await op(target, check, ...args)) as Readiness;
+      const state = await check();
       if (!state.ok) {
         if (state.final === true) throw notActionable(`the element cannot take the action: ${state.reason}`);
         reason = state.reason;
         return false;
       }
-      if (target.frameId !== target.page.mainFrame && (check === 'checkEditable' || check === 'checkSelect')) {
+      if (throughFrames && target.frameId !== target.page.mainFrame) {
         const ancestor = await target.page.checkFrameAncestors(target.frameId);
         if (!ancestor.ok) {
           reason = ancestor.reason;
@@ -96,8 +132,6 @@ export async function waitFrameShown(target: NodeTarget, stillMatches: () => Pro
     onTimeout: () => notActionable(`the element cannot take the action: ${reason}`),
   });
 }
-
-export const RETRY_ALIGNS: readonly ScrollAlign[] = ['end', 'center', 'start'];
 
 const COVERED_ALIGNS: readonly (ScrollAlign | undefined)[] = [undefined, ...RETRY_ALIGNS];
 
@@ -147,17 +181,72 @@ export async function waitFrames(page: CdpPage, frameIds: readonly string[]): Pr
   await Promise.all(frameIds.map((id) => page.evaluateEngineWorld<void>(id, nextFrame).catch(() => undefined)));
 }
 
+const NO_BOX = 'it has no box on screen (hidden, or empty)';
+const MOVING = 'it is still moving';
+
+type ProbedNode = (ReturnType<NodeOps['swipeBox']> & ProbedRiders) | string | typeof ENDED;
+
+function releaseProbeHandles(target: NodeTarget, probed: ProbedRiders): void {
+  if (probed.guardId !== undefined) void target.page.finishPressGuard(target.frameId, probed.guardId).catch(() => undefined);
+  if (probed.watchId !== undefined) void target.page.unwatchChecked(target.frameId, probed.watchId).catch(() => undefined);
+}
+
+async function awaitProbe(target: NodeTarget, pending: Promise<ProbedStable | undefined>): Promise<ProbedStable | typeof ENDED | undefined> {
+  const settled = await beforeDeadline(target, pending);
+  if (settled !== ENDED && !target.call.signal.aborted && !target.deadline.expired()) return settled;
+  void pending.then((late) => {
+    if (late?.kind === 'probed') releaseProbeHandles(target, late.probe);
+  }, () => undefined);
+  return ENDED;
+}
+
+async function probeNode(
+  target: NodeTarget,
+  enabled: boolean | { readonly swipe: ScrollDirection },
+  scroll: boolean,
+  align: ScrollAlign | undefined,
+  located: LocatedCheck | undefined,
+  riders: ProbeRiders,
+): Promise<ProbedNode> {
+  const alignment = align === undefined ? [] as const : [align] as const;
+  if (typeof enabled === 'object') return beforeDeadline(target, op(target, 'swipeBox', enabled.swipe === 'up' || enabled.swipe === 'down', ...alignment));
+  if (align === undefined) {
+    const probe = (watch: number | null): Promise<ProbedStable> => target.page.probeStableUnchanged(target.frameId, target.registryId, watch, enabled, scroll, riders);
+    let settled = located === undefined ? undefined : await awaitProbe(target, probe(located.watch).catch(() => undefined));
+    if (settled === undefined || (settled !== ENDED && settled.kind === 'changed')) {
+      if (located !== undefined) {
+        await located.confirm();
+        if (target.call.signal.aborted || target.deadline.expired()) return ENDED;
+      }
+      settled = await awaitProbe(target, probe(null));
+    }
+    if (settled === ENDED || settled === undefined) return ENDED;
+    if (settled.kind === 'noBox') return NO_BOX;
+    if (settled.kind === 'moving') return MOVING;
+    if (settled.kind === 'probed') return settled.probe;
+    return beforeDeadline(target, op(target, 'probeActionable', enabled, scroll));
+  }
+  const still = await beforeDeadline(target, op(target, 'stableBox'));
+  if (still === ENDED || target.call.signal.aborted || target.deadline.expired()) return ENDED;
+  if (still.box === null) return NO_BOX;
+  if (still.moving) return MOVING;
+  return beforeDeadline(target, op(target, 'probeActionable', enabled, scroll, ...alignment));
+}
+
 export async function actionableTarget(
   target: NodeTarget,
   enabled: boolean | { readonly swipe: ScrollDirection },
-  { scroll = true, followFrame = false }: { readonly scroll?: boolean; readonly followFrame?: boolean } = {},
+  { scroll = true, followFrame = false, missed = 'it never became actionable', located, guard = false, check }: { readonly scroll?: boolean; readonly followFrame?: boolean; readonly missed?: string; readonly located?: LocatedCheck | undefined; readonly guard?: boolean; readonly check?: ProbeCheck | undefined } = {},
 ): Promise<ActionableTarget> {
-  let reason = 'it never became actionable';
+  const inMainFrame = target.frameId === target.page.mainFrame;
+  const riders: ProbeRiders = inMainFrame ? { guard, check: check ?? null } : { guard: false, check: null };
+  let reason = missed;
   let found: ActionableTarget | undefined;
   let covered = false;
   let retries = 0;
   let frameRetries = 0;
   let frameScrolled = false;
+  let unconfirmed = located;
   const scrollsFrameFirst = scroll && typeof enabled !== 'object' && target.frameId !== target.page.mainFrame;
   const probe = async (): Promise<ActionableTarget | string> => {
     let align: ScrollAlign | undefined;
@@ -169,24 +258,21 @@ export async function actionableTarget(
       align = COVERED_ALIGNS[retries % COVERED_ALIGNS.length];
     }
     covered = false;
-    const alignment = align === undefined ? [] as const : [align] as const;
     if (scrollsFrameFirst && align === undefined && frameRetries === 0) {
       const shown = await beforeDeadline(target, scrollIntoFrameView(target));
       if (shown === ENDED || target.call.signal.aborted) return reason;
     }
-    if (typeof enabled !== 'object') {
-      const still = await beforeDeadline(target, op(target, 'stableBox'));
-      if (still === ENDED || target.call.signal.aborted) return reason;
-      if (still.box === null) return 'it has no box on screen (hidden, or empty)';
-      if (still.moving) return 'it is still moving';
+    const locatedCheck = unconfirmed;
+    unconfirmed = undefined;
+    const settledBefore = target.page.mouse.pressInputsSettled;
+    const probed = await probeNode(target, enabled, scroll, align, locatedCheck, riders);
+    if (probed === ENDED || target.call.signal.aborted) {
+      if (typeof probed === 'object') releaseProbeHandles(target, probed);
+      return reason;
     }
-    const check = typeof enabled === 'object'
-      ? op(target, 'swipeBox', enabled.swipe === 'up' || enabled.swipe === 'down', ...alignment)
-      : op(target, 'probeActionable', enabled, scroll, ...alignment);
-    const probed = await beforeDeadline(target, check);
-    if (probed === ENDED || target.call.signal.aborted) return reason;
+    if (typeof probed === 'string') return probed;
     if (!probed.ok && probed.final) throw notActionable(`the element cannot take the action: ${probed.reason}`);
-    const viewed = typeof enabled === 'object' ? undefined : await beforeDeadline(target, aimFrameInPage(target, probed));
+    const viewed = typeof enabled === 'object' || inMainFrame ? undefined : await beforeDeadline(target, aimFrameInPage(target, probed));
     if (viewed === ENDED || target.call.signal.aborted) return reason;
     let checked: { readonly point: ViewportPoint; readonly ownBox: Box | null };
     if (viewed !== undefined) {
@@ -211,8 +297,15 @@ export async function actionableTarget(
       covered = false;
       checked = aimed;
     }
-    if (target.frameId === target.page.mainFrame) {
-      return { point: hundredths(checked.point), local: checked.point, ownBox: checked.ownBox };
+    if (inMainFrame) {
+      return {
+        point: hundredths(checked.point),
+        local: checked.point,
+        ownBox: checked.ownBox,
+        ...(probed.guardId === undefined ? {} : { guard: { id: probed.guardId, settledBefore } }),
+        ...(probed.alreadyChecked === undefined ? {} : { alreadyChecked: probed.alreadyChecked }),
+        ...(probed.watchId === undefined ? {} : { watchId: probed.watchId }),
+      };
     }
     const scrollUncoveredFrame = async (): Promise<string> => {
       if (!scroll) return 'the frame it is in is hidden, or something covers the frame there';

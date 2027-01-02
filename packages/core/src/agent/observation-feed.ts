@@ -6,11 +6,11 @@ import { takesText } from '../internal/roles.ts';
 import type { StepAgentDetails, VisionDegradation } from '../run/steps.ts';
 import type { TraceTargetDescriptor } from '../cache/trace.ts';
 import { describeTarget, recordingTarget, type Placement } from './actions.ts';
-import { withinParts } from './container-label.ts';
 import type { StepEvidence } from './derived.ts';
 import { AgentError } from './error.ts';
 import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from './executor.ts';
 import type { AgentContext } from './invocation.ts';
+import { isPositional, isSameNumberedRow, numberedRow, remintsTestIds } from './numbered-row.ts';
 import {
   changeShape,
   isTransitionalObservation,
@@ -21,6 +21,7 @@ import {
   projectTree,
   settleObservation,
   type AgentObservation,
+  type ConfirmsChange,
   type PendingChange,
   type SettleClock,
   type RedactedNode,
@@ -35,8 +36,6 @@ import type { StepAccounting } from './step-accounting.ts';
 
 const MAX_RECENT_OBSERVATIONS = 8;
 const MAX_SHOWN_TEXTS = 4_096;
-
-const POSITIONAL_CONTAINER_KEY = /^(?:(?:rank|row|line|pos(?:ition)?|no\.?)\s+)?#?\d+(?:st|nd|rd|th)?[.)]?$/iu;
 
 type PastScreen = Pick<SemanticAgentObservation, 'nodes' | 'viewport'>;
 
@@ -64,7 +63,7 @@ export class ObservationFeed {
   private semanticHistory = true;
   private readonly shown = new Set<string>();
   private readonly recent: PastScreen[] = [];
-  private pendingChange: (PendingChange & { readonly targetTab: AgentObservation['tabs'] }) | undefined;
+  private pendingChange: PendingChange<AgentObservation> | undefined;
   private pixelsDecided: string | undefined;
   private visionDegraded: VisionDegradation | undefined;
   private pixelsSent = false;
@@ -84,10 +83,6 @@ export class ObservationFeed {
 
   get traceEligible(): boolean {
     return this.semanticHistory;
-  }
-
-  shownText(): ReadonlySet<string> {
-    return this.shown;
   }
 
   evidence(): Pick<StepEvidence, 'shown' | 'pixels'> {
@@ -158,16 +153,13 @@ export class ObservationFeed {
     };
   }
 
-  armChange(waitMs: number, targetTab?: number): void {
+  armChange(waitMs: number, confirmsChange?: ConfirmsChange<AgentObservation>): void {
     if (this.newest === undefined) return;
     const shape = changeShape(this.newest);
-    const { tabs } = this.newest;
     this.pendingChange = shape === undefined ? undefined : {
       shape,
       deadlineMs: Date.now() + waitMs,
-      targetTab: this.pendingChange === undefined && tabs !== undefined && targetTab !== undefined && targetTab !== tabs.active
-        ? { active: targetTab, count: tabs.count }
-        : undefined,
+      confirmsChange: this.pendingChange === undefined ? confirmsChange : undefined,
     };
   }
 
@@ -207,7 +199,7 @@ export class ObservationFeed {
     placement?: Placement,
     allowGlobalStrict = true,
   ): Promise<Resolved | undefined> {
-    const found = await this.relocateStale(stale, previous, placement, allowGlobalStrict, target instanceof ReplayTarget ? target : undefined);
+    const found = await this.relocateStale(stale, previous, placement, allowGlobalStrict);
     if (found === undefined || !(target instanceof ReplayTarget)) return found;
     return target.matches(found.node, found.observation.nodes) ? found : undefined;
   }
@@ -217,14 +209,20 @@ export class ObservationFeed {
     previous: SemanticAgentObservation,
     placement: Placement | undefined,
     allowGlobalStrict: boolean,
-    original?: ReplayTarget,
   ): Promise<Resolved | undefined> {
     const base = describeTarget(stale);
     if (base === undefined) return undefined;
     const wasUniqueGlobal =
       relocateDescriptor(base, previous.nodes).kind === 'found' && matchedTierRank(base, previous.nodes) === 0;
     const rawWithin = placement?.within;
-    const within = rawWithin !== undefined && !withinParts(rawWithin).some((part) => POSITIONAL_CONTAINER_KEY.test(part)) ? rawWithin : undefined;
+    const row = rawWithin === undefined ? undefined : numberedRow(stale.ref.id, previous, rawWithin);
+    const totalled = row?.totalled === true && !row.named;
+    const scope = placement?.idScope;
+    const rowTestId = scope === 'ambiguous' ? undefined : scope?.withinTestId;
+    const replaysTotalled =
+      totalled && this.accounting.replayingTrace && (rowTestId !== undefined || (base.testId !== undefined && wasUniqueGlobal));
+    const positional = rawWithin !== undefined && isPositional(rawWithin);
+    const within = positional || (totalled && !replaysTotalled) ? undefined : rawWithin;
     const scopedBase: TraceTargetDescriptor = within === undefined ? base : { ...base, within };
     const wasUniqueScoped =
       within !== undefined &&
@@ -240,27 +238,32 @@ export class ObservationFeed {
     );
     this.publish(observation);
     if (observation.kind === 'pixels') return undefined;
+    const accept = (id: string): Resolved | undefined => {
+      const node = observation.nodes.get(id);
+      if (node === undefined) return undefined;
+      const same = row === undefined || isSameNumberedRow(row, stale, node, previous, observation, !allowGlobalStrict, rowTestId);
+      return same ? { node, observation } : undefined;
+    };
     if (this.accounting.replayingTrace) {
-      const scope = placement?.idScope;
       if (!this.traceEligible || observation.path !== previous.path || scope === 'ambiguous') return undefined;
-      const target = recordingTarget(scopedBase, scope, this.runtime);
+      const target = recordingTarget(scopedBase, scope, this.runtime.redact);
       if (!target || (scope?.within !== undefined && !target.within)) return undefined;
-      const { actionLabel: _label, ...identity } = target;
-      const retry = original?.actionLabelPattern ? identity : target;
-      const match = relocateDescriptor(retry, observation.nodes);
-      if (match.kind !== 'found' || matchedTierRank(retry, observation.nodes) !== 0) return undefined;
-      const node = observation.nodes.get(match.id);
-      return node && { node, observation };
+      const match = relocateDescriptor(target, observation.nodes);
+      if (match.kind !== 'found' || matchedTierRank(target, observation.nodes) !== 0) return undefined;
+      if (replaysTotalled && rowTestId === undefined) {
+        const sole = relocateDescriptor(allowGlobalStrict && base.testId !== undefined ? { testId: base.testId } : base, observation.nodes);
+        if (sole.kind !== 'found' || sole.id !== match.id) return undefined;
+      }
+      return accept(match.id);
     }
     if (base.testId !== undefined && wasUniqueGlobal) {
       const globalRank = matchedTierRank(base, observation.nodes);
       if (globalRank === 0) {
         const strictGlobal = relocateDescriptor(base, observation.nodes);
         if (strictGlobal.kind !== 'found') return undefined;
-        if (allowGlobalStrict) {
-          const node = observation.nodes.get(strictGlobal.id);
-          return node === undefined ? undefined : { node, observation };
-        }
+        if (allowGlobalStrict || totalled) return accept(strictGlobal.id);
+      } else if (rawWithin !== undefined && within === undefined && !(row && remintsTestIds(stale, previous, observation))) {
+        return undefined;
       }
     }
     const twinsWithoutTestId =
@@ -272,16 +275,12 @@ export class ObservationFeed {
       ...(twinsWithoutTestId ? { twinsWithoutTestId: true } : {}),
     };
     const relocated = relocateDescriptor(descriptor, observation.nodes);
-    if (relocated.kind === 'found') {
-      const node = observation.nodes.get(relocated.id);
-      return node === undefined ? undefined : { node, observation };
-    }
+    if (relocated.kind === 'found') return accept(relocated.id);
     if (relocated.failure !== 'target-not-found' || base.testId !== undefined || within === undefined) return undefined;
     if (!wasUniqueGlobal || !allowGlobalStrict) return undefined;
     const globalStrict = relocateDescriptor(base, observation.nodes);
     if (globalStrict.kind !== 'found' || matchedTierRank(base, observation.nodes) !== 0) return undefined;
-    const node = observation.nodes.get(globalStrict.id);
-    return node === undefined ? undefined : { node, observation };
+    return accept(globalStrict.id);
   }
 
   async look(mode: SettleMode, settledWhen?: (observation: AgentObservation) => boolean): Promise<AgentObservation> {
@@ -334,7 +333,6 @@ export class ObservationFeed {
   ): Promise<AgentObservation> {
     if (mode === 'raw') return this.capture(pixels, diagnostic, clock);
     const changedFrom = this.pendingChange;
-    const targetTab = changedFrom?.targetTab;
     this.pendingChange = undefined;
     return settleObservation(
       () => this.capture(pixels, diagnostic, clock),
@@ -348,9 +346,6 @@ export class ObservationFeed {
         stableWaitMs: mode === 'held-still' ? HELD_STILL_MS : 0,
         ...(mode === 'held-still' && settledWhen !== undefined ? { settledWhen } : {}),
         changeShapeOf: changeShape,
-        confirmsChange: targetTab === undefined ? undefined : (previous, current) =>
-          previous.tabs?.active === targetTab.active && previous.tabs.count === targetTab.count &&
-          current.tabs?.active === targetTab.active && current.tabs.count === targetTab.count,
         transitional: isTransitionalObservation,
       },
     );
@@ -390,7 +385,7 @@ export class ObservationFeed {
       capture: () => {
         const base = this.accounting.operation();
         const operation = clock ? { ...base, signal: AbortSignal.any([clock.signal, base.signal]), timeoutMs: Math.min(base.timeoutMs, clock.remainingMs()) } : base;
-        const observe = () => this.runtime.engine.session.observe(diagnostic ? diagnosticCall(operation) : operation, { automated: true, pixels, pixelFallback: this.options.pixelsAllowed });
+        const observe = () => this.runtime.engine.session.observe(diagnostic ? diagnosticCall(operation) : operation, { pixels, pixelFallback: this.options.pixelsAllowed });
         if (!clock) return observe();
         if (operation.timeoutMs <= 0) throw new EngineError('OPERATION_TIMEOUT', 'replay capture timed out', { retryable: false });
         return withAbort(observe, operation.signal, () => new Error('replay capture cancelled'));
@@ -406,7 +401,6 @@ export class ObservationFeed {
     }
     return prepareObservation(raw, {
       redact: this.runtime.redact,
-      redactCut: this.runtime.redactCut,
       maxBytes: this.byteBudget(pixels || raw.kind === 'pixels'),
       pixelsAllowed: this.options.pixelsAllowed,
       appOrigin: this.runtime.engine.session.baseUrl?.origin,

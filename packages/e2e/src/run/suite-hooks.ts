@@ -14,6 +14,7 @@ export interface SuiteHooksContext {
   readonly target: ResolvedTarget;
   readonly config: ResolvedConfig;
   readonly interruptSignal: AbortSignal;
+  readonly cleanupSignal: AbortSignal;
   readonly services: Readonly<Record<string, unknown>>;
   readonly workerFixtures: WorkerFixturePool;
   readonly runErrors: RunError[];
@@ -30,7 +31,10 @@ export class SuiteHooks implements SuiteHookRunner {
     const { target, workerFixtures } = this.context;
     const plan = planSuiteHook(target, hook);
     const label = `${hook.kind} hook`;
-    const running = hook.kind === 'beforeAll' ? { name: 'a beforeAll hook', settable: true } : { name: 'an afterAll hook', settable: false };
+    const { interruptSignal, cleanupSignal } = this.context;
+    const running = hook.kind === 'beforeAll'
+      ? { name: 'a beforeAll hook', settable: true, signal: interruptSignal }
+      : { name: 'an afterAll hook', settable: false, signal: cleanupSignal };
     await this.within(label, timeoutMs, running, async (builtIns, timeout) => {
       const bound = bindFixtures({ plan, builtIns, pool: workerFixtures });
       await bound.setUp(() => timeout.checkSetup());
@@ -42,13 +46,13 @@ export class SuiteHooks implements SuiteHookRunner {
   async within(
     label: string,
     timeoutMs: number,
-    running: { readonly name: string; readonly settable: boolean },
+    running: { readonly name: string; readonly settable: boolean; readonly signal: AbortSignal },
     body: (builtIns: BuiltInReader, timeout: AttemptTimeout) => Promise<void>,
   ): Promise<void> {
-    const { target, config, interruptSignal, services } = this.context;
+    const { target, config, services } = this.context;
     const builtIns = attemptlessBuiltIns(target, services, testFixtureRefused(label));
     const hookAbort = new AbortController();
-    const budget = new AttemptBudget(AbortSignal.any([interruptSignal, hookAbort.signal]), new Deadline(timeoutMs));
+    const budget = new AttemptBudget(AbortSignal.any([running.signal, hookAbort.signal]), new Deadline(timeoutMs));
     const timeout = new AttemptTimeout(budget, timeoutMs, undefined);
     const retryMessages: string[] = [];
     const hook: RunningSuiteHook = {
@@ -56,26 +60,27 @@ export class SuiteHooks implements SuiteHookRunner {
       budget,
       assertionTimeout: config.assertionTimeout,
       toPass: config.toPass,
+      pollIntervals: config.pollIntervals,
       recordSecondaryError: (error) => { retryMessages.push(error.message); },
       ...(running.settable ? { setTimeout: (update) => (timeout.set(update(timeout.timeoutMs)) ? 'set' : 'ended') } : {}),
     };
     try {
       await inSuiteHook(hook, () => runHook(label, () => body(builtIns, timeout), timeout, () => hookAbort.abort()));
     } catch (cause) {
-      if (cause instanceof TestTimeoutError && hookAbort.signal.aborted) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        if (retryMessages.length > 0) cause.message += `\n${retryMessages.join('\n')}`;
-      }
-      throw cause;
+      if (cause instanceof TestTimeoutError && hookAbort.signal.aborted) await new Promise<void>((resolve) => setImmediate(resolve));
+      if (retryMessages.length === 0) throw cause;
+      const error = classifyError(cause);
+      error.message += `\n${retryMessages.join('\n')}`;
+      throw error;
     }
   }
 
   async tearDownWorkerFixtures(report?: (error: RunError) => void | Promise<void>): Promise<void> {
-    const { config, workerFixtures } = this.context;
+    const { config, workerFixtures, cleanupSignal } = this.context;
     for (const teardown of workerFixtures.close()) {
       try {
         const label = `fixture "${teardown.name}" teardown`;
-        await this.within(label, config.cleanupTimeout, { name: `a worker ${label}`, settable: false }, () => teardown.run());
+        await this.within(label, config.cleanupTimeout, { name: `a worker ${label}`, settable: false, signal: cleanupSignal }, () => teardown.run());
       } catch (cause) {
         const error = { error: serializeError(classifyError(cause), { phase: 'cleanup', projectRoot: config.projectRoot }) };
         if (report !== undefined) await report(error);

@@ -14,13 +14,13 @@ agents to compare models or to run one flow as several personas.
 ## Define named agents
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
 const vocabulary = 'Plans are called tiers. Billing lives under Settings. "Approve" on an order refunds it.';
 
-export default {
+export default defineConfig({
   targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: { model: gateway('openai/gpt-6-luna-fast'), context: vocabulary },
@@ -32,7 +32,7 @@ export default {
     buyer: { model: gateway('openai/gpt-6-luna-fast'), system: 'You are a first-time buyer.', context: vocabulary },
     admin: { model: gateway('openai/gpt-6-luna-fast'), system: 'You manage orders and approve refunds.', context: vocabulary },
   },
-} satisfies E2EConfig;
+});
 ```
 
 An entry holds the `model`, an optional [`judge`](/models#a-judge-of-its-own),
@@ -167,6 +167,12 @@ and context. `buyer` never replays the steps of `admin`, and a changed
 An agent is not a signed-in user. For signed-in personas, pair each agent
 with a `session` in a separate describe block. See
 [Authentication](/authentication#several-signed-in-users).
+
+<ExampleBanner
+  slug="i18n"
+  title="Test one site in three languages with personas"
+  description="A Nuxt contact form in English, German, and Spanish, tested by one English suite with a persona per language."
+/>
 
 ## Make the agent yours
 

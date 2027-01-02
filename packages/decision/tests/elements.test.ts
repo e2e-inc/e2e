@@ -124,18 +124,22 @@ describe('element table', () => {
     ]);
     expect([...(space.targets.get('scroll_to')?.keys() ?? [])]).toEqual(['2']);
   });
-  it('offers upload on a file input with a text model, never tap', () => {
-    const space = spaceFor([{ id: 'f', role: 'button', name: 'Attachments', attributes: { type: 'file' } }]);
-    expect([...(space.targets.get('upload')?.keys() ?? [])]).toEqual(['1']);
-    expect(space.targets.get('tap')).toBeUndefined();
-    expect(space.targets.get('double_tap')).toBeUndefined();
+  it('offers upload on a file input and on an upload button with a text model, never tap on the input', () => {
+    const children: ExecutorNode[] = [
+      { id: 'f', role: 'button', name: 'Attachments', attributes: { type: 'file' } },
+      { id: 'b', role: 'button', name: 'Upload photo' },
+    ];
+    const space = spaceFor(children);
+    expect([...(space.targets.get('upload')?.keys() ?? [])]).toEqual(['1', '2']);
+    expect([...(space.targets.get('tap')?.keys() ?? [])]).toEqual(['2']);
+    expect([...(space.targets.get('double_tap')?.keys() ?? [])]).toEqual(['2']);
     const fixture = context();
-    const noText = actionSpace(fixture.ctx, { path: '/form', viewport: { width: 800, height: 600 }, tree: tree([{ id: 'f', role: 'button', name: 'Attachments', attributes: { type: 'file' } }]) }, false);
+    const noText = actionSpace(fixture.ctx, { path: '/form', viewport: { width: 800, height: 600 }, tree: tree(children) }, false);
     expect(noText.targets.get('upload')).toBeUndefined();
   });
   it('offers tap_at only with pixels, a step that locates, and the tapAt verb', () => {
     const fixture = context();
-    const pixels = { data: new Uint8Array(0), mediaType: 'image/png' as const, width: 800, height: 600, scale: 1, maskedRegionCount: 0 };
+    const pixels = { data: new Uint8Array(0), mediaType: 'image/png' as const, width: 800, height: 600, scale: 1 };
     const space = actionSpace(fixture.ctx, { path: '/', viewport: { width: 800, height: 600 }, tree: tree([{ id: 'a', role: 'button', name: 'Add' }]), pixels, locates: true }, true);
     expect(space.tapAt).toBe(true);
     expect(space.operation('tap_at')).toBe('tap_at');

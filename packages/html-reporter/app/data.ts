@@ -73,7 +73,9 @@ function attemptViews(result: Result, groups: ReadonlyMap<string, SerialGroup>):
       environment: attempt.environment,
     }));
   }
-  return (groups.get(result.serialGroupId)?.attempts ?? []).map((attempt) => {
+  const attempts = groups.get(result.serialGroupId)?.attempts ?? [];
+  const mine = attempts.filter((attempt) => attempt.members.some((candidate) => candidate.testId === result.testId));
+  return mine.map((attempt) => {
     const member = attempt.members.find((candidate) => candidate.testId === result.testId);
     const hideGroupError = member?.status === 'passed' || (member?.status === 'skipped' && member.skip?.cause !== 'hook-failed');
     return {
@@ -128,12 +130,16 @@ export function repeatSuffix(result: Result): string {
   return result.repeat === undefined || result.repeat === 0 ? '' : ` (repeat #${result.repeat})`;
 }
 
+const UNSPACED_SCRIPTS = ['Han', 'Hiragana', 'Katakana', 'Thai', 'Lao', 'Khmer', 'Myanmar'].map((script) => `\\p{scx=${script}}`).join('');
+const SPACED_CHAR = `[[\\p{L}\\p{N}]--[${UNSPACED_SCRIPTS}]]`;
+const WORD_START = `(?:(?<!${SPACED_CHAR})|(?!${SPACED_CHAR}))`;
+
 export function matchesSearch(result: Result, search: string): boolean {
   const words = search.toLowerCase().split(/\s+/u).filter((word) => word !== '');
   if (words.length === 0) return true;
   const agent = result.agent === 'default' ? [] : [result.agent];
   const haystack = [testTitle(result), result.file, result.targetId, ...agent, ...result.tags].join(' ').toLowerCase();
-  return words.every((word) => new RegExp(`(?:^|[^\\p{L}\\p{N}])${word.replaceAll(/[\\^$.*+?()[\]{}|/]/gu, '\\$&')}`, 'u').test(haystack));
+  return words.every((word) => new RegExp(`${WORD_START}${word.replaceAll(/[\\^$.*+?()[\]{}|/]/gu, '\\$&')}`, 'v').test(haystack));
 }
 
 export function onTarget(results: readonly Result[], target: string | undefined): readonly Result[] {
@@ -153,6 +159,10 @@ export function loadWarnings(run: Run): LoadWarning[] {
   const own = run.systemLoad?.warning === undefined ? [] : [{ text: run.systemLoad.warning }];
   const shards = (run.merge?.shards ?? []).flatMap(({ index, systemLoad }) => (systemLoad?.warning === undefined ? [] : [{ shard: index, text: systemLoad.warning }]));
   return [...own, ...shards];
+}
+
+export function isCiRun(run: Run): boolean {
+  return run.ci !== undefined || (run.merge?.shards.some((shard) => shard.ci !== undefined) ?? false);
 }
 
 export function statusTabs(counts: Readonly<Record<StatusFilter, number>>, active: StatusFilter): StatusFilter[] {

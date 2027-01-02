@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
+import { querySelectorAllDeep, queryXPath } from '@e2e-dev/dom';
 import { call, openHandle, startWorker, testPage, type AnySurface, type AnyWorker, type OpenedHandle } from '../helpers/harness.ts';
-import { querySelectorAllDeep, queryXPath } from '../../src/chromium/in-page/node-ops.ts';
 
 const op = call({ timeoutMs: 15_000 });
 
@@ -214,6 +214,16 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectIds('role=table[name="Invoices"s]', ['captioned']);
   });
 
+  it('names an element by its aria-label or content when its aria-labelledby targets hold only whitespace', async () => {
+    await setPage(`
+      <span id="blank"> </span><span id="empty"></span>
+      <button aria-labelledby="blank" aria-label="Close" data-testid="close">x</button>
+      <button aria-labelledby="empty blank" data-testid="save">Save</button>
+    `);
+    expect((await handle.locate(byRole('button'), op)).map((node) => [node.testId, node.name])).toEqual([['close', 'Close'], ['save', 'Save']]);
+    await expectIds('role=button[name="Close"s]', ['close']);
+  });
+
   it('names a figure whose aria-labelledby target is empty with the empty name, not its figcaption', async () => {
     await setPage('<span id="variant"></span><figure aria-labelledby="variant" data-testid="photo"><img alt="Back view"><figcaption>Trail pack</figcaption></figure>');
     await expectIds('role=figure[name=""]', ['photo']);
@@ -242,6 +252,19 @@ describe('Chromium CDP selector and role-query parity', () => {
     await setPage('<table><tr><td data-testid="report">Summary <table summary="Sales by region"><tr><td>East</td></tr></table></td></tr></table>');
     expect((await handle.locate(byRole('cell', 'Summary Sales by region'), op)).map((node) => [node.testId, node.name])).toEqual([['report', 'Summary Sales by region']]);
     await expectIds('role=cell[name="Summary Sales by region"s]', ['report']);
+  });
+
+  it('names a table with an empty caption by that caption, not its title', async () => {
+    await setPage(`
+      <table title="Unified patch" data-testid="patch"><caption></caption><tr><th scope="row">7</th><td>await backoff(attempt)</td></tr></table>
+      <table title="Split patch" data-testid="nocap"><tr><th scope="row">8</th><td>return retry()</td></tr></table>
+      <table title="Folded patch" data-testid="folded"><caption hidden></caption><tr><th scope="row">9</th><td>throw error</td></tr></table>
+    `);
+    expect(await handle.locate(byRole('table', 'Unified patch'), op)).toEqual([]);
+    expect((await handle.locate(byRole('table', 'Split patch'), op)).map((node) => [node.testId, node.name])).toEqual([['nocap', 'Split patch']]);
+    expect((await handle.locate(byRole('table', 'Folded patch'), op)).map((node) => [node.testId, node.name])).toEqual([['folded', 'Folded patch']]);
+    expect((await handle.locate(rawSelector('[data-testid="patch"]'), op)).map((node) => node.name ?? '')).toEqual(['']);
+    await expectIds('role=table[name="Unified patch"s]', []);
   });
 
   it('aligns raw role= names that hold a presentational icon, whose alt and title add nothing', async () => {
@@ -749,6 +772,16 @@ describe('Chromium CDP selector and role-query parity', () => {
     const reply = { kind: 'string', value: 'Reply', exact: false } as const;
     const lastReply: LocatorExpression = { kind: 'filter', source: { kind: 'index', index: 'last', source: rawSelector('a,button') }, hasText: reply };
     expect(await handle.locate({ kind: 'filter', source: ticket, has: lastReply }, op)).toHaveLength(1);
+  });
+
+  it('aligns raw role= names that hold a nested element listing itself in aria-labelledby', async () => {
+    await setPage(`
+      <span id="file">Report</span>
+      <ul role="menu"><li role="menuitem" data-testid="dl"><a id="action" href="/report" aria-labelledby="action file">Download</a></li><li role="menuitem" data-testid="img"><img id="icon" alt="Download" aria-labelledby="icon file"></li></ul>
+    `);
+    expect((await handle.locate(byRole('menuitem'), op)).map((node) => [node.testId, node.name])).toEqual([['dl', 'Download Report'], ['img', 'Download Report']]);
+    await expectIds('role=menuitem[name="Download Report"s]', ['dl', 'img']);
+    await expectIds('role=menuitem[name="Report"s]', []);
   });
 
   it("lists a scope host's own shadow matches before its slotted children's shadow matches", async () => {

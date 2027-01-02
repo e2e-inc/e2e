@@ -53,6 +53,154 @@ describe('pointer input in a hidden window', () => {
   });
 });
 
+const DRAG_PAGE = `<title>Drag</title><body style="margin:0">
+  <div id="source" draggable="true" style="width:100px;height:100px">Source</div>
+  <div id="zone" style="width:100px;height:100px;margin-top:100px">Zone</div>
+  <output></output>
+  <script>
+    const source = document.getElementById('source');
+    const zone = document.getElementById('zone');
+    const output = document.querySelector('output');
+    source.addEventListener('dragstart', (event) => event.dataTransfer.setData('text/plain', 'payload'));
+    source.addEventListener('dragend', (event) => {
+      if (output.textContent === '') output.textContent = 'ended ' + event.dataTransfer.dropEffect;
+    });
+    zone.addEventListener('dragover', (event) => event.preventDefault());
+    zone.addEventListener('drop', (event) => {
+      event.preventDefault();
+      output.textContent = 'dropped ' + event.dataTransfer.getData('text/plain');
+    });
+  </script></body>`;
+
+describe('pointer input to a cross-origin frame', () => {
+  it('delivers screen.tapAt() to a cross-origin frame right after a reload', async () => {
+    await using context = await launchApp(`const http = require('node:http');
+const serve = (html) => http.createServer((_request, response) => { response.writeHead(200, { 'Content-Type': 'text/html' }); response.end(html); });
+const inner = serve('<body style="margin:0"><button style="width:200px;height:60px">Frame</button><script>document.querySelector("button").onclick = () => parent.postMessage(1, "*")</script>');
+inner.listen(0, '127.0.0.1', () => {
+  const outer = serve('<title>Framed</title><body style="margin:0"><p id="log">taps:</p><script>onmessage = () => { log.textContent += "x" }</script><iframe src="http://localhost:' + inner.address().port + '/" style="width:300px;height:80px;border:0;position:fixed;left:0;top:100px"></iframe>');
+  outer.listen(0, '127.0.0.1', () => app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + outer.address().port + '/')));
+});`);
+    await context.app.open();
+    const { screen } = context;
+
+    for (const taps of ['taps:x', 'taps:x', 'taps:x']) {
+      await screen.reload();
+      await screen.tapAt({ x: 45, y: 130 });
+      await expect(screen.getByText(taps)).toBeVisible();
+    }
+  });
+});
+
+describe('HTML drag through screen.mouse', () => {
+  it('drops on a zone that one move after the drag start reaches', async () => {
+    await using context = await launchApp(oneWindow(DRAG_PAGE));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.mouse.move(50, 50);
+    await screen.mouse.down();
+    await screen.mouse.move(70, 50);
+    await screen.mouse.move(50, 250);
+    await screen.mouse.up();
+
+    await expect(screen.getByRole('status')).toHaveText('dropped payload');
+  });
+
+  it('cancels the drag on Escape, so the release drops nothing', async () => {
+    await using context = await launchApp(oneWindow(DRAG_PAGE));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.mouse.move(50, 50);
+    await screen.mouse.down();
+    await screen.mouse.move(50, 250);
+    await screen.mouse.move(55, 250);
+    await screen.keyboard.press('Escape');
+    await screen.mouse.move(60, 250);
+    await screen.mouse.up();
+
+    await expect(screen.getByRole('status')).toHaveText('ended none');
+  });
+});
+
+const dropPage = (gap: number, script: string) => `<title>Drop</title><body style="margin:0">
+  <div id="source" draggable="true" style="width:100px;height:100px">Source</div>
+  <div id="board" style="margin-top:${gap}px"><div style="width:100px;height:100px">Zone</div></div>
+  <output></output>
+  <script>
+    const source = document.getElementById('source');
+    const output = document.querySelector('output');
+    source.addEventListener('dragstart', (event) => event.dataTransfer.setData('text/plain', 'payload'));
+    document.addEventListener('dragover', (event) => { if (event.target.textContent === 'Zone') event.preventDefault(); });
+    document.addEventListener('drop', (event) => { event.preventDefault(); output.textContent = 'dropped ' + event.dataTransfer.getData('text/plain'); });
+    ${script}
+  </script></body>`;
+
+describe('HTML drag through dragTo', () => {
+  it.each([
+    ['must be scrolled into view', dropPage(1500, '')],
+    ['moves when the drag starts', dropPage(100, "source.addEventListener('dragstart', () => setTimeout(() => { source.style.display = 'none'; }));")],
+    ['is replaced when the source is pressed', dropPage(100, "source.addEventListener('pointerdown', () => { document.getElementById('board').innerHTML = '<div style=\"width:100px;height:100px\">Zone</div>'; });")],
+  ])('drops on a zone that %s', async (_name, page) => {
+    await using context = await launchApp(oneWindow(page));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.getByText('Source').dragTo(screen.getByText('Zone'), { timeout: 5_000 });
+
+    await expect(screen.getByRole('status')).toHaveText('dropped payload');
+  });
+
+  it('drops a pointer drag from a handle smaller than the activation distance', async () => {
+    await using context = await launchApp(oneWindow(`<title>Sort</title><body style="margin:0">
+  <ul style="margin:0;padding:0;list-style:none;user-select:none"><li style="height:48px"><i style="display:inline-block;width:16px;height:16px">=</i>Draft</li><li style="height:48px">Review</li><li style="height:48px">Done</li></ul>
+  <output></output>
+  <script>
+    let start = null;
+    let active = false;
+    let over = null;
+    document.querySelector('ul').addEventListener('pointerdown', (event) => { start = { x: event.clientX, y: event.clientY }; });
+    addEventListener('pointermove', (event) => {
+      if (start === null) return;
+      if (!active) {
+        active = Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8;
+        return;
+      }
+      over = document.elementFromPoint(event.clientX, event.clientY);
+    });
+    addEventListener('pointerup', () => { document.querySelector('output').textContent = active ? over?.textContent : 'not dragged'; start = null; });
+  </script></body>`));
+    await context.app.open();
+    const { screen } = context;
+
+    await screen.getByText('=').dragTo(screen.getByText('Done'), { timeout: 5_000 });
+
+    await expect(screen.getByRole('status')).toHaveText('Done');
+  });
+
+  it('presses nothing on the source when the drop target stays covered', async () => {
+    await using context = await launchApp(oneWindow(dropPage(100, "addEventListener('mousedown', () => { output.textContent = 'pressed'; }); document.getElementById('board').insertAdjacentHTML('beforeend', '<div style=\"position:relative;top:-100px;height:100px;background:white\">Cover</div>');")));
+    await context.app.open();
+    const { screen } = context;
+
+    await expect(screen.getByText('Source').dragTo(screen.getByText('Zone'), { timeout: 1_500 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+
+    expect(await screen.getByRole('status').textContent()).toBe('');
+  });
+});
+
+describe('keyboard input to a new window', () => {
+  it('types into the autofocused field right after open', async () => {
+    await using context = await launchApp(oneWindow('<title>Login</title><input autofocus aria-label="Login">'));
+    await context.app.open();
+
+    await context.screen.keyboard.type('abc');
+
+    await expect(context.screen.getByRole('textbox')).toHaveValue('abc');
+  });
+});
+
 describe('held input across windows', () => {
   it('leaves no modifier held in other windows after a key press times out on a busy window', async () => {
     const page = (title: string) => JSON.stringify(dataUrl(`<title>${title}</title><input aria-label="Field" value="abc">`));
@@ -81,5 +229,28 @@ describe('held input across windows', () => {
     await first.keyboard.type('x');
 
     await expect(first.getByRole('textbox')).toHaveValue('abcx');
+  });
+});
+
+describe('input to a crashed window', () => {
+  it('fails keyboard and mouse input once the renderer crashes, and back() still recovers the window', async () => {
+    const page = (title: string) => JSON.stringify(dataUrl(`<title>${title}</title><input aria-label="Name">`));
+    await using context = await launchApp(`app.whenReady().then(async () => {
+  const window = new BrowserWindow({ show: false });
+  await window.loadURL(${page('First')});
+  await window.loadURL(${page('Second')});
+});`);
+    await context.app.open();
+    const { screen } = context;
+    await expect(screen).toHaveTitle('Second');
+
+    await context.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.forcefullyCrashRenderer());
+    await expect.poll(async () => (await context.app.errors.snapshot()).map(({ name }) => name)).toEqual(['Crash']);
+
+    await expect(screen.keyboard.press('Enter')).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+    await expect(screen.mouse.move(10, 10)).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+
+    await screen.back();
+    await expect(screen).toHaveTitle('First');
   });
 });

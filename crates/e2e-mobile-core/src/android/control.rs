@@ -1,0 +1,1279 @@
+//! Apps, permissions, and the state of the device outside the screen.
+
+use super::adb::{Device, Shell, quote, said};
+use super::agent::unique_name;
+use super::console::{Console, Posture, port_of};
+use super::input::{Screen, keycode};
+use super::protocol::{Arguments, KeyGoal, LockState, Operation, Reader, Tree};
+use super::tree::PROMPTS;
+use super::{AndroidSession, CLEANUP, confirm};
+use crate::call::Call;
+use crate::types::*;
+use std::fs::File;
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const POLL: Duration = Duration::from_millis(32);
+
+/// Longer than Android takes to turn a radio or the display, and short enough to go on when it does not.
+const TAKES_EFFECT: Duration = Duration::from_secs(3);
+
+/// How long a change that Android accepted may take to show. A busy device takes many times what an idle one does, and giving
+/// up sooner fails a call whose change is still on its way.
+const SHOWS: Duration = Duration::from_secs(20);
+
+/// How long Android may take to turn Wi-Fi off by itself after airplane mode came on. It tells the Wi-Fi service only after
+/// the setting shows.
+const WIFI_FOLLOWS: Duration = Duration::from_millis(1500);
+
+/// Android's setting for whether Wi-Fi stays on in airplane mode, which it remembers from the last time the user turned Wi-Fi
+/// on there.
+const WIFI_ON_FLIGHTS: &str = "wifi_apm_state";
+
+const FOLDS: Duration = Duration::from_secs(15);
+
+/// The lock screen can come up a moment after an emulator folded, so it has to stay away for this many looks in a row.
+const CLEAR_LOOKS: u32 = 3;
+const CLEAR_LOOK_GAP: Duration = Duration::from_millis(250);
+
+/// What became of a lock screen that was asked to make way.
+enum Lock {
+    Open {
+        /// True when this call actually woke or dismissed a lock screen rather than finding it already open.
+        dismissed: bool,
+    },
+    /// It wants a PIN, a pattern, or a password.
+    Asks,
+    Stays,
+}
+
+/// How long an app may take to be in front once Android said that it started.
+const COMES_TO_FRONT: Duration = Duration::from_secs(5);
+
+/// How long another app may be in front while Android has not answered a start, and how often to look. Android puts the app
+/// in front as soon as it takes the start, before the app runs.
+const FRONT_TAKEN: Duration = Duration::from_secs(2);
+const FRONT_LOOK: Duration = Duration::from_millis(100);
+
+/// How long another app holds the front of one that started before that one is asked forward.
+const FRONT_LOST: Duration = Duration::from_millis(400);
+
+/// How long an emulator's GPS takes to start once location is on. It drops a place that comes earlier.
+const GPS_STARTS: Duration = Duration::from_millis(250);
+
+/// `Intent.FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`, with which a launcher brings a running app back.
+const AS_LAUNCHER: &str = "0x10200000";
+/// The same with `FLAG_ACTIVITY_CLEAR_TASK`. The screens other apps put on top of the ended one stay otherwise.
+const AFRESH: &str = "0x10208000";
+
+/// The location providers an app can ask, each of which a phone lets the shell stand in for.
+const PROVIDERS: [&str; 3] = ["gps", "network", "fused"];
+
+/// The Android permissions behind each name. The older ones are what an older app declares.
+fn android_permissions(permission: Permission) -> Option<&'static [&'static str]> {
+    Some(match permission {
+        Permission::All | Permission::Siri => return None,
+        Permission::Camera => &["android.permission.CAMERA"],
+        Permission::Microphone => &["android.permission.RECORD_AUDIO"],
+        Permission::Photos => &[
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_VIDEO",
+            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+            "android.permission.READ_EXTERNAL_STORAGE",
+        ],
+        Permission::Contacts => &["android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS"],
+        Permission::Notifications => &[NOTIFICATIONS],
+        // Android keeps reminders in the calendar.
+        Permission::Calendar | Permission::Reminders => &["android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"],
+        Permission::Location => &["android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION"],
+        Permission::Motion => &["android.permission.ACTIVITY_RECOGNITION", "android.permission.BODY_SENSORS"],
+        Permission::MediaLibrary => &[
+            "android.permission.READ_MEDIA_AUDIO",
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_VIDEO",
+            "android.permission.READ_EXTERNAL_STORAGE",
+            "android.permission.WRITE_EXTERNAL_STORAGE",
+        ],
+    })
+}
+
+/// Additional permissions in the same Android runtime permission group that must also be revoked or cleared on `deny`
+/// and `reset` so Android does not silently auto-grant the rest of the group, without widening `grant`.
+fn related_permissions(permission: Permission) -> &'static [&'static str] {
+    match permission {
+        Permission::Contacts => &["android.permission.GET_ACCOUNTS"],
+        Permission::Location => &["android.permission.ACCESS_BACKGROUND_LOCATION"],
+        Permission::Motion => &["android.permission.BODY_SENSORS_BACKGROUND"],
+        Permission::Photos => &["android.permission.WRITE_EXTERNAL_STORAGE", "android.permission.ACCESS_MEDIA_LOCATION"],
+        Permission::MediaLibrary => &["android.permission.READ_MEDIA_VISUAL_USER_SELECTED", "android.permission.ACCESS_MEDIA_LOCATION"],
+        _ => &[],
+    }
+}
+
+const NOTIFICATIONS: &str = "android.permission.POST_NOTIFICATIONS";
+
+/// What the package manager says of a permission that a user cannot set either, such as one a device policy holds.
+const FIXED: [&str; 5] =
+    ["not a changeable permission", "managed by role", "is not a runtime permission", "policy fixed permission", "system fixed permission"];
+
+impl AndroidSession {
+    /// Runs a command that changes something and prints nothing when it worked.
+    fn silent(&mut self, arguments: &[&str], call: &Call) -> Outcome<()> {
+        silent(&self.device, arguments, call)
+    }
+
+    fn put_setting(&mut self, namespace: &str, name: &str, value: Option<&str>, call: &Call) -> Outcome<()> {
+        match value {
+            Some(value) => self.silent(&["settings", "put", namespace, name, value], call),
+            None => self.silent(&["settings", "delete", namespace, name], call),
+        }
+    }
+
+    // Apps
+
+    fn user(&mut self, call: &Call) -> Outcome<String> {
+        if self.user.is_none() {
+            let user = self.device.ask(&["activity", "get-current-user"], call)?;
+            self.user = Some(if user.parse::<u32>().is_ok() { user } else { "0".into() });
+        }
+        Ok(self.user.clone().unwrap_or_default())
+    }
+
+    fn is_installed(&mut self, package: &str, call: &Call) -> Outcome<bool> {
+        let user = self.user(call)?;
+        Ok(self.device.ask(&["package", "path", "--user", &user, package], call)?.starts_with("package:"))
+    }
+
+    fn require_installed(&mut self, package: &str, call: &Call) -> Outcome<()> {
+        if self.is_installed(package, call)? {
+            return Ok(());
+        }
+        Err(DriverFailure::new(DriverErrorCode::AppNotInstalled, format!("{}: {package} is not installed on {}", call.label(), self.device.serial())))
+    }
+
+    pub(super) fn launch_app(&mut self, params: &AppOpenParams, call: &Call) -> Outcome<ForegroundAppInfo> {
+        if !params.environment.is_empty() {
+            return Err(DriverFailure::unsupported(format!("{}: Android starts an app with no environment of its own; pass launch arguments", call.label())));
+        }
+        let bundle_id = params.bundle_id.as_deref();
+        let mut command = vec!["activity", "start-activity", "-W"];
+        let (category, component);
+        let link = params.url.as_deref().map(|url| ["-a", "android.intent.action.VIEW", "-d", url]);
+        match (link, bundle_id) {
+            (Some(link), _) => {
+                command.extend(link);
+                command.extend(["-c", "android.intent.category.BROWSABLE"]);
+                if let Some(package) = bundle_id {
+                    self.require_installed(package, call)?;
+                    command.extend(["-p", package]);
+                }
+                if params.relaunch {
+                    command.extend(["-f", AFRESH]);
+                }
+            }
+            (None, Some(package)) => {
+                (category, component) = self.launcher_of(package, call)?;
+                command.extend([
+                    "-a",
+                    "android.intent.action.MAIN",
+                    "-c",
+                    category,
+                    "-f",
+                    if params.relaunch { AFRESH } else { AS_LAUNCHER },
+                    "-n",
+                    &component,
+                ]);
+            }
+            (None, None) => return Err(DriverFailure::invalid_argument(format!("{}: name an app, a url, or both", call.label()))),
+        }
+        command.extend(params.arguments.iter().map(String::as_str));
+        // The app's own arguments may name another link, and the last one counts. Those that end the options end them before this.
+        command.extend(link.iter().flatten());
+        if !self.is_tv() {
+            self.leave_lock_screen(call)?;
+        }
+        let ended = bundle_id.filter(|_| params.relaunch);
+        if let Some(package) = ended {
+            self.stop_app(package, call)?;
+        } else if let Some(package) = bundle_id
+            && self.has_crashed(package, call)?
+        {
+            return Err(DriverFailure::new(DriverErrorCode::AppCrashed, format!("{}: {package} crashed, and its crash dialog is up", call.label()))
+                .with_hint("relaunch the app"));
+        }
+        let starts = ended.is_some() || bundle_id.is_some_and(|package| link.is_some() && self.is_gone(package, call));
+        let started = self.start(&command, bundle_id.filter(|_| link.is_none()), call).and_then(|(answer, reclaimed)| {
+            let started = started_package(&answer).map_err(|reason| said(call, "Android did not open the app", &reason))?;
+            let package = bundle_id.or(started).map(str::to_owned);
+            package.map(|package| (package, reclaimed)).ok_or_else(|| said(call, "Android did not name the app it opened", &answer).delivered())
+        });
+        let (package, reclaimed) = started.map_err(|failure| if ended.is_some() { failure.delivered() } else { failure })?;
+        // A link may leave an app that already ran for another one.
+        if params.url.is_none() || starts {
+            let front = self.wait_for_front(&package, link.is_none() && !reclaimed, call).map_err(DriverFailure::delivered)?;
+            self.opened = Some(package);
+            return Ok(front);
+        }
+        self.opened = Some(package.clone());
+        let front = self.front(call).ok().flatten().filter(|front| front.bundle_id == package);
+        Ok(front.unwrap_or(ForegroundAppInfo { bundle_id: package, name: None, pid: None }))
+    }
+
+    /// Runs the command that starts the app, and gives what Android said along with whether it already reclaimed the front.
+    /// With `-W` it says nothing until the app drew, which never comes when another app takes the front back right after the
+    /// start. Settings does: it opens the page of an app through a screen that starts the real one a quarter of a second later,
+    /// over whatever came to the front meanwhile. The app is then asked forward once more, without the wait. A link has no
+    /// `package` to hold in front: the app may hand it to another one, which is then where the link went.
+    fn start(&mut self, command: &[&str], package: Option<&str>, call: &Call) -> Outcome<(String, bool)> {
+        let Some(package) = package else { return Ok((self.device.cmd(command, call)?, false)) };
+        let (agent, mut away) = (&mut self.agent, None::<Instant>);
+        let answer = self.device.cmd_while(command, FRONT_LOOK, call, || {
+            let front = Reader::new(&agent.request(Operation::Foreground, &Arguments::default(), call)?).foreground()?.package;
+            let other = front.is_some_and(|shown| shown != package && !PROMPTS.contains(&shown.as_str()));
+            away = away.filter(|_| other).or_else(|| other.then(Instant::now));
+            Ok(away.is_none_or(|since| since.elapsed() < FRONT_TAKEN))
+        })?;
+        if let Some(answer) = answer {
+            return Ok((answer, false));
+        }
+        // The first start was sent, so the app may be open whatever becomes of this one.
+        Ok((self.ask_forward(package, call).map_err(DriverFailure::delivered)?, true))
+    }
+
+    /// Brings the app that runs to the front as a launcher does, and gives what Android said.
+    fn ask_forward(&mut self, package: &str, call: &Call) -> Outcome<String> {
+        let (category, component) = self.launcher_of(package, call)?;
+        let forward = ["activity", "start-activity", "-a", "android.intent.action.MAIN", "-c", category, "-f", AS_LAUNCHER, "-n", &component];
+        let answer = self.device.cmd(&forward, call)?;
+        started_package(&answer).map_err(|reason| said(call, "Android did not open the app", &reason))?;
+        Ok(answer)
+    }
+
+    /// Whether the app runs and has a screen to bring back for the active user. The process of one that closed its last screen
+    /// stays for a while, and asking that one forward would start it anew.
+    fn has_screen(&mut self, package: &str, call: &Call) -> Outcome<bool> {
+        let user = self.user(call)?;
+        let tasks = self.device.shell(&format!("pidof {} >/dev/null && cmd activity stack list", quote(package)), call)?.text();
+        let component = format!(": {package}/");
+        Ok(tasks.lines().any(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("taskId=") && trimmed.contains(&component) && task_matches_user(trimmed, &user)
+        }))
+    }
+
+    /// Waits until the app is in front, or under a prompt of the system. Settings resumes when the app over it is ended, and
+    /// may open its next page after Android said that the app started. `reclaims` asks the app forward once when that happens.
+    fn wait_for_front(&mut self, package: &str, mut reclaims: bool, call: &Call) -> Outcome<ForegroundAppInfo> {
+        let (mut other, mut lost) = (None, None::<Instant>);
+        let front = call.until(COMES_TO_FRONT, POLL, || {
+            let front = self.foreground(call)?;
+            // Android names a crashed app as the one in front when a screen from before is left under the crash dialog.
+            if self.has_crashed(package, call)? {
+                return Err(DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: {package} crashed as it started", call.label()))
+                    .with_hint("look for its crash in logcat"));
+            }
+            Ok(match front.package {
+                Some(shown) if shown == package => Some(ForegroundAppInfo { bundle_id: shown, name: front.label, pid: front.pid }),
+                Some(shown) if PROMPTS.contains(&shown.as_str()) => Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None, pid: None }),
+                shown => {
+                    let taken = shown.is_some() && !front.is_home;
+                    lost = lost.filter(|_| taken).or_else(|| taken.then(Instant::now));
+                    if reclaims && lost.is_some_and(|since| since.elapsed() >= FRONT_LOST) {
+                        reclaims = false;
+                        if self.has_screen(package, call)? {
+                            self.ask_forward(package, call)?;
+                        }
+                    }
+                    other = shown;
+                    None
+                }
+            })
+        })?;
+        front.ok_or_else(|| {
+            let other = other.as_deref().unwrap_or("no app");
+            DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: {package} did not come to the front, where {other} is", call.label()))
+                .with_hint("the app may have crashed as it started")
+        })
+    }
+
+    /// The activity a launcher starts for the app, after the category that has it.
+    fn launcher_of(&mut self, package: &str, call: &Call) -> Outcome<(&'static str, String)> {
+        let categories = if self.is_tv() { [LEANBACK, LAUNCHER] } else { [LAUNCHER, LEANBACK] };
+        let user = self.user(call)?;
+        for category in categories {
+            // An app with two such activities resolves to the system's chooser, and only the query names them.
+            for lookup in ["resolve-activity", "query-activities"] {
+                let command = ["package", lookup, "--brief", "--user", &user, "-a", "android.intent.action.MAIN", "-c", category, package];
+                let answer = self.device.ask(&command, call)?;
+                if let Some(component) = answer.lines().map(str::trim).find(|line| line.starts_with(&format!("{package}/"))) {
+                    return Ok((category, component.to_owned()));
+                }
+            }
+        }
+        self.require_installed(package, call)?;
+        Err(DriverFailure::engine(format!("{}: {package} has no screen a launcher can open", call.label())).with_hint("open it with a url it handles"))
+    }
+
+    pub(super) fn stop_app(&mut self, package: &str, call: &Call) -> Outcome<()> {
+        let user = self.user(call)?;
+        self.silent(&["activity", "force-stop", "--user", &user, package], call)?;
+        self.has_ended(package);
+        Ok(())
+    }
+
+    /// Whether the app sits at its crash dialog, where bringing it to the front does nothing. A device that cannot tell, as for
+    /// an app of another user, does not keep the app from opening.
+    fn has_crashed(&mut self, package: &str, call: &Call) -> Outcome<bool> {
+        self.agent.attempt(Operation::HasCrashed, &Arguments::default().text(package), call)?.map_or(Ok(false), |answer| Reader::new(&answer).flag())
+    }
+
+    /// Whether the app does not run, as after a permission was taken from it, so that a link starts it.
+    fn is_gone(&self, package: &str, call: &Call) -> bool {
+        self.device.shell(&format!("pidof {}", quote(package)), call).is_ok_and(|answer| answer.text().is_empty())
+    }
+
+    fn has_ended(&mut self, package: &str) {
+        self.opened.take_if(|opened| opened == package);
+    }
+
+    pub(super) fn install(&mut self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
+        let unreadable = |error: std::io::Error| DriverFailure::invalid_argument(format!("{}: could not read {}: {error}", call.label(), params.path));
+        let mut file = File::open(&params.path).map_err(unreadable)?;
+        let metadata = file.metadata().map_err(unreadable)?;
+        if !metadata.is_file() {
+            return Err(DriverFailure::invalid_argument(format!("{}: {} is not an APK file", call.label(), params.path)));
+        }
+        if let Some(ext) = Path::new(&params.path).extension().and_then(|ext| ext.to_str())
+            && !ext.eq_ignore_ascii_case("apk")
+        {
+            if ["aab", "apks", "xapk", "apkm"].iter().any(|bundle| ext.eq_ignore_ascii_case(bundle)) {
+                return Err(DriverFailure::invalid_argument(format!(
+                    "{}: {} is an Android App Bundle or split archive, not an installable APK",
+                    call.label(),
+                    params.path
+                ))
+                .with_hint("build a universal .apk instead"));
+            }
+            return Err(
+                DriverFailure::invalid_argument(format!("{}: {} is not an APK file", call.label(), params.path)).with_hint("pass a built Android .apk file")
+            );
+        }
+        let size = metadata.len();
+        let mut header = [0u8; 4];
+        match file.read_exact(&mut header) {
+            Ok(()) if header == *b"PK\x03\x04" && has_zip_eocd(&mut file, size).map_err(unreadable)? => file.rewind().map_err(unreadable)?,
+            Err(error) if error.kind() != ErrorKind::UnexpectedEof => return Err(unreadable(error)),
+            _ => {
+                return Err(DriverFailure::invalid_argument(format!("{}: {} is not a valid APK file", call.label(), params.path))
+                    .with_hint("check the path and that the file downloaded completely"));
+            }
+        }
+        let user = self.user(call)?;
+        let mut removed = false;
+        if params.reinstall {
+            let package = params.bundle_id.as_deref();
+            let package = package.ok_or_else(|| DriverFailure::invalid_argument(format!("{}: name the app a reinstall removes", call.label())))?;
+            removed = self.remove_app(package, call)?;
+        }
+        self.install_file(params, file, size, &user, call).map_err(|failure| if removed { failure.delivered() } else { failure })
+    }
+
+    fn install_file(&mut self, params: &AppInstallParams, file: File, size: u64, user: &str, call: &Call) -> Outcome<InstalledAppInfo> {
+        let bytes = size.to_string();
+        let command = ["package", "install", "-r", "-t", "--user", user, "-S", &bytes];
+        let answer = self.device.cmd_with_file(&command, file, size, call)?;
+        if !answer.contains("Success") {
+            let failure = said(call, "Android did not install the app", &answer);
+            return Err(match install_hint(&answer) {
+                Some(hint) => failure.with_hint(hint),
+                None => failure,
+            });
+        }
+        let installed = match &params.bundle_id {
+            Some(package) => package.clone(),
+            None => {
+                let newest = self.agent.request(Operation::NewestApp, &Arguments::default(), call).map_err(DriverFailure::delivered)?;
+                Reader::new(&newest).text()?.ok_or_else(|| said(call, "Android did not name the app it installed", "").delivered())?
+            }
+        };
+        let answer = self.agent.request(Operation::App, &Arguments::default().text(&installed), call).map_err(|failure| {
+            let named = params.bundle_id.is_some() && failure.code == DriverErrorCode::AppNotInstalled;
+            let failure = if named { failure.with_hint("the APK holds another app: check its bundle id") } else { failure };
+            failure.delivered()
+        })?;
+        Ok(installed_info(Reader::new(&answer).app()?))
+    }
+
+    pub(super) fn remove_app(&mut self, package: &str, call: &Call) -> Outcome<bool> {
+        if !self.is_installed(package, call)? {
+            return Ok(false);
+        }
+        let user = self.user(call)?;
+        let answer = self.device.cmd(&["package", "uninstall", "--user", &user, package], call)?;
+        self.has_ended(package);
+        if answer.contains("Success") { Ok(true) } else { Err(said(call, &format!("Android did not remove {package}"), &answer)) }
+    }
+
+    pub(super) fn installed_apps(&mut self, call: &Call) -> Outcome<Vec<InstalledAppInfo>> {
+        let answer = self.agent.request(Operation::Apps, &Arguments::default(), call)?;
+        Ok(Reader::new(&answer).list(Reader::app)?.into_iter().map(installed_info).collect())
+    }
+
+    pub(super) fn clear_data(&mut self, package: &str, call: &Call) -> Outcome<()> {
+        self.require_installed(package, call)?;
+        let user = self.user(call)?;
+        let answer = self.device.cmd(&["package", "clear", "--user", &user, package], call)?;
+        self.has_ended(package);
+        if answer.contains("Success") { Ok(()) } else { Err(said(call, &format!("Android did not clear {package}"), &answer)) }
+    }
+
+    fn foreground(&mut self, call: &Call) -> Outcome<super::protocol::Foreground> {
+        let answer = self.agent.request(Operation::Foreground, &Arguments::default(), call)?;
+        Reader::new(&answer).foreground()
+    }
+
+    /// The app in front. The home screen is an app too, but only where the user went there from one: with none open, it is what
+    /// is left.
+    pub(super) fn front(&mut self, call: &Call) -> Outcome<Option<ForegroundAppInfo>> {
+        let front = self.foreground(call)?;
+        let leftover = front.is_home && self.opened.is_none();
+        Ok(front.package.filter(|_| !leftover).map(|bundle_id| ForegroundAppInfo { bundle_id, name: front.label, pid: front.pid }))
+    }
+
+    /// Android goes home a moment after it took the key, and the app stays in front until then.
+    pub(super) fn go_home(&mut self, call: &Call) -> Outcome<()> {
+        self.agent.key(keycode::HOME, 0, KeyGoal::Focus, call)?;
+        let missing = DriverFailure::engine(format!("{}: the home screen did not show", call.label())).with_hint("unlock the device first, if it is locked");
+        confirm(call, SHOWS, POLL, missing, || Ok(self.foreground(call)?.is_home))
+    }
+
+    /// The name of an app under its icon, asked for once.
+    pub(super) fn learn_name(&mut self, package: &str, call: &Call) -> Outcome<()> {
+        if self.app_names.contains_key(package) {
+            return Ok(());
+        }
+        let name = match self.agent.attempt(Operation::App, &Arguments::default().text(package), call)? {
+            Ok(answer) => Reader::new(&answer).app()?.label,
+            Err(_) => None,
+        };
+        self.app_names.insert(package.to_owned(), name);
+        Ok(())
+    }
+
+    // Permissions
+
+    pub(super) fn change_permission(&mut self, params: &PermissionParams, call: &Call) -> Outcome<()> {
+        let package = params.bundle_id.as_str();
+        // Before Android 13 every app may notify until the user turns it off in Settings.
+        let asks_to_notify = self.hello.sdk >= 33;
+        if params.permission == Permission::Notifications && !asks_to_notify {
+            return Err(DriverFailure::unsupported(format!("{}: notifications are no permission before Android 13", call.label())));
+        }
+        let wanted = match params.permission {
+            Permission::All => None,
+            named => Some(android_permissions(named).ok_or_else(|| DriverFailure::unsupported(format!("{}: Android has no Siri permission", call.label())))?),
+        };
+        let related = if params.state == PermissionState::Grant { &[][..] } else { related_permissions(params.permission) };
+        let answer = self.agent.request(Operation::Permissions, &Arguments::default().text(package), call)?;
+        let declared = Reader::new(&answer).list(|reader| Ok(reader.text()?.unwrap_or_default()))?;
+        let mut targets: Vec<&str> =
+            declared.iter().map(String::as_str).filter(|name| wanted.is_none_or(|wanted| wanted.contains(name) || related.contains(name))).collect();
+        if !asks_to_notify {
+            targets.retain(|name| *name != NOTIFICATIONS);
+        }
+        if let (Some(wanted), true, PermissionState::Grant) = (wanted, targets.is_empty(), params.state) {
+            return Err(DriverFailure::invalid_argument(format!("{}: {package} asks for none of {}", call.label(), wanted.join(", ")))
+                .with_hint("declare the permission in the app's manifest"));
+        }
+        if params.state == PermissionState::Reset && self.hello.sdk < 33 {
+            let primary: Vec<&str> = targets.iter().copied().filter(|name| wanted.is_none_or(|wanted| wanted.contains(name))).collect();
+            if !primary.is_empty() {
+                self.require_forgettable(package, &primary, call)?;
+            }
+        }
+        let mut mutated = false;
+        for permission in &targets {
+            let skip_fixed = wanted.is_none() || related.contains(permission);
+            let changed = self.change_one(package, permission, params.state, skip_fixed, call);
+            match changed {
+                Ok(did_change) => mutated |= did_change,
+                Err(failure) => return Err(if mutated { failure.delivered() } else { failure }),
+            }
+        }
+        Ok(())
+    }
+
+    /// Before Android 13 no command makes Android ask again for what the user denied for good, so a reset would change nothing
+    /// and say that it did.
+    fn require_forgettable(&mut self, package: &str, permissions: &[&str], call: &Call) -> Outcome<()> {
+        let user = self.user(call)?;
+        let dump = self.device.shell(&format!("dumpsys package {}", quote(package)), call)?.text();
+        if !dump.contains(&format!("Package [{package}]")) {
+            return Err(said(
+                call,
+                &format!("Android did not say which permissions of {package} are denied for good"),
+                dump.lines().next().unwrap_or_default(),
+            ));
+        }
+        match denied_for_good(&dump, &user).find(|name| permissions.contains(name)) {
+            None => Ok(()),
+            Some(permission) => Err(DriverFailure::unsupported(format!(
+                "{}: {permission} was denied for good, which Android forgets on command only from version 13 on",
+                call.label()
+            ))
+            .with_hint("clear the app's data, which resets its permissions too")),
+        }
+    }
+
+    fn change_one(&mut self, package: &str, permission: &str, state: PermissionState, skip_fixed: bool, call: &Call) -> Outcome<bool> {
+        let user = self.user(call)?;
+        let verb = if state == PermissionState::Grant { "grant" } else { "revoke" };
+        let answer = self.device.cmd(&["package", verb, "--user", &user, package, permission], call)?;
+        if skip_fixed && FIXED.iter().any(|reason| answer.contains(reason)) {
+            return Ok(false);
+        }
+        if is_complaint(&answer) {
+            return Err(said(call, &format!("Android did not {verb} {permission}"), &answer));
+        }
+        // Android asks again only once it forgot that the user was asked, and stops asking once the user said no for good.
+        let verb = match state {
+            // Before Android 13 there is no command that says either.
+            _ if self.hello.sdk < 33 => return Ok(true),
+            PermissionState::Reset => "clear-permission-flags",
+            PermissionState::Deny => "set-permission-flags",
+            PermissionState::Grant => return Ok(true),
+        };
+        let command = ["package", verb, "--user", &user, package, permission, "user-set", "user-fixed"];
+        let flag_answer = self.device.cmd(&command, call).map_err(DriverFailure::delivered)?;
+        if skip_fixed && FIXED.iter().any(|reason| flag_answer.contains(reason)) {
+            return Ok(true);
+        }
+        if is_complaint(&flag_answer) {
+            return Err(said(call, &format!("Android refused `cmd {}`", command.join(" ")), &flag_answer).delivered());
+        }
+        Ok(true)
+    }
+
+    // Radios, looks, and place
+
+    pub(super) fn switch_wifi(&mut self, enabled: bool, call: &Call) -> Outcome<()> {
+        if self.hello.sdk < 30 {
+            let output = self.device.shell_change(&format!("svc wifi {}", if enabled { "enable" } else { "disable" }), call)?;
+            return if output.code == 0 { Ok(()) } else { Err(said(call, "Android did not switch Wi-Fi", &output.text())) };
+        }
+        self.silent(&["wifi", "set-wifi-enabled", if enabled { "enabled" } else { "disabled" }], call)?;
+        confirm(call, SHOWS, POLL, did_not_follow("Wi-Fi", call), || Ok(self.wifi_is_enabled(call)? == enabled))
+    }
+
+    fn wifi_is_enabled(&mut self, call: &Call) -> Outcome<bool> {
+        let status = self.device.ask(&["wifi", "status"], call)?;
+        match (status.contains("Wifi is enabled"), status.contains("Wifi is disabled")) {
+            (true, false) => Ok(true),
+            (false, true) => Ok(false),
+            _ => Err(said(call, "Android did not say whether Wi-Fi is on", &status)),
+        }
+    }
+
+    pub(super) fn switch_airplane_mode(&mut self, enabled: bool, call: &Call) -> Outcome<()> {
+        if self.hello.sdk < 30 {
+            return Err(DriverFailure::unsupported(format!("{}: airplane mode takes Android 11 or later", call.label())));
+        }
+        if enabled {
+            self.take_wifi_off_flights(call)?;
+        }
+        let switched = self.turn_airplane_mode(enabled, call);
+        if !enabled || switched.is_err() {
+            self.restore_wifi_on_flights(&call.cleanup(CLEANUP));
+        }
+        switched
+    }
+
+    /// Makes airplane mode cut Wi-Fi too, for as long as a test has it on.
+    fn take_wifi_off_flights(&mut self, call: &Call) -> Outcome<()> {
+        // One that is still to be put back is the user's; what the device has now is not.
+        if self.wifi_on_flights.is_none() {
+            let before = self.device.ask(&["settings", "get", "secure", WIFI_ON_FLIGHTS], call)?;
+            if before != "null" && before.parse::<u32>().is_err() {
+                // What cannot be put back is left alone, and Wi-Fi is then switched off by itself.
+                return Ok(());
+            }
+            self.wifi_on_flights = Some(before);
+        }
+        let _ = self.put_setting("secure", WIFI_ON_FLIGHTS, Some("0"), call);
+        Ok(())
+    }
+
+    /// Keeps what the setting was when that fails, and while Wi-Fi is still to be given back: turning that on in airplane mode
+    /// changes the setting again.
+    pub(super) fn restore_wifi_on_flights(&mut self, call: &Call) {
+        let Some(before) = self.wifi_on_flights.clone() else { return };
+        let restored = self.put_setting("secure", WIFI_ON_FLIGHTS, Some(before.as_str()).filter(|before| *before != "null"), call);
+        if restored.is_ok() && !self.airplane_disabled_wifi {
+            self.wifi_on_flights = None;
+        }
+    }
+
+    fn turn_airplane_mode(&mut self, enabled: bool, call: &Call) -> Outcome<()> {
+        self.silent(&["connectivity", "airplane-mode", if enabled { "enable" } else { "disable" }], call)?;
+        let wanted = if enabled { "1" } else { "0" };
+        let is_set = || Ok(self.device.ask(&["settings", "get", "global", "airplane_mode_on"], call)? == wanted);
+        confirm(call, SHOWS, POLL, did_not_follow("airplane mode", call), is_set)?;
+        let followed = if enabled { self.cut_wifi(call) } else { self.give_back_wifi(call) };
+        followed.map_err(DriverFailure::delivered)
+    }
+
+    /// Makes sure that Wi-Fi is off in airplane mode. Android turns it on again afterwards only when it turned it off itself,
+    /// so this does it only when Android does not.
+    fn cut_wifi(&mut self, call: &Call) -> Outcome<()> {
+        if call.until(WIFI_FOLLOWS, POLL, || Ok((!self.wifi_is_enabled(call)?).then_some(())))?.is_some() {
+            return Ok(());
+        }
+        // Before the switch, whose answer may get lost.
+        self.airplane_disabled_wifi = true;
+        self.switch_wifi(false, call)
+    }
+
+    /// Turns Wi-Fi on again when airplane mode did not turn it off by itself.
+    pub(super) fn give_back_wifi(&mut self, call: &Call) -> Outcome<()> {
+        if self.airplane_disabled_wifi {
+            self.switch_wifi(true, call)?;
+            self.airplane_disabled_wifi = false;
+        }
+        Ok(())
+    }
+
+    pub(super) fn switch_appearance(&mut self, appearance: Appearance, call: &Call) -> Outcome<()> {
+        let mode = if appearance == Appearance::Dark { "yes" } else { "no" };
+        let answer = self.device.cmd(&["uimode", "night", mode], call)?;
+        if answer.contains(&format!("Night mode: {mode}")) { Ok(()) } else { Err(said(call, "Android did not change its appearance", &answer)) }
+    }
+
+    /// The emulator's console, which listens on the machine the emulator runs on alone.
+    fn console(&self, call: &Call) -> Option<Outcome<Console>> {
+        let port = port_of(self.device.serial()).filter(|_| self.device.server().is_local())?;
+        Some(Console::open(port, call))
+    }
+
+    fn require_console(&self, needs: &str, call: &Call) -> Outcome<Console> {
+        self.console(call).unwrap_or_else(|| Err(DriverFailure::unsupported(format!("{}: {needs} takes an emulator on this machine", call.label()))))
+    }
+
+    fn enable_location(&mut self, enabled: bool, call: &Call) -> Outcome<()> {
+        match self.hello.sdk {
+            30.. => self.silent(&["location", "set-location-enabled", if enabled { "true" } else { "false" }], call),
+            29 => self.put_setting("secure", "location_mode", Some(if enabled { "3" } else { "0" }), call),
+            // Android 9 goes by its providers, each of which is added or removed by itself.
+            _ => self.put_setting("secure", "location_providers_allowed", Some(if enabled { "+gps,+network" } else { "-gps,-network" }), call),
+        }
+    }
+
+    pub(super) fn place(&mut self, params: &LocationParams, call: &Call) -> Outcome<()> {
+        params.validate(call.label())?;
+        let LocationParams { latitude, longitude } = *params;
+        if let Some(console) = self.console(call) {
+            let mut console = console?;
+            return self.with_location(call, |_, starts| {
+                console.set_location(latitude, longitude, call)?;
+                if starts {
+                    call.wait(GPS_STARTS)?;
+                    console.set_location(latitude, longitude, call)?;
+                }
+                Ok(())
+            });
+        }
+        self.place_by_provider(latitude, longitude, call)
+    }
+
+    /// Stands in for the providers of a phone, which has no console.
+    pub(super) fn place_by_provider(&mut self, latitude: f64, longitude: f64, call: &Call) -> Outcome<()> {
+        if self.hello.sdk < 31 {
+            return Err(DriverFailure::unsupported(format!("{}: a phone takes a location from Android 12 on", call.label())));
+        }
+        self.with_location(call, |session, _| {
+            session.stand_in.report(&session.device, &format!("{latitude},{longitude}"), call).inspect_err(|_| {
+                // Half a stand-in would leave the phone with no place at all.
+                let _ = session.stop_standing_in(&call.cleanup(CLEANUP));
+            })
+        })
+    }
+
+    /// Turns location on for a place that `set_up` gives the device. It stays on with the place, and goes off again when there
+    /// is none and it was off before. `set_up` learns whether it only starts now.
+    fn with_location(&mut self, call: &Call, set_up: impl FnOnce(&mut Self, bool) -> Outcome<()>) -> Outcome<()> {
+        let off = !self.location_is_enabled(call)?;
+        self.location_was_off |= off;
+        let enabled = if off { self.enable_location(true, call) } else { Ok(()) };
+        let placed = enabled.and_then(|()| set_up(self, off).map_err(DriverFailure::delivered));
+        if placed.is_ok() {
+            self.location_was_off = false;
+        } else {
+            let _ = self.give_back_location(&call.cleanup(CLEANUP));
+        }
+        placed
+    }
+
+    fn location_is_enabled(&mut self, call: &Call) -> Outcome<bool> {
+        if self.hello.sdk < 29 {
+            let allowed = self.device.ask(&["settings", "get", "secure", "location_providers_allowed"], call)?;
+            return Ok(allowed.split(',').any(|provider| matches!(provider, "gps" | "network")));
+        }
+        if self.hello.sdk < 31 {
+            return Ok(!matches!(self.device.ask(&["settings", "get", "secure", "location_mode"], call)?.as_str(), "0" | "null"));
+        }
+        let answer = self.device.ask(&["location", "is-location-enabled"], call)?;
+        answer.parse().map_err(|_| said(call, "Android did not say whether location is on", &answer))
+    }
+
+    /// Turns location off when a place that could not be set up turned it on.
+    pub(super) fn give_back_location(&mut self, call: &Call) -> Outcome<()> {
+        if self.location_was_off {
+            self.enable_location(false, call)?;
+            self.location_was_off = false;
+        }
+        Ok(())
+    }
+
+    /// Gives a phone its own location back.
+    pub(super) fn stop_standing_in(&mut self, call: &Call) -> Outcome<()> {
+        self.stand_in.end(&self.device, call)
+    }
+
+    pub(super) fn forget_place(&mut self, call: &Call) -> Outcome<()> {
+        let ended = self.stop_standing_in(call).map_err(DriverFailure::delivered);
+        self.location_was_off = true;
+        ended.and(self.give_back_location(call))
+    }
+
+    pub(super) fn change_locale(&mut self, locale: Option<&str>, call: &Call) -> Outcome<LocaleChange> {
+        let read = |session: &mut Self| {
+            let answer = session.agent.request(Operation::ReadLocale, &Arguments::default(), call)?;
+            Reader::new(&answer).text()
+        };
+        // Every language of the device, in order, since only all of them put it back as it was.
+        let previous = read(self)?;
+        let is_set = |now: &Option<String>, wanted: &str| {
+            now.as_deref().is_some_and(|now| now == wanted || (!wanted.contains(',') && now.split(',').next() == Some(wanted)))
+        };
+        let wanted = locale.or(self.hello.factory_locale.as_deref()).unwrap_or("en-US").to_owned();
+        if !is_set(&previous, &wanted) {
+            // Arm rollback before dispatch so a lost write reply cannot lose the device's original language list.
+            if self.locale_to_restore.is_none() {
+                self.locale_to_restore = previous.clone();
+            }
+            let write = self.agent.request(Operation::WriteLocale, &Arguments::default().text(&wanted), call);
+            let confirmed = write.and_then(|_| confirm(call, SHOWS, POLL, did_not_follow("the locale", call), || Ok(is_set(&read(self)?, &wanted))));
+            if let Err(failure) = confirmed {
+                if let Err(rollback) = self.restore_locale(&call.cleanup(CLEANUP)) {
+                    return Err(failure.with_hint(format!("restoring the previous locale also failed: {}", rollback.message)));
+                }
+                return Err(failure);
+            }
+            self.locale_to_restore = None;
+        }
+        Ok(LocaleChange { previous })
+    }
+
+    pub(super) fn restore_locale(&mut self, call: &Call) -> Outcome<()> {
+        let Some(previous) = self.locale_to_restore.clone() else { return Ok(()) };
+        self.agent.request(Operation::WriteLocale, &Arguments::default().text(&previous), call)?;
+        self.locale_to_restore = None;
+        Ok(())
+    }
+
+    /// Measures the display alone, which takes far less time than a tree.
+    fn measure_display(&mut self, call: &Call) -> Outcome<()> {
+        let display = self.agent.request(Operation::Display, &Arguments::default(), call)?;
+        self.measure(Reader::new(&display).display()?);
+        Ok(())
+    }
+
+    pub(super) fn turn(&mut self, orientation: Orientation, call: &Call) -> Outcome<()> {
+        self.measure_display(call)?;
+        let turns = self.geometry.orientation() != orientation;
+        let rotation = self.geometry.rotation_for(orientation).to_string();
+        if self.hello.sdk >= 30 {
+            // Android 12 gave the command its shorter name.
+            let command = if self.hello.sdk >= 31 { "user-rotation" } else { "set-user-rotation" };
+            self.silent(&["window", command, "lock", &rotation], call)?;
+        } else {
+            self.put_setting("system", "accelerometer_rotation", Some("0"), call)?;
+            self.put_setting("system", "user_rotation", Some(&rotation), call).map_err(DriverFailure::delivered)?;
+        }
+        // An app may keep to one orientation, so a screen that does not turn is no failure.
+        let turned = call.until(TAKES_EFFECT, POLL, || {
+            self.measure_display(call)?;
+            Ok((self.geometry.orientation() == orientation).then_some(()))
+        });
+        if turned.map_err(DriverFailure::delivered)?.is_some() && turns {
+            // The display reports its new rotation before the turn is animated, and until that ends a tree has boxes of neither.
+            self.changed_at = Instant::now();
+            let capped = call.capped(Duration::from_secs(1));
+            match self.wait_still(&SettleParams { quiet_ms: 100, timeout_ms: 1000 }, &capped) {
+                Ok(_) => call.check().map_err(DriverFailure::delivered)?,
+                Err(failure) if failure.code == DriverErrorCode::Timeout && !call.remaining().is_zero() => {
+                    call.check().map_err(DriverFailure::delivered)?;
+                }
+                Err(failure) => return Err(failure.delivered()),
+            }
+        }
+        Ok(())
+    }
+
+    // Emulator sensors
+
+    pub(super) fn shake_device(&mut self, call: &Call) -> Outcome<()> {
+        if self.is_tv() {
+            return Err(DriverFailure::unsupported(format!("{}: a TV has no accelerometer", call.label())));
+        }
+        self.require_console("a shake", call)?.shake(call)
+    }
+
+    pub(super) fn answer_biometric(&mut self, params: &BiometricParams, call: &Call) -> Outcome<()> {
+        if params.sensor != BiometricSensor::Fingerprint {
+            return Err(DriverFailure::unsupported(format!("{}: Android simulates a fingerprint alone", call.label())));
+        }
+        let known = params.result == BiometricMatch::Match;
+        self.require_console("a fingerprint", call)?.touch_fingerprint(known, call)
+    }
+
+    pub(super) fn set_fold(&mut self, pose: FoldPose, call: &Call) -> Outcome<()> {
+        let mut console = self.require_console("a fold", call)?;
+        let (posture, state) = match pose {
+            FoldPose::Closed => (Posture::Closed, "CLOSED"),
+            FoldPose::HalfOpen => (Posture::HalfOpened, "HALF_OPENED"),
+            FoldPose::Open => (Posture::Opened, "OPENED"),
+        };
+        let states = self.device.ask(&["device_state", "print-states"], call)?;
+        let id = match device_state(&states, state) {
+            Some(id) if console.has_hinge(call)? => id,
+            _ => {
+                return Err(DriverFailure::unsupported(format!("{}: {} does not fold that way", call.label(), self.info.name))
+                    .with_hint("use an emulator with a foldable profile"));
+            }
+        };
+        self.display_switched = true;
+        console.set_posture(posture, call).map_err(DriverFailure::delivered)?;
+        let missing = DriverFailure::engine(format!("{}: the emulator did not reach {state}", call.label()));
+        confirm(call, FOLDS, POLL, missing, || {
+            let state = self.device.ask(&["device_state", "print-state"], call)?;
+            Ok(state.split(|char: char| !char.is_ascii_digit()).find(|digits| !digits.is_empty()) == Some(id.as_str()))
+        })?;
+        // The display that comes on can start at the lock screen.
+        let (gap, looks) = if pose == FoldPose::Closed { (CLEAR_LOOK_GAP, CLEAR_LOOKS) } else { (POLL, 1) };
+        let mut clear = 0;
+        let opened = call.until(TAKES_EFFECT, gap, || {
+            let is_clear = self.dismiss_lock(call)?;
+            clear = if is_clear { clear + 1 } else { 0 };
+            Ok((clear == looks).then_some(()))
+        });
+        let locked = || DriverFailure::engine(format!("{}: the emulator reached {state}, but its screen is still locked", call.label()));
+        opened.and_then(|opened| opened.ok_or_else(locked)).map_err(DriverFailure::delivered)
+    }
+
+    // Lock
+
+    pub(super) fn lock_state(&mut self, call: &Call) -> Outcome<LockState> {
+        let answer = self.agent.request(Operation::LockState, &Arguments::default(), call)?;
+        Reader::new(&answer).lock_state()
+    }
+
+    pub(super) fn refuse_tv_lock(&self, call: &Call) -> Outcome<()> {
+        if self.is_tv() { Err(DriverFailure::unsupported(format!("{}: a TV has no lock screen", call.label()))) } else { Ok(()) }
+    }
+
+    pub(super) fn lock_screen(&mut self, call: &Call) -> Outcome<()> {
+        self.refuse_tv_lock(call)?;
+        if self.lock_state(call)?.locked {
+            return Ok(());
+        }
+        let user = self.user(call)?;
+        if self.device.ask(&["lock_settings", "get-disabled", "--user", &user], call)? == "true" {
+            return Err(DriverFailure::unsupported(format!("{}: the device's screen lock is set to None, so nothing locks it", call.label()))
+                .with_hint("set the screen lock to Swipe in Settings > Security"));
+        }
+        self.agent.key(keycode::SLEEP, 0, KeyGoal::Focus, call)?;
+        // A lock with a credential may wait for its "lock after screen timeout" first, up to a minute.
+        let waiting = Duration::from_secs(65);
+        let missing = DriverFailure::engine(format!("{}: the display is off, but Android still reports the screen unlocked", call.label()));
+        confirm(call, waiting, POLL, missing, || Ok(self.lock_state(call)?.locked))
+    }
+
+    fn wake(&mut self, call: &Call) -> Outcome<()> {
+        self.agent.key(keycode::WAKEUP, 0, KeyGoal::Focus, call)?;
+        self.device.cmd(&["window", "dismiss-keyguard"], call).map(drop).map_err(DriverFailure::delivered)
+    }
+
+    /// Whether the screen is on and unlocked. Android drops a dismissal that comes while the display still turns on, so each
+    /// look that finds the lock sends another.
+    fn dismiss_lock(&mut self, call: &Call) -> Outcome<bool> {
+        let state = self.lock_state(call)?;
+        if state.locked && !state.credential {
+            self.wake(call)?;
+        }
+        Ok(state.awake && !state.locked)
+    }
+
+    /// Turns the display on and leaves a lock screen that asks for nothing, as a swipe does. One that asks for a PIN, a
+    /// pattern, or a password is its owner's to open.
+    fn open_lock(&mut self, call: &Call) -> Outcome<Lock> {
+        let state = self.lock_state(call)?;
+        if state.locked && state.credential {
+            return Ok(Lock::Asks);
+        }
+        if state.awake && !state.locked {
+            return Ok(Lock::Open { dismissed: false });
+        }
+        self.wake(call)?;
+        let left = call.until(SHOWS, POLL, || Ok(self.dismiss_lock(call)?.then_some(()))).map_err(DriverFailure::delivered)?;
+        Ok(if left.is_some() { Lock::Open { dismissed: true } } else { Lock::Stays })
+    }
+
+    /// Makes way for an app, which Android opens neither over a lock screen nor on a display that is off. The lock screen a
+    /// phone comes up with after its system started again is the one this leaves.
+    fn leave_lock_screen(&mut self, call: &Call) -> Outcome<()> {
+        match self.open_lock(call)? {
+            Lock::Open { .. } => Ok(()),
+            Lock::Asks | Lock::Stays => Err(DriverFailure::new(DriverErrorCode::AppNotOpen, format!("{}: the Android screen is locked", call.label()))
+                .with_hint("unlock the device before opening the app")),
+        }
+    }
+
+    pub(super) fn unlock_screen(&mut self, call: &Call) -> Outcome<()> {
+        self.refuse_tv_lock(call)?;
+        match self.open_lock(call)? {
+            Lock::Open { dismissed } => {
+                if dismissed {
+                    self.wait_keyguard_gone(call)?;
+                }
+                Ok(())
+            }
+            Lock::Asks => Err(DriverFailure::unsupported(format!("{}: the screen lock asks for a PIN, a pattern, or a password", call.label()))
+                .with_hint("unlock the device by hand, or set its screen lock to Swipe")),
+            Lock::Stays => Err(DriverFailure::engine(format!("{}: Android still reports the screen locked", call.label())).delivered()),
+        }
+    }
+
+    /// Waits briefly for System UI's dismissing keyguard scrim to leave the accessibility window stack after an unlock.
+    /// Since the device is already unlocked, running out of time still succeeds; only cancellation or a driver failure errors.
+    fn wait_keyguard_gone(&mut self, call: &Call) -> Outcome<()> {
+        let capped = call.capped(TAKES_EFFECT);
+        let cleared = capped.until(TAKES_EFFECT, POLL, || {
+            let tree = self.read_tree(&capped)?;
+            Ok((!has_keyguard_overlay(&tree)).then_some(()))
+        });
+        match cleared {
+            Ok(_) => Ok(()),
+            Err(failure) if failure.code == DriverErrorCode::Timeout => Ok(()),
+            Err(failure) => Err(failure.delivered()),
+        }
+    }
+
+    // Clipboard
+
+    pub(super) fn clipboard(&mut self, call: &Call) -> Outcome<String> {
+        let answer = self.agent.request(Operation::ReadClipboard, &Arguments::default(), call)?;
+        Ok(Reader::new(&answer).text()?.unwrap_or_default())
+    }
+
+    pub(super) fn copy(&mut self, text: &str, call: &Call) -> Outcome<()> {
+        self.agent.request(Operation::WriteClipboard, &Arguments::default().text(text), call).map(drop)
+    }
+
+    // The status bar of a screenshot
+
+    /// Shows a fixed time, a full battery, and full signal while `capture` runs.
+    pub(super) fn with_demo_status_bar<T>(&mut self, call: &Call, capture: impl FnOnce(&mut Self) -> Outcome<T>) -> Outcome<T> {
+        const ALLOWED: &str = "sysui_demo_allowed";
+        let before = self.device.ask(&["settings", "get", "global", ALLOWED], call)?;
+        let shows: [&[&str]; 4] = [
+            &["clock", "-e", "hhmm", "0941"],
+            &["battery", "-e", "level", "100", "-e", "plugged", "false"],
+            &["network", "-e", "wifi", "show", "-e", "level", "4", "-e", "fully", "true"],
+            &["notifications", "-e", "visible", "false"],
+        ];
+        let allowed = self.put_setting("global", ALLOWED, Some("1"), call);
+        let shown = allowed.and_then(|()| shows.iter().try_for_each(|show| self.demo(show, call)));
+        let captured = shown.and_then(|()| {
+            self.changed_at = Instant::now();
+            self.wait_still(&SettleParams { quiet_ms: 100, timeout_ms: 1000 }, call)?;
+            capture(self)
+        });
+        // The device gets its own status bar back even when the call gave up, and the setting even when the exit hangs.
+        let left = self.demo(&["exit"], &call.cleanup(TAKES_EFFECT));
+        let restored = self.put_setting("global", ALLOWED, Some(before.as_str()).filter(|before| *before != "null"), &call.cleanup(TAKES_EFFECT));
+        let captured = captured?;
+        left.and(restored).map(|()| captured)
+    }
+
+    fn demo(&mut self, command: &[&str], call: &Call) -> Outcome<()> {
+        let broadcast = ["activity", "broadcast", "-a", "com.android.systemui.demo", "-e", "command"];
+        let command: Vec<&str> = broadcast.iter().chain(command).copied().collect();
+        self.device.cmd(&command, call).map(drop)
+    }
+}
+
+fn did_not_follow(what: &str, call: &Call) -> DriverFailure {
+    DriverFailure::engine(format!("{}: Android accepted the change, but {what} did not follow", call.label()))
+}
+
+fn silent(device: &Device, arguments: &[&str], call: &Call) -> Outcome<()> {
+    let answer = device.cmd(arguments, call)?;
+    if is_complaint(&answer) { Err(said(call, "Android refused", &answer)) } else { Ok(()) }
+}
+
+/// What reports a place instead of a phone's own sensors. Each part is noted before it is set up, so that one that failed, or
+/// whose answer was lost, is taken back as well.
+#[derive(Default)]
+pub struct StandIn {
+    /// What the shell could do before it was let stand in for a provider.
+    allowed: Option<String>,
+    providers: Vec<&'static str>,
+    reporter: Option<Reporter>,
+}
+
+impl StandIn {
+    /// What is still to be taken back.
+    #[cfg(test)]
+    pub fn left(&self) -> (bool, &[&'static str]) {
+        (self.allowed.is_some(), &self.providers)
+    }
+
+    fn report(&mut self, device: &Device, place: &str, call: &Call) -> Outcome<()> {
+        if self.allowed.is_none() {
+            self.allowed = Some(mock_location_mode(&device.ask(&["appops", "get", "com.android.shell", "android:mock_location"], call)?));
+        }
+        silent(device, &["appops", "set", "com.android.shell", "android:mock_location", "allow"], call)?;
+        for provider in PROVIDERS {
+            if self.reporter.is_none() {
+                if !self.providers.contains(&provider) {
+                    self.providers.push(provider);
+                }
+                silent(device, &["location", "providers", "add-test-provider", provider], call)?;
+                silent(device, &["location", "providers", "set-test-provider-enabled", provider, "true"], call)?;
+            }
+        }
+        self.stop_reporter(device, call)?;
+        for provider in PROVIDERS {
+            silent(device, &["location", "providers", "set-test-provider-location", provider, "--location", place], call)?;
+        }
+        self.reporter = Some(Reporter::start(device, place, call)?);
+        Ok(())
+    }
+
+    fn stop_reporter(&mut self, device: &Device, call: &Call) -> Outcome<()> {
+        if let Some(reporter) = &self.reporter {
+            reporter.end(device, call)?;
+            self.reporter = None;
+        }
+        Ok(())
+    }
+
+    /// Takes back every part it can, and keeps the others for the next time.
+    fn end(&mut self, device: &Device, call: &Call) -> Outcome<()> {
+        let mut ended = self.stop_reporter(device, call);
+        let mut take_back = |command: &[&str]| {
+            let taken = silent(device, command, call);
+            let left = taken.is_err();
+            ended = std::mem::replace(&mut ended, Ok(())).and(taken);
+            left
+        };
+        self.providers.retain(|provider| take_back(&["location", "providers", "remove-test-provider", provider]));
+        // Without its permission the shell removes no provider, and Android does not say so.
+        if self.providers.is_empty() {
+            self.allowed.take_if(|before| !take_back(&["appops", "set", "com.android.shell", "android:mock_location", before]));
+        }
+        ended
+    }
+}
+
+/// The mode `appops get` answers for the shell itself, next to one its uid may have. Android has none for an app nobody set
+/// one for, which is the default.
+fn mock_location_mode(answer: &str) -> String {
+    let mode = answer.lines().find_map(|line| line.trim().strip_prefix("MOCK_LOCATION:")).unwrap_or_default();
+    let mode: String = mode.trim_start().chars().take_while(char::is_ascii_alphabetic).collect();
+    if mode.is_empty() { "default".into() } else { mode }
+}
+
+/// Reports a phone's place once a second, as its GPS does. An app that asks where it is waits for a report newer than its
+/// question.
+struct Reporter {
+    pid: u32,
+    /// In the command line of its process and of no other, on this machine or another.
+    marker: String,
+    /// The loop ends when this closes, however this process ends.
+    _reporter: Shell,
+}
+
+impl Reporter {
+    fn start(device: &Device, place: &str, call: &Call) -> Outcome<Self> {
+        let report =
+            format!("for provider in {}; do cmd location providers set-test-provider-location $provider --location {place}; done", PROVIDERS.join(" "));
+        let marker = unique_name("e2e-location-");
+        let mut reporter = device.start(&format!(": {marker}; echo e2e-pid=$$; while echo; do {report}; sleep 1; done"), call)?;
+        let raw = reporter.line_after("e2e-pid=", call)?;
+        let pid = raw
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&pid| pid > 0)
+            .ok_or_else(|| DriverFailure::engine(format!("{}: Android gave no valid location reporter PID: {raw}", call.label())))?;
+        Ok(Self { pid, marker, _reporter: reporter })
+    }
+
+    /// The process id may be another's by now, as after a reboot.
+    fn end(&self, device: &Device, call: &Call) -> Outcome<()> {
+        let Self { pid, marker, .. } = self;
+        device.shell(&format!("grep -q {marker} /proc/{pid}/cmdline 2>/dev/null && kill {pid}"), call).map(drop)
+    }
+}
+
+const LAUNCHER: &str = "android.intent.category.LAUNCHER";
+const LEANBACK: &str = "android.intent.category.LEANBACK_LAUNCHER";
+
+fn installed_info(app: super::protocol::App) -> InstalledAppInfo {
+    InstalledAppInfo { bundle_id: app.package, name: app.label, version: app.version, system: app.system }
+}
+
+/// The permissions of a user that `dumpsys package` lists as never to be asked for again.
+fn denied_for_good<'a>(dump: &'a str, user: &str) -> impl Iterator<Item = &'a str> {
+    let heading = format!("User {user}:");
+    let mut is_theirs = false;
+    dump.lines().map(str::trim).filter_map(move |line| {
+        if line.starts_with("User ") {
+            is_theirs = line.starts_with(&heading);
+        }
+        let (permission, state) = line.split_once(": granted=")?;
+        (is_theirs && state.contains("USER_FIXED")).then_some(permission)
+    })
+}
+
+/// Matches a `cmd activity stack list` task line to `user` whenever Android prints a `userId=` field on it.
+fn task_matches_user(line: &str, user: &str) -> bool {
+    let Some((_, rest)) = line.split_once("userId=") else { return true };
+    rest.split(|c: char| !c.is_ascii_digit()).next() == Some(user)
+}
+
+/// A system service's command says what went wrong in words alone.
+fn is_complaint(answer: &str) -> bool {
+    let answer = answer.trim_start();
+    [
+        "Error",
+        "error",
+        "Exception",
+        "java.",
+        "Failure",
+        "Failed",
+        "Unknown command",
+        "Security exception",
+        "Bad argument",
+        "Invalid",
+        "cmd: Can't find service",
+        "Operation not allowed",
+    ]
+    .iter()
+    .any(|start| answer.starts_with(start))
+        || answer.contains("Exception occurred while executing")
+}
+
+/// The package `start-activity` opened, when it names one, or why it opened none.
+fn started_package(answer: &str) -> Result<Option<&str>, String> {
+    let lines = || answer.lines().map(str::trim);
+    // These repeat the names of the app, which may have any word in them.
+    let has_names = |line: &str| line.starts_with("Starting:") || line.starts_with("Activity:");
+    if let Some(at) = lines().position(|line| line.starts_with("Error") || (line.contains("Exception") && !has_names(line))) {
+        // A command's own usage follows some errors.
+        return Err(lines().skip(at).take(2).collect::<Vec<_>>().join(" "));
+    }
+    let activity = lines().find_map(|line| line.strip_prefix("Activity:"));
+    Ok(activity.and_then(|activity| activity.trim().split('/').next()).filter(|package| !package.is_empty()))
+}
+
+/// `AccessibilityWindowInfo.TYPE_SYSTEM`.
+const SYSTEM_WINDOW: u8 = 3;
+
+/// Whether the accessibility tree is still missing windows or covered by a full-screen System UI overlay
+/// (such as the dismissing keyguard scrim). Status bars, heads-up notifications, and small System UI dialogs
+/// cover a small touchable region and do not hold up unlock completion.
+fn has_keyguard_overlay(tree: &Tree) -> bool {
+    let display_w = i64::from(tree.display.width);
+    let display_h = i64::from(tree.display.height);
+    let display_area = display_w.saturating_mul(display_h);
+    if tree.windows.is_empty() || display_area <= 0 {
+        return true;
+    }
+    let covers_screen = |left: i32, top: i32, right: i32, bottom: i32| {
+        let w = (i64::from(right).min(display_w) - i64::from(left).max(0)).max(0);
+        let h = (i64::from(bottom).min(display_h) - i64::from(top).max(0)).max(0);
+        w.saturating_mul(h).saturating_mul(4) >= display_area
+    };
+    tree.windows.iter().any(|window| match window.nodes.first() {
+        Some(root) if root.package.as_deref() == Some("com.android.systemui") => {
+            let left = window.touchable.left.max(root.bounds.left);
+            let top = window.touchable.top.max(root.bounds.top);
+            let right = window.touchable.right.min(root.bounds.right);
+            let bottom = window.touchable.bottom.min(root.bounds.bottom);
+            covers_screen(left, top, right, bottom)
+        }
+        None if window.kind == SYSTEM_WINDOW => covers_screen(window.touchable.left, window.touchable.top, window.touchable.right, window.touchable.bottom),
+        _ => false,
+    })
+}
+
+/// Checks that a ZIP archive ends with an End of Central Directory record (`PK\x05\x06`), catching truncated downloads.
+fn has_zip_eocd(file: &mut File, size: u64) -> std::io::Result<bool> {
+    const MIN_EOCD: usize = 22;
+    const MAX_EOCD_SEARCH: u64 = 22 + 65_535;
+    if size < MIN_EOCD as u64 {
+        return Ok(false);
+    }
+    let start = size.saturating_sub(MAX_EOCD_SEARCH);
+    file.seek(SeekFrom::Start(start))?;
+    let mut tail = Vec::with_capacity((size - start) as usize);
+    file.read_to_end(&mut tail)?;
+    if tail.len() < MIN_EOCD {
+        return Ok(false);
+    }
+    for i in (0..=tail.len() - MIN_EOCD).rev() {
+        if &tail[i..i + 4] == b"PK\x05\x06" {
+            let comment_len = usize::from(u16::from_le_bytes([tail[i + 20], tail[i + 21]]));
+            if i + MIN_EOCD + comment_len == tail.len() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Actionable hint for common `pm install` failure codes.
+fn install_hint(answer: &str) -> Option<&'static str> {
+    if answer.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") || answer.contains("INSTALL_FAILED_VERSION_DOWNGRADE") {
+        Some("the installed copy cannot be updated to this one: reinstall it, which removes its data")
+    } else if answer.contains("INSTALL_FAILED_NO_MATCHING_ABIS") {
+        Some("build the APK for this device's ABI (x86_64 on most PC emulators, arm64-v8a on ARM emulators and phones)")
+    } else if answer.contains("INSTALL_FAILED_MISSING_SPLIT") {
+        Some("build a universal APK instead of a split APK")
+    } else if answer.contains("INSTALL_FAILED_OLDER_SDK") {
+        Some("use a newer Android device or lower minSdk")
+    } else if answer.contains("INSTALL_FAILED_INSUFFICIENT_STORAGE") {
+        Some("free storage space on the device or wipe the virtual device")
+    } else if answer.contains("INSTALL_PARSE_FAILED_NO_CERTIFICATES") {
+        Some("sign the APK (v2 or later) before installing")
+    } else if answer.contains("INSTALL_PARSE_FAILED_NOT_APK") {
+        Some("the APK is incomplete or damaged: build or download it again")
+    } else {
+        None
+    }
+}
+
+/// The id of a named posture, out of `device_state print-states`.
+fn device_state(states: &str, name: &str) -> Option<String> {
+    states
+        .lines()
+        .find(|line| line.contains(&format!("name='{name}'")))
+        .and_then(|line| line.split_once("identifier="))
+        .map(|(_, id)| id.chars().take_while(char::is_ascii_digit).collect())
+}
+
+#[cfg(test)]
+mod tests;

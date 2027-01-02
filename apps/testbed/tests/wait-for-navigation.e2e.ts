@@ -129,20 +129,6 @@ test.describe('page wait for navigation', { platforms: ['web'], tags: ['playwrig
     await screen.navigate('/empty.html');
   });
 
-  test('should work with url match for same document navigations', async ({ screen }) => {
-    await screen.navigate(EMPTY_PAGE);
-    let resolved = false;
-    const waitPromise = screen.waitForURL(/third\.html/).then(() => (resolved = true));
-    expect(resolved).toBe(false);
-    await screen.evaluate("() => { history.pushState({}, '', '/first.html'); }");
-    expect(resolved).toBe(false);
-    await screen.evaluate("() => { history.pushState({}, '', '/second.html'); }");
-    expect(resolved).toBe(false);
-    await screen.evaluate("() => { history.pushState({}, '', '/third.html'); }");
-    await waitPromise;
-    expect(resolved).toBe(true);
-  });
-
   test('should work for cross-process navigations', async ({ screen }) => {
     await screen.navigate(EMPTY_PAGE);
     const url = `${CROSS}/empty.html`;

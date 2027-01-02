@@ -60,8 +60,8 @@ describe('context.setCookies', () => {
     const cookies = (await browser.cookies()).map(({ name, value, path: at, httpOnly, sameSite, expires }) => ({ name, value, at, httpOnly, sameSite, expires }));
     expect(cookies.toSorted((a, b) => a.name.localeCompare(b.name))).toEqual([
       { name: 'admin', value: '', at: '/admin', httpOnly: true, sameSite: 'Strict', expires: undefined },
-      { name: 'lang', value: 'en', at: '/', httpOnly: false, sameSite: 'Lax', expires: undefined },
-      { name: 'session', value: 'root', at: '/', httpOnly: false, sameSite: 'Lax', expires: undefined },
+      { name: 'lang', value: 'en', at: '/', httpOnly: false, sameSite: undefined, expires: undefined },
+      { name: 'session', value: 'root', at: '/', httpOnly: false, sameSite: undefined, expires: undefined },
       { name: 'theme', value: 'dark', at: '/', httpOnly: false, sameSite: 'Lax', expires: tomorrow },
     ]);
   });
@@ -79,6 +79,11 @@ describe('context.setCookies', () => {
   it('takes a domain with a leading dot', async () => {
     await browser.setCookies([{ name: 'session', value: 'root', domain: '.127.0.0.1' }]);
     expect((await browser.cookies()).map(({ name, domain }) => ({ name, domain }))).toEqual([{ name: 'session', domain: '127.0.0.1' }]);
+  });
+
+  it('stores an empty path as the root path', async () => {
+    await browser.setCookies([{ name: 'session', value: 'root', domain: '127.0.0.1', path: '' }]);
+    expect((await browser.cookies()).map((cookie) => cookie.path)).toEqual(['/']);
   });
 
   it('preserves an explicit secure flag on URL-form cookies', async () => {
@@ -149,6 +154,11 @@ describe('context.setCookies', () => {
     ['a domain with two leading dots', [{ ...base, domain: '..example.com' }], 'cookies[0] domain must be a host name like "example.com" or ".example.com", got "..example.com"'],
     ['a missing name', [{ value: 'root', domain: '127.0.0.1' }], 'cookies[0] name must be a string, got undefined'],
     ['a number value', [{ ...base, value: 5 }], 'cookies[0] value must be a string, got 5'],
+    ['a value with an attribute pasted in', [{ ...base, value: 'root; Path=/' }], 'cookies[0] value must not contain ";" or a control character'],
+    ['a value with a line break', [{ ...base, value: 'root\n' }], 'cookies[0] value must not contain ";" or a control character'],
+    ['a name with a value pasted in', [{ ...base, name: 'session=root' }], 'cookies[0] name must not contain ";", "=", or a control character'],
+    ['a path without a leading slash', [{ ...base, path: 'account' }], 'cookies[0] path must start with "/", got "account"'],
+    ['a cookie only the browser refuses', [base, { ...base, name: '__Host-session' }], 'the browser refused one of the cookies and set none'],
     ['a string expires', [{ ...base, expires: '1999999999' }], 'cookies[0] expires must be a Unix timestamp in seconds (not milliseconds), got "1999999999"'],
     ['a NaN expires', [{ ...base, expires: Number.NaN }], 'cookies[0] expires must be a Unix timestamp in seconds (not milliseconds), got NaN'],
     ['an expires in milliseconds', [{ ...base, expires: 1_767_225_600_000 }], 'cookies[0] expires must be a Unix timestamp in seconds (not milliseconds), got 1767225600000'],

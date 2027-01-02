@@ -1,7 +1,9 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readSemanticsFunction, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { flatten, openDomPage, testIdSelector, type DomPage } from '../helpers/dom-page.ts';
-import { labelNode, roleNode } from '../helpers/locators.ts';
+import { labelNode, roleNode, selectorNode } from '../helpers/locators.ts';
 
 let page: DomPage;
 
@@ -222,6 +224,40 @@ describe('names from content and precedence', () => {
     }
   });
 
+  it('leaves the alt text and labels of the parts a native select does not draw out of an option\'s name', async () => {
+    await page.setContent(`
+      <table><tr data-testid="row"><td>Language</td><td><select aria-label="Language">
+        <option data-testid="img"><img src="${PIXEL}" alt="Germany flag"> Deutsch</option>
+        <option data-testid="svg"><svg role="img" aria-label="France flag" width="9" height="9"></svg> Français</option>
+        <option data-testid="svg-title"><svg width="9" height="9"><title>Spain flag</title></svg> Español</option>
+        <option data-testid="titled"><i title="Italy flag"></i> Italiano</option>
+        <option data-testid="span">Nederlands <span>NL</span></option>
+        <option data-testid="contents"><span style="display: contents"><img src="${PIXEL}" alt="Austria flag"></span> Österreich</option>
+      </select></td></tr></table>
+      <select size="5"><option data-testid="listbox"><img src="${PIXEL}" alt="Japan flag"> 日本語</option></select>
+      <style>.custom, .custom::picker(select) { appearance: base-select }</style>
+      <select class="custom" aria-label="Region"><option data-testid="drawn"><span style="display: contents"><img src="${PIXEL}" alt="Swiss flag"></span> Schweiz</option></select>
+    `);
+    await page.act(selectorNode('.custom'), { kind: 'tap' });
+    await expect.poll(() => page.evaluate(() => document.querySelector('.custom')!.matches(':open'))).toBe(true);
+    const byTestId = await page.nodesByTestId();
+    const cases: readonly [testId: string, role: 'option' | 'row', name: string][] = [
+      ['img', 'option', 'Deutsch'],
+      ['svg', 'option', 'Français'],
+      ['svg-title', 'option', 'Español'],
+      ['titled', 'option', 'Italiano'],
+      ['listbox', 'option', '日本語'],
+      ['contents', 'option', 'Österreich'],
+      ['drawn', 'option', 'Swiss flag Schweiz'],
+      ['row', 'row', 'Language Deutsch'],
+    ];
+    for (const [testId, role, name] of cases) {
+      expect(byTestId.get(testId), testId).toMatchObject({ role, name });
+      expect(await locatedTestIds(role, name), name).toEqual([testId]);
+    }
+    expect(byTestId.get('span')).toMatchObject({ role: 'option', name: 'Nederlands NL' });
+  });
+
   it('keeps an embedded control\'s value out of label text and a secure field\'s value out of every name', async () => {
     await page.setContent(`
       <label for="qty">Qty <input value="5"> items</label><input id="qty" data-testid="label-for">
@@ -235,6 +271,26 @@ describe('names from content and precedence', () => {
     expect(byTestId.get('secure')?.name).toBe('Unlock now');
     expect(byTestId.get('secure-label')?.name).toBe('PIN field');
     expect(JSON.stringify(reads)).not.toContain('hunter2');
+  });
+
+  it('reads a button input\'s caption as its text, as the text selector does, and no other input\'s value', async () => {
+    await page.setContent(`
+      <input type="submit" value="Save" data-testid="submit">
+      <input type="button" value="Cancel" data-testid="button">
+      <input type="reset" value="Clear" data-testid="reset">
+      <input type="submit" data-testid="submit-default">
+      <input type="text" value="typed" data-testid="text">
+    `);
+    await page.on(testIdSelector('submit'), (el) => { (el as HTMLInputElement).value = 'Saving…'; });
+    const reads = await Promise.all(['submit', 'button', 'reset', 'submit-default', 'text'].map((id) => page.readNode(testIdSelector(id))));
+    expect(reads.map((raw) => [raw.testId, raw.text])).toEqual([
+      ['submit', 'Saving…'],
+      ['button', 'Cancel'],
+      ['reset', 'Clear'],
+      ['submit-default', ''],
+      ['text', ''],
+    ]);
+    expect(await page.testIds({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Saving…', exact: true } } })).toEqual(['submit']);
   });
 
   it('leaves noscript fallback markup out of names and label text, as the role and label selectors do', async () => {
@@ -271,6 +327,7 @@ describe('names from content and precedence', () => {
       <label for="destination" aria-labelledby="delivery">Delivery method</label><input id="destination" data-testid="label-referenced">
       <fieldset data-testid="legend-labelled"><legend aria-label="Account recovery">Backup settings</legend></fieldset>
       <label for="email" title="Email"></label><input id="email" data-testid="label-titled">
+      <label for="field" role="textbox">Shown<span hidden>Hidden</span></label><input id="field" data-testid="field">
       <fieldset id="address"><legend>Home address</legend><label>Street <input value="12 Ocean Dr"></label></fieldset>
       <button aria-labelledby="edit-label address" data-testid="fieldset-referenced"><span id="edit-label">Edit</span></button>
       <fieldset id="billing"><legend hidden>Billing address</legend><label>Street <input value="1 Bay Rd"></label></fieldset>
@@ -294,6 +351,7 @@ describe('names from content and precedence', () => {
     expect(await locatedTestIds('textbox', 'Recovery code delivery')).toEqual(['label-referenced']);
     expect(await locatedTestIds('group', 'Account recovery')).toEqual(['legend-labelled']);
     expect(await locatedTestIds('textbox', 'Email')).toEqual(['label-titled']);
+    expect(await locatedTestIds('textbox', 'Shown')).toContain('field');
     expect(await locatedTestIds('button', 'Edit Home address')).toEqual(['fieldset-referenced']);
     expect(await locatedTestIds('button', 'Billing address')).toEqual(['hidden-legend-referenced']);
     expect(await locatedTestIds('button', 'Contact Details')).toEqual(['labelled-fieldset-referenced']);
@@ -376,6 +434,7 @@ describe('names from content and precedence', () => {
       <button data-testid="cycle"><span id="c1" aria-labelledby="c2">A</span><span id="c2" aria-labelledby="c1">B</span></button>
       <button id="ancestor" data-testid="ancestor-reference"><span aria-labelledby="ancestor">A</span>B</button>
       <button id="me" aria-labelledby="me" data-testid="self-reference">Self</button>
+      <button data-testid="descendant-self-reference"><span id="act" aria-labelledby="act p1">Download</span></button>
       <button aria-labelledby="r1" data-testid="nested-reference">x</button>
       <span id="r1"><span aria-labelledby="r2">Ref text</span></span><span id="r2">Nested</span>
     `);
@@ -389,6 +448,7 @@ describe('names from content and precedence', () => {
       ['cycle', 'B'],
       ['ancestor-reference', 'AB'],
       ['self-reference', 'Self'],
+      ['descendant-self-reference', 'Download One'],
       ['nested-reference', 'Ref text'],
     ];
     for (const [testId, name] of cases) {
@@ -440,7 +500,7 @@ describe('names from content and precedence', () => {
     }
   });
 
-  it('names every role accname allows from content, a shadow tree included, and a reset input by its value or default', async () => {
+  it('names every role accname allows from content, a shadow tree included, and a reset or labelled submit input by its value or default', async () => {
     await page.setContent(`
       <div role="checkbox" aria-checked="false" data-testid="checkbox">Remember me</div>
       <span role="radio" aria-checked="true" data-testid="radio">Monthly</span>
@@ -457,6 +517,7 @@ describe('names from content and precedence', () => {
       <input type="submit" data-testid="submit-default">
       <button data-testid="plain">Plain</button>
       <input type="submit" value="Send" data-testid="submit-value">
+      <label for="start">Ready?</label> <input type="submit" id="start" value="Start quiz" data-testid="submit-labelled">
       <details><summary data-testid="summary">Advanced options <span role="status">3</span></summary>Body</details>
       <script>
         document.querySelector('x-button').attachShadow({ mode: 'open' }).innerHTML = '<slot name="icon"></slot><span>Custom</span>';
@@ -481,6 +542,7 @@ describe('names from content and precedence', () => {
       ['submit-default', 'button', 'Submit'],
       ['plain', 'button', 'Plain'],
       ['submit-value', 'button', 'Send'],
+      ['submit-labelled', 'button', 'Start quiz'],
     ];
     for (const [testId, role, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role, name });
@@ -529,11 +591,11 @@ describe('label associations', () => {
     }
   });
 
-  it('reads labels on a page that replaced the global Document, as MooTools does', async () => {
+  it('reads labels on a page that replaced the global Document or Node, as MooTools and graph libraries do', async () => {
     await page.setContent(`
       <label>Name <input data-testid="name"></label>
       <label for="email">Email</label><input id="email" data-testid="email">
-      <script>window.Document = function Document() {};</script>
+      <script>window.Document = function Document() {}; window.Node = { ELEMENT_NODE: 1 };</script>
     `);
     const { nodes } = await page.on('html', readSemanticsFunction<{ readonly kind: 'all'; readonly maxNodes: number; readonly idSeed: number; readonly filter: { readonly kind: 'label' } }>, {
       testIdAttribute: 'data-testid',
@@ -541,5 +603,27 @@ describe('label associations', () => {
       mode: { kind: 'all', maxNodes: 10_000, idSeed: 1, filter: { kind: 'label' } },
     });
     expect(nodes.filter((node) => node.testId !== null).map((node) => [node.testId, node.name])).toEqual([['name', 'Name'], ['email', 'Email']]);
+  });
+
+  it('reads labels and names in an XHTML document, where tag names are lower case, as in an HTML one', async () => {
+    const body = '<label>Country <select data-testid="country"><option>Norway</option><option>Peru</option></select></label>' +
+      '<label>Notes <textarea data-testid="notes">typed words</textarea></label>' +
+      '<button data-testid="button">one<br/>two</button>';
+    const xhtml = `<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>x</title></head><body>${body}</body></html>`;
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/xhtml+xml' });
+      response.end(xhtml);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      await page.goto(`http://127.0.0.1:${String((server.address() as AddressInfo).port)}/`);
+      expect(await page.evaluate(() => document.body.tagName)).toBe('body');
+      expect(await page.testIds(labelNode('Country'))).toEqual(['country']);
+      expect(await page.testIds(labelNode('Notes'))).toEqual(['notes']);
+      expect(await page.testIds(roleNode('button', 'one two'))).toEqual(['button']);
+    } finally {
+      await page.goto('about:blank');
+      server.close();
+    }
   });
 });

@@ -7,7 +7,7 @@ import { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { createSessionCatalog } from '../../src/session-tools/catalog.ts';
-import { catalogLine, catalogTool, describeToolDetail, errorResult, firstScreenLine, invokeTool, resultFromOutput, toolJsonSchema } from '../../src/session-tools/tools.ts';
+import { catalogLine, catalogTool, describeToolDetail, ensureToolSchemasLoaded, errorResult, firstScreenLine, invokeTool, resultFromOutput, toolJsonSchema } from '../../src/session-tools/tools.ts';
 import { fakeExecutorContext } from '../helpers/fake-executor-context.ts';
 
 const extra = { signal: new AbortController().signal };
@@ -75,6 +75,16 @@ describe('describeToolDetail and toolJsonSchema', () => {
     const lazy = { ...tap, inputSchema: jsonSchema(Promise.resolve({ type: 'object', required: ['target'] } as const)) };
     expect(toolJsonSchema(lazy)).toEqual({ type: 'object' });
   });
+
+  it('renders a non-Standard jsonSchema tool through the ai fallback', async () => {
+    const raw = { ...tap, inputSchema: jsonSchema({ type: 'object', required: ['id'], properties: { id: { type: 'string' } } }) };
+    await ensureToolSchemasLoaded({ raw });
+    expect(toolJsonSchema(raw)).toMatchObject({
+      type: 'object',
+      required: ['id'],
+      properties: { id: { type: 'string' } },
+    });
+  });
 });
 
 describe('invokeTool', () => {
@@ -132,7 +142,7 @@ describe('invokeTool', () => {
       locator: { readAllNow } as never,
       session: {} as never,
       tools: {},
-      redaction: { redact: (text) => text, redactCut: (text) => text },
+      redact: (text) => text,
       projectRoot: '/project',
       attemptDir: '/project/.e2e/results/attempt',
       recorder: undefined,
@@ -159,7 +169,7 @@ describe('invokeTool', () => {
       locator: {} as never,
       session: {} as never,
       tools: { toString: defineTool(tap, { mutates: false }) },
-      redaction: { redact: (text) => text, redactCut: (text) => text },
+      redact: (text) => text,
       projectRoot: '/project',
       recorder: undefined,
       warn,
@@ -211,14 +221,13 @@ describe('invokeTool', () => {
       },
       session: {
         artifacts: {} as never,
-        fileApp: false,
         windows: {
           addressable: true,
           list: async () => ({ screens: [], activeId: undefined, primaryId: undefined }),
         },
       },
       tools: {},
-      redaction: { redact: (text) => text, redactCut: (text) => text },
+      redact: (text) => text,
       projectRoot: '/project',
       recorder: undefined,
       warn: vi.fn(),

@@ -6,6 +6,7 @@ import type { Keyboard, Locator } from '@e2e-dev/core/lib/types';
 import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { createFakeEngine, type FakeEngineBehavior, type RecordedOperation } from '../helpers/fake-engine.ts';
 import { installFakeModel, judgment } from '../helpers/fake-model.ts';
+import { failure } from '../helpers/failure.ts';
 
 const BEHAVIOR: FakeEngineBehavior = { artifacts: true, keyboard: true, navigation: true, pointerActions: ['tap'] };
 
@@ -19,15 +20,6 @@ async function driveScreenAndApp(behavior: FakeEngineBehavior): Promise<readonly
   await fixtures.screen.back();
   await fixtures.screen.screenshot();
   return fake.operations;
-}
-
-async function failure(act: () => unknown): Promise<unknown> {
-  try {
-    await act();
-    return undefined;
-  } catch (error) {
-    return error;
-  }
 }
 
 describe('the screen an operation names', () => {

@@ -44,23 +44,6 @@ const LOGIN = `<!doctype html>
 </body>
 </html>`;
 
-const CLOSED_SHADOW = `<!doctype html>
-<html>
-<head><title>Fixture Closed Shadow</title></head>
-<body>
-<h1 id="status">Cart</h1>
-<x-checkout></x-checkout>
-<script>
-  const host = document.querySelector('x-checkout');
-  const root = host.attachShadow({ mode: 'closed' });
-  const button = document.createElement('button');
-  button.textContent = 'Checkout';
-  button.addEventListener('click', () => { document.getElementById('status').textContent = 'Checked out'; });
-  root.appendChild(button);
-</script>
-</body>
-</html>`;
-
 const CLOSED_FORM = `<!doctype html>
 <html>
 <head><title>Fixture Closed Form</title></head>
@@ -459,7 +442,6 @@ const PAGES: Readonly<Record<string, string>> = {
   '/nested-console': NESTED_CONSOLE,
   '/console-ticks': CONSOLE_TICKS,
   '/pointer': POINTER,
-  '/closed-shadow': CLOSED_SHADOW,
   '/closed-form': CLOSED_FORM,
   '/closed-order': CLOSED_ORDER,
   '/contents': CONTENTS,
@@ -508,6 +490,11 @@ export function startFixtureApp(): Promise<FixtureApp> {
       request.on('close', () => clearTimeout(timer));
       return;
     }
+    if (url.pathname === '/shared-worker.js') {
+      response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+      response.end(`onconnect = (event) => fetch(${JSON.stringify(url.searchParams.get('fetch'))}).then((r) => r.text()).then((text) => event.ports[0].postMessage(text));`);
+      return;
+    }
     if (url.pathname === '/sw.js') {
       response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
       response.end("self.addEventListener('fetch', () => {});");
@@ -531,13 +518,13 @@ export function startFixtureApp(): Promise<FixtureApp> {
     }
     const redirect = redirects.get(url.pathname);
     if (redirect !== undefined) {
-      response.writeHead(302, { location: redirect });
+      response.writeHead(302, { location: redirect, 'access-control-allow-origin': '*' });
       response.end();
       return;
     }
     if (url.pathname === '/headers') {
-      const value = request.headers['x-fixture-header'];
-      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      const value = request.headers[url.searchParams.get('name') ?? 'x-fixture-header'];
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'access-control-allow-origin': '*' });
       response.end(headersPage(Array.isArray(value) ? value.join(',') : value));
       return;
     }
@@ -550,7 +537,7 @@ export function startFixtureApp(): Promise<FixtureApp> {
       response.writeHead(401, {
         'content-type': 'text/html; charset=utf-8',
         'www-authenticate': 'Basic realm="fixture"',
-        'set-cookie': 'affinity=blue; Path=/; HttpOnly',
+        'set-cookie': `affinity=${Buffer.from('niebieską').toString('latin1')}; Path=/; HttpOnly`,
       });
       response.end(UNAUTHORIZED);
       return;

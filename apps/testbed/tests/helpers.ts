@@ -3,6 +3,14 @@ import type { Locator, Point } from 'e2e';
 
 type Box = { x: number; y: number; width: number; height: number };
 
+export function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 export async function failure(act: () => unknown): Promise<unknown> {
   try {
     await act();

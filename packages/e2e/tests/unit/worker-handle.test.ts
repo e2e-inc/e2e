@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { defineEngine, type Engine, type EngineDisposeOptions } from '@e2e-dev/core/lib/engine/index';
 import { HostReservations } from '@e2e-dev/core/lib/run/reservations';
@@ -110,6 +110,7 @@ const BOOT_TEST: CollectedTest = {
   parallel: { declared: false, ordered: undefined, suiteHooks: false },
   serialId: undefined,
   selected: true,
+  screenshotTitleShared: false,
 };
 
 async function bootedWorker(engine: Engine, host: Pick<TargetWorkerHost, 'fatal' | 'finished'> & { onShutdownDone?: () => void }): Promise<TargetWorker> {
@@ -131,6 +132,7 @@ async function bootedWorker(engine: Engine, host: Pick<TargetWorkerHost, 'fatal'
       if (message.type === 'ready') ready.resolve();
       else if (message.type === 'unit-done') unitDone.resolve();
       else if (message.type === 'shutdown-done') host.onShutdownDone?.();
+      return true;
     },
     emitCleanupError: () => undefined,
   }, async () => ({
@@ -189,6 +191,23 @@ describe('TargetWorker disposal', () => {
       await finished.promise;
     }
     expect(events).toEqual(['dispose-reusable', 'disposed', 'shutdown-done', 'finished']);
+  });
+
+  it('leaves no cleanup timer behind once an interrupted worker has finished', async () => {
+    const finished = deferred();
+    const worker = await bootedWorker(disposingEngine(async () => undefined), {
+      fatal: (cause) => { throw cause; }, finished: () => finished.resolve(),
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      worker.handle({ type: 'interrupt' });
+      expect(vi.getTimerCount()).toBe(1);
+      worker.handle({ type: 'shutdown' });
+      await finished.promise;
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([

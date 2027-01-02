@@ -117,6 +117,7 @@ describe('telemetry events', () => {
       targets: 2,
       platforms: ['vision-pro', 'web'],
       engines: ['homegrown@9.9.9', 'playwright@0.6.1'],
+      browsers: [],
       steps_total: 5,
       steps_agent: 2,
       steps_locator: 1,
@@ -190,6 +191,7 @@ describe('telemetry events', () => {
         reportError({ code: 'MODEL_PROVIDER_FAILED', message: 'model provider failed: Unauthorized; check the API key' }),
         reportError({ code: 'MODEL_PROVIDER_FAILED', message: 'model provider failed: fetch failed: connect ECONNREFUSED 127.0.0.1:11434' }),
         reportError({ code: 'ERROR', message: 'Cannot read properties of undefined (reading acme)' }),
+        reportError({ code: 'ERROR', message: 'unexpected state transition for acme' }),
         reportError({ code: 'WORKER_CRASH', message: 'worker process exited during this test' }),
         reportError({ code: 'ASSERTION_FAILED', message: 'expected acme timed out' }),
       ],
@@ -200,13 +202,168 @@ describe('telemetry events', () => {
       'ENGINE_FAILURE:device',
       'ENGINE_FAILURE:timeout',
       'ERROR:other',
+      'ERROR:type-error',
       'MODEL_PROVIDER_FAILED:auth',
       'MODEL_PROVIDER_FAILED:network',
       'MODEL_PROVIDER_FAILED:overloaded',
       'MODEL_PROVIDER_FAILED:rate-limit',
     ]);
     const payload = JSON.stringify(event);
-    for (const text of ['xcrun', '7F3A', '/home', 'Chromium', '11434', 'reading', '30000']) expect(payload).not.toContain(text);
+    for (const text of ['xcrun', '7F3A', '/home', 'Chromium', '11434', 'reading', '30000', 'transition']) expect(payload).not.toContain(text);
+  });
+
+  it('classifies concrete ENGINE_FAILURE and ERROR causes into closed kinds without leaking messages or misclassifying precedence', () => {
+    const cases: readonly (readonly [code: 'ENGINE_FAILURE' | 'ERROR', message: string, expected: string])[] = [
+      ['ENGINE_FAILURE', 'the page crashed', 'ENGINE_FAILURE:crash'],
+      ['ENGINE_FAILURE', 'the frame "#acme" crashed: reload the page', 'ENGINE_FAILURE:crash'],
+      ['ENGINE_FAILURE', 'the page closed while attaching', 'ENGINE_FAILURE:disconnect'],
+      ['ENGINE_FAILURE', 'route.fetch failed: connection closed', 'ENGINE_FAILURE:disconnect'],
+      ['ENGINE_FAILURE', 'evaluate failed: the page navigated during evaluation', 'ENGINE_FAILURE:navigation'],
+      ['ENGINE_FAILURE', 'Chromium failed to launch because its sandbox cannot start on this host', 'ENGINE_FAILURE:sandbox'],
+      ['ENGINE_FAILURE', 'firefox is not installed. Run "npx @e2e-dev/web install firefox".', 'ENGINE_FAILURE:not-installed'],
+      ['ENGINE_FAILURE', 'chromium cannot launch: 3 system libraries are missing (libgbm.so.1)', 'ENGINE_FAILURE:not-installed'],
+      ['ENGINE_FAILURE', 'Grant Accessibility to the app that starts e2e', 'ENGINE_FAILURE:permission'],
+      ['ENGINE_FAILURE', 'video segment acme.webm could not be finalized', 'ENGINE_FAILURE:recording'],
+      ['ENGINE_FAILURE', 'the screenshot could not be read to mask the secure fields; screenshot withheld', 'ENGINE_FAILURE:recording'],
+      ['ENGINE_FAILURE', 'cannot open another context on this runtime after an unfinished launch or failed cleanup', 'ENGINE_FAILURE:runtime'],
+      ['ENGINE_FAILURE', 'engine web is still releasing a cancelled reservation', 'ENGINE_FAILURE:runtime'],
+      ['ENGINE_FAILURE', 'the locator collected more than 50000 candidate elements', 'ENGINE_FAILURE:runtime'],
+      ['ENGINE_FAILURE', 'the browser did not attach the new tab in time', 'ENGINE_FAILURE:timeout'],
+      ['ENGINE_FAILURE', 'download failed: canceled', 'ENGINE_FAILURE:aborted'],
+      ['ENGINE_FAILURE', 'could not launch /opt/acme/app: exited with code 1', 'ENGINE_FAILURE:process'],
+      ['ERROR', 'net::ERR_CERT_AUTHORITY_INVALID at https://acme.example', 'ERROR:tls'],
+      ['ERROR', 'net::ERR_CONNECTION_REFUSED at https://acme.example', 'ERROR:network'],
+      ['ERROR', 'TypeError: fetch failed: connect ECONNREFUSED 127.0.0.1:4100', 'ERROR:network'],
+      ['ERROR', 'ENOSPC: no space left on device, write /tmp/acme', 'ERROR:filesystem'],
+      ['ERROR', "Cannot find module './helpers/network'", 'ERROR:module'],
+      ['ERROR', 'Cannot read properties of undefined (reading "device")', 'ERROR:type-error'],
+      ['ERROR', 'Cannot read properties of undefined (reading "credentials")', 'ERROR:type-error'],
+      ['ERROR', 'page.video is not a function', 'ERROR:type-error'],
+      ['ERROR', 'browser is not defined', 'ERROR:reference-error'],
+      ['ERROR', 'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal', 'ERROR:assertion'],
+      ['ERROR', 'ReferenceError: acmeWidget is not defined', 'ERROR:reference-error'],
+      ['ERROR', 'Unexpected token < in JSON at position 0', 'ERROR:syntax-error'],
+      ['ERROR', 'RangeError: Maximum call stack size exceeded', 'ERROR:range-error'],
+      ['ERROR', 'acme custom error after 500 ms with 400 px box', 'ERROR:other'],
+    ];
+    for (const [code, message, expected] of cases) {
+      const event = runCompletedEvent(reportWithAttempts({ status: 'failed', error: reportError({ code, message }) }), RUN);
+      expect(event.properties['error_kinds'], message).toEqual([expected]);
+      expect(JSON.stringify(event)).not.toContain('acme');
+    }
+  });
+
+  it('reports privacy-safe browsers for selected targets, excludes unselected targets, and folds custom names', () => {
+    const firefoxEngine = {
+      ...stubEngine('web', 'web'),
+      replayProfile: () => ({ browser: 'firefox' }),
+    };
+    const unselectedWebkitEngine = {
+      ...stubEngine('web', 'web'),
+      replayProfile: () => ({ browser: 'webkit' }),
+    };
+    const defaultWebEngine = stubEngine('web', 'web');
+    const connectWebEngine = stubEngine('web', 'web');
+    const mobileEngine = stubEngine('ios', 'mobile');
+    const config = resolveConfig(
+      {
+        targets: [
+          { name: 'chromium-target', engine: defaultWebEngine },
+          { name: 'firefox-target', engine: firefoxEngine },
+          { name: 'webkit-target', engine: connectWebEngine },
+          { name: 'unselected-webkit', engine: unselectedWebkitEngine },
+          { name: 'ios-target', engine: mobileEngine },
+        ],
+      },
+      { projectRoot: '/tmp/acme', env: {} },
+    );
+    const serial = sampleReport().run.serialGroups[0]!;
+    const report = reportDocument({
+      targets: [
+        { id: 'chromium-target', index: 0, platform: 'web', appIdentity: 'app', environment: 'test', engine: { name: 'web', version: '1.0.0' } },
+        { id: 'firefox-target', index: 1, platform: 'web', appIdentity: 'app', environment: 'test', engine: { name: 'web', version: '1.0.0' } },
+        { id: 'webkit-target', index: 2, platform: 'web', appIdentity: 'app', environment: 'test', engine: { name: 'web', version: '1.0.0' } },
+        { id: 'unselected-webkit', index: 3, platform: 'web', appIdentity: 'app', environment: 'test', engine: { name: 'web', version: '1.0.0' } },
+        { id: 'ios-target', index: 4, platform: 'ios', appIdentity: 'app', environment: 'test', engine: { name: 'mobile', version: '1.0.0' } },
+      ],
+      results: [
+        reportResult({
+          id: 'r-webkit',
+          targetId: 'webkit-target',
+          attempts: [reportAttempt({ environment: { browser: 'webkit 18.4 (acme-secret-build)' } })],
+        }),
+        reportResult({
+          id: 'r-firefox-launch-failed',
+          targetId: 'firefox-target',
+          status: 'failed',
+          attempts: [reportAttempt({ status: 'failed', error: reportError({ code: 'ENGINE_FAILURE', message: 'firefox is not installed' }) })],
+        }),
+        reportResult({
+          id: 'r-unselected-chromium',
+          targetId: 'chromium-target',
+          selected: false,
+          status: 'skipped',
+          attempts: [],
+        }),
+        reportResult({
+          id: 'r-unselected-webkit',
+          targetId: 'unselected-webkit',
+          selected: false,
+          status: 'skipped',
+          attempts: [],
+        }),
+      ],
+      serialGroups: [
+        {
+          ...serial,
+          targetId: 'ios-target',
+          attempts: [{ ...serial.attempts[0]!, environment: { platform: 'ios', device: 'iPhone 16' } }],
+        },
+      ],
+    });
+    const event = runCompletedEvent(report, { ...RUN, config });
+    expect(event.properties['browsers']).toEqual(['firefox', 'webkit']);
+    expect(JSON.stringify(event)).not.toMatch(/18\.4|acme-secret-build|iPhone/u);
+
+    const singleTarget = runCompletedEvent(
+      reportDocument({
+        targets: report.run.targets,
+        results: [
+          reportResult({ id: 'only-chromium', targetId: 'chromium-target', attempts: [reportAttempt({ environment: { browser: 'chromium 138.0' } })] }),
+          reportResult({ id: 'skip-firefox', targetId: 'firefox-target', selected: false, status: 'skipped', attempts: [] }),
+          reportResult({ id: 'skip-webkit', targetId: 'unselected-webkit', selected: false, status: 'skipped', attempts: [] }),
+        ],
+      }),
+      { ...RUN, config },
+    );
+    expect(singleTarget.properties['browsers']).toEqual(['chromium']);
+
+    const collectionFailure = runCompletedEvent(
+      reportDocument({
+        targets: report.run.targets,
+        errors: [reportError({ code: 'COLLECTION_ERROR', message: 'syntax error in test file' })],
+        results: [],
+      }),
+      { ...RUN, config },
+    );
+    expect(collectionFailure.properties['browsers']).toEqual([]);
+
+    const custom = runCompletedEvent(
+      reportDocument({
+        results: [
+          reportResult({
+            attempts: [
+              reportAttempt({ environment: { browser: 'AcmeBrowser/9.0 (/home/acme)' } }),
+              reportAttempt({ index: 1, environment: { browser: '__proto__' } }),
+              reportAttempt({ index: 2, environment: { browser: 'constructor' } }),
+            ],
+          }),
+        ],
+      }),
+      RUN,
+    );
+    expect(custom.properties['browsers']).toEqual(['other']);
+    expect(JSON.stringify(custom)).not.toMatch(/AcmeBrowser|9\.0|\/home/u);
   });
 
   it('counts the tests that ran an agent step, and those that acted, across attempts and serial members', () => {
@@ -513,6 +670,7 @@ describe('the MCP session event', () => {
         error_code: null,
         platform: 'web',
         engine: 'web@0.11.1',
+        browser: null,
         headed: true,
         attached: true,
         duration_ms: 1234,
@@ -542,7 +700,14 @@ describe('the MCP session event', () => {
       calls: {},
     });
     expect(JSON.stringify(event)).not.toContain('acme');
-    expect(mcpSessionEvent(summary(), undefined).properties).toMatchObject({ client: null, client_version: null });
+    expect(mcpSessionEvent(summary({ browser: 'firefox 140.0 (acme)' }), undefined).properties).toMatchObject({
+      client: null,
+      client_version: null,
+      browser: 'firefox',
+    });
+    const customBrowser = mcpSessionEvent(summary({ browser: 'AcmeInternal /secret/path' }), undefined);
+    expect(customBrowser.properties['browser']).toBe('other');
+    expect(JSON.stringify(customBrowser)).not.toMatch(/AcmeInternal|secret/u);
   });
 
   it('emits e2e_session for CLI sessions with the same summary and no MCP client fields', () => {

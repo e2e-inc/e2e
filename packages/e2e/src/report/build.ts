@@ -385,7 +385,7 @@ export interface ReportResult {
    * every test has, then 1 through `n - 1`, each a result with its own `id`.
    */
   repeat: number;
-  /** The tags the test declares; `[]` when none. */
+  /** Declared tags with registered secrets masked, or `[]` when none. */
   tags: readonly string[];
   /**
    * Whether the selection chose this test. A test left out (another file
@@ -817,7 +817,9 @@ function computeUsage(options: {
   };
 }
 
-export function buildReport(options: BuildReportOptions): Report1Document {
+export function reportResults(
+  options: Pick<BuildReportOptions, 'config' | 'results' | 'serialGroups'>,
+): Pick<Report1Document['run'], 'targets' | 'serialGroups' | 'results'> {
   const { config } = options;
   const targets = config?.targets.map(serializeTarget) ?? [];
 
@@ -830,6 +832,13 @@ export function buildReport(options: BuildReportOptions): Report1Document {
   const serialGroups = options.serialGroups
     .toSorted((a, b) => compareSerialGroups(a, b, targetIndex))
     .map(serializeSerialGroup);
+
+  return { targets, serialGroups, results };
+}
+
+export function buildReport(options: BuildReportOptions): Report1Document {
+  const { config } = options;
+  const { targets, serialGroups, results } = reportResults(options);
 
   const summary = summarizeResults(results, serialGroups);
   const finishedAt = timestamp();

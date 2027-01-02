@@ -37,6 +37,12 @@ import { findRegistered, runHook, type Realm } from './realm.ts';
 import type { FailureEvidence, RunError } from './records.ts';
 import { sessionLedger } from '@e2e-dev/core/lib/run/secrecy';
 import { isOwnStep, type StepRecord } from '@e2e-dev/core/lib/run/steps';
+import {
+  addLiveStandaloneRun,
+  removeLiveStandaloneRun,
+  setLastStandaloneTest,
+  setStandaloneStrayInTurn,
+} from './standalone-strays.ts';
 
 function oneAtATime(): <T>(work: () => Promise<T>) => Promise<T> {
   let tail: Promise<unknown> = Promise.resolve();
@@ -125,25 +131,6 @@ interface Started {
   readonly skipped: boolean;
 }
 
-let strayInTurn: ((cause: unknown) => void) | undefined;
-const liveRuns: { readonly late: (cause: unknown) => void }[] = [];
-let lastTest: string | undefined;
-
-export function claimStrayRejection(cause: unknown, warn: (message: string) => void): boolean {
-  if (strayInTurn !== undefined) {
-    strayInTurn(cause);
-    return true;
-  }
-  const newest = liveRuns.at(-1);
-  if (newest !== undefined) {
-    newest.late(cause);
-    return true;
-  }
-  if (lastTest === undefined) return false;
-  warn(`a promise rejected after its session closed, most likely left by test "${lastTest}": ${classifyError(cause).message}`);
-  return true;
-}
-
 export function createStandaloneTestRun(env: AutomationSession, test: StandaloneTest, hosting: {
   readonly config: ResolvedConfig;
   readonly target: ResolvedTarget;
@@ -170,10 +157,10 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     ...(cache === undefined ? {} : { cache }),
     artifacts: testArtifacts(config, test.pair, new WrittenScreenshots(env.artifacts.dir), env.artifacts),
   };
-  const { fixtures: builtIns } = createFixtures({ ...environment, launch: createLaunch(environment, { ...hosting, recordings, failOnAppError: failsOnAppError(test.pair, target) }) });
+  const { fixtures: builtIns } = createFixtures({ ...environment, launch: createLaunch(environment, { ...hosting, cleanupSignal: hosting.engine.interruptSignal, recordings, failOnAppError: failsOnAppError(test.pair, target) }) });
   const runErrors: RunError[] = [];
   const { realms, workerFixtures, suiteHooks } = createTestScopes({
-    config, target, services: env.client.services, interruptSignal: env.signal, runErrors,
+    config, target, services: env.client.services, interruptSignal: env.signal, cleanupSignal: env.signal, runErrors,
   });
   let ran: Promise<Started | undefined> | undefined;
   let begun = false;
@@ -226,7 +213,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     let phase: RunPhase = 'beforeAll';
     let stepsRan: number | undefined;
     let cutBody: ((cause: unknown) => void) | undefined;
-    strayInTurn = (cause) => (cutBody === undefined ? fail(cause, phase) : cutBody(cause));
+    setStandaloneStrayInTurn((cause) => (cutBody === undefined ? fail(cause, phase) : cutBody(cause)));
 
     const hookFailure = await realms.enterScopes(realm, registered);
     let fixtures: TestAttemptFixtures | undefined;
@@ -248,6 +235,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
           testKind: 'test',
           assertionTimeout: config.assertionTimeout,
           toPass: config.toPass,
+          pollIntervals: config.pollIntervals,
           recordSecondaryError: (error) => { secondaryErrors.push(serialize(error, phase)); },
           step: attemptStep(steps, budget),
           budget,
@@ -321,6 +309,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
           stepsRan = steps.all().length;
         }
         await withTimeout(work, config.cleanupTimeout, () => new Error('the test body did not stop')).catch(() => undefined);
+        await polls.settle();
         await guests.quiesce();
         await new Promise<void>((resolve) => setImmediate(resolve));
         const lateSoft = soft.close(env.redact);
@@ -341,7 +330,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     const interrupted = env.signal.aborted;
     const completedStatus = skipped === undefined ? 'passed' : 'skipped';
     const status = failure === undefined ? completedStatus : classifyAttemptStatus(failure, timedOut, interrupted);
-    strayInTurn = (cause) => secondaryErrors.push(serialize(cause, 'body'));
+    setStandaloneStrayInTurn((cause) => secondaryErrors.push(serialize(cause, 'body')));
     let evidence: FailureEvidence | undefined;
     if (failure !== undefined && !interrupted) {
       evidence = await captureFailureEvidence({
@@ -383,6 +372,10 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
       durationMs: Date.now() - startedMs,
       steps: steps.all().slice(0, stepsRan),
     };
+    if (env.signal.aborted) {
+      const unread = outcome.error === undefined ? secondaryErrors : [outcome.error, ...secondaryErrors];
+      lateErrors.push(...unread.filter((error) => error.code !== 'CANCELLED'));
+    }
     return { started: { realm, teardowns: fixtures?.cleanup() ?? [], skipped: outcome.status === 'skipped' }, outcome };
   };
 
@@ -390,13 +383,13 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     const executed = takeTurn(async () => {
       if (tearingDown !== undefined || env.signal.aborted) throw new InfrastructureError('CANCELLED', 'the session ended before its test ran');
       begun = true;
-      lastTest = test.pair.test.titlePath.join(' › ');
+      setLastStandaloneTest(test.pair.test.titlePath.join(' › '));
       try {
         const result = await inLoadOf(test.file.registration, execute);
-        liveRuns.push(self);
+        addLiveStandaloneRun(self);
         return result;
       } finally {
-        strayInTurn = undefined;
+        setStandaloneStrayInTurn(undefined);
       }
     });
     ran = executed.then((result) => result.started, () => undefined);
@@ -410,14 +403,14 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     return takeTurn(async () => {
       const errors: SerializedError[] = [];
       const retryErrors: SerializedError[] = [];
-      strayInTurn = (cause) => errors.push(serialize(cause, 'afterEach'));
+      setStandaloneStrayInTurn((cause) => errors.push(serialize(cause, 'afterEach')));
       const soft = new SoftFailures();
       soft.close(env.redact);
       const publication = new AbortController();
       try {
         publishAttempt({
           attemptId, testKind: 'test', assertionTimeout: config.assertionTimeout, toPass: config.toPass,
-          budget, soft, setTimeout: () => 'teardown',
+          pollIntervals: config.pollIntervals, budget, soft, setTimeout: () => 'teardown',
           expectFailure: () => { throw lateExpectedFailureError(); },
           step: attemptStep(steps, budget),
           recordSecondaryError: (error) => { retryErrors.push(serialize(error, 'afterEach')); },
@@ -443,9 +436,8 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
         budget.end();
         steps.phase = undefined;
         publication.abort();
-        strayInTurn = undefined;
-        const live = liveRuns.indexOf(self);
-        if (live !== -1) liveRuns.splice(live, 1);
+        setStandaloneStrayInTurn(undefined);
+        removeLiveStandaloneRun(self);
       }
       return [...lateErrors, ...errors, ...retryErrors];
     }).catch((cause: unknown) => [...lateErrors, serialize(cause, 'cleanup')]);

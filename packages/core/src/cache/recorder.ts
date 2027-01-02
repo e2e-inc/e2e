@@ -1,4 +1,4 @@
-import { canVerify, readChecks, resemblesCredential, type ReplayCheck } from './checks.ts';
+import { canVerify, readChecks, type ReplayCheck } from './checks.ts';
 import { describeAction, type DescribedAction, type PlacedPoint, type RecordableAction } from '../agent/actions.ts';
 import type { RedactedNode } from '../agent/observation.ts';
 import type { ViewportPoint } from '../engine/surface.ts';
@@ -16,6 +16,7 @@ import {
   type RecordedAction,
   type RecordedModel,
   type ScrollAction,
+  type ToolGapAction,
   type TraceKeyContext,
   type TracePointEnd,
   type TraceProvenance,
@@ -26,10 +27,11 @@ import { canonicalDigest, sha256Hex } from '../internal/ids.ts';
 import { bound, boundIsAmbiguous } from '../internal/text.ts';
 
 const DERIVED_GAP_SUMMARY = 'tool type (run-time value)';
+const TOOL_SUMMARY_START = 'tool ';
+const NO_SUMMARY = 'step passed';
 
 export interface TraceRecorderOptions {
   readonly redact: (text: string) => string;
-  readonly redactCut: (text: string) => string;
   readonly maxActions?: number;
 }
 
@@ -43,12 +45,10 @@ export class TraceRecorder {
   private readonly actions: RecordedAction[] = [];
   private truncated = false;
   private readonly redact: (text: string) => string;
-  private readonly redactCut: (text: string) => string;
   private readonly maxActions: number;
 
   constructor(options: TraceRecorderOptions) {
     this.redact = options.redact;
-    this.redactCut = options.redactCut;
     this.maxActions = Math.min(options.maxActions ?? MAX_TRACE_ACTIONS, MAX_TRACE_ACTIONS);
   }
 
@@ -66,7 +66,7 @@ export class TraceRecorder {
 
   record(action: RecordableAction, path?: string, alertDigest?: string): void {
     if (!this.endsAtGap) {
-      const described = describeAction(action, { redact: this.redact, redactCut: this.redactCut });
+      const described = describeAction(action, this.redact);
       if (described.unsafeTarget === true) this.truncated = true;
       const recorded = this.toRecorded(action, described);
       const onPath = this.anchorPath(path);
@@ -105,19 +105,18 @@ export class TraceRecorder {
     readonly startPath?: string;
     readonly endPath?: string;
     readonly verify?: readonly ReplayCheck[];
-    readonly exempt?: readonly string[];
     readonly keyedBy?: TraceKeyContext;
   }): ActionTrace | undefined {
     if (this.actions.length === 0) return undefined;
     const source = conclusion.recordedBy;
     const recordedBy = source === undefined ? undefined : readRecordedModel({ provider: this.redact(source.provider), model: this.redact(source.model) }, MAX_TRACE_DESCRIPTOR_CHARS);
     const calledTool = this.actions.some((action) => action.name === 'callTool' || action.name === 'tool');
-    const omitSummary = calledTool || this.truncated || resemblesCredential(conclusion.summary);
+    const omitSummary = calledTool || this.truncated;
     const summary = omitSummary ? '' : bound(this.redact(conclusion.summary), MAX_TRACE_SUMMARY_CHARS);
     const startPath = this.anchorPath(conclusion.startPath);
     const endPath = this.endsAtGap ? undefined : this.anchorPath(conclusion.endPath);
     const prefix = this.truncated || this.endsAtGap;
-    const verify = prefix ? [] : readChecks(conclusion.verify, { exempt: conclusion.exempt ?? [] });
+    const verify = prefix ? [] : readChecks(conclusion.verify);
     if (!verify || !this.canVerify(verify)) return undefined;
     if (verify.some((check) => Object.values({ ...check }).some((value) => this.redact(value) !== value))) return undefined;
     return {
@@ -128,7 +127,7 @@ export class TraceRecorder {
       },
       recordedFor: recordedProvenance(conclusion.recordedFor, this.redact),
       ...(recordedBy === undefined ? {} : { recordedBy }),
-      summary: summary.trim() === '' ? 'step passed' : summary,
+      summary: summary.trim() === '' ? NO_SUMMARY : summary,
       ...(startPath === undefined ? {} : { startPath }),
       ...(endPath === undefined ? {} : { endPath }),
       verify,
@@ -272,7 +271,18 @@ export class TraceRecorder {
 }
 
 function toolSummary(toolName: string, redact: (text: string) => string): string {
-  return bound(`tool ${redact(toolName)}`, MAX_TRACE_SUMMARY_CHARS);
+  return bound(`${TOOL_SUMMARY_START}${redact(toolName)}`, MAX_TRACE_SUMMARY_CHARS);
+}
+
+export function gapTool(action: ToolGapAction): { readonly tool: string; readonly kind: 'gap' | 'derived' } | undefined {
+  if (action.summary === DERIVED_GAP_SUMMARY || !action.summary.startsWith(TOOL_SUMMARY_START)) return undefined;
+  return { tool: action.summary.slice(TOOL_SUMMARY_START.length), kind: action.derived === undefined ? 'gap' : 'derived' };
+}
+
+export function recordedSummary(trace: Pick<ActionTrace, 'actions' | 'summary'>): string {
+  const tools = new Set(trace.actions.flatMap((action) => (action.name === 'callTool' ? [JSON.stringify(action.tool)] : [])));
+  if (trace.summary !== NO_SUMMARY || tools.size === 0) return trace.summary;
+  return `${NO_SUMMARY}; a recording keeps no summary of a step that calls a project tool, so what ${[...tools].join(', ')} returned is not in it`;
 }
 
 function withinOf(

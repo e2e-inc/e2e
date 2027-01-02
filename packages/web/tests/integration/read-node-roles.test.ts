@@ -45,6 +45,46 @@ describe('role mapping', () => {
     expect(await page.testIds(roleNode('gridcell'))).toEqual(['grid-cell']);
   });
 
+  it('treats an opaque background as paint whatever its blue channel', async () => {
+    await page.setContent(`
+      <div data-testid="red" style="width:40px;height:40px;background-color:rgb(255,0,0)"></div>
+      <div data-testid="black" style="width:40px;height:40px;background-color:rgb(0,0,0)"></div>
+      <div data-testid="green" style="width:40px;height:40px;background-color:rgb(0,128,0)"></div>
+      <div data-testid="blue" style="width:40px;height:40px;background-color:rgb(0,0,255)"></div>
+      <div data-testid="clear" style="width:40px;height:40px;background-color:rgba(255,0,0,0)"></div>
+    `);
+    const nodes = await rolesByTestId();
+    expect(nodes.get('red')?.role).toBe('box');
+    expect(nodes.get('black')?.role).toBe('box');
+    expect(nodes.get('green')?.role).toBe('box');
+    expect(nodes.get('blue')?.role).toBe('box');
+    expect(nodes.get('clear')?.role).toBeUndefined();
+  });
+
+  it('lists a glyph from ::before or ::after as a box, but not an empty overlay, a transparent glyph, or a glyph inside a listed link', async () => {
+    await page.setContent(`
+      <style>
+        span, i { display: inline-block; position: relative; width: 32px; height: 32px }
+        .close::before { content: "\\00d7" }
+        .glyph::after { content: "\\e001" }
+        .ripple::before { content: ""; position: absolute; inset: 0; background: black; opacity: 0 }
+        .faded::before { content: "\\00d7"; opacity: 0 }
+        .card { position: relative; width: 200px; height: 100px }
+        .card i { position: absolute; top: 0; right: 0 }
+      </style>
+      <span class="close"></span>
+      <span class="glyph"></span>
+      <span class="ripple"></span>
+      <span class="faded"></span>
+      <a href="/leave" title="Sign out"><i class="glyph"></i></a>
+      <div class="card"><a href="/dismiss" aria-label="Dismiss"><i class="close"></i></a></div>
+      <div class="card"><a href="/close" aria-label="Close" aria-owns="owned"><i class="close" id="owned"></i></a></div>
+    `);
+    const { root } = await page.observe();
+    const shape = (node: SemanticNode): unknown[] => [node.role, ...(node.children ?? []).map(shape)];
+    expect(root.children?.map(shape)).toEqual([['box'], ['box'], ['link'], ['box'], ['link']]);
+  });
+
   it('reads role, expanded, pressed, and disabled without case sensitivity', async () => {
     await page.setContent(`
       <div role="Button" tabindex="0" data-testid="role">Save</div>
@@ -78,6 +118,16 @@ describe('role mapping', () => {
     expect((await page.locate(roleNode('button', undefined, { states: { expanded: true } }))).map((node) => node.name)).toEqual(['Menu']);
     expect((await page.locate(roleNode('button', undefined, { states: { pressed: true } }))).map((node) => node.name)).toEqual(['Bold']);
     expect((await page.locate(roleNode('button', 'Delete'))).map((node) => node.states?.disabled)).toEqual([true]);
+  });
+
+  it('reads the expanded state of a <details> group from its open attribute', async () => {
+    await page.setContent(`
+      <details open data-testid="open"><summary>Shipping</summary><p>Ships tomorrow.</p></details>
+      <details data-testid="closed"><summary>Returns</summary><p>Within 30 days.</p></details>
+    `);
+    const nodes = await rolesByTestId();
+    expect(nodes.get('open')).toMatchObject({ role: 'group', states: { expanded: true } });
+    expect(nodes.get('closed')).toMatchObject({ role: 'group', states: { expanded: false } });
   });
 
   it.each(['open', 'closed'] as const)('scopes nested shadow landmarks to their outer article (%s)', async (mode) => {
@@ -184,6 +234,18 @@ describe('role mapping', () => {
       ['label', undefined, 'Paris'],
     ]);
     expect(nodes.find((node) => node.testId === 'marker')?.children?.map((node) => node.testId)).toEqual(['pin']);
+  });
+
+  it('lists the fallback an object renders when its resource fails, and not the fallback of an object that shows its resource', async () => {
+    await page.setContent(`
+      <object data="/missing.pdf" type="application/pdf"><p>Preview unavailable. <a href="#done">Download the PDF</a></p></object>
+      <object data="/missing-retry.pdf" type="application/pdf"><div><button style="float:left">Retry preview</button></div></object>
+      <object data="${PIXEL}" type="image/gif" width="10" height="10"><a href="#shown">Image fallback</a></object>
+    `);
+    const names = async (role: string) => (await page.locate(roleNode(role))).map((node) => node.name);
+    await expect.poll(() => names('link')).toEqual(['Download the PDF']);
+    await expect.poll(() => names('button')).toEqual(['Retry preview']);
+    expect((await page.nodes()).filter((node) => node.role === 'link' || node.role === 'button').map((node) => node.name)).toEqual(['Download the PDF', 'Retry preview']);
   });
 
   it('ignores a presentational role a focusable control or a global ARIA attribute contradicts, as getByRole does', async () => {
@@ -383,6 +445,7 @@ describe('role mapping', () => {
       <div role="group" aria-label="Later" aria-owns="late"><button>Reset</button></div>
       <button id="early">Early</button>
       <div role="tree" aria-label="Late tree" aria-owns="early"></div>
+      <meter aria-label="Capacity" aria-owns="details" value="0.5">Half full</meter><button id="details">Details</button>
     `);
     const { root } = await page.observe();
     const shape = (node: SemanticNode): unknown[] => [node.name, ...(node.children ?? []).map(shape)];
@@ -397,6 +460,7 @@ describe('role mapping', () => {
       ['Later', ['Reset']],
       ['Early'],
       ['Late tree'],
+      ['Capacity', ['Details']],
     ]);
     expect(root.children?.[0]?.states?.hidden).toBeUndefined();
   });

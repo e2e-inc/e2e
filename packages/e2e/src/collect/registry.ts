@@ -9,6 +9,7 @@ import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES } from '../run/re
 import { CollectionError } from '@e2e-dev/core/lib/internal/errors';
 import { cancelledError, MAX_TIMER_MS, NEVER_ABORTS, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { validateTitle } from '@e2e-dev/core/lib/internal/ids';
+import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
 import { abandonedLoadSlot, registrarModuleSlot } from '../internal/registrar-modules.ts';
 import { expectedFailureOption, markRunningTestExpectedToFail } from '../internal/expected-failure.ts';
@@ -25,7 +26,7 @@ import { checkDeclaredFixtures, describeFixture, describeUser } from './fixture-
 import { calledFrom, DIRECT_FRAMES, evaluatingModule, evaluatingModuleFromStack, MODULE_LOADER } from './evaluating-module.ts';
 import { onBun } from '../internal/runtime.ts';
 import { fixtureIdentities } from './fixture-identity.ts';
-import { checkParallel, checkParallelNesting, configuredParallel } from './parallel.ts';
+import { checkParallel, checkParallelNesting, configureScope, lockNames, type ParallelScope } from './parallel.ts';
 import type { Engine } from '@e2e-dev/core/lib/engine/index';
 import type { FixtureScope, TestFixtures } from '../types/fixtures.ts';
 import type { ConfigBase, ConfigFixtures, FixtureFn, InferredConfig, WorkerFixtures } from '../types/fixtures.ts';
@@ -46,13 +47,11 @@ import type {
   TestRegistrar,
 } from '../types/test.ts';
 
-export interface GroupNode {
+export interface GroupNode extends ParallelScope {
   readonly title: string;
   readonly options: DescribeOptions;
   readonly parent: GroupNode | undefined;
   readonly serial: boolean;
-  /** The group's `parallel`, from its options or a `describe.configure()` call in its body. */
-  parallel: boolean | undefined;
 }
 
 /**
@@ -108,9 +107,11 @@ export interface RegisteredTest {
   readonly titlePath: readonly string[];
   readonly declarationIndex: number;
   readonly options: TestOptions;
+  readonly locks?: readonly string[] | undefined;
   readonly sessions: readonly string[];
-  /** The tags the test declares: its describe chain's, outermost first, then its own, each once. */
+  /** Masked tags in declaration order, outermost first, each once. */
   readonly tags: readonly string[];
+  readonly matchesOriginalTag?: (tag: string) => boolean;
   /** The body, called with the fixtures it names; its `test` typed what those are. */
   readonly fn: TestBody;
   /** The fixtures `fn` names in its first parameter: the ones its attempt sets up for it. */
@@ -156,11 +157,14 @@ type HookDeclaration = Pick<RegisteredHook, 'kind' | 'fn' | 'fixtures'>;
 export interface ModuleRegistration {
   readonly tests: readonly RegisteredTest[];
   readonly hooks: readonly RegisteredHook[];
+  readonly locks?: readonly string[] | undefined;
   /** The file scope's `parallel`, set by a top-level `describe.configure()`. */
   readonly parallel?: boolean | undefined;
 }
 
 const SESSION_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
+
+export type CollectionSecrets = Pick<SecretLedger, 'redact' | 'containsSecret'>;
 
 class Collector {
   readonly tests: RegisteredTest[] = [];
@@ -168,14 +172,15 @@ class Collector {
   private currentGroup: GroupNode | undefined = undefined;
   private declarationCounter = 0;
   private closed = false;
-  private fileParallel: boolean | undefined = undefined;
+  private readonly fileScope: ParallelScope = { parallel: undefined };
   private readonly groups: GroupNode[] = [];
   private readonly moduleFile: string | undefined;
   readonly sourceMaps = new Map<string, SourceMap | undefined>();
+  private readonly tagLabel = (tag: string): string => redactTag(tag, this.secrets);
 
   constructor(
     moduleFile: string | undefined,
-    private readonly redactTitle: (title: string) => string,
+    private readonly secrets: CollectionSecrets,
     readonly activeConfig?: ActiveConfigContext,
   ) {
     this.moduleFile = moduleFile === undefined ? undefined : realPath(moduleFile);
@@ -183,14 +188,14 @@ class Collector {
 
   close(): ModuleRegistration {
     this.closed = true;
-    checkParallelNesting(this.groups, this.fileParallel);
-    return { tests: this.tests, hooks: this.hooks, parallel: this.fileParallel };
+    checkParallelNesting(this.groups, this.fileScope.parallel);
+    return { tests: this.tests, hooks: this.hooks, ...this.fileScope };
   }
 
   private title(raw: string): string {
     const rawError = validateTitle(raw);
     if (rawError !== null) throw new CollectionError(rawError);
-    const title = this.redactTitle(raw).normalize('NFC');
+    const title = this.secrets.redact(raw).normalize('NFC');
     const error = title === raw.normalize('NFC') ? null : validateTitle(title);
     if (error !== null) throw new CollectionError(`${error} once secret values are redacted`);
     return title;
@@ -245,17 +250,21 @@ class Collector {
         throw new CollectionError('duplicate session names in one setup declaration');
       }
     }
-    validateTestOptions(options, this.currentGroup, kind);
+    validateTestOptions(options, this.currentGroup, kind, this.tagLabel);
     const titlePath = [...groupTitles(this.currentGroup), normalizedTitle];
     const source = captureSource(this.moduleFile, frames);
+    const declared = declaredTags(this.currentGroup, options);
+    const tags = declared.map(this.tagLabel);
     const registered: RegisteredTest = {
       kind,
       title: normalizedTitle,
       titlePath,
       declarationIndex: this.declarationCounter,
       options,
+      locks: lockNames(kind === 'setup' ? 'setup options' : 'test options', options.lock),
       sessions,
-      tags: declaredTags(this.currentGroup, options),
+      tags: [...new Set(tags)],
+      ...(tags.some((tag, index) => tag !== declared[index]) ? { matchesOriginalTag: (tag: string) => declared.includes(tag) } : {}),
       fn,
       names: fixtureNames(namedBy?.fn ?? fn, describeUser({ kind, titlePath }), source, namedBy?.position),
       fixtures,
@@ -272,7 +281,7 @@ class Collector {
     this.assertOpen(api);
     const normalizedTitle = this.title(title);
     if (typeof body !== 'function') throw new CollectionError('describe body must be a function');
-    validateDescribeOptions(given, this.currentGroup, mark);
+    validateDescribeOptions(given, this.currentGroup, mark, this.tagLabel);
     checkParallel('describe options', given.parallel, given.serial === true);
     const options = mark === undefined ? given : { ...given, [mark]: true };
     const group: GroupNode = {
@@ -281,6 +290,7 @@ class Collector {
       parent: this.currentGroup,
       serial: options.serial === true,
       parallel: options.parallel,
+      locks: lockNames('describe options', options.lock),
     };
     this.groups.push(group);
     const previous = this.currentGroup;
@@ -299,12 +309,8 @@ class Collector {
 
   configure(options: DescribeConfigureOptions): void {
     this.assertOpen('describe.configure()');
-    const scope = this.currentGroup;
-    const parallel = configuredParallel(options, scope === undefined ? this.fileParallel : scope.parallel, scope?.serial === true);
-    if (parallel === undefined) return;
-    reportRegistrar(this.moduleFile);
-    if (scope === undefined) this.fileParallel = parallel;
-    else scope.parallel = parallel;
+    configureScope(options, this.currentGroup ?? this.fileScope, this.currentGroup?.serial === true);
+    if (options.parallel !== undefined || options.lock !== undefined) reportRegistrar(this.moduleFile);
   }
 
   registerHook(hook: HookDeclaration): void {
@@ -336,9 +342,16 @@ export function groupTitles(group: GroupNode | undefined): string[] {
   return groupChain(group).map((node) => node.title);
 }
 
+export function redactTag(tag: string, secrets: CollectionSecrets): string {
+  if (!secrets.containsSecret(tag)) return tag;
+  const masked = secrets.redact(tag);
+  const label = isTagName(tag) ? masked.replaceAll(',', '%2C') : masked;
+  return secrets.containsSecret(label) ? '…' : label;
+}
+
 function declaredTags(group: GroupNode | undefined, options: TestOptions): string[] {
   const layers = [...groupChain(group).map((node) => node.options), options];
-  return [...new Set(layers.flatMap((layer) => layer.tags ?? []))];
+  return layers.flatMap((layer) => layer.tags ?? []);
 }
 
 export type Scope = GroupNode | undefined;
@@ -371,6 +384,7 @@ const TEST_OPTION_KEYS: readonly string[] = Object.keys({
   trace: true,
   video: true,
   failOnAppError: true,
+  lock: true,
 } satisfies Record<keyof TestOptions, true>);
 
 const SETUP_OPTION_KEYS: readonly string[] = Object.keys({
@@ -384,6 +398,7 @@ const SETUP_OPTION_KEYS: readonly string[] = Object.keys({
   trace: true,
   video: true,
   failOnAppError: true,
+  lock: true,
 } satisfies Record<Exclude<keyof SetupOptions, 'sessions'>, true>);
 
 const DESCRIBE_OPTION_KEYS: readonly string[] = Object.keys({
@@ -404,11 +419,12 @@ const DESCRIBE_OPTION_KEYS: readonly string[] = Object.keys({
   serial: true,
   parallel: true,
   only: true,
+  lock: true,
 } satisfies Record<keyof DescribeOptions, true>);
 
 type GroupMark = 'fail' | 'only';
 
-function validateCommonOptions(options: TestOptions | DescribeOptions, label: string, keys: readonly string[]): void {
+function validateCommonOptions(options: TestOptions | DescribeOptions, label: string, keys: readonly string[], redact: (text: string) => string): void {
   if (Object.hasOwn(options, 'requires')) {
     throw new CollectionError(`${label}: requires was removed; scope the test to targets with platforms, e.g. platforms: ['web']`);
   }
@@ -434,7 +450,7 @@ function validateCommonOptions(options: TestOptions | DescribeOptions, label: st
     }
   }
   if (options.agent !== undefined) validateAgentOption(options.agent, label);
-  if (options.tags !== undefined) validateTagsOption(options.tags, label);
+  if (options.tags !== undefined) validateTagsOption(options.tags, label, redact);
   if (options.targets !== undefined) validateTargetsOption(options.targets, label);
   if ('sessions' in options && options.sessions !== undefined) validateSessionsOption(options.sessions, label);
   for (const kind of ['trace', 'video'] as const) {
@@ -450,20 +466,20 @@ function validateCommonOptions(options: TestOptions | DescribeOptions, label: st
   }
 }
 
-function validateTagsOption(tags: unknown, label: string): void {
+function validateTagsOption(tags: unknown, label: string, redact: (text: string) => string): void {
   if (!Array.isArray(tags)) {
     throw new CollectionError(
-      `${label}: tags must be a list of tag names, e.g. tags: ['smoke'], got ${describeValue(tags)}`,
+      `${label}: tags must be a list of tag names, e.g. tags: ['smoke'], got ${redact(describeValue(tags))}`,
     );
   }
   const seen = new Set<string>();
   for (const tag of tags) {
     if (!isTagName(tag)) {
       throw new CollectionError(
-        `${label}: every tag must be a non-blank string with no comma and no leading or trailing whitespace, got ${describeValue(tag)}`,
+        `${label}: every tag must be a non-blank string with no comma and no leading or trailing whitespace, got ${redact(describeValue(tag))}`,
       );
     }
-    if (seen.has(tag)) throw new CollectionError(`${label}: tags lists ${JSON.stringify(tag)} twice`);
+    if (seen.has(tag)) throw new CollectionError(`${label}: tags lists ${JSON.stringify(redact(tag))} twice`);
     seen.add(tag);
   }
 }
@@ -526,9 +542,9 @@ function insideSerial(group: GroupNode | undefined): boolean {
   return outermostSerialGroup(group) !== undefined;
 }
 
-function validateTestOptions(options: TestOptions, group: GroupNode | undefined, kind: 'test' | 'setup'): void {
-  if (kind === 'setup') validateCommonOptions(options, 'setup options', SETUP_OPTION_KEYS);
-  else validateCommonOptions(options, 'test options', TEST_OPTION_KEYS);
+function validateTestOptions(options: TestOptions, group: GroupNode | undefined, kind: 'test' | 'setup', redact: (text: string) => string): void {
+  if (kind === 'setup') validateCommonOptions(options, 'setup options', SETUP_OPTION_KEYS, redact);
+  else validateCommonOptions(options, 'test options', TEST_OPTION_KEYS, redact);
   validateFailOption(options.fail, 'test options');
   if (insideSerial(group)) {
     const forbidden: (keyof TestOptions)[] = ['retries', 'trace', 'video', 'session', 'sessions', 'platforms', 'targets', 'skip', 'fail', 'only'];
@@ -548,8 +564,8 @@ function validateFailOption(fail: unknown, label: string): void {
   }
 }
 
-function validateDescribeOptions(options: DescribeOptions, parent: GroupNode | undefined, mark: GroupMark | undefined): void {
-  validateCommonOptions(options, 'describe options', DESCRIBE_OPTION_KEYS);
+function validateDescribeOptions(options: DescribeOptions, parent: GroupNode | undefined, mark: GroupMark | undefined, redact: (text: string) => string): void {
+  validateCommonOptions(options, 'describe options', DESCRIBE_OPTION_KEYS, redact);
   validateFailOption(options.fail, 'describe options');
   if (options.serial === true && insideSerial(parent)) {
     throw new CollectionError('nested serial groups are collection errors');
@@ -586,14 +602,14 @@ const collectorSlot = realmSlot<Collector>('e2e.activeCollector.v1');
 export async function collectModule(
   load: () => Promise<unknown>,
   moduleFile?: string,
-  redactTitle: (title: string) => string = (title) => title,
+  secrets: CollectionSecrets = new SecretLedger(),
   activeConfig?: ActiveConfigContext,
   signal: AbortSignal = NEVER_ABORTS,
 ): Promise<ModuleRegistration> {
   if (collectorSlot.get(globalThis) !== undefined) {
     throw new CollectionError('collection is already in progress');
   }
-  const collector = new Collector(moduleFile, redactTitle, activeConfig);
+  const collector = new Collector(moduleFile, secrets, activeConfig);
   collectorSlot.set(globalThis, collector);
   try {
     await withAbort(load, signal, cancelledError);
@@ -617,7 +633,7 @@ function requireCollector(api: string): Collector {
   const collector = currentCollector();
   if (collector === undefined) {
     throw new CollectionError(
-      `${api} can only be called while a test module is being collected by the e2e runner`,
+      `${api} can only be called while a test module is being collected by the e2e runner; call it at the top level of a test file (not inside a test body or async callback) and run it with \`e2e run\``,
     );
   }
   return collector;

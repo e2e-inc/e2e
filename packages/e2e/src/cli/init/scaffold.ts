@@ -4,6 +4,7 @@ import { getEnginePreset, type EngineId, type EnginePreset } from './engines.ts'
 import type { FrameworkApp } from './frameworks.ts';
 import { dependencyRange, siblingDependency } from './versions.ts';
 import { AI_DEPENDENCIES, renderExpression, type GatewayPreset } from './gateways.ts';
+import type { ObservabilityPreset } from './observability.ts';
 
 export interface ScaffoldModel {
   readonly gateway: GatewayPreset;
@@ -38,11 +39,10 @@ const CI_CONSTANT = `// e2e reads CI the same way: unset, '', '0', and 'false' m
 const ci = !['', '0', 'false'].includes(process.env.CI?.trim().toLowerCase() ?? '');`;
 
 const APP_SERVICE = 'app';
+const APP_TARGET = ['{', `  engine: web({ app: { service: '${APP_SERVICE}' } }),`, '}'].join('\n');
 
 function scriptServer(manager: PackageManager, script: string, url: URL, reuse: boolean): string {
-  const host = url.hostname === '127.0.0.1' ? '' : `, host: '${url.hostname}'`;
-  const readyPath = url.pathname === '/' ? '' : `, readyPath: '${url.pathname}'`;
-  return `{ executable: '${manager}', args: ['run', '${script}'], port: ${url.port || '80'}${host}${readyPath}${reuse ? ', reuseExisting: true' : ''}, autoStart: false }`;
+  return `{ executable: '${manager}', args: ['run', '${script}'], port: ${url.port || '80'}, host: '${url.hostname}'${reuse ? ', reuseExisting: true' : ''}, autoStart: false }`;
 }
 
 function appServices({ app, manager }: ScaffoldApp): string {
@@ -63,16 +63,12 @@ function appServices({ app, manager }: ScaffoldApp): string {
   return ['  services: {', ...service, '  },'].join('\n');
 }
 
-function appTarget(): string {
-  return ['{', `  engine: web({ app: { service: '${APP_SERVICE}' } }),`, '}'].join('\n');
-}
-
 function indentTail(text: string, prefix: string): string {
   return text.replaceAll('\n', `\n${prefix}`);
 }
 
 function targetsConfig(engines: NonEmpty<EnginePreset>, app: ScaffoldApp | undefined): string {
-  const target = (preset: EnginePreset): string => (preset.id === 'web' && app !== undefined ? appTarget() : preset.target);
+  const target = (preset: EnginePreset): string => (preset.id === 'web' && app !== undefined ? APP_TARGET : preset.target);
   const [engine, ...others] = engines;
   const settings = [...new Set(engines.flatMap((preset) => preset.settings))];
   if (others.length === 0) {
@@ -121,7 +117,7 @@ export function runnerDependency(): Readonly<Record<string, string>> {
   return { e2e: dependencyRange(packageVersion(import.meta.url, '../../../package.json', '0.0.0')) };
 }
 
-export function createScaffold(engineIds: NonEmpty<EngineId>, model: ScaffoldModel | undefined, app?: ScaffoldApp) {
+export function createScaffold(engineIds: NonEmpty<EngineId>, model: ScaffoldModel | undefined, app?: ScaffoldApp, observability?: ObservabilityPreset) {
   const [first, ...rest] = engineIds;
   const engines: NonEmpty<EnginePreset> = [getEnginePreset(first), ...rest.map(getEnginePreset)];
   const gateway = model?.gateway;
@@ -130,11 +126,13 @@ export function createScaffold(engineIds: NonEmpty<EngineId>, model: ScaffoldMod
     webApp === undefined ? "import { defineConfig } from 'e2e';" : "import { defineConfig, server } from 'e2e';",
     ...engines.flatMap((engine) => engine.imports),
     ...(gateway === undefined ? [] : [gateway.import]),
+    ...(observability === undefined ? [] : [observability.import]),
   ];
   const configFields = [
     ...(model === undefined ? [] : [agentConfig(model)]),
     ...(webApp === undefined ? [] : [appServices(webApp)]),
     targetsConfig(engines, webApp),
+    ...(observability === undefined ? [] : [`  // ${observability.comment}\n  reporters: ['list', ${observability.expression}],`]),
   ];
   const preamble = webApp?.app.production === undefined ? '' : `${CI_CONSTANT}\n\n`;
 
@@ -143,6 +141,7 @@ export function createScaffold(engineIds: NonEmpty<EngineId>, model: ScaffoldMod
       ...runnerDependency(),
       ...Object.fromEntries(engines.flatMap((engine) => Object.entries(engine.dependencies))),
       ...siblingDependency('@e2e-dev/core'),
+      ...observability?.dependencies,
       ...(gateway === undefined ? {} : { ...(gateway.field === 'model' ? AI_DEPENDENCIES : {}), ...gateway.dependencies }),
     },
     config: `${imports.join('\n')}

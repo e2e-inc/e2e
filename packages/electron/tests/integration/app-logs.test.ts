@@ -84,6 +84,24 @@ describe('the app log', () => {
     await expect.poll(async () => (await context.app.logs.snapshot()).map(({ text }) => text)).toEqual(['from the window', '[main] after the window']);
   });
 
+  it('logs each main-process console call once, at the level of the call, not again as Node\'s console prints it', async () => {
+    await using context = await launchApp(LOADED);
+    await context.app.open();
+
+    await context.app.evaluate(() => {
+      console.trace('traced');
+      console.count('counted');
+      console.log('logged');
+    });
+
+    await expect.poll(async () => (await context.app.logs.snapshot()).map(({ text }) => text)).toContain('[main] logged');
+    expect((await context.app.logs.snapshot()).map(({ level, text }) => ({ level, text }))).toEqual([
+      { level: 'debug', text: '[main] traced' },
+      { level: 'info', text: '[main] counted: 1' },
+      { level: 'info', text: '[main] logged' },
+    ]);
+  });
+
   it('keeps an error that a window logged while the app opened, even when 600 lines follow it', async () => {
     await using context = await launchSlowPage("console.error('broke'); for (let i = 1; i <= 600; i++) console.log('line ' + i)");
     await context.app.open();
@@ -151,6 +169,24 @@ describe('the app log', () => {
     expect(await context.screen.logs.snapshot()).toEqual([]);
   });
 
+  it('leaves what the DevTools of an app window logs out of app.logs', async () => {
+    await using context = await launchApp(LOADED);
+    await context.app.open();
+
+    await context.app.evaluate(async ({ BrowserWindow }) => {
+      const contents = BrowserWindow.getAllWindows()[0]?.webContents;
+      if (contents === undefined) throw new Error('the app has no window');
+      const opened = new Promise<void>((resolve) => contents.once('devtools-opened', () => resolve()));
+      contents.openDevTools({ mode: 'detach', activate: false });
+      await opened;
+      await contents.devToolsWebContents?.executeJavaScript("console.error('from devtools')");
+      await contents.executeJavaScript("console.log('from the window')");
+    });
+
+    await expect.poll(async () => (await context.app.logs.snapshot()).map(({ text }) => text)).toContain('from the window');
+    expect((await context.app.logs.snapshot()).map(({ text }) => text)).toEqual(['from the window']);
+  });
+
   it('lets the app collect an object it logged, in a window or the main process, once the console history drops it', async () => {
     await using context = await launchApp(`app.commandLine.appendSwitch('js-flags', '--expose-gc');
       require('node:v8').setFlagsFromString('--expose-gc');
@@ -177,29 +213,19 @@ describe('the app log', () => {
     expect(await context.app.evaluate(collected)).toBe(true);
   });
 
-  it('leaves out what a window logs while it shows a file outside the app, and keeps the app\'s own lines', async () => {
+  it('reports what a window logs and throws while it shows a file outside the app', async () => {
     const outside = path.join(tempFolder(), 'outside.html');
-    writeFileSync(outside, '<title>Outside</title><script>console.error("private line"); setTimeout(() => { throw new Error("private error"); });</script>');
+    writeFileSync(outside, '<title>Outside</title><script>console.error("outside line"); setTimeout(() => { throw new Error("outside error"); });</script>');
     await using context = await launchApp(`app.whenReady().then(async () => {
   const window = new BrowserWindow({ show: false });
   await window.loadFile(require('node:path').join(__dirname, 'index.html'));
   const other = new BrowserWindow({ show: false });
   await other.loadFile(${JSON.stringify(outside)});
-  await other.webContents.executeJavaScript('new Promise((resolve) => setTimeout(resolve))');
-  await other.loadFile(require('node:path').join(__dirname, 'back.html'));
-});`, {}, { files: { 'index.html': '<title>App</title><script>console.error("app line")</script>', 'back.html': '<title>Back</title><script>console.error("back in the app")</script>' } });
+});`, {}, { files: { 'index.html': '<title>App</title><script>console.error("app line")</script>' } });
     await context.app.open();
 
-    await expect.poll(async () => (await context.app.logs.snapshot()).map(({ text }) => text)).toContain('back in the app');
-    expect((await context.app.logs.snapshot()).map(({ text }) => text)).toEqual(['app line', 'back in the app']);
-    expect(await context.app.errors.snapshot()).toEqual([]);
-
-    await context.app.evaluate(async ({ BrowserWindow }, file) => {
-      const other = BrowserWindow.getAllWindows().find((window) => window.getTitle() === 'Back')!;
-      await other.loadFile(file);
-      other.webContents.forcefullyCrashRenderer();
-    }, outside);
-    await expect.poll(async () => (await context.app.errors.snapshot()).map(({ name }) => name)).toEqual(['Crash']);
+    await expect.poll(async () => (await context.app.errors.snapshot()).map(({ message }) => message)).toEqual(['outside error']);
+    expect((await context.app.logs.snapshot()).map(({ text }) => text)).toEqual(['app line', 'outside line']);
   });
 
   it('reports a crashed window as an error in app.errors', async () => {

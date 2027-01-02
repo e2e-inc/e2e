@@ -77,10 +77,6 @@ function run(bin: string, args: readonly string[], env: NodeJS.ProcessEnv, signa
   });
 }
 
-export async function login(session: CloudSession, signal: AbortSignal): Promise<void> {
-  await argentCloud(session, ['login'], signal);
-}
-
 export async function acquire(session: CloudSession, timeoutSeconds: number, signal: AbortSignal): Promise<string> {
   const out = await argentCloud(session, ['acquire', '--timeout', String(timeoutSeconds), '--json'], signal, (timeoutSeconds + 60) * 1000);
   let lease: unknown;
@@ -131,7 +127,7 @@ export async function simulators(session: CloudSession, signal: AbortSignal): Pr
     }));
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -146,14 +142,6 @@ export function pickSimulator(available: readonly Simulator[], name: string | un
 function runtimeVersion(runtime: string): number {
   const [major = 0, minor = 0] = (/iOS-(\d+)-(\d+)/.exec(runtime) ?? []).slice(1).map(Number);
   return major * 1000 + minor;
-}
-
-export async function boot(session: CloudSession, udid: string, signal: AbortSignal): Promise<void> {
-  await argentCloud(session, ['simctl', 'bootstatus', udid, '-b'], signal, 300_000);
-}
-
-export async function installShims(session: CloudSession, directory: string, signal: AbortSignal): Promise<void> {
-  await argentCloud(session, ['install-shims', '--dir', directory, '--shell', 'posix'], signal);
 }
 
 export async function reverse(session: CloudSession, udid: string, port: number, signal: AbortSignal): Promise<void> {

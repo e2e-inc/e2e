@@ -110,6 +110,7 @@ import {
   type ScreenOutput,
 } from '../../src/agent/public.ts';
 import type { AgentToolFactory, Report, ServiceMap, ServiceNeeds, ServiceValues, TestFixtures, WorkerFixtures } from '../../src/index.ts';
+import type { VideoAssertionOptions, VideoWindow } from '../../src/experimental/video-review.ts';
 import type { ToolSet } from 'ai';
 import type { LanguageModelV2, LanguageModelV3, LanguageModelV4 } from '@ai-sdk/provider';
 import { chatgpt } from '../../src/oauth/chatgpt.ts';
@@ -200,7 +201,24 @@ declare function startExtending<const Extension extends EngineExtension>(extend:
 
 void (async () => {
   await screen.startRecording({ name: 'dialog' });
-  const [video] = await screen.stopRecording();
+  const videos = await screen.stopRecording();
+  const [video] = videos;
+  const reference: VideoWindow = { videos, start: 0 };
+  const native = { prompt: 'Check rotation', model: 'gpt-6.3-astra', provider: (await import('@ai-sdk/openai')).openai };
+  const review: VideoAssertionOptions = { reference, duration: 800, native: { ...native, allowUnredactedUpload: true } };
+  await (expect(reference, 'playback').toPassVideoReview(review) satisfies Promise<void>);
+  await expect(reference).not.toPassVideoReview(review);
+  await expect.soft(reference).toPassVideoReview(review);
+  await expect.soft(reference).not.toPassVideoReview(review);
+  expect(reference).toEqual(reference);
+  // @ts-expect-error a recording alone has no start offset
+  void expect(videos).toPassVideoReview(review);
+  // @ts-expect-error no repeated, billable video reads from polling
+  void expect.poll(() => reference).toPassVideoReview(review);
+  // @ts-expect-error uploading requires affirmative consent
+  void expect(reference).toPassVideoReview({ reference, duration: 800, native });
+  // @ts-expect-error no implicit model or provider
+  void expect(reference).toPassVideoReview({ reference, duration: 800 });
   if ('path' in video) video.path satisfies string;
   else video.url satisfies string;
   // @ts-expect-error a video is a file or a link; narrow before reading the path
@@ -267,6 +285,8 @@ declare const engineSnapshot: EngineSnapshot;
 engineSnapshot.treeUnavailable satisfies true | undefined;
 // @ts-expect-error unavailable semantics are explicitly true or absent, never a separate false state.
 ({ ...engineSnapshot, treeUnavailable: false }) satisfies EngineSnapshot;
+// @ts-expect-error an engine returns the screen as drawn and counts no masks
+({ ...engineSnapshot, maskedRegionCount: 1 }) satisfies EngineSnapshot;
 engineSnapshot.keyboardVisible satisfies boolean | undefined;
 customExecutorObservation.keyboardVisible satisfies boolean | undefined;
 // @ts-expect-error the keyboard state carries no band or reason, only whether one is showing.
@@ -299,6 +319,9 @@ customExecutorObservation.keyboardVisible satisfies boolean | undefined;
 // @ts-expect-error Only timeout and intervals are valid in toPass config.
 ({ targets, toPass: { timeout: 200, interval: 10 } }) satisfies E2EConfig;
 ({ targets, expect: { timeout: 250, toPass: { timeout: 200, intervals: [10, 20] } } }) satisfies E2EConfig;
+({ targets, expect: { poll: { intervals: [100] } } }) satisfies E2EConfig;
+// @ts-expect-error Only intervals is valid in expect.poll config.
+({ targets, expect: { poll: { interval: 100 } } }) satisfies E2EConfig;
 // @ts-expect-error The deadline under expect is timeout.
 ({ targets, expect: { assertionTimeout: 250 } }) satisfies E2EConfig;
 ({ targets, expect: { toHaveScreenshot: { threshold: 0.1, maxDiffPixels: 10, maxDiffPixelRatio: 0.01, scale: 'device' } } }) satisfies E2EConfig;
@@ -820,6 +843,12 @@ screen.getByRole('text', 'Words');
 'img' satisfies RoleAlias;
 expect(1, 'why this holds').toBe(1);
 expect(1, 'why this holds').not.toBeCloseTo(2, 0);
+expect(10n).toBeGreaterThan(5n);
+expect(10).toBeGreaterThanOrEqual(10n);
+expect(1n).toBeLessThan(2n);
+expect(1n).not.toBeLessThanOrEqual(0n);
+// @ts-expect-error an ordering bound is a number or a bigint
+expect(1).toBeGreaterThan('0');
 expect([1]).toHaveLength(1);
 expect({ a: 1 }).toMatchObject({ a: expect.any(Number) });
 expect({ a: { b: 1 } }).toHaveProperty('a.b');
@@ -920,6 +949,12 @@ test.runIf(true)('serial', { serial: true }, async () => {});
 // @ts-expect-error parallel is a describe option, not a test option
 test('parallel', { parallel: true }, async () => {});
 test.describe('parallel', { parallel: true }, () => {});
+test('reserve', { lock: ['stock', 'cart'] as const }, async () => {});
+test.describe('checkout', { lock: 'stock' }, () => {});
+test.describe.configure({ lock: 'cart', parallel: true });
+test.setup('seed', { sessions: ['buyer'], lock: 'stock' }, async () => {});
+// @ts-expect-error every lock name must be a string
+test('reserve', { lock: [1] }, async () => {});
 test.describe.configure({ parallel: true });
 test.extend<{ x: number }>().describe.configure({ parallel: false });
 // @ts-expect-error configure takes parallel, not the mode other runners take

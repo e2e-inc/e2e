@@ -1,5 +1,3 @@
-/** Public sdk-0.1 entrypoint. */
-
 export { afterAll, afterEach, beforeAll, beforeEach, createTest, describe, test } from './collect/registry.ts';
 export { defineConfig, defineService } from './config/define.ts';
 export { server } from './config/server.ts';

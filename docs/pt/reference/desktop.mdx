@@ -114,8 +114,8 @@ desktop({ physicalInput: true }); // default: false
 Ativa o ponteiro e o teclado reais. Uma inicialização traz o app para a
 frente (uma cópia à qual a engine [se conecta](#attach) fica onde está), as
 teclas e a digitação passam pelo teclado real, e a engine também oferece `doubleTap`,
-`hover` e toques em um ponto. [Entrada](#input) lista o que cada
-modo envia e o que recusa.
+`hover`, toques em um ponto e [`screen.mouse`](#screen-mouse).
+[Entrada](#input) lista o que cada modo envia e o que recusa.
 
 #### `settle`
 
@@ -311,7 +311,7 @@ argumento de inicialização.
 | `screens` | Cada janela é uma [tela do `context` do teste](/reference/context): `context.screens()` e `context.waitForScreen()`, e em cada tela `title`, `isClosed`, `isActive`, `activate` e `close`. O desktop não tem `newScreen` e roda só um app por teste. Para [abrir outro cliente](/reference/context#launch), indique um alvo diferente. |
 | `locate` | Toda consulta de `screen`, exceto `getByPlaceholder`. |
 | `openApp`, `closeApp` | `app.open()` inicia o app ou o traz para a frente. `app.open({ restart: true })` reinicia o app. `app.close()` encerra o app. `screen.navigate()` e `screen.back()` rejeitam com `UNSUPPORTED_CAPABILITY`. |
-| `artifacts` | Capturas de tela, com campos de senha pintados de preto. Sem vídeo: um modo de `video` definido no alvo ou em um teste faz a tentativa falhar com `UNSUPPORTED_CAPABILITY`. |
+| `artifacts` | Capturas de tela. Sem vídeo: um modo de `video` definido no alvo ou em um teste faz a tentativa falhar com `UNSUPPORTED_CAPABILITY`. |
 | `storage` | Não declarado. Uma sessão de `test.setup` é recusada quando os testes são coletados, já que a engine não salva estado. |
 | Workers | Um worker por alvo desktop. |
 
@@ -341,10 +341,11 @@ test('quits and reopens', async ({ app, screen }) => {
 | [`platform`](#platform) | `'macos' \| 'windows'` |
 | `metadata` | `DesktopMetadata`: `{ driverVersion }` |
 | [`screen.keyboard`](#screen-keyboard) | `{ press, type }` |
+| [`screen.mouse`](#screen-mouse) | `DesktopMouse`: `{ move, down, up }` |
 | [`app.close`](#close) | `Promise<void>` |
 
-`screen.keyboard` fica em cada tela. Todo membro assíncrono é um passo
-registrado, limitado por [`actionTimeout`](/reference/config#actiontimeout).
+`screen.keyboard` e `screen.mouse` ficam em cada tela. Todo membro assíncrono é
+um passo registrado, limitado por [`actionTimeout`](/reference/config#actiontimeout).
 
 | Lança | Quando |
 | --- | --- |
@@ -396,6 +397,64 @@ await screen.keyboard.type('hello');
 | `ACTION_FAILED` | `press`: o app roda mas não tem janela, ou, sem `physicalInput`, a janela ativa não é a key window do app ou (no macOS) o item de menu do atalho está desabilitado enquanto o app está em segundo plano, ou (no Windows) um diálogo mantém a janela desabilitada além do tempo limite. No macOS, também um [Copiar, Recortar ou Colar em segundo plano](#keys) sem texto selecionado, sem nada copiado ou em um campo de senha, ou uma edição em segundo plano cujo campo em foco passou para outra janela do app. Nada foi enviado. |
 | `INVALID_ARGUMENT` | `type`: `text` não é uma string. |
 | `ACTION_FAILED` | `type`: o app roda sem janela, a janela não é a key window do app (sem `physicalInput`), o controle em foco está desabilitado ou pertence a um item de status, o texto contém um caractere NUL, ou (para o `type` sem alvo do agente com `replace: true`) nenhum campo de texto editável tem o foco do teclado. Nada foi enviado quando a recusa vem antes da primeira tecla; se o foco ou a key window mudar no meio da digitação, os caracteres anteriores podem já ter chegado ao app. |
+
+<a id="mouse" />
+
+#### `screen.mouse`
+
+```ts
+readonly mouse: DesktopMouse;
+```
+
+```ts
+const box = await screen.getByTestId('timeline').boundingBox();
+const y = box!.y + box!.height / 2;
+await screen.mouse.move(box!.x + box!.width * 0.25, y);
+await screen.mouse.down();
+await screen.mouse.move(box!.x + box!.width * 0.5, y);
+await expect(screen.getByTestId('preview')).toHaveText('50%');
+await screen.mouse.up();
+await expect(screen.getByTestId('committed')).toHaveText('50%');
+```
+
+| Método | Retorna |
+| --- | --- |
+| `move(x, y, options?)` | `Promise<void>` |
+| `down(options?)` | `Promise<void>` |
+| `up(options?)` | `Promise<void>` |
+
+- Exige [`desktop({ physicalInput: true })`](#physicalinput). As coordenadas são
+  dadas em pontos da janela, a partir do canto superior esquerdo da tela, no
+  mesmo espaço de coordenadas de `locator.boundingBox()`.
+- `move(x, y, { steps?, timeout? })` move o ponteiro real dentro da janela da
+  tela. Enquanto um botão está pressionado, ele envia eventos de arrasto e, por
+  padrão, interpola pontos intermediários ao longo do caminho, para que os
+  handlers de arrasto do AppKit e do SwiftUI se atualizem enquanto o botão
+  continua pressionado. Passe `steps` (um número inteiro de `1` a `1000`) para
+  escolher a quantidade de eventos ao mover a partir de uma posição anterior de
+  `move()` na mesma janela; o primeiro `move()` de uma sessão, um `move()` sem
+  arrasto para uma janela diferente ou um `move()` depois de outra ação física
+  do ponteiro salta direto para `(x, y)` em um único evento.
+- `down({ button?, timeout? })` pressiona `'left'` (padrão), `'right'` ou
+  `'middle'` na posição atual do ponteiro nessa janela, sem soltar o botão.
+  Chame `move(x, y)` nessa tela antes (e de novo depois de `tapAt`, `doubleTap`
+  ou `hover`).
+- `up({ button?, timeout? })` solta um botão pressionado nesta tela (a tela que
+  pressionou o botão ou que o arrastou por último). Chamar `up()` para um botão
+  que não está pressionado nesta tela não faz nada.
+- Todo botão que continua pressionado quando um teste termina, falha, fecha o
+  app ou reinicia o app é solto automaticamente, para que o botão do mouse do
+  computador não fique preso.
+- Enquanto um botão está pressionado, as outras ações físicas do ponteiro
+  (`tapAt`, `doubleTap`, `secondaryTap`, `hover`) falham com `ACTION_FAILED` até
+  você chamar `up()`.
+
+| Lança | Quando |
+| --- | --- |
+| `UNSUPPORTED_CAPABILITY` | `physicalInput` é `false`. |
+| `INVALID_ARGUMENT` | `x` ou `y` não é um número finito, `steps` não é um número inteiro de `1` a `1000`, `button` não é `'left'`, `'right'` nem `'middle'`, ou uma opção desconhecida é passada. |
+| `APP_NOT_OPEN` | O app não está rodando. |
+| `ACTION_FAILED` | `(x, y)` está fora da janela, `down()` é chamado antes de `move()` nessa janela ou para um botão que já está pressionado, a tela fechou, ou outro app cobre o ponto. |
 
 <a id="closeapp" />
 
@@ -515,9 +574,10 @@ como apps baseados em documentos, precisam de `--headed` ou
 
 ### Entrada física
 
-`doubleTap`, `hover` e toques por coordenadas exigem
-`desktop({ physicalInput: true })`, que traz o app para a frente e usa o
-ponteiro real. Teclas e digitação passam então a usar o teclado real.
+`doubleTap`, `hover`, toques por coordenadas e
+[`screen.mouse`](#screen-mouse) exigem `desktop({ physicalInput: true })`, que
+traz o app para a frente e usa o ponteiro real. Teclas e digitação passam
+então a usar o teclado real.
 
 - Um clique é recusado quando outra janela, do app ou de qualquer outro, ou um
   controle dentro do elemento (o botão ou o campo de texto de uma linha) está
@@ -648,22 +708,32 @@ controles, se o atalho copia ou não depende do app: veja
   menu fecha.
 - Entre duas opções com o mesmo título, a seleção escolhe uma habilitada no menu.
   Um pop-up que já mostra o título fica como está.
-- Escolher uma opção inexistente em um botão pop-up fecha o menu de novo. Se o
-  menu continuar aberto, o erro diz isso.
-- Para um combo box editável, use `fill()` em vez disso. Um combo box que não
-  aceita valor digitado é recusado, então toque nele e depois na opção.
+- Escolher uma opção inexistente em um botão pop-up, combo box ou lista fecha
+  qualquer menu ou dropdown que ela abriu (e no macOS, qualquer menu pop-up ou
+  dropdown de combo box aberto, avisando se ele continuar aberto) e inclui até
+  20 nomes de opções disponíveis quando o controle os expõe.
+- Em um combo box (editável ou não) no macOS e no Windows, `selectOption`
+  seleciona uma opção predefinida correspondente sem digitar texto livre.
+  Quando nenhuma opção predefinida corresponde ou não existe lista dropdown,
+  ele falha com `ACTION_FAILED` (e no macOS sugere `fill()` para combo boxes
+  editáveis).
 
 ## Ler uma janela
 
 Uma leitura é um snapshot de uma janela: a primeira para `screen`, a própria
 janela para outra tela, a ativa para o agente. Sheets e menus de contexto ou
-pop-up abertos são incluídos, então `getByRole('menuitem', 'Copy')` encontra os itens
+pop-up abertos (incluindo botões de menu da barra de ferramentas abertos com
+`tap()`) são incluídos, então `getByRole('menuitem', 'Copy')` encontra os itens
 de um menu. Os botões da janela (Fechar, Minimizar, Zoom) ficam de fora.
 
 - Só um app sem janelas abertas, e no macOS sem nenhum
   [item de status](#status-items), é lido como vazio. Uma janela que não pode
   ser lida nunca é lida como vazia, então `not.toBeVisible()` não pode passar
   nessa janela.
+- O texto de uma linha, célula, tabela, lista, grupo, painel ou janela, que
+  `toHaveText()`, `toContainText()` e `textContent()` leem, é o texto mostrado
+  dentro do elemento: texto estático, títulos e valores de campos de texto, não
+  campos de senha nem nós ocultos.
 - Depois de [`app.close()`](#close), um
   localizador falha na hora com `APP_NOT_OPEN`, então uma asserção negativa não
   pode passar em um app que não está rodando.
@@ -837,11 +907,8 @@ falham com uma mensagem que diz isso.
 
 ## Segurança e limpeza
 
-- Campos de senha nunca expõem o valor e aparecem pintados de preto nas
-  capturas de tela.
-- Se uma captura de tela não consegue cobrir um campo de senha, ou se a janela
-  é mais profunda que `maxDepth` ou maior do que uma leitura aceita, a captura
-  falha com `POLICY_DENIED` em vez de ser salva.
+- Campos de senha nunca expõem o valor na árvore. As capturas de tela os
+  mostram como o app os desenha.
 - O estado temporário é limpo quando a execução termina. Se um app ou um
   worker for encerrado à força no meio da execução, a próxima execução desktop
   limpa automaticamente o processo do app que sobrou.

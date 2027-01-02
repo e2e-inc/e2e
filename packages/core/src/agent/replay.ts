@@ -1,5 +1,5 @@
 import { fieldsEqual, isIdTarget, hasTwinsWithoutTestId, isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
-import type { CompletedToolCall } from '../cache/recorder.ts';
+import { gapTool, type CompletedToolCall } from '../cache/recorder.ts';
 import { canonicalDigest } from '../internal/ids.ts';
 import {
   isNodeAction,
@@ -17,7 +17,7 @@ import { hasCause } from '../internal/errors.ts';
 import { clampToViewport, containsPoint, type Box } from '../internal/geometry.ts';
 import { Deadline, isOperationTimeout, POLL_INTERVAL_MS, sleep, withScopedBudget } from '../internal/time.ts';
 import type { JsonValue, ScrollDirection } from '../types.ts';
-import { describeTarget } from './actions.ts';
+import { describeTarget, DISMISS_KEYBOARD_SUMMARY } from './actions.ts';
 import {
   isRuntimeHardStop,
   type ExecutorActions,
@@ -84,7 +84,7 @@ export interface ReplayOutcome {
   readonly uncertainAction?: string;
   readonly stoppedMidAction?: true;
   readonly derived?: DerivedReason;
-  readonly toolStop?: { readonly tool: string; readonly kind: 'changed' | 'threw' | 'uncacheable' };
+  readonly toolStop?: { readonly tool: string; readonly kind: 'changed' | 'threw' | 'uncacheable' | 'gap' | 'derived' };
   readonly stoppedAt?: ReplayStop;
 }
 
@@ -100,7 +100,7 @@ interface ScrolledList {
 }
 
 type PlannedCall =
-  | { readonly kind: 'gap'; readonly derived?: DerivedReason }
+  | { readonly kind: 'gap'; readonly derived?: DerivedReason; readonly toolStop?: NonNullable<ReplayOutcome['toolStop']> }
   | {
       readonly kind: 'targeted';
       readonly descriptor: TraceTargetDescriptor;
@@ -142,8 +142,10 @@ function planCall(action: Exclude<RecordedAction, { readonly name: 'callTool' }>
     };
   }
   switch (action.name) {
-    case 'tool':
-      return { kind: 'gap', ...(action.derived === undefined ? {} : { derived: action.derived }) };
+    case 'tool': {
+      const toolStop = gapTool(action);
+      return { kind: 'gap', ...(action.derived === undefined ? {} : { derived: action.derived }), ...(toolStop === undefined ? {} : { toolStop }) };
+    }
     case 'check':
       return { kind: 'targeted', descriptor: action.target, invoke: (t) => actions.check(t, action.checked) };
     case 'upload':
@@ -236,6 +238,14 @@ export interface ReplayOptions {
   readonly initial?: SemanticScreen;
 }
 
+function gapOutcome(base: ReplayOutcome, planned: Extract<PlannedCall, { readonly kind: 'gap' }>): ReplayOutcome {
+  return {
+    ...base,
+    ...(planned.derived === undefined ? {} : { derived: planned.derived }),
+    ...(planned.toolStop === undefined ? {} : { toolStop: planned.toolStop }),
+  };
+}
+
 export async function replayTrace(
   host: ReplayHost,
   trace: ActionTrace,
@@ -297,9 +307,7 @@ export async function replayTrace(
     const onPath = navigated ? action.onPath : livePath(recordedPath, trace.startPath, options.initial?.path);
     const look = { ...lookBeforeAction(previous, initial), onPath };
     const planned = planCall(action, host.actions);
-    if (planned.kind === 'gap') {
-      return { ...stop('gap'), ...(planned.derived === undefined ? {} : { derived: planned.derived }) };
-    }
+    if (planned.kind === 'gap') return gapOutcome(stop('gap'), planned);
     let repeated = 0;
     const partial = (): string | undefined =>
       repeated === 0 || planned.kind !== 'scroll' ? undefined : `${action.summary} (${String(repeated)} of ${String(planned.times)} repeats)`;
@@ -374,7 +382,8 @@ export async function replayTrace(
       }
       if (isReplayFatal(cause, host.signal)) throw cause;
       if (isUncertainCommit(cause)) {
-        return { ...stop('action-uncertain', partial()), uncertainAction: action.summary };
+        const uncertainAction = action.name === 'dismissKeyboard' ? DISMISS_KEYBOARD_SUMMARY : action.summary;
+        return { ...stop('action-uncertain', partial()), uncertainAction };
       }
       return stop('action-failed', partial(), firstLine(cause));
     }
@@ -593,10 +602,6 @@ export class ReplayTarget implements ExecutorTarget {
     this.#twinned = hasTwinsWithoutTestId(found.node, undefined, found.screen.nodes);
   }
 
-  get actionLabelPattern(): string | undefined {
-    return this.#descriptor.actionLabelPattern;
-  }
-
   matches(node: RedactedNode, nodes: ObservedNodes): boolean {
     if (nodes === this.#original) return node.ref.id === this.id;
     const rank = matchedTierRank(this.#descriptor, nodes);
@@ -607,7 +612,7 @@ export class ReplayTarget implements ExecutorTarget {
     const candidate = describeTarget(node);
     if (observed === undefined || candidate === undefined) return false;
     if (!fieldsEqual(observed, candidate, ['role', 'placeholder', 'inputPurpose'])) return false;
-    if (!this.actionLabelPattern && observed.name !== candidate.name) return false;
+    if (observed.name !== candidate.name) return false;
     if (observed.name === undefined && observed.testId === undefined && !fieldsEqual(observed, candidate, ['text'])) return false;
     if (observed.testId !== undefined && candidate.testId !== observed.testId) {
       const same = relocateDescriptor({ ...observed, ...(this.#twinned ? { twinsWithoutTestId: true } : {}) }, nodes);

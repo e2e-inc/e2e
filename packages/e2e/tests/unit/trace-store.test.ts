@@ -3,8 +3,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createAgentCacheContext, settleStagedTraces } from '@e2e-dev/core/lib/cache/context';
-import { FileCacheStore, MAX_CACHE_WIRE_BYTES, readRecording, storeFileKind } from '@e2e-dev/core/lib/cache/store';
+import { FileCacheStore, MAX_CACHE_WIRE_BYTES, readRecording } from '@e2e-dev/core/lib/cache/store';
 import { buildTraceEntry, type ActionTrace } from '@e2e-dev/core/lib/cache/trace';
 
 const KEY = 'a'.repeat(64);
@@ -72,29 +71,30 @@ steps:
     expect(read.status === 'hit' && read.edited).toBeUndefined();
   });
 
-  it('uses portable filenames and review-only headers for assertion and gap recordings', async () => {
+  it('writes review-only headers for assertion and gap recordings', async () => {
     const { directory, store } = await makeStore();
     await store.write(KEY, {
-      ...payload, recordedFor: { testId: 'tests/CON.ts', targetId: 'web', callDigest: null },
+      ...payload, recordedFor: { testId: 'tests/total.ts', targetId: 'web', callDigest: null },
       actions: [], assertionDigest: 'c'.repeat(64),
     });
     const gapKey = 'b'.repeat(64);
     await store.write(gapKey, {
-      ...payload, recordedFor: { testId: 'tests/lPt9.ts', targetId: 'web', callDigest: null },
-      actions: [{ name: 'tool', derived: 'date', summary: 'used a date' }], verify: [],
+      ...payload, recordedFor: { testId: 'tests/chart.ts', targetId: 'web', callDigest: null },
+      actions: [{ name: 'tool', derived: 'pixels', summary: 'read a chart' }], verify: [],
     });
     const files = (await readdir(directory)).toSorted();
-    expect(files).toEqual([`step-con.${'a'.repeat(16)}.replay.yaml`, `step-lpt9.${'b'.repeat(16)}.replay.yaml`]);
+    expect(files).toEqual([`chart.${'b'.repeat(16)}.replay.yaml`, `total.${'a'.repeat(16)}.replay.yaml`]);
     for (const file of files) {
       expect(await readFile(path.join(directory, file), 'utf8')).toMatch(/^# Review only\. Delete this file to record again\.\n/u);
     }
   });
 
-  it('spells letters that have no accent to strip, such as ł, ø and ß, in the filename', async () => {
+  it('finds a recording whose title has letters outside a-z', async () => {
     const { directory, store } = await makeStore();
     const title = encodeURIComponent('Zażółć gęślą jaźń: Straße, Køb æbler');
     await store.write(KEY, { ...payload, recordedFor: { testId: `tests/koszyk.e2e.ts::${title}`, targetId: 'web', instructionDigest: 'd'.repeat(64) } });
-    expect(await readdir(directory)).toEqual([`koszyk-zazolc-gesla-jazn-strasse-kob-aebler.${'a'.repeat(16)}.replay.yaml`]);
+    expect(await readdir(directory)).toEqual([`koszyk-zazo-c-gesla-jazn-stra-e-k-b-bler.${'a'.repeat(16)}.replay.yaml`]);
+    expect(await store.read(KEY)).toMatchObject({ status: 'hit' });
   });
 
   it('misses on an absent entry and rejects a malformed key hash', async () => {
@@ -149,14 +149,25 @@ steps:
     expect(await readFile(file, 'utf8')).toBe('steps: [torn');
   });
 
-  it('names the invalid field in a hand-edited check without printing its value', async () => {
+  it('names the field and the broken rule in a hand-edited check without printing its value', async () => {
     const { directory, store } = await makeStore();
     await store.write(KEY, payload);
     const file = path.join(directory, FILE);
-    await writeFile(file, (await readFile(file, 'utf8')).replace('expected: Paid', 'expected: 654321'));
-    const read = await store.read(KEY);
-    expect(read).toMatchObject({ status: 'invalid', reason: expect.stringContaining('verify[0].expected'), edited: true });
-    expect(read.status === 'invalid' ? read.reason : '').not.toContain('654321');
+    const recorded = await readFile(file, 'utf8');
+    const check = '  - testId: receipt\n    check: exact\n    expected: Paid\n';
+    expect(recorded).toContain(check);
+    for (const [edited, reason] of [
+      [check.replace('Paid', '654321'), 'verify[0].expected: must be a quoted string'],
+      [check.replace('exact', 'exactly'), 'verify[0].check: must be one of visible, hidden'],
+      [`${check}    note: "654321"\n`, 'verify[0]: has an unknown field'],
+      [check.replace('exact', 'contains'), 'verify: needs a positive check such as exact'],
+      [check.repeat(7), 'verify: must be a list of 1 to 6 checks'],
+    ] as const) {
+      await writeFile(file, recorded.replace(check, edited));
+      const read = await store.read(KEY);
+      expect(read).toMatchObject({ status: 'invalid', reason: expect.stringContaining(reason), edited: true });
+      expect(read.status === 'invalid' ? read.reason : '').not.toContain('654321');
+    }
   });
 
   it('accepts custom store provenance extensions but rejects extra action and target fields', async () => {
@@ -177,155 +188,34 @@ steps:
     }
   });
 
-  it.each(['replace', 'evict', 'publish', 'save during eviction'])('keeps an editor save racing a cache %s', async (operation) => {
-    const { directory, store } = await makeStore();
-    await store.write(KEY, payload);
-    const file = path.join(directory, FILE);
-    const edited = (await readFile(file, 'utf8')).replace('summary: upgraded the plan', 'summary: hand-edited plan');
-    const rename = fs.rename;
-    const move = vi.spyOn(fs, 'rename').mockImplementationOnce(async (source, destination) => {
-      const late = operation === 'publish' || operation === 'save during eviction';
-      if (!late) await writeFile(file, edited);
-      await rename(source, destination);
-      if (late) await writeFile(file, edited);
-    });
-    syncBuiltinESMExports();
-    try {
-      const eviction = operation === 'evict' || operation === 'save during eviction';
-      const [result] = await Promise.allSettled([eviction ? store.delete(KEY) : store.write(KEY, payload)]);
-      const kept = expect.stringContaining('kept');
-      expect(result).toMatchObject(eviction
-        ? { status: 'rejected', reason: { message: kept } }
-        : { status: 'fulfilled', value: undefined });
-      expect(await readFile(file, 'utf8')).toBe(edited);
-      expect(await store.recordings()).toHaveLength(1);
-    } finally {
-      move.mockRestore();
-      syncBuiltinESMExports();
-    }
-  });
-
-  it('notices a second recording and a writer lock added between reads', async () => {
+  it('refuses to replay, overwrite, or evict when a second recording shares the key', async () => {
     const { directory, store } = await makeStore();
     await store.write(KEY, payload);
     expect((await store.read(KEY)).status).toBe('hit');
-    const file = path.join(directory, FILE);
-    const other = path.join(directory, 'another-' + FILE);
-    await fs.copyFile(file, other);
+    const other = `another-${FILE}`;
+    await fs.copyFile(path.join(directory, FILE), path.join(directory, other));
     expect((await store.read(KEY)).status).toBe('invalid');
     expect((await store.recordings()).map(({ read }) => read.status)).toEqual(['invalid', 'invalid']);
-    await fs.unlink(other);
-    const lock = path.join(directory, `.${KEY.slice(0, 16)}.lock`);
-    await fs.link(file, lock);
-    expect(await store.read(KEY)).toMatchObject({ status: 'hit', locked: true });
     expect(await store.write(KEY, payload)).toBeUndefined();
-    await expect(store.delete(KEY)).rejects.toThrow('writer lock');
-    await fs.unlink(lock);
-    await store.delete(KEY);
-    expect(await store.read(KEY)).toEqual({ status: 'miss' });
+    await expect(store.delete(KEY)).rejects.toThrow('none was evicted');
+    expect((await readdir(directory)).toSorted()).toEqual([other, FILE]);
   });
 
-  it('retains the first editor save in a backup when a second save prevents restoration', async () => {
+  it('replaces a recording in place, and keeps the old one when the replacement fails', async () => {
     const { directory, store } = await makeStore();
     await store.write(KEY, payload);
-    const file = path.join(directory, FILE);
-    const original = await readFile(file, 'utf8');
-    const first = original.replace('summary: upgraded the plan', 'summary: first edit');
-    const second = original.replace('summary: upgraded the plan', 'summary: second edit');
-    const move = fs.rename;
-    const rename = vi.spyOn(fs, 'rename').mockImplementationOnce(async (source, destination) => {
-      await writeFile(source, first);
-      await move(source, destination);
-      await writeFile(source, second);
-    });
-    syncBuiltinESMExports();
-    try {
-      expect(await store.write(KEY, payload)).toBeUndefined();
-    } finally {
-      rename.mockRestore();
-      syncBuiltinESMExports();
-    }
-    const backup = (await readdir(directory)).find((name) => storeFileKind(name) === 'backup');
-    expect(backup).toMatch(/\.replay\.yaml\.[0-9a-f]{16}\.bak$/u);
-    expect(await readFile(path.join(directory, backup!), 'utf8')).toBe(first);
-    expect(await readFile(file, 'utf8')).toBe(second);
-    expect((await store.recordings()).map(({ name }) => name)).toEqual([FILE]);
-  });
-
-  it('reads a recording moved between the size check and the content read', async () => {
-    const { directory, store } = await makeStore();
-    await store.write(KEY, payload);
-    const file = path.join(directory, FILE);
-    const replacing = `.${FILE}.replacing`;
-    const displace = () => fs.rename(file, path.join(directory, replacing));
-    const openFile = fs.open;
-    const readFromPath = fs.readFile;
-    const open = vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
-      const handle = await openFile(...args);
-      const stat = handle.stat.bind(handle);
-      vi.spyOn(handle, 'stat').mockImplementationOnce(async () => {
-        const info = await stat();
-        await displace();
-        return info;
-      });
-      return handle;
-    });
-    const readFileByPath = vi.spyOn(fs, 'readFile').mockImplementationOnce(async (...args) => {
-      await displace();
-      return readFromPath(...args);
-    });
-    syncBuiltinESMExports();
-    try {
-      expect(await store.read(KEY)).toMatchObject({ status: 'hit', entry: { payload: { summary: payload.summary } } });
-      expect(await readdir(directory)).toEqual([replacing]);
-    } finally {
-      open.mockRestore();
-      readFileByPath.mockRestore();
-      syncBuiltinESMExports();
-    }
-  });
-
-  it('lists the recovery file left by an interrupted writer and keeps it readable', async () => {
-    const { directory, store } = await makeStore();
-    await store.write(KEY, payload);
-    const replacing = `.${FILE}.replacing`;
-    await fs.rename(path.join(directory, FILE), path.join(directory, replacing));
-    expect(await store.recordings()).toMatchObject([{ name: replacing, read: { status: 'hit' } }]);
-    expect(await store.write(KEY, payload)).toBeUndefined();
-    expect(await readdir(directory)).toEqual([replacing]);
-  });
-
-  it('keeps the displaced recording readable and blocks a second writer during replacement', async () => {
-    const { directory, store } = await makeStore();
-    await store.write(KEY, payload);
-    const move = fs.rename;
-    const rename = vi.spyOn(fs, 'rename').mockImplementationOnce(async (source, destination) => {
-      await move(source, destination);
-      await writeFile(destination, (await readFile(destination, 'utf8')).replace('summary: upgraded the plan', 'summary: hand-edited plan'), 'utf8');
-      const other = new FileCacheStore({ directory, writable: true, maxBytes: MAX_CACHE_WIRE_BYTES });
-      expect(await other.read(KEY)).toMatchObject({ status: 'hit', edited: true });
-      expect(await other.write(KEY, payload)).toBeUndefined();
-    });
-    syncBuiltinESMExports();
-    try {
-      expect(await store.write(KEY, payload)).toBeUndefined();
-      expect(await store.read(KEY)).toMatchObject({ status: 'hit', edited: true });
-    } finally {
-      rename.mockRestore();
-      syncBuiltinESMExports();
-    }
-  });
-
-  it('retains an in-place save through a handle held across two replacements', async () => {
-    const { directory, store } = await makeStore();
-    await store.write(KEY, payload);
-    await using editor = await fs.open(path.join(directory, FILE), 'a');
     expect(await store.write(KEY, { ...payload, summary: 'updated' })).toBeDefined();
-    const previous = (await readdir(directory)).find((name) => name.endsWith('.previous'))!;
-    expect(await store.write(KEY, { ...payload, summary: 'updated again' })).toBeDefined();
-    await editor.appendFile('# manual change\n');
-    expect(await readFile(path.join(directory, previous), 'utf8')).toContain('# manual change');
-    expect(await store.read(KEY)).toMatchObject({ status: 'hit', entry: { payload: { summary: 'updated again' } } });
+    expect(await readdir(directory)).toEqual([FILE]);
+    const rename = vi.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+    syncBuiltinESMExports();
+    try {
+      await expect(store.write(KEY, { ...payload, summary: 'updated again' })).rejects.toThrow('busy');
+    } finally {
+      rename.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(await readdir(directory)).toEqual([FILE]);
+    expect(await store.read(KEY)).toMatchObject({ status: 'hit', entry: { payload: { summary: 'updated' } } });
   });
 
   it('rejects an edited target or route whose misspelling would remove a replay constraint', async () => {
@@ -377,28 +267,6 @@ steps:
     const { directory, store } = await makeStore({ writable: false });
     expect(await store.write(KEY, payload)).toBeUndefined();
     expect(await readdir(directory)).toEqual([]);
-  });
-
-  it('reports the filesystem code and cache directory advice when hard links are unsupported', async () => {
-    const { directory, store } = await makeStore();
-    const context = createAgentCacheContext({
-      cache: { mode: 'read-write', store, dir: directory, strict: false },
-      projectRoot: directory, projectId: 'p', testId: 't',
-      target: { targetId: 'web', platform: 'web', engineName: 'fake', appIdentity: 'shop' },
-    })!;
-    const reportWriteFailure = vi.fn<(detail: string) => void>();
-    context.staged.push({ kind: 'write', keyHash: KEY, trace: payload, step: { index: 0, firstCheck: 1, completionOrder: 1, reportWriteFailure } });
-    const link = vi.spyOn(fs, 'link').mockRejectedValueOnce(Object.assign(new Error('unsupported link'), { code: 'ENOTSUP' }));
-    syncBuiltinESMExports();
-    try {
-      const writes = await settleStagedTraces(context, { passed: true, lastVerifiedStepIndex: 1, implicatesUnconfirmed: false });
-      expect(writes.get(0)).toBe('not-written');
-      expect(reportWriteFailure).toHaveBeenCalledWith(expect.stringMatching(/ENOTSUP.*E2E_CACHE_DIR/u));
-      expect(await readdir(directory)).toEqual([]);
-    } finally {
-      link.mockRestore();
-      syncBuiltinESMExports();
-    }
   });
 
   it('evicts an entry on delete, tolerating absence and read-only mode', async () => {

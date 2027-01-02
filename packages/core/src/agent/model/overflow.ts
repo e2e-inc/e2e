@@ -41,7 +41,7 @@ export function isContextOverflow(error: unknown): boolean {
   return chain.some(describesOverflow);
 }
 
-function causeChain(error: unknown): object[] {
+export function causeChain(error: unknown): object[] {
   const chain: object[] = [];
   let current: unknown = error;
   for (let depth = 0; depth < MAX_CAUSE_DEPTH && typeof current === 'object' && current !== null; depth += 1) {

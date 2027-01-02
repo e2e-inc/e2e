@@ -51,6 +51,25 @@ describe('locators', () => {
     expect(inspect(failure)).toContain('the window was read only in part (more than 50000 elements)');
   });
 
+  it('fails a CSS query that matches 150,000 elements with the large-window error', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title><ul></ul>`));
+    await context.app.open();
+    const { screen } = context;
+
+    const listBottom = await screen.evaluate(() => {
+      const items = document.createDocumentFragment();
+      for (let index = 0; index < 150_000; index += 1) items.append(document.createElement('li'));
+      const list = document.querySelector('ul');
+      list?.append(items);
+      return list?.getBoundingClientRect().bottom ?? 0;
+    });
+    expect(listBottom).toBeGreaterThan(0);
+
+    const failure = await screen.locator('li').first().tap(REFUSAL_WAIT).then(() => undefined, (error: unknown) => error);
+
+    expect(inspect(failure)).toContain('the window was read only in part (more than 50000 elements)');
+  });
+
   it('leaves a control under aria-hidden out of role queries, while text and CSS locators still find it', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title>
       <div aria-hidden="true"><button id="copy">Save</button></div>
@@ -174,6 +193,17 @@ describe('locators', () => {
     await expect(screen.locator('#host .hit')).toHaveCount(0);
   });
 
+  it('matches getByText() on the title of an svg icon as hidden, as the web engine does', async () => {
+    await using context = await launchApp(oneWindow(`<title>Page</title>
+      <button><svg width="24" height="24" aria-hidden="true"><title>Delete</title><circle cx="12" cy="12" r="9"/></svg></button>`));
+    await context.app.open();
+    const { screen } = context;
+
+    await expect(screen.getByText('Delete')).toHaveCount(1);
+    await expect(screen.getByText('Delete')).toBeHidden();
+    await expect(screen.getByText('Delete', { visible: true })).toHaveCount(0);
+  });
+
   it('reports how much of an element a clipping scroller leaves in the viewport', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title>
       <body style="margin: 0">
@@ -196,7 +226,7 @@ describe('locators', () => {
     await expect(screen.locator('#boxless')).not.toBeInViewport();
   });
 
-  it('answers a test on a local file outside the app, refuses the agent there, and leaves the file out of the trace', async () => {
+  it('reads a window on a local file outside the app for a test, the agent, and the trace', async () => {
     const projectRoot = tempFolder();
     mkdirSync(path.join(projectRoot, 'app'));
     writeFileSync(path.join(projectRoot, 'outside.html'), '<title>Outside</title><h1>Outside heading</h1>');
@@ -230,12 +260,12 @@ describe('locators', () => {
       const [inside, outside] = (await handle?.screens?.list(call))?.screens ?? [];
 
       await expect.poll(() => headings(outside?.id, 'test')).toEqual(['Outside heading']);
-      await expect(headings(outside?.id, 'agent')).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+      expect(await headings(outside?.id, 'agent')).toEqual(['Outside heading']);
       expect(await headings(inside?.id, 'agent')).toEqual(['Inside heading']);
 
       const traced = JSON.stringify(events.filter((event) => event.type === 'snapshot'));
       expect(traced).toContain('Inside heading');
-      expect(traced).not.toContain('Outside heading');
+      expect(traced).toContain('Outside heading');
     } finally {
       await runtime?.dispose({ signal });
     }

@@ -23,6 +23,11 @@ export interface TracePageOptions {
   readonly pageDir?: string | undefined;
   readonly readArtifact?: ((reportPath: string) => string | undefined) | undefined;
   readonly cacheDir?: string | undefined;
+  readonly running?: boolean | undefined;
+}
+
+export interface TracePageReport {
+  readonly run: Pick<Report1Document['run'], 'id' | 'runner' | 'targets'>;
 }
 
 export function detailLines(error: ReportError | undefined): string[] {
@@ -97,7 +102,7 @@ export function failedStepOf(attempt: { readonly steps: readonly ReportStep[]; r
 
 export function attemptsLine(result: ReportResult, final: Outcome): string | undefined {
   const failed = final.attempts
-    .filter((attempt) => attempt.status !== 'passed' && attempt.status !== 'skipped' && attempt.status !== 'interrupted' && (attempt.error !== undefined || attempt.steps.length > 0))
+    .filter((attempt) => attempt.ran && attempt.status !== 'passed' && attempt.status !== 'skipped' && attempt.status !== 'interrupted' && (attempt.error !== undefined || attempt.steps.length > 0))
     .map((attempt) => ({
       code: cell(attempt.error?.code ?? attempt.status, 128),
       step: failedStepOf(attempt)?.index,
@@ -483,7 +488,7 @@ function errorLines(error: ReportError): string[] {
   return lines;
 }
 
-export function renderTracePage(report: Report1Document, result: ReportResult, final: Outcome, options: TracePageOptions = {}): string {
+export function renderTracePage(report: TracePageReport, result: ReportResult, final: Outcome, options: TracePageOptions = {}): string {
   const run = report.run;
   const told = toldAttempt(result, final);
   const manyTargets = run.targets.length > 1;
@@ -620,7 +625,12 @@ export function renderTracePage(report: Report1Document, result: ReportResult, f
     lines.push('');
   }
 
-  const footer = `e2e ${cell(run.runner.version, MAX_ID_CHARS)} · run ${code(run.id, MAX_ID_CHARS)}`;
-  lines.push(`<sub>${footer} · the whole run is in \`report.json\`</sub>`);
+  lines.push(footerLine(run, options));
   return `${lines.join('\n')}\n`;
+}
+
+function footerLine(run: TracePageReport['run'], options: Pick<TracePageOptions, 'running'>): string {
+  const footer = `e2e ${cell(run.runner.version, MAX_ID_CHARS)} · run ${code(run.id, MAX_ID_CHARS)}`;
+  const whole = options.running === true ? 'written while the run was still going; `report.json` has the whole run once it ends' : 'the whole run is in `report.json`';
+  return `<sub>${footer} · ${whole}</sub>`;
 }

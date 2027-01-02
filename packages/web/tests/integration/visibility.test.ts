@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { openDomPage, testIdSelector, type DomPage } from '../helpers/dom-page.ts';
+import { installedExecutable } from '../../src/install.ts';
 
 let page: DomPage;
 
@@ -30,6 +31,7 @@ const PAGE = `
   <div id="contents-hidden-text" style="display:contents;visibility:hidden">Invisible text</div>
   <div id="contents-hidden-element" style="display:contents;visibility:hidden"><span>hidden span</span></div>
   <div id="contents-shown-child" style="display:contents;visibility:hidden"><span style="visibility:visible">shown span</span></div>
+  <details><summary>FAQ</summary><span id="contents-in-closed" style="display:contents">The answer is 42</span></details>
   <div id="spinner" aria-hidden="true" style="width:40px;height:40px;background:#888">spinning</div>
   <div aria-hidden="true"><button id="under-aria-hidden">Decorative</button></div>
   <div id="skipping" style="content-visibility:hidden;width:50px;height:50px"><button id="skipped">Skipped</button></div>
@@ -67,6 +69,7 @@ describe('visibility', () => {
     ['bare text in a hidden display: contents element', '#contents-hidden-text', true],
     ['a hidden display: contents element whose child inherits it', '#contents-hidden-element', true],
     ['a hidden display: contents element whose child is visible again', '#contents-shown-child', false],
+    ['a display: contents element with bare text in the body of closed details', '#contents-in-closed', true],
     ['an aria-hidden spinner that paints', '#spinner', false],
     ['a button under an aria-hidden container', '#under-aria-hidden', false],
     ['a content-visibility: hidden element, which keeps its box', '#skipping', false],
@@ -158,7 +161,11 @@ describe('the bounding box', () => {
     ['a single-segment path from CSS d', '<path id="box" style="d: path(\'M20 70 H240\')" stroke="red" stroke-width="12"/>', { width: 232, height: 12 }],
     ['a diagonal non-scaling stroke under a rotation, measured on the rotated line', '<g transform="translate(60 20) rotate(45)"><line id="box" x1="0" y1="0" x2="100" y2="100" stroke="teal" stroke-width="10" vector-effect="non-scaling-stroke"/></g>', { width: 161.42, height: 161.42 }],
     ['a curved non-scaling stroke under a rotation, measured on its control points', '<g transform="translate(60 20) rotate(30)"><path id="box" d="M0 0 c0 100 100 100 100 0" fill="none" stroke="teal" stroke-width="10" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></g>', { width: 273.56, height: 273.56 }],
+    ['a rotated elliptical arc with a non-scaling stroke, measured on its conic control points', '<path id="box" d="M10 130 A110 90 0 0 1 200 130" fill="none" stroke="teal" stroke-width="10" vector-effect="non-scaling-stroke" transform="rotate(-30 100 100)"/>', { width: 380.2, height: 380 }],
+    ['a one-third circle with a non-scaling stroke, drawn as one conic', '<g transform="translate(150 100) rotate(30)"><path id="box" d="M50 0 A50 50 0 0 1 -25 43.30127" fill="none" stroke="teal" stroke-width="5" vector-effect="non-scaling-stroke"/></g>', { width: 188.87, height: 187.32 }],
     ['a non-scaling stroke under a root viewBox', '<svg width="300" height="200" viewBox="0 0 150 100"><line id="box" x1="10" x2="140" y1="50" y2="50" stroke="teal" stroke-width="8" vector-effect="non-scaling-stroke"/></svg>', { width: 268, height: 8 }],
+    ['a stroked rect under a CSS perspective', '<svg width="400" height="200" style="transform:perspective(400px) rotateY(45deg)"><rect id="box" x="20" y="30" width="100" height="140" stroke="teal" stroke-width="8"/></svg>', { width: 130.75, height: 219.35 }],
+    ['a stroked rect moved toward a CSS perspective', '<svg width="400" height="200" style="transform:perspective(400px) translateZ(100px)"><rect id="box" x="20" y="30" width="100" height="140" stroke="teal" stroke-width="8"/></svg>', { width: 144, height: 197.33 }],
   ])('of an SVG shape: %s', async (_case, shape, size) => {
     await page.setContent(`<body style="margin:8px"><div style="zoom:2">${shape.startsWith('<svg') ? shape : `<svg width="300" height="200">${shape}</svg>`}</div></body>`);
     const { reader, chrome } = await boxOf('#box');
@@ -175,9 +182,66 @@ describe('the bounding box', () => {
     expect(reader).toEqual(chrome);
   });
 
+  it('of an SVG shape: a stroked line under a preserve-3d parent, in a Chromium without getBoxQuads', async () => {
+    await page.setContent('<body style="margin:8px"><div style="transform-style:preserve-3d"><svg width="300" height="200"><line id="box" x1="20" x2="240" y1="70" y2="70" stroke="teal" stroke-width="10"/></svg></div></body>');
+    const cdp = page.handle.target(undefined).page;
+    const inEngine = async (source: string): Promise<unknown> => (await cdp.callFunction(cdp.mainFrame, source, [])).value;
+    await inEngine('function () { Element.savedBoxQuads = Object.getOwnPropertyDescriptor(Element.prototype, "getBoxQuads"); delete Element.prototype.getBoxQuads; }');
+    try {
+      expect(await inEngine('function () { return typeof Element.prototype.getBoxQuads; }')).toBe('undefined');
+      const { reader, chrome } = await boxOf('#box');
+      expect(reader).toEqual({ x: 23, y: 73, width: 230, height: 10 });
+      expect(reader).toEqual(chrome);
+    } finally {
+      await inEngine('function () { if (Element.savedBoxQuads !== undefined) Object.defineProperty(Element.prototype, "getBoxQuads", Element.savedBoxQuads); }');
+    }
+  });
+
   it('of an SVG shape: a stroked line under display: none', async () => {
     await page.setContent('<body style="margin:8px"><div style="zoom:2"><svg width="300" height="200"><g style="display:none"><line id="box" x1="20" x2="240" y1="70" y2="70" stroke="teal" stroke-width="12"/></g></svg></div></body>');
     expect((await boxOf('#box')).reader).toBeNull();
+  });
+});
+
+describe.each([
+  { browser: 'firefox', installed: await installedExecutable('firefox', process.env, false) !== false },
+  { browser: 'webkit', installed: await installedExecutable('webkit', process.env, false) !== false },
+] as const)('the bounding box in $browser', ({ browser, installed }) => {
+  it.skipIf(!installed)('of an SVG arc with a non-scaling stroke follows the curve, not its control points', async () => {
+    const own = await openDomPage({ browser });
+    try {
+      await own.setContent('<body style="margin:0"><svg width="200" height="200"><path id="box" d="M100 40 A60 60 0 1 1 48.038 130" fill="none" stroke="teal" stroke-width="8" vector-effect="non-scaling-stroke"/></svg></body>');
+      const { rect } = await own.readNode('#box');
+      expect([rect!.x, rect!.y, rect!.width, rect!.height].map(Math.round)).toEqual([32, 24, 144, 152]);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it.skipIf(!installed)('of a stroked SVG shape under CSS zoom covers the zoomed stroke', async () => {
+    const own = await openDomPage({ browser });
+    try {
+      await own.setContent('<body style="margin:0"><div style="zoom:2;padding-left:10px"><svg width="200" height="100" style="display:block"><g transform="translate(10 5)"><rect id="box" x="40" y="25" width="40" height="20" stroke="black" stroke-width="4"/></g></svg></div></body>');
+      const { rect } = await own.readNode('#box');
+      expect([rect!.x, rect!.y, rect!.width, rect!.height].map(Math.round)).toEqual([116, 56, 88, 48]);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it.skipIf(!installed)('of a stroked SVG shape transformed around its own box, or inside a group that is, is where it is painted', async () => {
+    const own = await openDomPage({ browser });
+    try {
+      const ownBox = 'transform-box: fill-box; transform-origin: center';
+      await own.setContent(`<body style="margin:0"><svg width="1000" height="500" style="display:block"><rect id="scaled" x="400" y="200" width="100" height="60" stroke="black" stroke-width="8" style="${ownBox}; transform: scale(1.5)"/><g style="${ownBox}; transform: scale(2)"><rect id="grouped" x="700" y="300" width="50" height="40" stroke="black" stroke-width="8"/></g></svg><div style="zoom: 2"><svg width="500" height="200" style="display:block"><rect id="zoomed" x="40" y="20" width="100" height="60" stroke="black" stroke-width="8" style="${ownBox}; transform: rotate(30deg)"/></svg></div><svg width="1000" height="500" style="display:block"><svg x="100" y="50" width="400" height="300" viewBox="0 0 200 100" preserveAspectRatio="xMidYMid slice"><rect id="nested" x="40" y="20" width="100" height="60" stroke="black" stroke-width="8" style="${ownBox}; transform: rotate(20deg)"/></svg></svg></body>`);
+      const boxes = await Promise.all(['#scaled', '#grouped', '#zoomed', '#nested'].map(async (selector) => {
+        const { rect } = await own.readNode(selector);
+        return [rect!.x, rect!.y, rect!.width, rect!.height].map(Math.round);
+      }));
+      expect(boxes).toEqual([[369, 179, 162, 102], [667, 272, 116, 96], [52, 487, 255, 226], [83, 949, 374, 303]]);
+    } finally {
+      await own.close();
+    }
   });
 });
 

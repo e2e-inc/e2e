@@ -2,11 +2,12 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { FIRST_SCREEN, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
-import { Connection } from '../../src/chromium/cdp/connection.ts';
+import { Connection } from '@e2e-dev/dom/cdp';
 import { connectChromium } from '../../src/chromium/launch.ts';
 import { CdpPage } from '../../src/chromium/page.ts';
 import type { WebConnectOptions, WebEngine, WebOptions } from '../../src/index.ts';
 import { connectClient } from '../helpers/cdp-client.ts';
+import { flatten } from '../helpers/dom-page.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { decodePng } from '../helpers/png.ts';
@@ -640,18 +641,21 @@ describe('CDP session recovery', () => {
     expect(await fixture.shown.evaluate(() => document.body.dataset['clicks'] ?? null)).toBe('2');
   });
 
-  it('requires new evidence for focused engine keyboard input after recovery while direct test input remains available', async () => {
+  it('requires new evidence for focused engine keyboard input after recovery while direct test input and typing into a located field remain available', async () => {
     const remote = await host();
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
     const page = await testPage(handle);
     await page.evaluate(() => {
       const field = document.createElement('input');
       field.id = 'keyboard-target';
+      field.setAttribute('aria-label', 'Target');
       field.value = 'original';
       field.addEventListener('keydown', (event) => {
         if (event.key === 'Enter') document.body.dataset['enters'] = String(Number(document.body.dataset['enters'] ?? 0) + 1);
       });
-      document.body.append(field);
+      const note = document.createElement('h2');
+      note.textContent = 'Note';
+      document.body.append(note, field);
       field.focus();
       field.setSelectionRange(field.value.length, field.value.length);
     });
@@ -668,6 +672,14 @@ describe('CDP session recovery', () => {
     expect(await value()).toBe('original direct');
     expect(await fixture.shown.evaluate(() => document.body.dataset['enters'] ?? '0')).toBe('1');
     await expect(handle.keyboard.press({ key: 'Enter' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
+    const [note] = await handle.locate({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Note', exact: true } } }, operation());
+    await handle.perform(note!.ref, { kind: 'focus' }, operation());
+    await expect(handle.keyboard.type({ text: '?', replace: false }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
+    const [target] = await handle.locate({ kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'Target', exact: true } } }, operation());
+    await handle.perform(target!.ref, { kind: 'focus' }, operation());
+    await handle.keyboard.type({ text: '!', replace: false }, operation());
+    expect(await value()).toBe('original direct!');
+    await expect(handle.performAt({ x: 1, y: 1 }, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
     await handle.observe({}, operation());
     await handle.keyboard.type({ text: 'replacement', replace: true }, operation());
     await handle.keyboard.press({ key: 'Enter' }, operation());
@@ -729,7 +741,7 @@ describe('CDP session recovery', () => {
     }
   });
 
-  it('masks password fields in light and closed shadow DOM before and after reconnect', async () => {
+  it('reads password fields in light and closed shadow DOM and captures the page before and after reconnect', async () => {
     const remote = await host();
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
     await (await testPage(handle)).evaluate(() => {
@@ -739,7 +751,7 @@ describe('CDP session recovery', () => {
       const field = document.createElement('input');
       field.type = 'password';
       field.value = 'private';
-      field.style.cssText = 'position:fixed;left:20px;top:20px;width:180px;height:40px';
+      field.style.cssText = 'position:fixed;left:20px;top:20px;width:180px;height:40px;border:0;background:red;color:red';
       document.body.append(field);
       const shadowHost = document.createElement('div');
       document.body.append(shadowHost);
@@ -753,11 +765,11 @@ describe('CDP session recovery', () => {
     for (const reconnect of [false, true]) {
       if (reconnect) connectionOf(handle).close();
       const snapshot = await handle.observe({ pixels: true }, operation());
-      expect(snapshot.maskedRegionCount).toBe(2);
+      expect(flatten(snapshot.root).filter((node) => node.states?.secure === true)).toHaveLength(2);
       expect(snapshot.pixels).toBeDefined();
       const image = decodePng(snapshot.pixels!.data);
-      expect(image.pixelAt(40, 40)).toEqual([0, 0, 0, 255]);
-      expect(image.pixelAt(40, 100)).toEqual([0, 0, 0, 255]);
+      expect(image.pixelAt(150, 40)).toEqual([255, 0, 0, 255]);
+      expect(image.pixelAt(150, 100)).toEqual([255, 0, 0, 255]);
       expect(image.pixelAt(300, 160)).toEqual([0, 0, 255, 255]);
     }
     expect(await (await testPage(handle)).evaluate(() => Element.prototype.attachShadow === Reflect.get(globalThis, 'hooked'))).toBe(true);
@@ -876,7 +888,7 @@ describe('CDP session recovery', () => {
     let dropped = false;
     const spy = vi.spyOn(conn, 'send').mockImplementation(async (method, params, sessionId) => {
       const pending = send(method, params, sessionId);
-      if (!dropped && method === 'DOMSnapshot.captureSnapshot') {
+      if (!dropped && method === 'Page.captureScreenshot') {
         dropped = true;
         conn.close();
       }

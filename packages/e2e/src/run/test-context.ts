@@ -26,7 +26,3 @@ export function testContext(client: Client, target: string, owner?: { name: stri
 }
 
 export type HeldOverrides = Partial<Record<(typeof HELD_FIXTURES)[number], unknown>>;
-
-export function withHeldOverrides<Built extends object>(context: Built, overrides: HeldOverrides): Built {
-  return compose<Built>(context, overrides);
-}

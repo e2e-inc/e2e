@@ -151,6 +151,14 @@ describe('nested frame locators', () => {
     expect(matches.map((node) => node.name)).toEqual(['Save']);
   });
 
+  it('names a button that the page moves into a frame after a read, as a portal does', async () => {
+    await page.setContent('<button id="delete"><span>Delete</span></button><iframe id="portal"></iframe>');
+    expect((await handle.locate(buttonNamed('Delete'), operation)).map((node) => node.name)).toEqual(['Delete']);
+    await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#portal')!.contentDocument!.body.append(document.querySelector('#delete')!));
+    const matches = await handle.locate(withinFrames(['#portal'], buttonNamed('Delete')), operation);
+    expect(matches.map((node) => node.name)).toEqual(['Delete']);
+  });
+
   it('enters each frame of a frameset page and taps inside one', async () => {
     const frame = (name: string, html: string) => `<frame name="${name}" src="data:text/html,${encodeURIComponent(html)}">`;
     await page.setContent(`<frameset cols="200,*">${frame('menu', '<button onclick="this.textContent = \'Opened\'">Orders</button>')}${frame('main', '<h1>Dashboard</h1>')}</frameset>`);
@@ -159,6 +167,16 @@ describe('nested frame locators', () => {
     expect(await handle.locate(withinFrames(['frame[name=menu]'], buttonNamed('Opened')), operation)).toHaveLength(1);
     const heading: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'heading', exact: true } } };
     expect((await handle.locate(withinFrames(['frame[name=main]'], heading), operation)).map((node) => node.name)).toEqual(['Dashboard']);
+  });
+
+  it('observes the documents inside the frames of a frameset page, unless the frameset is aria-hidden', async () => {
+    await page.setContent('<frameset cols="200,*"><frame name="menu"><frame name="main"></frameset>');
+    await page.evaluate(() => {
+      document.querySelector<HTMLFrameElement>('frame[name=main]')!.contentDocument!.body.innerHTML = '<button>Reboot router</button>';
+    });
+    expect(nodeNamed((await handle.observe({}, operation)).root, 'Reboot router')?.role).toBe('button');
+    await page.evaluate(() => document.querySelector('frameset')!.setAttribute('aria-hidden', 'true'));
+    expect(nodeNamed((await handle.observe({}, operation)).root, 'Reboot router')).toBeUndefined();
   });
 
   it('reads a has or hasNot locator from the same frame chain inside each match, and refuses one through other frames', async () => {
@@ -573,4 +591,24 @@ it('taps a button inside nested cross-site iframes at deviceScaleFactor 2 when o
   await session.screen.navigate('/');
   await session.screen.frameLocator('iframe').frameLocator('iframe').getByRole('button', 'Go').tap({ timeout: 10_000 });
   await expect.poll(() => session.screen.evaluate<string[]>('window.clicked')).toEqual(['Go']);
+});
+
+it('reports the whole box of an element the frame cuts or scrolls out of view, as for one below the page fold', async () => {
+  const frame = '<button style="position:absolute;left:10px;top:130px;width:100px;height:40px">Straddle</button><button style="position:absolute;left:10px;top:300px;width:100px;height:40px">Below</button>';
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(`<!doctype html><style>body{margin:0}</style><iframe style="display:block;border:0;width:400px;height:150px" srcdoc="${attribute(`<body style="margin:0;height:600px">${frame}`)}"></iframe>`);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('test server has no port');
+
+  await using prepared = prepare(web({ app: { url: `http://127.0.0.1:${address.port}` } }));
+  await using session = await launch(prepared);
+  await session.screen.navigate('/');
+  const inFrame = session.screen.frameLocator('iframe');
+  await inFrame.getByRole('button', 'Below').waitFor({ state: 'attached' });
+  expect(await inFrame.getByRole('button', 'Straddle').boundingBox()).toEqual({ x: 10, y: 130, width: 100, height: 40 });
+  expect(await inFrame.getByRole('button', 'Below').boundingBox()).toEqual({ x: 10, y: 300, width: 100, height: 40 });
 });

@@ -1,15 +1,19 @@
 import type { CaptureSnapshotResult, SnapshotNode } from 'agent-device';
 import type { ScrollDirection, SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
 import type { MobilePlatform } from './options.ts';
+import { clipTo } from './scroll-to.ts';
 import { contains, type Point, type Rect, type ScrollBox } from './support.ts';
 
 export type RawNode = Readonly<Partial<SnapshotNode>>;
 
 export interface ProjectedNode {
+  readonly pos: number;
+  readonly subtreeEnd: number;
   readonly id: string;
   readonly ref: string;
   readonly kind: string;
   readonly raw: RawNode;
+  readonly keyboardCovered: boolean;
   readonly node: SemanticNode;
   readonly parent: ProjectedNode | undefined;
   readonly onKeyboard: boolean;
@@ -24,6 +28,7 @@ export interface ProjectedSnapshot {
 
 const ROLE_MAP: Readonly<Record<string, string>> = {
   button: 'button',
+  'pop-up-button': 'button',
   link: 'link',
   'text-field': 'textbox',
   textfield: 'textbox',
@@ -74,6 +79,7 @@ const ROLE_MAP: Readonly<Record<string, string>> = {
 
 const SECURE_KINDS = new Set(['secure-text-field', 'securetextfield', 'password-field']);
 const TEXT_INPUT_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
+const SINGLE_LINE_KINDS = new Set(['text-field', 'textfield', 'search-field', 'secure-text-field', 'securetextfield']);
 
 export function mayTakeText(node: SemanticNode): boolean {
   if (node.role === undefined) return false;
@@ -82,6 +88,10 @@ export function mayTakeText(node: SemanticNode): boolean {
   if (node.value !== undefined) return true;
   const children = node.children ?? [];
   return children.length > 0 && children.every((child) => child.role === 'text' && child.children === undefined);
+}
+
+export function holdsOneLine(entry: ProjectedNode): boolean {
+  return SINGLE_LINE_KINDS.has(entry.kind);
 }
 
 const FIELD_ROLES: ReadonlySet<string> = new Set(['textbox', 'searchbox']);
@@ -102,17 +112,30 @@ const CHECKED_VALUES = new Set(['1', 'on', 'true', 'checked', 'selected']);
 const UNCHECKED_VALUES = new Set(['0', 'off', 'false', 'unchecked']);
 const KEYBOARD_KINDS: ReadonlySet<string> = new Set(['keyboard', 'key']);
 
-function isKeyboardElement(node: RawNode): boolean {
-  return KEYBOARD_KINDS.has(kindOf(node)) || node.identifier === 'SystemInputAssistantView';
+function isKeyboardBody(node: RawNode, kind = kindOf(node)): boolean {
+  return KEYBOARD_KINDS.has(kind) || node.role === '_UIRemoteKeyboardPlaceholderView';
 }
 
-export function keyboardOnScreen(nodes: readonly RawNode[], viewport: ViewportSize | undefined): boolean {
+function isKeyboardSurface(node: RawNode, kind = kindOf(node)): boolean {
+  return isKeyboardBody(node, kind) || isDockButton(node);
+}
+
+function belongsToKeyboard(node: RawNode, kind: string): boolean {
+  return node.keyboardOwned === true || node.role === 'UIRemoteKeyboardWindow' || node.identifier === 'SystemInputAssistantView' || isKeyboardSurface(node, kind);
+}
+
+function isDockButton(node: RawNode): boolean {
+  return node.role === 'UIKeyboardDockItemButton';
+}
+
+export function keyboardOnScreen(nodes: readonly RawNode[], viewport: ViewportSize | undefined, part: 'any' | 'body' = 'any'): boolean {
   const screen = viewport ?? screenOf(nodes);
-  return screen !== undefined && onScreenRects(drawnKeyboardRects(nodes, (node) => KEYBOARD_KINDS.has(kindOf(node))), screen).length > 0;
+  return screen !== undefined && onScreenRects(drawnKeyboardRects(nodes, part === 'body' ? isKeyboardBody : isKeyboardSurface), screen).length > 0;
 }
 
 export function keyboardElementsTop(nodes: readonly RawNode[], viewport: ViewportSize): number | undefined {
-  const onScreen = onScreenRects(drawnKeyboardRects(nodes), viewport);
+  const rects = drawnKeyboardRects(nodes, node => isKeyboardBody(node) || node.identifier === 'SystemInputAssistantView');
+  const onScreen = onScreenRects(rects, viewport);
   return onScreen.length === 0 ? undefined : Math.min(...onScreen.map((rect) => rect.y));
 }
 
@@ -120,7 +143,7 @@ function onScreenRects(rects: readonly Rect[], screen: ViewportSize): Rect[] {
   return rects.filter((rect) => rect.x < screen.width && rect.x + rect.width > 0 && rect.y < screen.height && rect.y + rect.height > 0);
 }
 
-function drawnKeyboardRects(nodes: readonly RawNode[], include: (node: RawNode) => boolean = isKeyboardElement): Rect[] {
+function drawnKeyboardRects(nodes: readonly RawNode[], include: (node: RawNode) => boolean): Rect[] {
   return nodes.flatMap((node) => {
     const { rect } = node;
     if (rect === undefined || !(rect.width > 0 && rect.height > 0)) return [];
@@ -128,20 +151,61 @@ function drawnKeyboardRects(nodes: readonly RawNode[], include: (node: RawNode) 
   });
 }
 
+const PHONE_DOCK_HEIGHT = 60;
+const MAX_DOCK_BUTTON_SIZE = 80;
+
+function withDock(frame: Rect, screen: ViewportSize | undefined, dock: readonly Rect[], keysOnly: boolean): Rect {
+  if (screen === undefined) return frame;
+  const width = Math.min(screen.width, frame.x + frame.width) - Math.max(0, frame.x);
+  const bottom = frame.y + frame.height;
+  const gap = screen.height - bottom;
+  if (width < screen.width * 0.95) return frame;
+  const connected = dock.some(item => item.y <= bottom && item.y + item.height >= screen.height - 1);
+  const compact = Math.min(screen.width, screen.height) < 600;
+  const missingDock = compact && (keysOnly || gap <= PHONE_DOCK_HEIGHT);
+  if (gap > 0 && !connected && !missingDock) return frame;
+  return { x: 0, y: frame.y, width: screen.width, height: Math.max(frame.height, screen.height - frame.y) };
+}
+
+interface KeyboardRegions {
+  readonly body: Rect | undefined;
+  readonly accessories: readonly Rect[];
+}
+
 export function keyboardBand(
   nodes: readonly RawNode[],
   fact: CaptureSnapshotResult['keyboard'],
   viewport: ViewportSize | undefined,
-): Rect | undefined {
-  if (fact?.kind === 'visible' || fact?.kind === 'derived') return fact.frame;
-  if (fact?.kind === 'absent' || fact?.kind === 'tree-rejected' || (fact?.kind === 'visibility-only' && !fact.visible)) return undefined;
-  const boards = drawnKeyboardRects(nodes);
-  if (boards.length === 0) return undefined;
+): KeyboardRegions | undefined {
+  if (fact?.kind === 'absent' || ((fact?.kind === 'visibility-only' || fact?.kind === 'tree-rejected') && fact.visible === false)) return undefined;
+  const screen = viewport ?? screenOf(nodes);
+  const visible = (include: (node: RawNode) => boolean): Rect[] => {
+    const rects = drawnKeyboardRects(nodes, include);
+    return screen === undefined ? rects : onScreenRects(rects, screen);
+  };
+  const dock = visible(isDockButton);
+  const accessories = [...dock, ...visible(node => node.identifier === 'SystemInputAssistantView')];
+  const boards = visible(isKeyboardBody);
+  const frameReported = fact?.kind === 'visible' || fact?.kind === 'derived';
+  const body = frameReported ? fact.frame : enclosingRect(boards);
+  if (body === undefined) return accessories.length === 0 ? undefined : { body, accessories };
+  const keysOnly = !frameReported && nodes.some((node) => kindOf(node) === 'key') && !nodes.some((node) => kindOf(node) === 'keyboard');
+  const frame = withDock(body, screen, dock, keysOnly);
+  for (const rect of boards) {
+    if (rect.y < frame.y || rect.x < frame.x || rect.x + rect.width > frame.x + frame.width || rect.y + rect.height > frame.y + frame.height) {
+      accessories.push(rect);
+    }
+  }
+  return { body: frame, accessories };
+}
+
+function enclosingRect(rects: readonly Rect[]): Rect | undefined {
+  if (rects.length === 0) return undefined;
   let left = Infinity;
   let right = -Infinity;
   let top = Infinity;
-  let bottom = (viewport ?? viewportOf(nodes))?.height ?? 0;
-  for (const rect of boards) {
+  let bottom = -Infinity;
+  for (const rect of rects) {
     left = Math.min(left, rect.x);
     right = Math.max(right, rect.x + rect.width);
     top = Math.min(top, rect.y);
@@ -290,6 +354,21 @@ function roleOf(kind: string, android: boolean, parentKind: string | undefined):
   return ROLE_MAP[kind] ?? kind;
 }
 
+function isMenuTrigger(source: RawNode, parent: ProjectedNode | undefined, kind: string, android = isAndroidClass(source.type)): boolean {
+  if (parent?.kind !== 'pop-up-button' || android || kind !== 'button') return false;
+  return rawName(source) === undefined && nonEmpty(source.identifier) === undefined;
+}
+
+export function menuTriggerOf(entry: ProjectedNode, index: readonly ProjectedNode[]): ProjectedNode | undefined {
+  if (entry.kind !== 'pop-up-button') return undefined;
+  for (let pos = entry.pos + 1; pos < entry.subtreeEnd;) {
+    const child = index[pos]!;
+    if (child.ref !== '' && isMenuTrigger(child.raw, entry, child.kind)) return child;
+    pos = child.subtreeEnd;
+  }
+  return undefined;
+}
+
 function containerKind(parent: ProjectedNode | undefined): string | undefined {
   let node = parent;
   while (node?.kind === 'other') node = node.parent;
@@ -307,15 +386,16 @@ function describesLink(node: RawNode): boolean {
   return node.roleDescription?.toLowerCase() === 'link';
 }
 
-function echoedLinks(raw: readonly RawNode[], parents: readonly (number | undefined)[]): ReadonlyMap<number, number> {
+function echoedLinks(raw: readonly RawNode[], parents: readonly (number | undefined)[], kinds: readonly string[]): ReadonlyMap<number, number> {
   const echoes = new Map<number, number>();
-  raw.forEach((node, position) => {
+  for (let position = 0; position < raw.length; position += 1) {
+    const node = raw[position]!;
     const parent = parents[position];
-    if (parent === undefined || !describesLink(node) || kindOf(node) !== 'button') return;
-    const text = raw[parent] as RawNode;
+    if (parent === undefined || kinds[position] !== 'button' || !describesLink(node)) continue;
+    const text = raw[parent]!;
     const name = rawName(node);
     if (name !== undefined && describesLink(text) && nonEmpty(text.label) === name) echoes.set(position, parent);
-  });
+  }
   return echoes;
 }
 
@@ -334,12 +414,12 @@ function foldedPlaceholder(
   source: RawNode,
   kids: readonly number[],
   raw: readonly RawNode[],
-  children: ReadonlyMap<number, readonly number[]>,
+  children: readonly (readonly number[])[],
 ): { label: string; placeholder: string; child: number } | undefined {
   if (kids.length !== 1) return undefined;
   const child = kids[0] as number;
   const text = raw[child] as RawNode;
-  if (children.has(child)) return undefined;
+  if (children[child] !== undefined) return undefined;
   const placeholder = nonEmpty(text.label);
   const label = source.label;
   if (kindOf(text) !== 'static-text' || placeholder === undefined || label === undefined) return undefined;
@@ -362,13 +442,17 @@ function nodeAttributes(
   const ownText = source.hintShowing === true ? undefined : nonEmpty(source.label);
   const label = android ? (contentDescription ?? ownText) : nonEmpty(source.label);
   const type = nonEmpty(source.type === undefined ? undefined : elementType(source.type));
-  const attributes: Record<string, string> = {};
-  if (label !== undefined) attributes.label = label;
-  if (projected.identifier !== undefined) attributes['resource-id'] = projected.identifier;
-  if (type !== undefined) attributes.class = type;
-  if (contentDescription !== undefined) attributes['content-desc'] = contentDescription;
-  if (projected.placeholder !== undefined) attributes.placeholder = projected.placeholder;
-  return Object.keys(attributes).length === 0 ? undefined : attributes;
+  let attributes: Record<string, string> | undefined;
+  const set = (key: string, value: string): void => {
+    attributes ??= {};
+    attributes[key] = value;
+  };
+  if (label !== undefined) set('label', label);
+  if (projected.identifier !== undefined) set('resource-id', projected.identifier);
+  if (type !== undefined) set('class', type);
+  if (contentDescription !== undefined) set('content-desc', contentDescription);
+  if (projected.placeholder !== undefined) set('placeholder', projected.placeholder);
+  return attributes;
 }
 
 function editableRole(role: string | undefined, editable: boolean | undefined): string | undefined {
@@ -397,12 +481,16 @@ function stripRef(ref: string | undefined): string {
 }
 
 function parentPositions(raw: readonly RawNode[]): (number | undefined)[] {
+  const count = raw.length;
   const byIndex = new Map<number, number>();
-  raw.forEach((node, position) => {
-    if (typeof node.index === 'number') byIndex.set(node.index, position);
-  });
+  for (let position = 0; position < count; position += 1) {
+    const idx = raw[position]!.index;
+    if (typeof idx === 'number') byIndex.set(idx, position);
+  }
   const lastAtDepth: number[] = [];
-  return raw.map((node, position) => {
+  const parents: (number | undefined)[] = [];
+  for (let position = 0; position < count; position += 1) {
+    const node = raw[position]!;
     let parent: number | undefined;
     if (typeof node.parentIndex === 'number' && node.parentIndex >= 0) {
       const resolved = byIndex.get(node.parentIndex);
@@ -415,8 +503,9 @@ function parentPositions(raw: readonly RawNode[]): (number | undefined)[] {
       lastAtDepth[node.depth] = position;
       lastAtDepth.length = node.depth + 1;
     }
-    return parent;
-  });
+    parents.push(parent);
+  }
+  return parents;
 }
 
 const SYSTEM_UI_PACKAGE = 'com.android.systemui';
@@ -436,16 +525,49 @@ function isSystemBar(node: RawNode, screen: ViewportSize | undefined, displayOnl
   return y <= 0 || y + height >= screen.height - 1e-6;
 }
 
-function underKeyboard(rect: Rect | undefined, keyboard: Rect | undefined): boolean {
-  if (rect === undefined || keyboard === undefined) return false;
-  const x = rect.x + rect.width / 2;
-  const y = rect.y + rect.height / 2;
-  return x >= keyboard.x && x <= keyboard.x + keyboard.width && y >= keyboard.y && y <= keyboard.y + keyboard.height;
+function keyboardCoverage(rect: Rect | undefined, keyboard: KeyboardRegions | undefined, viewport: ViewportSize | undefined): 'centre' | 'node' | undefined {
+  if (rect === undefined || keyboard === undefined) return undefined;
+  const centre = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  const { body, accessories } = keyboard;
+  const bounds = viewport === undefined ? rect : clipTo(rect, viewport);
+  if (viewport && (bounds.width <= 0 || bounds.height <= 0)) return undefined;
+  const end = { x: bounds.x + bounds.width, y: bounds.y + bounds.height };
+  if (body && contains(body, bounds) && contains(body, end)) return 'node';
+  let coveredCentre = body !== undefined && contains(body, centre);
+  for (const cover of accessories) {
+    if (contains(cover, centre)) coveredCentre = true;
+    if (!contains(cover, bounds) || end.x > cover.x + cover.width) continue;
+    if (end.y <= cover.y + cover.height) return 'node';
+    if (body && body.y <= cover.y + cover.height && body.x <= bounds.x && contains(body, end)) return 'node';
+  }
+  return coveredCentre ? 'centre' : undefined;
 }
 
 type MutableNode = { -readonly [Key in keyof SemanticNode]: SemanticNode[Key] };
 type NodeStates = NonNullable<SemanticNode['states']>;
 type MutableStates = { -readonly [Key in keyof NodeStates]: NodeStates[Key] };
+
+function buildStates(
+  source: RawNode,
+  disabled: boolean,
+  covered: boolean,
+  secure: boolean,
+  checked: boolean | undefined,
+  expanded: boolean | undefined,
+  readonly: boolean | undefined,
+): MutableStates | undefined {
+  let states: MutableStates | undefined;
+  const set = (): MutableStates => (states ??= {});
+  if (disabled) set().disabled = true;
+  if (source.selected === true) set().selected = true;
+  if (source.focused === true) set().focused = true;
+  if (source.visibleToUser === false || covered) set().hidden = true;
+  if (secure) set().secure = true;
+  if (checked !== undefined) set().checked = checked;
+  if (expanded !== undefined) set().expanded = expanded;
+  if (readonly !== undefined) set().readonly = readonly;
+  return states;
+}
 
 export function projectSnapshot(
   raw: readonly RawNode[],
@@ -453,99 +575,126 @@ export function projectSnapshot(
     readonly mintId: () => string;
     readonly viewport?: ViewportSize | undefined;
     readonly refsGeneration?: number | undefined;
-    readonly keyboard?: Rect | undefined;
+    readonly keyboard?: KeyboardRegions | undefined;
   },
 ): ProjectedSnapshot {
+  const count = raw.length;
+  const kinds: string[] = [];
+  for (let i = 0; i < count; i += 1) kinds.push(kindOf(raw[i]!));
   const viewport = options.viewport ?? viewportOf(raw);
   const parents = parentPositions(raw);
-  const echoes = echoedLinks(raw, parents);
-  const echoedTexts = new Set(echoes.values());
-  const children = new Map<number, number[]>();
+  const echoes = echoedLinks(raw, parents, kinds);
+  const echoedTexts = echoes.size === 0 ? undefined : new Set(echoes.values());
+  const children: number[][] = [];
   const roots: number[] = [];
-  parents.forEach((parent, position) => {
+  for (let position = 0; position < count; position += 1) {
+    const parent = parents[position];
     if (parent === undefined) {
       roots.push(position);
-      return;
+      continue;
     }
-    const siblings = children.get(parent);
-    if (siblings === undefined) children.set(parent, [position]);
+    const siblings = children[parent];
+    if (siblings === undefined) children[parent] = [position];
     else siblings.push(position);
-  });
+  }
 
-  const keyboard = options.keyboard === undefined ? new Set<number>() : keyboardSide(raw, parents, roots, children, options.keyboard);
+  const body = options.keyboard?.body;
+  const keyboard = body === undefined ? undefined : keyboardSide(raw, parents, roots, children, body, kinds);
   const index: ProjectedNode[] = [];
   const build = (position: number, parent: ProjectedNode | undefined, parentOnKeyboard: boolean): SemanticNode => {
     const source = raw[position] as RawNode;
     const id = options.mintId();
-    const kind = kindOf(source);
-    const onKeyboard = parentOnKeyboard || keyboard.has(position) || source.keyboardOwned === true || isKeyboardElement(source);
+    const kind = kinds[position]!;
+    const onKeyboard = parentOnKeyboard || keyboard?.has(position) === true || belongsToKeyboard(source, kind);
     const android = isAndroidClass(source.type);
     const spelled = android || kind !== 'other' ? undefined : reactNativeValue(source.value);
-    const role = editableRole(spelled?.role ?? describedRole(source, echoedTexts.has(position)) ?? roleOf(kind, android, containerKind(parent)), source.editable);
+    const typeRole = isMenuTrigger(source, parent, kind, android) ? 'group' : roleOf(kind, android, containerKind(parent));
+    const role = editableRole(spelled?.role ?? describedRole(source, echoedTexts?.has(position) === true) ?? typeRole, source.editable);
     const editable = source.editable === true || (role !== undefined && TEXT_INPUT_ROLES.has(role));
     const fieldValue = spelled === undefined ? source.value : spelled.value;
     const value = showsHint(source, android, editable) ? '' : fieldValue;
     const secure = SECURE_KINDS.has(kind) || source.password === true;
     const checked = spelled?.states.checked ?? (source.checked === 'mixed' ? undefined : source.checked ?? checkedOf(role, value));
     const identifier = nonEmpty(source.identifier);
-    const kids = children.get(position) ?? [];
+    const kids = children[position];
     const blank = editable && !secure && (value === undefined || value === '') && nonEmpty(source.placeholder) === undefined;
-    const folded = !android && blank ? foldedPlaceholder(source, kids, raw, children) : undefined;
+    const folded = !android && blank && kids !== undefined ? foldedPlaceholder(source, kids, raw, children) : undefined;
     const label = folded === undefined ? nonEmpty(source.label) : folded.label;
     const name = nonEmpty(source.contentDescription) ?? label;
     const placeholder = folded?.placeholder ?? nonEmpty(source.placeholder);
     const attributes = nodeAttributes(source, android, { identifier, placeholder });
-    const projected: { node: SemanticNode | undefined } = { node: undefined };
-    const entry: ProjectedNode = {
+    const coverage = onKeyboard ? undefined : keyboardCoverage(source.rect, options.keyboard, android ? undefined : viewport);
+    const node: MutableNode = { ref: { id, revision: '' } };
+    const entry = {
+      pos: index.length,
+      subtreeEnd: 0,
       id,
       ref: stripRef(source.ref),
       kind,
       raw: source,
+      keyboardCovered: coverage !== undefined,
       parent,
       onKeyboard,
-      get node(): SemanticNode {
-        return projected.node as SemanticNode;
-      },
-    };
+      node,
+    } satisfies ProjectedNode;
     index.push(entry);
-    const childNodes = kids.filter((child) => child !== folded?.child).map((child) => build(child, entry, onKeyboard));
-    const covered = !onKeyboard && source.focused !== true && underKeyboard(source.rect, options.keyboard) && childNodes.every((child) => child.states?.hidden === true);
+    let childNodes: SemanticNode[] | undefined;
+    let allChildrenHidden = true;
+    if (kids !== undefined) {
+      const foldedChild = folded?.child;
+      for (let i = 0; i < kids.length; i += 1) {
+        const childPos = kids[i]!;
+        if (childPos === foldedChild) continue;
+        const builtChild = build(childPos, entry, onKeyboard);
+        if (builtChild.states?.hidden !== true) allChildrenHidden = false;
+        if (childNodes === undefined) childNodes = [builtChild];
+        else childNodes.push(builtChild);
+      }
+    }
+    entry.subtreeEnd = index.length;
+    const covered = (coverage === 'node' || (android && coverage === 'centre')) && source.focused !== true && allChildrenHidden;
     const echoedText = echoes.get(position);
     const disabled = source.enabled === false || (echoedText !== undefined && (raw[echoedText] as RawNode).enabled === false);
-    const states: MutableStates = {};
-    if (disabled) states.disabled = true;
-    if (source.selected === true) states.selected = true;
-    if (source.focused === true) states.focused = true;
-    if (source.visibleToUser === false || covered) states.hidden = true;
-    if (secure) states.secure = true;
-    if (checked !== undefined) states.checked = checked;
-    if (spelled?.states.expanded !== undefined) states.expanded = spelled.states.expanded;
-    const readonly = readOnlyState(role, source.editable, android);
-    if (readonly !== undefined) states.readonly = readonly;
-    const node: MutableNode = { ref: { id, revision: '' } };
+    const states = buildStates(
+      source,
+      disabled,
+      covered,
+      secure,
+      checked,
+      spelled?.states.expanded,
+      readOnlyState(role, source.editable, android),
+    );
     if (role !== undefined) node.role = role;
     if (name !== undefined) node.name = name;
     if (label !== undefined) node.text = label;
     const echoesLabel = android && !editable && value === source.label;
     if (!secure && value !== undefined && value !== '' && !echoesLabel) node.value = value;
     if (secure) node.inputPurpose = 'password';
-    if (Object.keys(states).length > 0) node.states = states;
+    if (states !== undefined) node.states = states;
     if (attributes !== undefined) node.attributes = attributes;
     if (identifier !== undefined) node.testId = identifier;
-    if (source.rect !== undefined) node.rect = { ...source.rect };
+    if (source.rect !== undefined) node.rect = { x: source.rect.x, y: source.rect.y, width: source.rect.width, height: source.rect.height };
     if (identifier !== undefined) node.selector = `id=${quoteTerm(identifier)}`;
-    if (childNodes.length > 0) node.children = childNodes;
-    projected.node = node;
+    if (childNodes !== undefined) node.children = childNodes;
     return node;
   };
   const displayOnly = (position: number): boolean => {
     const node = raw[position] as RawNode;
     if (node.editable === true || !STATUS_ICON_KINDS.has(normalizeKind(node.type ?? ''))) return false;
-    return (children.get(position) ?? []).every(displayOnly);
+    const kids = children[position];
+    if (kids === undefined) return true;
+    for (let i = 0; i < kids.length; i += 1) {
+      if (!displayOnly(kids[i]!)) return false;
+    }
+    return true;
   };
-  const rootNodes = roots
-    .filter((position) => !isSystemBar(raw[position] as RawNode, viewport, () => displayOnly(position)))
-    .map((position) => build(position, undefined, false));
+  const rootNodes: SemanticNode[] = [];
+  for (let i = 0; i < roots.length; i += 1) {
+    const position = roots[i]!;
+    if (!isSystemBar(raw[position] as RawNode, viewport, () => displayOnly(position))) {
+      rootNodes.push(build(position, undefined, false));
+    }
+  }
   return { roots: rootNodes, index, viewport, refsGeneration: options.refsGeneration };
 }
 
@@ -553,24 +702,26 @@ function keyboardSide(
   raw: readonly RawNode[],
   parents: readonly (number | undefined)[],
   roots: readonly number[],
-  children: ReadonlyMap<number, readonly number[]>,
+  children: readonly (readonly number[])[],
   band: Rect,
+  kinds: readonly string[],
 ): Set<number> {
   const side = new Set<number>();
-  raw.forEach((node, position) => {
-    if (kindOf(node) !== 'keyboard') return;
+  for (let position = 0; position < raw.length; position += 1) {
+    if (kinds[position] !== 'keyboard') continue;
     const parent = parents[position];
-    for (const sibling of parent === undefined ? roots : (children.get(parent) ?? [])) {
-      const rect = (raw[sibling] as RawNode).rect;
-      if (sibling > position && rect !== undefined && rect.y >= band.y) side.add(sibling);
+    const siblings = parent === undefined ? roots : children[parent];
+    if (siblings === undefined) continue;
+    for (let i = 0; i < siblings.length; i += 1) {
+      const sibling = siblings[i]!;
+      const candidate = raw[sibling] as RawNode;
+      if (sibling <= position || candidate.keyboardOwned === false || candidate.identifier !== undefined || candidate.role !== undefined) continue;
+      const rect = candidate.rect;
+      if (kinds[sibling] !== 'button' || rect === undefined || rect.width > MAX_DOCK_BUTTON_SIZE || rect.height > MAX_DOCK_BUTTON_SIZE) continue;
+      const atCorner = rect.x - band.x <= rect.width || band.x + band.width - (rect.x + rect.width) <= rect.width;
+      if (atCorner && rect.y >= band.y && Math.abs(rect.y + rect.height - (band.y + band.height)) <= 1) side.add(sibling);
     }
-    for (let ancestor = parent; ancestor !== undefined; ancestor = parents[ancestor]) {
-      if (kindOf(raw[ancestor] as RawNode) === 'window') {
-        side.add(ancestor);
-        break;
-      }
-    }
-  });
+  }
   return side;
 }
 
@@ -611,6 +762,14 @@ export function screenRoot(roots: readonly SemanticNode[], viewport: ViewportSiz
     rect: { x: 0, y: 0, width: viewport.width, height: viewport.height },
     ...(roots.length === 0 ? {} : { children: roots }),
   };
+}
+
+const ANDROID_CLOSE_APP = 'android:id/aerr_close';
+
+const ANDROID_WAIT_FOR_APP = 'android:id/aerr_wait';
+
+export function showsCrashDialog(nodes: readonly RawNode[]): boolean {
+  return nodes.some((node) => node.identifier === ANDROID_CLOSE_APP) && !nodes.some((node) => node.identifier === ANDROID_WAIT_FOR_APP);
 }
 
 export function screenTitle(snapshot: ProjectedSnapshot, platform: MobilePlatform): string | undefined {
@@ -663,10 +822,7 @@ function insideWebView(entry: ProjectedNode): boolean {
 }
 
 export function isWithin(entry: ProjectedNode, ancestor: ProjectedNode): boolean {
-  for (let current = entry.parent; current !== undefined; current = current.parent) {
-    if (current === ancestor) return true;
-  }
-  return false;
+  return entry.pos > ancestor.pos && entry.pos < ancestor.subtreeEnd;
 }
 
 export function scrollBoxOf(entry: ProjectedNode | undefined): ScrollBox | undefined {

@@ -8,7 +8,7 @@ import { aiTraceOptions, type AiTraceRecorder, loadAiTraceSdk } from '../ai-trac
 import { DebugTrace } from '@e2e-dev/core/lib/internal/debug';
 import { classifyError, ConfigurationError, serializeError } from '@e2e-dev/core/lib/internal/errors';
 import { StreamRedactor } from '@e2e-dev/core/lib/internal/redact';
-import { ConfigLoadHold, writtenChunk } from '../process-output.ts';
+import { writtenChunk } from '../process-output.ts';
 import { processSecrets, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
 import type { HostAvailability, ReserveHost } from '@e2e-dev/core/lib/run/reservations';
 import { SessionStore } from '../sessions.ts';
@@ -27,31 +27,73 @@ import { TargetWorker, type TargetWorkerDeps } from './session.ts';
 import { isAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { claimRunCodeStray } from '../../session-tools/code-strays.ts';
 
-let outbox: Promise<void> = Promise.resolve();
-
-const configLoad = new ConfigLoadHold();
-
 const FLUSH_GRACE_MS = 2_000;
+const DRAIN_GRACE_MS = 500;
+
+let pendingSends = 0;
+const flushWaiters: (() => void)[] = [];
+
+function onSent(): void {
+  pendingSends -= 1;
+  if (pendingSends === 0 && flushWaiters.length > 0) {
+    for (const resolve of flushWaiters.splice(0)) resolve();
+  }
+}
+
+function sendAsync(message: ChildProcessOutbound): boolean {
+  if (process.send === undefined || !process.connected) return false;
+  pendingSends += 1;
+  try {
+    process.send(message, undefined, undefined, onSent);
+    return true;
+  } catch {
+    onSent();
+    return false;
+  }
+}
 
 function send(message: ChildProcessOutbound): Promise<void> {
-  const taken = new Promise<void>((resolve) => {
-    try {
-      if (process.send === undefined || !process.connected) resolve();
-      else process.send(message, undefined, undefined, () => resolve());
-    } catch {
+  if (process.send === undefined || !process.connected) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    pendingSends += 1;
+    const done = (): void => {
+      onSent();
       resolve();
+    };
+    try {
+      process.send!(message, undefined, undefined, done);
+    } catch {
+      done();
     }
   });
-  outbox = outbox.then(() => taken);
-  return outbox;
+}
+
+function flushOutbox(): Promise<void> {
+  return pendingSends === 0 ? Promise.resolve() : new Promise<void>((resolve) => flushWaiters.push(resolve));
 }
 
 const OUTPUT_HIGH_WATER = 64;
 
-function exitAfterFlush(code: 0 | 1): void {
-  const exit = (): void => process.exit(code);
+function failAfterFlush(): void {
+  const exit = (): void => process.exit(1);
   setTimeout(exit, FLUSH_GRACE_MS).unref();
-  void outbox.then(exit);
+  void flushOutbox().then(exit);
+}
+
+let draining = false;
+
+function exitWhenDrained(flushOutput: () => void, releaseSignals: () => void): void {
+  const exit = (): void => process.exit(0);
+  const flushTimer = setTimeout(exit, FLUSH_GRACE_MS).unref();
+  void flushOutbox().then(() => {
+    clearTimeout(flushTimer);
+    draining = true;
+    process.exitCode = 0;
+    process.once('exit', flushOutput);
+    process.channel?.unref();
+    setTimeout(exit, DRAIN_GRACE_MS).unref();
+    releaseSignals();
+  });
 }
 
 function captureOutput(pairInFlight: () => OutputMessage['pair']): () => void {
@@ -80,10 +122,6 @@ function captureOutput(pairInFlight: () => OutputMessage['pair']): () => void {
       }
 
       const chunk = writtenChunk(written, encoding);
-      if (configLoad.hold(name, chunk)) {
-        if (done !== undefined) process.nextTick(done);
-        return true;
-      }
       const pair = pairInFlight();
       pending += 1;
       void output(redactor.push(chunk), pair).then(() => {
@@ -115,57 +153,51 @@ let nextHost = 0;
 const reserveHost: ReserveHost = (engine, target) => {
   const id = ++nextHost;
   const ready = new Promise<HostAvailability>((resolve) => waiting.set(id, resolve));
-  void send({ type: 'reserve-host', id, engine, target });
+  sendAsync({ type: 'reserve-host', id, engine, target });
   return {
     ready,
-    commit: (allocation) => void send({ type: 'commit-host', id, allocation }),
+    commit: (allocation) => sendAsync({ type: 'commit-host', id, allocation }),
     release: () => {
       waiting.delete(id);
-      void send({ type: 'release-host', id });
+      sendAsync({ type: 'release-host', id });
     },
   };
 };
 
 function fatal(cause: unknown): void {
-  void send({ type: 'fatal', error: serializeError(classifyError(cause)) });
-  exitAfterFlush(1);
+  if (draining) process.exit(0);
+  sendAsync({ type: 'fatal', error: serializeError(classifyError(cause)) });
+  failAfterFlush();
 }
 
 async function bootstrap(
   message: WorkerBootstrap,
   debug: DebugTrace,
 ): Promise<TargetWorkerDeps> {
-  const { config, target } = await configLoad.during(
-    async () => {
-      const raw = await loadConfigModule(message.configPath);
-      const resolved = resolveProjectConfig(raw, {
-        projectRoot: message.projectRoot,
-        configPath: message.configPath,
-        runnerOutput: message.output,
-        env: process.env,
-        cli: message.cli,
-      });
-      if (resolved.configDigest !== message.configDigest) {
-        throw new ConfigurationError(
-          'CONFIG_NOT_DETERMINISTIC',
-          'worker resolved a different config digest than the runner; config must be deterministic',
-        );
-      }
-      const named = resolved.targets.find((candidate) => candidate.name === message.targetName);
-      if (named === undefined) {
-        throw new ConfigurationError('UNKNOWN_TARGET', `unknown target "${message.targetName}"`);
-      }
-      setSecretRegistry(resolved);
-      return { config: resolved, target: named };
-    },
-    (stream, chunk) => process[stream].write(chunk),
-    (line) => process.stderr.write(`e2e: [warning] ${line}\n`),
-  );
+  const raw = await loadConfigModule(message.configPath);
+  const config = resolveProjectConfig(raw, {
+    projectRoot: message.projectRoot,
+    configPath: message.configPath,
+    runnerOutput: message.output,
+    env: process.env,
+    cli: message.cli,
+  });
+  if (config.configDigest !== message.configDigest) {
+    throw new ConfigurationError(
+      'CONFIG_NOT_DETERMINISTIC',
+      'worker resolved a different config digest than the runner; config must be deterministic',
+    );
+  }
+  const target = config.targets.find((candidate) => candidate.name === message.targetName);
+  if (target === undefined) {
+    throw new ConfigurationError('UNKNOWN_TARGET', `unknown target "${message.targetName}"`);
+  }
+  setSecretRegistry(config);
 
   let collectCounter = 0;
   const importUnit = (unit: RunUnitMessage): Promise<ModuleRegistration> => {
     collectCounter += 1;
-    return collectFile(unit.absolutePath, `worker-collect-${collectCounter}`, staticSecretLedger(config.allSecrets).redact, undefined, config);
+    return collectFile(unit.absolutePath, `worker-collect-${collectCounter}`, staticSecretLedger(config.allSecrets), undefined, config);
   };
   const testsById = new WeakMap<ModuleRegistration, ReadonlyMap<string, CollectedTest>>();
   const loadTests: TargetWorkerDeps['loadTests'] = async (unit, reusable) => {
@@ -186,7 +218,7 @@ async function bootstrap(
       call: (call, args) => {
         const requestId = String(++serviceCallCount);
         const reply = new Promise<ServiceReply>((resolve) => serviceCalls.set(requestId, resolve));
-        void send({ type: 'service-call', requestId, target: name, call, args });
+        sendAsync({ type: 'service-call', requestId, target: name, call, args });
         return reply;
       },
     };
@@ -208,11 +240,12 @@ async function bootstrap(
     loadTests,
     debug,
     holdSteps: message.holdSteps,
+    ...(message.streamProgress === undefined ? {} : { streamProgress: message.streamProgress }),
     servicesForTarget,
   };
 }
 
-export function startWorkerProcess(bufferedMessages: readonly ChildProcessInbound[]): void {
+export function startWorkerProcess(bufferedMessages: readonly ChildProcessInbound[], releaseSignals: () => void): void {
   const fromRunCode = (cause: unknown): boolean => claimRunCodeStray(cause, (message) => void process.stderr.write(`e2e: [warning] ${message}\n`));
   process.on('uncaughtException', (cause) => {
     if (!fromRunCode(cause)) fatal(cause);
@@ -238,7 +271,7 @@ export function startWorkerProcess(bufferedMessages: readonly ChildProcessInboun
     if (message.type === 'bootstrap') {
       const debug = new DebugTrace(message.bootstrap.debug);
       let aiTrace: AiTraceRecorder | undefined;
-      const emit = (outbound: Exclude<WorkerToMain, { type: 'cleanup-error' }>): void => {
+      const emit = (outbound: Exclude<WorkerToMain, { type: 'cleanup-error' }>): boolean => {
         if (
           outbound.type === 'pair-start' ||
           outbound.type === 'result' ||
@@ -248,10 +281,9 @@ export function startWorkerProcess(bufferedMessages: readonly ChildProcessInboun
           flushOutput();
         }
         if (outbound.type !== 'unit-done' && outbound.type !== 'shutdown-done') {
-          void send(outbound);
-          return;
+          return sendAsync(outbound);
         }
-        void send({
+        return sendAsync({
           ...outbound,
           ...(debug.enabled ? { debug: debug.drain() } : {}),
           ...(aiTrace === undefined
@@ -264,7 +296,7 @@ export function startWorkerProcess(bufferedMessages: readonly ChildProcessInboun
           emit,
           emitCleanupError: (outbound) => Promise.race([send(outbound), disconnected]),
           fatal,
-          finished: () => exitAfterFlush(0),
+          finished: () => exitWhenDrained(flushOutput, releaseSignals),
         },
         async () => {
           if (message.bootstrap.aiTrace) {

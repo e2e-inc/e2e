@@ -2,7 +2,7 @@
  * Where the init script below records closed shadow roots, keyed by host, and
  * where the in-page reader looks for them. The reader is serialized into the
  * page and cannot import this constant, so the literal is repeated inside it;
- * the two must agree, like `SECURE_FIELD_SELECTOR` on both sides of masking.
+ * the two must agree.
  *
  * The record is a `WeakMap` from host to root with one own property beside
  * the map: `count`, the number of closed roots the document has attached. It
@@ -46,6 +46,8 @@ const MODAL_ORDER_KEY = 'e2e.modalDialogOrder';
 const HAS_ONCLICK_KEY = 'e2e.hasOnclick';
 
 const HAS_CUSTOM_FOCUS_KEY = 'e2e.hasCustomFocus';
+
+const INTERNALS_CHECKED_KEY = 'e2e.internalsChecked';
 
 const ISOLATED_READER_KEY = 'e2e.isolatedReader';
 
@@ -143,15 +145,20 @@ export interface IsolatedReaderScripts {
  * place never runs, so it is not handed an element from a closed root. A
  * `focus()` the page defines on an element or its class is hidden the same way,
  * so `receiver` publishes a second function that asks `hook` whether there is
- * one, and `hook` looks for the property without reading it.
+ * one, and `hook` looks for the property without reading it. `hook` also wraps
+ * `attachInternals` to keep each element's `ElementInternals`, which no other
+ * world can reach, and a third function asks it whether their `ariaChecked` is
+ * `"true"`.
  *
  * An event is the one thing that carries a node between worlds: `hook`
  * dispatches a `FocusEvent` whose `relatedTarget` is that node.
- * It goes to `performance`, since `document.open()` drops the listeners on the
- * window and the document. `channel` prefixes the event types and has to be
- * unguessable, so that no page listens in. The channel assumes the browser
- * engine does not retarget `FocusEvent.relatedTarget` when dispatching a
- * `ShadowRoot` on `performance`; Chromium and Lightpanda do not.
+ * It goes to `visualViewport`, since `document.open()` drops the listeners on
+ * the window and the document, and on WebKit also on `performance`, which
+ * WebKit replaces as well when a popup loads its first page in the window it
+ * opened with. `channel` prefixes the event types and has to be unguessable,
+ * so that no page listens in. The channel assumes the browser engine does not
+ * retarget `FocusEvent.relatedTarget` when dispatching a `ShadowRoot` on
+ * `visualViewport`; Chromium, Firefox, WebKit, and Lightpanda do not.
  *
  * Both can run again on a document that has them, on another channel too: the
  * first `receiver` keeps the records, and a later one only answers for its
@@ -168,7 +175,7 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
   return {
     receiver: `((channel) => {
   const publish = (key, value) => Object.defineProperty(globalThis, Symbol.for(key), { value, enumerable: false, configurable: false, writable: false });
-  const on = (kind, receive) => performance.addEventListener(channel + kind, (event) => {
+  const on = (kind, receive) => visualViewport.addEventListener(channel + kind, (event) => {
     event.preventDefault();
     receive?.(event.relatedTarget);
   });
@@ -235,19 +242,21 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
     watch(dialog);
     number(dialog);
   });
-  const hasOnclick = (el) => !performance.dispatchEvent(new FocusEvent(channel + ':onclick', { cancelable: true, relatedTarget: el }));
-  const hasCustomFocus = (el) => !performance.dispatchEvent(new FocusEvent(channel + ':custom-focus', { cancelable: true, relatedTarget: el }));
+  const hasOnclick = (el) => !visualViewport.dispatchEvent(new FocusEvent(channel + ':onclick', { cancelable: true, relatedTarget: el }));
+  const hasCustomFocus = (el) => !visualViewport.dispatchEvent(new FocusEvent(channel + ':custom-focus', { cancelable: true, relatedTarget: el }));
+  const internalsChecked = (el) => !visualViewport.dispatchEvent(new FocusEvent(channel + ':internals-checked', { cancelable: true, relatedTarget: el }));
   on(':ready', () => {
     publish(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)}, roots);
     publish(${JSON.stringify(HAS_ONCLICK_KEY)}, hasOnclick);
     publish(${JSON.stringify(HAS_CUSTOM_FOCUS_KEY)}, hasCustomFocus);
+    publish(${JSON.stringify(INTERNALS_CHECKED_KEY)}, internalsChecked);
     if (typeof HTMLDialogElement === 'function' && typeof HTMLDialogElement.prototype.showModal === 'function') {
       publish(${JSON.stringify(MODAL_ORDER_KEY)}, order);
     }
   });
 })(${JSON.stringify(channel)});`,
     hook: `((channel) => {
-  const { performance, FocusEvent, Element, ShadowRoot, HTMLElement, HTMLDialogElement, EventTarget, Event, Reflect, Object } = globalThis;
+  const { visualViewport, FocusEvent, Element, ShadowRoot, HTMLElement, HTMLDialogElement, ElementInternals, EventTarget, Event, Reflect, Object, WeakMap } = globalThis;
   const { apply, getPrototypeOf } = Reflect;
   const { getOwnPropertyDescriptor } = Object;
   const { addEventListener, dispatchEvent } = EventTarget.prototype;
@@ -256,7 +265,7 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
   const htmlProto = HTMLElement.prototype;
   const onclickOf = getOwnPropertyDescriptor(htmlProto, 'onclick').get;
   const heard = (kind, relatedTarget) =>
-    !apply(dispatchEvent, performance, [new FocusEvent(channel + kind, { __proto__: null, cancelable: true, relatedTarget })]);
+    !apply(dispatchEvent, visualViewport, [new FocusEvent(channel + kind, { __proto__: null, cancelable: true, relatedTarget })]);
   if (heard(':hooked', null)) return;
   let first;
   let last;
@@ -275,17 +284,17 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
     else last.next = missed;
     last = missed;
   };
-  apply(addEventListener, performance, [channel + ':hooked', (event) => {
+  apply(addEventListener, visualViewport, [channel + ':hooked', (event) => {
     apply(preventDefault, event, []);
     drain();
   }]);
-  apply(addEventListener, performance, [channel + ':onclick', (event) => {
+  apply(addEventListener, visualViewport, [channel + ':onclick', (event) => {
     const target = apply(relatedTargetOf, event, []);
     try {
       if (apply(onclickOf, target, []) !== null) apply(preventDefault, event, []);
     } catch {}
   }]);
-  apply(addEventListener, performance, [channel + ':custom-focus', (event) => {
+  apply(addEventListener, visualViewport, [channel + ':custom-focus', (event) => {
     const target = apply(relatedTargetOf, event, []);
     if (target === null) return;
     try {
@@ -297,6 +306,22 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
       }
     } catch {}
   }]);
+  const { attachInternals } = htmlProto;
+  const ariaCheckedOf = typeof ElementInternals === 'function' ? getOwnPropertyDescriptor(ElementInternals.prototype, 'ariaChecked')?.get : undefined;
+  if (typeof attachInternals === 'function' && ariaCheckedOf !== undefined) {
+    const { get: internalsGet, set: internalsSet } = WeakMap.prototype;
+    const internalsOf = new WeakMap();
+    htmlProto.attachInternals = function () {
+      const internals = apply(attachInternals, this, arguments);
+      apply(internalsSet, internalsOf, [this, internals]);
+      return internals;
+    };
+    apply(addEventListener, visualViewport, [channel + ':internals-checked', (event) => {
+      const target = apply(relatedTargetOf, event, []);
+      const internals = target === null ? undefined : apply(internalsGet, internalsOf, [target]);
+      if (internals !== undefined && apply(ariaCheckedOf, internals, []) === 'true') apply(preventDefault, event, []);
+    }]);
+  }
   const { attachShadow } = Element.prototype;
   const modeOf = getOwnPropertyDescriptor(ShadowRoot.prototype, 'mode').get;
   Element.prototype.attachShadow = function (init) {
@@ -343,6 +368,6 @@ export function isolatedReaderScripts(channel: string): IsolatedReaderScripts {
   }
   announce(':ready');
 })(${JSON.stringify(channel)});`,
-    replay: `performance.dispatchEvent(new Event(${JSON.stringify(`${channel}:hooked`)}, { cancelable: true }));`,
+    replay: `visualViewport.dispatchEvent(new Event(${JSON.stringify(`${channel}:hooked`)}, { cancelable: true }));`,
   };
 }

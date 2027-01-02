@@ -32,6 +32,7 @@ const DOCUMENT = `
   <iframe id="outer" style="visibility: hidden" srcdoc="<iframe id='inner' srcdoc='<button>Nested</button>'></iframe>"></iframe>
   <iframe id="aria-hidden" aria-hidden="true" srcdoc="<button>Zoom in</button>"></iframe>
   <div aria-hidden="true"><iframe id="aria-hidden-parent" srcdoc="<button>Send</button>"></iframe></div>
+  <iframe id="zero-size" style="width: 0; height: 0; border: 0" srcdoc="<button>Pay</button>"></iframe>
 `;
 
 describe('a node inside a hidden frame', () => {
@@ -85,6 +86,10 @@ describe('a node inside a hidden frame', () => {
     }
   });
 
+  it('is a match of a role query in a frame with no size', async () => {
+    expect(await handle.locate(withinFrames(['#zero-size'], ROLE_BUTTON), operation)).toHaveLength(1);
+  });
+
   it('reads as shown once the frame shows again', async () => {
     await page.evaluate(() => { document.getElementById('hidden')!.style.visibility = 'visible'; });
     const matches = await handle.locate(withinFrames(['#hidden'], BUTTON), operation);
@@ -122,6 +127,7 @@ const SHOWN_LATER = `<!doctype html>
 const BROWSERS: readonly { readonly name: BrowserName; readonly installed: boolean }[] = [
   { name: 'chromium', installed: true },
   { name: 'firefox', installed: await installedExecutable('firefox', process.env, false) !== false },
+  { name: 'webkit', installed: await installedExecutable('webkit', process.env, false) !== false },
 ];
 
 describe.each(BROWSERS)('a frame the app shows after it sets up its controls, in $name', ({ name, installed }) => {

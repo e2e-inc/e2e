@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { planAgentInstructions, writeAgentInstructions } from '../../src/cli/init/agent-instructions.ts';
+import { supportsFileSymlinks } from '../helpers/symlinks.ts';
 
 const BOTH = ['.agents/skills', '.claude/skills'];
 const AGENTS_LINE = 'End-to-end tests use e2e; read .agents/skills/e2e/SKILL.md before writing or running one.';
@@ -11,18 +12,7 @@ const CLAUDE_LINE = 'End-to-end tests use e2e; read .claude/skills/e2e/SKILL.md 
 
 const NOTHING = { writes: [], fallbacks: [], links: [], obstacles: [] };
 
-const symlinks = ((): boolean => {
-  const probe = mkdtempSync(path.join(os.tmpdir(), 'e2e-init-symlink-'));
-  try {
-    writeFileSync(path.join(probe, 'file'), '');
-    symlinkSync(path.join(probe, 'file'), path.join(probe, 'link'));
-    return true;
-  } catch {
-    return false;
-  } finally {
-    rmSync(probe, { recursive: true, force: true });
-  }
-})();
+const symlinks = supportsFileSymlinks('e2e-init-symlink-');
 
 const modes = process.platform !== 'win32' && process.getuid?.() !== 0;
 

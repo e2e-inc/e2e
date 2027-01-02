@@ -1,6 +1,6 @@
 import { AgentError, type JsonValue, type StepExecutorContext } from 'e2e';
 import { nonSecretParams } from './params.ts';
-import { targetKeyIndex, type ActionSpace, type Control, type Element, type Operation, type Terminal } from './elements.ts';
+import type { ActionSpace, Control, Element, Operation, Terminal } from './elements.ts';
 import type { Grid, Screenshot } from './overlay.ts';
 export const NONE = 'none';
 export interface HistoryEntry {
@@ -46,13 +46,13 @@ const OPERATIONS: Readonly<Record<Operation | Control, string>> = {
   long_press: 'Press and hold an element.',
   drag: 'Drag an element and drop it on another.',
   scroll_to: 'Bring an element outside the viewport into view.',
-  upload: 'Attach the files the goal names to a file input.',
-  tap_at: 'Tap a point in the screenshot where the element table lists nothing, such as a drawn control.',
+  upload: 'Attach the files the goal names to a file input, or through a control that opens a file chooser, such as an upload button.',
+  tap_at: 'Tap an unlisted control in the screenshot.',
   type_at: 'Type text into a field drawn in the screenshot that the element table does not list.',
   scroll_up: 'Scroll the viewport up.',
   scroll_down: 'Scroll the viewport down.',
   back: 'Go back to the previous page, as the browser back button does.',
-  dismiss_keyboard: 'The on-screen keyboard is up. Controls it covers are missing from the elements; hide it to reach them.',
+  dismiss_keyboard: 'Hide the on-screen keyboard to reach controls it covers, including partially visible elements.',
 };
 const NONE_TARGET = 'No offered target fits the goal.';
 export type Question =
@@ -71,7 +71,11 @@ export function operationRequest(
 ): DecisionRequest {
   const criteria: Record<string, string> = {};
   for (const operation of space.targets.keys()) criteria[operation] = OPERATIONS[operation];
-  if (space.tapAt) criteria['tap_at'] = OPERATIONS.tap_at;
+  if (space.tapAt) {
+    criteria['tap_at'] = space.keyboardVisible
+      ? OPERATIONS.tap_at + ' If the keyboard blocked a tap on a listed control and dismissal or scrolling cannot clear it, tap only a clearly exposed part of that control.'
+      : OPERATIONS.tap_at;
+  }
   if (space.typeAt) criteria['type_at'] = OPERATIONS.type_at;
   for (const control of space.controls.keys()) criteria[control] = OPERATIONS[control];
   for (const [terminal, description] of Object.entries(TERMINALS)) criteria[terminal] = description;
@@ -99,7 +103,7 @@ export function targetRequest(
         const label = target.optionLabel;
         options[key] = label === undefined || label === '' ? target.description : `option ${JSON.stringify(label)}`;
       } else {
-        const element = space.elements.find((item) => item.index === targetKeyIndex(key));
+        const element = space.element(key);
         options[key] = element === undefined ? target.description : targetCriterion(element);
       }
     }
