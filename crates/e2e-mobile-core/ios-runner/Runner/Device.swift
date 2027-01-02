@@ -35,7 +35,7 @@ final class Device {
 
     switch r["op"] as? String ?? "" {
     case "ping":
-      return ping()
+      return Response(json: "{\"scale\":\(UIScreen.main.scale)}")
     case "snapshot":
       return try snapshot(app: r["app"] as? String, opened: r["opened"] as? String, levels: Int(n("levels")), behind: r["behind"] as? Bool ?? false)
     case "foreground_app":
@@ -105,14 +105,6 @@ final class Device {
     case "press_key":
       try pressKey(r["key"] as? String ?? "")
       return done
-    case "toggle_keyboard":
-      #if targetEnvironment(simulator)
-        try prefer("key") { try E2EPrivate.toggleKeyboard() } else: { throw Failure("this Xcode cannot hide the keyboard", code: "UNSUPPORTED_CAPABILITY") }
-        return done
-      #else
-        // A phone takes the key and leaves its keyboard up.
-        throw Failure("a physical device has no key that hides its keyboard", code: "UNSUPPORTED_CAPABILITY")
-      #endif
 
     case "open_url":
       guard let url = URL(string: r["url"] as? String ?? "") else { throw Failure("the url is not valid", code: "INVALID_ARGUMENT") }
@@ -222,14 +214,6 @@ final class Device {
     out.string(id)
     out.text += ",\"pid\":\(pid)}"
     return Response(json: out.text)
-  }
-
-  private func ping() -> Response {
-    #if targetEnvironment(simulator)
-      // Every session starts with a ping, and Simulator.app may have plugged it in again since the last one.
-      E2EPrivate.detachHardwareKeyboard()
-    #endif
-    return Response(json: "{\"scale\":\(UIScreen.main.scale)}")
   }
 
   // MARK: Input
@@ -375,15 +359,11 @@ final class Device {
   }
 
   private func pressButton(_ name: String) throws {
-    #if targetEnvironment(simulator)
-      throw Failure("a simulator has no \(name) button that XCTest can press", code: "UNSUPPORTED_CAPABILITY")
-    #else
-      switch name {
-      case "volume-up": try press(.volumeUp)
-      case "volume-down": try press(.volumeDown)
-      default: throw Failure("XCTest cannot press the \(name) button", code: "UNSUPPORTED_CAPABILITY")
-      }
-    #endif
+    switch name {
+    case "volume-up": try press(.volumeUp)
+    case "volume-down": try press(.volumeDown)
+    default: throw Failure("XCTest cannot press the \(name) button", code: "UNSUPPORTED_CAPABILITY")
+    }
   }
 
   /// What XCTest calls each permission that it can reset.

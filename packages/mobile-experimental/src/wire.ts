@@ -15,11 +15,7 @@ export type DeviceInfo = {
 /**
  * A simulator or iPhone's UDID, an Android serial, or `apksim:<instance>`.
  */
-id: string, name: string, platform: Platform, kind: DeviceKind,
-/**
- * The backend that lists the device, and drives it unless a session names another.
- */
-backend: DeviceBackend, osVersion?: string,
+id: string, name: string, platform: Platform, kind: DeviceKind, backend: DeviceBackend, osVersion?: string,
 /**
  * Ready for a session with no boot: a booted simulator or emulator, or a phone that can be reached.
  */
@@ -37,11 +33,6 @@ export type DeviceList = { devices: Array<DeviceInfo>, warnings: Array<string>, 
 export type AndroidCoordinates = "dp" | "px";
 
 export type DeviceSessionConfig = { platform: Platform, deviceId: string,
-/**
- * Omitted, the platform decides: an Android id that starts with `apksim:` is one of apksim's, and an iOS
- * one that is a UUID is a simulator's.
- */
-backend?: DeviceBackend,
 /**
  * Android only; `dp` when omitted.
  */

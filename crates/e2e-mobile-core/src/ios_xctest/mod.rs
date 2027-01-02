@@ -1,9 +1,9 @@
-//! iPhones and iPads, and simulators on request, driven through a persistent XCTest runner.
+//! iPhones and iPads driven through a persistent XCTest runner.
 //!
 //! The runner, `ios-runner/`, is a small server inside an XCTest bundle. It carries out one request at a time and decides
-//! nothing. This module builds, signs, starts, and finds it: a simulator's is on loopback, and a phone's is behind
-//! `usbmuxd` or in CoreDevice's tunnel.
+//! nothing. The driver reaches it through usbmuxd or a CoreDevice tunnel.
 
+mod app;
 mod build;
 mod client;
 mod devicectl;
@@ -14,7 +14,6 @@ mod launch;
 mod protocol;
 mod session;
 mod signing;
-mod simctl;
 mod tool;
 mod tree;
 mod usbmuxd;
@@ -31,7 +30,6 @@ pub struct IosXctest {
 }
 
 impl MobileBackend for IosXctest {
-    /// Phones alone: `ios_sim` lists the simulators, which this backend drives when a session names it.
     fn list_devices(&self, call: &Call) -> Outcome<DeviceList> {
         Ok(devicectl::list(call)?.iter().map(devicectl::Phone::info).collect::<Vec<_>>().into())
     }
@@ -49,11 +47,7 @@ impl MobileBackend for IosXctest {
     fn open(&self, config: &DeviceSessionConfig, _claim: &Claim, call: &Call) -> Outcome<OpenedSession> {
         let place = launch::Place::new(&config.device_id, &signing::ThisMac(call))?;
         let launch::Running { link, device, greeting } = self.launcher.open(&place, call)?;
-        let host: Arc<dyn session::Host> = if place.is_phone() {
-            Arc::new(devicectl::Devicectl { udid: place.udid.clone(), installs: self.launcher.installs(&place.udid) })
-        } else {
-            Arc::new(simctl::Simctl { udid: place.udid.clone() })
-        };
+        let host = Arc::new(devicectl::Devicectl { udid: place.udid.clone(), installs: self.launcher.installs(&place.udid) });
         let launcher = self.launcher.clone();
         let start = move |call: &Call| Ok(launcher.open(&place, call)?.link);
         let session = session::Session::open(link, greeting.scale, host, start, call)?;

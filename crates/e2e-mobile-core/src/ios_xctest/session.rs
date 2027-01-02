@@ -169,9 +169,7 @@ pub trait Host: Send + Sync {
         Ok((self.install(params, call)?, false))
     }
 
-    fn is_locked(&self, call: &Call) -> Outcome<bool> {
-        Err(unsupported(call, "a simulator has no lock state to read"))
-    }
+    fn is_locked(&self, call: &Call) -> Outcome<bool>;
 }
 
 /// The permissions that XCTest has a protected resource for. It has none for notifications, motion, and Siri.
@@ -1708,15 +1706,6 @@ impl Session {
         let KeyboardInfo::Visible { frame } = screen.keyboard else { return Ok(()) };
         let gone = |screen: &RawSnapshot| (!matches!(screen.keyboard, KeyboardInfo::Visible { .. })).then_some(());
         let mut sent = false;
-        // In a web page the first press can go to a keyboard that already counts as hidden.
-        for _ in 0..2 {
-            match after(sent, self.act(json!({ "op": "toggle_keyboard" }), call)) {
-                Ok(_) if after_input(self.watch(CHANGE, call, gone))?.is_some() => return Ok(()),
-                Ok(_) => sent = true,
-                Err(failure) if failure.code == DriverErrorCode::UnsupportedCapability => break,
-                Err(failure) => return Err(failure),
-            }
-        }
         let closes = |node: &&RawNode| {
             let label = node.label.as_deref().unwrap_or_default().to_lowercase();
             let hides = matches!(label.as_str(), "hide keyboard" | "dismiss keyboard");
@@ -1725,7 +1714,7 @@ impl Session {
             node.enabled && !node.rect.is_empty() && (hides || done)
         };
         if let Some(button) = screen.nodes.iter().find(closes) {
-            after(sent, self.touch(button.rect.center(), call))?;
+            self.touch(button.rect.center(), call)?;
             sent = true;
             if after_input(self.watch(CHANGE, call, gone))?.is_some() {
                 return Ok(());

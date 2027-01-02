@@ -1779,21 +1779,17 @@ fn a_text_for_an_app_never_goes_to_a_field_of_the_alert_over_it() {
     assert_eq!(inputs, ["tap"]);
 }
 
-/// Counts how often an app was started. With `true` its tools are a phone's: they hand an app that they start anew its link,
-/// and end the process in front, which is the last field.
 #[derive(Default)]
-struct Mac(AtomicUsize, bool, Mutex<Vec<Option<u32>>>);
+struct Mac(AtomicUsize, Mutex<Vec<Option<u32>>>);
 
 impl Host for Mac {
     fn launch(&self, params: &AppOpenParams, _: &str, _: &Call) -> Outcome<bool> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(self.1 && params.relaunch && params.url.is_some())
+        Ok(params.relaunch && params.url.is_some())
     }
 
     fn terminate(&self, _: &str, front: &mut dyn FnMut() -> Option<u32>, _: &Call) -> Outcome<()> {
-        if self.1 {
-            self.2.lock().unwrap().push(front());
-        }
+        self.1.lock().unwrap().push(front());
         Ok(())
     }
 
@@ -1812,6 +1808,10 @@ impl Host for Mac {
 
     fn list_apps(&self, _: &Call) -> Outcome<Vec<InstalledAppInfo>> {
         Ok(Vec::new())
+    }
+
+    fn is_locked(&self, _: &Call) -> Outcome<bool> {
+        Ok(false)
     }
 }
 
@@ -1979,7 +1979,7 @@ fn an_app_that_was_ended_is_closed_once_the_device_no_longer_names_it_in_front()
         Some("foreground_app") => Answer::Json(json!({ "bundleId": "com.apple.springboard", "pid": 37 })),
         _ => Answer::Json(Value::Null),
     });
-    let phone = Arc::new(Mac(AtomicUsize::new(0), true, Mutex::default()));
+    let phone = Arc::new(Mac::default());
     let gone = |_: &Call| Err(DriverFailure::engine("it stays gone").retryable());
     let mut session = Session::new(runner.link(), 3.0, phone.clone(), gone);
     session.close_app("com.example.shop", &call(5000)).unwrap();
@@ -1987,7 +1987,7 @@ fn an_app_that_was_ended_is_closed_once_the_device_no_longer_names_it_in_front()
     assert_eq!(runner.requests(), [json!({ "op": "foreground_app", "app": "com.example.shop" }), front.clone(), front]);
     assert_eq!(session.foreground_app(&call(5000)).unwrap(), None);
     session.close_app("com.example.shop", &call(5000)).unwrap();
-    assert_eq!(*phone.2.lock().unwrap(), [Some(41), None], "only the app itself is ended by the process in front");
+    assert_eq!(*phone.1.lock().unwrap(), [Some(41), None], "only the app itself is ended by the process in front");
 }
 
 #[test]
@@ -2016,7 +2016,7 @@ fn an_app_that_was_ended_is_not_brought_back_by_a_runner_that_starts_again() {
             }
         }
     });
-    let (mac, again) = (Arc::new(Mac(AtomicUsize::new(0), true, Mutex::default())), home.link());
+    let (mac, again) = (Arc::new(Mac::default()), home.link());
     let mut session = Session::new(first, 3.0, mac.clone(), move |_: &Call| Ok(again.clone()));
     let open = AppOpenParams { bundle_id: Some(APP.into()), url: None, relaunch: true, arguments: vec![], environment: Default::default() };
     session.open_app(&open, &call(5000)).unwrap();
@@ -2063,23 +2063,23 @@ fn the_look_at_an_app_that_comes_back_leaves_what_its_modal_screen_hides_known()
 #[test]
 fn a_link_that_an_app_was_started_with_is_not_opened_again_in_it() {
     const APP: &str = "com.example.shop";
-    let opened = |starts_with_link: bool, relaunch: bool| {
+    let opened = |relaunch: bool, arguments: Vec<String>| {
         let runner = Runner::start(|request, _| match request["op"].as_str() {
             Some("snapshot") => Answer::Json(screen(APP, vec![])),
             Some("foreground_app") => Answer::Json(json!({ "bundleId": APP, "pid": 42 })),
             _ => Answer::Json(Value::Null),
         });
-        let mac = Arc::new(Mac(AtomicUsize::new(0), starts_with_link, Mutex::default()));
+        let mac = Arc::new(Mac::default());
         let mut session = Session::new(runner.link(), 3.0, mac.clone(), |_: &Call| Err(DriverFailure::engine("it stays gone").retryable()));
         let url = Some("shop://orders/42?ref=cold".into());
-        let open = AppOpenParams { bundle_id: Some(APP.into()), url, relaunch, arguments: vec![], environment: Default::default() };
+        let open = AppOpenParams { bundle_id: Some(APP.into()), url, relaunch, arguments, environment: Default::default() };
         session.open_app(&open, &call(5000)).unwrap();
         (mac.0.load(Ordering::SeqCst), runner.ops().iter().filter(|op| *op == "open_url").count())
     };
     // How often the app was started, and how often the runner opened the link in it.
-    assert_eq!(opened(true, true), (1, 0), "the app started with the link, which is then its first");
-    assert_eq!(opened(false, true), (1, 1), "a simulator's tools start an app with no link");
-    assert_eq!(opened(true, false), (0, 1), "an app that may run is not started");
+    assert_eq!(opened(true, vec![]), (1, 0), "the app started with the link, which is then its first");
+    assert_eq!(opened(false, vec!["-debug".into()]), (1, 1), "launch arguments alone do not deliver the link");
+    assert_eq!(opened(false, vec![]), (0, 1), "an app that may run is not started");
 }
 
 #[test]
@@ -3902,7 +3902,7 @@ fn a_keyboard_that_nothing_can_hide_had_no_input() {
     });
     let failure = runner.session().dismiss_keyboard(&call(5000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false));
-    assert_eq!(runner.ops(), ["snapshot", "toggle_keyboard"]);
+    assert_eq!(runner.ops(), ["snapshot"]);
 }
 
 /// A form in a scroller, with its keyboard when that is up: a field that has the focus, and a button under it.
@@ -3930,7 +3930,7 @@ fn a_keyboard_on_its_way_to_a_field_that_has_the_focus_is_waited_for_and_put_awa
         });
         runner.session().dismiss_keyboard(&call(5000)).unwrap();
         let sent: Vec<String> = runner.ops().into_iter().filter(|op| op != "snapshot").collect();
-        assert_eq!(sent, if comes { vec!["toggle_keyboard"] } else { vec![] }, "comes: {comes}");
+        assert_eq!(sent, if comes { vec!["drag"] } else { vec![] }, "comes: {comes}");
     }
 }
 
@@ -3956,7 +3956,7 @@ fn a_keyboard_that_the_last_tap_or_launch_leads_to_is_waited_for_and_one_that_wa
                 Answer::Json(screen("com.example.shop", rows))
             }
             Some("foreground_app") => Answer::Json(json!({ "bundleId": "com.example.shop", "pid": 42 })),
-            Some("toggle_keyboard") => {
+            Some("drag") => {
                 up = false;
                 Answer::Json(Value::Null)
             }
@@ -3973,7 +3973,7 @@ fn a_keyboard_that_the_last_tap_or_launch_leads_to_is_waited_for_and_one_that_wa
         }
         session.dismiss_keyboard(&call(5000)).unwrap();
         let sent: Vec<String> = runner.ops().into_iter().filter(|op| op != "snapshot" && op != "foreground_app").collect();
-        assert_eq!(sent, if launch { vec!["toggle_keyboard"] } else { vec!["tap", "toggle_keyboard"] });
+        assert_eq!(sent, if launch { vec!["drag"] } else { vec!["tap", "drag"] });
 
         session.dismiss_keyboard(&call(5000)).unwrap();
         assert_eq!(runner.ops(), ["snapshot"], "a dismissed keyboard needs no further polling");
@@ -3985,7 +3985,6 @@ fn a_short_touch_sideways_on_a_free_part_of_a_scroller_takes_the_keyboard_that_n
     let mut up = true;
     let runner = Runner::start(move |request, _| match request["op"].as_str() {
         Some("snapshot") => Answer::Json(form_with_keyboard(up)),
-        Some("toggle_keyboard") => Answer::Refuse("UNSUPPORTED_CAPABILITY", false),
         _ => {
             up = false;
             Answer::Json(Value::Null)
@@ -3997,7 +3996,7 @@ fn a_short_touch_sideways_on_a_free_part_of_a_scroller_takes_the_keyboard_that_n
     let [x, y, to_x, to_y] = ["x", "y", "toX", "toY"].map(|key| touch[key].as_f64().unwrap());
     // Under the button, over the keyboard, and to the side by less than a scroll takes.
     assert_eq!(((200.0 < y && y < 476.0), to_y == y, x - to_x), (true, true, 12.0), "{touch}");
-    assert_eq!(requests.iter().filter(|request| request["op"] != "snapshot").count(), 2);
+    assert_eq!(requests.iter().filter(|request| request["op"] != "snapshot").count(), 1);
 }
 
 #[test]

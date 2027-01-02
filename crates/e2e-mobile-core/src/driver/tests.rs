@@ -140,7 +140,7 @@ fn rig() -> Rig {
 }
 
 fn config(device_id: &str) -> DeviceSessionConfig {
-    DeviceSessionConfig { platform: Platform::Ios, device_id: device_id.into(), backend: None, coordinates: None }
+    DeviceSessionConfig { platform: Platform::Ios, device_id: device_id.into(), coordinates: None }
 }
 
 impl Rig {
@@ -620,8 +620,6 @@ fn an_ios_id_alone_says_which_backend_has_the_device() {
         let report = manager.doctor(Platform::Ios, Some(id), &rig.ticket(None)).unwrap();
         assert_eq!(report.checks.iter().map(|check| check.name.as_str()).collect::<Vec<_>>(), [backend_name(backend)], "{id}");
     }
-    let runner = DeviceSessionConfig { backend: Some(DeviceBackend::IosXctest), ..config("7C1B2C3D-0000-4000-8000-00000000000F") };
-    assert_eq!(manager.open_session(&runner, &rig.ticket(None)).unwrap().device.backend, DeviceBackend::IosXctest, "on request");
 }
 
 #[cfg(target_os = "macos")]
@@ -637,13 +635,7 @@ fn a_simulator_that_is_not_there_fails_its_checks() {
 #[test]
 fn a_config_that_cannot_work_is_refused_before_a_device_is_touched() {
     let rig = rig();
-    for bad in [
-        config("  "),
-        DeviceSessionConfig { coordinates: Some(AndroidCoordinates::Px), ..config(SIM) },
-        DeviceSessionConfig { backend: Some(DeviceBackend::Android), ..config(SIM) },
-        DeviceSessionConfig { platform: Platform::Android, backend: Some(DeviceBackend::Android), ..config("apksim:demo") },
-        DeviceSessionConfig { platform: Platform::Android, backend: Some(DeviceBackend::Apksim), ..config("emulator-5596") },
-    ] {
+    for bad in [config("  "), DeviceSessionConfig { coordinates: Some(AndroidCoordinates::Px), ..config(SIM) }] {
         assert_eq!(code(rig.manager.open_session(&bad, &rig.ticket(None))), DriverErrorCode::InvalidConfig, "{bad:?}");
     }
     assert!(!rig.claims.exists());
