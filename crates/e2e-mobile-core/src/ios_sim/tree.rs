@@ -2056,6 +2056,21 @@ mod tests {
         assert_eq!(page, [HEADING, TEXT, LINK, TEXT, HEADING, LINK, TEXT, LINK, ("Image", false), HEADING, TEXT]);
     }
 
+    #[test]
+    fn a_swiftui_section_has_one_heading_with_its_title() {
+        let mut elements = app();
+        let title = 1 << trait_bit::HEADING;
+        for (label, y) in [("Account", 116.0), ("Preferences", 278.0)] {
+            let frame = [16.0, y, 358.0, 40.0];
+            elements.push(Element { traits: title, ..el(2, CELL, "", frame) });
+            elements.push(el(3, OTHER, "", frame));
+            elements.push(Element { traits: title | 1 << trait_bit::STATIC_TEXT, ..el(4, STATIC_TEXT, label, frame) });
+        }
+        let tree = read(&elements, SCREEN, false);
+        let headings: Vec<_> = tree.nodes.iter().filter(|node| node.heading).map(|node| node.label.as_deref()).collect();
+        assert_eq!(headings, [Some("Account"), Some("Preferences")]);
+    }
+
     /// Traits of the header of a SwiftUI `DisclosureGroup` on iOS 26.2, and of the title of a navigation bar.
     #[test]
     fn a_button_that_is_a_heading_too_is_read_as_a_button() {
