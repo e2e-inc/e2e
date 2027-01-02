@@ -203,6 +203,10 @@ function subtreeHasText(
 
 const STATE_KEYS = ['checked', 'disabled', 'selected', 'expanded', 'pressed'] as const;
 
+function isMixed({ node, raw }: ProjectedNode, key: (typeof STATE_KEYS)[number]): boolean {
+  return (key === 'checked' || key === 'pressed') && node.states?.[key] === undefined && raw.checked === 'mixed';
+}
+
 function roleState(node: SemanticNode, key: (typeof STATE_KEYS)[number]): boolean | undefined {
   return key === 'expanded' ? node.states?.expanded : (node.states?.[key] ?? false);
 }
@@ -234,7 +238,7 @@ function compileQueryMatcher(query: SemanticQuery, withoutPackage: boolean): (en
         if (nameMatcher !== undefined && !nameMatcher(node.name ?? '')) return false;
         for (let i = 0; i < stateChecks.length; i += 1) {
           const [key, expected] = stateChecks[i]!;
-          if (roleState(node, key) !== expected || (key === 'checked' && node.states?.checked === undefined && entry.raw.checked === 'mixed')) return false;
+          if (roleState(node, key) !== expected || isMixed(entry, key)) return false;
         }
         return wantedLevel === undefined || node.level === wantedLevel;
       };
