@@ -198,8 +198,8 @@ pub struct Session {
     settled: Option<Instant>,
     /// How the text that is being filled or typed goes in.
     typing: Typing,
-    /// Where the recording that runs on the device goes once it is stopped.
-    video: Option<PathBuf>,
+    /// The recording that runs on the device.
+    video: Option<Recording>,
     /// What the app that the session opened showed as it left the front, while another one is there.
     behind: Option<Vec<RawNode>>,
     /// When SpringBoard last had no banner.
@@ -210,6 +210,13 @@ pub struct Session {
     streams: bool,
     /// The screen as it was last read since the keys for a text were chosen on it, until the next action.
     chosen: Option<RawSnapshot>,
+}
+
+struct Recording {
+    /// Where it goes once it is stopped.
+    path: PathBuf,
+    /// The runner that records, which alone has it.
+    runner: Link,
 }
 
 /// The keys that a text goes in by. iOS corrects what the keys of the screen type, as it does for a person, and leaves what
@@ -290,23 +297,43 @@ impl Session {
     /// the runner ends it takes screenshots, which slows every read of this session.
     pub fn open(link: Link, scale: f64, host: Arc<dyn Host>, start: impl FnMut(&Call) -> Outcome<Link> + Send + 'static, call: &Call) -> Outcome<Self> {
         let mut session = Self::new(link, scale, host, start);
-        session.discard_video(call)?;
+        // Nothing changes when this is asked twice, so it is sent again when its answer is lost.
+        session.client.send(Effect::Read, json!({ "op": "video_discard" }), call)?;
         Ok(session)
     }
 
-    /// Ends the recording on the device and drops its file. Nothing changes when this is asked twice, so it is sent again
-    /// when its answer is lost.
-    fn discard_video(&mut self, call: &Call) -> Outcome<()> {
-        self.video = None;
-        self.client.send(Effect::Read, json!({ "op": "video_discard" }), call).map(drop)
+    /// Asks the runner that records, and forgets the recording when that runner is gone.
+    fn ask_recorder(&mut self, request: Value, call: &Call) -> Outcome<Reply> {
+        let recording = self.video.as_ref().ok_or_else(|| DriverFailure::invalid_argument("no recording runs"))?;
+        let answer = self.client.read_from(&recording.runner, request, call)?;
+        answer.ok_or_else(|| {
+            self.video = None;
+            DriverFailure::engine(format!("{}: the XCTest runner ended while it recorded, and the recording is lost", call.label()))
+        })
+    }
+
+    /// Ends the recording on the device and drops its file.
+    fn discard_video(&mut self, call: &Call) {
+        if self.video.is_some() {
+            let _ = self.ask_recorder(json!({ "op": "video_discard" }), &call.cleanup(DROPPED));
+            self.video = None;
+        }
+    }
+
+    /// Notes the app in front as the one that a runner which starts again brings back. SpringBoard is in front of an app
+    /// under a system alert too, and is no app to bring back.
+    fn note_front(&mut self, app: Option<&str>) {
+        if let Some(app) = app.filter(|app| !app.is_empty() && *app != SPRINGBOARD) {
+            self.client.restore = Some(app.to_owned());
+        }
     }
 
     /// Forgets an app that was ended or removed, which a failure may have done all the same.
     fn forget<T>(&mut self, bundle_id: &str, outcome: Outcome<T>) -> Outcome<T> {
         let kept = outcome.as_ref().is_err_and(|failure| !failure.delivered);
-        if !kept && self.app.as_deref() == Some(bundle_id) {
-            self.app = None;
-            self.client.restore = None;
+        if !kept {
+            self.app.take_if(|app| app == bundle_id);
+            self.client.restore.take_if(|app| app == bundle_id);
         }
         outcome
     }
@@ -445,6 +472,7 @@ impl Session {
         self.web = web;
         let alert = if front.app_bundle_id.as_deref() == Some(SPRINGBOARD) { tree::alert(&front.nodes) } else { None };
         let Some(alert) = alert else {
+            self.note_front(front.app_bundle_id.as_deref());
             if front.app_bundle_id == self.app {
                 self.behind = None;
             } else if let Some(behind) = behind {
@@ -1665,14 +1693,14 @@ impl Session {
     /// Ends the recording on the device and copies its file here, whole or not at all. The runner keeps the file until it
     /// is told to drop it, so all of this can be asked again.
     fn fetch_video(&mut self, path: &Path, call: &Call) -> Outcome<VideoStopResult> {
-        let recorded: Recorded = self.read(json!({ "op": "video_stop" }), call)?;
+        let recorded: Recorded = self.ask_recorder(json!({ "op": "video_stop" }), call)?.read()?;
         let scratch = scratch(path);
         let copied = (|| {
             let mut file = std::fs::File::create(&scratch).map_err(|error| unwritable(path, &error))?;
             let mut offset = 0;
             while offset < recorded.bytes {
                 let request = json!({ "op": "video_read", "offset": offset, "length": VIDEO_PART.min(recorded.bytes - offset) });
-                let part = self.client.send(Effect::Read, request, call)?.blob;
+                let part = self.ask_recorder(request, call)?.blob;
                 if part.is_empty() {
                     return Err(DriverFailure::engine(format!(
                         "{}: the recording on the device ends after {offset} of {} bytes",
@@ -2150,9 +2178,7 @@ impl MobileSession for Session {
     /// The runner stays, so the next session on the device starts in a millisecond; it ends itself when none comes. A
     /// recording that nobody stopped would go on in it, and the next session ends one that is still there.
     fn close(&mut self, call: &Call) -> Outcome<()> {
-        if self.video.is_some() {
-            let _ = self.discard_video(&call.cleanup(DROPPED));
-        }
+        self.discard_video(call);
         Ok(())
     }
 
@@ -2162,6 +2188,7 @@ impl MobileSession for Session {
             self.act(json!({ "op": "open_url", "url": url }), call)?;
             // The app that takes the link is not known before it is in front.
             let front: Front = after_input(self.read(json!({ "op": "foreground_app" }), call))?;
+            self.note_front(Some(&front.bundle_id));
             return Ok(front.into());
         };
         let fresh = params.relaunch || !params.arguments.is_empty() || !params.environment.is_empty();
@@ -2562,18 +2589,18 @@ impl MobileSession for Session {
         let started = self.act(json!({ "op": "video_start", "showTouches": params.show_touches }), call);
         // One that may run is stopped like one that does.
         if started.as_ref().map_or_else(|failure| failure.delivered, |_| true) {
-            self.video = Some(path);
+            self.video = Some(Recording { path, runner: self.client.link().clone() });
         }
         started.map(drop)
     }
 
     fn stop_video(&mut self, call: &Call) -> Outcome<VideoStopResult> {
-        let path = self.video.clone().ok_or_else(|| DriverFailure::invalid_argument("no recording runs"))?;
+        let path = self.video.as_ref().map(|video| video.path.clone()).ok_or_else(|| DriverFailure::invalid_argument("no recording runs"))?;
         match self.fetch_video(&path, call) {
             // Its file can take longer than the call, and then the next one asks for it again.
             Err(failure) if matches!(failure.code, DriverErrorCode::Timeout | DriverErrorCode::Cancelled) => Err(failure),
             fetched => {
-                let _ = self.discard_video(&call.cleanup(DROPPED));
+                self.discard_video(call);
                 fetched.map_err(DriverFailure::delivered)
             }
         }

@@ -1773,22 +1773,58 @@ fn a_recording_whose_stop_ran_out_of_time_is_there_for_the_next_one() {
     std::fs::remove_file(&video.path).unwrap();
 }
 
+/// A runner that `answer` scripts until it has nothing to say: then it is gone, and its port with it.
+fn mortal(mut answer: impl FnMut(&Value) -> Answer + Send + 'static) -> Link {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || serve(listener.accept().unwrap().0, false, &channel().0, &mut 0, &mut |request, _| answer(request)));
+    Link { route: Route::Tcp { host: "127.0.0.1".into(), port }, token: TOKEN.into() }
+}
+
 #[test]
-fn a_recording_that_the_runner_lost_is_over_and_says_so() {
-    let runner = Runner::start(|request, _| match request["op"].as_str() {
-        Some("video_stop") => Answer::Refuse("INVALID_ARGUMENT", false),
-        _ => Answer::Json(Value::Null),
-    });
-    let mut session = runner.session();
+fn a_recording_is_lost_with_its_runner_and_no_other_runner_starts_for_it() {
+    let next = Runner::start(|request, _| if request["op"] == "video_stop" { Answer::Refuse("INVALID_ARGUMENT", false) } else { Answer::Json(Value::Null) });
+    let starts = Arc::new(AtomicUsize::new(0));
     let video = video_at("lost");
+    let recorded = || {
+        let first = mortal(|request| if request["op"] == "video_start" { Answer::Json(Value::Null) } else { Answer::Hang });
+        let (started, link) = (Arc::clone(&starts), next.link());
+        let mut session = Session::new(first, 3.0, Arc::new(Mac::default()), move |_: &Call| {
+            started.fetch_add(1, Ordering::SeqCst);
+            Ok(link.clone())
+        });
+        session.start_video(&video, &call(5000)).unwrap();
+        session
+    };
+    let is_lost = |session: &mut Session| {
+        let failure = session.stop_video(&call(5000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered, failure.retryable), (DriverErrorCode::EngineFailure, true, false), "{}", failure.message);
+        assert!(failure.message.contains("the recording is lost"), "{}", failure.message);
+        assert!(!std::path::Path::new(&video.path).exists());
+        assert_eq!(session.stop_video(&call(5000)).unwrap_err().message, "no recording runs");
+    };
+    is_lost(&mut recorded());
+    recorded().close(&call(5000)).unwrap();
+    assert_eq!(starts.load(Ordering::SeqCst), 0, "a runner started for a recording that it does not have");
+
+    // Something else started the next runner, which is asked for no recording of the one before it.
+    let mut session = recorded();
+    session.set_location(&LocationParams { latitude: 1.0, longitude: 2.0 }, &call(5000)).unwrap_err();
+    session.clear_location(&call(5000)).unwrap();
+    is_lost(&mut session);
+    assert_eq!(next.ops(), ["clear_location"]);
     session.start_video(&video, &call(5000)).unwrap();
-    let failure = session.stop_video(&call(5000)).unwrap_err();
-    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::InvalidArgument, true));
-    assert!(!std::path::Path::new(&video.path).exists());
-    assert_eq!(session.stop_video(&call(5000)).unwrap_err().message, "no recording runs");
+    session.close(&call(5000)).unwrap();
+    assert_eq!(next.ops(), ["video_start", "video_discard"], "the next recording is its own");
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_recording_does_not_start_for_a_file_that_cannot_be_written() {
+    let runner = Runner::start(|_, _| Answer::Json(Value::Null));
     let nowhere = VideoStartParams { path: "/no/such/folder/film.mp4".into(), show_touches: false };
-    assert_eq!(session.start_video(&nowhere, &call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument);
-    assert_eq!(runner.ops().iter().filter(|op| *op == "video_start").count(), 1, "nothing starts for a file that cannot be written");
+    assert_eq!(runner.session().start_video(&nowhere, &call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument);
+    assert!(runner.ops().is_empty());
 }
 
 #[test]
@@ -1960,6 +1996,56 @@ fn a_runner_that_is_started_again_brings_back_only_an_app_that_was_not_left() {
         session.set_location(&LocationParams { latitude: 1.0, longitude: 2.0 }, &call(5000)).unwrap_err();
         session.foreground_app(&call(5000)).unwrap();
         assert_eq!(mac.0.load(Ordering::SeqCst), starts, "case {at}");
+    }
+}
+
+#[test]
+fn a_runner_that_is_started_again_brings_back_the_app_that_was_last_seen_in_front() {
+    const SHOP: &str = "com.example.shop";
+    const SETTINGS: &str = "com.apple.Preferences";
+    const HOME: &str = "com.apple.springboard";
+    /// What was in front at each look after the shop was opened and whether an alert was up, what was done then, and the app
+    /// that comes back.
+    type Case = (&'static [(&'static str, bool)], fn(&mut Session) -> Outcome<()>, Option<&'static str>);
+    let stays = |_: &mut Session| Ok(());
+    let cases: [Case; 7] = [
+        (&[(SETTINGS, false)], stays, Some(SETTINGS)),
+        (&[(SETTINGS, false), (SHOP, false)], stays, Some(SHOP)),
+        (&[(SETTINGS, false), (HOME, true)], stays, Some(SETTINGS)),
+        (&[(HOME, true)], stays, Some(SHOP)),
+        (&[(HOME, false)], stays, Some(SHOP)),
+        (&[("", false)], stays, Some(SHOP)),
+        (&[(SETTINGS, false), (HOME, false)], |session| session.close_app(SETTINGS, &call(5000)), None),
+    ];
+    for (at, (looks, leave, back)) in cases.into_iter().enumerate() {
+        let front = Arc::new(Mutex::new((SHOP, false)));
+        let shown = Arc::clone(&front);
+        let first = mortal(move |request| {
+            let (app, alert) = *shown.lock().unwrap();
+            match request["op"].as_str() {
+                Some("snapshot") => Answer::Json(screen(app, if alert { prompt() } else { vec![] })),
+                Some("foreground_app") => Answer::Json(json!({ "bundleId": app, "pid": 42 })),
+                Some("set_location") => Answer::Hang,
+                _ => Answer::Json(Value::Null),
+            }
+        });
+        // Only `back` ever comes to the front here, so a session that starts another app waits for it in vain.
+        let next = Runner::start(move |request, _| match request["op"].as_str() {
+            Some("foreground_app") => Answer::Json(json!({ "bundleId": back.unwrap_or(HOME), "pid": 43 })),
+            _ => Answer::Json(Value::Null),
+        });
+        let (mac, started) = (Arc::new(Mac::default()), next.link());
+        let mut session = Session::new(first, 3.0, mac.clone(), move |_: &Call| Ok(started.clone()));
+        let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
+        session.open_app(&open, &call(5000)).unwrap();
+        for look in looks {
+            *front.lock().unwrap() = *look;
+            session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        }
+        leave(&mut session).unwrap();
+        session.set_location(&LocationParams { latitude: 1.0, longitude: 2.0 }, &call(5000)).unwrap_err();
+        session.clear_location(&call(2000)).unwrap_or_else(|failure| panic!("case {at}: {}", failure.message));
+        assert_eq!(mac.0.load(Ordering::SeqCst), 1 + usize::from(back.is_some()), "case {at}");
     }
 }
 

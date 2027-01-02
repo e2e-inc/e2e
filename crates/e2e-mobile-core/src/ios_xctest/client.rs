@@ -140,6 +140,26 @@ impl Client {
         self.send(Effect::Read, json!({ "op": "ping" }), call)?.read()
     }
 
+    /// The runner that requests go to now.
+    pub fn link(&self) -> &Link {
+        &self.link
+    }
+
+    /// Sends a read to `runner` alone. `None` when that one is gone: what only it holds is no reason to start another.
+    pub fn read_from(&mut self, runner: &Link, request: Value, call: &Call) -> Outcome<Option<Reply>> {
+        if self.link != *runner {
+            return Ok(None);
+        }
+        let restart = self.restart.take();
+        let answer = self.send(Effect::Read, request, call);
+        self.restart = restart;
+        match answer {
+            // A runner that refuses a request keeps its connection.
+            Err(failure) if failure.code == DriverErrorCode::EngineFailure && self.wire.is_none() => Ok(None),
+            answer => answer.map(Some),
+        }
+    }
+
     /// Sends one request. A failure after it may have run is `delivered`, unless the request only reads.
     pub fn send(&mut self, effect: Effect, request: Value, call: &Call) -> Outcome<Reply> {
         if effect == Effect::Act && self.wire.as_ref().is_some_and(|(_, used)| used.elapsed() > STALE) {
