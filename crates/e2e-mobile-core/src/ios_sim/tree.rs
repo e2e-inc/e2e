@@ -1344,12 +1344,21 @@ pub fn turn_keyboard(elements: &mut [Element], orientation: Orientation, upright
     }
 }
 
+fn is_banner(element: &Element) -> bool {
+    element.identifier == BANNER && !element.frame.is_empty()
+}
+
+/// Whether the home screen currently lists any notification banner with a non-empty frame.
+pub fn has_banner(home: &[Element]) -> bool {
+    home.iter().any(is_banner)
+}
+
 /// The banner of a notification among the elements of the home screen, to be listed in the window of the app that it is
 /// drawn over. The home screen lists a banner, and the platter in it, more than once.
 pub fn banner(home: &[Element]) -> Option<Vec<Element>> {
     let kept = ios_tree::banner_nodes(
         home,
-        |element| element.identifier == BANNER && !element.frame.is_empty(),
+        is_banner,
         |element| !element.identifier.is_empty(),
         |element, depth| (depth, element.kind, element.identifier.as_str(), element.label.as_str(), element.frame),
     )?;
@@ -3240,6 +3249,9 @@ mod tests {
             [vec![el(4, OTHER, "Notification", frame), el(5, OTHER, "", frame), look], platter(), platter()].concat()
         };
         let home = [vec![el(0, APPLICATION, " ", full), el(1, WINDOW, "", full), el(2, OTHER, "", full), el(3, OTHER, "", frame)], holder(), holder()].concat();
+        assert!(has_banner(&home));
+        assert!(!has_banner(&home[..4]));
+        assert!(!has_banner(&[Element { identifier: BANNER.into(), ..el(1, OTHER, "", [0.0; 4]) }]), "empty-frame banner does not count");
         let listed = banner(&home).expect("it is up");
         let parts: Vec<_> = listed.iter().map(|element| (element.depth, element.identifier.as_str())).collect();
         assert_eq!(parts, [(1, BANNER), (2, "ShortLook.Platter"), (3, "ShortLook.Platter.Content.Seamless"), (4, "NotificationTitle")]);

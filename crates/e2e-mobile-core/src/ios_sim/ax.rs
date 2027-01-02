@@ -7,7 +7,7 @@
 use super::device::{Device, PageWords, SERVICE_STARTS, TICK, process_name};
 use super::objc::*;
 use super::tree::{
-    Element, KEYBOARD_WINDOW, MAX_OVERFLOW_PROBES, Modals, PageFacts, element_kind, has_in_front_of_modal, kind, mark_cut_off, overflow_candidates,
+    Element, KEYBOARD_WINDOW, MAX_OVERFLOW_PROBES, Modals, PageFacts, element_kind, has_banner, has_in_front_of_modal, kind, mark_cut_off, overflow_candidates,
     proves_overflow, shows_what_is_behind,
 };
 use crate::call::Call;
@@ -302,6 +302,14 @@ impl Accessibility {
         let references = if has_remote { self.references(&app.element, extent, call)? } else { None };
         self.mark_overflows(app, &mut elements.list, references.as_deref(), extent, call)?;
         if has_remote { self.with_remote(references, elements, extent, 0, call) } else { Ok(elements) }
+    }
+
+    /// Checks whether the home screen currently shows a notification banner using only `IDENTIFIER` and `FRAME`, avoiding a
+    /// full tree read on the common no-banner path.
+    pub fn has_banner(&self, app: &App, call: &Call) -> Outcome<Option<bool>> {
+        let extent = Extent { max_children: MAX_CHILDREN, behind_modals: false };
+        let read = self.read(&app.element, &[attribute::IDENTIFIER, attribute::FRAME], MAX_DEPTH, extent, call)?;
+        Ok(read.map(|elements| has_banner(&elements.list)))
     }
 
     /// The tree of an app that is not the one in front. `None` once it answers nothing, which iOS sees to a moment after an
