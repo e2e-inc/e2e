@@ -1966,6 +1966,8 @@ export default defineConfig({
   object and an `env` function. The runner drops `undefined` entries.
   It resolves references only when it starts a child. Keep secrets out of
   arguments, where a process listing could show them.
+- A service that wraps `server()` should forward the original start context
+  to `start` so the child can resolve secrets.
 - With `reuseExisting` and a process already running, `env` doesn't reach that
   process. Start it with matching values and fixed service ports.
 - `args` and `env` share one `startupTimeout` budget, and readiness polling
@@ -1980,13 +1982,9 @@ export default defineConfig({
   session starts the server again.
 - `log` appends stdout and stderr to a file inside the project root. On a
   startup timeout or unexpected exit, the error quotes the last 20 lines from
-  it, at most 4,096 characters, with registered secrets and provider keys
-  redacted. In this excerpt only, e2e also masks whole values of at least
-  four characters passed through `env` or `inheritEnv`. Some plain `env`
-  settings stay readable unless you register them as secrets. These include
-  numeric `PORT` values of up to five digits, `NODE_ENV` set to `test`,
-  `development`, or `production`, `DEBUG` set to `true` or `false`, and common local bind
-  addresses in `HOST`. The log file itself stays raw.
+  it, at most 4,096 characters. Error excerpts redact registered secrets
+  and provider keys, while the log file stays raw. Declare sensitive
+  `env` and `inheritEnv` values under [`secrets`](#secrets).
 - `reuseExisting` needs a fixed `port`. When `readyPath` already
   answers before the server starts, the runner uses that process. It starts
   nothing and stops nothing. CI ignores it, with a notice, and always starts
@@ -2108,9 +2106,7 @@ secrets: {
   is unset.
 - Every entry must resolve to a string of at least 6 characters (code points)
   or a function; anything else is `INVALID_CONFIG`. A provider's value is held
-  to the same minimum when resolved, with `SECRET_UNAVAILABLE`. If a
-  provider throws, the runner names the secret and omits the provider's
-  error text because it can contain sensitive data.
+  to the same minimum when resolved, with `SECRET_UNAVAILABLE`.
 - Two entries whose names map to one variable, like `api-key` and `api_key`,
   are `INVALID_CONFIG`.
 

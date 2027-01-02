@@ -105,9 +105,9 @@ category a blocked verdict reports as the obstacle.
 
 | Code | When it happens | Class | Exit |
 | --- | --- | --- | ---: |
-| `AUTH_CREDENTIAL_UNAVAILABLE` | A `Secret` or `credentials.user()` names a credential missing from `config.credentials`, the call ran outside an active runner, or the password's provider threw or returned no string of at least 6 characters (code points) | configuration | 2 |
+| `AUTH_CREDENTIAL_UNAVAILABLE` | A `Secret` or `credentials.user()` names a credential missing from `config.credentials`, the call ran outside an active runner, or the password's provider returned no string of at least 6 characters (code points) | configuration | 2 |
 | `AUTH_CREDENTIAL_INVALID` | The application rejected a configured credential (blocked: credentials) | configuration | 2 |
-| `SECRET_UNAVAILABLE` | A `Secret` or `secrets.get()` handle used during a run names a secret missing from `config.secrets`, the secret's provider threw or returned no string of at least 6 characters (code points), or an engine resolved a secret it did not declare in its `secrets`. Also a `secrets.get(name)` handle (`@e2e-dev/core`) used for a secret not passed to `launch` | configuration | 2 |
+| `SECRET_UNAVAILABLE` | A `Secret` or `secrets.get()` handle used during a run names a secret missing from `config.secrets`, the secret's provider returned no string of at least 6 characters (code points), a provider threw while `server()` resolved `env`, or an engine resolved a secret it did not declare in its `secrets`. Also a `secrets.get(name)` handle (`@e2e-dev/core`) used for a secret not passed to `launch` | configuration | 2 |
 | `ENVIRONMENT_UNAVAILABLE` | The environment under test is down or unreachable beyond the app itself (blocked: environment) | infrastructure | 3 |
 | `SEED_DATA_MISSING` | Data the step depends on does not exist in the environment (blocked: seed_data) | configuration | 2 |
 | `TEST_SETUP_FAILED` | Test prerequisites outside the product failed to arrange (blocked: test_setup), a `test.extend()` fixture didn't call `use()` exactly once, or a configured mobile app isn't installed on the device | configuration | 2 |

@@ -160,14 +160,15 @@ export class Invocation {
           );
         }
         const pixelsAllowed = this.options.vision !== false && !fileApp;
+        const pixels = this.pixelTier && pixelsAllowed;
         const raw = await retryingObserve({
-          capture: () => this.session.observe(this.operation(), { automated: true, pixels: this.pixelTier && pixelsAllowed, pixelFallback: pixelsAllowed }),
+          capture: () => this.session.observe(this.operation(), { source: 'automatic', pixels, pixelFallback: pixelsAllowed }),
           guard: (cause) => this.checkDeadline(cause),
           signal: this.runtime.engine.signal,
         });
         const prepared = prepareObservation(raw, {
           redact: this.runtime.redact,
-          maxBytes: this.observationByteBudget(),
+          maxBytes: this.observationByteBudget(pixels),
           pixelsAllowed,
           appOrigin: this.runtime.engine.session.baseUrl?.origin,
         });
@@ -212,14 +213,14 @@ export class Invocation {
     );
   }
 
-  private observationByteBudget(): number {
+  private observationByteBudget(pixels: boolean): number {
     if (this.treeWithheld) return this.agent.config.maxObservationBytes;
     return observationByteBudget(
       {
         maxObservationBytes: this.agent.config.maxObservationBytes,
         maxInputTokens: this.agent.config.maxInputTokens,
       },
-      { fixedBytes: this.systemBytes, instructionBytes: this.instructionBytes, pixels: this.pixelTier },
+      { fixedBytes: this.systemBytes, instructionBytes: this.instructionBytes, pixels },
     );
   }
 

@@ -1053,7 +1053,7 @@ test('serves the app', async () => {
     }
   });
 
-  it.each(['static', 'callback', 'copied'])('resolves a server secret only for the child process (%s env)', async (kind) => {
+  it.each(['static', 'callback', 'copied', 'wrapped'])('resolves a server secret only for the child process (%s env)', async (kind) => {
     const port = await freePort();
     const value = 'sample-token-{port}';
     const supplied = `(process.env.ALPHA_URL === '${value}' ? 'matched' : 'missing')`;
@@ -1065,7 +1065,9 @@ test('serves the app', async () => {
     projects.push(project);
     const env = { PORT: String(port), ALPHA_URL: secrets.get('apiKey') };
     const declaration = appServer(kind === 'callback' ? async () => env : env, {}, port);
-    const app = kind === 'copied' ? { ...declaration, shutdownTimeout: 5000 } : declaration;
+    let app = declaration;
+    if (kind === 'copied') app = { ...declaration, shutdownTimeout: 5000 };
+    if (kind === 'wrapped') app = { ...declaration, async *start(context) { yield* declaration.start(context); } };
     const config = { secrets: { apiKey: provider }, services: { app }, targets: [appTarget()] };
     expect(provider).not.toHaveBeenCalled();
     const outcome = await runExisting(project, { config });
@@ -1073,6 +1075,25 @@ test('serves the app', async () => {
     expect(outcome.results.map((result) => result.status)).toEqual(['passed']);
     expect(eventLines(project)).toEqual([`app start ${port} matched`, 'app stop']);
     expect(provider).toHaveBeenCalledTimes(1);
+  });
+
+  it('masks the value a server prints in its startup error but keeps the log for local debugging', async () => {
+    const value = 'generated-token-4729';
+    const project = createProject({
+      'server.cjs': 'console.error("bad token", process.env.TOKEN); process.exitCode = 1;',
+      'tests/a.e2e.ts': PASSING_TEST,
+    });
+    projects.push(project);
+    const app = server({
+      executable: process.execPath,
+      args: ['server.cjs'],
+      port: await freePort(),
+      env: { TOKEN: secrets.get('apiKey') },
+      log: 'server.log',
+    });
+    const outcome = await runExisting(project, { config: { secrets: { apiKey: () => value }, services: { app }, targets: [appTarget()] } });
+    expect(readFileSync(path.join(project.dir, 'server.log'), 'utf8')).toContain('bad token ' + value);
+    expect(runErrors(outcome)).toEqual([{ code: 'APP_UNREACHABLE', message: expect.stringContaining('bad token <secret:apiKey>') }]);
     expect(JSON.stringify(outcome.report)).not.toContain(value);
   });
 

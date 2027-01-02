@@ -8,14 +8,11 @@ import { ConfigurationError, errorMessage, InfrastructureError } from '@e2e-dev/
 import { bound } from '@e2e-dev/core/lib/internal/text';
 import { sleep, waitAtMost } from '@e2e-dev/core/lib/internal/time';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
-import { SecretLedger, type SecretList } from '@e2e-dev/core/lib/internal/redact';
-import { processSecrets, processSecretsBeside } from '@e2e-dev/core/lib/run/secrecy';
+import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import type { Secret } from '@e2e-dev/core/lib/types';
 
 const INHERITED_ENV = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'SystemRoot', 'COMSPEC'] as const;
 
-const REDACTED_ENV_MIN_LENGTH = 4;
-const PLAIN_SERVER_SETTING = /^(?:PORT=\d{1,5}|NODE_ENV=(?:test|development|production)|DEBUG=(?:true|false)|HOST=(?:localhost|127\.0\.0\.1|0\.0\.0\.0|::1|::))$/;
 const READY_POLL_MIN_MS = 25;
 const READY_POLL_MAX_MS = 250;
 const READY_PROBE_TIMEOUT_MS = 2_000;
@@ -38,18 +35,17 @@ async function childEnv(command: SpawnedCommand, { env: source = process.env, re
     return value === undefined ? [] : [[key, value] as const];
   });
   const byName = new Map<string, readonly [string, string | Secret]>();
-  for (const entry of [...inherited, ...Object.entries(command.env ?? {})]) byName.set(fold(entry[0]), entry);
-  const forwarded: [string, string][] = [];
-  for (const [name, value] of byName.values()) {
-    if (typeof value === 'string') {
-      forwarded.push([name, value]);
-    } else {
-      if (resolveSecret === undefined) throw new ConfigurationError('SECRET_UNAVAILABLE', 'server() needs a secret resolver');
-      forwarded.push([name, await resolveSecret(value)]);
+  for (const entry of [...defaults, ...inherited, ...Object.entries(command.env ?? {})]) byName.set(fold(entry[0]), entry);
+  const resolved: [string, string][] = [];
+  for (const [name, entry] of byName.values()) {
+    if (typeof entry === 'string') {
+      resolved.push([name, entry]);
+      continue;
     }
+    if (resolveSecret === undefined) throw new ConfigurationError('SECRET_UNAVAILABLE', 'server() needs a secret resolver');
+    resolved.push([name, await resolveSecret(entry)]);
   }
-  const automatic = defaults.filter(([name]) => !byName.has(fold(name)));
-  return { env: Object.fromEntries([...automatic, ...forwarded]), forwarded };
+  return Object.fromEntries(resolved);
 }
 
 const live = new Set<ChildProcess>();
@@ -156,7 +152,6 @@ export class ManagedProcess {
   private child: ChildProcess | null = null;
   private stopping: Promise<void> | undefined;
   private watching = false;
-  private envSecrets: SecretList = [];
 
   constructor(
     private readonly label: string,
@@ -194,18 +189,13 @@ export class ManagedProcess {
     }
     if (aborted()) return;
     const readinessBudget = startupTimeout - (Date.now() - startedAt);
-    const { env, forwarded } = await childEnv(this.command, this.hooks);
+    const env = await childEnv(this.command, this.hooks);
     if (aborted()) return;
-    const unusable = forwarded.find(([, value]) => value.includes('\0'));
+    const unusable = Object.entries(env).find(([, value]) => value.includes('\0'));
     if (unusable !== undefined) {
       throw new InfrastructureError('APP_UNREACHABLE', `${this.label} failed to start "${this.command.executable}": env.${unusable[0]} contains a null byte`);
     }
     const deadline = Date.now() + readinessBudget;
-    if (this.command.log !== undefined) {
-      this.envSecrets = forwarded.filter(([name, value]) =>
-        value.length >= REDACTED_ENV_MIN_LENGTH && !(this.command.env?.[name] === value && PLAIN_SERVER_SETTING.test(`${name}=${value}`)),
-      );
-    }
     const logFd = this.openLog();
     const logOffset = logFd === undefined ? undefined : fs.fstatSync(logFd).size;
     let child: ChildProcess;
@@ -346,8 +336,7 @@ export class ManagedProcess {
       const from = Math.max(offset, size - OUTPUT_READ_BYTES);
       const buffer = Buffer.alloc(Math.max(size - from, 0));
       const read = fs.readSync(fd, buffer, 0, buffer.length, from);
-      const ledger = new SecretLedger([...processSecrets.entries(), ...this.envSecrets], processSecretsBeside);
-      return outputTail(ledger.redact(stripVTControlCharacters(buffer.toString('utf8', 0, read))), from > offset);
+      return outputTail(buffer.toString('utf8', 0, read), from > offset);
     } catch {
       return [];
     } finally {
@@ -450,7 +439,7 @@ export class ManagedProcess {
 }
 
 function outputTail(output: string, startsMidLine: boolean): string[] {
-  const lines = output.replace(/\r\n?/g, '\n').split('\n');
+  const lines = processSecrets.redact(stripVTControlCharacters(output)).replace(/\r\n?/g, '\n').split('\n');
   if (startsMidLine && lines.length > 1) lines.shift();
   const tail: string[] = [];
   let chars = 0;

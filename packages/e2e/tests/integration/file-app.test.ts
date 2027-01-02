@@ -218,17 +218,40 @@ describe('a judgment on a file app', () => {
 
   beforeAll(async () => {
     const judge = installFakeModel(() => judgment(true, 'the heading reads Home'));
-    project = createProject({ 'tests/judgment.e2e.ts': JUDGMENT_SUITE, ...SITE });
-    outcome = await runExisting(project, { appUrl: fileUrl(project), config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model: judge } } } });
+    const rows = Array.from({ length: 55 }, (_, i) => `<button>Review order ${i}</button>`).join('');
+    project = createProject({ 'tests/judgment.e2e.ts': JUDGMENT_SUITE, 'site/index.html': `${rows}<h1>Home</h1>` });
+    outcome = await runExisting(project, { appUrl: fileUrl(project), config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model: judge, maxInputTokens: 10_000 } } } });
   }, 120_000);
 
   afterAll(() => project?.cleanup());
 
-  it('sends the judge the tree and no screenshot, with vision on too', () => {
+  it('keeps the full tree budget when vision is on but a file app cannot supply a model image', () => {
     expect(resultByTitle(outcome, 'judges from the tree').status, JSON.stringify([outcome.report.run.errors, outcome.results.map((r) => r.attempts.at(-1)?.error)])).toBe('passed');
     expect(resultByTitle(outcome, 'judges from the tree with vision on').status).toBe('passed');
     expect(fakeCalls.map((call) => call.images.length)).toEqual([0, 0]);
     for (const call of fakeCalls) expect(call.observation).toContain('heading "Home"');
+  });
+
+  it('gives an exploring judge read-only guidance when a screenshot is unavailable', async () => {
+    const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Home is visible' } }]);
+    const exploring = createProject({
+      ...SITE,
+      'tests/judge.e2e.ts': `import { test } from '@e2e-dev/web';
+test('explores the file', async ({ app, agent }) => {
+  await app.open();
+  await agent.assert('the page shows Home', { explore: true, vision: true });
+});`,
+    });
+    try {
+      const run = await runExisting(exploring, { appUrl: fileUrl(exploring), config: { agents: { default: { model } } } });
+      const result = resultByTitle(run, 'explores the file');
+      expect(result.status, JSON.stringify(result.attempts.at(-1)?.error)).toBe('passed');
+      expect(loopCalls[0]!.imageParts).toBe(0);
+      expect(loopCalls[0]!.prompt).toContain('UNSUPPORTED_CAPABILITY');
+      expect(loopCalls[0]!.prompt).not.toContain('tap listed nodes');
+    } finally {
+      exploring.cleanup();
+    }
   });
 
   it("refuses vision: 'only' before any model call", () => {

@@ -605,8 +605,8 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       return handle?.storage === undefined ? undefined : restoreState;
     },
     async observe(operation, observeOptions) {
-      const automated = observeOptions?.automated === true;
-      const pixelsAllowed = !automated || !isFileBase(declared.baseUrl);
+      const source = observeOptions?.source;
+      const pixelsAllowed = source !== 'automatic' || !isFileBase(declared.baseUrl);
       const requested = pixelsAllowed && observeOptions?.pixels === true;
       const fallback = pixelsAllowed && observeOptions?.pixelFallback === true;
       const snapshot = await observeRaw(operation, {
@@ -617,7 +617,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         ...(observeOptions?.scale === undefined ? {} : { scale: observeOptions.scale }),
       });
       if (operation.signal.aborted) throw callAborted(operation.signal, 'observation');
-      if (automated) {
+      if (source !== undefined) {
         const problem = leftFileApp(snapshot.location, declared.baseUrl);
         if (problem !== undefined) throw new ConfigurationError('POLICY_DENIED', problem);
       }

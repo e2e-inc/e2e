@@ -189,7 +189,7 @@ class ActDispatch {
         contextBytes: new TextEncoder().encode(agent.agentContext ?? '').byteLength,
       },
       observation: {
-        pixelsAllowed: spec.vision !== false,
+        pixelsAllowed: spec.vision !== false && !isFileBase(runtime.engine.session.baseUrl),
         maxObservationBytes: agent.config.maxObservationBytes,
         maxInputTokens: agent.config.maxInputTokens,
       },

@@ -385,7 +385,11 @@ export class ObservationFeed {
       capture: () => {
         const base = this.accounting.operation();
         const operation = clock ? { ...base, signal: AbortSignal.any([clock.signal, base.signal]), timeoutMs: Math.min(base.timeoutMs, clock.remainingMs()) } : base;
-        const observe = () => this.runtime.engine.session.observe(diagnostic ? diagnosticCall(operation) : operation, { automated: true, pixels, pixelFallback: this.options.pixelsAllowed });
+        const observe = () => this.runtime.engine.session.observe(diagnostic ? diagnosticCall(operation) : operation, {
+          source: this.accounting.api === 'session' && pixels ? 'session' : 'automatic',
+          pixels,
+          pixelFallback: this.options.pixelsAllowed,
+        });
         if (!clock) return observe();
         if (operation.timeoutMs <= 0) throw new EngineError('OPERATION_TIMEOUT', 'replay capture timed out', { retryable: false });
         return withAbort(observe, operation.signal, () => new Error('replay capture cancelled'));
