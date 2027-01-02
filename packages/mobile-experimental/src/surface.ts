@@ -483,8 +483,8 @@ export class NativeMobileSurface {
 
   async viewportIntersection(ref: NodeRef): Promise<ViewportIntersection> {
     this.apps.requireApp();
-    const { behind, node: { rect }, viewport } = this.resolveRef(ref);
-    if (behind) return { intersects: false };
+    const { behind, scrolledOut, node: { rect }, viewport } = this.resolveRef(ref);
+    if (behind || scrolledOut) return { intersects: false };
     if (rect === undefined) throw unsupported(`node ${ref.id} has no bounds on the screen, so whether it is in the viewport is unknown`);
     const width = Math.min(rect.x + rect.width, viewport.width) - Math.max(rect.x, 0);
     const height = Math.min(rect.y + rect.height, viewport.height) - Math.max(rect.y, 0);

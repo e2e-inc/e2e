@@ -3328,6 +3328,22 @@ describe('a covered target', () => {
     expect(new Set(h.fake.methods(before))).toEqual(new Set(['snapshot']));
   });
 
+  it('refuses a tap on a row that an Android list hides below itself, though nothing covers the row', async () => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    h.fake.respond('snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [
+        SETTINGS_NODES[0]!,
+        { depth: 1, role: 'android.view.View', scrollable: true, hiddenBelow: true, rect: { x: 0, y: 100, width: 300, height: 200 } },
+        { depth: 2, role: 'android.widget.Button', label: 'About', identifier: 'ABOUT', rect: { x: 0, y: 500, width: 300, height: 44 }, hittable: false },
+      ],
+    }));
+    const about = await located(h, ABOUT);
+    await expect(h.handle.perform!(about.ref, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/scroll it into view first/) });
+    expect(h.fake.methods()).not.toContain('tap');
+  });
+
   it('waits for a target that an animation holds off screen, and refuses at once one that a list scrolled away', async () => {
     const h = harness({ transition: 0 });
     await openHandle(h);

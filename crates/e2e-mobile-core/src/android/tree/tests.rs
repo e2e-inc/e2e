@@ -628,3 +628,17 @@ fn tap_aim_clips_to_scrollable_ancestors_when_overlapping_and_preserves_fixed_de
     assert_eq!(beside[3], None);
     assert!(nodes[3].hittable);
 }
+
+#[test]
+fn a_row_that_its_list_can_still_scroll_to_is_not_tapped_outside_of_it() {
+    let hittable = |more: u32, row: [i32; 4]| {
+        let scroller = node(1, bits::SCROLLABLE | more, [40, 400, 900, 800]);
+        let t = tree(vec![window(APPLICATION, 1, "com.android.chrome", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), scroller, node(2, bits::CLICKABLE, row)])]);
+        shown_beside(&t, &Geometry::new(t.display, AndroidCoordinates::Px)).0[2].hittable
+    };
+    let (below, above) = ([40, 1200, 700, 1300], [40, 100, 700, 200]);
+    assert!(!hittable(bits::MORE_BELOW, below));
+    assert!(!hittable(bits::MORE_ABOVE, above));
+    assert!(hittable(bits::MORE_ABOVE, below), "the list ends above it, so it is placed there on purpose");
+    assert!(hittable(bits::MORE_BELOW, [40, 750, 700, 900]), "a part of it shows");
+}

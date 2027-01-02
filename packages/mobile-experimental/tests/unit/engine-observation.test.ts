@@ -370,6 +370,24 @@ describe('location', () => {
     await expect(measure('Unplaced')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 
+  it.each([
+    { hiddenBelow: true, intersects: false },
+    { hiddenBelow: false, intersects: true },
+  ])('answers $intersects for a row below an Android list that hides more below: $hiddenBelow', async ({ hiddenBelow, intersects }) => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    h.fake.respond('snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [
+        SETTINGS_NODES[0]!,
+        { depth: 1, role: 'android.view.View', scrollable: true, hiddenBelow, rect: { x: 0, y: 100, width: 300, height: 200 } },
+        { depth: 2, role: 'android.widget.Button', label: 'Row 40', identifier: 'row-40', rect: { x: 0, y: 500, width: 300, height: 44 }, hittable: !hiddenBelow },
+      ],
+    }));
+    const [row] = await h.handle.locate!(testIdQuery('row-40'), operation());
+    expect(await h.handle.measureViewportIntersection!(row!.ref, operation())).toEqual({ intersects });
+  });
+
   it('reports a located field empty while its hint shows, and a container by the text below it', async () => {
     const h = harness({ platform: 'android' });
     await openHandle(h);

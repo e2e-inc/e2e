@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { LocatorExpression, SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
 import { keyboardShownIn, typesIntoNode } from './keyboard.ts';
-import { isScrolledAway, isWithin, keyboardBand, mayTakeText, menuTriggerOf, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
+import { isScrolledAway, isScrolledOut, isWithin, keyboardBand, mayTakeText, menuTriggerOf, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
 import { obj } from './objects.ts';
 import { clipTo } from './scroll-to.ts';
 import { centreOf, contains, sameRect, startsGesture } from './support.ts';
@@ -302,6 +302,7 @@ export interface NodeBinding {
   readonly id: string;
   readonly app: string | undefined;
   readonly behind: boolean;
+  readonly scrolledOut: boolean;
   readonly node: SemanticNode;
   readonly aim: Aim | undefined;
   readonly controlAim: Aim | undefined;
@@ -340,6 +341,7 @@ export function bindNode(entry: ProjectedNode, screen: Screen, locatedBy?: Locat
     id: entry.id,
     app: entry.app,
     behind: entry.raw.behind === true,
+    scrolledOut: isScrolledOut(entry),
     node,
     aim,
     controlAim: control === entry ? aim : aimAt(control, screen, trigger === undefined ? undefined : targetIdentity(entry)),
@@ -394,6 +396,7 @@ function blockedAt(point: Point, entry: ProjectedNode, index: readonly Projected
   if (!contains(screen, point)) return outside(point);
   const { raw } = entry;
   if (raw.hittable || !raw.enabled || raw.invisible) return undefined;
+  if (isScrolledOut(entry)) return 'scrolled away';
   const centre = centreOf(raw.rect);
   if (!contains(screen, centre)) return outside(centre);
   const position = lookalikesIn(index).places.get(entry)?.position ?? index.length;

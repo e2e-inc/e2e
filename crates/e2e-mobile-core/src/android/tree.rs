@@ -752,6 +752,10 @@ impl<'a> Front<'a> {
                 };
                 if next.left < next.right && next.top < next.bottom {
                     shown = next;
+                } else if nodes[ancestor].has(bits::MORE_BELOW) && node.bounds.top >= clip.bottom
+                    || nodes[ancestor].has(bits::MORE_ABOVE) && node.bounds.bottom <= clip.top
+                {
+                    return None;
                 }
             }
         }
