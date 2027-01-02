@@ -1878,7 +1878,7 @@ macro_rules! set {
 impl MobileSession for Session {
     fn close(&mut self, call: &Call) -> Outcome<()> {
         // The recording needs a moment to finish its file.
-        let closed = self.0.read(call, |state, call| {
+        let closed = self.0.keep(call, |state, call| {
             let stopped = if state.video.is_some() { state.stop_video(call).map(drop) } else { Ok(()) };
             let restored = state.first_keyboards.restore(&call.cleanup(RESTORE_LIMIT));
             let freed = state.status_bar.free().map(drop);
@@ -2124,12 +2124,15 @@ impl MobileSession for Session {
 
     fn start_video(&mut self, params: &VideoStartParams, call: &Call) -> Outcome<()> {
         let params = params.clone();
-        read!(self, call, |state, call| state.start_video(&params, call))
+        self.0.keep(call, move |state, call| {
+            state.ready(call)?;
+            state.start_video(&params, call)
+        })
     }
 
     fn stop_video(&mut self, call: &Call) -> Outcome<VideoStopResult> {
         // Also after the simulator shut down, for what was recorded until then.
-        self.0.read(call, State::stop_video)
+        self.0.keep(call, State::stop_video)
     }
 }
 

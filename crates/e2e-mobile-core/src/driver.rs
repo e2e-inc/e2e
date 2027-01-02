@@ -355,7 +355,9 @@ impl SessionManager {
     pub fn cancel(&self, session_id: Option<&str>, request_id: &str) -> bool {
         let key = (session_id.map(str::to_owned), request_id.to_owned());
         let Some(token) = lock(&self.calls.0).get(&key).cloned() else { return false };
-        token.cancel();
+        if !token.cancel() {
+            return false;
+        }
         for slot in [&self.sessions, &self.closing].iter().filter_map(|slots| lock(slots).get(session_id?).cloned()) {
             slot.wake();
         }
@@ -396,6 +398,9 @@ impl SessionManager {
                 ticket.call.check()?;
             }
         }
+        if !ticket.call.token().finish() {
+            ticket.call.check()?;
+        }
         match refused {
             Some(failure) if list.devices.is_empty() => Err(failure),
             _ => Ok(list),
@@ -403,7 +408,9 @@ impl SessionManager {
     }
 
     pub fn boot_device(&self, platform: Platform, device_id: &str, ticket: &Ticket) -> Outcome<DeviceInfo> {
-        self.backends.get(backend_of(platform, device_id)).boot(device_id, &ticket.call)
+        let outcome = self.backends.get(backend_of(platform, device_id)).boot(device_id, &ticket.call);
+        let _ = ticket.call.token().finish();
+        outcome
     }
 
     pub fn doctor(&self, platform: Platform, device_id: Option<&str>, ticket: &Ticket) -> Outcome<DoctorReport> {
@@ -423,7 +430,9 @@ impl SessionManager {
             }
         }
         // A backend may tell of a cancel as a check that failed.
-        ticket.call.check()?;
+        if !ticket.call.token().finish() {
+            ticket.call.check()?;
+        }
         Ok(DoctorReport { ok: checks.iter().all(|check| check.status != DoctorStatus::Fail), checks })
     }
 
@@ -550,10 +559,12 @@ impl SessionManager {
         let Some(session) = lease.session.as_mut() else {
             return Err(DriverFailure::engine("the session ended when the driver crashed; open a new one"));
         };
-        guarded(call, || operation(&mut **session, call)).unwrap_or_else(|panic| {
+        let outcome = guarded(call, || operation(&mut **session, call)).unwrap_or_else(|panic| {
             lease.discard();
             Err(panic)
-        })
+        });
+        let _ = call.token().finish();
+        outcome
     }
 
     fn claim(&self, config: &DeviceSessionConfig) -> Outcome<Claim> {

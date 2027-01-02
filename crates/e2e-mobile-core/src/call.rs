@@ -4,18 +4,43 @@ use crate::types::{DriverErrorCode, DriverFailure, Outcome};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TokenState {
+    #[default]
+    Live,
+    Cancelled,
+    Done,
+}
+
 /// Cancels a call from another thread, and wakes it if it waits.
 #[derive(Clone, Debug, Default)]
-pub struct CancelToken(Arc<(Mutex<bool>, Condvar)>);
+pub struct CancelToken(Arc<(Mutex<TokenState>, Condvar)>);
 
 impl CancelToken {
-    pub fn cancel(&self) {
-        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    /// Marks the call cancelled unless it already committed its result. Returns `false` once `finish()` has succeeded.
+    pub fn cancel(&self) -> bool {
+        let mut state = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if *state == TokenState::Done {
+            return false;
+        }
+        *state = TokenState::Cancelled;
+        drop(state);
         self.0.1.notify_all();
+        true
+    }
+
+    /// Commits a call's completion unless it was already cancelled. Pairs atomically with `cancel()`.
+    pub(crate) fn finish(&self) -> bool {
+        let mut state = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if *state == TokenState::Cancelled {
+            return false;
+        }
+        *state = TokenState::Done;
+        true
     }
 
     pub fn is_cancelled(&self) -> bool {
-        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) == TokenState::Cancelled
     }
 
     /// Whether both are the same call's.
@@ -25,8 +50,8 @@ impl CancelToken {
 
     /// Waits `duration`, or less when the call is cancelled.
     fn wait(&self, duration: Duration) {
-        let cancelled = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
-        drop(self.0.1.wait_timeout_while(cancelled, duration, |cancelled| !*cancelled));
+        let state = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(self.0.1.wait_timeout_while(state, duration, |state| *state != TokenState::Cancelled));
     }
 
     /// Lets whoever is in `Call::wait_for` look again. Taking the lock first means a waiter between its look and its sleep
@@ -39,16 +64,16 @@ impl CancelToken {
 
     #[cfg(target_os = "macos")]
     fn wait_for<T>(&self, deadline: Instant, mut look: impl FnMut() -> Option<T>) -> Option<T> {
-        let mut cancelled = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if let Some(found) = look() {
                 return Some(found);
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            if *cancelled || left.is_zero() {
+            if *state == TokenState::Cancelled || left.is_zero() {
                 return None;
             }
-            cancelled = self.0.1.wait_timeout(cancelled, left).unwrap_or_else(PoisonError::into_inner).0;
+            state = self.0.1.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 }
@@ -202,5 +227,18 @@ mod tests {
         call.token().cancel();
         assert!(cleanup.check().is_ok());
         assert_eq!(capped.check().unwrap_err().code, DriverErrorCode::Cancelled);
+    }
+
+    #[test]
+    fn finish_and_cancel_arbitrate_exclusively() {
+        let finished = CancelToken::default();
+        assert!(finished.finish());
+        assert!(!finished.cancel(), "a finished call cannot be cancelled");
+        assert!(!finished.is_cancelled());
+
+        let cancelled = CancelToken::default();
+        assert!(cancelled.cancel());
+        assert!(!cancelled.finish(), "a cancelled call cannot finish");
+        assert!(cancelled.is_cancelled());
     }
 }
