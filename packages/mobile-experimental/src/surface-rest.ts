@@ -383,7 +383,7 @@ export class ScreenRest {
   }
 
   cameToRestAtEdge(limitMs: number, budget: InputBudget): Promise<boolean> {
-    return this.cameToRest(this.timing.edge, limitMs, budget);
+    return this.link.timed('wait.stability', this.cameToRest(this.timing.edge, limitMs, budget));
   }
 
   async settleScreen(input: InputBudget, signal: AbortSignal): Promise<void> {
@@ -391,10 +391,10 @@ export class ScreenRest {
     const timeoutMs = Math.floor(Math.min(SETTLE_CAP_MS, input.remainingMs()));
     if (quietMs === undefined || timeoutMs <= 0 || signal.aborted) return;
     const driver = this.link.requireDriver();
-    try {
-      await input.read((call) => driver.settle({ quietMs, timeoutMs }, call));
-    } catch {
-    }
+    await this.link.timed(
+      'wait.stability',
+      input.read((call) => driver.settle({ quietMs, timeoutMs }, call)).then(() => undefined, () => undefined),
+    );
   }
 
   steadyUntil(filling: boolean): number {
