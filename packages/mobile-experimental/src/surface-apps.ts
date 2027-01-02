@@ -592,16 +592,19 @@ function hasLaunchOptions({ launchArguments, permissions }: StartAppOptions): bo
   return launchArguments !== undefined || permissions !== undefined;
 }
 
-function linkFailure(cause: Error, url: URL, target: string | undefined, where: string | undefined): EngineError | ConfigurationError {
+function linkFailure(cause: Error, url: URL, target: string | undefined, where: string | undefined): EngineError | ConfigurationError | TestError {
   if (target !== undefined && isAppNotInstalled(cause)) {
     return new ConfigurationError('TEST_SETUP_FAILED', message(appNotInstalled(cause, target, where)));
   }
   if (cause instanceof ConfigurationError) return cause;
-  if (!(cause instanceof EngineError)) return new EngineError('ENGINE_FAILURE', 'screen.navigate failed to open the link', { retryable: false });
+  if (!(cause instanceof EngineError) && !(cause instanceof TestError)) {
+    return new EngineError('ENGINE_FAILURE', 'screen.navigate failed to open the link', { retryable: false });
+  }
   const label = linkLabel(url.href);
   let text = cause.message.replaceAll(url.href, () => label);
   if (url.username || url.password) text = text.replaceAll(url.href.slice(url.protocol.length + 1), () => label);
   if (url.search) text = text.replaceAll(url.search, '');
   if (url.hash) text = text.replaceAll(url.hash, '');
+  if (cause instanceof TestError) return new TestError(cause.code, text);
   return new EngineError(cause.code, text, { retryable: cause.retryable });
 }

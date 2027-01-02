@@ -296,13 +296,21 @@ impl Device {
     }
 
     pub fn app(&self, bundle_id: &str) -> Outcome<App> {
+        if bundle_id.trim().is_empty() {
+            return Err(DriverFailure::invalid_argument("bundleId must not be empty"));
+        }
         guard("reading an app", || {
             let mut error = NIL;
             let info: Option<Id> = unsafe { msg_send![self.object(), propertiesOfApplication: &*ns(bundle_id), error: &mut error] };
-            let info = info
-                .as_deref()
-                .and_then(as_dict)
-                .ok_or_else(|| DriverFailure::new(DriverErrorCode::AppNotInstalled, format!("{bundle_id} is not installed on {}", self.name())))?;
+            let Some(info) = info.as_deref().and_then(as_dict) else {
+                if !self.is_booted() {
+                    return Err(DriverFailure::engine(format!("{} is not booted", self.name())).with_hint("boot the simulator first"));
+                }
+                if [4097, 4099, 4101].into_iter().any(|code| error_is(error, "NSCocoaErrorDomain", code)) {
+                    return Err(failure("reading an app", error).retryable());
+                }
+                return Err(DriverFailure::new(DriverErrorCode::AppNotInstalled, format!("{bundle_id} is not installed on {}", self.name())));
+            };
             Ok(app(bundle_id, info))
         })
     }
@@ -342,14 +350,21 @@ impl Device {
     }
 
     pub fn open_url(&self, url: &str) -> Outcome<()> {
-        let parsed = NSURL::URLWithString(&ns(url)).ok_or_else(|| DriverFailure::invalid_argument(format!("\"{url}\" is not a URL")))?;
-        // `LSApplicationWorkspaceErrorDomain` 115: no app claims the scheme.
-        attempt!("opening the URL", self.object(), openURL: &*parsed).map_err(|failure| {
-            if failure.message.contains("LSApplicationWorkspaceErrorDomain error 115") {
-                return DriverFailure::invalid_argument(format!("no app on {} opens {url}", self.name()))
-                    .with_hint("install the app that handles this kind of link");
+        let parsed = parse_link(url)?;
+        guard("opening the URL", || {
+            let mut error = NIL;
+            let done: objc2::runtime::Bool = unsafe { msg_send![self.object(), openURL: &*parsed, error: &mut error] };
+            if done.as_bool() {
+                return Ok(());
             }
-            failure
+            if error_is(error, "LSApplicationWorkspaceErrorDomain", 115) {
+                return Err(DriverFailure::invalid_argument(format!("no app on {} opens {url}", self.name()))
+                    .with_hint("install the app that handles this kind of link"));
+            }
+            if error_is(error, "NSOSStatusErrorDomain", -50) {
+                return Err(DriverFailure::invalid_argument(format!("\"{url}\" is not a URL")));
+            }
+            Err(failure("opening the URL", error))
         })
     }
 
@@ -1010,6 +1025,14 @@ pub fn bundle_info(bundle: &Path) -> Option<BundleInfo> {
     })
 }
 
+/// Parses `url` into an `NSURL` and requires a non-empty scheme so scheme-less strings are refused before hitting CoreSimulator.
+fn parse_link(url: &str) -> Outcome<Retained<NSURL>> {
+    let invalid = || DriverFailure::invalid_argument(format!("\"{url}\" is not a URL"));
+    let parsed = NSURL::URLWithString(&ns(url)).ok_or_else(invalid)?;
+    let has_scheme = parsed.scheme().is_some_and(|scheme| !scheme.is_empty());
+    if has_scheme { Ok(parsed) } else { Err(invalid()) }
+}
+
 /// Whether an `.app` claims the scheme of a link, so that opening the link starts it. A web link opens in the browser, even
 /// when the app lists its scheme.
 pub fn claims_link(bundle: &Path, url: &str) -> bool {
@@ -1082,6 +1105,16 @@ mod tests {
             .map(|url| claims_link(&bundle, url));
         std::fs::remove_dir_all(&bundle).expect("no bundle left");
         assert_eq!(claimed, [true, true, true, false, false, false, false, false]);
+    }
+
+    #[test]
+    fn parse_link_requires_a_non_empty_scheme() {
+        for bad in ["", "orders/42", "//host/x", "://missing"] {
+            assert_eq!(parse_link(bad).expect_err(bad).code, DriverErrorCode::InvalidArgument);
+        }
+        for good in ["myapp://orders/42", "HTTPS://example.com/a?b=1"] {
+            assert!(parse_link(good).is_ok(), "{good}");
+        }
     }
 
     #[test]

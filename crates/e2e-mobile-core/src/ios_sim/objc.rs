@@ -6,7 +6,7 @@
 use crate::types::{DriverFailure, Outcome};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
-use objc2::{class, msg_send};
+use objc2::{class, msg_send, sel};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSURL};
 use std::ffi::{CStr, CString};
 use std::panic::AssertUnwindSafe;
@@ -163,6 +163,27 @@ pub fn error_text(error: &AnyObject) -> String {
     })
 }
 
+/// Whether `error` or any `NSUnderlyingError` in its chain has `domain` and `code`.
+pub fn error_is(error: *mut AnyObject, domain: &str, code: isize) -> bool {
+    let Some(error) = (unsafe { error.as_ref() }) else { return false };
+    guarded(|| {
+        let mut next = unsafe { Retained::retain(std::ptr::from_ref(error).cast_mut()) };
+        for _ in 0..7 {
+            let Some(current) = next.take() else { break };
+            if responds(&current, sel!(domain)) && responds(&current, sel!(code)) {
+                let found_domain: Option<Retained<NSString>> = unsafe { msg_send![&*current, domain] };
+                let found_code: isize = unsafe { msg_send![&*current, code] };
+                if found_code == code && found_domain.is_some_and(|found| found.to_string() == domain) {
+                    return true;
+                }
+            }
+            let info: Option<Id> = responds(&current, sel!(userInfo)).then(|| unsafe { msg_send![&*current, userInfo] }).flatten();
+            next = info.as_deref().and_then(as_dict).and_then(|info| entry(info, "NSUnderlyingError"));
+        }
+        false
+    })
+}
+
 /// The failure behind an `error:` argument.
 pub fn failure(what: &str, error: *mut AnyObject) -> DriverFailure {
     // SAFETY: the argument is nil, or an error the current autorelease pool keeps alive.
@@ -241,5 +262,12 @@ mod tests {
         let cause = make("The request was denied.", "found nothing to terminate", None);
         let error = make("The request was denied.", "", Some(&cause));
         assert_eq!(error_text(&error), "The request was denied: found nothing to terminate");
+        let deep: Id = unsafe { msg_send![class!(NSError), errorWithDomain: &*ns("LSApplicationWorkspaceErrorDomain"), code: 115isize, userInfo: NIL] };
+        let wrapped = make("outer", "", Some(&deep));
+        let ptr = Retained::as_ptr(&wrapped).cast_mut();
+        assert!(error_is(ptr, "LSApplicationWorkspaceErrorDomain", 115));
+        assert!(error_is(ptr, "test", 3));
+        assert!(!error_is(ptr, "LSApplicationWorkspaceErrorDomain", 114));
+        assert!(!error_is(NIL, "test", 3));
     }
 }

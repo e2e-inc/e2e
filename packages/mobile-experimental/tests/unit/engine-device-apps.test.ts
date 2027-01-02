@@ -518,6 +518,22 @@ describe('context apps and settings', () => {
       expect(String(error)).not.toMatch(/secret|HASH|app\.url|app\.command/i);
       expect(error).not.toHaveProperty('cause');
     }
+
+    h.fake.respond('openApp', () => {
+      throw new Refusal('INVALID_ARGUMENT', 'no app on iPhone opens myapp://reset?token=SECRET#HASH');
+    });
+    const invalid = await navigatorFor(h)('myapp://reset?token=SECRET#HASH').catch((cause: unknown) => cause);
+    expect(invalid).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('myapp://reset') });
+    expect(String(invalid)).not.toMatch(/SECRET|HASH/);
+    expect(invalid).not.toHaveProperty('cause');
+
+    h.fake.respond('openApp', () => {
+      throw new Refusal('INVALID_ARGUMENT', 'no app on iPhone opens myapp://reset?token=SECRET#HASH', { delivered: true });
+    });
+    const delivered = await navigatorFor(h)('myapp://reset?token=SECRET#HASH').catch((cause: unknown) => cause);
+    expect(delivered).toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', message: expect.stringContaining('myapp://reset') });
+    expect(String(delivered)).not.toMatch(/SECRET|HASH/);
+    expect(delivered).not.toHaveProperty('cause');
   });
 
   it('screen.navigate opens a link into the pinned app or a named one, and the location follows the app it landed in', async () => {
