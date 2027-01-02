@@ -821,7 +821,7 @@ function insideWebView(entry: ProjectedNode): boolean {
   return false;
 }
 
-export function isWithin(entry: ProjectedNode, ancestor: ProjectedNode): boolean {
+function isWithin(entry: ProjectedNode, ancestor: ProjectedNode): boolean {
   return entry.pos > ancestor.pos && entry.pos < ancestor.subtreeEnd;
 }
 
