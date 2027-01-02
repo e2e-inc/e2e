@@ -142,8 +142,7 @@ export class NodeAction {
       case 'longPress':
         return this.longPress(target, action.durationMs ?? DEFAULT_LONG_PRESS_MS);
       case 'hover': {
-        const { aim } = target;
-        if (aim === undefined) throw notActionable(`node ${target.id} has no bounds to hover over`);
+        const { aim } = await this.reach(target);
         return input.send((call) => driver.hover(aim.point, call));
       }
       case 'fill':
@@ -233,6 +232,9 @@ export class NodeAction {
     const { aim: to, app, behind } = this.dropTarget(ref);
     if (behind) throw coveredRefusal(behindAnotherApp(`node ${ref.id}`, app));
     if (to === undefined) throw notActionable(`node ${ref.id} has no bounds to drop on`);
+    if (to.blocked === 'scrolled away') throw notActionable(`node ${ref.id} is off screen; scroll it into view first. Nothing was sent.`);
+    if (to.blocked === 'off screen') throw coveredRefusal(`node ${ref.id} is off screen, and nothing it is in scrolls it into view. Nothing was sent.`);
+    if (to.blocked === 'under the keyboard') throw coveredRefusal(underKeyboard(`node ${ref.id}`));
     return this.input.send((call) => this.driver.drag({ from: from.point, to: to.point, target: from.target, holdMs: DRAG_HOLD_MS, durationMs: DRAG_MS }, call), DRAG_HOLD_MS + DRAG_MS + DRAG_REST_MS);
   }
 
@@ -312,7 +314,7 @@ export class NodeAction {
     }
     const typesWithoutTap = filling && options.platform === 'android' && found.node.states?.focused === true;
     if (typesWithoutTap && (aim.blocked === 'under the keyboard' || aim.inGestureStrip)) return { aim, found };
-    if (aim.inGestureStrip && kind !== 'dragTo' && !this.leftGestureStrip) {
+    if (aim.inGestureStrip && kind !== 'dragTo' && kind !== 'hover' && !this.leftGestureStrip) {
       this.leftGestureStrip = true;
       found = await this.scrolledOutOfStrip(found);
       aim = aimAt(found);
@@ -321,7 +323,7 @@ export class NodeAction {
     if (aim.blocked === 'off screen') throw coveredRefusal(`node ${entry.id} is off screen, and nothing it is in scrolls it into view. Nothing was sent.`);
     if (aim.blocked === 'under the keyboard') throw coveredRefusal(underKeyboard(`node ${entry.id}`));
     if (aim.blocked === 'covered' && aim.underAlert !== undefined) throw coveredRefusal(underSystemAlert(`node ${entry.id}`, aim.underAlert.title));
-    if (aim.inGestureStrip) throw coveredRefusal(`${inGestureStrip(`node ${entry.id}`)}, and nothing it is in scrolls it out. screen.tapAt() still taps there.`);
+    if (aim.inGestureStrip && kind !== 'hover') throw coveredRefusal(`${inGestureStrip(`node ${entry.id}`)}, and nothing it is in scrolls it out. screen.tapAt() still taps there.`);
     if (aim.blocked === 'covered') throw coveredRefusal(`node ${entry.id} is covered where a tap would land, or scrolled out of view. Nothing was sent.`);
     return { aim, found };
   }
