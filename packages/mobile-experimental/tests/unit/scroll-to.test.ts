@@ -535,6 +535,55 @@ describe('scrollTo on the device surface', () => {
     expect(h.fake.of('settle').length).toBeLessThanOrEqual(2);
   });
 
+  it.each([
+    ['top', 'FrameLayout', 'android.widget.FrameLayout', { x: 0, y: 120, width: 914, height: 267 }, { hiddenAbove: true }],
+    ['top', 'non-scrolling ScrollView wrapper', 'android.widget.ScrollView', { x: 0, y: 120, width: 914, height: 267 }, { hiddenAbove: true }],
+    ['bottom', 'FrameLayout with tall bottom bar', 'android.widget.FrameLayout', { x: 0, y: 20, width: 914, height: 267 }, { hiddenBelow: true }],
+  ] as const)('drags inside the list on screen.scrollTo(%j) when a tall bar covers the drag start under %s', async (edge, _kind, rootRole, listRect, flags) => {
+    const h = harness({ platform: 'android', transition: 0 });
+    h.fake.respond('snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      unit: 'dp' as const,
+      viewport: { width: 914, height: 411 },
+      nodes: [
+        { depth: 0, role: rootRole, scrollable: false, rect: { x: 0, y: 0, width: 914, height: 411 } },
+        { depth: 1, role: 'androidx.recyclerview.widget.RecyclerView', scrollable: true, ...flags, rect: listRect },
+        { depth: 2, role: 'android.widget.TextView', label: 'Tips & support', rect: { x: 0, y: listRect.y + 80, width: 914, height: 50 } },
+      ],
+    }));
+    h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    await openHandle(h);
+    const { root } = await h.handle.observe!({}, operation());
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge }, operation());
+    const swipes = h.fake.of('swipe') as { from: { y: number }; to: { y: number } }[];
+    expect(swipes.length).toBeGreaterThan(0);
+    for (const { from, to } of swipes) {
+      expect(from.y).toBeGreaterThanOrEqual(listRect.y);
+      expect(from.y).toBeLessThanOrEqual(listRect.y + listRect.height);
+      expect(to.y).toBeGreaterThanOrEqual(listRect.y);
+      expect(to.y).toBeLessThanOrEqual(listRect.y + listRect.height);
+    }
+  });
+
+  it('does not shrink a screen.scrollTo() drag into a small nested scrollable field at the centre', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    h.fake.respond('snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      unit: 'dp' as const,
+      viewport: { width: 914, height: 411 },
+      nodes: [
+        { depth: 0, role: 'android.widget.ScrollView', scrollable: true, hiddenBelow: false, rect: { x: 0, y: 0, width: 914, height: 411 } },
+        { depth: 1, role: 'android.widget.EditText', scrollable: true, hiddenBelow: true, rect: { x: 100, y: 180, width: 700, height: 60 } },
+      ],
+    }));
+    h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+    await openHandle(h);
+    const { root } = await h.handle.observe!({}, operation());
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+    const [firstSwipe] = h.fake.of('swipe') as { from: { y: number } }[];
+    expect(firstSwipe!.from.y).toBeGreaterThan(240);
+  });
+
   it('drags once more when a drag moved nothing while the list still reports rows past the edge', async () => {
     const h = await opened();
     const { root } = await h.handle.observe!({}, operation());
