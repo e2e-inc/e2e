@@ -230,7 +230,7 @@ describe('Android state capture and restore', () => {
   it('reports ENGINE_FAILURE on ADB disconnects during access probing without false-matching package names', async () => {
     const cases: readonly { readonly name: string; readonly match: (args: readonly string[]) => boolean; readonly reply: { exitCode: number; stdout: string; stderr: string } }[] = [
       { name: 'get-current-user', match: (a) => a.includes('get-current-user'), reply: { exitCode: 1, stdout: '', stderr: "error: device 'emulator-5554' not found\n" } },
-      { name: 'run-as', match: (a) => a.includes('run-as'), reply: { exitCode: 1, stdout: '', stderr: 'adb: device offline\n' } },
+      { name: 'run-as', match: (a) => a.includes('run-as'), reply: { exitCode: 1, stdout: '', stderr: 'adb.exe: device offline\n' } },
       { name: 'id -u', match: (a) => a.includes('id') && !a.includes('su'), reply: { exitCode: 1, stdout: '', stderr: 'error: closed\n' } },
       { name: 'su 0 id -u eof', match: (a) => a.includes('su'), reply: { exitCode: 255, stdout: '', stderr: '' } },
       { name: 'get-current-user non-zero', match: (a) => a.includes('get-current-user'), reply: { exitCode: 1, stdout: '', stderr: "Can't find service: activity\n" } },

@@ -22,7 +22,7 @@ export interface AndroidAppStateData {
 type AndroidAccessMode = 'run-as' | 'root' | 'su-root';
 
 const ADB_TRANSPORT_FAILURE =
-  /^(?:adb|error):\s*(?:.*(?:device.*not found|device offline|unauthorized|no devices|protocol fault|closed|cannot connect|more than one|device still authorizing|device still connecting|insufficient permissions for device|failed to start daemon|server didn't ACK))/im;
+  /^(?:adb(?:\.exe)?|error):\s*(?:.*(?:device.*not found|device offline|unauthorized|no devices|protocol fault|closed|cannot connect|more than one|device still authorizing|device still connecting|insufficient permissions for device|failed to start daemon|server didn't ACK))/im;
 
 const ANDROID_CAPTURE_BODY =
   'set --; for e in * .[!.]* ..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; case "$e" in cache|code_cache|lib) continue;; esac; set -- "$@" "./$e"; done; if [ $# -gt 0 ]; then tar -cf - --exclude="*-shm" -- "$@"; fi';
