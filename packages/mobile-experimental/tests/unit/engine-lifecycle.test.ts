@@ -454,7 +454,7 @@ describe('lifecycle', () => {
     taken.fake.list(...pool);
     taken.fake.holdElsewhere(...pool);
     await expect(taken.start({ resource: null })).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
+      code: 'DEVICE_BUSY',
       message: expect.stringContaining('no free ios device for this worker'),
     });
   });

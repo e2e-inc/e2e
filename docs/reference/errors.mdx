@@ -200,6 +200,7 @@ These appear in terminal output and in the report as plain string codes.
 | `NODE_UNSUPPORTED` | The runtime cannot run e2e: a Node.js outside `^22.22.3 \|\| >=24.8.0`, a Bun older than 1.4.3, or Deno. The CLI exits 2 with the same sentence before it starts. On Bun, `run`, `list`, and `explore` from `e2e/runner` throw it too: they need Node.js | infrastructure | 3 |
 | `TYPESCRIPT_COMPILER_UNAVAILABLE` | Native TypeScript compiler bindings could not be loaded (usually missing optional dependencies from `--omit=optional` or a cross-platform `package-lock.json`). Reinstall without `--omit=optional` | infrastructure | 3 |
 | `IMAGE_CODEC_UNAVAILABLE` | Native PNG image codec bindings could not be loaded for screenshots or visual comparisons. Reinstall without `--omit=optional` if optional dependencies were skipped, or use a supported host if the CPU architecture has no prebuilt binding | infrastructure | 3 |
+| `DEVICE_BUSY` | Every matching mobile device (or the configured device) is already held by another session or run | infrastructure | 3 |
 | `ENGINE_FAILURE` | Any engine fault with no more specific mapping, including temporary runtime slot contention or launching on a prepared engine retired after a cleanup failure | infrastructure | 3 |
 | `WORKER_PROTOCOL` | A worker reported the wrong unit or an attempt overlapped a live attempt | infrastructure | 3 |
 | `SESSION_KEY_INVALID` | A worker received a session key that is not 32 bytes. Packaging or IPC fault. | infrastructure | 3 |

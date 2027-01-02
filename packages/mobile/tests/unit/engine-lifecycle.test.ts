@@ -351,7 +351,7 @@ describe('lifecycle', () => {
     const held = harness({ device: pool });
     held.fake.respond('devices.list', () => [booted('U-17', 'iPhone 17', 'e2e-other-0'), booted('U-17P', 'iPhone 17 Pro', 'e2e-other-1')]);
     await expect(held.start({ resource: null })).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
+      code: 'DEVICE_BUSY',
       message: expect.stringContaining('no free ios device for this worker'),
     });
   });

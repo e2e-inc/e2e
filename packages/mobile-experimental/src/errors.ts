@@ -73,6 +73,7 @@ export function translateError(cause: unknown, operation: string, where?: string
     case 'UNSUPPORTED_CAPABILITY':
       return new EngineError('UNSUPPORTED_CAPABILITY', text, options);
     case 'DEVICE_BUSY':
+      return new EngineError('DEVICE_BUSY', text, options);
     case 'ENGINE_FAILURE':
       return new EngineError('ENGINE_FAILURE', text, options);
   }

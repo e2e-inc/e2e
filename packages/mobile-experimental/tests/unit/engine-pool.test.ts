@@ -328,7 +328,7 @@ describe('a device another session holds', () => {
     h.fake.list('A', 'B');
     h.fake.holdElsewhere('A', 'B');
     await expect(h.prepare()).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
+      code: 'DEVICE_BUSY',
       retryable: false,
       message: expect.stringMatching(/another session drives the device B; no other ios device in the pool is free: boot another one, end the run or session that holds it, or name a free one/),
     });

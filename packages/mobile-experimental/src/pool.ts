@@ -260,7 +260,7 @@ export class DevicePool {
     const refusal = refusals.at(-1)!;
     if (info.device !== undefined) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', refusal.message, { cause: refusal });
     throw new EngineError(
-      'ENGINE_FAILURE',
+      'DEVICE_BUSY',
       `${refusal.message.replace(/\.$/, '')}; no other ${platform} device in the pool is free: boot another one, end the run or session that holds it, or name a free one in the target's \`device\` option`,
       { retryable: false, cause: refusal },
     );

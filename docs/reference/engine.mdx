@@ -564,6 +564,7 @@ For scheduled targets, a provisioning failure ends the run before any test.
 | --- | --- |
 | A runner error class, such as a `ConfigurationError` for an option the engine cannot honour | The same code. |
 | An `EngineError` with code `CANCELLED` | A cancellation. |
+| An `EngineError` with code `DEVICE_BUSY` | Infrastructure `DEVICE_BUSY`. |
 | Any other `EngineError`, or a plain `Error` | Infrastructure `ENGINE_FAILURE`. |
 | An invalid result, or no capacity for scheduled work (`limit: 0` or empty `resources`) | Infrastructure `ENGINE_FAILURE`. |
 | An ID already reserved for the same engine, or a dedicated launch with `limit: 0` | Configuration `UNSUPPORTED_CAPABILITY`. |
@@ -1662,6 +1663,7 @@ each code to the error a test sees.
 | `UNSUPPORTED_CAPABILITY` | configuration `UNSUPPORTED_CAPABILITY` | no |
 | `INVALID_STATE` | `APP_NOT_OPEN` | no |
 | `APP_UNREACHABLE` | infrastructure `APP_UNREACHABLE` (core attaches a hint naming the app's service, or how to start one) | no |
+| `DEVICE_BUSY` | infrastructure `DEVICE_BUSY` (device is already held by another session or run) | no |
 | `ENGINE_FAILURE`, any non-`EngineError` | infrastructure `ENGINE_FAILURE` | no |
 
 #### `EngineError`
@@ -1688,6 +1690,7 @@ export type EngineErrorCode =
   | 'UNSUPPORTED_CAPABILITY'
   | 'INVALID_STATE'
   | 'APP_UNREACHABLE'
+  | 'DEVICE_BUSY'
   | 'ENGINE_FAILURE';
 ```
 
