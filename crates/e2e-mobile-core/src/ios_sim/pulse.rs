@@ -8,7 +8,7 @@ use super::hid::{SEND_TIMED_OUT, SendRight, mach_msg, mach_task_self_, offer_mac
 use crate::call::Call;
 use crate::types::*;
 use std::cell::{Cell, RefCell};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Served by `backboardd`, with a Mach interface that refuses a request it does not know right away.
 const SERVICE: &str = "com.apple.iohideventsystem";
@@ -39,11 +39,15 @@ impl Drop for Inbox {
     }
 }
 
+/// Cooldown and probe timeout when re-checking `backboardd` after an initial connect timeout or absent service.
+const RETRY_GAP: Duration = Duration::from_secs(1);
+const RETRY_PROBE: Duration = Duration::from_millis(250);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answers {
     Yes,
     No,
-    Unknown(u8),
+    Unknown { left: u8, after: Instant },
 }
 
 pub struct Pulse {
@@ -56,11 +60,13 @@ pub struct Pulse {
 
 impl Pulse {
     pub fn connect(device: &Device, call: &Call) -> Outcome<Self> {
-        let pulse = Self { device: device.clone(), service: RefCell::new(device.lookup(SERVICE).ok()), answers: Cell::new(Answers::Unknown(3)) };
+        let now = Instant::now();
+        let pulse =
+            Self { device: device.clone(), service: RefCell::new(device.lookup(SERVICE).ok()), answers: Cell::new(Answers::Unknown { left: 3, after: now }) };
         // Another version of iOS may leave the request unanswered for good; retry twice later before disabling permanently.
         let probe = call.capped(Duration::from_secs(1));
         let result = listen(&mut pulse.service.borrow_mut(), || pulse.device.lookup(SERVICE), &probe);
-        pulse.answers.set(next_answers(3, result, call)?);
+        pulse.answers.set(next_answers(3, result, call, Instant::now())?);
         Ok(pulse)
     }
 
@@ -69,23 +75,27 @@ impl Pulse {
         match self.answers.get() {
             Answers::No => Ok(()),
             Answers::Yes => listen(&mut self.service.borrow_mut(), || self.device.lookup(SERVICE), call).map(drop),
-            Answers::Unknown(left) => {
-                let probe = call.capped(TICK);
+            Answers::Unknown { left, after } => {
+                let now = Instant::now();
+                if now < after {
+                    return Ok(());
+                }
+                let probe = call.capped(RETRY_PROBE);
                 let result = listen(&mut self.service.borrow_mut(), || self.device.lookup(SERVICE), &probe);
-                self.answers.set(next_answers(left, result, call)?);
+                self.answers.set(next_answers(left, result, call, Instant::now())?);
                 Ok(())
             }
         }
     }
 }
 
-fn next_answers(left: u8, probe: Outcome<bool>, call: &Call) -> Outcome<Answers> {
+fn next_answers(left: u8, probe: Outcome<bool>, call: &Call, now: Instant) -> Outcome<Answers> {
     match probe {
         Ok(true) => Ok(Answers::Yes),
-        Ok(false) => Ok(Answers::Unknown(left)),
+        Ok(false) => Ok(Answers::Unknown { left, after: now }),
         Err(_) => {
             call.check()?;
-            Ok(if left <= 1 { Answers::No } else { Answers::Unknown(left - 1) })
+            Ok(if left <= 1 { Answers::No } else { Answers::Unknown { left: left - 1, after: now + RETRY_GAP } })
         }
     }
 }
@@ -220,10 +230,11 @@ mod tests {
     #[test]
     fn a_transient_stall_does_not_disable_pulse_and_missing_service_does_not_spend_a_retry() {
         let live = call(60_000);
+        let now = Instant::now();
         let timeout = || Err(DriverFailure::new(DriverErrorCode::Timeout, "timed out"));
-        assert_eq!(next_answers(3, Ok(false), &live), Ok(Answers::Unknown(3)), "absent service stays Unknown without locking Yes");
-        assert_eq!(next_answers(3, timeout(), &live), Ok(Answers::Unknown(2)));
-        assert_eq!(next_answers(2, Ok(true), &live), Ok(Answers::Yes));
-        assert_eq!(next_answers(1, timeout(), &live), Ok(Answers::No));
+        assert_eq!(next_answers(3, Ok(false), &live, now), Ok(Answers::Unknown { left: 3, after: now }), "absent service stays Unknown without locking Yes");
+        assert_eq!(next_answers(3, timeout(), &live, now), Ok(Answers::Unknown { left: 2, after: now + RETRY_GAP }));
+        assert_eq!(next_answers(2, Ok(true), &live, now), Ok(Answers::Yes));
+        assert_eq!(next_answers(1, timeout(), &live, now), Ok(Answers::No));
     }
 }
