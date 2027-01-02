@@ -416,20 +416,40 @@ function parentPositions(raw: readonly RawNode[]): (number | undefined)[] {
 
 const SYSTEM_UI_PACKAGE = 'com.android.systemui';
 const SYSTEM_BAR_MAX_SHARE = 0.25;
-const SYSTEM_BAR_MIN_WIDTH_SHARE = 0.9;
+const SYSTEM_BAR_MIN_SPAN_SHARE = 0.9;
 const STATUS_ICON_BAND_SHARE = 0.08;
 const STATUS_ICON_MAX_WIDTH_SHARE = 0.5;
 const STATUS_ICON_KINDS: ReadonlySet<string> = new Set(['text-view', 'image-view', 'frame-layout', 'linear-layout', 'view', 'view-group']);
+const NAV_BAR_TITLES: ReadonlySet<string> = new Set(['Navigation bar', 'Taskbar']);
+const NAV_BAR_IDS = [':id/navbuttons_view', ':id/navigation_bar_frame', ':id/recent_apps'] as const;
 
-function isSystemBar(node: RawNode, screen: ViewportSize, displayOnly: () => boolean): boolean {
+function isEdgeBarStrip(rect: Rect, screen: ViewportSize): boolean {
+  const { x, y, width, height } = rect;
+  const horizontal = height < screen.height * SYSTEM_BAR_MAX_SHARE && width >= screen.width * SYSTEM_BAR_MIN_SPAN_SHARE;
+  if (horizontal && (y <= 0 || y + height >= screen.height - 1e-6)) return true;
+  const vertical = width < screen.width * SYSTEM_BAR_MAX_SHARE && height >= screen.height * SYSTEM_BAR_MIN_SPAN_SHARE;
+  return vertical && (x <= 0 || x + width >= screen.width - 1e-6);
+}
+
+function isSystemBar(
+  node: RawNode,
+  screen: ViewportSize,
+  appBundleId: string | undefined,
+  displayOnly: () => boolean,
+  hasNavChrome: () => boolean,
+): boolean {
   const rect = rectOf(node);
-  if (node.bundleId !== SYSTEM_UI_PACKAGE || rect === undefined) return false;
-  const { y, width, height } = rect;
-  const band = screen.height * STATUS_ICON_BAND_SHARE;
-  const inEdgeBand = y + height <= band || y >= screen.height - band;
-  if (inEdgeBand && width < screen.width * STATUS_ICON_MAX_WIDTH_SHARE && displayOnly()) return true;
-  if (height >= screen.height * SYSTEM_BAR_MAX_SHARE || width < screen.width * SYSTEM_BAR_MIN_WIDTH_SHARE) return false;
-  return y <= 0 || y + height >= screen.height - 1e-6;
+  if (rect === undefined) return false;
+  if (node.bundleId === SYSTEM_UI_PACKAGE) {
+    const { y, width, height } = rect;
+    const band = screen.height * STATUS_ICON_BAND_SHARE;
+    const inEdgeBand = y + height <= band || y >= screen.height - band;
+    if (inEdgeBand && width < screen.width * STATUS_ICON_MAX_WIDTH_SHARE && displayOnly()) return true;
+    return isEdgeBarStrip(rect, screen);
+  }
+  const foreignChrome = node.bundleId !== undefined && node.bundleId !== appBundleId;
+  if (!foreignChrome || !isEdgeBarStrip(rect, screen)) return false;
+  return NAV_BAR_TITLES.has(node.windowTitle ?? '') || hasNavChrome();
 }
 
 function isBehind(keyboard: Rect | undefined, rect: Rect | undefined, screen: ViewportSize, android: boolean): boolean {
@@ -575,8 +595,13 @@ export function projectSnapshot(
     if (node.editable === true || !STATUS_ICON_KINDS.has(kindOf(node))) return false;
     return (children.get(position) ?? []).every(displayOnly);
   };
+  const hasNavChrome = (position: number): boolean => {
+    const id = (raw[position] as RawNode).identifier;
+    if (id !== undefined && NAV_BAR_IDS.some((suffix) => id.endsWith(suffix))) return true;
+    return (children.get(position) ?? []).some(hasNavChrome);
+  };
   const rootNodes = roots
-    .filter((position) => !isSystemBar(raw[position] as RawNode, viewport, () => displayOnly(position)))
+    .filter((position) => !isSystemBar(raw[position] as RawNode, viewport, options.app, () => displayOnly(position), () => hasNavChrome(position)))
     .map((position) => build(position, undefined, false));
   return { roots: rootNodes, index, viewport };
 }

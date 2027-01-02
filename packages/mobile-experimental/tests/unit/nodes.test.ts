@@ -117,6 +117,35 @@ describe('snapshot projection', () => {
     expect(project(nodes, { width: 1080, height: 1800 }).roots).toHaveLength(1);
   });
 
+  it('filters landscape side-edge system bars and launcher-hosted 3-button nav bars while keeping app sidebars', () => {
+    const landscape = { width: 914, height: 411 };
+    const launcher = 'com.google.android.apps.nexuslauncher';
+    let counter = 0;
+    const projected = projectSnapshot(
+      rawNodes(
+        [
+          { depth: 0, role: 'android.widget.FrameLayout', bundleId: 'com.android.settings', rect: { x: 0, y: 0, width: 914, height: 411 } },
+          { depth: 1, role: 'android.widget.Button', bundleId: 'com.android.settings', label: 'Back', rect: { x: 16, y: 16, width: 48, height: 48 } },
+          { depth: 0, role: 'android.widget.FrameLayout', bundleId: 'com.android.systemui', rect: { x: 0, y: 0, width: 48, height: 411 } },
+          { depth: 1, role: 'android.widget.ImageView', bundleId: 'com.android.systemui', label: 'Home', rect: { x: 0, y: 165, width: 48, height: 80 } },
+          { depth: 0, role: 'android.widget.FrameLayout', bundleId: launcher, windowTitle: 'Pasek nawigacji', rect: { x: 866, y: 0, width: 48, height: 411 } },
+          { depth: 1, role: 'android.widget.ImageView', bundleId: launcher, identifier: `${launcher}:id/recent_apps`, label: 'Recents', rect: { x: 868, y: 62, width: 44, height: 71 } },
+          { depth: 1, role: 'android.widget.ImageView', bundleId: launcher, identifier: `${launcher}:id/back`, label: 'Back', rect: { x: 868, y: 276, width: 44, height: 71 } },
+          { depth: 0, role: 'android.widget.FrameLayout', bundleId: 'com.android.settings', rect: { x: 0, y: 0, width: 80, height: 411 } },
+          { depth: 1, role: 'android.widget.Button', bundleId: 'com.android.settings', label: 'Rail', rect: { x: 16, y: 80, width: 48, height: 48 } },
+        ],
+        landscape,
+      ),
+      {
+        mintId: () => `n${++counter}`,
+        viewport: landscape,
+        app: 'com.android.settings',
+      },
+    );
+    const names = projected.index.map((entry) => entry.node.name).filter((name) => name !== undefined);
+    expect(names).toEqual(['Back', 'Rail']);
+  });
+
   it('normalizes XCTest PascalCase element types onto the role vocabulary', () => {
     const projected = project([
       { depth: 0, role: 'Application', label: 'Settings', rect: { x: 0, y: 0, width: 390, height: 844 } },
