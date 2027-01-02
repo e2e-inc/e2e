@@ -14,8 +14,9 @@ export interface RawNodeData {
    * The labels of this control from one source, in Playwright's `getByLabel`
    * order: the `aria-labelledby` targets, else `aria-label`, else each
    * associated `<label>`. Each target or `<label>` gives its DOM text content
-   * and its accessible name. Null for a node with none. An exact label query
-   * matches any one of them rather than the combined or overridden `name`.
+   * and its accessible name. Null when there are no labels or a tree read
+   * sets `includeLabels` to false. An exact label query matches any one of
+   * them rather than the combined or overridden `name`.
    */
   labels: string[] | null;
   text: string | null;
@@ -145,6 +146,8 @@ export type SemanticMode =
   | { kind: 'hidden' }
   | {
       kind: 'tree';
+      /** Set to false to skip locator labels while keeping accessible names. Defaults to true. */
+      includeLabels?: boolean;
       maxNodes: number;
       /**
        * First numeric id available to nodes seen for the first time. The caller
