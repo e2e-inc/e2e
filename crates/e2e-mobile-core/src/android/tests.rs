@@ -2821,6 +2821,27 @@ fn a_turn_ends_once_the_screen_settled_and_no_later_than_its_call() {
         }
         assert_eq!(trees.load(Ordering::SeqCst), 0, "the display alone says which way it is");
     }
+
+    // If the first settle returns immediately with zero frames during the pre-animation pause, turn() settles once more.
+    let (turned, waits) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
+    let (turns, turning, waited) = (turned.clone(), turned.clone(), waits.clone());
+    let (_adb, mut session) = phone(
+        move |asked, _| {
+            turns.fetch_or(words(asked).is_some_and(|words| words == "window user-rotation lock 1"), Ordering::SeqCst);
+            false
+        },
+        move |operation, _| match operation {
+            _ if operation == Operation::Display as u8 && turning.load(Ordering::SeqCst) => display([2400, 1080, 420, 1, 0]),
+            _ if operation == Operation::Settle as u8 => {
+                let n = waited.fetch_add(1, Ordering::SeqCst);
+                Wire::default().byte(1).int(if n == 0 { 0 } else { 14 }).0
+            }
+            _ => Vec::new(),
+        },
+    );
+    session.hello.sdk = 36;
+    session.set_orientation(Orientation::LandscapeLeft, &call(5000)).unwrap();
+    assert_eq!(waits.load(Ordering::SeqCst), 2);
 }
 
 #[test]

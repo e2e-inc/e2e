@@ -807,14 +807,23 @@ impl AndroidSession {
         });
         if turned.map_err(DriverFailure::delivered)?.is_some() && turns {
             // The display reports its new rotation before the turn is animated, and until that ends a tree has boxes of neither.
+            // A short quiet window can pass during the pre-animation pause before SurfaceFlinger emits rotation frames, and cold
+            // browser redraws can exceed 1 s, so wait for 150 ms of quiet up to 2 s and retry once if the first settle saw no frames.
             self.changed_at = Instant::now();
-            let capped = call.capped(Duration::from_secs(1));
-            match self.wait_still(&SettleParams { quiet_ms: 100, timeout_ms: 1000 }, &capped) {
-                Ok(_) => call.check().map_err(DriverFailure::delivered)?,
+            let capped = call.capped(Duration::from_secs(2));
+            let finish = |session: &mut Self| match session.wait_still(&SettleParams { quiet_ms: 150, timeout_ms: 2000 }, &capped) {
+                Ok(result) => call.check().map(|()| Some(result)).map_err(DriverFailure::delivered),
                 Err(failure) if failure.code == DriverErrorCode::Timeout && !call.remaining().is_zero() => {
-                    call.check().map_err(DriverFailure::delivered)?;
+                    call.check().map(|()| None).map_err(DriverFailure::delivered)
                 }
-                Err(failure) => return Err(failure.delivered()),
+                Err(failure) => Err(failure.delivered()),
+            };
+            if let Some(first) = finish(self)?
+                && first.frames == 0
+                && first.settled
+                && first.waited_ms < 250.0
+            {
+                let _ = finish(self)?;
             }
         }
         Ok(())
