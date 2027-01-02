@@ -111,7 +111,7 @@ pub struct App {
 pub struct Device(Shared<Id>);
 
 impl Device {
-    fn new(object: Id) -> Self {
+    pub(super) fn new(object: Id) -> Self {
         Self(Shared(object))
     }
 

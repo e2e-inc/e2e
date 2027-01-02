@@ -962,7 +962,7 @@ impl State {
             {
                 let source = tree.sources[node.index as usize];
                 let holder = target.holder(&tree.nodes, node.index as usize).map(|holder| tree.sources[holder]);
-                let find = |point| state.accessibility.element_at(hid::upright(point, look.orientation, state.size), call);
+                let find = |point| state.accessibility.address_at(hid::upright(point, look.orientation, state.size), call);
                 match tree::reached(&look.list, source, holder, at, viewport.rect(), find)? {
                     Some(point) => (tap, open.at) = (Some((point, node.rect)), Some(point)),
                     None => open.reach = Reach::Covered,
