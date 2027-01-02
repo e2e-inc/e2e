@@ -126,6 +126,11 @@ describe('names from content and precedence', () => {
       <button data-testid="presentational-title"><span role="none" title="Tip"></span>Open</button>
       <button data-testid="presentational-svg"><svg role="presentation" width="10" height="10"><title>Star icon</title></svg>Bookmark guide</button>
       <button data-testid="svg-desc"><svg role="presentation" width="10" height="10"><desc>Five points</desc></svg>Save</button>
+      <button data-testid="padded-alt">Docs<img src="${PIXEL}" alt=" (new tab)"></button>
+      <button data-testid="padded-label">Export<span role="img" aria-label=" as CSV">v</span></button>
+      <button data-testid="padded-title">Open<svg width="10" height="10"><title> menu </title></svg></button>
+      <button data-testid="padded-tooltip">Settings<span title=" (admin)"></span></button>
+      <img src="${PIXEL}" alt=" Logo " data-testid="padded-image">
     `);
     const byTestId = await page.nodesByTestId();
     const cases: readonly [testId: string, role: 'button' | 'link', name: string][] = [
@@ -144,11 +149,16 @@ describe('names from content and precedence', () => {
       ['presentational-title', 'button', 'Open'],
       ['presentational-svg', 'button', 'Bookmark guide'],
       ['svg-desc', 'button', 'Save'],
+      ['padded-alt', 'button', 'Docs (new tab)'],
+      ['padded-label', 'button', 'Export as CSV'],
+      ['padded-title', 'button', 'Open menu'],
+      ['padded-tooltip', 'button', 'Settings (admin)'],
     ];
     for (const [testId, role, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role, name });
       expect(await locatedTestIds(role, name), name).toEqual([testId]);
     }
+    expect(byTestId.get('padded-image')?.name).toBe('Logo');
   });
 
   it('reads an embedded control by its value, as the role selector does', async () => {

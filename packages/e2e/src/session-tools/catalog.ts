@@ -245,8 +245,9 @@ function describeNode(node: ExecutorNode): string {
   if (node.name !== undefined && node.name !== '') parts.push(JSON.stringify(node.name));
   if (node.text !== undefined && node.text !== '' && node.text !== node.name) parts.push(`text ${JSON.stringify(node.text)}`);
   if (node.value !== undefined) parts.push(`value ${JSON.stringify(node.value)}`);
+  const mixed = node.states?.mixed === true;
   const states = Object.entries(node.states ?? {})
-    .filter(([key, value]) => value === true && key !== 'empty')
+    .filter(([key, value]) => value === true && key !== 'empty' && !(mixed && (key === 'checked' || key === 'pressed')))
     .map(([key]) => key);
   if (states.length > 0) parts.push(`[${states.join(', ')}]`);
   return parts.join(' ');

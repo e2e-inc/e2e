@@ -162,6 +162,8 @@ function incompleteText(node: RedactedNode): boolean {
   return !!node.childrenOutOfView || !!node.children?.some(incompleteText);
 }
 
+const MASKED_VALUE = /^[\u2022\u25e6\u25a0]+$/u;
+
 function evaluate(check: ReplayCheck, nodes: readonly RedactedNode[], supporting = false, phase: 'before' | 'after' = 'after'): boolean | undefined {
   const matches = candidates(check, nodes, phase === 'before');
   if (!matches || matches.some((node) => node.states?.secure)) return undefined;
@@ -178,11 +180,11 @@ function evaluate(check: ReplayCheck, nodes: readonly RedactedNode[], supporting
       if (node.text?.trim()) return normalizeText(node.text) === normalizeText(check.name);
       return normalizeText(check.name).includes(normalizeText(resultText(node)));
     case 'checked':
-      return node.states?.checked === true;
+      return node.states?.checked === true && node.states.mixed !== true;
     case 'unchecked':
-      return node.states?.checked === false;
+      return node.states?.checked === false && node.states.mixed !== true;
     case 'value':
-      return node.value === check.expected;
+      return MASKED_VALUE.test(node.value ?? '') ? undefined : node.value === check.expected;
     case 'exact':
     case 'contains': {
       const text = normalizeText(resultText(node));

@@ -177,6 +177,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     hiddenNames: boolean;
     placeholderNames: boolean;
     prohibitedNames: boolean;
+    maskedValues: boolean;
   } =
     options.mode.kind === 'tree'
       ? {
@@ -197,6 +198,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           hiddenNames: true,
           placeholderNames: true,
           prohibitedNames: true,
+          maskedValues: true,
         }
       : {
           attributes: null,
@@ -216,6 +218,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           hiddenNames: false,
           placeholderNames: false,
           prohibitedNames: false,
+          maskedValues: false,
         };
 
   const memoized = <T,>(compute: (el: Element) => T): ((el: Element) => T) => {
@@ -715,6 +718,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const Segmenter = typeof Intl === 'object' ? (Intl as Partial<typeof Intl>).Segmenter : undefined;
     const glyphs = typeof Segmenter === 'function' ? Array.from(new Segmenter(undefined, { granularity: 'grapheme' }).segment(data)) : Array.from(data);
     return mask.repeat(glyphs.length);
+  };
+
+  const shownValueOf = (el: Element, value: string): string => {
+    const style = projection.maskedValues ? styleOf(el) : undefined;
+    return style === undefined ? value : securedText(value, style);
   };
 
   const maskedTextOf = (node: Text, parent: Element, before: string): string => {
@@ -1398,7 +1406,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const altOf = (el: Element): string | null => {
     const named = isA(el, HTMLImageElement) || isA(el, HTMLAreaElement) || (isA(el, HTMLInputElement) && el.type === 'image');
     const alt = named ? getAttr(el, 'alt') : null;
-    return alt !== null && alt.trim() !== '' ? alt.trim() : null;
+    return alt !== null && alt.trim() !== '' ? alt : null;
+  };
+
+  const tooltipOf = (el: Element): string => {
+    const title = getAttr(el, 'title');
+    return title !== null && title.trim() !== '' ? title : '';
   };
 
   const optionLabelOf = (el: Element): string | null => {
@@ -1418,8 +1431,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         accessible: true,
         fromContent: false,
       });
-    const text = name.replace(/\s+/g, ' ').trim();
-    return text === '' ? null : text;
+    const text = name.replace(/\s+/g, ' ');
+    return text.trim() === '' ? null : text;
   };
 
   const isPresentational = (el: Element): boolean => {
@@ -1500,7 +1513,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if ((labelledByTargetsOf(el) ?? []).indexOf(el) !== -1) return null;
     if (elMatches(el, options.secureFieldSelector)) return '';
     if (role === 'textbox' || role === 'searchbox') {
-      return isA(el, HTMLInputElement) || isA(el, HTMLTextAreaElement) ? valueOf(el) : textContentOf(el);
+      return isA(el, HTMLInputElement) || isA(el, HTMLTextAreaElement) ? shownValueOf(el, valueOf(el)) : textContentOf(el);
     }
     if (role === 'combobox' || role === 'listbox') {
       let selected: Element[];
@@ -1513,7 +1526,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           ? []
           : ariaOwnedOf(listbox).filter((owned) => ariaBoolean(owned, 'aria-selected') === true && implicitRole(owned) === 'option');
       }
-      if (selected.length === 0 && isA(el, HTMLInputElement)) return valueOf(el);
+      if (selected.length === 0 && isA(el, HTMLInputElement)) return shownValueOf(el, valueOf(el));
       return selected
         .filter((option) => walk.hiddenAllowed || !isHiddenForAria(option))
         .map((option) => contentNameOf(option, styleOf(option), walk))
@@ -1522,7 +1535,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (RANGE_ROLES.has(role ?? '')) {
       if (hasAttribute.call(el, 'aria-valuetext')) return getAttr(el, 'aria-valuetext') ?? '';
       if (hasAttribute.call(el, 'aria-valuenow')) return getAttr(el, 'aria-valuenow') ?? '';
-      return getAttr(el, 'value') ?? '';
+      return shownValueOf(el, getAttr(el, 'value') ?? '');
     }
     return role === 'menu' ? '' : null;
   };
@@ -1571,7 +1584,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const embedded = walk.accessible ? embeddedControlNameOf(el, walk) : null;
     if (embedded !== null) return embedded;
     const ariaLabel = getAttr(el, 'aria-label');
-    if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel.trim();
+    if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel;
     const presentational = isPresentational(el);
     const labelledImage = walk.accessible && !walk.inReference && isA(el, HTMLInputElement) && el.type === 'image' && associatedLabels(el).length > 0;
     if (labelledImage) {
@@ -1583,11 +1596,10 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const optionLabel = optionLabelOf(el);
     if (optionLabel !== null) return optionLabel;
     if (isButtonInput(el) && !elMatches(el, options.secureFieldSelector)) {
-      if (valueOf(el).trim() !== '') return valueOf(el).trim();
+      if (valueOf(el).trim() !== '') return shownValueOf(el, valueOf(el)).trim();
       if (el.type === 'submit') return 'Submit';
       if (el.type === 'reset') return 'Reset';
-      const title = getAttr(el, 'title');
-      return title === null ? '' : title.trim();
+      return tooltipOf(el);
     }
     const native = walk.accessible ? nativeControlNameOf(el, walk) : null;
     if (native !== null) return native;
@@ -1608,8 +1620,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (walk.fromContent && !addsContentToName(el)) return excludedDescendantNameOf(el, walk);
     const content = childrenNameOf(el, walk);
     if (content !== '' || presentational) return content;
-    const title = getAttr(el, 'title');
-    return title === null ? '' : title.trim();
+    return tooltipOf(el);
   };
 
   const NATIVE_CONTROL_TAGS = ['INPUT', 'TEXTAREA', 'SELECT', 'METER', 'PROGRESS'];
@@ -1661,7 +1672,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   const excludedDescendantNameOf = (el: Element, walk: NameWalk): string => {
     const caption = namingChildOf(el);
-    if (caption === undefined) return getAttr(el, 'title')?.trim() ?? '';
+    if (caption === undefined) return tooltipOf(el);
     const hiddenAllowed = walk.hiddenAllowed || isReferenceHidden(caption);
     return contentNameOf(caption, styleOf(caption), { ...walk, fromContent: false, hiddenAllowed });
   };
@@ -1931,7 +1942,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel.trim();
     const accnameInput = accnameOnly || projection.accnameInputs;
     if (isButtonInput(el)) {
-      if (valueOf(el).trim() !== '') return valueOf(el).trim();
+      if (valueOf(el).trim() !== '') return shownValueOf(el, valueOf(el)).trim();
       if (el.type === 'submit') return 'Submit';
       if (el.type === 'reset') return 'Reset';
       const btnTitle = getAttr(el, 'title');
@@ -1961,7 +1972,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     }
     if (accnameInput && isA(el, HTMLInputElement) && el.type === 'file') return 'Choose File';
     const alternative = altOf(el) ?? (isPresentational(el) ? null : svgTitleOf(el)) ?? optionLabelOf(el);
-    if (alternative !== null) return alternative;
+    if (alternative !== null) return alternative.trim();
     const caption = localOf(el) === 'table' || labelledByTargetsOf(el) === null ? namingChildOf(el) : undefined;
     if (caption !== undefined) {
       const captionText = readsAccname(caption) ? accnameOf(caption) : nameTextOf(caption, true);
@@ -2460,6 +2471,15 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const isDrawnByLabelOrOwned = (el: Element, style: CSSStyleDeclaration | undefined): boolean =>
     isDrawnByLabel(el, style) || (style?.visibility === 'visible' && ownedTargetsOf(el).some((target) => !isHidden(target)));
 
+  const isDrawnByChildren = memoized((el: Element): boolean => {
+    const style = styleOf(el);
+    if (style === undefined || style.display === 'none' || style.visibility !== 'visible') return false;
+    if (style.overflowX !== 'visible' || style.overflowY !== 'visible') return false;
+    if (isSkippedContent(el) || isInClosedDetails(el)) return false;
+    const children = renderedChildrenOf(el);
+    return showsAny(children, style) || children.some((child) => isA(child, Element) && isHidden(child) && isDrawnByChildren(child));
+  });
+
   const isInsideButtonOrLink = (el: Element): boolean => {
     for (let at = flatParentOf(el); at !== null; at = flatParentOf(at)) {
       const role = implicitRole(at);
@@ -2681,9 +2701,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       const input = el as HTMLInputElement;
       const checkable = input.type === 'checkbox' || input.type === 'radio';
       if (checkable) checked = checkedOf(input);
-      if (!checkable || projection.checkableValue) value = valueOf(input);
+      if (!checkable || projection.checkableValue) value = shownValueOf(input, valueOf(input));
     } else if (control === 'textarea' || control === 'select') {
-      value = valueOf(el as HTMLTextAreaElement | HTMLSelectElement);
+      value = shownValueOf(el, valueOf(el as HTMLTextAreaElement | HTMLSelectElement));
     } else if (control === 'option') {
       selectedState = selectedOf(el as HTMLOptionElement);
       if (projection.optionValue) value = valueOf(el as HTMLOptionElement);
@@ -2736,6 +2756,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     let selection: string | null = null;
     if (focusedElement === el && !secure) {
       selection = selectedTextOf(el);
+      if (selection !== null) selection = shownValueOf(el, selection);
       if (selection !== null && projection.textLimit !== null) selection = selection.slice(0, projection.textLimit);
     }
 
@@ -3197,7 +3218,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (hasAttribute.call(el, options.testIdAttribute)) return true;
     if (implicitRole(el) !== null && !isPresentational(el)) return true;
     const name = accessibleName(el);
-    if (name !== null && name !== svgTitleOf(el)) return true;
+    if (name !== null && name !== svgTitleOf(el)?.trim()) return true;
     if (lowerTagOf(el) === 'math') return formulaTextOf(el) !== '';
     if (isReadInLine(el) && offersAction(el)) return lineTextOf(el) !== '';
     return directTextOf(el) !== '' && !isReadInLine(el);
@@ -3211,6 +3232,35 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (modal !== undefined && modal.placeOf(at) === 'ancestor' ? hidesSubtreeOfModal(at, style) : hidesSubtree(at, style)) return true;
     }
     return false;
+  };
+
+  const includeOptions = (select: Element, parent: number): void => {
+    let offered = 0;
+    const groups = new Map<Element, number>();
+    for (const option of Array.from((select as HTMLSelectElement).options)) {
+      if (offered >= MAX_SELECT_OPTIONS && !selectedOf(option)) continue;
+      if (!isOfferedOption(option) || emittedOptions.has(option)) continue;
+      offered += 1;
+      const group = parentElOf(option);
+      const grouped = group !== null && localOf(group) === 'optgroup' && parentElOf(group) === select && styleOf(group)?.visibility === 'visible';
+      const opensGroup = grouped && !groups.has(group);
+      if (nodes.length + (opensGroup ? 2 : 1) > maxNodes) {
+        truncated = true;
+        return;
+      }
+      if (opensGroup) {
+        const at = include(group, parent, styleOf(group));
+        walked.add(group);
+        nodes[at]!.states.hidden = false;
+        nodes[at]!.text = null;
+        groups.set(group, at);
+      }
+      const index = include(option, (grouped ? groups.get(group) : undefined) ?? parent, styleOf(option));
+      walked.add(option);
+      const node = nodes[index]!;
+      node.states.hidden = false;
+      node.value = null;
+    }
   };
 
   const walk = (el: Element, parent: number): void => {
@@ -3249,7 +3299,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
     let nextParent = parent;
     const owned = ownedTargetsOf(el);
-    const drawnAnyway = hidden && isDrawnByLabelOrOwned(el, style);
+    const drawnAnyway = hidden && (isDrawnByLabelOrOwned(el, style) || (isInteresting(el) && isDrawnByChildren(el)));
     const isVisible = !hidden || drawnAnyway;
     if (place !== 'ancestor' && isVisible) {
       if (isInteresting(el) || isVisibleEmptyBox(el)) {
@@ -3258,26 +3308,13 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           return;
         }
         nextParent = include(el, parent, style);
+        if (isMixed(el, nodes[nextParent]!.role)) nodes[nextParent]!.mixed = true;
         if (tag === 'option') emittedOptions.add(el);
         if (drawnAnyway) nodes[nextParent]!.states.hidden = false;
       }
     }
     if (tag === 'select') {
-      let offered = 0;
-      for (const option of Array.from((el as HTMLSelectElement).options)) {
-        if (offered >= MAX_SELECT_OPTIONS && !selectedOf(option)) continue;
-        if (!isOfferedOption(option) || emittedOptions.has(option)) continue;
-        offered += 1;
-        if (nodes.length >= maxNodes) {
-          truncated = true;
-          return;
-        }
-        const index = include(option, nextParent, styleOf(option));
-        walked.add(option);
-        const node = nodes[index]!;
-        node.states.hidden = false;
-        node.value = null;
-      }
+      includeOptions(el, nextParent);
       return;
     }
     if (OPAQUE_TAGS.has(tag) && (tag !== 'svg' || el.querySelector(SVG_LISTED) === null)) return;

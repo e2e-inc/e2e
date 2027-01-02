@@ -283,6 +283,8 @@ const MAX_INDENT_DEPTH = 10;
 
 const MAX_HREF_LENGTH = 256;
 
+const MIXED_STATES: ReadonlySet<string> = new Set(['checked', 'pressed']);
+
 export function formatNode(node: RedactedNode, depth: number, appOrigin?: string): string {
   const description = describeNode(node, appOrigin);
   return `${' '.repeat(Math.min(depth, MAX_INDENT_DEPTH))}#${node.ref.id}${description === '' ? '' : ` ${description}`}`;
@@ -315,8 +317,9 @@ export function describeNode(node: RedactedNode, appOrigin?: string, ignoreState
   if (node.childrenOutOfView !== undefined && node.childrenOutOfView > 0) {
     parts.push(`(${node.childrenOutOfView} more out of view)`);
   }
+  const mixed = node.states?.mixed === true;
   const states = Object.entries(node.states ?? {})
-    .filter(([key, value]) => value === true && !ignoreStates.has(key))
+    .filter(([key, value]) => value === true && !ignoreStates.has(key) && !(mixed && MIXED_STATES.has(key)))
     .map(([key]) => key);
   if (states.length > 0) parts.push(`[${states.join(' ')}]`);
   return parts.join(' ');

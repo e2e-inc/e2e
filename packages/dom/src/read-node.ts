@@ -82,7 +82,7 @@ export interface RawObservedNode extends RawNodeData {
    * Its `checked` or `pressed` state is mixed (an indeterminate checkbox or
    * radio under a checked role, or `aria-checked` or `aria-pressed` of
    * `mixed`), which a role query reads as neither true nor false; set only in
-   * an `all` read.
+   * an `all` or `tree` read.
    */
   mixed?: true;
 }

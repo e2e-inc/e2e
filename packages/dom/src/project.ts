@@ -84,13 +84,14 @@ function clipRect(rect: Rect, bounds: Rect): Rect | undefined {
   return width > 0 && height > 0 ? { x, y, width, height } : undefined;
 }
 
-function toSemanticNode(ref: NodeRef, raw: RawNodeData, children: readonly SemanticNode[], framePath: readonly string[]): SemanticNode {
+function toSemanticNode(ref: NodeRef, raw: RawNodeData & Pick<RawObservedNode, 'mixed'>, children: readonly SemanticNode[], framePath: readonly string[]): SemanticNode {
   const states: Record<string, boolean> = {};
   if (raw.states.checked !== null) states['checked'] = raw.states.checked;
   if (raw.states.disabled) states['disabled'] = true;
   if (raw.states.selected !== null) states['selected'] = raw.states.selected;
   if (raw.states.expanded !== null) states['expanded'] = raw.states.expanded;
   if (raw.states.pressed !== null) states['pressed'] = raw.states.pressed;
+  if (raw.mixed === true) states['mixed'] = true;
   if (raw.states.focused) states['focused'] = true;
   if (raw.states.hidden) states['hidden'] = true;
   if (raw.states.secure) states['secure'] = true;

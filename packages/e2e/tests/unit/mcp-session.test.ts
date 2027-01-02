@@ -38,6 +38,8 @@ describe('describeLocate', () => {
     const ambiguous = describeLocate(query, 12, [node('button', 'Save', { states: { disabled: true } })], keep);
     expect(ambiguous).toContain('- button "Save" [disabled]');
     expect(ambiguous).toContain('- and 11 more');
+    const mixed = describeLocate(locateQuery({ role: 'button', name: 'Bold' }), 1, [node('button', 'Bold', { states: { pressed: true, mixed: true } })], keep);
+    expect(mixed).toContain('- button "Bold" [mixed]');
   });
 
   it('on no match for a role name, points at the text a status shows in observe instead of retrying it as a name', () => {

@@ -298,13 +298,14 @@ describe('observation truncation and byte budget', () => {
 });
 
 describe('disambiguating attributes', () => {
-  it('renders test IDs, hrefs, and unnamed placeholders for the model', () => {
+  it('renders test IDs, hrefs, unnamed placeholders, and mixed states for the model', () => {
     const tree = node('n1', {
       children: [
         node('n2', { role: 'link', name: 'About', attributes: { href: 'https://app.test/about' } }),
         node('n3', { role: 'listitem', text: 'Alpha', testId: 'item' }),
         node('n4', { role: 'textbox', attributes: { placeholder: 'you@example.test' } }),
         node('n5', { role: 'textbox', name: 'Email', attributes: { placeholder: 'ignored' } }),
+        node('n6', { role: 'checkbox', name: 'All', states: { checked: true, mixed: true } }),
       ],
     });
     const lines = prepareObservation(observation(tree), { redact: NO_REDACT, maxBytes: 4_096 }).text.split('\n');
@@ -313,6 +314,7 @@ describe('disambiguating attributes', () => {
       ' #n3 listitem text="Alpha" testid="item"',
       ' #n4 textbox placeholder="you@example.test"',
       ' #n5 textbox "Email"',
+      ' #n6 checkbox "All" [mixed]',
     ]);
   });
 

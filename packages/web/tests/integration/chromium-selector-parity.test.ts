@@ -280,6 +280,19 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectIds('role=button[name="Save"]', ['pres-svg']);
   });
 
+  it('aligns raw role= names that keep the edge space of an embedded alt, aria-label, svg title, or title', async () => {
+    await setPage(`
+      <a href="#" data-testid="alt">Docs<img alt=" (new tab)" width="8" height="8"></a>
+      <button data-testid="label">Export<span role="img" aria-label=" as CSV">x</span></button>
+      <button data-testid="svg">Open<svg width="8" height="8"><title> menu</title></svg></button>
+      <button data-testid="title">Settings<span title=" (admin)"></span></button>
+    `);
+    for (const [role, name, id] of [['link', 'Docs (new tab)', 'alt'], ['button', 'Export as CSV', 'label'], ['button', 'Open menu', 'svg'], ['button', 'Settings (admin)', 'title']] as const) {
+      expect((await handle.locate(byRole(role, name), op)).map((node) => node.testId)).toEqual([id]);
+      await expectIds(`role=${role}[name="${name}"]`, [id]);
+    }
+  });
+
   it('leaves the title of an empty display: contents element slotted into a button out of its name, but keeps the shadow text of a display: contents host', async () => {
     await setPage('<book-trip><span title="Discount" style="display:contents"></span></book-trip><pay-now><b>Pay</b></pay-now><button data-testid="save"><save-label style="display:contents"></save-label></button>', () => {
       document.querySelector('book-trip')!.attachShadow({ mode: 'open' }).innerHTML = '<button data-testid="book">Book <slot></slot></button>';

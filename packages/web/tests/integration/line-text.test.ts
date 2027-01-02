@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/engine';
 import { openDomPage, type DomPage } from '../helpers/dom-page.ts';
+import { roleNode } from '../helpers/locators.ts';
 
 let page: DomPage;
 
@@ -197,6 +198,30 @@ it('reads the masks that -webkit-text-security paints in text and names, not the
   expect(lines(await observe(`<p ${mask}>a<!-- --> <!-- -->b</p><p ${mask}>straße</p>`))).toEqual(['•••', '•••••••']);
   const named = await observe('<table><tr><td style="-webkit-text-security: disc">AB1234</td></tr></table><button>Reveal <span style="-webkit-text-security: disc">EF9012</span></button>');
   expect(lines(named).filter((line) => line.includes('"'))).toEqual(['row "••••••"', 'cell "••••••" ••••••', 'button "Reveal ••••••" Reveal ••••••']);
+  const fields = await observe(`
+    <style>.m { -webkit-text-security: disc }</style>
+    <input class="m" aria-label="pin" value="PIN22">
+    <textarea class="m" aria-label="code">CODE3</textarea>
+    <select class="m" aria-label="account"><option>ACCT4</option></select>
+    <input class="m" type="button" value=" KEY5 ">
+  `);
+  expect(fields.map((node) => [node.role, node.name, node.value])).toEqual([
+    ['textbox', 'pin', '•••••'],
+    ['textbox', 'code', '•••••'],
+    ['combobox', 'account', '•••••'],
+    ['option', '•••••', undefined],
+    ['button', '••••••', '••••••'],
+  ]);
+  expect((await page.readNode('input[aria-label="pin"]')).value).toBe('PIN22');
+  expect(await page.locate(roleNode('button', 'KEY5'))).toHaveLength(1);
+  const cells = await observe(`
+    <style>.m { -webkit-text-security: disc }</style>
+    <table><tr>
+      <td><input class="m" type="number" aria-label="qty" value="12345"></td>
+      <td><input class="m" list="cities" aria-label="city" value="CITY7"><datalist id="cities"><option>Other</option></datalist></td>
+    </tr></table>
+  `);
+  expect(JSON.stringify(cells)).not.toMatch(/12345|CITY7/);
 });
 
 it('lists each MathML formula as one node with its text, including the clipped copy a KaTeX formula reads', async () => {

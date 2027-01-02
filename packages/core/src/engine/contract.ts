@@ -196,7 +196,9 @@ export interface SemanticNode {
   readonly inputPurpose?: 'username' | 'password' | 'one-time-code' | 'generic-secret' | 'none';
   /**
    * Boolean states the platform reports. `pressed` is a toggle button's
-   * pressed state; `secure` marks a field whose value is never observed.
+   * pressed state; `mixed` marks a `checked` or `pressed` state that is
+   * neither on nor off, such as an indeterminate checkbox; `secure` marks a
+   * field whose value is never observed.
    * `expanded` is present only when the platform reports an expand state:
    * absent means the node cannot expand or its platform does not say (the
    * mobile engine reads it only from React Native's iOS accessibility
@@ -224,6 +226,7 @@ export interface SemanticNode {
         | 'selected'
         | 'expanded'
         | 'pressed'
+        | 'mixed'
         | 'focused'
         | 'hidden'
         | 'secure'

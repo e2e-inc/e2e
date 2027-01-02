@@ -148,7 +148,7 @@ export function actionSpace(ctx: StepExecutorContext, observation: SpaceObservat
       const operations: Operation[] = [];
       const role = node.role ?? '';
       const password = node.inputPurpose === 'password' || node.states?.secure === true;
-      const nativeSelect = role === 'combobox' && (node.children ?? []).some((child) => child.role === 'option');
+      const nativeSelect = role === 'combobox' && optionsOf(node).length > 0;
       const childSelect = underNativeSelect || nativeSelect;
       const checkedRadio = role === 'radio' && node.states?.checked === true;
       const fileInput = node.attributes?.['type'] === 'file';
@@ -215,9 +215,8 @@ export function actionSpace(ctx: StepExecutorContext, observation: SpaceObservat
     for (const operation of operations) {
       const group = targets.get(operation) ?? new Map<string, Target>();
       if (operation === 'select') {
-        for (const [optionIndex, child] of (row.node.children ?? []).entries()) {
+        for (const [optionIndex, child] of optionsOf(row.node).entries()) {
           if (group.size >= MAX_TARGETS) break;
-          if (child.role !== 'option') continue;
           if (child.states?.hidden === true || child.states?.disabled === true) continue;
           const key = `${index}:${optionIndex}`;
           const optionLabel = child.name ?? child.text ?? '';
@@ -299,6 +298,10 @@ const VERBS: Readonly<Record<Operation, string>> = {
 function targetKeyIndex(key: string): string {
   const at = key.indexOf(':');
   return at === -1 ? key : key.slice(0, at);
+}
+
+function optionsOf(select: ExecutorNode): ExecutorNode[] {
+  return (select.children ?? []).flatMap((child) => (child.role === 'group' ? (child.children ?? []) : [child])).filter((child) => child.role === 'option');
 }
 
 function keyboardShowing(node: ExecutorNode): boolean {

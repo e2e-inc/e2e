@@ -82,7 +82,7 @@ describe('role mapping', () => {
     `);
     const { root } = await page.observe();
     const shape = (node: SemanticNode): unknown[] => [node.role, ...(node.children ?? []).map(shape)];
-    expect(root.children?.map(shape)).toEqual([['box'], ['box'], ['link'], ['box'], ['link']]);
+    expect(root.children?.map(shape)).toEqual([['box'], ['box'], ['link'], ['link', ['box']], ['link']]);
   });
 
   it('reads role, expanded, pressed, and disabled without case sensitivity', async () => {

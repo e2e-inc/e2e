@@ -251,11 +251,21 @@ describe('the tree walk through a box with no size', () => {
       <nav aria-label="Floating" data-testid="wrapper">
         <button style="position:fixed;left:0;top:0;width:100px;height:30px">Reset</button>
       </nav>
+      <a href="/product" data-testid="link"><img alt="Kettle" style="float:left;width:40px;height:40px"></a>
+      <a href="/deep" data-testid="deep-link"><span><img alt="Teapot" style="float:left;width:40px;height:40px"></span></a>
+      <div role="dialog" aria-label="Confirm" data-testid="dialog"><div><div style="position:fixed;left:0;top:60px;width:100px;height:30px"><button>OK</button></div></div></div>
     `);
     const nodes = await page.nodes();
     expect(nodes[0]!.states?.hidden).toBeUndefined();
-    expect(nodes.find((node) => node.role === 'button')?.name).toBe('Reset');
-    expect(nodes.find((node) => node.testId === 'wrapper')).toBeUndefined();
+    const wrapper = nodes.find((node) => node.testId === 'wrapper');
+    expect(wrapper).toMatchObject({ role: 'navigation', name: 'Floating' });
+    expect(wrapper?.states?.hidden).toBeUndefined();
+    expect(wrapper?.children?.map((node) => node.name)).toEqual(['Reset']);
+    const link = nodes.find((node) => node.testId === 'link');
+    expect(link).toMatchObject({ role: 'link', name: 'Kettle' });
+    expect(link?.children?.map((node) => node.role)).toEqual(['image']);
+    expect(nodes.find((node) => node.testId === 'deep-link')).toMatchObject({ role: 'link', name: 'Teapot' });
+    expect(nodes.find((node) => node.testId === 'dialog')).toMatchObject({ role: 'dialog', name: 'Confirm' });
   });
 
   it('lists neither the document of a frame with no box nor the options of a select with none', async () => {

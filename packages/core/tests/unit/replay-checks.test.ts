@@ -106,6 +106,7 @@ describe('replay checks', () => {
     expect(checksHold(checks, [cart(other)])).toBe(false);
     expect(checksHold(checks, [cart(off, other)])).toBe(false);
     expect(checksHold(checks, [cart(off), node('duplicate', { testId: 'cart' })])).toBe(false);
+    expect(checksHold(checks, [cart(node('mixed', { ...gift, states: { checked: false, mixed: true } }))])).toBe(false);
   });
 
   it('does not let a result slot certify the opposite message', () => {
@@ -130,6 +131,8 @@ describe('replay checks', () => {
     const password = node('password', { role: 'textbox', name: 'Password', inputPurpose: 'password', states: { secure: true } });
     expect(checkFailure([saved, { role: 'textbox', name: 'Username', check: 'value', expected: 'ada' }], [username('')], [username('ada'), result])).toBeUndefined();
     expect(checkFailure([saved, { role: 'textbox', name: 'Password', check: 'visible' }], [], [password, result])).toBe('check 2 (visible) failed');
+    const pin = (value: string) => node('pin', { role: 'textbox', name: 'PIN', value });
+    expect(checkFailure([saved, { role: 'textbox', name: 'PIN', check: 'value', expected: '••••' }], [pin('')], [pin('••••'), result])).toBe('check 2 (value) failed');
   });
 
   it('does not credit typing when the saved message already showed', () => {
