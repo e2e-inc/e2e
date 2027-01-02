@@ -254,6 +254,13 @@ impl Recording {
         self.clean(call);
     }
 
+    /// Ends the recording and removes its file within the caller's remaining deadline.
+    pub fn discard_within(&mut self, call: &Call) {
+        let _ = self.send_interrupt(call);
+        let _ = self.recorder.wait_end(call);
+        let _ = self.device.shell(&format!("rm -f {}", self.remote), call);
+    }
+
     fn clean(&self, call: &Call) {
         let _ = self.device.shell(&format!("rm -f {}", self.remote), &call.cleanup(CLEANUP));
     }

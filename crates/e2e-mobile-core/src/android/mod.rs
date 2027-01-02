@@ -43,6 +43,12 @@ const DESCRIBE: Duration = Duration::from_secs(5);
 /// Enough to put a device back as it was after a call that has no time left.
 const CLEANUP: Duration = Duration::from_secs(5);
 
+/// All of a session's cleanup, its retry on drop included: stays inside the engine's 10 s close wait.
+const RELEASE: Duration = Duration::from_secs(8);
+
+/// Minimum cleanup budget when a caller closes with little or no budget left.
+const RELEASE_LEAST: Duration = Duration::from_secs(4);
+
 /// How long a phone that dropped off ADB may take to come back. A cable that slipped or a hub that reset takes one to three
 /// seconds, and one that was pulled for good should not hold its test up for long.
 const RECONNECTS: Duration = Duration::from_secs(5);
@@ -231,6 +237,8 @@ struct AndroidSession {
     wifi_on_flights: Option<String>,
     /// Original device language list armed before dispatch so a lost write reply still rolls back.
     locale_to_restore: Option<String>,
+    /// Shared cleanup deadline across `close()` and `Drop` so a hung device cannot stall teardown for 45-75 s.
+    ending: Option<Call>,
 }
 
 impl AndroidSession {
@@ -290,6 +298,7 @@ impl AndroidSession {
             airplane_disabled_wifi: false,
             wifi_on_flights: None,
             locale_to_restore: None,
+            ending: None,
         })
     }
 
@@ -310,25 +319,28 @@ impl AndroidSession {
         Ok(ScreenshotResult { data: picture.to_vec(), width, height, scale })
     }
 
-    /// Gives back what outlives the server on the device.
+    /// Gives back what outlives the server on the device, sharing one bounded deadline across `close()` and `Drop`.
     fn release(&mut self, call: &Call) {
-        self.agent.let_sleep(&call.cleanup(CLEANUP));
+        let limit = call.remaining().clamp(RELEASE_LEAST, RELEASE);
+        let ending = self.ending.get_or_insert_with(|| call.cleanup(limit)).clone();
+        let step = || ending.capped(CLEANUP);
+        let _ = self.restore_locale(&step());
+        let _ = self.stop_standing_in(&step());
+        let _ = self.give_back_location(&step());
+        let _ = self.give_back_wifi(&step());
+        self.restore_wifi_on_flights(&step());
+        self.touches.restore(&self.device, &step());
         if let Some(mut recording) = self.recording.take() {
-            recording.discard(call);
+            recording.discard_within(&step());
         }
-        self.touches.restore(&self.device, &call.cleanup(CLEANUP));
-        let _ = self.restore_locale(&call.cleanup(CLEANUP));
-        let _ = self.stop_standing_in(&call.cleanup(CLEANUP));
-        let _ = self.give_back_location(&call.cleanup(CLEANUP));
-        let _ = self.give_back_wifi(&call.cleanup(CLEANUP));
-        self.restore_wifi_on_flights(&call.cleanup(CLEANUP));
+        self.agent.let_sleep(&step());
     }
 }
 
 impl Drop for AndroidSession {
     /// The server on the device ends by itself when its connection closes.
     fn drop(&mut self) {
-        self.release(&Call::new("closeSession", CLEANUP, crate::call::CancelToken::default()));
+        self.release(&Call::new("closeSession", RELEASE_LEAST, crate::call::CancelToken::default()));
     }
 }
 

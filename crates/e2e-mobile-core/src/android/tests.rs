@@ -38,6 +38,33 @@ fn a_device_says_all_about_itself_in_one_answer_or_keeps_the_name_adb_has() {
 }
 
 #[test]
+fn close_and_drop_share_one_bounded_cleanup_budget_on_a_hung_device() {
+    let hang = Arc::new(AtomicBool::new(false));
+    let stuck = hang.clone();
+    let (_adb, mut session) = phone(
+        move |asked, _stream| {
+            if stuck.load(Ordering::SeqCst) && (asked.starts_with("abb_exec:") || asked.starts_with("shell")) {
+                std::thread::sleep(Duration::from_secs(2));
+                return true;
+            }
+            false
+        },
+        |_, _| Vec::new(),
+    );
+    session.locale_to_restore = Some("en-US".into());
+    session.location_was_off = true;
+    session.airplane_disabled_wifi = true;
+    session.wifi_on_flights = Some("1".into());
+    hang.store(true, Ordering::SeqCst);
+
+    let started = Instant::now();
+    session.ending = Some(Call::new("closeSession", Duration::from_millis(200), crate::call::CancelToken::default()));
+    session.close(&call(5000)).unwrap();
+    drop(session);
+    assert!(started.elapsed() < Duration::from_millis(1200), "close+drop exceeded shared budget: {:?}", started.elapsed());
+}
+
+#[test]
 fn virtual_devices_are_listed_with_the_reason_why_no_other_is() {
     let adb = FakeAdb::refusing(|_| Some("protocol fault"), |_, _| {});
     let avd = emulator::Avd { name: "Pixel_9".into(), directory: None };
