@@ -4,12 +4,19 @@ import type { SessionHost } from '../session/host.ts';
 import { OpenSessionArgsSchema } from '../session/open-options.ts';
 import { defineMcpTool, redacting, textResult, type McpToolSpec } from '../session-tools/mcp-result.ts';
 
-export type McpSessionHost = Pick<SessionHost, 'open' | 'catalog' | 'call' | 'close'>;
+const DiscoveryEngineRefSchema = z
+  .object({
+    package: z.string().min(1).describe('The package, with a subpath when the factory lives on one: @e2e-dev/desktop'),
+    export: z.string().min(1).optional().describe('The export to query; default: the default export'),
+  })
+  .strict();
+
+export type McpSessionHost = Pick<SessionHost, 'open' | 'listApps' | 'catalog' | 'call' | 'close'>;
 
 const SESSION_ARGUMENT = 'Session ID from open_session; optional while one session is open';
 
 export function mcpToolSpecs(host: McpSessionHost): readonly McpToolSpec[] {
-  return [openSpec(host), catalogSpec(host), callSpec(host), closeSpec(host)].map(redacting);
+  return [openSpec(host), listAppsSpec(host), catalogSpec(host), callSpec(host), closeSpec(host)].map(redacting);
 }
 
 function openSpec(host: McpSessionHost): McpToolSpec {
@@ -26,6 +33,31 @@ function openSpec(host: McpSessionHost): McpToolSpec {
     readOnly: false,
     openWorld: true,
     call: async (args, extra) => textResult((await host.open(args, extra.signal)).text),
+  });
+}
+
+function listAppsSpec(host: McpSessionHost): McpToolSpec {
+  return defineMcpTool({
+    name: 'list_apps',
+    description:
+      'List installed and currently running apps that an engine can drive, with their display names, localized names, bundle IDs, and running status. Loads the named engine without opening a session or launching any app.',
+    inputSchema: z.object({
+      engine: z
+        .union([z.string().min(1), DiscoveryEngineRefSchema])
+        .describe('The engine package to query, e.g. "@e2e-dev/desktop", or {package, export?}'),
+      query: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Optional case-insensitive substring filter matched against app name, host-locale display name, bundle file name, and bundle ID (other locales are matched at launch resolution, not by query)'),
+      runningOnly: z
+        .boolean()
+        .optional()
+        .describe('When true, list only currently running apps'),
+    }).strict(),
+    readOnly: false,
+    openWorld: true,
+    call: async (args, extra) => textResult(await host.listApps(args, extra.signal)),
   });
 }
 

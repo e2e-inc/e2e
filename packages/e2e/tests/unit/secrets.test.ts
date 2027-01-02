@@ -8,6 +8,7 @@ import {
   requireSecret,
   secrets,
   setSecretRegistry,
+  withSecretRegistry,
   type SecretRegistry,
 } from '@e2e-dev/core/lib/secrets';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
@@ -180,5 +181,20 @@ describe('holdSecretRegistry', () => {
     setSecretRegistry(withAdmin);
     release();
     expect(resolves('admin')).toBe(true);
+  });
+
+  it('isolates an async scope with withSecretRegistry without affecting the outer hold', async () => {
+    const release = holdSecretRegistry(withAdmin);
+    try {
+      expect(credentials.user('admin').username).toBe('admin@example.com');
+      await withSecretRegistry(undefined, async () => {
+        expect(() => credentials.user('admin')).toThrow(expect.objectContaining({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' }));
+        await Promise.resolve();
+        expect(() => credentials.user('admin')).toThrow(expect.objectContaining({ code: 'AUTH_CREDENTIAL_UNAVAILABLE' }));
+      });
+      expect(credentials.user('admin').username).toBe('admin@example.com');
+    } finally {
+      release();
+    }
   });
 });

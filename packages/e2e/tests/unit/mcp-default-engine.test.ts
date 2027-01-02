@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { loadEngine } from '../../src/session/default-engine.ts';
+import { loadAppDiscovery, loadEngine } from '../../src/session/default-engine.ts';
 
 const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
 
@@ -190,6 +190,65 @@ describe('loadEngine', () => {
       message: expect.stringContaining('needs a valid platform'),
     });
     expect(await loadEngine({ package: 'needs-app', options: { app: { url: 'http://localhost:3000' } } }, lookup)).toMatchObject({ name: 'fake' });
+  });
+});
+
+describe('loadAppDiscovery', () => {
+  it('uses factory.listApps directly without invoking the factory and rejects factories without listApps as UNSUPPORTED_CAPABILITY', async () => {
+    install(
+      lookup.cwd,
+      'discoverable',
+      [
+        'let calls = 0;',
+        'function desktop() {',
+        '  calls += 1;',
+        "  throw new Error('factory must not be invoked during discovery');",
+        '}',
+        'desktop.listApps = async () => [{ bundleId: "com.apple.calculator", name: "Calculator", running: false }];',
+        'export default desktop;',
+        'export const named = Object.assign(function custom() { calls += 1; throw new Error("unused"); }, { listApps: async () => [{ bundleId: "com.example.named", name: "Named", running: true }] });',
+        'export const getCalls = () => calls;',
+      ].join('\n'),
+    );
+    install(
+      lookup.cwd,
+      'no-discovery',
+      [
+        'let calls = 0;',
+        'export default function mobile() {',
+        '  calls += 1;',
+        "  throw new Error('factory must not be invoked when listApps is absent');",
+        '}',
+        'export const nonFunction = Object.assign(function bogus() { calls += 1; }, { listApps: true });',
+        'export const getCalls = () => calls;',
+      ].join('\n'),
+    );
+
+    const discovered = await loadAppDiscovery({ package: 'discoverable' }, lookup);
+    expect(discovered.name).toBe('desktop');
+    await expect(discovered.listApps({ signal: new AbortController().signal })).resolves.toEqual([
+      { bundleId: 'com.apple.calculator', name: 'Calculator', running: false },
+    ]);
+
+    const named = await loadAppDiscovery({ package: 'discoverable', export: 'named' }, lookup);
+    expect(named.name).toBe('custom');
+    await expect(named.listApps({ signal: new AbortController().signal })).resolves.toEqual([
+      { bundleId: 'com.example.named', name: 'Named', running: true },
+    ]);
+
+    await expect(loadAppDiscovery({ package: 'no-discovery' }, lookup)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: 'engine "mobile" (no-discovery) does not support listing apps',
+    });
+    await expect(loadAppDiscovery({ package: 'no-discovery', export: 'nonFunction' }, lookup)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: 'engine "bogus" (no-discovery) does not support listing apps',
+    });
+
+    const discoverableMod = (await import(path.join(lookup.cwd, 'node_modules', 'discoverable', 'index.js'))) as { getCalls: () => number };
+    const noDiscoveryMod = (await import(path.join(lookup.cwd, 'node_modules', 'no-discovery', 'index.js'))) as { getCalls: () => number };
+    expect(discoverableMod.getCalls()).toBe(0);
+    expect(noDiscoveryMod.getCalls()).toBe(0);
   });
 });
 

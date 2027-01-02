@@ -313,6 +313,31 @@ export interface EngineDoctorCheck {
   readonly message?: string;
 }
 
+/** Optional pre-launch app discovery attached to an engine factory export (for example, `desktop.listApps`). */
+export interface EngineAppDiscovery {
+  /** Lists installed and currently running apps this engine can drive without opening a session. */
+  readonly listApps: (options: EngineListAppsOptions) => Promise<readonly EngineDiscoveredApp[]>;
+}
+
+/** Handed to `listApps` when a caller discovers apps before opening a session. */
+export interface EngineListAppsOptions {
+  /** Aborts when the discovery request is cancelled or times out. */
+  readonly signal: AbortSignal;
+}
+
+/** One installed or running app reported by an engine's `listApps` hook. */
+export interface EngineDiscoveredApp {
+  /** App identifier accepted by `app.bundleId` (for example, a macOS bundle ID). */
+  readonly bundleId: string;
+  /** Canonical display name of the app (for example, `Calculator`). */
+  readonly name: string;
+  /** Localized display name for the host locale when different from `name` (for example, `계산기`). */
+  readonly localizedName?: string;
+  /** Path to the app bundle or executable on disk, when known. */
+  readonly appPath?: string;
+  /** Whether at least one copy of the app is currently running. */
+  readonly running: boolean;
+}
 
 /** Handed to every `dispose`. */
 export interface EngineDisposeOptions {

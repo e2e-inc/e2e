@@ -6,13 +6,16 @@ import {
   revocableHandle,
   rejectUnknownOptions,
   type Engine,
+  type EngineAppDiscovery,
+  type EngineDiscoveredApp,
+  type EngineListAppsOptions,
   type EngineSessionHandle,
   type LocatorActionKind,
   type PointerActionKind,
 } from '@e2e-dev/core/engine';
 import { validateDesktopApp, type NamedDesktopApp } from './app.ts';
 import type { AppOpenOptions } from '@e2e-dev/core';
-import { loadNativeDriver, type DesktopDriver } from './driver.ts';
+import { call as callDriver, loadNativeDriver, translate, type DesktopDriver } from './driver.ts';
 import type { DesktopExtension } from './fixtures.ts';
 import { createDesktopMouse } from './mouse.ts';
 import { hostPlatform, requireSupportedOS, resolveOptions, unsupportedPlatform, type DesktopOptions, type DesktopPlatform, type ResolvedDesktopOptions } from './options.ts';
@@ -22,6 +25,8 @@ const ACTIONS: readonly LocatorActionKind[] = ['tap', 'secondaryTap', 'fill', 'c
 
 const PHYSICAL_ACTIONS: readonly LocatorActionKind[] = [...ACTIONS, 'doubleTap', 'hover'];
 const PHYSICAL_POINTER_ACTIONS: readonly PointerActionKind[] = ['tap', 'doubleTap', 'secondaryTap', 'hover'];
+
+const LIST_APPS_TIMEOUT_MS = 15_000;
 
 /** One desktop context. Its operations fail with `INVALID_STATE` after disposal. */
 export type DesktopHandle = EngineSessionHandle<DesktopExtension>;
@@ -33,15 +38,50 @@ export type DesktopHandle = EngineSessionHandle<DesktopExtension>;
  */
 export interface DesktopEngine<Platform extends string = string> extends Engine<undefined, Platform, DesktopExtension> {}
 
+/** The `desktop()` factory, with read-only app discovery attached for `list_apps` before an `app` is chosen. */
+export interface DesktopFactory extends EngineAppDiscovery {
+  (options: DesktopOptions): DesktopEngine<DesktopPlatform>;
+}
+
+export async function listDesktopApps(
+  loadDriver: () => DesktopDriver,
+  checkHost: boolean,
+  { signal }: EngineListAppsOptions,
+): Promise<readonly EngineDiscoveredApp[]> {
+  if (checkHost) requireSupportedOS();
+  const driver = loadDriver();
+  const apps = await callDriver(() => driver.listApps(), {
+    label: 'listApps',
+    input: false,
+    signal,
+    timeoutMs: LIST_APPS_TIMEOUT_MS,
+  }).catch((cause: unknown) => {
+    throw translate(cause, 'listApps', false);
+  });
+  return apps.map((entry) => ({
+    bundleId: entry.bundleId,
+    name: entry.name,
+    ...(entry.localizedName === undefined ? {} : { localizedName: entry.localizedName }),
+    appPath: entry.appPath,
+    running: entry.running,
+  }));
+}
+
 /**
  * Drives one app on this machine, one context at a time. The platform
  * is the host OS (`macos` or `windows`). A config can load on any OS,
  * but preparation rejects an unsupported host before the first test.
  */
-export function desktop(options: DesktopOptions): DesktopEngine<DesktopPlatform> {
-  const platform = hostPlatform() ?? 'macos';
-  return defineDesktop(resolveOptions(options), platform, loadNativeDriver, validateDesktopApp(options?.app, platform), true);
-}
+export const desktop: DesktopFactory = Object.assign(
+  function desktop(options: DesktopOptions): DesktopEngine<DesktopPlatform> {
+    const platform = hostPlatform() ?? 'macos';
+    return defineDesktop(resolveOptions(options), platform, loadNativeDriver, validateDesktopApp(options?.app, platform), true);
+  },
+  {
+    listApps: (options: EngineListAppsOptions): Promise<readonly EngineDiscoveredApp[]> =>
+      listDesktopApps(loadNativeDriver, true, options),
+  },
+);
 
 export function defineDesktop(
   resolved: ResolvedDesktopOptions,

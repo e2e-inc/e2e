@@ -676,6 +676,41 @@ export interface EngineDoctorCheck {
 | `status` | `pass`; `warn` for something a run handles on its own, slower, such as a first-run download; `fail` for something that stops a run; `skip` for a check that does not apply to this target. |
 | `message` | One line: what was found and, unless it passed, what to do. |
 
+#### `listApps`
+
+Optional pre-launch app discovery attached directly to an exported engine
+factory function (`EngineAppDiscovery`), called by [`e2e mcp`'s `list_apps`](/reference/mcp#list_apps)
+without creating an engine instance or calling `provision` or `start`. Keep it
+read-only: never launch, install, or attach to an app. Honor `signal` and reject
+with `CANCELLED` when it aborts; reject with `UNSUPPORTED_CAPABILITY` on
+platforms where discovery is unavailable.
+
+```ts
+export interface EngineAppDiscovery {
+  readonly listApps: (options: EngineListAppsOptions) => Promise<readonly EngineDiscoveredApp[]>;
+}
+
+export interface EngineListAppsOptions {
+  readonly signal: AbortSignal;
+}
+
+export interface EngineDiscoveredApp {
+  readonly bundleId: string;
+  readonly name: string;
+  readonly localizedName?: string;
+  readonly appPath?: string;
+  readonly running: boolean;
+}
+```
+
+| Field | Description |
+| --- | --- |
+| `bundleId` | App identifier accepted by `app.bundleId` (for example, a macOS bundle ID). |
+| `name` | Canonical display name of the app (for example, `Calculator`). |
+| `localizedName` | Host-locale display name when different from `name` (for example, `계산기`). |
+| `appPath` | Path to the app bundle or executable on disk, when known. |
+| `running` | Whether at least one copy of the app is currently running. |
+
 #### `start`
 
 Starts an `EngineRuntime`, such as a browser process or a connection to a

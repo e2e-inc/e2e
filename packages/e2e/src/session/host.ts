@@ -1,15 +1,17 @@
+import type { EngineDiscoveredApp } from '@e2e-dev/core/lib/engine/index';
 import { openInteractiveSession } from '../agent/interactive-session.ts';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
 import { isAgentError } from '@e2e-dev/core/lib/agent/error';
-import { classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, type ErrorCategory } from '@e2e-dev/core/lib/internal/errors';
+import { asEngineError, classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, isE2EError, type ErrorCategory } from '@e2e-dev/core/lib/internal/errors';
 import { openInitialApp } from '@e2e-dev/core/lib/run/app';
 import { resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
-import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
+import { abortError, cancelledError, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { navigationLabel, redactUrlsInText } from '@e2e-dev/core/lib/internal/urls';
 import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wire.ts';
 import { outputLayout } from '../run/output.ts';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { withSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import { openStandaloneSession, type StandaloneSession } from './standalone.ts';
 import { ServicePool } from './service-pool.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
@@ -20,6 +22,7 @@ import { sessionFills, sessionSecretLines, sessionSecretParams } from '../sessio
 import { appLines } from './app-lines.ts';
 import { SESSION_BOUNDS } from '../session-tools/bounds.ts';
 import type { EngineSession, LoadedConfig } from './config.ts';
+import type { DiscoveryEngine, DiscoveryEngineRef } from './default-engine.ts';
 import { SessionRecorder } from '../session-tools/recording.ts';
 import { sessionHints, type SessionGateway, type SessionHints } from '../session-tools/surface.ts';
 import { SessionRegistry } from './registry.ts';
@@ -94,6 +97,11 @@ type AttachedSession = {
 
 type Session = LiveSession | AttachedSession;
 
+export interface ListAppsOptions {
+  readonly engine: string | DiscoveryEngineRef;
+  readonly query?: string | undefined;
+  readonly runningOnly?: boolean | undefined;
+}
 type ConfigSource = { readonly file: string } | { readonly engine: EngineSession };
 
 const ENGINE_DEFAULTS = 'engine defaults, with no config file';
@@ -103,6 +111,7 @@ export interface SessionHostOptions {
   readonly locateConfig: (configPath: string | undefined) => string;
   readonly loadConfig: (configPath: string, graph: string) => Promise<LoadedConfig>;
   readonly loadEngineConfig: (session: EngineSession) => Promise<ResolvedRunConfig>;
+  readonly loadEngine: (ref: DiscoveryEngineRef) => Promise<DiscoveryEngine>;
   readonly trackWork?: ((work: Promise<unknown>) => void) | undefined;
   readonly env: NodeJS.ProcessEnv;
   readonly headed: boolean;
@@ -187,6 +196,51 @@ export class SessionHost {
     });
   }
 
+  async listApps(options: ListAppsOptions, signal?: AbortSignal): Promise<string> {
+    const effectiveSignal = signal === undefined ? this.shutdown.signal : AbortSignal.any([this.shutdown.signal, signal]);
+    if (effectiveSignal.aborted) {
+      throw abortError(effectiveSignal, cancelledError);
+    }
+    const discoveryAbort = new AbortController();
+    const relayAbort = (): void => {
+      withSecretRegistry(undefined, () => {
+        discoveryAbort.abort(effectiveSignal.reason);
+      });
+    };
+    effectiveSignal.addEventListener('abort', relayAbort, { once: true });
+    try {
+      return await withSecretRegistry(undefined, async () => {
+        const ref: DiscoveryEngineRef = typeof options.engine === 'string' ? { package: options.engine } : options.engine;
+        const loadPending = startAsync(() => this.options.loadEngine(ref));
+        this.options.trackWork?.(loadPending);
+        void loadPending.catch(() => undefined);
+        const engine = await withAbort(loadPending, discoveryAbort.signal, cancelledError);
+        if (discoveryAbort.signal.aborted) {
+          throw abortError(discoveryAbort.signal, cancelledError);
+        }
+        const listAppsHook = engine.listApps;
+        if (typeof listAppsHook !== 'function') {
+          throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `engine "${engine.name}" (${ref.package}) does not support listing apps`);
+        }
+        let rawApps: unknown;
+        try {
+          const listPending = startAsync(() => listAppsHook.call(engine, { signal: discoveryAbort.signal }));
+          this.options.trackWork?.(listPending);
+          void listPending.catch(() => undefined);
+          rawApps = await withAbort(listPending, discoveryAbort.signal, cancelledError);
+        } catch (cause) {
+          throw translateListAppsError(cause);
+        }
+        if (discoveryAbort.signal.aborted) {
+          throw abortError(discoveryAbort.signal, cancelledError);
+        }
+        const apps = validateDiscoveredApps(engine.name, rawApps);
+        return formatDiscoveredApps(engine.name, apps, options.query, options.runningOnly === true);
+      });
+    } finally {
+      effectiveSignal.removeEventListener('abort', relayAbort);
+    }
+  }
   async close(reason: string, session?: string, endedBy: SessionEndedBy = 'agent'): Promise<SessionClose> {
     if (session === undefined && !this.sessions.hasLive) return { closed: false, text: NOTHING_OPEN };
     try {
@@ -716,6 +770,181 @@ export class SessionHost {
   }
 }
 
+function startAsync<T>(fn: () => Promise<T> | T): Promise<T> {
+  try {
+    return Promise.resolve(fn());
+  } catch (cause) {
+    return Promise.reject(cause);
+  }
+}
+
+function translateListAppsError(cause: unknown): E2EError {
+  if (isE2EError(cause)) return classifyError(cause);
+  const engineError = asEngineError(cause);
+  if (engineError !== undefined) {
+    switch (engineError.code) {
+      case 'CANCELLED':
+        return new InfrastructureError('CANCELLED', engineError.message || 'operation cancelled', { cause });
+      case 'UNSUPPORTED_CAPABILITY':
+        return new ConfigurationError('UNSUPPORTED_CAPABILITY', engineError.message, { cause });
+      case 'APP_UNREACHABLE':
+        return new InfrastructureError('APP_UNREACHABLE', engineError.message, { cause });
+      default:
+        return new InfrastructureError('ENGINE_FAILURE', engineError.message || errorMessage(cause), { cause });
+    }
+  }
+  return new InfrastructureError('ENGINE_FAILURE', errorMessage(cause), { cause });
+}
+
+function validateDiscoveredApps(engineName: string, value: unknown): readonly EngineDiscoveredApp[] {
+  if (!Array.isArray(value)) {
+    throw new InfrastructureError('ENGINE_FAILURE', `engine "${engineName}" listApps() must return an array of discovered apps`);
+  }
+  return value.map((item: unknown, index: number) => {
+    if (typeof item !== 'object' || item === null) {
+      throw new InfrastructureError('ENGINE_FAILURE', `engine "${engineName}" listApps()[${index}] must be an object`);
+    }
+    const { bundleId, name, localizedName, appPath, running } = item as Record<string, unknown>;
+    if (typeof bundleId !== 'string' || bundleId === '') {
+      throw new InfrastructureError('ENGINE_FAILURE', `engine "${engineName}" listApps()[${index}].bundleId must be a non-empty string`);
+    }
+    if (typeof name !== 'string' || name === '') {
+      throw new InfrastructureError('ENGINE_FAILURE', `engine "${engineName}" listApps()[${index}].name must be a non-empty string`);
+    }
+    if (typeof running !== 'boolean') {
+      throw new InfrastructureError('ENGINE_FAILURE', `engine "${engineName}" listApps()[${index}].running must be a boolean`);
+    }
+    if (localizedName !== undefined && typeof localizedName !== 'string') {
+      throw new InfrastructureError('ENGINE_FAILURE', `engine "${engineName}" listApps()[${index}].localizedName must be a string when present`);
+    }
+    if (appPath !== undefined && typeof appPath !== 'string') {
+      throw new InfrastructureError('ENGINE_FAILURE', `engine "${engineName}" listApps()[${index}].appPath must be a string when present`);
+    }
+    return {
+      bundleId,
+      name,
+      ...(localizedName === undefined ? {} : { localizedName }),
+      ...(appPath === undefined ? {} : { appPath }),
+      running,
+    };
+  });
+}
+
+function caseFold(text: string): string {
+  const upper = text.includes('\u0131')
+    ? text.replace(/[^\u0131]+/gu, (segment) => segment.toUpperCase())
+    : text.toUpperCase();
+  return upper.toLowerCase().replaceAll('ß', 'ss').replaceAll('ς', 'σ').normalize('NFC');
+}
+
+function normalizeAppSearchKey(text: string): string {
+  const cleaned = text.normalize('NFC').replace(/\p{Cf}/gu, '').trim().replace(/\s+/gu, ' ');
+  return caseFold(cleaned);
+}
+
+function stripAppSuffix(text: string): string {
+  return text.replace(/\.(?:app|exe)$/iu, '');
+}
+
+function appPathBase(appPath: string | undefined): string | undefined {
+  if (appPath === undefined || appPath.trim() === '') return undefined;
+  const trimmed = appPath.replace(/[/\\]+$/u, '');
+  const base = trimmed.slice(Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1).trim();
+  return base === '' ? undefined : base;
+}
+
+function appPathStem(base: string | undefined): string | undefined {
+  if (base === undefined) return undefined;
+  const stem = stripAppSuffix(base).trim();
+  return stem === '' ? undefined : stem;
+}
+
+function escapeInlineField(text: string): string {
+  // oxlint-disable-next-line no-control-regex -- escaping control characters is the point
+  return text.normalize('NFC').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, (ch) => {
+    switch (ch) {
+      case '\n':
+        return '\\n';
+      case '\r':
+        return '\\r';
+      case '\t':
+        return '\\t';
+      default:
+        return `\\u${ch.codePointAt(0)!.toString(16).padStart(4, '0')}`;
+    }
+  });
+}
+
+function formatDiscoveredApps(
+  engineName: string,
+  apps: readonly EngineDiscoveredApp[],
+  query: string | undefined,
+  runningOnly: boolean,
+): string {
+  const safeEngineName = escapeInlineField(engineName);
+  const trimmedQuery = query?.normalize('NFC').trim();
+  const hasQuery = trimmedQuery !== undefined && trimmedQuery !== '';
+  const needle = hasQuery ? normalizeAppSearchKey(trimmedQuery) : undefined;
+  const strippedQuery = hasQuery ? stripAppSuffix(trimmedQuery).trim() : undefined;
+  const strippedNeedle =
+    strippedQuery !== undefined && strippedQuery !== '' && strippedQuery !== trimmedQuery
+      ? normalizeAppSearchKey(strippedQuery)
+      : undefined;
+  const filtered = apps.filter((app) => {
+    if (runningOnly && !app.running) return false;
+    if (!hasQuery) return true;
+    if (needle === undefined || needle === '') return false;
+    const base = appPathBase(app.appPath);
+    const stem = appPathStem(base);
+    if ([app.name, app.localizedName, base, stem, app.bundleId].some((field) => field !== undefined && normalizeAppSearchKey(field).includes(needle))) {
+      return true;
+    }
+    if (strippedNeedle !== undefined && strippedNeedle !== '') {
+      return [app.name, app.localizedName, stem].some((field) => field !== undefined && normalizeAppSearchKey(field).includes(strippedNeedle));
+    }
+    return false;
+  });
+  if (filtered.length === 0) {
+    const scope = runningOnly ? 'running apps' : 'apps';
+    const filter = !hasQuery ? '' : ` matching ${JSON.stringify(trimmedQuery)}`;
+    return `No ${scope}${filter} found on engine "${safeEngineName}".`;
+  }
+  const bundleIdCounts = new Map<string, number>();
+  for (const app of apps) {
+    const key = normalizeAppSearchKey(app.bundleId);
+    bundleIdCounts.set(key, (bundleIdCounts.get(key) ?? 0) + 1);
+  }
+  const runningCount = filtered.filter((app) => app.running).length;
+  const noun = filtered.length === 1 ? 'app' : 'apps';
+  const filterParts = [
+    ...(runningOnly ? ['running only'] : []),
+    ...(!hasQuery ? [] : [`matching ${JSON.stringify(trimmedQuery)}`]),
+  ];
+  const filterClause = filterParts.length === 0 ? '' : ` (${filterParts.join(', ')})`;
+  const runningClause = runningOnly ? '' : `, ${runningCount} running`;
+  let hasDuplicateWithPath = false;
+  const lines = filtered.map((app) => {
+    const display = formatAppDisplay(app);
+    const status = app.running ? ' [running]' : '';
+    const isDuplicateId = (bundleIdCounts.get(normalizeAppSearchKey(app.bundleId)) ?? 0) > 1;
+    const appPath = isDuplicateId && app.appPath !== undefined && app.appPath.trim() !== '' ? app.appPath : undefined;
+    if (appPath !== undefined) hasDuplicateWithPath = true;
+    const pathClause = appPath === undefined ? '' : ` - ${escapeInlineField(appPath)}`;
+    return `- ${display} (${escapeInlineField(app.bundleId)})${status}${pathClause}`;
+  });
+  const duplicateHint = hasDuplicateWithPath ? ' (or {app: {appPath: "<path>"}} for duplicate bundle IDs)' : '';
+  const header = `${filtered.length} ${noun} on ${safeEngineName}${filterClause}${runningClause}. Pass {app: {bundleId: "<id>"}} in engine.options to open_session${duplicateHint}:`;
+  return [header, ...lines].join('\n');
+}
+
+function formatAppDisplay(app: EngineDiscoveredApp): string {
+  const name = escapeInlineField(app.name);
+  const localizedRaw = app.localizedName?.normalize('NFC').trim();
+  if (localizedRaw === undefined || localizedRaw === '' || normalizeAppSearchKey(localizedRaw) === normalizeAppSearchKey(app.name)) {
+    return name;
+  }
+  return `${escapeInlineField(localizedRaw)} / ${name}`;
+}
 function selectSessionTarget(config: ResolvedConfig, name: string | undefined, hint: string): ResolvedTarget {
   const names = config.targets.map((target) => `"${target.name}"`).join(', ');
   if (name !== undefined) {
