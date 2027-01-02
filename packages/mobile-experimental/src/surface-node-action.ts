@@ -28,7 +28,7 @@ const COVER_READ_MAX_AGE_MS = 1_000;
 
 const DRAG_HOLD_MS = 600;
 const DRAG_MS = 500;
-const DRAG_REST_MS = 100;
+const DRAG_REST_MS = 150;
 const GESTURES: ReadonlySet<LocatorAction['kind']> = new Set(['swipe', 'scrollTo', 'scrollIntoView']);
 
 export function refuseFill(binding: NodeBinding, kind: LocatorAction['kind']): EngineError {
