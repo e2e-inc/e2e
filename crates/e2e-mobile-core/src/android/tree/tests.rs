@@ -709,3 +709,20 @@ fn chrome_indeterminate_checkbox_state_description_maps_to_mixed() {
     let t = tree(vec![window(APPLICATION, 1, "com.android.chrome", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), cb])]);
     assert_eq!(read(&t, false).nodes[1].checked, Some(Checked::Mixed(Mixed::Mixed)));
 }
+
+#[test]
+fn chrome_range_slider_strips_restated_value_prefix_from_label() {
+    let slider = |text: &str| {
+        let mut s = node(1, bits::CLICKABLE, [40, 200, 900, 280]);
+        s.class = Some("android.widget.SeekBar".into());
+        s.text = Some(text.into());
+        s.range = Some(Range { min: 0.0, max: 100.0, current: 40.0 });
+        let t = tree(vec![window(APPLICATION, 1, "com.android.chrome", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), s])]);
+        let nodes = read(&t, false).nodes;
+        (nodes[1].label.clone(), nodes[1].value.clone())
+    };
+    assert_eq!(slider("40, Volume"), (Some("Volume".into()), Some("40".into())));
+    assert_eq!(slider("40%, Brightness"), (Some("Brightness".into()), Some("40".into())));
+    assert_eq!(slider("100,000, Budget"), (Some("100,000, Budget".into()), Some("40".into())));
+    assert_eq!(slider("Volume"), (Some("Volume".into()), Some("40".into())));
+}
