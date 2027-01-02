@@ -66,6 +66,7 @@ async function assertAndroidInstalled(
 ): Promise<void> {
   const result = await runner.execText(adb, ['-s', serial, 'shell', 'pm', 'path', appId], options);
   if (result.exitCode === 0 && /^package:\S+/m.test(result.stdout)) return;
+  throwIfTransportFailure(result, serial, `checking whether "${appId}" is installed`);
   const detail = result.stderr.trim();
   const confirmedAbsent =
     result.exitCode !== 0 &&
