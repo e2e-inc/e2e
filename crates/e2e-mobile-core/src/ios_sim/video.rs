@@ -260,12 +260,12 @@ enum Finish {
 }
 
 /// Decides whether to cancel or finalize the `AVAssetWriter` after the frame loop exits.
-/// A cancelled start, zero written frames, or a failed `AVAssetWriter` always cancels and removes the file instead of waiting
-/// on `finishWritingWithCompletionHandler:`. Otherwise (for example when the simulator shut down mid-recording), frames written
-/// so far are finalized while preserving any loop error as the root cause if `finish()` also fails.
+/// A cancelled start, non-retryable frame error, zero written frames, or a failed `AVAssetWriter` always cancels and removes
+/// the file instead of waiting on `finishWritingWithCompletionHandler:`. Retryable screen-loss shutdowns with a healthy writer
+/// finalize frames written so far, keeping the loop error as the root cause if `finish()` also fails.
 fn finish_plan(has_frames: bool, writer_failure: Option<DriverFailure>, outcome: Outcome<()>, length: Duration) -> Finish {
     if let Err(failure) = &outcome
-        && failure.code == DriverErrorCode::Cancelled
+        && !failure.retryable
     {
         return Finish::Cancel(failure.clone());
     }
@@ -538,6 +538,7 @@ mod tests {
         let cancelled = || DriverFailure::new(DriverErrorCode::Cancelled, "recording cancelled");
         assert_eq!(finish_plan(true, None, Ok(()), len), Finish::Complete(len, None));
         assert_eq!(finish_plan(true, Some(async_err()), Err(encoder()), len), Finish::Cancel(encoder()), "failed writer surfaces loop error");
+        assert_eq!(finish_plan(true, None, Err(encoder()), len), Finish::Cancel(encoder()), "non-retryable frame error is never swallowed");
         assert_eq!(finish_plan(true, Some(async_err()), Ok(()), len), Finish::Cancel(async_err()), "async writer failure surfaces AVAssetWriter error");
         assert_eq!(finish_plan(true, None, Err(shutdown()), len), Finish::Complete(len, Some(shutdown())), "healthy writer keeps frames on shutdown");
         assert_eq!(finish_plan(true, None, Err(cancelled()), len), Finish::Cancel(cancelled()), "discarded start cancels even if a frame landed");
