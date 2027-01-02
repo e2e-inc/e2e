@@ -190,11 +190,23 @@ describe('electron()', () => {
     const runtime = await startRuntime();
     const handle = await runtime.launch({ signal });
     const extension = handle.extend!(testSteps(1_000), {} as Screen);
-    expect(Object.keys(extension.app ?? {}).toSorted()).toEqual(['evaluate', 'menu', 'userDataDir']);
+    expect(Object.keys(extension.app ?? {}).toSorted()).toEqual(process.platform === 'darwin' ? ['evaluate', 'menu', 'userDataDir'] : ['evaluate', 'userDataDir']);
+    expect(typeof extension.app?.menu.items).toBe('function');
+    expect(typeof extension.app?.menu.click).toBe('function');
     expect(Object.keys(extension.context ?? {}).toSorted()).toEqual(['onDialog', 'waitForDownload']);
     expect(typeof handle.openApp).toBe('function');
     expect(Object.keys(extension.metadata ?? {}).toSorted()).toEqual(['chromium', 'version']);
     expect(extension.metadata?.chromium).toBeUndefined();
+
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    try {
+      const linuxExtension = handle.extend!(testSteps(1_000), {} as Screen);
+      expect(Object.keys(linuxExtension.app ?? {}).toSorted()).toEqual(['evaluate', 'userDataDir']);
+      expect(typeof linuxExtension.app?.menu.items).toBe('function');
+    } finally {
+      Object.defineProperty(process, 'platform', originalPlatform);
+    }
     await runtime.dispose({ signal });
   });
 });

@@ -9,6 +9,7 @@ import {
   OperationQueue,
   resolveExpression,
   TestError,
+  waitDeadline,
   type EngineCall,
   type EngineDoctorCheck,
   type EngineDoctorOptions,
@@ -30,10 +31,11 @@ import {
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
 import { abortError, call, DriverFailure, loadNativeDriver, translate, type ActOptions, type DesktopDriver, type DriverCall, type Envelope, type Launched, type MouseMoveOptions, type PointerTarget, type PressOptions, type RawWindow, type Reopened, type RunningCopy } from './driver.ts';
-import type { DesktopMouseButton } from './fixtures.ts';
+import type { DesktopMenuItem, DesktopMouseButton } from './fixtures.ts';
 import { toCombo } from './keys.ts';
+import { menuItems, pressMenuPath, translateMenuError } from './menu.ts';
 import { checkAppPath, inheritedEnv, sleep, sweepStateDirectories } from './launch-ownership.ts';
-import { launchArgumentList, type DesktopApp } from './app.ts';
+import { launchArgumentList, type DeclaredDesktopApp } from './app.ts';
 import type { WindowsRead } from './launch-report.ts';
 import { QUIT, STATUS_ITEMS_UNREAD, windowReadable } from './launch-wait.ts';
 import { ancestors, bounded, holds, pressable, sameNode, wholeInReadWithItemsOutOfView } from './node-checks.ts';
@@ -60,8 +62,13 @@ interface OpenHandle {
   readonly onEvent?: (event: EngineEvent) => void;
 }
 
+interface PendingMenuInput {
+  readonly cancel: () => void;
+  readonly done: Promise<void>;
+}
+
 export interface SurfaceStartOptions {
-  readonly app: DesktopApp;
+  readonly app: DeclaredDesktopApp;
   readonly projectRoot: string;
   readonly headed: boolean;
   readonly signal: AbortSignal;
@@ -152,7 +159,7 @@ function isDisambiguatedKey(childKey: string): boolean {
 
 export class DesktopSurface {
   private driver: DesktopDriver | undefined;
-  private app: DesktopApp = {};
+  private app: DeclaredDesktopApp = {};
   private projectRoot = process.cwd();
   private launchTarget: LaunchTarget | undefined;
   private foreground = false;
@@ -173,6 +180,8 @@ export class DesktopSurface {
   private clipboardHolder: number | undefined;
   private readonly pointerQueue = new OperationQueue();
   private closingApp = 0;
+  private readonly pendingMenuControllers = new Set<AbortController>();
+  private readonly pendingMenuInputs = new Set<PendingMenuInput>();
   private pointerHolder: number | undefined;
   private pointerUsed = false;
   private readonly pendingHeldHolders = new Set<number>();
@@ -250,6 +259,7 @@ export class DesktopSurface {
     this.forget();
     this.closing += 1;
     try {
+      await this.drainMenuInput(signal, timeoutMs);
       await this.releasePointer(signal, timeoutMs);
       await this.releaseClipboard(signal, timeoutMs);
       await this.appProcess.quit(signal, timeoutMs);
@@ -260,12 +270,16 @@ export class DesktopSurface {
 
   async dispose(signal: AbortSignal, timeoutMs = QUIT_CEILING_MS): Promise<void> {
     let quit = false;
+    this.handle = undefined;
+    this.closing += 1;
     try {
+      await this.drainMenuInput(signal, timeoutMs);
       await this.releasePointer(signal, timeoutMs);
       await this.releaseClipboard(signal, timeoutMs);
       await this.appProcess.quit(signal, timeoutMs);
       quit = true;
     } finally {
+      this.closing -= 1;
       await this.appProcess.close(quit);
       this.driver = undefined;
       this.handle = undefined;
@@ -273,6 +287,42 @@ export class DesktopSurface {
       this.pendingHeldHolders.clear();
       this.pendingIdleHolders.clear();
       this.forget();
+    }
+  }
+
+  private async drainMenuInput(signal: AbortSignal, timeoutMs: number): Promise<void> {
+    for (const controller of Array.from(this.pendingMenuControllers)) {
+      controller.abort();
+    }
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    while (this.pendingMenuInputs.size > 0) {
+      const pending = Array.from(this.pendingMenuInputs);
+      for (const entry of pending) entry.cancel();
+      const remaining = deadline - Date.now();
+      if (signal.aborted || remaining <= 0) {
+        this.notice('a pending menu click did not finish before closing');
+        return;
+      }
+      let timer: NodeJS.Timeout | undefined;
+      let onAbort: (() => void) | undefined;
+      const cutOff = new Promise<'cutoff'>((resolve) => {
+        timer = setTimeout(() => resolve('cutoff'), remaining);
+        onAbort = () => resolve('cutoff');
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      try {
+        const result = await Promise.race([
+          Promise.all(pending.map((entry) => entry.done)).then(() => 'drained' as const),
+          cutOff,
+        ]);
+        if (result === 'cutoff') {
+          this.notice('a pending menu click did not finish before closing');
+          return;
+        }
+      } finally {
+        clearTimeout(timer);
+        if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
+      }
     }
   }
 
@@ -391,7 +441,7 @@ export class DesktopSurface {
     }
   }
 
-  async doctor(info: Pick<EngineDoctorOptions, 'projectRoot' | 'signal'> & { readonly app: DesktopApp }): Promise<readonly EngineDoctorCheck[]> {
+  async doctor(info: Pick<EngineDoctorOptions, 'projectRoot' | 'signal'> & { readonly app: DeclaredDesktopApp }): Promise<readonly EngineDoctorCheck[]> {
     const checks: EngineDoctorCheck[] = [];
     let driver: DesktopDriver | undefined;
     try {
@@ -437,6 +487,7 @@ export class DesktopSurface {
     this.closingApp += 1;
     let launched: Launched | undefined;
     try {
+      await this.drainMenuInput(operation.signal, operation.timeoutMs);
       await this.releasePointer(operation.signal, operation.timeoutMs);
       if (this.options.attach) {
         const copy = await this.appProcess.attach(target, operation);
@@ -576,6 +627,7 @@ export class DesktopSurface {
       async () => {
         this.closingApp += 1;
         try {
+          await this.drainMenuInput(signal, timeoutMs);
           await this.releasePointer(signal, timeoutMs);
         } catch (cause) {
           this.closingApp -= 1;
@@ -1544,6 +1596,105 @@ export class DesktopSurface {
     }
   }
 
+  private requireMacMenu(what: string): void {
+    if (this.platform !== 'macos') {
+      throw unsupported(`${what} runs on macOS only: Windows apps draw their own menus inside each window`);
+    }
+  }
+
+  async menuItems(context: EngineCall): Promise<readonly DesktopMenuItem[]> {
+    this.requireMacMenu('app.menu');
+    this.requireApp();
+    const operation = withDeadline(context);
+    const owner = this.handle;
+    const pid = this.appProcess.pid;
+    if (pid === undefined) throw invalidState('the app is not running; open it with app.open()');
+    await this.requireRunning();
+    if (this.handle !== owner) {
+      throw invalidState('app.menu.items: the context that asked for the menu closed before the read went to the driver');
+    }
+    if (this.appProcess.pid !== pid) {
+      throw invalidState('app.menu.items: the app closed or restarted before the read went to the driver');
+    }
+    this.unlessLocked();
+    const raw = await this.read('app.menu.items', operation, (driver, timeoutMs) => driver.menuBar(pid, timeoutMs)).catch((cause: unknown) => {
+      if (cause instanceof DriverFailure && cause.code === 'ELEMENT_NOT_FOUND') this.unlessLocked();
+      throw translateMenuError(cause, 'app.menu.items', false);
+    });
+    if (this.handle !== owner) {
+      throw invalidState('app.menu.items: the context closed while reading the menu');
+    }
+    if (this.appProcess.pid !== pid) {
+      throw invalidState('app.menu.items: the app closed or restarted while reading the menu');
+    }
+    return menuItems(raw);
+  }
+
+  async clickMenu(menuPath: readonly (string | RegExp)[], context: EngineCall): Promise<void> {
+    this.requireMacMenu('app.menu');
+    this.requireApp();
+    if (this.closing > 0 || this.closingApp > 0) {
+      throw invalidState('app.menu.click: the context or app closed before the click went to the driver; nothing was sent');
+    }
+    const closeController = new AbortController();
+    this.pendingMenuControllers.add(closeController);
+    const operation = withDeadline({ ...context, signal: AbortSignal.any([context.signal, closeController.signal]) });
+    const owner = this.handle;
+    const pid = this.appProcess.pid;
+    if (pid === undefined) {
+      this.pendingMenuControllers.delete(closeController);
+      throw invalidState('the app is not running; open it with app.open()');
+    }
+    const requireSameApp = async (): Promise<void> => {
+      if (this.closing > 0 || this.closingApp > 0) {
+        throw invalidState('app.menu.click: the context or app closed before the click went to the driver; nothing was sent');
+      }
+      await this.requireRunning();
+      if (this.handle !== owner) {
+        throw invalidState('app.menu.click: the context that asked for the click closed before the click went to the driver; nothing was sent');
+      }
+      if (this.appProcess.pid !== pid) {
+        throw invalidState('app.menu.click: the app closed or restarted before the click went to the driver; nothing was sent');
+      }
+      if (this.closing > 0 || this.closingApp > 0) {
+        throw invalidState('app.menu.click: the context or app closed before the click went to the driver; nothing was sent');
+      }
+    };
+    try {
+      await requireSameApp();
+      this.unlessLocked();
+      await pressMenuPath({
+        deadline: waitDeadline(operation.timeoutMs),
+        signal: operation.signal,
+        path: menuPath,
+        readLevel: async (labels) => {
+          await requireSameApp();
+          this.unlessLocked();
+          return await this.read('app.menu.click', operation, (driver, timeoutMs) => driver.menuLevel({ pid, path: [...labels], timeoutMs })).catch((cause: unknown) => {
+            if (cause instanceof DriverFailure && cause.code === 'ELEMENT_NOT_FOUND') this.unlessLocked();
+            throw translateMenuError(cause, 'app.menu.click', false);
+          });
+        },
+        click: async (labels, titles) => {
+          await requireSameApp();
+          this.unlessLocked();
+          await this.menuInput('app.menu.click', operation, (driver, inputId, timeoutMs) => driver.menuClick({ pid, path: labels, titles, inputId, timeoutMs })).catch((cause: unknown) => {
+            if (cause instanceof DriverFailure && cause.notDelivered && cause.code === 'ELEMENT_NOT_FOUND') this.unlessLocked();
+            throw translateMenuError(cause, 'app.menu.click', true);
+          });
+        },
+      });
+      await this.settle(operation);
+    } catch (cause) {
+      if (!context.signal.aborted && closeController.signal.aborted) {
+        throw invalidState('app.menu.click: the context or app closed before the click completed');
+      }
+      throw cause;
+    } finally {
+      this.pendingMenuControllers.delete(closeController);
+    }
+  }
+
   async screenshot(options: EngineScreenshotOptions, context: EngineCall): Promise<Uint8Array<ArrayBuffer>> {
     this.requireApp();
     if (options.fullPage === true) throw unsupported(FULL_PAGE_REFUSAL);
@@ -1598,6 +1749,42 @@ export class DesktopSurface {
       signal: operation.signal,
       timeoutMs: operation.timeoutMs,
       onCutOff: () => this.driver?.cancelInput(inputId),
+    });
+  }
+
+  private async menuInput<T>(label: string, operation: EngineCall, start: (driver: DesktopDriver, inputId: number, timeoutMs: number) => Promise<Envelope<T>>): Promise<T> {
+    const driver = this.requireDriver();
+    if (this.closing > 0 || this.closingApp > 0) {
+      throw invalidState(`${label}: the context or app closed before the click went to the driver; nothing was sent`);
+    }
+    if (operation.signal.aborted) throw abortError(operation.signal, label);
+    const timeoutMs = operation.timeoutMs;
+    if (timeoutMs <= 0) throw new EngineError('OPERATION_TIMEOUT', `${label}: the operation's budget ran out before it was sent`, { retryable: false, cause: NOT_SENT });
+    const inputId = driver.inputId();
+    let cancelled = false;
+    const cancel = (): void => {
+      if (cancelled) return;
+      cancelled = true;
+      this.driver?.cancelInput(inputId);
+    };
+    const raw = start(driver, inputId, timeoutMs);
+    let entry!: PendingMenuInput;
+    const done = raw.then(
+      () => {
+        this.pendingMenuInputs.delete(entry);
+      },
+      () => {
+        this.pendingMenuInputs.delete(entry);
+      },
+    );
+    entry = { cancel, done };
+    this.pendingMenuInputs.add(entry);
+    return await call(() => raw, {
+      label,
+      input: true,
+      signal: operation.signal,
+      timeoutMs,
+      onCutOff: cancel,
     });
   }
 
