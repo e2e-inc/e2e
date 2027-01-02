@@ -232,10 +232,16 @@ function rolesOf(entry: ProjectedNode, platform: MobilePlatform): readonly [stri
 
 const TEXT_ENTRY_KINDS: ReadonlySet<string> = new Set(['text-field', 'text-view', 'search', 'combobox']);
 
+const HEADING_LINK_DESCRIPTION = /^heading(?: [1-6])? link(?: visited)?$/;
+
 function kindOf(entry: ProjectedNode, platform: MobilePlatform): string {
   const node = entry.raw;
   const kind = classKind(entry, platform);
   if (node.editable === true) return kind !== undefined && TEXT_ENTRY_KINDS.has(kind) ? kind : 'text-field';
+  if (node.roleDescription !== undefined && HEADING_LINK_DESCRIPTION.test(normalize(node.roleDescription))) {
+    const parentDesc = entry.parent?.raw.roleDescription;
+    return parentDesc !== undefined && HEADING_LINK_DESCRIPTION.test(normalize(parentDesc)) ? 'link' : 'heading';
+  }
   if (node.heading) return 'heading';
   const described = node.roleDescription === undefined ? undefined : DESCRIBED_KINDS.get(normalize(node.roleDescription));
   return described ?? kind ?? plainSpelling(roleOrElement(node));

@@ -291,6 +291,31 @@ export function menuTriggerOf(entry: ProjectedNode, index: readonly ProjectedNod
   return undefined;
 }
 
+const HEADING_LINK_DESCRIPTION = /^heading(?: [1-6])? link(?: visited)?$/;
+
+function isHeadingLinkDescription(description: string | undefined): boolean {
+  return description !== undefined && HEADING_LINK_DESCRIPTION.test(description.toLowerCase());
+}
+
+function webHeadingLinkRole(source: RawNode, parent: ProjectedNode | undefined): string | undefined {
+  if (!isHeadingLinkDescription(source.roleDescription)) return undefined;
+  return isHeadingLinkDescription(parent?.raw.roleDescription) ? 'link' : 'heading';
+}
+
+function resolveProjectedRole(
+  source: RawNode,
+  parent: ProjectedNode | undefined,
+  kind: string,
+  android: boolean,
+  echoesLink: boolean,
+  nativeRole: string | undefined,
+): string | undefined {
+  return editableRole(
+    webHeadingLinkRole(source, parent) ?? describedRole(source, echoesLink) ?? pressedRole(source, kind, android, nativeRole),
+    source.editable,
+  );
+}
+
 function foldedPlaceholder(
   source: RawNode,
   kids: readonly number[],
@@ -446,7 +471,7 @@ export function projectSnapshot(
     const android = isAndroidClass(source.role);
     const spelled = android || (kind !== 'other' && kind !== 'button') ? undefined : reactNativeValue(source);
     const nativeRole = isMenuTrigger(source, parent) ? 'group' : roleOf(kind, android, source.subrole, containerKind(parent));
-    const role = editableRole(describedRole(source, echoedTexts.has(position)) ?? pressedRole(source, kind, android, nativeRole), source.editable);
+    const role = resolveProjectedRole(source, parent, kind, android, echoedTexts.has(position), nativeRole);
     const editable = source.editable === true || (role !== undefined && TEXT_INPUT_ROLES.has(role));
     const fieldValue = spelled === undefined ? source.value : spelled.value;
     const value = source.hintShowing ? '' : fieldValue;

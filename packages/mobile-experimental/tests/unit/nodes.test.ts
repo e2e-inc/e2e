@@ -614,6 +614,22 @@ describe('snapshot projection', () => {
     expect(screenTitle(project([{ role: 'android.view.ViewGroup', identifier: 'com.example:id/toolbar' }]))).toBeUndefined();
   });
 
+  it('projects nested Android web heading links as outer heading and inner link across Chromium description variants', () => {
+    const { index } = project([
+      { depth: 0, role: 'android.webkit.WebView' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'heading link', heading: false, label: 'News' },
+      { depth: 2, role: 'android.view.View', roleDescription: 'heading link', heading: false, label: 'News', touchable: true },
+      { depth: 1, role: 'android.view.View', roleDescription: 'heading 2 link visited', heading: true, label: 'Docs' },
+      { depth: 2, role: 'android.view.View', roleDescription: 'heading 2 link visited', heading: true, label: 'Docs', touchable: true },
+    ]);
+    expect(index.slice(1).map((entry) => [entry.node.name, entry.node.role])).toEqual([
+      ['News', 'heading'],
+      ['News', 'link'],
+      ['Docs', 'heading'],
+      ['Docs', 'link'],
+    ]);
+  });
+
 });
 
 describe('nodes under the soft keyboard', () => {
