@@ -1562,9 +1562,11 @@ impl State {
                 Ok(Some(crate::ios_xctest::Found { url: folder.to_string_lossy().into_owned(), pids }))
             }
         };
+        let terminated = std::cell::Cell::new(false);
         let end = |pids: &[u64]| {
             let Some(&pid) = pids.first() else { return Ok(()) };
             change(touched, call, || device.terminate(&bundle_id))?;
+            terminated.set(true);
             if ends_within(pid as i32, LINK_STARTS, call)? { Ok(()) } else { Err(DriverFailure::engine(format!("{bundle_id} did not end")).delivered()) }
         };
         let send = || {
@@ -1575,8 +1577,11 @@ impl State {
             change(touched, call, || device.install(&build.bundle))?;
             Ok(device.app(&build.bundle_id).ok().and_then(|app| app.bundle).map(|folder| folder.to_string_lossy().into_owned()))
         };
-        installs.install(params, &bundle_id, find, end, send, call)?;
-        self.forget_opened(&bundle_id);
+        let outcome = installs.install(params, &bundle_id, find, end, send, call);
+        if outcome.is_ok() || terminated.get() {
+            self.forget_opened(&bundle_id);
+        }
+        outcome?;
         Ok(self.device.app(&bundle_id)?.info)
     }
 
