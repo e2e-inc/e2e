@@ -562,7 +562,8 @@ fn discover_entries_from_bundles(collected: CollectedBundles, deduplicate_by_id:
 }
 
 /// Discovers installed apps from `collected` and merges `running_apps` by canonical bundle path,
-/// falling back to bundle ID only when a running app has no bundle URL/path and the ID is unique.
+/// falling back to bundle ID only when a running app has no bundle URL/path and the ID is unique
+/// across all discovered installed bundles (before deduplication).
 fn discover_entries_with_running(collected: CollectedBundles, deduplicate_by_id: bool, running_apps: &[RunningAppSnapshot]) -> Vec<AppEntry> {
     let file_manager = NSFileManager::defaultManager();
     let preferred_languages = NSLocale::preferredLanguages();
@@ -577,10 +578,12 @@ fn discover_entries_with_running(collected: CollectedBundles, deduplicate_by_id:
     let mut entries: Vec<AppEntry> = Vec::new();
     let mut indices_by_id: HashMap<String, Vec<usize>> = HashMap::new();
     let mut index_by_path: HashMap<PathBuf, usize> = HashMap::new();
+    let mut installed_count_by_id: HashMap<String, usize> = HashMap::new();
 
     for bundle_path in collected.top_level.into_iter().chain(collected.nested) {
         let Some(entry) = read_bundle_entry(&bundle_path, &file_manager, &preferred_languages, &preferred_locale_keys) else { continue };
         let key = normalize_id_key(&entry.app.bundle_id);
+        *installed_count_by_id.entry(key.clone()).or_insert(0) += 1;
         if deduplicate_by_id && indices_by_id.contains_key(&key) {
             continue;
         }
@@ -621,7 +624,7 @@ fn discover_entries_with_running(collected: CollectedBundles, deduplicate_by_id:
             continue;
         }
 
-        if let Some([idx]) = indices_by_id.get(&id_key).map(Vec::as_slice) {
+        if let (Some(1), Some([idx])) = (installed_count_by_id.get(&id_key).copied(), indices_by_id.get(&id_key).map(Vec::as_slice)) {
             apply_running_metadata(&mut entries[*idx], running_app.localized_name.as_deref());
         }
     }
@@ -1373,21 +1376,26 @@ mod tests {
             assert!(dedup_running.app.running);
             assert_eq!(dedup_running.app.localized_name.as_deref(), Some("Running Build Display"));
 
-            // Ambiguous bundle-ID fallback (no bundle URL with two siblings) must not copy running status onto either sibling.
-            let ambiguous_collected = collect_bundle_paths_in(std::slice::from_ref(&apps_dir));
-            let ambiguous = discover_entries_with_running(
-                ambiguous_collected,
-                false,
-                &[RunningAppSnapshot {
-                    bundle_id: "dev.review.shared".to_owned(),
-                    localized_name: Some("Ambiguous Running".to_owned()),
-                    bundle_path: None,
-                    activation_policy: NSApplicationActivationPolicy::Regular,
-                }],
-            );
-            for sibling in ambiguous.iter().filter(|item| item.app.bundle_id == "dev.review.shared") {
-                assert!(!sibling.app.running);
-                assert_eq!(sibling.app.localized_name, None);
+            // Ambiguous bundle-ID fallback (no bundle URL with two siblings) must not copy running status onto either sibling,
+            // both with and without deduplication.
+            for deduplicate_by_id in [false, true] {
+                let ambiguous_collected = collect_bundle_paths_in(std::slice::from_ref(&apps_dir));
+                let ambiguous = discover_entries_with_running(
+                    ambiguous_collected,
+                    deduplicate_by_id,
+                    &[RunningAppSnapshot {
+                        bundle_id: "dev.review.shared".to_owned(),
+                        localized_name: Some("Ambiguous Running".to_owned()),
+                        bundle_path: None,
+                        activation_policy: NSApplicationActivationPolicy::Regular,
+                    }],
+                );
+                let siblings: Vec<_> = ambiguous.iter().filter(|item| item.app.bundle_id == "dev.review.shared").collect();
+                assert_eq!(siblings.len(), if deduplicate_by_id { 1 } else { 2 });
+                for sibling in siblings {
+                    assert!(!sibling.app.running);
+                    assert_eq!(sibling.app.localized_name, None);
+                }
             }
 
             let _ = std::fs::remove_dir_all(&root);
