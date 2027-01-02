@@ -462,7 +462,10 @@ impl AndroidSession {
 
     fn install_file(&mut self, params: &AppInstallParams, file: File, size: u64, user: &str, call: &Call) -> Outcome<InstalledAppInfo> {
         let bytes = size.to_string();
-        let command = ["package", "install", "-r", "-t", "--user", user, "-S", &bytes];
+        let mut command = vec!["package", "install", "-r", "-t", "--user", user, "-S", &bytes];
+        if let Some(package) = params.bundle_id.as_deref() {
+            command.extend(["--pkg", package]);
+        }
         let answer = self.device.cmd_with_file(&command, file, size, call)?;
         if !answer.contains("Success") {
             let failure = said(call, "Android did not install the app", &answer);
@@ -1434,6 +1437,8 @@ fn install_hint(answer: &str) -> Option<&'static str> {
         Some("sign the APK (v2 or later) before installing")
     } else if answer.contains("INSTALL_PARSE_FAILED_NOT_APK") {
         Some("the APK is incomplete or damaged: build or download it again")
+    } else if answer.contains("specified package") && answer.contains("inconsistent with") {
+        Some("the APK holds another app: check its bundle id")
     } else {
         None
     }

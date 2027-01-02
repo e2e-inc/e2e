@@ -77,6 +77,7 @@ fn install_hints_explain_common_android_package_manager_failures() {
         ("Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]", "storage"),
         ("Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES]", "sign"),
         ("Failure [INSTALL_PARSE_FAILED_NOT_APK]", "incomplete or damaged"),
+        ("Failure [INSTALL_FAILED_INVALID_APK: specified package com.a inconsistent with com.b]", "check its bundle id"),
     ] {
         let hint = install_hint(answer).unwrap_or_else(|| panic!("missing hint for {answer}"));
         assert!(hint.contains(expected), "{answer} -> {hint}");

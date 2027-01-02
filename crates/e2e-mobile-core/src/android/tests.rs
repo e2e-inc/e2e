@@ -1664,6 +1664,49 @@ fn only_an_install_of_the_very_build_that_is_there_is_skipped() {
 }
 
 #[test]
+fn install_passes_pkg_for_a_named_bundle_id_and_rejects_a_mismatched_apk() {
+    let apk = std::env::temp_dir().join(format!("e2e-pkg-check-{}.apk", std::process::id()));
+    let mut payload = b"PK\x03\x04PK\x05\x06".to_vec();
+    payload.resize(26, 0);
+    std::fs::write(&apk, &payload).unwrap();
+
+    let expected = payload.clone();
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        let Some(command) = words(asked) else { return false };
+        if !command.starts_with("package install") {
+            return false;
+        }
+        assert_eq!(read_exact(stream, expected.len()), expected);
+        let answer = if command.contains("--pkg dev.app") {
+            "Failure [INSTALL_FAILED_INVALID_APK: specified package dev.app inconsistent with dev.other]"
+        } else {
+            "Success"
+        };
+        stream.write_all(answer.as_bytes()).is_ok()
+    };
+    let (adb, mut session) = phone(service, |operation, _| match operation {
+        op if op == Operation::NewestApp as u8 => Wire::default().text("dev.other").0,
+        op if op == Operation::App as u8 => Wire::default().text("dev.other").text("Other").text("1.0").byte(0).0,
+        _ => Vec::new(),
+    });
+
+    let mismatched = AppInstallParams { path: apk.to_string_lossy().into_owned(), bundle_id: Some("dev.app".into()), reinstall: false };
+    let failure = session.install_app(&mismatched, &call(5000)).unwrap_err();
+    assert!(!failure.delivered);
+    assert!(failure.hint.as_deref().unwrap_or("").contains("check its bundle id"), "{:?}", failure.hint);
+
+    let unnamed = AppInstallParams { path: apk.to_string_lossy().into_owned(), bundle_id: None, reinstall: false };
+    let installed = session.install_app(&unnamed, &call(5000)).unwrap();
+    assert_eq!(installed.bundle_id, "dev.other");
+
+    let installs: Vec<_> = commands(&adb).into_iter().filter(|c| c.starts_with("package install")).collect();
+    assert_eq!(installs.len(), 2);
+    assert!(installs[0].contains("--pkg dev.app"), "{}", installs[0]);
+    assert!(!installs[1].contains("--pkg"), "{}", installs[1]);
+    std::fs::remove_file(&apk).unwrap();
+}
+
+#[test]
 fn a_tap_at_a_covered_element_waits_until_it_is_uncovered() {
     let covered = Arc::new(AtomicBool::new(true));
     let (touches, over) = (Arc::new(AtomicUsize::new(0)), covered.clone());
