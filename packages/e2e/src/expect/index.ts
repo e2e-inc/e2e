@@ -1,5 +1,5 @@
 import type { Locator, Screen, WindowScreen } from '@e2e-dev/core/lib/types';
-import type { AsymmetricMatcher, AsyncExpectation, Class, Expect, BrowserScreenExpectation, PassExpectation, ScreenExpectation, SoftValueExpectation, ValueExpectation, WindowScreenExpectation } from '../types/expect.ts';
+import type { AsymmetricMatcher, AsyncExpectation, Class, Expect, BrowserScreenExpectation, ImageBytesExpectation, PassExpectation, ScreenExpectation, SoftValueExpectation, ValueExpectation, WindowScreenExpectation } from '../types/expect.ts';
 import type { VideoExpectation, VideoWindow } from '../types/video-review.ts';
 import { locatorInternals, screenInternals } from '@e2e-dev/core/lib/locator/screen';
 import { createAsyncExpectation } from './async.ts';
@@ -16,6 +16,7 @@ function dispatch(actual: WindowScreen & { url(): Promise<string> }, message?: s
 function dispatch(actual: WindowScreen, message?: string): WindowScreenExpectation;
 function dispatch(actual: Screen, message?: string): ScreenExpectation;
 function dispatch<F extends () => unknown>(actual: F, message?: string): PassExpectation<F>;
+function dispatch<B extends Uint8Array>(actual: B, message?: string): ImageBytesExpectation<B>;
 function dispatch<V extends VideoWindow>(actual: V, message?: string): VideoExpectation<V>;
 function dispatch<T>(actual: T, message?: string): ValueExpectation<T>;
 function dispatch(actual: unknown, message?: string): AsyncExpectation | ScreenExpectation | ValueExpectation<unknown> {
@@ -36,6 +37,7 @@ function soft(actual: WindowScreen & { url(): Promise<string> }, message?: strin
 function soft(actual: WindowScreen, message?: string): WindowScreenExpectation;
 function soft(actual: Screen, message?: string): ScreenExpectation;
 function soft<F extends () => unknown>(actual: F, message?: string): PassExpectation<F, SoftValueExpectation<F>, undefined>;
+function soft<B extends Uint8Array>(actual: B, message?: string): ImageBytesExpectation<B, SoftValueExpectation<B>, undefined>;
 function soft<V extends VideoWindow>(actual: V, message?: string): VideoExpectation<V, SoftValueExpectation<V>, undefined>;
 function soft<T>(actual: T, message?: string): SoftValueExpectation<T>;
 function soft(actual: unknown, message?: string): AsyncExpectation | ScreenExpectation | SoftValueExpectation<unknown> {

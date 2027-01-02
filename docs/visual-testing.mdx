@@ -245,6 +245,24 @@ Keep the locator checks. A model can miss a defect or report one that isn't
 there. See [video assertions](/reference/expect#video-assertions-experimental)
 for setup, limits, and errors.
 
+## Compare saved images
+
+If another tool already captured a screenshot, or your app exports a chart,
+read the PNG and a reviewed reference into buffers and pass them to
+[`toMatchImage`](/reference/expect#tomatchimage). It compares them once and
+does not use stored screenshots or the `toHaveScreenshot` config.
+
+```ts title="tests/drawer.e2e.ts"
+import { readFile } from 'node:fs/promises';
+import { expect, test } from 'e2e';
+
+test('the drawer is open', async () => {
+  const actual = await readFile('artifacts/drawer.png');
+  const reference = await readFile('references/drawer.png');
+  await expect(actual).toMatchImage(reference);
+});
+```
+
 ## Next
 
 <CardGroup cols={2}>
