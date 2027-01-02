@@ -35,6 +35,7 @@ pub enum Operation {
     Display = 26,
     /// Ends a `Touch` or a `Drag` that is still going on.
     Stop = 27,
+    CaretToEnd = 28,
 }
 
 impl Operation {
@@ -44,7 +45,7 @@ impl Operation {
         match self {
             Hello | Tree | Shot | Settle | ReadClipboard | LockState | ReadLocale | Foreground | App | Apps | Permissions | Keyboard | NewestApp | Bind
             | HasCrashed | Display | Stop => false,
-            Touch | Drag | Hover | Key | Type | Focus | SetText | Paste | WriteClipboard | WriteLocale => true,
+            Touch | Drag | Hover | Key | Type | Focus | SetText | CaretToEnd | Paste | WriteClipboard | WriteLocale => true,
         }
     }
 }

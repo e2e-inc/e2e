@@ -30,6 +30,8 @@ final class Input {
    * touch over at the first one, so one that jumps to the end scrolls nothing.
    */
   private static final int LEAST_MOVES = 4;
+  /** How long a field may take to say that its caret moved. Chrome moves it in another process than the one that takes keys. */
+  private static final long CARET_MS = 500;
   /** A field restarts its input connection when its text is replaced, and loses keys that arrive before that is done. */
   private static final long AFTER_EDIT_MS = 50;
   private static final long PASTE_MS = 500;
@@ -528,6 +530,26 @@ final class Input {
       focused = field;
     }
     return focused;
+  }
+
+  /**
+   * Puts the caret behind the text of the field that has the focus, as a tap leaves it where the finger came down. What the
+   * app selected when its field got the focus stays selected, for the next key to replace.
+   */
+  void caretToEnd() throws Exception {
+    AccessibilityNodeInfo field = field();
+    CharSequence text = field == null || field.isShowingHintText() ? null : field.getText();
+    if (text == null || text.length() == 0 || field.getTextSelectionStart() != field.getTextSelectionEnd()) return;
+    int end = text.length();
+    Bundle arguments = new Bundle();
+    arguments.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, end);
+    arguments.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end);
+    // A native field refuses when the caret is there already.
+    if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, arguments)) return;
+    sent = true;
+    screen.stirred();
+    long deadline = SystemClock.uptimeMillis() + CARET_MS;
+    while (field.refresh() && field.getTextSelectionEnd() != end && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(MOVE_MS);
   }
 
   /** Whether a field is the one a tap is for: the one at the point, or the one that was read as `view`, whatever point it left. */

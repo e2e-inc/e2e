@@ -52,6 +52,7 @@ export const OPERATIONS = Object.keys({
   fill: true,
   typeText: true,
   pressKey: true,
+  caretToEnd: true,
   dismissKeyboard: true,
   back: true,
   home: true,

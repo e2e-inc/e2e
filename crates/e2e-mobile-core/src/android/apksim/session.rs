@@ -610,6 +610,13 @@ impl MobileSession for ApksimSession {
         self.changing(|session| session.press_user_key(params.key, call))
     }
 
+    fn caret_to_end(&mut self, call: &Call) -> Outcome<()> {
+        if self.server.is_none() {
+            return Ok(());
+        }
+        self.changing(|session| session.ask(Operation::CaretToEnd, &Arguments::default(), call)?.map_err(|(_, failure)| failure).map(drop))
+    }
+
     fn dismiss_keyboard(&mut self, call: &Call) -> Outcome<()> {
         self.changing(|session| session.close_keyboard(call))
     }

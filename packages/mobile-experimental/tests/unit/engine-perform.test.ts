@@ -96,6 +96,65 @@ describe('perform', () => {
     expect(h.fake.steps(before)).toEqual([key === 'Enter' ? 'pressKey' : 'typeText']);
   });
 
+  it('skips tapping an already-focused Android field on focus() and waits for focus when switching fields', async () => {
+    autoAdvanceTimers();
+    let readsAfterTap = 0;
+    let readsBeforeCaret = 0;
+    let tapped = false;
+    const h = harness({ platform: 'android', settle: false, transition: 0 });
+    h.fake.respond('tap', () => {
+      tapped = true;
+      return null;
+    });
+    h.fake.respond('caretToEnd', () => {
+      readsBeforeCaret = readsAfterTap;
+      return null;
+    });
+    h.fake.respond('snapshot', () => {
+      if (tapped) readsAfterTap += 1;
+      const moved = tapped && readsAfterTap >= 3;
+      return {
+        nodes: [
+          { depth: 0, role: 'android.widget.FrameLayout' },
+          { depth: 1, role: 'android.widget.EditText', label: 'First', editable: true, focused: !moved, rect: { x: 20, y: 100, width: 300, height: 48 } },
+          { depth: 1, role: 'android.widget.EditText', label: 'Second', editable: true, focused: moved, rect: { x: 20, y: 200, width: 300, height: 48 } },
+        ],
+      };
+    });
+    await openHandle(h);
+    const testCall = { ...operation(), origin: 'test' as const };
+    const first = await observed(h, 'First');
+    let before = h.fake.calls.length;
+    await h.handle.perform!(first.ref, { kind: 'focus' }, testCall);
+    expect(h.fake.of('tap', before)).toEqual([]);
+    expect(h.fake.of('caretToEnd', before)).toEqual([]);
+
+    const second = await observed(h, 'Second');
+    before = h.fake.calls.length;
+    await h.handle.perform!(second.ref, { kind: 'focus' }, testCall);
+    expect(h.fake.of('tap', before)).toHaveLength(1);
+    expect(h.fake.of('caretToEnd', before)).toHaveLength(1);
+    expect(readsBeforeCaret).toBeGreaterThanOrEqual(3);
+
+    h.fake.respond('snapshot', () => ({
+      nodes: [
+        { depth: 0, role: 'android.widget.FrameLayout' },
+        { depth: 1, role: 'android.widget.EditText', label: 'Search trigger', editable: true, focused: false, rect: { x: 20, y: 80, width: 300, height: 48 } },
+      ],
+    }));
+    const trigger = await observed(h, 'Search trigger');
+    h.fake.respond('tap', () => {
+      h.fake.respond('snapshot', () => ({
+        nodes: [
+          { depth: 0, role: 'android.widget.FrameLayout' },
+          { depth: 1, role: 'android.widget.EditText', label: 'Search query', editable: true, focused: true, rect: { x: 20, y: 180, width: 300, height: 48 } },
+        ],
+      }));
+      return null;
+    });
+    await h.handle.perform!(trigger.ref, { kind: 'focus' }, testCall);
+  });
+
   it.each([
     ['one that was never focused', false],
     ['one an earlier read showed focused', true],

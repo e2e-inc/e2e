@@ -17,7 +17,7 @@ import { isWithin, mayTakeText, type ProjectedNode } from './nodes.ts';
 import { bindNode, samePlace, systemAlert, type Aim, type NodeBinding, type Screen } from './screen.ts';
 import { behindAnotherApp, contains, inGestureStrip, notActionable, shownViewport, sleep, underKeyboard, underSystemAlert, unsupported, type InputBudget } from './support.ts';
 import { confirmChecked } from './surface-checked.ts';
-import { pressKey, type Reached } from './surface-press.ts';
+import { focusField, pressKey, type Reached } from './surface-press.ts';
 import type { SurfaceHost } from './surface-rest.ts';
 import type { SurfaceScroll } from './surface-scroll.ts';
 import type { FillParams } from './wire.ts';
@@ -207,9 +207,14 @@ export class NodeAction {
   private async focus(target: NodeBinding): Promise<unknown> {
     if (!isFocusableField(target.node)) throw unsupported(`only editable fields take focus; node ${target.id} is ${target.node.role ?? 'unknown'}`);
     if (this.deterministic && this.fieldFocus(target) === 'confirmed') return undefined;
-    const { aim, found } = await this.reach(target);
-    if (!isFocusableField(found.node)) throw unsupported(`only editable fields take focus; node ${found.id} is ${found.node.role ?? 'unknown'}`);
-    return this.input.send((call) => this.driver.tap(aim, call));
+    const reachFocusable = async () => {
+      const reached = await this.reach(target);
+      if (!isFocusableField(reached.found.node)) {
+        throw unsupported(`only editable fields take focus; node ${reached.found.id} is ${reached.found.node.role ?? 'unknown'}`);
+      }
+      return reached;
+    };
+    return focusField({ host: this.host, scroll: this.scroll, entry: target, operation: this.operation, input: this.input, reach: reachFocusable });
   }
 
   private async multiTap(target: NodeBinding, count: number): Promise<unknown> {

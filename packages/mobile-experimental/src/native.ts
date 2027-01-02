@@ -29,6 +29,9 @@ export interface CallOptions {
  */
 export declare function cancel(sessionId: string | null, requestId: string): boolean
 
+/** Puts the caret behind the text of the field that has the focus. */
+export declare function caretToEnd(sessionId: string, call: CallOptions): Promise<Envelope<null>>
+
 /** Clears the app's data, and leaves it installed and closed. */
 export declare function clearAppData(sessionId: string, bundleId: string, call: CallOptions): Promise<Envelope<null>>
 

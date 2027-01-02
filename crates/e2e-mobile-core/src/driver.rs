@@ -129,6 +129,8 @@ pub trait MobileSession: Send {
         fn fill(params: &FillParams) -> ();
         fn type_text(params: &TypeParams) -> ();
         fn press_key(params: &PressKeyParams) -> ();
+        /// Puts the caret behind the text of the field that has the focus.
+        fn caret_to_end() -> ();
         fn dismiss_keyboard() -> ();
 
         fn back() -> ();

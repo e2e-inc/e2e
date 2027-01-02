@@ -469,6 +469,10 @@ impl MobileSession for AndroidSession {
         self.changing(|session| session.press(params.key, call))
     }
 
+    fn caret_to_end(&mut self, call: &Call) -> Outcome<()> {
+        self.changing(|session| session.agent.request(Operation::CaretToEnd, &Arguments::default(), call).map(drop))
+    }
+
     fn dismiss_keyboard(&mut self, call: &Call) -> Outcome<()> {
         self.changing(|session| session.close_keyboard(call))?;
         self.dismissed_at = Some(self.changed_at);

@@ -1,7 +1,8 @@
 import type { EngineCall } from '@e2e-dev/core/engine';
 import { isUnreadableScreen } from './errors.ts';
 import { deletesFromNode, describeField, sendSoftKey, softKey, typesIntoNode } from './keyboard.ts';
-import { focusAfterTap, type Aim, type NodeBinding } from './screen.ts';
+import { mayTakeText } from './nodes.ts';
+import { focusAfterTap, refind, type Aim, type NodeBinding } from './screen.ts';
 import { notActionable, sleep, unsupported, type InputBudget } from './support.ts';
 import type { SurfaceHost } from './surface-rest.ts';
 import type { SurfaceScroll } from './surface-scroll.ts';
@@ -47,28 +48,45 @@ export async function pressKey(target: KeyTarget, key: string): Promise<unknown>
   return input.send((call) => sendSoftKey(driver, sent, call));
 }
 
+export async function focusField(target: KeyTarget): Promise<void> {
+  const { host: { link, options: { platform } }, operation, input, reach } = target;
+  if (platform === 'android' && await keepsFocus(target)) return;
+  const { aim, found } = await reach();
+  await input.send((call) => link.requireDriver().tap(aim, call));
+  if (platform !== 'android' || operation.origin !== 'test') return;
+  await tookFocus({ ...target, entry: found }, false, true);
+  await input.send((call) => link.requireDriver().caretToEnd(call));
+}
+
 async function keepsFocus({ scroll, entry, operation, input }: KeyTarget): Promise<boolean> {
   if (entry.node.states?.focused !== true) return false;
   return focusAfterTap(entry, (await scroll.fullScreen(operation, input)).index) === 'here';
 }
 
-async function tookFocus({ host, entry, operation, input }: KeyTarget, requirePositive: boolean): Promise<void> {
+async function tookFocus({ host, entry, operation, input }: KeyTarget, requirePositive: boolean, allowReplaced = false): Promise<void> {
   const { pollMs } = host.rest;
+  const shownBefore = new Set(host.rest.latest?.index.map(({ raw }) => raw.viewId));
   const until = Date.now() + Math.min(FOCUS_WAIT_MS, input.remainingMs() / 2);
   for (;;) {
     let unreadable: unknown;
     let state: 'here' | 'elsewhere' | 'unreported' = 'unreported';
     try {
-      state = focusAfterTap(entry, (await host.readScreen(operation, input)).index);
-      if (state === 'here' || (!requirePositive && state === 'unreported')) return;
+      const { index } = await host.readScreen(operation, input);
+      state = focusAfterTap(entry, index);
+      if (state === 'here') return;
+      if (!requirePositive && !allowReplaced && state === 'unreported') return;
+      if (allowReplaced && refind(entry, index) === undefined) return;
+      if (allowReplaced && index.some(({ node, raw }) => node.states?.focused === true && mayTakeText(node) && !shownBefore.has(raw.viewId))) return;
     } catch (cause) {
       if (!isUnreadableScreen(cause)) throw cause;
       unreadable = cause;
     }
     if (Date.now() + pollMs >= until) {
       if (unreadable instanceof Error) throw unreadable;
+      if (!requirePositive && state === 'unreported') return;
       const why = state === 'elsewhere' ? ', and another field has it' : '';
-      throw notActionable(`node ${entry.id} did not take the focus after a tap${why}, so the key was not sent`);
+      const suffix = allowReplaced ? '' : ', so the key was not sent';
+      throw notActionable(`node ${entry.id} did not take the focus after a tap${why}${suffix}`);
     }
     await sleep(pollMs, operation.signal);
   }
