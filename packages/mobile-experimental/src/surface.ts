@@ -352,7 +352,12 @@ export class NativeMobileSurface {
     if (signal.aborted) throw cancelled('snapshot cancelled');
     const startedAt = Date.now();
     const { action } = rest;
-    const raw = await this.link.timed('snapshot', runCommand('snapshot', () => budget.read((call) => this.requireDriver().snapshot({ interactiveOnly }, call)), signal, this.link.where));
+    const pending = runCommand('snapshot', () => budget.read((call) => this.requireDriver().snapshot({ interactiveOnly }, call)), signal, this.link.where);
+    const raw = await this.link.timed('snapshot', pending).catch((cause: unknown) => {
+      sameHandle();
+      if (rest.action === action) this.apps.noteSnapshotFailure(cause);
+      throw cause;
+    });
     sameHandle();
     if (!(raw.viewport.width > 0) || !(raw.viewport.height > 0)) {
       throw new EngineError('ENGINE_FAILURE', 'the device reported no screen size, so nothing on it can be placed', { retryable: false });
