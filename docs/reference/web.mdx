@@ -726,14 +726,13 @@ const conditions = screen.locator(
 - `locator` stops at a closed shadow root, which `screen` queries reach into.
   See [Shadow DOM](#shadow-dom).
 
-An unnarrowed locator read that collects more than 50,000
-candidate elements (or an unfiltered scoped `:scope`/relative-XPath read on a
-document with more than 50,000 elements) fails without retrying as
-`ENGINE_FAILURE` instead of returning partial matches. Main-frame
-selector chains narrowed with `.first()`, `.last()`, `.nth()`, or
-`.filter({ hasText / hasNotText })` narrow in-page before the limit applies,
-also when the selector runs `within` a `locator()` of selectors only. On
-large pages, narrow other queries to at most 50,000 candidate elements.
+A locator that collects more than 50,000 candidates fails with
+`ENGINE_FAILURE` without retrying or returning partial matches. For main-frame
+selector chains, e2e applies `within` scopes made entirely of selectors
+and any trailing `.first()`, `.last()`, `.nth()`, or
+`.filter({ hasText / hasNotText })` before counting candidates.
+With other scopes, a `:scope` or relative XPath query can count the whole
+document toward the limit.
 
 Pass `within` to run the selector inside another locator, as Playwright's
 `within.locator(selector)` does:

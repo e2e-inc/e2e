@@ -118,22 +118,29 @@ export function pageRead(
   const matched = Object.create(null) as Record<string, Element[]>;
   const invalid = Object.create(null) as Record<string, string>;
   const keep = new Set<Element>();
-  const narrowing = narrow.length > 0 && selectors.length === 1;
-  let roots: Document | Element[] = document;
+  const narrowing = (narrow.length > 0 || narrowWithin.length > 0) && selectors.length === 1;
+  let roots: Document | Element[] | null = document;
+  const queryWithin = (selector: string): Element[] => {
+    if (roots === null) return [];
+    if (narrow.length > 0 || !Array.isArray(roots)) return query(roots, selector);
+    const found = roots.length === 0 ? [] : query(roots, selector);
+    if (found.length === 0 && (roots.length === 0 || selector.includes('>>'))) query(document, selector);
+    return found;
+  };
   if (narrowing) {
     for (const scope of narrowWithin) {
       try {
-        roots = query(roots, scope);
+        roots = queryWithin(scope);
       } catch (error) {
         invalid[scope] = error instanceof Error ? error.message : String(error);
-        roots = [];
+        roots = null;
         break;
       }
     }
   }
   for (const selector of selectors) {
     try {
-      let found = query(roots, selector);
+      let found = queryWithin(selector);
       if (narrowing) {
         for (const step of narrow) found = narrowed(found, step);
       }

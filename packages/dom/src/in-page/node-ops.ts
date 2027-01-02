@@ -2693,12 +2693,22 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     if (box1.top - box2.bottom >= 0) score += box1.top - box2.bottom;
     return score > threshold ? undefined : score;
   };
+  const layoutRects = new Map<Element, DOMRect>();
+  const layoutRect = (element: Element): DOMRect => {
+    let rect = layoutRects.get(element);
+    if (rect === undefined) {
+      rect = elRect(element);
+      layoutRects.set(element, rect);
+    }
+    return rect;
+  };
   const layoutScore = (kind: LayoutKind, element: Element, anchors: readonly Element[], maxDistance: number | undefined): number | undefined => {
-    const box = elRect(element);
+    if (anchors.length === 0) return undefined;
+    const box = layoutRect(element);
     let best: number | undefined;
     for (const anchor of anchors) {
       if (anchor === element) continue;
-      const score = boxScore(kind, box, elRect(anchor), maxDistance);
+      const score = boxScore(kind, box, layoutRect(anchor), maxDistance);
       if (score === undefined) continue;
       if (best === undefined || score < best) best = score;
     }

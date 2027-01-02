@@ -509,7 +509,7 @@ function selectorNarrowPlan(expression: LocatorExpression): { readonly selector:
     if (current.kind === 'custom') {
       const node = webNode(current);
       const within = node.kind === 'selector' ? scopeSelectors(node.scope) : undefined;
-      if (within !== undefined && reversed.length > 0) {
+      if (within !== undefined && (within.length > 0 || reversed.length > 0)) {
         return { selector: node.selector, within, steps: reversed.toReversed() };
       }
     }
