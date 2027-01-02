@@ -1010,7 +1010,7 @@ describe('a replay that goes wrong never repeats an action', () => {
     project = createProject(WHOLE_CHECKOUT);
     await record({ [PAY]: reviewAndPay }, { services });
     withBody(`${code}\n${PAID}`);
-    if ('edit' in row) editReplay(project, PRESS_PAY, `${PRESS_PAY};`);
+    if ('edit' in row) editReplay(project, PRESS_PAY, `${PRESS_PAY} // pays once`);
     if ('now' in row) writeFileSync(path.join(project.dir, 'tests/shop.e2e.ts'), Object.values(row.now)[0]!);
     if ('payAnswer' in row) app.state.payAnswer = row.payAnswer;
     else app.state.payLabel = 'Complete purchase';
