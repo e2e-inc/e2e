@@ -993,9 +993,13 @@ describe('lifecycle', () => {
     await h.start();
     await h.open();
     const stalled: AbortSignal[] = [];
+    let retried = false;
     h.fake.respond('snapshot', (params, call) => {
       if (params?.interactiveOnly === true) return { ...shell, nodes: [sysBack] };
-      if (stalled.length > 0) return drawn;
+      if (stalled.length > 0) {
+        retried = true;
+        return drawn;
+      }
       stalled.push(call.signal);
       return new Promise(() => undefined);
     });
@@ -1005,6 +1009,7 @@ describe('lifecycle', () => {
     await vi.advanceTimersByTimeAsync(600);
     await opening;
     expect(stalled.map((signal) => signal.aborted)).toEqual([true]);
+    expect(retried).toBe(true);
   });
 
   it('app.open() fails with the last read failure when no full read of a blank Android screen is answered', async () => {
