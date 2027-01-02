@@ -1,0 +1,455 @@
+---
+title: Atualizar o e2e da 0.26 para a 0.27
+sidebarTitle: Atualizar do e2e 0.26.1
+description: "Atualize o e2e da 0.26 para a 0.27: atualize os pacotes, a configuração e os testes, grave o cache de replay de novo e confira a CI, os relatórios e as capturas de tela."
+---
+
+import { SetupPrompt } from '../snippets/setup-prompt-card.jsx';
+
+export const upgradePrompt = `Atualize o e2e neste projeto da 0.26 para a 0.27. Documentação: \`https://e2e.com/docs/upgrading.md\`
+
+1. Rode \`git status\`. Se houver mudanças sem commit, pare e me pergunte o que fazer com elas.
+2. Rode \`npx e2e upgrade\` (ou o equivalente em pnpm ou bun) e depois leia \`node_modules/e2e/docs/upgrading.mdx\`. Consulte em \`node_modules/e2e/docs/reference/\` cada API que você mudar. Não adivinhe.
+3. Atualize \`e2e.config.ts\`: mova o \`app\` do alvo para dentro da engine, transforme \`command\` em um serviço \`server()\` e remova \`platform\` dos alvos. Defina \`appIdentity\` e \`environment\` como o guia descreve.
+4. Rode \`npx e2e list\` e corrija cada erro \`INVALID_CONFIG\`. Um \`COLLECTION_ERROR\` que cita um arquivo de teste significa que a configuração carregou.
+5. Atualize os testes, as fixtures e os page objects até \`npx e2e list\` mostrar todos os testes. Rode \`npx tsc --noEmit\` se o projeto faz a checagem de tipos deles e corrija todos os erros.
+6. A checagem de tipos não detecta as mudanças da seção “Changes that still compile” (mudanças que compilam mesmo assim). Procure cada uma manualmente: popups e segundas janelas, chamadas repetidas a \`app.open()\`, código que lê uma página logo depois de abri-la e \`response.headers\`.
+7. Atualize os arquivos de CI, os scripts e os reporters personalizados: caminhos do cache de navegadores, variáveis \`PLAYWRIGHT_*\`, flags removidas e campos renomeados do relatório.
+8. Gravar o cache de replay de novo chama o modelo e custa dinheiro. Peça minha autorização antes de fazer isso. Depois, rode a suíte uma vez sem \`--strict-cache\`.
+9. Corrija as falhas até \`npx e2e run\` passar. Não enfraqueça nem apague uma asserção para chegar lá. Se um teste falhar porque o app está com defeito, me avise.
+10. Me mostre cada captura de tela armazenada que mudou antes de atualizá-la. Liste o que você mudou e o que não conseguiu verificar, como execuções em dispositivos ou na CI.`;
+
+O `e2e` 0.27.0 muda como você configura o app em teste, como os testes acessam
+abas e dispositivos e como os passos do agente ficam em cache. A maior parte do
+código antigo falha com um erro que indica a correção. Algumas chamadas ainda
+rodam, mas fazem outra coisa, então leia
+[Mudanças que compilam mesmo assim](#changes-that-still-compile) mesmo que a
+sua suíte passe.
+
+<SetupPrompt>
+
+<Prompt description={upgradePrompt} children={upgradePrompt} actions={["copy", "cursor"]} />
+
+</SetupPrompt>
+
+## Atualize os pacotes juntos
+
+<CodeGroup>
+```bash npm
+npx e2e upgrade --dry-run   # show the plan
+npx e2e upgrade
+```
+
+```bash pnpm
+pnpm exec e2e upgrade --dry-run   # show the plan
+pnpm exec e2e upgrade
+```
+
+```bash bun
+bunx e2e upgrade --dry-run   # show the plan
+bunx e2e upgrade
+```
+</CodeGroup>
+
+O comando atualiza o `e2e`, todos os pacotes `@e2e-dev/*` do seu `package.json` e
+a sua cópia da skill do agente. Ele também adiciona o `@e2e-dev/core`, que as
+engines agora precisam ter ao lado delas. Se você edita o `package.json` à mão,
+use estas versões:
+
+- `e2e` 0.27.0 e `@e2e-dev/core` 0.27.0
+- `@e2e-dev/web` 0.18.0
+- `@e2e-dev/mobile` 0.14.0
+- `@e2e-dev/desktop` 0.2.0
+- `@e2e-dev/electron` 0.2.0
+
+O `e2e` e o `@e2e-dev/core` precisam ter a mesma versão. Se duas versões do
+`@e2e-dev/core` são carregadas em uma execução, ela é interrompida com
+`INVALID_CONFIG` e cita as duas cópias. `npm ls e2e @e2e-dev/core` mostra de onde
+vem a segunda. Em um monorepo, atualize de uma só vez todos os pacotes que
+compartilham uma configuração ou fixtures.
+
+## Atualize a sua configuração
+
+Agora a engine recebe o app, e o servidor de desenvolvimento é um
+[serviço](/services):
+
+```diff title="e2e.config.ts"
+- import type { E2EConfig } from 'e2e';
++ import { defineConfig, server } from 'e2e';
+  import { web } from '@e2e-dev/web';
+
++ const app = server({
++   executable: 'npm',
++   args: ['run', 'dev'],
++   host: 'localhost',
++   port: 3000,
++   readyPath: '/health',
++   reuseExisting: true,
++   autoStart: false,
++ });
++
+- export default {
++ export default defineConfig({
++   services: { app },
+    targets: [{
+      name: 'web',
+-     platform: 'web',
+-     engine: web(),
+-     app: {
+-       url: 'http://localhost:3000',
+-       identity: 'shop',
+-       readyUrl: 'http://localhost:3000/health',
+-       command: { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
+-     },
++     engine: web({ app: { service: 'app' } }),
++     appIdentity: 'shop',
+    }],
+- } satisfies E2EConfig;
++ });
+```
+
+Se outra coisa inicia o seu app, dispense o serviço e escreva
+`web({ app: { url } })`. `autoStart: false` inicia o servidor só para os alvos
+que o usam, como `command` fazia.
+
+- **`{port}` em `args` ou `env` agora é uma função.** Escreva
+  `args: ({ port }) => ['dev', '--port', String(port)]`. Veja
+  [`server()`](/reference/config#server).
+- **Se a URL do seu app tem um caminho**, como `http://localhost:3000/store/`,
+  mantenha-a em `web({ app: { url } })` e adicione `needs: { app }` ao alvo. A URL
+  de um serviço não tem caminho.
+
+| Na 0.26 | Na 0.27 |
+| --- | --- |
+| `app` em um alvo de dispositivo, desktop ou Electron | `mobile({ platform, app: { bundleId, appPath } })`, `desktop({ app: { bundleId } })`, `electron({ app: { appPath } })` |
+| `web({ basicAuth, headers, credentialOrigins })` | `web({ app: { url, basicAuth, headers, credentialOrigins } })`. A senha de `basicAuth` é uma string simples, como `process.env.STAGING_PASSWORD`, não `secrets.get()`. |
+| `app.identity`, `app.environment` | [`appIdentity`](/reference/config#appidentity) e [`environment`](/reference/config#environment) no alvo |
+| `platform` em um alvo | Remova. A engine define a plataforma. |
+| Um alvo sem `engine` | `engine` é obrigatória. Para testes de API, veja [Sem navegador](/api-testing#without-a-browser). |
+
+- **`environment` agora é sempre `'test'` por padrão.** Antes, era `'production'`
+  para uma URL de deploy. Se você dependia disso, defina
+  `environment: 'production'`.
+- **Os serviços iniciam em paralelo.** Antes, iniciavam um de cada vez, na ordem
+  em que você os listava. Se um serviço precisa que outro esteja pronto primeiro,
+  adicione esse outro a
+  [`needs`](/services#use-a-service-from-another-service-or-tool), como
+  `needs: { db }`.
+
+## Atualize os seus testes
+
+As fixtures `browser`, `device`, `electron` e `desktop` não existem mais. Use
+`app` para abrir e fechar o app, `screen` para uma aba ou janela e `context`
+para tudo o que as abas e janelas compartilham:
+
+```diff title="tests/reports.e2e.ts"
+- test('exports a report', async ({ app, screen, browser }) => {
+-   await app.open('/reports');
+-   await browser.locator('#export').tap();
+-   await browser.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
++ test('exports a report', async ({ screen, context }) => {
++   await screen.navigate('/reports');
++   await screen.locator('#export').tap();
++   await context.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
+  });
+```
+
+Todo teste precisa chamar `app.open()` ou `screen.navigate()` antes de usar a
+tela, ou falha com `APP_NOT_OPEN`. Isso agora inclui dispositivos, em que um
+teste podia começar no que o teste anterior tivesse deixado aberto. `app.open()`
+não recebe mais um caminho.
+Para `app.restart()`, `app.clearState()`, `app.back()` e os outros métodos
+removidos de `app`, veja a [tabela de migração de `app`](/reference/app#migration).
+
+| Na 0.26 | Na 0.27 |
+| --- | --- |
+| `browser.goto(path)`, `app.open(path)` | `screen.navigate(path)` |
+| `browser.locator()`, `evaluate()`, `url()`, `title()`, `reload()`, `keyboard`, `mouse` | O mesmo nome em `screen` |
+| `browser.route()`, `cookies()`, `onDialog()`, `waitForResponse()`, `clock` | O mesmo nome em `context` |
+| `expect(browser)`, `expect(electron)` | `expect(screen)`, mas `toHaveClass(locator, value)` agora é `expect(locator).toHaveClass(value)` |
+| `browser.waitForPopup()`, `waitForWindow()` no Electron e no desktop | `context.waitForScreen()` |
+| `browser.tabs()`, `browser.newTab()` | `await context.screens()`, `context.newScreen()` |
+| `device.openLink(url)`, `device.dismissKeyboard()`, `device.viewport()` | `screen.navigate(url)`, `screen.keyboard.dismiss()`, `screen.viewport()` |
+| `device.openApp(id)`, `installApp()`, `closeApp()` | `app.open({ app: id })`, `app.install()`, `app.close()` |
+| Configurações do dispositivo, como `device.setLocation()` | O mesmo nome em `context` |
+| `electron.launch(options)` | `app.open({ ...options, restart: true })`. As opções valem só para essa inicialização, então passe-as de novo depois de um reinício. |
+| `electron.evaluate()` | `app.evaluate()` |
+| `absolutePath` em um download | `path`, que agora é absoluto |
+| Tipos `Browser`, `Device`, `Electron`, `Desktop` | `WebScreen`, `MobileScreen`, `ElectronScreen`, `DesktopScreen` para uma aba ou janela, ou `WebContext` e assim por diante para o contexto |
+
+[O que cada engine tem](/reference/context#what-each-engine-has) lista os
+membros por plataforma. As mudanças abaixo também exigem uma edição:
+
+- **Os gestos de deslizar recebem `distance` e `duration`.** `momentum` não
+  existe mais em `swipe()` nem em `scrollUntilVisible()`. `distance` é a fração do
+  contêiner a rolar, até `1`. Veja
+  [`screen.swipe`](/reference/screen#screen-swipe).
+- **`screen.back()` e `screen.forward()` falham em um navegador quando não há
+  para onde ir.** Antes, passavam sem sair do lugar. Remova a chamada ou navegue
+  primeiro.
+- **Testes de dispositivo não podem mais usar `app`, `screen` nem configurações do
+  dispositivo em `beforeAll`.** Mova essa preparação para `beforeEach` ou para uma
+  [fixture](/fixtures#run-a-fixture-for-every-test).
+- **`context` e `launch` são fixtures embutidas.** Renomeie as suas fixtures que
+  têm esses nomes, porque elas substituiriam as embutidas.
+
+## Mudanças que compilam mesmo assim
+
+O e2e não faz a checagem de tipos dos seus testes, então tudo isto roda sem
+erro e aparece como uma falha confusa ou como um teste que passa pelo motivo
+errado. Procure cada mudança na sua suíte.
+
+### `screen` permanece na primeira aba ou janela
+
+Antes, `screen` passava para um popup depois de `waitForPopup()` e, no desktop,
+para a janela que estivesse com o foco. Agora ela nunca muda de aba nem de
+janela. Use a tela que `context.waitForScreen()` retorna:
+
+```diff
+- await browser.waitForPopup(() => screen.getByRole('button', 'Pay').tap());
+- await screen.getByRole('button', 'Confirm').tap();
++ const popup = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
++ await popup.getByRole('button', 'Confirm').tap();
+```
+
+Se você trocar só o nome do método, `screen` procura `Confirm` na página atrás do
+popup. O agente trabalha na aba ativa, então chame
+`await popup.activate()` antes de um `agent.act()` que deve acontecer no popup.
+Para um diálogo do desktop que abre por conta própria, use
+`context.waitForScreen({ title })`.
+
+### `app.open()` não reinicia um app já aberto
+
+Antes, um segundo `app.open()` no mesmo teste carregava a URL do app de novo ou
+reiniciava um app mobile ou desktop. Agora ele deixa o app onde está:
+
+```diff
+- await app.open();
++ await screen.navigate(''); // on the web, to go back to the app's URL
+```
+
+```diff
+- await app.open();
++ await app.open({ restart: true }); // on any engine, to start fresh with data kept
+```
+
+### Abrir uma página não espera por `load`
+
+`app.open()` e `screen.navigate()` retornam no `DOMContentLoaded`, então imagens e
+scripts tardios talvez ainda estejam carregando. Os localizadores esperam por
+conta própria. Antes de `evaluate()` ou de um toque em coordenadas, espere o
+elemento de que você precisa ou peça o comportamento antigo:
+
+```diff
+- await browser.goto('/chart');
++ await screen.navigate('/chart', { waitUntil: 'load' });
+```
+
+### `request` retorna uma `Response` do Fetch
+
+`headers` agora é um objeto `Headers`, então `response.headers['x-total']` é
+`undefined`. Um projeto TypeScript estrito aponta o erro, mas uma execução não:
+
+```diff
+  const response = await request.get('/api/orders');
+- const total = response.headers['x-total'];
+- const orders = await response.json<Order[]>();
++ const total = response.headers.get('x-total');
++ const orders = await response.json();
+```
+
+Você só pode ler o corpo uma vez. Guarde o resultado ou chame `response.clone()`
+antes da primeira leitura. `body()` agora é `bytes()`, e o `timeout` termina
+quando os cabeçalhos chegam, então ele não cobre mais um corpo lento. As
+respostas de `context.waitForResponse()` continuam com cabeçalhos em um objeto
+simples. Veja [`Response`](/reference/request#response).
+
+## Grave o cache de replay de novo
+
+Os passos do agente agora são salvos como arquivos `.replay.yaml`, com
+verificações que provam que o passo funcionou. As gravações da 0.26 são arquivos
+`.json` e não são mais reproduzidas, então a primeira execução chama o modelo em
+cada `agent.act()`.
+
+1. Primeiro, defina de vez os nomes dos testes, `appIdentity` e `environment`.
+   Mudá-los depois significa gravar de novo.
+2. Confira se `@e2e-dev/acp` 0.1.6 e `@e2e-dev/decision` 0.3.5, ou mais
+   recentes, estão instalados, caso você use esses pacotes. Com versões mais
+   antigas, os passos passam, mas nunca são salvos.
+3. Rode a suíte uma vez na sua máquina sem `--strict-cache`. Se a sua
+   configuração define `cache.strict`, desligue essa chave nesta execução.
+4. Apague os arquivos `.json` antigos de `.e2e/cache/`. Não use
+   `e2e cache clear`, que também apaga as gravações novas.
+5. Se você faz commit das gravações, remova `.e2e/cache/` do `.gitignore`, se
+   estiver lá, adicione estas linhas e faça commit dos arquivos novos:
+
+```text title=".gitignore"
+.e2e/cache/*
+!.e2e/cache/*.replay.yaml
+```
+
+Envolva em [`unique()`](/reference/agent#unique) o texto que muda a cada execução.
+Esses passos agora só são reproduzidos se preenchem campos, escolhem opções fixas
+e terminam com no máximo um toque em botão. Divida os mais longos, ou eles chamam
+o modelo toda vez e falham com `--strict-cache`. Calcule as datas no teste, porque
+“amanhã” reproduziria a data antiga:
+
+```ts
+await agent.act('Schedule the delivery for {date}', { params: { date: tomorrow } });
+```
+
+`--strict-cache` também está mais rígido. Um `agent.act()` sem gravação agora
+falha com `REPLAY_MISSING` em vez de chamar o modelo. Ligue a flag de novo na CI
+depois de fazer commit dos arquivos novos. Veja
+[Falhe quando uma gravação estiver desatualizada](/cache#fail-on-a-stale-recording).
+
+## Web sem o Playwright
+
+O `@e2e-dev/web` controla os navegadores por conta própria e não instala mais o
+Playwright. Ele baixa os próprios navegadores, então os de uma instalação ou
+imagem Docker do Playwright não são usados. Atualize o step de cache na CI:
+
+```diff title=".github/workflows/e2e.yml fragment"
+- path: ~/.cache/ms-playwright
+- key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
++ path: ~/.cache/e2e/browsers
++ key: e2e-browsers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+```
+
+- **Variáveis de ambiente.** Renomeie `PLAYWRIGHT_BROWSERS_PATH` para
+  `E2E_BROWSERS_PATH` e `PLAYWRIGHT_DOWNLOAD_HOST` para `E2E_DOWNLOAD_HOST`.
+  O seu espelho precisa servir
+  [arquivos compactados diferentes](/reference/web#installing-browsers).
+  Atrás de um proxy, defina `NODE_USE_ENV_PROXY=1` junto com `HTTPS_PROXY`.
+- **O Firefox e o WebKit rodam só em modo headless**, no macOS arm64, no Linux e
+  no Windows. No Linux, o Firefox precisa da glibc 2.39 ou mais recente
+  (Ubuntu 24.04), e o WebKit precisa de um usuário que não seja root, com user
+  namespaces. Nenhum dos dois abre uma URL `file:`, e o WebKit não suporta
+  `timezoneId`. Veja
+  [Instalar navegadores](/reference/web#installing-browsers).
+- **`web({ webmcp })` agora é `web({ webMcp })`.** Nos testes, `browser.webmcp` é
+  `screen.webMcp`, e o `tools()` dele é `listTools()`. Veja
+  [WebMCP](/reference/web#webmcp).
+- **`surfaceOf()` recebe o `context` do teste**, e o `page()` da superfície
+  retorna uma sessão CDP em vez de uma página do Playwright. Use `screen` e
+  `context` onde puder. Veja [`surfaceOf`](/reference/web#surfaceof).
+
+## Mobile, desktop e Electron
+
+- **As coordenadas do Android estão em dp**, como os pontos no iOS. Divida os
+  pontos e os retângulos de `clip` fixos no código pela densidade da tela e
+  atualize as capturas de tela armazenadas do Android. Para manter os pixels por
+  enquanto, defina [`coordinates: 'px'`](/reference/mobile#coordinates).
+- **Os vídeos não desenham os toques**, a menos que você defina
+  `videoTouches: true`.
+- **A CI falha com `INVALID_CONFIG` quando há mais dispositivos inicializados
+  correspondentes do que a execução precisa.** Defina `device` ou passe
+  `--device` para escolher.
+- **A ferramenta `swipe` não existe mais em `mobileTools()`.** O agente tem um
+  gesto de deslizar embutido, que é reproduzido no replay.
+- **Dispositivos hospedados precisam do `@e2e-dev/mobile` 0.14.0.** Atualize
+  `@e2e-dev/browserstack`, `@e2e-dev/e2b`, `@e2e-dev/limrun`, `@e2e-dev/revyl`
+  e `@e2e-dev/testmu` junto com ele. O Revyl no Android também precisa de
+  `coordinates: 'px'`.
+- **Linhas do desktop roladas para fora de uma lista do macOS não têm conteúdo.**
+  Chame `scrollUntilVisible()` antes de usar uma delas. `toBeHidden()` passa em
+  uma linha que só está fora da tela. Veja
+  [Visibilidade](/reference/desktop#visibility).
+- **`getByRole` no Electron segue as mesmas regras de nomes da web.** Um
+  `listitem`, `status` ou `alert` não recebe mais o nome a partir do próprio
+  texto, então use `getByRole('listitem').filter({ hasText: 'Buy milk' })`. Um
+  elemento `contenteditable` precisa de `role="textbox"` para corresponder a esse
+  papel.
+
+## CLI, relatórios e CI
+
+| Na 0.26 | Na 0.27 |
+| --- | --- |
+| `e2e mcp --headless` | Remova. A flag não faz mais nada e mostra um aviso. |
+| `e2e run --ai-trace` | Instale `@e2e-dev/otel` e `ai@^7.1.4` primeiro. O arquivo agora é [JSON do OpenTelemetry](/reference/cli#output), não o formato do devtools do AI SDK. |
+| `e2e guide` | Leia `node_modules/e2e/skills/e2e/SKILL.md` e `node_modules/e2e/docs/`. |
+| `openHost` de `e2e/runner` | `launch()` de [`@e2e-dev/core`](/core) |
+
+Scripts que leem `report.json` ou `ctrf.json` precisam dos novos nomes de campos:
+
+| Na 0.26 | Na 0.27 |
+| --- | --- |
+| `run.vcs` | `run.git` |
+| `run.environment.ci` | `run.ci`, um objeto que não existe fora da CI |
+| `run.project.configDigest` | `run.project.digest` |
+| `run.merge.shards[].configDigest`, `configDigest` no CTRF | `projectDigest` |
+| `run.targets[].baseOrigin` | `run.targets[].appIdentity` |
+| `run.targets[].capabilities`, `artifactCapabilities`, `stateCapability` | Removidos |
+
+Os passos também têm nomes novos, como `context.route` e `screen.navigate`.
+`e2e merge-reports` rejeita relatórios da 0.26, então atualize todos os shards na
+mesma mudança. Em um reporter personalizado, leia `level` e `source` em um
+[aviso](/reference/reporters#notices) em vez de analisar a `message` dele.
+
+## Confira as capturas de tela e os segredos
+
+<Warning>
+Os campos de senha não são mais pintados de preto nas capturas de tela. Os
+relatórios, as capturas de tela armazenadas, as sessões de MCP e as imagens
+enviadas ao seu provedor de modelo os mostram como o app os desenha, geralmente
+como pontos. Se o seu app pode revelar uma senha, ela fica legível na imagem. Use
+credenciais de teste.
+</Warning>
+
+- **Cubra os campos sensíveis nas capturas de tela armazenadas** com
+  `toHaveScreenshot('sign-in.png', { mask: [screen.getByLabel('Password')] })`.
+  `mask` cobre só essa captura de tela armazenada, não o que o modelo vê. Revise
+  as que mudaram e depois rode `e2e run --update-snapshots`.
+- **Só valores inteiros de segredos são ocultados.** Uma parte do valor, a
+  forma dele em base64 e o valor com maiúsculas e minúsculas diferentes continuam
+  legíveis. Se o seu app mostra parte de um segredo, adicione também essa parte a
+  [`secrets`](/reference/config#secrets) (com pelo menos 6 caracteres).
+  Em um `server()`, o arquivo `log` nunca passa pela ocultação. Veja
+  [Ocultação](/reference/security#redaction).
+- **Os `app.headers` só são enviados para a origem do app.** Um redirecionamento
+  para outra origem, mesmo de `http:` para `https:` ou para `www`, os descarta.
+  Use a URL final como `app.url` ou liste as outras origens em
+  [`credentialOrigins`](/reference/web#credentialorigins).
+
+## Engines, ferramentas e scripts personalizados
+
+Pule esta seção se você só escreve testes.
+
+<Accordion title="O que mudou para quem cria extensões">
+- **As engines** usam um contrato novo. A alocação passou para `provision()`, cada
+  teste recebe um handle de `runtime.launch()`, e toda engine implementa
+  `appIdentity()`. Comece por [Escrevendo uma engine](/writing-an-engine).
+- **Imports de engine.** Muitos tipos e funções auxiliares saíram de `e2e/engine`
+  e `@e2e-dev/core/engine`, incluindo `EngineHandle` e `readPngSize`. Tipos de
+  gravação como `ProviderRecording` agora vêm do pacote da engine.
+- **Scripts com `@e2e-dev/core`.** `launch()` retorna um único contexto, e
+  `newSession()` e `createAgent()` não existem mais. Passe `agents` e `cache` para
+  [`launch()`](/reference/core#launch) e compartilhe um navegador com
+  [`prepare()`](/reference/core#prepare). Dentro de um teste, use a fixture
+  `launch`.
+- **Executores e ferramentas.** `read()` não existe mais no contexto deles. Para
+  que os passos sejam reproduzidos, um executor retorna `verify` com um
+  [veredito](/executors#the-verdict) de aprovação.
+- **Um `cache.store` personalizado** retorna entradas `trace-2`. Descarte as
+  antigas.
+- **Provedores de dispositivos.** Remova `daemonLifecycle: 'managed'`,
+  `coordinateUnit` e `coordinateDensity` do `client` da reserva. Um daemon remoto
+  precisa de uma URL `https://`. Veja
+  [Escreva um provedor](/reference/mobile#write-a-provider).
+
+O [changelog](https://github.com/e2e-inc/e2e/blob/main/packages/e2e/CHANGELOG.md)
+lista os exports removidos do `e2e` e vem em
+`node_modules/e2e/CHANGELOG.md`. Para uma engine ou o `@e2e-dev/core`, leia o
+`CHANGELOG.md` na pasta desse pacote no GitHub.
+</Accordion>
+
+## Próximos passos
+
+<CardGroup cols={2}>
+  <Card title="Contexto do teste" icon="window-restore" href="/reference/context">
+    Abas, janelas e um segundo usuário em um único teste.
+  </Card>
+  <Card title="Depurar uma execução" icon="bug" href="/debugging">
+    Descubra por que um teste falha depois da atualização.
+  </Card>
+</CardGroup>

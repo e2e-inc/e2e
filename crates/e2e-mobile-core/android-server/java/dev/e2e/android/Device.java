@@ -52,6 +52,10 @@ final class Device {
     return (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, name);
   }
 
+  static void setProperty(String name, String value) throws ReflectiveOperationException {
+    Class.forName("android.os.SystemProperties").getMethod("set", String.class, String.class).invoke(null, name, value);
+  }
+
   /** The size as the user sees it, the density, the rotation, and the height of the gesture strip. */
   static void display(Writer reply) throws Exception {
     Object info = displayInfo();
@@ -148,8 +152,21 @@ final class Device {
     return (ClipboardManager) host.context().getSystemService(Context.CLIPBOARD_SERVICE);
   }
 
+  private boolean isLocked() throws Exception {
+    KeyguardManager keyguard = (KeyguardManager) host.context().getSystemService(Context.KEYGUARD_SERVICE);
+    return keyguard != null && keyguard.isDeviceLocked();
+  }
+
+  /** What the clipboard holds, or null when it is empty. Android says that it is empty to everyone while the device is locked. */
   ClipData clip() throws Exception {
-    return clipboard().getPrimaryClip();
+    if (isLocked()) {
+      throw new Refusal(Refusal.LOCKED, "Android does not let the clipboard be read while the device is locked");
+    }
+    ClipData clip = clipboard().getPrimaryClip();
+    if (clip == null && isLocked()) {
+      throw new Refusal(Refusal.LOCKED, "Android does not let the clipboard be read while the device is locked");
+    }
+    return clip;
   }
 
   String clipboardText() throws Exception {

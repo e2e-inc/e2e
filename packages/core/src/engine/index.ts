@@ -566,6 +566,8 @@ export interface EngineActions {
   readonly kinds: readonly LocatorActionKind[];
   /** The tap kinds (`tap`, `doubleTap`, `multiTap`, `secondaryTap`) honor `modifiers`. */
   readonly modifiers?: boolean;
+  /** The `tap` action honors `position`. */
+  readonly position?: boolean;
 }
 
 /** What `performAt` honors. */

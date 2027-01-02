@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { projectSnapshot, screenTitle, withEmptyState } from '../../src/nodes.ts';
+import { projectSnapshot, screenTitle, scrollBoxAt, withEmptyState } from '../../src/nodes.ts';
+import { showsEdge } from '../../src/scroll-to.ts';
 import type { Rect } from '../../src/wire.ts';
 import { PHONE, rawNodes, SETTINGS_NODES, type NodeFixture } from '../helpers/screens.ts';
 
@@ -187,6 +188,14 @@ describe('snapshot projection', () => {
       { depth: 2, role: 'android.widget.TextView', label: 'Airplane mode', identifier: 'android:id/title' },
       { depth: 2, role: 'android.widget.EditText', label: 'Search', value: 'wifi' },
       { depth: 2, role: 'android.widget.ImageButton', label: 'Back' },
+      { depth: 1, role: 'android.widget.CompoundButton', label: 'Pinned' },
+      { depth: 1, role: 'android.widget.RatingBar', label: 'Score' },
+      { depth: 1, role: 'androidx.appcompat.widget.LinearLayoutCompat' },
+      { depth: 1, role: 'android.app.AlertDialog', label: 'Confirm' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'disclosure triangle', label: 'More info' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'navigation', label: 'Main Nav' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'main', label: 'Content' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'status', label: 'Saved' },
       { depth: 1, role: 'com.example.CustomWidget' },
     ]);
     expect(projected.index.map((entry) => [entry.kind, entry.node.role])).toEqual([
@@ -197,6 +206,14 @@ describe('snapshot projection', () => {
       ['text-view', 'text'],
       ['edit-text', 'textbox'],
       ['image-button', 'button'],
+      ['compound-button', 'checkbox'],
+      ['rating-bar', 'slider'],
+      ['linear-layout-compat', 'group'],
+      ['alert-dialog', 'dialog'],
+      ['view', 'button'],
+      ['view', 'navigation'],
+      ['view', 'main'],
+      ['view', 'status'],
       ['custom-widget', 'custom-widget'],
     ]);
     expect(projected.index[4]?.node.testId).toBe('android:id/title');
@@ -296,6 +313,7 @@ describe('snapshot projection', () => {
     const projected = project([
       { depth: 0, role: 'android.widget.FrameLayout' },
       { depth: 1, role: 'android.view.View', label: 'Add note', roleDescription: 'Link' },
+      { depth: 1, role: 'android.view.View', label: 'Unix-like', roleDescription: 'link visited' },
       { depth: 1, role: 'android.view.View', label: 'Go to home screen', roleDescription: 'Link' },
       { depth: 2, role: 'android.widget.Button', label: 'Go to home screen', roleDescription: 'Link' },
       { depth: 1, role: 'android.widget.TextView', label: 'Read the terms' },
@@ -322,6 +340,7 @@ describe('snapshot projection', () => {
     const nodes = projected.index.slice(1).map((entry) => `${entry.node.role} ${entry.node.name ?? ''}`.trim());
     expect(nodes).toEqual([
       'link Add note',
+      'link Unix-like',
       'group Go to home screen',
       'link Go to home screen',
       'text Read the terms',
@@ -473,6 +492,30 @@ describe('snapshot projection', () => {
     }
   });
 
+  it('projects what an iOS web page says of its selects, dialogs, alerts, pressed buttons, and heading levels', () => {
+    const { index } = project([
+      { depth: 0, role: 'WebView' },
+      { depth: 1, role: 'ComboBox', label: 'Color', value: 'One' },
+      { depth: 1, role: 'Dialog', label: 'Delete item' },
+      { depth: 1, role: 'Other', roleDescription: 'alert', label: 'Card' },
+      { depth: 1, role: 'Dialog', roleDescription: 'alert dialog', label: 'Warning' },
+      { depth: 1, role: 'Button', label: 'Bold', checked: false },
+      { depth: 1, role: 'Button', label: 'Some', checked: 'mixed' },
+      { depth: 1, role: 'Other', roleDescription: 'heading level 2', label: 'Payment failed', heading: true },
+      { depth: 0, role: 'Button', label: 'Native toggle', checked: true },
+    ]);
+    expect(index.slice(1).map(({ node: { role, name, value, states, level } }) => ({ role, name, value, states, level }))).toEqual([
+      { role: 'combobox', name: 'Color', value: 'One' },
+      { role: 'dialog', name: 'Delete item' },
+      { role: 'alert', name: 'Card' },
+      { role: 'alertdialog', name: 'Warning' },
+      { role: 'button', name: 'Bold', states: { pressed: false } },
+      { role: 'button', name: 'Some' },
+      { role: 'heading', name: 'Payment failed', level: 2 },
+      { role: 'button', name: 'Native toggle', states: { checked: true } },
+    ]);
+  });
+
   it('keeps the value of an iOS field whose text is also its label, and drops only the Android text view echo', () => {
     const projected = project([
       { depth: 0, role: 'Application', label: 'Benchmark' },
@@ -613,6 +656,36 @@ describe('snapshot projection', () => {
     expect(screenTitle(project([{ role: 'android.view.ViewGroup', identifier: 'com.example:id/toolbar' }]))).toBeUndefined();
   });
 
+  it('projects nested Android web heading links as outer heading and inner link across Chromium description variants', () => {
+    const { index } = project([
+      { depth: 0, role: 'android.webkit.WebView' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'heading link', heading: false, label: 'News' },
+      { depth: 2, role: 'android.view.View', roleDescription: 'heading link', heading: false, label: 'News', touchable: true },
+      { depth: 1, role: 'android.view.View', roleDescription: 'heading 2 link visited', heading: true, label: 'Docs' },
+      { depth: 2, role: 'android.view.View', roleDescription: 'heading 2 link visited', heading: true, label: 'Docs', touchable: true },
+    ]);
+    expect(index.slice(1).map((entry) => [entry.node.name, entry.node.role])).toEqual([
+      ['News', 'heading'],
+      ['News', 'link'],
+      ['Docs', 'heading'],
+      ['Docs', 'link'],
+    ]);
+  });
+
+  it('projects Android nodes with heading roleDescription as heading even when raw.heading is false', () => {
+    const { index } = project([
+      { depth: 0, role: 'android.webkit.WebView' },
+      { depth: 1, role: 'android.widget.TextView', roleDescription: 'heading', heading: false, label: 'Stress Heading' },
+      { depth: 1, role: 'android.widget.TextView', roleDescription: 'heading 2', heading: false, label: 'Section' },
+      { depth: 1, role: 'android.widget.TextView', roleDescription: 'subheading', heading: false, label: 'Note' },
+    ]);
+    expect(index.slice(1).map((entry) => [entry.node.name, entry.node.role])).toEqual([
+      ['Stress Heading', 'heading'],
+      ['Section', 'heading'],
+      ['Note', 'text'],
+    ]);
+  });
+
 });
 
 describe('nodes under the soft keyboard', () => {
@@ -675,5 +748,48 @@ describe('nodes under the soft keyboard', () => {
       { depth: 1, role: 'Keyboard', onKeyboard: true, rect: { x: 0, y: 590, width: 402, height: 226 } },
       { depth: 1, role: 'Button', label: 'Next keyboard', onKeyboard: true, rect: { x: 8, y: 805, width: 68, height: 68 } },
     ])).toEqual(['Passwords']);
+  });
+});
+
+describe('scrollBoxAt', () => {
+  it('prefers the outer of two equal-rect nested Android vertical scrollers when it reports hidden content', () => {
+    const rect = { x: 0, y: 150, width: 411, height: 745 };
+    const mid = { x: 200, y: 400 };
+    const pick = (nodes: Parameters<typeof project>[0], direction: 'up' | 'down' | 'left' = 'down') =>
+      scrollBoxAt(project(nodes).index, mid, direction)?.entry.node.testId;
+
+    const atBottom = project([
+      { depth: 0, role: 'android.widget.ScrollView', identifier: 'outer', scrollable: true, hiddenAbove: true, hiddenBelow: false, rect },
+      { depth: 1, role: 'androidx.recyclerview.widget.RecyclerView', identifier: 'inner', scrollable: true, hiddenBelow: true, rect },
+    ]).index;
+    expect(scrollBoxAt(atBottom, mid, 'down')?.entry.node.testId).toBe('outer');
+    expect(scrollBoxAt(atBottom, mid, 'up')?.entry.node.testId).toBe('outer');
+    expect(scrollBoxAt(atBottom, mid, 'left')?.entry.node.testId).toBe('inner');
+    expect(showsEdge(atBottom, rect, 'bottom')).toBe(true);
+
+    expect(pick([
+      { depth: 0, role: 'androidx.viewpager.widget.ViewPager', identifier: 'pager', scrollable: true, hiddenBelow: true, rect },
+      { depth: 1, role: 'androidx.recyclerview.widget.RecyclerView', identifier: 'list', scrollable: true, hiddenBelow: true, rect },
+    ])).toBe('list');
+
+    expect(pick([
+      { depth: 0, role: 'ScrollView', identifier: 'ios-outer', scrollable: true, hiddenBelow: true, rect },
+      { depth: 1, role: 'Table', identifier: 'ios-inner', scrollable: true, hiddenBelow: true, rect },
+    ])).toBe('ios-inner');
+
+    expect(pick([
+      { depth: 0, role: 'android.widget.ScrollView', identifier: 'wrapper', scrollable: true, rect },
+      { depth: 1, role: 'androidx.recyclerview.widget.RecyclerView', identifier: 'inner', scrollable: true, hiddenBelow: true, rect },
+    ])).toBe('inner');
+
+    expect(pick([
+      { depth: 0, role: 'android.widget.ScrollView', identifier: 'back', scrollable: true, hiddenBelow: true, rect },
+      { depth: 0, role: 'android.widget.ScrollView', identifier: 'front', scrollable: true, hiddenAbove: true, rect },
+    ])).toBe('front');
+
+    expect(pick([
+      { depth: 0, role: 'android.widget.ScrollView', identifier: 'outer', scrollable: true, hiddenBelow: true, rect },
+      { depth: 1, role: 'androidx.recyclerview.widget.RecyclerView', identifier: 'inner', scrollable: true, hiddenBelow: true, rect: { ...rect, height: 600 } },
+    ])).toBe('inner');
   });
 });

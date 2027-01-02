@@ -25,6 +25,10 @@ const TARGET_KEYBOARD: u32 = 0x64;
 /// Between two moves of a finger: 120 Hz, as a real screen reports them.
 const MOVE: Duration = Duration::from_micros(8333);
 
+/// Between a finger lift and the next touch down. The simulator drops a new touch-down that arrives right after the previous
+/// lift; this gives it time to clear while keeping two taps inside double-tap windows.
+const RETOUCH: Duration = Duration::from_millis(45);
+
 /// Between two keys. UIKit's keyboard queue can deadlock an app for good when many keys arrive at once in a web view, and a
 /// field takes about this long per character anyway.
 pub const KEY_PACE: Duration = Duration::from_millis(8);
@@ -374,7 +378,7 @@ pub struct Hid {
     size: ViewportSize,
     /// Set by input the device can react to.
     touched: Arc<AtomicBool>,
-    /// Where a finger is on the upright screen, for a recording that shows it.
+    /// Where a finger is on the upright screen, for a recording that shows it and for spacing the next touch.
     finger: Arc<Mutex<Option<Mark>>>,
     suspect: bool,
 }
@@ -440,21 +444,23 @@ impl Hid {
     fn touch(&self, at: Point, phase: Phase, edge: Edge) -> Outcome<()> {
         let share = Point { x: (at.x / self.size.width).clamp(0.0, 1.0), y: (at.y / self.size.height).clamp(0.0, 1.0) };
         self.touched.store(true, SeqCst);
-        *self.finger.lock().unwrap_or_else(PoisonError::into_inner) = Some(Mark { at, lifted: (phase == Phase::Up).then(Instant::now) });
-        self.send(Message::touch(share, phase, edge, uptime_ns()), 2)
+        marked(&self.finger, at, phase, || self.send(Message::touch(share, phase, edge, uptime_ns()), 2))
     }
 
     /// Puts a finger down, which lifts when it is dropped, so that a cancelled gesture leaves none on the screen.
-    fn finger_down(&self, at: Point, edge: Edge) -> Outcome<Finger<'_>> {
-        let finger = Finger { hid: self, at, edge };
-        self.touch(at, Phase::Down, edge)?;
-        Ok(finger)
+    fn finger_down(&self, at: Point, edge: Edge, call: &Call) -> Outcome<Finger<impl Fn(Point, Phase) -> Outcome<()>>> {
+        let lifted = self.finger.lock().unwrap_or_else(PoisonError::into_inner).and_then(|mark| mark.lifted);
+        let wait = retouch_wait(lifted, Instant::now());
+        if !wait.is_zero() {
+            call.wait(wait)?;
+        }
+        Finger::down(at, move |at, phase| self.touch(at, phase, edge))
     }
 
     /// `at` is a point of the upright screen, as in every gesture here.
     pub fn press(&self, at: Point, hold: Duration, call: &Call) -> Outcome<()> {
         call.check()?;
-        let finger = self.finger_down(at, Edge::None)?;
+        let finger = self.finger_down(at, Edge::None, call)?;
         if !hold.is_zero() {
             call.wait(hold)?;
         }
@@ -465,7 +471,7 @@ impl Hid {
     pub fn drag(&self, from: Point, to: Point, hold: Duration, over: Duration, ending: Ending, call: &Call) -> Outcome<()> {
         call.check()?;
         let edge = edge_of(from, to, self.size);
-        let mut finger = self.finger_down(from, edge)?;
+        let mut finger = self.finger_down(from, edge, call)?;
         if !hold.is_zero() {
             call.wait(hold)?;
         }
@@ -485,7 +491,7 @@ impl Hid {
         const CREEPS: usize = 3;
         const GAP: Duration = Duration::from_millis(50);
         call.check()?;
-        let mut finger = self.finger_down(from, edge_of(from, to, self.size))?;
+        let mut finger = self.finger_down(from, edge_of(from, to, self.size), call)?;
         let (x, y) = (to.x - from.x, to.y - from.y);
         let length = x.hypot(y);
         let mut held_up: Option<Instant> = None;
@@ -587,13 +593,30 @@ impl Hid {
     }
 }
 
-struct Finger<'a> {
-    hid: &'a Hid,
-    at: Point,
-    edge: Edge,
+/// How long to wait before putting a finger down again after the previous lift.
+fn retouch_wait(lifted: Option<Instant>, now: Instant) -> Duration {
+    lifted.map_or(Duration::ZERO, |lifted| RETOUCH.saturating_sub(now.saturating_duration_since(lifted)))
 }
 
-impl Finger<'_> {
+/// Sends a touch, and notes where it left the finger once it arrived.
+fn marked(finger: &Mutex<Option<Mark>>, at: Point, phase: Phase, send: impl FnOnce() -> Outcome<()>) -> Outcome<()> {
+    send()?;
+    *finger.lock().unwrap_or_else(PoisonError::into_inner) = Some(Mark { at, lifted: (phase == Phase::Up).then(Instant::now) });
+    Ok(())
+}
+
+struct Finger<T: Fn(Point, Phase) -> Outcome<()>> {
+    touch: T,
+    at: Point,
+}
+
+impl<T: Fn(Point, Phase) -> Outcome<()>> Finger<T> {
+    fn down(at: Point, touch: T) -> Outcome<Self> {
+        let finger = Self { touch, at };
+        (finger.touch)(at, Phase::Down)?;
+        Ok(finger)
+    }
+
     /// Moves along a line. `way` says how far along it is after each share of the time, and `moved` runs after each move.
     fn travel(&mut self, from: Point, to: Point, over: Duration, way: impl Fn(f64) -> f64, call: &Call, mut moved: impl FnMut()) -> Outcome<()> {
         let started = Instant::now();
@@ -613,19 +636,20 @@ impl Finger<'_> {
 
     fn go(&mut self, to: Point) -> Outcome<()> {
         self.at = to;
-        self.hid.touch(to, Phase::Move, self.edge)
+        (self.touch)(to, Phase::Move)
     }
 
+    /// A lift that fails drops the finger, which tries once more.
     fn lift(self) -> Outcome<()> {
-        let lifted = self.hid.touch(self.at, Phase::Up, self.edge);
+        (self.touch)(self.at, Phase::Up)?;
         std::mem::forget(self);
-        lifted
+        Ok(())
     }
 }
 
-impl Drop for Finger<'_> {
+impl<T: Fn(Point, Phase) -> Outcome<()>> Drop for Finger<T> {
     fn drop(&mut self) {
-        let _ = self.hid.touch(self.at, Phase::Up, self.edge);
+        let _ = (self.touch)(self.at, Phase::Up);
     }
 }
 
@@ -754,6 +778,35 @@ mod tests {
         assert_eq!(state(Phase::Move, Edge::None), (4, 1));
         assert_eq!(state(Phase::Up, Edge::None), (3, 0));
         assert_eq!(state(Phase::Move, Edge::Bottom), (0x0104_0004, 1));
+    }
+
+    #[test]
+    fn a_new_touch_waits_for_the_retouch_gap_only_right_after_a_lift() {
+        let now = Instant::now();
+        assert_eq!(retouch_wait(None, now), Duration::ZERO);
+        assert_eq!(retouch_wait(Some(now), now), Duration::from_millis(45));
+        assert_eq!(retouch_wait(Some(now - Duration::from_millis(10)), now), Duration::from_millis(35));
+        assert_eq!(retouch_wait(Some(now - Duration::from_millis(45)), now), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_finger_whose_lift_fails_stays_down_until_another_one_arrives() {
+        // How many lifts nobody takes, whether the finger was up as each was sent, and whether it is in the end.
+        for (refused, before, up) in [(0, vec![false], true), (1, vec![false; 2], true), (2, vec![false; 2], false)] {
+            let mark = Mutex::new(None);
+            let is_up = || mark.lock().expect("a mark").is_some_and(|mark: Mark| mark.lifted.is_some());
+            let sent = RefCell::new(Vec::new());
+            let touch = |at, phase| {
+                marked(&mark, at, phase, || {
+                    if phase == Phase::Up {
+                        sent.borrow_mut().push(is_up());
+                    }
+                    if sent.borrow().len() > refused || phase != Phase::Up { Ok(()) } else { Err(DriverFailure::engine("nobody took it")) }
+                })
+            };
+            let lifted = Finger::down(at(10.0, 20.0), touch).expect("a finger").lift();
+            assert_eq!((lifted.is_ok(), sent.take(), is_up()), (refused == 0, before, up), "{refused} refused");
+        }
     }
 
     #[test]

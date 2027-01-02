@@ -2,7 +2,7 @@
 '@e2e-dev/mobile': minor
 ---
 
-**Breaking:** Upgrade `agent-device` to 0.22.21, which no longer accepts plain `http://` daemons on another host.
+**Breaking:** Upgrade `agent-device` to 0.22.22, which no longer accepts plain `http://` daemons on another host.
 
 #### Migration
 

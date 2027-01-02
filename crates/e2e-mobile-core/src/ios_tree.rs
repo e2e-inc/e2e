@@ -100,10 +100,16 @@ pub fn reached(shown: Rect, tap: Point, asked: &mut impl Asked) -> Outcome<Optio
         return Ok(Some(tap));
     }
     if first == Found::Own && !is_beside_other {
-        let Some(taken) = asked.scroller_in_front(tap)? else { return Ok(Some(tap)) };
-        let Some(beside) = clear_part(shown, &[taken], CLEAR_PART).map(|part| part.center()) else { return Ok(None) };
-        let reaches = asked.find(&[beside])? == [Found::Own];
-        return Ok(reaches.then_some(beside));
+        let Some(frame) = asked.scroller_in_front(tap)?.filter(|frame| frame.contains(tap)) else { return Ok(Some(tap)) };
+        let mut taken = vec![frame];
+        while let Some(beside) = clear_part(shown, &taken, CLEAR_PART).map(|part| part.center()) {
+            if let Some(frame) = asked.scroller_in_front(beside)?.filter(|frame| frame.contains(beside)) {
+                taken.push(frame);
+                continue;
+            }
+            return Ok((asked.find(&[beside])? == [Found::Own]).then_some(beside));
+        }
+        return Ok(None);
     }
     let part = |step: usize, length: f64| (step as f64 + 0.5) / TRIED_ACROSS as f64 * length;
     let across = |step: usize| Point { x: shown.x + part(step % TRIED_ACROSS, shown.width), y: shown.y + part(step / TRIED_ACROSS, shown.height) };
@@ -153,6 +159,22 @@ pub fn subtree_ends<T: Nested>(nodes: &[T]) -> Vec<usize> {
         open.push(at);
     }
     ends
+}
+
+/// Holds one view controller that is presented over others, such as a sheet, and stands right under the window.
+pub const PRESENTATION: &str = "UITransitionView";
+/// What a presentation draws and takes touches on, without the dimmed rest of the screen.
+pub const PRESENTED: &str = "UIDropShadowView";
+/// Holds the screens of a navigation controller. A push draws in it, and presents nothing.
+pub const NAVIGATION: &str = "UINavigationTransitionView";
+/// Holds the view of each view controller that a container, such as a navigation controller, shows. During a push it holds
+/// two, and it stays the same one afterwards.
+pub const CONTROLLER_HOLDER: &str = "UIViewControllerWrapperView";
+
+/// Whether an element of this class, in one of class `holder`, is the view of a view controller. Its address says which
+/// screen this is, when nothing else may.
+pub fn is_controller(class: &str, holder: Option<&str>) -> bool {
+    class == PRESENTATION || holder == Some(CONTROLLER_HOLDER)
 }
 
 /// An element that has a place on the screen.
@@ -230,10 +252,19 @@ fn is_right_to_left<T: Drawn>(nodes: &[T], control: usize) -> bool {
 pub fn name_held_alone(nodes: &mut [RawNode], ends: &[usize]) {
     for at in 0..nodes.len() {
         let holder = &nodes[at];
+        let parts = &nodes[at + 1..ends[at]];
+        if holder.heading
+            && holder.role == ElementType::Cell.name()
+            && holder.label.is_none()
+            && parts.iter().any(|part| part.heading && part.label.is_some() && part.rect == holder.rect)
+        {
+            nodes[at].heading = false;
+            continue;
+        }
         if holder.role != ElementType::Other.name() || holder.identifier.is_none() {
             continue;
         }
-        let held = nodes[at + 1..ends[at]].iter().find(|part| part.identifier == holder.identifier && part.rect == holder.rect);
+        let held = parts.iter().find(|part| part.identifier == holder.identifier && part.rect == holder.rect);
         let Some(same_label) = held.map(|held| held.label == holder.label) else { continue };
         nodes[at].identifier = None;
         if same_label {
@@ -342,9 +373,50 @@ pub fn cancel_button(labels: &[&str]) -> Option<usize> {
 pub const NO_WAY_OUT: &str = "the sheet shows no button that cancels it and has no room beside it for a tap, so only one of its actions would close it";
 pub const NO_WAY_OUT_HINT: &str = "tap the button that closes the sheet, found by its label";
 
+/// The accessibility identifier SpringBoard gives a notification banner.
+pub const BANNER: &str = "NotificationShortLookView";
+/// The accessibility identifier UIKit gives the dimmed region around a presented popover.
+pub const AROUND_POPOVER: &str = "PopoverDismissRegion";
+
+/// The positions and shifted depths of the non-repeated nodes in a notification banner on the home screen.
+/// SpringBoard lists a banner, and the platter in it, more than once.
+pub fn banner_nodes<'a, T: Nested, K: PartialEq>(
+    home: &'a [T],
+    is_banner: impl Fn(&T) -> bool,
+    has_identifier: impl Fn(&T) -> bool,
+    key: impl Fn(&'a T, u32) -> K,
+) -> Option<Vec<(usize, u32)>> {
+    let at = home.iter().rposition(is_banner)?;
+    let (end, shift) = (subtree_ends(home)[at], home[at].depth().saturating_sub(1));
+    let mut kept: Vec<(usize, u32, K)> = Vec::new();
+    let mut repeated: Option<u32> = None;
+    for (offset, item) in home[at..end].iter().enumerate() {
+        let depth = item.depth() - shift;
+        if repeated.is_some_and(|holder| depth > holder) {
+            continue;
+        }
+        let item_key = key(item, depth);
+        repeated = (has_identifier(item) && kept.iter().any(|(_, _, seen)| *seen == item_key)).then_some(depth);
+        if repeated.is_none() {
+            kept.push((at + offset, depth, item_key));
+        }
+    }
+    Some(kept.into_iter().map(|(index, depth, _)| (index, depth)).collect())
+}
+
 /// The largest part of `rect` that is beside everything `taken`, found by cutting off what is in its middle. A part that
 /// is less than `least` wide or high is no place for a tap.
 pub fn clear_part(mut rect: Rect, taken: &[Rect], least: f64) -> Option<Rect> {
+    let is_large = |part: &Rect| {
+        [part.x, part.y, part.width, part.height, part.x + part.width, part.y + part.height].into_iter().all(f64::is_finite)
+            && part.width > 0.0
+            && part.height > 0.0
+            && part.width >= least
+            && part.height >= least
+    };
+    if !is_large(&rect) {
+        return None;
+    }
     while let Some(other) = taken.iter().find(|other| other.contains(rect.center())) {
         let Rect { x, y, width, height } = rect;
         let (right, bottom) = (other.x + other.width, other.y + other.height);
@@ -354,7 +426,7 @@ pub fn clear_part(mut rect: Rect, taken: &[Rect], least: f64) -> Option<Rect> {
             Rect { width: other.x - x, ..rect },
             Rect { x: right, width: x + width - right, ..rect },
         ];
-        rect = parts.into_iter().filter(|part| part.width >= least && part.height >= least).max_by(|a, b| a.area().total_cmp(&b.area()))?;
+        rect = parts.into_iter().filter(|part| is_large(part) && (part.width < width || part.height < height)).max_by(|a, b| a.area().total_cmp(&b.area()))?;
     }
     Some(rect)
 }
@@ -428,6 +500,32 @@ mod tests {
         assert_eq!(aim([Other, Unread, Unread, Unread, Unread], &|point| right(point, Unread)), beside, "the element was found at some points");
         assert_eq!(aim([Other; 5], &|point| if point.x > 80.0 { Around } else { Unread }), None, "what it is in may not be all there is to find");
         assert_eq!(aim([Other; 5], &|point| if point.x > 80.0 { Around } else { Other }), beside, "every point has an answer");
+    }
+
+    #[test]
+    fn fast_path_avoids_multiple_overlapping_scrollers_in_front() {
+        struct Scrollers<'a> {
+            frames: &'a [Rect],
+        }
+        impl Asked for Scrollers<'_> {
+            fn find(&mut self, points: &[Point]) -> Outcome<Vec<Found>> {
+                Ok(vec![Found::Own; points.len()])
+            }
+            fn scroller_in_front(&mut self, tap: Point) -> Outcome<Option<Rect>> {
+                Ok(self.frames.iter().copied().find(|frame| frame.contains(tap)))
+            }
+        }
+        let shown = Rect { x: 0.0, y: 0.0, width: 100.0, height: 100.0 };
+        let tap = shown.center();
+        let left = Rect { x: 0.0, y: 0.0, width: 60.0, height: 100.0 };
+        let top_right = Rect { x: 60.0, y: 0.0, width: 40.0, height: 60.0 };
+        let all_right = Rect { x: 60.0, y: 0.0, width: 40.0, height: 100.0 };
+
+        let open = reached(shown, tap, &mut Scrollers { frames: &[left, top_right] }).unwrap();
+        let point = open.expect("bottom-right quadrant is uncovered");
+        assert!(shown.contains(point) && !left.contains(point) && !top_right.contains(point), "{point:?}");
+
+        assert_eq!(reached(shown, tap, &mut Scrollers { frames: &[left, all_right] }).unwrap(), None, "second scroller covers the remaining part");
     }
 
     /// Frames of a `UIDatePicker` in a row of UIKit, which its stack view stretches to fill what its label leaves.
@@ -542,5 +640,24 @@ mod tests {
         assert_eq!(both(&[frame(8.0, 700.0), frame(8.0, 766.0)]), (Some(0), Some(1)), "a sheet with one action, over the one that cancels");
         assert_eq!(both(&[frame(66.0, 499.0)]), (Some(0), Some(0)));
         assert_eq!(both(&[]), (None, None));
+    }
+
+    #[test]
+    fn clear_part_rejects_undersized_or_empty_initial_rects() {
+        for rect in [
+            Rect { x: 0.0, y: 0.0, width: 0.0, height: 50.0 },
+            Rect { x: 0.0, y: 0.0, width: 7.9, height: 50.0 },
+            Rect { x: 0.0, y: 0.0, width: 50.0, height: 4.0 },
+            Rect { x: 0.0, y: 0.0, width: -10.0, height: 50.0 },
+            Rect { x: f64::NAN, y: 0.0, width: 50.0, height: 50.0 },
+            Rect { x: 1.7e308, y: 0.0, width: 1.0e308, height: 100.0 },
+        ] {
+            assert_eq!(clear_part(rect, &[], CLEAR_PART), None, "{rect:?}");
+        }
+        let exact = Rect { x: 0.0, y: 0.0, width: CLEAR_PART, height: CLEAR_PART };
+        assert_eq!(clear_part(exact, &[], CLEAR_PART), Some(exact));
+        let huge = Rect { x: 0.0, y: 0.0, width: 1.0e200, height: 1.0e200 };
+        let mid = Rect { x: 0.4e200, y: 0.0, width: 0.2e200, height: 1.0e200 };
+        assert!(clear_part(huge, &[mid], CLEAR_PART).is_some());
     }
 }

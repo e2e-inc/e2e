@@ -1,9 +1,9 @@
 //! One open simulator: every operation of the driver, made of the parts beside this file.
 
-use super::ax::{Accessibility, App, draws_home};
+use super::ax::{Accessibility, App};
 use super::device::{
     Build, Device, Family, Keyboards, LinkPrompt, LocaleSetting, Simulators, bundle_info, bundle_of_process, claims_link, ends_within, is_running,
-    privacy_services, process_name,
+    privacy_services,
 };
 use super::field::{Focused, Keyboard, POLL, Target, Touch, check_typeable, focused, needs_paste, needs_shift, took_paste};
 use super::hid::{self, Ending, Hid};
@@ -19,6 +19,7 @@ use crate::frames::Thumbnail;
 use crate::ios_tree::put_behind;
 use crate::settle::{self, BoundsTracker, GoingOn, Hold, Placement, Reach, Seen};
 use crate::types::*;
+use crate::typing::CALLS_KEYBOARD;
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -44,6 +45,9 @@ const REPEATS: Duration = Duration::from_secs(1);
 /// How long a swipe back waits for the screen to come in. A push takes about half a second.
 const PUSH_LIMIT: Duration = Duration::from_millis(1000);
 
+/// How long a swipe back gets to change the screen. A pop takes about half a second.
+const GOES_BACK: Duration = Duration::from_secs(2);
+
 /// How long a list may coast on after a fling. A touch meanwhile only stops it, and WebKit reports where its elements are
 /// too seldom to tell from that whether they move.
 const COAST: Duration = Duration::from_millis(3000);
@@ -51,10 +55,6 @@ const COAST: Duration = Duration::from_millis(3000);
 /// The same after a slow swipe, which sets a list in motion only when it dragged it past its end. It springs back for about
 /// 650 ms.
 const SPRINGS_BACK: Duration = Duration::from_millis(1000);
-
-/// How long after the last action a focused field may still bring the keyboard. On a screen that is pushed, one that takes the
-/// focus by itself has it about 400 ms before the keyboard, which is there 1.2 s after the tap.
-const CALLS_KEYBOARD: Duration = Duration::from_millis(1500);
 
 /// How long a status bar that was set has to draw nothing to be done. It moves its icons in for up to 820 ms, with pauses of
 /// up to 96 ms.
@@ -191,6 +191,7 @@ struct State {
     link_prompts: Option<Vec<LinkPrompt>>,
     /// When the last operation that acts on the device ended. What it set off may not have been drawn yet.
     acted: Instant,
+    dismissed_at: Option<Instant>,
     seen: Option<LastLook>,
     /// The screen as it last came to rest, and when that was seen, until the next operation that acts on the device.
     rested: Option<(Thumbnail, Instant)>,
@@ -288,6 +289,10 @@ struct Look {
 impl Look {
     fn shows_keyboard(&self) -> bool {
         tree::shows_keyboard(&self.list, self.viewport)
+    }
+
+    fn shows_same(&self, other: &Self) -> bool {
+        self.app.pid == other.app.pid && tree::same_screen(&self.list, &other.list)
     }
 }
 
@@ -421,6 +426,7 @@ impl State {
             holds_text: None,
             link_prompts: None,
             acted: Instant::now(),
+            dismissed_at: None,
             seen: None,
             rested: None,
             resumed: Cell::new(None),
@@ -515,17 +521,16 @@ impl State {
     /// Waits as `Screen::settle` does, but for the time in which the app was held up.
     fn come_to_rest(&self, params: &SettleParams, mut still: Duration, call: &Call) -> Outcome<SettleResult> {
         let started = Instant::now();
-        let (mut held, mut frames) = (Duration::ZERO, 0);
+        let mut held = Duration::ZERO;
         loop {
             let left = (ms(params.timeout_ms) + held).saturating_sub(started.elapsed());
             let params = SettleParams { quiet_ms: params.quiet_ms, timeout_ms: left.as_millis() as u32 };
             let result = self.screen.settle_unless(&params, still, || self.stalls(call), call)?;
-            frames += result.frames;
             let asked = Instant::now();
             let sure = !result.settled || params.quiet_ms == 0 || self.keeps_up(call)?;
             held += asked.elapsed();
             if sure || held > HELD_UP {
-                return Ok(SettleResult { settled: sure && result.settled, waited_ms: started.elapsed().as_secs_f64() * 1000.0, frames });
+                return Ok(SettleResult { settled: sure && result.settled });
             }
             still = Duration::ZERO;
         }
@@ -642,17 +647,20 @@ impl State {
             || screen.orientation(),
             |facing| {
                 let (app, mut elements) = self.elements(call)?;
-                if asks_about_points(facing, app.pid) {
+                if asks_about_points(facing, &app) {
                     self.accessibility.mark_cut_off(&mut elements.list, call)?;
                 }
                 Ok(Some((app, elements)))
             },
         )?;
         tree::aim_at_dates(&mut elements.list);
-        if is_home(app.pid) {
+        if app.is_home() {
             tree::face_user(&mut elements.list, orientation, self.size);
-        } else if let Some(banner) = self.banner(drawn, orientation, call)? {
-            elements.list.extend(banner);
+        } else {
+            tree::turn_keyboard(&mut elements.list, orientation, self.size);
+            if let Some(banner) = self.banner(drawn, orientation, call)? {
+                elements.list.extend(banner);
+            }
         }
         if let Some((_, address)) = self.holds_text.as_ref().filter(|(pid, _)| *pid == app.pid)
             && !tree::keep_text(&mut elements.list, address)
@@ -697,7 +705,7 @@ impl State {
                 elements => Ok(elements),
             });
             match elements {
-                Ok(Some(elements)) if is_home(app.pid) && tree::only_authenticates(&elements.list) => {
+                Ok(Some(elements)) if app.is_home() && tree::only_authenticates(&elements.list) => {
                     match self.app.as_ref().map(|(pid, _)| *pid).filter(|pid| is_running(*pid)) {
                         Some(pid) => {
                             if let Some(app) = self.accessibility.application(pid, call)?
@@ -722,15 +730,16 @@ impl State {
     }
 
     /// What an app is called, by its process.
-    fn describe(&mut self, pid: i32) -> Option<ForegroundAppInfo> {
+    fn describe(&mut self, app: &App) -> Option<ForegroundAppInfo> {
+        let pid = app.pid;
         if let Some((known, info)) = &self.app
             && *known == pid
         {
             return Some(info.clone());
         }
         let info = bundle_info(&bundle_of_process(pid)?)?;
-        let info = ForegroundAppInfo { bundle_id: info.bundle_id, name: info.name, pid: u32::try_from(pid).ok() };
-        if !is_home(pid) {
+        let info = ForegroundAppInfo { bundle_id: info.bundle_id, name: info.name };
+        if !app.is_home() {
             self.app = Some((pid, info.clone()));
         }
         Some(info)
@@ -744,7 +753,7 @@ impl State {
         let Some(opened) = self.opened.as_mut() else { return Ok(None) };
         let pid = opened.pid;
         // Under a system alert the app still shows, and is the one that is open.
-        let under_alert = || is_home(look.app.pid) && look.list.iter().any(|element| element.kind == tree::kind::ALERT);
+        let under_alert = || look.app.is_home() && look.list.iter().any(|element| element.kind == tree::kind::ALERT);
         if pid == look.app.pid || !is_running(pid) || under_alert() {
             opened.behind = Behind::default();
             return Ok(None);
@@ -765,7 +774,7 @@ impl State {
         }
         // The home screen is in front for a moment after a system alert was answered, and as the app gives way to another
         // one. It still shows the app then, so the app is behind nothing yet, and is only read for what it says as it leaves.
-        if is_home(look.app.pid) && tree::shows_app(&look.list, &opened.bundle_id) {
+        if look.app.is_home() && tree::shows_app(&look.list, &opened.bundle_id) {
             return Ok(None);
         }
         Ok(opened.behind.said.clone().map(|elements| (opened.bundle_id.clone(), elements)))
@@ -774,7 +783,7 @@ impl State {
     /// The app under a system alert, with the alert over it. The home screen is in front then, and lists nothing that is in
     /// the app. `None` for an app that does not answer in time, which leaves the home screen as it is.
     fn under_alert(&mut self, look: &Look, call: &Call) -> Outcome<Option<(App, super::ax::Elements)>> {
-        if !is_home(look.app.pid) {
+        if !look.app.is_home() {
             return Ok(None);
         }
         let Some((pid, info)) = self.app.clone().filter(|(pid, _)| is_running(*pid)) else { return Ok(None) };
@@ -782,6 +791,7 @@ impl State {
         let brief = call.capped(UNDER_ALERT);
         let Some(app) = self.accessibility.application(pid, &brief).or_else(|failure| timed_out(failure, call))? else { return Ok(None) };
         let Some(mut elements) = self.accessibility.elements(&app, &brief).or_else(|failure| timed_out(failure, call))? else { return Ok(None) };
+        tree::turn_keyboard(&mut elements.list, look.orientation, self.size);
         elements.list.extend(alert);
         Ok(Some((app, elements)))
     }
@@ -805,23 +815,12 @@ impl State {
         if let Some((bundle_id, elements)) = self.behind(&look, call)? {
             put_behind(&mut tree.nodes, tree::read(&elements, viewport, params.interactive_only).nodes, &bundle_id);
         }
-        let info = self.describe(app.pid);
-        let mut truncated = look.truncated || covered.as_ref().is_some_and(|(_, elements)| elements.truncated);
-        let mut hidden_secure = Vec::new();
-        if params.for_screenshot == Some(true) {
-            let everything = call.until(Duration::MAX, POLL, || self.accessibility.everything(app, call))?;
-            truncated |= everything.as_ref().is_none_or(|everything| everything.truncated);
-            let mut everything = everything.map(|everything| everything.list).unwrap_or_default();
-            if is_home(app.pid) {
-                tree::face_user(&mut everything, orientation, self.size);
-            }
-            hidden_secure = tree::secure_left_out(list, &everything);
-        }
+        let info = self.describe(app);
+        let truncated = look.truncated || covered.as_ref().is_some_and(|(_, elements)| elements.truncated);
         let keyboard = if keyboard_truncated && tree.keyboard == KeyboardInfo::Absent { KeyboardInfo::Unknown } else { tree.keyboard };
         self.seen = Some(LastLook { look, at, frames });
         Ok(RawSnapshot {
             nodes: tree.nodes,
-            hidden_secure: Some(hidden_secure).filter(|fields| !fields.is_empty()),
             viewport,
             scale: self.scale,
             unit: CoordinateUnit::Pt,
@@ -831,8 +830,6 @@ impl State {
             keyboard,
             gesture_top: None,
             truncated,
-            warnings: Vec::new(),
-            capture_ms: started.elapsed().as_secs_f64() * 1000.0,
         })
     }
 
@@ -935,13 +932,13 @@ impl State {
             }
             let dropped = state.waits_for_transition(&look, started);
             let tree = tree::read(&look.list, viewport, false);
-            let app = target.bundle_id.as_ref().and_then(|_| state.describe(look.app.pid)).map(|app| app.bundle_id);
+            let app = target.bundle_id.as_ref().and_then(|_| state.describe(&look.app)).map(|app| app.bundle_id);
             let found = target.find(&tree.nodes, app.as_deref());
             listed = found.map(|node| node.index as usize);
             element = listed.map(|node| tree.sources[node]);
             tap = found.map(|node| (tree.taps[node.index as usize], node.rect));
             let mut seen = found.map(|node| tree.seen(target, node.index as usize));
-            let asks = asks_about_points(look.orientation, look.app.pid);
+            let asks = asks_about_points(look.orientation, &look.app);
             if let (Some(node), Some((at, _)), Some(open)) =
                 (found.filter(|node| asks && !node.on_keyboard), tap, seen.as_mut().filter(|seen| seen.reach == Reach::Open))
             {
@@ -1068,7 +1065,7 @@ impl State {
             return Err(DriverFailure::new(DriverErrorCode::ElementNotActionable, "a tap on the element did not focus a text field")
                 .with_hint("check that the element is an enabled text field"));
         };
-        self.fill_field(&text, params, &focused, call)
+        self.fill_field(&text, params, &focused, in_page, call)
     }
 
     fn aim_at_field(&mut self, params: &FillParams, call: &Call) -> Outcome<(Look, Point, Point, Option<usize>, bool)> {
@@ -1151,12 +1148,13 @@ impl State {
         if self.tv {
             return Ok(());
         }
-        let look = self.look(call)?;
-        if !look.shows_keyboard() {
-            let on_its_way = CALLS_KEYBOARD.saturating_sub(self.acted.elapsed());
-            if focused(&look.list).is_none() || !self.until(on_its_way, call, |state, call| Ok(state.look(call)?.shows_keyboard()))? {
-                return Ok(());
-            }
+        let pending = (self.dismissed_at != Some(self.acted)).then_some(self.acted);
+        let shown = call.until(CALLS_KEYBOARD, POLL, || {
+            let look = self.look(call)?;
+            Ok(tree::keyboard_to_dismiss(&look.list, look.viewport, pending.map(|at| at.elapsed()), self.quiet_for() >= AT_REST))
+        })?;
+        if shown != Some(true) {
+            return Ok(());
         }
         if self.device.family() == Some(Family::Pad) && self.press_to_hide_keyboard(call)? {
             return Ok(());
@@ -1212,15 +1210,43 @@ impl State {
         // While a screen comes in, a swipe from the edge can go to the navigation around it. The end of that moves too little to
         // count as motion, but still draws frames.
         self.until(PUSH_LIMIT, call, |state, _| Ok(state.quiet_for() >= AT_REST))?;
+        self.banner = None;
+        let (before, picture) = (self.look(call)?, self.screen.thumbnail()?);
         let at = |x: f64| hid::upright(Point { x, y: height / 2.0 }, orientation, self.size);
-        self.hid.drag(at(1.0), at(width * 0.8), Duration::ZERO, Duration::from_millis(200), Ending::Flung, call)
+        self.hid.drag(at(1.0), at(width * 0.8), Duration::ZERO, Duration::from_millis(200), Ending::Flung, call)?;
+        if self.went_back(&before, call)? {
+            return Ok(());
+        }
+        // A banner that came in by then is listed only by a look after the picture that shows it.
+        let shown = self.screen.thumbnail()?;
+        self.banner = None;
+        let now = self.look(call)?;
+        if now.app.pid != before.app.pid || !changed_nothing((&before.list, &picture), (&now.list, &shown), orientation, self.size) {
+            return Ok(());
+        }
+        Err(DriverFailure::engine("the back swipe changed nothing").with_hint("tap the control that leaves this screen, if it has one"))
+    }
+
+    /// Whether the app shows something else than before a swipe back. What the finger only pulled along springs back, so a
+    /// change counts once it holds still.
+    fn went_back(&mut self, before: &Look, call: &Call) -> Outcome<bool> {
+        let started = Instant::now();
+        let mut last: Option<Look> = None;
+        self.until(GOES_BACK, call, |state, call| {
+            let look = state.look(call)?;
+            let holds = state.quiet_for() >= AT_REST || last.as_ref().is_some_and(|last| tree::same_screen(&look.list, &last.list));
+            let done = holds && !state.waits_for_transition(&look, started) && !look.shows_same(before);
+            last = Some(look);
+            Ok(done)
+        })?;
+        Ok(last.is_some_and(|last| !last.shows_same(before)))
     }
 
     fn home(&mut self, call: &Call) -> Outcome<()> {
         self.hid.click(hid::HOME, call)?;
         // iOS takes no home press under a system alert, which puts SpringBoard in front as the home screen does.
         let home = self.until(Duration::from_secs(3), call, |state, call| {
-            Ok(state.accessibility.frontmost(call)?.is_some_and(|app| is_home(app.pid)) && state.foreground_app(call)?.is_none())
+            Ok(state.accessibility.frontmost(call)?.is_some_and(|app| app.is_home()) && state.foreground_app(call)?.is_none())
         })?;
         if home { Ok(()) } else { Err(DriverFailure::engine("the home screen did not show").with_hint("answer the system alert first, if one is up")) }
     }
@@ -1274,7 +1300,7 @@ impl State {
         if self.app.as_ref().is_some_and(|(pid, _)| is_running(*pid)) {
             let settled = |state: &mut Self, call: &Call| {
                 let Some(front) = state.accessibility.frontmost(call)? else { return Ok(false) };
-                Ok(!is_home(front.pid) || state.shows_alert(&front, call)?)
+                Ok(!front.is_home() || state.shows_alert(&front, call)?)
             };
             self.until(Duration::from_secs(1), call, settled)?;
         }
@@ -1284,10 +1310,10 @@ impl State {
     /// What the home screen lists, when it is in front and the point of a tap is on an alert of its own.
     fn system_alert_at(&mut self, aim: &Aim, call: &Call) -> Outcome<Option<Vec<Element>>> {
         let asked = match &aim.look {
-            Some(look) => is_home(look.app.pid).then(|| look.list.clone()),
-            None if self.accessibility.frontmost(call)?.is_some_and(|front| is_home(front.pid)) => {
+            Some(look) => look.app.is_home().then(|| look.list.clone()),
+            None if self.accessibility.frontmost(call)?.is_some_and(|front| front.is_home()) => {
                 let look = self.look(call)?;
-                is_home(look.app.pid).then_some(look.list)
+                look.app.is_home().then_some(look.list)
             }
             None => None,
         };
@@ -1356,8 +1382,7 @@ impl State {
         };
         let app = self.device.app(bundle_id)?;
         // The app may be up already, and then needs no time to start.
-        let warm =
-            !params.relaunch && self.accessibility.frontmost(call)?.and_then(|app| self.describe(app.pid)).is_some_and(|app| app.bundle_id == *bundle_id);
+        let warm = !params.relaunch && self.accessibility.frontmost(call)?.and_then(|app| self.describe(&app)).is_some_and(|app| app.bundle_id == *bundle_id);
         let plain = params.arguments.is_empty() && params.environment.is_empty();
         let link = params.url.as_deref().filter(|url| plain && !warm && app.bundle.as_deref().is_some_and(|bundle| claims_link(bundle, url)));
         let running = if link.is_some() { self.device.app_pid(bundle_id, call)? } else { None };
@@ -1378,7 +1403,7 @@ impl State {
                 self.wait_for_launch(pid, bundle_id, call)?;
             }
         }
-        let info = ForegroundAppInfo { bundle_id: bundle_id.clone(), name: app.info.name, pid: u32::try_from(pid).ok() };
+        let info = ForegroundAppInfo { bundle_id: bundle_id.clone(), name: app.info.name };
         self.app = Some((pid, info.clone()));
         self.opened = Some(Opened { pid, bundle_id: bundle_id.clone(), behind: Behind::default() });
         if let Some(url) = params.url.as_deref().filter(|_| first_link.is_none()) {
@@ -1417,7 +1442,7 @@ impl State {
                     return Ok(());
                 }
                 // The app may ask for a permission before its first frame.
-                if is_home(front.pid) && self.shows_alert(&front, call)? {
+                if front.is_home() && self.shows_alert(&front, call)? {
                     return Ok(());
                 }
                 silent = Instant::now();
@@ -1465,8 +1490,8 @@ impl State {
         let mut found = None;
         self.until(if starts.is_some() { LINK_STARTS } else { Duration::from_millis(1200) }, call, |state, call| {
             let Some(front) = state.accessibility.frontmost(call)? else { return Ok(false) };
-            if !is_home(front.pid) {
-                return Ok(starts.is_some_and(|app| state.describe(front.pid).is_some_and(|front| front.bundle_id == app)));
+            if !front.is_home() {
+                return Ok(starts.is_some_and(|app| state.describe(&front).is_some_and(|front| front.bundle_id == app)));
             }
             let asked = state.look(call)?.list;
             // Another prompt that came up just then is the test's to answer.
@@ -1483,8 +1508,8 @@ impl State {
 
     fn foreground_app(&mut self, call: &Call) -> Outcome<Option<ForegroundAppInfo>> {
         let front = self.accessibility.front(call)?;
-        if !is_home(front.pid) {
-            return Ok(self.describe(front.pid));
+        if !front.is_home() {
+            return Ok(self.describe(&front));
         }
         // A system alert and the sheet of Face ID belong to SpringBoard, and the app behind is still the one that is open.
         let Some((_, info)) = self.app.clone().filter(|(pid, _)| is_running(*pid)) else { return Ok(None) };
@@ -1727,6 +1752,26 @@ const STEP: Duration = Duration::from_millis(800);
 /// goes as far and stops as softly, so the list rests where it would after the full time. From about 250 ms down it coasts.
 const STEP_PACE: Duration = Duration::from_millis(400);
 
+/// Whether an app shows what it did before, by its elements and the picture of the screen held upright. An app that draws all by
+/// itself lists no elements. A banner that comes or goes meanwhile is the system's, and slides over all above it.
+fn changed_nothing(before: (&[Element], &Thumbnail), now: (&[Element], &Thumbnail), orientation: Orientation, size: ViewportSize) -> bool {
+    const SHADOW: f64 = 24.0;
+    if !tree::same_screen(now.0, before.0) {
+        return false;
+    }
+    let banners = before.0.iter().chain(now.0).filter(|element| element.system && !element.frame.is_empty());
+    let Some(banner) = banners.map(|element| element.frame).reduce(|all, frame| all.union(&frame)) else {
+        return before.1.difference(now.1).is_still();
+    };
+    let corner = |x, y| {
+        let Point { x, y } = hid::upright(Point { x, y }, orientation, size);
+        Point { x: x / size.width, y: y / size.height }
+    };
+    let (from, to) = (corner(banner.x - SHADOW, -SHADOW), corner(banner.x + banner.width + SHADOW, banner.y + banner.height + SHADOW));
+    let covered = Rect { x: from.x.min(to.x), y: from.y.min(to.y), width: (to.x - from.x).abs(), height: (to.y - from.y).abs() };
+    before.1.difference_outside(now.1, covered).is_still()
+}
+
 fn not_put_back(what: &str, failure: DriverFailure) -> DriverFailure {
     DriverFailure { message: format!("the {what} the device had could not be put back: {}", failure.message), ..failure }
 }
@@ -1756,16 +1801,11 @@ fn drops_shift(os_version: &str) -> bool {
     os_version.split('.').next().and_then(|major| major.parse::<u32>().ok()).is_some_and(|major| major < 27)
 }
 
-/// Whether the process is the one that draws the home screen.
-fn is_home(pid: i32) -> bool {
-    process_name(pid).is_some_and(|name| draws_home(&name))
-}
-
 /// Whether accessibility can be asked what lies at a point of the screen of this app. A point is asked about as the app has
 /// it, which is as the screen has it only while it stands upright: turned on its side, nothing is found where an element
 /// plainly is. The frames of the home screen are turned once read.
-fn asks_about_points(facing: Orientation, pid: i32) -> bool {
-    facing == Orientation::Portrait && !is_home(pid)
+fn asks_about_points(facing: Orientation, app: &App) -> bool {
+    facing == Orientation::Portrait && !app.is_home()
 }
 
 /// Runs `read` until the interface faces the same way before and after it, since frames that were read while the device
@@ -1940,7 +1980,12 @@ impl MobileSession for Session {
     }
 
     fn dismiss_keyboard(&mut self, call: &Call) -> Outcome<()> {
-        act!(self, call, |state, call| state.dismiss_keyboard(call))
+        self.0.act(call, |state, call| {
+            state.ready(call)?;
+            state.acting(call, |state| state.dismiss_keyboard(call))?;
+            state.dismissed_at = Some(state.acted);
+            Ok(())
+        })
     }
 
     fn back(&mut self, call: &Call) -> Outcome<()> {
@@ -1978,7 +2023,10 @@ impl MobileSession for Session {
     }
 
     fn is_locked(&mut self, call: &Call) -> Outcome<bool> {
-        read!(self, call, |state, _call| state.is_locked())
+        read!(self, call, |state, _call| {
+            state.touch_screen_only("lock")?;
+            state.is_locked()
+        })
     }
 
     fn set_permission(&mut self, params: &PermissionParams, call: &Call) -> Outcome<()> {
@@ -2070,6 +2118,37 @@ fn shows_status_bar(frames: u64, quiet: Duration) -> bool {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn a_banner_over_a_screen_that_stayed_is_no_sign_that_a_swipe_went_back() {
+        use crate::frames::{PixelOrder, Pixels};
+        let size = ViewportSize { width: 400.0, height: 800.0 };
+        let picture = |painted: [usize; 4]| {
+            let [left, top, width, height] = painted;
+            let mut data = vec![240; 400 * 800 * 4];
+            (top..top + height).for_each(|y| data[(y * 400 + left) * 4..(y * 400 + left + width) * 4].fill(40));
+            Thumbnail::from_pixels(Pixels { data: &data, width: 400, height: 800, stride: 1600, order: PixelOrder::Bgra }).expect("it fits")
+        };
+        let element = |label: &str, [x, y, width, height]: [f64; 4], system| Element {
+            label: label.into(),
+            frame: Rect { x, y, width, height },
+            system,
+            ..Default::default()
+        };
+        let app = |label: &str| vec![element(label, [0.0, 100.0, 400.0, 40.0], false)];
+        let with_banner = |frame| [app("Inbox"), vec![element("New message", frame, true)]].concat();
+        let (upright, turned) = (with_banner([8.0, 60.0, 384.0, 72.0]), with_banner([200.0, 10.0, 400.0, 72.0]));
+        let (inbox, plain) = (app("Inbox"), picture([0; 4]));
+        let (shown, sideways) = (picture([8, 60, 384, 72]), picture([318, 200, 72, 400]));
+        let (portrait, landscape) = (Orientation::Portrait, Orientation::LandscapeLeft);
+        assert!(changed_nothing((&inbox, &plain), (&upright, &shown), portrait, size), "it came in");
+        assert!(changed_nothing((&upright, &shown), (&inbox, &plain), portrait, size), "it left");
+        assert!(changed_nothing((&inbox, &plain), (&turned, &sideways), landscape, size), "the picture is of the screen held upright");
+        assert!(!changed_nothing((&inbox, &plain), (&inbox, &shown), portrait, size), "the app drew that itself");
+        assert!(!changed_nothing((&inbox, &plain), (&upright, &picture([0, 400, 400, 200])), portrait, size), "the app changed below the banner");
+        let drafts = [app("Drafts"), vec![element("New message", [8.0, 60.0, 384.0, 72.0], true)]].concat();
+        assert!(!changed_nothing((&inbox, &plain), (&drafts, &shown), portrait, size), "another screen came");
+    }
 
     #[test]
     fn a_status_bar_is_shown_once_its_icons_are_in_place() {

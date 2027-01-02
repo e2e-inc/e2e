@@ -58,8 +58,20 @@ fn a_row_that_creeps_to_a_stop_still_coasts_until_its_last_pixel() {
 fn an_element_a_tap_cannot_reach_never_counts_as_in_place() {
     let start = Instant::now();
     for rect in [button(-100.0), button(400.0), Rect { width: 0.0, ..button(10.0) }] {
-        assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(rect), start, start, true), Placement::OutOfReach);
+        assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(rect), start, start, true), Placement::OutOfReach, "{rect:?}");
     }
+    for rect in [
+        Rect { x: f64::NAN, ..button(10.0) },
+        Rect { width: f64::INFINITY, ..button(10.0) },
+        Rect { x: f64::NEG_INFINITY, ..button(10.0) },
+        Rect { x: 1.0e308, y: 10.0, width: 1.0e308, height: 44.0 },
+        Rect { x: 1.7e308, y: 10.0, width: 1.0e308, height: 44.0 },
+    ] {
+        assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(rect), start, start, true), Placement::OutOfReach, "{rect:?}");
+        assert_eq!(BoundsTracker::new(VIEWPORT).observe(open(rect), start, start, false), Placement::OutOfReach, "{rect:?}");
+    }
+    let bad_viewport = ViewportSize { width: f64::INFINITY, height: 800.0 };
+    assert_eq!(BoundsTracker::new(bad_viewport).observe(open(button(10.0)), start, start, true), Placement::OutOfReach);
 }
 
 #[test]
@@ -88,6 +100,13 @@ fn an_element_that_never_gets_in_place_fails_with_the_reason() {
     };
     assert_eq!(fails(Box::new(sliding)), (DriverErrorCode::ElementNotActionable, "tap: the element never stopped moving".into()));
     assert_eq!(fails(Box::new(|| open(button(-100.0)))), (DriverErrorCode::ElementNotActionable, "tap: the element is off the screen".into()));
+    let tight = wait_until_in_place(BoundsTracker::new(VIEWPORT), &call(Duration::from_millis(1)), || Ok(open(button(-100.0)))).expect_err("off screen");
+    assert_eq!((tight.code, tight.message), (DriverErrorCode::ElementNotActionable, "tap: the element is off the screen".into()));
+    let tight_disabled = wait_until_in_place(BoundsTracker::new(VIEWPORT), &call(Duration::from_millis(1)), || {
+        Ok(Some(Seen { rect: button(10.0), reach: Reach::Disabled, at: None }))
+    })
+    .expect_err("disabled");
+    assert_eq!((tight_disabled.code, tight_disabled.message), (DriverErrorCode::ElementNotActionable, "tap: the element is disabled".into()));
     assert_eq!(fails(Box::new(|| None)), (DriverErrorCode::ElementNotFound, "tap: the element is gone from the screen".into()));
     let held = wait_until_in_place(BoundsTracker::new(VIEWPORT), &call(Duration::from_secs(60)), || Ok(open(button(10.0))));
     assert_eq!(held, Ok(Hold { rect: button(10.0), moves: false }));
@@ -234,6 +253,32 @@ fn an_element_that_changes_its_size_is_met_where_its_center_goes() {
     let Some(Placement::Passing(met)) = grows.last() else { panic!("it moved for a second") };
     // Half the read and a frame later its middle is 3.36 points further.
     assert!((met.center().x - (60.0 + 8.0 * 22.0 + 3.36)).abs() < 0.01 && met.width == 148.0, "{met:?}");
+}
+
+/// A button as wide as its text, which shows another number at each read, and keeps its left edge.
+#[test]
+fn an_element_whose_text_keeps_changing_its_width_is_met_once_that_outlasts_a_slide() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let meet = |width: fn(u64) -> f64| {
+        let mut tracker = BoundsTracker::new(VIEWPORT);
+        (0..30).map(|read| tracker.observe(open(Rect { width: width(read), ..button(10.0) }), at(read * 50), at(read * 50 + 10), false)).collect::<Vec<_>>()
+    };
+    let ticks = meet(|read| [90.0, 100.0, 96.0][read as usize % 3]);
+    assert!(ticks[..21].iter().all(|placement| *placement == Placement::Moving), "one that slides in behind an edge grows too: {ticks:?}");
+    assert!(matches!(ticks[22], Placement::Passing(met) if met.x == 10.0 && met.width == 90.0), "{:?}", ticks[22]);
+    // Oscillating between wide (200) and narrow (40) aims inside the common 40-wide overlap so taps land in both phases.
+    let halves = meet(|read| if read % 2 == 0 { 200.0 } else { 40.0 });
+    assert!(matches!(halves[22], Placement::Passing(met) if met.x == 10.0 && met.width == 40.0), "{:?}", halves[22]);
+    // An element sliding out behind a screen edge shrinks on every read; projecting its moving edge rejects tapping a vanishing sliver.
+    let mut tracker = BoundsTracker::new(VIEWPORT);
+    let shrinking: Vec<_> = (0..25)
+        .map(|read| {
+            let width = (492.0 - 20.0 * read as f64).max(4.0);
+            tracker.observe(open(Rect { x: 0.0, width, ..button(0.0) }), at(read * 50), at(read * 50 + 10), false)
+        })
+        .collect();
+    assert!(matches!(shrinking[24], Placement::Moving), "rapidly shrinking sliver should stay Moving: {:?}", shrinking[24]);
 }
 
 #[test]

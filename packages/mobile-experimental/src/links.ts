@@ -14,8 +14,12 @@ export function isLink(value: string): boolean {
 
 const DEVICE_REFUSED_SCHEMES: ReadonlySet<string> = new Set(['intent:', 'content:']);
 
+function isForbiddenScheme(protocol: string): boolean {
+  return isRefusedLinkScheme(protocol) || DEVICE_REFUSED_SCHEMES.has(protocol.toLowerCase());
+}
+
 function denyForbiddenScheme(protocol: string): void {
-  if (isRefusedLinkScheme(protocol) || DEVICE_REFUSED_SCHEMES.has(protocol.toLowerCase())) {
+  if (isForbiddenScheme(protocol)) {
     throw new ConfigurationError('POLICY_DENIED', `forbidden URL scheme: ${protocol}`);
   }
 }
@@ -32,6 +36,12 @@ export function linkTarget(input: string): URL {
   }
   denyForbiddenScheme(url.protocol);
   return url;
+}
+
+const BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+$/;
+
+export function isBundleId(value: string): boolean {
+  return BUNDLE_ID.test(value);
 }
 
 export function assertAppId(app: string): void {
@@ -65,26 +75,34 @@ export function appLabel(app: string): string {
 }
 
 const HAS_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const HOST_AND_PORT = /^(?:localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):\d{1,5}(?:\/|$)/i;
 
 export function checkLinkBase(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'string' || value.trim() === '') throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase must be a non-empty string');
+  if (HOST_AND_PORT.test(value.trim())) {
+    throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase names a host and port with no scheme; write it with one, such as http://localhost:8081');
+  }
   let url: URL;
   try {
     url = new URL(value);
   } catch {
     throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase must be an absolute URL such as https://shop.example.com or a scheme such as shopapp://');
   }
-  if (isRefusedLinkScheme(url.protocol)) throw new ConfigurationError('INVALID_CONFIG', `app.linkBase names a refused scheme, ${url.protocol}`);
+  if (isForbiddenScheme(url.protocol)) {
+    throw new ConfigurationError('INVALID_CONFIG', `app.linkBase names a refused scheme, ${url.protocol}`);
+  }
   if (/[?#]/.test(value)) throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase must have no query or fragment: a path joins its end');
   if (value.trim() !== value) throw new ConfigurationError('INVALID_CONFIG', 'app.linkBase must have no surrounding whitespace');
   return value;
 }
 
+const OPAQUE_SCHEMES: ReadonlySet<string> = new Set(['tel:', 'mailto:', 'sms:', 'geo:', 'urn:']);
+
 export function joinLink(linkBase: string, link: string): string {
   if (HAS_SCHEME.test(link)) return link;
   const tail = link.replace(/^\/+/, '');
-  if (linkBase.endsWith('://')) return `${linkBase}${tail}`;
+  if (linkBase.endsWith('://') || OPAQUE_SCHEMES.has(linkBase.toLowerCase())) return `${linkBase}${tail}`;
   return `${linkBase.replace(/\/+$/, '')}/${tail}`;
 }
 

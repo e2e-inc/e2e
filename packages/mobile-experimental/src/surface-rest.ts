@@ -27,6 +27,8 @@ const POLL_MS = 100;
 
 const STEADY_REST_MS = 500;
 
+const WEB_BOUNDS_MS = 600;
+
 const CAPTURE_REUSE_MS = 500;
 
 interface RestTiming {
@@ -88,6 +90,8 @@ export class ScreenRest {
   private replaced: StageChange = 'unknown';
   private launchAction: number | undefined;
   private launchRestUntil: number | undefined;
+  private edgeAction: number | undefined;
+  private edgeStage: Stage | undefined;
   private restless: { readonly cast: string; readonly keys: Set<string> } | undefined;
   private readonly timing: RestTiming;
 
@@ -131,7 +135,7 @@ export class ScreenRest {
 
   private get hasNewDialog(): boolean {
     const { stageBefore: before, latestScreen } = this;
-    const now = latestScreen?.read.stage;
+    const now = latestScreen?.stage;
     if (now?.presented !== true) return false;
     if (before === undefined) return this.wasReadSinceAction;
     return !before.presented || before.controllers !== now.controllers;
@@ -191,9 +195,9 @@ export class ScreenRest {
     for (const key of moved) this.restless.keys.add(key);
   }
 
-  private noteStage({ read, viewport }: Screen): void {
+  private noteStage({ stage, viewport }: Screen): void {
     if (this.replaced === 'unknown') return;
-    const change = stageChange(this.stageBefore, read.stage, viewport);
+    const change = stageChange(this.stageBefore, stage, viewport, this.continuesSwipe);
     if (change !== 'nothing') this.replaced = change;
   }
 
@@ -208,6 +212,11 @@ export class ScreenRest {
     this.lastGestureAt = 0;
   }
 
+  noteEdge(): void {
+    this.edgeAction = this.actions + 1;
+    this.edgeStage = this.latestScreen?.stage;
+  }
+
   noteOpened(): void {
     this.launchRestUntil = this.platform === 'android' ? Number.POSITIVE_INFINITY : undefined;
   }
@@ -220,7 +229,7 @@ export class ScreenRest {
     const seen = before !== undefined && (this.readsLastAction(before.read) || (this.link.seesFrames && this.followsGesture && before.read.action === this.actions));
     this.screenBeforeAction = seen ? before : undefined;
     this.followsGesture = false;
-    this.stageBefore = this.screenBeforeAction?.read.stage;
+    this.stageBefore = this.screenBeforeAction?.stage;
     this.replaced = this.stageBefore === undefined || this.stageBefore.changing ? 'unknown' : 'nothing';
     this.actions += 1;
     this.lastActionAt = Date.now();
@@ -232,19 +241,30 @@ export class ScreenRest {
 
   async changing<T>(work: () => Promise<T>): Promise<T> {
     const before = this.latestScreen;
+    const launchRest = this.launchRestUntil;
     this.unchangedScreen = undefined;
     try {
       const result = await work();
       this.markAction(before);
+      this.launchRestUntil = launchRest;
       return result;
     } catch (cause) {
-      if (driverFailure(cause)?.delivered !== false) this.markAction(before);
+      if (driverFailure(cause)?.delivered !== false) {
+        this.markAction(before);
+        this.launchRestUntil = launchRest;
+      }
       throw cause;
     }
   }
 
+  private get edgeStillUnchanged(): boolean {
+    if (!this.wasReadSinceAction) return true;
+    const latest = this.latestScreen;
+    return latest !== undefined && stageChange(this.edgeStage, latest.stage, latest.viewport) === 'nothing';
+  }
+
   private get isPresenting(): boolean {
-    const stage = this.latestScreen?.read.stage;
+    const stage = this.latestScreen?.stage;
     if (this.replaced !== 'screen' || stage === undefined) return false;
     return stage.changing || (stage.presented && Date.now() < (this.layoutChangedAt ?? 0) + this.timing.afterChange);
   }
@@ -255,7 +275,7 @@ export class ScreenRest {
     return this.platform === 'android' && known.read.keyboardVisible !== screen.read.keyboardVisible;
   }
 
-  pushedAway({ stage }: ScreenRead): Screen | undefined {
+  pushedAway({ stage }: Screen): Screen | undefined {
     const before = this.stageBefore;
     const pushes = stage?.changing === true && before?.windows === stage.windows && before.controllers !== stage.controllers;
     return pushes && this.link.seesFrames && Date.now() - this.lastActionAt < PUSH_MS ? this.screenBeforeAction : undefined;
@@ -280,10 +300,26 @@ export class ScreenRest {
     const { gesture, scroll, still, screen, afterChange } = this.timing;
     if (action.kind === 'swipe' && 'continuation' in action && action.continuation) return { quietMs: gesture, notBefore: 0 };
     if ((action.kind === 'swipe' || action.kind === 'swipeTo') && this.continuesSwipe) return { quietMs: scroll, notBefore: 0 };
+    const isScroll = action.kind === 'scrollTo' || action.kind === 'swipe' || action.kind === 'swipeTo';
+    if (this.platform === 'android' && this.edgeAction === this.actions && isScroll && this.edgeStillUnchanged) {
+      return { quietMs: scroll, notBefore: 0 };
+    }
     const latest = this.latestScreen?.read;
     if (this.replaced !== 'unknown' && latest !== undefined && !this.isPresenting && this.readsLastAction(latest)) return { quietMs: still, notBefore: 0 };
     const changedBy = Math.max(this.layoutChangedAt ?? 0, this.lastActionAt + SAME_SCREEN_READ_MS);
     return { quietMs: screen, notBefore: changedBy + afterChange };
+  }
+
+  async waitBeforeBack(operation: EngineCall, budget: InputBudget): Promise<void> {
+    if (this.rest?.action === this.actions) return;
+    const latest = this.latestScreen?.read;
+    if (latest !== undefined && this.readsLastAction(latest) && this.layoutChangedAt === undefined && !this.isPresenting) return;
+    const { still, screen, afterChange } = this.timing;
+    const rest: RestCondition =
+      this.replaced !== 'unknown' && latest !== undefined && !this.isPresenting && this.readsLastAction(latest)
+        ? { quietMs: still, notBefore: 0 }
+        : { quietMs: screen, notBefore: Math.max(this.layoutChangedAt ?? 0, this.lastActionAt + SAME_SCREEN_READ_MS) + afterChange };
+    await this.waitOutTransition(operation, budget, this.settings.transitionMs, rest);
   }
 
   private lateDialogWait(inDialog: boolean): number {
@@ -343,7 +379,7 @@ export class ScreenRest {
           if (rest !== undefined && this.link.seesFrames && rest.notBefore < endsAt) {
             const early = rest.notBefore - Date.now();
             if (early > 0) await sleep(early, operation.signal);
-            if (await this.cameToRest(rest.quietMs, endsAt - Date.now(), budget)) return true;
+            if (await this.cameToRest(rest.quietMs, endsAt - Date.now(), budget, this.link.seesPastFrames)) return true;
           }
           const left = endsAt - Date.now();
           if (left > 0) await sleep(left, operation.signal);
@@ -357,8 +393,8 @@ export class ScreenRest {
     }, operation.signal, 'transition wait');
   }
 
-  private async cameToRest(quietMs: number, limitMs: number, budget: InputBudget): Promise<boolean> {
-    if (!this.link.seesFrames || limitMs <= quietMs) return false;
+  private async cameToRest(quietMs: number, limitMs: number, budget: InputBudget, short = false): Promise<boolean> {
+    if (!this.link.seesFrames || limitMs <= (short ? 0 : quietMs)) return false;
     const { actions: action } = this;
     const { settled } = await budget.read((call) => this.link.requireDriver().settle({ quietMs, timeoutMs: Math.floor(limitMs) }, call)).catch(() => ({ settled: false }));
     if (settled) this.rest = { action, quietSince: Date.now() - quietMs };
@@ -366,18 +402,20 @@ export class ScreenRest {
   }
 
   cameToRestAtEdge(limitMs: number, budget: InputBudget): Promise<boolean> {
-    return this.cameToRest(this.timing.edge, limitMs, budget);
+    return this.link.timed('wait.stability', this.cameToRest(this.timing.edge, limitMs, budget));
   }
 
-  async settleScreen(input: InputBudget, signal: AbortSignal): Promise<void> {
-    const quietMs = this.settings.settleQuietMs;
+  async settleScreen(input: InputBudget, signal: AbortSignal, webPage = false): Promise<void> {
+    const { settleQuietMs } = this.settings;
+    const waitsForWebBounds = webPage && this.platform === 'android' && settleQuietMs !== undefined && settleQuietMs > 0;
+    const quietMs = waitsForWebBounds ? Math.max(settleQuietMs, WEB_BOUNDS_MS) : settleQuietMs;
     const timeoutMs = Math.floor(Math.min(SETTLE_CAP_MS, input.remainingMs()));
     if (quietMs === undefined || timeoutMs <= 0 || signal.aborted) return;
     const driver = this.link.requireDriver();
-    try {
-      await input.read((call) => driver.settle({ quietMs, timeoutMs }, call));
-    } catch {
-    }
+    await this.link.timed(
+      'wait.stability',
+      input.read((call) => driver.settle({ quietMs, timeoutMs }, call)).then(() => undefined, () => undefined),
+    );
   }
 
   steadyUntil(filling: boolean): number {
@@ -432,11 +470,16 @@ export class ScreenRest {
     pick?: PickNode,
   ): Promise<NodeBinding> {
     let current = entry;
-    if (this.rest?.read === entry.read) return entry;
+    const webWait = this.platform === 'android' && entry.inWebPage && this.lastGestureAt > 0;
+    const quietMs = webWait ? WEB_BOUNDS_MS : this.timing.control;
+    const restReady = this.rest?.read === entry.read && (!webWait || entry.read.startedAt - this.rest.quietSince >= WEB_BOUNDS_MS);
+    if (restReady) return entry;
     if (this.link.seesFrames && deadline > Date.now()) {
-      const limitMs = Math.min(STEADY_REST_MS, deadline - Date.now(), budget.remainingMs());
-      if (await this.link.timed('wait.stability', this.cameToRest(this.timing.control, limitMs, budget))) return this.relocated(entry, operation, budget, input, pick);
+      const cap = webWait ? WEB_BOUNDS_MS + STEADY_REST_MS : STEADY_REST_MS;
+      const limitMs = Math.min(cap, deadline - Date.now(), budget.remainingMs());
+      if (await this.link.timed('wait.stability', this.cameToRest(quietMs, limitMs, budget))) return this.relocated(entry, operation, budget, input, pick);
     }
+    const minDone = webWait ? this.lastGestureAt + WEB_BOUNDS_MS : 0;
     for (;;) {
       const startsAt = Date.now() + this.pollMs;
       if (startsAt >= deadline) return current;
@@ -447,6 +490,7 @@ export class ScreenRest {
       if (operation.signal.aborted) throw cancelled('stability wait cancelled');
       const next = await this.relocated(current, operation, budget, input, pick);
       const steady =
+        next.read.startedAt >= minDone &&
         current.read.complete &&
         next.read.complete &&
         next.read.layout === current.read.layout &&
@@ -465,9 +509,9 @@ export class ScreenRest {
   ): Promise<NodeBinding> {
     return this.link.timed('relocate', (async () => {
       const { rest } = this;
-      const before = this.latestScreen?.read.stage;
+      const before = this.latestScreen?.stage;
       const screen = await this.readScreen(operation, budget);
-      if (rest?.action === this.actions && rest.read === undefined) this.noteReadAtRest(rest, screen.read, before);
+      if (rest?.action === this.actions && rest.read === undefined) this.noteReadAtRest(rest, screen, before);
       const found = pick(screen.index);
       if (input && (!screen.read.complete || found === undefined || !sameInputPolicy(entry.node, found.node))) {
         throw new EngineError('NODE_STALE', `input node ${entry.id} changed before mutation; observe and authorize it again`, { retryable: true });
@@ -479,9 +523,8 @@ export class ScreenRest {
     })());
   }
 
-  private noteReadAtRest(rest: NonNullable<ScreenRest['rest']>, read: ScreenRead, before: Stage | undefined): void {
-    const { stage, startedAt } = read;
-    const changed = this.layoutChangedAt === startedAt;
+  private noteReadAtRest(rest: NonNullable<ScreenRest['rest']>, { read, stage }: Screen, before: Stage | undefined): void {
+    const changed = this.layoutChangedAt === read.startedAt;
     if (changed || this.isPresenting) this.rest = undefined;
     else rest.read = read;
     if (changed && stage?.views !== undefined && stage.windows === before?.windows) this.layoutChangedAt = rest.quietSince;

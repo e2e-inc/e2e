@@ -1,14 +1,17 @@
 //! What a snapshot says, from the elements the accessibility reader delivers.
 
-use super::device::{LinkPrompt, is_running};
+use super::device::{LinkPrompt, PageWords, is_running};
 use crate::ios_tree::{
-    self, Asked, CLEAR_PART, Drawn, ElementType, Found, NO_WAY_OUT, NO_WAY_OUT_HINT, Nested, Spoken, name_held_alone, spoken, subtree_ends, toggled,
+    self, AROUND_POPOVER, Asked, BANNER, CLEAR_PART, Drawn, ElementType, Found, NO_WAY_OUT, NO_WAY_OUT_HINT, Nested, PRESENTATION, PRESENTED, Spoken,
+    is_controller, name_held_alone, spoken, subtree_ends, toggled,
 };
 use crate::settle::Seen;
 use crate::types::*;
+use crate::typing::may_call_keyboard;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::time::Duration;
 
 /// Raw values of `XCUIElementType`.
 pub mod kind {
@@ -39,6 +42,8 @@ pub mod kind {
     pub const PAGE_INDICATOR: u16 = ElementType::PageIndicator as u16;
     pub const PROGRESS_INDICATOR: u16 = ElementType::ProgressIndicator as u16;
     pub const ACTIVITY_INDICATOR: u16 = ElementType::ActivityIndicator as u16;
+    pub const COMBO_BOX: u16 = ElementType::ComboBox as u16;
+    pub const MENU_ITEM: u16 = ElementType::MenuItem as u16;
     pub const PICKER_WHEEL: u16 = ElementType::PickerWheel as u16;
     pub const SWITCH: u16 = ElementType::Switch as u16;
     pub const TOGGLE: u16 = ElementType::Toggle as u16;
@@ -70,6 +75,7 @@ mod trait_bit {
     pub const STATIC_TEXT: u32 = 6;
     pub const NOT_ENABLED: u32 = 8;
     pub const HEADING: u32 = 16;
+    pub const WEB_CONTENT: u32 = 17;
     pub const TEXT_ENTRY: u32 = 18;
     pub const PICKER: u32 = 19;
     pub const IS_EDITING: u32 = 21;
@@ -77,28 +83,20 @@ mod trait_bit {
     pub const SECURE: u32 = 24;
     pub const TAB_BUTTON: u32 = 28;
     pub const WEB_CONTENT_MAP: u32 = 36;
+    pub const POPUP_BUTTON: u32 = 40;
     pub const TEXT_AREA: u32 = 47;
+    pub const MENU_ITEM: u32 = 52;
     pub const TOGGLE_BUTTON: u32 = 53;
     pub const ALERT: u32 = 56;
 }
 
 const SCROLL_INDICATOR: &str = "_UIScrollViewScrollIndicator";
 pub(super) const KEYBOARD_WINDOW: &str = "UIRemoteKeyboardWindow";
-/// Holds one view controller that is presented over others, such as a sheet, and stands right under the window.
-const PRESENTATION: &str = "UITransitionView";
-/// Holds the view of each view controller that a container, such as a navigation controller, shows. During a push it holds
-/// two, and it stays the same one afterwards.
-const CONTROLLER_HOLDER: &str = "UIViewControllerWrapperView";
-/// What a presentation draws and takes touches on, without the dimmed rest of the screen.
-const PRESENTED: &str = "UIDropShadowView";
 const DIMMING: &str = "UIDimmingView";
 /// What the popover of a compact date picker draws on. The view that holds it fills the screen.
 const DATE_PLATTER: &str = "_UIDatePickerOverlayPlatterView";
 /// How far below its presentation a popover is at most: the platter of a date picker is the farthest.
 const PANEL_DEPTH: u32 = 3;
-/// The identifier of the element, as large as the screen, that dismisses a popover. It stands for what is around the popover,
-/// though UIKit may list it after.
-const AROUND_POPOVER: &str = "PopoverDismissRegion";
 /// Holds the menu of a button or of a long press for as long as it is open, and is as large as the window.
 const MENU: &str = "_UIContextMenuContainerView";
 /// Draws how a button turns into its menu since iOS 26. While the menu is open it holds a copy of each item, beside the menu.
@@ -124,12 +122,29 @@ const FLOATING_TAB_BAR: &str = "_UIFloatingTabBar";
 /// A column of a split view on iOS 26 and later. The last one fills the screen, and the columns before it float over it.
 const SPLIT_COLUMN: &str = "_UISplitViewControllerAdaptiveColumnView";
 
-/// The identifier of the banner of a notification, in every language.
-const BANNER: &str = "NotificationShortLookView";
+/// Matched on `Element::identifier`: UIKit mounts this non-accessible selection-handle container inside a `UITextView` over
+/// the field's full frame after editing. CoreSimulator's `HIT_TEST` returns nothing on points inside it even though touches
+/// reach the text view.
+const SELECTION_CONTAINER: &str = "_UITextSelectionRangeAdjustmentContainerView";
+
 /// How the identifier starts of the card that the home screen shows an app in. The app's bundle identifier follows.
 const CARD: &str = "card:";
 /// The app that draws the home screen, and what the system shows over an app.
 const HOME_SCREEN: &str = "com.apple.springboard";
+
+/// The `UIAccessibilityContainerType` that WebKit gives a dialog. No public header lists it.
+const DIALOG_CONTAINER: i64 = 16;
+
+/// What WebKit says of an element of a page beside its traits.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PageFacts {
+    /// It has `aria-pressed`.
+    pub stays_pressed: bool,
+    /// It has `aria-haspopup`.
+    pub has_popup: bool,
+    /// Its `UIAccessibilityContainerType`, or 0.
+    pub container: i64,
+}
 
 /// One element, with its frame on the screen.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -146,6 +161,9 @@ pub struct Element {
     pub label: String,
     pub identifier: String,
     pub value: String,
+    pub page: PageFacts,
+    /// The role that WebKit says only in the label, in the words of `RawNode::role_description`.
+    pub described: Option<&'static str>,
     pub placeholder: String,
     /// The same for as long as the element lives. Empty when the system does not say.
     pub address: String,
@@ -240,12 +258,39 @@ impl Element {
 
     /// Whether it takes a tap itself, unlike a view that only holds others.
     fn takes_tap(&self) -> bool {
-        self.identifier != AROUND_POPOVER && (matches!(self.kind, BUTTON | LINK) || self.is_field() || self.toggles())
+        self.identifier != AROUND_POPOVER && (matches!(self.kind, BUTTON | LINK | COMBO_BOX | MENU_ITEM) || self.is_field() || self.toggles())
     }
 
     /// Whether UIKit itself says that it is on or off.
     fn toggles(&self) -> bool {
-        matches!(self.kind, SWITCH | TOGGLE | CHECK_BOX | RADIO_BUTTON) || (self.kind == BUTTON && self.has(trait_bit::TOGGLE_BUTTON))
+        matches!(self.kind, SWITCH | TOGGLE | CHECK_BOX | RADIO_BUTTON) || (matches!(self.kind, BUTTON | MENU_ITEM) && self.has(trait_bit::TOGGLE_BUTTON))
+    }
+
+    /// The level of a heading of a page, which WebKit gives as the value of the heading and of all that is in it.
+    fn heading_level(&self) -> Option<u8> {
+        let may_say_it = self.has(trait_bit::WEB_CONTENT) && self.has(trait_bit::HEADING) && !self.has(trait_bit::TOGGLE_BUTTON);
+        let has_no_value = matches!(self.kind, OTHER | STATIC_TEXT | LINK | IMAGE | BUTTON);
+        if may_say_it && has_no_value { self.value.parse().ok() } else { None }
+    }
+
+    /// Takes the role off the label of an element of a page. WebKit has no trait for a dialog or an alert, and ends the label
+    /// with a word for it in the language of the device: `Delete item, web dialog`, or the word alone for one with no name.
+    /// A page that describes the role in its own words leaves WebKit's out.
+    pub fn name_in_page<'a>(&mut self, words: impl Fn() -> &'a [PageWords]) {
+        // A heading has no role at the end of its label, and may itself be named `alert`.
+        let is_plain = self.kind == OTHER && self.page.container == 0 && !self.has(trait_bit::HEADING);
+        if !self.has(trait_bit::WEB_CONTENT) || self.label.is_empty() || !(self.kind == DIALOG || is_plain) {
+            return;
+        }
+        let (name, role) = self.label.rsplit_once(", ").unwrap_or(("", &self.label));
+        let is = |word: fn(&PageWords) -> &String| words().iter().any(|words| word(words) == role);
+        self.described = match self.kind {
+            DIALOG if is(|words| &words.alert_dialog) => Some("alert dialog"),
+            DIALOG if is(|words| &words.dialog) => None,
+            OTHER if is(|words| &words.alert) => Some("alert"),
+            _ => return,
+        };
+        self.label = name.to_owned();
     }
 }
 
@@ -281,9 +326,9 @@ pub fn aim_at_dates(elements: &mut [Element]) {
 /// Maps UIKit's automation type to an `XCUIElementType`, as XCTest does: the tables are the ones of XCTAutomationSupport
 /// (`XCTElementTypeFromAXAutomationType` and `XCTElementTypeFromClassAndTraits`) on iOS 27. The second covers what UIKit
 /// leaves without a type, such as the fields of a web page.
-pub fn element_kind(automation: u16, traits: u64, class: &str) -> u16 {
+pub fn element_kind(automation: u16, traits: u64, class: &str, page: PageFacts) -> u16 {
     use trait_bit::*;
-    const BY_TRAIT: [(u32, u16); 12] = [
+    const BY_TRAIT: [(u32, u16); 13] = [
         (ALERT, kind::ALERT),
         (TEXT_AREA, TEXT_VIEW),
         (KEYBOARD_KEY, KEY),
@@ -294,6 +339,8 @@ pub fn element_kind(automation: u16, traits: u64, class: &str) -> u16 {
         (BUTTON, kind::BUTTON),
         // A tab of the bar that floats at the top of an iPad.
         (TAB_BUTTON, kind::BUTTON),
+        // What opens a menu on a web page.
+        (POPUP_BUTTON, kind::BUTTON),
         (LINK, kind::LINK),
         (IMAGE, kind::IMAGE),
         (STATIC_TEXT, kind::STATIC_TEXT),
@@ -302,8 +349,10 @@ pub fn element_kind(automation: u16, traits: u64, class: &str) -> u16 {
     match automation {
         // An alert is typed as a sheet whatever its style.
         3..=8 if has(ALERT) => kind::ALERT,
-        // A checkbox of a web page, which has no UIKit class. A toggle button of UIKit stays a button.
-        kind::BUTTON if has(TOGGLE_BUTTON) && class == "NSObject" => SWITCH,
+        // WebKit may say of an item of a menu that it is a button too, or that it opens a menu.
+        0 | kind::BUTTON if has(WEB_CONTENT) && has(MENU_ITEM) => kind::MENU_ITEM,
+        // A checkbox of a web page, which has no UIKit class. A toggle button of UIKit or of a page stays a button.
+        kind::BUTTON if has(TOGGLE_BUTTON) && class == "NSObject" && !page.stays_pressed => SWITCH,
         // The title in the header of a SwiftUI group takes the type of the group.
         DISCLOSURE_TRIANGLE if has(STATIC_TEXT) && !has(BUTTON) => kind::STATIC_TEXT,
         // A text that its app says is a link, as React Native does for a `Text` with that role. UIKit types it by what it draws.
@@ -311,6 +360,9 @@ pub fn element_kind(automation: u16, traits: u64, class: &str) -> u16 {
         0 if has(TEXT_ENTRY) && has(SECURE) => SECURE_TEXT_FIELD,
         // A range input of a web page.
         0 if class == "UISlider" => SLIDER,
+        // A `<select>` has the trait of a button that opens a menu, and says of no menu that it opens one.
+        0 if has(WEB_CONTENT) && has(POPUP_BUTTON) && !page.has_popup => COMBO_BOX,
+        0 if has(WEB_CONTENT) && page.container == DIALOG_CONTAINER => DIALOG,
         0 => BY_TRAIT.iter().find(|(bit, _)| has(*bit)).map_or(OTHER, |(_, kind)| *kind),
         1..=8 => [APPLICATION, WINDOW, SHEET, DRAWER, GROUP, kind::ALERT, DIALOG, REMOTE][usize::from(automation) - 1],
         kind => kind,
@@ -340,6 +392,16 @@ pub fn controllers(elements: &[Element]) -> u64 {
     let holds = |element: &&Element| element.kind == WINDOW || element.class == PRESENTATION || element.class == PUSHED;
     elements.iter().filter(holds).for_each(|holder| holder.address.hash(&mut hasher));
     hasher.finish()
+}
+
+/// Whether an app shows what it did in an earlier read: no view controller came or went, and every element is where it was and
+/// says the same. An element may get another address meanwhile, and a banner over the app is no part of it.
+pub fn same_screen(now: &[Element], before: &[Element]) -> bool {
+    let shows = |elements: &[Element]| {
+        let own = elements.iter().filter(|element| !element.system);
+        own.map(|Element { kind, frame, label, identifier, value, .. }| (*kind, *frame, label.clone(), identifier.clone(), value.clone())).collect::<Vec<_>>()
+    };
+    controllers(now) == controllers(before) && shows(now) == shows(before)
 }
 
 /// Whether some window shows a view controller over its first one.
@@ -539,9 +601,7 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
     let mut open: Vec<(usize, bool, Rect)> = Vec::new();
     for (at, element) in elements.iter().enumerate() {
         while open.pop_if(|(last, ..)| elements[*last].depth >= element.depth).is_some() {}
-        // The view of a view controller, whose address says which screen this is, when nothing else may.
-        let is_held = || open.last().is_some_and(|(parent, ..)| elements[*parent].class == CONTROLLER_HOLDER);
-        let is_controller = element.class == PRESENTATION || is_held();
+        let is_controller = is_controller(&element.class, open.last().map(|(parent, ..)| elements[*parent].class.as_str()));
         let clip = open.last().map_or(screen, |(.., clip)| *clip);
         let depth = open.iter().filter(|(_, kept, _)| *kept).count() as u32;
         let kept = on_screen[at] && element.class != SCROLL_INDICATOR && (!interactive_only || is_interactive(element));
@@ -567,17 +627,23 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
             |bit: u32| open.iter().rev().skip(1).map(|(holder, ..)| &elements[*holder]).any(|holder| holder.has(bit) && holder.label.contains(&element.label));
         let is_content = [trait_bit::STATIC_TEXT, trait_bit::IMAGE, trait_bit::HEADING].into_iter().any(|bit| element.has(bit));
         let kind = if element.kind == LINK && is_content && is_part_of(trait_bit::LINK) {
-            element_kind(0, element.traits & !(1 << trait_bit::LINK), &element.class)
+            element_kind(0, element.traits & !(1 << trait_bit::LINK), &element.class, element.page)
         } else {
             element.kind
         };
         // WebKit gives the fields of a page the trait of one that takes text whether they are read-only or not.
         let in_page = open.iter().rev().skip(1).any(|(holder, ..)| elements[*holder].kind == WEB_VIEW);
+        // A button that is a heading as well stays a button, as the header of a SwiftUI group that opens is: the role says
+        // what a tap does.
+        let heading = element.has(trait_bit::HEADING) && kind != BUTTON && !is_part_of(trait_bit::HEADING);
+        let level = element.heading_level();
+        let level_of_heading = level.filter(|_| heading).map(|level| format!("heading level {level}"));
+        let stays_pressed = element.page.stays_pressed;
         nodes.push(RawNode {
             subrole: text(&element.class),
-            role_description: role.map(str::to_owned),
+            role_description: level_of_heading.or(element.described.or(role).map(str::to_owned)),
             label: text(&element.label),
-            value: if secure { None } else { text(&element.value) },
+            value: if secure || level.is_some() || stays_pressed { None } else { text(&element.value) },
             identifier: text(&element.identifier),
             placeholder: text(&element.placeholder),
             // UIKit makes the view that dims a screen three times as wide and as tall as the screen. All of it that is there
@@ -585,15 +651,13 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
             rect: if element.class == DIMMING { element.frame.clip(&screen) } else { element.frame },
             enabled,
             selected: element.has(trait_bit::SELECTED),
-            checked: if element.toggles() { toggled(&element.value) } else { checked },
+            checked: if stays_pressed || element.toggles() { toggled(&element.value) } else { checked },
             expanded: element.expanded.filter(|_| element.kind != STATIC_TEXT),
             focused: element.is_focused(),
             secure,
             editable: element.takes_text().filter(|_| !in_page),
             hint_showing: element.shows_hint(),
-            // A button that is a heading as well stays a button, as the header of a SwiftUI group that opens is: the role says
-            // what a tap does.
-            heading: element.has(trait_bit::HEADING) && kind != BUTTON && !is_part_of(trait_bit::HEADING),
+            heading,
             scrollable: element.is_scroller(),
             overflows: element.overflows,
             hidden_above: above,
@@ -651,7 +715,7 @@ fn is_interactive(element: &Element) -> bool {
         [ANY, OTHER, GROUP, WINDOW, STATUS_BAR, PAGE_INDICATOR, PROGRESS_INDICATOR, ACTIVITY_INDICATOR, IMAGE, STATIC_TEXT, REMOTE];
     // An accessible view with no role is how a button looks when its app never said that it is one.
     let named = element.kind == OTHER && !(element.label.is_empty() && element.value.is_empty());
-    named || element.is_focused() || !TEXT_AND_LAYOUT.contains(&element.kind)
+    named || element.described.is_some() || element.is_focused() || !TEXT_AND_LAYOUT.contains(&element.kind)
 }
 
 /// Which elements belong to the software keyboard: all that its window holds, but for the views as large as the screen
@@ -691,6 +755,15 @@ fn boards(elements: &[Element], screen: Rect) -> impl Iterator<Item = &Element> 
 
 pub fn shows_keyboard(elements: &[Element], viewport: ViewportSize) -> bool {
     board(elements, &viewport.rect()).is_some()
+}
+
+pub fn keyboard_to_dismiss(elements: &[Element], viewport: ViewportSize, since_action: Option<Duration>, quiet: bool) -> Option<bool> {
+    if shows_keyboard(elements, viewport) {
+        return Some(true);
+    }
+    let Some(since_action) = since_action else { return Some(false) };
+    let waiting = elements.iter().any(|element| element.is_field() && (element.is_focused() || !element.frame.clip(&viewport.rect()).is_empty()));
+    (!may_call_keyboard(since_action, false, quiet, waiting)).then_some(false)
 }
 
 /// Whether the popover for numbers is there, which an iPad shows for a field that gets the focus after keys were typed.
@@ -1126,7 +1199,8 @@ where
     if element.system || elements[..at].iter().zip(&ends).any(|(holder, end)| *end > at && holder.kind == kind::REMOTE) {
         return Ok(Some(tap));
     }
-    ios_tree::reached(screen.clip(&element.frame), tap, &mut Asking { elements, ends, at: asked, hit })
+    let clear = unclipped_in(elements, &ends, asked, screen);
+    ios_tree::reached(screen.clip(&element.frame), tap, &mut Asking { elements, ends, at: asked, clear, hit })
 }
 
 /// Asks the simulator about the element at `at`.
@@ -1134,17 +1208,63 @@ struct Asking<'a, Hit> {
     elements: &'a [Element],
     ends: Vec<usize>,
     at: usize,
+    clear: Rect,
     hit: Hit,
+}
+
+/// The frame of the scroller at `at`, trimmed above a bar SwiftUI pins over its bottom with `safeAreaInset`.
+/// SwiftUI lists that bar as an unnamed `OTHER` sibling right after the scroller; the vertical scroll indicator ends where the
+/// bar begins.
+fn above_pinned_bar(elements: &[Element], ends: &[usize], at: usize, screen: Rect) -> Rect {
+    let scroller = &elements[at];
+    let frame = scroller.frame;
+    let Some(bar) = elements.get(ends[at]) else { return frame };
+    let is_named = !bar.identifier.is_empty() || !bar.label.is_empty() || !bar.value.is_empty();
+    if bar.depth != scroller.depth || bar.kind != OTHER || is_named || bar.frame.is_empty() || bar.frame.height >= screen.height / 4.0 {
+        return frame;
+    }
+    let is_track = |part: &Element| part.depth == scroller.depth + 1 && part.class == SCROLL_INDICATOR && part.frame.height > part.frame.width;
+    let Some(track) = elements[at + 1..ends[at]].iter().find(|part| is_track(part)) else { return frame };
+    let (top, end) = (track.frame.y + track.frame.height, frame.y + frame.height);
+    let overlaps_x = bar.frame.x < frame.x + frame.width && bar.frame.x + bar.frame.width > frame.x;
+    let is_pinned = overlaps_x && end - top >= 1.0 && (top - 1.0..end).contains(&bar.frame.y);
+    if is_pinned { Rect { height: (top - frame.y).max(0.0), ..frame } } else { frame }
+}
+
+/// The region of `screen` left unclipped by ancestors of `at`, excluding any SwiftUI pinned bar over an enclosing scroller.
+fn unclipped_in(elements: &[Element], ends: &[usize], at: usize, screen: Rect) -> Rect {
+    elements[..at].iter().enumerate().filter(|(holder, element)| ends[*holder] > at && element.clips_children() && !element.frame.is_empty()).fold(
+        screen,
+        |clip, (holder, element)| {
+            let frame = if element.is_scroller() { above_pinned_bar(elements, ends, holder, screen) } else { element.frame };
+            clip.clip(&frame)
+        },
+    )
+}
+
+/// Whether `point` lies inside a non-accessible UIKit text-selection overlay that is a descendant of `at` and not clipped
+/// by an enclosing scroller or SwiftUI pinned bar.
+fn has_selection_overlay(elements: &[Element], ends: &[usize], at: usize, clear: Rect, point: Point) -> bool {
+    clear.contains(point) && elements[at + 1..ends[at]].iter().any(|child| child.identifier == SELECTION_CONTAINER && child.frame.contains(point))
 }
 
 impl<Hit: FnMut(Point) -> Outcome<Option<Element>>> Asked for Asking<'_, Hit> {
     fn find(&mut self, points: &[Point]) -> Outcome<Vec<Found>> {
-        points.iter().map(|point| Ok(found(self.elements, &self.ends, self.at, (self.hit)(*point)?.as_ref()))).collect()
+        points
+            .iter()
+            .map(|point| {
+                let hit = (self.hit)(*point)?;
+                if hit.is_none() && has_selection_overlay(self.elements, &self.ends, self.at, self.clear, *point) {
+                    return Ok(Found::Own);
+                }
+                Ok(found(self.elements, &self.ends, self.at, hit.as_ref()))
+            })
+            .collect()
     }
 
     /// A part of the scroller that accessibility finds where the element is too says that it is the one in front.
     fn scroller_in_front(&mut self, tap: Point) -> Outcome<Option<Rect>> {
-        let Self { elements, ends, at, hit } = self;
+        let Self { elements, ends, at, hit, .. } = self;
         let frame = elements[*at].frame;
         for (place, scroller) in elements.iter().enumerate() {
             let is_apart = !(place..ends[place]).contains(at) && !(*at..ends[*at]).contains(&place);
@@ -1202,12 +1322,6 @@ fn hidden(elements: &[Element], at: usize, end: usize) -> (bool, bool) {
     outside
 }
 
-/// Where the secure fields are that a read of everything has and `shown` lacks.
-pub fn secure_left_out(shown: &[Element], everything: &[Element]) -> Vec<Rect> {
-    let is_shown = |field: &Element| shown.iter().any(|other| other.is_secure() && other.address == field.address && other.frame == field.frame);
-    everything.iter().filter(|field| field.is_secure() && !is_shown(field)).map(|field| field.frame).collect()
-}
-
 /// Turns the frames of the home screen's process into the interface's, as an app's are.
 pub fn face_user(elements: &mut [Element], orientation: Orientation, upright: ViewportSize) {
     if orientation != Orientation::Portrait {
@@ -1216,27 +1330,30 @@ pub fn face_user(elements: &mut [Element], orientation: Orientation, upright: Vi
     crate::facing::face_user(elements.iter_mut().map(|element| (element.depth, &mut element.frame)), orientation, upright);
 }
 
+/// Turns the software keyboard's frames into the interface's. While an app is in landscape, iOS lists the window of the
+/// keyboard, and all in it, as on the screen held upright.
+pub fn turn_keyboard(elements: &mut [Element], orientation: Orientation, upright: ViewportSize) {
+    if !matches!(orientation, Orientation::LandscapeLeft | Orientation::LandscapeRight) {
+        return;
+    }
+    let ends = subtree_ends(elements);
+    for at in 0..elements.len() {
+        if elements[at].kind == WINDOW && elements[at].class == KEYBOARD_WINDOW {
+            face_user(&mut elements[at..ends[at]], orientation, upright);
+        }
+    }
+}
+
 /// The banner of a notification among the elements of the home screen, to be listed in the window of the app that it is
 /// drawn over. The home screen lists a banner, and the platter in it, more than once.
 pub fn banner(home: &[Element]) -> Option<Vec<Element>> {
-    let at = home.iter().rposition(|element| element.identifier == BANNER && !element.frame.is_empty())?;
-    let (end, shift) = (subtree_ends(home)[at], home[at].depth.saturating_sub(1));
-    let mut banner: Vec<Element> = Vec::new();
-    let mut repeated: Option<u32> = None;
-    for element in &home[at..end] {
-        let depth = element.depth - shift;
-        if repeated.is_some_and(|holder| depth > holder) {
-            continue;
-        }
-        let is_same = |kept: &Element| {
-            (kept.depth, kept.kind, &kept.identifier, &kept.label, kept.frame) == (depth, element.kind, &element.identifier, &element.label, element.frame)
-        };
-        repeated = (!element.identifier.is_empty() && banner.iter().any(is_same)).then_some(depth);
-        if repeated.is_none() {
-            banner.push(Element { depth, system: true, in_transition: false, ..element.clone() });
-        }
-    }
-    Some(banner)
+    let kept = ios_tree::banner_nodes(
+        home,
+        |element| element.identifier == BANNER && !element.frame.is_empty(),
+        |element| !element.identifier.is_empty(),
+        |element, depth| (depth, element.kind, element.identifier.as_str(), element.label.as_str(), element.frame),
+    )?;
+    Some(kept.into_iter().map(|(index, depth)| Element { depth, system: true, in_transition: false, ..home[index].clone() }).collect())
 }
 
 /// Whether the home screen, while it is the app in front, still shows an app: under a system alert, and for a moment after
@@ -1272,17 +1389,7 @@ pub fn same_banner(now: &[Element], before: &[Element]) -> bool {
 /// The button in the navigation bar that goes back, as a tap aims for it: the one of the screen in front.
 pub fn back_button(nodes: &[RawNode]) -> Option<NodeTarget> {
     let button = nodes.iter().rfind(|node| node.role == name(BUTTON) && node.identifier.as_deref() == Some("BackButton") && !node.rect.is_empty())?;
-    Some(NodeTarget {
-        role: button.role.clone(),
-        identifier: button.identifier.clone(),
-        label: button.label.clone(),
-        rect: button.rect,
-        parent: None,
-        secure: false,
-        bundle_id: None,
-        content: None,
-        by_identifier: false,
-    })
+    Some(NodeTarget::of(button))
 }
 
 /// Where the alert in front starts: an alert, or the sheet of actions that UIKit and SwiftUI ask a question with.
@@ -1353,9 +1460,14 @@ pub fn same_button<'a>(elements: &'a [Element], before: &[Element], button: &Ele
 }
 
 /// Whether the alert in front is the one of an earlier read. Another that asks something else may offer the same buttons.
+/// Empty-label structural views and scroll indicators are ignored because UIKit adds and fades them during presentation.
 pub fn same_alert(now: &[Element], before: &[Element]) -> bool {
-    let says = |elements| alert(elements).map(|parts| parts.iter().map(|part| &part.label).collect::<Vec<_>>());
-    says(now).is_some_and(|now| says(before) == Some(now))
+    fn labels(parts: &[Element]) -> impl Iterator<Item = &str> {
+        parts.iter().filter(|part| part.class != SCROLL_INDICATOR && !part.label.is_empty()).map(|part| part.label.as_str())
+    }
+    let (Some(now), Some(before)) = (alert(now), alert(before)) else { return false };
+    let same_root = now[0].address.is_empty() || before[0].address.is_empty() || now[0].address == before[0].address;
+    same_root && now[0].kind == before[0].kind && labels(now).eq(labels(before))
 }
 
 /// The button that opens a link in the app that handles it, when that is what the alert in front asks. The texts are the
@@ -1464,7 +1576,7 @@ fn is_still(now: &[Element], before: &[Element]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ios_tree::put_behind;
+    use crate::ios_tree::{CONTROLLER_HOLDER, put_behind};
 
     const SCREEN: ViewportSize = ViewportSize { width: 390.0, height: 844.0 };
 
@@ -1519,25 +1631,121 @@ mod tests {
 
     #[test]
     fn a_type_comes_from_uikit_or_from_the_traits() {
-        assert_eq!(name(element_kind(1, 0, "")), "Application");
-        assert_eq!(name(element_kind(9, 0, "")), "Button");
-        assert_eq!(name(element_kind(3, 1 << 56, "")), "Alert");
-        assert_eq!(name(element_kind(0, 1 << 18, "")), "TextField");
-        assert_eq!(name(element_kind(0, 1 << 18 | 1 << 24, "")), "SecureTextField");
-        assert_eq!(name(element_kind(0, 1 << 6, "")), "StaticText");
-        assert_eq!(name(element_kind(9, 1 | 1 << 53, "NSObject")), "Switch");
-        assert_eq!(name(element_kind(9, 1 | 1 << 53, "UIButton")), "Button");
-        assert_eq!(name(element_kind(0, 1 << 28, "_UIFloatingTabBarItemView")), "Button");
-        assert_eq!(name(element_kind(0, 0, "UISlider")), "Slider");
-        assert_eq!(name(element_kind(0, 0, "")), "Other");
-        assert_eq!(name(element_kind(8, 0, "")), "Other", "content of another process has no name of its own");
+        assert_eq!(name(element_kind(1, 0, "", PageFacts::default())), "Application");
+        assert_eq!(name(element_kind(9, 0, "", PageFacts::default())), "Button");
+        assert_eq!(name(element_kind(3, 1 << 56, "", PageFacts::default())), "Alert");
+        assert_eq!(name(element_kind(0, 1 << 18, "", PageFacts::default())), "TextField");
+        assert_eq!(name(element_kind(0, 1 << 18 | 1 << 24, "", PageFacts::default())), "SecureTextField");
+        assert_eq!(name(element_kind(0, 1 << 6, "", PageFacts::default())), "StaticText");
+        assert_eq!(name(element_kind(9, 1 | 1 << 53, "NSObject", PageFacts::default())), "Switch");
+        assert_eq!(name(element_kind(9, 1 | 1 << 53, "UIButton", PageFacts::default())), "Button");
+        assert_eq!(name(element_kind(0, 1 << 28, "_UIFloatingTabBarItemView", PageFacts::default())), "Button");
+        assert_eq!(name(element_kind(0, 0, "UISlider", PageFacts::default())), "Slider");
+        assert_eq!(name(element_kind(0, 0, "", PageFacts::default())), "Other");
+        assert_eq!(name(element_kind(8, 0, "", PageFacts::default())), "Other", "content of another process has no name of its own");
         // `kAXLaunchIconTrait`, for which XCTest answers Icon as well.
-        assert_eq!(name(element_kind(0, 1 << 22, "")), "Icon");
-        assert_eq!(name(element_kind(22, 0, "")), "TabBar");
-        let group = |traits| name(element_kind(DISCLOSURE_TRIANGLE, traits, "UIResponder"));
+        assert_eq!(name(element_kind(0, 1 << 22, "", PageFacts::default())), "Icon");
+        assert_eq!(name(element_kind(22, 0, "", PageFacts::default())), "TabBar");
+        let group = |traits| name(element_kind(DISCLOSURE_TRIANGLE, traits, "UIResponder", PageFacts::default()));
         assert_eq!([group(1), group(1 << 6)], ["DisclosureTriangle", "StaticText"], "a group, and the title in its header");
-        let text = |traits| name(element_kind(STATIC_TEXT, traits, "UIView"));
+        let text = |traits| name(element_kind(STATIC_TEXT, traits, "UIView", PageFacts::default()));
         assert_eq!([text(1 << 6), text(1 << 6 | 1 << 1)], ["StaticText", "Link"], "a text, and one that its app says is a link");
+    }
+
+    /// Traits, values and labels that iOS 26.5 reads from a page in Safari.
+    #[test]
+    fn a_page_says_its_roles_by_traits_by_facts_and_at_the_end_of_labels() {
+        use trait_bit::*;
+        const GERMAN: [&str; 3] = ["Hinweis", "Webdialog", "Webwarndialog"];
+        let [alert, dialog, alert_dialog] = GERMAN.map(str::to_owned);
+        let words = [PageWords { alert, dialog, alert_dialog }, PageWords::english()];
+        let pressed = PageFacts { stays_pressed: true, ..Default::default() };
+        let popup = PageFacts { has_popup: true, ..Default::default() };
+        let container = |container| PageFacts { container, ..Default::default() };
+        let plain = PageFacts::default();
+        let in_page = |automation: u16, bits: &[u32], label: &str, value: &str, page: PageFacts| {
+            let traits = bits.iter().fold(1 << WEB_CONTENT, |traits, bit| traits | 1 << bit);
+            let kind = element_kind(automation, traits, "NSObject", page);
+            let mut element = Element { traits, page, value: value.into(), ..el(3, kind, label, [20.0, 120.0, 200.0, 30.0]) };
+            element.name_in_page(|| &words);
+            [app(), vec![el(2, WEB_VIEW, "", [0.0, 100.0, 390.0, 600.0]), element]].concat()
+        };
+        let read_as = |automation: u16, bits: &[u32], label: &str, value: &str, page: PageFacts| {
+            let node = read(&in_page(automation, bits, label, value, page), SCREEN, false).nodes.remove(3);
+            (node.role, node.role_description, node.label, node.value)
+        };
+        let node = |role: &str, described: Option<&str>, label: Option<&str>, value: Option<&str>| {
+            (role.to_owned(), described.map(str::to_owned), label.map(str::to_owned), value.map(str::to_owned))
+        };
+        assert_eq!(read_as(9, &[BUTTON, TOGGLE_BUTTON], "Bold", "1", pressed), node("Button", None, Some("Bold"), None));
+        let states = [("0", Checked::State(false)), ("1", Checked::State(true)), ("2", Checked::Mixed(Mixed::Mixed))];
+        for (value, checked) in states {
+            let node = read(&in_page(9, &[BUTTON, TOGGLE_BUTTON], "Bold", value, pressed), SCREEN, false).nodes.remove(3);
+            assert_eq!((node.role.as_str(), node.checked), ("Button", Some(checked)));
+        }
+        assert_eq!(read_as(9, &[BUTTON, TOGGLE_BUTTON], "Terms", "1", plain), node("Switch", None, Some("Terms"), Some("1")), "a checkbox");
+        assert_eq!(read_as(0, &[POPUP_BUTTON], "Actions", "", popup), node("Button", None, Some("Actions"), None));
+        assert_eq!(read_as(0, &[POPUP_BUTTON], "Color", "One", plain), node("ComboBox", None, Some("Color"), Some("One")), "a select");
+        for (automation, bits) in [(0, &[trait_bit::MENU_ITEM][..]), (0, &[trait_bit::MENU_ITEM, BUTTON]), (9, &[trait_bit::MENU_ITEM, BUTTON])] {
+            assert_eq!(read_as(automation, bits, "Rename", "", plain), node("MenuItem", None, Some("Rename"), None), "{automation} {bits:?}");
+        }
+        assert_eq!(read_as(0, &[trait_bit::MENU_ITEM, POPUP_BUTTON], "Share", "", popup), node("MenuItem", None, Some("Share"), None));
+        assert_eq!(read_as(0, &[], "Delete item, web dialog", "", container(16)), node("Dialog", None, Some("Delete item"), None));
+        assert_eq!(read_as(0, &[], "Webdialog", "", container(16)), node("Dialog", None, None, None), "one with no name");
+        assert_eq!(read_as(0, &[], "Warn, web alert dialog", "", container(16)), node("Dialog", Some("alert dialog"), Some("Warn"), None));
+        assert_eq!(read_as(0, &[], "Panel, one", "", container(16)), node("Dialog", None, Some("Panel, one"), None), "one with `aria-roledescription`");
+        assert_eq!(read_as(0, &[], "alert", "", plain), node("Other", Some("alert"), None, None));
+        assert_eq!(read_as(0, &[], "Karte, Hinweis", "", plain), node("Other", Some("alert"), Some("Karte"), None));
+        assert_eq!(read_as(0, &[], "Price, alert", "", container(256)), node("Other", None, Some("Price, alert"), None), "a group named so");
+        let acted_on = read(&in_page(0, &[], "alert", "", plain), SCREEN, true).nodes;
+        assert_eq!(acted_on.last().unwrap().role_description.as_deref(), Some("alert"), "an alert with no name is kept among what a user acts on");
+    }
+
+    #[test]
+    fn a_heading_of_a_page_says_its_level_and_what_is_in_it_has_no_value() {
+        use trait_bit::*;
+        let words = [PageWords::english()];
+        let part = |depth, bits: &[u32], label: &str, value: &str| {
+            let traits = bits.iter().fold(1 << WEB_CONTENT | 1 << HEADING, |traits, bit| traits | 1 << bit);
+            let automation = if bits.contains(&trait_bit::BUTTON) { 9 } else { 0 };
+            let kind = element_kind(automation, traits, "NSObject", PageFacts::default());
+            let mut element = Element { traits, value: value.into(), ..el(depth, kind, label, [20.0, 120.0, 200.0, 30.0]) };
+            element.name_in_page(|| &words);
+            element
+        };
+        let app_heading = Element { traits: 1 << HEADING, value: "2".into(), ..el(2, OTHER, "Steps", [0.0, 50.0, 390.0, 30.0]) };
+        let page = [
+            el(2, WEB_VIEW, "", [0.0, 100.0, 390.0, 600.0]),
+            part(3, &[], "Payment failed", "2"),
+            part(4, &[STATIC_TEXT], "Payment failed", "2"),
+            part(3, &[], "Details", "3"),
+            part(4, &[trait_bit::BUTTON], "Details", "3"),
+            part(3, &[], "Size", "2"),
+            part(4, &[trait_bit::BUTTON, TOGGLE_BUTTON], "Large", "1"),
+            part(4, &[POPUP_BUTTON], "Size", "2"),
+            part(3, &[], "alert", "2"),
+            part(4, &[STATIC_TEXT], "alert", "2"),
+        ];
+        let tree = read(&[app(), vec![app_heading], page.to_vec()].concat(), SCREEN, false);
+        let read: Vec<_> = tree.nodes.iter().skip(2).map(|node| (node.role.as_str(), node.role_description.as_deref(), node.value.as_deref())).collect();
+        assert_eq!(
+            read,
+            [
+                ("Other", None, Some("2")),
+                ("WebView", None, None),
+                ("Other", Some("heading level 2"), None),
+                ("StaticText", None, None),
+                ("Other", Some("heading level 3"), None),
+                ("Button", None, None),
+                ("Other", Some("heading level 2"), None),
+                ("Switch", None, Some("1")),
+                ("ComboBox", None, Some("2")),
+                ("Other", Some("heading level 2"), None),
+                ("StaticText", None, None),
+            ]
+        );
+        let named_alert: Vec<_> = tree.nodes.iter().filter(|node| node.label.as_deref() == Some("alert")).map(|node| node.heading).collect();
+        assert_eq!(named_alert, [true, false], "a heading named so keeps its name, and its text is not a second heading");
     }
 
     /// Traits of a React Native `Text` with `accessibilityRole="link"` on iOS 26.2, which lists its words again under it.
@@ -1548,7 +1756,7 @@ mod tests {
             traits: SPOKEN,
             class: class.into(),
             identifier: identifier.into(),
-            ..el(depth, element_kind(STATIC_TEXT, SPOKEN, class), "Billing help", [129.0, 301.0, 75.0, 18.0])
+            ..el(depth, element_kind(STATIC_TEXT, SPOKEN, class, PageFacts::default()), "Billing help", [129.0, 301.0, 75.0, 18.0])
         };
         let elements = [app(), vec![part(2, "UIView", "link-out"), part(3, "UIAccessibilityElement", "")]].concat();
         let tree = read(&elements, SCREEN, false);
@@ -1923,6 +2131,37 @@ mod tests {
         ];
         let behind_panel = |point: Point| Ok([&drawer[3], &drawer[1]].into_iter().find(|element| holds(element, point)).cloned());
         assert_eq!(super::reached(&drawer, 1, None, Point { x: 201.0, y: 437.0 }, screen, behind_panel).unwrap(), Some(Point { x: 374.0, y: 437.0 }));
+        // An edited UITextView whose own text-selection overlay absorbs HIT_TEST across its frame.
+        let field_frame = [25.0, 334.0, 352.0, 94.0];
+        let mut notes = vec![
+            named(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]),
+            Element { address: "notes".into(), identifier: "notes-input".into(), ..el(1, TEXT_VIEW, "", field_frame) },
+            Element { address: "sel".into(), identifier: SELECTION_CONTAINER.into(), ..el(2, OTHER, "", field_frame) },
+            named(1, BUTTON, "Cover", field_frame),
+        ];
+        let center = notes[1].frame.center();
+        assert_eq!(super::reached(&notes, 1, None, center, screen, |_| Ok(None)).unwrap(), Some(center), "own selection overlay does not cover the field");
+        assert_eq!(super::reached(&notes, 1, None, center, screen, |_| Ok(Some(notes[3].clone()))).unwrap(), None, "a real covering element still blocks it");
+        notes[2].frame = Rect { x: 25.0, y: 334.0, width: 20.0, height: 20.0 };
+        assert_eq!(
+            super::reached(&notes, 1, None, center, screen, |_| Ok(None)).unwrap(),
+            None,
+            "overlay outside the tested points does not bypass an empty hit"
+        );
+        notes[2].frame = notes[1].frame;
+        notes[2].identifier = "other-child".into();
+        assert_eq!(super::reached(&notes, 1, None, center, screen, |_| Ok(None)).unwrap(), None, "another unnamed child does not bypass an empty hit");
+        // The same field scrolled under a SwiftUI pinned bar still refuses empty hits inside the bar.
+        let under_pinned = vec![
+            named(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]),
+            Element { address: "list".into(), ..el(1, SCROLL_VIEW, "", [0.0, 100.0, 402.0, 774.0]) },
+            Element { class: SCROLL_INDICATOR.into(), ..el(2, OTHER, "", [396.0, 100.0, 3.0, 680.0]) },
+            Element { address: "notes".into(), identifier: "notes-input".into(), ..el(2, TEXT_VIEW, "", [25.0, 785.0, 352.0, 80.0]) },
+            Element { address: "sel".into(), identifier: SELECTION_CONTAINER.into(), ..el(3, OTHER, "", [25.0, 785.0, 352.0, 80.0]) },
+            el(1, OTHER, "", [0.0, 780.0, 402.0, 94.0]),
+        ];
+        let pinned_center = under_pinned[3].frame.center();
+        assert_eq!(super::reached(&under_pinned, 3, None, pinned_center, screen, |_| Ok(None)).unwrap(), None, "a SwiftUI pinned bar still blocks empty hits");
     }
 
     /// A panel that scrolls lies over the left of a button, and another button over a part of the rest. A scroller takes a
@@ -2086,7 +2325,7 @@ mod tests {
             (4, ANCHOR | TITLE, "Terms", 400.0),
             (5, ANCHOR | TITLE | WORDS, "Terms", 400.0),
         ] {
-            elements.push(Element { traits, ..el(depth, element_kind(0, traits, "NSObject"), label, [20.0, y, 200.0, 30.0]) });
+            elements.push(Element { traits, ..el(depth, element_kind(0, traits, "NSObject", PageFacts::default()), label, [20.0, y, 200.0, 30.0]) });
         }
         let tree = read(&elements, SCREEN, false);
         let page: Vec<_> = tree.nodes.iter().skip_while(|node| node.role != "WebView").skip(1).map(|node| (node.role.as_str(), node.heading)).collect();
@@ -2094,6 +2333,21 @@ mod tests {
         const LINK: (&str, bool) = ("Link", false);
         const HEADING: (&str, bool) = ("Other", true);
         assert_eq!(page, [HEADING, TEXT, LINK, TEXT, HEADING, LINK, TEXT, LINK, ("Image", false), HEADING, TEXT]);
+    }
+
+    #[test]
+    fn a_swiftui_section_has_one_heading_with_its_title() {
+        let mut elements = app();
+        let title = 1 << trait_bit::HEADING;
+        for (label, y) in [("Account", 116.0), ("Preferences", 278.0)] {
+            let frame = [16.0, y, 358.0, 40.0];
+            elements.push(Element { traits: title, ..el(2, CELL, "", frame) });
+            elements.push(el(3, OTHER, "", frame));
+            elements.push(Element { traits: title | 1 << trait_bit::STATIC_TEXT, ..el(4, STATIC_TEXT, label, frame) });
+        }
+        let tree = read(&elements, SCREEN, false);
+        let headings: Vec<_> = tree.nodes.iter().filter(|node| node.heading).map(|node| node.label.as_deref()).collect();
+        assert_eq!(headings, [Some("Account"), Some("Preferences")]);
     }
 
     /// Traits of the header of a SwiftUI `DisclosureGroup` on iOS 26.2, and of the title of a navigation bar.
@@ -2406,22 +2660,6 @@ mod tests {
         // The user dragged it to a height at which the screen behind it can be used.
         modals.note(front, &screen(&[&root, &page]));
         assert_eq!(left(&modals, front), ["root", "page", "closing"]);
-    }
-
-    /// An alert over a login screen, which shows the password field dimmed.
-    #[test]
-    fn a_password_field_behind_a_modal_screen_is_still_found() {
-        let secure = |address: &str, y: f64, height: f64| Element { address: address.into(), ..el(2, SECURE_TEXT_FIELD, "", [20.0, y, 300.0, height]) };
-        let (behind, front) = (secure("behind", 80.0, 44.0), secure("front", 400.0, 44.0));
-        let plain = el(2, TEXT_FIELD, "", [20.0, 200.0, 300.0, 44.0]);
-        let unplaced = secure("unplaced", 80.0, 0.0);
-        let everything = [app(), vec![behind.clone(), front.clone(), plain, unplaced.clone()]].concat();
-        assert_eq!(secure_left_out(&[app(), vec![front.clone()]].concat(), &everything), [behind.frame, unplaced.frame]);
-        assert_eq!(
-            secure_left_out(&[app(), vec![behind, secure("front", 410.0, 44.0)]].concat(), &everything),
-            [front.frame, unplaced.frame],
-            "it moved in between"
-        );
     }
 
     #[test]
@@ -2748,6 +2986,54 @@ mod tests {
         assert!(node(&gone, "submit").hittable);
     }
 
+    /// Frames of a form in landscape on an iPhone 17 with iOS 26.5.
+    #[test]
+    fn a_keyboard_in_landscape_covers_the_bottom_of_the_screen() {
+        let (upright, sideways) = (ViewportSize { width: 402.0, height: 874.0 }, ViewportSize { width: 874.0, height: 402.0 });
+        let listed = |window: [f64; 4], board: [f64; 4], key: [f64; 4]| {
+            vec![
+                el(0, APPLICATION, "App", [0.0, 0.0, 874.0, 402.0]),
+                el(1, WINDOW, "", [0.0, 0.0, 874.0, 402.0]),
+                el(2, BUTTON, "Back", [78.0, 24.0, 140.0, 44.0]),
+                el(2, BUTTON, "Log in", [24.0, 286.0, 826.0, 43.0]),
+                Element { class: KEYBOARD_WINDOW.into(), ..el(1, WINDOW, "", window) },
+                el(2, KEYBOARD, "", board),
+                el(3, KEY, "q", key),
+            ]
+        };
+        let on_its_side = |orientation, board, key| {
+            let mut elements = listed([0.0, 0.0, 402.0, 874.0], board, key);
+            turn_keyboard(&mut elements, orientation, upright);
+            elements
+        };
+        let turned = listed([0.0, 0.0, 874.0, 402.0], [75.0, 238.0, 724.0, 162.0], [75.0, 238.0, 66.0, 40.0]);
+        let left = on_its_side(Orientation::LandscapeLeft, [2.0, 75.0, 162.0, 724.0], [124.0, 75.0, 40.0, 66.0]);
+        let right = on_its_side(Orientation::LandscapeRight, [238.0, 75.0, 162.0, 724.0], [238.0, 733.0, 40.0, 66.0]);
+        let mut already = turned.clone();
+        turn_keyboard(&mut already, Orientation::LandscapeLeft, upright);
+        for elements in [left, right, already] {
+            assert_eq!(elements, turned);
+            let tree = read(&elements, sideways, false);
+            assert_eq!(tree.keyboard, KeyboardInfo::Visible { frame: Rect { x: 75.0, y: 238.0, width: 724.0, height: 162.0 } });
+            assert!(node(&tree, "Back").hittable && !node(&tree, "Log in").hittable);
+        }
+    }
+
+    #[test]
+    fn dismissal_waits_for_a_pushed_field_before_it_takes_focus() {
+        let mut elements = app();
+        let check = |elements: &[Element], ms| keyboard_to_dismiss(elements, SCREEN, Some(Duration::from_millis(ms)), true);
+        assert_eq!(check(&elements, 100), None);
+        assert_eq!(check(&elements, 600), Some(false));
+        elements.push(el(2, TEXT_FIELD, "Name", [20.0, 100.0, 320.0, 44.0]));
+        assert_eq!(check(&elements, 600), None);
+        assert_eq!(check(&elements, 1500), Some(false));
+        assert_eq!(keyboard_to_dismiss(&elements, SCREEN, None, true), Some(false), "a second dismissal has no new input to wait for");
+        elements.push(el(2, KEYBOARD, "", [0.0, 559.0, 390.0, 227.0]));
+        assert_eq!(check(&elements, 700), Some(true));
+        assert_eq!(keyboard_to_dismiss(&elements, SCREEN, None, true), Some(true), "the keyboard came back on its own");
+    }
+
     #[test]
     fn a_keyboard_that_was_dismissed_is_hidden_whichever_way_the_device_is_turned() {
         let sideways = ViewportSize { width: 844.0, height: 390.0 };
@@ -2830,6 +3116,18 @@ mod tests {
         moved[3].frame.y += 40.0;
         assert_eq!(same_button(&moved, &camera, &button), Some(&moved[3]));
         assert_eq!(same_button(&asks("“App” Would Like to Access the Microphone"), &camera, &button), None, "it came up while the first one settled");
+        let mut with_indicators = camera.clone();
+        with_indicators.push(Element { class: SCROLL_INDICATOR.into(), ..el(3, OTHER, "Vertical scroll bar, 1 page", [315.0, 480.0, 3.0, 7.0]) });
+        with_indicators.push(el(3, OTHER, "", [81.0, 346.0, 240.0, 180.0]));
+        assert!(same_alert(&camera, &with_indicators), "fading scroll indicators or empty containers do not change the alert");
+        let mut as_sheet = camera.clone();
+        as_sheet[2].kind = SHEET;
+        assert!(!same_alert(&as_sheet, &camera), "a sheet is not the same as an alert");
+        let mut first = camera.clone();
+        let mut replacement = camera.clone();
+        first[2].address = "0x100".into();
+        replacement[2].address = "0x200".into();
+        assert!(!same_alert(&replacement, &first), "a replacement alert with a new root address is another one");
     }
 
     #[test]
@@ -3033,6 +3331,20 @@ mod tests {
             [screens, vec![el(2, ALERT, "Discard this draft?", [50.0, 300.0, 290.0, 200.0]), el(3, BUTTON, "Keep", [60.0, 440.0, 130.0, 44.0])]].concat();
         assert_eq!(reached(&asks), Some(false));
         assert!(back_button(&read(&app(), SCREEN, false).nodes).is_none());
+    }
+
+    #[test]
+    fn a_swipe_back_left_a_screen_only_if_a_controller_or_an_element_of_the_app_changed() {
+        let at = |address: &str, element: Element| Element { address: address.into(), ..element };
+        let pushed = |address: &str| at(address, Element { class: PUSHED.into(), ..el(2, OTHER, "", [0.0, 0.0, 390.0, 844.0]) });
+        let shows = |controller: &str, label: &str, address: &str| {
+            [app(), vec![pushed(controller), at(address, el(3, STATIC_TEXT, label, [16.0, 100.0, 200.0, 20.0]))]].concat()
+        };
+        let before = shows("0x1", "Total: 3", "0x2");
+        let banner = Element { system: true, ..el(1, OTHER, "New message", [8.0, 50.0, 374.0, 80.0]) };
+        assert!(same_screen(&[shows("0x1", "Total: 3", "0x9"), vec![banner]].concat(), &before), "nothing of the app changed");
+        assert!(!same_screen(&shows("0x1", "Total: 4", "0x2"), &before), "an app that draws its own screens has one controller");
+        assert!(!same_screen(&shows("0x5", "Total: 3", "0x2"), &before), "the screen below may look the same");
     }
 
     /// Frames of a confirmation dialog on an iPhone with iOS 26.

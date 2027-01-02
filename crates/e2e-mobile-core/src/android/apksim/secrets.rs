@@ -160,21 +160,14 @@ impl Secrets {
 
     /// Marks the passwords, and takes the text out of them and of every field that may be one.
     pub fn hide(&self, views: &mut Views) {
-        let mut unknown = 0;
         for field in &views.fields {
             let node = &mut views.tree.windows[field.window].nodes[field.node];
             let shows = self.may_show(field);
             if shows == Some(true) || (shows.is_none() && node.text.is_none()) {
                 continue;
             }
-            unknown += u32::from(shows.is_none());
             node.bits |= bits::PASSWORD;
             node.text = None;
-        }
-        if unknown > 0 {
-            views.warnings.push(format!(
-                "the text of {unknown} field(s) is held back as if it were a password: apksim does not tell which fields are until they had the focus"
-            ));
         }
     }
 }

@@ -139,6 +139,48 @@ export async function actionablePoint(
   return point;
 }
 
+export async function positionedPoint(target: WaitTarget, offset: ViewportPoint): Promise<ViewportPoint> {
+  const { devtools, window, backendNodeId } = target;
+  let reason: string | undefined;
+  let point: ViewportPoint | undefined;
+  await pollCondition({
+    deadline: target.deadline,
+    signal: target.operation.signal,
+    negated: false,
+    evaluate: async () => {
+      const cut = new Error('the stability read outlasted the wait');
+      let probe: Awaited<ReturnType<NodeOps['probeCorner']>>;
+      try {
+        probe = await withTimeout(devtools.callOn(window.page, backendNodeId, 'probeCorner'), Math.max(1, target.deadline.remaining()), () => cut);
+      } catch (cause) {
+        if (cause !== cut) throw cause;
+        reason = reason ?? 'it never held still';
+        return false;
+      }
+      if (!probe.ok) {
+        reason = probe.reason;
+        return false;
+      }
+      const corner = probe.node.origin ?? probe.node.rect;
+      if (corner === null) {
+        reason = 'it is hidden, or has no box on screen';
+        return false;
+      }
+      const at = whole({ x: corner.x + offset.x, y: corner.y + offset.y });
+      const refusal = blockedAt(await window.page.placement(), at);
+      if (refusal !== undefined) {
+        reason = refusal;
+        return false;
+      }
+      point = at;
+      return true;
+    },
+    onTimeout: () => notActionable(`the element cannot take the action: ${reason ?? 'it never held still'}`),
+  });
+  if (point === undefined) throw notActionable(`the element cannot take the action: ${reason ?? 'it never held still'}`);
+  return point;
+}
+
 export async function contentBox(target: Pick<WaitTarget, 'devtools' | 'window' | 'backendNodeId'>): Promise<Box | undefined> {
   const { session } = target.window.page;
   const { quads } = await session.send('DOM.getContentQuads', { backendNodeId: target.backendNodeId }).catch((cause: unknown) => {

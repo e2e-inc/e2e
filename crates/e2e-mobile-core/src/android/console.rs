@@ -4,9 +4,68 @@
 use super::adb::Socket;
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
+use std::fs::OpenOptions;
+use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+const TOKEN_FILE: &str = ".emulator_console_auth_token";
+const MAX_TOKEN_BYTES: u64 = 1024;
+
+fn is_local_absolute(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+            && path.is_absolute()
+    }
+    #[cfg(not(windows))]
+    {
+        path.is_absolute()
+    }
+}
+
+/// Extracts the token file path announced in the emulator console greeting, accepting only a
+/// local absolute path without control characters whose file name is strictly
+/// `.emulator_console_auth_token`.
+fn announced_token_path(greeting: &str) -> Option<PathBuf> {
+    let mut lines = greeting.lines().map(str::trim);
+    lines.find(|line| line.contains("you can find your <auth_token> in"))?;
+    let quoted = lines.next()?;
+    let raw = quoted.strip_prefix('\'')?.strip_suffix('\'')?;
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    let path = PathBuf::from(raw);
+    (is_local_absolute(&path) && path.file_name().and_then(|name| name.to_str()) == Some(TOKEN_FILE)).then_some(path)
+}
+
+/// Reads an announced token file without following symlinks, bounding the read and rejecting
+/// whitespace or control characters inside the token so an untrusted file cannot inject commands.
+fn read_announced_token(path: &Path) -> Option<String> {
+    if !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MAX_TOKEN_BYTES).read_to_string(&mut text).ok()?;
+    let trimmed = text.trim();
+    if trimmed.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
 
 /// The console answers in under a millisecond. Some commands never do on an emulator that lacks the part they set.
 const ANSWER: Duration = Duration::from_secs(3);
@@ -38,7 +97,7 @@ pub fn port_of(serial: &str) -> Option<u16> {
 
 impl Console {
     pub fn open(port: u16, call: &Call) -> Outcome<Self> {
-        let token = std::env::home_dir().map(|home| home.join(".emulator_console_auth_token"));
+        let token = std::env::home_dir().map(|home| home.join(TOKEN_FILE));
         Self::open_with(port, token.as_deref(), call)
     }
 
@@ -48,11 +107,19 @@ impl Console {
             .map_err(|error| DriverFailure::engine(format!("{}: no emulator console answers on port {port}: {error}", call.label())))?;
         let mut console = Self { socket, inbox: Vec::new() };
         // An empty token file turns the authentication off.
-        if console.answer("connect", call)??.contains("Authentication required") {
-            let token = token.and_then(|path| std::fs::read_to_string(path).ok()).unwrap_or_default();
-            console.run(&format!("auth {}", token.trim()), call).map_err(|failure| match failure.code {
-                DriverErrorCode::EngineFailure => DriverFailure::engine(format!("{}: the emulator console did not take the token", call.label()))
-                    .with_hint("run as the user who started the emulator, whose ~/.emulator_console_auth_token holds it"),
+        let greeting = console.answer("connect", call)??;
+        if greeting.contains("Authentication required") {
+            let announced = announced_token_path(&greeting);
+            let secret =
+                announced.as_deref().and_then(read_announced_token).or_else(|| token.and_then(|path| std::fs::read_to_string(path).ok())).unwrap_or_default();
+            console.run(&format!("auth {}", secret.trim()), call).map_err(|failure| match failure.code {
+                DriverErrorCode::EngineFailure => {
+                    let hint = match announced {
+                        Some(path) => format!("run as the user who started the emulator, whose {} holds it", path.display()),
+                        None => "run as the user who started the emulator, whose ~/.emulator_console_auth_token holds it".to_owned(),
+                    };
+                    DriverFailure::engine(format!("{}: the emulator console did not take the token", call.label())).with_hint(hint)
+                }
                 _ => failure,
             })?;
         }
@@ -81,8 +148,8 @@ impl Console {
                 if line == "OK" || line.starts_with("OK:") {
                     return Ok(Ok(body));
                 }
-                if let Some(reason) = line.strip_prefix("KO") {
-                    let reason = reason.trim_start_matches(':').trim();
+                if let Some(rest) = line.strip_prefix("KO").filter(|rest| rest.is_empty() || rest.starts_with([':', ' '])) {
+                    let reason = rest.trim_start_matches(':').trim();
                     return Ok(Err(DriverFailure::engine(format!("{}: the emulator console refused {command}: {reason}", call.label()))));
                 }
                 body.push_str(&line);

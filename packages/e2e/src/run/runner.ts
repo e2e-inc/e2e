@@ -1,9 +1,9 @@
-import { rm } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
 import { validateOutput, type CliOverrides, type ResolvedTarget } from '../config/project.ts';
 import { resolveConfig, type ResolvedRunConfig, type RunCliOverrides } from '../config/resolve-run.ts';
-import { collect, collectInMemory, collectSetups, type Collection } from '../collect/collect.ts';
+import { collect, collectInMemory, collectSetups, type Collection, type DiscoveredFiles } from '../collect/collect.ts';
 import type { FileSelection } from '../collect/selection.ts';
 import type { ModuleRegistration } from '../collect/registry.ts';
 import { emptyTargetNotices } from '../collect/no-tests.ts';
@@ -876,8 +876,11 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     }
 
     const workerConfigPath = options.rawConfig === undefined && options.tests === undefined ? config.configPath : undefined;
-    const standbyCount = options.files?.length === 1 ? 1 : config.workers;
-    if (workerConfigPath !== undefined) standby = StandbyWorker.start(config.projectRoot, env, standbyCount);
+    const startStandby = (discovered: DiscoveredFiles): void => {
+      if (workerConfigPath === undefined || interrupted.aborted) return;
+      const standbyCount = standbyWorkerCount(options, selected.targets, config.workers, discovered);
+      if (standbyCount > 0) standby = StandbyWorker.start(config.projectRoot, env, standbyCount);
+    };
 
     const setupStep = async <T>(step: SetupStep, work: () => Promise<T>, outcomeOf: (result: T) => SetupOutcome | undefined = () => undefined): Promise<T> => {
       emit({ type: 'setup', step, state: 'started' });
@@ -894,7 +897,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         debug.time('collect', async () => {
           const collection =
             options.tests === undefined
-              ? await collect(config, options.files, graph, options.selection, interrupted)
+              ? await collect(config, options.files, graph, options.selection, interrupted, startStandby)
               : collectInMemory(
                   config.projectRoot,
                   options.tests.file,
@@ -1078,6 +1081,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       try {
         if (keep === undefined) await rm(layout.results, { recursive: true, force: true });
         else await pruneArtifacts(layout.results, keep);
+        await mkdir(layout.results, { recursive: true });
       } catch (cause) {
         recordFailure(cause, 'launch');
         return false;
@@ -1094,17 +1098,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       const allocation = allocations.get(target);
       return { reservedResources: engines.reservedResources(engine), count: allocation?.workers ?? 0, limit: allocation?.limit };
     });
-    const NON_STEP_REPORTERS = new Set<BuiltinReporter>(['dot', 'line', 'json', 'junit', 'markdown', 'ctrf']);
-    const streamProgress =
-      options.onEvent !== undefined ||
-      options.hold?.steps === true ||
-      options.tests?.explore !== undefined ||
-      activeReporters.some((reporter) => {
-        const onEvent: unknown = Reflect.get(reporter, 'onEvent');
-        if (onEvent === undefined) return false;
-        const mark = builtinMark(reporter);
-        return mark === undefined || mark.onEvent !== onEvent || !NON_STEP_REPORTERS.has(mark.id);
-      });
+    const streamProgress = progressStreamMode(options, activeReporters);
     const workerOptions = {
       runId, rerunDir, headed: options.headed ?? false, holdSteps: options.hold?.steps === true,
       streamProgress,
@@ -1276,6 +1270,52 @@ function skippedFileReason(file: string, tests: InMemoryTests | undefined, inclu
   if (tests !== undefined) return 'collected only for its setup tests';
   if (includedFiles?.has(file) === false) return 'which selection.include left out';
   return 'which no positional selected';
+}
+
+function hasNarrowingFilter(options: RunOptions): boolean {
+  if (options.lastFailed === true || options.sinceLastRun === true || options.changedSince !== undefined) return true;
+  if ((options.grep?.length ?? 0) > 0 || (options.grepInvert?.length ?? 0) > 0) return true;
+  return (options.tags?.length ?? 0) > 0 || (options.excludeTags?.length ?? 0) > 0;
+}
+
+function standbyWorkerCount(
+  options: RunOptions,
+  targets: readonly ResolvedTarget[],
+  workers: number,
+  discovered: DiscoveredFiles,
+): number {
+  let pairs = 0;
+  let parallel = false;
+  for (const target of targets) {
+    const files = discovered.selectedByTarget.get(target.name) ?? 0;
+    if (files === 0) continue;
+    pairs += files;
+    if (target.fullyParallel) parallel = true;
+  }
+  if (pairs <= 0) return 0;
+  if (hasNarrowingFilter(options) || discovered.hasLineFilter) return 1;
+  if (parallel) return workers;
+  return Math.min(workers, pairs);
+}
+
+const NON_STEP_REPORTERS = new Set<BuiltinReporter>(['dot', 'line', 'json', 'junit', 'markdown', 'ctrf']);
+
+function progressStreamMode(options: RunOptions, reporters: readonly Reporter[]): 'none' | 'boundaries' | 'full' {
+  if (options.onEvent !== undefined || options.hold?.steps === true || options.tests?.explore !== undefined) return 'full';
+  let mode: 'none' | 'boundaries' = 'none';
+  for (const reporter of reporters) {
+    const onEvent: unknown = Reflect.get(reporter, 'onEvent');
+    if (onEvent === undefined) continue;
+    const mark = builtinMark(reporter);
+    if (mark === undefined || mark.onEvent !== onEvent) return 'full';
+    if (NON_STEP_REPORTERS.has(mark.id)) continue;
+    if (mark.id === 'list' && mark.stream !== undefined && process[mark.stream].isTTY !== true) {
+      mode = 'boundaries';
+      continue;
+    }
+    return 'full';
+  }
+  return mode;
 }
 
 function plannedWorkers(plans: readonly TargetWorkPlan[], runWorkers: number): number {

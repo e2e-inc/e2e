@@ -1871,6 +1871,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return { ref: entry.refsGeneration === undefined ? `@${ref}` : formatPinnedRef(ref, entry.refsGeneration) };
   }
 
+  private pointWithin(entry: NodeBinding, offset: ViewportPoint): ViewportPoint {
+    if (entry.node.states?.hidden === true) throw notActionable(`node ${entry.id} is not visible on screen to tap within`);
+    if (entry.originUnknown) throw notActionable(`node ${entry.id} cannot take a tap at a position: the ${ORIGIN_UNKNOWN_BOUNDS} Nothing was sent. Tap it without a position.`);
+    const corner = entry.node.origin ?? entry.node.rect;
+    if (corner === undefined) throw notActionable(`node ${entry.id} has no bounds to tap within`);
+    return { x: corner.x + offset.x, y: corner.y + offset.y };
+  }
+
   private controlOf(entry: ProjectedNode, snapshot: readonly ProjectedNode[]): ProjectedNode {
     const role = entry.node.role;
     if (role !== 'switch' && role !== 'checkbox') return menuTriggerOf(entry, snapshot) ?? entry;
@@ -2154,6 +2162,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     operation: EngineCall,
     input: InputBudget,
     refuseFill: (binding: NodeBinding) => EngineError,
+    pick?: (screen: ProjectedScreen) => ProjectedNode | undefined,
   ): Promise<{ readonly target: NodeBinding; readonly steadyUntil: number }> {
     const deterministic = operation.origin === 'test';
     const filling = kind === 'fill' || kind === 'clear';
@@ -2163,15 +2172,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       await this.waitOutTransition(operation, input);
       throw new EngineError('NODE_STALE', `recheck focus on node ${target.id} after the transition`, { retryable: true });
     }
-    if (deterministic) target = await this.settled(target, operation, input, filling, reads);
-    else if (reads) target = await this.relocated(target, operation, input, filling);
+    if (deterministic) target = await this.settled(target, operation, input, filling, reads, pick);
+    else if (reads) target = await this.relocated(target, operation, input, filling, pick);
     if (filling && !target.takesText) throw refuseFill(target);
     if (!deterministic) return { target, steadyUntil: 0 };
     if (this.launchRestUntil !== undefined && !filling) this.launchRestUntil = Math.min(this.launchRestUntil, Date.now() + STEADY_MS);
     const afterGesture = this.skippedStabilizationAt === 0 ? 0 : this.skippedStabilizationAt + STEADY_MS;
     const deadline = Math.max(afterGesture, filling ? 0 : this.launchRestUntil ?? 0);
     if (deadline > Date.now()) {
-      target = await this.settled(await this.steadied(target, operation, input, filling, deadline), operation, input, filling, false);
+      target = await this.settled(await this.steadied(target, operation, input, filling, deadline, pick), operation, input, filling, false, pick);
       if (filling && !target.takesText) throw refuseFill(target);
     }
     this.skippedStabilizationAt = 0;
@@ -2243,7 +2252,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const run = async (): Promise<unknown> => {
       let target: NodeBinding;
       if (covered === undefined) {
-        ({ target, steadyUntil } = await this.aimed(entry, action.kind, operation, input, refuseFill));
+        const pick = action.kind === 'tap' && action.position !== undefined && entry.locatedBy !== undefined
+          ? (screen: ProjectedScreen): ProjectedNode => this.onlyMatch(entry.locatedBy!, entry, screen, false)
+          : undefined;
+        ({ target, steadyUntil } = await this.aimed(entry, action.kind, operation, input, refuseFill, pick));
         tryStartedAt = Date.now() - target.read.durationMs;
       } else {
         const { locatedBy } = covered;
@@ -2264,8 +2276,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       sendingFrom = Date.now();
       if (toggle && target.node.states?.checked === (action.kind === 'check')) return;
       switch (action.kind) {
-        case 'tap':
-          return input.press(client, { ...await this.tapTarget(target, operation, input, 'press', true), ...settle });
+        case 'tap': {
+          if (action.position === undefined) {
+            return input.press(client, { ...await this.tapTarget(target, operation, input, 'press', true), ...settle });
+          }
+          const point = this.pointWithin(target, action.position);
+          if (this.options.platform === 'ios') await this.tapSnapshot(operation, input, point);
+          return input.press(client, { ...point, ...settle });
+        }
         case 'focus':
           return this.focusField(client, target, operation, input);
         case 'doubleTap':

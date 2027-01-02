@@ -3,13 +3,14 @@
 
 use crate::call::Call;
 use crate::types::{DriverErrorCode, DriverFailure, Outcome};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_PORT: u16 = 5037;
@@ -21,6 +22,9 @@ const SLICE: Duration = Duration::from_millis(20);
 /// hundred, but a container's way to its host loses about one connection in 300: that one never comes up, and the next does at
 /// once. Nothing was sent yet, so trying again repeats nothing.
 const CONNECT_TRIES: [Duration; 4] = [Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
+
+/// The pause before the device list is watched anew once a watch was lost.
+const WATCH_AGAIN: Duration = Duration::from_millis(100);
 
 /// The largest `DATA` chunk a sync session takes.
 const SYNC_CHUNK: usize = 64 * 1024;
@@ -149,7 +153,7 @@ impl Socket {
         }
         match &self.array::<4>(call)? {
             b"OKAY" => Ok(Ok(())),
-            b"FAIL" => Ok(Err(self.counted(call).map_or_else(|failure| failure, |reason| refused(&reason, call)))),
+            b"FAIL" => Ok(Err(refused(&self.counted(call)?, call))),
             other => Err(DriverFailure::engine(format!("{}: the ADB server answered {:?}", call.label(), String::from_utf8_lossy(other)))
                 .with_hint("check that ADB_SERVER_SOCKET, ANDROID_ADB_SERVER_ADDRESS, and ANDROID_ADB_SERVER_PORT name an ADB server, not a device")),
         }
@@ -162,6 +166,92 @@ impl Socket {
         let length = length.ok_or_else(|| DriverFailure::engine(format!("{}: the ADB server sent no length", call.label())))?;
         Ok(String::from_utf8_lossy(&self.vec(length, call)?).into_owned())
     }
+}
+
+type Resolved = Result<Vec<SocketAddr>, (ErrorKind, String)>;
+type InFlight = Arc<(Mutex<Option<Resolved>>, Condvar)>;
+
+struct FinishLookup {
+    pending: &'static Mutex<HashMap<String, InFlight>>,
+    key: String,
+    slot: InFlight,
+    done: bool,
+}
+
+impl FinishLookup {
+    fn finish(mut self, answer: Resolved) {
+        self.done = true;
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+        let (state, ready) = &*self.slot;
+        *state.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
+        ready.notify_all();
+    }
+}
+
+impl Drop for FinishLookup {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+        let (state, ready) = &*self.slot;
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(Err((ErrorKind::Other, "the lookup of the host ended without an answer".to_owned())));
+        }
+        ready.notify_all();
+    }
+}
+
+/// Looks up the addresses of a host on a thread of its own, sharing one in-flight lookup per host so repeated timeouts
+/// against a stalled resolver cannot accumulate threads.
+fn resolve(key: &str, look_up: impl FnOnce() -> std::io::Result<Vec<SocketAddr>> + Send + 'static, call: &Call) -> Outcome<std::io::Result<Vec<SocketAddr>>> {
+    static PENDING: OnceLock<Mutex<HashMap<String, InFlight>>> = OnceLock::new();
+    call.check()?;
+    let pending = PENDING.get_or_init(|| Mutex::new(HashMap::new()));
+    let (slot, spawn) = {
+        let mut map = pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = map.get(key) {
+            (existing.clone(), false)
+        } else {
+            let created: InFlight = Arc::new((Mutex::new(None), Condvar::new()));
+            map.insert(key.to_owned(), created.clone());
+            (created, true)
+        }
+    };
+    if spawn {
+        let guard = FinishLookup { pending, key: key.to_owned(), slot: slot.clone(), done: false };
+        if let Err(error) = std::thread::Builder::new().name("adb-resolve".to_owned()).spawn(move || {
+            let answer = look_up().map_err(|e| (e.kind(), e.to_string()));
+            guard.finish(answer);
+        }) {
+            return Ok(Err(error));
+        }
+    }
+    let (state, ready) = &*slot;
+    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if let Some(answer) = guard.as_ref() {
+            return Ok(answer.clone().map_err(|(kind, msg)| std::io::Error::new(kind, msg)));
+        }
+        let (next, _) = ready.wait_timeout(guard, call.remaining().min(SLICE)).unwrap_or_else(|e| e.into_inner());
+        guard = next;
+        if guard.is_none() {
+            call.check()?;
+        }
+    }
+}
+
+/// Tries each address of a host in turn, until one takes the connection.
+fn connect_once(addresses: &[SocketAddr], limit: Duration, call: &Call) -> Outcome<std::io::Result<Socket>> {
+    let mut last = Err(std::io::Error::new(ErrorKind::NotFound, "the host has no address"));
+    for address in addresses {
+        last = Socket::connect(*address, limit, call)?;
+        if last.is_ok() {
+            break;
+        }
+    }
+    Ok(last)
 }
 
 /// Connects anew while tries are lost. Any other failure is an answer.
@@ -194,6 +284,12 @@ fn refused(reason: &str, call: &Call) -> DriverFailure {
     } else {
         failure
     }
+}
+
+/// Whether ADB gave the one refusal that does not tell that nothing ran: it says "closed" for a service the device does not
+/// have, and also when the device went away before it answered.
+fn is_closed(refusal: &DriverFailure) -> bool {
+    refusal.message.ends_with(": ADB refused: closed")
 }
 
 /// The host, when it names one, and the port of `tcp:<port>` or `tcp:<host>:<port>`.
@@ -264,27 +360,25 @@ impl Server {
         DriverFailure::engine(format!("{}: no ADB server answers at {}: {error}", call.label(), self.address())).with_hint(hint).retryable()
     }
 
-    fn try_connect(&self, call: &Call) -> Outcome<std::io::Result<Socket>> {
-        // Windows drops a connection to a closed port of its own instead of refusing it, so one try tells that no server runs.
-        if self.may_start && cfg!(windows) {
-            return self.connect_once(CONNECT_TRIES[0], call);
+    fn addresses(&self, call: &Call) -> Outcome<std::io::Result<Vec<SocketAddr>>> {
+        if let Ok(ip) = self.host.parse::<IpAddr>() {
+            return Ok(Ok(vec![SocketAddr::new(ip, self.port)]));
         }
-        connect_persistently(|limit| self.connect_once(limit, call))
+        let (host, port) = (self.host.clone(), self.port);
+        let key = format!("{}:{port}", host.to_ascii_lowercase());
+        resolve(&key, move || (host.as_str(), port).to_socket_addrs().map(Iterator::collect), call)
     }
 
-    fn connect_once(&self, limit: Duration, call: &Call) -> Outcome<std::io::Result<Socket>> {
-        let addresses = match (self.host.as_str(), self.port).to_socket_addrs() {
+    fn try_connect(&self, call: &Call) -> Outcome<std::io::Result<Socket>> {
+        let addresses = match self.addresses(call)? {
             Ok(addresses) => addresses,
             Err(error) => return Ok(Err(error)),
         };
-        let mut last = Err(std::io::Error::new(ErrorKind::NotFound, "the host has no address"));
-        for address in addresses {
-            last = Socket::connect(address, limit, call)?;
-            if last.is_ok() {
-                break;
-            }
+        // Windows drops a connection to a closed port of its own instead of refusing it, so one try tells that no server runs.
+        if self.may_start && cfg!(windows) {
+            return connect_once(&addresses, CONNECT_TRIES[0], call);
         }
-        Ok(last)
+        connect_persistently(|limit| connect_once(&addresses, limit, call))
     }
 
     pub fn connect(&self, call: &Call) -> Outcome<Socket> {
@@ -363,7 +457,8 @@ impl Server {
 
     pub fn device(&self, serial: &str, call: &Call) -> Outcome<Device> {
         let features = self.query(&format!("host-serial:{serial}:features"), call)?;
-        Ok(Device { server: self.clone(), serial: serial.to_owned(), abb: features.split(',').any(|feature| feature.trim() == "abb_exec") })
+        let has = |name: &str| features.split(',').any(|feature| feature.trim() == name);
+        Ok(Device { server: self.clone(), serial: serial.to_owned(), abb: has("abb"), abb_exec: has("abb_exec") })
     }
 }
 
@@ -418,15 +513,64 @@ impl Listed {
     }
 }
 
+const ADB_STATES: &[&str] =
+    &["device", "offline", "unauthorized", "authorizing", "connecting", "bootloader", "recovery", "rescue", "sideload", "host", "unknown"];
+
+fn split_state(rest: &str) -> Option<(String, &str)> {
+    let trimmed = rest.trim_start();
+    if let Some(after) = trimmed.strip_prefix("no permissions")
+        && (after.is_empty() || after.starts_with(char::is_whitespace) || after.starts_with('('))
+    {
+        return Some(("no permissions".to_owned(), after));
+    }
+    let end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+    (end > 0).then(|| (trimmed[..end].to_owned(), &trimmed[end..]))
+}
+
+fn split_serial_and_rest(line: &str) -> Option<(&str, &str)> {
+    if let Some((serial, rest)) = line.split_once('\t') {
+        let serial = serial.trim();
+        return (!serial.is_empty()).then_some((serial, rest));
+    }
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // `host:devices-l` pads serials with spaces; split before the first known ADB state word so serials containing
+    // spaces (such as mDNS wireless debugging names) are preserved intact.
+    let mut index = 0;
+    let bytes = trimmed.as_bytes();
+    while index < bytes.len() {
+        if bytes[index].is_ascii_whitespace() {
+            let serial = trimmed[..index].trim_end();
+            let rest = trimmed[index..].trim_start();
+            if !serial.is_empty() {
+                if rest.starts_with("no permissions") {
+                    return Some((serial, rest));
+                }
+                let word = rest.split_whitespace().next().unwrap_or("");
+                if ADB_STATES.contains(&word) {
+                    return Some((serial, rest));
+                }
+            }
+            while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+                index += 1;
+            }
+            continue;
+        }
+        index += 1;
+    }
+    let cut = trimmed.find(char::is_whitespace)?;
+    Some((&trimmed[..cut], trimmed[cut..].trim_start()))
+}
+
 fn parse_devices(list: &str) -> Vec<Listed> {
     list.lines()
         .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            let serial = words.next()?.to_owned();
-            // `no permissions (...)` is a state of several words, and `host:track-devices` ends a line after the state.
-            let state = words.next()?.to_owned();
-            let model = words.find_map(|word| word.strip_prefix("model:")).map(|model| model.replace('_', " "));
-            Some(Listed { serial, state, model })
+            let (serial, rest) = split_serial_and_rest(line)?;
+            let (state, tail) = split_state(rest)?;
+            let model = tail.split_whitespace().find_map(|word| word.strip_prefix("model:")).map(|model| model.replace('_', " "));
+            Some(Listed { serial: serial.to_owned(), state, model })
         })
         .collect()
 }
@@ -451,8 +595,10 @@ impl Output {
 pub struct Device {
     server: Server,
     serial: String,
-    /// adbd runs a system service's command itself, with no shell and no process. Android 11 and later.
+    /// adbd runs a system service's command itself, with no shell and no process: in packets as `abb`, and with a raw stream
+    /// both ways as `abb_exec`. Android 11 and later.
     abb: bool,
+    abb_exec: bool,
 }
 
 impl Device {
@@ -462,6 +608,27 @@ impl Device {
 
     pub fn server(&self) -> &Server {
         &self.server
+    }
+
+    /// Whether ADB says that the device cannot be used now, as after its cable came out.
+    pub fn is_away(&self, call: &Call) -> bool {
+        self.server.devices(call).is_ok_and(|listed| !self.is_ready_in(&listed))
+    }
+
+    fn is_ready_in(&self, listed: &[Listed]) -> bool {
+        listed.iter().any(|device| device.serial == self.serial && device.is_ready())
+    }
+
+    /// Waits for a device that was there before and dropped off ADB. False when it stays away for `limit`.
+    pub fn wait_until_back(&self, limit: Duration, call: &Call) -> Outcome<bool> {
+        let limited = call.capped(limit);
+        let look = || Ok(self.server.track_devices(&limited, |listed| Ok(self.is_ready_in(listed).then_some(()))).ok());
+        // A look ends early when the ADB server itself restarts.
+        let back = call.until(limit, WATCH_AGAIN, look).map_err(|failure| match failure.code {
+            DriverErrorCode::Timeout => DriverFailure { message: format!("{} while {} was disconnected from ADB", failure.message, self.serial), ..failure },
+            _ => failure,
+        })?;
+        Ok(back.is_some())
     }
 
     /// Opens a service of the device, and answers with its stream.
@@ -492,40 +659,36 @@ impl Device {
 
     /// Starts a shell command that runs until it is done or signalled.
     pub fn start(&self, command: &str, call: &Call) -> Outcome<Shell> {
-        let mut socket = self.open(&format!("shell,v2,raw:{command}"), call)?;
-        socket.write_all(&Shell::CLOSE_STDIN, call)?;
-        Ok(Shell::new(socket))
+        let mut shell = self.start_with_input(command, call)?;
+        shell.end_input(call)?;
+        Ok(shell)
+    }
+
+    /// The same with an input that ends at `end_input`, or with this end of the connection, however that goes.
+    pub fn start_with_input(&self, command: &str, call: &Call) -> Outcome<Shell> {
+        Ok(Shell::new(self.open(&format!("shell,v2,raw:{command}"), call)?))
     }
 
     /// Runs a system service's command that reads something, as `cmd` does, and answers with its text. The exit code is not
     /// to be had this way: adbd reports the same one for a success and a failure.
     pub fn ask(&self, arguments: &[&str], call: &Call) -> Outcome<String> {
-        let mut socket = self.open(&self.cmd_service(arguments, call)?, call)?;
-        let answer = socket.read_to_end(call)?;
-        Ok(String::from_utf8_lossy(&answer).trim().to_owned())
+        Ok(self.start_cmd(arguments, |failure| failure, call)?.wait(call)?.text())
     }
 
     /// Runs one that changes something, so a failure once it was sent is a delivered one.
     pub fn cmd(&self, arguments: &[&str], call: &Call) -> Outcome<String> {
-        let service = self.cmd_service(arguments, call)?;
-        let mut socket = self.reach(call)?;
-        socket.dispatch(&service, call).map_err(DriverFailure::delivered)??;
-        let answer = socket.read_to_end(call).map_err(DriverFailure::delivered)?;
-        Ok(String::from_utf8_lossy(&answer).trim().to_owned())
+        let shell = self.start_cmd(arguments, DriverFailure::delivered, call)?;
+        Ok(shell.wait(call).map_err(DriverFailure::delivered)?.text())
     }
 
     /// The same for a command whose answer may never come. Every `gap` that it has not ended, `waits` says whether to go on
     /// waiting, and `None` is that it said no.
     pub fn cmd_while(&self, arguments: &[&str], gap: Duration, call: &Call, mut waits: impl FnMut() -> Outcome<bool>) -> Outcome<Option<String>> {
-        let service = self.cmd_service(arguments, call)?;
-        let mut socket = self.reach(call)?;
-        socket.dispatch(&service, call).map_err(DriverFailure::delivered)??;
-        let mut answer = Vec::new();
-        let mut chunk = [0; 16 * 1024];
+        let mut shell = self.start_cmd(arguments, DriverFailure::delivered, call)?;
         loop {
-            match socket.read_some(&mut chunk, &call.capped(gap)) {
-                Ok(0) => return Ok(Some(String::from_utf8_lossy(&answer).trim().to_owned())),
-                Ok(count) => answer.extend_from_slice(&chunk[..count]),
+            match shell.advance(&call.capped(gap)) {
+                Ok(true) => return Ok(Some(shell.output.text())),
+                Ok(false) => {}
                 Err(failure) => {
                     call.check().map_err(DriverFailure::delivered)?;
                     if failure.code != DriverErrorCode::Timeout {
@@ -539,20 +702,29 @@ impl Device {
         }
     }
 
-    fn cmd_service(&self, arguments: &[&str], call: &Call) -> Outcome<String> {
-        if arguments.iter().any(|argument| argument.contains('\0')) {
-            return Err(DriverFailure::invalid_argument(format!("{}: an argument holds a NUL character", call.label())));
-        }
-        Ok(if self.abb {
-            format!("abb_exec:{}", arguments.join("\0"))
-        } else {
-            format!("exec:cmd {} 2>&1", arguments.iter().map(|argument| quote(argument)).collect::<Vec<_>>().join(" "))
-        })
+    /// Starts a system service's command, whose end is a packet of its own. `sent` marks a failure of one that may have run.
+    fn start_cmd(&self, arguments: &[&str], sent: fn(DriverFailure) -> DriverFailure, call: &Call) -> Outcome<Shell> {
+        let shell = format!("shell,v2,raw:{}", cmd_line(arguments, call)?);
+        // abb drops empty arguments.
+        let has_empty = arguments.iter().any(|argument| argument.is_empty());
+        let service = if self.abb && !has_empty { format!("abb:{}", arguments.join("\0")) } else { shell };
+        self.send_cmd(&service, sent, call)
+    }
+
+    /// Leaves the input open: ending it could write to a connection that a quick command has already closed, and a reset
+    /// would take its answer along.
+    fn send_cmd(&self, service: &str, sent: fn(DriverFailure) -> DriverFailure, call: &Call) -> Outcome<Shell> {
+        let mut socket = self.reach(call)?;
+        socket.dispatch(service, call).map_err(sent)?.map_err(|refusal| if is_closed(&refusal) { sent(refusal) } else { refusal })?;
+        Ok(Shell { is_merged: true, ..Shell::new(socket) })
     }
 
     /// Runs a command that reads a file from its input, such as an install that streams its APK.
     pub fn cmd_with_file(&self, arguments: &[&str], mut file: impl Read, size: u64, call: &Call) -> Outcome<String> {
-        let mut socket = self.open(&self.cmd_service(arguments, call)?, call)?;
+        let line = cmd_line(arguments, call)?;
+        let has_empty = arguments.iter().any(|argument| argument.is_empty());
+        let service = if self.abb_exec && !has_empty { format!("abb_exec:{}", arguments.join("\0")) } else { format!("exec:{line}") };
+        let mut socket = self.open(&service, call)?;
         let mut chunk = vec![0; SYNC_CHUNK];
         let mut left = size;
         while left > 0 {
@@ -576,12 +748,21 @@ impl Device {
             left -= count as u64;
         }
         let answer = socket.read_to_end(call).map_err(DriverFailure::delivered)?;
-        Ok(String::from_utf8_lossy(&answer).trim().to_owned())
+        // No packet ends this stream, but a command that got its whole file says what became of it.
+        if answer.is_empty() { Err(closed(call.label()).delivered()) } else { Ok(String::from_utf8_lossy(&answer).trim().to_owned()) }
     }
 
     pub fn sync(&self, call: &Call) -> Outcome<Sync> {
         Ok(Sync { socket: self.open("sync:", call)? })
     }
+}
+
+/// The shell command for a system service's command.
+fn cmd_line(arguments: &[&str], call: &Call) -> Outcome<String> {
+    if arguments.iter().any(|argument| argument.contains('\0')) {
+        return Err(DriverFailure::invalid_argument(format!("{}: an argument holds a NUL character", call.label())));
+    }
+    Ok(format!("cmd {} 2>&1", arguments.iter().map(|argument| quote(argument)).collect::<Vec<_>>().join(" ")))
 }
 
 /// Makes one word of a shell command out of any text.
@@ -596,17 +777,29 @@ pub struct Shell {
     /// The part of a packet that arrived.
     pending: Vec<u8>,
     ended: bool,
+    /// Both streams are kept as one, in the order they came.
+    is_merged: bool,
 }
 
 impl Shell {
     const STDOUT: u8 = 1;
     const STDERR: u8 = 2;
     const EXIT: u8 = 3;
+    /// A packet with an empty line for the command's input.
+    const LINE: [u8; 6] = [0, 1, 0, 0, 0, b'\n'];
     /// A packet of no bytes on the channel that ends the command's input.
     const CLOSE_STDIN: [u8; 5] = [4, 0, 0, 0, 0];
 
     fn new(socket: Socket) -> Self {
-        Self { socket, output: Output::default(), pending: Vec::new(), ended: false }
+        Self { socket, output: Output::default(), pending: Vec::new(), ended: false, is_merged: false }
+    }
+
+    pub fn send_line(&mut self, call: &Call) -> Outcome<()> {
+        self.socket.write_all(&Self::LINE, call)
+    }
+
+    pub fn end_input(&mut self, call: &Call) -> Outcome<()> {
+        self.socket.write_all(&Self::CLOSE_STDIN, call)
     }
 
     /// Takes in what arrived, waiting for something. True once the command ended.
@@ -629,8 +822,8 @@ impl Shell {
             let length = u32::from_le_bytes([header[1], header[2], header[3], header[4]]) as usize;
             let Some(data) = rest.get(..length) else { break };
             match header[0] {
-                Self::STDOUT => self.output.stdout.extend_from_slice(data),
-                Self::STDERR => self.output.stderr.extend_from_slice(data),
+                Self::STDERR if !self.is_merged => self.output.stderr.extend_from_slice(data),
+                Self::STDOUT | Self::STDERR => self.output.stdout.extend_from_slice(data),
                 Self::EXIT => {
                     self.output.code = data.first().copied().unwrap_or(u8::MAX);
                     self.ended = true;

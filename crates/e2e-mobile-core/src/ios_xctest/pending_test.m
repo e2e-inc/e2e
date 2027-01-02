@@ -45,6 +45,14 @@ int main(void) {
     sent = Play(60, ^(dispatch_block_t confirm) { confirm(); }, ^(E2EReply reply) {}, &error);
     Check(sent && !Join(0, &error), @"an event without a reply fails the input after it");
     Check(Join(0, &error) && play(works), @"and no other");
+
+    __block BOOL slow = YES;
+    id answer = Answer(60, &slow, ^(void (^reply)(id)) { dispatch_async(dispatch_get_global_queue(0, 0), ^{ reply(@"frame"); }); });
+    Check(!slow && [answer isEqual:@"frame"], @"an answer from another thread is waited for");
+    Check(!Answer(60, &slow, ^(void (^reply)(id)) { reply(nil); }) && !slow, @"a refusal is an answer");
+    __block void (^hung)(id) = nil;
+    Check(!Answer(0.01, &slow, ^(void (^reply)(id)) { hung = reply; }) && slow, @"a request without an answer is given up");
+    hung(@"too late");
   }
   return 0;
 }

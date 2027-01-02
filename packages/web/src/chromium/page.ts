@@ -61,6 +61,7 @@ function settleScripts(): Promise<void> | undefined {
 }
 
 const CALL_SELF = 'function (...args) { return this(...args); }';
+const RESOLVE_REGISTRY_SOURCE = `(function (registryId) { const el = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(registryId)?.deref(); return el !== undefined && el.isConnected ? el : undefined; })`;
 
 const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'blur', 'fillValue', 'commitSetValue', 'setPassword', 'selectOption', 'setFiles', 'fireInputEvents', 'clearFiles']);
 
@@ -271,7 +272,7 @@ type PrepareCheckResult =
   | { readonly kind: 'changed' }
   | { readonly kind: 'ready'; readonly controlId: string | null; readonly state: ReturnType<NodeOps['checkState']> };
 
-const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
+const FRAME_BOX = `function (x, y, hitTest, scrollAlign, positioned) {
   const mayAffectGeometry = ${mayAffectGeometry.toString()};
   const translationOf = (style, element) => {
     if (!style.translate || style.translate === 'none') return undefined;
@@ -433,9 +434,11 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
     return at === this;
   };
   let measured = measure();
-  if (scrollAlign !== undefined && scrollAlign !== null && !checkHit(measured.point)) {
-    this.scrollIntoView({ block: scrollAlign, inline: scrollAlign, behavior: 'instant' });
-    measured = measure();
+  if (scrollAlign !== undefined && scrollAlign !== null && (positioned === true || !checkHit(measured.point))) {
+    if (positioned !== true) {
+      this.scrollIntoView({ block: scrollAlign, inline: scrollAlign, behavior: 'instant' });
+      measured = measure();
+    }
     const aim = (size) => scrollAlign === 'start' ? Math.min(16, size / 2) : scrollAlign === 'end' ? Math.max(size - 16, size / 2) : size / 2;
     const scrolling = document.scrollingElement ?? document.documentElement;
     for (let box = above(this); box !== null; box = above(box)) {
@@ -445,14 +448,18 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
       const scrollsY = flow.overflowY !== 'visible' && flow.overflowY !== 'clip' && box.scrollHeight > box.clientHeight;
       if (!scrollsX && !scrollsY) continue;
       const rect = box.getBoundingClientRect();
-      const left = rect.left + box.clientLeft;
-      const top = rect.top + box.clientTop;
-      const outX = scrollsX && (measured.point.x < left || measured.point.x >= left + box.clientWidth);
-      const outY = scrollsY && (measured.point.y < top || measured.point.y >= top + box.clientHeight);
+      const drawnX = box.offsetWidth > 0 ? rect.width / box.offsetWidth : 1;
+      const drawnY = box.offsetHeight > 0 ? rect.height / box.offsetHeight : 1;
+      const left = rect.left + box.clientLeft * drawnX;
+      const top = rect.top + box.clientTop * drawnY;
+      const width = box.clientWidth * drawnX;
+      const height = box.clientHeight * drawnY;
+      const outX = scrollsX && (measured.point.x < left || measured.point.x >= left + width);
+      const outY = scrollsY && (measured.point.y < top || measured.point.y >= top + height);
       if (!outX && !outY) continue;
       box.scrollBy({
-        left: outX ? measured.point.x - left - aim(box.clientWidth) : 0,
-        top: outY ? measured.point.y - top - aim(box.clientHeight) : 0,
+        left: outX ? (measured.point.x - left - aim(width)) / drawnX : 0,
+        top: outY ? (measured.point.y - top - aim(height)) / drawnY : 0,
         behavior: 'instant',
       });
       measured = measure();
@@ -1520,7 +1527,7 @@ export class CdpPage {
     frameId: string,
     source: string,
     args: readonly Protocol.Runtime.CallArgument[],
-    options: { readonly returnByValue?: boolean; readonly objectGroup?: string; readonly helpers?: readonly (keyof typeof HELPER_SOURCES | null)[] } = {},
+    options: { readonly returnByValue?: boolean; readonly awaitPromise?: boolean; readonly objectGroup?: string; readonly helpers?: readonly (keyof typeof HELPER_SOURCES | null)[] } = {},
   ): Promise<Protocol.Runtime.RemoteObject> {
     const frame = this.live(frameId);
     const contextId = await this.engineWorld(frameId);
@@ -1533,7 +1540,7 @@ export class CdpPage {
       functionDeclaration: CALL_SELF,
       arguments: [...helpers, ...args],
       returnByValue: options.returnByValue ?? true,
-      awaitPromise: true,
+      awaitPromise: options.awaitPromise ?? true,
       ...(options.objectGroup === undefined ? {} : { objectGroup: options.objectGroup }),
     });
     if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
@@ -1592,14 +1599,11 @@ export class CdpPage {
   }
 
   async resolveRegistryId(frameId: string, registryId: string, objectGroup?: string): Promise<string> {
-    const frame = this.live(frameId);
-    const contextId = await this.engineWorld(frameId);
-    const { result, exceptionDetails } = await frame.session.send('Runtime.evaluate', {
-      expression: withOwnBuiltins(`(() => { const el = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(${JSON.stringify(registryId)})?.deref(); return el !== undefined && el.isConnected ? el : undefined; })()`),
-      contextId,
+    const result = await this.callFunction(frameId, RESOLVE_REGISTRY_SOURCE, [{ value: registryId }], {
+      returnByValue: false,
+      awaitPromise: false,
       ...(objectGroup === undefined ? {} : { objectGroup }),
     });
-    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
     if (result.objectId === undefined) throw stale(`node ${registryId} is no longer in the page`);
     return result.objectId;
   }
@@ -1622,6 +1626,7 @@ export class CdpPage {
     frameId: string,
     point?: { readonly x: number; readonly y: number },
     scrollAlign?: ScrollAlign,
+    positioned = false,
   ): Promise<{
     readonly x: number;
     readonly y: number;
@@ -1655,7 +1660,7 @@ export class CdpPage {
           box: { left: number; top: number; width: number; height: number };
           animated: boolean;
           scaled: boolean;
-        }>(parent.frameId, owner, FRAME_BOX, [at.x, at.y, point !== undefined, scrollAlign ?? null]);
+        }>(parent.frameId, owner, FRAME_BOX, [at.x, at.y, point !== undefined, scrollAlign ?? null, positioned]);
         hit &&= box.hit;
         animated ||= box.animated;
         scaled ||= box.scaled;
@@ -1686,6 +1691,9 @@ export class CdpPage {
       if (laid.scale !== null || laid.box === null) return laid;
       if (!(await this.isDrawnUpright(parent, backendNodeId))) return laid;
       return { ...laid, scale: { x: drawnRatio(laid.box.width, laid.width), y: drawnRatio(laid.box.height, laid.height) } };
+    } catch (cause) {
+      if (this.frameStates.get(frameId) === undefined || isNavigationRaceError(cause)) throw stale('the frame the element is in went away', cause);
+      throw cause;
     } finally {
       void session.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined);
     }

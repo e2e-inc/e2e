@@ -538,10 +538,16 @@ web({ touchscreen: true }); // default: false
 - As ações de toque em um elemento, incluindo `tap()`, `doubleTap()`,
   `longPress()`, `check()`, `uncheck()`, `dragTo()` e `swipe()`, esperam que o
   elemento e qualquer frame que o contenha parem de se mover na tela, e falham
-  se outro elemento cobre o alvo ou o frame dele. `tap({ position })` ainda
-  espera o elemento aparecer e o rola até ficar visível, mas
-  `tap({ position })`, `screen.tapAt()` e `screen.doubleTapAt()` não esperam o
-  movimento parar nem verificam elementos por cima.
+  se outro elemento cobre o alvo ou o frame dele. `tap({ position })` e
+  `click({ position })` também rolam até o elemento ficar visível e não
+  verificam se ele está habilitado nem se está coberto, mas não tocam através
+  de um elemento oculto ou de um frame oculto. Um `tap({ position })` por toque
+  espera o elemento e todos os frames que o contêm pararem de se mover, e
+  recusa frames girados ou espelhados. `click({ position })` e
+  `tap({ position })` sem tela sensível ao toque esperam só o elemento parar de
+  se mover dentro do próprio frame e depois seguem a posição atual do frame,
+  como um `click()` comum. `screen.tapAt()` e `screen.doubleTapAt()` não
+  esperam o movimento parar nem verificam se há elementos por cima.
 - Os toques e `click({ position })` esperam uma navegação que eles iniciam.
 - Em um `swipe()` por toque ou em `screen.swipe({ direction })`, cada arrasto
   cobre no máximo `0.65` do elemento (ou do contêiner de rolagem sob o centro
@@ -577,6 +583,10 @@ encontrar um marcador na string de user agent. Uma string de user agent de
 celular não transforma a página em um dispositivo mobile: onde a página tem
 client hints (um contexto seguro), `navigator.userAgentData.mobile` continua
 `false` e `Sec-CH-UA-Mobile` continua `?0`, como no Playwright sem `isMobile`.
+Em um Chromium que o e2e não inicia ([`connect`](#connect) ou um
+[provedor](#hosted-browsers)), ou com um `userAgent` que tem um caractere não
+ASCII, os shared workers e os service workers informam o `navigator.userAgent` do
+próprio navegador; mesmo assim, as requisições deles enviam `userAgent`.
 
 ```ts
 web({ userAgent: 'Mozilla/5.0 e2e' }); // default: the browser's own
@@ -1279,6 +1289,10 @@ definam um. O `body()` dela vem decodificado, enquanto `headers` mantém o
 - Uma rota responde às requisições feitas depois que ela é registrada, também
   em uma página aberta. Registre a rota antes de a página abrir para responder
   a uma requisição que a página faz ao carregar.
+- No Chromium, um shared worker que iniciou antes da primeira rota, sem
+  [`headers`](#headers) nem `basicAuth` configurados, continua enviando as
+  requisições dele para a rede. Mesmo assim, `waitForRequest` e `trackRequests`
+  veem essas requisições.
 - Uma rota sobrevive a `app.close()`, `app.open({ restart: true })`,
   `context.storage.clear()` e à restauração de sessão.
 - As rotas rodam da mais nova para a mais antiga.
@@ -1406,8 +1420,8 @@ await context.unrouteAll();
 #### `waitForResponse`
 
 Espera, em qualquer aba do navegador, uma resposta que corresponda a um
-padrão de [`route`](#route) ou a um predicado. Escuta só requisições da
-página, não as que um service worker faz por conta própria.
+padrão de [`route`](#route) ou a um predicado. Escuta requisições de página,
+frame e worker, não as que um service worker faz por conta própria.
 
 ```ts
 const [created] = await Promise.all([
@@ -1485,8 +1499,8 @@ Atualize `@e2e-dev/web` junto com `e2e`. Engines mais antigas podem omitir `ok` 
 
 Espera uma requisição de qualquer aba do navegador que corresponda a
 um padrão de [`route`](#route) ou a um predicado. A espera resolve quando a
-página envia a requisição, antes de qualquer resposta chegar. Escuta só
-requisições da página, não as que um service worker faz por conta própria.
+página envia a requisição, antes de qualquer resposta chegar. Escuta requisições
+de página, frame e worker, não as que um service worker faz por conta própria.
 
 ```ts
 const [order] = await Promise.all([
@@ -1666,7 +1680,7 @@ await context.setCookies([{ url: 'http://localhost:3000', name: 'tz', value: 'UT
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | Um valor que não é um array, um cookie que o tipo `Cookie` não permite (um campo com o tipo errado, nenhum ou ambos entre `url` e `domain`/`path`, um `domain` que não é um host simples, um `expires` que não está em segundos, uma chave desconhecida) ou `sameSite: 'None'` sem um `secure: true` efetivo (`secure: true` explícito, ou `https:` como esquema da `url`, com `secure` omitido). Nada é definido. |
+| `INVALID_ARGUMENT` | Um valor que não é um array, um cookie que o tipo `Cookie` não permite (um campo com o tipo errado, nenhum ou ambos entre `url` e `domain`/`path`, um `domain` que não é um host simples, um `expires` que não está em segundos, uma chave desconhecida), um cookie que o navegador recusa, como um `value` com um `;` ou um `path` que não começa com `/`, ou `sameSite: 'None'` sem um `secure: true` efetivo (`secure: true` explícito, ou `https:` como esquema da `url`, com `secure` omitido). Nada é definido. |
 | `POLICY_DENIED` | Um destino que não pode ser analisado ou um esquema proibido. Nada é definido. |
 
 ```ts

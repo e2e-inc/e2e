@@ -6,15 +6,16 @@ import {
   type LocatorAction,
   type LocatorExpression,
   type NodeRef,
+  type ViewportPoint,
 } from '@e2e-dev/core/engine';
 import { DEFAULT_LONG_PRESS_MS } from './actions.ts';
 import type { OpenMobileDriver } from './driver.ts';
 import { afterCover, covered as coveredRefusal, isCoveredRefusal, isUnreadableScreen, staleOr } from './errors.ts';
-import { typesIntoNode } from './keyboard.ts';
+import { refuseKeyboard, typesIntoNode } from './keyboard.ts';
 import { resolveExpression } from './locate.ts';
 import { isWithin, mayTakeText, type ProjectedNode } from './nodes.ts';
 import { bindNode, samePlace, systemAlert, type Aim, type NodeBinding, type Screen } from './screen.ts';
-import { behindAnotherApp, inGestureStrip, notActionable, sleep, underKeyboard, underSystemAlert, unsupported, type InputBudget } from './support.ts';
+import { behindAnotherApp, contains, inGestureStrip, notActionable, shownViewport, sleep, underKeyboard, underSystemAlert, unsupported, type InputBudget } from './support.ts';
 import { confirmChecked } from './surface-checked.ts';
 import { pressKey, type Reached } from './surface-press.ts';
 import type { SurfaceHost } from './surface-rest.ts';
@@ -132,7 +133,7 @@ export class NodeAction {
     if (GESTURES.has(action.kind)) this.refuseUnderAlert(target);
     switch (action.kind) {
       case 'tap':
-        return this.tap(target, true);
+        return action.position === undefined ? this.tap(target, true) : this.tapWithin(target, action.position);
       case 'focus':
         return this.focus(target);
       case 'doubleTap':
@@ -142,8 +143,7 @@ export class NodeAction {
       case 'longPress':
         return this.longPress(target, action.durationMs ?? DEFAULT_LONG_PRESS_MS);
       case 'hover': {
-        const { aim } = target;
-        if (aim === undefined) throw notActionable(`node ${target.id} has no bounds to hover over`);
+        const { aim } = await this.reach(target);
         return input.send((call) => driver.hover(aim.point, call));
       }
       case 'fill':
@@ -186,10 +186,30 @@ export class NodeAction {
     return this.input.send((call) => this.driver.tap(aim, call));
   }
 
+  private async tapWithin(target: NodeBinding, offset: ViewportPoint): Promise<unknown> {
+    if (target.node.states?.hidden === true) throw notActionable(`node ${target.id} is not visible on screen to tap within`);
+    const corner = target.node.origin ?? target.node.rect;
+    if (corner === undefined) throw notActionable(`node ${target.id} has no bounds to tap within`);
+    const point = { x: corner.x + offset.x, y: corner.y + offset.y };
+    const { options, rest } = this.host;
+    const screen = options.platform === 'ios' ? await this.host.checkKeyboard(this.operation, this.input) : rest.latest;
+    if (screen !== undefined) {
+      const { width, height } = shownViewport(screen.viewport, options.platform);
+      if (!contains({ x: 0, y: 0, width, height }, point)) {
+        throw notActionable(`tap at position failed: point (${point.x}, ${point.y}) is outside the ${width}x${height} screen. Nothing was sent.`);
+      }
+      if (options.platform === 'ios') refuseKeyboard(`tap at position failed: point (${point.x}, ${point.y})`, point, screen);
+    }
+    this.before = screen ?? rest.latest;
+    return this.input.send((call) => this.driver.tap({ point }, call));
+  }
+
   private async focus(target: NodeBinding): Promise<unknown> {
-    if (target.node.role !== 'textbox') throw unsupported(`only editable fields take focus; node ${target.id} is ${target.node.role ?? 'unknown'}`);
+    if (!isFocusableField(target.node)) throw unsupported(`only editable fields take focus; node ${target.id} is ${target.node.role ?? 'unknown'}`);
     if (this.deterministic && this.fieldFocus(target) === 'confirmed') return undefined;
-    return this.tap(target);
+    const { aim, found } = await this.reach(target);
+    if (!isFocusableField(found.node)) throw unsupported(`only editable fields take focus; node ${found.id} is ${found.node.role ?? 'unknown'}`);
+    return this.input.send((call) => this.driver.tap(aim, call));
   }
 
   private async multiTap(target: NodeBinding, count: number): Promise<unknown> {
@@ -225,7 +245,7 @@ export class NodeAction {
     await input.send((call) => this.driver.tap(aim, call));
     if (!this.deterministic) await host.rest.settleScreen(input, operation.signal);
     host.rest.markAction(this.before);
-    await confirmChecked(host.readScreen, found, wanted, pressed, operation, input);
+    await confirmChecked(host.readScreen, found, wanted, pressed, host.rest.pollMs, operation, input);
   }
 
   private async drag(target: NodeBinding, ref: NodeRef): Promise<unknown> {
@@ -233,6 +253,11 @@ export class NodeAction {
     const { aim: to, app, behind } = this.dropTarget(ref);
     if (behind) throw coveredRefusal(behindAnotherApp(`node ${ref.id}`, app));
     if (to === undefined) throw notActionable(`node ${ref.id} has no bounds to drop on`);
+    if (to.blocked === 'scrolled away') throw notActionable(`node ${ref.id} is off screen; scroll it into view first. Nothing was sent.`);
+    if (to.blocked === 'off screen') throw coveredRefusal(`node ${ref.id} is off screen, and nothing it is in scrolls it into view. Nothing was sent.`);
+    if (to.blocked === 'under the keyboard') throw coveredRefusal(underKeyboard(`node ${ref.id}`));
+    if (to.blocked === 'covered' && to.underAlert !== undefined) throw coveredRefusal(underSystemAlert(`node ${ref.id}`, to.underAlert.title));
+    if (to.blocked === 'covered' && !to.inGestureStrip) throw coveredRefusal(`node ${ref.id} is covered where a drop would land, or scrolled out of view. Nothing was sent.`);
     return this.input.send((call) => this.driver.drag({ from: from.point, to: to.point, target: from.target, holdMs: DRAG_HOLD_MS, durationMs: DRAG_MS }, call), DRAG_HOLD_MS + DRAG_MS + DRAG_REST_MS);
   }
 
@@ -246,12 +271,15 @@ export class NodeAction {
       throw new EngineError('NODE_STALE', `recheck focus on node ${target.id} after the transition`, { retryable: true });
     }
     const swipesOn = kind === 'swipe' && rest.continuesSwipe;
-    if (deterministic) target = await rest.settled(target, operation, input, filling, reads, undefined, swipesOn);
-    else if (reads) target = await rest.relocated(target, operation, input, filling);
+    const pick = this.action.kind === 'tap' && this.action.position !== undefined && this.entry.locatedBy !== undefined
+      ? (index: readonly ProjectedNode[]): ProjectedNode => this.onlyMatch(this.entry.locatedBy!, this.entry, index, false)
+      : undefined;
+    if (deterministic) target = await rest.settled(target, operation, input, filling, reads, pick, swipesOn);
+    else if (reads) target = await rest.relocated(target, operation, input, filling, pick);
     this.requireField(target);
     if (deterministic) {
       this.steadyUntil = rest.steadyUntil(filling);
-      target = await this.steadied(target);
+      target = await this.steadied(target, pick);
       this.requireField(target);
       rest.forgetGesture();
     }
@@ -312,7 +340,7 @@ export class NodeAction {
     }
     const typesWithoutTap = filling && options.platform === 'android' && found.node.states?.focused === true;
     if (typesWithoutTap && (aim.blocked === 'under the keyboard' || aim.inGestureStrip)) return { aim, found };
-    if (aim.inGestureStrip && kind !== 'dragTo' && !this.leftGestureStrip) {
+    if (aim.inGestureStrip && kind !== 'dragTo' && kind !== 'hover' && !this.leftGestureStrip) {
       this.leftGestureStrip = true;
       found = await this.scrolledOutOfStrip(found);
       aim = aimAt(found);
@@ -321,22 +349,24 @@ export class NodeAction {
     if (aim.blocked === 'off screen') throw coveredRefusal(`node ${entry.id} is off screen, and nothing it is in scrolls it into view. Nothing was sent.`);
     if (aim.blocked === 'under the keyboard') throw coveredRefusal(underKeyboard(`node ${entry.id}`));
     if (aim.blocked === 'covered' && aim.underAlert !== undefined) throw coveredRefusal(underSystemAlert(`node ${entry.id}`, aim.underAlert.title));
+    if (aim.inGestureStrip && kind === 'hover') return { aim, found };
     if (aim.inGestureStrip) throw coveredRefusal(`${inGestureStrip(`node ${entry.id}`)}, and nothing it is in scrolls it out. screen.tapAt() still taps there.`);
+    if (aim.cutOff) throw coveredRefusal(`node ${entry.id} is cut off at the edge of the list or view it scrolls in, with too little in view to tap; call scrollIntoView() on it first. Nothing was sent.`);
     if (aim.blocked === 'covered') throw coveredRefusal(`node ${entry.id} is covered where a tap would land, or scrolled out of view. Nothing was sent.`);
     return { aim, found };
   }
 
   private async scrolledOutOfStrip(target: NodeBinding): Promise<NodeBinding> {
     const { filling, host: { rest }, input, operation, scroll } = this;
-    await scroll.centre(target, operation, input);
+    await scroll.centre(target, operation, input, false);
     if (!input.hasSent) return target;
     return rest.relocated(target, operation, input, filling, (index) => scroll.onlyPlaceOf(target, index));
   }
 
   private fieldFocus(field: NodeBinding): 'pending' | 'confirmed' | undefined {
     const screen = this.host.rest.unchanged;
-    const { role, states } = field.node;
-    if (screen?.capture.focusRead === undefined || !screen.read.complete || field.aim === undefined || role !== 'textbox') return undefined;
+    const { states } = field.node;
+    if (screen?.capture.focusRead === undefined || !screen.read.complete || field.aim === undefined || !isFocusableField(field.node)) return undefined;
     if (states?.disabled || states?.hidden || states?.secure || states?.readonly) return undefined;
     const { index } = screen;
     if (!index.some((entry) => entry.id === field.id)) return undefined;
@@ -373,4 +403,8 @@ export class NodeAction {
     if (found.node.role !== original.node.role) throw coverMoved(original);
     return found;
   }
+}
+
+function isFocusableField({ role, states }: NodeBinding['node']): boolean {
+  return role === 'textbox' || role === 'searchbox' || (role === 'combobox' && states?.readonly === false);
 }

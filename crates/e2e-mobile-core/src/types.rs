@@ -108,7 +108,6 @@ pub struct DeviceSessionConfig {
 pub struct SessionInfo {
     pub session_id: String,
     pub device: DeviceInfo,
-    pub backend: DeviceBackend,
     pub unit: CoordinateUnit,
     /// Screen pixels per unit when the session opened. A snapshot carries its own, since a density can change.
     pub scale: f64,
@@ -127,6 +126,10 @@ pub struct Rect {
 impl Rect {
     pub fn is_empty(&self) -> bool {
         self.width <= 0.0 || self.height <= 0.0
+    }
+
+    pub fn is_finite(&self) -> bool {
+        [self.x, self.y, self.width, self.height, self.x + self.width, self.y + self.height].into_iter().all(f64::is_finite)
     }
 
     pub fn center(&self) -> Point {
@@ -346,9 +349,6 @@ impl RawNode {
 #[serde(rename_all = "camelCase")]
 pub struct RawSnapshot {
     pub nodes: Vec<RawNode>,
-    /// Where the secure fields are that `nodes` leaves out as hidden. A screenshot can still show one, so it is masked there.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hidden_secure: Option<Vec<Rect>>,
     pub viewport: ViewportSize,
     /// Screenshot pixels per unit of `rect`.
     pub scale: f64,
@@ -365,8 +365,6 @@ pub struct RawSnapshot {
     pub gesture_top: Option<f64>,
     /// Nodes were left out, so one that is missing here may still be on screen.
     pub truncated: bool,
-    pub warnings: Vec<String>,
-    pub capture_ms: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -408,10 +406,6 @@ pub struct InstalledAppInfo {
     pub bundle_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
-    /// Shipped with the system.
-    pub system: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -421,8 +415,6 @@ pub struct ForegroundAppInfo {
     pub bundle_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pid: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -431,9 +423,6 @@ pub struct ForegroundAppInfo {
 pub struct SnapshotParams {
     /// Leaves out nodes that only hold text or layout.
     pub interactive_only: bool,
-    /// Whether a screenshot goes with it, which needs `hidden_secure`. An iOS simulator is read a second time for that.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub for_screenshot: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -519,6 +508,21 @@ impl NodeTargetParent {
 }
 
 impl NodeTarget {
+    /// Aims at `node` itself, with no parent scope or extra content constraint.
+    pub fn of(node: &RawNode) -> Self {
+        Self {
+            role: node.role.clone(),
+            identifier: node.identifier.clone(),
+            label: node.label.clone(),
+            rect: node.rect,
+            parent: None,
+            secure: false,
+            bundle_id: None,
+            content: None,
+            by_identifier: false,
+        }
+    }
+
     /// `app` is the snapshot's, which owns the nodes that name no other.
     pub fn is_like(&self, node: &RawNode, app: Option<&str>) -> bool {
         let is_in_app = self.bundle_id.is_none() || self.bundle_id.as_deref() == node.bundle_id.as_deref().or(app);
@@ -728,9 +732,6 @@ pub struct SettleParams {
 #[serde(rename_all = "camelCase")]
 pub struct SettleResult {
     pub settled: bool,
-    pub waited_ms: f64,
-    /// The frames compared.
-    pub frames: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -776,6 +777,15 @@ pub struct PermissionParams {
 pub struct LocationParams {
     pub latitude: f64,
     pub longitude: f64,
+}
+
+impl LocationParams {
+    pub fn validate(&self, label: &str) -> Outcome<()> {
+        if !(-90.0..=90.0).contains(&self.latitude) || !(-180.0..=180.0).contains(&self.longitude) {
+            return Err(DriverFailure::invalid_argument(format!("{label}: no place on Earth is at {}, {}", self.latitude, self.longitude)));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -943,8 +953,10 @@ pub struct DoctorReport {
 pub enum DriverErrorCode {
     /// The session's configuration cannot work, whatever the device does.
     InvalidConfig,
-    /// One call's arguments cannot work, or name a session that is not open.
+    /// One call's arguments cannot work.
     InvalidArgument,
+    /// The call names a session that is closed or does not exist.
+    SessionNotFound,
     AppNotOpen,
     /// The app sits at the dialog of its crash, and only a relaunch opens it.
     AppCrashed,
@@ -1004,6 +1016,13 @@ impl DriverFailure {
         self
     }
 
+    pub fn warning(&self) -> String {
+        match self.hint.as_deref().filter(|hint| !hint.is_empty()) {
+            Some(hint) => format!("{}. Hint: {hint}", self.message.trim_end_matches('.')),
+            None => self.message.clone(),
+        }
+    }
+
     /// The same failure after input may have reached the device.
     pub fn delivered(mut self) -> Self {
         self.delivered = true;
@@ -1025,14 +1044,6 @@ impl std::fmt::Display for DriverFailure {
 }
 
 impl std::error::Error for DriverFailure {}
-
-/// What every call answers: `{ ok: true, value }` or `{ ok: false, error }`.
-pub fn envelope<T: Serialize>(outcome: Outcome<T>) -> serde_json::Value {
-    match outcome {
-        Ok(value) => serde_json::json!({ "ok": true, "value": value }),
-        Err(error) => serde_json::json!({ "ok": false, "error": error }),
-    }
-}
 
 #[cfg(test)]
 mod tests;

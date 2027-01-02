@@ -62,8 +62,7 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * standalone `launch()`, need fewer slots than `workers`). A paired iPhone or iPad that is reachable (USB or network) counts as booted and
    * joins the pool. With none booted, the engine boots a shut-down one: on
    * iOS an iPhone over an iPad over an Apple TV, on Android a phone or tablet
-   * over a TV, then the newest OS, then name order (a stopped Android emulator
-   * reports no OS version, so the name decides). With every booted one held,
+   * over a TV, then the newest OS, then name order. With every booted one held,
    * `provision` fails.
    */
   readonly device?: string | readonly string[] | undefined;
@@ -100,9 +99,9 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * Every frame of a running animation changes the tree, so a 150 ms
    * window still catches a transition in flight; raise it for slow devices
    * or apps that settle in stages, or lower it to 0 to keep only the first
-   * re-observation. A test's steps do not settle, except `screen.back()`:
-   * `expect` verifies their outcome, and `transition` covers a control that is
-   * still arriving.
+   * re-observation. A test's steps do not settle, except the drags that scroll
+   * a node into view: `expect` verifies their outcome, and `transition` covers
+   * a control that is still arriving.
    */
   readonly settle?: number | false | undefined;
   /**

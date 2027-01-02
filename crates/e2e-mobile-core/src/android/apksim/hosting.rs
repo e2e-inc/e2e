@@ -4,6 +4,8 @@
 
 use crate::android::artifacts;
 use sha2::{Digest, Sha256};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 
 /// The server's manifest as `build.ts` compiled it.
 const MANIFEST: &[u8] = include_bytes!("../../../android-server/prebuilt/e2e-android.axml");
@@ -143,18 +145,105 @@ fn long(bytes: &[u8], at: usize) -> Option<usize> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize)
 }
 
-fn put(bytes: &mut [u8], at: usize, value: usize) {
-    bytes[at..at + 4].copy_from_slice(&(value as u32).to_le_bytes());
+fn put(bytes: &mut [u8], at: usize, value: usize) -> Option<()> {
+    bytes.get_mut(at..at.checked_add(4)?)?.copy_from_slice(&(value as u32).to_le_bytes());
+    Some(())
 }
 
-/// Points the instrumentation of a compiled manifest at another package. The name there is the manifest's own package too,
-/// which stays, so the new one is one more string. `None` for a manifest that is not built as `aapt2` builds this one.
-fn retarget(manifest: &[u8], package: &str) -> Option<Vec<u8>> {
+/// `android:hasCode` resource ID.
+const HAS_CODE: usize = 0x0101_000c;
+const RESOURCES: usize = 0x0180;
+const ELEMENT: usize = 0x0102;
+const BOOLEAN: u8 = 0x12;
+
+/// Whether a compiled manifest leaves `android:hasCode` enabled (true by default when absent).
+fn manifest_has_code(manifest: &[u8]) -> Option<bool> {
+    let pool_size = long(manifest, 12)?;
+    let (mut at, mut names) = (8usize.checked_add(pool_size)?, Vec::new());
+    while at < manifest.len() {
+        let (kind, header, size) = (short(manifest, at)?, short(manifest, at + 2)?, long(manifest, at + 4)?);
+        let end = at.checked_add(size)?;
+        if end > manifest.len() {
+            return None;
+        }
+        if kind == RESOURCES {
+            names = (at + header..end).step_by(4).map(|id| long(manifest, id)).collect::<Option<Vec<_>>>()?;
+        }
+        if kind == ELEMENT {
+            let (first, each, attributes) = (short(manifest, at + header + 8)?, short(manifest, at + header + 10)?, short(manifest, at + header + 12)?);
+            for attribute in (0..attributes).map(|index| at + header + first + index * each) {
+                if names.get(long(manifest, attribute + 4)?) == Some(&HAS_CODE) && manifest.get(attribute + 15) == Some(&BOOLEAN) {
+                    return Some(long(manifest, attribute + 16)? != 0);
+                }
+            }
+        }
+        at = at.checked_add(size.max(8))?;
+    }
+    Some(true)
+}
+
+/// Whether the installed target app has code of its own (`classes.dex` in `base.apk`, and if the manifest is stored
+/// uncompressed, `android:hasCode` not set to false). Pure `NativeActivity` apps with no dex / `hasCode="false"` have an empty
+/// app class loader and need the instrumentation APK to keep `hasCode="true"` so Android still loads `EngineInstrumentation`.
+pub fn target_has_code(app_directory: &Path) -> bool {
+    const END: [u8; 4] = *b"PK\x05\x06";
+    const ENTRY: [u8; 4] = *b"PK\x01\x02";
+    const LOCAL: [u8; 4] = *b"PK\x03\x04";
+    const MOST_DIRECTORY: u64 = 64 << 20;
+    let read_at = |file: &mut std::fs::File, at: u64, size: u64| -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        file.seek(SeekFrom::Start(at)).ok()?;
+        (file.take(size).read_to_end(&mut out).ok()? as u64 == size).then_some(out)
+    };
+    let Ok(mut file) = std::fs::File::open(app_directory.join("base.apk")) else { return false };
+    let Ok(size) = file.metadata().map(|meta| meta.len()) else { return false };
+    let tail = size.min(22 + 0xffff);
+    let Some(end) = read_at(&mut file, size - tail, tail) else { return false };
+    let Some(pos) = end.windows(END.len()).rposition(|bytes| bytes == END) else { return false };
+    let (Some(length), Some(start)) = (long(&end, pos + 12), long(&end, pos + 16)) else { return false };
+    if (length as u64) > MOST_DIRECTORY {
+        return false;
+    }
+    let Some(directory) = read_at(&mut file, start as u64, length as u64) else { return false };
+    let (mut at, mut has_dex, mut stored_manifest) = (0, false, None);
+    while directory.get(at..at + 4) == Some(&ENTRY) {
+        let (Some(method), Some(packed), Some(whole), Some(header)) =
+            (short(&directory, at + 10), long(&directory, at + 20), long(&directory, at + 24), long(&directory, at + 42))
+        else {
+            return false;
+        };
+        let (Some(name), Some(extra), Some(comment)) = (short(&directory, at + 28), short(&directory, at + 30), short(&directory, at + 32)) else {
+            return false;
+        };
+        let Some(path) = directory.get(at + 46..at + 46 + name) else { return false };
+        at += 46 + name + extra + comment;
+        if path == b"classes.dex" {
+            has_dex = true;
+        } else if path == b"AndroidManifest.xml" && method == 0 && packed == whole {
+            stored_manifest = Some((header as u64, whole as u64));
+        }
+    }
+    if !has_dex {
+        return false;
+    }
+    if let Some((header, whole)) = stored_manifest
+        && let Some(local) = read_at(&mut file, header, 30)
+        && local.starts_with(&LOCAL)
+        && let (Some(name), Some(extra)) = (short(&local, 26), short(&local, 28))
+        && let Some(bytes) = read_at(&mut file, header + 30 + (name + extra) as u64, whole)
+    {
+        return manifest_has_code(&bytes) == Some(true);
+    }
+    true
+}
+
+/// Points the instrumentation of a compiled manifest at another package. When `clear_has_code` is true, also clears
+/// `android:hasCode` so Android does not unpack the target app's dex twice on every launch. `None` for a manifest that is not
+/// built as `aapt2` builds this one.
+fn retarget(manifest: &[u8], package: &str, clear_has_code: bool) -> Option<Vec<u8>> {
     /// The strings follow the header of the file.
     const POOL: usize = 8;
     const STRINGS: usize = 0x0001;
-    const RESOURCES: usize = 0x0180;
-    const ELEMENT: usize = 0x0102;
     const UTF8: usize = 0x100;
     /// `android:targetPackage`.
     const TARGET_PACKAGE: usize = 0x0101_0021;
@@ -183,10 +272,10 @@ fn retarget(manifest: &[u8], package: &str) -> Option<Vec<u8>> {
     patched.extend(manifest.get(offsets_end..pool_end)?);
     patched.extend(added);
     patched.extend(manifest.get(pool_end..)?);
-    put(&mut patched, 4, manifest.len() + grown);
-    put(&mut patched, POOL + 4, size + grown);
-    put(&mut patched, POOL + 8, count + 1);
-    put(&mut patched, POOL + 20, start + 4);
+    put(&mut patched, 4, manifest.len() + grown)?;
+    put(&mut patched, POOL + 4, size + grown)?;
+    put(&mut patched, POOL + 8, count + 1)?;
+    put(&mut patched, POOL + 20, start + 4)?;
     let (mut at, mut names, mut found) = (pool_end + grown, Vec::new(), 0);
     while at < patched.len() {
         let (kind, header, size) = (short(&patched, at)?, short(&patched, at + 2)?, long(&patched, at + 4)?);
@@ -197,11 +286,13 @@ fn retarget(manifest: &[u8], package: &str) -> Option<Vec<u8>> {
         if kind == ELEMENT {
             let (first, each, attributes) = (short(&patched, at + header + 8)?, short(&patched, at + header + 10)?, short(&patched, at + header + 12)?);
             for attribute in (0..attributes).map(|index| at + header + first + index * each) {
-                let is_target = names.get(long(&patched, attribute + 4)?) == Some(&TARGET_PACKAGE);
-                if is_target && patched.get(attribute + 15) == Some(&STRING) {
-                    put(&mut patched, attribute + 8, count);
-                    put(&mut patched, attribute + 16, count);
+                let name = names.get(long(&patched, attribute + 4)?);
+                if name == Some(&TARGET_PACKAGE) && patched.get(attribute + 15) == Some(&STRING) {
+                    put(&mut patched, attribute + 8, count)?;
+                    put(&mut patched, attribute + 16, count)?;
                     found += 1;
+                } else if clear_has_code && name == Some(&HAS_CODE) && patched.get(attribute + 15) == Some(&BOOLEAN) {
+                    put(&mut patched, attribute + 16, 0)?;
                 }
             }
         }
@@ -268,8 +359,8 @@ fn signing_block(files: &[u8], directory: &[u8], ending: &[u8]) -> Vec<u8> {
 }
 
 /// The server's APK as an instrumentation of `package`. `None` when the manifest it was built with is none this can change.
-pub fn apk(package: &str) -> Option<Vec<u8>> {
-    let manifest = retarget(MANIFEST, package)?;
+pub fn apk(package: &str, target_has_code: bool) -> Option<Vec<u8>> {
+    let manifest = retarget(MANIFEST, package, target_has_code)?;
     let files: [(&str, &[u8]); 2] = [("AndroidManifest.xml", &manifest), ("classes.dex", artifacts::DEX)];
     let (archive, directory) = archive(&files);
     let block = signing_block(&archive, &directory, &ending(files.len(), &directory, archive.len()));
@@ -310,24 +401,33 @@ mod tests {
     fn the_server_is_an_instrumentation_of_the_app() {
         let text = |name: &str| name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
         let has = |manifest: &[u8], name: &str| manifest.windows(2 * name.len()).any(|part| part == text(name));
-        let manifest = retarget(MANIFEST, "dev.app.under.test").unwrap();
+        let manifest = retarget(MANIFEST, "dev.app.under.test", true).unwrap();
         assert!(has(&manifest, "dev.app.under.test") && has(&manifest, artifacts::PACKAGE));
         assert_eq!((long(&manifest, 4), manifest.len() % 4), (Some(manifest.len()), 0));
+        assert_eq!((manifest_has_code(MANIFEST), manifest_has_code(&manifest)), (Some(true), Some(false)));
         let (strings, pool, grown) = (long(MANIFEST, 16).unwrap(), 8 + long(MANIFEST, 12).unwrap(), manifest.len() - MANIFEST.len());
         assert_eq!((long(&manifest, 16), long(&manifest, 12)), (Some(strings + 1), Some(pool - 8 + grown)));
-        // After the strings, nothing changed but the one attribute, which names the new string as its text and as its value.
+        // After the strings, only `android:hasCode` (flipped to false) and `android:targetPackage` (raw string + typed value) change.
         let changed: Vec<usize> = (pool..MANIFEST.len()).step_by(4).filter(|at| long(MANIFEST, *at) != long(&manifest, at + grown)).collect();
-        assert_eq!(changed.len(), 2, "{changed:?}");
-        assert_eq!(changed[1] - changed[0], 8);
-        assert!(changed.iter().all(|at| long(MANIFEST, *at) != Some(strings) && long(&manifest, at + grown) == Some(strings)));
-        assert_eq!(retarget(&MANIFEST[..MANIFEST.len() / 2], "dev.app"), None);
-        assert_eq!(retarget(&manifest[8..], "dev.app"), None);
+        assert_eq!(changed.len(), 3, "{changed:?}");
+        assert_eq!(long(MANIFEST, changed[0]), Some(u32::MAX as usize));
+        assert_eq!(long(&manifest, changed[0] + grown), Some(0));
+        assert_eq!(changed[2] - changed[1], 8);
+        assert!(changed[1..].iter().all(|at| long(MANIFEST, *at) != Some(strings) && long(&manifest, at + grown) == Some(strings)));
+        // Without `clear_has_code` (for NativeActivity apps with hasCode="false"), `hasCode` stays true.
+        let keep_code = retarget(MANIFEST, "dev.app.under.test", false).unwrap();
+        assert_eq!(manifest_has_code(&keep_code), Some(true));
+        // Truncations anywhere (including mid-attribute data) return None without panicking.
+        assert_eq!(retarget(&MANIFEST[..MANIFEST.len() / 2], "dev.app", true), None);
+        assert_eq!(retarget(&MANIFEST[..changed[0]], "dev.app", true), None);
+        assert_eq!(retarget(&MANIFEST[..changed[0] + 2], "dev.app", true), None);
+        assert_eq!(retarget(&manifest[8..], "dev.app", true), None);
     }
 
     #[test]
     fn the_apk_is_a_signed_archive() {
         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
-        let apk = apk("dev.app").unwrap();
+        let apk = apk("dev.app", true).unwrap();
         let end = apk.len() - 22;
         assert_eq!(&apk[end..end + 4], b"PK\x05\x06");
         let (count, size, start) = (short(&apk, end + 10).unwrap(), long(&apk, end + 12).unwrap(), long(&apk, end + 16).unwrap());
@@ -344,5 +444,23 @@ mod tests {
             at += 46 + name.len();
         }
         assert!(apk.ends_with(&[0, 0]) && apk.windows(artifacts::DEX.len()).any(|part| part == artifacts::DEX));
+
+        // `target_has_code` checks both `classes.dex` and `android:hasCode` in `base.apk`.
+        let dir = std::env::temp_dir().join(format!("e2e-apksim-has-code-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!target_has_code(&dir));
+        let write_apk = |files: &[(&str, &[u8])]| {
+            let (body, directory) = archive(files);
+            let end = ending(files.len(), &directory, body.len());
+            std::fs::write(dir.join("base.apk"), [body, directory, end].concat()).unwrap();
+        };
+        write_apk(&[("AndroidManifest.xml", MANIFEST), ("classes.dex", b"dex")]);
+        assert!(target_has_code(&dir));
+        write_apk(&[("AndroidManifest.xml", &retarget(MANIFEST, "dev.app", true).unwrap()), ("classes.dex", b"dex")]);
+        assert!(!target_has_code(&dir));
+        write_apk(&[("AndroidManifest.xml", MANIFEST)]);
+        assert!(!target_has_code(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

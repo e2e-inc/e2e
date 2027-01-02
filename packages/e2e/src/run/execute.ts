@@ -330,7 +330,7 @@ export class TargetExecutor implements SerialHost {
       if (realm === null) failed = true;
       else reusable = realm;
       if (realm !== null) {
-        const teardownFailure = await this.realms.leaveFinished(realm, ordered.slice(index + 1));
+        const teardownFailure = await this.realms.leaveFinished(realm, ordered, index + 1);
         if (teardownFailure !== undefined) {
           await this.realms.leave(realm);
           realm = null;

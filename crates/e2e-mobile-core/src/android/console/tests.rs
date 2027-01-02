@@ -8,7 +8,8 @@ use std::thread;
 type Heard = Arc<Mutex<Vec<String>>>;
 
 /// A console that answers each line with `answer`, and says nothing for `None`.
-fn console(greeting: &'static str, answer: impl Fn(&str) -> Option<&'static str> + Send + 'static) -> (u16, Heard) {
+fn console(greeting: impl Into<String>, answer: impl Fn(&str) -> Option<&'static str> + Send + 'static) -> (u16, Heard) {
+    let greeting = greeting.into();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let heard = Heard::default();
@@ -125,4 +126,91 @@ fn a_command_that_is_never_answered_ends_with_the_call() {
 #[test]
 fn a_serial_names_the_console_port() {
     assert_eq!(["emulator-5554", "R58M123", "10.0.0.2:5555", "emulator-x"].map(port_of), [Some(5554), None, None, None]);
+}
+
+#[test]
+fn reads_the_token_from_the_announced_path_and_rejects_symlinks_and_untrusted_paths() {
+    let dir = std::env::temp_dir().join(format!("e2e-console-announced-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let announced = dir.join(TOKEN_FILE);
+    let fallback = dir.join("fallback_token");
+    let rogue = dir.join("id_rsa");
+    std::fs::write(&announced, "from-greeting\n").unwrap();
+    std::fs::write(&fallback, "from-home\n").unwrap();
+    std::fs::write(&rogue, "never-read-this\n").unwrap();
+
+    let greet = |path: &str| {
+        format!(
+            "Android Console: Authentication required\r\nAndroid Console: type 'auth <auth_token>' to authenticate\r\nAndroid Console: you can find your <auth_token> in \r\n'{path}'\r\nOK"
+        )
+    };
+
+    // Regular announced token file wins over $HOME.
+    let (port, heard) = console(greet(&announced.display().to_string()), |line| Some(if line == "auth from-greeting" { "OK" } else { "KO: bad" }));
+    Console::open_with(port, Some(&fallback), &call(5000)).unwrap();
+    assert_eq!(*heard.lock().unwrap(), ["auth from-greeting"]);
+
+    // Auth failure with an announced path names that path in the hint without leaking the secret.
+    let (port, _) = console(greet(&announced.display().to_string()), |_| Some("KO: bad"));
+    let err = Console::open_with(port, Some(&fallback), &call(5000)).err().unwrap();
+    let hint = err.hint.unwrap();
+    assert!(hint.contains(&announced.display().to_string()), "{hint}");
+    assert!(!hint.contains("from-greeting") && !err.message.contains("from-greeting"));
+
+    // Non-token filename and relative path are ignored and fall back to $HOME.
+    for bad in [rogue.display().to_string(), TOKEN_FILE.to_owned()] {
+        let (port, heard) = console(greet(&bad), |line| Some(if line == "auth from-home" { "OK" } else { "KO: bad" }));
+        Console::open_with(port, Some(&fallback), &call(5000)).unwrap();
+        assert_eq!(*heard.lock().unwrap(), ["auth from-home"]);
+    }
+
+    // Symlink named .emulator_console_auth_token is rejected and falls back to $HOME.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let link_dir = dir.join("sym");
+        std::fs::create_dir_all(&link_dir).unwrap();
+        let sym = link_dir.join(TOKEN_FILE);
+        symlink(&rogue, &sym).unwrap();
+        let (port, heard) = console(greet(&sym.display().to_string()), |line| Some(if line == "auth from-home" { "OK" } else { "KO: bad" }));
+        Console::open_with(port, Some(&fallback), &call(5000)).unwrap();
+        assert_eq!(*heard.lock().unwrap(), ["auth from-home"]);
+
+        // Unreadable announced token falls back to $HOME (root bypasses mode 000 in containers).
+        if unsafe { libc::geteuid() } != 0 {
+            std::fs::set_permissions(&announced, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let (port, heard) = console(greet(&announced.display().to_string()), |line| Some(if line == "auth from-home" { "OK" } else { "KO: bad" }));
+            let res = Console::open_with(port, Some(&fallback), &call(5000));
+            std::fs::set_permissions(&announced, std::fs::Permissions::from_mode(0o600)).unwrap();
+            res.unwrap();
+            assert_eq!(*heard.lock().unwrap(), ["auth from-home"]);
+        }
+
+        // Missing announced token file falls back to $HOME under all users (including root).
+        std::fs::remove_file(&announced).unwrap();
+        let (port, heard) = console(greet(&announced.display().to_string()), |line| Some(if line == "auth from-home" { "OK" } else { "KO: bad" }));
+        Console::open_with(port, Some(&fallback), &call(5000)).unwrap();
+        assert_eq!(*heard.lock().unwrap(), ["auth from-home"]);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ko_framing_allows_avd_names_starting_with_ko_and_rejects_ko_errors() {
+    let (port, _) = console("OK", |line| {
+        Some(match line {
+            "avd name" => "KO_phone\r\nOK",
+            "bad1" => "KO",
+            "bad2" => "KO: missing argument",
+            "bad3" => "KO unknown command",
+            _ => "OK",
+        })
+    });
+    let mut open = Console::open_with(port, None, &call(5000)).unwrap();
+    assert_eq!(open.avd(&call(5000)).unwrap(), "KO_phone");
+    for cmd in ["bad1", "bad2", "bad3"] {
+        assert_eq!(open.run(cmd, &call(5000)).unwrap_err().code, DriverErrorCode::EngineFailure, "{cmd}");
+    }
 }

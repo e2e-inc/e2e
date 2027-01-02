@@ -31,6 +31,22 @@ describe('error translation', () => {
     expect(translateError(new AppError('INVALID_ARGS', 'appstate requires an active session'), 'context.foregroundApp')).toMatchObject({
       code: 'ENGINE_FAILURE',
     });
+    expect(translateError(new AppError('DEVICE_IN_USE', 'Device is already in use by session "other".'), 'boot')).toMatchObject({
+      code: 'DEVICE_BUSY',
+      retryable: false,
+    });
+    expect(
+      translateError(
+        new AppError('DEVICE_IN_USE', 'CoreSimulator host recording is already in progress', { reason: 'apple_simulator_recording_busy' }),
+        'start video',
+      ),
+    ).toMatchObject({ code: 'ENGINE_FAILURE', retryable: false });
+    expect(
+      translateError(
+        new AppError('DEVICE_IN_USE', 'The attached app is not running.', { reason: 'android_apksim_attached_app_stopped' }),
+        'snapshot',
+      ),
+    ).toMatchObject({ code: 'ENGINE_FAILURE', retryable: false });
     expect(translateError(new AppError('UNSUPPORTED_OPERATION', 'hover is macOS only'), 'perform hover')).toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
     });

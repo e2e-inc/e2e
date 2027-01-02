@@ -1,5 +1,4 @@
 use super::*;
-use serde_json::json;
 use std::path::Path;
 use ts_rs::Config;
 
@@ -46,16 +45,6 @@ fn wire_ts_is_what_these_types_say() {
     // A Windows checkout may carry CRLF.
     let committed = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
     assert!(committed == current, "packages/mobile-experimental/src/wire.ts is stale: run `WRITE_WIRE=1 cargo test -p e2e-mobile-core wire_ts`");
-}
-
-#[test]
-fn an_envelope_has_a_value_or_an_error_and_never_both() {
-    assert_eq!(envelope(Ok(())), json!({ "ok": true, "value": null }));
-    let failed: Outcome<bool> = Err(DriverFailure::engine("adb went away").retryable().delivered());
-    assert_eq!(
-        envelope(failed),
-        json!({ "ok": false, "error": { "code": "ENGINE_FAILURE", "message": "adb went away", "delivered": true, "retryable": false } })
-    );
 }
 
 #[test]

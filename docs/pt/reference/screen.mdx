@@ -1226,19 +1226,35 @@ As opções são `TapOptions`:
   no Linux, Meta no macOS). A engine de navegador mantém essas teclas
   pressionadas.
 - `position`: um deslocamento a partir do canto superior esquerdo do nó, por
-  dentro da borda, na mesma unidade de [`boundingBox()`](#boundingbox). Sem essa
-  opção, a plataforma escolhe o ponto, em geral o centro do nó. Quando a engine
-  lista `scrollIntoView`, ela rola até o nó ficar visível. O toque pula as
-  outras verificações de acionabilidade do nó. No iOS, a engine verifica mesmo
-  assim se o teclado cobre o ponto.
+  dentro da borda, na mesma unidade de [`boundingBox()`](#boundingbox). Sem
+  essa opção, a plataforma escolhe o ponto, em geral o centro do nó. Quando a
+  engine lista `scrollIntoView`, ela rola até o nó ficar visível. Nas engines
+  web, Electron e desktop, ela espera então o elemento parar de se mover e toca
+  esse ponto onde o elemento parou. Na engine mobile, ela espera como um
+  `tap()` comum durante transições de tela e depois de ações recentes, mas não
+  espera um controle que se move em uma tela que, fora isso, está parada. Se o
+  elemento for substituído durante a espera, o runner encontra a nova
+  correspondência e toca nela. O toque não verifica se o elemento está
+  habilitado nem se está coberto. No iOS, a engine verifica mesmo assim se o
+  teclado cobre o ponto.
+
+Para tocar um elemento que nunca deixa de se mover, leia a caixa dele com
+[`boundingBox()`](#boundingbox) e chame [`screen.tapAt()`](#screen-tapat), que
+não espera:
+
+```ts
+const box = await screen.getByRole('button', 'Stop').boundingBox();
+if (box === null) throw new Error('Stop button has no box');
+await screen.tapAt({ x: box.x + 12, y: box.y + 12 });
+```
 
 | Lança | Quando |
 | --- | --- |
 | `INVALID_ARGUMENT` | Um modificador desconhecido ou repetido, `modifiers` junto com `position`, um `count` que não é um inteiro seguro positivo, ou um `count` acima de 1 junto com `position`. |
 | `UNSUPPORTED_CAPABILITY` | `modifiers` em uma engine cujas `actions` não declaram `modifiers`, entre elas a engine mobile; lançado antes de a engine agir. |
 | `UNSUPPORTED_CAPABILITY` | Um `count` de 3 ou mais em uma engine sem a ação `multiTap`, ou acima do limite da engine (200 na engine mobile); lançado antes de a engine agir. |
-| `UNSUPPORTED_CAPABILITY` | `position` em uma engine sem a ação de ponteiro `tap`. |
-| `ACTION_FAILED` | O teclado do iOS continua cobrindo o ponto do toque depois do tempo limite, ou o iOS informa um teclado, mas não consegue localizá-lo. Com `position`, o toque também falha se o iOS não consegue descartar que o teclado cubra o ponto ou se a engine de navegador não consegue trazer o nó para a área visível. |
+| `UNSUPPORTED_CAPABILITY` | `position` em uma engine cujas `actions` não declaram `position` (entre elas a engine desktop sem `physicalInput`); lançado antes de a engine agir. |
+| `ACTION_FAILED` | O teclado do iOS continua cobrindo o ponto do toque depois do tempo limite, ou o iOS informa um teclado, mas não consegue localizá-lo. Com `position`, o toque também falha se um elemento continua se movendo até o tempo limite nas engines web, Electron ou desktop, se uma espera de transição ou pós-ação esgota o tempo limite no mobile, se o iOS não consegue descartar que o teclado cubra o ponto, ou se a engine de navegador não consegue trazer o nó para a área visível ou o nó fica oculto e continua oculto até o tempo limite enquanto o localizador ainda corresponde a ele. Nada é tocado. |
 | `ENGINE_FAILURE` | Com `position`, o runner do iOS não consegue produzir o [snapshot necessário](/reference/mobile#visibility). Nenhum toque é enviado. |
 | `LOCATOR_NOT_FOUND` | `position` em um nó que é resolvido, mas nunca mostra uma caixa visível dentro do tempo limite. |
 
@@ -1827,9 +1843,11 @@ fração de dp, porque o Android informa pixels físicos inteiros (por exemplo,
 100,19 para uma altura de 100 dp na densidade 2,625). Compare tamanhos no
 Android com uma tolerância, como `toBeCloseTo(value, 0)`. É `null` para um nó
 que não gera caixa no layout (`display: none` nele ou em um ancestral). Um nó
-com `visibility: hidden` mantém a caixa. Na web, a caixa de uma forma SVG com
-contorno inclui o contorno, como a do Playwright, então uma `<line>`
-horizontal com `stroke-width="12"` tem 12 pixels de altura.
+com `visibility: hidden` mantém a caixa, e um nó que o iframe dele rola
+parcial ou totalmente para fora da área visível também a mantém, a menos que uma
+[transformação gire ou espelhe o iframe](/reference/web#framelocator). Na web,
+a caixa de uma forma SVG com contorno inclui o contorno, como a do Playwright,
+então uma `<line>` horizontal com `stroke-width="12"` tem 12 pixels de altura.
 
 #### `screenshot`
 

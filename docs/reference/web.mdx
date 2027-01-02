@@ -507,10 +507,16 @@ web({ touchscreen: true }); // default: false
 - Touch actions on an element, including `tap()`, `doubleTap()`, `longPress()`,
   `check()`, `uncheck()`, `dragTo()`, and `swipe()`, wait for the element and
   any containing frame to stop moving on screen, and fail if another element
-  covers the target or its frame. `tap({ position })` still waits for its
-  element to appear and scrolls it into view, but `tap({ position })`,
-  `screen.tapAt()`, and `screen.doubleTapAt()` don't wait for movement to stop
-  or check for covering elements.
+  covers the target or its frame. `tap({ position })` and `click({ position })`
+  also scroll the element into view and skip enabled and covering checks,
+  without tapping through a hidden element or hidden frame. A touch
+  `tap({ position })` waits for the element and every containing frame to stop
+  moving, and refuses rotated or mirrored frames. `click({ position })` and
+  `tap({ position })` without a touchscreen wait only for the element to stop
+  moving inside its own frame, then follow the frame's current position like a
+  plain `click()`. `screen.tapAt()` and
+  `screen.doubleTapAt()` don't wait for movement to stop or check for covering
+  elements.
 - Touch taps and `click({ position })` both wait for a navigation they start.
 - For a touch `swipe()` or `screen.swipe({ direction })`, each drag covers at
   most `0.65` of the element (or of the scroll container under the screen's
@@ -726,14 +732,13 @@ const conditions = screen.locator(
 - `locator` stops at a closed shadow root, which `screen` queries reach into.
   See [Shadow DOM](#shadow-dom).
 
-An unnarrowed locator read that collects more than 50,000
-candidate elements (or an unfiltered scoped `:scope`/relative-XPath read on a
-document with more than 50,000 elements) fails without retrying as
-`ENGINE_FAILURE` instead of returning partial matches. Main-frame
-selector chains narrowed with `.first()`, `.last()`, `.nth()`, or
-`.filter({ hasText / hasNotText })` narrow in-page before the limit applies,
-also when the selector runs `within` a `locator()` of selectors only. On
-large pages, narrow other queries to at most 50,000 candidate elements.
+A locator that collects more than 50,000 candidates fails with
+`ENGINE_FAILURE` without retrying or returning partial matches. For main-frame
+selector chains, e2e applies `within` scopes made entirely of selectors
+and any trailing `.first()`, `.last()`, `.nth()`, or
+`.filter({ hasText / hasNotText })` before counting candidates.
+With other scopes, a `:scope` or relative XPath query can count the whole
+document toward the limit.
 
 Pass `within` to run the selector inside another locator, as Playwright's
 `within.locator(selector)` does:

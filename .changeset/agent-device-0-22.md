@@ -6,7 +6,7 @@
 '@e2e-dev/browserstack': minor
 ---
 
-**Breaking:** Require `@e2e-dev/mobile` 0.14.0 or newer, and upgrade `agent-device` to 0.22.21.
+**Breaking:** Require `@e2e-dev/mobile` 0.14.0 or newer, and upgrade `agent-device` to 0.22.22.
 
 #### Migration
 

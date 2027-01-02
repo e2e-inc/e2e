@@ -21,6 +21,8 @@ export interface WantedOption {
   readonly index?: number;
 }
 
+type CornerProbe = { readonly ok: true; readonly node: Dom.RawNodeData } | { readonly ok: false; readonly reason: string };
+
 type TouchLanding = 'unseen' | 'touched' | 'missed' | 'clicked' | 'clickMissed';
 
 export type ScrollAlign = 'start' | 'center' | 'end' | 'nearest';
@@ -126,6 +128,8 @@ export interface NodeOps {
   scrollToEdge(edge: 'top' | 'bottom' | 'left' | 'right'): Promise<{ readonly state: 'settled' | 'moved' | 'detached'; readonly from: number; readonly extent: number }>;
   probeStable(enabled: boolean, scrolls: boolean): Promise<{ readonly kind: 'noBox' } | { readonly kind: 'moving' } | { readonly kind: 'needsScroll' } | { readonly kind: 'probed'; readonly probe: ActionableProbe }>;
   probeActionable(enabled: boolean, scrolls: boolean, align?: ScrollAlign): Promise<ActionableProbe>;
+  probeCorner(): Promise<CornerProbe>;
+  readNode(): Dom.RawNodeData;
   swipeBox(vertical: boolean, align?: ScrollAlign): ActionableProbe;
   swipeArea(align?: ScrollAlign): Promise<SwipeArea>;
   aimWithin(left: number, top: number, right: number, bottom: number, pageOnly: boolean): ActionableProbe;
@@ -525,6 +529,36 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     return typeof root.querySelectorAll === 'function' ? root.querySelectorAll('*') : [];
   };
 
+  const hasShadowRoots = (doc: Document): boolean => {
+    const tracker = closedRoots as (WeakMap<Element, ShadowRoot> & { anyCount?: number; scannedDocs?: WeakSet<Document> }) | undefined;
+    if (tracker === undefined || typeof tracker.anyCount !== 'number' || !(tracker.scannedDocs instanceof WeakSet)) return true;
+    if (tracker.anyCount > 0) return true;
+    if (tracker.scannedDocs.has(doc)) {
+      if ((doc.defaultView?.frames.length ?? 0) === 0) return false;
+      tracker.anyCount += 1;
+      return true;
+    }
+    const scanContainer = (container: Document | DocumentFragment): boolean => {
+      const all = 'getElementsByTagName' in container && typeof container.getElementsByTagName === 'function'
+        ? container.getElementsByTagName('*')
+        : container.querySelectorAll('*');
+      for (let i = 0; i < all.length; i += 1) {
+        const el = all[i]!;
+        if (shadowOf(el) !== null) return true;
+        const tag = el.localName;
+        if (tag === 'iframe' || tag === 'frame') return true;
+        if (tag === 'template' && 'content' in el && scanContainer((el as HTMLTemplateElement).content)) return true;
+      }
+      return false;
+    };
+    if (scanContainer(doc)) {
+      tracker.anyCount += 1;
+      return true;
+    }
+    if (doc.readyState !== 'loading') tracker.scannedDocs.add(doc);
+    return false;
+  };
+
   const openModalDialogsIn = (root: Document | ShadowRoot, found: Element[] = []): Element[] => {
     if (typeof root.querySelectorAll === 'function') {
       try {
@@ -534,6 +568,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       } catch {
       }
     }
+    if (root.nodeType === 9 && !hasShadowRoots(root as Document)) return found;
     const elements = descendantsOf(root);
     for (let i = 0; i < elements.length; i += 1) {
       const el = elements[i]!;
@@ -1953,6 +1988,22 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (pageOnly) return aim(box, { left, top, right, bottom });
       return aim(box, { left: Math.max(0, left), top: Math.max(0, top), right: Math.min(viewWidth(), right), bottom: Math.min(viewHeight(), bottom) });
     },
+    async probeCorner() {
+      rawScrollIntoView.call(live(), { block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      const before = ops.readNode();
+      const { box, moving } = await ops.stableBox(true);
+      if (box === null) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
+      if (moving) return { ok: false, reason: 'it is still moving' };
+      const after = ops.readNode();
+      if (after.states.hidden || after.rect === null) return { ok: false, reason: 'it is not visible' };
+      const corner = after.origin ?? after.rect;
+      const was = before.origin ?? before.rect;
+      if (was?.x !== corner.x || was.y !== corner.y) return { ok: false, reason: 'it is still moving' };
+      return { ok: true, node: after };
+    },
+    readNode() {
+      return readSemanticsFunction(live(), { testIdAttribute: '', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' } });
+    },
     swipeBox(vertical, align) {
       const ready = ops.checkEnabled(false);
       if (!ready.ok) return ready;
@@ -2693,12 +2744,22 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     if (box1.top - box2.bottom >= 0) score += box1.top - box2.bottom;
     return score > threshold ? undefined : score;
   };
+  const layoutRects = new Map<Element, DOMRect>();
+  const layoutRect = (element: Element): DOMRect => {
+    let rect = layoutRects.get(element);
+    if (rect === undefined) {
+      rect = elRect(element);
+      layoutRects.set(element, rect);
+    }
+    return rect;
+  };
   const layoutScore = (kind: LayoutKind, element: Element, anchors: readonly Element[], maxDistance: number | undefined): number | undefined => {
-    const box = elRect(element);
+    if (anchors.length === 0) return undefined;
+    const box = layoutRect(element);
     let best: number | undefined;
     for (const anchor of anchors) {
       if (anchor === element) continue;
-      const score = boxScore(kind, box, elRect(anchor), maxDistance);
+      const score = boxScore(kind, box, layoutRect(anchor), maxDistance);
       if (score === undefined) continue;
       if (best === undefined || score < best) best = score;
     }

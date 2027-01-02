@@ -6,7 +6,7 @@ import { executorRedactors } from './redaction.ts';
 import { executeProjectTool, replayCheck, toolAppliesTo } from './tool.ts';
 import type { StepTurn } from '../run/steps.ts';
 import { randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveTools, resolveVision } from '../config/agent.ts';
 import { ConfigurationError, TestError } from '../internal/errors.ts';
@@ -493,9 +493,11 @@ class ActDispatch {
     if (this.transcript === undefined) return;
     const stepId = this.runtime.steps.currentStepId ?? 'act';
     const name = `transcript-${stepId.replace(/[^A-Za-z0-9_-]+/g, '-')}.txt`;
+    const { artifacts, steps } = this.runtime;
     try {
-      writeFileSync(join(this.runtime.artifacts.dir, name), this.runtime.redact(this.transcript), 'utf8');
-      this.runtime.steps.attachArtifact(this.runtime.artifacts.register('log', name));
+      mkdirSync(artifacts.dir, { recursive: true });
+      writeFileSync(join(artifacts.dir, name), this.runtime.redact(this.transcript), 'utf8');
+      steps.attachArtifact(artifacts.register('log', name));
     } catch {
     }
   }

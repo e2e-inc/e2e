@@ -199,7 +199,7 @@ test('connect Stripe', async ({ app, screen, agent }) => {
 | Preenchimento | Verificações antes de o valor ser resolvido |
 | --- | --- |
 | Guiado pelo modelo (`type_secret`) | O passo declarou o segredo. O segredo está configurado. O campo escolhido está habilitado, é editável e está na observação mais recente. Uma senha vai para um campo de senha. O replay repete essas verificações. |
-| `fill(secret)` determinístico | Nenhuma sobre o campo: foi o código de teste que o escolheu. Mesmo assim, o valor é registrado para a ocultação. |
+| `fill(secret)` determinístico | Nenhuma sobre o campo: foi o código de teste que o escolheu. Uma exceção na web: um preenchimento que começa em um campo de senha falha com `ACTION_FAILED` se o foco transforma esse campo em um que não é de senha ou o troca por um que não é. Mesmo assim, o valor é registrado para a ocultação. |
 
 O modelo nunca vê nem escolhe o valor.
 
@@ -365,6 +365,11 @@ A ocultação compara strings. Passam sem ocultação:
   filtro de testes vê ou envia e em um briefing de
   `e2e explore --changed-since`, já que esses dados são ocultados antes de
   qualquer provedor rodar,
+- um valor que um provedor de segredos retorna, em uma tela que o app mostra
+  antes de o worker preencher esse valor pela primeira vez, ou em outro worker. O
+  runner fica sabendo do valor no preenchimento, e os testes seguintes do worker
+  continuam ocultando o último valor que cada provedor retornou, não os valores
+  anteriores de um provedor que retorna um novo a cada preenchimento,
 - a saída de console de testes que rodam no próprio processo do runner,
   quando um host que incorpora o runner passa a configuração ou os testes em
   memória,
@@ -467,7 +472,7 @@ As entradas do cache reproduzem ações sem um modelo e não são assinadas.
 | Validação | Toda entrada é validada antes do uso. Uma entrada inválida é um cache miss. |
 | Nome do arquivo | O arquivo e o título do teste com um hash curto da chave esperada. Um arquivo maior que 1 MiB é recusado. |
 | Chave | Guarda o contexto do agente apenas como um hash do texto ocultado desse contexto. |
-| Conteúdo | Ações, verificações de replay e um resumo ocultado. Os arquivos YAML locais também mostram a instrução ocultada em `prompt`, com os placeholders dos parâmetros preservados. O replay roda apenas as ações gravadas e as chamadas de ferramentas somente leitura. Valores digitados que não são segredos são armazenados tal como foram digitados, inclusive valores que o agente digita a partir da saída de uma ferramenta somente leitura. Uma chamada a uma [ferramenta do projeto](/tools#cached-runs) somente leitura armazena o nome da ferramenta, a entrada dela e um hash SHA-256 sem salt da saída (não a própria saída). Como o hash não tem salt, uma saída curta, como um código de seis dígitos, pode ser recuperada de uma entrada commitada testando todos os valores possíveis. Um passo com uma chamada a uma ferramenta do projeto que pode ser reproduzida omite o resumo do agente (que poderia citar a saída da ferramenta) e informa um resumo genérico no replay. Uma chamada a uma ferramenta somente leitura encerra a gravação como uma lacuna, mantendo só as ações anteriores a ela, se o e2e encontra um segredo conhecido na entrada antes de a ferramenta rodar ou na saída quando a chamada termina. |
+| Conteúdo | Ações, verificações de replay e um resumo ocultado. Os arquivos YAML locais também mostram a instrução ocultada em `prompt`, com os placeholders dos parâmetros preservados. O replay roda apenas as ações gravadas e as chamadas de ferramentas somente leitura. Valores digitados que não são segredos são armazenados tal como foram digitados, inclusive valores que o agente digita a partir da saída de uma ferramenta somente leitura. Uma chamada a uma [ferramenta do projeto](/tools#cached-runs) somente leitura armazena o nome da ferramenta, a entrada dela e um hash SHA-256 sem salt da saída (não a própria saída). Como o hash não tem salt, uma saída curta, como um código de seis dígitos, pode ser recuperada de uma entrada commitada testando todos os valores possíveis. Um passo com uma chamada a uma ferramenta do projeto que pode ser reproduzida omite o resumo do agente (que poderia citar a saída da ferramenta) e informa no replay um resumo genérico que nomeia a ferramenta. Uma chamada a uma ferramenta somente leitura encerra a gravação como uma lacuna, mantendo só as ações anteriores a ela, se o e2e encontra um segredo conhecido na entrada antes de a ferramenta rodar ou na saída quando a chamada termina. |
 | Ferramentas do projeto | O replay roda só uma ferramenta somente leitura que o passo ainda define, sem `needsApproval` e sem `toModelOutput`. Ele confere a entrada com o schema da ferramenta antes de chamá-la. Se a entrada ou a saída de uma chamada contém um segredo configurado, o e2e não armazena a chamada e ali passa o passo para o agente. Veja [Execuções em cache](/tools#cached-runs) para o resto. |
 | Entradas de ferramentas | Antes de chamar `execute`, o e2e confere a entrada armazenada com o `inputSchema` da ferramenta e passa essa entrada sem mudanças. Quem edita uma entrada do cache pode escolher qualquer entrada que o schema aceite, e, quando o agente assume, a saída da ferramenta chega a ele. Revise mudanças em entradas do cache commitadas como código de teste. |
 | Preenchimentos de segredo | Armazenam um nome e autorizam o preenchimento de novo no replay. |

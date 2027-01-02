@@ -298,7 +298,7 @@ describe('context apps and settings', () => {
   it('installs a build from a test, replacing by default and removing first on reinstall', async () => {
     const h = harness();
     await openHandle(h);
-    h.fake.respond('installApp', ({ bundleId }) => ({ bundleId: bundleId ?? 'com.example.app', system: false }));
+    h.fake.respond('installApp', ({ bundleId }) => ({ bundleId: bundleId ?? 'com.example.app' }));
     const app = appFor(h);
     const before = h.fake.calls.length;
     expect(await app.install('./b/App.app')).toEqual({ app: 'com.example.app', bundleId: 'com.example.app' });
@@ -332,19 +332,37 @@ describe('context apps and settings', () => {
     expect(h.fake.calls.slice(before)).toEqual([]);
   });
 
+  it('resolves a display name with a dot and spaces to its bundle id', async () => {
+    const h = harness({ platform: 'android', bundleId: 'Acme Shop 2.0' });
+    h.fake.respond('listApps', () => [{ bundleId: 'com.acme.shop', name: 'Acme Shop 2.0', system: false }]);
+    h.fake.respond('installApp', ({ bundleId }) => ({ bundleId: bundleId ?? 'com.acme.shop', system: false }));
+    await openHandle(h);
+    expect(h.fake.of('openApp')).toEqual([{ bundleId: 'com.acme.shop', relaunch: true, arguments: [], environment: {} }]);
+
+    const app = appFor(h);
+    const beforePlain = h.fake.calls.length;
+    await app.install('/project/b/App.app', { app: 'Acme Shop 2.0' });
+    expect(h.fake.of('installApp', beforePlain)).toEqual([{ path: '/project/b/App.app', reinstall: false }]);
+
+    const beforeReinstall = h.fake.calls.length;
+    await app.install('/project/b/App.app', { app: 'Acme Shop 2.0', reinstall: true });
+    expect(h.fake.of('installApp', beforeReinstall)).toEqual([{ path: '/project/b/App.app', reinstall: true, bundleId: 'com.acme.shop' }]);
+  });
+
   it('uninstalls and looks up apps by id or listed name, the pinned app by default', async () => {
     const h = harness();
     await openHandle(h);
     h.fake.respond('uninstallApp', (bundleId) => bundleId !== 'dev.gone');
     h.fake.respond('listApps', () => [
-      { bundleId: SETTINGS_ID, name: 'Settings', system: true },
-      { bundleId: 'dev.e2e.benchmark', name: 'e2e Benchmark', system: false },
-      { bundleId: 'dev.bare.package', system: false },
+      { bundleId: SETTINGS_ID, name: 'Settings' },
+      { bundleId: 'dev.e2e.benchmark', name: 'e2e Benchmark' },
+      { bundleId: 'dev.bare.package' },
     ]);
     const app = appFor(h);
     const before = h.fake.calls.length;
     expect(await app.isInstalled('dev.e2e.benchmark')).toBe(true);
     expect(await app.isInstalled('e2e Benchmark')).toBe(true);
+    expect(await app.isInstalled('e2e benchmark')).toBe(true);
     expect(await app.isInstalled('dev.bare.package')).toBe(true);
     expect(await app.isInstalled('dev.e2e')).toBe(false);
     expect(await app.isInstalled()).toBe(true);
@@ -750,6 +768,10 @@ describe('context apps and settings', () => {
     await expect(device.setAirplaneMode(true)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining("shares the Mac's network") });
     await device.setNetwork('online');
     await device.setAirplaneMode(false);
+    await expect(device.setNetwork('bogus' as 'online')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(device.setAirplaneMode('true' as unknown as boolean)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(device.setAirplaneMode(undefined as unknown as boolean)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(device.setClipboard(123 as unknown as string)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(ios.fake.calls).toHaveLength(before);
 
     const android = harness({ platform: 'android', bundleId: 'com.example.app' });
@@ -760,6 +782,7 @@ describe('context apps and settings', () => {
     await radios.setNetwork('online');
     await radios.setAirplaneMode(true);
     await radios.setAirplaneMode(false);
+    await expect(radios.setAirplaneMode(undefined as unknown as boolean)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(android.fake.sent(count)).toEqual([
       ['setWifi', false],
       ['setWifi', true],

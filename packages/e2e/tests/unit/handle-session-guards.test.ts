@@ -101,6 +101,23 @@ describe('HandleSession operations', () => {
   });
 });
 
+describe('HandleSession.perform', () => {
+  it('refuses a positioned tap without actions.position and refuses modifiers with position without calling perform', async () => {
+    const performed: unknown[] = [];
+    const perform = async (_ref: unknown, action: unknown): Promise<void> => void performed.push(action);
+    const ref = { id: 'n1', revision: '1' };
+    const tap = { kind: 'tap', position: { x: 5, y: 6 } } as const;
+    const withoutPosition = await openOver({ perform, actions: { kinds: ['tap'], modifiers: true } });
+    await expect(withoutPosition.perform(ref, tap, OP)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(performed).toEqual([]);
+    const session = await openOver({ perform, actions: { kinds: ['tap'], modifiers: true, position: true } });
+    await expect(session.perform(ref, { ...tap, modifiers: ['Shift'] }, OP)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(performed).toEqual([]);
+    await session.perform(ref, tap, OP);
+    expect(performed).toEqual([tap]);
+  });
+});
+
 describe('HandleSession app lifecycle', () => {
   it('discards a replay capture that returns after its caller abandoned it', async () => {
     const caller = new AbortController();

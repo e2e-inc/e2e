@@ -3,24 +3,36 @@
 use super::cli::{self, Cli};
 use super::secrets::Secrets;
 use super::server::Server;
-use super::session::ApksimSession;
+use super::session::{ApksimSession, FrameWatcher};
 use super::{hosting, instance, libs, tree};
 use crate::android::artifacts;
+use crate::android::input::Drawing;
 use crate::call::Call;
 use crate::types::*;
 use std::time::Duration;
 
 const POLL: Duration = Duration::from_millis(8);
 
-/// The options of `am start` that the CLI takes too, each with a name and a value after it.
-const EXTRAS: [&str; 5] = ["-e", "--es", "--ez", "--ei", "--ef"];
+/// The three-word extra options of `am start` that apksim takes, each followed by a name and a value.
+const EXTRAS: [&str; 19] = [
+    "-e", "--es", "--ez", "--ei", "--el", "--ef", "--ed", "--esa", "--eia", "--ela", "--efa", "--eda", "--esal", "--eial", "--elal", "--efal", "--edal",
+    "--eu", "--ecn",
+];
 
 fn check_extras(arguments: &[String], call: &Call) -> Outcome<()> {
-    if arguments.chunks(3).all(|extra| extra.len() == 3 && EXTRAS.contains(&extra[0].as_str())) {
-        return Ok(());
+    let mut rest = arguments;
+    while let Some(flag) = rest.first().map(String::as_str) {
+        if flag == "--esn" && rest.len() >= 2 {
+            rest = &rest[2..];
+        } else if EXTRAS.contains(&flag) && rest.len() >= 3 {
+            rest = &rest[3..];
+        } else {
+            return Err(DriverFailure::unsupported(format!("{}: apksim takes no launch arguments but extras", call.label())).with_hint(
+                "pass an object of extras, or write each as an `am start` extra flag such as `--es`, `--ez`, `--ei`, `--el`, `--ef`, `--ed`, or `--esa`",
+            ));
+        }
     }
-    Err(DriverFailure::unsupported(format!("{}: apksim takes no launch arguments but extras", call.label()))
-        .with_hint("write each as `--es`, `--ez`, `--ei`, or `--ef`, then its name, then its value"))
+    Ok(())
 }
 
 /// The app whose activity is in front, from `dumpsys activity activities`.
@@ -33,6 +45,13 @@ fn resumed(activities: &str) -> Option<&str> {
 fn is_idle(activities: &str) -> bool {
     activities.lines().any(|line| line.contains("idle=true") && line.contains("topResumed=true"))
 }
+
+/// How long an app may take to fill the window it has drawn. React Native draws it empty and puts its first screen there some
+/// frames later. An app that only draws, as a game does, never says more, and is up after this all the same.
+const FILLS: Duration = Duration::from_millis(1500);
+
+/// The app answers a read of its screen on the thread that starts it, so it is asked less often than the engine.
+const FILL_POLL: Duration = Duration::from_millis(32);
 
 /// What an app is asked to show once it is up.
 enum First<'a> {
@@ -52,7 +71,7 @@ impl ApksimSession {
     }
 
     fn about(&self, package: &str) -> ForegroundAppInfo {
-        ForegroundAppInfo { bundle_id: package.to_owned(), name: self.app_names.get(package).cloned().flatten(), pid: None }
+        ForegroundAppInfo { bundle_id: package.to_owned(), name: self.app_names.get(package).cloned().flatten() }
     }
 
     pub(super) fn launch_app(&mut self, params: &AppOpenParams, call: &Call) -> Outcome<ForegroundAppInfo> {
@@ -60,14 +79,15 @@ impl ApksimSession {
             return Err(DriverFailure::unsupported(format!("{}: Android starts an app with no environment of its own; pass launch arguments", call.label())));
         }
         check_extras(&params.arguments, call)?;
-        let front = self.front(call)?.map(|front| front.bundle_id);
+        let front = if params.relaunch && params.bundle_id.is_some() { None } else { self.front(call)?.map(|front| front.bundle_id) };
         let package = params
             .bundle_id
             .clone()
             .or_else(|| front.clone().filter(|_| params.url.is_some()))
             .ok_or_else(|| DriverFailure::invalid_argument(format!("{}: no app runs in the apksim instance, so name the one to open", call.label())))?;
         let directory = self.instance.require_app(&package, call)?;
-        if !params.relaunch && front.as_ref() == Some(&package) {
+        let locale_matches = if self.engine.is_some() { self.launched_locale == self.locale } else { self.locale.is_none() };
+        if !params.relaunch && locale_matches && front.as_ref() == Some(&package) {
             match &params.url {
                 Some(url) => self.send_link(&package, url, &params.arguments, call)?,
                 None if params.arguments.is_empty() => {}
@@ -83,8 +103,21 @@ impl ApksimSession {
             let broken = |error| DriverFailure::engine(format!("{}: could not unpack the native libraries of {package}: {error}", call.label()));
             error.downcast::<DriverFailure>().unwrap_or_else(broken)
         })?;
+        // A locale change forces a relaunch while callers omit declared launch arguments for a running app; carry them over
+        // only for a locale-triggered relaunch (and across retries if that start fails, including after `setLocale(null)`),
+        // never after an explicit stop.
+        let locale_relaunch = !params.relaunch && ((front.as_ref() == Some(&package) && !locale_matches) || self.pending_locale_relaunch);
+        let carried = if locale_relaunch && params.arguments.is_empty() {
+            self.launched_arguments.as_ref().filter(|(pkg, _)| pkg == &package).map(|(_, args)| args.clone())
+        } else {
+            None
+        };
         let ended = self.stop(call)?;
-        self.start(&cli, &package, params, call).map_err(|failure| if ended { failure.delivered() } else { failure })?;
+        self.pending_locale_relaunch = locale_relaunch;
+        let relaunch_params = carried.map(|arguments| AppOpenParams { arguments, ..params.clone() });
+        let effective = relaunch_params.as_ref().unwrap_or(params);
+        self.start(&cli, &package, effective, call).map_err(|failure| if ended { failure.delivered() } else { failure })?;
+        self.pending_locale_relaunch = false;
         Ok(self.about(&package))
     }
 
@@ -103,14 +136,20 @@ impl ApksimSession {
         let socket = self.instance.server_socket();
         // An engine that was killed leaves its socket behind, and the next one cannot listen there.
         let _ = std::fs::remove_file(&socket);
-        self.engine = Some(cli.start(&socket, &self.instance, call)?);
+        self.engine = Some(cli.start(&socket, &self.instance, self.locale.as_deref(), call)?);
+        self.launched_locale = self.locale.clone();
+        self.launched_arguments = Some((package.to_owned(), params.arguments.clone()));
         self.wait_until_up(package, &first, &params.arguments, call).map_err(|failure| {
-            // An app that crashes on its way up is gone for the command that asked for its screen before the engine has ended.
-            let failure = if failure.code == DriverErrorCode::AppNotOpen && self.has_crashed(call) { self.crashed(package, call) } else { failure };
+            // An app that crashes or hits an ANR on its way up is gone for the command that asked for its screen before the engine has ended.
+            let failure = if failure.code == DriverErrorCode::AppNotOpen && self.wait_ended(call).is_some() { self.crashed(package, call) } else { failure };
             self.server = None;
             self.engine = None;
+            self.hosted = None;
+            self.launched_locale = None;
             failure.delivered()
-        })
+        })?;
+        self.watcher = Some(FrameWatcher::start(self.control.clone(), self.frames.clone()));
+        Ok(())
     }
 
     /// Makes this driver's server an instrumentation of the app, which is how it gets to run inside it, and answers with the
@@ -119,11 +158,17 @@ impl ApksimSession {
         if let Some((_, entry)) = self.hosted.as_ref().filter(|(hosted, _)| hosted == package) {
             return Ok(entry.clone());
         }
-        let apps = cli.list(&self.instance, call)?;
+        let apps = match self.listed.take().filter(|apps| apps.iter().any(|app| app.info.bundle_id == package)) {
+            Some(apps) => apps,
+            None => cli.list(&self.instance, call)?,
+        };
+        self.remember_names(&apps);
         let entry = apps.iter().find(|app| app.info.bundle_id == package).and_then(|app| app.entry.clone());
         let server = apps.iter().find(|app| app.info.bundle_id == artifacts::PACKAGE);
         let is_current = |server: &&cli::App| server.version_code == u64::from(artifacts::version_code());
-        if !server.is_some_and(|server| is_current(&server) && server.target.as_deref() == Some(package)) {
+        let want_server_code = !self.instance.require_app(package, call).ok().is_some_and(|dir| hosting::target_has_code(&dir));
+        let server_matches_code = self.instance.require_app(artifacts::PACKAGE, call).ok().is_none_or(|dir| hosting::target_has_code(&dir) == want_server_code);
+        if !server.is_some_and(|server| is_current(&server) && server.target.as_deref() == Some(package) && server_matches_code) {
             // An install that is cut short may have gone through, and the server is then no longer for the app it was for.
             self.hosted = None;
             // Another version may be newer, which nothing replaces in place.
@@ -136,10 +181,16 @@ impl ApksimSession {
         Ok(entry)
     }
 
+    fn remember_names(&mut self, apps: &[cli::App]) {
+        self.app_names =
+            apps.iter().filter(|app| app.info.bundle_id != artifacts::PACKAGE).map(|app| (app.info.bundle_id.clone(), app.info.name.clone())).collect();
+    }
+
     fn install_server(&self, cli: &Cli, package: &str, call: &Call) -> Outcome<()> {
         let unwritten =
             |error: &dyn std::fmt::Display| DriverFailure::engine(format!("{}: could not write the APK of the automation server: {error}", call.label()));
-        let apk = hosting::apk(package).ok_or_else(|| unwritten(&"its manifest is none this driver knows"))?;
+        let has_code = self.instance.require_app(package, call).ok().is_some_and(|directory| hosting::target_has_code(&directory));
+        let apk = hosting::apk(package, has_code).ok_or_else(|| unwritten(&"its manifest is none this driver knows"))?;
         let path = self.instance.directory.join("e2e-server.apk");
         std::fs::write(&path, apk).map_err(|error| unwritten(&error))?;
         let installed = cli.install(&path.to_string_lossy(), &self.instance, call);
@@ -163,8 +214,7 @@ impl ApksimSession {
                     Err(failure) => return Err(failure),
                 }
             }
-            let answers = self.server.is_some() && self.control.answers(call)?;
-            if answers && !has_settings {
+            if !has_settings && self.server.is_some() && self.control.answers(call)? {
                 // Before the first screen, so that a turn does not start it anew.
                 self.restore_settings(call)?;
                 has_settings = true;
@@ -178,12 +228,29 @@ impl ApksimSession {
                 is_asked = true;
             }
             if is_asked && self.is_up(package, call).unwrap_or(false) {
-                return Ok(());
+                return self.wait_until_filled(call);
             }
             call.wait(POLL).map_err(|failure| match failure.code {
                 DriverErrorCode::Timeout => DriverFailure::new(failure.code, format!("{}: {package} did not show its first screen in time", call.label())),
                 _ => failure,
             })?;
+        }
+    }
+
+    /// Waits briefly until the first screen has visible content, for `FILLS` at most. The window is already up, so a slow read
+    /// or a canvas-only app returns once `FILLS` elapses instead of tearing down a running app.
+    pub(super) fn wait_until_filled(&mut self, call: &Call) -> Outcome<()> {
+        let Some(server) = &mut self.server else { return Ok(()) };
+        let limited = call.capped(FILLS);
+        match limited.until(FILLS, FILL_POLL, || match server.tree(&limited) {
+            Ok(tree) => Ok(tree::has_content(&tree).then_some(())),
+            Err(failure) if matches!(failure.code, DriverErrorCode::AppNotOpen | DriverErrorCode::Cancelled) => Err(failure),
+            Err(failure) if failure.code == DriverErrorCode::Timeout => Ok(Some(())),
+            Err(_) => Ok(None),
+        }) {
+            Ok(_) => Ok(()),
+            Err(failure) if matches!(failure.code, DriverErrorCode::AppNotOpen | DriverErrorCode::Cancelled) => Err(failure),
+            Err(_) => Ok(()),
         }
     }
 
@@ -203,8 +270,17 @@ impl ApksimSession {
 
     fn crashed(&self, package: &str, call: &Call) -> DriverFailure {
         if self.instance.last_report() == self.last_report {
-            return DriverFailure::engine(format!("{}: apksim ended before {package} came up, and left no crash report", call.label()))
-                .with_hint(format!("see what it says with `{}`", cli::start_line(&self.instance.server_socket(), &self.instance)));
+            let message = match self.engine.as_ref().and_then(cli::Engine::exit_code).flatten() {
+                Some(2) => format!(
+                    "{}: apksim could not start {package} (exit 2), such as for an unsupported ABI, a minSdk that is too high, or an option it does not know",
+                    call.label()
+                ),
+                Some(3) => format!("{}: {package} stopped responding as it started (ANR, exit 3)", call.label()),
+                Some(code) => format!("{}: apksim ended before {package} came up (exit {code}), and left no crash report", call.label()),
+                None => format!("{}: apksim ended before {package} came up, and left no crash report", call.label()),
+            };
+            return DriverFailure::engine(message)
+                .with_hint(format!("see what it says with `{}`", cli::start_line(&self.instance.server_socket(), &self.instance, self.locale.as_deref())));
         }
         let reason = self.instance.crash_reason().unwrap_or_else(|| "the report gives no reason".to_owned());
         DriverFailure::engine(format!("{}: {package} crashed as it started: {reason}", call.label()))
@@ -215,15 +291,25 @@ impl ApksimSession {
         // With no package named, a link the app does not take opens in the browser of this machine.
         let mut words = vec!["start", "-W", "-a", "android.intent.action.VIEW", "-c", "android.intent.category.BROWSABLE", "-d", url, "-p", package];
         words.extend(extras.iter().map(String::as_str));
-        let command = format!("am {}", serde_json::Value::from(words));
+        let command = format!("am {}", serde_json::Value::from(words.clone()));
         let refused =
             || DriverFailure::engine(format!("{}: {package} has no screen that takes the link", call.label())).with_hint("check the app's intent filters");
-        self.control.deliver(&command, refused, call).map(drop)
+        let answer = self.control.deliver(&command, refused, call)?;
+        if answer.contains("its current task has been brought to the front") {
+            // A warm link matching the launch intent only brings the task forward unless CLEAR_TOP | SINGLE_TOP delivers it.
+            words.splice(2..2, ["-f", "0x24000000"]);
+            let retry = self.control.deliver(&format!("am {}", serde_json::Value::from(words)), refused, call).map_err(DriverFailure::delivered)?;
+            if retry.contains("its current task has been brought to the front") {
+                return Err(refused().delivered());
+            }
+        }
+        Ok(())
     }
 
     /// Ends the app that runs, whoever started it. True when one did. A call that is over by now leaves it running.
     pub(super) fn stop(&mut self, call: &Call) -> Outcome<bool> {
         call.check()?;
+        self.watcher = None;
         let server = self.server.take();
         let own = self.engine.take().map(|engine| engine.stop(&self.instance, server, call)).is_some();
         let other = self.control.listens();
@@ -232,11 +318,28 @@ impl ApksimSession {
         }
         self.secrets = Secrets::default();
         self.frames = None;
+        self.drawing = Drawing::default();
+        self.launched_locale = None;
         Ok(own || other)
     }
 
     pub(super) fn stop_app(&mut self, package: &str, call: &Call) -> Outcome<()> {
-        let front = self.front(call)?;
+        if self.launched_arguments.as_ref().is_some_and(|(pkg, _)| pkg == package) {
+            self.launched_arguments = None;
+            self.pending_locale_relaunch = false;
+        }
+        let own = self.engine.as_ref().filter(|engine| !engine.has_ended()).and(self.hosted.as_ref()).map(|(hosted, _)| hosted.clone());
+        let front = if let Some(hosted) = own {
+            match self.front(&call.capped(cli::QUITS)) {
+                Err(failure) if failure.code == DriverErrorCode::Timeout && !call.remaining().is_zero() => {
+                    call.check()?;
+                    Some(self.about(&hosted))
+                }
+                front => front?,
+            }
+        } else {
+            self.front(call)?
+        };
         // One with no activity in front is about to end, or hangs.
         if front.is_none_or(|front| front.bundle_id == package) {
             self.stop(call)?;
@@ -255,6 +358,7 @@ impl ApksimSession {
         let stopped = self.stop(call)?;
         // An app that is installed anew can start with another activity.
         self.hosted = None;
+        self.listed = None;
         let old = params.bundle_id.as_deref().filter(|package| params.reinstall && self.instance.app(package).is_some());
         let changed = stopped || old.is_some();
         old.map_or(Ok(()), |package| cli.uninstall(package, &self.instance, call)).map_err(|failure| if stopped { failure.delivered() } else { failure })?;
@@ -262,8 +366,11 @@ impl ApksimSession {
         if params.reinstall && old.is_none() {
             self.wipe(&package, call).map_err(DriverFailure::delivered)?;
         }
-        let apps = self.installed_apps(call).map_err(DriverFailure::delivered)?;
-        Ok(apps.into_iter().find(|app| app.bundle_id == package).unwrap_or(InstalledAppInfo { bundle_id: package, name: None, version: None, system: false }))
+        let apps = cli.list(&self.instance, call).map_err(DriverFailure::delivered)?;
+        self.remember_names(&apps);
+        let found = apps.iter().find(|app| app.info.bundle_id == package).map(|app| app.info.clone());
+        self.listed = Some(apps);
+        Ok(found.unwrap_or(InstalledAppInfo { bundle_id: package, name: None }))
     }
 
     pub(super) fn remove_app(&mut self, package: &str, call: &Call) -> Outcome<bool> {
@@ -273,6 +380,7 @@ impl ApksimSession {
         let cli = Cli::find(call)?;
         let stopped = self.stop(call)?;
         self.hosted = None;
+        self.listed = None;
         cli.uninstall(package, &self.instance, call).map(|()| true).map_err(|failure| if stopped { failure.delivered() } else { failure })
     }
 
@@ -282,10 +390,9 @@ impl ApksimSession {
             return Ok(Vec::new());
         }
         let apps = Cli::find(call)?.list(&self.instance, call)?;
+        self.remember_names(&apps);
         // This driver's server is no app of the user's.
-        let apps: Vec<InstalledAppInfo> = apps.into_iter().map(|app| app.info).filter(|app| app.bundle_id != artifacts::PACKAGE).collect();
-        self.app_names = apps.iter().map(|app| (app.bundle_id.clone(), app.name.clone())).collect();
-        Ok(apps)
+        Ok(apps.into_iter().map(|app| app.info).filter(|app| app.bundle_id != artifacts::PACKAGE).collect())
     }
 
     /// A call that ended while its app was stopped or installed deletes nothing.
@@ -306,6 +413,7 @@ mod tests {
     use super::*;
     use crate::android::adb::tests::call;
     use crate::android::apksim::cli::tests::scripted;
+    use crate::driver::MobileSession;
 
     #[test]
     fn the_server_is_installed_for_the_app_that_starts_and_only_when_it_is_not_there() {
@@ -320,9 +428,12 @@ mod tests {
         // `forgets` has installed or removed an app since.
         let mut asked = |package: &str, server: Option<(u64, &str)>, forgets: bool| {
             let activities = serde_json::json!([{ "name": "dev.app.Main", "main": true, "launcher": true }]);
-            let mut apps = vec![serde_json::json!({ "packageName": "dev.app", "activities": activities }), serde_json::json!({ "packageName": "dev.bare" })];
+            let mut apps = vec![
+                serde_json::json!({ "packageName": "dev.app", "label": "Demo App", "activities": activities }),
+                serde_json::json!({ "packageName": "dev.bare" }),
+            ];
             apps.extend(server.map(|(version, target)| {
-                serde_json::json!({ "packageName": artifacts::PACKAGE, "versionCode": version, "instrumentations": [{ "targetPackage": target }] })
+                serde_json::json!({ "packageName": artifacts::PACKAGE, "label": "Helper", "versionCode": version, "instrumentations": [{ "targetPackage": target }] })
             }));
             std::fs::write(&list, serde_json::Value::from(apps).to_string()).unwrap();
             let _ = std::fs::remove_file(&log);
@@ -345,6 +456,42 @@ mod tests {
         assert_eq!(asked("dev.bare", Some((current, "dev.app")), false), (Err(DriverErrorCode::EngineFailure), "list install".into()));
         std::fs::remove_file(&cut).unwrap();
         assert_eq!(asked("dev.app", Some((current, "dev.bare")), false), (main(), "list install".into()), "the app it was for is looked at anew");
+        assert_eq!(session.app_names.get("dev.app").and_then(|name| name.as_deref()), Some("Demo App"));
+        assert!(!session.app_names.contains_key(artifacts::PACKAGE), "the automation server is not a user app");
+
+        // A cached list from `install` is reused once by `host` when it contains the package, and ignored when it does not.
+        session.hosted = None;
+        session.listed = Some(vec![cli::App {
+            info: InstalledAppInfo { bundle_id: "dev.other".into(), name: Some("Other".into()) },
+            version_code: 1,
+            entry: Some("dev.other.Main".into()),
+            target: None,
+        }]);
+        let _ = std::fs::remove_file(&log);
+        assert_eq!(session.host(&cli, "dev.app", &call(30_000)).unwrap(), Some("dev.app.Main".into()));
+        assert_eq!(std::fs::read_to_string(&log).unwrap_or_default().split_whitespace().collect::<Vec<_>>(), ["list", "install"]);
+
+        session.hosted = None;
+        session.listed = Some(vec![
+            cli::App {
+                info: InstalledAppInfo { bundle_id: "dev.app".into(), name: Some("Cached App".into()) },
+                version_code: 1,
+                entry: Some("dev.app.Main".into()),
+                target: None,
+            },
+            cli::App {
+                info: InstalledAppInfo { bundle_id: artifacts::PACKAGE.into(), name: Some("Helper".into()) },
+                version_code: current,
+                entry: None,
+                target: Some("dev.app".into()),
+            },
+        ]);
+        let _ = std::fs::remove_file(&log);
+        assert_eq!(session.host(&cli, "dev.app", &call(30_000)).unwrap(), Some("dev.app.Main".into()));
+        assert_eq!(std::fs::read_to_string(&log).unwrap_or_default().trim(), "");
+        assert_eq!(session.app_names.get("dev.app").and_then(|name| name.as_deref()), Some("Cached App"));
+        assert!(!session.app_names.contains_key(artifacts::PACKAGE));
+        assert!(session.listed.is_none());
         std::fs::remove_dir_all(directory).unwrap();
     }
 
@@ -360,6 +507,7 @@ mod tests {
         let cli = scripted(&directory, &script.replace("{ran}", &ran.display().to_string()));
         let instance = instance::Instance { name: "demo".into(), directory: directory.clone() };
         let mut session = ApksimSession::open(instance, AndroidCoordinates::Px, &call(5000)).unwrap();
+        session.locale = Some("fr-FR".into());
         let mut started = |url: Option<&str>| {
             let url = url.map(str::to_owned);
             let params = AppOpenParams { bundle_id: Some("dev.bare".into()), url, relaunch: true, arguments: Vec::new(), environment: Default::default() };
@@ -371,6 +519,7 @@ mod tests {
         let (ended, hint) = started(Some("bare://item"));
         assert_eq!(ended, (DriverErrorCode::EngineFailure, "run".into()), "a link names its own screen");
         let (ran, hint) = (std::fs::read_to_string(&ran).unwrap(), hint.unwrap_or_default());
+        assert!(ran.lines().any(|word| word == "sysprop = ro.product.locale=fr-FR"), "locale sysprop passed to engine: {ran:?}");
         assert!(ran.lines().all(|word| hint.contains(word)), "the engine that ended was started with {ran:?}, and the hint is: {hint}");
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -379,8 +528,32 @@ mod tests {
     fn a_launch_takes_whole_extras_and_nothing_else() {
         let call = Call::new("openApp", Duration::from_secs(5), crate::call::CancelToken::default());
         let check = |words: &[&str]| check_extras(&words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>(), &call).map_err(|failure| failure.code);
-        assert_eq!(check(&["--es", "mode", "--fresh", "--ez", "on", "true"]), Ok(()));
-        for words in [&["--fresh"][..], &["--es", "mode"], &["--es", "mode", "a", "--instance", "other", "b"]] {
+        assert_eq!(
+            check(&[
+                "--es",
+                "mode",
+                "--fresh",
+                "--ez",
+                "on",
+                "true",
+                "--el",
+                "userId",
+                "5000000000",
+                "--esa",
+                "flags",
+                "a,b",
+                "--esal",
+                "tags",
+                "x,y",
+                "--ed",
+                "rate",
+                "1.5",
+                "--esn",
+                "empty",
+            ]),
+            Ok(())
+        );
+        for words in [&["--fresh"][..], &["--es", "mode"], &["--esn"], &["--es", "mode", "a", "--instance", "other", "b"]] {
             assert_eq!(check(words), Err(DriverErrorCode::UnsupportedCapability), "{words:?}");
         }
     }
@@ -395,5 +568,51 @@ mod tests {
         let is_up = |answer: &str, package| tree::listed(answer.as_bytes(), &call).unwrap().iter().any(|window| window.is_up(package));
         assert!(is_up(windows, "dev.e2e.examples.compose") && !is_up(windows, "dev.e2e.examples"));
         assert!(!is_up(&windows.replace("\"drawsFinished\": 1", "\"drawsFinished\": 0"), "dev.e2e.examples.compose"));
+    }
+
+    #[test]
+    fn start_failures_and_anrs_report_the_engines_exit_code() {
+        let directory = std::env::temp_dir().join(format!("e2e-apksim-exit-{}", std::process::id()));
+        let server = serde_json::json!({ "packageName": artifacts::PACKAGE, "versionCode": artifacts::version_code(), "instrumentations": [{ "targetPackage": "dev.bare" }] });
+        let apps = serde_json::json!([{ "packageName": "dev.bare" }, server]);
+        let instance = instance::Instance { name: "demo".into(), directory: directory.clone() };
+        let socket = instance.server_socket();
+        let params = AppOpenParams {
+            bundle_id: Some("dev.bare".into()),
+            url: Some("bare://item".into()),
+            relaunch: true,
+            arguments: Vec::new(),
+            environment: Default::default(),
+        };
+
+        for (code, expected) in [(2, "could not start dev.bare (exit 2)"), (3, "stopped responding as it started (ANR, exit 3)")] {
+            let script = format!("[ \"$4\" = list ] && echo '{apps}' && exit 0\nexit {code}");
+            let cli = scripted(&directory, &script);
+            let mut session =
+                ApksimSession::open(instance::Instance { name: "demo".into(), directory: directory.clone() }, AndroidCoordinates::Px, &call(5000)).unwrap();
+            let failure = session.start(&cli, "dev.bare", &params, &call(30_000)).unwrap_err();
+            assert!(failure.message.contains(expected), "code {code}: {}", failure.message);
+        }
+
+        // Mid-session exit codes with no crash report explain ANR (3) and crash (1), and stay neutral on clean exit (0).
+        let _ = instance;
+        for (code, expected) in [(3, Some("stopped responding (ANR)")), (1, Some("it crashed (exit 1)")), (0, None)] {
+            let cli = scripted(&directory, &format!("exit {code}"));
+            let mut session =
+                ApksimSession::open(instance::Instance { name: "demo".into(), directory: directory.clone() }, AndroidCoordinates::Px, &call(5000)).unwrap();
+            let engine = cli.start(&socket, &session.instance, None, &call(30_000)).unwrap();
+            let waiting = call(30_000);
+            while !engine.has_ended() {
+                waiting.wait(POLL).expect("engine did not end");
+            }
+            session.engine = Some(engine);
+            let failure = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap_err();
+            assert_eq!(failure.code, DriverErrorCode::AppNotOpen);
+            match expected {
+                Some(text) => assert!(failure.message.contains(text), "code {code}: {}", failure.message),
+                None => assert!(!failure.message.contains("crashed") && !failure.message.contains("ANR"), "code 0: {}", failure.message),
+            }
+        }
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

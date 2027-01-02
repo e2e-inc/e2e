@@ -2,9 +2,9 @@ import { raceAbort, type EngineCall, type LocatorAction, type NodeRef, type Poin
 import { MAX_TAP_COUNT, pointerInteraction } from './actions.ts';
 import type { OpenMobileDriver } from './driver.ts';
 import { staleOr } from './errors.ts';
-import { sendSoftKey, softKey } from './keyboard.ts';
+import { refuseKeyboard, sendSoftKey, softKey } from './keyboard.ts';
 import { systemAlert, type NodeBinding, type Screen } from './screen.ts';
-import { contains, notActionable, shownViewport, underKeyboard, underSystemAlert, unsupported, type InputBudget } from './support.ts';
+import { contains, notActionable, shownViewport, underSystemAlert, unsupported, type InputBudget } from './support.ts';
 import { NodeAction, refuseFill } from './surface-node-action.ts';
 import type { SurfaceHost } from './surface-rest.ts';
 import { SurfaceScroll, type SwipeAction } from './surface-scroll.ts';
@@ -13,27 +13,6 @@ import { DEFAULT_TRANSITION_MS } from './surface-settings.ts';
 const KEYBOARD_GUARDED: ReadonlySet<PointerAction['kind']> = new Set(['tap', 'doubleTap', 'longPress']);
 
 type ScreenAction = SwipeAction | Extract<LocatorAction, { kind: 'scrollTo' }>;
-
-function refuseKeyboard(what: string, point: ViewportPoint, { capture: { raw }, keyboard, viewport }: Screen): void {
-  const placed = keyboard !== undefined && keyboard.width > 0 && keyboard.height > 0;
-  if (placed && contains(keyboard, point)) throw notActionable(underKeyboard(what));
-  if (raw.keyboard.state === 'unknown') {
-    throw notActionable(`${what} may be under the soft keyboard: the screen was read with nodes left out (the tree was cut), so the keyboard cannot be placed. Act on a listed node instead. Nothing was sent.`);
-  }
-  if (!placed) {
-    if (raw.keyboard.state === 'visible') throw notActionable(`${what} may be under the soft keyboard: its position is unknown. Nothing was sent.`);
-    return;
-  }
-  const bottom = keyboard.y + keyboard.height;
-  const gap = viewport.height - bottom;
-  const width = Math.min(viewport.width, keyboard.x + keyboard.width) - Math.max(0, keyboard.x);
-  const onCompactDock = Math.min(viewport.width, viewport.height) < 600
-    && width >= viewport.width * 0.95 && gap > 0 && gap <= 60 && point.y >= bottom;
-  const onAccessory = raw.nodes.some(({ onKeyboard, invisible, role, rect }) =>
-    onKeyboard && !invisible && role !== 'Other' && role !== 'Window'
-    && rect.width > 0 && rect.height > 0 && rect.height < viewport.height * 0.4 && contains(rect, point));
-  if (onCompactDock || onAccessory) throw notActionable(underKeyboard(what));
-}
 
 export class SurfaceActions {
   private readonly scroll: SurfaceScroll;
@@ -64,6 +43,7 @@ export class SurfaceActions {
     const before = rest.latest;
     try {
       await raceAbort(() => link.track(this.scroll.toEdge(undefined, action.edge, operation, input)), operation.signal, 'perform scrollTo');
+      if (input.hasSent) rest.noteEdge();
     } catch (cause) {
       throw staleOr(cause, 'perform scrollTo', link.where);
     } finally {
@@ -150,6 +130,8 @@ export class SurfaceActions {
   }
 
   async back(operation: EngineCall, input: InputBudget): Promise<void> {
-    await this.send('back', this.host.rest.latest, operation, input, (driver) => input.send((call) => driver.back(call)));
+    const { options, rest } = this.host;
+    if (options.platform === 'android' && operation.origin === 'test') await rest.waitBeforeBack(operation, input);
+    await this.send('back', rest.latest, operation, input, (driver) => input.send((call) => driver.back(call)));
   }
 }

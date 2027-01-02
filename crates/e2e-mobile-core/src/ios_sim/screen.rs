@@ -186,16 +186,14 @@ impl Screen {
     pub fn settle_unless(&self, params: &SettleParams, still: Duration, mut held_up: impl FnMut() -> Outcome<Duration>, call: &Call) -> Outcome<SettleResult> {
         let started = Instant::now();
         let (quiet, mut limit) = (Duration::from_millis(params.quiet_ms.into()), Duration::from_millis(params.timeout_ms.into()));
-        let answer = |settled, frames| SettleResult { settled, waited_ms: started.elapsed().as_secs_f64() * 1000.0, frames };
         call.check()?;
         if still >= quiet {
-            return Ok(answer(true, 0));
+            return Ok(SettleResult { settled: true });
         }
         let mut tracker = FrameTracker::new(quiet);
         let mut taken = started.checked_sub(still).unwrap_or(started);
         // The simulator says when it draws, so a screen that did not change is not read again.
         let mut last: Option<(u64, Thumbnail)> = None;
-        let mut frames = 0;
         loop {
             let drawn = self.frames();
             let thumbnail = match last.take() {
@@ -204,10 +202,9 @@ impl Screen {
             };
             last = Some((drawn, thumbnail.clone()));
             let settled = tracker.observe(thumbnail, taken, taken);
-            frames += 1;
             let waited = started.elapsed();
             if settled || waited >= limit {
-                return Ok(answer(settled, frames));
+                return Ok(SettleResult { settled });
             }
             call.wait(FRAME.min(limit - waited))?;
             let held = held_up()?;

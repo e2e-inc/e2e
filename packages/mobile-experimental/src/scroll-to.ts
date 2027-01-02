@@ -7,6 +7,8 @@ const RESTLESS_ROLES: ReadonlySet<string> = new Set(['progressbar', 'status']);
 
 const MAX_EDGE_DRAGS = 3;
 
+const STALLED_PASSES = 3;
+
 const MOST_BOUNCE = 0.55;
 const BOUNCE_CAP_MS = 1_500;
 const BOUNCE_POLL_MS = 100;
@@ -41,8 +43,11 @@ export async function dragToEdge(device: EdgeDevice, before: string | undefined)
   let readMs = 0;
   let dragMs = device.holdMs;
   let doubted = false;
+  let stalled = 0;
+  let rested: string | undefined;
+  const restsEachDrag = device.springs && device.along === 'x';
   for (let passes = 0; ; passes += 1) {
-    const count = doubted ? 1 : Math.min(passes + 1, MAX_EDGE_DRAGS);
+    const count = doubted || restsEachDrag ? 1 : Math.min(passes + 1, MAX_EDGE_DRAGS);
     if (passes > 0 && device.remainingMs() < readMs + dragMs * count) {
       const reason = last === undefined
         ? `the screen was read with nodes left out (the tree was cut) after ${drags} drags, so the edge could not be confirmed`
@@ -60,10 +65,33 @@ export async function dragToEdge(device: EdgeDevice, before: string | undefined)
     const { frames } = device;
     const atEdge = frames === undefined ? undefined : device.showsEdge();
     const moreAhead = !device.springs && atEdge === false;
-    if (after === last ? !moreAhead || doubted : atEdge === true || (!moreAhead && bounces(last, after, device.dragLength * MOST_BOUNCE))) {
+    const flung = moreAhead || (passes === 0 && atEdge === false);
+    if (moreAhead && after !== undefined && after !== last) {
+      stalled = overlapsMovedContent(last, after) ? stalled + 1 : 0;
+    } else {
+      stalled = 0;
+      if (!moreAhead) rested = undefined;
+    }
+    const probeStall = stalled >= STALLED_PASSES;
+    if (
+      probeStall
+      || doubted
+      || restsEachDrag
+      || (after === last ? !moreAhead : atEdge === true || (!flung && bounces(last, after, device.dragLength * MOST_BOUNCE)))
+    ) {
       const waitMs = Math.min(REST_CAP_MS, device.remainingMs() - readMs);
       if (frames !== undefined && waitMs > 0 && (await frames.cameToRest(waitMs))) after = await device.read();
       else if (frames !== undefined || after !== last) ({ last: after, still } = await readStill(device, after, readMs));
+    }
+    if (probeStall || (doubted && moreAhead && after !== last)) {
+      stalled = 0;
+      if (still && after !== undefined && rested !== undefined && after === rested) {
+        doubted = true;
+        rested = undefined;
+        last = after;
+        continue;
+      }
+      rested = still ? after : undefined;
     }
     if (still && after !== last && device.showsEdge() !== false) {
       const place = await changedInPlace(device, last, after, Math.min(REST_CAP_MS, Date.now() - dragStarted), readMs);
@@ -125,7 +153,7 @@ async function changedInPlace(
     const next = await device.read();
     const parts = partsOf(next);
     if (next === undefined || parts === undefined) return undefined;
-    if (!alike(now, parts, device.along)) return { at: 'move', shown: next };
+    if (!alike(was, parts, device.along)) return { at: 'move', shown: next };
     const readAt = Date.now();
     for (const [at, fields] of changes.entries()) {
       for (const [part, change] of fields.entries()) {
@@ -164,6 +192,36 @@ function alike(before: readonly string[][] | undefined, after: readonly string[]
 function middleOf(box: string, along: Axis): number {
   const [x = 0, y = 0, width = 0, height = 0] = box.split(',').map(Number);
   return along === 'y' ? y + height / 2 : x + width / 2;
+}
+
+function overlapsMovedContent(before: string | undefined, after: string | undefined): boolean {
+  if (before === undefined || after === undefined) return false;
+  const previous = contentBoxes(before);
+  const current = contentBoxes(after);
+  let movedBefore = 0;
+  for (const [identity, box] of previous) {
+    if (current.get(identity) !== box) movedBefore += 1;
+  }
+  let movedCurrent = 0;
+  let shared = 0;
+  for (const [identity, box] of current) {
+    const was = previous.get(identity);
+    if (was === box) continue;
+    movedCurrent += 1;
+    if (was !== undefined) shared += 1;
+  }
+  const smaller = Math.min(movedBefore, movedCurrent);
+  return smaller > 0 && shared * 2 >= smaller;
+}
+
+function contentBoxes(signature: string): Map<string, string> {
+  const boxes = new Map<string, string>();
+  for (const line of signature.split('\n')) {
+    const cut = line.lastIndexOf('\u0000');
+    if (cut < 0) continue;
+    boxes.set(line.slice(0, cut), line.slice(cut + 1));
+  }
+  return boxes;
 }
 
 function bounces(before: string | undefined, after: string | undefined, furthest: number): boolean {
