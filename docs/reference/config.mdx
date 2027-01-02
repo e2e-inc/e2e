@@ -1047,7 +1047,7 @@ overrides it for one run.
 | `ai-trace.json` | `--ai-trace` |
 | `timings.json` | How long each file took, which sets the [start order](#workers); see [Cache the timings history](/ci#cache-the-timings-history) |
 | `report-with-reruns.json` | Written by a `--last-failed` rerun: the first run and every rerun since as one report, with the same run id as `report.json`. A run without `--last-failed` removes it |
-| `results/` | One directory per test: its [trace page](/debugging#traces), `trace.md`, when the [`trace`](#trace) mode keeps one, and its screenshots, videos, downloads, and logs, one `attempt-<n>/` per attempt. Cleared once a run's tests start. A `--last-failed` rerun keeps the files the runs before it name and writes its own attempts under each test's `rerun-<n>/` |
+| `results/` | One directory per test: its [trace page](/debugging#traces), `trace.md`, when the [`trace`](#trace) mode keeps one, and its screenshots, videos, downloads, and logs, one `attempt-<n>/` per attempt. Each directory is created when the first file is written to it. Cleared once a run's tests start. A `--last-failed` rerun keeps the files the runs before it name and writes its own attempts under each test's `rerun-<n>/` |
 | `sessions/` | The run's encrypted `test.setup` sessions, deleted when it ends |
 | `since-last-run.json` | Written by a [`--since-last-run`](/reference/cli#since-last-run) run, even when it leaves every test out: every test that passed or skipped itself, with the working tree it did so against. A run without the flag takes out the tests it saw fail, did not reach, or whose cleanup failed |
 | `videos/<session>/` | [`e2e mcp`](/reference/mcp#recording) session recordings |
@@ -1177,9 +1177,10 @@ async putLink(link, { signal }) {
 
 #### What a run captures
 
-Each test gets one directory under [`<output>`](#output)`/results/`, with
-its trace page and one `attempt-<n>` per attempt. A serial group's tests
-share one directory.
+A test's files go in one directory under [`<output>`](#output)`/results/`:
+its trace page, and one `attempt-<n>` per attempt. Each directory is created
+when the first file is written to it, so a test that writes none has no
+directory. A serial group's tests share one directory.
 
 ```text
 .e2e/results/todos-adds-a-todo-1a2b3c4d5e6f7a8b/trace.md
