@@ -1,9 +1,9 @@
 //! One open simulator: every operation of the driver, made of the parts beside this file.
 
-use super::ax::{Accessibility, App, draws_home};
+use super::ax::{Accessibility, App};
 use super::device::{
     Build, Device, Family, Keyboards, LinkPrompt, LocaleSetting, Simulators, bundle_info, bundle_of_process, claims_link, ends_within, is_running,
-    privacy_services, process_name,
+    privacy_services,
 };
 use super::field::{Focused, Keyboard, POLL, Target, Touch, check_typeable, focused, needs_paste, needs_shift, took_paste};
 use super::hid::{self, Ending, Hid};
@@ -638,14 +638,14 @@ impl State {
             || screen.orientation(),
             |facing| {
                 let (app, mut elements) = self.elements(call)?;
-                if asks_about_points(facing, app.pid) {
+                if asks_about_points(facing, &app) {
                     self.accessibility.mark_cut_off(&mut elements.list, call)?;
                 }
                 Ok(Some((app, elements)))
             },
         )?;
         tree::aim_at_dates(&mut elements.list);
-        if is_home(app.pid) {
+        if app.is_home() {
             tree::face_user(&mut elements.list, orientation, self.size);
         } else if let Some(banner) = self.banner(drawn, orientation, call)? {
             elements.list.extend(banner);
@@ -693,7 +693,7 @@ impl State {
                 elements => Ok(elements),
             });
             match elements {
-                Ok(Some(elements)) if is_home(app.pid) && tree::only_authenticates(&elements.list) => {
+                Ok(Some(elements)) if app.is_home() && tree::only_authenticates(&elements.list) => {
                     match self.app.as_ref().map(|(pid, _)| *pid).filter(|pid| is_running(*pid)) {
                         Some(pid) => {
                             if let Some(app) = self.accessibility.application(pid, call)?
@@ -718,7 +718,8 @@ impl State {
     }
 
     /// What an app is called, by its process.
-    fn describe(&mut self, pid: i32) -> Option<ForegroundAppInfo> {
+    fn describe(&mut self, app: &App) -> Option<ForegroundAppInfo> {
+        let pid = app.pid;
         if let Some((known, info)) = &self.app
             && *known == pid
         {
@@ -726,7 +727,7 @@ impl State {
         }
         let info = bundle_info(&bundle_of_process(pid)?)?;
         let info = ForegroundAppInfo { bundle_id: info.bundle_id, name: info.name };
-        if !is_home(pid) {
+        if !app.is_home() {
             self.app = Some((pid, info.clone()));
         }
         Some(info)
@@ -740,7 +741,7 @@ impl State {
         let Some(opened) = self.opened.as_mut() else { return Ok(None) };
         let pid = opened.pid;
         // Under a system alert the app still shows, and is the one that is open.
-        let under_alert = || is_home(look.app.pid) && look.list.iter().any(|element| element.kind == tree::kind::ALERT);
+        let under_alert = || look.app.is_home() && look.list.iter().any(|element| element.kind == tree::kind::ALERT);
         if pid == look.app.pid || !is_running(pid) || under_alert() {
             opened.behind = Behind::default();
             return Ok(None);
@@ -761,7 +762,7 @@ impl State {
         }
         // The home screen is in front for a moment after a system alert was answered, and as the app gives way to another
         // one. It still shows the app then, so the app is behind nothing yet, and is only read for what it says as it leaves.
-        if is_home(look.app.pid) && tree::shows_app(&look.list, &opened.bundle_id) {
+        if look.app.is_home() && tree::shows_app(&look.list, &opened.bundle_id) {
             return Ok(None);
         }
         Ok(opened.behind.said.clone().map(|elements| (opened.bundle_id.clone(), elements)))
@@ -770,7 +771,7 @@ impl State {
     /// The app under a system alert, with the alert over it. The home screen is in front then, and lists nothing that is in
     /// the app. `None` for an app that does not answer in time, which leaves the home screen as it is.
     fn under_alert(&mut self, look: &Look, call: &Call) -> Outcome<Option<(App, super::ax::Elements)>> {
-        if !is_home(look.app.pid) {
+        if !look.app.is_home() {
             return Ok(None);
         }
         let Some((pid, info)) = self.app.clone().filter(|(pid, _)| is_running(*pid)) else { return Ok(None) };
@@ -801,7 +802,7 @@ impl State {
         if let Some((bundle_id, elements)) = self.behind(&look, call)? {
             put_behind(&mut tree.nodes, tree::read(&elements, viewport, params.interactive_only).nodes, &bundle_id);
         }
-        let info = self.describe(app.pid);
+        let info = self.describe(app);
         let truncated = look.truncated || covered.as_ref().is_some_and(|(_, elements)| elements.truncated);
         let keyboard = if keyboard_truncated && tree.keyboard == KeyboardInfo::Absent { KeyboardInfo::Unknown } else { tree.keyboard };
         self.seen = Some(LastLook { look, at, frames });
@@ -918,13 +919,13 @@ impl State {
             }
             let dropped = state.waits_for_transition(&look, started);
             let tree = tree::read(&look.list, viewport, false);
-            let app = target.bundle_id.as_ref().and_then(|_| state.describe(look.app.pid)).map(|app| app.bundle_id);
+            let app = target.bundle_id.as_ref().and_then(|_| state.describe(&look.app)).map(|app| app.bundle_id);
             let found = target.find(&tree.nodes, app.as_deref());
             listed = found.map(|node| node.index as usize);
             element = listed.map(|node| tree.sources[node]);
             tap = found.map(|node| (tree.taps[node.index as usize], node.rect));
             let mut seen = found.map(|node| tree.seen(target, node.index as usize));
-            let asks = asks_about_points(look.orientation, look.app.pid);
+            let asks = asks_about_points(look.orientation, &look.app);
             if let (Some(node), Some((at, _)), Some(open)) =
                 (found.filter(|node| asks && !node.on_keyboard), tap, seen.as_mut().filter(|seen| seen.reach == Reach::Open))
             {
@@ -1203,7 +1204,7 @@ impl State {
         self.hid.click(hid::HOME, call)?;
         // iOS takes no home press under a system alert, which puts SpringBoard in front as the home screen does.
         let home = self.until(Duration::from_secs(3), call, |state, call| {
-            Ok(state.accessibility.frontmost(call)?.is_some_and(|app| is_home(app.pid)) && state.foreground_app(call)?.is_none())
+            Ok(state.accessibility.frontmost(call)?.is_some_and(|app| app.is_home()) && state.foreground_app(call)?.is_none())
         })?;
         if home { Ok(()) } else { Err(DriverFailure::engine("the home screen did not show").with_hint("answer the system alert first, if one is up")) }
     }
@@ -1257,7 +1258,7 @@ impl State {
         if self.app.as_ref().is_some_and(|(pid, _)| is_running(*pid)) {
             let settled = |state: &mut Self, call: &Call| {
                 let Some(front) = state.accessibility.frontmost(call)? else { return Ok(false) };
-                Ok(!is_home(front.pid) || state.shows_alert(&front, call)?)
+                Ok(!front.is_home() || state.shows_alert(&front, call)?)
             };
             self.until(Duration::from_secs(1), call, settled)?;
         }
@@ -1267,10 +1268,10 @@ impl State {
     /// What the home screen lists, when it is in front and the point of a tap is on an alert of its own.
     fn system_alert_at(&mut self, aim: &Aim, call: &Call) -> Outcome<Option<Vec<Element>>> {
         let asked = match &aim.look {
-            Some(look) => is_home(look.app.pid).then(|| look.list.clone()),
-            None if self.accessibility.frontmost(call)?.is_some_and(|front| is_home(front.pid)) => {
+            Some(look) => look.app.is_home().then(|| look.list.clone()),
+            None if self.accessibility.frontmost(call)?.is_some_and(|front| front.is_home()) => {
                 let look = self.look(call)?;
-                is_home(look.app.pid).then_some(look.list)
+                look.app.is_home().then_some(look.list)
             }
             None => None,
         };
@@ -1339,8 +1340,7 @@ impl State {
         };
         let app = self.device.app(bundle_id)?;
         // The app may be up already, and then needs no time to start.
-        let warm =
-            !params.relaunch && self.accessibility.frontmost(call)?.and_then(|app| self.describe(app.pid)).is_some_and(|app| app.bundle_id == *bundle_id);
+        let warm = !params.relaunch && self.accessibility.frontmost(call)?.and_then(|app| self.describe(&app)).is_some_and(|app| app.bundle_id == *bundle_id);
         let plain = params.arguments.is_empty() && params.environment.is_empty();
         let link = params.url.as_deref().filter(|url| plain && !warm && app.bundle.as_deref().is_some_and(|bundle| claims_link(bundle, url)));
         let running = if link.is_some() { self.device.app_pid(bundle_id, call)? } else { None };
@@ -1400,7 +1400,7 @@ impl State {
                     return Ok(());
                 }
                 // The app may ask for a permission before its first frame.
-                if is_home(front.pid) && self.shows_alert(&front, call)? {
+                if front.is_home() && self.shows_alert(&front, call)? {
                     return Ok(());
                 }
                 silent = Instant::now();
@@ -1448,8 +1448,8 @@ impl State {
         let mut found = None;
         self.until(if starts.is_some() { LINK_STARTS } else { Duration::from_millis(1200) }, call, |state, call| {
             let Some(front) = state.accessibility.frontmost(call)? else { return Ok(false) };
-            if !is_home(front.pid) {
-                return Ok(starts.is_some_and(|app| state.describe(front.pid).is_some_and(|front| front.bundle_id == app)));
+            if !front.is_home() {
+                return Ok(starts.is_some_and(|app| state.describe(&front).is_some_and(|front| front.bundle_id == app)));
             }
             let asked = state.look(call)?.list;
             // Another prompt that came up just then is the test's to answer.
@@ -1466,8 +1466,8 @@ impl State {
 
     fn foreground_app(&mut self, call: &Call) -> Outcome<Option<ForegroundAppInfo>> {
         let front = self.accessibility.front(call)?;
-        if !is_home(front.pid) {
-            return Ok(self.describe(front.pid));
+        if !front.is_home() {
+            return Ok(self.describe(&front));
         }
         // A system alert and the sheet of Face ID belong to SpringBoard, and the app behind is still the one that is open.
         let Some((_, info)) = self.app.clone().filter(|(pid, _)| is_running(*pid)) else { return Ok(None) };
@@ -1739,16 +1739,11 @@ fn drops_shift(os_version: &str) -> bool {
     os_version.split('.').next().and_then(|major| major.parse::<u32>().ok()).is_some_and(|major| major < 27)
 }
 
-/// Whether the process is the one that draws the home screen.
-fn is_home(pid: i32) -> bool {
-    process_name(pid).is_some_and(|name| draws_home(&name))
-}
-
 /// Whether accessibility can be asked what lies at a point of the screen of this app. A point is asked about as the app has
 /// it, which is as the screen has it only while it stands upright: turned on its side, nothing is found where an element
 /// plainly is. The frames of the home screen are turned once read.
-fn asks_about_points(facing: Orientation, pid: i32) -> bool {
-    facing == Orientation::Portrait && !is_home(pid)
+fn asks_about_points(facing: Orientation, app: &App) -> bool {
+    facing == Orientation::Portrait && !app.is_home()
 }
 
 /// Runs `read` until the interface faces the same way before and after it, since frames that were read while the device
