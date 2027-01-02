@@ -270,29 +270,31 @@ impl Accessibility {
         }
     }
 
-    /// The element that accessibility finds at a point of the screen held upright, as VoiceOver does for a finger there. It
-    /// sees no view that is not an element, so a plain view in front of the one it names goes unnoticed.
-    pub fn element_at(&self, point: Point, call: &Call) -> Outcome<Option<Element>> {
+    /// The address of the element that accessibility finds at a point of the screen held upright, as VoiceOver does for a
+    /// finger there, empty when it has none. It sees no view that is not an element, so a plain view in front of the one it
+    /// names goes unnoticed.
+    ///
+    /// Points are asked about one at a time. The bridge cannot take a request back, and the app answers them in turn, so
+    /// several at once would keep a slow app from answering the next read long after this call ran out of time.
+    pub fn address_at(&self, point: Point, call: &Call) -> Outcome<Option<String>> {
         let display = NSNumber::new_u32(0);
         let at: Id = guard("naming a point", || Ok(unsafe { msg_send![class(c"NSValue")?, valueWithPoint: NSPoint { x: point.x, y: point.y }] }))?;
         let Some(found) = self.request(request::HIT_TEST, 0, None, &dict(&[("displayId", &display), ("point", &at)]), call)? else { return Ok(None) };
-        let Some(root) = self.raw_tree(&found, &[&attribute::ALL[..], &attribute::PAGE].concat(), 0, Extent { max_children: 0, behind_modals: false }, call)?
-        else {
-            return Ok(None);
-        };
+        let Some(root) = self.raw_tree(&found, &[attribute::ADDRESS], 0, Extent { max_children: 0, behind_modals: false }, call)? else { return Ok(None) };
         guard("reading the element at a point", || {
             let raw_attributes = as_dict(&root).and_then(|root| root.objectForKey(&self.keys.attributes));
-            Ok(raw_attributes.as_deref().and_then(as_dict).map(|attributes| self.element(attributes, 0)))
+            let attributes = raw_attributes.as_deref().and_then(as_dict);
+            Ok(attributes.map(|attributes| attributes.objectForKey(&NSNumber::new_i64(attribute::ADDRESS)).map(|value| text(&value)).unwrap_or_default()))
         })
     }
 
     /// Marks the elements that a view they are in cuts off whole, by what accessibility finds where they lie. It can only
-    /// be asked while `element_at` can: see where a tap asks. Once one does not answer, or `CUT_OFF_BUDGET` is spent, all
+    /// be asked while `address_at` can: see where a tap asks. Once one does not answer, or `CUT_OFF_BUDGET` is spent, all
     /// of them stay as they were read. `upright` turns a point of the interface to where it is on the screen held upright.
     pub fn mark_cut_off(&self, list: &mut [Element], upright: impl Fn(Point) -> Point, call: &Call) -> Outcome<()> {
         let asking = call.capped(CUT_OFF_BUDGET);
         let mut is_open = false;
-        mark_cut_off(list, |point| self.element_at(upright(point), &asking).map_err(|_| is_open = true).ok());
+        mark_cut_off(list, |point| self.address_at(upright(point), &asking).map_err(|_| is_open = true).ok());
         if is_open { call.check() } else { Ok(()) }
     }
 
@@ -765,10 +767,75 @@ fn draws_home(process: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use objc2::ClassType;
+    use crate::call::CancelToken;
+    use block2::DynBlock;
     use objc2::rc::{Weak, autoreleasepool};
     use objc2::runtime::AnyClass;
+    use objc2::{AnyThread, ClassType, DefinedClass, define_class};
     use objc2_foundation::{NSDictionary, NSObject, NSSize};
+    use std::cell::{Cell, RefCell};
+
+    type OnAnswer = dyn Fn(*mut AnyObject);
+
+    #[derive(Default)]
+    struct Asked {
+        answers: Cell<usize>,
+        /// The type of each request, and the attributes it reads.
+        requests: RefCell<Vec<(u64, Vec<i64>)>>,
+        pending: RefCell<Vec<RcBlock<OnAnswer>>>,
+    }
+
+    define_class!(
+        /// Stands in for CoreSimulator: finds the element at `0xbad` at every point, until it has given all its answers.
+        #[unsafe(super(NSObject))]
+        #[ivars = Asked]
+        struct Simulator;
+
+        impl Simulator {
+            #[unsafe(method(sendAccessibilityRequestAsync:completionQueue:completionHandler:))]
+            fn send(&self, request: &AnyObject, _: *mut AnyObject, on_answer: &DynBlock<OnAnswer>) {
+                let kind: u64 = unsafe { msg_send![request, requestType] };
+                let parameters: Id = unsafe { msg_send![request, parameters] };
+                let options = entry(as_dict(&parameters).expect("parameters"), "parameter");
+                let wanted = options.as_deref().and_then(as_dict).and_then(|options| entry(options, "attributes"));
+                let wanted = wanted.as_deref().and_then(|wanted| wanted.downcast_ref::<NSArray>());
+                self.ivars().requests.borrow_mut().push((kind, wanted.map_or_else(Vec::new, |wanted| wanted.iter().map(|attribute| whole(&attribute)).collect())));
+                let Some(left) = self.ivars().answers.get().checked_sub(1) else { return self.ivars().pending.borrow_mut().push(on_answer.copy()) };
+                self.ivars().answers.set(left);
+                let attributes = NSDictionary::from_slices(&[&*NSNumber::new_i64(attribute::ADDRESS)], &[&*ns("0xbad")]);
+                let result = dict(&[("UIAccessibilitySnapshotKeyAttributes", &attributes)]);
+                let response: Id = unsafe { msg_send![class(c"AXPTranslatorResponse").expect("a class"), new] };
+                let _: () = unsafe { msg_send![&*response, setResultData: &*result] };
+                on_answer.call((Retained::as_ptr(&response).cast_mut(),));
+            }
+        }
+    );
+
+    #[test]
+    fn what_is_cut_off_is_told_by_addresses_alone_and_not_at_all_when_one_is_missing() {
+        let named = |depth, label: &str, y: f64, height: f64| Element {
+            depth,
+            kind: kind::BUTTON,
+            label: label.into(),
+            address: label.into(),
+            frame: Rect { x: 0.0, y, width: 100.0, height },
+            ..Default::default()
+        };
+        let cut_off = |answers: usize| {
+            let simulator = Simulator::alloc().set_ivars(Asked { answers: Cell::new(answers), ..Asked::default() });
+            let simulator: Retained<Simulator> = unsafe { msg_send![super(simulator), init] };
+            let accessibility = Accessibility::connect(&Device::new(Id::from(simulator.clone()))).expect("it takes requests");
+            let mut list = [named(0, "App", 0.0, 800.0), named(1, "Frame", 0.0, 100.0), named(2, "One", 200.0, 50.0), named(2, "Two", 300.0, 50.0)];
+            list[3].address = "0xbad".into();
+            let call = Call::new("snapshot", Duration::from_secs(60), CancelToken::default());
+            accessibility.mark_cut_off(&mut list, |point| point, &call).expect("the call has time left");
+            (list.map(|element| (element.cut_off, element.in_place)), simulator.ivars().requests.take())
+        };
+        let asks: Vec<_> = [(request::HIT_TEST, vec![]), (request::ATTRIBUTE, vec![attribute::ADDRESS])].into_iter().cycle().take(4).collect();
+        let nothing = (false, false);
+        assert_eq!(cut_off(4), ([nothing, nothing, (true, false), (false, true)], asks.clone()));
+        assert_eq!(cut_off(3), ([nothing; 4], asks), "the last answer never comes");
+    }
 
     #[test]
     fn a_notification_of_the_simulator_is_not_kept_for_a_main_queue_that_never_runs() {

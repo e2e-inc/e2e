@@ -1150,11 +1150,11 @@ pub fn outside_candidates(elements: &[Element]) -> Vec<usize> {
 }
 
 /// Marks the elements that a view they are in cuts off whole, and the ones that are found where they lie: see `cut_off`.
-/// `found` is what accessibility finds at a point, which may be nothing, or no answer once it cannot be asked.
+/// `found` is the address of what accessibility finds at a point, which may be nothing, or no answer once it cannot be asked.
 ///
 /// Nothing is marked unless each of them was answered. An element that shows in one that something else was found on is
 /// told only by its own answer, so the answers for some would hide what the rest would show.
-pub fn mark_cut_off(elements: &mut [Element], mut found: impl FnMut(Point) -> Option<Option<Element>>) {
+pub fn mark_cut_off(elements: &mut [Element], mut found: impl FnMut(Point) -> Option<Option<String>>) {
     let candidates = outside_candidates(elements);
     let Some(hits) = candidates.iter().map(|at| found(elements[*at].frame.center())).collect::<Option<Vec<_>>>() else { return };
     let ends = subtree_ends(elements);
@@ -1164,14 +1164,14 @@ pub fn mark_cut_off(elements: &mut [Element], mut found: impl FnMut(Point) -> Op
     }
 }
 
-fn found(elements: &[Element], ends: &[usize], at: usize, hit: Option<&Element>) -> Found {
+fn found(elements: &[Element], ends: &[usize], at: usize, hit: Option<&str>) -> Found {
     // Nothing is found where a view that is no element lies over the element, as the bar that SwiftUI pins over a list.
     let Some(hit) = hit else { return Found::Other };
-    if hit.address.is_empty() {
+    if hit.is_empty() {
         return Found::Around;
     }
     // The system lists some elements twice.
-    let places: Vec<usize> = elements.iter().enumerate().filter(|(_, element)| element.address == hit.address).map(|(place, _)| place).collect();
+    let places: Vec<usize> = elements.iter().enumerate().filter(|(_, element)| element.address == hit).map(|(place, _)| place).collect();
     if places.iter().any(|place| (at..ends[at]).contains(place)) {
         return Found::Own;
     }
@@ -1188,7 +1188,7 @@ fn found(elements: &[Element], ends: &[usize], at: usize, hit: Option<&Element>)
 /// element is found.
 pub fn reached<Hit>(elements: &[Element], at: usize, holder: Option<usize>, tap: Point, screen: Rect, hit: Hit) -> Outcome<Option<Point>>
 where
-    Hit: FnMut(Point) -> Outcome<Option<Element>>,
+    Hit: FnMut(Point) -> Outcome<Option<String>>,
 {
     let element = &elements[at];
     let is_named = |at: &usize| !elements[*at].label.is_empty() || elements[*at].takes_tap();
@@ -1250,7 +1250,7 @@ fn has_selection_overlay(elements: &[Element], ends: &[usize], at: usize, clear:
     clear.contains(point) && elements[at + 1..ends[at]].iter().any(|child| child.identifier == SELECTION_CONTAINER && child.frame.contains(point))
 }
 
-impl<Hit: FnMut(Point) -> Outcome<Option<Element>>> Asked for Asking<'_, Hit> {
+impl<Hit: FnMut(Point) -> Outcome<Option<String>>> Asked for Asking<'_, Hit> {
     fn find(&mut self, points: &[Point]) -> Outcome<Vec<Found>> {
         points
             .iter()
@@ -1259,7 +1259,7 @@ impl<Hit: FnMut(Point) -> Outcome<Option<Element>>> Asked for Asking<'_, Hit> {
                 if hit.is_none() && has_selection_overlay(self.elements, &self.ends, self.at, self.clear, *point) {
                     return Ok(Found::Own);
                 }
-                Ok(found(self.elements, &self.ends, self.at, hit.as_ref()))
+                Ok(found(self.elements, &self.ends, self.at, hit.as_deref()))
             })
             .collect()
     }
@@ -1278,8 +1278,8 @@ impl<Hit: FnMut(Point) -> Outcome<Option<Element>>> Asked for Asking<'_, Hit> {
                 !part.frame.is_empty() && (!part.label.is_empty() || part.takes_tap()) && frame.contains(center) && scroller.frame.contains(center)
             };
             let Some(part) = elements[place + 1..ends[place]].iter().find(tells) else { continue };
-            let found = hit(part.frame.center())?.filter(|found| !found.address.is_empty());
-            if found.is_some_and(|found| elements[place..ends[place]].iter().any(|part| part.address == found.address)) {
+            let found = hit(part.frame.center())?.filter(|found| !found.is_empty());
+            if found.is_some_and(|found| elements[place..ends[place]].iter().any(|part| part.address == found)) {
                 return Ok(Some(scroller.frame));
             }
         }
@@ -2086,7 +2086,7 @@ mod tests {
         let finds = |point: Point| {
             // The bottom edge of the frame itself still counts as inside it, though a touch there goes to the pad.
             let boxes = elements[2..7].iter().filter(|_| point.y <= 344.0);
-            boxes.chain([&elements[7], &elements[8], &elements[10]]).find(|element| holds(element, point)).cloned()
+            boxes.chain([&elements[7], &elements[8], &elements[10]]).find(|element| holds(element, point)).map(|element| element.address.clone())
         };
         let reached = |label: &str| {
             let at = elements.iter().position(|element| element.label == label).unwrap();
@@ -2118,7 +2118,7 @@ mod tests {
             named(3, BUTTON, "Delete all", [100.0, 200.0, 260.0, 120.0]),
         ];
         let on_page = |at: usize| {
-            let finds = |point: Point| Ok(Some(page[if point.y < 200.0 { 3 } else { 5 }].clone()));
+            let finds = |point: Point| Ok(Some(page[if point.y < 200.0 { 3 } else { 5 }].address.clone()));
             super::reached(&page, at, None, page[at].frame.center(), screen, finds).unwrap()
         };
         assert_eq!([on_page(3), on_page(4)], [Some(Point { x: 230.0, y: 192.4 }), None]);
@@ -2135,7 +2135,9 @@ mod tests {
             named(1, OTHER, "Accept the terms", [12.0, 318.0, 300.0, 44.0]),
             Element { address: "box".into(), ..el(2, OTHER, "", [12.0, 328.0, 24.0, 24.0]) },
         ];
-        let on_box = |finds: Option<&Element>| super::reached(&checkbox, 2, Some(1), Point { x: 24.0, y: 340.0 }, screen, |_| Ok(finds.cloned())).unwrap();
+        let on_box = |finds: Option<&Element>| {
+            super::reached(&checkbox, 2, Some(1), Point { x: 24.0, y: 340.0 }, screen, |_| Ok(finds.map(|element| element.address.clone()))).unwrap()
+        };
         assert_eq!(on_box(Some(&checkbox[1])), Some(Point { x: 24.0, y: 340.0 }));
         assert_eq!(on_box(None), None, "a view that is no element lies over the box");
         // The dimmed area beside an open drawer, whose panel scrolls and is listed after it.
@@ -2145,7 +2147,7 @@ mod tests {
             Element { address: "panel".into(), ..el(1, SCROLL_VIEW, "", [0.0, 0.0, 346.0, 874.0]) },
             named(2, BUTTON, "Inbox", [12.0, 137.0, 322.0, 54.0]),
         ];
-        let behind_panel = |point: Point| Ok([&drawer[3], &drawer[1]].into_iter().find(|element| holds(element, point)).cloned());
+        let behind_panel = |point: Point| Ok([&drawer[3], &drawer[1]].into_iter().find(|element| holds(element, point)).map(|element| element.address.clone()));
         assert_eq!(super::reached(&drawer, 1, None, Point { x: 201.0, y: 437.0 }, screen, behind_panel).unwrap(), Some(Point { x: 374.0, y: 437.0 }));
         // An edited UITextView whose own text-selection overlay absorbs HIT_TEST across its frame.
         let field_frame = [25.0, 334.0, 352.0, 94.0];
@@ -2157,7 +2159,11 @@ mod tests {
         ];
         let center = notes[1].frame.center();
         assert_eq!(super::reached(&notes, 1, None, center, screen, |_| Ok(None)).unwrap(), Some(center), "own selection overlay does not cover the field");
-        assert_eq!(super::reached(&notes, 1, None, center, screen, |_| Ok(Some(notes[3].clone()))).unwrap(), None, "a real covering element still blocks it");
+        assert_eq!(
+            super::reached(&notes, 1, None, center, screen, |_| Ok(Some(notes[3].address.clone()))).unwrap(),
+            None,
+            "a real covering element still blocks it"
+        );
         notes[2].frame = Rect { x: 25.0, y: 334.0, width: 20.0, height: 20.0 };
         assert_eq!(
             super::reached(&notes, 1, None, center, screen, |_| Ok(None)).unwrap(),
@@ -2202,7 +2208,9 @@ mod tests {
                 let Rect { x, y, width, height } = element.frame;
                 (x..x + width).contains(&point.x) && (y..y + height).contains(&point.y)
             };
-            let finds = |point: Point| Ok([&elements[5], &elements[3], &elements[2]].into_iter().find(|element| holds(element, point)).cloned());
+            let finds = |point: Point| {
+                Ok([&elements[5], &elements[3], &elements[2]].into_iter().find(|element| holds(element, point)).map(|element| element.address.clone()))
+            };
             super::reached(&elements, 2, None, Point { x: 330.0, y: 202.0 }, screen, finds).unwrap()
         };
         assert_eq!(reached(230.0), Some(Point { x: 265.0, y: 202.0 }), "the middle of what is found beside the panel");
@@ -2230,7 +2238,7 @@ mod tests {
             named(2, BUTTON, "Done", [16.0, 620.0, 60.0, 44.0]),
         ];
         assert_eq!(outside_candidates(&elements), [6, 7], "neither a row that its list hides nor what another process draws is asked about");
-        let (pad, hangs_out) = (elements[8].clone(), elements[7].clone());
+        let (pad, hangs_out) = (elements[8].address.clone(), elements[7].address.clone());
         mark_cut_off(&mut elements, |point| Some(Some(if point.x > 272.0 { pad.clone() } else { hangs_out.clone() })));
         let cut_off: Vec<bool> = elements.iter().map(|element| element.cut_off).collect();
         assert_eq!(cut_off[6..8], [true, false], "the pad is found where the box would be, and the other box where it lies");
@@ -2282,11 +2290,11 @@ mod tests {
         let mut left = 1;
         mark_cut_off(&mut elements, |point| {
             left -= 1;
-            (left >= 0).then(|| Some(read_as[finds(point)].clone()))
+            (left >= 0).then(|| Some(read_as[finds(point)].address.clone()))
         });
         let marked = elements.iter().filter(|element| element.cut_off || element.in_place).count();
         assert_eq!(marked, 0, "an answer for the menu alone hides nothing: its rows were not asked about yet");
-        mark_cut_off(&mut elements, |point| Some(Some(read_as[finds(point)].clone())));
+        mark_cut_off(&mut elements, |point| Some(Some(read_as[finds(point)].address.clone())));
         let tree = read(&elements, ViewportSize { width: 402.0, height: 874.0 }, false);
         let shown: Vec<_> = tree.sources.iter().zip(&tree.nodes).map(|(at, node)| (*at, node.hittable)).collect();
         assert_eq!(shown[2..5], [(2, false), (5, true), (6, true)], "the menu shows and takes no tap, and the row that is found shows with what it holds");
