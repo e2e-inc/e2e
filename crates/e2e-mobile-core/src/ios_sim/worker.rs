@@ -76,19 +76,25 @@ impl<S: 'static> Worker<S> {
 
     /// Runs work that only reads the device.
     pub fn read<T: Send + 'static>(&self, call: &Call, work: impl FnOnce(&mut S, &Call) -> Outcome<T> + Send + 'static) -> Outcome<T> {
-        self.run(call, false, work)
+        self.run(call, Work::Reads, work)
+    }
+
+    /// Runs session-stateful work (`start_video`, `stop_video`, `close`) whose completed `Ok` answer must not be discarded.
+    pub fn keep<T: Send + 'static>(&self, call: &Call, work: impl FnOnce(&mut S, &Call) -> Outcome<T> + Send + 'static) -> Outcome<T> {
+        self.run(call, Work::Keeps, work)
     }
 
     /// Runs work that changes the device, or the app. Its failure is `delivered` once something was sent.
     pub fn act<T: Send + 'static>(&self, call: &Call, work: impl FnOnce(&mut S, &Call) -> Outcome<T> + Send + 'static) -> Outcome<T> {
-        self.run(call, true, work)
+        self.run(call, Work::Acts, work)
     }
 
-    fn run<T: Send + 'static>(&self, call: &Call, acts: bool, work: impl FnOnce(&mut S, &Call) -> Outcome<T> + Send + 'static) -> Outcome<T> {
+    fn run<T: Send + 'static>(&self, call: &Call, kind: Work, work: impl FnOnce(&mut S, &Call) -> Outcome<T> + Send + 'static) -> Outcome<T> {
         call.check()?;
         let (done, answer) = reply(call);
         let started = Arc::new(AtomicBool::new(false));
         let (touched, begun, budget) = (self.touched.clone(), started.clone(), call.clone());
+        let acts = kind == Work::Acts;
         let job: Job<S> = Box::new(move |state| {
             // Its caller may have given up while an earlier call was stuck.
             if budget.check().is_err() {
@@ -97,16 +103,33 @@ impl<S: 'static> Worker<S> {
             touched.store(false, SeqCst);
             begun.store(true, SeqCst);
             let outcome = catch_unwind(AssertUnwindSafe(|| work(state, &budget)));
-            let outcome = outcome.map(|outcome| outcome.map_err(|failure| if acts && touched.load(SeqCst) { failure.delivered() } else { failure }));
+            let changed = touched.load(SeqCst);
+            let outcome = outcome.map(|outcome| (changed, outcome.map_err(|failure| if acts && changed { failure.delivered() } else { failure })));
             done.send(outcome);
         });
         let gone = || DriverFailure::engine("the simulator's thread has ended").with_hint("open the session again");
         self.jobs.as_ref().ok_or_else(gone)?.send(job).map_err(|_| gone())?;
-        await_answer(call, &answer).unwrap_or_else(|_| {
-            let failure = stopped(call);
-            // What the stuck call does from here on is anyone's guess.
-            Err(if acts && started.load(SeqCst) { failure.delivered() } else { failure })
-        })
+        match await_answer(call, &answer) {
+            Ok((changed, Ok(value))) => {
+                let committed = call.token().finish();
+                if committed || kind == Work::Keeps {
+                    Ok(value)
+                } else {
+                    let failure = stopped(call);
+                    Err(if acts && changed { failure.delivered() } else { failure })
+                }
+            }
+            Ok((_, Err(failure))) => {
+                let _ = call.token().finish();
+                Err(failure)
+            }
+            Err(Lost) => {
+                let _ = call.token().finish();
+                let failure = stopped(call);
+                // What the stuck call does from here on is anyone's guess.
+                Err(if acts && started.load(SeqCst) { failure.delivered() } else { failure })
+            }
+        }
     }
 
     /// Ends the thread and waits until it let go of the device, or for `limit`.
@@ -133,7 +156,19 @@ pub fn apart<T: Send + 'static>(call: &Call, work: impl FnOnce(&Call) -> Outcome
         done.send(catch_unwind(AssertUnwindSafe(|| autoreleasepool(|_| work(&budget)))));
     };
     std::thread::Builder::new().name("ios-sim".into()).spawn(run).map_err(|error| DriverFailure::engine(format!("could not start a thread: {error}")))?;
-    await_answer(call, &answer).map_err(|_| stopped(call))?
+    // Do not call `finish()` here: `list_devices` and `doctor` run multiple backends sharing the same token.
+    match await_answer(call, &answer) {
+        Ok(Ok(_)) if call.token().is_cancelled() => Err(stopped(call)),
+        Ok(outcome) => outcome,
+        Err(Lost) => Err(stopped(call)),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Work {
+    Reads,
+    Keeps,
+    Acts,
 }
 
 /// Where work puts its answer. Whoever waits for it is woken once it is there, and once it never will be.
@@ -321,5 +356,50 @@ mod tests {
         let worker = worker(&Arc::default());
         let caught = catch_unwind(AssertUnwindSafe(|| worker.read(&call(5000), |_, _| -> Outcome<()> { panic!("a bug") })));
         assert_eq!(panic_text(&*caught.expect_err("it panicked")), "a bug");
+    }
+
+    #[test]
+    fn a_cancelled_worker_call_returns_cancelled_with_delivery_state_while_keep_preserves_ok() {
+        let touched = Arc::new(AtomicBool::new(false));
+        let worker = worker(&touched);
+
+        let token = CancelToken::default();
+        let read_call = Call::new("snapshot", Duration::from_secs(5), token.clone());
+        let failure = worker
+            .read(&read_call, move |_, _| {
+                token.cancel();
+                Ok(7)
+            })
+            .expect_err("cancelled read must not return Ok");
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::Cancelled, false));
+
+        let token = CancelToken::default();
+        let noop_call = Call::new("openApp", Duration::from_secs(5), token.clone());
+        let failure = worker
+            .act(&noop_call, move |_, _| {
+                token.cancel();
+                Ok(7)
+            })
+            .expect_err("cancelled no-op act must not return Ok");
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::Cancelled, false));
+
+        let token = CancelToken::default();
+        let mut_call = Call::new("openApp", Duration::from_secs(5), token.clone());
+        let failure = worker
+            .act(&mut_call, move |touched, call| {
+                change(touched, call, || Ok(()))?;
+                token.cancel();
+                Ok(7)
+            })
+            .expect_err("cancelled act after change fails with delivered Cancelled");
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::Cancelled, true));
+
+        let token = CancelToken::default();
+        let kept_call = Call::new("stopVideo", Duration::from_secs(5), token.clone());
+        let outcome = worker.keep(&kept_call, move |_, _| {
+            token.cancel();
+            Ok(7)
+        });
+        assert_eq!(outcome, Ok(7), "session-stateful keep preserves its Ok answer");
     }
 }
