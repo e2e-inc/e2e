@@ -2160,7 +2160,7 @@ fn a_runner_that_is_started_again_brings_back_the_app_that_was_last_seen_in_fron
         session.open_app(&open, &call(5000)).unwrap();
         for look in looks {
             *front.lock().unwrap() = *look;
-            session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+            session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
         }
         leave(&mut session).unwrap();
         session.set_location(&LocationParams { latitude: 1.0, longitude: 2.0 }, &call(5000)).unwrap_err();

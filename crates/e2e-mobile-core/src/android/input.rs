@@ -532,25 +532,7 @@ impl Screen for AndroidSession {
     }
 
     fn wait_still(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
-        let started = Instant::now();
-        let limit = Duration::from_millis(params.timeout_ms.into());
-        let mut first = true;
-        loop {
-            let left = limit.saturating_sub(started.elapsed()).min(call.remaining());
-            let idle = self.changed_at.elapsed().as_millis().min(i32::MAX as u128) as u32;
-            let arguments = Arguments::default().count(params.quiet_ms).count(left.min(SETTLE_SLICE).as_millis() as u32).count(idle);
-            // Only the first slice starts to look anew.
-            let arguments = arguments.flag(first);
-            first = false;
-            let answer = self.agent.request(Operation::Settle, &arguments, call)?;
-            let step = Reader::new(&answer).settled()?;
-            if step.settled || started.elapsed() >= limit {
-                let result = SettleResult { settled: step.settled };
-                self.drawing.waited(!result.settled, started);
-                return Ok(result);
-            }
-            call.check()?;
-        }
+        self.wait_still_counted(params, call).map(|(result, _, _)| result)
     }
 
     fn changed_at(&mut self) -> &mut Instant {
@@ -567,6 +549,33 @@ impl Screen for AndroidSession {
             self.read_tree(call)?;
         }
         Ok(self.geometry)
+    }
+}
+
+impl AndroidSession {
+    /// Waits for frames to settle and also returns the frame count and elapsed time for callers that distinguish an
+    /// immediate zero-frame quiet window from a real settled animation.
+    pub(super) fn wait_still_counted(&mut self, params: &SettleParams, call: &Call) -> Outcome<(SettleResult, u32, Duration)> {
+        let started = Instant::now();
+        let limit = Duration::from_millis(params.timeout_ms.into());
+        let mut first = true;
+        loop {
+            let left = limit.saturating_sub(started.elapsed()).min(call.remaining());
+            let idle = self.changed_at.elapsed().as_millis().min(i32::MAX as u128) as u32;
+            let arguments = Arguments::default().count(params.quiet_ms).count(left.min(SETTLE_SLICE).as_millis() as u32).count(idle);
+            // Only the first slice starts to look anew.
+            let arguments = arguments.flag(first);
+            first = false;
+            let answer = self.agent.request(Operation::Settle, &arguments, call)?;
+            let step = Reader::new(&answer).settled()?;
+            let elapsed = started.elapsed();
+            if step.settled || elapsed >= limit {
+                let result = SettleResult { settled: step.settled };
+                self.drawing.waited(!result.settled, started);
+                return Ok((result, step.frames, elapsed));
+            }
+            call.check()?;
+        }
     }
 }
 

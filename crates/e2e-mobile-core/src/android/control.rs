@@ -311,7 +311,7 @@ impl AndroidSession {
                     {
                         checked_foreign = Some(foreign.to_owned());
                         if self.own_task_hosts(package, foreign, call)? {
-                            return Ok(Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None, pid: None }));
+                            return Ok(Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None }));
                         }
                     }
                     if reclaims && lost.is_some_and(|since| since.elapsed() >= FRONT_LOST) {
@@ -329,7 +329,7 @@ impl AndroidSession {
                     {
                         checked_opener = Some(foreign.to_owned());
                         if self.handed_over(package, foreign, began, call)? {
-                            return Ok(Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None, pid: None }));
+                            return Ok(Some(ForegroundAppInfo { bundle_id: package.to_owned(), name: None }));
                         }
                     }
                     other = shown;
@@ -892,17 +892,17 @@ impl AndroidSession {
             // browser redraws can exceed 1 s, so wait for 150 ms of quiet up to 2 s and retry once if the first settle saw no frames.
             self.changed_at = Instant::now();
             let capped = call.capped(Duration::from_secs(2));
-            let finish = |session: &mut Self| match session.wait_still(&SettleParams { quiet_ms: 150, timeout_ms: 2000 }, &capped) {
+            let finish = |session: &mut Self| match session.wait_still_counted(&SettleParams { quiet_ms: 150, timeout_ms: 2000 }, &capped) {
                 Ok(result) => call.check().map(|()| Some(result)).map_err(DriverFailure::delivered),
                 Err(failure) if failure.code == DriverErrorCode::Timeout && !call.remaining().is_zero() => {
                     call.check().map(|()| None).map_err(DriverFailure::delivered)
                 }
                 Err(failure) => Err(failure.delivered()),
             };
-            if let Some(first) = finish(self)?
-                && first.frames == 0
+            if let Some((first, frames, elapsed)) = finish(self)?
+                && frames == 0
                 && first.settled
-                && first.waited_ms < 250.0
+                && elapsed < Duration::from_millis(250)
             {
                 self.changed_at = Instant::now();
                 let _ = finish(self)?;
