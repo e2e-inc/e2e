@@ -10,7 +10,6 @@ export interface ReplayState {
   readonly effect: 'none' | 'inFlight' | 'confirmed' | 'unknown';
   readonly source: 'none' | 'replay' | 'live';
   readonly replayRan: boolean;
-  readonly modelCalls: number;
   readonly mutatingDispatches: number;
   readonly unsentDispatches?: number;
   readonly statementDispatches: number;
@@ -30,7 +29,7 @@ export interface ReplayState {
 
 export type ReplayEvent =
   | readonly ['lookup', hit: boolean]
-  | readonly ['runCode' | 'scriptError' | 'nextBlock' | 'nextStatement' | 'takeOver' | 'lock' | 'cancel' | 'deadline' | 'reject']
+  | readonly ['startAction' | 'endAction' | 'scriptError' | 'nextStatement' | 'takeOver' | 'lock' | 'cancel' | 'deadline' | 'reject']
   | readonly ['arm' | 'dispatch', target: ReplayPort]
   | readonly ['result', confirmed: boolean]
   | readonly ['complete' | 'adjudicate', ok: boolean]
@@ -50,7 +49,6 @@ function initialState(strict: boolean): MachineState {
     effect: 'none',
     source: 'none',
     replayRan: false,
-    modelCalls: 0,
     mutatingDispatches: 0,
     statementDispatches: 0,
     doubleMutated: false,
@@ -78,7 +76,7 @@ function miss(state: MachineState): Change {
 }
 
 function readOnly(state: MachineState): Change {
-  return state.strict ? { phase: 'failed' } : { phase: 'verifyOnly', fenced: true, modelCalls: state.modelCalls + 1 };
+  return state.strict ? { phase: 'failed' } : { phase: 'verifyOnly', fenced: true };
 }
 
 function abort(state: MachineState): Change {
@@ -97,11 +95,6 @@ function locked(state: MachineState): Change {
 
 function handsOver({ source, strict, edited, effect, statementDispatches }: MachineState): boolean {
   return source === 'replay' && !strict && !edited && effect === 'confirmed' && statementDispatches === 0;
-}
-
-function scriptError(state: MachineState): Change {
-  if (state.effect !== 'none') return locked(state);
-  return state.source === 'live' ? { partial: true, phase: 'live' } : miss(state);
 }
 
 function completed(state: MachineState, ok: boolean): Change {
@@ -125,8 +118,10 @@ function transition(state: MachineState, event: ReplayEvent): Change | undefined
     case 'lookup':
       if (phase !== 'lookup') return undefined;
       return event[1] ? { source: 'replay', replayRan: true, phase: 'executing' } : miss(state);
-    case 'runCode':
-      return phase === 'live' ? { modelCalls: state.modelCalls + 1, source: 'live', phase: 'executing' } : undefined;
+    case 'startAction':
+      return phase === 'live' ? { source: 'live', phase: 'executing' } : undefined;
+    case 'endAction':
+      return running && state.source === 'live' ? { phase: 'live' } : undefined;
     case 'arm':
       if (!running || state.effect === 'unknown') return undefined;
       return { port: event[1], settledEffect: state.effect === 'confirmed' ? 'confirmed' : 'none', effect: 'inFlight', pending: 'armed' };
@@ -152,9 +147,7 @@ function transition(state: MachineState, event: ReplayEvent): Change | undefined
       if (event[1]) return { effect: 'confirmed', pending: 'idle', port: 'none' };
       return { effect: 'unknown', pending: 'idle', port: 'none', partial: true, fenced: true, ...readOnly(state) };
     case 'scriptError':
-      return running ? scriptError(state) : undefined;
-    case 'nextBlock':
-      return running && state.source === 'live' ? { phase: 'live' } : undefined;
+      return running && state.source === 'replay' && state.effect === 'none' ? miss(state) : undefined;
     case 'nextStatement':
       return running && state.source === 'replay' ? { statementDispatches: 0 } : undefined;
     case 'takeOver':

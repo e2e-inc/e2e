@@ -7,7 +7,7 @@ import { clampToViewport } from '../internal/geometry.ts';
 import { timestamp } from '../internal/ids.ts';
 import { refuseUrlCredentials } from '../internal/urls.ts';
 import { OperationQueue } from '../internal/operation-queue.ts';
-import { Deadline, pollDelay, sleep } from '../internal/time.ts';
+import { Deadline, pollDelay, sleep, withTimeout } from '../internal/time.ts';
 import { isMarkedUnsent } from '../internal/unsent.ts';
 import { WatchedPromise } from '../internal/watched-promise.ts';
 import { AttemptBudget } from '../run/budget.ts';
@@ -59,13 +59,21 @@ export interface CodeBlock {
   readonly unawaited: Set<Promise<unknown>>;
   readonly performed: string[];
   closed: boolean;
-  sent: number;
   moves: number;
-  checks: number;
   servicesUsed: boolean;
-  toolsUsed: boolean;
+  readonly showsDone: (() => Promise<unknown>) | undefined;
   outcome: { looks: number; checks: number };
+  done?: boolean;
   uncertain?: string;
+}
+
+interface Glance {
+  seen: boolean;
+}
+
+export interface BlockOptions {
+  readonly alerts?: AlertWatch | undefined;
+  readonly showsDone?: (() => Promise<unknown>) | undefined;
 }
 
 export interface FenceHost {
@@ -155,6 +163,7 @@ const SEARCHES_BY_SCROLLING = 'screen.scrollUntilVisible';
 const TAB_WAIT_SHARE = 0.8;
 const TOOL_LOOK_MS = 10_000;
 const LOOK_REUSE_MS = 2_000;
+const MAX_GLANCE_MS = 3_000;
 
 export class CodeFence {
   readonly session: TargetSession;
@@ -166,6 +175,7 @@ export class CodeFence {
   private readonly calls = new AsyncLocalStorage<CodeCall>();
   private readonly committing = new AsyncLocalStorage<true>();
   private readonly reading = new AsyncLocalStorage<true>();
+  private readonly glances = new AsyncLocalStorage<Glance>();
   private readonly located = new Map<string, SemanticNode>();
   private block: CodeBlock | undefined;
 
@@ -180,11 +190,11 @@ export class CodeFence {
     this.budget.end();
   }
 
-  open(access: CodeAccess, timeoutMs: number, alerts?: AlertWatch): { readonly block: CodeBlock; readonly abort: AbortController } {
+  open(access: CodeAccess, timeoutMs: number, { alerts, showsDone }: BlockOptions = {}): { readonly block: CodeBlock; readonly abort: AbortController } {
     if (this.block !== undefined) throw new TestError('INVALID_ARGUMENT', 'step code is already running');
     const abort = this.budget.enter(this.host.signal, Math.min(timeoutMs, this.host.deadline.remaining()));
     const block: CodeBlock = {
-      access, alerts, signal: this.budget.signal, pending: new Set(), unawaited: new Set(), performed: [], closed: false, sent: 0, moves: 0, checks: 0, servicesUsed: false, toolsUsed: false, outcome: { looks: 0, checks: 0 },
+      access, alerts, showsDone, signal: this.budget.signal, pending: new Set(), unawaited: new Set(), performed: [], closed: false, moves: 0, servicesUsed: false, outcome: { looks: 0, checks: 0 },
     };
     this.block = block;
     return { block, abort };
@@ -221,7 +231,6 @@ export class CodeFence {
   checked(): void {
     const block = this.blocks.getStore();
     if (block === undefined || block.closed) return;
-    block.checks += 1;
     block.outcome.checks += 1;
   }
 
@@ -249,10 +258,8 @@ export class CodeFence {
 
   tool<T>(name: string, mutates: boolean, body: () => Promise<T>): Promise<T> {
     const reported = (): Promise<T> => this.reported(`tool:${name}`, body);
-    return this.runCall('agent', `tools.${name}`, '', () => {
-      this.active.toolsUsed = true;
-      return mutates ? this.commit('tools', { action: `tool:${name}` }, { signal: this.active.signal, timeoutMs: TOOL_LOOK_MS, origin: 'agent' }, reported) : reported();
-    });
+    return this.runCall('agent', `tools.${name}`, '', () =>
+      (mutates ? this.commit('tools', { action: `tool:${name}` }, { signal: this.active.signal, timeoutMs: TOOL_LOOK_MS, origin: 'agent' }, reported) : reported()));
   }
 
   private get searching(): boolean {
@@ -266,6 +273,7 @@ export class CodeFence {
   }
 
   private runCall<T>(_kind: string, api: string, label: string, body: () => Promise<T>, options: { readonly verifies?: boolean } = {}): Promise<T> {
+    if (this.glances.getStore() !== undefined) return this.glances.run({ seen: false }, body);
     let block: CodeBlock;
     try {
       block = this.active;
@@ -309,6 +317,13 @@ export class CodeFence {
 
   private async look<T>({ timeoutMs }: Pick<EngineCall, 'timeoutMs'>, body: () => Promise<T>): Promise<T> {
     const block = this.active;
+    const glance = this.glances.getStore();
+    if (glance !== undefined) {
+      if (glance.seen) throw new TestError('ASSERTION_FAILED', 'the check does not hold yet');
+      const seen = await body();
+      glance.seen = true;
+      return seen;
+    }
     block.outcome.looks += 1;
     const startedMs = Date.now();
     const seen = await body();
@@ -316,7 +331,7 @@ export class CodeFence {
     return seen;
   }
 
-  private async inTurn<T>(dispatch: Dispatch, body: (block: CodeBlock, call: CodeCall, queuedMs: number) => Promise<T>, nested: () => Promise<T>): Promise<T> {
+  private async inTurn<T>(dispatch: Dispatch, body: (block: CodeBlock, call: CodeCall, queuedMs: number) => Promise<T>, nested: () => Promise<T>, changes = false): Promise<T> {
     const block = this.active;
     if (this.committing.getStore() === true) return nested();
     const call = this.calls.getStore();
@@ -325,10 +340,11 @@ export class CodeFence {
     call.turn ??= this.turns.take();
     await call.turn;
     return call.commits.run(async () => {
-      const queuedMs = Date.now() - askedMs;
       if (call.ended || block.closed) throw new TestError('CANCELLED', `${call.name} ended before it acted`);
       this.requireAccess(block, call.name);
       if (block.unawaited.size > 0) throw new TestError('INVALID_ARGUMENT', `${call.name} was not sent: a read before it was not awaited; await every call so they run in order`);
+      if (changes) await this.refuseDone(block);
+      const queuedMs = Date.now() - askedMs;
       if (!call.reserved) {
         call.reserved = true;
         await this.host.reserve();
@@ -388,7 +404,6 @@ export class CodeFence {
     if (!this.machine.send(['arm', 'screen'])) return;
     this.machine.send(['dispatch', 'screen']);
     this.machine.send(['result', false]);
-    block.sent += 1;
     block.uncertain = name;
   }
 
@@ -402,14 +417,12 @@ export class CodeFence {
       requireSendable(block);
       if (!this.machine.send(['arm', port])) this.requireOpenGate(call.name, true);
       this.machine.send(['dispatch', port]);
-      block.sent += 1;
       try {
         const value = await body(left);
         this.machine.send(['result', true]);
         return value;
       } catch (cause) {
         if (port === 'screen' && isUnsent(cause, unsentOnTimeout)) {
-          block.sent -= 1;
           this.machine.send(['reject']);
         } else if (this.machine.send(['result', false])) {
           block.uncertain = call.name;
@@ -419,7 +432,25 @@ export class CodeFence {
     }, async () => {
       await prepare?.();
       return body(operation);
-    });
+    }, true);
+  }
+
+  private async refuseDone(block: CodeBlock): Promise<void> {
+    requireSendable(block);
+    block.done ??= await this.isDone(block);
+    requireSendable(block);
+    if (block.done) throw new TestError('ACTION_FAILED', 'the outcome this recording checks for was already on the screen before its first action, so it sent nothing');
+  }
+
+  private async isDone({ showsDone }: CodeBlock): Promise<boolean> {
+    if (showsDone === undefined) return false;
+    const timeoutMs = Math.min(MAX_GLANCE_MS, this.host.deadline.remaining() / 2);
+    try {
+      await withTimeout(this.glances.run({ seen: false }, showsDone), timeoutMs, () => new TestError('ASSERTION_FAILED', 'the look for the outcome took too long'));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private requireAccess(block: CodeBlock, name: string): void {

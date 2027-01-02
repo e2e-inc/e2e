@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { RecordableAction } from '../../src/agent/actions.ts';
 import { compileCheck } from '../../src/agent/compile-checks.ts';
 import { compileAction, compileTool, spellWithParams } from '../../src/agent/compile-replay.ts';
-import { findLocator, seenProber } from '../../src/agent/locator-code.ts';
+import { findLocator, seenProber, seenTarget, type LineQuery, type SeenTarget } from '../../src/agent/locator-code.ts';
 import type { RedactedNode } from '../../src/agent/observation.ts';
 
 const spell = spellWithParams([
@@ -40,6 +40,7 @@ describe('compileAction', () => {
     [{ name: 'hoverAt', point: { x: 1, y: 1 }, viewport }, 'bare point'],
     [{ name: 'tap', locator: { reason: 'two controls match' } }, 'two controls match'],
     [{ name: 'drag', locator: field, destination: {} }, 'not in the accessibility tree'],
+    [{ name: 'scrollUntil', text: 'Row 512', direction: 'down', screens: 4, node: {}, locator: { reason: 'two lists match' }, found: field }, 'two lists match'],
   ])('refuses %o, which no line repeats', (action, why) => {
     expect(lineOf(action)).toMatch(/^not recorded: /u);
     expect(lineOf(action)).toContain(why);
@@ -56,7 +57,41 @@ describe('compileTool', () => {
   });
 });
 
+const nodeOf = (id: string, fields: object, children: readonly RedactedNode[] = []): RedactedNode => ({ ref: { id, revision: 'r1' }, ...fields, children }) as unknown as RedactedNode;
+
+function screenOf(root: RedactedNode) {
+  const nodes = new Map<string, RedactedNode>();
+  const parents = new Map<string, string>();
+  const visit = (node: RedactedNode): void => {
+    nodes.set(node.ref.id, node);
+    for (const child of node.children ?? []) {
+      parents.set(child.ref.id, node.ref.id);
+      visit(child);
+    }
+  };
+  visit(root);
+  return { nodes, parents };
+}
+
+describe('findLocator for the only control of its kind', () => {
+  it.each([
+    ['names the row it is in', { title: 'Acme' }, "screen.getByRole('listitem').filter({ has: screen.getByText('Acme') }).getByRole('button', 'Pay')"],
+    ['leaves out a title made for this run', { title: 'Order 48213' }, "screen.getByRole('button', 'Pay')"],
+    ['leaves out a title the control says itself', { title: 'Acme', name: 'Pay Acme' }, "screen.getByRole('button', 'Pay Acme')"],
+  ])('%s', async (_what, { title, name = 'Pay' }: { title: string; name?: string }, code) => {
+    const screen = screenOf(nodeOf('root', { role: 'document' }, [nodeOf('row', { role: 'listitem' }, [nodeOf('title', { text: title }), nodeOf('pay', { role: 'button', name })])]));
+    expect(await findLocator(seenTarget('pay', screen)!, { spell, redact: (text) => text, probe: seenProber(false), ownRow: 'require' })).toMatchObject({ code });
+  });
+});
+
 describe('compileCheck', () => {
+  it('keeps a check inside the container it names', async () => {
+    const screen = screenOf(nodeOf('root', { role: 'document' }, [nodeOf('a', { role: 'group', testId: 'invoice-A' }, [nodeOf('paid', { text: 'Paid' })])]));
+    const locate = (target: SeenTarget, queries: readonly LineQuery[]) => findLocator(target, { queries, spell, redact: (text: string) => text, probe: seenProber(false) });
+    expect(await compileCheck({ withinTestId: 'invoice-A', text: 'Paid', check: 'visible' }, screen, locate, spell, true))
+      .toEqual({ code: "await expect(screen.getByTestId('invoice-A').getByText('Paid')).toBeVisible();" });
+  });
+
   it('refuses an exact text check on a textless node instead of downgrading to testId visibility', async () => {
     const save = { ref: { id: 'n1', revision: 'r1' }, role: 'button', name: 'Saved', testId: 'save-btn' } as unknown as RedactedNode;
     const twin = { ref: { id: 'n2', revision: 'r1' }, role: 'button', name: 'Saved' } as unknown as RedactedNode;

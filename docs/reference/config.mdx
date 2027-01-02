@@ -2489,9 +2489,9 @@ Each `act` step includes cache details in the
 | `no-entry` | No recording matches this step and params. | The next verified pass records it. |
 | `retry` | Retries skip replay and call the model (unless `--strict-cache` is on). | Nothing. |
 | `invalid-entry` | The file can't be read, doesn't parse, or belongs to another step. | Check the step detail. Fix the file or delete it. |
-| `action-failed` | The code failed, for example because a control is gone, a locator matches several, or its check didn't pass. | If the UI changed, the next passing run updates the recording. |
+| `action-failed` | The code failed, for example because a control is gone, a locator matches several, or the step [didn't start where the recording did](#where-a-replay-may-start). | If the UI changed, the next passing run updates the recording. |
 | `action-uncertain` | An action failed and may have taken effect. | Check the app. |
-| `end-mismatch` | The code ran to its end, but no `expect` passed after its last action, or an [unexpected alert](#unexpected-alerts) showed. | Check for a real regression, or a check that's too strict. |
+| `end-mismatch` | The code ran to its end, but no `expect` passed after its last action, or an [unexpected alert](#unexpected-alerts) showed there. | Check for a real regression, or a check that's too strict. |
 
 In the JSON report, `step.cache.write` records what happened to the file:
 
@@ -2518,7 +2518,8 @@ recording, so the next run records the step again. That happens when:
 - an action may or may not have gone through, or a tool with `mutates: true`
   threw,
 - as many actions ran as were recorded, so what failed is the check of the
-  outcome,
+  outcome, or an [unexpected alert](#unexpected-alerts) showed after the last
+  one. The step fails even if the agent reports that the screen looks right,
 - an action went through and you [edited the file](#review-and-edit-recordings)
   by hand,
 - code you added failed partway through a statement that had already acted, such
@@ -2532,6 +2533,20 @@ and the agent can inspect the screen and recover.
 Scrolling to find something doesn't count as an action, but a swipe does: it
 can delete a row or refresh a list.
 
+### Where a replay may start
+
+A replay checks two things before it sends its first action. If either fails,
+it sends nothing and the step is a miss, or `REPLAY_STALE` under
+`--strict-cache`.
+
+- **The route.** When a recording's first line acts on the current screen
+  instead of navigating, its header holds the `route` the step started on. A
+  `Pay` recorded on `/invoices/A` doesn't press `Pay` on `/drafts/B`. Hosts,
+  the base path, and query strings aren't compared, and generated ids match any
+  value. A recording with no `route` skips this check.
+- **The outcome.** If every check at the end of the recording already passes,
+  the replay can't tell whether its actions worked, so it doesn't send them.
+
 ### Limits and gaps
 
 A step that passes isn't saved when:
@@ -2543,6 +2558,8 @@ A step that passes isn't saved when:
 - it typed or passed on a value that was made during the run, such as an order
   number on the screen, a code a tool returned, or text from a screenshot. Read
   that value in the test and pass it with [`unique()`](/reference/agent#unique),
+- a [`unique()`](/reference/agent#unique) value can't be told apart from other
+  text, such as another param with the same value,
 - no locator finds a control again, for example because only its position, a
   count such as "Row 1 of 2", a generated name, or a secret tells it apart.
   Give the control, its row, or its iframe a name or a test id,
@@ -2582,8 +2599,9 @@ action's timeout.
   `agent.act` step before it ended on. Numbers and codes that hold a digit can
   differ, so "Order 12 placed" matches "Order 13 placed".
 - Under `--strict-cache` the step fails with `REPLAY_STALE` and names the alert.
-  Otherwise the agent takes over. If it finishes the remaining actions and the
-  test passes, the new recording accepts the alert.
+  Otherwise the agent does the actions that are left, and if the test passes,
+  the new recording accepts the alert. When the alert shows after the last
+  action, the agent can only look and the step fails.
 - A replay can miss an alert that shows only briefly, and can't see one on a
   screen it reads as a screenshot only. If a step must never show an alert, check
   for it in the test.
@@ -2600,6 +2618,7 @@ test: tests/cart.e2e.ts::adds an item
 target: web
 kind: act
 actions: 2
+route: "/shop"
 provider: openai
 model: gpt-6-luna-fast
 key: 3f9c2a1b7d40e5a6…
@@ -2631,8 +2650,9 @@ of them:
 | `tools` | Your [project tools](/tools), as `await tools.fetchOtp({ email })`. |
 
 The header between the `---` lines holds the cache key, a summary, the number of
-actions, the model that recorded the step, and a hash of each alert it saw. Recordings never hold prompts,
-transcripts, screenshots, or page contents.
+actions, the route the step started on, the model that recorded it, and a hash
+of each alert it saw. Recordings never hold prompts, transcripts, screenshots,
+or page contents.
 
 ### Review and edit recordings
 

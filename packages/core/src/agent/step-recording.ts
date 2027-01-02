@@ -7,6 +7,7 @@ import type { ProjectToolCall } from './action-dispatcher.ts';
 import type { FillSource, RecordableAction } from './actions.ts';
 import { showsOutcome, stepExpect, type CodeRunner } from './code-run.ts';
 import { codeContainsSecret, compileCode, describeCodeError } from './code-source.ts';
+import { isCheck, startsOnScreen } from './code-statements.ts';
 import { checkMismatch, compileCheck, heldAlready, provesPresence } from './compile-checks.ts';
 import { compileAction, compileTool, spellWithParams, type Compiled } from './compile-replay.ts';
 import { derivedJoinReason, derivedReason, type DerivedReason } from './derived.ts';
@@ -18,7 +19,8 @@ import type { SemanticAgentObservation } from './observation.ts';
 import type { ObservationFeed, Resolved } from './observation-feed.ts';
 import type { ReplayMachine, ReplayPort } from './replay-machine.ts';
 import type { StepAccounting } from './step-accounting.ts';
-import { paramExpression, spelledParam, type ParamTemplate } from './step-params.ts';
+import { routeOf } from './start-route.ts';
+import { ambiguousTemplates, paramExpression, spelledParam, type ParamTemplate } from './step-params.ts';
 import { parseToolInput } from './tool.ts';
 
 const CHECK_CALL_MS = 3_000;
@@ -30,7 +32,6 @@ const SMALL_NUMBER = 1_000;
 const MIN_URL_DIGITS = 4;
 const MIN_CODE_DIGITS = 4;
 const LIVE_TRIES = 10;
-const CHECK_LINE = /^await (?:expect\(|screen\..*\.waitFor\()/u;
 const DOM_PLATFORMS: ReadonlySet<string> = new Set(['web', 'electron']);
 
 const DERIVED_FROM: Readonly<Record<DerivedReason, string>> = {
@@ -53,7 +54,14 @@ export interface StepRecordingOptions {
 
 export type ToolInput = { readonly input: unknown } | { readonly why: string };
 
-export type RecordedCode = { readonly body: string; readonly actions: number; readonly alerts: readonly string[] } | { readonly body?: undefined; readonly why: string };
+export type RecordedCode = { readonly body: string; readonly actions: number; readonly alerts: readonly string[]; readonly route?: string } | { readonly body?: undefined; readonly why: string };
+
+interface ResumedRecording {
+  readonly actions: number;
+  readonly moved: boolean;
+  readonly alerts: readonly string[];
+  readonly route: string | undefined;
+}
 
 export class StepRecording {
   private wanted = false;
@@ -70,19 +78,23 @@ export class StepRecording {
   private typed: string[] = [];
   private readonly toolTexts = new Set<string>();
   private alerts: readonly string[] = [];
+  private start: { readonly route: string | undefined } | undefined;
+  private readonly ambiguous: ReadonlySet<ParamTemplate>;
   private readonly spell;
 
   constructor(private readonly options: StepRecordingOptions) {
-    this.spell = spellWithParams(options.templates);
+    this.ambiguous = ambiguousTemplates(options.templates, options.params, options.instruction);
+    this.spell = spellWithParams(options.templates, this.ambiguous);
   }
 
   record(wanted: boolean): void {
     this.wanted = wanted;
   }
 
-  resume(prefix: readonly string[], rest: readonly string[], actions: number, moved: boolean, alerts: readonly string[]): void {
+  resume(prefix: readonly string[], rest: readonly string[], { actions, moved, alerts, route }: ResumedRecording): void {
     this.alerts = alerts;
-    this.provenChecks = rest.map((code) => code.trim()).filter((code) => CHECK_LINE.test(code));
+    this.start = { route };
+    this.provenChecks = rest.map((code) => code.trim()).filter((code) => isCheck(code));
     this.lines = prefix.map((code) => code.trim()).filter((code) => code !== '');
     this.actions = actions;
     this.moved = moved;
@@ -94,7 +106,9 @@ export class StepRecording {
   }
 
   starts(): void {
-    const { latest } = this.options.feed;
+    const { feed, runtime, templates } = this.options;
+    const { latest } = feed;
+    this.start ??= { route: latest?.location === undefined ? undefined : routeOf(latest.location, runtime.engine.session.baseUrl?.basePath, templates) };
     this.before ??= latest?.kind === 'semantic' ? latest : 'unseen';
   }
 
@@ -139,7 +153,7 @@ export class StepRecording {
     const target = seenTarget(node.ref.id, observation);
     if (target === undefined) return { reason: 'the node is not on the screen' };
     const byTestId = node.testId === undefined || isMinted(node.testId) ? [] : [{ testId: node.testId }];
-    return this.find(target, [...byTestId, ...nodeQueries(node)], observation.truncated);
+    return this.find(target, [...byTestId, ...nodeQueries(node)], observation.truncated, { inOwnRow: true });
   }
 
   acted(action: RecordableAction): void {
@@ -242,13 +256,19 @@ export class StepRecording {
     if (!machine.state.staged) return { why: 'no check showed its outcome' };
     const body = [...this.lines, ...this.checks].join('\n');
     if (codeContainsSecret(body, runtime.redact)) return { why: 'the code holds a secret value' };
-    const spelled = spelledParam(body, templates, 'substring');
-    if (spelled !== undefined) return { why: `the code spells out ${paramExpression(spelled.pointer)}` };
+    const spelled = spelledParam(body, templates);
+    if (spelled !== undefined) return { why: this.spelledWhy(spelled) };
     const { shownAlerts } = this.options.feed;
     const unlisted = shownAlerts.find(({ listed }) => !listed);
     if (unlisted !== undefined) return { why: `the screen was too long to show the agent this alert: ${JSON.stringify(unlisted.text)}` };
     const shown = shownAlerts.map(({ text }) => alertDigest(text, templates));
-    return { body, actions: this.actions, alerts: [...new Set([...this.alerts, ...shown])].toSorted() };
+    const route = startsOnScreen(this.lines) ? this.start?.route : undefined;
+    return { body, actions: this.actions, alerts: [...new Set([...this.alerts, ...shown])].toSorted(), ...(route === undefined ? {} : { route }) };
+  }
+
+  private spelledWhy(spelled: ParamTemplate): string {
+    const param = paramExpression(spelled.pointer);
+    return this.ambiguous.has(spelled) ? `the value of ${param} is also fixed text or another param, so nothing tells which of them the code needs` : `the code spells out ${param}`;
   }
 
   private note(texts: readonly string[]): void {
@@ -257,8 +277,8 @@ export class StepRecording {
 
   private open(): boolean {
     const { machine } = this.options;
-    if (machine.state.phase === 'executing') machine.send(['nextBlock']);
-    return machine.send(['runCode']);
+    if (machine.state.phase === 'executing') machine.send(['endAction']);
+    return machine.send(['startAction']);
   }
 
   private add(compiled: Compiled, actions: number): void {
@@ -292,10 +312,11 @@ export class StepRecording {
     const { feed, runtime, accounting, runner } = this.options;
     const screen = feed.latest;
     if (screen?.kind !== 'semantic') return 'its last screen has no accessibility tree';
+    if (!verify.some(provesPresence)) return 'its checks name nothing the screen shows, and a blank screen passes them too';
     const checks: string[] = [];
     try {
       for (const check of verify) {
-        const compiled = await compileCheck(check, screen, (target, queries, onlyQueries) => this.find(target, queries, screen.truncated, onlyQueries), this.spell, stepExpect.get(globalThis) !== undefined);
+        const compiled = await compileCheck(check, screen, (target, queries, onlyQueries) => this.find(target, queries, screen.truncated, { onlyQueries }), this.spell, stepExpect.get(globalThis) !== undefined);
         if ('why' in compiled) return compiled.why;
         checks.push(compiled.code);
       }
@@ -303,7 +324,7 @@ export class StepRecording {
       const { before, provenChecks } = this;
       const provedBefore = provenChecks.length > 0 && provenChecks.every((code) => checks.includes(code));
       if (!provedBefore && typeof before === 'object' && verify.every((check) => heldAlready(check, before, screen))) return 'its checks already held before the step acted';
-      const run = compileCode(this.checks.join('\n'), () => undefined);
+      const run = compileCode(this.checks.join('\n'));
       const { actionTimeout, assertionTimeout } = runtime.config;
       const timeouts = { action: Math.min(actionTimeout, CHECK_CALL_MS), assertion: Math.min(assertionTimeout, CHECK_CALL_MS) };
       const { block, thrown } = await runner.run((scope) => run(scope), 'read', timeouts, Math.max(1, Math.min(accounting.remainingMs(), CHECK_CALL_MS * (this.checks.length + 1))));
@@ -314,7 +335,7 @@ export class StepRecording {
     }
   }
 
-  private async find(target: SeenTarget, queries: readonly LineQuery[], truncated: boolean, onlyQueries?: boolean): Promise<FoundLocator> {
+  private async find(target: SeenTarget, queries: readonly LineQuery[], truncated: boolean, { onlyQueries, inOwnRow = false }: { readonly onlyQueries?: boolean | undefined; readonly inOwnRow?: boolean } = {}): Promise<FoundLocator> {
     const { runtime, templates } = this.options;
     const { redact } = runtime;
     const search: Omit<LocatorSearch, 'probe'> = {
@@ -322,16 +343,16 @@ export class StepRecording {
       queries,
       ...(onlyQueries === true ? { onlyQueries: true } : {}),
       spell: this.spell,
-      avoid: (text) => text.includes('<secret:') || spelledParam(this.spell(text), templates, 'substring') !== undefined,
+      avoid: (text) => text.includes('<secret:') || spelledParam(this.spell(text), templates) !== undefined,
     };
     const framed = (target.node.framePath?.length ?? 0) > 0;
     const dom = DOM_PLATFORMS.has(runtime.target.platform);
     if (!framed && !truncated) {
-      const seen = await findLocator(target, { ...search, probe: seenProber(dom), textOnly: dom });
+      const seen = await findLocator(target, { ...search, probe: seenProber(dom), textOnly: dom, ...(inOwnRow ? { ownRow: 'require' } : {}) });
       if (!('reason' in seen)) return seen;
     }
     const resolveLive = (expression: Parameters<LocatorSearch['probe']>[0]) => runtime.engine.forAgent().readAllNow(expression);
-    const live: LocatorSearch = { ...search, probe: liveProber(resolveLive, redact), textOnly: dom, ...(dom ? { wholeText: wholeTextReader(resolveLive, redact) } : { tries: LIVE_TRIES }) };
+    const live: LocatorSearch = { ...search, probe: liveProber(resolveLive, redact), textOnly: dom, ...(inOwnRow ? { ownRow: 'prefer' } : {}), ...(dom ? { wholeText: wholeTextReader(resolveLive, redact) } : { tries: LIVE_TRIES }) };
     try {
       return framed ? await findFrameLocator(target, live, resolveLive) : await findLocator(target, live);
     } catch (cause) {
@@ -373,7 +394,11 @@ export class StepRecording {
     if ([...texts, ...plainTexts(input, true)].some((text) => runtime.redact(text) !== text || text.includes('<secret:'))) return { why: `${name} was given or returned a secret` };
     const words = [...plainTexts(input)].filter((word) => !/^-?\d+$/u.test(word) || Math.abs(Number(word)) >= SMALL_NUMBER);
     const why = this.derived(`it gave ${name} a value`, words);
-    return why === undefined ? { code: compileTool(name, input, this.spell) } : { why };
+    if (why !== undefined) return { why };
+    const sent = [...plainTexts(input)];
+    const twice = this.options.templates.find(({ value }) => sent.indexOf(value) !== sent.lastIndexOf(value));
+    if (twice !== undefined) return { why: `it gave ${name} the value of ${paramExpression(twice.pointer)} twice, and nothing tells whether both stand for the param` };
+    return { code: compileTool(name, input, this.spell) };
   }
 
   private derived(what: string, values: readonly string[]): string | undefined {

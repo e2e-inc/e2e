@@ -18,7 +18,8 @@ const NODE_METHODS: Readonly<Record<NodeActionName, string>> = {
   scrollTo: 'scrollIntoView',
 };
 
-export function spellWithParams(templates: readonly ParamTemplate[]): Spell {
+export function spellWithParams(all: readonly ParamTemplate[], ambiguous: ReadonlySet<ParamTemplate> = new Set()): Spell {
+  const templates = all.filter((template) => !ambiguous.has(template));
   return (text) => {
     const whole = templates.find(({ value }) => value === text);
     if (whole !== undefined) return paramExpression(whole.pointer);
@@ -88,10 +89,10 @@ export function compileAction(action: RecordableAction, spell: Spell): Compiled 
           : []),
       ];
       const options = parts.length === 0 ? '' : `, { ${parts.join(', ')} }`;
-      return on(action.found, (found) => {
-        const list = action.node === undefined || action.locator === undefined || 'reason' in action.locator ? 'screen' : action.locator.code;
-        return `${list}.scrollUntilVisible(${found}${options})`;
-      });
+      const { node, found } = action;
+      if (node === undefined) return on(found, (target) => `screen.scrollUntilVisible(${target}${options})`);
+      if (found === undefined || 'reason' in found) return on(found, String);
+      return on(action.locator, (list) => `${list}.scrollUntilVisible(${found.code}${options})`);
     }
     case 'navigate':
       return line(`screen.navigate(${spell(action.url)})`);

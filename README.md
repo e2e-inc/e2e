@@ -33,7 +33,7 @@ test('a member upgrades to Pro', async ({ agent, screen }) => {
 ## When to use e2e
 
 - **UI changes keep breaking your tests.** Write the flow as a goal. When a
-  recorded step no longer matches the screen, the agent
+  recorded step stops matching the screen with actions still to do, the agent
   [takes over from there](https://e2e.com/docs/self-healing) and tries to
   finish the goal, so a renamed button doesn't have to mean a selector fix.
   When the test passes, a local run can save the repaired recording.

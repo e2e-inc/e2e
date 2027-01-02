@@ -98,7 +98,7 @@ export interface StepCacheInfo {
    * its place was not recorded.
    */
   detail?: string;
-  /** Configured model when the consulted entry was recorded; absent on older entries. */
+  /** Configured model when the consulted entry was recorded; absent when the step was recorded without one. */
   recordedBy?: RecordedModel;
 }
 
@@ -210,7 +210,7 @@ export type StepProgressFact =
       readonly verifies?: true;
       readonly durationMs: number;
       readonly modelCalls: number;
-      /** How the trace cache took part, as the finished step records it; absent when the cache was not consulted. */
+      /** How the replay cache took part, as the finished step records it; absent when the cache was not consulted. */
       readonly cache?: Pick<StepCacheInfo, 'mode' | 'reason'>;
       /** The same redacted error the finished step records. */
       readonly error?: SerializedError;

@@ -10,8 +10,8 @@ import type { AlertWatch } from './alert-watch.ts';
 import { AgentError } from './error.ts';
 import type { AgentContext, CodeSurface } from './invocation.ts';
 import { lazily } from '../run/screen-lifecycle.ts';
-import { CodeFence, type CodeAccess, type CodeBlock, type FenceHost } from './code-fence.ts';
-import type { CodeScope } from './code-source.ts';
+import { CodeFence, type BlockOptions, type CodeAccess, type CodeBlock, type FenceHost } from './code-fence.ts';
+import type { CodeFunction, CodeScope } from './code-source.ts';
 import type { ReplayMachine } from './replay-machine.ts';
 import { authorizeSecretFill } from './secrets.ts';
 import { codeParams } from './step-params.ts';
@@ -37,6 +37,11 @@ export interface CodeTimeouts {
 export interface CodeRun {
   readonly block: CodeBlock;
   readonly thrown: { readonly cause: unknown } | undefined;
+}
+
+export interface RunOptions {
+  readonly alerts?: AlertWatch;
+  readonly outcome?: CodeFunction | undefined;
 }
 
 interface CodeRunnerOptions {
@@ -129,9 +134,10 @@ export class CodeRunner {
     });
   }
 
-  async run(code: (scope: CodeScope, block: CodeBlock) => Promise<unknown>, access: CodeAccess, timeouts: CodeTimeouts, capMs: number, alerts?: AlertWatch): Promise<CodeRun> {
+  async run(code: (scope: CodeScope, block: CodeBlock) => Promise<unknown>, access: CodeAccess, timeouts: CodeTimeouts, capMs: number, { alerts, outcome }: RunOptions = {}): Promise<CodeRun> {
     const apart = stepExpect.get(globalThis);
-    return this.within(access, timeouts, capMs, alerts, (block) => {
+    const showsDone = outcome && (() => outcome(this.scope()));
+    return this.within(access, timeouts, capMs, { alerts, showsDone }, (block) => {
       if (apart === undefined) return code(this.scope(), block);
       return apart.run((inAttempt) => {
         this.inAttempt = inAttempt;
@@ -140,8 +146,8 @@ export class CodeRunner {
     });
   }
 
-  private async within(access: CodeAccess, timeouts: CodeTimeouts, capMs: number, alerts: AlertWatch | undefined, code: (block: CodeBlock) => Promise<unknown>): Promise<CodeRun> {
-    const { block, abort } = this.fence.open(access, capMs, alerts);
+  private async within(access: CodeAccess, timeouts: CodeTimeouts, capMs: number, options: BlockOptions, code: (block: CodeBlock) => Promise<unknown>): Promise<CodeRun> {
+    const { block, abort } = this.fence.open(access, capMs, options);
     const late = new TestError('ACTION_FAILED', `the code did not finish within ${String(capMs)} ms`);
     const timer = setTimeout(() => abort.abort(late), capMs + CHECK_REPORTS_FIRST_MS);
     const restore = this.surface().engine.setDefaultTimeouts(timeouts);

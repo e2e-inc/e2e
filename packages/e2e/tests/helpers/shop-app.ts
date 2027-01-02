@@ -15,7 +15,7 @@ export interface ShopApp {
   readonly orders: ReadonlyMap<string, string>;
   readonly codes: string[];
   readonly charges: string[];
-  readonly state: { payLabel: string; payAnswer: 'confirmed' | 'lost' | 'already-paid'; discount: number; rows: readonly string[] };
+  readonly state: { payLabel: string; payAnswer: 'confirmed' | 'lost' | 'already-paid'; discount: number; rows: readonly string[]; billPaid: boolean };
   readonly deleted: string[];
   close(): Promise<void>;
 }
@@ -74,6 +74,14 @@ for (const button of document.querySelectorAll('button')) button.addEventListene
   $('said').textContent = 'Deleted ' + button.dataset.row;
 });`);
 
+const billPage = (paid: boolean): string => page('<h1>Bill</h1><div id="bill"></div><p id="said" role="status"></p>', `
+const show = () => {
+  $('said').textContent = ${paid ? "'Paid'" : "'Unpaid'"};
+  $('bill').innerHTML = '<button>Pay</button>';
+  $('bill').firstChild.addEventListener('click', async () => { await post('/api/pay', { button: location.pathname }); $('said').textContent = 'Paid'; });
+};
+${paid ? 'setTimeout(show, 300)' : 'show()'};`);
+
 const ADDRESSES = page(`<h1>Addresses</h1><button id="save">Save this address ${'and agree to the delivery terms '.repeat(10)}</button><ul id="saved"></ul>`, `
 $('save').addEventListener('click', () => {
   const row = document.createElement('li');
@@ -107,7 +115,7 @@ export async function startShopApp(): Promise<ShopApp> {
     orders: new Map<string, string>(),
     codes: [] as string[],
     charges: [] as string[],
-    state: { payLabel: 'Pay now', payAnswer: 'confirmed', discount: 0, rows: [] } as ShopApp['state'],
+    state: { payLabel: 'Pay now', payAnswer: 'confirmed', discount: 0, rows: [], billPaid: false } as ShopApp['state'],
     deleted: [] as string[],
   };
   const api: Record<string, (body: Record<string, string>) => unknown> = {
@@ -130,6 +138,7 @@ export async function startShopApp(): Promise<ShopApp> {
   const html = (path: string): string | undefined => {
     const order = /^\/orders\/([\w-]{36})$/u.exec(path)?.[1];
     if (order !== undefined) return page(`<h1>Order placed</h1><p data-testid="invoice">Invoice ${app.orders.get(order) ?? 'missing'}</p><a href="/invoices">Invoices</a>`);
+    if (/^\/(?:invoices|drafts)\/[A-Z]$/u.test(path)) return billPage(app.state.billPaid);
     return new Map([
       ['/signup', SIGNUP], ['/orders/new', NEW_ORDER], ['/invoices', INVOICES], ['/phone', PHONE], ['/report', REPORT],
       ['/cart', cartPage(app.state.discount)], ['/checkout', checkoutPage(app.state.payLabel)], ['/budget', budgetPage(app.state.rows)], ['/addresses', ADDRESSES], ['/widgets', WIDGETS], ['/', page('<h1>Shop</h1>')],

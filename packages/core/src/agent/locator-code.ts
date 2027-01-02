@@ -173,6 +173,7 @@ export interface LocatorSearch {
   readonly tries?: number | undefined;
   readonly positional?: boolean | undefined;
   readonly onlyQueries?: boolean | undefined;
+  readonly ownRow?: 'prefer' | 'require' | undefined;
   readonly wholeText?: ((target: SeenTarget, text: string) => Promise<string | undefined>) | undefined;
 }
 
@@ -192,6 +193,20 @@ export async function findFrameLocator(target: SeenTarget, search: LocatorSearch
 }
 
 export async function findLocator(target: SeenTarget, search: LocatorSearch): Promise<FoundLocator> {
+  const found = await findOnScreen(target, search);
+  if (search.ownRow === undefined || 'reason' in found) return found;
+  const { avoid = () => false, spell = JSON.stringify, textOnly = false } = search;
+  const row = ownRow(target, { usable: (text) => !avoid(text), spell, textOnly });
+  if (row === undefined) return found;
+  for (const scope of row.scopes) {
+    const inRow = scopedIn(scope, found);
+    if (inRow === undefined) return found;
+    if (isAlone(await search.probe(inRow.expression, target, row.within))) return inRow;
+  }
+  return search.ownRow === 'prefer' ? found : { reason: 'the screen the agent saw does not show whether its row finds it' };
+}
+
+async function findOnScreen(target: SeenTarget, search: LocatorSearch): Promise<FoundLocator> {
   const { node } = target;
   const { redact, spell = JSON.stringify, avoid = () => false, tries: most = MAX_TRIES, positional = false } = search;
   let avoided = false;
@@ -282,8 +297,11 @@ export async function findLocator(target: SeenTarget, search: LocatorSearch): Pr
   };
 }
 
-interface RowSearch {
+interface RowSearch extends RowNaming {
   readonly attempt: (expression: LocatorExpression, within: RedactedNode) => Promise<Probe | undefined>;
+}
+
+interface RowNaming {
   readonly usable: (text: string) => boolean;
   readonly spell: Spell;
   readonly textOnly: boolean;
@@ -292,10 +310,10 @@ interface RowSearch {
 async function findInRow(target: SeenTarget, control: LocatorCode, { attempt, usable, spell, textOnly }: RowSearch): Promise<LocatorCode | undefined> {
   const { node } = target;
   const inRow = async (row: LocatorCode, within: RedactedNode): Promise<{ readonly found?: LocatorCode; readonly matches: number }> => {
-    const expression = scopedUnder(control.expression, row.expression);
-    const probe = expression === undefined ? undefined : await attempt(expression, within);
-    if (expression === undefined || probe === undefined) return { matches: 0 };
-    return isAlone(probe) ? { found: { expression, code: `${row.code}${control.code.replace(/^screen/, '')}` }, matches: 1 } : { matches: probe.count };
+    const scoped = scopedIn(row, control);
+    const probe = scoped === undefined ? undefined : await attempt(scoped.expression, within);
+    if (scoped === undefined || probe === undefined) return { matches: 0 };
+    return isAlone(probe) ? { found: scoped, matches: 1 } : { matches: probe.count };
   };
   let containers = 0;
   for (const within of target.ancestors) {
@@ -329,6 +347,60 @@ async function findInRow(target: SeenTarget, control: LocatorCode, { attempt, us
     }
   }
   return undefined;
+}
+
+const ROW_ROLES: ReadonlySet<string> = new Set(['listitem', 'row']);
+const ROW_CONTROLS: ReadonlySet<string> = new Set(['button', 'checkbox', 'combobox', 'radio', 'searchbox', 'spinbutton', 'switch', 'textbox']);
+const DIALOGS: ReadonlySet<string> = new Set(['alert', 'alertdialog', 'dialog']);
+
+function ownRow(target: SeenTarget, { usable, spell, textOnly }: RowNaming): { readonly within: RedactedNode; readonly scopes: readonly LocatorCode[] } | undefined {
+  const { node } = target;
+  const within = target.ancestors.find(({ role = '' }) => ROW_ROLES.has(role) || DIALOGS.has(role));
+  if (within === undefined || !isRole(within.role) || !ROW_ROLES.has(within.role)) return undefined;
+  const title = titleOf(within, textOnly);
+  const name = readsWhole(within.name, OBSERVED_NAME_LIMIT);
+  const whole = [...new Set([name, readsWhole(within.text, OBSERVED_TEXT_LIMIT)])].filter((text) => text !== undefined);
+  const tells = (label: string): boolean => !countsRows(label) && !isMinted(label) && /\p{L}/u.test(label) && !tellsRow(node, label) && usable(label);
+  if (title !== undefined && name !== title && (name === undefined || name.includes(title))) {
+    return tells(title) ? { within, scopes: [holding(queryCode({ role: within.role }, spell), title, spell)] } : undefined;
+  }
+  const labels = whole.filter(tells);
+  if (labels.length === 0) return undefined;
+  return { within, scopes: [...(name !== undefined && tells(name) ? [queryCode({ role: within.role, name }, spell)] : []), ...labels.map((text) => queryCode({ text }, spell))] };
+}
+
+function titleOf(row: RedactedNode, textOnly: boolean): string | undefined {
+  const texts: string[] = [];
+  const visit = (node: RedactedNode): string | undefined => {
+    if (node.states?.hidden === true || ROW_CONTROLS.has(node.role ?? '')) return undefined;
+    const own = cleanText(node.text) ?? (textOnly ? undefined : cleanText(node.name));
+    if (own !== undefined && own.length < OBSERVED_NAME_LIMIT && !countsRows(own)) {
+      if (node.role === 'heading') return own;
+      texts.push(own);
+    }
+    return firstOf(node.children ?? [], visit);
+  };
+  return firstOf(row.children ?? [], visit) ?? texts[0];
+}
+
+function firstOf<T, R>(items: readonly T[], read: (item: T) => R | undefined): R | undefined {
+  for (const item of items) {
+    const found = read(item);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+function tellsRow(node: RedactedNode, label: string): boolean {
+  const words = (text: string | undefined): string => ` ${(text ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word !== '').join(' ')} `;
+  const said = words(label);
+  const texts = (each: RedactedNode): readonly string[] => [each.name, each.text, each.testId].map(words).concat((each.children ?? []).flatMap(texts));
+  return texts(node).some((text) => text.includes(said));
+}
+
+function scopedIn(row: LocatorCode, control: LocatorCode): LocatorCode | undefined {
+  const expression = scopedUnder(control.expression, row.expression);
+  return expression === undefined ? undefined : { expression, code: `${row.code}${control.code.replace(/^screen/, '')}` };
 }
 
 function isAlone({ count, index }: Probe): boolean {

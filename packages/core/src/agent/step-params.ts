@@ -2,7 +2,7 @@ import { isReadonlyArray } from '../internal/objects.ts';
 import type { JsonValue, Secret } from '../types.ts';
 import { spellsAny } from './code-source.ts';
 
-const MIN_UNIQUE_CHARS = 3;
+const WORD_EDGE = /[\p{L}\p{N}]/u;
 
 export interface ParamTemplate {
   readonly pointer: string;
@@ -57,6 +57,24 @@ export function paramExpression(pointer: string): string {
   return `params${pointer.split('/').slice(1).map((part) => memberOf(part.replaceAll('~1', '/').replaceAll('~0', '~'))).join('')}`;
 }
 
-export function spelledParam(code: string, templates: readonly ParamTemplate[], mode: 'strict' | 'substring' = 'strict'): ParamTemplate | undefined {
-  return templates.find(({ value }) => value.length >= MIN_UNIQUE_CHARS && spellsAny(code, [value], mode));
+export function spelledParam(code: string, templates: readonly ParamTemplate[]): ParamTemplate | undefined {
+  return templates.find(({ value }) => spellsAny(code, [value]));
+}
+
+export function ambiguousTemplates(templates: readonly ParamTemplate[], params: Params | undefined, instruction: string): ReadonlySet<ParamTemplate> {
+  const pointers = new Set(templates.map(({ pointer }) => pointer));
+  const fixed: string[] = [];
+  mapParams(params ?? {}, (value, pointer) => {
+    if (typeof value === 'string' && !pointers.has(pointer)) fixed.push(value);
+    return undefined;
+  });
+  return new Set(templates.filter((template) =>
+    templates.some((other) => other !== template && other.value === template.value) || [instruction, ...fixed].some((text) => holdsWord(text, template.value))));
+}
+
+function holdsWord(text: string, value: string): boolean {
+  for (let at = text.indexOf(value); at !== -1; at = text.indexOf(value, at + 1)) {
+    if (!WORD_EDGE.test(text[at - 1] ?? '') && !WORD_EDGE.test(text[at + value.length] ?? '')) return true;
+  }
+  return false;
 }

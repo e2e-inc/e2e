@@ -101,8 +101,9 @@ with the screenshot. When a tool throws an error that
 A tool that works outside `ctx.actions`, such as a call to your test API,
 wraps its body in `ctx.budgets.runTool({ name, mutates })`, which takes an
 action slot and records the outcome. If a body with `mutates: true` throws in an
-`act` step, the change may have gone through, so e2e refuses every later action. Don't call `ctx.actions` or
-`ctx.observe` inside `runTool`: the call waits behind itself and deadlocks.
+`act` step, the change may have gone through, so e2e refuses every later action.
+Don't call `ctx.actions` or `ctx.observe` inside `runTool`: the call waits behind
+itself and deadlocks.
 
 ## Replace the executor
 

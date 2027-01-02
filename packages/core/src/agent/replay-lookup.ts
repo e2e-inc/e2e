@@ -7,7 +7,7 @@ import { errorMessage } from '../internal/errors.ts';
 import { isPlainObject } from '../internal/options.ts';
 import { bound } from '../internal/text.ts';
 import type { StepCacheInfo } from '../run/steps.ts';
-import { compileCode, type CodeFunction } from './code-source.ts';
+import { compileCode } from './code-source.ts';
 import { AgentError } from './error.ts';
 
 const MAX_CACHE_DETAIL_CHARS = 600;
@@ -17,7 +17,6 @@ const STRICT_HANDS_OFF_NOTHING = 'cache.strict hands no step to the agent';
 
 export interface LoadedReplay {
   readonly recording: ReplayRecording;
-  readonly run: CodeFunction;
   readonly firstLine: number;
 }
 
@@ -25,8 +24,10 @@ export type ReplayLookup =
   | { readonly status: 'hit'; readonly replay: LoadedReplay }
   | { readonly status: 'miss'; readonly reason: 'retry' | 'no-entry' | 'invalid-entry'; readonly detail?: string; readonly unavailable?: true };
 
-function contentOf(body: string, alerts: readonly string[] = []): string {
-  return [alerts.toSorted().join(' '), body.trim()].join('\n');
+type Recorded = Pick<ReplayRecording, 'body' | 'alerts' | 'route'>;
+
+function contentOf({ body, alerts = [], route = '' }: Recorded): string {
+  return [route, alerts.toSorted().join(' '), body.trim()].join('\n');
 }
 
 export class ReplayEntry {
@@ -78,13 +79,14 @@ export class ReplayEntry {
     if (parsed.status === 'invalid') return this.invalid(parsed.reason);
     const { recording, firstLine } = parsed;
     if (recording.key !== this.key || recording.kind !== this.kind) return this.invalid('the header belongs to another step');
-    this.stored = contentOf(recording.body, recording.alerts);
+    this.stored = contentOf(recording);
     if (!cache.replayEligible) return { status: 'miss', reason: 'retry' };
     try {
-      return { status: 'hit', replay: { recording, firstLine, run: compileCode(recording.body, () => undefined, firstLine) } };
+      compileCode(recording.body, firstLine);
     } catch (cause) {
       return this.invalid(errorMessage(cause));
     }
+    return { status: 'hit', replay: { recording, firstLine } };
   }
 
   private invalid(reason: string): ReplayLookup {
@@ -107,9 +109,9 @@ export class ReplayEntry {
     };
   }
 
-  async write(body: string, options: { readonly summary: string; readonly actions: number; readonly alerts: readonly string[]; readonly recordedBy?: RecordedModel | undefined }): Promise<CacheWrite> {
+  async write(options: Recorded & { readonly summary: string; readonly actions: number; readonly recordedBy?: RecordedModel | undefined }): Promise<CacheWrite> {
     if (!this.records || this.version === undefined) return 'kept';
-    if (this.stored === contentOf(body, options.alerts)) return 'kept';
+    if (this.stored === contentOf(options)) return 'kept';
     const { claim, redact } = this;
     const label = (text: string, fallback: string): string => bound(redact(text).trim(), MAX_LABEL_CHARS) || fallback;
     const source = serializeReplay({
@@ -122,8 +124,9 @@ export class ReplayEntry {
       call: claim.call,
       keyedBy: claim.context,
       ...(options.recordedBy === undefined ? {} : { recordedBy: options.recordedBy }),
-      alerts: options.alerts,
-      body,
+      ...(options.alerts === undefined ? {} : { alerts: options.alerts }),
+      ...(options.route === undefined ? {} : { route: options.route }),
+      body: options.body,
     });
     const written = await this.cache.store.write(this.key, { name: this.slug, source }, { expectedVersion: this.version });
     return written ? 'saved' : 'superseded';

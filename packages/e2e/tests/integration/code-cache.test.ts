@@ -32,7 +32,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   traces = new ReplayTraces();
-  Object.assign(app.state, { payLabel: 'Pay now', payAnswer: 'confirmed', discount: 0, rows: [] });
+  Object.assign(app.state, { payLabel: 'Pay now', payAnswer: 'confirmed', discount: 0, rows: [], billPaid: false });
 });
 
 afterEach(({ task }) => {
@@ -219,6 +219,21 @@ await expect(screen.getByRole('button', 'Pay now')).toBeVisible();`);
     expect(parsed(onlyReplay(project).source).summary).toMatch(/^step passed; .* what "seed-order" returned is not in it$/u);
   });
 
+  it.each([
+    { value: 'is also a fixed param', fixed: ", recipient: 'billing@shop.test'", input: { to: 'billing@shop.test' }, detail: 'params.sender is also fixed text or another param' },
+    { value: 'went into two arguments', fixed: '', input: { from: 'billing@shop.test', to: 'billing@shop.test' }, detail: 'the value of params.sender twice' },
+  ])('records nothing when the value of a unique param $value', async ({ fixed, input, detail }) => {
+    const send = defineTool(tool({ description: 'Send', inputSchema: z.object({ from: z.string().optional(), to: z.string() }), execute: async () => 'sent' }), { mutates: true });
+    project = createProject(suite(`\n  await screen.navigate('/checkout');\n  await agent.act('send it from {sender}', { params: { sender: unique('billing@shop.test')${fixed} } });`));
+
+    const { outcome } = await run({
+      'send it from {sender}': { turns: [[use('send', input)], [press('Review order')]], verify: [{ role: 'button', name: 'Pay now', check: 'visible' }] },
+    }, { tools: { send } });
+
+    expect(failureOf(outcome)).toBeUndefined();
+    expect(cacheOf(outcome)[0]).toMatchObject({ write: 'not-recorded', detail: expect.stringContaining(detail) });
+  });
+
   it('records nothing for a tool whose schema changed the input before the runner saw it', async () => {
     const paid: number[] = [];
     const pay = defineTool(tool({
@@ -339,6 +354,7 @@ await expect(screen.getByRole('button', 'Pay now')).toBeVisible();`);
   it.each([
     { row: 'Rent', rows: ['Rent deposit', 'Rent'], later: ['Rent deposit'] },
     { row: 'Bravo', rows: ['Alpha', 'Bravo'], later: ['Alpha'] },
+    { row: 'Solo', rows: ['Solo'], later: ['Other'] },
   ])('presses the button of the row $row, and never the one of another row once it is gone', async ({ row, rows, later }) => {
     app.state.rows = rows;
     app.deleted.length = 0;
@@ -837,6 +853,20 @@ await expect(screen.getByRole('status')).toHaveText('Ordered');`);
     expect(failureOf((await run({}, { target, strict: true })).outcome)).toBeUndefined();
   });
 
+  it('fails the step when it shows after the last action, whatever the agent makes of the screen', async () => {
+    const { state, taps, target } = ordering();
+    await record({ [ORDER]: script }, { target });
+    taps.length = 0;
+    state.beside = 'Payment failed';
+
+    const { calls, outcome } = await run({ [ORDER]: () => [conclude('passed', 'ordered')] }, { target });
+
+    expect(calls.map(({ tools }) => tools.includes('tap'))).toEqual([false]);
+    expect(taps).toEqual(['Review', 'Order']);
+    expect(outcome.exitCode).toBe(1);
+    expect(cacheOf(outcome)[0]).toMatchObject({ reason: 'end-mismatch', detail: expect.stringContaining('"Payment failed"'), write: 'evicted' });
+  });
+
   it('accepts an alert the step before it left on the screen', async () => {
     const { state, target } = ordering();
     const again = 'order it again';
@@ -1110,9 +1140,9 @@ await screen.getByRole('button', 'Save').tap();`;
     { handles: 'swallows the errors of two calls', code: 'await Promise.allSettled([tools.refund({}), tools.refund({})]);' },
   ])('calls a project tool that threw only once when the recorded code $handles', async ({ code }) => {
     const refund = refunding();
-    project = createProject(REVIEWED);
-    await record({ [PAY]: { turns: [[use('refund')], [press('Pay now')]], verify: says('Payment received') } }, { tools: { refund: refund.tool } });
-    withBody(`${code}\nawait expect(screen.getByRole('button', 'Pay now')).toBeVisible();`);
+    project = createProject(WHOLE_CHECKOUT);
+    await record({ [PAY]: { turns: [[use('refund')], [press('Review order')], [press('Pay now')]], verify: says('Payment received') } }, { tools: { refund: refund.tool } });
+    withBody(`await screen.getByRole('button', 'Review order').tap();\n${code}\nawait expect(screen.getByRole('button', 'Pay now')).toBeVisible();`);
     refund.state.breaks = true;
 
     const { outcome } = await run({ [PAY]: () => [conclude('passed', 'refunded')] }, { tools: { refund: refund.tool } });
@@ -1120,7 +1150,7 @@ await screen.getByRole('button', 'Save').tap();`;
     expect(refund.state.calls).toBe(2);
     expect(outcome.exitCode).toBe(1);
     expect(cacheOf(outcome)[0]?.reason).toBe('action-uncertain');
-    expect(traces.last.state).toMatchObject({ phase: 'failed', effect: 'unknown', fenced: true, mutatingDispatches: 1 });
+    expect(traces.last.state).toMatchObject({ phase: 'failed', effect: 'unknown', fenced: true, mutatingDispatches: 2 });
   });
 
   it.each([true, false])('only looks after a tool the agent called threw partway, with toModelOutput=%s', async (rendered) => {
@@ -1244,6 +1274,44 @@ it('does not repeat a replayed swipe that may have gone through', async () => {
   expect(traces.last.state).toMatchObject({ effect: 'unknown', fenced: true });
 });
 
+describe('a replay sends nothing when the step starts somewhere else', () => {
+  const BILL = 'pay the bill';
+  const billAt = (route: string) => suite(`\n  await screen.navigate('${route}');\n  await agent.act('${BILL}');`);
+  const payBill: StepScript = { turns: [[press('Pay')]], verify: says('Paid') };
+
+  beforeEach(() => {
+    app.charges.length = 0;
+    project = createProject(billAt('/invoices/A'));
+  });
+
+  it('refuses another route, and replays a recording that names none', async () => {
+    await record({ [BILL]: payBill });
+    expect(onlyReplay(project!).header['route']).toBe('/invoices/A');
+    const startAt = (route: string): void => writeFileSync(path.join(project!.dir, 'tests/shop.e2e.ts'), Object.values(billAt(route))[0]!);
+
+    startAt('/drafts/B');
+    const elsewhere = await run({}, { strict: true });
+    expect(codeOf(elsewhere.outcome)).toBe('REPLAY_STALE');
+    expect(failureOf(elsewhere.outcome)).toContain('starts on /invoices/A, and the step started on /drafts/B');
+    expect(app.charges).toEqual(['/invoices/A']);
+
+    startAt('/invoices/A');
+    editReplay(project!, 'route: "/invoices/A"\n', '');
+    expect(failureOf((await run({}, { strict: true })).outcome)).toBeUndefined();
+    expect(app.charges).toEqual(['/invoices/A', '/invoices/A']);
+  });
+
+  it('refuses a screen that already shows the outcome, even one that loads after the page', async () => {
+    await record({ [BILL]: payBill });
+    app.state.billPaid = true;
+
+    const { outcome } = await run({}, { strict: true });
+
+    expect(failureOf(outcome)).toContain('already on the screen before its first action');
+    expect(app.charges).toEqual(['/invoices/A']);
+  });
+});
+
 describe('what a run may do to the recordings', () => {
   it('refuses a step of an executor with cache off under --strict-cache before it runs', async () => {
     let steps = 0;
@@ -1270,6 +1338,24 @@ describe('what a run may do to the recordings', () => {
     expect(failureOf(outcome)).toBeUndefined();
     expect(cacheOf(outcome)[0]).toMatchObject({ write: 'not-recorded', detail: expect.stringContaining('the agent named no check of its outcome') });
     expect(replayFiles(project)).toEqual([]);
+  });
+
+  it('records nothing when the checks an executor returns only show that something is gone', async () => {
+    const executor: StepExecutor = {
+      name: 'own-checks', version: '1',
+      runStep: async (context) => {
+        const { text } = await context.observe();
+        await context.actions.tap({ id: /(\S+) button "Review order"/u.exec(text)?.[1] ?? 'missing' });
+        await context.observe();
+        return { status: 'passed', summary: 'reviewed', verify: [{ role: 'button', name: 'Review order', check: 'hidden' }] };
+      },
+    };
+    project = createProject(WHOLE_CHECKOUT);
+
+    const { outcome } = await run({}, { executor });
+
+    expect(failureOf(outcome)).toBeUndefined();
+    expect(cacheOf(outcome)[0]).toMatchObject({ write: 'not-recorded', detail: expect.stringContaining('a blank screen passes them too') });
   });
 
   it('records nothing when every check already held before the step acted', async () => {
@@ -1440,7 +1526,7 @@ describe('every way recorded code acts goes through one fence', () => {
       extend: () => (_handle, step) => ({
         context: {
           viewport: step({ name: 'context.viewport', reads: true }, async () => 390),
-          lock: step({ name: 'context.lock' }, async () => true),
+          lock: step({ name: 'context.lock' }, async () => { said.text = 'Locked'; }),
         },
       }),
     });
@@ -1448,7 +1534,7 @@ describe('every way recorded code acts goes through one fence', () => {
     project = createProject(suite(`\n  await app.open();\n  await agent.act('${PAY}');`));
     await record({ [PAY]: payWith('Pay now') }, { target });
 
-    withBody("await context.lock();\nawait expect(screen.getByRole('status')).toBeVisible();");
+    withBody("await context.lock();\nawait expect(screen.getByRole('status')).toHaveText('Locked');");
     expect(failureOf((await run({}, { strict: true, target })).outcome)).toBeUndefined();
     withBody("await context.viewport();\nawait expect(screen.getByRole('status')).toBeVisible();");
     expect(failureOf((await run({}, { strict: true, target })).outcome)).toContain('the recorded code changed nothing');
@@ -1648,7 +1734,7 @@ expect((await context.screens()).length).toBeGreaterThan(1);`);
     await record({ 'press all': { turns: [[press('One'), press('Two'), press('Three')]], verify: says('Pressed') } }, { target });
     expect(pressed).toEqual(['One', 'Two', 'Three']);
     withBody(`await Promise.all(['One', 'Two', 'Three'].map((name) => screen.getByRole('button', name).tap()));
-await expect(screen.getByRole('button', 'One')).toBeVisible();`);
+await expect(screen.getByRole('status')).toHaveText('Pressed');`);
 
     expect(failureOf((await run({}, { strict: true, target })).outcome)).toBeUndefined();
     expect(pressed.slice(3).toSorted()).toEqual(['One', 'Three', 'Two']);

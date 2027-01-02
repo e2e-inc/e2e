@@ -24,6 +24,7 @@ export interface ReplayRecording {
   readonly keyedBy: KeyContext;
   readonly recordedBy?: RecordedModel;
   readonly alerts?: readonly string[];
+  readonly route?: string;
   readonly body: string;
 }
 
@@ -60,7 +61,7 @@ function readYamlValue(text: string): string | undefined {
 }
 
 export function serializeReplay(recording: ReplayRecording): string {
-  const { body, summary, actions, test, target, kind, key, call, keyedBy, recordedBy, alerts = [] } = recording;
+  const { body, summary, actions, test, target, kind, key, call, keyedBy, recordedBy, alerts = [], route } = recording;
   const fields = {
     format: REPLAY_FORMAT,
     test,
@@ -71,6 +72,7 @@ export function serializeReplay(recording: ReplayRecording): string {
     key,
     call,
     'keyed-by': KEY_CONTEXT_FIELDS.map((field) => `${field}=${keyedBy[field]}`).join(' '),
+    ...(route === undefined ? {} : { route }),
     ...(alerts.length === 0 ? {} : { alerts: alerts.join(' ') }),
     checksum: checksum(body),
     summary,
@@ -138,13 +140,15 @@ export function parseReplay(source: string): ParsedReplay {
   if (keyedBy === undefined) return invalid('invalid header field keyed-by');
   const alerts = header.get('alerts');
   if (alerts !== undefined && !ALERT_DIGESTS.test(alerts)) return invalid('invalid header field alerts');
+  const route = header.get('route');
+  if (route !== undefined && !isLabel(route)) return invalid('invalid header field route');
   if (body.trim() === '') return invalid('the recording holds no code');
   const [provider, model] = [header.get('provider'), header.get('model')];
   return {
     status: 'hit',
     edited,
     firstLine: block.start + 1 + code.findIndex((line) => line.trim() !== ''),
-    recording: { key, kind, summary, actions, test, target, call, keyedBy, ...(isLabel(provider) && isLabel(model) ? { recordedBy: { provider, model } } : {}), ...(alerts === undefined ? {} : { alerts: alerts.split(' ') }), body: normalized(body) },
+    recording: { key, kind, summary, actions, test, target, call, keyedBy, ...(isLabel(provider) && isLabel(model) ? { recordedBy: { provider, model } } : {}), ...(alerts === undefined ? {} : { alerts: alerts.split(' ') }), ...(route === undefined ? {} : { route }), body: normalized(body) },
   };
 }
 

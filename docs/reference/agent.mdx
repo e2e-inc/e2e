@@ -570,8 +570,17 @@ await agent.act('Enter {name} and tap Create company', {
 });
 ```
 
-A value of 3 characters or more never appears in the recording. If e2e can't
-write the param in its place, the step isn't recorded.
+The length of the value decides where e2e can put the param in its place:
+
+| Value | Whole text, such as a field's value | Inside longer text, such as `Delete Acme 1735689600` |
+| --- | --- | --- |
+| 8 characters or more | Replaced | Replaced |
+| 3 to 7 characters | Replaced | The step isn't recorded |
+| 1 or 2 characters | Replaced | Recorded as is |
+
+The step also isn't recorded when the agent uses a value that is the same as
+another param or is written out in the instruction, because e2e can't tell which
+one it meant.
 
 ```ts
 import { unique } from 'e2e';

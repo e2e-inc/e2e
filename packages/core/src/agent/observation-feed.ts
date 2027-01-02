@@ -127,6 +127,16 @@ export class ObservationFeed {
     return this.alertsNow;
   }
 
+  async location(clock: SettleClock): Promise<string | undefined> {
+    const { location } = await instrumentPhase(
+      this.runtime,
+      { api: this.accounting.api, kind: 'observation', phase: 'agent.observe', name: 'route' },
+      () => this.capture(false, true, clock),
+      observationDetail,
+    );
+    return location;
+  }
+
   async observe(options: ExecutorObserveOptions = {}): Promise<ExecutorObservation> {
     if (options === null || typeof options !== 'object') {
       throw new TestError('INVALID_ARGUMENT', 'observe options must be an object');

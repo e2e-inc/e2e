@@ -54,9 +54,9 @@ look at the screen and report what it shows.
 
 | Where the replay stopped | What the agent may do | Result |
 | --- | --- | --- |
-| Before any action | Everything | The step heals in the same run. |
+| Before any action, including on another route or with the outcome already shown | Everything | The step heals in the same run. |
 | After actions that went through, with recorded actions left | The rest of the step | The step heals in the same run. |
-| At a check after the last action | Look only | The step fails. |
+| At a check or an unexpected alert after the last action | Look only | The step fails. |
 | At an action that may or may not have gone through | Look only | The step fails. |
 | After an action of a file you edited | Look only | The step fails. |
 

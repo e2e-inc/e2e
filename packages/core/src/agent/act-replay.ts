@@ -1,12 +1,14 @@
 import type { AttemptEvidence, CacheWrite, RecordedStep } from '../cache/context.ts';
 import type { RecordedModel } from '../cache/provenance.ts';
+import type { ReplayRecording } from '../cache/replay-file.ts';
 import { errorMessage } from '../internal/errors.ts';
+import { Deadline, POLL_INTERVAL_MS, sleep } from '../internal/time.ts';
 import type { StepCacheInfo } from '../run/steps.ts';
 import type { AgentTool } from '../types.ts';
 import { alertDigest, AlertWatch, unexpectedAlert } from './alert-watch.ts';
 import { showsOutcome, stepExpect, type CodeRun, type CodeRunner, type CodeTimeouts } from './code-run.ts';
-import { actsFrom, statementsOf, type Statement } from './code-statements.ts';
-import { compileStatements, describeCodeError } from './code-source.ts';
+import { actsFrom, outcomeChecks, startsOnScreen, statementsOf, type Statement } from './code-statements.ts';
+import { compileCode, compileStatements, describeCodeError } from './code-source.ts';
 import { ActionHookError, isAgentError, isModelUnreachable } from './error.ts';
 import { isRuntimeHardStop, type ReplayedPrefix, type StepVerdict } from './executor.ts';
 import type { AgentContext } from './invocation.ts';
@@ -15,6 +17,7 @@ import type { LoadedReplay, ReplayEntry } from './replay-lookup.ts';
 import type { ReplayMachine } from './replay-machine.ts';
 import { MAX_TARGETED_ACTION_MS } from './settle-policy.ts';
 import type { StepAccounting } from './step-accounting.ts';
+import { isSameRoute, routeOf } from './start-route.ts';
 import { memberOf, type ParamTemplate } from './step-params.ts';
 import type { StepRecording } from './step-recording.ts';
 
@@ -102,18 +105,17 @@ export class ActReplay {
     if (recorded !== undefined && recorded.body === undefined) {
       this.note(`Not recorded: ${recorded.why}.`);
     }
-    const body = recorded?.body;
-    const { actions = 0, alerts = [] } = recorded?.body === undefined ? {} : recorded;
+    const made = recorded?.body === undefined ? undefined : recorded;
     entry.cache.staged.push({
       step,
       settle: async (evidence) => {
         if (evidence === 'open') return state.replayHit ? 'kept' : 'unconfirmed';
-        const proven = evidence === 'confirmed' && (state.replayHit || body !== undefined || !state.replayRan);
+        const proven = evidence === 'confirmed' && (state.replayHit || made !== undefined || !state.replayRan);
         machine.send(['settle', proven]);
         if (machine.state.storeOp === 'evict') return entry.evict();
-        if (body === undefined) return this.unwritten(evidence);
+        if (made === undefined) return this.unwritten(evidence);
         if (evidence !== 'confirmed') return 'unconfirmed';
-        return entry.write(body, { summary: this.recordedSummary(body, summary), actions, alerts, recordedBy });
+        return entry.write({ ...made, summary: this.recordedSummary(made.body, summary), recordedBy });
       },
     });
   }
@@ -165,11 +167,17 @@ export class ActReplay {
       action: this.waitsForStep && checksWithWaitFor ? this.replayMs : Math.min(config.actionTimeout, MAX_TARGETED_ACTION_MS),
       assertion: this.waitsForStep ? this.replayMs : config.assertionTimeout,
     };
-    const statements = entry.edited || entry.cache.strict !== false ? [{ code: recording.body }] : statementsOf(recording.body);
+    const split = statementsOf(recording.body);
+    const statements = entry.edited || entry.cache.strict !== false ? [{ code: recording.body }] : split;
+    const elsewhere = await this.elsewhere(recording.route, split);
+    if (elsewhere !== undefined) {
+      machine.send(['scriptError']);
+      return this.missed(total, elsewhere, recordedBy);
+    }
     const digest = (text: string): string => alertDigest(text, this.options.templates);
     const expected = new Set([...recording.alerts ?? [], ...(entry.cache.settledAlerts ?? []).map(digest)]);
     const watch = new AlertWatch({ glance: (signal, settled) => this.options.feed.glance(signal, settled), expected, digest });
-    const ran = await this.ran(this.run(statements, timeouts, watch));
+    const ran = await this.ran(this.run(statements, outcomeChecks(split), timeouts, watch));
     const alert = watch.unexpected;
     const known = [...recording.alerts ?? [], ...(alert === undefined ? [] : [digest(alert)])];
     const { block, thrown } = ran;
@@ -177,8 +185,8 @@ export class ActReplay {
     const unknownAlert = alert === undefined ? undefined : unexpectedAlert(alert);
     const stopped = thrown === undefined ? unknownAlert ?? NOTHING_CHECKED : describeCodeError(thrown.cause, firstLine);
     const failure = unknownAlert === undefined || stopped.includes(unknownAlert) ? stopped : `${stopped}; ${unknownAlert}`;
-    const proven = thrown === undefined && alert === undefined && showsOutcome(block);
-    if (thrown === undefined && machine.complete(proven, block.moves > 0)) {
+    const proven = showsOutcome(block);
+    if (thrown === undefined && alert === undefined && machine.complete(proven, block.moves > 0)) {
       if (!proven) return this.handOff('end-mismatch', ran, total, `the code ran to its end, but ${failure}`, recordedBy);
       this.info = { mode: 'self-finalized', replayedActions: done, totalActions: total, entry: entry.key, ...recordedBy };
       return { status: 'passed', summary: replaySummary(done, recording.summary) };
@@ -186,19 +194,41 @@ export class ActReplay {
     const detail = thrown === undefined ? unknownAlert ?? 'the recorded code changed nothing' : failure;
     if (machine.state.effect === 'none' && !block.servicesUsed) {
       machine.send(['scriptError']);
-      this.keepScrolls(ran, recording.alerts ?? []);
+      this.keepScrolls(ran, recording);
       return this.missed(total, detail, recordedBy);
     }
-    const taken = this.takeOver(ran, total, known);
+    const taken = this.takeOver(ran, recording, known);
     if (taken === undefined) machine.send(['lock']);
-    return this.handOff(block.uncertain === undefined ? 'action-failed' : 'action-uncertain', ran, total, detail, recordedBy, taken);
+    const stopReason = thrown === undefined ? 'end-mismatch' : 'action-failed';
+    return this.handOff(block.uncertain === undefined ? stopReason : 'action-uncertain', ran, total, detail, recordedBy, taken);
   }
 
-  private async run(statements: readonly Statement[], timeouts: CodeTimeouts, watch: AlertWatch): Promise<ReplayRun> {
+  private async elsewhere(route: string | undefined, statements: readonly Statement[]): Promise<string | undefined> {
+    if (route === undefined || !startsOnScreen(statements.map(({ code }) => code))) return undefined;
+    const { runtime, accounting, feed, templates } = this.options;
+    const { config, engine } = runtime;
+    const deadline = new Deadline(Math.min(config.actionTimeout, MAX_TARGETED_ACTION_MS, this.replayMs / 2));
+    const clock = { remainingMs: () => deadline.remaining(), signal: accounting.signal };
+    let now: string | undefined;
+    do {
+      try {
+        const location = await feed.location(clock);
+        now = location === undefined ? undefined : routeOf(location, engine.session.baseUrl?.basePath, templates);
+      } catch (cause) {
+        accounting.checkpoint(cause);
+      }
+      if (now !== undefined && isSameRoute(route, now)) return undefined;
+      await sleep(Math.min(POLL_INTERVAL_MS, deadline.remaining()), accounting.signal);
+    } while (!deadline.expired());
+    return `the recording starts on ${route}, and the step started ${now === undefined ? 'on a screen with no location' : `on ${now}`}`;
+  }
+
+  private async run(statements: readonly Statement[], checks: readonly string[], timeouts: CodeTimeouts, watch: AlertWatch): Promise<ReplayRun> {
     const { machine, runner } = this.options;
     let ran = 0;
     let settled: ReplayRun['settled'] = { statements: 0, actions: 0, moves: 0 };
-    const code = compileStatements(statements.map((statement) => statement.code), () => undefined);
+    const code = compileStatements(statements.map((statement) => statement.code));
+    const outcome = checks.length === 0 ? undefined : compileCode(checks.join('\n'));
     const run = await runner.run(async (scope, block) => {
       const passed = (count: number): void => {
         block.signal.throwIfAborted();
@@ -208,7 +238,7 @@ export class ActReplay {
       await code(scope, passed);
       passed(statements.length);
       await watch.look(block.signal);
-    }, 'act', timeouts, this.replayMs, watch);
+    }, 'act', timeouts, this.replayMs, { alerts: watch, outcome });
     const { signal } = this.options.runtime.engine;
     if (run.thrown !== undefined && !signal.aborted) {
       await watch.lookWithin(signal, Math.min(FAILED_LOOK_MS, this.remainingMs / 2)).catch(() => undefined);
@@ -216,25 +246,25 @@ export class ActReplay {
     return { ...run, statements, ran, settled };
   }
 
-  private takeOver({ block, statements, ran, settled }: ReplayRun, recordedActions: number, alerts: readonly string[]): TakeOver | undefined {
+  private takeOver({ block, statements, ran, settled }: ReplayRun, { actions: recordedActions, route }: ReplayRecording, alerts: readonly string[]): TakeOver | undefined {
     const { machine, recording, tools } = this.options;
     const failed = statements[ran];
     if (failed === undefined || settled.statements !== ran || block.servicesUsed || settled.actions >= recordedActions) return undefined;
     if (!actsFrom(statements, ran, (tool) => tools[tool]?.annotations.mutates !== false) || !machine.send(['takeOver'])) return undefined;
     if (block.moves > settled.moves) recording.refuse('a failed replay statement scrolled the page before stopping');
     const codes = statements.map(({ code }) => code);
-    recording.resume(codes.slice(0, ran), codes.slice(ran), settled.actions, settled.moves > 0, alerts);
+    recording.resume(codes.slice(0, ran), codes.slice(ran), { actions: settled.actions, moved: settled.moves > 0, alerts, route });
     return { performed: block.performed.slice(0, settled.actions), failed: failed.code.trim() };
   }
 
-  private keepScrolls({ block, statements, settled }: ReplayRun, alerts: readonly string[]): void {
+  private keepScrolls({ block, statements, settled }: ReplayRun, { alerts = [], route }: ReplayRecording): void {
     if (block.moves > settled.moves) {
       this.options.recording.refuse('a failed replay statement scrolled the page before stopping');
       return;
     }
     if (settled.moves === 0) return;
     const codes = statements.map(({ code }) => code);
-    this.options.recording.resume(codes.slice(0, settled.statements), codes.slice(settled.statements), settled.actions, true, alerts);
+    this.options.recording.resume(codes.slice(0, settled.statements), codes.slice(settled.statements), { actions: settled.actions, moved: true, alerts, route });
   }
 
   private async ran(running: Promise<ReplayRun>): Promise<ReplayRun> {

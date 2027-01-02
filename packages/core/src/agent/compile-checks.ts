@@ -87,6 +87,7 @@ export async function compileCheck(check: ReplayCheck, screen: SeenScreen, locat
   const readsText = check.check === 'exact' || check.check === 'contains';
   const visible = (found: FoundLocator): Compiled =>
     'reason' in found ? { why: `no locator finds the node of its check: ${found.reason}` } : assertion(found.code, { check: 'visible' }, spell);
+  if (check.withinTestId !== undefined) return compileWithin(check, check.withinTestId, assertion, spell);
   const id = check.node?.replace(/^#/u, '') ?? describedBy(check, screen);
   const target = id === undefined ? undefined : seenTarget(id, screen);
   if (id !== undefined && target === undefined) return { why: 'the node of its check left the screen' };
@@ -107,9 +108,9 @@ export async function compileCheck(check: ReplayCheck, screen: SeenScreen, locat
   if (target === undefined || check.text !== undefined) {
     const byName: LineQuery = check.text === undefined ? { role: check.role, name: check.name } : { text: check.text, ...(goneAltogether(check, screen) ? { partial: true } : {}) };
     const query = check.testId === undefined ? byName : { testId: check.testId };
-    if (query.role !== undefined && !isRole(query.role)) return { why: `its check names ${JSON.stringify(query.role)}, which is not a role getByRole takes` };
+    if (query.role !== undefined && !isRole(query.role)) return { why: notARole(query.role) };
     const { code } = queryCode(query, spell);
-    return assertion(check.withinTestId === undefined ? code : `${queryCode({ testId: check.withinTestId }, spell).code}${code.replace(/^screen/u, '')}`, check, spell);
+    return assertion(code, check, spell);
   }
   const { node } = target;
   const byText = nodeQueries(node);
@@ -119,6 +120,18 @@ export async function compileCheck(check: ReplayCheck, screen: SeenScreen, locat
   const found = await locate(target, [...stable, ...byText.filter((query) => !told(query))]);
   if (!('reason' in found)) return assertion(found.code, check, spell);
   return readsText ? visible(await locate(target, byText.filter(told), true)) : visible(found);
+}
+
+function compileWithin(check: ReplayCheck, testId: string, assertion: typeof expectation, spell: Spell): Compiled {
+  const byName: LineQuery = isNamedByContent(check) ? { text: check.name } : { role: check.role, name: check.name };
+  const byText: LineQuery = check.text === undefined ? byName : { text: check.text };
+  const query = check.testId === undefined ? byText : { testId: check.testId };
+  if (query.role !== undefined && !isRole(query.role)) return { why: notARole(query.role) };
+  return assertion(`${queryCode({ testId }, spell).code}${queryCode(query, spell).code.replace(/^screen/u, '')}`, check, spell);
+}
+
+function notARole(role: string): string {
+  return `its check names ${JSON.stringify(role)}, which is not a role getByRole takes`;
 }
 
 function goneAltogether({ text = '', check }: ReplayCheck, { nodes }: SeenScreen): boolean {

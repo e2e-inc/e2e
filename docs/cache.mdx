@@ -45,7 +45,9 @@ e2e writes this code itself. The model never writes code that runs. See
 
 ## How a replay works
 
-e2e runs the recorded code from top to bottom. Each action waits up to 15
+e2e first checks that the step starts on the same route as the recording, and
+that the recorded outcome isn't on the screen already. Then it runs the
+recorded code from top to bottom. Each action waits up to 15
 seconds for its control, and fails if the locator matches more than one. If the
 code reaches its end and a check passed after the last action, the step passes
 with zero model calls.
@@ -56,8 +58,8 @@ When the code fails, what the agent may do depends on what already ran:
 - **Every action so far went through, and more were recorded:** the agent does
   the rest of the step from the current screen. e2e then saves the lines that
   ran together with the agent's new actions.
-- **Anything else,** such as a `Pay` tap that timed out or a failed final check:
-  the agent can only look, and the step fails. An action that may have gone
+- **Anything else,** such as a `Pay` tap that timed out, a failed final check, or
+  an unexpected alert at the end: the agent can only look, and the step fails. An action that may have gone
   through is never repeated.
 
 See [When a replay stops](/reference/config#when-a-replay-stops) for the exact
@@ -134,8 +136,9 @@ await expect(screen.getByRole('heading', { name })).toBeVisible();
 ```
 
 Use `unique()` for text entered into fields, and plain params for choices and
-targets so a new plan or row gets its own recording. See
-[`unique()`](/reference/agent#unique).
+targets so a new plan or row gets its own recording. Make the value at least 8
+characters long: a shorter one inside longer text, such as `Delete A17`, keeps
+the step from being recorded. See [`unique()`](/reference/agent#unique).
 
 For preview URLs that change on every deploy, set a stable
 [`appIdentity`](/reference/config#appidentity) on the target (and

@@ -16,6 +16,8 @@ await expect(screen.getByRole('status')).toHaveText('1 item');
 - On non-strict runs, when a control was renamed partway through an unedited recorded step and fails cleanly before acting, the agent does the rest of the step from there and repairs the recording in the same run.
 - A replay or a step whose `mutates: true` tool threw stops acting once an action may have gone through without confirming, so it can't submit twice. Live screen actions that fail uncertainly skip recording and let the agent recover.
 - A replay stops when an alert shows that the recording never saw, such as "Payment failed", even if the recorded checks pass.
+- A failed check or an unexpected alert after the last recorded action now fails the step. The agent can look at the screen and explain it, but its verdict can't pass the step.
+- A replay sends nothing when the step starts on another route than the recording did, or when the recorded outcome is already on the screen.
 - [Project tools](https://e2e.com/docs/tools#cached-runs) run again on a replay, `mutates: true` ones included.
 - A step isn't recorded when the agent types a value made during the run, such as a one-time code. Read it in the test and pass it with `unique()`.
 - `agent.assert()` is no longer recorded, and calls the model on every run.

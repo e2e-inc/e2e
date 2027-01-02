@@ -27,24 +27,15 @@ describe('spellsAny', () => {
     ['a number', 'await field.fill(String(48213));', '48213'],
     ['an escaped quote', String.raw`await field.fill('O\'Brien');`, "O'Brien"],
     ['code point escapes', String.raw`await field.fill("\u{4a}os\u00e9 \x26 Co");`, 'José & Co'],
-    ['a short word that is the whole string', "await field.fill('Pay');", 'Pay'],
-    ['a short word that is a whole pattern', 'screen.getByText(/^Pay$/);', 'Pay'],
     ['another case', "screen.getByText('PROJ-868ED294');", 'proj-868ed294'],
-    ['an id inside an address', "await screen.navigate('/orders/a7f3');", 'a7f3'],
+    ['part of a longer text', "await field.fill('alice@example.com');", 'alice'],
+    ['a text too short to look for inside others', "await field.fill('7');", '7'],
   ])('finds a value written as %s', (_how, code, value) => {
     expect(spellsAny(code, [value])).toBe(true);
   });
 
-  it.each([
-    ['a short word', "screen.getByRole('button', 'Pay now');", 'Pay'],
-    ['a number', "screen.getByTestId('row-1234');", '123'],
-  ])('ignores %s that is only part of longer text', (_what, code, value) => {
-    expect(spellsAny(code, [value])).toBe(false);
-  });
-
-  it('catches short embedded values in substring save mode', () => {
-    expect(spellsAny("await field.fill('alice@example.com');", ['alice'], 'substring')).toBe(true);
-    expect(spellsAny("await expect(toast).toHaveText('Project Zofia created');", ['Zofia'], 'substring')).toBe(true);
+  it('ignores a value under 3 characters that is only part of longer text', () => {
+    expect(spellsAny("screen.getByTestId('row-1234');", ['12'])).toBe(false);
   });
 });
 
