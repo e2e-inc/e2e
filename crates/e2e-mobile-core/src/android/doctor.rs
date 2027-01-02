@@ -238,7 +238,9 @@ fn sysdir_exists(sysdir: &str, roots: &[PathBuf]) -> bool {
 }
 
 fn avd_problem(avd: &Avd, sdk_roots: &[PathBuf], host_arches: &[&str]) -> Option<(String, &'static str)> {
-    let dir = avd.directory.as_deref()?;
+    let Some(dir) = avd.directory.as_deref() else {
+        return Some((format!("{} does not say where its directory is", avd.name), "recreate the virtual device in Android Studio or with avdmanager"));
+    };
     if !dir.is_dir() {
         return Some((
             format!("{} points at missing directory {}", avd.name, dir.display()),
@@ -486,13 +488,17 @@ mod tests {
         assert_eq!(missing.status, DoctorStatus::Fail);
         assert!(missing.detail.contains("not connected"));
 
-        let avds = [Avd { name: "Pixel_9".into(), directory: None }];
+        let directory = std::env::temp_dir().join(format!("e2e-doctor-stopped-{}.avd", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("config.ini"), "abi.type=x86_64\n").unwrap();
+        let avds = [Avd { name: "Pixel_9".into(), directory: Some(directory.clone()) }];
         let stopped_ok = run("", "", "Pixel_9", true, &avds);
         assert_eq!((stopped_ok.status, stopped_ok.hint.as_deref()), (DoctorStatus::Pass, None));
 
         let stopped_no_emu = run("", "", "Pixel_9", false, &avds);
         assert_eq!(stopped_no_emu.status, DoctorStatus::Fail);
         assert!(stopped_no_emu.detail.contains("emulator is not installed"));
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
@@ -518,6 +524,7 @@ mod tests {
             "Fallback_AVD",
             Some("image.sysdir.1=system-images/android-99/google_apis/x86_64/\nimage.sysdir.2=system-images/android-36/google_apis/x86_64/\nabi.type=x86_64\n"),
         );
+        let unknown_dir = Avd { name: "Unknown_Dir".into(), directory: None };
         let missing_dir = Avd { name: "Missing_Dir".into(), directory: Some(root.join("gone.avd")) };
         let missing_cfg = make_avd("Missing_Cfg", None);
         let missing_img = make_avd("Missing_Img", Some("image.sysdir.1=system-images/android-99/google_apis/x86_64/\nabi.type=x86_64\n"));
@@ -550,6 +557,7 @@ mod tests {
         check_named(&healthy, DoctorStatus::Pass, "not running");
         check_named(&backslash_ok, DoctorStatus::Pass, "not running");
         check_named(&sysdir2_ok, DoctorStatus::Pass, "not running");
+        check_named(&unknown_dir, DoctorStatus::Fail, "where its directory is");
         check_named(&missing_dir, DoctorStatus::Fail, "missing directory");
         check_named(&missing_cfg, DoctorStatus::Fail, "missing config.ini");
         check_named(&missing_img, DoctorStatus::Fail, "not installed");
@@ -558,6 +566,10 @@ mod tests {
         let all_bad = run_with("", None, std::slice::from_ref(&missing_img));
         assert_eq!(all_bad.iter().find(|c| c.name == "android emulator").unwrap().status, DoctorStatus::Warn);
         assert_eq!(all_bad.iter().find(|c| c.name == "android devices").unwrap().status, DoctorStatus::Fail);
+
+        let no_directory = run_with("", None, std::slice::from_ref(&unknown_dir));
+        assert_eq!(no_directory.iter().find(|c| c.name == "android emulator").unwrap().status, DoctorStatus::Warn);
+        assert_eq!(no_directory.iter().find(|c| c.name == "android devices").unwrap().status, DoctorStatus::Fail);
 
         let with_phone = run_with("R58M123 device model:Pixel_9\n", None, std::slice::from_ref(&missing_img));
         assert_eq!(with_phone.iter().find(|c| c.name == "android emulator").unwrap().status, DoctorStatus::Warn);
