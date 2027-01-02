@@ -555,8 +555,9 @@ fn canonical_decimal(text: &str) -> Option<(bool, String, String)> {
         let sep = body.as_bytes()[pos] as char;
         let count = body.chars().filter(|&ch| ch == sep).count();
         let tail = body.len() - pos - 1;
-        // A single separator with != 3 trailing digits (or any `.` when `,` is also present) is a decimal point.
-        count == 1 && (tail != 3 || (sep == '.' && body.contains(',')) || (sep == ',' && body.contains('.')))
+        // A lone `.` (including 3-place decimals like `"5.000"`) or a lone `,` without 3 trailing digits is a decimal point;
+        // comma grouping like `"1,000"` stays an integer so `"1"` does not match `"1,000"`.
+        count == 1 && (sep == '.' || tail != 3 || body.contains('.'))
     });
     let (raw_int, raw_frac) = match sep_pos {
         Some(pos) => (&body[..pos], &body[pos + 1..]),
@@ -1055,6 +1056,8 @@ mod tests {
         assert!(!took("123", "123", "999"), "reverting a numeric fill to old digits must fail");
         assert!(took("123-456", "123-456", "123456"), "keeping the same formatted value still passes");
         assert!(took("5.00", "5.00", "5"), "refilling a field already showing a longer formatted value passes");
+        assert!(took("5.000", "5.000", "5"), "refilling a three-decimal padded value passes");
+        assert!(!took("1,000", "1,000", "1"), "comma thousands grouping must not match a bare integer");
         assert!(took("5,00 \u{20ac}", "5,00 \u{20ac}", "5"), "refilling a European comma-decimal currency value passes");
         assert!(took("+1 (555) 123-4567", "+1 (555) 123-4567", "5551234567"), "refilling a formatted phone number passes");
         assert!(!took("+1 (555) 123-4567", "+1 (555) 123-4567", "abc5551234567"), "rejecting letters prefixed to phone digits must fail");
