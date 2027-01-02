@@ -7,7 +7,7 @@ use super::device::{Device, TICK};
 use super::hid::{SEND_TIMED_OUT, SendRight, mach_msg, mach_task_self_, offer_mach};
 use crate::call::Call;
 use crate::types::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 /// Served by `backboardd`, with a Mach interface that refuses a request it does not know right away.
@@ -39,34 +39,60 @@ impl Drop for Inbox {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answers {
+    Yes,
+    No,
+    Unknown(u8),
+}
+
 pub struct Pulse {
     device: Device,
     /// `None` while the service was not found, and then it counts as going on.
     service: RefCell<Option<SendRight>>,
-    /// Whether it is one that answers.
-    answers: bool,
+    /// Whether `backboardd` answers our pulse probe. A single transient stall on connect retries before giving up.
+    answers: Cell<Answers>,
 }
 
 impl Pulse {
     pub fn connect(device: &Device, call: &Call) -> Outcome<Self> {
-        let mut pulse = Self { device: device.clone(), service: RefCell::new(device.lookup(SERVICE).ok()), answers: true };
-        // Another version of iOS may leave the request unanswered for good.
-        if pulse.wait(&call.capped(Duration::from_secs(1))).is_err() {
-            call.check()?;
-            pulse.answers = false;
-        }
+        let pulse = Self { device: device.clone(), service: RefCell::new(device.lookup(SERVICE).ok()), answers: Cell::new(Answers::Unknown(3)) };
+        // Another version of iOS may leave the request unanswered for good; retry twice later before disabling permanently.
+        let probe = call.capped(Duration::from_secs(1));
+        let result = listen(&mut pulse.service.borrow_mut(), || pulse.device.lookup(SERVICE), &probe);
+        pulse.answers.set(next_answers(3, result, call)?);
         Ok(pulse)
     }
 
     /// Waits until the process answers, which takes far less than a millisecond unless it is held up.
     pub fn wait(&self, call: &Call) -> Outcome<()> {
-        if self.answers { listen(&mut self.service.borrow_mut(), || self.device.lookup(SERVICE), call) } else { Ok(()) }
+        match self.answers.get() {
+            Answers::No => Ok(()),
+            Answers::Yes => listen(&mut self.service.borrow_mut(), || self.device.lookup(SERVICE), call).map(drop),
+            Answers::Unknown(left) => {
+                let probe = call.capped(TICK);
+                let result = listen(&mut self.service.borrow_mut(), || self.device.lookup(SERVICE), &probe);
+                self.answers.set(next_answers(left, result, call)?);
+                Ok(())
+            }
+        }
+    }
+}
+
+fn next_answers(left: u8, probe: Outcome<bool>, call: &Call) -> Outcome<Answers> {
+    match probe {
+        Ok(true) => Ok(Answers::Yes),
+        Ok(false) => Ok(Answers::Unknown(left)),
+        Err(_) => {
+            call.check()?;
+            Ok(if left <= 1 { Answers::No } else { Answers::Unknown(left - 1) })
+        }
     }
 }
 
 /// Asks the service, and looks it up for the next time when it is not there: it starts again under another port, and may take
-/// a while to.
-fn listen(service: &mut Option<SendRight>, look_up: impl FnOnce() -> Outcome<SendRight>, call: &Call) -> Outcome<()> {
+/// a while to. Answers `true` when the service actually replied.
+fn listen(service: &mut Option<SendRight>, look_up: impl FnOnce() -> Outcome<SendRight>, call: &Call) -> Outcome<bool> {
     let asked = match service {
         Some(service) => ask(service.name(), call)?,
         None => false,
@@ -74,7 +100,7 @@ fn listen(service: &mut Option<SendRight>, look_up: impl FnOnce() -> Outcome<Sen
     if !asked {
         *service = look_up().ok();
     }
-    Ok(())
+    Ok(asked)
 }
 
 /// Sends a request that no service knows, and waits for any answer. False when the port is gone.
@@ -85,12 +111,15 @@ fn ask(port: u32, call: &Call) -> Outcome<bool> {
     const RECEIVE_MESSAGE: i32 = 2;
     const RECEIVE_TIMEOUT: i32 = 0x100;
     const TIMED_OUT: i32 = 0x1000_4003;
+    const RCV_TOO_LARGE: i32 = 0x1000_4004;
+    const RCV_INTERRUPTED: i32 = 0x1000_4005;
     call.check()?;
     let size = size_of::<[u32; 8]>() as u32;
     let inbox = loop {
         let inbox = Inbox::new()?;
         let mut request = [COPY_SEND | MAKE_SEND_ONCE << 8, size, port, inbox.0, 0, UNKNOWN, 0, 1];
-        match offer_mach(&mut request, size, TICK.min(call.remaining())) {
+        let wait = TICK.min(call.remaining()).max(Duration::from_millis(1));
+        match offer_mach(&mut request, size, wait) {
             0 => break inbox,
             // So many requests wait already that the service takes no more. It is held up, and still there.
             SEND_TIMED_OUT => call.check()?,
@@ -99,13 +128,14 @@ fn ask(port: u32, call: &Call) -> Outcome<bool> {
     };
     loop {
         let mut answer = [0u32; 128];
-        let limit = TICK.min(call.remaining()).as_millis() as u32;
+        let limit = TICK.min(call.remaining()).max(Duration::from_millis(1)).as_millis() as u32;
         let size = size_of_val(&answer) as u32;
         // A service that drops the request, or ends, has the system answer for it.
-        if unsafe { mach_msg(answer.as_mut_ptr().cast(), RECEIVE_MESSAGE | RECEIVE_TIMEOUT, 0, size, inbox.0, limit, 0) } != TIMED_OUT {
-            return Ok(true);
+        match unsafe { mach_msg(answer.as_mut_ptr().cast(), RECEIVE_MESSAGE | RECEIVE_TIMEOUT, 0, size, inbox.0, limit, 0) } {
+            0 | RCV_TOO_LARGE => return Ok(true),
+            TIMED_OUT | RCV_INTERRUPTED => call.check()?,
+            _ => return Ok(false),
         }
-        call.check()?;
     }
 }
 
@@ -185,5 +215,15 @@ mod tests {
         drop(service);
         assert!(waiting.join().expect("it returned").is_ok());
         assert_eq!(ask(port.name(), &call(60_000)), Ok(false));
+    }
+
+    #[test]
+    fn a_transient_stall_does_not_disable_pulse_and_missing_service_does_not_spend_a_retry() {
+        let live = call(60_000);
+        let timeout = || Err(DriverFailure::new(DriverErrorCode::Timeout, "timed out"));
+        assert_eq!(next_answers(3, Ok(false), &live), Ok(Answers::Unknown(3)), "absent service stays Unknown without locking Yes");
+        assert_eq!(next_answers(3, timeout(), &live), Ok(Answers::Unknown(2)));
+        assert_eq!(next_answers(2, Ok(true), &live), Ok(Answers::Yes));
+        assert_eq!(next_answers(1, timeout(), &live), Ok(Answers::No));
     }
 }
