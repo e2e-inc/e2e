@@ -12,12 +12,13 @@ const INPUT_METHOD: u8 = 2;
 const BASELINE_DPI: f64 = 160.0;
 
 /// The packages whose windows ask something on top of an app, and are not the app.
-pub const PROMPTS: [&str; 6] = [
+pub const PROMPTS: [&str; 7] = [
     "android",
     "com.android.permissioncontroller",
     "com.google.android.permissioncontroller",
     "com.android.packageinstaller",
     "com.google.android.packageinstaller",
+    "com.android.intentresolver",
     "com.android.systemui",
 ];
 

@@ -88,13 +88,15 @@ fn a_rotation_and_its_orientation_undo_each_other_on_phones_and_tablets() {
 #[test]
 fn a_prompt_over_an_app_does_not_take_its_place() {
     let app = window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400])]);
-    let mut prompt = window(APPLICATION, 2, "com.android.permissioncontroller", WHOLE, vec![node(0, 0, [0, 900, 1080, 1500])]);
-    prompt.active = true;
-    let both = read(&tree(vec![prompt.clone(), app]), false);
-    assert_eq!(both.app_bundle_id.as_deref(), Some("dev.app"));
-    let owners: Vec<_> = both.nodes.iter().map(|node| node.bundle_id.as_deref()).collect();
-    assert_eq!(owners, [None, Some("com.android.permissioncontroller")], "the app's window comes first and needs no name");
-    assert_eq!(read(&tree(vec![prompt]), false).app_bundle_id.as_deref(), Some("com.android.permissioncontroller"));
+    for package in ["com.android.permissioncontroller", "com.android.intentresolver"] {
+        let mut prompt = window(APPLICATION, 2, package, WHOLE, vec![node(0, 0, [0, 900, 1080, 1500])]);
+        prompt.active = true;
+        let both = read(&tree(vec![prompt.clone(), app.clone()]), false);
+        assert_eq!(both.app_bundle_id.as_deref(), Some("dev.app"));
+        let owners: Vec<_> = both.nodes.iter().map(|node| node.bundle_id.as_deref()).collect();
+        assert_eq!(owners, [None, Some(package)], "the app's window comes first and needs no name");
+        assert_eq!(read(&tree(vec![prompt]), false).app_bundle_id.as_deref(), Some(package));
+    }
 }
 
 /// A sheet that rests over the last row of a list takes no click, and a screen reader stops at it. The panel of an open
