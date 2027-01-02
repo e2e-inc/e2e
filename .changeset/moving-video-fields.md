@@ -1,4 +1,5 @@
 ---
+"@e2e-dev/dom": patch
 "@e2e-dev/web": patch
 ---
 
