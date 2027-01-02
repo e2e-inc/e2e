@@ -1418,6 +1418,29 @@ describe('deterministic actions', () => {
     expect(iosSentAt - iosAt).toBe(0);
   });
 
+  it.each([
+    { osVersion: '16', expectsSettle: true, expectedWaitMs: 400 },
+    { osVersion: '13', expectsSettle: false, expectedWaitMs: 500 },
+  ])('queries settle inside the final 100 ms of a default Android transition only on Android 14+ (osVersion=$osVersion)', async ({ osVersion, expectsSettle, expectedWaitMs }) => {
+    const h = harness({ platform: 'android', transition: 500 });
+    h.fake.list({ id: 'emulator-5554', name: 'Pixel 9', osVersion });
+    await openHandle(h);
+    await sleep(600);
+    let sentAt = 0;
+    h.fake.respond('settle', () => ({ settled: true }));
+    h.fake.respond('back', () => {
+      sentAt = Date.now();
+    });
+
+    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
+    const tappedAt = Date.now();
+    const before = h.fake.calls.length;
+    await h.handle.back!(test());
+
+    expect(sentAt - tappedAt).toBe(expectedWaitMs);
+    expect(h.fake.of('settle', before)).toHaveLength(expectsSettle ? 1 : 0);
+  });
+
   it('reads the screen again before acting at once when the only read since the last action started right after it, however long it took', async () => {
     const h = harness({ transition: 500 });
     await openHandle(h);

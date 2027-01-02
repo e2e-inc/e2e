@@ -375,7 +375,7 @@ export class ScreenRest {
   }
 
   private async cameToRest(quietMs: number, limitMs: number, budget: InputBudget): Promise<boolean> {
-    if (!this.link.seesFrames || limitMs <= quietMs) return false;
+    if (!this.link.seesFrames || limitMs <= (this.link.seesPastFrames ? 0 : quietMs)) return false;
     const { actions: action } = this;
     const { settled } = await budget.read((call) => this.link.requireDriver().settle({ quietMs, timeoutMs: Math.floor(limitMs) }, call)).catch(() => ({ settled: false }));
     if (settled) this.rest = { action, quietSince: Date.now() - quietMs };

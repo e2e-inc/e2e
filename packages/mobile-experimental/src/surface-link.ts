@@ -32,6 +32,13 @@ export class DriverLink {
     return kind === 'simulator' || kind === 'emulator' || kind === 'device';
   }
 
+  get seesPastFrames(): boolean {
+    const device = this.driver?.session.device;
+    if (!this.seesFrames || device?.platform !== 'android') return false;
+    const major = Number.parseInt(device.osVersion ?? '', 10);
+    return Number.isFinite(major) && major >= 14;
+  }
+
   async command<T>(label: string, run: Run<T>, operation: Operation): Promise<T> {
     const driver = this.requireDriver();
     return runCommand(label, () => this.track(run(driver, boundedCall(operation)).then(answered)), operation.signal, this.where);
