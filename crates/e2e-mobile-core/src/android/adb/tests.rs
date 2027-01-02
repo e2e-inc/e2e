@@ -342,30 +342,18 @@ fn a_service_command_is_done_at_its_last_packet_and_not_at_the_end_of_the_stream
     }
 }
 
-/// ADB says "closed" both for a service the device does not have and for a cable that came out before the device answered.
+/// Without the `abb` feature, commands go straight to a framed shell; with `abb`, a `closed` refusal is not replayed.
 #[test]
-fn a_device_that_takes_no_abb_gets_a_framed_shell_and_one_that_is_gone_may_have_run_the_command() {
-    for is_gone in [false, true] {
-        let refused = AtomicBool::new(false);
-        let adb = FakeAdb::on_the_wire(
-            "shell_v2,abb,abb_exec",
-            move |service| match service {
-                abb if abb.starts_with("abb:") => {
-                    refused.store(true, Ordering::SeqCst);
-                    Some("closed")
-                }
-                transport if transport.starts_with("host:transport:") => (is_gone && refused.load(Ordering::SeqCst)).then_some("device 'x' not found"),
-                _ => None,
-            },
-            |_, stream| stream.write_all(&[packet(1, b"Success\n"), packet(3, &[0])].concat()).unwrap(),
-        );
-        let answer = adb.device().cmd(&["package", "clear", "app"], &call(5000)).map_err(|failure| failure.delivered);
-        let (expected, services): (_, &[_]) = match is_gone {
-            true => (Err(true), &["abb:package\0clear\0app"]),
-            false => (Ok("Success".into()), &["abb:package\0clear\0app", "shell,v2,raw:cmd 'package' 'clear' 'app' 2>&1"]),
-        };
-        assert_eq!((answer, &adb.services_on_the_wire()[..]), (expected, &services.iter().map(|service| (*service).to_owned()).collect::<Vec<_>>()[..]));
-    }
+fn a_device_without_abb_uses_a_framed_shell_and_closed_does_not_replay_mutations() {
+    let shell_only =
+        FakeAdb::on_the_wire("shell_v2,abb_exec", |_| None, |_, stream| stream.write_all(&[packet(1, b"Success\n"), packet(3, &[0])].concat()).unwrap());
+    assert_eq!(shell_only.device().cmd(&["package", "clear", "app"], &call(5000)).unwrap(), "Success");
+    assert_eq!(shell_only.services_on_the_wire(), ["shell,v2,raw:cmd 'package' 'clear' 'app' 2>&1"]);
+
+    let closed = FakeAdb::on_the_wire("shell_v2,abb,abb_exec", |service| service.starts_with("abb:").then_some("closed"), |_, _| {});
+    let failure = closed.device().cmd(&["package", "clear", "app"], &call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered, failure.retryable), (DriverErrorCode::EngineFailure, true, false));
+    assert_eq!(closed.services_on_the_wire(), ["abb:package\0clear\0app"]);
 }
 
 #[test]
@@ -582,7 +570,7 @@ fn resetting(acknowledges: bool) -> Device {
             reset(&stream);
         }
     });
-    Device { server, serial: "emulator-5554".into(), abb: true }
+    Device { server, serial: "emulator-5554".into(), abb: true, abb_exec: true }
 }
 
 #[cfg(unix)]

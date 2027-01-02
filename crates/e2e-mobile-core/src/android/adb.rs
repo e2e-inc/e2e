@@ -153,7 +153,7 @@ impl Socket {
         }
         match &self.array::<4>(call)? {
             b"OKAY" => Ok(Ok(())),
-            b"FAIL" => Ok(Err(self.counted(call).map_or_else(|failure| failure, |reason| refused(&reason, call)))),
+            b"FAIL" => Ok(Err(refused(&self.counted(call)?, call))),
             other => Err(DriverFailure::engine(format!("{}: the ADB server answered {:?}", call.label(), String::from_utf8_lossy(other)))
                 .with_hint("check that ADB_SERVER_SOCKET, ANDROID_ADB_SERVER_ADDRESS, and ANDROID_ADB_SERVER_PORT name an ADB server, not a device")),
         }
@@ -457,7 +457,8 @@ impl Server {
 
     pub fn device(&self, serial: &str, call: &Call) -> Outcome<Device> {
         let features = self.query(&format!("host-serial:{serial}:features"), call)?;
-        Ok(Device { server: self.clone(), serial: serial.to_owned(), abb: features.split(',').any(|feature| feature.trim() == "abb_exec") })
+        let has = |name: &str| features.split(',').any(|feature| feature.trim() == name);
+        Ok(Device { server: self.clone(), serial: serial.to_owned(), abb: has("abb"), abb_exec: has("abb_exec") })
     }
 }
 
@@ -548,6 +549,7 @@ pub struct Device {
     /// adbd runs a system service's command itself, with no shell and no process: in packets as `abb`, and with a raw stream
     /// both ways as `abb_exec`. Android 11 and later.
     abb: bool,
+    abb_exec: bool,
 }
 
 impl Device {
@@ -654,14 +656,8 @@ impl Device {
     /// Starts a system service's command, whose end is a packet of its own. `sent` marks a failure of one that may have run.
     fn start_cmd(&self, arguments: &[&str], sent: fn(DriverFailure) -> DriverFailure, call: &Call) -> Outcome<Shell> {
         let shell = format!("shell,v2,raw:{}", cmd_line(arguments, call)?);
-        if !self.abb {
-            return self.send_cmd(&shell, sent, call);
-        }
-        match self.send_cmd(&format!("abb:{}", arguments.join("\0")), sent, call) {
-            // A device that is still there has no such service. One that is gone may have run the command.
-            Err(failure) if is_closed(&failure) => self.send_cmd(&shell, sent, call).map_err(sent),
-            started => started,
-        }
+        let service = if self.abb { format!("abb:{}", arguments.join("\0")) } else { shell };
+        self.send_cmd(&service, sent, call)
     }
 
     /// Leaves the input open: ending it could write to a connection that a quick command has already closed, and a reset
@@ -675,7 +671,7 @@ impl Device {
     /// Runs a command that reads a file from its input, such as an install that streams its APK.
     pub fn cmd_with_file(&self, arguments: &[&str], mut file: impl Read, size: u64, call: &Call) -> Outcome<String> {
         let line = cmd_line(arguments, call)?;
-        let service = if self.abb { format!("abb_exec:{}", arguments.join("\0")) } else { format!("exec:{line}") };
+        let service = if self.abb_exec { format!("abb_exec:{}", arguments.join("\0")) } else { format!("exec:{line}") };
         let mut socket = self.open(&service, call)?;
         let mut chunk = vec![0; SYNC_CHUNK];
         let mut left = size;
