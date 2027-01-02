@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { BrowserName } from './browser-connection.ts';
-import { installCommand } from './install-command.ts';
+import { quotedInstallCommand } from './install-command.ts';
 
 const LDD_TIMEOUT_MS = 5_000;
 const LISTED_LIBRARIES = 5;
@@ -106,5 +106,5 @@ export function libraryGapsMessage(name: BrowserName, { missing, outdated }: Hos
   const listed = missing.slice(0, LISTED_LIBRARIES).join(', ');
   const rest = missing.length > LISTED_LIBRARIES ? ` and ${String(missing.length - LISTED_LIBRARIES)} more` : '';
   const count = missing.length === 1 ? 'a system library is' : `${String(missing.length)} system libraries are`;
-  return `${name} cannot launch: ${count} missing (${listed}${rest}); run "${installCommand([name], env)} --with-deps" (pnpm: "${installCommand([name], env, 'pnpm exec e2e-web')} --with-deps")`;
+  return `${name} cannot launch: ${count} missing (${listed}${rest}); run ${quotedInstallCommand([name], env, { withDeps: true })} (pnpm: ${quotedInstallCommand([name], env, { runner: 'pnpm exec e2e-web', withDeps: true })})`;
 }

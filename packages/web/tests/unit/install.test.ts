@@ -459,9 +459,6 @@ describe('E2E_CHROMIUM', () => {
 
     pin('0'.repeat(64));
     expect(await runnableExecutable('chromium', env, false)).toBeUndefined();
-    expect(await browserCheck('chromium', env, false, { sandbox: false })).toEqual([
-      { id: 'browser', status: 'warn', message: expect.stringContaining('run "E2E_CHROMIUM=e2e npx @e2e-dev/web install chromium"') },
-    ]);
     await expect(ensureBrowsersInstalled(['chromium'], { env })).rejects.toMatchObject({ code: 'BROWSER_INSTALL_FAILED', message: expect.stringContaining(`expected ${'0'.repeat(64)}`) });
     expect(readdirSync(cache).toSorted()).toEqual([FULL, SHELL].toSorted());
 
@@ -472,6 +469,15 @@ describe('E2E_CHROMIUM', () => {
     expect(await runnableExecutable('chromium', env, false)).toEqual({ executable: path.join(cache, 'e2e-chromium-v9', 'build', 'headless_shell'), fullBuild: false });
     expect(await runnableExecutable('chromium', env, true)).toBeUndefined();
     expect(await runnableExecutable('chromium', { ...env, E2E_CHROMIUM: '' }, false)).toEqual(stock);
+  });
+
+  it.each([
+    ['linux', '"E2E_CHROMIUM=e2e npx @e2e-dev/web install chromium"'],
+    ['win32', '"npx @e2e-dev/web install chromium" with E2E_CHROMIUM=e2e set'],
+  ] as const)('suggests an install of the e2e build that the shells on %s can run', async (platform, command) => {
+    onHost(platform, 501);
+    env['E2E_CHROMIUM'] = 'e2e';
+    expect(await browserCheck('chromium', env, false, { sandbox: false }, () => false)).toEqual([{ id: 'browser', status: 'warn', message: expect.stringContaining(`or run ${command} now`) }]);
   });
 
   it.each([

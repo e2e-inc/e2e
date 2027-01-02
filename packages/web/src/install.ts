@@ -10,7 +10,7 @@ import { ConfigurationError, EngineError, InfrastructureError, raceAbort, sleep,
 import { browserCacheDirectory } from '@e2e-dev/dom';
 import { BROWSER_TITLES, CHROMIUM_SANDBOX_FAILURE, CHROMIUM_SANDBOX_PROBLEM, type BrowserName } from './browser-connection.ts';
 import { hostLibraryGaps, libraryGapsMessage, type HostLibraryGaps, type HostLibraryProbe } from './host-libraries.ts';
-import { installCommand, usesE2eChromium } from './install-command.ts';
+import { quotedInstallCommand, usesE2eChromium } from './install-command.ts';
 import { message } from './support.ts';
 import { extractZip } from './zip.ts';
 
@@ -210,7 +210,7 @@ export async function browserCheck(
       {
         id: 'browser',
         status: 'warn',
-        message: `${name} is not installed; the first run downloads it, or run "${installCommand([name], env)}" now`,
+        message: `${name} is not installed; the first run downloads it, or run ${quotedInstallCommand([name], env)} now`,
       },
     ];
   }
@@ -339,7 +339,7 @@ function installFailure(name: BrowserName, build: BrowserBuild, env: Env, cause:
   const proxied = Boolean((env['HTTPS_PROXY'] || env['https_proxy']) && !env['NODE_USE_ENV_PROXY']);
   const proxyHint = proxied ? '; set NODE_USE_ENV_PROXY=1 to download through HTTPS_PROXY' : '';
   const causeHint = installCauseHint(build, env, cause, proxied);
-  return `installing ${build.title} from ${build.url} failed: ${message(cause)}${nested}${proxyHint}${causeHint}; run "${installCommand([name], env)}" (pnpm: "${installCommand([name], env, 'pnpm exec e2e-web')}") manually, then verify with "e2e doctor"`;
+  return `installing ${build.title} from ${build.url} failed: ${message(cause)}${nested}${proxyHint}${causeHint}; run ${quotedInstallCommand([name], env)} (pnpm: ${quotedInstallCommand([name], env, { runner: 'pnpm exec e2e-web' })}) manually, then verify with "e2e doctor"`;
 }
 
 async function installOnce(build: BrowserBuild, log: (line: string) => void, signal: AbortSignal): Promise<void> {

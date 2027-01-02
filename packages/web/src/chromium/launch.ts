@@ -8,7 +8,7 @@ import { EngineError, raceAbort, withTimeout } from '@e2e-dev/core/engine';
 import { Connection, pipeTransport } from '@e2e-dev/dom/cdp';
 import { browserOfProduct, BROWSER_TITLES, CHROMIUM_SANDBOX_FAILURE, CHROMIUM_SANDBOX_PROBLEM, type BrowserLaunchOptions, type BrowserName, type CdpTarget } from '../browser-connection.ts';
 import { projectEnv, requireLaunchSupport, runnableExecutable } from '../install.ts';
-import { installCommand } from '../install-command.ts';
+import { quotedInstallCommand } from '../install-command.ts';
 import { openCdpSocket, type ConnectOptions } from './cdp/socket.ts';
 import { killGroup, startWatchdog, type Watchdog } from './watchdog.ts';
 
@@ -222,7 +222,7 @@ function browsersEnv({ projectRoot }: LaunchOptions): NodeJS.ProcessEnv {
 async function chromiumCommand(options: LaunchOptions, signal: AbortSignal): Promise<LaunchCommand> {
   const env = browsersEnv(options);
   const runnable = await raceAbort(() => runnableExecutable('chromium', env, options.headed), signal, 'Chromium launch');
-  if (runnable === undefined) throw new EngineError('ENGINE_FAILURE', `Chromium is not installed. Run "${installCommand(['chromium'], env)}".`, { retryable: false });
+  if (runnable === undefined) throw new EngineError('ENGINE_FAILURE', `Chromium is not installed. Run ${quotedInstallCommand(['chromium'], env)}.`, { retryable: false });
   signal.throwIfAborted();
   const profile = await mkdtemp(path.join(os.tmpdir(), 'e2e-chromium-'));
   const windowScale = options.headed || runnable.fullBuild ? options.deviceScaleFactor : undefined;

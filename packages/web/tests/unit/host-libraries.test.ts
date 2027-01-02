@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hostLibraryGaps, libraryGapsMessage, type HostLibraryProbe } from '../../src/host-libraries.ts';
+import { onHost } from '../helpers/host.ts';
 
 const LISTING = [
   '\tlinux-vdso.so.1 (0x0000ffff9d0f2000)',
@@ -187,6 +188,7 @@ describe('libraryGapsMessage', () => {
     expect(libraryGapsMessage('chromium', { missing: ['libnss3.so'], outdated: [] }, {})).toBe(
       'chromium cannot launch: a system library is missing (libnss3.so); run "npx @e2e-dev/web install chromium --with-deps" (pnpm: "pnpm exec e2e-web install chromium --with-deps")',
     );
+    onHost('linux', 501);
     expect(libraryGapsMessage('chromium', { missing: ['libnss3.so'], outdated: [] }, { E2E_CHROMIUM: 'e2e' })).toContain(
       'run "E2E_CHROMIUM=e2e npx @e2e-dev/web install chromium --with-deps" (pnpm: "E2E_CHROMIUM=e2e pnpm exec e2e-web install chromium --with-deps")',
     );

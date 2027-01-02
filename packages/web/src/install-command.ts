@@ -11,6 +11,13 @@ export function usesE2eChromium(name: BrowserName, env: Env): boolean {
   return true;
 }
 
-export function installCommand(names: readonly BrowserName[], env: Env, runner = 'npx @e2e-dev/web'): string {
-  return `${names.some((name) => usesE2eChromium(name, env)) ? 'E2E_CHROMIUM=e2e ' : ''}${runner} install ${names.join(' ')}`;
+interface InstallCommandOptions {
+  readonly runner?: string;
+  readonly withDeps?: boolean;
+}
+
+export function quotedInstallCommand(names: readonly BrowserName[], env: Env, { runner = 'npx @e2e-dev/web', withDeps = false }: InstallCommandOptions = {}): string {
+  const command = `${runner} install ${names.join(' ')}${withDeps ? ' --with-deps' : ''}`;
+  if (!names.some((name) => usesE2eChromium(name, env))) return `"${command}"`;
+  return process.platform === 'win32' ? `"${command}" with E2E_CHROMIUM=e2e set` : `"E2E_CHROMIUM=e2e ${command}"`;
 }
