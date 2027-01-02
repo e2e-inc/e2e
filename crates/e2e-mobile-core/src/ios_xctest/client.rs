@@ -219,7 +219,14 @@ impl Client {
         call.check()?;
         let Some(restart) = self.restart.as_mut() else { return Err(unreachable) };
         // Bringing the app back changes the device, but nothing of this request went out.
-        self.link = restart(self.restore.as_deref(), call).map_err(|failure| DriverFailure { delivered: false, ..failure })?;
+        let link = restart(self.restore.as_deref(), call).map_err(|failure| {
+            // An unlaunchable system surface seen as front must not wedge every later request, including home().
+            if !matches!(failure.code, DriverErrorCode::Cancelled | DriverErrorCode::Timeout) {
+                self.restore = None;
+            }
+            DriverFailure { delivered: false, ..failure }
+        })?;
+        self.link = link;
         self.reach(call)
     }
 
