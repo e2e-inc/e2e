@@ -77,6 +77,9 @@ export function nativeDriver(load: () => NativeMobileDriver = loadNativeDriver):
     const wiredTimeout = wireTimeout(timeoutMs);
     if (wiredTimeout === undefined) return refused('INVALID_ARGUMENT', 'timeoutMs must not be NaN');
     for (let i = 0; i < args.length; i += 1) {
+      if (args[i] === undefined || typeof args[i] === 'function' || typeof args[i] === 'symbol') {
+        return refused('INVALID_ARGUMENT', `params must not be ${typeof args[i]}`);
+      }
       const bad = findNonFiniteNumber(args[i], 'params');
       if (bad !== undefined) return refused('INVALID_ARGUMENT', `${bad} must be a finite number`);
     }

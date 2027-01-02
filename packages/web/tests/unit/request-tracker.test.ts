@@ -417,4 +417,38 @@ describe('RequestTrackerHub & createRequestTracker', () => {
       { url: 'http://localhost/api/landed', state: 'responded', status: 200, started: 'landed' },
     ]);
   });
+
+  it('bounds buffered early extra-info events and skips buffering while inactive', async () => {
+    const hub = new RequestTrackerHub(new BackgroundHandlers());
+    const tab = cdpTab();
+    new CdpRequestFeed(hub).watch(tab.session, () => false, () => undefined);
+    const first = createRequestTracker(hub, testStep(), { matches: () => true, label: '"**/*"' }, { captureBodies: false });
+    await first.stop();
+
+    tab.emit('Network.responseReceivedExtraInfo', { requestId: 'inactive', statusCode: 200, headers: { 'X-Seen': 'no' } });
+    const second = createRequestTracker(hub, testStep(), { matches: () => true, label: '"**/*"' }, { captureBodies: false });
+    for (let i = 0; i < 600; i += 1) {
+      tab.emit('Network.responseReceivedExtraInfo', { requestId: `r-${i}`, statusCode: 200, headers: { 'X-Idx': String(i) } });
+    }
+    const announce = (requestId: string): void => tab.emit('Network.requestWillBeSent', {
+      requestId,
+      request: { url: `http://localhost/api/${requestId}`, method: 'POST', headers: {} },
+      type: 'Ping',
+      timestamp: 1,
+      wallTime: 1,
+      initiator: { type: 'script' },
+      frameId: 'main',
+      loaderId: 'first',
+    });
+    announce('inactive');
+    announce('r-0');
+    announce('r-599');
+    tab.emit('Page.frameNavigated', { frame: { id: 'main', loaderId: 'second' } });
+
+    expect(second.requests().map(({ url, state }) => ({ id: url.split('/').at(-1), state }))).toEqual([
+      { id: 'inactive', state: 'pending' },
+      { id: 'r-0', state: 'pending' },
+      { id: 'r-599', state: 'responded' },
+    ]);
+  });
 });

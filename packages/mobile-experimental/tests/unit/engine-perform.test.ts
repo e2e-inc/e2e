@@ -281,6 +281,36 @@ describe('perform', () => {
   });
 
   it.each([
+    ['fill', { kind: 'fill', value: 'Germany', sensitive: false }],
+    ['clear', { kind: 'clear' }],
+  ] as const)('refuses %s on an Android picker before the driver sees it, and sends it to an editable or still disabled combobox field', async (kind, action) => {
+    const h = harness({ platform: 'android' });
+    h.fake.respond('snapshot', () => ({
+      nodes: [
+        { depth: 0, role: 'android.webkit.WebView' },
+        { depth: 1, role: 'android.view.View', roleDescription: 'menu pop up button', label: 'Web country', touchable: true, editable: false },
+        { depth: 1, role: 'android.widget.Spinner', label: 'Native country', editable: false },
+        { depth: 1, role: 'android.widget.EditText', roleDescription: 'combo box', label: 'City', editable: true },
+        { depth: 1, role: 'android.widget.EditText', roleDescription: 'combo box', label: 'Street', editable: false, enabled: false },
+      ],
+    }));
+    await openHandle(h);
+    for (const name of ['Web country', 'Native country']) {
+      const picker = await observed(h, name);
+      expect(picker.role).toBe('combobox');
+      const before = h.fake.calls.length;
+      await expect(h.handle.perform!(picker.ref, action, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', retryable: false });
+      expect(h.fake.methods(before)).toEqual([]);
+    }
+    for (const name of ['City', 'Street']) {
+      const field = await observed(h, name);
+      expect(field.role).toBe('combobox');
+      await h.handle.perform!(field.ref, action, operation());
+      expect(h.fake.lastArgs('fill')).toMatchObject({ target: { label: name }, text: kind === 'fill' ? 'Germany' : '' });
+    }
+  });
+
+  it.each([
     ['Android', { role: 'android.widget.EditText', enabled: false }],
     ['unclassified iOS', { role: 'Other', value: 'Grace', enabled: false }],
   ] as const)('refuses a character, Space, and Enter on a disabled %s field without focus, so none reaches the field that kept focus', async (_platform, field) => {

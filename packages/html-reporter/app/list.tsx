@@ -1,13 +1,13 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   STATUS_FILTERS,
   byStatus,
+  compileSearch,
   formatCost,
   formatDuration,
   formatTokens,
   isCiRun,
   loadWarnings,
-  matchesSearch,
   onTarget,
   repeatSuffix,
   statusTabs,
@@ -31,7 +31,8 @@ export function ListView({ model, status, search, target }: { model: ReportModel
     [scoped],
   );
   const files = useMemo(() => {
-    const shown = scoped.filter((result) => STATUS_FILTERS[status](result.status) && matchesSearch(result, search));
+    const matchesSearch = compileSearch(search);
+    const shown = scoped.filter((result) => STATUS_FILTERS[status](result.status) && matchesSearch(result));
     return [...Map.groupBy(shown, (result) => result.file)].map(([file, results]) => suiteTree(file, results)).toSorted((a, b) => byStatus(a.worst, b.worst));
   }, [scoped, status, search]);
   const params = { status: status === 'all' ? undefined : status, q: search, target };
@@ -202,7 +203,8 @@ function suiteTree(title: string, results: readonly Result[], depth = 0): Suite 
     (result) => result.titlePath[depth]!,
   );
   const suites = [...nested].map(([name, inner]) => suiteTree(name, inner, depth + 1)).toSorted((a, b) => byStatus(a.worst, b.worst));
-  return { title, tests, suites, worst: results.toSorted(byStatus)[0]! };
+  const worst = results.reduce((current, result) => byStatus(result, current) < 0 ? result : current);
+  return { title, tests, suites, worst };
 }
 
 function FileGroup({ file, model, showTarget }: { file: Suite; model: ReportModel; showTarget: boolean }) {
@@ -232,7 +234,7 @@ function SuiteItems({ suite, model, showTarget }: { suite: Suite; model: ReportM
     <ul className="flex flex-col pl-e2e-2 sm:pl-e2e-3">
       {suite.tests.map((result) => (
         <li key={result.id}>
-          <TestRow result={result} model={model} tags={result.tags.filter((tag) => !shared.includes(tag))} showTarget={showTarget} />
+          <TestRow result={result} model={model} tags={shared.length === 0 ? result.tags : result.tags.filter((tag) => !shared.includes(tag))} showTarget={showTarget} />
         </li>
       ))}
       {suite.suites.map((child) => (
@@ -245,7 +247,7 @@ function SuiteItems({ suite, model, showTarget }: { suite: Suite; model: ReportM
   );
 }
 
-function TestRow({ result, model, tags, showTarget }: { result: Result; model: ReportModel; tags: readonly string[]; showTarget: boolean }) {
+const TestRow = memo(function TestRow({ result, model, tags, showTarget }: { result: Result; model: ReportModel; tags: readonly string[]; showTarget: boolean }) {
   const attempts = model.attempts(result);
   const verdict = verdictAttempt(result, attempts);
   const retries = attempts.length - 1;
@@ -282,4 +284,9 @@ function TestRow({ result, model, tags, showTarget }: { result: Result; model: R
       </span>
     </a>
   );
-}
+}, (prev, next) =>
+  prev.result === next.result &&
+  prev.model === next.model &&
+  prev.showTarget === next.showTarget &&
+  (prev.tags === next.tags || (prev.tags.length === next.tags.length && prev.tags.every((tag, index) => tag === next.tags[index]))),
+);

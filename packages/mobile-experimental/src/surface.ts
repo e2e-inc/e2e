@@ -8,15 +8,11 @@ import {
   type EngineObserveOptions,
   type EngineScreenshotOptions,
   type EngineSnapshot,
-  type EngineStorageData,
-  type LocatorAction,
   type LocatorExpression,
   type NodeRef,
-  type PointerAction,
   type SemanticNode,
   type VideoSegment,
   type ViewportIntersection,
-  type ViewportPoint,
   type ViewportSize,
 } from '@e2e-dev/core/engine';
 import type { MobileAppDeclaration } from './app.ts';
@@ -27,7 +23,7 @@ import { cancelled, isAppNotOpen, isUnreadableScreen, message, runCommand } from
 import { keyboardShownIn } from './keyboard.ts';
 import { requireLocale } from './locale.ts';
 import { resolveExpression } from './locate.ts';
-import { ROOT_ID, screenRoot, screenTitle, withEmptyState, type ProjectedNode } from './nodes.ts';
+import { screenRoot, screenTitle, withEmptyState, type ProjectedNode } from './nodes.ts';
 import type { MobileOptions } from './options.ts';
 import { bindNode, readScreen, shownOnScreen, type Capture, type NodeBinding, type Screen, wasOn } from './screen.ts';
 import { createApksimStorageBackend } from './state/apksim.ts';
@@ -35,10 +31,10 @@ import { createLocalStorageBackend, type StateCommandRunner } from './state/inde
 import { isValidAppId, MobileStateLifecycle, receiptDirectory, type StorageBackend } from './state/lifecycle.ts';
 import { invalidState, screenLocation, shownViewport, sleep, unsupported, type InputBudget, type Operation } from './support.ts';
 import { SurfaceActions } from './surface-actions.ts';
-import { SurfaceApps, type InstalledApp } from './surface-apps.ts';
+import { SurfaceApps } from './surface-apps.ts';
 import { DriverLink, tellHarness, type Run } from './surface-link.ts';
 import { ScreenRest } from './surface-rest.ts';
-import { rejectPartialScreenshot, SurfaceScreenshots } from './surface-screenshots.ts';
+import { rejectPartialScreenshot, screenshotImage, screenshotPixels } from './surface-screenshots.ts';
 import { surfaceSettings, type SurfaceSettings } from './surface-settings.ts';
 import { AttemptVideos, VideoRecorder } from './video.ts';
 
@@ -86,9 +82,8 @@ export class NativeMobileSurface {
   readonly options: MobileOptions;
   private readonly link = new DriverLink(() => this.handle?.onTiming);
   private readonly rest: ScreenRest;
-  private readonly apps: SurfaceApps;
-  private readonly actions: SurfaceActions;
-  private readonly screenshots: SurfaceScreenshots;
+  readonly apps: SurfaceApps;
+  readonly actions: SurfaceActions;
   private handle: OpenHandle | undefined;
   private device: SlotBinding | undefined;
   private generation: Generation | undefined;
@@ -101,7 +96,7 @@ export class NativeMobileSurface {
     start: (file, operation) => this.command('start video recording', (driver, call) => driver.startVideo({ path: file, showTouches: this.settings.showTouches }, call), operation),
     stop: (operation) => this.command('stop video recording', (driver, call) => driver.stopVideo(call), operation),
   });
-  private readonly stateLifecycle = new MobileStateLifecycle(
+  readonly stateLifecycle = new MobileStateLifecycle(
     (pending) => this.link.track(pending),
     (signal) => this.link.settleInflight(signal),
     (signal, label, run) => this.apps.lifecycle(signal, () => run(this.requireStateAppId(label))),
@@ -122,27 +117,14 @@ export class NativeMobileSurface {
       options,
       link,
       rest: this.rest,
-      readInteractive: (operation, input) => this.snapshot(operation.signal, true, input),
+      readSnapshot: (operation, input, interactiveOnly) => this.snapshot(operation.signal, interactiveOnly, input),
       screenReplaced: () => this.screenReplaced(),
     });
     this.actions = new SurfaceActions(host, (ref) => this.resolveRef(ref));
-    this.screenshots = new SurfaceScreenshots(options, link);
   }
 
   get supportsStorage(): boolean {
     return this.stateLifecycle.hasBackend;
-  }
-
-  get pinnedApp(): string | undefined {
-    return this.apps.pinnedApp;
-  }
-
-  get appPath(): string | undefined {
-    return this.apps.declared.appPath;
-  }
-
-  get linkBase(): string | undefined {
-    return this.apps.declared.linkBase;
   }
 
   get boundDevice(): BoundDevice {
@@ -205,7 +187,7 @@ export class NativeMobileSurface {
       return createApksimStorageBackend({
         deviceId: id,
         env: process.env,
-        hasAppPath: this.appPath !== undefined,
+        hasAppPath: this.apps.declared.appPath !== undefined,
         onAppStopped: (appId) => this.apps.forget(appId, true),
         closeApp: async (appId, call) => {
           await this.command('close app for state', (active, bounded) => active.closeApp(appId, bounded), call);
@@ -220,7 +202,7 @@ export class NativeMobileSurface {
       platform,
       deviceId: id,
       deviceKind: kind,
-      hasAppPath: this.appPath !== undefined,
+      hasAppPath: this.apps.declared.appPath !== undefined,
       onAppStopped: (appId) => this.apps.forget(appId, true),
       env: process.env,
       runner: this.stateRunner,
@@ -364,49 +346,18 @@ export class NativeMobileSurface {
     if (failures.length > 0) throw failures[0];
   }
 
-  openApp(...args: Parameters<SurfaceApps['openApp']>): Promise<void> {
-    return this.apps.openApp(...args);
-  }
-
-  openRequestedApp(...args: Parameters<SurfaceApps['openRequestedApp']>): Promise<void> {
-    return this.apps.openRequestedApp(...args);
-  }
-
-  navigate(...args: Parameters<SurfaceApps['navigate']>): Promise<void> {
-    return this.apps.navigate(...args);
-  }
-
-  closeApp(operation: Operation): Promise<void> {
-    return this.apps.closeApp(operation);
-  }
-
-  installApp(...args: Parameters<SurfaceApps['installApp']>): Promise<InstalledApp> {
-    return this.apps.installApp(...args);
-  }
-
-  uninstallApp(app: string | undefined, operation: Operation): Promise<boolean> {
-    return this.apps.uninstallApp(app, operation);
-  }
-
-  isAppInstalled(app: string | undefined, operation: Operation): Promise<boolean> {
-    return this.apps.isAppInstalled(app, operation);
-  }
-
-  setPermission(...args: Parameters<SurfaceApps['setPermission']>): Promise<void> {
-    return this.apps.setPermission(...args);
-  }
-
-  reset(operation: Operation): Promise<void> {
-    return this.apps.reset(operation);
-  }
-
   private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<Capture> {
     const { rest } = this;
     const sameHandle = this.apps.sameHandle();
     if (signal.aborted) throw cancelled('snapshot cancelled');
     const startedAt = Date.now();
     const { action } = rest;
-    const raw = await this.link.timed('snapshot', runCommand('snapshot', () => budget.read((call) => this.requireDriver().snapshot({ interactiveOnly }, call)), signal, this.link.where));
+    const pending = runCommand('snapshot', () => budget.read((call) => this.requireDriver().snapshot({ interactiveOnly }, call)), signal, this.link.where);
+    const raw = await this.link.timed('snapshot', pending).catch((cause: unknown) => {
+      sameHandle();
+      if (rest.action === action) this.apps.noteSnapshotFailure(cause);
+      throw cause;
+    });
     sameHandle();
     if (!(raw.viewport.width > 0) || !(raw.viewport.height > 0)) {
       throw new EngineError('ENGINE_FAILURE', 'the device reported no screen size, so nothing on it can be placed', { retryable: false });
@@ -460,7 +411,7 @@ export class NativeMobileSurface {
     this.apps.requireApp();
     if (options?.pixels === true && options.fullPage === true) throw unsupported('a device observation captures the screen; there is no page beyond it to capture');
     const screen = await this.readScreen(operation, budget, this.settings.interactiveSnapshots);
-    const pixels = options?.pixels === true ? await this.screenshots.pixels(screen, options.comparable === true, operation, budget) : undefined;
+    const pixels = options?.pixels === true ? await screenshotPixels(this.link, this.options.platform, screen, options.comparable === true, operation, budget) : undefined;
     const entries = new Map<string, ProjectedNode>();
     for (const entry of screen.index) entries.set(entry.id, entry);
     this.generation = { screen, entries, bound: new Map() };
@@ -532,36 +483,6 @@ export class NativeMobileSurface {
     throw new EngineError('NODE_STALE', `node ${ref.id} is not part of the newest observation`, { retryable: true });
   }
 
-  async perform(ref: NodeRef, action: LocatorAction, operation: EngineCall, input: InputBudget): Promise<void> {
-    this.apps.requireApp();
-    await (ref.id === ROOT_ID ? this.actions.onScreen(action, operation, input) : this.actions.onNode(ref, action, operation, input));
-  }
-
-  async performAt(point: ViewportPoint, action: PointerAction, operation: EngineCall, input: InputBudget): Promise<void> {
-    this.apps.requireApp();
-    await this.actions.atPoint(point, action, operation, input);
-  }
-
-  async typeText(text: string, options: { readonly replace: boolean }, operation: EngineCall, input: InputBudget): Promise<void> {
-    this.apps.requireApp();
-    await this.actions.typeText(text, options, operation, input);
-  }
-
-  async pressFocusedKey(key: string, operation: EngineCall, input: InputBudget): Promise<void> {
-    this.apps.requireApp();
-    await this.actions.pressFocusedKey(key, operation, input);
-  }
-
-  async dismissKeyboard(operation: EngineCall, input: InputBudget): Promise<void> {
-    this.apps.requireApp();
-    await this.actions.dismissKeyboard(operation, input);
-  }
-
-  async back(operation: EngineCall, input: InputBudget): Promise<void> {
-    this.apps.requireApp();
-    await this.actions.back(operation, input);
-  }
-
   async keyboardShown(operation: EngineCall, input: InputBudget): Promise<boolean> {
     this.apps.requireApp();
     let captureMs = 0;
@@ -578,17 +499,9 @@ export class NativeMobileSurface {
     throw new EngineError('ENGINE_FAILURE', 'the device cannot tell whether the keyboard is shown', { retryable: false });
   }
 
-  async captureState(operation: EngineCall): Promise<EngineStorageData> {
-    return this.stateLifecycle.capture(operation);
-  }
-
-  async restoreState(state: EngineStorageData, operation: EngineCall): Promise<void> {
-    await this.stateLifecycle.restore(state, operation);
-  }
-
   private requireStateAppId(label: string): string {
     if (this.bound === undefined) throw invalidState('the mobile engine is not started');
-    const app = this.pinnedApp;
+    const app = this.apps.pinnedApp;
     if (app === undefined) {
       throw unsupported(
         `${label} needs \`app.bundleId\` or a build installed with \`app.install()\` on this worker`,
@@ -605,6 +518,6 @@ export class NativeMobileSurface {
   async screenshot(options: EngineScreenshotOptions, operation: EngineCall, budget: InputBudget): Promise<Blob> {
     this.apps.requireApp();
     rejectPartialScreenshot(options);
-    return this.screenshots.image(operation, budget);
+    return screenshotImage(this.link, operation, budget);
   }
 }

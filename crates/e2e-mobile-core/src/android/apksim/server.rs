@@ -49,7 +49,6 @@ impl Server {
         self.finish_pending(call)?;
         self.requests = self.requests.wrapping_add(1);
         let id = self.requests;
-        let reads = matches!(operation, Operation::Hello | Operation::Tree | Operation::Keyboard | Operation::ReadClipboard);
         let request = protocol::request(id, operation, arguments);
         let mut unsent = request.as_slice();
         if let Err(failure) = write_all(&mut self.stream, &mut unsent, call) {
@@ -65,20 +64,15 @@ impl Server {
                 self.unanswered = Some(id);
             }
             // The server may have done what it was asked before the answer was lost.
-            if reads { failure } else { failure.delivered() }
+            if operation.changes() { failure.delivered() } else { failure }
         })?;
-        Ok(reply.outcome.map_err(|(refusal, message)| {
-            let failure = refusal.failure(format!("{}: {message}", call.label()));
-            (refusal, if reply.delivered { failure.delivered() } else { failure })
-        }))
+        Ok(reply.into_outcome(call.label()))
     }
 
     fn receive(&mut self, id: u32, call: &Call) -> Outcome<Reply> {
         loop {
-            while let Some(reply) = protocol::reply(&mut self.inbox)? {
-                if reply.id == id {
-                    return Ok(reply);
-                }
+            if let Some(reply) = protocol::take_reply(&mut self.inbox, id)? {
+                return Ok(reply);
             }
             if read_some(&mut self.stream, &mut self.inbox, call)? == 0 {
                 return Err(ended(call));

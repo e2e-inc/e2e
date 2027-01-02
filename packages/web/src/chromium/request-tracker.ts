@@ -11,6 +11,7 @@ import { statusPhrase } from './status-phrase.ts';
 const REDIRECT_BODY = 'Response body is unavailable for redirect responses';
 const OUTLIVED_BODY = 'Response body is unavailable for a request that outlived its document';
 const NAVIGATION_ABORTED = 'net::ERR_ABORTED';
+const MAX_EARLY_EXTRA_INFO = 512;
 
 interface Hop {
   readonly requestId: string;
@@ -131,12 +132,21 @@ export class CdpRequestFeed {
     };
     session.on('Network.responseReceivedExtraInfo', (event) => {
       const hop = hops.get(event.requestId);
-      if (hop === undefined) early.set(event.requestId, event);
-      if (hop?.resourceType !== 'Ping') return;
+      if (hop === undefined) {
+        if (!hub.active) return;
+        if (early.size >= MAX_EARLY_EXTRA_INFO) {
+          const oldest = early.keys().next().value;
+          if (oldest !== undefined) early.delete(oldest);
+        }
+        early.set(event.requestId, event);
+        return;
+      }
+      if (hop.resourceType !== 'Ping') return;
       if (hop.outlived) settleOutlived(hop, event);
       else hop.lateResponse ??= event;
     });
     session.on('Page.frameNavigated', ({ frame }) => {
+      if (frame.parentId === undefined) early.clear();
       const gone = (hop: Hop): boolean => (hop.frameId === frame.id
         ? hop.loaderId !== frame.loaderId
         : frame.parentId === undefined && hop.session === session);
@@ -148,6 +158,7 @@ export class CdpRequestFeed {
       abandon((hop) => !hop.outlived && gone(hop), NAVIGATION_ABORTED, NAVIGATION_ABORTED);
     });
     session.onDetach(() => {
+      early.clear();
       abandon((hop) => hop.session === session, 'the tab closed before the response body finished', 'the tab closed before the response arrived');
     });
   }

@@ -323,8 +323,9 @@ describe('perform', () => {
         { ref: 'e3', index: 2, parentIndex: 1, depth: 2, type: 'Button', label: 'Haptic Feedback' },
         { ref: 'e4', index: 3, parentIndex: 1, depth: 2, type: 'Switch', value: '1' },
         { ref: 'e5', index: 4, parentIndex: 0, depth: 1, type: 'Switch', label: 'Sound', value: '0' },
+        { ref: 'e6', index: 5, parentIndex: 4, depth: 2, type: 'Switch', value: '0' },
       ],
-      { '@e4': [1, 3], '@e5': [4] },
+      { '@e4': [1, 3], '@e6': [4, 5] },
     );
     h.fake.respond('capture.snapshot', () => ({ nodes: switches.nodes() }));
     h.fake.respond('interactions.press', switches.press);
@@ -342,7 +343,7 @@ describe('perform', () => {
     expect(h.fake.calls.slice(before).filter((call) => call.method === 'interactions.press').map((call) => call.args)).toEqual([
       { ref: '@e4', settle: true, settleQuietMs: 150 },
       { ref: '@e4', settle: true, settleQuietMs: 150 },
-      { ref: '@e5', settle: true, settleQuietMs: 150 },
+      { ref: '@e6', settle: true, settleQuietMs: 150 },
       { ref: '@e4', settle: true, settleQuietMs: 150 },
     ]);
   });

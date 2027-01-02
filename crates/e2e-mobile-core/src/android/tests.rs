@@ -678,6 +678,48 @@ fn an_app_at_its_crash_dialog_is_left_for_a_relaunch_with_the_options_it_starts_
 }
 
 #[test]
+fn an_app_that_crashed_without_a_dialog_behind_another_app_is_left_for_a_relaunch() {
+    let crashed = Arc::new(AtomicBool::new(false));
+    let shown = Arc::new(Mutex::new("dev.app"));
+    let (gone, started) = (crashed.clone(), shown.clone());
+    let service = move |asked: &str, stream: &mut TcpStream| {
+        let app = if asked.contains("com.android.settings") { "com.android.settings" } else { "dev.app" };
+        let printed = |text: &str| [packet(1, text.as_bytes()), packet(3, &[0])].concat();
+        let answer = match words(asked) {
+            Some(command) if command.starts_with("package resolve-activity") => format!("{app}/.Main").into_bytes(),
+            Some(command) if command.starts_with("activity start-activity") => {
+                *started.lock().unwrap() = app;
+                format!("Status: ok\nActivity: {app}/.Main").into_bytes()
+            }
+            Some(command) if command.starts_with("activity force-stop") => {
+                gone.store(false, Ordering::SeqCst);
+                return false;
+            }
+            None if asked.contains("pidof") => printed(if app == "dev.app" && gone.load(Ordering::SeqCst) { "" } else { "4242" }),
+            None if asked.contains("dumpsys activity exit-info 'dev.app'") => {
+                printed("ApplicationExitInfo #0:\n  pid=4242 user=0\n  process=dev.app reason=4 (APP CRASH(EXCEPTION)) status=0\n")
+            }
+            _ => return false,
+        };
+        stream.write_all(&answer).is_ok()
+    };
+    let (_adb, mut session) = phone(service, move |operation, _| match operation {
+        value if value == Operation::Foreground as u8 => front(*shown.lock().unwrap(), 7, false),
+        _ => Vec::new(),
+    });
+    let bring_forward = |app: &str| AppOpenParams { bundle_id: Some(app.into()), relaunch: false, ..relaunch() };
+    session.open_app(&relaunch(), &call(5000)).unwrap();
+    session.open_app(&bring_forward("com.android.settings"), &call(5000)).unwrap();
+    crashed.store(true, Ordering::SeqCst);
+    assert_eq!(session.open_app(&bring_forward("dev.app"), &call(5000)).unwrap_err().code, DriverErrorCode::AppCrashed);
+
+    session.open_app(&relaunch(), &call(5000)).unwrap();
+    session.stop_app("dev.app", &call(5000)).unwrap();
+    crashed.store(true, Ordering::SeqCst);
+    assert_eq!(session.open_app(&bring_forward("dev.app"), &call(5000)).map(|front| front.bundle_id), Ok("dev.app".into()));
+}
+
+#[test]
 fn an_app_that_crashes_as_it_starts_is_not_open_under_its_crash_dialog() {
     let service = |asked: &str, stream: &mut TcpStream| {
         words(asked).is_some_and(|command| command.starts_with("package resolve-activity")) && stream.write_all(b"dev.app/.Main").is_ok()
@@ -1005,6 +1047,25 @@ fn a_read_that_a_change_of_the_screen_tore_is_done_again_and_a_gap_that_stays_is
     }
 }
 
+#[test]
+fn a_screen_left_by_an_app_that_crashed_is_refused() {
+    for (opened, crashed, refused) in [(Some("dev.shop"), true, true), (Some("dev.shop"), false, false), (Some("dev.app"), true, false), (None, true, false)] {
+        let (_adb, mut session) = phone(
+            |_, _| false,
+            move |operation, _| match operation {
+                _ if operation == Operation::Tree as u8 => screen(420, &[]),
+                _ if operation == Operation::App as u8 => Wire::default().text("dev.app").text("App").text("1").byte(0).0,
+                _ if operation == Operation::HasCrashed as u8 => vec![crashed.into()],
+                _ => Vec::new(),
+            },
+        );
+        session.opened = opened.map(str::to_owned);
+        let failure = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).err();
+        let expected = refused.then_some((DriverErrorCode::AppCrashed, false, false));
+        assert_eq!(failure.map(|failure| (failure.code, failure.delivered, failure.retryable)), expected, "{opened:?}, {crashed}");
+    }
+}
+
 /// The opcode and the body of every request the device server got.
 type Asked = Arc<Mutex<Vec<(u8, Vec<u8>)>>>;
 
@@ -1019,6 +1080,10 @@ fn fills(status: impl Fn(u8) -> u8 + Send + Sync + 'static) -> (Asked, FakeAdb, 
             while let Some((id, operation, arguments)) = server::request(stream) {
                 if operation == Operation::Hello as u8 {
                     server::answer(stream, id, 0, false, &server::hello());
+                    continue;
+                }
+                if operation == Operation::Display as u8 {
+                    server::answer(stream, id, 0, false, &display([1080, 2400, 420, 0, 0]));
                     continue;
                 }
                 log.lock().unwrap().push((operation, arguments));
@@ -2170,6 +2235,52 @@ fn a_screen_that_draws_after_a_swipe_holds_a_tap_until_a_fling_has_ended() {
     assert_eq!(waits.load(Ordering::SeqCst), 1, "no fling goes on for three seconds");
 }
 
+#[test]
+fn the_first_tap_after_a_swipe_settles_for_momentum_even_when_the_screen_looks_quiet() {
+    let settles = Arc::new(Mutex::new(Vec::<i32>::new()));
+    let logged = settles.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, arguments| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                let mut tree = screen(420, &[("Row 512", [0, 1000, 1080, 1100])]);
+                // Reports 150 ms of visual quiet (>= STILL = 100 ms), where React Native's FlatList JS momentum latch may still be active.
+                tree[20..28].copy_from_slice(&[150i32.to_be_bytes(), (-1i32).to_be_bytes()].concat());
+                tree
+            }
+            _ if operation == Operation::Settle as u8 => {
+                let quiet_ms = i32::from_be_bytes(arguments[0..4].try_into().unwrap());
+                logged.lock().unwrap().push(quiet_ms);
+                Wire::default().byte(1).int(1).0
+            }
+            _ => Vec::new(),
+        },
+    );
+    let tree = session.agent.tree(&call(5000)).unwrap();
+    let node = tree::shown_nodes(&tree, &session.geometry).into_iter().find(|node| node.label.as_deref() == Some("Row 512")).unwrap();
+    let target = NodeTarget {
+        role: node.role,
+        identifier: node.identifier,
+        label: node.label,
+        rect: node.rect,
+        parent: None,
+        secure: false,
+        bundle_id: None,
+        content: None,
+        by_identifier: false,
+    };
+    let tap = TapParams { point: node.rect.center(), target: Some(target) };
+    let swipe = SwipeParams { from: Point { x: 200.0, y: 600.0 }, to: Point { x: 200.0, y: 200.0 }, duration_ms: 800 };
+    session.swipe(&swipe, &call(5000)).unwrap();
+    // Simulate 150 ms elapsed since swipe so `is_quiet` returns true on the first read.
+    session.changed_at = Instant::now() - Duration::from_millis(150);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(*settles.lock().unwrap(), [250], "first tap after a swipe must settle for 250 ms quiet");
+    session.changed_at = Instant::now() - Duration::from_millis(150);
+    session.tap(&tap, &call(5000)).unwrap();
+    assert_eq!(*settles.lock().unwrap(), [250], "subsequent steady tap skips settle once coasting has rested");
+}
+
 /// A row of a list that a swipe flung goes on at a steady pace for a while, as a control does that glides by itself, and a
 /// tap that met it on its way would only stop the list. So it is waited for until a fling has ended, and a control that
 /// glides when no finger moved before is met.
@@ -2696,16 +2807,20 @@ fn a_field_that_is_found_by_its_view_is_tapped_as_far_from_its_center_as_its_cle
 fn a_point_after_a_fold_is_measured_on_the_display_that_came_on() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
+    let folded = Arc::new(AtomicBool::new(false));
+    let is_folded = folded.clone();
     let (_adb, mut session) = phone(
         |_, _| false,
         move |operation, arguments| {
             log.lock().unwrap().push((operation, arguments.to_vec()));
-            if operation == Operation::Tree as u8 { screen(320, &[]) } else { Vec::new() }
+            let density = if is_folded.load(Ordering::SeqCst) { 320 } else { 420 };
+            if operation == Operation::Display as u8 { display([1080, 2400, density, 0, 0]) } else { Vec::new() }
         },
     );
     let tap = TapParams { point: Point { x: 100.0, y: 200.0 }, target: None };
     session.tap(&tap, &call(5000)).unwrap();
     session.display_switched = true;
+    folded.store(true, Ordering::SeqCst);
     session.tap(&tap, &call(5000)).unwrap();
     session.tap(&tap, &call(5000)).unwrap();
     let seen = seen.lock().unwrap();
@@ -2715,7 +2830,7 @@ fn a_point_after_a_fold_is_measured_on_the_display_that_came_on() {
         .map(|(_, arguments)| [0, 4].map(|at| f32::from_be_bytes(arguments[at..at + 4].try_into().unwrap())))
         .collect();
     assert_eq!(touches, [[262.5, 525.0], [200.0, 400.0], [200.0, 400.0]]);
-    assert_eq!(seen.iter().filter(|(operation, _)| *operation == Operation::Tree as u8).count(), 1, "one look at the new display does");
+    assert!(seen.iter().all(|(operation, _)| *operation != Operation::Tree as u8), "the display alone tells its measures");
 }
 
 #[test]
@@ -2857,6 +2972,62 @@ fn swipe_reports_out_of_bounds_before_the_bottom_gesture_strip() {
     assert_eq!((err_to.code, err_to.delivered), (DriverErrorCode::ElementNotActionable, false));
     assert!(err_to.message.contains("outside the 411x914 screen"), "{err_to:?}");
     assert_eq!(drags.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn untargeted_tap_multi_tap_long_press_and_hover_refuse_offscreen_points_after_display_refresh() {
+    let portrait = [1080, 2400, 420, 0, 84];
+    let landscape = [2400, 1080, 420, 1, 84];
+    let rotated = Arc::new(AtomicBool::new(false));
+    let is_landscape = rotated.clone();
+    let touches = Arc::new(AtomicU32::new(0));
+    let sent = touches.clone();
+    let (_adb, mut session) = phone(
+        |_, _| false,
+        move |operation, _| match operation {
+            _ if operation == Operation::Tree as u8 => {
+                let mut tree = screen(420, &[]);
+                tree[..20].copy_from_slice(&display(portrait));
+                tree
+            }
+            _ if operation == Operation::Display as u8 => display(if is_landscape.load(Ordering::SeqCst) { landscape } else { portrait }),
+            op if op == Operation::Touch as u8 || op == Operation::Hover as u8 => {
+                sent.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+    );
+    session.read_tree(&call(5000)).unwrap();
+    let off = Point { x: 600.0, y: 200.0 };
+    let actions: [fn(&mut AndroidSession, Point) -> Outcome<()>; 4] = [
+        |session, point| session.tap(&TapParams { point, target: None }, &call(5000)),
+        |session, point| session.multi_tap(&MultiTapParams { point, target: None, count: 2 }, &call(5000)),
+        |session, point| session.long_press(&LongPressParams { point, target: None, duration_ms: 500 }, &call(5000)),
+        |session, point| session.hover(point, &call(5000)),
+    ];
+    for act in actions {
+        let failure = act(&mut session, off).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false), "{failure:?}");
+        assert!(failure.message.contains("outside the 411x914 screen"), "{failure:?}");
+    }
+    assert_eq!(touches.load(Ordering::SeqCst), 0);
+
+    // The app turns to landscape (914x411 dp) by itself. A point that only the last portrait tree holds is refused.
+    let stale = session.geometry.units(Point { x: 500.0, y: 2000.0 });
+    rotated.store(true, Ordering::SeqCst);
+    for act in actions {
+        session.read_tree(&call(5000)).unwrap();
+        let failure = act(&mut session, stale).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, false), "{failure:?}");
+        assert!(failure.message.contains("outside the 914x411 screen"), "{failure:?}");
+    }
+    assert_eq!(touches.load(Ordering::SeqCst), 0);
+
+    // One that only the landscape screen holds goes through.
+    session.read_tree(&call(5000)).unwrap();
+    session.tap(&TapParams { point: off, target: None }, &call(5000)).unwrap();
+    assert_eq!(touches.load(Ordering::SeqCst), 1);
 }
 
 #[test]

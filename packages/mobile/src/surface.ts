@@ -44,7 +44,6 @@ import { stopProviderRecording, type ProviderRecording } from './provider-record
 import { launchArgumentList, launchArgumentsForOpen, type ResolvedLaunchArguments } from './launch-arguments.ts';
 import {
   holdsOneLine,
-  isWithin,
   keyboardBand,
   keyboardOnScreen,
   mayTakeText,
@@ -1884,8 +1883,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (role !== 'switch' && role !== 'checkbox') return menuTriggerOf(entry, snapshot) ?? entry;
     let control = entry;
     let depth = 0;
-    for (const candidate of snapshot) {
-      if (candidate.ref === '' || candidate.node.role !== role || !isWithin(candidate, entry)) continue;
+    for (const candidate of snapshot.slice(entry.pos + 1, entry.subtreeEnd)) {
+      if (candidate.ref === '' || candidate.node.role !== role) continue;
       const candidateDepth = depthBelow(candidate, entry);
       if (candidateDepth > depth) {
         control = candidate;

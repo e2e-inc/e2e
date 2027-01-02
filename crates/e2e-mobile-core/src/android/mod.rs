@@ -5,6 +5,39 @@
 //! is what the device's tree means. The device's side is in `android-server`. `apksim` is a backend of its own, which runs an app
 //! with no device at all and shares the tree and the way to aim.
 
+macro_rules! shared_session_methods {
+    () => {
+        shared_session_methods! {
+            @changing
+            open_app(params: &AppOpenParams) -> ForegroundAppInfo => launch_app;
+            close_app(bundle_id: &str) -> () => stop_app;
+            clear_app_data(bundle_id: &str) -> () => clear_data;
+            tap(params: &TapParams) -> () => tap_at;
+            multi_tap(params: &MultiTapParams) -> () => tap_times;
+            long_press(params: &LongPressParams) -> () => press_at;
+            hover(point: Point) -> () => hover_at;
+            press_button(button: HardwareButton) -> () => press_hardware;
+            alert(action: AlertAction) -> () => answer_alert;
+            set_orientation(orientation: Orientation) -> () => turn;
+        }
+
+        fn list_apps(&mut self, call: &Call) -> Outcome<Vec<InstalledAppInfo>> {
+            self.installed_apps(call)
+        }
+
+        fn foreground_app(&mut self, call: &Call) -> Outcome<Option<ForegroundAppInfo>> {
+            self.front(call)
+        }
+    };
+    (@changing $($name:ident($arg:ident: $ty:ty) -> $result:ty => $action:ident;)*) => {
+        $(
+            fn $name(&mut self, $arg: $ty, call: &Call) -> Outcome<$result> {
+                self.changing(|session| session.$action($arg, call))
+            }
+        )*
+    };
+}
+
 mod adb;
 mod agent;
 mod apksim;
@@ -30,7 +63,7 @@ pub(crate) use apksim::Apksim;
 use control::StandIn;
 use input::{Drawing, Notifications, Screen, keycode};
 use protocol::{Arguments, Hello, KeyGoal, Operation, Tree};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use tree::{Gap, Geometry};
 use video::{Recording, Touches};
@@ -237,6 +270,8 @@ struct AndroidSession {
     app_names: HashMap<String, Option<String>>,
     /// The app this session opened and did not end since.
     opened: Option<String>,
+    /// Every app this session opened and did not end since. One that another app covers may still crash.
+    not_ended: HashSet<String>,
     /// The notifications on the screen, which Android takes no touch on at first.
     notifications: Notifications,
     /// The Android user in front, whom packages belong to.
@@ -303,6 +338,7 @@ impl AndroidSession {
             drawing: Drawing::default(),
             app_names: HashMap::new(),
             opened: None,
+            not_ended: HashSet::new(),
             notifications: Notifications::default(),
             user: None,
             recording: None,
@@ -360,17 +396,11 @@ impl Drop for AndroidSession {
 }
 
 impl MobileSession for AndroidSession {
+    shared_session_methods!();
+
     fn close(&mut self, call: &Call) -> Outcome<()> {
         self.release(call);
         Ok(())
-    }
-
-    fn open_app(&mut self, params: &AppOpenParams, call: &Call) -> Outcome<ForegroundAppInfo> {
-        self.changing(|session| session.launch_app(params, call))
-    }
-
-    fn close_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.stop_app(bundle_id, call))
     }
 
     fn install_app(&mut self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
@@ -381,18 +411,6 @@ impl MobileSession for AndroidSession {
     fn uninstall_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<bool> {
         self.app_names.clear();
         self.changing(|session| session.remove_app(bundle_id, call))
-    }
-
-    fn list_apps(&mut self, call: &Call) -> Outcome<Vec<InstalledAppInfo>> {
-        self.installed_apps(call)
-    }
-
-    fn clear_app_data(&mut self, bundle_id: &str, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.clear_data(bundle_id, call))
-    }
-
-    fn foreground_app(&mut self, call: &Call) -> Outcome<Option<ForegroundAppInfo>> {
-        self.front(call)
     }
 
     fn snapshot(&mut self, params: &SnapshotParams, call: &Call) -> Outcome<RawSnapshot> {
@@ -408,6 +426,7 @@ impl MobileSession for AndroidSession {
             self.learn_name(&app, call)?;
             snapshot.app_name = self.app_names.get(&app).cloned().flatten();
         }
+        self.refuse_crashed(snapshot.app_bundle_id.as_deref(), call)?;
         Ok(snapshot)
     }
 
@@ -420,22 +439,6 @@ impl MobileSession for AndroidSession {
 
     fn settle(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
         self.wait_still(params, call)
-    }
-
-    fn tap(&mut self, params: &TapParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.tap_at(params, call))
-    }
-
-    fn multi_tap(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.tap_times(params, call))
-    }
-
-    fn long_press(&mut self, params: &LongPressParams, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.press_at(params, call))
-    }
-
-    fn hover(&mut self, point: Point, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.hover_at(point, call))
     }
 
     fn swipe(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
@@ -480,16 +483,8 @@ impl MobileSession for AndroidSession {
         self.changing(|session| session.go_home(call))
     }
 
-    fn press_button(&mut self, button: HardwareButton, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.press_hardware(button, call))
-    }
-
     fn press_remote(&mut self, key: RemoteKey, call: &Call) -> Outcome<()> {
         self.changing(|session| session.press_on_remote(key, call))
-    }
-
-    fn alert(&mut self, action: AlertAction, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.answer_alert(action, call))
     }
 
     fn shake(&mut self, call: &Call) -> Outcome<()> {
@@ -528,10 +523,6 @@ impl MobileSession for AndroidSession {
     fn set_locale(&mut self, locale: Option<&str>, call: &Call) -> Outcome<LocaleChange> {
         self.app_names.clear();
         self.changing(|session| session.change_locale(locale, call))
-    }
-
-    fn set_orientation(&mut self, orientation: Orientation, call: &Call) -> Outcome<()> {
-        self.changing(|session| session.turn(orientation, call))
     }
 
     fn set_wifi(&mut self, enabled: bool, call: &Call) -> Outcome<()> {

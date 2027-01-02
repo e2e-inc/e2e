@@ -117,6 +117,57 @@ describe('snapshot projection', () => {
     expect(project(nodes, { width: 1080, height: 1800 }).roots).toHaveLength(1);
   });
 
+  it('filters landscape side-edge system bars and launcher-hosted 3-button nav bars while keeping app sidebars', () => {
+    const landscape = { width: 914, height: 411 };
+    const launcher = 'com.google.android.apps.nexuslauncher';
+    let counter = 0;
+    const projected = projectSnapshot(
+      rawNodes(
+        [
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 914, height: 411 } },
+          { depth: 1, role: 'android.widget.Button', label: 'Back', rect: { x: 16, y: 16, width: 48, height: 48 } },
+          { depth: 0, role: 'android.widget.FrameLayout', bundleId: 'com.android.systemui', rect: { x: 0, y: 0, width: 48, height: 411 } },
+          { depth: 1, role: 'android.widget.ImageView', bundleId: 'com.android.systemui', label: 'Home', rect: { x: 0, y: 165, width: 48, height: 80 } },
+          { depth: 0, role: 'android.widget.FrameLayout', bundleId: launcher, windowTitle: 'Pasek nawigacji', rect: { x: 866, y: 0, width: 48, height: 411 } },
+          { depth: 1, role: 'android.widget.ImageView', bundleId: launcher, identifier: `${launcher}:id/recent_apps`, label: 'Recents', rect: { x: 868, y: 62, width: 44, height: 71 } },
+          { depth: 1, role: 'android.widget.ImageView', bundleId: launcher, identifier: `${launcher}:id/back`, label: 'Back', rect: { x: 868, y: 276, width: 44, height: 71 } },
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 80, height: 411 } },
+          { depth: 1, role: 'android.widget.Button', label: 'Rail', rect: { x: 16, y: 80, width: 48, height: 48 } },
+        ],
+        landscape,
+      ),
+      {
+        mintId: () => `n${++counter}`,
+        viewport: landscape,
+        app: 'com.android.settings',
+      },
+    );
+    const names = projected.index.map((entry) => entry.node.name).filter((name) => name !== undefined);
+    expect(names).toEqual(['Back', 'Rail']);
+  });
+
+  it.each([
+    { owner: 'the Pixel launcher', app: 'com.google.android.apps.nexuslauncher', names: ['Content'] },
+    { owner: 'the AOSP launcher', app: 'com.android.launcher3', names: ['Content'] },
+    { owner: 'an ordinary app', app: 'com.example.switcher', names: ['Content', 'Recents'] },
+  ])('projects $names when an edge strip with a recent_apps button belongs to $owner under test', ({ app, names }) => {
+    const landscape = { width: 914, height: 411 };
+    let counter = 0;
+    const { index } = projectSnapshot(
+      rawNodes(
+        [
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 914, height: 411 } },
+          { depth: 1, role: 'android.widget.TextView', label: 'Content', rect: { x: 100, y: 100, width: 100, height: 100 } },
+          { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 866, y: 0, width: 48, height: 411 } },
+          { depth: 1, role: 'android.widget.ImageView', identifier: `${app}:id/recent_apps`, label: 'Recents', rect: { x: 868, y: 62, width: 44, height: 71 } },
+        ],
+        landscape,
+      ),
+      { mintId: () => `n${++counter}`, viewport: landscape, app },
+    );
+    expect(index.map((entry) => entry.node.name).filter((name) => name !== undefined)).toEqual(names);
+  });
+
   it('normalizes XCTest PascalCase element types onto the role vocabulary', () => {
     const projected = project([
       { depth: 0, role: 'Application', label: 'Settings', rect: { x: 0, y: 0, width: 390, height: 844 } },
@@ -683,6 +734,18 @@ describe('snapshot projection', () => {
       ['Stress Heading', 'heading'],
       ['Section', 'heading'],
       ['Note', 'text'],
+    ]);
+  });
+
+  it('projects Android web select dropdowns as combobox while keeping menu buttons as button', () => {
+    const { index } = project([
+      { depth: 0, role: 'android.webkit.WebView' },
+      { depth: 1, role: 'android.view.View', roleDescription: 'menu pop up button', label: 'Poland', touchable: true },
+      { depth: 1, role: 'android.widget.Button', roleDescription: 'menu pop up button', label: 'Actions', touchable: true },
+    ]);
+    expect(index.slice(1).map((entry) => [entry.node.name, entry.node.role])).toEqual([
+      ['Poland', 'combobox'],
+      ['Actions', 'button'],
     ]);
   });
 

@@ -170,6 +170,7 @@ export function installCdpAppLog(
       });
     }),
     session.on('Runtime.exceptionThrown', ({ exceptionDetails, timestamp }) => {
+      if (exceptionDetails.exception !== undefined) releaseArguments(session, [exceptionDetails.exception]);
       if (!live(timestamp)) return;
       const { stackTrace, ...details } = exceptionDetails;
       const anonymous = !details.exception && stackTrace?.callFrames.every((frame) => !frame.url);
