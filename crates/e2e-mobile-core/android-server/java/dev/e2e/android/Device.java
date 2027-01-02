@@ -202,7 +202,7 @@ final class Device {
     return ActivityManager.class.getMethod("getService").invoke(null);
   }
 
-  private static Configuration configuration() throws ReflectiveOperationException {
+  static Configuration configuration() throws ReflectiveOperationException {
     return (Configuration) Class.forName("android.app.IActivityManager").getMethod("getConfiguration").invoke(activityManager());
   }
 

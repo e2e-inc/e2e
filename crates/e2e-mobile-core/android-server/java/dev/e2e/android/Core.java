@@ -46,7 +46,7 @@ final class Core {
     screen = new Screen(ui);
     Nodes nodes = new Nodes(ui);
     input = new Input(ui, screen, nodes);
-    tree = new Tree(ui, screen, nodes);
+    tree = new Tree(ui, screen, nodes, new Roles(host));
     device = new Device(host, tree);
     input.clipboard = device;
   }
