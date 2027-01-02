@@ -182,6 +182,8 @@ struct State {
     /// The app that was last seen in front.
     app: Option<(i32, ForegroundAppInfo)>,
     opened: Option<Opened>,
+    /// Cached home screen handle for banner checks while its process stays alive.
+    home: Option<App>,
     banner: Option<Banner>,
     /// The process of the app that a text is for, while it is typed.
     filled: Option<i32>,
@@ -267,6 +269,7 @@ struct Banner {
     elements: Option<Vec<Element>>,
     at: Instant,
     frames: u64,
+    orientation: Orientation,
 }
 
 /// What the last snapshot read, when it began, and how many frames had been drawn before it.
@@ -421,6 +424,7 @@ impl State {
             status_bar,
             app: None,
             opened: None,
+            home: None,
             banner: None,
             filled: None,
             holds_text: None,
@@ -609,21 +613,53 @@ impl State {
     /// comes and goes with a frame, so the home screen is asked only after one was drawn, and less often while it shows none.
     fn banner(&mut self, drawn: u64, orientation: Orientation, call: &Call) -> Outcome<Option<Vec<Element>>> {
         if let Some(known) = &self.banner
-            && (known.frames == drawn || known.elements.is_none() && known.at.elapsed() < BANNER_GAP)
+            && ((known.frames == drawn && known.orientation == orientation) || (known.elements.is_none() && known.at.elapsed() < BANNER_GAP))
         {
             return Ok(known.elements.clone());
         }
         // The banner is over the app, and not part of it: a home screen that fails to list one, or takes long to, is no
         // reason to fail what the test does in the app.
         let brief = call.capped(BANNER_READ);
-        let home = self.device.home_screen().and_then(|pid| pid.map_or(Ok(None), |pid| self.accessibility.application(pid, &brief)));
-        let listed = home.and_then(|home| home.map_or(Ok(None), |home| self.accessibility.behind(&home, &brief)));
+        if self.home.as_ref().is_some_and(|home| !is_running(home.pid)) {
+            self.home = None;
+        }
+        if self.home.is_none()
+            && let Ok(Some(pid)) = self.device.home_screen()
+            && let Ok(Some(home)) = self.accessibility.application(pid, &brief)
+        {
+            self.home = Some(home);
+        }
+        let had_banner = self.banner.as_ref().is_some_and(|known| known.elements.is_some());
+        let mut elements = None;
+        let mut cache = true;
+        let mut drop_home = false;
+        if let Some(home) = &self.home {
+            let needs_full = if had_banner {
+                true
+            } else {
+                match self.accessibility.has_banner(home, &brief) {
+                    Ok(Some(found)) => found,
+                    Ok(None) | Err(_) => {
+                        drop_home = true;
+                        false
+                    }
+                }
+            };
+            if needs_full {
+                if let Ok(Some(mut listed)) = self.accessibility.behind(home, &brief) {
+                    tree::face_user(&mut listed.list, orientation, self.size);
+                    elements = tree::banner(&listed.list);
+                } else {
+                    drop_home = true;
+                    cache = false;
+                }
+            }
+        }
+        if drop_home {
+            self.home = None;
+        }
         call.check()?;
-        let elements = listed.ok().flatten().and_then(|mut listed| {
-            tree::face_user(&mut listed.list, orientation, self.size);
-            tree::banner(&listed.list)
-        });
-        self.banner = Some(Banner { elements: elements.clone(), at: Instant::now(), frames: drawn });
+        self.banner = cache.then(|| Banner { elements: elements.clone(), at: Instant::now(), frames: drawn, orientation });
         Ok(elements)
     }
 
