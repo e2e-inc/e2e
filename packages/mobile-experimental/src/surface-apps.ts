@@ -127,6 +127,11 @@ export class SurfaceApps {
     };
   }
 
+  noteSnapshotFailure(cause: unknown): void {
+    const id = this.open?.session?.id;
+    if (id !== undefined && isAppCrashed(cause)) this.open?.suspects.set(id, 'ended');
+  }
+
   noteForeground(raw: RawSnapshot): void {
     this.launching = false;
     this.identity = raw.appBundleId ?? raw.appName ?? this.identity;
