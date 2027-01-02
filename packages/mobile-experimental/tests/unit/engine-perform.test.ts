@@ -128,6 +128,24 @@ describe('perform', () => {
     await h.handle.perform!(second.ref, { kind: 'focus' }, testCall);
     expect(h.fake.of('tap', before)).toHaveLength(1);
     expect(readsAfterTap).toBeGreaterThanOrEqual(3);
+
+    h.fake.respond('snapshot', () => ({
+      nodes: [
+        { depth: 0, role: 'android.widget.FrameLayout' },
+        { depth: 1, role: 'android.widget.EditText', label: 'Search trigger', editable: true, focused: false, rect: { x: 20, y: 80, width: 300, height: 48 } },
+      ],
+    }));
+    const trigger = await observed(h, 'Search trigger');
+    h.fake.respond('tap', () => {
+      h.fake.respond('snapshot', () => ({
+        nodes: [
+          { depth: 0, role: 'android.widget.FrameLayout' },
+          { depth: 1, role: 'android.widget.EditText', label: 'Search query', editable: true, focused: true, rect: { x: 20, y: 80, width: 300, height: 48 } },
+        ],
+      }));
+      return null;
+    });
+    await h.handle.perform!(trigger.ref, { kind: 'focus' }, testCall);
   });
 
   it.each([

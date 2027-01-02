@@ -52,7 +52,7 @@ export async function focusField(target: KeyTarget): Promise<void> {
   if (platform === 'android' && await keepsFocus(target)) return;
   const { aim, found } = await reach();
   await input.send((call) => link.requireDriver().tap(aim, call));
-  if (platform === 'android' && operation.origin === 'test') await tookFocus({ ...target, entry: found }, false);
+  if (platform === 'android' && operation.origin === 'test') await tookFocus({ ...target, entry: found }, false, true);
 }
 
 async function keepsFocus({ scroll, entry, operation, input }: KeyTarget): Promise<boolean> {
@@ -60,7 +60,7 @@ async function keepsFocus({ scroll, entry, operation, input }: KeyTarget): Promi
   return focusAfterTap(entry, (await scroll.fullScreen(operation, input)).index) === 'here';
 }
 
-async function tookFocus({ host, entry, operation, input }: KeyTarget, requirePositive: boolean): Promise<void> {
+async function tookFocus({ host, entry, operation, input }: KeyTarget, requirePositive: boolean, allowReplaced = false): Promise<void> {
   const { pollMs } = host.rest;
   const android = host.options.platform === 'android';
   const until = Date.now() + Math.min(FOCUS_WAIT_MS, input.remainingMs() / 2);
@@ -71,7 +71,9 @@ async function tookFocus({ host, entry, operation, input }: KeyTarget, requirePo
       const { index } = await host.readScreen(operation, input);
       state = focusAfterTap(entry, index);
       if (state === 'here') return;
-      if (!requirePositive && state === 'unreported' && (!android || refind(entry, index) === undefined)) return;
+      const gone = refind(entry, index) === undefined;
+      if (allowReplaced && gone) return;
+      if (!requirePositive && state === 'unreported' && (!android || gone)) return;
     } catch (cause) {
       if (!isUnreadableScreen(cause)) throw cause;
       unreadable = cause;
@@ -80,7 +82,8 @@ async function tookFocus({ host, entry, operation, input }: KeyTarget, requirePo
       if (unreadable instanceof Error) throw unreadable;
       if (!requirePositive && state === 'unreported') return;
       const why = state === 'elsewhere' ? ', and another field has it' : '';
-      throw notActionable(`node ${entry.id} did not take the focus after a tap${why}, so the key was not sent`);
+      const suffix = allowReplaced ? '' : ', so the key was not sent';
+      throw notActionable(`node ${entry.id} did not take the focus after a tap${why}${suffix}`);
     }
     await sleep(pollMs, operation.signal);
   }
