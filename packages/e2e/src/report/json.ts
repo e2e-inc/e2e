@@ -1,4 +1,5 @@
 import { builtin } from './builtin-id.ts';
+import { prettyJsonChunks } from './write.ts';
 import type { FinishedRun, Reporter } from '../run-types.ts';
 
 /**
@@ -12,7 +13,9 @@ export function json(): Reporter {
   const print = (run: FinishedRun): void => {
     if (printed.has(run)) return;
     printed.add(run);
-    process.stdout.write(`${JSON.stringify(run.report, null, 2)}\n`);
+    for (const chunk of prettyJsonChunks(run.report)) {
+      process.stdout.write(chunk);
+    }
   };
   return builtin('json', {
     name: 'json',
