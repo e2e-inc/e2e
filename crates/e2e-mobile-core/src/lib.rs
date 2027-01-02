@@ -12,13 +12,14 @@
 mod android;
 mod call;
 mod driver;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 mod facing;
 #[cfg(unix)]
 mod frames;
 #[cfg(target_os = "macos")]
 mod ios_sim;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_tree;
 #[cfg(target_os = "macos")]
 mod ios_xctest;

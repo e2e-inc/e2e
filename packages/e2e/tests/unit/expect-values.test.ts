@@ -125,11 +125,11 @@ describe('value matchers', () => {
     failsWith(() => e2eExpect(4).toBeLessThan(4), /less than 4/);
     failsWith(() => e2eExpect(4).not.toBeLessThanOrEqual(4), /not to be less than or equal/);
     failsWith(() => e2eExpect('x' as unknown as number).toBeGreaterThan(2), /requires a number/);
-    e2eExpect(5).toBeGreaterThan(3n as unknown as number);
-    failsWith(() => e2eExpect(5).not.toBeGreaterThan(3n as unknown as number), /not to be greater than 3/);
+    e2eExpect(5).toBeGreaterThan(3n);
+    failsWith(() => e2eExpect(5).not.toBeGreaterThan(3n), /not to be greater than 3/);
     e2eExpect(10n).toBeGreaterThan(5);
-    e2eExpect(10n).toBeGreaterThanOrEqual(10n as unknown as number);
-    failsWith(() => e2eExpect(1n).toBeLessThan(1n as unknown as number), /expected 1 to be less than 1/);
+    e2eExpect(10n).toBeGreaterThanOrEqual(10n);
+    failsWith(() => e2eExpect(1n).toBeLessThan(1n), /expected 1 to be less than 1/);
   });
 
   it('keeps the custom message when a value matcher precondition fails, negated and resolved too', async () => {
@@ -241,6 +241,25 @@ describe('value matchers', () => {
     failsWith(() => e2eExpect(order).not.toMatchObject({ id: 7 }), /not to match object/);
     failsWith(() => e2eExpect(7 as unknown as object).toMatchObject({}), /requires an object/);
     failsWith(() => e2eExpect({}).toMatchObject(null as unknown as object), /takes an object/);
+  });
+
+  it('failures print the contents of buffers, search params, headers, form data, and a nested RegExp', () => {
+    const form = (value: string): FormData => {
+      const data = new FormData();
+      data.set('sku', value);
+      return data;
+    };
+    failsWith(() => e2eExpect(new Uint8Array([1]).buffer).toEqual(new Uint8Array([2]).buffer), /<01>.*to equal.*<02>/);
+    const counting = new Uint8Array(100).map((_, index) => index);
+    failsWith(() => e2eExpect(new DataView(counting.buffer, 90, 1)).toEqual(new DataView(counting.buffer, 91, 1)), /^expected DataView\(1\) \[ 90 \] to equal DataView\(1\) \[ 91 \]$/);
+    failsWith(() => e2eExpect(new URLSearchParams('page=1')).toEqual(new URLSearchParams('page=2')), /'page' => '1'.*to equal.*'page' => '2'/);
+    failsWith(() => e2eExpect({ headers: new Headers({ accept: 'text/html' }) }).toMatchObject({ headers: new Headers({ accept: 'application/json' }) }), /text\/html.*to match object.*application\/json/);
+    failsWith(() => e2eExpect({ body: form('A') }).toMatchObject({ body: form('B') }), /sku: 'A'.*to match object.*sku: 'B'/);
+    failsWith(
+      () => e2eExpect(new Headers([['Accept', 'text/html'], ['Authorization', 'Bearer sk-1'], ['Cookie', 'sid=2'], ['Set-Cookie', 'a=1'], ['Set-Cookie', 'b=2']])).toEqual(new Headers({ accept: 'text/plain' })),
+      /^expected Headers \{ accept: 'text\/html', authorization: '\[redacted\]', cookie: '\[redacted\]', 'set-cookie': '\[redacted\], \[redacted\]' \} to equal Headers \{ accept: 'text\/plain' \}$/,
+    );
+    failsWith(() => e2eExpect({ path: /cart/g }).toEqual({ path: /cart/i }), /"\/cart\/g".*to equal.*"\/cart\/i"/);
   });
 
   it('toMatchObject matches symbol-keyed properties as a subset too', () => {

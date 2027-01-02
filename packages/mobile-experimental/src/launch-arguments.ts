@@ -26,6 +26,8 @@ const IOS_ONLY_ARGUMENTS: ReadonlySet<string> = new Set([
   'NSForceRightToLeftWritingDirection',
 ]);
 
+const IOS_LOCALE_ARGUMENTS: ReadonlySet<string> = new Set(['AppleLanguages', 'AppleLocale']);
+
 export function launchArgumentsForOpen(platform: MobilePlatform, declared: unknown): ResolvedLaunchArguments | undefined {
   const label = 'app.open({ launchArguments })';
   const launchArguments = checkLaunchArguments(label, declared, 'INVALID_ARGUMENT');
@@ -37,7 +39,8 @@ export function assertLaunchArgumentsFor(platform: MobilePlatform, label: string
   if (platform !== 'android' || launchArguments === undefined || Array.isArray(launchArguments)) return;
   for (const [name, value] of Object.entries(launchArguments)) {
     if (IOS_ONLY_ARGUMENTS.has(name)) {
-      fail(code, `${label}.${name} is an iOS launch argument, and Android reads none of Apple's; set the device's language before the run`);
+      const advice = IOS_LOCALE_ARGUMENTS.has(name) ? 'omit it on Android and set the language with context.setLocale()' : 'omit it on Android';
+      fail(code, `${label}.${name} is an iOS launch argument, and Android reads none of Apple's; ${advice}`);
     }
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') continue;
     const problem = androidListProblem(value);

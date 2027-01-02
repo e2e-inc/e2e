@@ -108,7 +108,6 @@ pub struct DeviceSessionConfig {
 pub struct SessionInfo {
     pub session_id: String,
     pub device: DeviceInfo,
-    pub backend: DeviceBackend,
     pub unit: CoordinateUnit,
     /// Screen pixels per unit when the session opened. A snapshot carries its own, since a density can change.
     pub scale: f64,
@@ -127,6 +126,10 @@ pub struct Rect {
 impl Rect {
     pub fn is_empty(&self) -> bool {
         self.width <= 0.0 || self.height <= 0.0
+    }
+
+    pub fn is_finite(&self) -> bool {
+        [self.x, self.y, self.width, self.height, self.x + self.width, self.y + self.height].into_iter().all(f64::is_finite)
     }
 
     pub fn center(&self) -> Point {
@@ -298,8 +301,15 @@ pub struct RawNode {
     pub hidden_above: bool,
     /// Content a vertical scroller holds below what it shows.
     pub hidden_below: bool,
-    /// A tap at the node's center reaches it: on screen, enabled, and with nothing in front.
+    /// A tap reaches the node: on screen, enabled, and with a part of it that nothing is in front of. It goes to the center,
+    /// or to the middle of the part that shows: of a node that an edge cuts off there, and on Android and an iOS simulator
+    /// also of one that has something over its center.
     pub hittable: bool,
+    /// A tap would reach the node if the strip in which a touch starts a gesture of Android did not keep it away. Not so of
+    /// one that something else covers as well.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    pub under_gestures: bool,
     /// Keeps a touch from what is behind it. Absent when the platform did not say; the role decides then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub touchable: Option<bool>,
@@ -319,6 +329,10 @@ pub struct RawNode {
     /// The app that owns the node, when it is not the snapshot's: a system bar, an alert, the keyboard.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bundle_id: Option<String>,
+    /// Of an app that another one is in front of, as that app last listed it. Nobody can see or touch the node.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    pub behind: bool,
     /// Part of the software keyboard, its suggestion bar included.
     pub on_keyboard: bool,
 }
@@ -335,9 +349,6 @@ impl RawNode {
 #[serde(rename_all = "camelCase")]
 pub struct RawSnapshot {
     pub nodes: Vec<RawNode>,
-    /// Where the secure fields are that `nodes` leaves out as hidden. A screenshot can still show one, so it is masked there.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hidden_secure: Option<Vec<Rect>>,
     pub viewport: ViewportSize,
     /// Screenshot pixels per unit of `rect`.
     pub scale: f64,
@@ -348,10 +359,12 @@ pub struct RawSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_bundle_id: Option<String>,
     pub keyboard: KeyboardInfo,
+    /// Where the strip along the bottom starts in which a touch is the start of Android's Home or Recents gesture, and not
+    /// the app's. Left out where the device has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gesture_top: Option<f64>,
     /// Nodes were left out, so one that is missing here may still be on screen.
     pub truncated: bool,
-    pub warnings: Vec<String>,
-    pub capture_ms: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -393,10 +406,6 @@ pub struct InstalledAppInfo {
     pub bundle_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
-    /// Shipped with the system.
-    pub system: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -406,8 +415,6 @@ pub struct ForegroundAppInfo {
     pub bundle_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pid: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -416,9 +423,6 @@ pub struct ForegroundAppInfo {
 pub struct SnapshotParams {
     /// Leaves out nodes that only hold text or layout.
     pub interactive_only: bool,
-    /// Whether a screenshot goes with it, which needs `hidden_secure`. An iOS simulator is read a second time for that.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub for_screenshot: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -464,6 +468,11 @@ pub struct NodeTarget {
     /// The texts shown inside an element that nothing of its own tells from others. One that shows others is another element.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<Vec<String>>,
+    /// The element was asked for by its identifier, which no other had. Its label is then what it says and not who it is,
+    /// so one that says something else by now is still the element.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    pub by_identifier: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -475,39 +484,96 @@ pub struct NodeTargetParent {
     pub identifier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The element was asked for by its identifier, which no other had. As for a target, its label is then what it says
+    /// and not who it is.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    pub by_identifier: bool,
+    /// The texts shown inside an element that nothing of its own tells from others, as for a target: a checkbox that
+    /// Android names after the text in it is one of several with the same role, and the box in it says nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<Vec<String>>,
+}
+
+impl NodeTargetParent {
+    /// Tells which of `nodes` is this element, by its place: one with its role, identifier, label and content. The label is
+    /// left out for an element that was asked for by its identifier, as long as no other has that identifier by now. With
+    /// two of them the label is all that tells which was meant: none says it, none is the element.
+    fn among<'a>(&'a self, nodes: &'a [RawNode]) -> impl Fn(usize) -> bool + 'a {
+        let named = move |node: &RawNode| node.role == self.role && node.identifier == self.identifier;
+        let is_alone = self.by_identifier && nodes.iter().filter(|node| named(node)).count() == 1;
+        let shows_content = move |at: usize| self.content.as_ref().is_none_or(|content| content.iter().map(String::as_str).eq(content_of(&nodes[at..])));
+        move |at| named(&nodes[at]) && (is_alone || nodes[at].label == self.label) && shows_content(at)
+    }
 }
 
 impl NodeTarget {
+    /// Aims at `node` itself, with no parent scope or extra content constraint.
+    pub fn of(node: &RawNode) -> Self {
+        Self {
+            role: node.role.clone(),
+            identifier: node.identifier.clone(),
+            label: node.label.clone(),
+            rect: node.rect,
+            parent: None,
+            secure: false,
+            bundle_id: None,
+            content: None,
+            by_identifier: false,
+        }
+    }
+
     /// `app` is the snapshot's, which owns the nodes that name no other.
     pub fn is_like(&self, node: &RawNode, app: Option<&str>) -> bool {
         let is_in_app = self.bundle_id.is_none() || self.bundle_id.as_deref() == node.bundle_id.as_deref().or(app);
-        is_in_app && node.role == self.role && node.identifier == self.identifier && node.label == self.label && (node.secure || !self.secure)
+        let says_the_same = self.by_identifier || node.label == self.label;
+        is_in_app && node.role == self.role && node.identifier == self.identifier && says_the_same && (node.secure || !self.secure)
     }
 
     /// The node that is this element in a newer snapshot: the same app, role, identifier, label, and content, a password field if it
-    /// was one, and the nearest one when several match, as the rows of a list do.
+    /// was one, and the nearest one when several match, as the rows of a list do. The label is left out for an element that
+    /// was asked for by its identifier, as long as no other has that identifier by now.
     pub fn find<'a>(&self, nodes: &'a [RawNode], app: Option<&str>) -> Option<&'a RawNode> {
-        let from = self.rect.center();
-        let distance = |node: &RawNode| (node.rect.center().x - from.x).hypot(node.rect.center().y - from.y);
-        let nearest = |a: &&RawNode, b: &&RawNode| distance(a).total_cmp(&distance(b));
         let shows_content = |at: usize| self.content.as_ref().is_none_or(|content| content.iter().map(String::as_str).eq(content_of(&nodes[at..])));
         let matches = |node: &&RawNode| self.is_like(node, app);
         let Some(parent) = &self.parent else {
-            return nodes.iter().enumerate().filter(|(at, node)| self.is_like(node, app) && shows_content(*at)).map(|(_, node)| node).min_by(nearest);
+            return self.nearest(nodes.iter().enumerate().filter(|(at, node)| self.is_like(node, app) && shows_content(*at)).map(|(_, node)| node));
         };
+        let is_parent = parent.among(nodes);
         let mut scopes = Vec::new();
-        nodes
-            .iter()
-            .filter(|node| {
-                while scopes.pop_if(|(depth, _)| *depth >= node.depth).is_some() {}
-                let scoped = scopes.last().is_some_and(|(_, matched)| *matched);
-                if node.role == parent.role {
-                    scopes.push((node.depth, node.identifier == parent.identifier && node.label == parent.label));
-                }
-                scoped && !node.invisible && !node.rect.is_empty()
-            })
-            .filter(matches)
-            .min_by(nearest)
+        let scoped = nodes.iter().enumerate().filter(|(at, node)| {
+            while scopes.pop_if(|(depth, _)| *depth >= node.depth).is_some() {}
+            let scoped = scopes.last().is_some_and(|(_, matched)| *matched);
+            if node.role == parent.role {
+                scopes.push((node.depth, is_parent(*at)));
+            }
+            scoped && !node.invisible && !node.rect.is_empty()
+        });
+        self.nearest(scoped.map(|(_, node)| node).filter(matches))
+    }
+
+    /// The place of the element that this one was looked for in, around the node at `at`.
+    pub fn holder(&self, nodes: &[RawNode], at: usize) -> Option<usize> {
+        let is_parent = self.parent.as_ref()?.among(nodes);
+        let mut depth = nodes.get(at)?.depth;
+        (0..at).rev().find(|place| {
+            let node = &nodes[*place];
+            let is_around = node.depth < depth;
+            depth = depth.min(node.depth);
+            is_around && is_parent(*place)
+        })
+    }
+
+    /// The nearest of the nodes that are like this element. An identifier that one element had when it was asked for may be
+    /// on a second by now, and the label is then all that tells which of them was meant: none says it, none is the element.
+    fn nearest<'a>(&self, like: impl Iterator<Item = &'a RawNode>) -> Option<&'a RawNode> {
+        let from = self.rect.center();
+        let distance = |node: &RawNode| (node.rect.center().x - from.x).hypot(node.rect.center().y - from.y);
+        let mut like: Vec<&RawNode> = like.collect();
+        if self.by_identifier && like.len() > 1 {
+            like.retain(|node| node.label == self.label);
+        }
+        like.into_iter().min_by(|a, b| distance(a).total_cmp(&distance(b)))
     }
 }
 
@@ -586,8 +652,7 @@ pub struct FillParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<NodeTarget>,
     pub text: String,
-    /// The text is a secret: it never goes through the clipboard, a log, or a failure's message. An app that crashes in
-    /// apksim still leaves it in the engine's own report.
+    /// The text is a secret: it never goes through the clipboard, a log, or a failure's message.
     pub sensitive: bool,
     /// Types one key at a time with this pause, for a field that formats as it goes.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -667,9 +732,6 @@ pub struct SettleParams {
 #[serde(rename_all = "camelCase")]
 pub struct SettleResult {
     pub settled: bool,
-    pub waited_ms: f64,
-    /// The frames compared.
-    pub frames: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -715,6 +777,15 @@ pub struct PermissionParams {
 pub struct LocationParams {
     pub latitude: f64,
     pub longitude: f64,
+}
+
+impl LocationParams {
+    pub fn validate(&self, label: &str) -> Outcome<()> {
+        if !(-90.0..=90.0).contains(&self.latitude) || !(-180.0..=180.0).contains(&self.longitude) {
+            return Err(DriverFailure::invalid_argument(format!("{label}: no place on Earth is at {}, {}", self.latitude, self.longitude)));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -882,8 +953,10 @@ pub struct DoctorReport {
 pub enum DriverErrorCode {
     /// The session's configuration cannot work, whatever the device does.
     InvalidConfig,
-    /// One call's arguments cannot work, or name a session that is not open.
+    /// One call's arguments cannot work.
     InvalidArgument,
+    /// The call names a session that is closed or does not exist.
+    SessionNotFound,
     AppNotOpen,
     /// The app sits at the dialog of its crash, and only a relaunch opens it.
     AppCrashed,
@@ -943,6 +1016,13 @@ impl DriverFailure {
         self
     }
 
+    pub fn warning(&self) -> String {
+        match self.hint.as_deref().filter(|hint| !hint.is_empty()) {
+            Some(hint) => format!("{}. Hint: {hint}", self.message.trim_end_matches('.')),
+            None => self.message.clone(),
+        }
+    }
+
     /// The same failure after input may have reached the device.
     pub fn delivered(mut self) -> Self {
         self.delivered = true;
@@ -964,14 +1044,6 @@ impl std::fmt::Display for DriverFailure {
 }
 
 impl std::error::Error for DriverFailure {}
-
-/// What every call answers: `{ ok: true, value }` or `{ ok: false, error }`.
-pub fn envelope<T: Serialize>(outcome: Outcome<T>) -> serde_json::Value {
-    match outcome {
-        Ok(value) => serde_json::json!({ "ok": true, "value": value }),
-        Err(error) => serde_json::json!({ "ok": false, "error": error }),
-    }
-}
 
 #[cfg(test)]
 mod tests;

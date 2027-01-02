@@ -1,17 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import type { Protocol } from 'devtools-protocol';
 import { callAborted, EngineError, navigationLabel, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
-import { isolatedReaderScripts, mayAffectGeometry, nodeOp, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, SECURE_FIELD_SELECTOR, unreachableReason, type NodeOps, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
-import { ProtocolError, type Connection, type Session } from '@e2e-dev/dom/cdp';
+import { CLOSED_SHADOW_ROOTS_KEY, encodeJsonTransfer, isolatedReaderScripts, mayAffectGeometry, nodeOp, querySelectorAllDeep, queryXPath, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, reportChecked, SECURE_FIELD_SELECTOR, unreachableReason, type NodeOps, type PressVerdict, type Readiness, type ScrollAlign } from '@e2e-dev/dom';
+import { ARM_DRAG_PROBE, CLEANUP_DRAG_PROBE, ProtocolError, type Connection, type DragProbe, type Session } from '@e2e-dev/dom/cdp';
 import type { ClockCall } from '../clock.ts';
 import { drawnRatio, readFrame, type FrameRead } from '../frame-transform.ts';
 import { browserOfProduct, type BrowserName } from '../browser-connection.ts';
 import type { WebMedia } from '../media.ts';
 import { invalidState } from '../support.ts';
-import { HeldInput, Keyboard, Mouse, Touchscreen, type DragProbe } from './cdp/input.ts';
+import { HeldInput, Keyboard, Mouse, Touchscreen } from './cdp/input.ts';
 import { downloadCancelSignal } from './downloads.ts';
 import { closedWhileAttaching, isDisconnectedError, isNavigationRaceError, pageCrashed, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { clockControl } from './in-page/clock.ts';
+import { pageRead } from './in-page/page-read.ts';
+import { LOCATE_UNCHANGED, LOCATE_WATCH_KEY, locateWatch } from './locate-watch.ts';
 import { withOwnBuiltins } from './own-builtins.ts';
 import { connectionProblem } from './reachability.ts';
 
@@ -25,6 +27,8 @@ export type WaitUntil = 'commit' | 'domcontentloaded' | 'load' | 'networkidle';
 
 const NETWORK_IDLE_MS = 500;
 
+const NETWORK_BUFFERS = { maxTotalBufferSize: 200_000_000, enableDurableMessages: true };
+
 const CONTEXT_WAIT_MS = 10_000;
 
 const TITLE_TIMEOUT_MS = 250;
@@ -36,33 +40,8 @@ const UNSPECIFIED_FAILURE = 'Navigation failed';
 const CONNECTION_PROBE_MS = 2_000;
 const REPLACEMENT_PROBE_MS = 500;
 
-const COMMITTING_PAGE = /Not attached to an active page/;
+export const COMMITTING_PAGE = /Not attached to an active page/;
 const COMMIT_RETRY_MS = 10;
-
-const ARM_DRAG_PROBE = `function () {
-  if (typeof window.__e2eCleanupDrag === 'function') void window.__e2eCleanupDrag(false);
-  let dragEvent = null;
-  let didStartDrag = Promise.resolve(false);
-  const onDragStart = (event) => { dragEvent = event; };
-  const onMouseMove = () => {
-    didStartDrag = new Promise((resolve) => {
-      setTimeout(() => resolve(dragEvent !== null && !dragEvent.defaultPrevented), 0);
-    });
-  };
-  window.addEventListener('dragstart', onDragStart, { once: true, capture: true });
-  window.addEventListener('mousemove', onMouseMove, { once: true, capture: true });
-  window.__e2eCleanupDrag = async (inspect) => {
-    const started = inspect ? await didStartDrag : false;
-    window.removeEventListener('mousemove', onMouseMove, { capture: true });
-    window.removeEventListener('dragstart', onDragStart, { capture: true });
-    delete window.__e2eCleanupDrag;
-    return inspect && (started || (dragEvent !== null && !dragEvent.defaultPrevented));
-  };
-}`;
-
-const CLEANUP_DRAG_PROBE = `function (inspect) {
-  return typeof window.__e2eCleanupDrag === 'function' ? window.__e2eCleanupDrag(inspect) : false;
-}`;
 
 function settleScripts(): Promise<void> | undefined {
   if (document.hidden || !document.querySelector('script[async][src]')) return;
@@ -82,10 +61,28 @@ function settleScripts(): Promise<void> | undefined {
 }
 
 const CALL_SELF = 'function (...args) { return this(...args); }';
+const RESOLVE_REGISTRY_SOURCE = `(function (registryId) { const el = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(registryId)?.deref(); return el !== undefined && el.isConnected ? el : undefined; })`;
 
-const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'blur', 'fillValue', 'commitSetValue', 'selectOption', 'setFiles', 'fireInputEvents', 'clearFiles']);
+const GESTURE_OPS: ReadonlySet<keyof NodeOps> = new Set(['focus', 'blur', 'fillValue', 'commitSetValue', 'setPassword', 'selectOption', 'setFiles', 'fireInputEvents', 'clearFiles']);
 
 const READ_SEMANTICS_SOURCE = readSemanticsFunction.toString();
+
+export const PAGE_READ_SOURCE = `(() => {
+  const encodeJsonTransfer = ${encodeJsonTransfer.toString()};
+  const locateWatch = ${locateWatch.toString()};
+  const REGISTRY_KEY = ${JSON.stringify(REGISTRY_KEY)};
+  const CLOSED_SHADOW_ROOTS_KEY = ${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)};
+  const LOCATE_WATCH_KEY = ${JSON.stringify(LOCATE_WATCH_KEY)};
+  return ${pageRead.toString()};
+})()`;
+
+const QUERY_ALL_SOURCE = `(() => {
+  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
+  const queryXPath = ${queryXPath.toString()};
+  return (roots, selector) => querySelectorAllDeep(roots, selector, queryXPath);
+})()`;
+
+const HELPER_SOURCES = { readSemantics: READ_SEMANTICS_SOURCE, queryAll: QUERY_ALL_SOURCE };
 
 const NODE_OP_BIND = withOwnBuiltins(`function () {
   const readSemanticsFunction = this;
@@ -108,8 +105,14 @@ const CALL_PRESSABLE = withOwnBuiltins(`function (id, x, y, checkEnabled) {
   }
   return this(element, 'hitTest', [x, y]);
 }`);
+const CALL_GUARD_PRESSABLE = withOwnBuiltins(`function (id, x, y) {
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
+  if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
+  const hit = this(element, 'hitTest', [x, y]);
+  return hit.ok ? this(element, 'guardPress', []) : hit.reason;
+}`);
 
-const CALL_FOLLOW_LABEL = withOwnBuiltins(`function (id) {
+const FOLLOW_LABEL = `function (id) {
   const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
   const element = registry?.get(id)?.deref();
   if (!element?.isConnected) throw new Error('Node is detached: it is no longer in the document');
@@ -125,9 +128,151 @@ const CALL_FOLLOW_LABEL = withOwnBuiltins(`function (id) {
   control[LABEL_REF_KEY] = next;
   registry.set(next, new WeakRef(control));
   return next;
+}`;
+const CALL_FOLLOW_LABEL = withOwnBuiltins(FOLLOW_LABEL);
+
+export const CHECKED_BINDING = '__e2e_checked';
+
+const SLOTS = `function (name) {
+  const key = Symbol.for(name);
+  const known = globalThis[key];
+  if (known !== undefined) return known;
+  const created = { next: 0, map: new Map() };
+  Object.defineProperty(globalThis, key, { value: created, enumerable: false, configurable: true });
+  return created;
+}`;
+const PRESS_GUARD_SLOTS = `(${SLOTS})('e2e.chromium.pressGuards')`;
+const CHECK_WATCH_SLOTS = `(${SLOTS})('e2e.chromium.checkWatches')`;
+const PRESS_GUARD_EXPIRY_MS = 60_000;
+
+const WATCH_CHECKED = `function (element, id, ms) {
+  const stop = (${reportChecked.toString()})(element, ${JSON.stringify(CHECKED_BINDING)}, id, ms);
+  if (stop === null) return null;
+  const slots = ${CHECK_WATCH_SLOTS};
+  const watchId = ++slots.next;
+  const native = globalThis.__pwClock?.builtins ?? globalThis;
+  const timer = native.setTimeout(() => {
+    if (slots.map.delete(watchId)) stop();
+  }, Math.min(Math.max(1, ms), 2 ** 31 - 1));
+  slots.map.set(watchId, () => {
+    native.clearTimeout(timer);
+    stop();
+  });
+  return watchId;
+}`;
+
+const CALL_PROBE_STABLE_UNCHANGED = withOwnBuiltins(`async function (id, watch, enabled, scrolls, guard, check) {
+  if (watch !== null && !(${LOCATE_UNCHANGED})(watch)) return { kind: 'changed' };
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
+  if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
+  const settled = await this(element, 'probeStable', [enabled, scrolls]);
+  if (settled.kind !== 'probed' || !settled.probe.ok || settled.probe.turned !== undefined) return settled;
+  const probe = { ...settled.probe };
+  if (check !== null) {
+    const checked = this(element, 'readChecked', []);
+    if (checked === check.want) return { kind: 'probed', probe: { ...probe, alreadyChecked: true } };
+    if (typeof checked === 'boolean') probe.alreadyChecked = false;
+    const watchId = check.watch === null ? null : (${WATCH_CHECKED})(element, check.watch.id, check.watch.ms);
+    if (watchId !== null) probe.watchId = watchId;
+  }
+  if (guard) {
+    const slots = ${PRESS_GUARD_SLOTS};
+    for (const [slotId, slot] of slots.map) {
+      if (slot.element !== element) continue;
+      slot.disarm();
+      slots.map.delete(slotId);
+    }
+    this(element, 'guardPress', []);
+    const guards = globalThis[Symbol.for('e2e.pressGuards')];
+    const installed = guards.get(element);
+    const finish = () => {
+      if (guards.get(element) === installed) this(element, 'pressGuarded', []);
+      return { ...(installed.verdict ?? { ok: true }), blocked: installed.blocked };
+    };
+    const guardId = ++slots.next;
+    const native = globalThis.__pwClock?.builtins ?? globalThis;
+    const timer = native.setTimeout(() => {
+      if (finish().ok) slots.map.delete(guardId);
+    }, ${PRESS_GUARD_EXPIRY_MS});
+    slots.map.set(guardId, { element, finish, disarm: () => native.clearTimeout(timer) });
+    probe.guardId = guardId;
+  }
+  return { kind: 'probed', probe };
 }`);
 
-const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
+const CALL_FINISH_PRESS_GUARD = withOwnBuiltins(`function (guardId) {
+  const slots = ${PRESS_GUARD_SLOTS};
+  const slot = slots.map.get(guardId);
+  if (slot === undefined) return { ok: true, blocked: 0 };
+  slots.map.delete(guardId);
+  slot.disarm();
+  return slot.finish();
+}`);
+
+const CALL_WATCH_CHECKED = withOwnBuiltins(`function (id, reportId, ms) {
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
+  if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
+  return (${WATCH_CHECKED})(element, reportId, ms);
+}`);
+
+const CALL_UNWATCH_CHECKED = withOwnBuiltins(`function (watchId) {
+  const slots = ${CHECK_WATCH_SLOTS};
+  const stop = slots.map.get(watchId);
+  slots.map.delete(watchId);
+  stop?.();
+}`);
+
+const CALL_PREPARE_FILL = withOwnBuiltins(`function (id, watch) {
+  if (watch !== null && !(${LOCATE_UNCHANGED})(watch)) return 'changed';
+  const controlId = (${FOLLOW_LABEL}).call(this, id);
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})].get(id).deref();
+  const ready = this(element, 'checkEditable', []);
+  return ready.ok ? { ok: true, controlId } : ready;
+}`);
+
+const CALL_PREPARE_PRESS = withOwnBuiltins(`function (id, watch) {
+  if (!(${LOCATE_UNCHANGED})(watch)) return false;
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
+  if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
+  return true;
+}`);
+
+const CALL_PREPARE_CHECK = withOwnBuiltins(`function (id, watch, want) {
+  if (watch !== null && !(${LOCATE_UNCHANGED})(watch)) return { kind: 'changed' };
+  const controlId = (${FOLLOW_LABEL}).call(this, id);
+  const targetId = controlId ?? id;
+  const target = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(targetId)?.deref();
+  if (!target?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
+  return { kind: 'ready', controlId, state: this(target, 'checkState', [want]) };
+}`);
+
+export interface ProbeRiders {
+  readonly guard: boolean;
+  readonly check: { readonly want: boolean; readonly watch: { readonly id: string; readonly ms: number } | null } | null;
+}
+
+export interface ProbedRiders {
+  readonly guardId?: number;
+  readonly alreadyChecked?: boolean;
+  readonly watchId?: number;
+}
+
+type StableProbe = Awaited<ReturnType<NodeOps['probeStable']>>;
+
+type Probed = Extract<StableProbe, { readonly kind: 'probed' }>;
+
+export type ProbedStable =
+  | { readonly kind: 'changed' }
+  | Exclude<StableProbe, Probed>
+  | { readonly kind: 'probed'; readonly probe: Probed['probe'] & ProbedRiders };
+
+type FillReadiness = { readonly ok: true; readonly controlId: string | null } | Extract<Readiness, { readonly ok: false }>;
+
+type PrepareCheckResult =
+  | { readonly kind: 'changed' }
+  | { readonly kind: 'ready'; readonly controlId: string | null; readonly state: ReturnType<NodeOps['checkState']> };
+
+const FRAME_BOX = `function (x, y, hitTest, scrollAlign, positioned) {
   const mayAffectGeometry = ${mayAffectGeometry.toString()};
   const translationOf = (style, element) => {
     if (!style.translate || style.translate === 'none') return undefined;
@@ -289,9 +434,11 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
     return at === this;
   };
   let measured = measure();
-  if (scrollAlign !== undefined && scrollAlign !== null && !checkHit(measured.point)) {
-    this.scrollIntoView({ block: scrollAlign, inline: scrollAlign, behavior: 'instant' });
-    measured = measure();
+  if (scrollAlign !== undefined && scrollAlign !== null && (positioned === true || !checkHit(measured.point))) {
+    if (positioned !== true) {
+      this.scrollIntoView({ block: scrollAlign, inline: scrollAlign, behavior: 'instant' });
+      measured = measure();
+    }
     const aim = (size) => scrollAlign === 'start' ? Math.min(16, size / 2) : scrollAlign === 'end' ? Math.max(size - 16, size / 2) : size / 2;
     const scrolling = document.scrollingElement ?? document.documentElement;
     for (let box = above(this); box !== null; box = above(box)) {
@@ -301,14 +448,18 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
       const scrollsY = flow.overflowY !== 'visible' && flow.overflowY !== 'clip' && box.scrollHeight > box.clientHeight;
       if (!scrollsX && !scrollsY) continue;
       const rect = box.getBoundingClientRect();
-      const left = rect.left + box.clientLeft;
-      const top = rect.top + box.clientTop;
-      const outX = scrollsX && (measured.point.x < left || measured.point.x >= left + box.clientWidth);
-      const outY = scrollsY && (measured.point.y < top || measured.point.y >= top + box.clientHeight);
+      const drawnX = box.offsetWidth > 0 ? rect.width / box.offsetWidth : 1;
+      const drawnY = box.offsetHeight > 0 ? rect.height / box.offsetHeight : 1;
+      const left = rect.left + box.clientLeft * drawnX;
+      const top = rect.top + box.clientTop * drawnY;
+      const width = box.clientWidth * drawnX;
+      const height = box.clientHeight * drawnY;
+      const outX = scrollsX && (measured.point.x < left || measured.point.x >= left + width);
+      const outY = scrollsY && (measured.point.y < top || measured.point.y >= top + height);
       if (!outX && !outY) continue;
       box.scrollBy({
-        left: outX ? measured.point.x - left - aim(box.clientWidth) : 0,
-        top: outY ? measured.point.y - top - aim(box.clientHeight) : 0,
+        left: outX ? (measured.point.x - left - aim(width)) / drawnX : 0,
+        top: outY ? (measured.point.y - top - aim(height)) / drawnY : 0,
         behavior: 'instant',
       });
       measured = measure();
@@ -503,21 +654,35 @@ export function usesIsolatedEngine(version: object): boolean {
   return !('moliVersion' in version);
 }
 
+interface BrowserHost {
+  readonly isMac: boolean;
+  readonly isWindows: boolean;
+  readonly headless: boolean;
+}
+
+function readBrowserInfo(connection: Connection, host?: BrowserHost): Promise<BrowserPlatformInfo> {
+  return connection.root.send('Browser.getVersion').then((version) => {
+    const { userAgent } = version;
+    const { isMac, isWindows, headless } = host ?? { isMac: userAgent.includes('Macintosh'), isWindows: userAgent.includes('Windows'), headless: userAgent.includes('HeadlessChrome') };
+    const browser = browserOfProduct(version.product);
+    const isolatedEngine = usesIsolatedEngine(version);
+    if (!headless) return { browser, fonts: undefined, isMac, headless, isolatedEngine };
+    if (isWindows) return { browser, fonts: PLATFORM_FONTS.win, isMac, headless, isolatedEngine };
+    return { browser, fonts: isMac ? PLATFORM_FONTS.mac : PLATFORM_FONTS.linux, isMac, headless, isolatedEngine };
+  }, () => ({ browser: 'chromium', fonts: undefined, isMac: process.platform === 'darwin', headless: false, isolatedEngine: true }));
+}
+
 function browserInfoFor(connection: Connection): Promise<BrowserPlatformInfo> {
   let info = browserPlatformInfo.get(connection);
   if (info === undefined) {
-    info = connection.root.send('Browser.getVersion').then((version) => {
-      const { userAgent } = version;
-      const browser = browserOfProduct(version.product);
-      const isMac = userAgent.includes('Macintosh');
-      const isolatedEngine = usesIsolatedEngine(version);
-      if (!userAgent.includes('HeadlessChrome')) return { browser, fonts: undefined, isMac, headless: false, isolatedEngine };
-      if (userAgent.includes('Windows')) return { browser, fonts: PLATFORM_FONTS.win, isMac, headless: true, isolatedEngine };
-      return { browser, fonts: isMac ? PLATFORM_FONTS.mac : PLATFORM_FONTS.linux, isMac, headless: true, isolatedEngine };
-    }, () => ({ browser: 'chromium', fonts: undefined, isMac: process.platform === 'darwin', headless: false, isolatedEngine: true }));
+    info = readBrowserInfo(connection);
     browserPlatformInfo.set(connection, info);
   }
   return info;
+}
+
+export function knowLaunchedBrowser(connection: Connection, headless: boolean): void {
+  browserPlatformInfo.set(connection, readBrowserInfo(connection, { isMac: process.platform === 'darwin', isWindows: process.platform === 'win32', headless }));
 }
 
 let objectGroups = 0;
@@ -811,6 +976,10 @@ export class CdpPage {
 
   hasOpenDialog(): boolean {
     return this.openDialogs.some((dialog) => dialog.open);
+  }
+
+  get navigating(): boolean {
+    return this.mainFrameNavigating;
   }
 
   get mainFrame(): string {
@@ -1143,6 +1312,7 @@ export class CdpPage {
     const contextId = this.isolatedEngine ? frame.isolatedWorldId : frame.mainWorldId;
     if (contextId === undefined) return;
     void this.installedReadSemantics(frame, contextId).catch(() => undefined);
+    void this.installed(frame, contextId, PAGE_READ_SOURCE).catch(() => undefined);
   }
 
   async callNodeOp<K extends keyof NodeOps>(
@@ -1218,6 +1388,122 @@ export class CdpPage {
     return (result.value as string | null) ?? null;
   }
 
+  async probeStableUnchanged(
+    frameId: string,
+    registryId: string,
+    watch: number | null,
+    enabled: boolean,
+    scrolls: boolean,
+    riders: ProbeRiders,
+  ): Promise<ProbedStable> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_PROBE_STABLE_UNCHANGED,
+      arguments: [{ value: registryId }, { value: watch }, { value: enabled }, { value: scrolls }, { value: riders.guard }, { value: riders.check }],
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.value as ProbedStable;
+  }
+
+  async finishPressGuard(frameId: string, guardId: number): Promise<PressVerdict> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_FINISH_PRESS_GUARD,
+      arguments: [{ value: guardId }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.value as PressVerdict;
+  }
+
+  async watchChecked(frameId: string, registryId: string, id: string, ms: number): Promise<number | null> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_WATCH_CHECKED,
+      arguments: [{ value: registryId }, { value: id }, { value: ms }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return (result.value as number | null) ?? null;
+  }
+
+  async unwatchChecked(frameId: string, watchId: number): Promise<void> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_UNWATCH_CHECKED,
+      arguments: [{ value: watchId }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+  }
+
+  async prepareFill(frameId: string, registryId: string, watch: number | null): Promise<FillReadiness | 'changed'> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_PREPARE_FILL,
+      arguments: [{ value: registryId }, { value: watch }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.value as FillReadiness | 'changed';
+  }
+
+  async preparePress(frameId: string, registryId: string, watch: number): Promise<boolean> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_PREPARE_PRESS,
+      arguments: [{ value: registryId }, { value: watch }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.value === true;
+  }
+
+  async prepareCheck(
+    frameId: string,
+    registryId: string,
+    watch: number | null,
+    want: boolean,
+  ): Promise<PrepareCheckResult> {
+    const frame = this.live(frameId);
+    const objectId = await this.installedNodeOp(frame, await this.engineWorld(frameId));
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: CALL_PREPARE_CHECK,
+      arguments: [{ value: registryId }, { value: watch }, { value: want }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.value as PrepareCheckResult;
+  }
+
+  async guardPressable(frameId: string, registryId: string, x: number, y: number, objectGroup: string): Promise<{ readonly objectId: string } | { readonly missed: string }> {
+    const frame = this.live(frameId);
+    const contextId = await this.engineWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installedNodeOp(frame, contextId),
+      functionDeclaration: CALL_GUARD_PRESSABLE,
+      arguments: [{ value: registryId }, { value: x }, { value: y }],
+      objectGroup,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.objectId === undefined ? { missed: String(result.value) } : { objectId: result.objectId };
+  }
+
   async callNodeOpForObject(
     frameId: string,
     node: string | { readonly registryId: string },
@@ -1241,19 +1527,20 @@ export class CdpPage {
     frameId: string,
     source: string,
     args: readonly Protocol.Runtime.CallArgument[],
-    options: { readonly returnByValue?: boolean; readonly objectGroup?: string; readonly readSemantics?: boolean } = {},
+    options: { readonly returnByValue?: boolean; readonly awaitPromise?: boolean; readonly objectGroup?: string; readonly helpers?: readonly (keyof typeof HELPER_SOURCES | null)[] } = {},
   ): Promise<Protocol.Runtime.RemoteObject> {
     const frame = this.live(frameId);
     const contextId = await this.engineWorld(frameId);
-    const [objectId, readSemanticsId] = options.readSemantics === true
-      ? await Promise.all([this.installed(frame, contextId, source), this.installedReadSemantics(frame, contextId)])
-      : [await this.installed(frame, contextId, source), undefined];
+    const [objectId, ...helpers] = await Promise.all([
+      this.installed(frame, contextId, source),
+      ...(options.helpers ?? []).map(async (helper) => (helper === null ? { value: null } : { objectId: await this.installed(frame, contextId, HELPER_SOURCES[helper]) })),
+    ]);
     const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
       objectId,
       functionDeclaration: CALL_SELF,
-      arguments: readSemanticsId === undefined ? [...args] : [{ objectId: readSemanticsId }, ...args],
+      arguments: [...helpers, ...args],
       returnByValue: options.returnByValue ?? true,
-      awaitPromise: true,
+      awaitPromise: options.awaitPromise ?? true,
       ...(options.objectGroup === undefined ? {} : { objectGroup: options.objectGroup }),
     });
     if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
@@ -1312,14 +1599,11 @@ export class CdpPage {
   }
 
   async resolveRegistryId(frameId: string, registryId: string, objectGroup?: string): Promise<string> {
-    const frame = this.live(frameId);
-    const contextId = await this.engineWorld(frameId);
-    const { result, exceptionDetails } = await frame.session.send('Runtime.evaluate', {
-      expression: withOwnBuiltins(`(() => { const el = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(${JSON.stringify(registryId)})?.deref(); return el !== undefined && el.isConnected ? el : undefined; })()`),
-      contextId,
+    const result = await this.callFunction(frameId, RESOLVE_REGISTRY_SOURCE, [{ value: registryId }], {
+      returnByValue: false,
+      awaitPromise: false,
       ...(objectGroup === undefined ? {} : { objectGroup }),
     });
-    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
     if (result.objectId === undefined) throw stale(`node ${registryId} is no longer in the page`);
     return result.objectId;
   }
@@ -1342,6 +1626,7 @@ export class CdpPage {
     frameId: string,
     point?: { readonly x: number; readonly y: number },
     scrollAlign?: ScrollAlign,
+    positioned = false,
   ): Promise<{
     readonly x: number;
     readonly y: number;
@@ -1375,7 +1660,7 @@ export class CdpPage {
           box: { left: number; top: number; width: number; height: number };
           animated: boolean;
           scaled: boolean;
-        }>(parent.frameId, owner, FRAME_BOX, [at.x, at.y, point !== undefined, scrollAlign ?? null]);
+        }>(parent.frameId, owner, FRAME_BOX, [at.x, at.y, point !== undefined, scrollAlign ?? null, positioned]);
         hit &&= box.hit;
         animated ||= box.animated;
         scaled ||= box.scaled;
@@ -1406,6 +1691,9 @@ export class CdpPage {
       if (laid.scale !== null || laid.box === null) return laid;
       if (!(await this.isDrawnUpright(parent, backendNodeId))) return laid;
       return { ...laid, scale: { x: drawnRatio(laid.box.width, laid.width), y: drawnRatio(laid.box.height, laid.height) } };
+    } catch (cause) {
+      if (this.frameStates.get(frameId) === undefined || isNavigationRaceError(cause)) throw stale('the frame the element is in went away', cause);
+      throw cause;
     } finally {
       void session.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined);
     }
@@ -1470,6 +1758,35 @@ export class CdpPage {
       frame = parent;
     }
     return { ok: true };
+  }
+
+  async frameViewShare(frameId: string): Promise<Parameters<NodeOps['frameViewShare']>[0] | null> {
+    const chain: FrameState[] = [];
+    let frame = this.frameStates.get(frameId);
+    while (frame?.parentId !== undefined) {
+      chain.unshift(frame);
+      frame = this.frameStates.get(frame.parentId);
+    }
+    if (frame === undefined || frame.frameId !== this.mainFrameId) throw stale('the frame the element is in went away');
+    let shown: Parameters<NodeOps['frameViewShare']>[0] = { left: 0, top: 0, right: 1, bottom: 1 };
+    for (const child of chain) {
+      const parent = this.live(frame.frameId);
+      const objectGroup = newObjectGroup();
+      try {
+        const { backendNodeId } = await parent.session.send('DOM.getFrameOwner', { frameId: child.frameId });
+        const owner = await this.resolveBackendNode(parent.frameId, backendNodeId, objectGroup);
+        const next = await this.callNodeOp(parent.frameId, owner, 'frameViewShare', [shown]);
+        if (next === null) return null;
+        shown = next;
+      } catch (cause) {
+        if (this.frameStates.get(frameId) === undefined || isNavigationRaceError(cause)) throw stale('the frame the element is in went away', cause);
+        throw cause;
+      } finally {
+        this.releaseGroup(parent.frameId, objectGroup);
+      }
+      frame = child;
+    }
+    return shown;
   }
 
   private async settle(
@@ -1549,6 +1866,8 @@ export class CdpPage {
     const offStarted = this.session.on('Page.frameStartedLoading', ({ frameId }) => {
       if (frameId === this.mainFrameId) started = true;
     });
+    let documentRequest: string | undefined;
+    let done = false;
     const offRequested = this.session.on('Page.frameRequestedNavigation', ({ frameId, disposition }) => {
       if (frameId === this.mainFrameId && disposition === 'currentTab') started = true;
     });
@@ -1560,6 +1879,19 @@ export class CdpPage {
     };
     const offStopped = this.session.on('Page.frameStoppedLoading', landed);
     const offWithin = this.session.on('Page.navigatedWithinDocument', landed);
+    const offDocument = this.session.on('Network.requestWillBeSent', ({ type, frameId, requestId }) => {
+      if (type === 'Document' && frameId === this.mainFrameId) documentRequest = requestId;
+    });
+    const offAborted = this.session.on('Network.loadingFailed', ({ requestId, errorText }) => {
+      if (errorText !== 'net::ERR_ABORTED' || documentRequest !== requestId) return;
+      void this.session.send('Runtime.evaluate', { expression: '0' })
+        .catch(() => undefined)
+        .then(() => this.session.send('Page.getNavigationHistory'))
+        .catch(() => undefined)
+        .then(() => {
+          if (!done && documentRequest === requestId) landed({ frameId: this.mainFrameId });
+        });
+    });
     const offDialogOpened = this.session.on('Page.javascriptDialogOpening', ({ type }) => {
       beforeUnload = type === 'beforeunload';
       if (this.openDialogs.at(-1)?.decided === false) endFlush();
@@ -1602,10 +1934,13 @@ export class CdpPage {
       }, left, 'navigation after action', waitSignal);
       return result;
     } finally {
+      done = true;
       offStarted();
       offRequested();
       offStopped();
       offWithin();
+      offDocument();
+      offAborted();
       offDialogOpened();
       offDialogClosed();
     }
@@ -2189,7 +2524,7 @@ export class CdpPage {
       session.send('Page.setLifecycleEventsEnabled', { enabled: true }),
       session.send('Runtime.enable'),
       session.send('Log.enable').catch(() => undefined),
-      session.send('Network.enable'),
+      session.send('Network.enable', NETWORK_BUFFERS),
       ...(this.chooserWaits.length > 0 ? [session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined)] : []),
       session.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }),
       ...(main ? [session.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)] : []),

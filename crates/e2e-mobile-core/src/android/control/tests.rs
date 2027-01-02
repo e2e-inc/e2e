@@ -6,6 +6,25 @@ fn a_permission_covers_what_old_and_new_apps_declare() {
     assert!(photos.contains(&"android.permission.READ_MEDIA_IMAGES") && photos.contains(&"android.permission.READ_EXTERNAL_STORAGE"));
     assert_eq!(android_permissions(Permission::Reminders), android_permissions(Permission::Calendar));
     assert_eq!(android_permissions(Permission::Siri), None);
+    for permission in [
+        Permission::All,
+        Permission::Camera,
+        Permission::Microphone,
+        Permission::Photos,
+        Permission::Contacts,
+        Permission::Notifications,
+        Permission::Calendar,
+        Permission::Location,
+        Permission::Reminders,
+        Permission::Motion,
+        Permission::Siri,
+        Permission::MediaLibrary,
+    ] {
+        let primary = android_permissions(permission).unwrap_or_default();
+        for related in related_permissions(permission) {
+            assert!(!primary.contains(related), "{related} must not overlap primary permissions of {permission:?}");
+        }
+    }
 }
 
 /// What Android 16 prints.
@@ -45,4 +64,33 @@ fn a_posture_is_found_by_its_whole_name() {
         ["CLOSED", "HALF_OPENED", "OPENED", "DEFAULT"].map(|name| device_state(states, name)),
         [Some("0".into()), Some("1".into()), Some("2".into()), None]
     );
+}
+
+#[test]
+fn install_hints_explain_common_android_package_manager_failures() {
+    for (answer, expected) in [
+        ("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures]", "reinstall"),
+        ("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]", "reinstall"),
+        ("Failure [INSTALL_FAILED_NO_MATCHING_ABIS: Failed to extract native libraries]", "ABI"),
+        ("Failure [INSTALL_FAILED_MISSING_SPLIT]", "universal APK"),
+        ("Failure [INSTALL_FAILED_OLDER_SDK]", "minSdk"),
+        ("Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]", "storage"),
+        ("Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES]", "sign"),
+        ("Failure [INSTALL_PARSE_FAILED_NOT_APK]", "incomplete or damaged"),
+        ("Failure [INSTALL_FAILED_INVALID_APK: specified package com.a inconsistent with com.b]", "check its bundle id"),
+    ] {
+        let hint = install_hint(answer).unwrap_or_else(|| panic!("missing hint for {answer}"));
+        assert!(hint.contains(expected), "{answer} -> {hint}");
+    }
+    assert_eq!(install_hint("Failure [INSTALL_FAILED_INTERNAL_ERROR]"), None);
+}
+
+#[test]
+fn has_zip_eocd_handles_concurrent_truncation_without_panicking() {
+    let path = std::env::temp_dir().join(format!("e2e-eocd-trunc-{}.apk", std::process::id()));
+    std::fs::write(&path, b"PK\x03\x04").unwrap();
+    let mut file = File::open(&path).unwrap();
+    // Simulate a file that shrank to 4 bytes after metadata().len() reported 100 bytes.
+    assert!(!has_zip_eocd(&mut file, 100).unwrap());
+    let _ = std::fs::remove_file(&path);
 }

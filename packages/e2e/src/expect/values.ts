@@ -15,6 +15,7 @@ import type { PassOptions, StandardSchemaV1, WebResponse } from '@e2e-dev/core/l
 import type { Class, NegatedPromisedValueExpectation, NegatedValueExpectation, PromisedValueExpectation, PropertyPath, ThrowExpectation, ValueExpectation, ValueMatcherName } from '../types/expect.ts';
 import type { VideoAssertionOptions, VideoWindow } from '../types/video-review.ts';
 import { isRuntimeSkip } from '../internal/skip.ts';
+import { isPendingFailure } from '@e2e-dev/core/lib/engine/pending-errors';
 import { format, formatStrict, isError } from './format.ts';
 import { isCloseTo, validDigits } from './close-to.ts';
 import { withMessage } from './heading.ts';
@@ -464,19 +465,19 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     );
   }
 
-  toBeGreaterThan(expected: number): void {
+  toBeGreaterThan(expected: number | bigint): void {
     this.compareNumber('toBeGreaterThan', expected, (actual) => actual > expected, 'greater than');
   }
 
-  toBeGreaterThanOrEqual(expected: number): void {
+  toBeGreaterThanOrEqual(expected: number | bigint): void {
     this.compareNumber('toBeGreaterThanOrEqual', expected, (actual) => actual >= expected, 'greater than or equal to');
   }
 
-  toBeLessThan(expected: number): void {
+  toBeLessThan(expected: number | bigint): void {
     this.compareNumber('toBeLessThan', expected, (actual) => actual < expected, 'less than');
   }
 
-  toBeLessThanOrEqual(expected: number): void {
+  toBeLessThanOrEqual(expected: number | bigint): void {
     this.compareNumber('toBeLessThanOrEqual', expected, (actual) => actual <= expected, 'less than or equal to');
   }
 
@@ -521,7 +522,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     );
   }
 
-  private compareNumber(name: string, expected: number, holds: (actual: number | bigint) => boolean, phrase: string): void {
+  private compareNumber(name: string, expected: number | bigint, holds: (actual: number | bigint) => boolean, phrase: string): void {
     if (typeof expected !== 'bigint') requireNumber(name, expected);
     const actual = this.actual as unknown;
     if (typeof actual !== 'number' && typeof actual !== 'bigint') this.fail(`${name} requires a number, got ${format(actual)}`);
@@ -645,6 +646,7 @@ async function settled(
   if ('error' in outcome && isRuntimeSkip(outcome.error)) throw outcome.error;
   if (kind === 'resolves') {
     if ('value' in outcome) return { settledWith: outcome.value };
+    if (isPendingFailure(outcome.error)) throw outcome.error;
     fail(withMessage(message, `expected the promise to resolve, but it rejected with ${format(outcome.error)}`));
   }
   if ('error' in outcome) return { settledWith: outcome.error };

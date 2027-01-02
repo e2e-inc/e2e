@@ -436,6 +436,7 @@ translation moves or goes with it in the same change.
 | context (a test's `context`), second user | contexto, segundo usuário |
 | screen (a tab or window of a `context`), active screen | tela, tela ativa |
 | attach (to a desktop app you already have open) | se conectar a (a cópia conectada) |
+| lock (the `lock` option, a lock name), hold a lock | lock (keep in English, o lock), manter |
 | sibling (an engine's `sibling()`), members | sibling (keep in English), membros |
 | digital twin (an API emulator) | gêmeo digital |
 | deprecated from X, removed no earlier than | obsoleto a partir do X, será removido não antes de |
@@ -465,3 +466,7 @@ translation moves or goes with it in the same change.
 | numeric slot (in a replay check's `pattern`) | marcador numérico |
 | hand-edited (a recording) | editado à mão |
 | standalone build (of a browser) | build avulso |
+| video assertion, video review (`toPassVideoReview`) | asserção de vídeo, revisão de vídeo |
+| caret (the text insertion point) | cursor de texto |
+| preload script (Electron) | script de preload |
+| baseline (a stored screenshot) | captura de tela armazenada |

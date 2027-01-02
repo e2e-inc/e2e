@@ -18,13 +18,14 @@ function question(attempt = attemptOf(), extra: Partial<ExecutorQuestion> = {}) 
 }
 
 describe('acp judgments', () => {
-  it('answers a question in a session of its own with no tools, and reports the turn', async () => {
-    const { executor, log } = scripted([[{ say: '{"met":true}' }]], { model: 'slow' });
+  it('answers a question in a session of its own with no tools or MCP relay, and reports the turn', async () => {
+    const { executor, log } = scripted([[{ say: '{"met":true}' }]], { model: 'slow', env: { ACP_STDIO_ONLY: '1' } });
     const { asked } = question();
     const answer = await executor.answer!(asked);
     expect(answer).toMatchObject({ text: '{"met":true}', provider: 'scripted-agent', modelId: 'slow', inputTokens: 10, outputTokens: 5, cacheReadTokens: 4, estimatedCostUsd: 0.01 });
     const entries = log();
-    expect(entries.find((entry) => 'session' in entry)?.['session']).toMatchObject({ tools: [] });
+    expect(entries.find((entry) => 'session' in entry)?.['session']).toMatchObject({ server: null, tools: [] });
+    expect(entries.some((entry) => 'relayPid' in entry)).toBe(false);
     const prompt = String(entries.find((entry) => 'prompt' in entry)?.['prompt']);
     expect(prompt).toContain('Each message stands alone');
     expect(prompt).toContain('Reply with one JSON object.');

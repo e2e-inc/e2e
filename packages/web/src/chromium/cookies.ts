@@ -1,6 +1,6 @@
 import { rejectUnknownOptions, TestError } from '@e2e-dev/core/engine';
 import type { Protocol } from 'devtools-protocol';
-import type { Session } from '@e2e-dev/dom/cdp';
+import { ProtocolError, type Session } from '@e2e-dev/dom/cdp';
 import type { Cookie, CookieFilter } from '../browser.ts';
 import { resolveCookieUrl, validateCookies } from '../cookies.ts';
 import type { StorageSnapshot } from '../storage-state.ts';
@@ -56,7 +56,16 @@ export async function setCookies(
       path: url.pathname.lastIndexOf('/') > 0 ? url.pathname.slice(0, url.pathname.lastIndexOf('/')) : '/',
     };
   });
-  await root.send('Storage.setCookies', { cookies: batch, ...(browserContextId === undefined ? {} : { browserContextId }) });
+  try {
+    await root.send('Storage.setCookies', { cookies: batch, ...(browserContextId === undefined ? {} : { browserContextId }) });
+  } catch (cause) {
+    if (!(cause instanceof ProtocolError) || !cause.message.includes('Invalid cookie fields')) throw cause;
+    throw new TestError(
+      'INVALID_ARGUMENT',
+      'context.setCookies: the browser refused one of the cookies and set none; check their names, values, and sizes, and what a "__Secure-" or "__Host-" name requires',
+      { cause },
+    );
+  }
 }
 
 export function savedCookieParams(cookie: StorageSnapshot['cookies'][number]): Protocol.Network.CookieParam {

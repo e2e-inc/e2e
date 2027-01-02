@@ -34,6 +34,27 @@ describe('archive validation and extraction', () => {
     await expect(unpackMobileStateBlob(nested)).rejects.toMatchObject(expected);
     await expect(validateTarBuffer(compressed)).rejects.toMatchObject(expected);
     await expect(canonicalizeAndroidTar(compressed)).rejects.toMatchObject(expected);
+    await expect(unpackMobileStateBlob({ data: new Blob([Buffer.from('not-gzip-data')]) })).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+      message: expect.stringContaining('decompressed'),
+    });
+    await expect(unpackMobileStateBlob({ data: new Blob([compressed.subarray(0, compressed.length - 4)]) })).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+      message: expect.stringContaining('decompressed'),
+    });
+    const boundaryTar = await makeTar([
+      { name: 'manifest.json', content: JSON.stringify({ format: 'mobile-app-state', version: 1, platform: 'ios', appId: 'com.example.app' }) },
+      ...Array.from({ length: 1900 }, (_, index) => ({ name: `prefs/e-${index}`, content: '' })),
+    ]);
+    const exactLimitTar = Buffer.concat([boundaryTar, Buffer.alloc(1024 * 1024 - boundaryTar.length)]);
+    expect((await unpackMobileStateBlob({ data: new Blob([gzipSync(exactLimitTar)]) }, { maxUncompressedBytes: 0 })).files.size).toBe(1900);
+    const overLimitTar = Buffer.concat([exactLimitTar, Buffer.alloc(1)]);
+    await expect(unpackMobileStateBlob({ data: new Blob([gzipSync(overLimitTar)]) }, { maxUncompressedBytes: 0 })).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+      message: expect.stringContaining('exceeds'),
+    });
+    const fullTar = await makeTar([{ name: 'data.bin', content: 'a'.repeat(4096) }]);
+    await expect(validateTarBuffer(fullTar.subarray(0, 1024))).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
 
   it('rejects traversal, protected paths, disallowed entry types, and external symlinks', async () => {

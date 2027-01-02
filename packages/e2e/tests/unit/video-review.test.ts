@@ -372,7 +372,7 @@ it.each([undefined, new Error('hook failed')])('waits for held cleanup before a 
 it('adds a failed deletion to a hook error whose message is read-only', async () => {
   const context = { config: { assertionTimeout: 1000, toPass: DEFAULT_PASS_OPTIONS }, interruptSignal: new AbortController().signal, services: {}, target: {} };
   const hooks = new SuiteHooks(context as unknown as SuiteHooksContext);
-  const failed = hooks.within('hook', 1000, { name: 'a hook', settable: false }, async () => {
+  const failed = hooks.within('hook', 1000, { name: 'a hook', settable: false, signal: context.interruptSignal }, async () => {
     runningSuiteHook()!.recordSecondaryError(new AgentError('MODEL_PROVIDER_FAILED', 'deletion was not confirmed'));
     throw AbortSignal.abort().reason;
   });

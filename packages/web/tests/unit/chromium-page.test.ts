@@ -148,7 +148,7 @@ const PAGES: Readonly<Record<string, string>> = {
   </script></body>`,
   '/check-watch': `<!doctype html><body><label><input id="ok" type="checkbox">OK</label><label><input id="refuse" type="checkbox" onclick="event.preventDefault()">Refuse</label></body>`,
   '/typing': '<!doctype html><body><input id="t" autofocus></body>',
-  '/rtl-overflow': '<!doctype html><html dir="rtl"><body style="margin:0;width:1200px;height:1200px;position:relative"><div id="left" style="position:absolute;left:-380px;top:20px;width:150px;height:60px;background:rgb(0,255,0)"></div></body></html>',
+  '/rtl-overflow': '<!doctype html><html dir="rtl"><body style="margin:0;width:1200px;height:1200px;position:relative"><div id="left" style="position:absolute;left:-380px;top:20px;width:150px;height:60px;background:rgb(0,255,0)"></div><div id="right" style="position:absolute;right:0;top:200px;width:150px;height:60px;background:rgb(0,0,255)"></div></body></html>',
   '/activation': `<!doctype html><body><select id="mode"><option>Inline</option><option>Fullscreen</option></select><input id="file" type="file"><div id="draft" contenteditable>Draft</div><script>
     globalThis.active = null;
     for (const control of document.querySelectorAll('select, input')) control.addEventListener('change', () => { globalThis.active = navigator.userActivation.isActive; });
@@ -235,6 +235,10 @@ const PAGES: Readonly<Record<string, string>> = {
   '/uncovers-frame': `<!doctype html><body style="margin:0"><style>iframe, button { position: absolute; left: 0; top: 0; width: 200px; height: 60px; border: 0 }</style>
     <iframe srcdoc="<body style='margin:0'><button style='width:200px;height:60px' onmousedown='parent.taps += 1; frameElement.remove()'>Delete</button></body>"></iframe>
     <button onclick="globalThis.taps += 1" onpointerenter="this.style.left = '300px'">Save</button><script>globalThis.taps = 0;</script></body>`,
+  '/shift-shows-frame': `<!doctype html><body style="margin:0"><style>iframe, button { position: absolute; left: 0; top: 0; width: 200px; height: 60px; border: 0 }</style>
+    <button onclick="globalThis.taps += 1">Save</button>
+    <iframe hidden srcdoc="<body style='margin:0'><button style='width:200px;height:60px' onmousedown='parent.taps += 1'>Delete</button></body>"></iframe>
+    <script>globalThis.taps = 0; addEventListener('keydown', (event) => { if (event.key === 'Shift') document.querySelector('iframe').hidden = false; });</script></body>`,
   '/checks-on-hover': `<!doctype html><body><input id="box" type="checkbox" aria-label="Agree" onpointerenter="this.checked = true; this.style.marginLeft = '300px'"></body>`,
   '/tracks-pointer': `<!doctype html><body><div id="board" style="width:300px;height:200px">Board</div><script>
     let last = null;
@@ -594,6 +598,11 @@ describe('CdpPage on real Chromium', () => {
     expect(await evaluate<string>('document.querySelector("#size").value')).toBe('Large');
     await performOnNode(page, registry, (await one(selectorNode('#size'))).ref, { kind: 'selectOption', value: 'Next day' }, call());
     expect(await evaluate<string>('document.querySelector("#size").value')).toBe('air');
+    await expect(performOnNode(page, registry, (await one(selectorNode('#size'))).ref, { kind: 'fill', value: 'Large', sensitive: false }, call())).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: expect.stringContaining('Element is not an <input>, <textarea> or [contenteditable] element: it is a <select>, so select one of its options instead'),
+    });
+    expect(await evaluate<string>('document.querySelector("#size").value')).toBe('air');
   });
 
   it('types into the focused field and refuses when nothing takes keys', async () => {
@@ -697,6 +706,23 @@ describe('CdpPage regressions on real Chromium', () => {
   async function nodesOn(on: CdpPage, expression: LocatorExpression): Promise<readonly SemanticNode[]> {
     const settings: ReadSettings = { testIdAttribute: 'data-testid', site: origin, base64Transfer: true };
     return (await locate(on, expression, { registry, settings, deadline: Date.now() + 10_000, signal: AbortSignal.timeout(10_000) })).nodes;
+  }
+
+  function firstAnswer(on: CdpPage, check: string): Promise<unknown> {
+    const callRegistryOp = on.callRegistryOp.bind(on);
+    const prepareFill = on.prepareFill.bind(on);
+    return new Promise((resolve) => {
+      on.callRegistryOp = (async (frameId, registryId, opName, args, dispatch) => {
+        const result = await callRegistryOp(frameId, registryId, opName, args, dispatch);
+        if (opName === check) resolve(result);
+        return result;
+      }) as typeof on.callRegistryOp;
+      on.prepareFill = async (...args) => {
+        const result = await prepareFill(...args);
+        if (check === 'prepareFill') resolve(result);
+        return result;
+      };
+    });
   }
 
   function messages(error: unknown): string[] {
@@ -975,18 +1001,9 @@ describe('CdpPage regressions on real Chromium', () => {
         `document.body.innerHTML = '<div id="note" ${attributes}>Loading</div>'`,
       );
       const note = (await onlyNode(own, '#note')).ref;
-      const callRegistryOp = own.callRegistryOp.bind(own);
-      let checked: (state: unknown) => void = () => undefined;
-      const firstCheck = new Promise<unknown>((resolve) => {
-        checked = resolve;
-      });
-      own.callRegistryOp = (async (frameId, registryId, opName, args, dispatch) => {
-        const result = await callRegistryOp(frameId, registryId, opName, args, dispatch);
-        if (opName === 'checkEditable') checked(result);
-        return result;
-      }) as typeof own.callRegistryOp;
+      const checked = firstAnswer(own, 'prepareFill');
       const filled = performOnNode(own, registry, note, { kind: 'fill', value: 'Draft', sensitive: false }, call());
-      expect(await firstCheck).toEqual({ ok: false, reason });
+      expect(await checked).toEqual({ ok: false, reason });
       await own.evaluateMainWorld(own.mainFrame, `(() => {
         const note = document.querySelector('#note');
         ${unlock};
@@ -1001,24 +1018,15 @@ describe('CdpPage regressions on real Chromium', () => {
 
   it.each([
     { stands: 'a select', placeholder: '<input disabled id="plan" placeholder="Loading plans...">', check: 'checkSelect', action: { kind: 'selectOption', value: 'Pro' }, replacement: '<select id="plan"><option>Free</option><option>Pro</option></select>' },
-    { stands: 'a text field', placeholder: '<input disabled id="plan" type="button" value="Loading plans...">', check: 'checkEditable', action: { kind: 'fill', value: 'Pro', sensitive: false }, replacement: '<input id="plan">' },
+    { stands: 'a text field', placeholder: '<input disabled id="plan" type="button" value="Loading plans...">', check: 'prepareFill', action: { kind: 'fill', value: 'Pro', sensitive: false }, replacement: '<input id="plan">' },
   ] as const)('waits on a disabled placeholder that stands in for $stands until the app replaces it', async ({ placeholder, check, action, replacement }) => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<label>Plan ${placeholder}</label>'`);
       const plan = (await onlyNode(own, '#plan')).ref;
-      const callRegistryOp = own.callRegistryOp.bind(own);
-      let checked: (state: unknown) => void = () => undefined;
-      const firstCheck = new Promise<unknown>((resolve) => {
-        checked = resolve;
-      });
-      own.callRegistryOp = (async (frameId, registryId, opName, args, dispatch) => {
-        const result = await callRegistryOp(frameId, registryId, opName, args, dispatch);
-        if (opName === check) checked(result);
-        return result;
-      }) as typeof own.callRegistryOp;
+      const checked = firstAnswer(own, check);
       const acted = performOnNode(own, registry, plan, action, call());
-      expect(await firstCheck).toEqual({ ok: false, reason: 'it is disabled' });
+      expect(await checked).toEqual({ ok: false, reason: 'it is disabled' });
       await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#plan').outerHTML = '${replacement}'`);
       await expect(acted).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
     } finally {
@@ -1139,6 +1147,66 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('fails a tap as stale before it scrolls when the locator names another button by then, and taps after an unrelated change', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<p>Draft</p><button>First</button><div style="height: 2000px"></div><button id="next">Second</button>';
+        globalThis.taps = [];
+        addEventListener('click', (event) => globalThis.taps.push(event.target.textContent))`);
+      const second = await onlyNode(own, '#next');
+      await own.evaluateMainWorld(own.mainFrame, `(() => {
+        const [first, next] = document.querySelectorAll('button');
+        next.removeAttribute('id');
+        first.id = 'next';
+      })()`);
+      await expect(performOnNode(own, registry, second.ref, { kind: 'tap' }, call())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+      expect(await own.evaluateMainWorld(own.mainFrame, '[scrollY, ...globalThis.taps]')).toEqual([0]);
+      const first = await onlyNode(own, '#next');
+      await own.evaluateMainWorld(own.mainFrame, `document.querySelector('p').textContent = 'Saved'`);
+      await performOnNode(own, registry, first.ref, { kind: 'tap' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, 'globalThis.taps')).toEqual(['First']);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('leaves the page as it was when a tap times out on a page that stalls before the check', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<input id="name" style="margin: 3000px 0">'`);
+      const name = await onlyNode(own, '#name');
+      const probeStableUnchanged = own.probeStableUnchanged.bind(own);
+      let answered: Promise<unknown> | undefined;
+      let stalled: Promise<unknown> | undefined;
+      own.probeStableUnchanged = (...args) => {
+        stalled = own.evaluateMainWorld(own.mainFrame, 'const end = Date.now() + 2_000; while (Date.now() < end);').catch(() => undefined);
+        const answer = probeStableUnchanged(...args);
+        answered = answer;
+        return answer;
+      };
+      await expect(performOnNode(own, registry, name.ref, { kind: 'tap' }, call(1_000))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(answered).toBeDefined();
+      await Promise.all([answered!.catch(() => undefined), stalled]);
+      expect(await own.evaluateMainWorld(own.mainFrame, '[scrollY, document.activeElement.tagName]')).toEqual([0, 'BODY']);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('presses nothing when the modifier it holds shows a frame over the button', async () => {
+    const own = await tab('/shift-shows-frame');
+    try {
+      const [button] = await nodesOn(own, role('button', 'Save'));
+      await expect(performOnNode(own, registry, button!.ref, { kind: 'tap', modifiers: ['Shift'] }, call(1_000))).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('another element (iframe) would receive the click'),
+      });
+      expect(await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.taps')).toBe(0);
+    } finally {
+      await own.close();
+    }
+  });
+
   it.each(['/disables-on-hover', '/disables-on-pointermove', '/disables-on-mousemove', '/flees-pointer'])('presses nothing on a button that keeps refusing the pointer as it enters (%s)', async (route) => {
     const own = await tab(route);
     try {
@@ -1154,7 +1222,8 @@ describe('CdpPage regressions on real Chromium', () => {
   it('names what took a refused press when the timeout ends while the tap aims again', async () => {
     const own = await tab('/flees-pointer');
     const node = own.callNodeOp.bind(own);
-    const registryOp = own.callRegistryOp.bind(own);
+    const finishGuard = own.finishPressGuard.bind(own);
+    const probe = own.probeStableUnchanged.bind(own);
     let refused = false;
 
     onTestFinished(() => void vi.useRealTimers());
@@ -1167,11 +1236,16 @@ describe('CdpPage regressions on real Chromium', () => {
         if (opName === 'pressGuarded' && !(result as { readonly ok: boolean }).ok) refused = true;
         return result;
       }) as typeof own.callNodeOp;
-      own.callRegistryOp = ((frameId, registryId, opName, args, dispatch) => {
-        if (!refused || opName !== 'stableBox') return registryOp(frameId, registryId, opName, args, dispatch);
+      own.finishPressGuard = (async (frameId, guardId) => {
+        const result = await finishGuard(frameId, guardId);
+        if (!result.ok) refused = true;
+        return result;
+      }) as typeof own.finishPressGuard;
+      own.probeStableUnchanged = (...args) => {
+        if (!refused) return probe(...args);
         queueMicrotask(() => vi.advanceTimersByTime(9_800));
         return new Promise<never>(() => undefined);
-      }) as typeof own.callRegistryOp;
+      };
 
       await expect(performOnNode(own, registry, button!.ref, { kind: 'tap' }, call(10_000))).rejects.toMatchObject({
         code: 'NOT_ACTIONABLE',
@@ -1247,7 +1321,8 @@ describe('CdpPage regressions on real Chromium', () => {
   it.each(['before', 'while'] as const)('does not repeat a tap that landed in a frame when another tap, sent %s the first was prepared, was blocked', async (sent) => {
     const own = await tab('/uncovers-frame');
     const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
-    const prepare = own.callNodeOpForObject.bind(own);
+    const prepare = own.guardPressable.bind(own);
+    const probe = own.probeStableUnchanged.bind(own);
     let release = (): void => undefined;
     const held = new Promise<void>((resolve) => { release = resolve; });
     try {
@@ -1255,11 +1330,18 @@ describe('CdpPage regressions on real Chromium', () => {
 
       own.session.send = ((method: string, params?: unknown) => (method.startsWith('Input.') ? held.then(() => send(method, params)) : send(method, params))) as typeof own.session.send;
       let other = sent === 'before' ? own.mouse.click(500, 500) : undefined;
-      own.callNodeOpForObject = async (...args) => {
-        const result = await prepare(...args);
-        if (args[2] !== 'guardPress') return result;
+      const fireOther = async (): Promise<void> => {
         release();
         await (other ??= own.mouse.click(500, 500));
+      };
+      own.guardPressable = async (...args) => {
+        const result = await prepare(...args);
+        await fireOther();
+        return result;
+      };
+      own.probeStableUnchanged = async (...args) => {
+        const result = await probe(...args);
+        if (result.kind === 'probed' && result.probe.guardId !== undefined) await fireOther();
         return result;
       };
 
@@ -1485,16 +1567,16 @@ describe('CdpPage regressions on real Chromium', () => {
     try {
       await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '${markup}'`);
       const label = (await onlyNode(own, 'label')).ref;
-      const callRegistryOp = own.callRegistryOp.bind(own);
+      const probe = own.probeStableUnchanged.bind(own);
       let checked: (state: unknown) => void = () => undefined;
       const firstCheck = new Promise<unknown>((resolve) => {
         checked = resolve;
       });
-      own.callRegistryOp = (async (frameId, registryId, opName, args, dispatch) => {
-        const result = await callRegistryOp(frameId, registryId, opName, args, dispatch);
-        if (opName === 'probeActionable') checked(result);
+      own.probeStableUnchanged = async (...args) => {
+        const result = await probe(...args);
+        if (result.kind === 'probed') checked(result.probe);
         return result;
-      }) as typeof own.callRegistryOp;
+      };
       const tapped = performOnNode(own, registry, label, { kind: 'tap' }, call());
       expect(await firstCheck).toMatchObject({ ok: false, reason: 'it is disabled' });
       await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#alerts').disabled = false`);
@@ -2246,26 +2328,19 @@ describe('CdpPage regressions on real Chromium', () => {
   });
 
   it.each([
-    { action: { kind: 'fill', value: 'Jo', sensitive: false }, controls: '<input id="en" disabled><input id="fr" hidden>', check: 'checkEditable', reason: 'it is disabled', read: 'fr.value', result: 'Jo' },
+    { action: { kind: 'fill', value: 'Jo', sensitive: false }, controls: '<input id="en" disabled><input id="fr" hidden>', check: 'prepareFill', reason: 'it is disabled', read: 'fr.value', result: 'Jo' },
     { action: { kind: 'check' }, controls: '<input type="checkbox" id="en" disabled><input type="checkbox" id="fr" hidden>', check: 'checkControlEnabled', reason: 'the control its label names is disabled', read: 'fr.checked', result: true },
     { action: { kind: 'selectOption', value: 'B' }, controls: '<select id="en" disabled><option>A</option><option>B</option></select><select id="fr" hidden><option>A</option><option>B</option></select>', check: 'checkSelect', reason: 'it is disabled', read: 'fr.value', result: 'B' },
+    { action: { kind: 'setInputFilePayloads', files: [{ name: 'note.txt', mimeType: 'text/plain', buffer: new Uint8Array([110]) }] }, controls: '<input type="file" id="en" disabled><input type="file" id="fr" hidden>', check: 'checkFileInput', reason: 'it is disabled', read: 'fr.files.length', result: 1 },
   ] as const)('$action.kind on a label acts on the control the app points the label at while it waits', async ({ action, controls, check, reason, read, result }) => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<label for="en">Title</label>${controls}'`);
       const label = (await onlyNode(own, 'label')).ref;
-      const callRegistryOp = own.callRegistryOp.bind(own);
-      let checked: (state: unknown) => void = () => undefined;
-      const firstCheck = new Promise<unknown>((resolve) => {
-        checked = resolve;
-      });
-      own.callRegistryOp = (async (frameId, registryId, opName, args, dispatch) => {
-        const outcome = await callRegistryOp(frameId, registryId, opName, args, dispatch);
-        if (opName === check) checked(outcome);
-        return outcome;
-      }) as typeof own.callRegistryOp;
+      const checked = firstAnswer(own, check);
       const acted = performOnNode(own, registry, label, action, call());
-      expect(await firstCheck).toEqual({ ok: false, reason });
+      expect(await checked).toEqual({ ok: false, reason });
+      expect(await own.evaluateMainWorld(own.mainFrame, 'navigator.userActivation.hasBeenActive')).toBe(false);
       await own.evaluateMainWorld(own.mainFrame, `(() => {
         en.hidden = true;
         fr.hidden = false;
@@ -2273,6 +2348,45 @@ describe('CdpPage regressions on real Chromium', () => {
       })()`);
       await acted;
       expect(await own.evaluateMainWorld(own.mainFrame, read)).toBe(result);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it.each([
+    { rejected: 'a fill on a select', markup: '<select><option>Inline</option></select>', selector: 'select', later: '', action: { kind: 'fill', value: 'Inline', sensitive: false }, code: 'NOT_ACTIONABLE' },
+    { rejected: 'a press through a locator that now matches two inputs', markup: '<input>', selector: 'input', later: '<input>', action: { kind: 'press', key: 'Enter' }, code: 'NODE_STALE' },
+  ] as const)('rejects $rejected without giving the page user activation', async ({ markup, selector, later, action, code }) => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '${markup}'`);
+      const [node] = await nodesOn(own, selectorNode(selector));
+      await own.evaluateMainWorld(own.mainFrame, `document.body.insertAdjacentHTML('beforeend', '${later}')`);
+      await expect(performOnNode(own, registry, node!.ref, action, call())).rejects.toMatchObject({ code });
+      expect(await own.evaluateMainWorld(own.mainFrame, 'navigator.userActivation.hasBeenActive')).toBe(false);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('fills the control a label in a frame names once the check of its parent frames ends', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `new Promise((resolve) => {
+        const frame = document.createElement('iframe');
+        frame.srcdoc = '<label for="en">Title</label><input id="en"><input id="fr">';
+        frame.onload = resolve;
+        document.body.replaceChildren(frame);
+      })`);
+      const label = (await nodesOn(own, frameNode('iframe', selectorNode('label'))))[0]!.ref;
+      const checkFrameAncestors = own.checkFrameAncestors.bind(own);
+      own.checkFrameAncestors = async (...args) => {
+        const ready = await checkFrameAncestors(...args);
+        await own.evaluateMainWorld(own.mainFrame, `frames[0].document.querySelector('label').htmlFor = 'fr'`);
+        return ready;
+      };
+      await performOnNode(own, registry, label, { kind: 'fill', value: 'Jo', sensitive: false }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `['en', 'fr'].map((id) => frames[0].document.getElementById(id).value)`)).toEqual(['', 'Jo']);
     } finally {
       await own.close();
     }
@@ -2980,7 +3094,7 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('places node rects where they are in a whole-page capture of a right-to-left page that overflows to the left, scrolled by a fraction of a CSS pixel on a 150% display with an odd viewport width, and leaves a page that does not overflow where it is', async () => {
+  it('places node rects where they are in a whole-page capture of a right-to-left page that overflows to the left, scrolled by a fraction of a CSS pixel on a 150% display with an odd viewport width, captures the part of that page the viewport shows, and leaves a page that does not overflow where it is', async () => {
     const scaled = await launchChromium({ headed: false, chromiumSandbox: false, timeoutMs: 20_000, launch: { args: ['--force-device-scale-factor=1.5'] } });
     try {
       const { targetId } = await scaled.connection.root.send('Target.createTarget', { url: 'about:blank' });
@@ -2993,6 +3107,9 @@ describe('CdpPage regressions on real Chromium', () => {
       expect(rect.x + pixels!.scroll!.x).toBeCloseTo(0, 3);
       expect(rect.y + pixels!.scroll!.y).toBeCloseTo(20, 3);
       expect(decodePng(pixels!.data).pixelAt(75, 50)).toEqual([0, 255, 0, 255]);
+      const shown = (await onlyNode(own, '#right')).rect!;
+      const viewport = (await observePage(own, registry, settings, { pixels: true }, call())).pixels!;
+      expect(decodePng(viewport.data).pixelAt(Math.floor(shown.x + shown.width / 2), Math.floor(shown.y + shown.height / 2))).toEqual([0, 0, 255, 255]);
       await own.navigate(`${origin}/typing`, { timeoutMs: 10_000, waitUntil: 'load' });
       expect((await observePage(own, registry, settings, { pixels: true, fullPage: true }, call())).pixels?.scroll).toEqual({ x: 0, y: 0 });
     } finally {
@@ -4753,6 +4870,138 @@ describe('CdpPage regressions on real Chromium', () => {
       expect(await framesFor('#glow-btn')).toBe(1);
       expect(await framesFor('#geo-btn')).toBe(2);
     } finally {
+      await own.close();
+    }
+  });
+
+  it('releases the press guard of a probe when a tap aborts so a later tap on another button lands', async () => {
+    const own = await tab('/plain');
+    const probe = own.probeStableUnchanged.bind(own);
+    const finishGuard = own.finishPressGuard.bind(own);
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML = '<button id="a">A</button><button id="b" onclick="globalThis.bTaps += 1">B</button>'; globalThis.bTaps = 0;`,
+      );
+      const [buttonA] = await nodesOn(own, role('button', 'A'));
+      const [buttonB] = await nodesOn(own, role('button', 'B'));
+      const abort = new AbortController();
+      let cleaned!: () => void;
+      const guardCleaned = new Promise<void>((resolve) => { cleaned = resolve; });
+      own.finishPressGuard = (async (frameId, guardId) => {
+        try {
+          return await finishGuard(frameId, guardId);
+        } finally {
+          cleaned();
+        }
+      }) as typeof own.finishPressGuard;
+      own.probeStableUnchanged = async (...args) => {
+        const result = await probe(...args);
+        if (result.kind === 'probed' && result.probe.guardId !== undefined) abort.abort();
+        return result;
+      };
+
+      await expect(performOnNode(own, registry, buttonA!.ref, { kind: 'tap' }, { ...call(5_000), signal: abort.signal })).rejects.toThrow();
+      await guardCleaned;
+      own.probeStableUnchanged = probe;
+      own.finishPressGuard = finishGuard;
+
+      await performOnNode(own, registry, buttonB!.ref, { kind: 'tap' }, call(5_000));
+      expect(await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.bTaps')).toBe(1);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('keeps guarding a tap when the guard of an earlier aborted tap on the same button is released late', async () => {
+    const own = await tab('/plain');
+    const probe = own.probeStableUnchanged.bind(own);
+    const finishGuard = own.finishPressGuard.bind(own);
+    const prepare = own.guardPressable.bind(own);
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML = '<style>button { position: absolute; left: 0; top: 0; width: 200px; height: 60px }</style><button onclick="globalThis.deletes += 1">Delete</button><button id="save" onclick="globalThis.saves += 1">Save</button>'; globalThis.deletes = 0; globalThis.saves = 0;`,
+      );
+      const [save] = await nodesOn(own, role('button', 'Save'));
+      const abort = new AbortController();
+      const late = new Promise<number>((resolve) => {
+        own.finishPressGuard = (async (_frameId, guardId) => {
+          resolve(guardId);
+          return { ok: true, blocked: 0 };
+        }) as typeof own.finishPressGuard;
+      });
+      own.probeStableUnchanged = async (...args) => {
+        const result = await probe(...args);
+        if (result.kind === 'probed' && result.probe.guardId !== undefined) abort.abort();
+        return result;
+      };
+      await expect(performOnNode(own, registry, save!.ref, { kind: 'tap' }, { ...call(5_000), signal: abort.signal })).rejects.toThrow();
+      const lateGuard = await late;
+      own.probeStableUnchanged = probe;
+      own.finishPressGuard = finishGuard;
+
+      let moved = false;
+      own.guardPressable = async (...args) => {
+        const result = await prepare(...args);
+        if (!moved) {
+          moved = true;
+          await finishGuard(own.mainFrame, lateGuard);
+          await own.evaluateMainWorld(own.mainFrame, `document.getElementById('save').style.left = '300px'`);
+        }
+        return result;
+      };
+      await performOnNode(own, registry, save!.ref, { kind: 'tap', modifiers: ['Shift'] }, call(10_000));
+      expect(moved).toBe(true);
+      expect(await own.evaluateMainWorld(own.mainFrame, '[globalThis.saves, globalThis.deletes]')).toEqual([1, 0]);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('does not retry a fill when navigation loses the reply after the input event', async () => {
+    const own = await tab('/plain');
+    const invoke = own.callRegistryOp.bind(own);
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<input type="date" role="textbox" oninput="window.saved = this.value">';`);
+      const [field] = await nodesOn(own, role('textbox'));
+      own.callRegistryOp = (async (...args) => {
+        const result = await invoke(...args);
+        if (args[2] === 'commitSetValue') throw new Error('Execution context was destroyed');
+        return result;
+      }) as typeof own.callRegistryOp;
+      await expect(performOnNode(own, registry, field!.ref, { kind: 'fill', value: '2026-01-02', sensitive: false }, call())).rejects.toMatchObject({
+        code: 'ACTION_MAY_HAVE_COMMITTED',
+        retryable: false,
+      });
+      expect(await own.evaluateMainWorld(own.mainFrame, 'window.saved')).toBe('2026-01-02');
+    } finally {
+      own.callRegistryOp = invoke;
+      await own.close();
+    }
+  });
+
+  it('fails a main-frame fill as NODE_STALE when the document navigates away as the input takes focus', async () => {
+    const own = await tab('/plain');
+    const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
+    let navigated = false;
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<input aria-label="Name">';`);
+      const [field] = await nodesOn(own, role('textbox', 'Name'));
+      own.session.send = (async (method: string, params?: { readonly userGesture?: boolean; readonly arguments?: readonly { readonly value?: unknown }[] }) => {
+        if (!navigated && method === 'Runtime.callFunctionOn' && params?.userGesture === true && params.arguments?.[1]?.value === 'fillValue') {
+          navigated = true;
+          await own.navigate(new URL('/plain?next=1', own.url()).href, { timeoutMs: 5_000 });
+        }
+        return send(method, params);
+      }) as typeof own.session.send;
+      await expect(performOnNode(own, registry, field!.ref, { kind: 'fill', value: 'hello', sensitive: false }, call(5_000))).rejects.toMatchObject({
+        code: 'NODE_STALE',
+        retryable: true,
+      });
+      expect(navigated).toBe(true);
+    } finally {
+      own.session.send = send as typeof own.session.send;
       await own.close();
     }
   });

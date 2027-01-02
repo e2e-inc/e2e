@@ -9,7 +9,6 @@ import {
   type EngineCall,
   type EngineStorageData,
 } from '@e2e-dev/core/engine';
-import { cancelled } from '../errors.ts';
 import { unsupported } from '../support.ts';
 
 const DEFAULT_CLEANUP_TIMEOUT_MS = 30_000;
@@ -89,18 +88,11 @@ async function withOperationBudget<T>(
   label: string,
   run: (signal: AbortSignal, remainingMs: () => number) => Promise<T>,
 ): Promise<T> {
-  if (operation.signal.aborted) throw cancelled(`${label} cancelled`);
   const deadline = Date.now() + operation.timeoutMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
   const timeout = AbortSignal.timeout(Math.max(1, Math.ceil(operation.timeoutMs)));
   const signal = AbortSignal.any([operation.signal, timeout]);
-  try {
-    return await raceAbort(() => run(signal, remainingMs), signal, label);
-  } catch (cause) {
-    if (operation.signal.aborted) throw cancelled(`${label} cancelled`);
-    if (timeout.aborted) throw new EngineError('OPERATION_TIMEOUT', `${label} timed out after ${operation.timeoutMs}ms`, { retryable: false });
-    throw cause;
-  }
+  return raceAbort(() => run(signal, remainingMs), signal, label);
 }
 
 export class MobileStateLifecycle {
@@ -194,13 +186,19 @@ export class MobileStateLifecycle {
     try {
       await withOperationBudget({ signal, timeoutMs }, 'clearing restored mobile session state', async (budgetSignal, remainingMs) => {
         await this.settleDeviceCommands(budgetSignal);
+        let firstFailure: Error | undefined;
         for (const appId of this.dirtyAppIds) {
-          if (budgetSignal.aborted) return;
-          await this.trackState(async () => {
-            await backend.clear({ appId, timeoutMs: remainingMs(), signal: budgetSignal });
-            this.dirtyAppIds.delete(appId);
-          });
+          if (budgetSignal.aborted) break;
+          try {
+            await this.trackState(async () => {
+              await backend.clear({ appId, timeoutMs: remainingMs(), signal: budgetSignal });
+              this.dirtyAppIds.delete(appId);
+            });
+          } catch (cause) {
+            firstFailure ??= cause instanceof Error ? cause : new Error(String(cause));
+          }
         }
+        if (firstFailure !== undefined) throw firstFailure;
       });
     } finally {
       this.onScreenMutated();

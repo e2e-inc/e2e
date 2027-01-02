@@ -216,11 +216,19 @@ export function chromiumScreenHooks(surface: ChromiumSurface, resolveUrl: (url: 
         isNavigationRace: isNavigationRaceError,
       }),
       ...selectorQueries(screen),
-      waitForURL: waitForUrlStep((call) => surface.screens.url(call), step, resolveUrl, (call, seen) => {
+      waitForURL: waitForUrlStep((call) => surface.screens.url(call), step, resolveUrl, (call, seen, onReset) => {
         try {
-          return surface.target(call.screenId).page.onUrl(seen);
+          const { page } = surface.target(call.screenId);
+          const offUrl = page.onUrl(seen);
+          const offClose = page.onClose(onReset);
+          const offSwitch = call.screenId === undefined ? surface.onTabSwitch(onReset) : undefined;
+          return () => {
+            offUrl();
+            offClose();
+            offSwitch?.();
+          };
         } catch {
-          return () => undefined;
+          return undefined;
         }
       }),
     }),

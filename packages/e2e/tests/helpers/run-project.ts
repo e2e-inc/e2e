@@ -149,12 +149,12 @@ export default {
 `;
 }
 
-export function workerFakeConfigSource(workers: number, extra = ''): string {
+export function workerFakeConfigSource(workers: number, extra = '', engineOptions = 'storage: true'): string {
   return `import type { E2EConfig } from 'e2e';
 import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export default {
-  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine }],
+  targets: [{ name: 'fake', engine: createFakeEngine({ ${engineOptions} }).engine }],
   workers: ${workers},${extra}
 } satisfies E2EConfig;
 `;

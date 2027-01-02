@@ -22,6 +22,12 @@ export interface TestOptions {
   retries?: number;
   /** Tags for `--tag`: distinct names, none blank, with no comma and no leading or trailing whitespace; every layer's tags are unioned. */
   tags?: readonly string[];
+  /**
+   * Names of shared resources this test needs. Tests with a name in common
+   * run at different times across all workers and targets in one run.
+   * Each scope adds its names. `'-exclusive-'` runs without any other tests.
+   */
+  lock?: string | readonly string[];
   /** Skips the test; a string is the reason. Any truthy layer skips. */
   skip?: boolean | string;
   /**
@@ -96,7 +102,7 @@ export interface DescribeOptions extends TestOptions {
 }
 
 /** What `test.describe.configure()` sets on the scope it is called in. */
-export interface DescribeConfigureOptions {
+export interface DescribeConfigureOptions extends Pick<TestOptions, 'lock'> {
   /** The scope's `parallel`, as the `describe` option of that name; at the top of a file it applies to the whole file. */
   parallel?: boolean;
 }

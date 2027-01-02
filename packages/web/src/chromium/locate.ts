@@ -10,11 +10,22 @@ import {
   type TextPattern,
 } from '@e2e-dev/core/engine';
 import type { AllCandidateFilter } from '@e2e-dev/dom';
-import { querySelectorAllDeep, queryXPath, REGISTRY_KEY } from '@e2e-dev/dom';
+import { REGISTRY_KEY } from '@e2e-dev/dom';
 import { frameProbe } from '../frame-probe.ts';
 import { stale, unsupported } from './errors.ts';
+import { candidateScopedQuery, scopedQuery } from './in-page/page-read.ts';
 import type { CdpPage } from './page.ts';
-import { readDocument, readThroughNavigation, ROOT_NODE_ID, walkFrames, type CdpRefRegistry, type PageTextPattern, type ReadSettings, type RefHome, type ScopedKeep, type SelectorNarrowStep, type WalkStep } from './read.ts';
+import { readDocument, readThroughNavigation, ROOT_NODE_ID, unchangedSinceLocate, walkFrames, type CdpRefRegistry, type PageTextPattern, type ReadSettings, type RefHome, type ScopedKeep, type SelectorNarrowStep, type WalkStep } from './read.ts';
+
+interface EmptyLocateCache {
+  readonly key: string;
+  readonly token: number;
+  readonly frameId: string;
+  readonly loaderId: string;
+  readonly mainWorldId: number | undefined;
+}
+
+const emptyLocateCache = new WeakMap<CdpPage, EmptyLocateCache>();
 
 const MAX_LOCATE_NODES = 50_000;
 
@@ -190,37 +201,15 @@ function relativeTo(branch: LocatorExpression, path: readonly string[]): Locator
   return hasFrame(branch) ? insideFrames(branch, path) : branch;
 }
 
-const SCOPED_QUERY = `function (ids, selector) {
-  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
-  const queryXPath = ${queryXPath.toString()};
-  const REF_KEY = Symbol.for('e2e.observation.ref');
-  const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
-  const scopes = [];
-  for (const id of ids) {
-    const element = registry?.get(id)?.deref();
-    if (element === undefined || !element.isConnected) return null;
-    scopes.push(element);
-  }
-  return querySelectorAllDeep(scopes, selector, queryXPath).map((element) => (typeof element[REF_KEY] === 'string' ? element[REF_KEY] : null));
-}`;
+const SCOPED_QUERY = `(() => {
+  const REGISTRY_KEY = ${JSON.stringify(REGISTRY_KEY)};
+  return ${scopedQuery.toString()};
+})()`;
 
-const CANDIDATE_SCOPED_QUERY = `function (ids, selectors) {
-  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
-  const queryXPath = ${queryXPath.toString()};
-  const REF_KEY = Symbol.for('e2e.observation.ref');
-  const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
-  const out = Object.create(null);
-  for (const id of ids) {
-    const element = registry?.get(id)?.deref();
-    if (element === undefined || !element.isConnected) return null;
-    const per = Object.create(null);
-    for (const selector of selectors) {
-      per[selector] = querySelectorAllDeep(element, selector, queryXPath).map((matched) => (typeof matched[REF_KEY] === 'string' ? matched[REF_KEY] : null));
-    }
-    out[id] = per;
-  }
-  return out;
-}`;
+const CANDIDATE_SCOPED_QUERY = `(() => {
+  const REGISTRY_KEY = ${JSON.stringify(REGISTRY_KEY)};
+  return ${candidateScopedQuery.toString()};
+})()`;
 
 function detachedScope(): EngineError {
   return stale('the page changed while it was read: an element the locator searches within left the document');
@@ -319,7 +308,12 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
         switch (part.query.kind) {
           case 'role':
             if (part.query.value.kind !== 'string') return false;
-            add({ kind: 'role', role: part.query.value.value });
+            add({
+              kind: 'role',
+              role: part.query.value.value,
+              ...(part.query.name === undefined ? {} : { name: roleNamePattern(part.query.name) }),
+              ...(part.query.level === undefined ? {} : { level: part.query.level }),
+            });
             return true;
           case 'label':
             add({ kind: 'label' });
@@ -467,26 +461,27 @@ function normalizeWebRoleName(raw: string): string {
   return raw.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
 }
 
-function compileWebRoleNameMatcher(pattern: TextPattern): (raw: string) => boolean {
-  if (pattern.kind === 'regexp') {
-    const re = new RegExp(pattern.source, pattern.flags);
-    return (raw) => {
-      re.lastIndex = 0;
-      return re.test(normalizeWebRoleName(raw));
-    };
-  }
+function roleNamePattern(pattern: TextPattern) {
+  if (pattern.kind === 'regexp') return { source: pattern.source, flags: pattern.flags, uppercase: false };
   const gap = '[\\s\\p{Co}]';
   const query = pattern.exact ? pattern.value : pattern.value.toUpperCase();
   const body = normalizeWebRoleName(query)
     .split(' ')
     .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
     .join(`${gap}+`);
-  if (!pattern.exact) {
-    const re = new RegExp(body, 'u');
-    return (raw) => re.test(normalizeWebRoleName(raw).toUpperCase());
-  }
-  const re = new RegExp(body === '' ? `^${gap}*$` : `^${gap}*${body}${gap}*$`, 'u');
-  return (raw) => re.test(normalizeWebRoleName(raw));
+  if (!pattern.exact) return { source: body, flags: 'u', uppercase: true };
+  const source = body === '' ? `^${gap}*$` : `^${gap}*${body}${gap}*$`;
+  return { source, flags: 'u', uppercase: false };
+}
+
+function compileWebRoleNameMatcher(pattern: TextPattern): (raw: string) => boolean {
+  const { source, flags, uppercase } = roleNamePattern(pattern);
+  const re = new RegExp(source, flags);
+  return (raw) => {
+    const normalized = normalizeWebRoleName(raw);
+    re.lastIndex = 0;
+    return re.test(uppercase ? normalized.toUpperCase() : normalized);
+  };
 }
 
 function scopeSelectors(scope: LocatorExpression | undefined): readonly string[] | undefined {
@@ -524,7 +519,7 @@ function selectorNarrowPlan(expression: LocatorExpression): { readonly selector:
     if (current.kind === 'custom') {
       const node = webNode(current);
       const within = node.kind === 'selector' ? scopeSelectors(node.scope) : undefined;
-      if (within !== undefined && reversed.length > 0) {
+      if (within !== undefined && (within.length > 0 || reversed.length > 0)) {
         return { selector: node.selector, within, steps: reversed.toReversed() };
       }
     }
@@ -584,6 +579,20 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
   const listed = narrowPlan === undefined ? selectorsOf(expression, new Set(), frameSelectors) : new Set([narrowPlan.selector]);
   const selectors = steps === undefined ? [...listed] : [];
   const watch = framed || probe !== undefined || options.store === false || !readsOnlyMarkup(expression) ? undefined : registry.reserveIds(1);
+  const cacheKey = watch !== undefined && filtered ? JSON.stringify([settings.testIdAttribute, requested]) : undefined;
+  const emptyCached = cacheKey === undefined ? undefined : emptyLocateCache.get(page);
+  if (emptyCached !== undefined && emptyCached.key === cacheKey) {
+    const main = page.mainFrame;
+    const state = page.frame(main);
+    const sameDocument = state !== undefined
+      && emptyCached.frameId === main
+      && emptyCached.loaderId === state.loaderId
+      && emptyCached.mainWorldId === state.mainWorldId;
+    if (sameDocument && await unchangedSinceLocate(page, main, emptyCached.token)) {
+      return { nodes: [] };
+    }
+    emptyLocateCache.delete(page);
+  }
   const attempt = async (keepWithin: readonly ScopedKeep[]): Promise<Located> => {
     const main = page.mainFrame;
     const missed: ScopedKeep[] = [];
@@ -692,7 +701,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       }
       if (ids.length === 0) return [];
       const rootRegistryId = registry.lookup(read.tree.ref).registryId;
-      const answer = await page.callFunction(document, SCOPED_QUERY, [{ value: ids }, { value: selector }]);
+      const answer = await page.callFunction(document, SCOPED_QUERY, [{ value: ids }, { value: selector }], { helpers: ['queryAll'] });
       if (answer.value === null) throw detachedScope();
       const found = Array.isArray(answer.value) ? (answer.value as unknown[]) : [];
       const nodes = found.map((id) => (typeof id === 'string' ? byId.get(id === rootRegistryId ? ROOT_NODE_ID : id) : undefined));
@@ -911,7 +920,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       }
       const answer: unknown = registryIds.length === 0
         ? {}
-        : (await page.callFunction(inside, CANDIDATE_SCOPED_QUERY, [{ value: registryIds }, { value: [...candidateSelectors] }])).value;
+        : (await page.callFunction(inside, CANDIDATE_SCOPED_QUERY, [{ value: registryIds }, { value: [...candidateSelectors] }], { helpers: ['queryAll'] })).value;
       if (answer === null) throw detachedScope();
       const table = (typeof answer === 'object' && answer !== null ? answer : {}) as Record<string, Record<string, unknown>>;
       if (!framed && inside === main) {
@@ -1161,7 +1170,26 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       registry.storeLocated(id, unique === undefined ? home : { ...home, unique });
       return { ...rest, ref: { ...node.ref, id } };
     });
-    if (filtered) return { nodes };
+    if (filtered) {
+      const readsText = patternEntries.length > 0 || narrowPlan?.steps.some((step) => step.kind === 'text') === true;
+      const unsafeInputText = readsText && read.main.hasInputButton === true;
+      if (cacheKey !== undefined && watch !== undefined && nodes.length === 0 && !unsafeInputText) {
+        const state = page.frame(main);
+        if (state !== undefined) {
+          emptyLocateCache.set(page, {
+            key: cacheKey,
+            token: watch,
+            frameId: main,
+            loaderId: state.loaderId,
+            mainWorldId: state.mainWorldId,
+          });
+        }
+      } else {
+        emptyLocateCache.delete(page);
+      }
+      return { nodes };
+    }
+    emptyLocateCache.delete(page);
     const screen: EngineSnapshot = { location: read.location, root: read.tree, viewport: read.main.viewport };
     return { nodes, screen };
   };

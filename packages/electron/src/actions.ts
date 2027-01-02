@@ -1,6 +1,8 @@
 import { statSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
+import { dragStartPoint, insideToward, withoutIndexes } from '@e2e-dev/dom';
+import { checkedInAxTree } from '@e2e-dev/dom/cdp';
 import {
   EngineError,
   parseKey,
@@ -9,18 +11,21 @@ import {
   pollCondition,
   withTimeout,
   type LocatorAction,
+  type LocatorExpression,
+  type NodeRef,
   type PointerAction,
   type ScrollDirection,
   type SwipeAction,
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
-import { actionablePoint, checkStable, contentBox, waitReady, whole, type Box, type WaitTarget } from './actionability.ts';
+import { actionablePoint, checkStable, contentBox, hitTest, positionedPoint, waitReady, whole, type Box, type WaitTarget } from './actionability.ts';
 import { answerWithin, type Budget } from './budget.ts';
 import { hasKey, type MouseButton } from './cdp/input.ts';
 import type { DevTools } from './devtools.ts';
-import { closedWindow, GONE, invalidState, lostFocus, notActionable, tornDown, unsupported } from './errors.ts';
-import { nextFrame, scrollTarget, viewportSize } from './in-page/node-ops.ts';
+import { closedWindow, invalidState, lostFocus, nodeGone, notActionable, stale, tornDown, unsupported } from './errors.ts';
+import { nextFrame, scrollTarget, viewportSize, type NodeOps } from './in-page/node-ops.ts';
 import { MAX_TIMER_MS, type PageTarget } from './page.ts';
+import { blockedAt, HIDDEN_VIEW } from './views.ts';
 import { closedScreen, screenId, type AppWindow, type Windows } from './windows.ts';
 
 const LONG_PRESS_MS = 800;
@@ -48,6 +53,8 @@ const MAX_DRAG_SHARE = 0.65;
 const NEW_DOCUMENT_MS = 1_000;
 
 const TOUCH_TIMES_CHROMIUM = 151;
+const FILE_CANCEL_CHROMIUM = 113;
+const UNCHANGED_UPLOAD_MS = 1_000;
 
 export interface ActionContext {
   readonly devtools: DevTools;
@@ -56,6 +63,14 @@ export interface ActionContext {
   readonly screen: string | undefined;
   readonly touchscreen: boolean;
   readonly chromiumMajor: number | undefined;
+  readonly locate?: (expression: LocatorExpression) => Promise<readonly NodeRef[]>;
+  readonly located?: Located;
+}
+
+export interface Located {
+  readonly ref: NodeRef;
+  readonly expression: LocatorExpression;
+  readonly locate: (expression: LocatorExpression) => Promise<readonly NodeRef[]>;
 }
 
 interface Step extends WaitTarget {
@@ -63,11 +78,17 @@ interface Step extends WaitTarget {
   readonly budget: Budget;
 }
 
-type CheckedWatch = { readonly reported: () => boolean; readonly stop: () => void };
+type Replacement = { readonly control: Step; readonly checked?: boolean };
+
+type CheckedWatch = { readonly reported: () => boolean | undefined; readonly stop: () => void };
 
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
 
 type SwipePath = { readonly from: ViewportPoint; readonly to: ViewportPoint };
+
+type DropTarget = { readonly node: Step; readonly point: ViewportPoint; readonly box: Box | null };
+
+type DragLocator = { readonly start: (to: ViewportPoint) => ViewportPoint | undefined; readonly confirm: () => Promise<ViewportPoint> };
 
 type Touch = (at: ViewportPoint, held?: (going: () => void) => Promise<void>, startAt?: number) => Promise<void>;
 
@@ -120,10 +141,11 @@ export function performOnNode(context: ActionContext, window: AppWindow, backend
 
 export async function performAtPoint(context: ActionContext, window: AppWindow, point: ViewportPoint, action: PointerAction, budget: Budget): Promise<void> {
   const at = whole(point);
+  await shownAt(window, action.kind === 'dragTo' || action.kind === 'swipeTo' ? [at, whole(action.target)] : [at]);
   const touch = context.touchscreen;
   switch (action.kind) {
     case 'tap':
-      return touch && action.pointer !== 'mouse' ? touchTap(budget, window, () => Promise.resolve(at), 1, []) : click(budget, window, at, {});
+      return touch ? touchTap(budget, window, () => Promise.resolve(at), 1, []) : click(budget, window, at, {});
     case 'doubleTap':
       return touch ? touchTap(budget, window, () => Promise.resolve(at), 2, []) : click(budget, window, at, { clickCount: 2 });
     case 'secondaryTap':
@@ -145,14 +167,24 @@ export async function performAtPoint(context: ActionContext, window: AppWindow, 
     }
     case 'swipe':
       if (touch) return touchSwipeWindow(context, budget, window, action, at);
-      return swipe(budget, window, at, await window.page.evaluate(viewportSize), action);
+      return swipe(budget, window, at, (await window.page.evaluate(scrollTarget, action.direction, at, null)).extent, action);
+  }
+}
+
+async function shownAt(window: AppWindow, points: readonly ViewportPoint[]): Promise<void> {
+  const placement = await window.page.placement();
+  for (const point of points) {
+    const refusal = blockedAt(placement, point);
+    if (refusal !== undefined) throw notActionable(`the point (${point.x}, ${point.y}) cannot take the action: ${refusal}`);
   }
 }
 
 export async function swipeWindow(context: ActionContext, window: AppWindow, action: ActionOf<'swipe'>, budget: Budget): Promise<void> {
   if (context.touchscreen) return touchSwipeWindow(context, budget, window, action);
   const size = await window.page.evaluate(viewportSize);
-  await swipe(budget, window, whole({ x: size.width / 2, y: size.height / 2 }), size, action);
+  const at = whole({ x: size.width / 2, y: size.height / 2 });
+  await shownAt(window, [at]);
+  await swipe(budget, window, at, (await window.page.evaluate(scrollTarget, action.direction, at, null)).extent, action);
 }
 
 export async function typeText(context: ActionContext, window: AppWindow, text: string, replace: boolean, budget: Budget): Promise<void> {
@@ -185,6 +217,11 @@ async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondary
   const taps = action.kind === 'multiTap' ? action.count : 1;
   const count = action.kind === 'doubleTap' ? 2 : taps;
   const modifiers = action.modifiers ?? [];
+  if (action.kind === 'tap' && action.position !== undefined) {
+    const { position } = action;
+    if (step.context.touchscreen && action.pointer !== 'mouse') return touchTap(step.budget, step.window, () => positionedPoint(step, position), 1, []);
+    return click(step.budget, step.window, await positionedPoint(step, position), {});
+  }
   if (step.context.touchscreen && action.kind !== 'secondaryTap' && action.pointer !== 'mouse') {
     await touchTap(step.budget, step.window, () => actionablePoint(step, true, { stable: true }), count, modifiers);
     return;
@@ -193,7 +230,7 @@ async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondary
 }
 
 function primaryTap(step: Step, at: ViewportPoint): Promise<void> {
-  return step.context.touchscreen ? touchTap(step.budget, step.window, () => Promise.resolve(at), 1, []) : step.budget.send(() => step.window.page.mouse.click(at.x, at.y, 'left', 1));
+  return step.context.touchscreen ? touchTap(step.budget, step.window, () => Promise.resolve(at), 1, []) : step.budget.send(() => step.window.page.mouse.click(at.x, at.y, 'left', 1, step.budget));
 }
 
 async function focus(step: Step): Promise<void> {
@@ -234,10 +271,17 @@ async function fill(step: Step, value: string): Promise<void> {
 async function readChecked(step: Step): Promise<boolean | null> {
   const { devtools, window, backendNodeId } = step;
   const own = await devtools.callOn(window.page, backendNodeId, 'readChecked');
-  if (own !== null) return own;
-  const { nodes } = await window.page.session.send('Accessibility.getPartialAXTree', { backendNodeId, fetchRelatives: false });
-  const checked: unknown = nodes[0]?.properties?.find((property) => property.name === 'checked')?.value.value;
-  return checked === undefined ? null : checked === true || checked === 'true';
+  if (typeof own === 'boolean') return own;
+  return (await checkedInAxTree(window.page.session, { backendNodeId })) ?? (own === 'unstated' ? false : null);
+}
+
+async function toggleOf(control: Step, want: boolean, kind: string): Promise<{ readonly native: boolean } | undefined> {
+  const state = await control.devtools.callOn(control.window.page, control.backendNodeId, 'checkState', want);
+  if (state.kind === 'radio') throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
+  if (state.kind === 'already' || state.kind === 'toggle') return state.kind === 'already' ? undefined : state;
+  const checked = (await checkedInAxTree(control.window.page.session, { backendNodeId: control.backendNodeId })) ?? (state.kind === 'unstated' ? false : null);
+  if (checked === null) throw notActionable(`the element has no checked state to ${kind}: it is no checkbox, radio, or switch`);
+  return checked === want ? undefined : { native: false };
 }
 
 async function leftChecked(control: Step): Promise<boolean | null> {
@@ -267,22 +311,24 @@ const CHECKED_WATCHES = 'e2e.checkedWatches';
 
 let watches = 0;
 
-async function watchChecked(control: Step, want: boolean): Promise<CheckedWatch> {
+async function watchChecked(control: Step): Promise<CheckedWatch> {
   const { page } = control.window;
   const generation = page.generation;
   const id = String(++watches);
-  let reported = false;
+  let reported: boolean | undefined;
   let installed = false;
   const off = page.session.on('Runtime.bindingCalled', (event) => {
-    if (event.name === CHECKED_BINDING && event.payload === id) reported = true;
+    if (event.name !== CHECKED_BINDING) return;
+    if (event.payload === `${id}:1`) reported = true;
+    else if (event.payload === `${id}:0`) reported = false;
   });
   const stop = (): void => {
     off();
-    if (installed && !reported) control.devtools.unwatchChecked(page, CHECKED_WATCHES, id, generation);
+    if (installed) control.devtools.unwatchChecked(page, CHECKED_WATCHES, id, generation);
   };
   try {
     await page.ensureBinding(CHECKED_BINDING);
-    installed = await control.devtools.callOn(page, control.backendNodeId, 'watchChecked', CHECKED_BINDING, CHECKED_WATCHES, id, want, control.deadline.remaining());
+    installed = await control.devtools.watchChecked(page, control.backendNodeId, CHECKED_BINDING, CHECKED_WATCHES, id, control.deadline.remaining());
   } catch (cause) {
     stop();
     throw cause;
@@ -290,16 +336,49 @@ async function watchChecked(control: Step, want: boolean): Promise<CheckedWatch>
   return { reported: () => reported, stop };
 }
 
+async function matchesBefore({ context: { located } }: Step): Promise<ReadonlySet<string> | undefined> {
+  if (located === undefined) return undefined;
+  const broad = withoutIndexes(located.expression);
+  if (broad === located.expression) return undefined;
+  try {
+    return new Set((await located.locate(broad)).map((ref) => ref.id));
+  } catch (cause) {
+    if (cause instanceof EngineError) return undefined;
+    throw cause;
+  }
+}
+
+async function replacementOf(step: Step, current: Step, earlier: ReadonlySet<string> | undefined): Promise<Replacement | undefined> {
+  const { located, windows, screen } = step.context;
+  if (located === undefined) return undefined;
+  let matches: readonly NodeRef[];
+  try {
+    matches = await located.locate(located.expression);
+  } catch (cause) {
+    if (cause instanceof EngineError && cause.code === 'NODE_STALE') return undefined;
+    throw cause;
+  }
+  const match = matches.length === 1 ? matches[0] : undefined;
+  if (match === undefined || (earlier?.has(match.id) === true && match.id !== located.ref.id)) return undefined;
+  try {
+    const found = await step.devtools.backendNodeOf(step.window.page, windows.bind(match, screen).node);
+    const control = { ...step, backendNodeId: await step.devtools.followLabel(step.window.page, found) };
+    const checked = await readChecked(control);
+    return checked === null ? undefined : { control, checked };
+  } catch (cause) {
+    if (isGone(cause) && !tornDown(cause)) return { control: current };
+    throw cause;
+  }
+}
+
 async function setChecked(step: Step, want: boolean): Promise<void> {
   const { devtools, window } = step;
   const kind = want ? 'check' : 'uncheck';
   const control: Step = { ...step, backendNodeId: await devtools.followLabel(window.page, step.backendNodeId) };
-  const now = await readChecked(control);
-  if (now === null) throw notActionable(`the element has no checked state to ${kind}: it is no checkbox, radio, or switch`);
-  if (now === want) return;
-  if (!want && (await devtools.callOn(window.page, control.backendNodeId, 'isNativeRadio'))) throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
+  const toggle = await toggleOf(control, want, kind);
+  if (toggle === undefined) return;
   if (control.backendNodeId !== step.backendNodeId) await waitReady(control, 'checkControlEnabled');
-  const watch = await watchChecked(control, want);
+  const watch = toggle.native ? await watchChecked(control) : undefined;
   const navigations = window.page.documentNavigations;
   let read = false;
   const closedAfter = async (cause: unknown): Promise<boolean | undefined> => {
@@ -307,18 +386,21 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
     const mayHaveClosed = window.page.isClosed() || closedWindow(cause) || tornDown(cause);
     if (!mayHaveClosed) return undefined;
     if (await closedAlone(window.page, step.budget, navigations)) {
-      if (watch.reported() && !read) return true;
+      if (watch?.reported() === want && !read) return true;
       throw notActionable(`clicking the element did not ${kind} it before its window closed`);
     }
     if (window.page.isClosed() || closedWindow(cause)) throw cause;
     return undefined;
   };
+  let current = control;
   try {
+    const earlier = await matchesBefore(step);
     const at = await actionablePoint(step, true, {
       stable: step.context.touchscreen,
       ...(step.context.touchscreen && control.backendNodeId !== step.backendNodeId ? { control: control.backendNodeId } : {}),
     });
     if ((await readChecked(control)) === want) return;
+    const generation = window.page.generation;
     try {
       await primaryTap(step, at);
     } catch (cause) {
@@ -332,7 +414,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
       evaluate: async () => {
         let state: boolean | null;
         try {
-          state = await readChecked(control);
+          state = await readChecked(current);
         } catch (cause) {
           const closed = await closedAfter(cause);
           if (closed !== undefined) return closed;
@@ -340,8 +422,8 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
           let renamed: boolean | null = null;
           let left: boolean | null = null;
           try {
-            renamed = await checkedNamedNow(step, control);
-            if (renamed === null && !read) left = await leftChecked(control);
+            renamed = await checkedNamedNow(step, current);
+            if (renamed === null && !read) left = await leftChecked(current);
           } catch (later) {
             const closedLater = await closedAfter(later);
             if (closedLater !== undefined) return closedLater;
@@ -352,25 +434,41 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
             throw notActionable(`clicking the element did not ${kind} it: the control its label names now is ${want ? 'unchecked' : 'checked'}`);
           }
           if (!read) {
-            if (left !== !want) return true;
+            if (left === null && (watch?.reported() === want || window.page.generation !== generation)) return true;
+            let replacement: Replacement | undefined;
+            if (left === null || earlier === undefined) {
+              try {
+                replacement = await replacementOf(step, current, earlier);
+              } catch (later) {
+                const closedLater = await closedAfter(later);
+                if (closedLater !== undefined) return closedLater;
+                if (!tornDown(later)) throw later;
+              }
+            }
+            if (replacement !== undefined) {
+              current = replacement.control;
+              return replacement.checked === want;
+            }
+            if (left === null || left === want) return true;
             throw notActionable(`clicking the element did not ${kind} it: ${control.backendNodeId === step.backendNodeId ? 'it' : 'the control its label names'} left the page ${want ? 'unchecked' : 'checked'}`);
           }
-          throw cause;
+          if (tornDown(cause) || window.page.generation !== generation) throw cause;
+          throw notActionable(`clicking the element did not ${kind} it before the control was replaced`);
         }
-        read = true;
+        read = current === control;
         return state === want;
       },
       onTimeout: () => notActionable(`clicking the element did not ${kind} it`),
     });
   } finally {
-    watch.stop();
+    watch?.stop();
   }
 }
 
 async function press(step: Step, action: ActionOf<'press'>): Promise<void> {
   const chord = keyChord(action.key);
   await waitReady(step, 'checkConnected');
-  if ((await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'focus'))) === 'closed') throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'focusing the element closed its window before the key was sent', { retryable: false });
+  if ((await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'focus', true))) === 'closed') throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'focusing the element closed its window before the key was sent', { retryable: false });
   await closingOwnWindow(step.budget, step.window, () => withModifiers(step.budget, step.window, chord.modifiers, () => step.budget.send(() => step.window.page.keyboard.press(chord.key))));
 }
 
@@ -420,7 +518,32 @@ async function attachFiles(step: Step, count: number, attach: (backendNodeId: nu
   if (takes.kind === 'invalid') throw new TestError('INVALID_ARGUMENT', `setInputFiles: ${takes.reason}`);
   await checkFolderUpload(step, step.backendNodeId, count, directory);
   if (count === 0) await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'clearFiles', true));
-  else await step.budget.send(() => attach(step.backendNodeId, true));
+  else await sendFiles(step, step.backendNodeId, true, attach, directory);
+}
+
+async function sendFiles(step: Step, backendNodeId: number, inDocument: boolean, attach: (backendNodeId: number, inDocument: boolean) => Promise<unknown>, directory: boolean): Promise<void> {
+  const { devtools, window, budget } = step;
+  if (!directory) {
+    await budget.send(() => attach(backendNodeId, inDocument));
+    return;
+  }
+  await devtools.callOn(window.page, backendNodeId, 'watchUpload');
+  try {
+    await budget.send(() => attach(backendNodeId, inDocument));
+    const settled = () => devtools.callOn(window.page, backendNodeId, 'uploadSettled');
+    const { chromiumMajor } = step.context;
+    if (chromiumMajor !== undefined && chromiumMajor < FILE_CANCEL_CHROMIUM && step.deadline.remaining() > UNCHANGED_UPLOAD_MS) {
+      const unchanged = new Error('the selection changed nothing');
+      await budget.send(() => withTimeout(settled(), UNCHANGED_UPLOAD_MS, () => unchanged)).catch((cause: unknown) => {
+        if (cause !== unchanged) throw cause;
+      });
+      return;
+    }
+    const late = (): EngineError => new EngineError('OPERATION_TIMEOUT', "the input did not take the folder's files before the step's timeout ran out", { retryable: false });
+    await budget.send(() => withTimeout(settled(), Math.max(1, step.deadline.remaining()), late));
+  } finally {
+    await devtools.callOn(window.page, backendNodeId, 'unwatchUpload').catch(() => undefined);
+  }
 }
 
 async function checkFolderUpload(step: Step, backendNodeId: number, count: number, directory: boolean): Promise<void> {
@@ -445,7 +568,7 @@ async function chooseFiles(step: Step, count: number, attach: (backendNodeId: nu
     if (count > 1 && mode !== 'selectMultiple') throw new TestError('INVALID_ARGUMENT', `setInputFiles: the file chooser takes one file, not ${count}`);
     await checkFolderUpload(step, backendNodeId, count, directory);
     if (count === 0) await step.budget.send(() => step.devtools.callOn(step.window.page, backendNodeId, 'clearFiles', false));
-    else await step.budget.send(() => attach(backendNodeId, false));
+    else await sendFiles(step, backendNodeId, false, attach, directory);
   } finally {
     stopListening();
     await session.send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined);
@@ -453,31 +576,158 @@ async function chooseFiles(step: Step, count: number, attach: (backendNodeId: nu
 }
 
 function isGone(cause: unknown): boolean {
-  return (cause instanceof EngineError && cause.code === 'NODE_STALE') || GONE.test(cause instanceof Error ? cause.message : String(cause));
+  return (cause instanceof EngineError && cause.code === 'NODE_STALE') || nodeGone(cause);
+}
+
+function dropLocator(step: Step, ref: NodeRef): (() => Promise<readonly NodeRef[]>) | undefined {
+  const { windows, locate } = step.context;
+  const expression = locate === undefined ? undefined : windows.locatorOf(ref);
+  return expression === undefined || locate === undefined ? undefined : () => locate(expression);
+}
+
+function dropNode(step: Step, ref: NodeRef): Promise<number> {
+  return step.devtools.backendNodeOf(step.window.page, step.context.windows.bind(ref, step.context.screen).node);
+}
+
+async function dropTargetShown(step: Step, ref: NodeRef): Promise<boolean> {
+  const relocate = dropLocator(step, ref);
+  const matches = relocate === undefined ? [ref] : await relocate();
+  const [match] = matches;
+  if (matches.length !== 1 || match === undefined) return false;
+  return (await step.devtools.callOn(step.window.page, await dropNode(step, match), 'checkVisible')).ok;
+}
+
+async function untilDropMatched<T>(step: Step, ref: NodeRef, use: (target: Step) => Promise<T>): Promise<T> {
+  const relocate = dropLocator(step, ref);
+  if (relocate === undefined) return use({ ...step, backendNodeId: await dropNode(step, ref) });
+  let result: { readonly value: T } | undefined;
+  let reason = 'the located element changed before the action ran';
+  await pollCondition({
+    deadline: step.deadline,
+    signal: step.operation.signal,
+    negated: false,
+    evaluate: async () => {
+      const matches = await relocate();
+      if (matches.length > 1) throw stale('the locator now matches more than one element');
+      const match = matches[0];
+      if (match === undefined) return false;
+      try {
+        result = { value: await use({ ...step, backendNodeId: await dropNode(step, match) }) };
+        return true;
+      } catch (cause) {
+        if (!isGone(cause) || tornDown(cause)) throw cause;
+        if (cause instanceof EngineError) reason = cause.message;
+        return false;
+      }
+    },
+    onTimeout: () => stale(reason),
+  });
+  if (result === undefined) throw stale(reason);
+  return result.value;
+}
+
+function dropFailure(step: Step, cause: unknown): unknown {
+  if (!(cause instanceof EngineError) || (cause.code !== 'NOT_ACTIONABLE' && cause.code !== 'NODE_STALE')) return cause;
+  const reason = `the drop target ${cause.message.replace(/^the element /, '')}`;
+  if (step.budget.sent) return new EngineError('ACTION_MAY_HAVE_COMMITTED', `${reason}, and the source was already pressed`, { retryable: false, cause });
+  return cause.code === 'NOT_ACTIONABLE' ? new EngineError('NOT_ACTIONABLE', reason, { retryable: false, cause }) : cause;
+}
+
+async function dropTarget(step: Step, ref: NodeRef): Promise<DropTarget> {
+  try {
+    return await untilDropMatched(step, ref, async (node) => {
+      const point = await actionablePoint(node, false);
+      return { node, point, box: await node.devtools.callOn(node.window.page, node.backendNodeId, 'box') };
+    });
+  } catch (cause) {
+    throw dropFailure(step, cause);
+  }
 }
 
 async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
-  const target = await step.devtools.backendNodeOf(step.window.page, step.context.windows.bind(action.target, step.context.screen).node);
-  if (step.context.touchscreen) return touchDragTo(step, target);
-  await drag(step.budget, step.window, await actionablePoint(step, true), () =>
-    actionablePoint({ ...step, backendNodeId: target }, false).catch((cause: unknown) => {
-      if (cause instanceof EngineError && cause.code === 'NOT_ACTIONABLE') {
-        throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `the drop target ${cause.message.replace(/^the element /, '')}, and the source was already pressed`, { retryable: false, cause });
+  step.context.windows.bind(action.target, step.context.screen);
+  if (step.context.touchscreen) return touchDragTo(step, action.target);
+  const { devtools, window, budget, backendNodeId } = step;
+  let from = await actionablePoint(step, true);
+  if (await dropTargetShown(step, action.target)) {
+    await dropTarget(step, action.target);
+    from = await actionablePoint(step, true);
+  }
+  const sourceBox = await devtools.callOn(window.page, backendNodeId, 'box');
+  let before: DropTarget | undefined;
+  const target = async (): Promise<ViewportPoint> => {
+    before = await dropTarget(step, action.target);
+    return before.point;
+  };
+  let scrolled = false;
+  let htmlDrag = true;
+  let started = false;
+  let unscrolled: ViewportPoint | undefined;
+  await drag(
+    budget,
+    window,
+    from,
+    async () => {
+      let preview: Awaited<ReturnType<NodeOps['dragTargetPreview']>>;
+      try {
+        preview = await untilDropMatched(step, action.target, async (node) => {
+          await waitReady(node, 'checkVisible');
+          return devtools.callOn(window.page, node.backendNodeId, 'dragTargetPreview');
+        });
+      } catch (cause) {
+        throw dropFailure(step, cause);
       }
-      throw cause;
-    }),
+      const { box } = preview;
+      scrolled = preview.view.ratio < 1;
+      unscrolled = box === null ? undefined : { x: box.x + box.width / 2 - from.x, y: box.y + box.height / 2 - from.y };
+      htmlDrag = await devtools.callOn(window.page, backendNodeId, 'startsHtmlDrag', from.x, from.y).catch(() => true);
+      if (scrolled && htmlDrag) {
+        const start = dragStartPoint(from, unscrolled, await window.page.evaluate(viewportSize));
+        await budget.send(() => window.page.mouse.move(start.x, start.y, budget));
+        started = true;
+      }
+      return target();
+    },
+    undefined,
+    {
+      start: (to) => {
+        if (started) return undefined;
+        if (!scrolled) return insideToward(from, to, sourceBox);
+        if (before === undefined) return undefined;
+        const toward = unscrolled === undefined || Math.hypot(to.x - from.x, to.y - from.y) >= 20 ? from : { x: to.x + unscrolled.x, y: to.y + unscrolled.y };
+        return insideToward(to, toward, before.box);
+      },
+      confirm: async () => {
+        if (before === undefined) return target();
+        if (!htmlDrag) return before.point;
+        const { node, point, box } = before;
+        const still = await hitTest(node, point.x, point.y).catch(() => undefined);
+        if (still === undefined) return target();
+        if (still.ok) return point;
+        const now = await devtools.callOn(window.page, node.backendNodeId, 'box').catch(() => null);
+        return now !== null && box !== null && sameBox(now, box) ? point : target();
+      },
+    },
   );
 }
 
-async function touchDragTo(step: Step, target: number): Promise<void> {
+function sameBox(a: Box, b: Box): boolean {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+async function touchDragTo(step: Step, ref: NodeRef): Promise<void> {
   const { devtools, window, backendNodeId } = step;
-  const dropPoint = (): Promise<ViewportPoint> =>
-    actionablePoint({ ...step, backendNodeId: target }, false, { scroll: false, stable: true }).catch((cause: unknown) => {
-      if (!(cause instanceof EngineError) || cause.code !== 'NOT_ACTIONABLE') throw cause;
+  const dropPoint = async (): Promise<DropTarget> => {
+    try {
+      return await untilDropMatched(step, ref, async (node) => ({ node, point: await actionablePoint(node, false, { scroll: false, stable: true }), box: null }));
+    } catch (cause) {
+      if (!(cause instanceof EngineError) || (cause.code !== 'NOT_ACTIONABLE' && cause.code !== 'NODE_STALE')) throw cause;
       const reason = `the drop target ${cause.message.replace(/^the element /, '')}`;
       if (step.budget.sent) throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `${reason}, and the source was already pressed`, { retryable: false, cause });
+      if (cause.code === 'NODE_STALE') throw cause;
       throw new EngineError('NOT_ACTIONABLE', `${reason}; a touch dragTo does not scroll to its target, so bring the target into view first`, { retryable: false, cause });
-    });
+    }
+  };
   let reason: string | undefined;
   let route: SwipePath | undefined;
   await pollCondition({
@@ -486,18 +736,18 @@ async function touchDragTo(step: Step, target: number): Promise<void> {
     negated: false,
     evaluate: async () => {
       const from = await actionablePoint(step, true, { stable: true });
-      const to = await dropPoint();
+      const { node, point: to } = await dropPoint();
       const settled = await checkStable(step, reason);
       if (!settled.ok) {
         reason = settled.reason === reason ? reason : `the source moved while its target was waited on: ${settled.reason}`;
         return false;
       }
-      const dropped = await devtools.callOn(window.page, target, 'hitTest', to.x, to.y);
+      const dropped = await hitTest(node, to.x, to.y);
       if (!dropped.ok) {
         reason = `the target is covered: ${dropped.reason}`;
         return false;
       }
-      const still = await devtools.callOn(window.page, backendNodeId, 'hitTest', from.x, from.y);
+      const still = await hitTest(step, from.x, from.y);
       if (!still.ok) {
         reason = `the source is covered or moved while its target was waited on: ${still.reason}`;
         return false;
@@ -517,19 +767,26 @@ async function touchDragTo(step: Step, target: number): Promise<void> {
   await touchDrag(step.context, step.budget, window, route, {
     holdMs: DRAG_HOLD_MS,
     target: () =>
-      dropPoint().catch((cause: unknown) => {
-        if (window.page.isClosed()) return before;
-        throw cause;
-      }),
+      dropPoint().then(
+        ({ point }) => point,
+        (cause: unknown) => {
+          if (window.page.isClosed()) return before;
+          throw cause;
+        },
+      ),
   });
 }
 
 async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   if (step.context.touchscreen) return touchSwipeNode(step, action);
-  const point = await actionablePoint(step, false);
+  const centre = await actionablePoint(step, false);
   const box = await contentBox(step);
   if (box === undefined) throw notActionable('the element has no box on screen to swipe');
-  await swipe(step.budget, step.window, point, box, action);
+  const vertical = action.direction === 'up' || action.direction === 'down';
+  const aimed = await step.devtools.callOn(step.window.page, step.backendNodeId, 'swipeBox', vertical);
+  const at = aimed.ok ? whole(aimed.point) : centre;
+  await shownAt(step.window, [at]);
+  await swipe(step.budget, step.window, at, vertical ? box.height : box.width, action);
 }
 
 async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
@@ -575,8 +832,9 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
         reason = `it has too little room on screen to swipe ${action.direction}`;
         return false;
       }
-      const hit = await devtools.callOn(window.page, backendNodeId, 'hitTest', split.route.from.x, split.route.from.y);
-      covered = !hit.ok;
+      const refusal = blockedAt(await window.page.placement(), split.route.from);
+      const hit = refusal === undefined ? await hitTest(step, split.route.from.x, split.route.from.y) : { ok: false as const, reason: refusal };
+      covered = !hit.ok && refusal !== HIDDEN_VIEW;
       if (!hit.ok) reason = `the swipe cannot start on it: ${hit.reason}`;
       return hit.ok;
     },
@@ -590,7 +848,7 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
       const shown = await devtools.visibleBox(window.page, backendNodeId);
       const next = box === undefined || shown === null ? undefined : touchSwipePath(shown, totalOf(box) / drags, action.direction, viewport, zoom);
       if (next === undefined) return undefined;
-      return (await devtools.callOn(window.page, backendNodeId, 'hitTest', next.from.x, next.from.y)).ok ? next : undefined;
+      return (await hitTest(step, next.from.x, next.from.y)).ok ? next : undefined;
     } catch (cause) {
       if (isGone(cause) && !tornDown(cause)) return undefined;
       throw cause;
@@ -600,7 +858,7 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
 
 async function click(budget: Budget, window: AppWindow, at: ViewportPoint, options: { readonly clickCount?: number; readonly button?: MouseButton; readonly modifiers?: readonly string[] }): Promise<void> {
   const { clickCount = 1, button = 'left', modifiers = [] } = options;
-  await closingOwnWindow(budget, window, () => withModifiers(budget, window, modifiers, () => budget.send(() => window.page.mouse.click(at.x, at.y, button, clickCount))));
+  await closingOwnWindow(budget, window, () => withModifiers(budget, window, modifiers, () => budget.send(() => window.page.mouse.click(at.x, at.y, button, clickCount, budget))));
 }
 
 async function closingOwnWindow(budget: Budget, window: AppWindow, input: () => Promise<void>): Promise<void> {
@@ -674,12 +932,12 @@ export async function closedAlone(page: PageTarget, budget: Budget, navigations:
 }
 
 async function hover(budget: Budget, window: AppWindow, at: ViewportPoint): Promise<void> {
-  await budget.send(() => window.page.mouse.move(at.x, at.y));
+  await budget.send(() => window.page.mouse.move(at.x, at.y, budget));
 }
 
 async function longPress(budget: Budget, window: AppWindow, at: ViewportPoint, durationMs = LONG_PRESS_MS): Promise<void> {
   const { mouse } = window.page;
-  await budget.send(() => mouse.move(at.x, at.y));
+  await budget.send(() => mouse.move(at.x, at.y, budget));
   await budget.send(() => mouse.down('left', 1, { local: true }));
   const held = Math.min(durationMs, Math.max(0, budget.deadline.remaining() - RELEASE_MARGIN_MS));
   try {
@@ -691,32 +949,42 @@ async function longPress(budget: Budget, window: AppWindow, at: ViewportPoint, d
   if (held < durationMs) throw new EngineError('OPERATION_TIMEOUT', `the press was released after ${Math.round(held)}ms of ${durationMs}ms: the step's timeout ran out`, { retryable: false });
 }
 
-async function drag(budget: Budget, window: AppWindow, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number): Promise<void> {
+async function drag(budget: Budget, window: AppWindow, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number, locator?: DragLocator): Promise<void> {
   const { mouse } = window.page;
-  await budget.send(() => mouse.move(from.x, from.y));
+  await budget.send(() => mouse.move(from.x, from.y, budget));
   await budget.send(() => mouse.down('left', 1, { local: true }));
+  let reached = false;
   try {
     const to = await target();
+    if (locator !== undefined) {
+      const first = locator.start(to);
+      if (first !== undefined) await budget.send(() => mouse.move(first.x, first.y, budget));
+      const confirmed = await locator.confirm();
+      await budget.send(() => mouse.move(confirmed.x, confirmed.y, budget));
+      await budget.send(() => mouse.move(confirmed.x, confirmed.y, budget));
+      reached = true;
+      return;
+    }
     const steps = durationMs === undefined ? 2 : Math.max(2, Math.round(durationMs / FRAME_MS));
     for (let step = 1; step <= steps; step += 1) {
-      await budget.send(() => mouse.move(Math.round(from.x + ((to.x - from.x) * step) / steps), Math.round(from.y + ((to.y - from.y) * step) / steps)));
+      await budget.send(() => mouse.move(Math.round(from.x + ((to.x - from.x) * step) / steps), Math.round(from.y + ((to.y - from.y) * step) / steps), budget));
       if (durationMs !== undefined) await sleep(durationMs / steps, budget.call.signal);
     }
-    await budget.send(() => mouse.move(to.x, to.y));
+    await budget.send(() => mouse.move(to.x, to.y, budget));
+    reached = true;
   } finally {
-    await mouse.up('left', 1, { local: true });
+    await mouse.up('left', 1, { local: true, cancel: !reached });
   }
 }
 
-async function swipe(budget: Budget, window: AppWindow, at: ViewportPoint, box: Size, action: { readonly direction: ScrollDirection; readonly distance: number }): Promise<void> {
+async function swipe(budget: Budget, window: AppWindow, at: ViewportPoint, extent: number, action: { readonly direction: ScrollDirection; readonly distance: number }): Promise<void> {
   const { direction } = action;
   const vertical = direction === 'up' || direction === 'down';
-  const extent = vertical ? box.height : box.width;
   const distance = Math.max(1, Math.round(extent * action.distance * (await zoomOf(window))));
   const delta = direction === 'up' || direction === 'left' ? -distance : distance;
   const deltaX = vertical ? 0 : delta;
   const deltaY = vertical ? delta : 0;
-  await budget.send(() => window.page.mouse.move(at.x, at.y));
+  await budget.send(() => window.page.mouse.move(at.x, at.y, budget));
   await sendWheel(budget, window, deltaX, deltaY);
 }
 
@@ -969,6 +1237,7 @@ async function touchSwipeWindow(context: ActionContext, budget: Budget, window: 
 async function touchSwipe(context: ActionContext, budget: Budget, window: AppWindow, route: SwipePath, drags: number, durationMs: number, pan: number, next: (last: SwipePath) => Promise<SwipePath | undefined>): Promise<void> {
   const { page } = window;
   const generation = page.generation;
+  await shownAt(window, [route.from]);
   const needed = drags * durationMs;
   const left = budget.deadline.remaining() - RELEASE_MARGIN_MS;
   if (needed >= left) {

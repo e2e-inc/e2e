@@ -274,6 +274,12 @@ export class LocatorEngine {
         `modifiers on the "${action.kind}" action are not available on this target: its engine does not declare actions.modifiers`,
       );
     }
+    if (action.kind === 'tap' && action.position !== undefined && !this.session.tapPosition) {
+      throw new ConfigurationError(
+        'UNSUPPORTED_CAPABILITY',
+        `position on the "tap" action is not available on this target: its engine does not declare actions.position`,
+      );
+    }
     if (action.kind === 'press') requireKey(action.key);
   }
 
@@ -591,35 +597,40 @@ export class LocatorEngine {
   async performWithin(
     expression: LocatorExpression,
     offset: ViewportPoint,
-    action: PointerAction,
+    action: Omit<Extract<LocatorAction, { kind: 'tap' }>, 'modifiers' | 'position'>,
     timeoutMs?: number,
   ): Promise<void> {
-    this.checkPointerAction(action);
+    const tap = { ...action, position: offset };
+    this.checkAction(tap);
     const deadline = this.deadline(timeoutMs);
     if (this.session.actions.has('scrollIntoView')) {
       await this.performUntil(expression, { kind: 'scrollIntoView' }, deadline);
     }
-    let origin: ViewportPoint | undefined;
-    await pollReads({
-      deadline,
-      signal: this.signal,
-      negated: false,
-      reads: this.reads(deadline, 'handleOverlays'),
-      evaluate: async (reads) => {
-        if (deadline.expired()) return false;
-        const { node } = await this.tryRead(expression, reads);
-        if (!isNodeVisible(node) || node.rect === undefined) return false;
-        origin = node.origin ?? node.rect;
-        return true;
-      },
-      onTimeout: (cause) =>
-        new TestError('LOCATOR_NOT_FOUND', `locator did not become visible with a box to act within: ${describeExpression(expression)}`, {
-          details: locatorDetails(expression, deadline.elapsed()),
-          ...(cause === undefined ? {} : { cause }),
-        }),
+    await this.performUntil(expression, tap, deadline, undefined, async (reads) => {
+      const startedMs = Date.now();
+      let rounds = 0;
+      let found: SemanticNode | undefined;
+      await pollReads({
+        deadline,
+        signal: this.signal,
+        negated: false,
+        reads,
+        evaluate: async (window) => {
+          if (deadline.expired()) return false;
+          rounds += 1;
+          const { node } = await this.tryRead(expression, window);
+          if (!isNodeVisible(node) || node.rect === undefined) return false;
+          found = node;
+          return true;
+        },
+        onTimeout: (cause) =>
+          new TestError('LOCATOR_NOT_FOUND', `locator did not become visible with a box to act within: ${describeExpression(expression)}`, {
+            details: locatorDetails(expression, deadline.elapsed()),
+            ...(cause === undefined ? {} : { cause }),
+          }),
+      });
+      return { node: found!, waitedMs: rounds > 1 ? Date.now() - startedMs : 0 };
     });
-    const at = origin!;
-    await this.dispatchAt({ x: at.x + offset.x, y: at.y + offset.y }, action, deadline);
   }
 
   private lateAction(kind: string, target: string): Error & { readonly code: string } {
@@ -711,6 +722,7 @@ export class LocatorEngine {
     action: LocatorAction | ActionBuilder,
     deadline: Deadline,
     performFailure?: (cause: unknown) => (Error & { readonly code: string }) | undefined,
+    resolve: (reads: ReadWindow) => Promise<{ readonly node: SemanticNode; readonly waitedMs: number }> = (reads) => this.resolveCounted(expression, reads),
   ): Promise<void> {
     if (typeof action !== 'function') this.checkAction(action);
     const startedAt = timestamp();
@@ -718,7 +730,7 @@ export class LocatorEngine {
     let stale = 0;
     const reads = this.reads(deadline, 'handleOverlays');
     for (;;) {
-      const { node, waitedMs } = await this.resolveCounted(expression, reads);
+      const { node, waitedMs } = await resolve(reads);
       const { ref } = node;
       const resolved = typeof action === 'function' ? await action(deadline, node) : action;
       const record = (status: StepEvent['status'], code?: string): void =>

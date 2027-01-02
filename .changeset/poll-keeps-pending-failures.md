@@ -1,0 +1,7 @@
+---
+'e2e': patch
+---
+
+Fix `expect.poll`, `toPass`, and `resolves` letting a test pass after an unhandled dialog or a failing `onDialog` handler.
+
+A step that fails with such an error now fails the test with that error, as it does outside these matchers.

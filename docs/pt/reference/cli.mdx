@@ -183,9 +183,12 @@ Em um app Next.js ou Vite, o alvo web inicia o app. Veja
 As duas perguntas sobre o modelo consultam a rede: a lista de provedores vem
 de `raw.githubusercontent.com`, então um provedor adicionado depois da sua
 release aparece entre as opções, e a lista de modelos vem de
-`ai-gateway.vercel.sh` ou `openrouter.ai`. Offline ou atrás de um firewall, o
-assistente oferece os provedores que vêm com ele e escreve o modelo padrão.
-`--gateway` pula a primeira consulta, `--model` a segunda, e `--yes` as duas.
+`ai-gateway.vercel.sh` ou `openrouter.ai`. Quando a lista de provedores traz um
+reporter de observabilidade, o assistente pergunta sobre ele depois do modelo e
+adiciona o que você escolher a [`reporters`](/reference/config#reporters).
+Offline ou atrás de um firewall, o assistente oferece os provedores que vêm com
+ele e escreve o modelo padrão. `--model` pula a segunda consulta, e `--yes`, as
+duas.
 
 Depois que você confirma as mudanças nos arquivos, o assistente pergunta se deve
 instalar as dependências selecionadas. O instalador segue o campo
@@ -849,7 +852,7 @@ Arquivos de teste, diretórios ou globs relativos à raiz do projeto:
 
 | Opção | Descrição |
 | --- | --- |
-| `--config <path>` | Caminho explícito da configuração. Padrão: o `e2e.config.ts`, `.mts`, `.js` ou `.mjs` mais próximo (veja [Carregamento](/reference/config#loading)). Um arquivo ausente é `CONFIG_NOT_FOUND`. |
+| `--config <path>` | Caminho explícito da configuração. Padrão: o `e2e.config.ts`, `.mts`, `.js` ou `.mjs` mais próximo (veja [Carregamento](/reference/config#loading)). Um arquivo ausente ou um diretório é `CONFIG_NOT_FOUND`. |
 | `--target <ids>` | Alvos por nome, separados por vírgula ou repetidos. Padrão: todo alvo configurado. Serviços com `autoStart: false` só iniciam para os alvos selecionados que os nomeiam. Um ID desconhecido é `UNKNOWN_TARGET`. |
 | `--selection <file>` | Restringe a execução a uma [seleção JSON em UTF-8](/filters#use-a-selection-from-ci) descrita por `schema/selection-v1.schema.json` no pacote. O caminho do documento e as entradas `include` dele são resolvidos a partir da raiz do projeto. Cada entrada precisa corresponder exatamente a um `file` descoberto, incluindo maiúsculas, minúsculas e barras normais. Um documento ausente ou inválido, uma chave extra ou um arquivo desconhecido é `INVALID_CONFIG`. Um array vazio não seleciona nenhum teste. Argumentos de arquivo e outros filtros restringem ainda mais a seleção. Os testes de preparação necessários rodam mesmo assim. |
 | `--tag <tags>` | Só os testes com as tags, separadas por vírgula ou repetidas: qualquer uma delas, ou todas com `--tag-mode all`. |
@@ -877,7 +880,7 @@ Arquivos de teste, diretórios ou globs relativos à raiz do projeto:
 | `--assertion-timeout <ms>` | Substitui [`expect.timeout`](/reference/config#expect-timeout) nesta execução; um inteiro de 1 a 2147483647, e qualquer outro valor é um erro de uso, código de saída 2. Padrão: a configuração, senão `5000`. O `timeout` do próprio matcher ainda prevalece. |
 | `--max-failures <n>` | Interrompe a execução quando esse número de testes (pelo menos 1) falhou ou excedeu o tempo limite. Os testes que estão rodando em outros workers terminam `interrupted`. Os testes não iniciados, incluindo o resto do arquivo cujo teste atingiu o limite, são pulados com a causa `failure-limit` e o motivo `run stopped after 3 failures (--max-failures 3)`. Sai com código 1, o código das próprias falhas, não com 130. |
 | `--max-duration <ms>` | Substitui [`maxDuration`](/reference/config#maxduration) em uma execução; um inteiro de 1 a 2147483647. Padrão: a configuração. Sai com código 1, não com 130. |
-| `--repeat-each <n>` | Roda cada teste selecionado esse número de vezes, pelo menos 1. Padrão: `1`. Cada rodada é um resultado próprio, com `repeat` de 0 a `n - 1` e um `id` próprio. O reporter list dá às rodadas seguintes os títulos `(repeat #1)`, `(repeat #2)` e coloca os artefatos delas em um diretório `repeat-<n>`. Os testes de preparação rodam uma vez. Com o cache de replay ligado, a primeira rodada grava e as demais reproduzem; adicione `--no-cache` para chamar o modelo a cada vez. O resumo do `list` ganha uma linha `Repeats` (`1 of 2 tests passed all 5 runs`) e uma linha por teste que não passou em todas as rodadas, nomeando as rodadas que falharam. A página `markdown` traz a mesma contagem. |
+| `--repeat-each <n>` | Roda cada teste selecionado esse número de vezes, pelo menos 1. Padrão: `1`. Cada rodada é um resultado próprio, com `repeat` de 0 a `n - 1` e um `id` próprio. O reporter list dá às rodadas seguintes os títulos `(repeat #1)`, `(repeat #2)`. Cada repetição ganha um [diretório de resultados](/reference/config#what-a-run-captures) separado. Os testes de um grupo serial compartilham um único diretório de artefatos por repetição. Os testes de preparação rodam uma vez. Com o cache de replay ligado, a primeira rodada grava e as demais reproduzem; adicione `--no-cache` para chamar o modelo a cada vez. O resumo do `list` ganha uma linha `Repeats` (`1 of 2 tests passed all 5 runs`) e uma linha por teste que não passou em todas as rodadas, nomeando as rodadas que falharam. A página `markdown` traz a mesma contagem. |
 | `--ignore-snapshots` | Liga [`ignoreSnapshots`](/reference/config#ignoresnapshots) nesta execução: todo [`toHaveScreenshot`](/reference/expect#screenshot-matchers) passa sem comparar, e nenhum é escrito. |
 | `--no-cache` | Desliga o cache de replay nesta execução, seja o que for que `config.cache` diga. |
 | `--strict-cache` | Liga `cache.strict` nesta execução. `agent.act` nunca chama um modelo: uma gravação que não é mais reproduzida falha com `REPLAY_STALE`, e um passo sem gravação reproduzível falha com `REPLAY_MISSING`. As novas tentativas também reproduzem, e a execução nunca escreve no cache. Com `--no-cache`, é `INVALID_CONFIG`. Veja [Falhe quando uma gravação estiver desatualizada](/cache#fail-on-a-stale-recording). |
@@ -894,7 +897,7 @@ Arquivos de teste, diretórios ou globs relativos à raiz do projeto:
 | `--cache-dir <dir>` | O diretório do cache de replay desta execução, prevalecendo sobre [`E2E_CACHE_DIR`](/reference/environment#replay-cache) e [`cache.dir`](/reference/config#cache). Padrão: `E2E_CACHE_DIR`, depois `cache.dir`, depois `.e2e/cache`. É resolvido a partir da raiz do projeto; `~` ou um `~/` no início é o diretório home. O modo do cache continua como configurado. Com um `cache.store` personalizado, é `INVALID_CONFIG`. |
 | `--timings <file>` | O [histórico de tempos](/ci#cache-the-timings-history) a atualizar quando a execução termina, no lugar de `<output>/timings.json`. Com mais de um worker, os arquivos sem tempo registrado começam primeiro, depois os demais, dos mais longos para os mais curtos. É resolvido a partir da raiz do projeto. Um arquivo ausente ou inválido conta como sem histórico, nunca como erro. |
 | `--debug` | Tempos por fase e uma tabela de passos do agente no stderr depois da execução; veja [Saída de depuração](#debug-output). |
-| `--ai-trace` | Registra toda chamada ao modelo em `<output>/ai-trace.json`; veja [Saída](#output). |
+| `--ai-trace` | Registra toda chamada ao modelo, exceto as de um filtro de testes ou de uma revisão de [`toPassVideoReview`](/reference/expect#video-assertions-experimental), em `<output>/ai-trace.json`; veja [Saída](#output). |
 | `--trace [mode]` | Quais testes mantêm uma página de trace (`<output>/results/<test>/trace.md`): `off`, `on`, `retain-on-failure`, `on-first-retry` ou `on-all-retries`. Padrão: a configuração. `--trace off` não escreve nenhuma página para um teste sem `trace` próprio. Veja [trace](/reference/config#trace). |
 | `--video [mode]` | Quais tentativas gravam um vídeo (WebM em uma engine de navegador, MP4 em uma engine de dispositivo), com os modos de `--trace`. Padrão: a configuração. Só os alvos cuja engine consegue gravar ganham um vídeo; a execução imprime um aviso para cada um dos outros alvos. Veja [video](/reference/config#video). |
 
@@ -1033,9 +1036,9 @@ conjunto. Em seguida, o e2e aplica `--tag`, `--exclude-tag`, `--grep`,
 `--grep-invert`, `--last-failed`, as regras de plataforma e de capacidade,
 depois `--shard`. Quando eles não deixam nada para rodar,
 `NO_TESTS` conta os testes que cada filtro removeu e nomeia as tags e os
-padrões. Ele marca cada tag que nenhum teste declara e nomeia a tag declarada
-mais próxima. Com `--changed-since`, os [filtros de testes](/filters)
-configurados rodam por último.
+padrões. Ele marca cada tag que nenhum teste declara e sugere uma tag declarada
+parecida quando nenhuma das duas está mascarada. Com `--changed-since`, os
+[filtros de testes](/filters) configurados rodam por último.
 
 <a id="debug-output" />
 
@@ -1420,17 +1423,21 @@ Next: e2e run --step next to run it, e2e run --step rest to run the rest, or e2e
 Os sinais escalam.
 
 1. O primeiro `SIGINT`, `SIGTERM` ou `SIGHUP` (um terminal fechado) interrompe.
-   O teste em andamento termina `interrupted`; os hooks `afterEach` dele e o
-   fechamento da sessão rodam dentro do orçamento de limpeza. Os testes não
-   iniciados são pulados com a causa `infrastructure-unavailable` e o motivo
-   `run interrupted before execution`. Assim, o relatório lista todos os testes
-   planejados, e `--last-failed` roda de novo os interrompidos e os não
-   iniciados. O runner escreve o relatório e sai com código 130. Uma interrupção
-   antes de qualquer teste começar (durante a coleta, o `start` de uma engine ou
-   a inicialização do app) não escreve relatório e deixa o anterior no lugar.
+   O teste em andamento termina `interrupted`; os hooks `afterEach` dele, os
+   hooks `afterAll`, a desmontagem das fixtures e o fechamento da sessão rodam
+   mesmo assim. As chamadas ao e2e feitas neles compartilham um único
+   [`cleanupTimeout`](/reference/config#cleanuptimeout), e as que passam desse
+   tempo são canceladas. Os testes não iniciados são pulados com a causa
+   `infrastructure-unavailable` e o motivo `run interrupted before execution`.
+   Assim, o relatório lista todos os testes planejados, e `--last-failed` roda
+   de novo os interrompidos e os não iniciados. O runner escreve o relatório e
+   sai com código 130. Uma interrupção antes de qualquer teste começar (durante
+   a coleta, o `start` de uma engine ou a inicialização do app) não escreve
+   relatório e deixa o anterior no lugar.
 2. Um segundo `SIGINT` ou `SIGTERM` força o encerramento. Um `SIGHUP` repetido é
-   ignorado, porque os shells o enviam duas vezes quando um terminal fecha. Os
-   workers descartam as engines na hora e são encerrados à força quando o
+   ignorado, porque os shells o enviam duas vezes quando um terminal fecha. As
+   chamadas ao e2e ainda em andamento na limpeza são canceladas. Os workers
+   descartam as engines na hora e são encerrados à força quando o
    orçamento de limpeza se esgota. Os processos de `server()` são encerrados à
    força sem esperar o `shutdownTimeout` deles. O relatório é escrito mesmo
    assim, assim como `junit.xml`, `summary.md` e `ctrf.json` quando os reporters
@@ -1441,6 +1448,10 @@ Os sinais escalam.
 3. Um terceiro `SIGINT` ou `SIGTERM` sai na hora, depois de matar os grupos de
    processos de todo `server()` que a execução iniciou. Um processo conectado
    por `reuseExisting` não é tocado.
+
+No Node.js, os listeners de sinal adicionados pela sua configuração, pelos seus
+testes ou pelos pacotes deles rodam depois dessa limpeza, então um listener que
+encerra o processo não consegue interrompê-la no meio.
 
 #### `e2e explore`
 
@@ -1600,8 +1611,12 @@ bunx e2e list --since-last-run
 
 | Reporter | Escreve |
 | --- | --- |
-| `list` | Uma linha por par, na ordem de seleção: `file › title [target]`, com o caminho de describe unido por ` › ` (`tests/billing.e2e.ts › checkout › pays [web]`), e depois cada tag declarada como `#tag` (`tests/billing.e2e.ts › checkout › pays [web] #smoke #billing`). Um teste pulado mantém a linha, com `(skipped: <reason>)` no final, e um teste que um filtro de testes deixou de fora termina com `(left out by <filter>: <reason>)`. Os testes de preparação são listados como qualquer outro. |
-| `json` | `{ "pairs": [...] }` no stdout. Cada par traz `id`, `file`, `title`, `titlePath`, `kind` (`test` ou `setup`), `tags` (as tags que o teste declara, `[]` quando não há nenhuma), `source` quando a declaração é conhecida, `session` quando o teste consome uma, `sessions`, `serialId` quando o teste está em um grupo serial, `target`, `agent`, `disposition` (`run`, `skip` ou `filtered` quando um filtro de testes o deixou de fora), `reason` quando pulado ou deixado de fora, e `filter`, o nome do filtro de testes, quando um filtro o deixou de fora. |
+| `list` | Uma linha por par, na ordem de seleção: `file › title [target]`, com o caminho de describe unido por ` › ` (`tests/billing.e2e.ts › checkout › pays [web]`), e depois cada tag como `#tag` (`tests/billing.e2e.ts › checkout › pays [web] #smoke #billing`). Um teste pulado mantém a linha, com `(skipped: <reason>)` no final, e um teste que um filtro de testes deixou de fora termina com `(left out by <filter>: <reason>)`. Os testes de preparação são listados como qualquer outro. |
+| `json` | `{ "pairs": [...] }` no stdout. Cada par traz `id`, `file`, `title`, `titlePath`, `kind` (`test` ou `setup`), `tags` (as tags de exibição, `[]` quando não há nenhuma), `source` quando a declaração é conhecida, `session` quando o teste consome uma, `sessions`, `serialId` quando o teste está em um grupo serial, `target`, `agent`, `disposition` (`run`, `skip` ou `filtered` quando um filtro de testes o deixou de fora), `reason` quando pulado ou deixado de fora, e `filter`, o nome do filtro de testes, quando um filtro o deixou de fora. |
+
+Nas tags, os dois formatos mascaram os segredos estáticos registrados. Para
+selecionar testes, passe as tags originais a `--tag` e `--exclude-tag`. Um
+valor mascarado pode corresponder a outro teste que o declara literalmente.
 
 Os pares que uma flag de seleção removeu não são listados. [`list` de `e2e/runner`](/reference/runner)
 roda a mesma seleção no processo e também retorna os pares removidos.
@@ -1707,12 +1722,10 @@ bunx e2e cache ls --config packages/web/e2e.config.ts
 | --- | --- |
 | `e2e cache ls` | O teste, o alvo, a idade, os passos e o nome do arquivo de cada gravação. Os arquivos editados à mão são marcados com `(edited)`. |
 | `e2e cache stats` | O diretório, o número e o tamanho das gravações, e as contagens de arquivos editados, ilegíveis e legados. |
-| `e2e cache clear` | Remove as gravações, incluindo os arquivos editados à mão, as cópias ocultas `.previous` e `.replacing` e as entradas JSON legadas. Mantém os arquivos `.lock` dos processos que escrevem no cache e os backups de recuperação `.bak`. Remove o diretório se ele estiver vazio. |
+| `e2e cache clear` | Remove as gravações, incluindo os arquivos editados à mão, e as entradas JSON legadas. Remove o diretório se ele estiver vazio. |
 
 Encerre os processos que escrevem no cache antes de limpá-lo. Escritas
 simultâneas podem deixar para trás gravações que podem ser reproduzidas.
-Arquivos `.lock` e `.bak` que sobraram podem conter gravações inteiras. Recupere
-qualquer edição antes de remover esses arquivos manualmente.
 
 | Opção | Descrição |
 | --- | --- |
@@ -1783,7 +1796,7 @@ $ npm install
 ...
 Upgraded: e2e 0.21.2, @e2e-dev/web 0.15.2, @e2e-dev/kernel 0.2.1
 Release notes: https://github.com/e2e-inc/e2e/releases/tag/e2e%400.21.2
-Updated the agent skill in .agents/skills/e2e/ (12 files)
+Updated the agent skill in .agents/skills/e2e/ (1 file)
 ```
 
 | Opção | Descrição |

@@ -6,6 +6,7 @@ import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { serveTools, type ToolServer } from '../src/mcp.ts';
 import { startSession, type AcpSession } from '../src/session.ts';
 
@@ -191,17 +192,19 @@ describe('step-tool forwarding diagnostics', () => {
     expect(failure).toBeUndefined();
   });
 
+  const dummyTool = { name: 'observe', description: 'Read the screen', inputSchema: z.object({}), readOnly: true, openWorld: false, run: async () => ({ text: 'ok' }) };
+
   it('propagates a forwarding failure during agent startup', async () => {
     const error = new Error('startup forwarding failed');
     state.error = error;
-    await expect(startSession(launch, [], new AbortController().signal, vi.fn())).rejects.toMatchObject({
+    await expect(startSession(launch, [dummyTool], new AbortController().signal, vi.fn())).rejects.toMatchObject({
       message: `step-tool request forwarding failed: ${error.message}`,
       cause: error,
     });
   });
 
   it('interrupts an active agent turn with the forwarding cause', async () => {
-    const session = await startSession(launch, [], new AbortController().signal, vi.fn());
+    const session = await startSession(launch, [dummyTool], new AbortController().signal, vi.fn());
     sessions.push(session);
     const error = new Error('active forwarding failed');
     state.error = error;

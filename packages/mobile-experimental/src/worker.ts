@@ -56,15 +56,20 @@ async function startOnFreeDevice(
   driven: ReadonlySet<string>,
   signal: AbortSignal,
   notice: (line: string) => void,
+  onSettling?: (surface: NativeMobileSurface, device: DrivenDevice) => void,
 ): Promise<HeldSurface | undefined> {
   const skip = new Set([...driven, ...runtime.pool.reservations(await getReservedResources?.(signal))]);
   const held = await runtime.pool.acquire({ skip, signal, log: notice, primary, device });
   if (held === undefined) return undefined;
   const release = (): void => held.release();
+  const surface = new NativeMobileSurface(runtime.pool.access, runtime.settings, runtime.stateRunner);
   try {
-    return { surface: await startSurface(runtime, projectRoot, { binding: held.binding, session, receiptDir }, signal), release };
+    await surface.start({ app: runtime.app, projectRoot, resource: { binding: held.binding, session, receiptDir }, signal });
+    return { surface, release };
   } catch (cause) {
-    release();
+    await surface.dispose({ signal: AbortSignal.timeout(CLEANUP_MS), timeoutMs: CLEANUP_MS }).catch(() => undefined);
+    onSettling?.(surface, { id: held.binding.deviceId, name: held.binding.device, booted: true });
+    surface.whenSettled(release);
     throw cause;
   }
 }
@@ -82,7 +87,7 @@ async function startUnprepared(runtime: MobileRuntime, settings: WorkerSettings,
   const started = await startOnFreeDevice(runtime, { ...own, ...settings, primary: true }, new Set(), signal, notice);
   if (started === undefined) {
     throw new EngineError(
-      'ENGINE_FAILURE',
+      'DEVICE_BUSY',
       `no free ${runtime.options.platform} device for this worker: every device the target may drive is held by another session`,
       { retryable: false },
     );
@@ -137,14 +142,19 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
     return primaryIsFree() ? this.openPrimary(options) : this.openAnother(options, device);
   }
 
-  private release(surface: NativeMobileSurface, close: () => Promise<void>): Promise<void> {
-    const driven = devicesOf(surface);
-    const work = close();
+  private trackReleasing(work: Promise<void>, driven: readonly DrivenDevice[]): void {
     this.releasing.set(work, driven);
     const settled = (): void => {
       this.releasing.delete(work);
     };
     work.then(settled, settled);
+  }
+
+  private release(surface: NativeMobileSurface, close: () => Promise<void>): Promise<void> {
+    const driven = devicesOf(surface);
+    const work = close();
+    const done = work.catch(() => undefined).then(() => new Promise<void>((resolve) => surface.whenSettled(resolve)));
+    this.trackReleasing(done, driven);
     return work;
   }
 
@@ -183,7 +193,9 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
     };
     const { onEvent } = options;
     const notice = onEvent ? (message: string) => onEvent({ type: 'notice', message }) : this.notice;
-    const started = await startOnFreeDevice(this.runtime, start, this.driven(), options.signal, notice);
+    const started = await startOnFreeDevice(this.runtime, start, this.driven(), options.signal, notice, (failed, heldDevice) => {
+      this.trackReleasing(new Promise<void>((resolve) => failed.whenSettled(resolve)), [heldDevice]);
+    });
     if (started === undefined) {
       if (device !== undefined) throw new EngineError('UNSUPPORTED_CAPABILITY', `device ${device} is already in use or reserved for another worker`, { retryable: false });
       throw new EngineError(
@@ -246,7 +258,7 @@ async function disposeHeld({ surface, release }: HeldSurface, options: EngineDis
   try {
     await surface.dispose(options);
   } finally {
-    release();
+    surface.whenSettled(release);
   }
 }
 

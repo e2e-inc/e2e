@@ -308,9 +308,10 @@ screen.getByTestId(/total-budgeted$/);
 
 - On the web, `testId` is the value of the engine's test-id attribute
   (`web({ testIdAttribute })`, default `data-testid`).
-- On a device, it is the accessibility identifier or resource id. For
-  namespacing, see the mobile engine's
-  [Android resource ids](/reference/mobile#capabilities).
+- On a device, it is the accessibility identifier or resource id. See
+  [Test ids by framework](/reference/mobile#test-ids-by-framework) for how
+  each UI framework sets it, and
+  [Android resource ids](/reference/mobile#capabilities) for namespacing.
 - A string matches the whole id, case-sensitive; a `RegExp` tests it.
 - `visible` is the only option.
 
@@ -521,7 +522,7 @@ await screen.back({ timeout: 10_000 }); // default: actionTimeout (30 seconds)
 | Throws | When |
 | --- | --- |
 | `APP_NOT_OPEN` | The engine reported invalid state. |
-| `ACTION_FAILED` | The operation failed or timed out, or the tab or window has no page to go back to. |
+| `ACTION_FAILED` | The operation failed or timed out, the tab or window has no page to go back to, or the back swipe on an iOS simulator changed nothing. |
 | `UNSUPPORTED_CAPABILITY` | The engine has no back navigation. |
 
 #### `screen.screenshot`
@@ -557,6 +558,10 @@ const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height
   files too.
 - `label` names the step and joins the file name.
 - A screenshot taken while the page navigates captures the document showing.
+  While the next page's response is on its way, Chromium and Electron wait up
+  to 2 seconds for it, then capture the page still showing as it is, with
+  its animations not jumped to their end. A `fullPage` or `clip` screenshot
+  doesn't capture the page still showing.
 - On the web, a screenshot, `locator.screenshot()` included, jumps each finite
   time-based animation to its end and leaves it there. A CSS animation fires
   `animationend`, a Web Animation fires `finish`, and `finished` resolves, so
@@ -566,7 +571,7 @@ const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | An unknown option, a `clip` that is not a rectangle with a positive size, or a `clip` with nothing inside the viewport or page. |
-| `UNSUPPORTED_CAPABILITY` | The engine takes no screenshots, `fullPage` on an engine that can't capture beyond the viewport, `clip` on an engine without `observe` or whose screenshot is not a PNG, or on Electron a full page more than 16384 image pixels on a side (clip it). |
+| `UNSUPPORTED_CAPABILITY` | The engine takes no screenshots, `fullPage` on an engine that can't capture beyond the viewport, `clip` on an engine without `observe` or whose screenshot is not a PNG, on Electron a full page more than 16384 image pixels on a side, or on Firefox and WebKit a full page of more than 16777216 image pixels or 32768 on a side (clip it). |
 | `ACTION_FAILED` | In Chromium, the page stayed too busy to capture, such as in a long script or a third-party widget that never answers, until the action timeout. |
 | `POLICY_DENIED` | On Electron, the window loaded another document while the screenshot was taken. |
 | `ENGINE_FAILURE` | The capture failed. |
@@ -705,7 +710,7 @@ await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
 - Takes a `ScreenPoint` of numbers or percentages, in the same unit as
   [`tapAt`](#screen-tapat).
 - The page or device decides what receives the gesture. In a browser or Electron, this sends two touch taps with touchscreen emulation on ([web](/reference/web#touchscreen), [Electron](/reference/electron#touchscreen)) and a primary-button double-click otherwise.
-- On a device, this sends two presses at the point, as `doubleTap()` does on a node. See [Known device limitations](/mobile#known-device-limitations) for their timing on iOS.
+- On a device, this sends two presses at the point, as `doubleTap()` does on a node. See [Known device limitations](/reference/mobile#known-device-limitations) for their timing on iOS.
 - Defaults to `config.actionTimeout`.
 
 | Throws | When |
@@ -738,8 +743,8 @@ await screen.swipe({
 await screen.swipe({ from: { x: '50%', y: '80%' }, to: { x: '50%', y: '20%' } });
 ```
 
-Pass `{ direction, distance?, duration? }` to scroll. On web and mobile, this
-scrolls the container under the screen's center, or the whole screen if none is
+Pass `{ direction, distance?, duration? }` to scroll. On web, Electron, and
+mobile, this scrolls the container under the screen's center, or the whole screen if none is
 there.
 
 - `direction` sets which way the content moves, not the finger. `'down'`
@@ -753,11 +758,11 @@ On a device, each drag covers at most `0.65` of the container, so larger
 `distance` values split into equal drags. Content coasts after the finger lifts
 and can travel past `distance`, and a shorter `duration` flings it further.
 
-On the web, the swipe moves the pointer to the screen's center, sends one wheel
-event for `distance` of the container, and ignores `duration`. Moving the
-pointer can trigger hover states. Inside an iframe, `distance` uses the
-viewport size, so call [`locator.swipe()`](#swipe) on the pane to scroll by its
-own size. With touchscreen emulation on
+On the web and Electron, the swipe moves the pointer to the screen's center,
+sends one wheel event for `distance` of the container, and ignores `duration`.
+Moving the pointer can trigger hover states. Inside an iframe on the web,
+`distance` uses the viewport size, so call [`locator.swipe()`](#swipe) on the
+pane to scroll by its own size. With touchscreen emulation on
 ([web](/reference/web#touchscreen), [Electron](/reference/electron#touchscreen)),
 it sends touch drags instead of a wheel event without moving the pointer,
 following the device rules above (inside an iframe on the web, `distance` still
@@ -1226,18 +1231,33 @@ click in a browser and a tap on a device. The options are `TapOptions`:
   `Alt`, `Meta`, or `ControlOrMeta` (Control on Windows and Linux, Meta on
   macOS). The browser engine holds them.
 - `position`: an offset from the node's top-left corner, inside its border,
-  in the same unit as [`boundingBox()`](#boundingbox). Without it the platform picks the point, usually the node's
-  center. The engine scrolls the node into view when it lists
-  `scrollIntoView`. The tap skips the node's other actionability checks.
+  in the same unit as [`boundingBox()`](#boundingbox). Without it, the platform
+  picks the point, usually the node's center. The engine scrolls the node into
+  view when it lists `scrollIntoView`. On the web, Electron, and desktop
+  engines, it then waits for the element to stop moving and taps that point
+  where it rests. On the mobile engine, it waits like a plain `tap()` through
+  screen transitions and after recent actions, not for a control moving on an
+  otherwise idle screen. If the element is replaced while waiting, the runner
+  finds the new match and taps it. Enabled and covering checks do not run.
   On iOS, the engine still checks whether the keyboard covers the point.
+
+To tap an element that never stops moving, read its box with
+[`boundingBox()`](#boundingbox) and call [`screen.tapAt()`](#screen-tapat),
+which does not wait:
+
+```ts
+const box = await screen.getByRole('button', 'Stop').boundingBox();
+if (box === null) throw new Error('Stop button has no box');
+await screen.tapAt({ x: box.x + 12, y: box.y + 12 });
+```
 
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | An unknown or repeated modifier, `modifiers` beside `position`, a `count` that is not a positive safe integer, or a `count` above 1 beside `position`. |
 | `UNSUPPORTED_CAPABILITY` | `modifiers` on an engine whose `actions` do not declare `modifiers`, the mobile engine among them; thrown before it acts. |
 | `UNSUPPORTED_CAPABILITY` | A `count` of 3 or more on an engine without the `multiTap` action, or above the engine's limit (200 on the mobile engine); thrown before it acts. |
-| `UNSUPPORTED_CAPABILITY` | `position` on an engine without the `tap` pointer action. |
-| `ACTION_FAILED` | The iOS keyboard still covers the tap point after the timeout, or iOS reports a keyboard but cannot locate it. With `position`, the tap also fails if iOS cannot rule out keyboard coverage or the browser engine cannot bring the node into view. |
+| `UNSUPPORTED_CAPABILITY` | `position` on an engine whose `actions` do not declare `position` (including the desktop engine without `physicalInput`); thrown before it acts. |
+| `ACTION_FAILED` | The iOS keyboard still covers the tap point after the timeout, or iOS reports a keyboard but cannot locate it. With `position`, the tap also fails if an element keeps moving until the timeout on the web, Electron, or desktop engines, if a transition or post-action wait times out on mobile, if iOS cannot rule out keyboard coverage, or if the browser engine cannot bring the node into view or it turns hidden and stays hidden until the timeout while its locator still matches it. Nothing is tapped. |
 | `ENGINE_FAILURE` | With `position`, the iOS runner cannot produce the [required snapshot](/reference/mobile#visibility). No tap is sent. |
 | `LOCATOR_NOT_FOUND` | `position` on a node that resolves but never shows a visible box within the timeout. |
 
@@ -1340,9 +1360,9 @@ await screen.getByLabel('City').pressSequentially('War', { delay: 50 });
 - Focus, pauses, and keystrokes share the one action deadline: a pause is cut
   short at it and no character is sent past it.
 - The step records the locator, not the text, like `fill`.
-- On the web, a field that already has focus takes the text at its caret.
-  An `email` or `number` input has no caret position to set, so the browser
-  decides where the text goes.
+- On the web and in Electron, a field that already has focus takes the text
+  at its caret. An `email` or `number` input has no caret position to set, so
+  the browser decides where the text goes.
 
 | Throws | When |
 | --- | --- |
@@ -1455,9 +1475,9 @@ focus(options?: ActionOptions): Promise<void>;
 await screen.getByLabel('Email').focus();
 ```
 
-On the web, a text field, textarea, or contenteditable element that did not
-have focus gets its caret at the end of its content. A focus handler on the
-page that selects the content still applies.
+On the web and in Electron, a text field, textarea, or contenteditable element
+that did not have focus gets its caret at the end of its content. A focus
+handler on the page that selects the content still applies.
 
 #### `blur`
 
@@ -1495,13 +1515,15 @@ await screen.getByLabel('Receipt').setInputFiles({
 await screen.getByLabel('Receipt').setInputFiles([]);
 ```
 
-Web only. A path resolves from the project root. Pass a plain object with only the fields of `FilePayload`: `name: string`, `mimeType: string`, and `buffer: Buffer`. Pass one payload or an array of payloads; do not mix paths and payloads in an array. The combined payload size must be less than 50 MiB. For larger files, use a path if the target supports transferring files of that size. An empty array clears the input and fires `input` and `change`. A button that opens a file chooser accepts the same inputs.
+Web only. A path resolves from the project root. Pass a plain object with only the fields of `FilePayload`: `name: string`, `mimeType: string`, and `buffer: Buffer`. Pass one payload or an array of payloads; do not mix paths and payloads in an array. The combined payload size must be less than 50 MiB. For larger files, use a path if the target supports transferring files of that size. An empty array clears the input and fires `input` and `change`. A button that opens a file chooser accepts the same inputs. The action waits until a file input is enabled and not inert, and fails with `ACTION_FAILED` at the timeout.
 
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | A blank or missing path, a path under a directory the runner cannot search, an invalid payload, mixed paths and payloads, or payloads totaling 50 MiB or more. Passing several files to an input without `multiple` also fails with this code. |
 | `UNSUPPORTED_CAPABILITY` | On a device, or for payloads on an engine that does not declare `setInputFilePayloads`. |
 | `ACTION_FAILED` | A button that opens no file chooser, or opens a File System Access picker (`showOpenFilePicker()`) in place of a file input. |
+
+<ExampleBanner slug="file-upload" />
 
 #### `dragTo`
 
@@ -1516,6 +1538,11 @@ await screen.getByText('Design review').dragTo(screen.getByRole('region', 'Done'
 With touchscreen emulation on ([web](/reference/web#touchscreen),
 [Electron](/reference/electron#touchscreen)), `dragTo` sends touch events and
 doesn't start HTML drag and drop (`draggable="true"`).
+
+If the drop target is in the page but hidden until the source is pressed,
+locate it with `getByTestId()` or `screen.locator()`: a role query skips hidden
+elements, so `dragTo` fails with `LOCATOR_NOT_FOUND` before the press. A target
+that the press adds to the page can't be found either way.
 
 | Throws | When |
 | --- | --- |
@@ -1792,8 +1819,9 @@ dp because Android reports whole physical pixels (for example, 100.19 for a
 100 dp height at density 2.625). Compare Android sizes with a tolerance such as
 `toBeCloseTo(value, 0)`. It is `null` for a node that lays out no box
 (`display: none` on it or an ancestor). A `visibility: hidden` node keeps its
-box. On the web, the box of a stroked SVG shape includes its stroke, as
-Playwright's does, so a horizontal `<line>` with `stroke-width="12"` is 12
+box, and so does a node that its iframe scrolls partly or fully out of view,
+unless a [transform turns or mirrors the iframe](/reference/web#framelocator).
+On the web, the box of a stroked SVG shape includes its stroke, as Playwright's does, so a horizontal `<line>` with `stroke-width="12"` is 12
 pixels high.
 
 #### `screenshot`

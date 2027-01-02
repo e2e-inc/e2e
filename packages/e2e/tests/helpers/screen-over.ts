@@ -36,6 +36,7 @@ export interface ScreenOverOptions {
   readonly artifactsDir?: string;
   readonly registered?: (relativePath: string) => void;
   readonly modifiers?: boolean;
+  readonly position?: boolean;
   readonly timeoutMs: number;
   readonly attemptMs?: number;
   readonly signal?: AbortSignal;
@@ -54,7 +55,11 @@ export async function screenOver(options: ScreenOverOptions): Promise<{ screen: 
       ...(perform === undefined
         ? {}
         : {
-            actions: { kinds: options.actions ?? KNOWN_LOCATOR_ACTION_KINDS, ...(options.modifiers === undefined ? {} : { modifiers: options.modifiers }) },
+            actions: {
+              kinds: options.actions ?? KNOWN_LOCATOR_ACTION_KINDS,
+              ...(options.modifiers === undefined ? {} : { modifiers: options.modifiers }),
+              ...(options.position === false ? {} : { position: true }),
+            },
             perform: async (ref: NodeRef, action: LocatorAction, call: EngineCall) => {
               await perform(ref, action, call);
             },

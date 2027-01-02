@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
 import { querySelectorAllDeep, queryXPath } from '@e2e-dev/dom';
 import { call, openHandle, startWorker, testPage, type AnySurface, type AnyWorker, type OpenedHandle } from '../helpers/harness.ts';
+import { selectorNode } from '../helpers/locators.ts';
 
 const op = call({ timeoutMs: 15_000 });
 
@@ -212,6 +213,16 @@ describe('Chromium CDP selector and role-query parity', () => {
     expect((await handle.locate(byRole('table', 'Projects'), op)).map((node) => [node.testId, node.name])).toEqual([['projects', 'Projects']]);
     await expectIds('role=table[name="Projects"s]', ['projects']);
     await expectIds('role=table[name="Invoices"s]', ['captioned']);
+  });
+
+  it('names an element by its aria-label or content when its aria-labelledby targets hold only whitespace', async () => {
+    await setPage(`
+      <span id="blank"> </span><span id="empty"></span>
+      <button aria-labelledby="blank" aria-label="Close" data-testid="close">x</button>
+      <button aria-labelledby="empty blank" data-testid="save">Save</button>
+    `);
+    expect((await handle.locate(byRole('button'), op)).map((node) => [node.testId, node.name])).toEqual([['close', 'Close'], ['save', 'Save']]);
+    await expectIds('role=button[name="Close"s]', ['close']);
   });
 
   it('names a figure whose aria-labelledby target is empty with the empty name, not its figcaption', async () => {
@@ -824,6 +835,8 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectIds('button:is(:above(#exit))', ['2a', '1a']);
     await expectIds(':is(button:above(#exit), span)', ['1a', '2a']);
     await expectIds(':is(:is(button:above(#exit), span))', ['1a', '2a']);
+    await (await testPage(handle)).evaluate(() => document.body.prepend(document.getElementById('exit')!));
+    await expectIds('button:above(#exit)', []);
   });
 
   it("evaluates :nth-match and layout anchors in a :scope selector after >> from the scope's parent, not once per scope", async () => {
@@ -863,6 +876,7 @@ describe('Chromium CDP selector and role-query parity', () => {
       <article data-testid="art">First</article>
       <time data-testid="date">2026-12-03</time>
       <div id="box" data-testid="box"><span data-testid="box-span">Hi</span></div>
+      <section id="inside"></section><div id="outside"></div>
       <section data-testid="sec-a"><button>A</button></section>
       <section data-testid="sec-b"><button>B</button></section>
       <button id='"ok"' data-testid="quoted">Yes</button>
@@ -875,6 +889,8 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectIds('#absent >> role=button[bogus=1]', []);
     await expectIds('#absent >> text=/[/', []);
     await expectIds('#absent >> :nth-match(span, 0)', []);
+    await expect(handle.locate(selectorNode(':nth-match(span, 0)', rawSelector('#absent')), op)).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+    await expect(handle.locate(selectorNode('#outside >> :nth-match(span, 0)', rawSelector('#inside')), op)).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
     await expectIds('id="ok"', ['quoted']);
     await expectIds('id=ok', ['plain']);
     await expectIds('article:VISIBLE', ['art']);

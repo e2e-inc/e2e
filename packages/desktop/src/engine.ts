@@ -62,7 +62,7 @@ export function defineDesktop(
     async provision() {
       if (checkHost) requireSupportedOS();
       loadDriver();
-      return { limit: 1, reservedResources: ['desktop'] };
+      return { limit: 1 };
     },
     start: async (startOptions) => {
       if (checkHost) requireSupportedOS();
@@ -94,7 +94,7 @@ function openHandle(surface: DesktopSurface, physical: boolean): DesktopHandle {
     observe: async (options, call) => held.value.observe(call, options),
     locate: async (expression, call) => held.value.locate(expression, call),
     perform: async (ref, action, call) => held.value.perform(ref, action, call),
-    actions: { kinds: physical ? PHYSICAL_ACTIONS : ACTIONS },
+    actions: { kinds: physical ? PHYSICAL_ACTIONS : ACTIONS, ...(physical ? { position: true } : {}) },
     ...(physical ? { performAt: async (point, action, call) => held.value.performAt(point, action, call), pointerActions: { kinds: PHYSICAL_POINTER_ACTIONS } } : {}),
     info: async () => held.value.info(),
     async openApp(given, call) {

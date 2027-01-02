@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,6 +6,7 @@ import { launch } from '@e2e-dev/core';
 import type { EngineStorageData } from '@e2e-dev/core/engine';
 import { packMobileStateBlob } from '../../src/state/codec.ts';
 import type { StateCommandRunner } from '../../src/state/index.ts';
+import { MobileStateLifecycle } from '../../src/state/lifecycle.ts';
 import { harness } from '../helpers/harness.ts';
 import {
   bootStateHarness,
@@ -20,9 +21,9 @@ import {
   stateCall,
 } from '../helpers/state-fixtures.ts';
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
-  cleanupTempDirs();
+  await cleanupTempDirs();
 });
 
 describe('mobile session state lifecycle', () => {
@@ -154,7 +155,7 @@ describe('mobile session state lifecycle', () => {
     ];
     for (const bad of badStates) {
       const err = await h.handle.storage!.set(bad, stateCall()).catch((cause: unknown) => cause);
-      expect(err).toMatchObject({ code: 'INVALID_STATE' });
+      expect(err).toMatchObject({ code: 'SESSION_INVALID' });
       const msg = (err as Error).message;
       expect(msg).not.toContain('secretKeyName');
       expect(msg).not.toContain('SECRET_FORMAT_SENTINEL_999');
@@ -162,10 +163,10 @@ describe('mobile session state lifecycle', () => {
     const wrongPlatform = await packMobileStateBlob({ platform: 'android', appId: 'com.example.app' }, []);
     const wrongApp = await packMobileStateBlob({ platform: 'ios', appId: 'com.secret.SENTINEL_APP_999' }, []);
     await expect(h.handle.storage!.set(wrongPlatform, stateCall())).rejects.toMatchObject({
-      code: 'INVALID_STATE', message: 'saved session is for platform "android", not "ios"',
+      code: 'SESSION_MISMATCH', message: 'saved session is for platform "android", not "ios"',
     });
     await expect(h.handle.storage!.set(wrongApp, stateCall())).rejects.toMatchObject({
-      code: 'INVALID_STATE', message: 'saved session is for a different app than "com.example.app"',
+      code: 'SESSION_MISMATCH', message: 'saved session is for a different app than "com.example.app"',
     });
     await endAttempt(h);
     expect(calls).toEqual([]);
@@ -211,5 +212,46 @@ describe('mobile session state lifecycle', () => {
     abort.abort();
     await expect(hHang.handle.storage!.get(stateCall(5_000, abort.signal))).rejects.toMatchObject({ code: 'CANCELLED' });
     await expect(hHang.handle.storage!.get(stateCall(25))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    const callerTimeout = AbortSignal.timeout(0);
+    await expect(hHang.handle.storage!.get(stateCall(5_000, callerTimeout))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    await expect(hHang.handle.storage!.set({ data: storage }, stateCall(5_000, callerTimeout))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+  });
+
+  it('continues clearing remaining dirty apps in drainAndScrub when one app clear fails', async () => {
+    const cleared: string[] = [];
+    let activeApp = 'com.example.first';
+    const lifecycle = new MobileStateLifecycle(
+      (pending) => pending,
+      async () => undefined,
+      async (_signal, _label, run) => run(activeApp),
+      () => undefined,
+    );
+    const slot = { directory: makeTempDir('e2e-drain-all-'), device: 'ios:UDID-DRAIN-ALL' };
+    const blob: EngineStorageData = { data: new Blob() };
+    lifecycle.attach(
+      {
+        get: async () => blob,
+        set: async (_state, call) => {
+          call.onMutate?.();
+        },
+        clear: async ({ appId }) => {
+          cleared.push(appId);
+          if (appId === 'com.example.first') throw new Error('first clear failed');
+        },
+      },
+      { slot },
+    );
+    await lifecycle.restore(blob, stateCall());
+    activeApp = 'com.example.second';
+    await lifecycle.restore(blob, stateCall());
+
+    await expect(lifecycle.drainAndScrub({ signal: new AbortController().signal, timeoutMs: 5_000 })).rejects.toThrow('first clear failed');
+    expect(cleared).toEqual(['com.example.first', 'com.example.second']);
+    expect(lifecycle.needsCleanup).toBe(true);
+    const [receiptFile] = readdirSync(slot.directory);
+    expect(JSON.parse(readFileSync(path.join(slot.directory, receiptFile!), 'utf8'))).toEqual({
+      appIds: ['com.example.first'],
+      undrained: false,
+    });
   });
 });

@@ -1,6 +1,6 @@
 import { describe, it } from 'vitest';
 import { expect } from 'e2e';
-import { dataUrl, launchApp, noInspectorBinary, scriptedModel, toolCall } from './app.ts';
+import { dataUrl, launchApp, noInspectorBinary, REFUSAL_WAIT, scriptedModel, toolCall } from './app.ts';
 
 function pageOf(title: string): string {
   return `<title>${title}</title><h1>${title}</h1><button onclick="this.nextElementSibling.value = Number(this.nextElementSibling.value) + 1">Tap</button><output>0</output><input aria-label="Note" class="note" /><div style="height: 3000px"></div>`;
@@ -19,6 +19,56 @@ const WEBVIEWS = (() => {
 })();
 
 describe('screens', () => {
+  it('fails a tap on a button that a view of the window covers, and treats a view the app hides or takes out of the window as hidden', async () => {
+    const under = '<title>Main</title><button style="position:fixed;top:20px;left:20px" onclick="this.textContent = \'Clicked\'">Under</button>';
+    await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: false, width: 600, height: 400 }).loadURL(${JSON.stringify(dataUrl(under))}));`);
+    await context.app.open();
+    await context.app.evaluate(({ BrowserWindow, WebContentsView }, url) => {
+      const view = new WebContentsView();
+      BrowserWindow.getAllWindows()[0]?.contentView.addChildView(view);
+      view.setBounds({ x: 0, y: 0, width: 600, height: 200 });
+      Reflect.set(globalThis, 'view', view);
+      void view.webContents.loadURL(url);
+    }, dataUrl('<title>Overlay</title><button>Continue</button>'));
+    const overlay = await context.waitForScreen({ title: 'Overlay' });
+
+    await expect(context.screen.getByRole('button', 'Under').tap(REFUSAL_WAIT)).rejects.toThrow(/another view of the window would receive the click/);
+    await expect(context.screen.tapAt({ x: 30, y: 30 })).rejects.toThrow(/another view of the window would receive the click/);
+    await overlay.getByRole('button', 'Continue').tap();
+
+    await context.app.evaluate(() => (Reflect.get(globalThis, 'view') as Electron.WebContentsView).setVisible(false));
+
+    await expect(overlay.getByText('Continue')).toBeHidden();
+    await expect(overlay.getByText('Continue').tap(REFUSAL_WAIT)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await expect(overlay.getByRole('button', 'Continue').press('Enter', REFUSAL_WAIT)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await context.screen.getByRole('button', 'Under').tap();
+    await expect(context.screen.getByRole('button', 'Clicked')).toBeVisible();
+
+    await context.app.evaluate(({ BrowserWindow }) => {
+      const view = Reflect.get(globalThis, 'view') as Electron.WebContentsView;
+      view.setVisible(true);
+      BrowserWindow.getAllWindows()[0]?.contentView.removeChildView(view);
+    });
+
+    await expect(overlay.getByText('Continue')).toBeHidden();
+  });
+
+  it('taps a button in a view that the app sets as the content of its window', async () => {
+    const page = '<title>Content</title><button onclick="this.textContent = \'Clicked\'">Go</button>';
+    await using context = await launchApp(`app.whenReady().then(() => {
+  const { BaseWindow, WebContentsView } = require('electron');
+  const window = new BaseWindow({ show: false, width: 400, height: 300 });
+  const view = new WebContentsView();
+  window.setContentView(view);
+  view.webContents.loadURL(${JSON.stringify(dataUrl(page))});
+});`);
+    await context.app.open();
+
+    await context.screen.getByRole('button', 'Go').tap();
+
+    await expect(context.screen.getByRole('button', 'Clicked')).toBeVisible();
+  });
+
   it('opens the app again right after it quits on its own, and fails screen reads once the app is closed', async () => {
     await using context = await launchApp(THREE_WINDOWS);
     await context.app.open();
@@ -155,7 +205,7 @@ describe('screens', () => {
     expect(await context.screen.isActive()).toBe(true);
   });
 
-  it('sends keys for a <webview> guest to that guest, also inside a closed shadow root, not to the field the host window had focused', async () => {
+  it('sends keys for a <webview> guest to that guest, also inside a closed shadow root or from the host screen after a tap into the guest, not to the field the host window had focused', async () => {
     await using context = await launchApp(WEBVIEWS);
     await context.app.open();
     const left = await context.waitForScreen({ title: 'Left' });
@@ -179,6 +229,19 @@ describe('screens', () => {
     await hostField.tap();
     await boxed.getByRole('textbox').fill('boxed');
     await expect(boxed.getByRole('textbox')).toHaveValue('boxed');
+    await expect(hostField).toHaveValue('');
+
+    await hostField.tap();
+    const field = await context.screen.evaluate(() => {
+      const box = document.querySelector('webview')!.getBoundingClientRect();
+      return { x: Math.round(box.x + 20), y: Math.round(box.y + 15) };
+    });
+    await expect.poll(async () => {
+      await context.screen.tapAt(field);
+      return await left.evaluate(() => document.activeElement === document.querySelector('input'));
+    }).toBe(true);
+    await context.screen.keyboard.type('host keys');
+    await expect(left.getByRole('textbox')).toHaveValue('host keys');
     await expect(hostField).toHaveValue('');
   });
 
