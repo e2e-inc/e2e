@@ -273,37 +273,9 @@ pub(super) trait Screen {
         Ok(self.geometry())
     }
 
-    /// Re-reads the display measures before refusing a point as off-screen, in case the screen rotated.
-    fn refresh_geometry(&mut self, call: &Call) -> Outcome<Geometry> {
-        self.current_geometry(call)
-    }
-
-    /// Converts an untargeted point to pixels after checking that it lies on the screen.
+    /// Converts an untargeted point to pixels.
     fn point_pixels(&mut self, point: Point, call: &Call) -> Outcome<Point> {
-        let mut geometry = self.current_geometry(call)?;
-        let inside = |viewport: ViewportSize| {
-            viewport.width <= 0.0
-                || viewport.height <= 0.0
-                || ((0.0..=viewport.width + 0.5).contains(&point.x) && (0.0..=viewport.height + 0.5).contains(&point.y))
-        };
-        if !inside(geometry.viewport()) {
-            geometry = self.refresh_geometry(call)?;
-            let viewport = geometry.viewport();
-            if !inside(viewport) {
-                return Err(DriverFailure::new(
-                    DriverErrorCode::ElementNotActionable,
-                    format!(
-                        "{}: point ({}, {}) is outside the {}x{} screen",
-                        call.label(),
-                        point.x.round(),
-                        point.y.round(),
-                        viewport.width.round(),
-                        viewport.height.round()
-                    ),
-                ));
-            }
-        }
-        Ok(geometry.pixels(point))
+        Ok(self.current_geometry(call)?.pixels(point))
     }
 
     /// Where to act, in pixels: where a tap reaches the target, or the point as given.
@@ -645,9 +617,35 @@ impl Screen for AndroidSession {
         Ok(self.geometry)
     }
 
-    fn refresh_geometry(&mut self, call: &Call) -> Outcome<Geometry> {
-        self.refresh_display(call)?;
-        Ok(self.geometry)
+    /// Checks an untargeted Android point against the display dimensions, refreshing `Display` before refusing so
+    /// a valid rotated coordinate without a prior snapshot is not rejected.
+    fn point_pixels(&mut self, point: Point, call: &Call) -> Outcome<Point> {
+        if self.display_switched {
+            self.read_tree(call)?;
+        }
+        let inside = |viewport: ViewportSize| {
+            viewport.width <= 0.0
+                || viewport.height <= 0.0
+                || ((0.0..=viewport.width + 0.5).contains(&point.x) && (0.0..=viewport.height + 0.5).contains(&point.y))
+        };
+        if !inside(self.geometry.viewport()) {
+            self.refresh_display(call)?;
+            let viewport = self.geometry.viewport();
+            if !inside(viewport) {
+                return Err(DriverFailure::new(
+                    DriverErrorCode::ElementNotActionable,
+                    format!(
+                        "{}: point ({}, {}) is outside the {}x{} screen",
+                        call.label(),
+                        point.x.round(),
+                        point.y.round(),
+                        viewport.width.round(),
+                        viewport.height.round()
+                    ),
+                ));
+            }
+        }
+        Ok(self.geometry.pixels(point))
     }
 }
 
