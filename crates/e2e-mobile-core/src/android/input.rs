@@ -840,15 +840,17 @@ impl AndroidSession {
             return Ok(());
         }
         self.agent.key(keycode::BACK, 0, KeyGoal::Focus, call)?;
-        if call.until(KEYBOARD_CLOSES, POLL, || Ok((!self.keyboard_shown(call)?).then_some(())))?.is_some() {
+        if call.until(KEYBOARD_CLOSES, POLL, || Ok((!self.keyboard_shown(call)?).then_some(()))).map_err(DriverFailure::delivered)?.is_some() {
             return Ok(());
         }
-        if self.ask_for_request(call)?.wait_end(call)?.text().contains("mInputShown=true") {
-            self.agent.key(keycode::BACK, 0, KeyGoal::Focus, call)?;
-            let missing = DriverFailure::engine(format!("{}: the keyboard is still up", call.label()));
-            return confirm(call, KEYBOARD_CLOSES, POLL, missing, || Ok(!self.keyboard_shown(call)?));
+        let still_up =
+            self.ask_for_request(call).and_then(|mut asked| Ok(asked.wait_end(call)?.text().contains("mInputShown=true"))).map_err(DriverFailure::delivered)?;
+        if still_up {
+            self.agent.key(keycode::BACK, 0, KeyGoal::Focus, call).map_err(DriverFailure::delivered)?;
+            let missing = DriverFailure::engine(format!("{}: the keyboard is still up", call.label())).delivered();
+            return confirm(call, KEYBOARD_CLOSES, POLL, missing, || Ok(!self.keyboard_shown(call)?)).map_err(DriverFailure::delivered);
         }
-        Err(DriverFailure::engine(format!("{}: the keyboard is still up", call.label())))
+        Err(DriverFailure::engine(format!("{}: the keyboard is still up", call.label())).delivered())
     }
 
     /// Waits for a keyboard that is on its way in, and answers whether it came. The last action may lead to a field that takes
@@ -861,8 +863,6 @@ impl AndroidSession {
             return Ok(false);
         }
         let acted = (!was_dismissed && self.typed_at != Some(self.changed_at)).then_some(self.changed_at);
-        // It is asked while the screen is looked at. Only a field that hides from accessibility needs it where none has the focus.
-        let asked = acted.map(|_| Ok((Instant::now(), self.ask_for_request(call)?))).transpose()?;
         let came = call.until(Duration::MAX, POLL, || {
             if self.keyboard_shown(call)? {
                 return Ok(Some(true));
@@ -879,14 +879,9 @@ impl AndroidSession {
         if came == Some(true) {
             return Ok(true);
         }
-        let requested = match asked {
-            Some((at, mut asked)) => {
-                let first = asked.wait_end(call)?.text().contains("mInputShown=true");
-                // A negative answer taken at the start of the wait may predate an autofocus request posted on a pushed screen.
-                if first || at.elapsed() < REACTED { first } else { self.ask_for_request(call)?.wait_end(call)?.text().contains("mInputShown=true") }
-            }
-            None => self.ask_for_request(call)?.wait_end(call)?.text().contains("mInputShown=true"),
-        };
+        // Check `dumpsys input_method` once after the poll loop so late autofocus requests on pushed screens are seen
+        // without double-running `dumpsys` on slower devices.
+        let requested = self.ask_for_request(call)?.wait_end(call)?.text().contains("mInputShown=true");
         Ok(requested && call.until(KEYBOARD_OPENS, POLL, || Ok(self.keyboard_shown(call)?.then_some(())))?.is_some())
     }
 

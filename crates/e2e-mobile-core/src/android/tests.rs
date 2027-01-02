@@ -3595,7 +3595,7 @@ fn dismiss_keyboard_sends_a_second_back_when_a_suggestion_popup_consumed_the_fir
 }
 
 #[test]
-fn dismiss_keyboard_rechecks_dumpsys_when_a_pushed_screen_autofocuses_after_200ms() {
+fn dismiss_keyboard_checks_dumpsys_once_after_wait_for_late_autofocus() {
     let asks = Arc::new(AtomicU32::new(0));
     let keys = Arc::new(AtomicU32::new(0));
     let (asked_count, pressed_count) = (asks.clone(), keys.clone());
@@ -3603,16 +3603,15 @@ fn dismiss_keyboard_rechecks_dumpsys_when_a_pushed_screen_autofocuses_after_200m
         if !asked.contains("dumpsys input_method") {
             return false;
         }
-        let n = asked_count.fetch_add(1, Ordering::SeqCst);
-        // First dumpsys at t=0 sees no IME yet; second check after the 200 ms REACTED wait sees mInputShown=true.
-        let answer = if n == 0 { packet(3, &[1]) } else { [packet(1, b"mInputShown=true\n"), packet(3, &[0])].concat() };
+        asked_count.fetch_add(1, Ordering::SeqCst);
+        let answer = [packet(1, b"mInputShown=true\n"), packet(3, &[0])].concat();
         stream.write_all(&answer).is_ok()
     };
     let (asked_for_kb, pressed_for_kb) = (asks.clone(), keys.clone());
     let tree = field_after(1000, 0);
     let (_adb, mut session) = phone(service, move |operation, _| match operation {
         _ if operation == Operation::Keyboard as u8 => {
-            let up = asked_for_kb.load(Ordering::SeqCst) >= 2 && pressed_for_kb.load(Ordering::SeqCst) == 0;
+            let up = asked_for_kb.load(Ordering::SeqCst) >= 1 && pressed_for_kb.load(Ordering::SeqCst) == 0;
             Wire::default().byte(up.into()).0
         }
         _ if operation == Operation::Tree as u8 => tree.clone(),
@@ -3623,6 +3622,6 @@ fn dismiss_keyboard_rechecks_dumpsys_when_a_pushed_screen_autofocuses_after_200m
         _ => Vec::new(),
     });
     session.dismiss_keyboard(&call(5000)).unwrap();
-    assert_eq!(asks.load(Ordering::SeqCst), 2);
+    assert_eq!(asks.load(Ordering::SeqCst), 1);
     assert_eq!(keys.load(Ordering::SeqCst), 1);
 }
