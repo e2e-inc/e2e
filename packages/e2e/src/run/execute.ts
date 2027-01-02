@@ -973,7 +973,9 @@ export class TargetExecutor implements SerialHost {
       enter('afterEach');
       const teardowns = fixtures.cleanup();
       for (const teardown of teardowns) {
-        const hookAbort = budget.enter(teardown.signal ?? this.options.cleanupSignal, this.config.cleanupTimeout);
+        const { cleanupSignal } = this.options;
+        const hookSignal = teardown.signal === undefined ? cleanupSignal : AbortSignal.any([cleanupSignal, teardown.signal]);
+        const hookAbort = budget.enter(hookSignal, this.config.cleanupTimeout);
         try {
           await runHook(teardown.label, () => teardown.run(budget.signal), new AttemptTimeout(budget, this.config.cleanupTimeout, steps), () =>
             hookAbort.abort(),

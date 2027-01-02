@@ -660,10 +660,44 @@ test('interrupted', async ({ row }) => log('body'));
       expect(report.run.results[0]?.attempts[0]).toMatchObject({
         status: 'interrupted',
         steps: [{ api: 'test.step', status: 'cancelled', error: { code: 'CANCELLED' } }],
-        secondaryErrors: [{ code: 'TEST_TIMEOUT', phase: 'afterEach', message: 'fixture "row" teardown timed out' }],
+        secondaryErrors: [{ code: 'CANCELLED', phase: 'afterEach', message: 'test.step cancelled' }],
       });
       expect(run.events()).toContain('close');
       expect(run.events()).not.toContain('body');
+    });
+  }, 60_000);
+
+  it('gives an interrupted fixture no new cleanup budget after a hook spent the shared one', async () => {
+    const file = `import { appendFileSync } from 'node:fs';
+import { expect, test as base } from 'e2e';
+${LOG_HELPER}
+const hangs = () => expect.poll(() => 1, { timeout: 600_000 }).toBe(2);
+const test = base.extend({
+  row: async ({}, use) => {
+    log('setup.started');
+    try {
+      await hangs();
+      await use('row');
+    } finally {
+      await hangs();
+    }
+  },
+});
+test.afterEach(hangs);
+test('interrupted', async ({ row }) => log('body'));
+`;
+    const files = {
+      'e2e.config.ts': config().replace(`cleanupTimeout: ${CLEANUP_TIMEOUT_MS}`, 'cleanupTimeout: 1_500'),
+      'tests/setup.e2e.ts': file,
+    };
+    await withRunningCli({ files, until: 'setup.started' }, async (run) => {
+      run.signalGroup('SIGINT');
+      expect(await run.exit, run.output()).toBe(130);
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      expect(report.run.results[0]?.attempts[0]?.secondaryErrors.at(-1)).toMatchObject({
+        code: 'TEST_TIMEOUT', phase: 'afterEach', message: 'the 1500 ms cleanupTimeout, counted from the interrupt, ran out',
+      });
+      expect(run.events()).toContain('close');
     });
   }, 60_000);
 

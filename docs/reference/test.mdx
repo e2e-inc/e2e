@@ -1313,8 +1313,9 @@ the fixture still in setup. If a dependency already called `use()` and left
 a screen wait pending, the runner reports `STEP_NOT_AWAITED` and waits up
 to `cleanupTimeout` for the pending call to settle.
 
-The interrupted fixture has up to `cleanupTimeout` to finish before its
-dependencies close. An `expect.poll()` call already running when you
+The interrupted fixture has up to `cleanupTimeout`, counted from the interrupt
+and shared with the other cleanup, for its e2e calls before its dependencies
+close. An `expect.poll()` call already running when you
 interrupt the run counts as setup, even inside a `finally` block. The runner
 cancels that poll without reporting a separate cleanup error. During
 cleanup, the fixture can start a new screen wait, run UI steps, read
