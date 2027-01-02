@@ -508,10 +508,16 @@ export class ElectronSurface {
     return this.screenWindow(screen);
   }
 
-  async activateWindow(window: AppWindow, operation: EngineCall): Promise<void> {
+  async activateWindow(window: AppWindow, operation: EngineCall, options?: { readonly foreground?: boolean }): Promise<void> {
     await withBudget(operation, 'activate window', async (budget) => {
       budget.check();
-      await window.page.bringToFront().catch(() => undefined);
+      if (options?.foreground === true) {
+        await this.app.focusApp(window.page, budget);
+        budget.check();
+        await budget.send(() => window.page.bringToFront());
+      } else {
+        await window.page.bringToFront().catch(() => undefined);
+      }
       budget.check();
       this.windowList.activate(window);
     });

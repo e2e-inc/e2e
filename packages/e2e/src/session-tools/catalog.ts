@@ -1,16 +1,16 @@
 import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import type { ToolSet } from 'ai';
+import type { ToolExecutionOptions, ToolSet } from 'ai';
 import { z } from 'zod';
 import { createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
-import type { ExecutorNode, ActionContext } from '@e2e-dev/core/lib/agent/executor';
+import { isRuntimeHardStop, type ExecutorNode, type ActionContext } from '@e2e-dev/core/lib/agent/executor';
 import { projectTree, redactNode } from '@e2e-dev/core/lib/agent/observation';
 import { imagePointToViewport } from '@e2e-dev/core/lib/agent/point-tap';
 import { GRAMMAR_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
 import { grammarTools } from '@e2e-dev/core/lib/agent/primitives';
-import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
-import { diagnosticCall, type LocatorExpression, type SemanticNode, type TargetSession } from '@e2e-dev/core/lib/engine/surface';
-import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
+import type { ScreenOutput, ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
+import { diagnosticCall, type EngineCall, type LocatorExpression, type SemanticNode, type TargetSession } from '@e2e-dev/core/lib/engine/surface';
+import { codedMessage, ConfigurationError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { projectEntry } from '@e2e-dev/core/lib/internal/paths';
 import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { artifactFile, requireScreenshot } from '@e2e-dev/core/lib/run/artifacts';
@@ -21,6 +21,7 @@ import { recordingTools, type RecordingControls } from './recording.ts';
 import { SessionTestLines, type TestLineFills } from './test-lines.ts';
 import { runCodeTool, type RunCodeSession } from './run-code.ts';
 import { sessionHints, type SessionGateway } from './surface.ts';
+import { FAILED_TOOL_OUTPUT } from './tools.ts';
 
 const MAX_LOCATE_NODES = 10;
 export function isGrammarVerb(name: string): boolean {
@@ -42,7 +43,7 @@ export interface CatalogOptions {
   readonly locator: Pick<LocatorEngine, 'readAllNow' | 'operation'> & { forAgent(): Pick<LocatorEngine, 'readAllNow'> };
   readonly session: {
     readonly artifacts: Pick<TargetSession['artifacts'], 'screenshot'>;
-    readonly windows: Pick<TargetSession['windows'], 'addressable' | 'list'>;
+    readonly windows?: Pick<TargetSession['windows'], 'addressable' | 'foreground' | 'list' | 'focus'> | undefined;
   };
   readonly tools: Readonly<Record<string, AgentTool>>;
   readonly redact: (text: string) => string;
@@ -54,8 +55,11 @@ export interface CatalogOptions {
   readonly testRan?: string | undefined;
   readonly attached?: boolean | undefined;
   readonly hasAgent?: boolean | undefined;
+  readonly testLines?: boolean | undefined;
+  readonly adHoc?: boolean | undefined;
   readonly warn: (message: string) => void;
   readonly onActionFailed?: ((cause: unknown) => void) | undefined;
+  readonly formatError?: ((text: string) => string) | undefined;
   readonly onRunCodeFailed?: ((code: string, cause: unknown) => void) | undefined;
   readonly runCode?: RunCodeSession | undefined;
 }
@@ -63,12 +67,13 @@ export interface CatalogOptions {
 export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
   const { screen, locator, attemptDir } = options;
   const gateway = options.gateway ?? 'mcp';
+  const recordTestLines = options.testLines !== false;
   const lines = new SessionTestLines({
     query: locateQuery,
     resolve: (expression) => locator.readAllNow(expression),
     isPrimary: async () => {
       const { windows } = options.session;
-      if (!windows.addressable) return undefined;
+      if (windows === undefined || !windows.addressable) return undefined;
       const { screens, activeId, primaryId } = await windows.list(diagnosticCall(locator.operation()));
       if (screens.length === 0) return true;
       return primaryId !== undefined && primaryId === activeId;
@@ -85,23 +90,46 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
     hasAgent: options.hasAgent,
     gateway,
   });
-  const context = lines.watch(options.context);
+  const context = recordTestLines ? lines.watch(options.context) : options.context;
   const { observe: _diffObserve, ...verbs } = grammarTools(context, {
     screen,
     onActionFailed: options.onActionFailed,
+    ...(options.formatError === undefined ? {} : { formatError: options.formatError }),
     ...(attemptDir === undefined ? {} : { saveScreenshot: (file: string) => saveScreenshot(options, attemptDir, file) }),
   });
   const recording = options.recorder === undefined ? {} : recordingTools(options.recorder);
+  const windows = options.session.windows;
   const builtIn: ToolSet = {
     observe: fullObserveTool(context, screen),
-    ...lines.wrap(verbs),
-    locate: locateTool(locator, options.redact),
-    ...(options.runCode === undefined ? {} : { run_code: runCodeTool({ ...options.runCode, gateway, context, screen, record: (passed) => lines.ran(passed), onFailed: options.onRunCodeFailed }) }),
-    test_lines: lines.tool(),
+    ...(recordTestLines ? lines.wrap(verbs) : verbs),
+    ...(windows?.addressable === true && windows.foreground === true
+      ? {
+          activate: activateTool(windows, locator, context, screen, {
+            lines: recordTestLines ? lines : undefined,
+            formatError: options.formatError,
+            onActionFailed: options.onActionFailed,
+          }),
+        }
+      : {}),
+    ...(recordTestLines ? { locate: locateTool(locator, options.redact) } : {}),
+    ...(options.runCode === undefined
+      ? {}
+      : {
+          run_code: runCodeTool({
+            ...options.runCode,
+            gateway,
+            context,
+            screen,
+            ...(recordTestLines ? { record: (passed) => lines.ran(passed) } : { testLines: false, lean: options.adHoc === true }),
+            ...(options.formatError === undefined ? {} : { formatError: options.formatError }),
+            onFailed: options.onRunCodeFailed,
+          }),
+        }),
+    ...(recordTestLines ? { test_lines: lines.tool() } : {}),
     ...recording,
   };
   const defined = options.tools;
-  const readOnly = new Set(['observe', 'locate', 'test_lines', 'screenshot']);
+  const readOnly = new Set(['observe', 'screenshot', ...(recordTestLines ? ['locate', 'test_lines'] : [])]);
   const project: ToolSet = {};
   for (const [name, tool] of Object.entries(createProjectTools(context, defined))) {
     if (Object.hasOwn(builtIn, name)) {
@@ -151,6 +179,75 @@ async function saveScreenshot(
   return destination;
 }
 
+function activateTool(
+  windows: Pick<TargetSession['windows'], 'list' | 'focus'>,
+  locator: Pick<LocatorEngine, 'operation'>,
+  context: Pick<ActionContext, 'observe'>,
+  screen: Pick<ScreenPresenter, 'present' | 'showingPixels'>,
+  options: {
+    readonly lines?: Pick<SessionTestLines, 'noLine'> | undefined;
+    readonly formatError?: ((text: string) => string) | undefined;
+    readonly onActionFailed?: ((cause: unknown) => void) | undefined;
+  },
+): ToolSet[string] {
+  const present = async (lead: string): Promise<ScreenOutput> =>
+    screen.present(await context.observe({ pixels: screen.showingPixels }), { lead, expectChange: false });
+
+  return {
+    description:
+      'Bring the active window (and its app) to the front without closing or reopening the session. Use it when a background desktop shortcut or action needs the app in front.',
+    inputSchema: z.object({}).strict(),
+    execute: async (_args: Record<string, never>, call: ToolExecutionOptions<unknown>) => {
+      const op = (): EngineCall => {
+        const base = locator.operation();
+        return call.abortSignal === undefined ? base : { ...base, signal: AbortSignal.any([base.signal, call.abortSignal]) };
+      };
+      let lead: string;
+      try {
+        const listed = await windows.list(op());
+        const target = listed.activeId ?? listed.primaryId ?? listed.screens[0]?.id;
+        if (target === undefined) {
+          throw new TestError('ACTION_FAILED', 'no open window to activate');
+        }
+        await windows.focus(target, op(), { foreground: true });
+        const title = listed.screens.find((item) => item.id === target)?.title;
+        const baseLead = title !== undefined && title !== '' ? `Activated window ${JSON.stringify(title)}.` : 'Activated the window.';
+        const note = options.lines?.noLine('activate', 'foreground activation has no test equivalent');
+        lead = note === undefined ? baseLead : `${baseLead}\n${note}`;
+      } catch (cause) {
+        if (isRuntimeHardStop(cause)) throw cause;
+        const detail = codedMessage(cause);
+        const failedLead = `activate failed: ${options.formatError === undefined ? detail : options.formatError(detail)}`;
+        let reobserved: ScreenOutput;
+        try {
+          reobserved = await present(failedLead);
+        } catch (recoveryError) {
+          if (isRuntimeHardStop(recoveryError)) throw recoveryError;
+          reobserved = failedLead;
+        }
+        options.onActionFailed?.(cause);
+        return { screen: reobserved, [FAILED_TOOL_OUTPUT]: true };
+      }
+      return { screen: await present(lead), [FAILED_TOOL_OUTPUT]: false };
+    },
+    toModelOutput: ({ output }: { readonly output: { readonly screen: ScreenOutput; readonly [FAILED_TOOL_OUTPUT]: boolean } }) => {
+      if (typeof output.screen === 'string') {
+        return { type: output[FAILED_TOOL_OUTPUT] ? ('error-text' as const) : ('text' as const), value: output.screen };
+      }
+      return {
+        type: 'content' as const,
+        value: [
+          { type: 'text' as const, text: output.screen.text },
+          {
+            type: 'file' as const,
+            data: { type: 'data' as const, data: Buffer.from(output.screen.pixels.data).toString('base64') },
+            mediaType: output.screen.pixels.mediaType,
+          },
+        ],
+      };
+    },
+  };
+}
 function fullObserveTool(context: Pick<ActionContext, 'observe'>, screen: Pick<ScreenPresenter, 'initial'>): ToolSet[string] {
   return {
     description:

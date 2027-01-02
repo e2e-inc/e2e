@@ -710,11 +710,20 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       get addressable() {
         return handle?.screens !== undefined;
       },
+      get foreground() {
+        return handle?.screens?.foreground === true;
+      },
       get opens() {
         return handle?.screens?.open !== undefined;
       },
       list: listWindows,
-      focus: (id, operation) => focusScreenRaw(operation, { id }),
+      async focus(id, operation, focusOptions) {
+        const current = requireHandle();
+        if (focusOptions?.foreground === true && current.screens?.foreground !== true) {
+          unsupported('foreground window activation');
+        }
+        await focusScreenRaw(operation, { id, ...(focusOptions?.foreground === true ? { foreground: true } : {}) });
+      },
       async close(id, operation) {
         await closeScreenRaw(operation, { id });
         memories.delete(id);

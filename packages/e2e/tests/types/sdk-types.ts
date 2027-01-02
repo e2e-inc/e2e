@@ -89,6 +89,7 @@ import type {
   EngineExtension,
   EngineObserveOptions,
   EngineLaunchOptions,
+  EngineScreens,
   EngineSessionHandle,
   EngineSnapshot,
   EngineStepFactory,
@@ -291,6 +292,11 @@ engineSnapshot.keyboardVisible satisfies boolean | undefined;
 customExecutorObservation.keyboardVisible satisfies boolean | undefined;
 // @ts-expect-error the keyboard state carries no band or reason, only whether one is showing.
 ({ ...engineSnapshot, keyboardVisible: { kind: 'visible' } }) satisfies EngineSnapshot;
+declare const engineScreens: EngineScreens;
+engineScreens.foreground satisfies boolean | undefined;
+({ ...engineScreens, foreground: true }) satisfies EngineScreens;
+// @ts-expect-error screens.foreground is a boolean capability flag.
+({ ...engineScreens, foreground: 'yes' }) satisfies EngineScreens;
 
 // @ts-expect-error targets is required
 ({ cache: 'read-write' }) satisfies E2EConfig;

@@ -338,6 +338,7 @@ which member. Two gaps are found as the handle opens:
 | `performAt` + `pointerActions` | `observe` | One pointer action at a viewport point, with no node behind it. |
 | `keyboard.{type,press,dismiss?}` | `observe` | Input to whatever holds focus. |
 | `screens.{list,focus,close,open?}` | `observe` | `context.screens()`, `context.waitForScreen()`, the window members of each screen, and with `open`, `context.newScreen()`. See [Screens](#screens). |
+| `screens.foreground: true` | `screens` | The session [`activate`](/reference/mcp#activate) tool, via `screens.focus({ id, foreground: true })`. |
 | `storage.{get,set}` | - | `test.setup` sessions and the `session:` option. |
 | `artifacts` | - | Screenshots and videos. |
 | `navigate`, `back`, `resize`, `openApp`, `closeApp`, `reset` | - | `screen.navigate()`, `screen.back()`, `app.open()`, `app.close()`, `context.storage.clear()`, and the agent's `navigate`, `back`, and `resize_viewport` verbs. See [Navigation](#navigation). |
@@ -1609,22 +1610,24 @@ export interface EngineScreenTarget {
 
 export interface EngineScreens {
   list(call: EngineCall): Promise<EngineScreenList>;
-  focus(options: EngineScreenTarget, call: EngineCall): Promise<void>;
+  focus(options: EngineScreenTarget & { readonly foreground?: boolean }, call: EngineCall): Promise<void>;
   close(options: EngineScreenTarget, call: EngineCall): Promise<void>;
   open?(call: EngineCall): Promise<EngineScreen>;
   url?(call: EngineCall): Promise<string>;
   title?(call: EngineCall): Promise<string>;
+  readonly foreground?: boolean;
 }
 ```
 
 | Hook | Does |
 | --- | --- |
 | `list` | Returns the open screens in the order they opened. Return `{ screens: [] }` before launch. For a named read such as `screen.title()`, check that the app is running. |
-| `focus({ id })` | Makes a screen the focused one, and brings it to the front where the platform has a front. |
+| `focus({ id, foreground? })` | Makes a screen the focused one; when `foreground` is `true`, also brings the window and its app to the front. |
 | `close({ id })` | Closes a screen. The engine focuses another when it was the focused one. |
 | `url` | Reads the selected screen's URL. Implement it to provide `screen.url()` and [browser matchers](#expectations). |
 | `title` | Reads the selected screen's title directly. Without it, `screen.title()` uses the title in `list()`. |
 | `open` | Opens a blank screen, which becomes neither focused nor first. Leave it out where only the app opens screens. |
+| `foreground` | Set `true` when `focus({ id, foreground: true })` brings the window and its app to the front. Without it, the harness omits the session `activate` tool and rejects foreground focus with `UNSUPPORTED_CAPABILITY`. |
 
 - A handle that declares `screens` honors `EngineCall.screenId` on every
   call that reads or acts on a screen, without focusing that screen. A call

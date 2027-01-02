@@ -19,6 +19,7 @@ interface ScreensHandle {
 
 export function createFakeScreens(options: {
   readonly opens: boolean;
+  readonly foreground?: boolean;
   readonly record: (method: string, handle: ScreensHandle, call: EngineCall) => void;
 }): FakeScreens {
   let first = 'screen-1';
@@ -64,8 +65,8 @@ export function createFakeScreens(options: {
           activeId: listed.find((screen) => screen.focused)?.id,
         };
       },
-      async focus({ id }, call) {
-        options.record(`screens.focus(${id})`, handle, call);
+      async focus({ id, foreground }, call) {
+        options.record(`screens.focus(${id}${foreground === true ? ', foreground' : ''})`, handle, call);
         active = held(id).id;
       },
       async close({ id }, call) {
@@ -83,6 +84,7 @@ export function createFakeScreens(options: {
             },
           }
         : {}),
+      ...(options.foreground === true ? { foreground: true } : {}),
     }),
   };
 }

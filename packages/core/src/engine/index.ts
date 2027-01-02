@@ -708,8 +708,8 @@ export interface EngineScreenTarget {
 export interface EngineScreens {
   /** The open screens, in the order they opened. */
   list(call: EngineCall): Promise<EngineScreenList>;
-  /** Makes a screen the focused one and brings it to the front. */
-  focus(options: EngineScreenTarget, call: EngineCall): Promise<void>;
+  /** Makes a screen the focused one; when `foreground` is true, also brings the window and its app to the front. */
+  focus(options: EngineScreenTarget & { readonly foreground?: boolean }, call: EngineCall): Promise<void>;
   /** Closes a screen; the engine focuses another when it was focused. */
   close(options: EngineScreenTarget, call: EngineCall): Promise<void>;
   /** Opens a blank screen, neither focused nor first. Absent where only the app opens screens. */
@@ -718,6 +718,8 @@ export interface EngineScreens {
   url?(call: EngineCall): Promise<string>;
   /** Read only the selected screen's title. Defaults to its title in list(). */
   title?(call: EngineCall): Promise<string>;
+  /** `focus({ id, foreground: true })` brings the window and its app to the front, unlocking the session `activate` tool. */
+  readonly foreground?: boolean;
 }
 
 /** Persisted storage, as `storage.get` reads it and `storage.set` replaces it. */

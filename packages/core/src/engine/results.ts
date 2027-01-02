@@ -150,6 +150,10 @@ export function handleShapeProblem(handle: EngineSessionHandle): string | undefi
   for (const key of ['open', 'url', 'title'] as const) {
     if (handle.screens?.[key] !== undefined && !fn(handle.screens[key])) return `declares screens.${key} as a non-function`;
   }
+  const foreground: unknown = handle.screens?.foreground;
+  if (foreground !== undefined && typeof foreground !== 'boolean') {
+    return `declares screens.foreground as ${foreground === null ? 'null' : typeof foreground}, not a boolean`;
+  }
   if (handle.screens !== undefined && typeof handle.observe !== 'function') return 'declares screens without observe';
   if (handle.artifacts?.startVideo !== undefined && (typeof handle.artifacts.startVideo !== 'function' || typeof handle.artifacts.stopVideo !== 'function')) return 'must give artifacts.startVideo and stopVideo as functions';
   if (handle.measureViewportIntersection !== undefined) {

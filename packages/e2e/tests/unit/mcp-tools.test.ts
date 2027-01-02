@@ -1,6 +1,7 @@
 import { jsonSchema, type Tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import { loadAiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { createGrammarTools } from '@e2e-dev/core/lib/agent/primitives';
 import { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
@@ -181,6 +182,226 @@ describe('invokeTool', () => {
     expect(catalogTool(catalog, '__proto__')).toBeUndefined();
   });
 
+  it('omits locate, test_lines, and per-action locator probes when testLines is false', async () => {
+    const { context: base } = fakeExecutorContext();
+    const observation = { revision: 'b1', text: '#n4 button "Save"', truncated: false, viewport: { width: 800, height: 600 } };
+    const context = {
+      ...base,
+      observe: async () => observation,
+      actions: { ...base.actions, tap: async () => undefined },
+    };
+    const readAllNow = vi.fn(async () => []);
+    const { tools } = createSessionCatalog({
+      context,
+      screen: new ScreenPresenter(),
+      locator: { readAllNow, operation: () => ({ signal: extra.signal, timeoutMs: 5_000, origin: 'test' }) } as never,
+      session: { artifacts: {} } as never,
+      tools: {},
+      redact: (text) => text,
+      projectRoot: '/project',
+      recorder: undefined,
+      testLines: false,
+      warn: () => undefined,
+    });
+    expect(tools['locate']).toBeUndefined();
+    expect(tools['test_lines']).toBeUndefined();
+    expect(tools['activate']).toBeUndefined();
+    const tapped = await invokeTool('tap', tools['tap']!, { target: 'n4' }, extra);
+    const text = tapped.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n');
+    expect(text).toContain('Tapped #n4.');
+    expect(text).not.toContain('Test line:');
+    expect(text).not.toContain('No test line:');
+    expect(readAllNow).not.toHaveBeenCalled();
+  });
+
+  it('omits activate when addressable windows lack the explicit foreground capability', () => {
+    const { context } = fakeExecutorContext();
+    const { tools } = createSessionCatalog({
+      context,
+      screen: new ScreenPresenter(),
+      locator: {
+        readAllNow: async () => [],
+        operation: () => ({ signal: extra.signal, timeoutMs: 5_000, origin: 'test' }),
+        forAgent: () => ({ readAllNow: async () => [] }),
+      },
+      session: {
+        artifacts: {},
+        windows: {
+          addressable: true,
+          foreground: false,
+          list: async () => ({ screens: [{ id: 'w-1', title: 'Notes' }], primaryId: 'w-1', activeId: 'w-1' }),
+          focus: async () => undefined,
+        },
+      },
+      tools: {},
+      redact: (text) => text,
+      projectRoot: '/project',
+      recorder: undefined,
+      warn: () => undefined,
+    });
+    expect(tools['activate']).toBeUndefined();
+  });
+
+  it('exposes activate when the session declares foreground windows, attaches screenshots in pixel mode, and re-observes on failure', async () => {
+    const { context: base } = fakeExecutorContext();
+    const pixels = { data: new Uint8Array([1, 2, 3, 4]), mediaType: 'image/png' as const, width: 800, height: 600, scale: 1 };
+    const observeCalls: Array<{ pixels?: boolean | undefined } | undefined> = [];
+    let rev = 0;
+    const context = {
+      ...base,
+      observe: async (options?: { readonly pixels?: boolean }) => {
+        observeCalls.push(options);
+        rev += 1;
+        return {
+          revision: `b${String(rev)}`,
+          text: '#n1 window "Inspector"',
+          truncated: false,
+          viewport: { width: 800, height: 600 },
+          ...(options?.pixels === true ? { pixels } : {}),
+        };
+      },
+    };
+    const focused: { id: string; foreground?: boolean }[] = [];
+    const failedCauses: unknown[] = [];
+    let screens = [{ id: 'w-1', title: 'Notes' }, { id: 'w-2', title: 'Inspector' }];
+    let activeId: string | undefined = 'w-2';
+    const screen = new ScreenPresenter();
+    const { tools, readOnly } = createSessionCatalog({
+      context,
+      screen,
+      locator: {
+        readAllNow: async () => [],
+        operation: () => ({ signal: extra.signal, timeoutMs: 5_000, origin: 'test' }),
+        forAgent: () => ({ readAllNow: async () => [] }),
+      },
+      session: {
+        artifacts: {},
+        windows: {
+          addressable: true,
+          foreground: true,
+          list: async () => ({ screens, primaryId: screens[0]?.id, activeId }),
+          focus: async (id, _op, opts) => {
+            focused.push({ id, ...(opts?.foreground === undefined ? {} : { foreground: opts.foreground }) });
+          },
+        },
+      },
+      tools: {},
+      redact: (text) => text,
+      projectRoot: '/project',
+      recorder: undefined,
+      onActionFailed: (cause) => failedCauses.push(cause),
+      warn: () => undefined,
+    });
+    expect(tools['activate']).toBeDefined();
+    expect(readOnly.has('activate')).toBe(false);
+    const result = await invokeTool('activate', tools['activate']!, {}, extra);
+    const text = result.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n');
+    expect(result.isError).not.toBe(true);
+    expect(focused).toEqual([{ id: 'w-2', foreground: true }]);
+    expect(text).toMatch(/^Activated window "Inspector"\.\nNo test line: foreground activation has no test equivalent\./);
+    const draft = await invokeTool('test_lines', tools['test_lines']!, {}, extra);
+    const draftText = draft.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n');
+    expect(draftText).toContain('// activate: no test line: foreground activation has no test equivalent');
+
+    await invokeTool('screenshot', tools['screenshot']!, {}, extra);
+    expect(screen.showingPixels).toBe(true);
+    const withImage = await invokeTool('activate', tools['activate']!, {}, extra);
+    expect(withImage.isError).not.toBe(true);
+    expect(withImage.content.some((part) => part.type === 'image')).toBe(true);
+
+    screens = [];
+    activeId = undefined;
+    const failed = await invokeTool('activate', tools['activate']!, {}, extra);
+    expect(failed.isError).toBe(true);
+    const failedText = failed.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n');
+    expect(failedText).toContain('activate failed: ACTION_FAILED: no open window to activate');
+    expect(failedText).toContain('Screen');
+    expect(failed.content.some((part) => part.type === 'image')).toBe(true);
+    expect(failedCauses).toHaveLength(1);
+    expect(observeCalls.at(-1)?.pixels).toBe(true);
+  });
+
+  it('propagates a post-focus observation failure from activate without retrying observe or calling onActionFailed', async () => {
+    const { context: base } = fakeExecutorContext();
+    const observeError = new TestError('ACTION_FAILED', 'screen read failed after focus');
+    const observe = vi.fn(async () => {
+      throw observeError;
+    });
+    const onActionFailed = vi.fn();
+    const focus = vi.fn(async () => undefined);
+    const { tools } = createSessionCatalog({
+      context: { ...base, observe },
+      screen: new ScreenPresenter(),
+      locator: {
+        readAllNow: async () => [],
+        operation: () => ({ signal: extra.signal, timeoutMs: 5_000, origin: 'test' }),
+        forAgent: () => ({ readAllNow: async () => [] }),
+      },
+      session: {
+        artifacts: {},
+        windows: {
+          addressable: true,
+          foreground: true,
+          list: async () => ({ screens: [{ id: 'w-1', title: 'Notes' }], primaryId: 'w-1', activeId: 'w-1' }),
+          focus,
+        },
+      },
+      tools: {},
+      redact: (text) => text,
+      projectRoot: '/project',
+      recorder: undefined,
+      onActionFailed,
+      warn: () => undefined,
+    });
+    await expect(invokeTool('activate', tools['activate']!, {}, extra)).rejects.toBe(observeError);
+    expect(focus).toHaveBeenCalledOnce();
+    expect(observe).toHaveBeenCalledOnce();
+    expect(onActionFailed).not.toHaveBeenCalled();
+  });
+
+  it('rethrows a runtime hard stop during activate recovery observation while falling back to the failure lead on ordinary observation errors', async () => {
+    const { context: base } = fakeExecutorContext();
+    let observeFailure: unknown = new AgentError('CANCELLED', 'step cancelled during recovery');
+    const observe = vi.fn(async () => {
+      throw observeFailure;
+    });
+    const onActionFailed = vi.fn();
+    const { tools } = createSessionCatalog({
+      context: { ...base, observe },
+      screen: new ScreenPresenter(),
+      locator: {
+        readAllNow: async () => [],
+        operation: () => ({ signal: extra.signal, timeoutMs: 5_000, origin: 'test' }),
+        forAgent: () => ({ readAllNow: async () => [] }),
+      },
+      session: {
+        artifacts: {},
+        windows: {
+          addressable: true,
+          foreground: true,
+          list: async () => ({ screens: [{ id: 'w-1', title: 'Notes' }], primaryId: 'w-1', activeId: 'w-1' }),
+          focus: async () => {
+            throw new TestError('ACTION_FAILED', 'window focus denied');
+          },
+        },
+      },
+      tools: {},
+      redact: (text) => text,
+      projectRoot: '/project',
+      recorder: undefined,
+      onActionFailed,
+      warn: () => undefined,
+    });
+    await expect(invokeTool('activate', tools['activate']!, {}, extra)).rejects.toBe(observeFailure);
+    expect(onActionFailed).not.toHaveBeenCalled();
+
+    observeFailure = new Error('transient observe error');
+    const fallback = await invokeTool('activate', tools['activate']!, {}, extra);
+    expect(fallback.isError).toBe(true);
+    expect(fallback.content).toEqual([{ type: 'text', text: 'activate failed: ACTION_FAILED: window focus denied' }]);
+    expect(onActionFailed).toHaveBeenCalledOnce();
+  });
+
   it('lets a tool failure propagate with its code, for the host to render', async () => {
     const failing: ToolSet[string] = {
       description: 'Capture a fresh observation.',
@@ -223,7 +444,9 @@ describe('invokeTool', () => {
         artifacts: {} as never,
         windows: {
           addressable: true,
+          foreground: true,
           list: async () => ({ screens: [], activeId: undefined, primaryId: undefined }),
+          focus: async () => undefined,
         },
       },
       tools: {},

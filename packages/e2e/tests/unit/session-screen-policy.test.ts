@@ -31,7 +31,7 @@ function catalog() {
     context: { ...context, observe },
     screen: new ScreenPresenter(),
     locator: { forAgent: () => ({ readAllNow }), operation: () => ({ signal: extra.signal, timeoutMs: 1_000, origin: 'test' }) } as never,
-    session: { artifacts: {}, windows: { addressable: false, list: async () => ({ screens: [], activeId: undefined, primaryId: undefined }) } },
+    session: { artifacts: {}, windows: { addressable: false, foreground: false, list: async () => ({ screens: [], activeId: undefined, primaryId: undefined }), focus: async () => undefined } },
     tools: {},
     redact: (text) => text,
     projectRoot,
