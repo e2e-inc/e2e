@@ -264,19 +264,12 @@ impl AndroidSession {
 
     /// Whether `package`'s own visible task for the active user currently has `shown` as its top activity (such as
     /// Settings hosting `com.google.android.settings.intelligence`, an in-task Custom Tab, or an auth screen).
+    /// Groups lines by `Stack id=` header and requires a single `taskId=` in that stack so Android 9-10 multi-task
+    /// stacks (which repeat stack-level `visible=true` and `topActivity=` on every child task) never false-match.
     fn own_task_hosts(&mut self, package: &str, shown: &str, call: &Call) -> Outcome<bool> {
         let user = self.user(call)?;
         let tasks = self.device.cmd(&["activity", "stack", "list"], call)?;
-        let component = format!(": {package}/");
-        let top = format!("topActivity=ComponentInfo{{{shown}/");
-        Ok(tasks.lines().any(|line| {
-            let trimmed = line.trim_start();
-            trimmed.starts_with("taskId=")
-                && trimmed.contains(&component)
-                && trimmed.contains("visible=true")
-                && task_matches_user(trimmed, &user)
-                && trimmed.contains(&top)
-        }))
+        Ok(single_task_stack_hosts(&tasks, package, shown, &user))
     }
 
     /// Waits until the app is in front, or under a prompt of the system. Settings resumes when the app over it is ended, and
@@ -296,7 +289,8 @@ impl AndroidSession {
                 shown => {
                     let taken = shown.is_some() && !front.is_home;
                     lost = lost.filter(|_| taken).or_else(|| taken.then(Instant::now));
-                    if let Some(foreign) = shown.as_deref()
+                    if taken
+                        && let Some(foreign) = shown.as_deref()
                         && (!reclaims || lost.is_some_and(|since| since.elapsed() >= FRONT_LOST))
                         && checked_foreign.as_deref() != Some(foreign)
                     {
@@ -1179,6 +1173,40 @@ fn denied_for_good<'a>(dump: &'a str, user: &str) -> impl Iterator<Item = &'a st
 fn task_matches_user(line: &str, user: &str) -> bool {
     let Some((_, rest)) = line.split_once("userId=") else { return true };
     rest.split(|c: char| !c.is_ascii_digit()).next() == Some(user)
+}
+
+pub(super) fn single_task_stack_hosts(tasks: &str, package: &str, shown: &str, user: &str) -> bool {
+    let component = format!(": {package}/");
+    let top = format!("topActivity=ComponentInfo{{{shown}/");
+    let matches_task = |trimmed: &str| {
+        trimmed.starts_with("taskId=")
+            && trimmed.contains(&component)
+            && trimmed.contains("visible=true")
+            && task_matches_user(trimmed, user)
+            && trimmed.contains(&top)
+    };
+    let mut stack_tasks = 0usize;
+    let mut matched = false;
+    let mut saw_stack_header = false;
+    for line in tasks.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("Stack id=") || trimmed.starts_with("RootTask id=") {
+            if matched && stack_tasks == 1 {
+                return true;
+            }
+            saw_stack_header = true;
+            stack_tasks = 0;
+            matched = false;
+            continue;
+        }
+        if trimmed.starts_with("taskId=") {
+            stack_tasks += 1;
+            if matches_task(trimmed) {
+                matched = true;
+            }
+        }
+    }
+    matched && (!saw_stack_header || stack_tasks == 1)
 }
 
 /// A system service's command says what went wrong in words alone.

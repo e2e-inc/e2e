@@ -376,6 +376,10 @@ fn open_app_succeeds_when_apps_own_visible_task_hosts_a_foreign_top_activity() {
     let params = AppOpenParams { bundle_id: Some("com.android.settings".into()), relaunch: false, ..relaunch() };
     let opened = session.open_app(&params, &call(10_000)).unwrap();
     assert_eq!(opened.bundle_id, "com.android.settings");
+
+    // Multi-task Android 9/10 stack where a separate foreign task is on top must not false-match.
+    let shared_stack = "Stack id=1 bounds=[0,0][1080,2424] displayId=0 userId=0\n  taskId=7: com.android.settings/.Settings bounds=[0,0][1080,2424] userId=0 visible=true topActivity=ComponentInfo{com.other.app/.Main}\n  taskId=8: com.other.app/.Main bounds=[0,0][1080,2424] userId=0 visible=true topActivity=ComponentInfo{com.other.app/.Main}";
+    assert!(!control::single_task_stack_hosts(shared_stack, "com.android.settings", "com.other.app", "0"));
 }
 
 /// A phone that says every app started, and has Settings in front until `forward` ran for the start that came after the first.
