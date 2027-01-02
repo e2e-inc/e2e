@@ -1020,7 +1020,7 @@ fn under_service(mut app: RawSnapshot, mut service: RawSnapshot) -> RawSnapshot 
 /// The banner of a notification among the nodes of SpringBoard, which draws it over the app in front. SpringBoard lists a
 /// banner, and the platter in it, more than once.
 pub fn banner(home: &[RawNode]) -> Option<Vec<RawNode>> {
-    let kept = ios_tree::banner_nodes(
+    let kept = ios_tree::nodes_over_app(
         home,
         |node| node.identifier.as_deref() == Some(BANNER) && !node.rect.is_empty(),
         |node| node.identifier.is_some(),

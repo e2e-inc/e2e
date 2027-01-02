@@ -1200,13 +1200,17 @@ pub fn face_user(elements: &mut [Element], orientation: Orientation, upright: Vi
 /// The banner of a notification among the elements of the home screen, to be listed in the window of the app that it is
 /// drawn over. The home screen lists a banner, and the platter in it, more than once.
 pub fn banner(home: &[Element]) -> Option<Vec<Element>> {
-    let kept = ios_tree::banner_nodes(
+    let kept = ios_tree::nodes_over_app(
         home,
         |element| element.identifier == BANNER && !element.frame.is_empty(),
         |element| !element.identifier.is_empty(),
         |element, depth| (depth, element.kind, element.identifier.as_str(), element.label.as_str(), element.frame),
     )?;
-    Some(kept.into_iter().map(|(index, depth)| Element { depth, system: true, in_transition: false, ..home[index].clone() }).collect())
+    Some(over_app(home, kept))
+}
+
+fn over_app(home: &[Element], kept: Vec<(usize, u32)>) -> Vec<Element> {
+    kept.into_iter().map(|(index, depth)| Element { depth, system: true, in_transition: false, ..home[index].clone() }).collect()
 }
 
 /// Whether the home screen, while it is the app in front, still shows an app: under a system alert, and for a moment after
@@ -1222,9 +1226,14 @@ pub fn system_alert(home: &[Element], bundle_id: &str) -> Option<Vec<Element>> {
     if !shows_app(home, bundle_id) {
         return None;
     }
-    let at = home.iter().rposition(|element| element.kind == ALERT && !element.frame.is_empty())?;
-    let (end, shift) = (subtree_ends(home)[at], home[at].depth.saturating_sub(1));
-    Some(home[at..end].iter().map(|element| Element { depth: element.depth - shift, system: true, in_transition: false, ..element.clone() }).collect())
+    // A button that is listed again may be in another holder, or in the button itself.
+    let kept = ios_tree::nodes_over_app(
+        home,
+        |element| element.kind == ALERT && !element.frame.is_empty(),
+        |element| element.kind == BUTTON && !element.label.is_empty() && !element.frame.is_empty(),
+        |element, _| (element.kind, element.identifier.as_str(), element.label.as_str(), element.frame),
+    )?;
+    Some(over_app(home, kept))
 }
 
 /// Whether a point is on the banner that the home screen draws over the app.
@@ -2940,6 +2949,13 @@ mod tests {
         let parts: Vec<_> = alert.iter().map(|element| (element.depth, element.label.as_str())).collect();
         assert_eq!(parts, [(1, "Send You Notifications"), (2, "Notifications may include alerts"), (2, "Don’t Allow"), (2, "Allow")]);
         assert!(alert.iter().all(|element| element.system));
+        // Some versions of iOS list each button twice, with the same name, identifier, and frame.
+        let allow = |depth| Element { depth, identifier: "kTCCServiceMicrophone-allow-button".into(), ..home[9].clone() };
+        for again in [4, 5] {
+            let twice = [&home[..9], &[allow(4), allow(again)]].concat();
+            let alert = system_alert(&twice, "dev.e2e.benchmark").expect("it is up over the app");
+            assert_eq!(alert.iter().filter(|element| element.label == "Allow").count(), 1, "listed again at depth {again}");
+        }
         // Over the home screen, or over another app, nothing of this app shows.
         assert!(system_alert(&home, "com.apple.Preferences").is_none());
         assert!(system_alert(&home[..6], "dev.e2e.benchmark").is_none());

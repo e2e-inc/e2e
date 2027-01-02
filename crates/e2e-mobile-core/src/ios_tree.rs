@@ -415,15 +415,15 @@ pub const BANNER: &str = "NotificationShortLookView";
 /// The accessibility identifier UIKit gives the dimmed region around a presented popover.
 pub const AROUND_POPOVER: &str = "PopoverDismissRegion";
 
-/// The positions and shifted depths of the non-repeated nodes in a notification banner on the home screen.
-/// SpringBoard lists a banner, and the platter in it, more than once.
-pub fn banner_nodes<'a, T: Nested, K: PartialEq>(
+/// The positions and shifted depths of the non-repeated nodes in what the home screen draws over an app. SpringBoard lists
+/// a banner and the platter in it more than once, and on some versions of iOS the buttons of a system alert too.
+pub fn nodes_over_app<'a, T: Nested, K: PartialEq>(
     home: &'a [T],
-    is_banner: impl Fn(&T) -> bool,
-    has_identifier: impl Fn(&T) -> bool,
+    is_top: impl Fn(&T) -> bool,
+    may_repeat: impl Fn(&T) -> bool,
     key: impl Fn(&'a T, u32) -> K,
 ) -> Option<Vec<(usize, u32)>> {
-    let at = home.iter().rposition(is_banner)?;
+    let at = home.iter().rposition(is_top)?;
     let (end, shift) = (subtree_ends(home)[at], home[at].depth().saturating_sub(1));
     let mut kept: Vec<(usize, u32, K)> = Vec::new();
     let mut repeated: Option<u32> = None;
@@ -433,7 +433,7 @@ pub fn banner_nodes<'a, T: Nested, K: PartialEq>(
             continue;
         }
         let item_key = key(item, depth);
-        repeated = (has_identifier(item) && kept.iter().any(|(_, _, seen)| *seen == item_key)).then_some(depth);
+        repeated = (may_repeat(item) && kept.iter().any(|(_, _, seen)| *seen == item_key)).then_some(depth);
         if repeated.is_none() {
             kept.push((at + offset, depth, item_key));
         }
