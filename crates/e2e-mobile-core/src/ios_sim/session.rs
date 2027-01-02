@@ -48,6 +48,10 @@ const PUSH_LIMIT: Duration = Duration::from_millis(1000);
 /// How long a swipe back gets to change the screen. A pop takes about half a second.
 const GOES_BACK: Duration = Duration::from_secs(2);
 
+/// How long after the finger of a swipe back lifted a quiet, unchanged screen may still start to leave. Every observed real
+/// pop starts changing before the finger lifts.
+const STAYS: Duration = Duration::from_millis(350);
+
 /// How long a list may coast on after a fling. A touch meanwhile only stops it, and WebKit reports where its elements are
 /// too seldom to tell from that whether they move.
 const COAST: Duration = Duration::from_millis(3000);
@@ -1247,16 +1251,20 @@ impl State {
     }
 
     /// Whether the app shows something else than before a swipe back. What the finger only pulled along springs back, so a
-    /// change counts once it holds still.
+    /// change counts once it holds still; a quiet, unchanged screen gives up early after `STAYS`.
     fn went_back(&mut self, before: &Look, call: &Call) -> Outcome<bool> {
         let started = Instant::now();
         let mut last: Option<Look> = None;
         self.until(GOES_BACK, call, |state, call| {
+            let asked = started.elapsed();
             let look = state.look(call)?;
-            let holds = state.quiet_for() >= AT_REST || last.as_ref().is_some_and(|last| tree::same_screen(&look.list, &last.list));
-            let done = holds && !state.waits_for_transition(&look, started) && !look.shows_same(before);
+            let quiet = state.quiet_for() >= AT_REST;
+            let same = look.shows_same(before);
+            let holds = quiet || last.as_ref().is_some_and(|last| tree::same_screen(&look.list, &last.list));
+            let done = holds && !state.waits_for_transition(&look, started) && !same;
+            let stays = same && stays_put(asked, quiet, tree::drops_touches(&look.list)) && state.stalls(call)?.is_zero();
             last = Some(look);
-            Ok(done)
+            Ok(done || stays)
         })?;
         Ok(last.is_some_and(|last| !last.shows_same(before)))
     }
@@ -2133,6 +2141,10 @@ impl MobileSession for Session {
     }
 }
 
+fn stays_put(since_lift: Duration, quiet: bool, in_transition: bool) -> bool {
+    since_lift >= STAYS && quiet && !in_transition
+}
+
 fn shares_network() -> DriverFailure {
     DriverFailure::unsupported("an iOS simulator shares this Mac's network, which it cannot turn off")
 }
@@ -2204,6 +2216,14 @@ mod tests {
         let fails_once = move |_| if tries.replace(tries.get() + 1) == 0 { Err(DriverFailure::engine("no answer")) } else { Ok(()) };
         let mut bar = StatusBar { fixed: true, set: Box::new(fails_once) };
         assert_eq!([bar.free().is_err(), bar.free() == Ok(true), bar.free() == Ok(false)], [true; 3], "it is freed the next time");
+    }
+
+    #[test]
+    fn a_back_swipe_only_gives_up_early_once_a_quiet_screen_stayed_put_past_grace() {
+        assert!(!stays_put(STAYS - Duration::from_millis(1), true, false));
+        assert!(!stays_put(STAYS, false, false), "a screen that is still drawing may be popping");
+        assert!(!stays_put(STAYS, true, true), "a view controller in transition may still finish");
+        assert!(stays_put(STAYS, true, false));
     }
 
     #[test]
