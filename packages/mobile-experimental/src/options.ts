@@ -99,9 +99,9 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * Every frame of a running animation changes the tree, so a 150 ms
    * window still catches a transition in flight; raise it for slow devices
    * or apps that settle in stages, or lower it to 0 to keep only the first
-   * re-observation. A test's steps do not settle, except `screen.back()`:
-   * `expect` verifies their outcome, and `transition` covers a control that is
-   * still arriving.
+   * re-observation. A test's steps do not settle, except the drags that scroll
+   * a node into view: `expect` verifies their outcome, and `transition` covers
+   * a control that is still arriving.
    */
   readonly settle?: number | false | undefined;
   /**
