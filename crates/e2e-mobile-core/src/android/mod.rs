@@ -49,6 +49,9 @@ const RELEASE: Duration = Duration::from_secs(8);
 /// Minimum cleanup budget when a caller closes with little or no budget left.
 const RELEASE_LEAST: Duration = Duration::from_secs(4);
 
+/// Per-step cap during session release so one hung step cannot starve remaining restores.
+const RELEASE_STEP: Duration = Duration::from_secs(2);
+
 /// How long a phone that dropped off ADB may take to come back. A cable that slipped or a hub that reset takes one to three
 /// seconds, and one that was pulled for good should not hold its test up for long.
 const RECONNECTS: Duration = Duration::from_secs(5);
@@ -320,16 +323,17 @@ impl AndroidSession {
     }
 
     /// Gives back what outlives the server on the device, sharing one bounded deadline across `close()` and `Drop`.
+    /// ADB-only restores run ahead of agent-dependent locale rollback so a hung device agent cannot starve them.
     fn release(&mut self, call: &Call) {
         let limit = call.remaining().clamp(RELEASE_LEAST, RELEASE);
         let ending = self.ending.get_or_insert_with(|| call.cleanup(limit)).clone();
-        let step = || ending.capped(CLEANUP);
-        let _ = self.restore_locale(&step());
+        let step = || ending.capped(RELEASE_STEP);
         let _ = self.stop_standing_in(&step());
         let _ = self.give_back_location(&step());
         let _ = self.give_back_wifi(&step());
         self.restore_wifi_on_flights(&step());
         self.touches.restore(&self.device, &step());
+        let _ = self.restore_locale(&step());
         if let Some(mut recording) = self.recording.take() {
             recording.discard_within(&step());
         }
