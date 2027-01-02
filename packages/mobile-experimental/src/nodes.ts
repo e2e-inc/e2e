@@ -420,6 +420,7 @@ const SYSTEM_BAR_MIN_SPAN_SHARE = 0.9;
 const STATUS_ICON_BAND_SHARE = 0.08;
 const STATUS_ICON_MAX_WIDTH_SHARE = 0.5;
 const STATUS_ICON_KINDS: ReadonlySet<string> = new Set(['text-view', 'image-view', 'frame-layout', 'linear-layout', 'view', 'view-group']);
+const LAUNCHER_PACKAGES: ReadonlySet<string> = new Set(['com.google.android.apps.nexuslauncher', 'com.android.launcher3']);
 const NAV_BAR_TITLES: ReadonlySet<string> = new Set(['Navigation bar', 'Taskbar']);
 const NAV_BAR_IDS = [':id/navbuttons_view', ':id/navigation_bar_frame', ':id/recent_apps'] as const;
 
@@ -448,8 +449,10 @@ function isSystemBar(
     return isEdgeBarStrip(rect, screen);
   }
   if (!isEdgeBarStrip(rect, screen)) return false;
-  const foreign = node.bundleId !== undefined && node.bundleId !== appBundleId;
-  return (foreign && NAV_BAR_TITLES.has(node.windowTitle ?? '')) || hasNavChrome();
+  const owner = node.bundleId ?? appBundleId;
+  const isForeign = owner !== appBundleId;
+  if (isForeign && NAV_BAR_TITLES.has(node.windowTitle ?? '')) return true;
+  return (isForeign || (owner !== undefined && LAUNCHER_PACKAGES.has(owner))) && hasNavChrome();
 }
 
 function isBehind(keyboard: Rect | undefined, rect: Rect | undefined, screen: ViewportSize, android: boolean): boolean {

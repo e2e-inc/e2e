@@ -144,24 +144,28 @@ describe('snapshot projection', () => {
     );
     const names = projected.index.map((entry) => entry.node.name).filter((name) => name !== undefined);
     expect(names).toEqual(['Back', 'Rail']);
+  });
 
-    const onLauncher = projectSnapshot(
+  it.each([
+    { owner: 'the Pixel launcher', app: 'com.google.android.apps.nexuslauncher', names: ['Content'] },
+    { owner: 'the AOSP launcher', app: 'com.android.launcher3', names: ['Content'] },
+    { owner: 'an ordinary app', app: 'com.example.switcher', names: ['Content', 'Recents'] },
+  ])('projects $names when an edge strip with a recent_apps button belongs to $owner under test', ({ app, names }) => {
+    const landscape = { width: 914, height: 411 };
+    let counter = 0;
+    const { index } = projectSnapshot(
       rawNodes(
         [
           { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 914, height: 411 } },
-          { depth: 1, role: 'android.widget.TextView', label: 'Chrome', rect: { x: 100, y: 100, width: 100, height: 100 } },
+          { depth: 1, role: 'android.widget.TextView', label: 'Content', rect: { x: 100, y: 100, width: 100, height: 100 } },
           { depth: 0, role: 'android.widget.FrameLayout', rect: { x: 866, y: 0, width: 48, height: 411 } },
-          { depth: 1, role: 'android.widget.ImageView', identifier: `${launcher}:id/recent_apps`, label: 'Recents', rect: { x: 868, y: 62, width: 44, height: 71 } },
+          { depth: 1, role: 'android.widget.ImageView', identifier: `${app}:id/recent_apps`, label: 'Recents', rect: { x: 868, y: 62, width: 44, height: 71 } },
         ],
         landscape,
       ),
-      {
-        mintId: () => `n${++counter}`,
-        viewport: landscape,
-        app: launcher,
-      },
+      { mintId: () => `n${++counter}`, viewport: landscape, app },
     );
-    expect(onLauncher.index.map((entry) => entry.node.name).filter((name) => name !== undefined)).toEqual(['Chrome']);
+    expect(index.map((entry) => entry.node.name).filter((name) => name !== undefined)).toEqual(names);
   });
 
   it('normalizes XCTest PascalCase element types onto the role vocabulary', () => {
