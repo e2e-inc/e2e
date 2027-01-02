@@ -108,7 +108,10 @@ export function harmonyDevice(options: MobileOptions): string | undefined {
   return process.env[DEVICE_VARIABLE]?.trim() || (typeof options.device === 'string' ? options.device : undefined);
 }
 
-export async function harmonyPhone(client: AgentDeviceClient, binding: Pick<SlotBinding, 'device' | 'deviceId'> | undefined, session: string, signal: AbortSignal, reclaim?: (owner: string) => Promise<boolean>): Promise<HarmonyPhone> {
+export async function harmonyPhone(client: AgentDeviceClient, binding: Pick<SlotBinding, 'device' | 'deviceId'> | undefined, session: string, signal: AbortSignal, options: {
+  reclaim?: (owner: string) => Promise<boolean>;
+  prepare?: PoolPrepareInfo | undefined;
+} = {}): Promise<HarmonyPhone> {
   const selected = binding?.deviceId ?? binding?.device;
   const inventory = await runCommand('devices', () => client.devices.list({ platform: 'harmonyos' }), signal);
   const connected = inventory.filter((item) => item.platform === 'harmonyos' && item.kind === 'device' && item.target === 'mobile' && item.booted);
@@ -119,8 +122,13 @@ export async function harmonyPhone(client: AgentDeviceClient, binding: Pick<Slot
     throw new EngineError('ENGINE_FAILURE', `${reason} ${selected ?? 'this target'}. Check hdc list targets and select one HDC serial with --device.`, { retryable: false });
   }
   const phone = matches[0]!;
-  if (phone.claimedBy && phone.claimedBy.session !== session && !(await reclaim?.(phone.claimedBy.session))) {
-    throw new EngineError('ENGINE_FAILURE', `HarmonyOS phone ${phone.id} is held by session "${phone.claimedBy.session}". Close that session before running this target.`, { retryable: false });
+  if (options.prepare?.reservedDevices?.has(phone.id)) {
+    throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `device ${phone.id} is reserved for a worker in this run`);
+  }
+  if (phone.claimedBy && phone.claimedBy.session !== session && !(await options.reclaim?.(phone.claimedBy.session))) {
+    const message = `HarmonyOS phone ${phone.id} is held by session "${phone.claimedBy.session}". Close that session before running this target.`;
+    if (options.prepare?.device !== undefined) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', message);
+    throw new EngineError('DEVICE_BUSY', message, { retryable: false });
   }
   return phone;
 }
@@ -295,7 +303,7 @@ export class DevicePool {
       const selected = typeof device === 'string' ? namedDevice(device) : undefined;
       return { size: 1, bind: async (info) => {
         const session = this.sessionFor(info.runId, 0, info.targetName);
-        const phone = await this.harmonyPhone(this.createClient(session), { device: selected }, session, info.signal);
+        const phone = await this.harmonyPhone(this.createClient(session), { device: selected }, session, info.signal, info);
         return [{ deviceId: phone.id }];
       }, candidates: async () => [] };
     }
@@ -333,8 +341,8 @@ export class DevicePool {
     return `${this.prefix}-${OWNER}${owned?.tail ?? ''}${context}`;
   }
 
-  harmonyPhone(client: AgentDeviceClient, binding: Pick<SlotBinding, 'device' | 'deviceId'> | undefined, session: string, signal: AbortSignal) {
-    return harmonyPhone(client, binding, session, signal, (owner) => this.closeDeadSession(owner));
+  harmonyPhone(client: AgentDeviceClient, binding: Pick<SlotBinding, 'device' | 'deviceId'> | undefined, session: string, signal: AbortSignal, prepare?: PoolPrepareInfo) {
+    return harmonyPhone(client, binding, session, signal, { reclaim: (owner) => this.closeDeadSession(owner), prepare });
   }
 
   private async closeDeadSession(owner: string): Promise<boolean> {

@@ -368,17 +368,27 @@ describe('local HarmonyOS target', () => {
     expect(h.fake.lastArgs('apps.open')).toMatchObject({ serial: expected });
   });
 
+  it('refuses a held phone requested by a launch or reserved by this run', async () => {
+    const h = harness({ platform: 'harmonyos' });
+    h.fake.respond('devices.list', () => [{ ...phone, claimedBy: { session: 'busy' } }]);
+    const unsupported = { code: 'UNSUPPORTED_CAPABILITY' };
+    await expect(h.prepare({ overrides: { device: phone.name } })).rejects.toMatchObject(unsupported);
+    await expect(h.prepare({ reservedResources: [phone.id] })).rejects.toMatchObject(unsupported);
+    expect(h.fake.methods()).toEqual(['devices.list', 'devices.list']);
+  });
+
   it.each([
     { inventory: [], error: /No connected/ },
     { inventory: [{ ...phone, kind: 'emulator' }], error: /No connected/ },
     { inventory: [{ ...phone, booted: false }], error: /No connected/ },
     { inventory: [phone, other], error: /Multiple connected/ },
-    { inventory: [{ ...phone, claimedBy: { session: 'busy' } }], error: /held by session "busy"/ },
-  ])('refuses an unusable inventory before any device action', async ({ inventory, error }) => {
+    { inventory: [{ ...phone, claimedBy: { session: 'busy' } }], code: 'DEVICE_BUSY', error: /held by session "busy"/ },
+  ])('refuses an unusable inventory before any device action', async ({ inventory, code = 'ENGINE_FAILURE', error }) => {
     const h = harness({ platform: 'harmonyos' });
     h.fake.respond('devices.list', () => inventory);
-    await expect(h.prepare()).rejects.toThrow(error);
-    await expect(h.start()).rejects.toThrow(error);
+    const failure = { code, retryable: false, message: expect.stringMatching(error) };
+    await expect(h.prepare()).rejects.toMatchObject(failure);
+    await expect(h.start()).rejects.toMatchObject(failure);
     expect(h.fake.methods()).toEqual(['devices.list', 'devices.list', 'sessions.close']);
   });
 
