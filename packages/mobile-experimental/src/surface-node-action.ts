@@ -187,9 +187,7 @@ export class NodeAction {
   }
 
   private async focus(target: NodeBinding): Promise<unknown> {
-    const { role, states } = target.node;
-    const focusable = role === 'textbox' || role === 'searchbox' || (role === 'combobox' && states?.readonly === false);
-    if (!focusable) throw unsupported(`only editable fields take focus; node ${target.id} is ${role ?? 'unknown'}`);
+    if (!isFocusableField(target.node)) throw unsupported(`only editable fields take focus; node ${target.id} is ${target.node.role ?? 'unknown'}`);
     if (this.deterministic && this.fieldFocus(target) === 'confirmed') return undefined;
     return this.tap(target);
   }
@@ -337,8 +335,8 @@ export class NodeAction {
 
   private fieldFocus(field: NodeBinding): 'pending' | 'confirmed' | undefined {
     const screen = this.host.rest.unchanged;
-    const { role, states } = field.node;
-    if (screen?.capture.focusRead === undefined || !screen.read.complete || field.aim === undefined || role !== 'textbox') return undefined;
+    const { states } = field.node;
+    if (screen?.capture.focusRead === undefined || !screen.read.complete || field.aim === undefined || !isFocusableField(field.node)) return undefined;
     if (states?.disabled || states?.hidden || states?.secure || states?.readonly) return undefined;
     const { index } = screen;
     if (!index.some((entry) => entry.id === field.id)) return undefined;
@@ -375,4 +373,8 @@ export class NodeAction {
     if (found.node.role !== original.node.role) throw coverMoved(original);
     return found;
   }
+}
+
+function isFocusableField({ role, states }: NodeBinding['node']): boolean {
+  return role === 'textbox' || role === 'searchbox' || (role === 'combobox' && states?.readonly === false);
 }
