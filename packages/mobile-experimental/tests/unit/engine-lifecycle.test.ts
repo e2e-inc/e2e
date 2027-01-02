@@ -907,4 +907,159 @@ describe('lifecycle', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(snapshots).toBe(1);
   });
+
+  const sysBack = { index: 2, role: 'android.widget.ImageView', label: 'Back', touchable: true, bundleId: 'com.android.systemui', rect: { x: 0, y: 860, width: 100, height: 54 }, depth: 0 };
+  const shell = {
+    ...SETTINGS_SNAPSHOT,
+    appBundleId: 'com.google.android.contacts',
+    nodes: [
+      { index: 0, role: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 411, height: 914 }, depth: 0 },
+      { index: 1, role: 'android.widget.LinearLayout', identifier: 'android:id/content', rect: { x: 0, y: 0, width: 411, height: 914 }, depth: 1 },
+      sysBack,
+    ],
+  };
+  const drawn = {
+    ...shell,
+    nodes: [
+      ...shell.nodes,
+      { index: 3, role: 'android.widget.TextView', label: 'Search contacts', rect: { x: 16, y: 60, width: 300, height: 48 }, depth: 2 },
+    ],
+  };
+
+  it('waits for Android app content when openApp lands on a blank shell, retries unreadable reads, respects disposal, and caps permanently bare screens', async () => {
+    vi.useFakeTimers();
+    const h = harness({ platform: 'android', bundleId: 'com.google.android.contacts' });
+    let fullCalls = 0;
+    h.fake.respond('snapshot', (params) => {
+      if (params?.interactiveOnly === true) return { ...shell, nodes: [sysBack] };
+      fullCalls += 1;
+      if (fullCalls === 1) throw unreadable();
+      return fullCalls < 3 ? shell : drawn;
+    });
+    const opening = openHandle(h);
+    await vi.advanceTimersByTimeAsync(500);
+    await opening;
+    expect(fullCalls).toBe(3);
+
+    const bareShell = { ...shell, appBundleId: 'com.example.canvas' };
+    const bare = harness({ platform: 'android', bundleId: 'com.example.canvas' });
+    let bareCalls = 0;
+    bare.fake.respond('snapshot', (params) => {
+      if (params?.interactiveOnly === true) return { ...bareShell, nodes: [] };
+      bareCalls += 1;
+      return bareShell;
+    });
+    const bareStarted = Date.now();
+    let bareDoneAt = 0;
+    const bareOpening = openHandle(bare).then(() => {
+      bareDoneAt = Date.now();
+    });
+    await vi.advanceTimersByTimeAsync(3_500);
+    await bareOpening;
+    expect(bareDoneAt - bareStarted).toBeLessThanOrEqual(3_000);
+    expect(bareCalls).toBeGreaterThanOrEqual(20);
+
+    const closing = harness({ platform: 'android', bundleId: 'com.google.android.contacts' });
+    const waitRead = deferred();
+    const reachedFull = deferred();
+    closing.fake.respond('snapshot', async (params) => {
+      if (params?.interactiveOnly === true) return { ...shell, nodes: [] };
+      reachedFull.resolve();
+      await waitRead.promise;
+      return shell;
+    });
+    await closing.start();
+    await closing.open();
+    const pendingOpen = closing.handle.openApp!(undefined, operation());
+    const rejected = expect(pendingOpen).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await reachedFull.promise;
+    const disposing = closing.handle.dispose(cleanup());
+    waitRead.resolve();
+    await Promise.all([rejected, disposing]);
+
+    const ios = harness({ platform: 'ios' });
+    let iosFullCalls = 0;
+    ios.fake.respond('snapshot', (params) => {
+      if (params?.interactiveOnly !== true) iosFullCalls += 1;
+      return { ...SETTINGS_SNAPSHOT, nodes: [] };
+    });
+    await openHandle(ios);
+    expect(iosFullCalls).toBe(0);
+  });
+
+  it('app.open() cancels a stalled full read of a blank Android screen after 3 s and reads again', async () => {
+    vi.useFakeTimers();
+    const h = harness({ platform: 'android', bundleId: 'com.google.android.contacts' });
+    await h.start();
+    await h.open();
+    const stalled: AbortSignal[] = [];
+    let retried = false;
+    h.fake.respond('snapshot', (params, call) => {
+      if (params?.interactiveOnly === true) return { ...shell, nodes: [sysBack] };
+      if (stalled.length > 0) {
+        retried = true;
+        return drawn;
+      }
+      stalled.push(call.signal);
+      return new Promise(() => undefined);
+    });
+    const opening = h.handle.openApp!(undefined, { ...operation(), timeoutMs: 10_000 });
+    await vi.advanceTimersByTimeAsync(2_900);
+    expect(stalled.map((signal) => signal.aborted)).toEqual([false]);
+    await vi.advanceTimersByTimeAsync(600);
+    await opening;
+    expect(stalled.map((signal) => signal.aborted)).toEqual([true]);
+    expect(retried).toBe(true);
+  });
+
+  it('app.open() fails with the last read failure when no full read of a blank Android screen is answered', async () => {
+    vi.useFakeTimers();
+    const h = harness({ platform: 'android', bundleId: 'com.google.android.contacts' });
+    await h.start();
+    await h.open();
+    h.fake.respond('snapshot', (params) => {
+      if (params?.interactiveOnly === true) return { ...shell, nodes: [sysBack] };
+      throw unreadable();
+    });
+    const started = Date.now();
+    const rejected = expect(h.handle.openApp!(undefined, { ...operation(), timeoutMs: 10_000 })).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringMatching(/its screen stayed unreadable: .*no content to read yet/),
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await rejected;
+    expect(Date.now() - started).toBeLessThanOrEqual(10_000);
+  });
+
+  it('app.open() keeps an earlier full read failure when a slow read of a blank Android screen leaves no time for another', async () => {
+    vi.useFakeTimers();
+    const h = harness({ platform: 'android', bundleId: 'com.google.android.contacts' });
+    await h.start();
+    await h.open();
+    const slow = deferred();
+    let fullReads = 0;
+    let slowRead: AbortSignal | undefined;
+    h.fake.respond('snapshot', async (params, call) => {
+      if (params?.interactiveOnly === true) {
+        if (fullReads > 0) {
+          slowRead = call.signal;
+          await slow.promise;
+        }
+        return { ...shell, nodes: [sysBack] };
+      }
+      fullReads += 1;
+      throw unreadable();
+    });
+    const rejected = expect(h.handle.openApp!(undefined, { ...operation(), timeoutMs: 10_000 })).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringMatching(/its screen stayed unreadable: .*no content to read yet/),
+    });
+    await vi.advanceTimersByTimeAsync(9_749);
+    const readsBefore = fullReads;
+    slow.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await rejected;
+    expect(slowRead?.aborted).toBe(false);
+    expect(fullReads).toBe(readsBefore);
+  });
 });

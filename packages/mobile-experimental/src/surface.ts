@@ -117,7 +117,7 @@ export class NativeMobileSurface {
       options,
       link,
       rest: this.rest,
-      readInteractive: (operation, input) => this.snapshot(operation.signal, true, input),
+      readSnapshot: (operation, input, interactiveOnly) => this.snapshot(operation.signal, interactiveOnly, input),
       screenReplaced: () => this.screenReplaced(),
     });
     this.actions = new SurfaceActions(host, (ref) => this.resolveRef(ref));

@@ -12,7 +12,7 @@ import { boundedCall, invalidState, sleep, unsupported, type InputBudget, type O
 import type { Capture } from './screen.ts';
 import type { DriverLink, Run } from './surface-link.ts';
 import type { ScreenRest } from './surface-rest.ts';
-import type { AppOpenParams, Envelope, ForegroundAppInfo, Permission, PermissionState, RawSnapshot } from './wire.ts';
+import type { AppOpenParams, Envelope, ForegroundAppInfo, Permission, PermissionState, RawNode, RawSnapshot } from './wire.ts';
 
 /** How `app.install()` puts a build on the device. */
 export interface InstallAppOptions {
@@ -59,6 +59,26 @@ const LAUNCH_READ_RETRY_CAP_MS = 10_000;
 
 const LAUNCH_FRONT_CAP_MS = 2_000;
 
+const ANDROID_CONTENT_POLL_MS = 100;
+
+const ANDROID_CONTENT_CAP_MS = 3_000;
+
+const ANDROID_DRAWN_ROLE = /^(?:.*\.)?(?:ImageView|SurfaceView|GLSurfaceView|TextureView|WebView|VideoView|ProgressBar|SeekBar)$/;
+
+function isAppDrawnNode(node: RawNode, appBundleId: string | undefined): boolean {
+  if (node.onKeyboard === true || node.invisible === true || node.behind === true) return false;
+  if (node.bundleId !== undefined && node.bundleId !== appBundleId) return false;
+  const text = node.label ?? node.value ?? node.placeholder ?? node.contentDescription;
+  if ((text?.trim() ?? '') !== '') return true;
+  if (node.touchable === true || node.editable === true || node.scrollable === true) return true;
+  return ANDROID_DRAWN_ROLE.test(node.role);
+}
+
+function hasAndroidContent(raw: RawSnapshot): boolean {
+  if (raw.truncated === true && raw.appBundleId === undefined) return false;
+  return raw.nodes.some((node) => isAppDrawnNode(node, raw.appBundleId));
+}
+
 interface OpenApps {
   readonly launched: Map<string, string>;
   readonly suspects: Map<string, Suspicion>;
@@ -70,7 +90,7 @@ interface AppsHost {
   readonly options: MobileOptions;
   readonly link: DriverLink;
   readonly rest: ScreenRest;
-  readonly readInteractive: (operation: Operation, input: InputBudget) => Promise<Capture>;
+  readonly readSnapshot: (operation: Operation, input: InputBudget, interactiveOnly: boolean) => Promise<Capture>;
   readonly screenReplaced: () => void;
 }
 
@@ -247,11 +267,15 @@ export class SurfaceApps {
       if (signal.aborted) throw cancelled(`${label} cancelled`);
       try {
         const read = boundedCall({ signal, timeoutMs: until.remaining() });
-        const { raw } = await this.host.readInteractive(read, this.host.rest.inputBudget(label, read));
+        const { raw } = await this.host.readSnapshot(read, this.host.rest.inputBudget(label, read), true);
         instead = await this.inFrontInstead(app, raw, read);
         sameHandle();
-        if (instead === undefined) return;
-        away ??= new Deadline(LAUNCH_FRONT_CAP_MS);
+        if (instead === undefined) {
+          last = this.platform === 'android' && !hasAndroidContent(raw) ? await this.waitForAndroidContent(label, sameHandle, until, signal, last) : undefined;
+          if (last === undefined) return;
+        } else {
+          away ??= new Deadline(LAUNCH_FRONT_CAP_MS);
+        }
       } catch (cause) {
         if (signal.aborted) throw cause;
         if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') break;
@@ -274,6 +298,32 @@ export class SurfaceApps {
       retryable: false,
       ...(last === undefined ? {} : { cause: last }),
     });
+  }
+
+  private async waitForAndroidContent(label: string, sameHandle: () => void, until: Deadline, signal: AbortSignal, before: Error | undefined): Promise<Error | undefined> {
+    const cap = new Deadline(Math.min(ANDROID_CONTENT_CAP_MS, Math.floor(until.remaining() / 2)));
+    let readable = false;
+    let unread = before;
+    while (!cap.expired()) {
+      sameHandle();
+      if (signal.aborted) throw cancelled(`${label} cancelled`);
+      try {
+        const read = boundedCall({ signal, timeoutMs: cap.remaining() });
+        const { raw } = await this.host.readSnapshot(read, this.host.rest.inputBudget(label, read), false);
+        if (hasAndroidContent(raw)) return undefined;
+        readable = true;
+      } catch (cause) {
+        sameHandle();
+        const timedOut = cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT';
+        if (signal.aborted || (!timedOut && !isUnreadableScreen(cause))) throw cause;
+        unread = cause as Error;
+      }
+      if (cap.remaining() <= ANDROID_CONTENT_POLL_MS) break;
+      await sleep(ANDROID_CONTENT_POLL_MS, signal);
+    }
+    sameHandle();
+    if (signal.aborted) throw cancelled(`${label} cancelled`);
+    return readable ? undefined : unread;
   }
 
   private launchedId(app: string): string {
