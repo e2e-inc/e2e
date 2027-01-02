@@ -1603,20 +1603,24 @@ fn backspace_requires_focus_or_requested_ime_while_enter_does_not() {
 }
 
 #[test]
-fn a_keyboard_that_stays_after_the_focus_moved_is_a_failure_that_changed_something() {
-    for (tabs_that_work, delivered) in [(0, false), (1, true)] {
-        let mut tabs = 0;
-        let engine = FakeEngine::replying(move |command| match command {
-            "ping" => b"ERR no\n".to_vec(),
-            "input ime" => ok(r#"{ "startInputs": 1, "editorInputType": "0x1", "imeRequestedVisible": true }"#),
-            _ => {
-                tabs += 1;
-                if tabs > tabs_that_work { b"ERR no app process in this instance\n".to_vec() } else { ok("ok\n") }
-            }
-        });
-        let failure = engine.session().dismiss_keyboard(&call(5000)).unwrap_err();
-        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::AppNotOpen, delivered));
-    }
+fn dismiss_keyboard_leaves_focus_alone_and_reports_no_open_app() {
+    let engine = FakeEngine::replying(|command| match command {
+        "ping" => ok("pong\n"),
+        "dump-views" => WEB.to_vec(),
+        "layers" => LAYERS.to_vec(),
+        "input ime" => ok(r#"{ "startInputs": 1, "editorInputType": "0x1", "imeRequestedVisible": true }"#),
+        _ => ok("ok\n"),
+    });
+    engine.session().dismiss_keyboard(&call(5000)).unwrap();
+    assert!(engine.changes().is_empty(), "dismiss_keyboard must not press TAB into another field: {:?}", engine.changes());
+
+    let idle = FakeEngine::replying(|command| match command {
+        "ping" => b"ERR no\n".to_vec(),
+        "input ime" => b"ERR no app process in this instance\n".to_vec(),
+        _ => ok("ok\n"),
+    });
+    let failure = idle.session().dismiss_keyboard(&call(5000)).unwrap_err();
+    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::AppNotOpen, false));
 }
 
 fn ime(starts: u64, kind: u32) -> Ime {

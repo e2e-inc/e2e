@@ -28,9 +28,6 @@ const POLL: Duration = Duration::from_millis(8);
 /// More than any field holds, and little enough to add to a position in it.
 const ALL: u32 = 1_000_000;
 
-/// How many fields and buttons the focus may pass until the keyboard is no longer wanted.
-const MOST_TABS: usize = 2;
-
 /// `InputType` of text that has lines, in which a tab is a character.
 const MULTI_LINE: u32 = 0x2_0000;
 
@@ -584,16 +581,9 @@ impl ApksimSession {
         }
     }
 
-    /// Moves the focus on until no field wants a keyboard. Nothing is drawn for one, and going back would leave the screen.
+    /// apksim draws no soft keyboard, so nothing covers the screen; check that an app is open without pressing Tab into another field.
     pub(super) fn close_keyboard(&mut self, call: &Call) -> Outcome<()> {
-        for tab in 0..MOST_TABS {
-            let ime = self.ime(call).map_err(|failure| if tab > 0 { failure.delivered() } else { failure })?;
-            if !ime.requested || ime.kind == 0 || ime.kind & MULTI_LINE != 0 {
-                break;
-            }
-            self.key("TAB", call).map_err(|failure| if tab > 0 { failure.delivered() } else { failure })?;
-        }
-        Ok(())
+        self.ime(call).map(drop)
     }
 
     /// An app ends when it goes back from its first screen, sometimes before it answered.
