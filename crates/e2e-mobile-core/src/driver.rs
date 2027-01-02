@@ -409,7 +409,9 @@ impl SessionManager {
 
     pub fn boot_device(&self, platform: Platform, device_id: &str, ticket: &Ticket) -> Outcome<DeviceInfo> {
         let outcome = self.backends.get(backend_of(platform, device_id)).boot(device_id, &ticket.call);
-        let _ = ticket.call.token().finish();
+        if !ticket.call.token().finish() && outcome.is_ok() {
+            ticket.call.check()?;
+        }
         outcome
     }
 
@@ -429,10 +431,9 @@ impl SessionManager {
                 }),
             }
         }
-        // A backend may tell of a cancel as a check that failed.
-        if !ticket.call.token().finish() {
-            ticket.call.check()?;
-        }
+        // A backend may tell of a cancel as a check that failed; always re-check deadline and cancellation.
+        let _ = ticket.call.token().finish();
+        ticket.call.check()?;
         Ok(DoctorReport { ok: checks.iter().all(|check| check.status != DoctorStatus::Fail), checks })
     }
 
