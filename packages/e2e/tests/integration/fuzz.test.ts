@@ -131,6 +131,28 @@ it.each([
   }
 }, 60_000);
 
+it('fails the run when every fuzz run stops on blocked clicks', async () => {
+  const app = await startFixtureApp();
+  const project = createProject({
+    'tests/covered.e2e.ts': `import { test } from 'e2e/experimental/fuzz';
+      test.fuzz('covered', { url: '/covered-control', runs: 2, steps: 4, seed: 1 });`,
+  });
+  try {
+    const found = await runExisting(project, { appUrl: app.url });
+    expect(found.exitCode).toBe(1);
+    const message = found.report.run.results[0]?.attempts[0]?.error?.message;
+    expect(message).toContain('All 2 fuzz runs stopped');
+    expect(message).toContain('another element (header) would receive the click');
+    const dir = runDirectory(project);
+    expect(JSON.parse(readFileSync(path.join(dir, 'summary.json'), 'utf8'))).toMatchObject({
+      runs: 2, stoppedRuns: 2,
+    });
+  } finally {
+    project.cleanup();
+    await app.close();
+  }
+}, 60_000);
+
 it('ignores replaced history entries and waits for visible busy wrappers missing from the semantic tree', async () => {
   const app = await startFixtureApp();
   const project = createProject({

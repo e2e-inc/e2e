@@ -195,7 +195,12 @@ export function createFuzzTest(title: string, input: FuzzOptions, command?: Comm
     }
     await save('summary.json', summary());
     if (!total) throw new TestError('ACTION_FAILED', `Exploration stopped before the first action: ${lastStop ?? 'budget expired'}`);
-    console.log(`Fuzz seed ${redact(seed)}: ${plural(total, 'action')} in ${plural(trials, 'run')}, ${plural(explorer.states, 'state')}. Saved to ${dir}`);
+    if (stoppedRuns === trials) {
+      const prefix = stoppedRuns === 1 ? 'Fuzz run stopped' : `All ${stoppedRuns} fuzz runs stopped`;
+      throw new TestError('ACTION_FAILED', `${prefix}: ${lastStop ?? 'no run completed'}`);
+    }
+    const stops = stoppedRuns ? `, ${plural(stoppedRuns, 'stopped run')}` : '';
+    console.log(`Fuzz seed ${redact(seed)}: ${plural(total, 'action')} in ${plural(trials, 'run')}, ${plural(explorer.states, 'state')}${stops}. Saved to ${dir}`);
   };
   if (command === undefined) registeredOptions.set(body, input);
   return { body, timeout };

@@ -34,6 +34,11 @@ export const LIVE_PAGES: Record<string, PageRenderer> = {
     }, 150);
   };
 </script>`),
+  '/covered-control': constant(`<!doctype html>
+<title>Covered</title>
+<header style="position:fixed;inset:0 0 auto 0;height:60px;background:#fff;z-index:2">Header</header>
+<button style="position:fixed;top:10px;left:10px;z-index:1">Blocked</button>
+<button style="margin-top:80px">Allowed</button>`),
   '/recalculate': constant(`<!doctype html>
 <title>Cart</title>
 <div hidden aria-busy="true">Hidden loader</div>
