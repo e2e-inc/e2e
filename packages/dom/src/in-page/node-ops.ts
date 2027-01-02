@@ -3875,10 +3875,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           if (childLabel === null && childTag === 'table' && addsContentToName(childRole)) {
             visited.delete(childEl);
           } else {
-            const trimmedLabel = childLabel === null ? '' : normalizeText(childLabel);
+            const label = childLabel === null || normalizeText(childLabel) === '' ? '' : childLabel;
             const inline = childStyle.display === 'inline';
             if (!inline) parts.push(' ');
-            if (trimmedLabel !== '') parts.push(trimmedLabel);
+            if (label !== '') parts.push(label);
             if (!inline) parts.push(' ');
             return;
           }
@@ -3920,7 +3920,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const joined = parts.join('');
       if (joined !== '' || presentational) return joined;
       const title = getAttr(el, 'title');
-      return title === null ? '' : title.trim();
+      return title !== null && title.trim() !== '' ? title : '';
     };
     const labelsByRoot = new Map<Node, Map<Element, HTMLLabelElement[]>>();
     const labelsOf = (el: Element): readonly HTMLLabelElement[] => {
