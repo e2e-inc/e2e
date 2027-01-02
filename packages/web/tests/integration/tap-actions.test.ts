@@ -73,13 +73,14 @@ describe('tap', () => {
     expect(await events()).toEqual(['click']);
   });
 
-  it('clicks a link with an empty box of its own through the content it paints, but not through content it clips', async () => {
+  it('clicks a link with an empty box of its own through the content it paints, scrolled into view, but not through content it clips', async () => {
     const tile = '<span style="display:block;width:60px;height:40px;background:teal">Tile</span>';
     await page.setContent(`
       <a id="float" href="#float"><span><span style="float:left">${tile}</span></span></a><div style="clear:both"></div>
-      <a id="placed" href="#placed"><span style="position:absolute;top:100px">${tile}</span></a>
-      <a id="clipped" href="#clipped" style="display:inline-block;width:0;height:0;overflow:hidden">${tile}</a>`);
-    for (const id of ['float', 'placed']) {
+      <a id="placed" href="#placed"><span style="position:absolute;top:100px;z-index:1">${tile}</span></a>
+      <a id="clipped" href="#clipped" style="display:inline-block;width:0;height:0;overflow:hidden">${tile}</a>
+      <div style="position:relative;height:3000px"><a id="below" href="#below"><span style="position:absolute;bottom:0">${tile}</span></a></div>`);
+    for (const id of ['float', 'placed', 'below']) {
       await page.act(selectorNode(`#${id}`), { kind: 'tap' });
       expect(await page.evaluate(() => location.hash)).toBe(`#${id}`);
     }

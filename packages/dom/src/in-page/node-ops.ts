@@ -371,13 +371,16 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const height = viewHeight();
     return contentArea(element, (rect) => rect.x < width && rect.y < height && rect.x + rect.width > 0 && rect.y + rect.height > 0) ?? contentArea(element, () => true);
   };
-  const contentsBox = (element: Element): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null => {
+  const paintsThroughContent = (element: Element): boolean => {
     const style = getComputedStyle(element);
     const rects = Array.from(clientRectsOf(element));
-    const contents = rects.length === 0 && style.display === 'contents';
-    const drawnByContent = rects.length > 0 && firstArea(rects) === null && style.visibility === 'visible' && style.overflowX === 'visible' && style.overflowY === 'visible';
-    if (!contents && !drawnByContent) return null;
-    if (contents && shadowOf(element) === null && style.visibility === 'visible') {
+    if (rects.length === 0) return style.display === 'contents';
+    return firstArea(rects) === null && style.visibility === 'visible' && style.overflowX === 'visible' && style.overflowY === 'visible';
+  };
+  const contentsBox = (element: Element): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null => {
+    if (!paintsThroughContent(element)) return null;
+    const style = getComputedStyle(element);
+    if (style.display === 'contents' && shadowOf(element) === null && style.visibility === 'visible') {
       const range = ownerDocOf(element).createRange();
       range.selectNodeContents(element);
       const direct = firstArea(Array.from(range.getClientRects()));
@@ -516,10 +519,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
   };
   const laidOut = (target: Element): Element => {
-    if (clientRectsOf(target).length > 0 || getComputedStyle(target).display !== 'contents') return target;
+    if (!paintsThroughContent(target)) return target;
     const first = firstRenderedContent(target);
     if (first?.kind === 'element') return first.element;
-    for (let at = flatParent(target); at !== null; at = flatParent(at)) if (clientRectsOf(at).length > 0) return at;
+    for (let at: Element | null = target; at !== null; at = flatParent(at)) if (clientRectsOf(at).length > 0) return at;
     return target;
   };
 
