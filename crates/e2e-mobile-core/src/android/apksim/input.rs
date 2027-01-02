@@ -117,10 +117,13 @@ fn keeps_digits(shown: &str, text: &str) -> bool {
     if got == want {
         return true;
     }
-    // Allow trailing zeros only as fractional padding beyond `text`'s own fractional digits (e.g. "$42.00" for "42" or
-    // "42.0", "$42.50" for "42.5", "$0.50" for "0.5"), while rejecting extra integer digits such as "$420.00" or "420".
-    let frac = |value: &str| value.rsplit_once(['.', ',']).map(|(_, tail)| digits(tail)).unwrap_or_default();
-    let (got_frac, want_frac) = (frac(shown), frac(text));
+    // Allow trailing zeros only as fractional padding beyond `text`'s own fractional digits using `shown`'s decimal
+    // separator (so grouped integers such as "1,234" -> "$1,234.00" or "1.234" -> "1.234,00 €" pass, while extra integer
+    // digits such as "$420.00" or "420" fail).
+    let Some(pos) = shown.rfind(['.', ',']) else { return false };
+    let sep = shown.as_bytes()[pos] as char;
+    let got_frac = digits(&shown[pos + 1..]);
+    let want_frac = text.rsplit_once(sep).map(|(_, tail)| digits(tail)).unwrap_or_default();
     got_frac.strip_prefix(&want_frac).is_some_and(|pad| !pad.is_empty() && pad.bytes().all(|byte| byte == b'0') && got.strip_suffix(pad) == Some(want))
 }
 
@@ -904,6 +907,7 @@ mod tests {
         assert!(!is_cleared("0") && !is_cleared("A0") && !is_cleared("o") && !is_cleared("$1.00"));
         assert!(keeps_digits("$0.42", "42") && keeps_digits("$0.42", "0042") && keeps_digits("$42.00", "42"));
         assert!(keeps_digits("$42.50", "42.5") && keeps_digits("$42.00", "42.0") && keeps_digits("$0.50", "0.5"));
+        assert!(keeps_digits("$1,234.00", "1,234") && keeps_digits("1.234,00 €", "1.234"));
         assert!(!keeps_digits("$0.04", "42") && !keeps_digits("420", "42") && !keeps_digits("$420.00", "42") && !keeps_digits("$420.50", "42.5"));
     }
 
