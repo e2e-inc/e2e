@@ -143,8 +143,12 @@ impl Agent {
     /// Starts the server in the current way once Android itself has started, waiting for the UiAutomation place if another
     /// client just left it.
     fn launch(&mut self, call: &Call) -> Result<Hello, Unstarted> {
+        self.launch_with(call, PLACE_FREES)
+    }
+
+    fn launch_with(&mut self, call: &Call, place_frees: Duration) -> Result<Hello, Unstarted> {
         self.wait_for_android(ANDROID_STARTS, USER_UNLOCKS, call)?;
-        let deadline = Instant::now() + PLACE_FREES;
+        let mut deadline: Option<Instant> = None;
         loop {
             let limited = call.capped(START);
             let launched = self.launch_once(&limited).and_then(|()| {
@@ -152,11 +156,19 @@ impl Agent {
                 Ok(Reader::new(&answer).hello()?)
             });
             match launched {
-                Err(Unstarted { failure, .. }) if failure.message.contains(PLACE_TAKEN) && Instant::now() < deadline => call.wait(PLACE_RETRY)?,
+                Err(Unstarted { failure, .. }) if failure.message.contains(PLACE_TAKEN) => {
+                    let until = *deadline.get_or_insert_with(|| Instant::now() + place_frees);
+                    if Instant::now() < until {
+                        call.wait(PLACE_RETRY)?;
+                        continue;
+                    }
+                    self.link = None;
+                    call.check()?;
+                    return Err(Unstarted { failure: did_not_start(failure), refused: false });
+                }
                 Err(Unstarted { failure, refused }) => {
                     self.link = None;
                     call.check()?;
-                    let refused = refused && !failure.message.contains(PLACE_TAKEN);
                     return Err(Unstarted { failure: did_not_start(failure), refused });
                 }
                 Ok(hello) => return Ok(hello),
