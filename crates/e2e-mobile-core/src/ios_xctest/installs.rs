@@ -1,7 +1,7 @@
-//! What this Mac installed last on a phone. Sending a build takes some three seconds even when the phone has it already,
-//! so the same one is not sent again.
+//! What this Mac installed last on an iOS device or simulator. Installing a build takes half a second to several seconds even
+//! when the device has it already, so the same one is not sent again.
 
-use super::build::private_file;
+use super::build::{private_dir, private_file};
 use crate::call::Call;
 use crate::types::{AppInstallParams, Outcome};
 use serde::{Deserialize, Serialize};
@@ -111,6 +111,9 @@ impl Installs {
     }
 
     fn write(&self, apps: &[Installed]) {
+        if let Some(parent) = self.file.parent() {
+            let _ = private_dir(parent);
+        }
         if let Ok(content) = serde_json::to_vec(apps) {
             let _ = private_file(&self.file, &content);
         }
@@ -324,5 +327,17 @@ mod tests {
         // Its content stays, so that the digest matches whenever it is read.
         let written = || File::options().write(true).open(desk.root.join("Shop.app/Shop")).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
         assert!(!desk.install_with("Shop.app", false, written, || desk.send()).unwrap());
+    }
+
+    #[test]
+    fn a_build_is_remembered_when_its_record_directory_does_not_exist_yet() {
+        let desk = Desk::new("nested");
+        let installs = Installs { file: desk.root.join("nested/ios-sim/installs.json") };
+        let params = AppInstallParams { path: desk.root.join("Shop.app").to_string_lossy().into_owned(), bundle_id: None, reinstall: false };
+        let call = Call::new("installApp", Duration::from_secs(10), CancelToken::default());
+        let find = || Ok(desk.folder.borrow().clone().map(|url| Found { url, pids: Vec::new() }));
+        assert!(!installs.install(&params, SHOP, find, |_| Ok(()), || desk.send(), &call).unwrap());
+        assert!(installs.install(&params, SHOP, find, |_| Ok(()), || desk.send(), &call).unwrap());
+        assert_eq!(desk.sent.get(), 1);
     }
 }

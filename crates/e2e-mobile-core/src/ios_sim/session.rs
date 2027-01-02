@@ -1538,17 +1538,50 @@ impl State {
     }
 
     fn install_app(&mut self, params: &AppInstallParams, call: &Call) -> Outcome<InstalledAppInfo> {
-        let build = Build::open(&params.path, call)?;
+        let installs = self.device.installs();
+        let (bundle_id, opened) = match (!params.reinstall).then(|| super::device::build_id(&params.path, call)).flatten() {
+            Some(id) => (id, None),
+            None => {
+                let build = Build::open(&params.path, call)?;
+                let id = build.bundle_id.clone();
+                // On `reinstall`, drop any unpacked archive so `send` re-opens after `Installs::install` snapshots the file.
+                (id, (!params.reinstall).then_some(build))
+            }
+        };
         if params.reinstall {
-            let old = params.bundle_id.as_ref().unwrap_or(&build.bundle_id);
+            let old = params.bundle_id.as_deref().unwrap_or(&bundle_id);
             self.uninstall_app(old, call)?;
         }
-        change(&self.touched, call, || self.device.install(&build.bundle))?;
-        self.forget_opened(&build.bundle_id);
-        Ok(self.device.app(&build.bundle_id)?.info)
+        let (device, touched) = (&self.device, &self.touched);
+        let find = || match device.app(&bundle_id) {
+            Err(failure) if failure.code == DriverErrorCode::AppNotInstalled => Ok(None),
+            Err(failure) => Err(failure),
+            Ok(app) => {
+                let Some(folder) = app.bundle.filter(|folder| folder.join("Info.plist").is_file()) else { return Ok(None) };
+                let pids = device.app_pid(&bundle_id, call)?.into_iter().map(|pid| pid as u64).collect();
+                Ok(Some(crate::ios_xctest::Found { url: folder.to_string_lossy().into_owned(), pids }))
+            }
+        };
+        let end = |pids: &[u64]| {
+            let Some(&pid) = pids.first() else { return Ok(()) };
+            change(touched, call, || device.terminate(&bundle_id))?;
+            if ends_within(pid as i32, LINK_STARTS, call)? { Ok(()) } else { Err(DriverFailure::engine(format!("{bundle_id} did not end")).delivered()) }
+        };
+        let send = || {
+            let build = match opened {
+                Some(build) => build,
+                None => Build::open(&params.path, call)?,
+            };
+            change(touched, call, || device.install(&build.bundle))?;
+            Ok(device.app(&build.bundle_id).ok().and_then(|app| app.bundle).map(|folder| folder.to_string_lossy().into_owned()))
+        };
+        installs.install(params, &bundle_id, find, end, send, call)?;
+        self.forget_opened(&bundle_id);
+        Ok(self.device.app(&bundle_id)?.info)
     }
 
     fn uninstall_app(&mut self, bundle_id: &str, call: &Call) -> Outcome<bool> {
+        self.device.installs().forget(bundle_id);
         match self.device.app(bundle_id) {
             Err(failure) if failure.code == DriverErrorCode::AppNotInstalled => return Ok(false),
             found => found?,
