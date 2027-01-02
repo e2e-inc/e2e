@@ -97,9 +97,14 @@ export async function captureIosState(
       });
     }
   };
-  const dataDir = await resolveIosDataContainer(context.deviceId, context.appId, runner, execOpts, false);
-  context.onMutate?.();
-  const groups = await resolveIosAppGroups(context.deviceId, context.appId, runner, execOpts);
+  const { dataDir, groups } = await resolveIosContainers(
+    context.deviceId,
+    context.appId,
+    runner,
+    execOpts,
+    false,
+    context.onMutate,
+  );
 
   const snapshotSqlite = async (filePath: string, remainingBytes: number): Promise<Buffer | undefined> => {
     const backup = await runner.backupSqlite(filePath, { ...execOpts, maxBytes: Math.max(0, remainingBytes) });
@@ -219,8 +224,13 @@ export async function restoreIosState(
     await checkSnapshot(validatePlistMap(prefs, `iOS App Group preferences (${groupId})`, runner, execOpts));
   }
 
-  const dataDir = await resolveIosDataContainer(context.deviceId, context.appId, runner, execOpts, context.hasAppPath);
-  const destGroups = await resolveIosAppGroups(context.deviceId, context.appId, runner, execOpts);
+  const { dataDir, groups: destGroups } = await resolveIosContainers(
+    context.deviceId,
+    context.appId,
+    runner,
+    execOpts,
+    context.hasAppPath,
+  );
 
   for (const groupId of new Set([...data.appGroups.keys(), ...data.appGroupPreferences.keys()])) {
     const destDir = destGroups.get(groupId);
@@ -268,8 +278,15 @@ export async function clearIosState(
   assertIosSimulator(context, runner);
   const execOpts: CommandExecOptions = { env: context.env, signal };
   let dataDir: string;
+  let destGroups: Map<string, string>;
   try {
-    dataDir = await resolveIosDataContainer(context.deviceId, context.appId, runner, execOpts, false);
+    ({ dataDir, groups: destGroups } = await resolveIosContainers(
+      context.deviceId,
+      context.appId,
+      runner,
+      execOpts,
+      false,
+    ));
   } catch (cause) {
     if (cause instanceof EngineError && cause.code === 'INVALID_STATE') {
       await resetIosKeychain(context.deviceId, runner, execOpts);
@@ -281,8 +298,6 @@ export async function clearIosState(
     }
     throw cause;
   }
-
-  const destGroups = await resolveIosAppGroups(context.deviceId, context.appId, runner, execOpts);
   await terminateIosApp(context.deviceId, context.appId, runner, execOpts);
 
   await clearIosContainerPreferences(context.deviceId, dataDir, `${context.appId}.plist`, runner, execOpts);
@@ -304,6 +319,34 @@ export async function clearIosState(
   if (existsSync(simulatorKeychainPath(dataDir, context.deviceId))) {
     await resetIosKeychain(context.deviceId, runner, execOpts);
   }
+}
+
+async function resolveIosContainers(
+  udid: string,
+  appId: string,
+  runner: StateCommandRunner,
+  options: CommandExecOptions,
+  hasAppPath: boolean | undefined,
+  onDataDir?: () => void,
+): Promise<{ readonly dataDir: string; readonly groups: Map<string, string> }> {
+  const groupAbort = new AbortController();
+  const groupOpts: CommandExecOptions = {
+    ...options,
+    signal: AbortSignal.any([options.signal, groupAbort.signal]),
+  };
+  const groupsPending = resolveIosAppGroups(udid, appId, runner, groupOpts);
+  groupsPending.catch(() => undefined);
+  let dataDir: string;
+  try {
+    dataDir = await resolveIosDataContainer(udid, appId, runner, options, hasAppPath);
+  } catch (cause) {
+    groupAbort.abort();
+    await groupsPending.catch(() => undefined);
+    throw cause;
+  }
+  onDataDir?.();
+  const groups = await groupsPending;
+  return { dataDir, groups };
 }
 
 async function resolveIosDataContainer(
