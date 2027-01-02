@@ -473,7 +473,7 @@ export class ScreenRest {
     let current = entry;
     const webWait = this.platform === 'android' && entry.inWebPage && this.lastGestureAt > 0;
     const quietMs = webWait ? WEB_BOUNDS_MS : this.timing.control;
-    const restReady = this.rest?.read === entry.read && (!webWait || Date.now() - this.rest.quietSince >= WEB_BOUNDS_MS);
+    const restReady = this.rest?.read === entry.read && (!webWait || entry.read.startedAt - this.rest.quietSince >= WEB_BOUNDS_MS);
     if (restReady) return entry;
     if (this.link.seesFrames && deadline > Date.now()) {
       const cap = webWait ? WEB_BOUNDS_MS + STEADY_REST_MS : STEADY_REST_MS;
@@ -491,7 +491,7 @@ export class ScreenRest {
       if (operation.signal.aborted) throw cancelled('stability wait cancelled');
       const next = await this.relocated(current, operation, budget, input, pick);
       const steady =
-        Date.now() >= minDone &&
+        next.read.startedAt >= minDone &&
         current.read.complete &&
         next.read.complete &&
         next.read.layout === current.read.layout &&
