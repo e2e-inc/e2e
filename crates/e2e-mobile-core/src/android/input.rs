@@ -1,12 +1,13 @@
 //! Touches, keys, and text.
 
+use super::adb::Shell;
 use super::protocol::{Arguments, Bounds, KeyGoal, Node, Operation, Reader, Refusal, Tree, bits};
 use super::tree::{Geometry, alert_button, app_of, clear_of_app, is_covered_at, notifications, prompt_around, shown_beside, shown_nodes};
 use super::{AndroidSession, SETTLE_SLICE, confirm};
 use crate::call::Call;
 use crate::settle::{BOUNDS_GAP, BoundsTracker, GoingOn, Placement, Reach, Seen, covered, in_place, wait_until_in_place};
 use crate::types::*;
-use crate::typing::{CALLS_KEYBOARD, Kept, REACTS, is_form_of, kept, may_call_keyboard};
+use crate::typing::{CALLS_KEYBOARD, Kept, REACTED, is_form_of, kept, may_call_keyboard};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -62,9 +63,9 @@ impl Drawing {
     /// Takes the answer of a wait for the screen that began at `started`: one that saw it still ends the time, and one that
     /// did not watched it draw all the while, however long that was. Nobody watched before it began, so the look before it
     /// has to be as near to its beginning as to any other look.
-    fn waited(&mut self, result: &SettleResult, started: Instant) {
+    pub(super) fn waited(&mut self, still_drawing: bool, started: Instant) {
         let now = Instant::now();
-        self.frames.hold(!result.settled, now, Self::LONGEST + now.saturating_duration_since(started));
+        self.frames.hold(still_drawing, now, Self::LONGEST + now.saturating_duration_since(started));
     }
 
     fn goes_on(&self, now: Instant) -> bool {
@@ -84,11 +85,11 @@ pub(super) const DOUBLE_TAP_MS: u32 = 80;
 const TAP_TAKES_MS: u32 = 20;
 
 /// A swipe of just this length is a step through a list, not a fling, unless its caller chose the length.
-const STEP_MS: u32 = 800;
+pub(super) const STEP_MS: u32 = 800;
 
 /// What such a step takes. The finger slows down to a stop, so the list stays where it was dragged. At full speed to the end it
 /// coasts on for longer than half a second.
-const STEP_PACE_MS: u32 = 400;
+pub(super) const STEP_PACE_MS: u32 = 400;
 
 /// How long a drop target has to notice what is over it.
 pub(super) const REST_BEFORE_DROP_MS: u32 = 100;
@@ -96,7 +97,7 @@ pub(super) const REST_BEFORE_DROP_MS: u32 = 100;
 /// How far past the place of its drop a carried element goes before it comes back to it, in pixels. A list gives a row the
 /// place of another only once the row has gone past that one, by as little as a pixel, and a row that stops right on the
 /// other has not.
-const PAST_DROP: f64 = 4.0;
+pub(super) const PAST_DROP: f64 = 4.0;
 
 /// How long a field may take to get the focus after a tap on it.
 pub(super) const FOCUS: Duration = Duration::from_secs(2);
@@ -108,7 +109,7 @@ pub(super) const SHOWS: Duration = Duration::from_secs(1);
 pub(super) const KEYS_AT_ONCE: usize = 32;
 
 /// How long an app that redraws may have no focus for.
-const FOCUS_MOVES: Duration = Duration::from_millis(300);
+pub(super) const FOCUS_MOVES: Duration = Duration::from_millis(300);
 const KEYBOARD_OPENS: Duration = Duration::from_secs(5);
 
 const KEYBOARD_CLOSES: Duration = Duration::from_secs(2);
@@ -202,6 +203,16 @@ pub(super) fn millis(limit: Duration, call: &Call) -> u32 {
     limit.min(call.remaining()).as_millis() as u32
 }
 
+/// Whether a target has the focus already.
+enum Bound {
+    /// It does, and the device took its view. The tree tells what it holds.
+    Held(u32, Tree),
+    /// It did not on the screen that was read, and when that read began.
+    Elsewhere(Instant, Tree),
+    /// The focus went on since the screen was read.
+    Moved,
+}
+
 /// What one read of the screen says of a target.
 pub(super) struct Sighting {
     /// Its box and whether a tap there reaches it, when it is there.
@@ -291,13 +302,18 @@ pub(super) trait Screen {
     /// something was asked about first. More than one of the `touches` wait for the control to hold still.
     fn aim_at(&mut self, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, Option<Followed>)> {
         let began = Instant::now();
-        let mut read = self.place_of(target, call)?;
+        let read = self.place_of(target, call)?;
+        self.aim_from(read, began, target, touches, call).map(|(at, followed, _)| (at, followed))
+    }
+
+    /// The same from a read that `began` just now. Answers with the last screen it read too.
+    fn aim_from(&mut self, mut read: Sighting, began: Instant, target: &NodeTarget, touches: u32, call: &Call) -> Outcome<(Point, Option<Followed>, Tree)> {
         let viewport = self.geometry().viewport();
         let now = Instant::now();
         if read.quiet
             && let Placement::Still(rect) = BoundsTracker::new(viewport).observe(read.seen, now, now, true)
         {
-            return Ok((read.beside.unwrap_or_else(|| self.geometry().pixels(rect.center())), None));
+            return Ok((read.beside.unwrap_or_else(|| self.geometry().pixels(rect.center())), None, read.tree));
         }
         let mut missing: Option<Instant> = read.seen.is_none().then(Instant::now);
         // The read that found the screen in motion is the first of the two that tell whether the element is.
@@ -333,16 +349,16 @@ pub(super) trait Screen {
             let followed = |at: Point| read.view.map(|view| Followed { view, off: Point { x: at.x - center.x, y: at.y - center.y } });
             // One that never stops is gone from there by the time the screen was watched.
             if held.moves {
-                return Ok((ahead, followed(ahead)));
+                return Ok((ahead, followed(ahead), read.tree));
             }
             if self.drawing().is_some_and(|drawing| drawing.goes_on(Instant::now())) {
                 let at = read.beside.unwrap_or(center);
-                return Ok((at, followed(at)));
+                return Ok((at, followed(at), read.tree));
             }
             self.wait_still(&STOPS_DRAWING, call)?;
             let now = self.place_of(target, call)?;
             if now.seen.is_some_and(|seen| seen.reach == Reach::Open && in_place(&held.rect, &seen.rect)) {
-                return Ok((now.beside.unwrap_or_else(|| self.geometry().pixels(held.rect.center())), None));
+                return Ok((now.beside.unwrap_or_else(|| self.geometry().pixels(held.rect.center())), None, now.tree));
             }
         }
     }
@@ -350,6 +366,10 @@ pub(super) trait Screen {
     /// What a read of the screen says of the target.
     fn place_of(&mut self, target: &NodeTarget, call: &Call) -> Outcome<Sighting> {
         let tree = self.read_tree(call)?;
+        Ok(self.place_in(target, tree))
+    }
+
+    fn place_in(&mut self, target: &NodeTarget, tree: Tree) -> Sighting {
         let quiet = self.is_quiet(&tree);
         if let Some(drawing) = self.drawing() {
             drawing.note(&tree, Instant::now());
@@ -363,7 +383,7 @@ pub(super) trait Screen {
         // Whether a touch stays on one that moves is reckoned from where the touch goes.
         let at = beside.map(|beside| self.geometry().units(beside));
         let seen = place.map(|place| Seen { at, ..Seen::of(target, &nodes, place) });
-        Ok(Sighting { seen, quiet, view, beside, tree, listed })
+        Sighting { seen, quiet, view, beside, tree, listed }
     }
 
     /// Waits for an alert, and answers where the button is that `action` means. The next alert can take the place of this one
@@ -410,6 +430,14 @@ pub(super) fn focus_arguments(at: Point, followed: Option<Followed>, params: &Fi
     Arguments::default().float(at.x).float(at.y).count(millis(FOCUS, call)).flag(params.sensitive).int(view).float(off.x).float(off.y).text(app)
 }
 
+/// Refuses a multi-tap up front when the remaining call budget cannot fit every tap, so no partial count goes out.
+pub(super) fn check_multi_tap_budget(count: u32, call: &Call) -> Outcome<()> {
+    let needs = Duration::from_millis(u64::from(count) * u64::from(DOUBLE_TAP_MS + TAP_TAKES_MS));
+    // A call that is over by now has no time for any count.
+    call.check()?;
+    call.require_budget(needs, format!("{count} taps can take")).map(drop)
+}
+
 /// The notifications on the screen, and when the session first saw each. Android does not say when one came in, and it came
 /// in no later than that.
 #[derive(Default)]
@@ -437,15 +465,8 @@ fn focused_target(target: &NodeTarget, nodes: &[RawNode], app: Option<&str>) -> 
     target.find(nodes, app).filter(|field| is_only && field.focused && field.enabled && field.editable == Some(true))?.view_id
 }
 
-/// The field that has the focus, unless it hides its text.
-#[cfg(unix)]
-pub(super) fn focused_field(tree: &Tree) -> Option<&Node> {
-    let mut nodes = tree.windows.iter().flat_map(|window| &window.nodes);
-    nodes.find(|node| node.has(bits::FOCUSED) && node.has(bits::EDITABLE) && !node.has(bits::PASSWORD))
-}
-
 /// The field behind a view, unless it hides its text.
-fn plain_field(tree: &Tree, view: u32) -> Option<&Node> {
+pub(super) fn plain_field(tree: &Tree, view: u32) -> Option<&Node> {
     let mut nodes = tree.windows.iter().flat_map(|window| &window.nodes);
     nodes.find(|node| node.view == view && node.has(bits::EDITABLE) && !node.has(bits::PASSWORD))
 }
@@ -459,9 +480,9 @@ pub(super) fn shown_in(tree: &Tree, view: u32) -> Option<&str> {
     (field.has(bits::EDITABLE) && !field.has(bits::PASSWORD) && !is_told_by_children).then_some(shown)
 }
 
-/// Whether a field is up that a keyboard may come for.
-fn shows_field(tree: &Tree) -> bool {
-    tree.windows.iter().flat_map(|window| &window.nodes).any(|node| node.has(bits::EDITABLE) && node.has(bits::VISIBLE) && node.has(bits::ENABLED))
+/// What has the focus. A keyboard comes for nothing else.
+fn in_focus(tree: &Tree) -> impl Iterator<Item = &Node> {
+    tree.windows.iter().flat_map(|window| &window.nodes).filter(|node| node.has(bits::FOCUSED))
 }
 
 /// Whether a field that held `old` took the text, in whatever form the app gives it. One that is full keeps its start.
@@ -477,14 +498,83 @@ pub(super) fn took(shown: &str, old: &str, text: &str) -> bool {
     }
     match kept(shown, old, expected) {
         Kept::Whole | Kept::Unsure | Kept::Start(_) => true,
-        Kept::Old => (is_form_of(shown, expected) && matches!(kept(shown, "", expected), Kept::Whole | Kept::Unsure)) || is_form_of(expected, shown),
+        Kept::Old => {
+            (is_form_of(shown, expected) && matches!(kept(shown, "", expected), Kept::Whole | Kept::Unsure)) || is_formatted_extension(shown, expected)
+        }
         Kept::Part => false,
     }
 }
 
+/// Whether `shown` is a longer formatted rendering of `expected` (numeric padding like `"5.00"` or `"5,00 €"` for `"5"`,
+/// or a leading `+` country code like `"+1 (555) 123-4567"` for `"5551234567"`), rather than unrelated old text that
+/// merely contains `expected` as a substring or subsequence.
+fn is_formatted_extension(shown: &str, expected: &str) -> bool {
+    if let (Some(a), Some(b)) = (canonical_decimal(shown), canonical_decimal(expected))
+        && a == b
+    {
+        return true;
+    }
+    let digits = |text: &str| -> String { text.chars().filter(char::is_ascii_digit).collect() };
+    if shown.trim_start().starts_with('+') && !shown.chars().any(char::is_alphabetic) && !expected.chars().any(char::is_alphabetic) {
+        let (shown_digits, expected_digits) = (digits(shown), digits(expected));
+        if expected_digits.len() >= 4
+            && shown_digits.len() > expected_digits.len()
+            && shown_digits.len() - expected_digits.len() <= 3
+            && shown_digits.ends_with(&expected_digits)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Normalizes a formatted decimal (such as `"$5.00"`, `"5,00 €"`, `"-005.0"`, or `"1,000.00"`) into `(negative, int, frac)`
+/// using exact digit comparison so large integers never collide under `f64` rounding.
+fn canonical_decimal(text: &str) -> Option<(bool, String, String)> {
+    let trimmed = text.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ch.is_whitespace() || matches!(ch, '.' | ',' | '-' | '+' | '$' | '\u{20ac}' | '\u{a3}' | '\u{a5}' | '\u{2212}'))
+    {
+        return None;
+    }
+    let negative = trimmed.contains(['-', '\u{2212}']);
+    let body: String = trimmed.chars().filter(|ch| ch.is_ascii_digit() || matches!(ch, '.' | ',')).collect();
+    if body.is_empty() || !body.chars().any(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let sep_pos = body.rfind(['.', ',']).filter(|&pos| {
+        let sep = body.as_bytes()[pos] as char;
+        let count = body.chars().filter(|&ch| ch == sep).count();
+        let tail = body.len() - pos - 1;
+        // A lone `.` (including 3-place decimals like `"5.000"`) or a lone `,` without 3 trailing digits is a decimal point;
+        // comma grouping like `"1,000"` stays an integer so `"1"` does not match `"1,000"`.
+        count == 1 && (sep == '.' || tail != 3 || body.contains('.'))
+    });
+    let (raw_int, raw_frac) = match sep_pos {
+        Some(pos) => (&body[..pos], &body[pos + 1..]),
+        None => (body.as_str(), ""),
+    };
+    let int_digits: String = raw_int.chars().filter(char::is_ascii_digit).collect();
+    let frac_digits: String = raw_frac.chars().filter(char::is_ascii_digit).collect();
+    let int_part = int_digits.trim_start_matches('0');
+    let frac_part = frac_digits.trim_end_matches('0');
+    let is_zero = int_part.is_empty() && frac_part.is_empty();
+    Some((negative && !is_zero, if int_part.is_empty() { "0".into() } else { int_part.into() }, frac_part.into()))
+}
+
+/// Whether a tree from before the tap that gave a field its focus tells enough of what the field held. An app may clear or
+/// reformat a field as it gets the focus. That decides only whether a text that shows in another form was taken or refused:
+/// any digits pass for a form of a number, and what the field held may itself be a form of the text.
+fn tells_without_focus(tree: &Tree, view: u32, text: &str) -> bool {
+    let held = plain_field(tree, view).and_then(|_| shown_in(tree, view));
+    text.contains(char::is_alphabetic) && held.is_some_and(|held| held.is_empty() || !took(held, "", text))
+}
+
 impl Screen for AndroidSession {
     fn read_tree(&mut self, call: &Call) -> Outcome<Tree> {
-        let tree = self.agent.tree(false, call)?;
+        let tree = self.agent.tree(call)?;
         self.measure(tree.display);
         self.notifications.see(&tree, Instant::now());
         Ok(tree)
@@ -503,26 +593,7 @@ impl Screen for AndroidSession {
     }
 
     fn wait_still(&mut self, params: &SettleParams, call: &Call) -> Outcome<SettleResult> {
-        let started = Instant::now();
-        let limit = Duration::from_millis(params.timeout_ms.into());
-        let (mut frames, mut first) = (0, true);
-        loop {
-            let left = limit.saturating_sub(started.elapsed()).min(call.remaining());
-            let idle = self.changed_at.elapsed().as_millis().min(i32::MAX as u128) as u32;
-            let arguments = Arguments::default().count(params.quiet_ms).count(left.min(SETTLE_SLICE).as_millis() as u32).count(idle);
-            // Only the first slice starts to look anew.
-            let arguments = arguments.flag(first);
-            first = false;
-            let answer = self.agent.request(Operation::Settle, &arguments, call)?;
-            let step = Reader::new(&answer).settled()?;
-            frames += step.frames;
-            if step.settled || started.elapsed() >= limit {
-                let result = SettleResult { settled: step.settled, waited_ms: started.elapsed().as_secs_f64() * 1000.0, frames };
-                self.drawing.waited(&result, started);
-                return Ok(result);
-            }
-            call.check()?;
-        }
+        self.wait_still_counted(params, call).map(|(result, _, _)| result)
     }
 
     fn changed_at(&mut self) -> &mut Instant {
@@ -540,6 +611,40 @@ impl Screen for AndroidSession {
         }
         Ok(self.geometry)
     }
+}
+
+impl AndroidSession {
+    /// Waits for frames to settle and also returns the frame count and elapsed time for callers that distinguish an
+    /// immediate zero-frame quiet window from a real settled animation.
+    pub(super) fn wait_still_counted(&mut self, params: &SettleParams, call: &Call) -> Outcome<(SettleResult, u32, Duration)> {
+        let started = Instant::now();
+        let limit = Duration::from_millis(params.timeout_ms.into());
+        let mut first = true;
+        let mut frames = 0u32;
+        loop {
+            let left = limit.saturating_sub(started.elapsed()).min(call.remaining());
+            let idle = self.changed_at.elapsed().as_millis().min(i32::MAX as u128) as u32;
+            let arguments = Arguments::default().count(params.quiet_ms).count(left.min(SETTLE_SLICE).as_millis() as u32).count(idle);
+            // Only the first slice starts to look anew.
+            let arguments = arguments.flag(first);
+            first = false;
+            let answer = self.agent.request(Operation::Settle, &arguments, call)?;
+            let step = Reader::new(&answer).settled()?;
+            frames = frames.saturating_add(step.frames);
+            let elapsed = started.elapsed();
+            if step.settled || elapsed >= limit {
+                let result = SettleResult { settled: step.settled };
+                self.drawing.waited(!result.settled, started);
+                return Ok((result, frames, elapsed));
+            }
+            call.check()?;
+        }
+    }
+}
+
+/// What `Operation::Drag` takes, for a device and for apksim alike: both ask the same server.
+pub(super) fn drag_arguments(from: Point, to: Point, [hold, duration, rest]: [u32; 3], slows: bool, past: f64) -> Arguments {
+    Arguments::default().float(from.x).float(from.y).float(to.x).float(to.y).count(hold).count(duration).count(rest).flag(slows).float(past)
 }
 
 impl AndroidSession {
@@ -561,10 +666,7 @@ impl AndroidSession {
 
     pub(super) fn tap_times(&mut self, params: &MultiTapParams, call: &Call) -> Outcome<()> {
         let at = self.aim_for(params.point, params.target.as_ref(), params.count, call)?;
-        let needs = Duration::from_millis(u64::from(params.count) * u64::from(DOUBLE_TAP_MS + TAP_TAKES_MS));
-        // A call that is over by now has no time for any count.
-        call.check()?;
-        call.require_budget(needs, format!("{} taps can take", params.count))?;
+        check_multi_tap_budget(params.count, call)?;
         self.touch(at, params.count, DOUBLE_TAP_MS, 0, call)
     }
 
@@ -594,9 +696,7 @@ impl AndroidSession {
             .with_hint(format!("start it above y = {}, or go to the home screen with context.home()", top.floor())));
         }
         let to = self.geometry.pixels(to);
-        let arguments =
-            Arguments::default().float(from.x).float(from.y).float(to.x).float(to.y).count(hold).count(duration).count(rest).flag(slows).float(past);
-        self.agent.request(Operation::Drag, &arguments, call).map(drop)
+        self.agent.request(Operation::Drag, &drag_arguments(from, to, [hold, duration, rest], slows, past), call).map(drop)
     }
 
     pub(super) fn swipe_between(&mut self, params: &SwipeParams, call: &Call) -> Outcome<()> {
@@ -619,49 +719,61 @@ impl AndroidSession {
     }
 
     pub(super) fn fill_field(&mut self, params: &FillParams, call: &Call) -> Outcome<()> {
-        if let Some(target) = &params.target
-            && let Some(view) = self.bind_focused(target, params.sensitive, call)?
-        {
-            return self.replace_text(params, view, call).map_err(DriverFailure::delivered);
-        }
-        let (at, followed) = match &params.target {
-            Some(target) => self.aim_at(target, 1, call)?,
-            None => (self.aim(params.point, None, call)?, None),
+        let (at, followed, before) = match &params.target {
+            Some(target) => {
+                let (began, tree) = match self.bind_focused(target, params.sensitive, call)? {
+                    Bound::Held(view, tree) => return self.replace_text(params, view, Some(tree), call).map_err(DriverFailure::delivered),
+                    Bound::Elsewhere(began, tree) => (began, tree),
+                    Bound::Moved => (Instant::now(), self.read_tree(call)?),
+                };
+                let read = self.place_in(target, tree);
+                let (at, followed, tree) = self.aim_from(read, began, target, 1, call)?;
+                (at, followed, Some(tree))
+            }
+            None => (self.aim(params.point, None, call)?, None, None),
         };
         let answer = self.agent.request(Operation::Focus, &focus_arguments(at, followed, params, call), call)?;
         let focused = Reader::new(&answer).int().map(|view| view as u32);
         // The tap that gave the field its focus may already have gone out.
-        focused.and_then(|view| self.replace_text(params, view, call)).map_err(DriverFailure::delivered)
+        let focused = focused.map(|view| {
+            let reusable = !params.sensitive && params.key_delay_ms.is_none();
+            (view, before.filter(|tree| reusable && tells_without_focus(tree, view, &params.text)))
+        });
+        focused.and_then(|(view, before)| self.replace_text(params, view, before, call)).map_err(DriverFailure::delivered)
     }
 
-    /// The view of the target, if it has the focus already. It then takes the text without a tap, which something over it, such
+    /// Binds the target, if it has the focus already. It then takes the text without a tap, which something over it, such
     /// as the keyboard, may be in the way of. What the app itself has over it has to go first, as for a tap: one that a tap
     /// reaches beside what lies over its center is clear here too. Of several that look the same, none is known to be the target.
-    fn bind_focused(&mut self, target: &NodeTarget, sensitive: bool, call: &Call) -> Outcome<Option<u32>> {
+    fn bind_focused(&mut self, target: &NodeTarget, sensitive: bool, call: &Call) -> Outcome<Bound> {
         let mut is_covered = false;
         let found = call.until(Duration::MAX, POLL, || {
+            let began = Instant::now();
             let tree = self.read_tree(call)?;
-            let Some(view) = focused_target(target, &shown_nodes(&tree, &self.geometry), app_of(&tree.windows)) else { return Ok(Some(None)) };
+            let Some(view) = focused_target(target, &shown_nodes(&tree, &self.geometry), app_of(&tree.windows)) else {
+                return Ok(Some((Bound::Elsewhere(began, tree), None)));
+            };
             let clear = clear_of_app(&tree, view).map(|(x, y)| Point { x: f64::from(x), y: f64::from(y) });
             is_covered = clear.is_none();
-            Ok(clear.map(|at| Some((view, at))))
+            Ok(clear.map(|at| (Bound::Held(view, tree), Some((view, at)))))
         });
         let found = found.map_err(|failure| if is_covered && failure.code == DriverErrorCode::Timeout { covered(call) } else { failure })?;
-        let Some((view, at)) = found.flatten() else { return Ok(None) };
+        let Some((bound, clear)) = found else { return Ok(Bound::Moved) };
+        let Some((view, at)) = clear else { return Ok(bound) };
         let arguments = Arguments::default().int(view as i32).float(at.x).float(at.y).flag(sensitive);
         match self.agent.attempt(Operation::Bind, &arguments, call)? {
-            Ok(_) => Ok(Some(view)),
-            Err((Refusal::NoField, _)) => Ok(None),
+            Ok(_) => Ok(bound),
+            Err((Refusal::NoField, _)) => Ok(Bound::Moved),
             Err((_, failure)) => Err(failure),
         }
     }
 
     /// `view` is the field that the device gave the focus, or found it in. An app can move the focus on by itself: the device
-    /// sets no other field, and no other tells whether the text is in.
-    fn replace_text(&mut self, params: &FillParams, view: u32, call: &Call) -> Outcome<()> {
+    /// sets no other field, and no other tells whether the text is in. `seen` is a screen that tells what it holds now.
+    fn replace_text(&mut self, params: &FillParams, view: u32, seen: Option<Tree>, call: &Call) -> Outcome<()> {
         let whole = if params.key_delay_ms.is_none() { params.text.as_str() } else { "" };
         // A secret is bound to its field by the device, and what it shows is never read.
-        let before = if params.sensitive || params.key_delay_ms.is_some() { None } else { self.read_tree(call).ok() };
+        let before = if params.sensitive || params.key_delay_ms.is_some() { None } else { seen.or_else(|| self.read_tree(call).ok()) };
         let before = before.as_ref().and_then(|tree| plain_field(tree, view)).map(|field| field.text.as_deref().filter(|_| !field.has(bits::HINT_SHOWING)));
         match self.agent.attempt(Operation::SetText, &Arguments::default().flag(params.sensitive).text(whole), call)? {
             Ok(_) if params.key_delay_ms.is_none() => {
@@ -722,7 +834,8 @@ impl AndroidSession {
         })
     }
 
-    /// Types with keys, and pastes what no key types. A paste goes over the clipboard, which a secret must not.
+    /// Types with keys, and pastes what no key types (including literal `\t`, which would otherwise move focus to the next field).
+    /// A paste goes over the clipboard, which a secret must not.
     fn keys(&mut self, text: &str, goal: KeyGoal, delay_ms: Option<u32>, call: &Call) -> Outcome<()> {
         let size = match delay_ms {
             Some(_) => 1,
@@ -730,7 +843,7 @@ impl AndroidSession {
             None => usize::MAX,
         };
         let mut typed = false;
-        for (at, run) in runs(text, size).enumerate() {
+        for (at, run) in tab_split_runs(text, size).into_iter().enumerate() {
             let sent = match delay_ms {
                 Some(delay) if at > 0 => call.wait(Duration::from_millis(delay.into())),
                 _ => Ok(()),
@@ -743,6 +856,16 @@ impl AndroidSession {
     }
 
     fn type_or_paste(&mut self, text: &str, goal: KeyGoal, call: &Call) -> Outcome<()> {
+        if text.contains('\t') {
+            if goal == KeyGoal::SecretField {
+                return Err(DriverFailure::invalid_argument(format!(
+                    "{}: no key types some characters of this secret, and a secret is never put on the clipboard",
+                    call.label()
+                ))
+                .with_hint("fill the field instead of typing into it"));
+            }
+            return self.agent.request(Operation::Paste, &Arguments::default().int(goal as i32).text(text), call).map(drop);
+        }
         match self.agent.attempt(Operation::Type, &Arguments::default().int(goal as i32).text(text), call)? {
             Ok(_) => Ok(()),
             Err((Refusal::Unspellable, _)) if goal == KeyGoal::SecretField => Err(DriverFailure::invalid_argument(format!(
@@ -782,43 +905,61 @@ impl AndroidSession {
         Reader::new(&answer).flag()
     }
 
-    /// Whether an app asked for the keyboard, which takes some hundred milliseconds from there to show a window.
-    fn keyboard_requested(&mut self, call: &Call) -> Outcome<bool> {
-        Ok(self.device.shell("dumpsys input_method | grep -m 1 -o 'mInputShown=true'", call)?.text().contains("mInputShown=true"))
+    /// Asks whether an app asked for the keyboard, which takes some hundred milliseconds from there to show a window. So does the
+    /// answer.
+    fn ask_for_request(&self, call: &Call) -> Outcome<Shell> {
+        self.device.start("dumpsys input_method | grep -m 1 -o 'mInputShown=true'", call)
     }
 
-    /// Goes back once, which closes the keyboard and nothing else while it is up. One that is on its way in would come up
-    /// after a look that found none, and take the next Back for itself.
+    /// Goes back once, which closes the keyboard and nothing else while it is up. If an autocomplete suggestion popup
+    /// consumed the first Back and `dumpsys input_method` confirms the IME is still shown, sends one more Back.
     pub(super) fn close_keyboard(&mut self, call: &Call) -> Outcome<()> {
         if !self.keyboard_shown(call)? && !self.keyboard_comes(call)? {
             return Ok(());
         }
         self.agent.key(keycode::BACK, 0, KeyGoal::Focus, call)?;
-        let missing = DriverFailure::engine(format!("{}: the keyboard is still up", call.label()));
-        confirm(call, KEYBOARD_CLOSES, POLL, missing, || Ok(!self.keyboard_shown(call)?))
+        if call.until(KEYBOARD_CLOSES, POLL, || Ok((!self.keyboard_shown(call)?).then_some(()))).map_err(DriverFailure::delivered)?.is_some() {
+            return Ok(());
+        }
+        let still_up =
+            self.ask_for_request(call).and_then(|mut asked| Ok(asked.wait_end(call)?.text().contains("mInputShown=true"))).map_err(DriverFailure::delivered)?;
+        if still_up {
+            self.agent.key(keycode::BACK, 0, KeyGoal::Focus, call).map_err(DriverFailure::delivered)?;
+            let missing = DriverFailure::engine(format!("{}: the keyboard is still up", call.label())).delivered();
+            return confirm(call, KEYBOARD_CLOSES, POLL, missing, || Ok(!self.keyboard_shown(call)?)).map_err(DriverFailure::delivered);
+        }
+        Err(DriverFailure::engine(format!("{}: the keyboard is still up", call.label())).delivered())
     }
 
     /// Waits for a keyboard that is on its way in, and answers whether it came. The last action may lead to a field that takes
-    /// the focus by itself, which says nothing of a keyboard until it has it. After that, a field asked for the keyboard.
+    /// the focus by itself, which says nothing of a keyboard until it has it. React Native gives it the focus as it lists it.
+    /// After that, a field asked for the keyboard.
     fn keyboard_comes(&mut self, call: &Call) -> Outcome<bool> {
-        // A field that was typed into asked for its keyboard before, and closing one brings none.
-        let acted = if self.keyboard_settled == Some(self.changed_at) { None } else { Some(self.changed_at) };
+        let was_dismissed = self.dismissed_at == Some(self.changed_at);
+        // An app may have gone on to a field by itself since the last dismissal.
+        if was_dismissed && in_focus(&self.read_tree(call)?).next().is_none() {
+            return Ok(false);
+        }
+        let acted = (!was_dismissed && self.typed_at != Some(self.changed_at)).then_some(self.changed_at);
         let came = call.until(Duration::MAX, POLL, || {
             if self.keyboard_shown(call)? {
                 return Ok(Some(true));
             }
             let Some(since) = acted.map(|acted| acted.elapsed()).filter(|since| *since < CALLS_KEYBOARD) else { return Ok(Some(false)) };
-            if since < REACTS {
+            if since < REACTED {
                 return Ok(None);
             }
             let tree = self.read_tree(call)?;
-            let waits = may_call_keyboard(since, self.is_quiet(&tree), shows_field(&tree));
-            Ok((!waits).then_some(false))
+            let waiting = in_focus(&tree).any(|node| node.has(bits::EDITABLE) && node.has(bits::VISIBLE) && node.has(bits::ENABLED));
+            let reacted = tree.unseen_ms.is_some_and(|ms| Duration::from_millis(ms.into()) <= since);
+            Ok((!may_call_keyboard(since, reacted, self.is_quiet(&tree), waiting)).then_some(false))
         })?;
         if came == Some(true) {
             return Ok(true);
         }
-        let requested = self.keyboard_requested(call)?;
+        // Check `dumpsys input_method` once after the poll loop so late autofocus requests on pushed screens are seen
+        // without double-running `dumpsys` on slower devices.
+        let requested = self.ask_for_request(call)?.wait_end(call)?.text().contains("mInputShown=true");
         Ok(requested && call.until(KEYBOARD_OPENS, POLL, || Ok(self.keyboard_shown(call)?.then_some(())))?.is_some())
     }
 
@@ -840,6 +981,26 @@ pub(super) fn runs(text: &str, size: usize) -> impl Iterator<Item = &str> {
         rest = left;
         Some(run)
     })
+}
+
+/// Splits `text` into runs without mixing literal `\t` characters into key-typed runs, so `\t` is pasted into the
+/// current field instead of sending `KEYCODE_TAB` and moving focus to another field.
+fn tab_split_runs(text: &str, size: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some(tab) = rest.find('\t') {
+            if tab > 0 {
+                out.extend(runs(&rest[..tab], size));
+            }
+            out.push("\t");
+            rest = &rest[tab + 1..];
+        } else {
+            out.extend(runs(rest, size));
+            break;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -880,7 +1041,6 @@ mod tests {
             display: Display { width: 1080, height: 2400, density_dpi: 420, rotation: 0, gesture_strip: 0 },
             quiet_ms: None,
             unseen_ms: None,
-            content_hidden: false,
             windows: vec![Window { id: 2, kind: 3, active: false, layer: 2, bounds: whole, touchable: row.bounds, title: None, nodes: vec![row] }],
         };
         let (on_it, under_it) = (Point { x: 540.0, y: 270.0 }, Point { x: 540.0, y: 900.0 });
@@ -903,6 +1063,16 @@ mod tests {
         assert!(!took("123", "123", "999"), "reverting a numeric fill to old digits must fail");
         assert!(took("123-456", "123-456", "123456"), "keeping the same formatted value still passes");
         assert!(took("5.00", "5.00", "5"), "refilling a field already showing a longer formatted value passes");
+        assert!(took("5.000", "5.000", "5"), "refilling a three-decimal padded value passes");
+        assert!(!took("1,000", "1,000", "1"), "comma thousands grouping must not match a bare integer");
+        assert!(took("5,00 \u{20ac}", "5,00 \u{20ac}", "5"), "refilling a European comma-decimal currency value passes");
         assert!(took("+1 (555) 123-4567", "+1 (555) 123-4567", "5551234567"), "refilling a formatted phone number passes");
+        assert!(!took("+1 (555) 123-4567", "+1 (555) 123-4567", "abc5551234567"), "rejecting letters prefixed to phone digits must fail");
+        assert!(!took("10000000000000000", "10000000000000000", "10000000000000001"), "distinct large integers must not collide under float rounding");
+        assert!(!took("12345", "12345", "234"), "reverting to old text that contains the new text as a substring must fail");
+        assert!(!took("Annabelle", "Annabelle", "Anna"), "reverting to a longer old word must fail");
+        assert!(!took("hello world", "hello world", "world"), "reverting to an old phrase must fail");
+        assert_eq!(tab_split_runs("a\tb", 24), vec!["a", "\t", "b"]);
+        assert_eq!(tab_split_runs("\t\t", 24), vec!["\t", "\t"]);
     }
 }

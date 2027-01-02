@@ -245,13 +245,6 @@ impl Accessibility {
         }
     }
 
-    /// The whole tree, with what is behind a modal screen.
-    pub fn everything(&self, app: &App, call: &Call) -> Outcome<Option<Elements>> {
-        let all = Extent { max_children: MAX_CHILDREN, behind_modals: true };
-        let Some(elements) = self.tree(&app.element, all, call)? else { return Ok(None) };
-        self.whole(app, elements, all, call).map(Some)
-    }
-
     /// The element that accessibility finds at a point of the screen, as VoiceOver does for a finger there. It sees no view
     /// that is not an element, so a plain view in front of the one it names goes unnoticed.
     pub fn element_at(&self, point: Point, call: &Call) -> Outcome<Option<Element>> {

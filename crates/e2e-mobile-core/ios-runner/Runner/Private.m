@@ -1,5 +1,6 @@
 #import "Private.h"
 
+#import "Identity.h"
 #import "Pending.h"
 
 #import <dlfcn.h>
@@ -49,12 +50,17 @@ const NSInteger E2EFailureMissing = 3;
 - (double)AXTimeout;
 - (BOOL)_setAXTimeout:(double)timeout error:(NSError **)error;
 - (id)accessibilityElement;
+- (id)additionalAttributes;
+- (pid_t)processIdentifier;
 - (void)requestElementAtPoint:(CGPoint)point reply:(void (^)(id _Nullable element, NSError *_Nullable error))reply;
 - (NSArray *)activeForegroundApplications;
 - (BOOL)hasKeyboardFocus;
 - (uint64_t)traits;
 - (instancetype)initWithUniformTypeIdentifier:(NSString *)type compressionQuality:(double)quality;
 - (id)screenshotWithEncoding:(id)encoding options:(NSUInteger)options;
+- (NSInteger)displayID;
+- (instancetype)initWithScreenID:(NSInteger)screen rect:(CGRect)rect encoding:(id)encoding;
+- (void)requestScreenshotWithRequest:(id)request withReply:(void (^)(id _Nullable image, NSError *_Nullable error))reply;
 - (id)internalImage;
 - (NSData *)data;
 @end
@@ -290,6 +296,30 @@ static BOOL SendText(void (NS_NOESCAPE ^write)(XCPointerEventPath *), NSError **
   return flags;
 }
 
++ (nullable NSString *)viewClassOf:(id<XCUIElementSnapshot>)node {
+  __block NSString *name = nil;
+  Reach(^{
+    id object = node;
+    id more = [object respondsToSelector:@selector(additionalAttributes)] ? [object additionalAttributes] : nil;
+    // The attribute that accessibility has the class in. It comes with the type of an element, so no read asks for it.
+    id found = [more isKindOfClass:NSDictionary.class] ? more[@5004] : nil;
+    if ([found isKindOfClass:NSString.class]) name = found;
+  }, nil);
+  return name;
+}
+
++ (nullable NSString *)addressOf:(id<XCUIElementSnapshot>)node {
+  __block NSString *address = nil;
+  Reach(^{
+    id object = node;
+    id element = [object respondsToSelector:@selector(accessibilityElement)] ? [object accessibilityElement] : nil;
+    if (!Has([element class], @[@"elementOrHash", @"elementID"])) return;
+    // By name, since the types of the two are private. A view that gets the memory of one that is gone has another id.
+    address = Identity([element valueForKey:@"elementOrHash"], [element valueForKey:@"elementID"]);
+  }, nil);
+  return address;
+}
+
 /// A point that accessibility reports of an element under the name `key`, or nil where it reports none.
 static NSValue *_Nullable PointOf(id<XCUIElementSnapshot> node, NSString *key, NSDate *deadline, BOOL *_Nullable timedOut) {
   if (timedOut) *timedOut = NO;
@@ -342,6 +372,36 @@ static NSValue *_Nullable PointOf(id<XCUIElementSnapshot> node, NSString *key, N
   return PointOf(node, @"XC_kAXXCAttributeCenterPoint", deadline, nil);
 }
 
+/// Asks what accessibility finds at a point, which may be nothing. Says whether it answered by `deadline`.
+static BOOL Find(CGPoint point, NSDate *deadline, id _Nullable *_Nonnull found) {
+  NSTimeInterval remaining = deadline.timeIntervalSinceNow;
+  if (remaining <= 0) return NO;
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  __block id element = nil;
+  // The daemon answers a point that no element lies at with an error, "No AXElement found", so an error is no sign that it
+  // could not ask, and is not read.
+  [[NSClassFromString(@"XCTRunnerDaemonSession") sharedSession] requestElementAtPoint:point reply:^(id reply, NSError *failure) {
+    element = reply;
+    dispatch_semaphore_signal(done);
+  }];
+  if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining * NSEC_PER_SEC))) != 0) return NO;
+  *found = element;
+  return YES;
+}
+
++ (NSArray *)ownersAt:(NSArray<NSValue *> *)points before:(NSDate *)deadline {
+  NSMutableArray *owners = [NSMutableArray array];
+  Reach(^{
+    for (NSValue *point in points) {
+      id element = nil;
+      if (!Find(point.CGPointValue, deadline, &element)) return;
+      [owners addObject:element ? @([element processIdentifier]) : NSNull.null];
+    }
+  }, nil);
+  while (owners.count < points.count) [owners addObject:@NO];
+  return owners;
+}
+
 + (NSArray *)elementsAt:(NSArray<NSValue *> *)points before:(NSDate *)deadline {
   static NSArray *attributes;
   // A finger is asked about at several points, and most of them are on one element, which is read once.
@@ -351,27 +411,18 @@ static NSValue *_Nullable PointOf(id<XCUIElementSnapshot> node, NSString *key, N
       id names = [NSClassFromString(@"XCElementSnapshot") axAttributesForElementSnapshotKeyPaths:@[@"elementType", @"identifier", @"label", @"frame"] isMacOS:NO];
       attributes = [names isKindOfClass:NSSet.class] ? [names allObjects] : names;
     }
-    id client = [XCUIDevice.sharedDevice accessibilityInterface], session = [NSClassFromString(@"XCTRunnerDaemonSession") sharedSession];
+    id client = [XCUIDevice.sharedDevice accessibilityInterface];
     NSMutableDictionary *parameters = [NSMutableDictionary dictionaryWithDictionary:[client defaultParameters] ?: @{}];
     parameters[@"maxDepth"] = @1;
     double usual = [client AXTimeout];
     @try {
       for (NSValue *point in points) {
-        NSTimeInterval remaining = deadline.timeIntervalSinceNow;
-        if (remaining <= 0) return;
-        dispatch_semaphore_t done = dispatch_semaphore_create(0);
-        __block id element = nil;
-        // The daemon answers a point that no element lies at with an error, "No AXElement found", so an error is no sign
-        // that it could not ask, and is not read.
-        [session requestElementAtPoint:point.CGPointValue reply:^(id reply, NSError *failure) {
-          element = reply;
-          dispatch_semaphore_signal(done);
-        }];
-        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining * NSEC_PER_SEC))) != 0) return;
+        id element = nil;
+        if (!Find(point.CGPointValue, deadline, &element)) return;
         NSUInteger known = element ? [elements indexOfObject:element] : NSNotFound;
         id node = known == NSNotFound ? nil : nodes[known];
         if (element && !node) {
-          remaining = deadline.timeIntervalSinceNow;
+          NSTimeInterval remaining = deadline.timeIntervalSinceNow;
           if (remaining <= 0) return;
           // The read has no deadline of its own, so it gets the time that is left, and is not made when it cannot be given
           // one: a slow read would hold the runner for as long as accessibility takes.
@@ -408,6 +459,25 @@ static NSValue *_Nullable PointOf(id<XCUIElementSnapshot> node, NSString *key, N
   }, error)) return nil;
   if (!data && error) *error = Failed(1, @"the screen could not be captured");
   return data;
+}
+
++ (nullable NSData *)frame:(double)quality within:(NSTimeInterval)seconds {
+  Class daemon = NSClassFromString(@"XCTRunnerDaemonSession"), wanted = NSClassFromString(@"XCTScreenshotRequest");
+  __block NSData *data = nil;
+  __block BOOL late = NO;
+  if (!NSThread.isMainThread && Has(daemon, @[@"sharedSession", @"requestScreenshotWithRequest:withReply:"])
+      && Has(wanted, @[@"initWithScreenID:rect:encoding:"]) && Has(XCUIScreen.class, @[@"displayID"])) {
+    Reach(^{
+      id session = [daemon sharedSession];
+      id encoding = [[NSClassFromString(@"XCTImageEncoding") alloc] initWithUniformTypeIdentifier:@"public.jpeg" compressionQuality:quality];
+      id request = encoding ? [[wanted alloc] initWithScreenID:[(id)XCUIScreen.mainScreen displayID] rect:CGRectNull encoding:encoding] : nil;
+      if (!session || !request) return;
+      data = [Answer(seconds, &late, ^(void (^reply)(id)) {
+        [session requestScreenshotWithRequest:request withReply:^(id image, NSError *failure) { reply(failure ? nil : image); }];
+      }) data];
+    }, nil);
+  }
+  return data || late ? data : [self screenshot:@"public.jpeg" quality:quality error:nil];
 }
 
 @end

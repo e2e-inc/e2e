@@ -2,8 +2,8 @@
 
 use super::device::{LinkPrompt, is_running};
 use crate::ios_tree::{
-    self, AROUND_POPOVER, Asked, BANNER, CLEAR_PART, Drawn, ElementType, Found, NO_WAY_OUT, NO_WAY_OUT_HINT, Nested, Spoken, name_held_alone, spoken,
-    subtree_ends, toggled,
+    self, AROUND_POPOVER, Asked, BANNER, CLEAR_PART, Drawn, ElementType, Found, NO_WAY_OUT, NO_WAY_OUT_HINT, Nested, PRESENTATION, PRESENTED, Spoken,
+    is_controller, name_held_alone, spoken, subtree_ends, toggled,
 };
 use crate::settle::Seen;
 use crate::types::*;
@@ -85,13 +85,6 @@ mod trait_bit {
 
 const SCROLL_INDICATOR: &str = "_UIScrollViewScrollIndicator";
 pub(super) const KEYBOARD_WINDOW: &str = "UIRemoteKeyboardWindow";
-/// Holds one view controller that is presented over others, such as a sheet, and stands right under the window.
-const PRESENTATION: &str = "UITransitionView";
-/// Holds the view of each view controller that a container, such as a navigation controller, shows. During a push it holds
-/// two, and it stays the same one afterwards.
-const CONTROLLER_HOLDER: &str = "UIViewControllerWrapperView";
-/// What a presentation draws and takes touches on, without the dimmed rest of the screen.
-const PRESENTED: &str = "UIDropShadowView";
 const DIMMING: &str = "UIDimmingView";
 /// What the popover of a compact date picker draws on. The view that holds it fills the screen.
 const DATE_PLATTER: &str = "_UIDatePickerOverlayPlatterView";
@@ -535,9 +528,7 @@ pub fn read(elements: &[Element], viewport: ViewportSize, interactive_only: bool
     let mut open: Vec<(usize, bool, Rect)> = Vec::new();
     for (at, element) in elements.iter().enumerate() {
         while open.pop_if(|(last, ..)| elements[*last].depth >= element.depth).is_some() {}
-        // The view of a view controller, whose address says which screen this is, when nothing else may.
-        let is_held = || open.last().is_some_and(|(parent, ..)| elements[*parent].class == CONTROLLER_HOLDER);
-        let is_controller = element.class == PRESENTATION || is_held();
+        let is_controller = is_controller(&element.class, open.last().map(|(parent, ..)| elements[*parent].class.as_str()));
         let clip = open.last().map_or(screen, |(.., clip)| *clip);
         let depth = open.iter().filter(|(_, kept, _)| *kept).count() as u32;
         let kept = on_screen[at] && element.class != SCROLL_INDICATOR && (!interactive_only || is_interactive(element));
@@ -1198,12 +1189,6 @@ fn hidden(elements: &[Element], at: usize, end: usize) -> (bool, bool) {
     outside
 }
 
-/// Where the secure fields are that a read of everything has and `shown` lacks.
-pub fn secure_left_out(shown: &[Element], everything: &[Element]) -> Vec<Rect> {
-    let is_shown = |field: &Element| shown.iter().any(|other| other.is_secure() && other.address == field.address && other.frame == field.frame);
-    everything.iter().filter(|field| field.is_secure() && !is_shown(field)).map(|field| field.frame).collect()
-}
-
 /// Turns the frames of the home screen's process into the interface's, as an app's are.
 pub fn face_user(elements: &mut [Element], orientation: Orientation, upright: ViewportSize) {
     if orientation != Orientation::Portrait {
@@ -1439,7 +1424,7 @@ fn is_still(now: &[Element], before: &[Element]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ios_tree::put_behind;
+    use crate::ios_tree::{CONTROLLER_HOLDER, put_behind};
 
     const SCREEN: ViewportSize = ViewportSize { width: 390.0, height: 844.0 };
 
@@ -2381,22 +2366,6 @@ mod tests {
         // The user dragged it to a height at which the screen behind it can be used.
         modals.note(front, &screen(&[&root, &page]));
         assert_eq!(left(&modals, front), ["root", "page", "closing"]);
-    }
-
-    /// An alert over a login screen, which shows the password field dimmed.
-    #[test]
-    fn a_password_field_behind_a_modal_screen_is_still_found() {
-        let secure = |address: &str, y: f64, height: f64| Element { address: address.into(), ..el(2, SECURE_TEXT_FIELD, "", [20.0, y, 300.0, height]) };
-        let (behind, front) = (secure("behind", 80.0, 44.0), secure("front", 400.0, 44.0));
-        let plain = el(2, TEXT_FIELD, "", [20.0, 200.0, 300.0, 44.0]);
-        let unplaced = secure("unplaced", 80.0, 0.0);
-        let everything = [app(), vec![behind.clone(), front.clone(), plain, unplaced.clone()]].concat();
-        assert_eq!(secure_left_out(&[app(), vec![front.clone()]].concat(), &everything), [behind.frame, unplaced.frame]);
-        assert_eq!(
-            secure_left_out(&[app(), vec![behind, secure("front", 410.0, 44.0)]].concat(), &everything),
-            [front.frame, unplaced.frame],
-            "it moved in between"
-        );
     }
 
     #[test]

@@ -30,7 +30,7 @@
     {"depth":5,"role":"button","name":"Deep","text":"Deep","inputPurpose":"none","states":{},"attributes":{},"framePath":["[title=\"Outer\"]","[title=\"Inner\"]"],"rect":"box","origin":"box"},
     {"depth":1,"role":"iframe","name":"Elsewhere","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"},
     {"depth":1,"role":"iframe","name":"Overflowing","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box","origin":"box"},
-    {"depth":2,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"framePath":["[title=\"Overflowing\"]"],"rect":"box"},
-    {"depth":3,"role":"button","name":"Wide","text":"Wide","inputPurpose":"none","states":{},"attributes":{},"framePath":["[title=\"Overflowing\"]"],"rect":"box","origin":"box"}
+    {"depth":2,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"framePath":["[title=\"Overflowing\"]"],"rect":"box","unclippedRect":"box"},
+    {"depth":3,"role":"button","name":"Wide","text":"Wide","inputPurpose":"none","states":{},"attributes":{},"framePath":["[title=\"Overflowing\"]"],"rect":"box","origin":"box","unclippedRect":"box"}
   ]
 }

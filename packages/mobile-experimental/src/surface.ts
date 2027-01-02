@@ -30,6 +30,7 @@ import { resolveExpression } from './locate.ts';
 import { ROOT_ID, screenRoot, screenTitle, withEmptyState } from './nodes.ts';
 import type { MobileOptions } from './options.ts';
 import { bindNode, readScreen, shownOnScreen, type Capture, type NodeBinding, type Screen, wasOn } from './screen.ts';
+import { createApksimStorageBackend } from './state/apksim.ts';
 import { createLocalStorageBackend, type StateCommandRunner } from './state/index.ts';
 import { isValidAppId, MobileStateLifecycle, receiptDirectory, type StorageBackend } from './state/lifecycle.ts';
 import { invalidState, screenLocation, shownViewport, sleep, unsupported, type InputBudget, type Operation } from './support.ts';
@@ -193,7 +194,22 @@ export class NativeMobileSurface {
     const { platform } = this.options;
     const { id, kind } = driver.session.device;
     const host = this.stateRunner?.hostPlatform ?? process.platform;
-    if (isApksimId(id) || (platform === 'ios' && (host !== 'darwin' || kind === 'device'))) return undefined;
+    if (isApksimId(id)) {
+      if (platform !== 'android' || host === 'win32') return undefined;
+      return createApksimStorageBackend({
+        deviceId: id,
+        env: process.env,
+        hasAppPath: this.appPath !== undefined,
+        onAppStopped: (appId) => this.apps.forget(appId, true),
+        closeApp: async (appId, call) => {
+          await this.command('close app for state', (active, bounded) => active.closeApp(appId, bounded), call);
+        },
+        clearAppData: async (appId, call) => {
+          await this.command('clear app state', (active, bounded) => active.clearAppData(appId, bounded), call);
+        },
+      });
+    }
+    if (platform === 'ios' && (host !== 'darwin' || kind === 'device')) return undefined;
     return createLocalStorageBackend({
       platform,
       deviceId: id,
@@ -314,8 +330,8 @@ export class NativeMobileSurface {
     const videos = this.handle?.videos;
     this.handle = undefined;
     this.apps.closeHandle();
+    const deadline = Date.now() + (timeoutMs ?? RESTORE_MS);
     const within = (ms: number): AbortSignal => (timeoutMs === undefined ? signal : AbortSignal.any([signal, AbortSignal.timeout(ms)]));
-    const whole = within(timeoutMs ?? RESTORE_MS);
     const half = timeoutMs === undefined ? RESTORE_MS : Math.max(0, Math.floor(timeoutMs / 2));
     const failures: unknown[] = [];
     const attempt = async (work: () => Promise<unknown>): Promise<void> => {
@@ -337,7 +353,8 @@ export class NativeMobileSurface {
     this.apps.forgetDevice();
     this.localeToRestore = undefined;
     const closed = driver === undefined ? undefined : closeDevice(driver).catch(() => undefined).then(() => this.videos.forget());
-    await untilAborted(Promise.all([videos?.discard(), closed]), whole);
+    const closeSignal = signal.aborted ? signal : within(Math.max(1, deadline - Date.now()));
+    await untilAborted(Promise.all([videos?.discard(), closed]), closeSignal);
     if (failures.length > 0) throw failures[0];
   }
 
@@ -377,13 +394,13 @@ export class NativeMobileSurface {
     return this.apps.reset(operation);
   }
 
-  private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget, forScreenshot = false): Promise<Capture> {
+  private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<Capture> {
     const { rest } = this;
     const sameHandle = this.apps.sameHandle();
     if (signal.aborted) throw cancelled('snapshot cancelled');
     const startedAt = Date.now();
     const { action } = rest;
-    const raw = await this.link.timed('snapshot', runCommand('snapshot', () => budget.read((call) => this.requireDriver().snapshot({ interactiveOnly, ...(forScreenshot ? { forScreenshot } : {}) }, call)), signal, this.link.where));
+    const raw = await this.link.timed('snapshot', runCommand('snapshot', () => budget.read((call) => this.requireDriver().snapshot({ interactiveOnly }, call)), signal, this.link.where));
     sameHandle();
     if (!(raw.viewport.width > 0) || !(raw.viewport.height > 0)) {
       throw new EngineError('ENGINE_FAILURE', 'the device reported no screen size, so nothing on it can be placed', { retryable: false });
@@ -399,8 +416,8 @@ export class NativeMobileSurface {
     };
   }
 
-  private async readScreen(operation: Operation, input: InputBudget, interactiveOnly = false, forScreenshot = false): Promise<Screen> {
-    return this.project(await this.snapshot(operation.signal, interactiveOnly, input, forScreenshot));
+  private async readScreen(operation: Operation, input: InputBudget, interactiveOnly = false): Promise<Screen> {
+    return this.project(await this.snapshot(operation.signal, interactiveOnly, input));
   }
 
   private async checkKeyboard(operation: Operation, input: InputBudget): Promise<Screen> {
@@ -482,8 +499,8 @@ export class NativeMobileSurface {
 
   async viewportIntersection(ref: NodeRef): Promise<ViewportIntersection> {
     this.apps.requireApp();
-    const { behind, node: { rect }, viewport } = this.resolveRef(ref);
-    if (behind) return { intersects: false };
+    const { behind, scrolledOut, node: { rect }, viewport } = this.resolveRef(ref);
+    if (behind || scrolledOut) return { intersects: false };
     if (rect === undefined) throw unsupported(`node ${ref.id} has no bounds on the screen, so whether it is in the viewport is unknown`);
     const width = Math.min(rect.x + rect.width, viewport.width) - Math.max(rect.x, 0);
     const height = Math.min(rect.y + rect.height, viewport.height) - Math.max(rect.y, 0);

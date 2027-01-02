@@ -356,4 +356,26 @@ describe('Android resource ids without their package', () => {
   it('leaves iOS identifiers as they are, whatever they spell', () => {
     expect(testIds(query('testId', 'greet'), { platform: 'ios' })).toEqual([]);
   });
+
+  it('deduplicates nested placeholder echoes in favor of the editable input while keeping distinct siblings', () => {
+    const searchBar = project([
+      { depth: 0, role: 'android.widget.FrameLayout' },
+      { depth: 1, role: 'android.widget.EditText', identifier: 'open_search_bar', placeholder: 'Search contacts', editable: true },
+      { depth: 2, role: 'android.widget.TextView', identifier: 'open_search_bar_text_view', placeholder: 'Search contacts', editable: false },
+    ]);
+    expect(resolveExpression(query('placeholder', 'Search contacts'), searchBar.index, 'android').map((e) => e.node.testId)).toEqual(['open_search_bar']);
+
+    const inputLayout = project([
+      { depth: 0, role: 'android.widget.FrameLayout', identifier: 'email_layout', placeholder: 'Email' },
+      { depth: 1, role: 'android.widget.EditText', identifier: 'email_input', placeholder: 'Email', editable: true },
+    ]);
+    expect(resolveExpression(query('placeholder', 'Email'), inputLayout.index, 'android').map((e) => e.node.testId)).toEqual(['email_input']);
+
+    const siblings = project([
+      { depth: 0, role: 'android.widget.LinearLayout' },
+      { depth: 1, role: 'android.widget.EditText', identifier: 'first', placeholder: 'Name', editable: true },
+      { depth: 1, role: 'android.widget.EditText', identifier: 'second', placeholder: 'Name', editable: true },
+    ]);
+    expect(resolveExpression(query('placeholder', 'Name'), siblings.index, 'android').map((e) => e.node.testId)).toEqual(['first', 'second']);
+  });
 });

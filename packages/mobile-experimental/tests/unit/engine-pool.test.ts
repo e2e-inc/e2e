@@ -237,9 +237,17 @@ describe('prepare', () => {
   });
 
   it('reads a configured entry as a device id first, then as a name, case and separators aside, one device per entry', async () => {
-    const h = harness({ device: ['r58m12abcde', 'Pixel_8', 'pixel 8', 'Pixel 9'], platform: 'android' });
-    h.fake.list({ id: 'R58M12ABCDE', name: 'Pixel 8' }, { id: '1A2B3C4D', name: 'Pixel 8' }, { id: '5E6F7A8B', name: 'Pixel 8', booted: false }, { id: 'emulator-5554', name: 'Pixel_9' });
-    expect(driven((await h.prepare({ demand: 4 })).resources)).toEqual(['R58M12ABCDE', '1A2B3C4D', '5E6F7A8B', 'emulator-5554']);
+    const h = harness({ device: ['r58m12abcde', 'Pixel_8', 'pixel 8', 'Pixel 9', 'SM G991B', 'moto g 7 power', 'Nokia 6 1'], platform: 'android' });
+    h.fake.list(
+      { id: 'R58M12ABCDE', name: 'Pixel 8' },
+      { id: '1A2B3C4D', name: 'Pixel 8' },
+      { id: '5E6F7A8B', name: 'Pixel 8', booted: false },
+      { id: 'emulator-5554', name: 'Pixel_9' },
+      { id: 'R58M999', name: 'SM-G991B' },
+      { id: 'ZY226', name: 'moto g(7) power' },
+      { id: 'NOK1', name: 'Nokia 6.1' },
+    );
+    expect(driven((await h.prepare({ demand: 7 })).resources)).toEqual(['R58M12ABCDE', '1A2B3C4D', '5E6F7A8B', 'emulator-5554', 'R58M999', 'ZY226', 'NOK1']);
   });
 
   it('knows an iPhone that is reserved for this run by its UDID in either case', async () => {
@@ -328,7 +336,7 @@ describe('a device another session holds', () => {
     h.fake.list('A', 'B');
     h.fake.holdElsewhere('A', 'B');
     await expect(h.prepare()).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
+      code: 'DEVICE_BUSY',
       retryable: false,
       message: expect.stringMatching(/another session drives the device B; no other ios device in the pool is free: boot another one, end the run or session that holds it, or name a free one/),
     });

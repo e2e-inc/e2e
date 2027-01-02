@@ -33,7 +33,7 @@ pub enum Operation {
     Bind = 24,
     HasCrashed = 25,
     Display = 26,
-    /// Ends the taps of a `Touch` that is still going on.
+    /// Ends a `Touch` or a `Drag` that is still going on.
     Stop = 27,
 }
 
@@ -45,6 +45,7 @@ pub enum Refusal {
     NoField,
     TextRefused,
     Unspellable,
+    Locked,
 }
 
 impl Refusal {
@@ -54,15 +55,24 @@ impl Refusal {
             3 => Self::NoField,
             4 => Self::TextRefused,
             5 => Self::Unspellable,
+            6 => Self::Locked,
             _ => Self::Failed,
         }
     }
 
-    pub fn code(self) -> DriverErrorCode {
+    fn code(self) -> DriverErrorCode {
         match self {
             Self::NotInstalled => DriverErrorCode::AppNotInstalled,
             Self::NoField | Self::TextRefused => DriverErrorCode::ElementNotActionable,
-            Self::Failed | Self::Unspellable => DriverErrorCode::EngineFailure,
+            Self::Failed | Self::Unspellable | Self::Locked => DriverErrorCode::EngineFailure,
+        }
+    }
+
+    pub fn failure(self, message: String) -> DriverFailure {
+        let failure = DriverFailure::new(self.code(), message);
+        match self {
+            Self::Locked => failure.with_hint("unlock the device by hand, or set its screen lock to Swipe"),
+            _ => failure,
         }
     }
 }
@@ -131,18 +141,37 @@ pub struct Reply {
 /// Larger than any uncompressed screen is as a PNG.
 const MOST_REPLY: usize = 256 << 20;
 
-/// The first whole reply of `bytes`, and how many bytes it took.
-pub fn reply(bytes: &[u8]) -> Outcome<Option<(Reply, usize)>> {
-    let Some((length, rest)) = bytes.split_first_chunk::<4>() else { return Ok(None) };
+/// Length, id, status, and whether input went out.
+const HEAD: usize = 10;
+
+/// Takes the first whole reply out of `inbox`. Its answer keeps the memory it arrived in, since a screenshot is megabytes.
+pub fn reply(inbox: &mut Vec<u8>) -> Outcome<Option<Reply>> {
+    let Some(length) = inbox.first_chunk::<4>() else { return Ok(None) };
     let length = u32::from_be_bytes(*length) as usize;
-    if !(6..=MOST_REPLY).contains(&length) {
+    if !(HEAD - 4..=MOST_REPLY).contains(&length) {
         return Err(DriverFailure::engine(format!("the server on the device sent a frame of {length} bytes")));
     }
-    let Some(frame) = rest.get(..length) else { return Ok(None) };
-    let (id, body) = frame.split_first_chunk::<4>().expect("a frame has at least six bytes");
-    let (status, delivered, answer) = (body[0], body[1] != 0, &body[2..]);
-    let outcome = if status == 0 { Ok(answer.to_vec()) } else { Err((Refusal::from_status(status), String::from_utf8_lossy(answer).into_owned())) };
-    Ok(Some((Reply { id: u32::from_be_bytes(*id), delivered, outcome }, 4 + length)))
+    let whole = 4 + length;
+    if inbox.len() < whole {
+        inbox.reserve_exact(whole - inbox.len());
+        return Ok(None);
+    }
+    let rest = inbox.split_off(whole);
+    let mut answer = std::mem::replace(inbox, rest);
+    let id = u32::from_be_bytes(answer[4..8].try_into().expect("four bytes"));
+    let (status, delivered) = (answer[8], answer[9] != 0);
+    answer.drain(..HEAD);
+    let outcome = if status == 0 { Ok(answer) } else { Err((Refusal::from_status(status), String::from_utf8_lossy(&answer).into_owned())) };
+    Ok(Some(Reply { id, delivered, outcome }))
+}
+
+/// The picture of an answer, and the width and height that come after it.
+pub fn picture(mut answer: Vec<u8>) -> Outcome<(Vec<u8>, u32, u32)> {
+    let end = answer.len().saturating_sub(8);
+    let mut size = Reader::new(&answer[end..]);
+    let (width, height) = (size.int()?.unsigned_abs(), size.int()?.unsigned_abs());
+    answer.truncate(end);
+    Ok((answer, width, height))
 }
 
 /// Screen pixels.
@@ -280,8 +309,6 @@ pub struct Tree {
     pub quiet_ms: Option<u32>,
     /// How long ago the picture last changed, when it did since the last input and frames may still come that look the same.
     pub unseen_ms: Option<u32>,
-    /// A window forbids captures of itself (`FLAG_SECURE`).
-    pub content_hidden: bool,
     pub windows: Vec<Window>,
 }
 
@@ -320,15 +347,27 @@ pub struct App {
 pub struct Reader<'a> {
     bytes: &'a [u8],
     strings: Vec<String>,
+    expanded_bytes: usize,
 }
 
 impl<'a> Reader<'a> {
     const NULL: u16 = 0xffff;
     const NEW: u16 = 0xfffe;
     const MOST_STRINGS: usize = 0xfff0;
+    /// Caps total decoded string bytes across back-references in one reply.
+    const MOST_TEXT: usize = 64 << 20;
 
     pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, strings: Vec::new() }
+        Self { bytes, strings: Vec::new(), expanded_bytes: 0 }
+    }
+
+    fn count_text(&mut self, len: usize) -> Outcome<()> {
+        let next = self.expanded_bytes.saturating_add(len);
+        if next > Self::MOST_TEXT {
+            return Err(DriverFailure::engine("the server on the device sent more text than a reply may hold"));
+        }
+        self.expanded_bytes = next;
+        Ok(())
     }
 
     fn take(&mut self, count: usize) -> Outcome<&'a [u8]> {
@@ -371,14 +410,23 @@ impl<'a> Reader<'a> {
             Self::NULL => Ok(None),
             Self::NEW => {
                 let length = self.array().map(u32::from_be_bytes)? as usize;
-                let text = String::from_utf8_lossy(self.take(length)?).into_owned();
+                let raw = self.take(length)?;
+                if self.expanded_bytes.saturating_add(raw.len()) > Self::MOST_TEXT {
+                    return Err(DriverFailure::engine("the server on the device sent more text than a reply may hold"));
+                }
+                let text = String::from_utf8_lossy(raw).into_owned();
+                self.count_text(text.len())?;
                 if self.strings.len() < Self::MOST_STRINGS {
                     self.strings.push(text.clone());
                 }
                 Ok(Some(text))
             }
             index => match self.strings.get(usize::from(index)) {
-                Some(text) => Ok(Some(text.clone())),
+                Some(text) => {
+                    let len = text.len();
+                    self.count_text(len)?;
+                    Ok(Some(self.strings[usize::from(index)].clone()))
+                }
                 None => Err(DriverFailure::engine(format!("the server on the device named a string it never sent: {index}"))),
             },
         }
@@ -410,10 +458,9 @@ impl<'a> Reader<'a> {
         let display = self.display()?;
         let quiet_ms = u32::try_from(self.int()?).ok();
         let unseen_ms = u32::try_from(self.int()?).ok();
-        let content_hidden = self.flag()?;
         let count = self.short()?;
         let windows = (0..count).map(|_| self.window()).collect::<Outcome<_>>()?;
-        Ok(Tree { display, quiet_ms, unseen_ms, content_hidden, windows })
+        Ok(Tree { display, quiet_ms, unseen_ms, windows })
     }
 
     fn window(&mut self) -> Outcome<Window> {
@@ -492,11 +539,6 @@ impl<'a> Reader<'a> {
     pub fn list<T>(&mut self, mut read: impl FnMut(&mut Self) -> Outcome<T>) -> Outcome<Vec<T>> {
         let count = self.int()?;
         (0..count).map(|_| read(self)).collect()
-    }
-
-    /// The width and height that come before a picture, and the picture.
-    pub fn picture(mut self) -> Outcome<(u32, u32, &'a [u8])> {
-        Ok((self.int()?.unsigned_abs(), self.int()?.unsigned_abs(), self.bytes))
     }
 }
 

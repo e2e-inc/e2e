@@ -4,7 +4,7 @@ import type { EngineCall } from '@e2e-dev/core/engine';
 import { encodePng } from '../helpers/png.ts';
 import { SETTINGS_ID, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/screens.ts';
 import { cleanup, harness, openHandle, operation, type Harness } from '../helpers/harness.ts';
-import { autoAdvanceTimers, named, observed, sleep, toggling, walk } from '../helpers/engine.ts';
+import { autoAdvanceTimers, deferred, named, observed, sleep, toggling, walk } from '../helpers/engine.ts';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -443,6 +443,25 @@ describe('perform', () => {
     const before = h.fake.calls.length;
     await h.handle.perform!(toggle.ref, { kind: 'check' }, { ...operation(), origin: 'test' });
     expect(h.fake.methods(before)).toEqual(['tap', 'snapshot']);
+  });
+
+  it.each([
+    ['android', 50],
+    ['ios', 100],
+  ] as const)('polls %s toggles at %i ms when the first read after check() has not flipped yet', async (platform, expectedMs) => {
+    autoAdvanceTimers();
+    const h = harness({ platform, transition: 0 });
+    const airplane = toggling(SETTINGS_NODES, { 'Airplane Mode': [6] });
+    let tappedAt = 0;
+    h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: airplane.nodes() }));
+    h.fake.respond('tap', () => {
+      tappedAt = Date.now();
+      setTimeout(() => airplane.press({ point: { x: 0, y: 0 }, target: { role: 'Switch', label: 'Airplane Mode', rect: { x: 0, y: 0, width: 0, height: 0 } } }), 10);
+    });
+    await openHandle(h);
+    const toggle = await observed(h, 'Airplane Mode');
+    await h.handle.perform!(toggle.ref, { kind: 'check' }, { ...operation(), origin: 'test' });
+    expect(Date.now() - tappedAt).toBe(expectedMs);
   });
 
   it('counts a check that fails as unchanged as an action, so the next control waits out the transition from its tap', async () => {
@@ -1052,7 +1071,8 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     await h.handle.openApp!({ restart: true }, operation());
     expect(openedAfterSettle).toBe(true);
 
-    h.fake.respond('tap', () => new Promise<void>(() => undefined));
+    const finish = deferred();
+    h.fake.respond('tap', () => finish.promise);
     const stuck = await observed(h, 'About');
     const abort = new AbortController();
     const hung = h.handle.perform!(stuck.ref, { kind: 'tap' }, operation(abort.signal));
@@ -1063,5 +1083,6 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     const launching = h.open({ signal: launch.signal });
     launch.abort();
     await expect(launching).rejects.toMatchObject({ code: 'CANCELLED' });
+    finish.resolve();
   });
 });

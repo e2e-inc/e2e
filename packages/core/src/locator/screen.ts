@@ -699,7 +699,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
   boundingBox(): Promise<{ x: number; y: number; width: number; height: number } | null> {
     return this.reading(async () => {
       const node = await this.readGuarded(false);
-      return node.rect ?? null;
+      return node.unclippedRect ?? node.rect ?? null;
     });
   }
 

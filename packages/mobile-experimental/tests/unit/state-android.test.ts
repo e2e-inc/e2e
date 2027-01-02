@@ -14,9 +14,9 @@ import {
   stateCall,
 } from '../helpers/state-fixtures.ts';
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
-  cleanupTempDirs();
+  await cleanupTempDirs();
 });
 
 describe('Android state capture and restore', () => {
@@ -165,13 +165,6 @@ describe('Android state capture and restore', () => {
     await expect(handle.storage!.get(stateCall())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     await expect(handle.storage!.set(state, stateCall())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(mock.calls.some((command) => /run-as|force-stop|rm -rf/.test(command))).toBe(false);
-  });
-
-  it('offers no state for an apksim instance, whose id is no adb serial', async () => {
-    const mock = createAndroidRunner();
-    const { handle } = await bootStateHarness({ platform: 'android', bundleId: 'com.example.app', deviceId: 'apksim:demo', deviceKind: 'simulator', runner: mock.runner });
-    expect(handle.storage).toBeUndefined();
-    expect(mock.calls).toEqual([]);
   });
 
   it('handles empty data, resolves ANDROID_SDK_ROOT, and distinguishes offline, missing, unrooted, and corrupted tar errors', async () => {

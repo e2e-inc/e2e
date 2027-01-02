@@ -861,7 +861,7 @@ describe('deterministic actions', () => {
     const h = harness({ platform, transition: 2_000 });
     h.fake.list({ id: deviceInfo(platform).id, kind });
     await openHandle(h);
-    h.fake.respond('settle', () => ({ settled, waitedMs: 0, frames: 0 }));
+    h.fake.respond('settle', () => ({ settled }));
     await sleep(2_100);
     await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
     const tappedAt = Date.now();
@@ -904,7 +904,7 @@ describe('deterministic actions', () => {
     h.fake.respond('snapshot', () => before);
     h.fake.respond('settle', async ({ quietMs }) => {
       await sleep(quietMs);
-      return { settled: true, waitedMs: quietMs, frames: 0 };
+      return { settled: true };
     });
     await openHandle(h);
     await sleep(2_100);
@@ -918,14 +918,61 @@ describe('deterministic actions', () => {
     expect(Date.now() - tappedAt).toBe(expected);
   });
 
-  const STEP = { kind: 'swipe', direction: 'down', distance: 0.65, durationMs: 800 } as const;
+  function onIphone(controllers: readonly string[], sheet: boolean, ...content: NodeFixture[]) {
+    const view = (depth: number, subrole: string, windowId?: string): NodeFixture => ({ depth, role: 'Other', subrole, windowId, rect: { x: 0, y: 0, width: 390, height: 844 } });
+    return settingsWith(
+      PLAIN_WINDOW,
+      view(2, 'UITransitionView', '4592862464.5'),
+      ...(sheet ? [view(2, 'UITransitionView', '5873792128.115'), view(3, 'UIDimmingView')] : [view(3, 'UIDropShadowView'), view(4, 'UINavigationTransitionView'), view(5, 'UIViewControllerWrapperView')]),
+      ...(sheet ? [] : controllers.map((id) => view(6, 'UIView', id))),
+      ...content.map((node): NodeFixture => ({ ...node, depth: sheet ? 4 : 7 })),
+    );
+  }
 
-  async function scrollHarness(...behind: NodeFixture[]): Promise<Harness> {
-    const h = harness({ transition: 1_500 });
-    h.fake.respond('snapshot', () => staged(['a'], 'none', { ...SHEET_BUTTON, label: 'Row', rect: { x: 0, y: 700 - 10 * h.fake.of('swipe').length, width: 390, height: 44 } }, ...behind));
+  const NEXT_BUTTON: NodeFixture = { ...SHEET_BUTTON, label: 'Next' };
+
+  const withoutIds = ({ nodes, ...rest }: ScreenFixture): ScreenFixture => ({ ...rest, nodes: nodes.map(({ subrole: _class, windowId: _id, ...node }) => node) });
+
+  it.each([
+    ['in the next screen 100 ms after a push let go of the one before it', onIphone(['4595408384.85'], false), onIphone(['4595408384.85', '4595411456.119'], false, SHEET_BUTTON), onIphone(['4595411456.119'], false, NEXT_BUTTON), 'control', 600],
+    ['in a sheet 650 ms after it came in', onIphone(['4595408384.85'], false), onIphone([], true, SHEET_BUTTON), undefined, 'control', 950],
+    ['at a point of a sheet 650 ms after it came in', onIphone(['4595408384.85'], false), onIphone([], true, SHEET_BUTTON), undefined, 'point', 850],
+    ['650 ms after any change, and once frames stop for 150 ms, when iOS gives no class', withoutIds(onIphone(['4595408384.85'], false)), withoutIds(onIphone(['4595411456.119'], false, SHEET_BUTTON)), undefined, 'control', 1_000],
+  ] as const)('taps on an iPhone %s', async (_name, before, during, after, act, expected) => {
+    const h = harness({ transition: 2_000 });
+    h.fake.list({ id: deviceInfo('ios').id, kind: 'device' });
+    h.fake.respond('snapshot', () => before);
     h.fake.respond('settle', async ({ quietMs }) => {
       await sleep(quietMs);
-      return { settled: true, waitedMs: quietMs, frames: 0 };
+      return { settled: true };
+    });
+    await openHandle(h);
+    await sleep(2_100);
+    await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
+    const tappedAt = Date.now();
+    h.fake.respond('snapshot', () => (after !== undefined && Date.now() - tappedAt >= 450 ? after : during));
+    await sleep(200);
+    const about = await observed(h, 'About');
+    let actedAt = 0;
+    h.fake.respond('tap', () => ((actedAt = Date.now()), {}));
+
+    if (act === 'control') await h.handle.perform!(about.ref, { kind: 'tap' }, test());
+    else await h.handle.performAt!({ x: 195, y: 622 }, { kind: 'tap' }, test());
+
+    expect(actedAt - tappedAt).toBe(expected);
+  });
+
+  const STEP = { kind: 'swipe', direction: 'down', distance: 0.65, durationMs: 800 } as const;
+
+  const sheetOf = (windowId: string): NodeFixture => ({ depth: 2, role: 'Other', subrole: 'UITransitionView', windowId, rect: { x: 0, y: 0, width: 390, height: 844 } });
+  const alertOf = (label: string): NodeFixture => ({ depth: 2, role: 'Alert', label, rect: { x: 60, y: 300, width: 270, height: 180 } });
+
+  async function scrollHarness(modal: readonly NodeFixture[] = [], ...behind: NodeFixture[]): Promise<Harness> {
+    const h = harness({ transition: 1_500 });
+    h.fake.respond('snapshot', () => staged(['a'], 'none', ...modal, { ...SHEET_BUTTON, label: 'Row', rect: { x: 0, y: 700 - 10 * h.fake.of('swipe').length, width: 390, height: 44 } }, ...behind));
+    h.fake.respond('settle', async ({ quietMs }) => {
+      await sleep(quietMs);
+      return { settled: true };
     });
     await openHandle(h);
     await sleep(1_600);
@@ -956,15 +1003,19 @@ describe('deterministic actions', () => {
     expect(h.fake.lastArgs('tap')).toMatchObject({ point: { x: 195, y: 682 } });
   });
 
-  it('sends repeat swipes on the read before each while the app the test opened is listed behind the one in front', async () => {
-    const shop = (node: NodeFixture): NodeFixture => ({ ...node, rect: { x: 0, y: 0, ...PHONE }, bundleId: 'com.example.shop', behind: true, invisible: true, hittable: false });
-    const h = await scrollHarness(
-      shop({ depth: 0, role: 'Application', label: 'Shop' }),
-      shop({ depth: 1, role: 'Window', subrole: 'UIWindow' }),
-      shop({ depth: 2, role: 'Other', subrole: 'UITransitionView', windowId: 'shop' }),
-      shop({ depth: 3, role: 'Other', subrole: 'UIViewControllerWrapperView' }),
-      shop({ depth: 4, role: 'Other', windowId: 'orders' }),
-    );
+  const behindApp = (node: NodeFixture): NodeFixture => ({ ...node, rect: { x: 0, y: 0, ...PHONE }, bundleId: 'com.example.shop', behind: true, invisible: true, hittable: false });
+
+  it.each([
+    ['the app the test opened is listed behind the one in front', [], [
+      behindApp({ depth: 0, role: 'Application', label: 'Shop' }),
+      behindApp({ depth: 1, role: 'Window', subrole: 'UIWindow' }),
+      behindApp({ depth: 2, role: 'Other', subrole: 'UITransitionView', windowId: 'shop' }),
+      behindApp({ depth: 3, role: 'Other', subrole: 'UIViewControllerWrapperView' }),
+      behindApp({ depth: 4, role: 'Other', windowId: 'orders' }),
+    ]],
+    ['the sheet around the list stays up', [sheetOf('sheet')], []],
+  ])('sends repeat swipes on the read before each while %s', async (_name, modal, behind) => {
+    const h = await scrollHarness(modal, ...behind);
     await h.handle.perform!((await observed(h, 'Scroller')).ref, STEP, test());
     const scrolledAt = Date.now();
     const reads = h.fake.of('snapshot').length;
@@ -979,12 +1030,16 @@ describe('deterministic actions', () => {
   });
 
   it.each([
-    ['a sheet came in', STEP, staged(['a'], 'full')],
-    ['the read left nodes out', STEP, { ...staged(['a'], 'none'), truncated: true }],
-    ['the swipe is short enough to fling the list', { ...STEP, durationMs: 150 }, staged(['a'], 'none')],
-  ])('waits for the screen to rest before a repeat swipe when %s', async (_name, step, shown) => {
+    ['a sheet came in', STEP, [], staged(['a'], 'full')],
+    ['the sheet closed', STEP, [sheetOf('sheet')], staged(['a'], 'none')],
+    ['another sheet took the place of the one before', STEP, [sheetOf('sheet')], staged(['a'], 'none', sheetOf('next'))],
+    ['another alert took the place of the one before', STEP, [alertOf('Save?')], staged(['a'], 'none', alertOf('Saved'))],
+    ['the screen inside the sheet changed', STEP, [sheetOf('sheet')], staged(['b'], 'none', sheetOf('sheet'))],
+    ['the read left nodes out', STEP, [], { ...staged(['a'], 'none'), truncated: true }],
+    ['the swipe is short enough to fling the list', { ...STEP, durationMs: 150 }, [], staged(['a'], 'none')],
+  ])('waits for the screen to rest before a repeat swipe when %s', async (_name, step, modal, shown) => {
     for (const scope of ['list', 'screen'] as const) {
-      const h = await scrollHarness();
+      const h = await scrollHarness(modal);
       await h.handle.perform!((await scrollers[scope](h)).ref, step, test());
       h.fake.respond('snapshot', () => shown);
       const target = await scrollers[scope](h);
@@ -1020,7 +1075,7 @@ describe('deterministic actions', () => {
     h.fake.respond('snapshot', () => androidStage({ 1: LIST, 2: SHEET_BUTTON.rect! }));
     h.fake.respond('settle', async ({ quietMs }) => {
       await sleep(quietMs);
-      return { settled: true, waitedMs: quietMs, frames: 0 };
+      return { settled: true };
     });
     await openHandle(h);
     await sleep(2_100);
@@ -1041,7 +1096,7 @@ describe('deterministic actions', () => {
     for (const scope of ['list', 'screen'] as const) {
       const h = harness({ platform: 'android', transition: 1_500 });
       h.fake.respond('snapshot', () => androidStage({ 1: LIST, 2: SHEET_BUTTON.rect! }));
-      h.fake.respond('settle', () => ({ settled: true, waitedMs: 0, frames: 0 }));
+      h.fake.respond('settle', () => ({ settled: true }));
       await openHandle(h);
       await sleep(1_600);
       await h.handle.perform!((await scrollers[scope](h)).ref, { ...STEP, durationMs }, test());
@@ -1052,6 +1107,109 @@ describe('deterministic actions', () => {
 
       expect(h.fake.methods(before), scope).toEqual([...waits, 'swipe']);
     }
+  });
+
+  it('keeps repeat swipes going straight on when Android recycles rows inside a stationary scroller, while still waiting on taps, pagers, and moved scrollers', async () => {
+    const header: NodeFixture = { depth: 1, role: 'android.widget.TextView', label: 'Settings', viewId: 10, windowId: 'app', rect: { x: 0, y: 0, width: 390, height: 80 } };
+    const smallList: Rect = { x: 0, y: 100, width: 300, height: 300 };
+    const list = (scrollerId: number, rowStart: number, role = 'androidx.recyclerview.widget.RecyclerView', rect: Rect = smallList) => {
+      const rows: NodeFixture[] = [0, 1, 2, 3, 4].map((i) => ({
+        depth: 2,
+        role: 'android.widget.TextView',
+        label: `Row ${rowStart + i}`,
+        viewId: rowStart + i,
+        windowId: 'app',
+        rect: { x: 0, y: rect.y + i * 50, width: rect.width, height: 40 },
+      }));
+      return settingsWith(
+        header,
+        { depth: 1, role, viewId: scrollerId, windowId: 'app', scrollable: true, rect },
+        ...rows,
+      );
+    };
+    const h = harness({ platform: 'android', transition: 1_500 });
+    let page = list(20, 100);
+    h.fake.respond('snapshot', () => page);
+    h.fake.respond('settle', () => ({ settled: true }));
+    await openHandle(h);
+    await sleep(1_600);
+
+    const first = await scrollers.screen(h);
+    await h.handle.perform!(first.ref, STEP, test());
+    page = list(20, 200);
+    const second = await scrollers.screen(h);
+    const beforeCont = h.fake.calls.length;
+    await h.handle.perform!(second.ref, { ...STEP, continuation: true }, test());
+    expect(h.fake.methods(beforeCont)).toEqual(['swipe']);
+
+    page = list(20, 300, 'androidx.recyclerview.widget.RecyclerView', { ...smallList, y: 140 });
+    const moved = await scrollers.screen(h);
+    const beforeMoved = h.fake.calls.length;
+    await h.handle.perform!(moved.ref, { ...STEP, continuation: true }, test());
+    expect(h.fake.methods(beforeMoved)).toEqual(['settle', 'snapshot', 'swipe']);
+
+    const pager2 = (rowStart: number) => {
+      const rows: NodeFixture[] = [0, 1, 2, 3, 4].map((i) => ({
+        depth: 3,
+        role: 'android.widget.TextView',
+        label: `Page ${rowStart + i}`,
+        viewId: rowStart + i,
+        windowId: 'app',
+        rect: { x: 0, y: smallList.y + i * 50, width: smallList.width, height: 40 },
+      }));
+      return settingsWith(
+        header,
+        { depth: 1, role: 'androidx.viewpager.widget.ViewPager', viewId: 30, windowId: 'app', scrollable: true, rect: smallList },
+        { depth: 2, role: 'androidx.recyclerview.widget.RecyclerView', viewId: 31, windowId: 'app', scrollable: true, rect: smallList },
+        ...rows,
+      );
+    };
+    page = pager2(400);
+    await sleep(1_600);
+    await h.handle.perform!((await scrollers.screen(h)).ref, STEP, test());
+    page = pager2(500);
+    const pager = await scrollers.screen(h);
+    const beforePager = h.fake.calls.length;
+    await h.handle.perform!(pager.ref, { ...STEP, continuation: true }, test());
+    expect(h.fake.methods(beforePager)).toEqual(['settle', 'snapshot', 'swipe']);
+
+    const withSheet = (sheetRect: Rect) =>
+      settingsWith(
+        header,
+        { depth: 1, role: 'androidx.recyclerview.widget.RecyclerView', viewId: 20, windowId: 'app', scrollable: true, rect: LIST },
+        { depth: 2, role: 'android.view.ViewGroup', viewId: 50, windowId: 'app', rect: sheetRect },
+      );
+    page = withSheet({ x: 0, y: 700, width: 390, height: 100 });
+    await sleep(1_600);
+    await h.handle.perform!((await scrollers.screen(h)).ref, STEP, test());
+    page = withSheet({ x: 0, y: 250, width: 390, height: 500 });
+    const growing = await scrollers.screen(h);
+    const beforeGrowing = h.fake.calls.length;
+    await h.handle.perform!(growing.ref, { ...STEP, continuation: true }, test());
+    expect(h.fake.methods(beforeGrowing)).toEqual(['settle', 'snapshot', 'swipe']);
+
+    const tabPage = (rowStart: number, buttonLabel: string, shiftY = 0) =>
+      settingsWith(
+        header,
+        { depth: 1, role: 'androidx.recyclerview.widget.RecyclerView', viewId: 20, windowId: 'app', scrollable: true, rect: smallList },
+        ...[0, 1, 2, 3, 4].map((i): NodeFixture => ({
+          depth: 2,
+          role: 'android.widget.Button',
+          label: `${buttonLabel} ${i}`,
+          viewId: rowStart + i,
+          windowId: 'app',
+          rect: { x: 0, y: smallList.y + shiftY + i * 50, width: smallList.width, height: 40 },
+        })),
+      );
+    page = tabPage(600, 'Old');
+    await sleep(1_600);
+    const tapTarget = await observed(h, 'Settings');
+    await h.handle.perform!(tapTarget.ref, { kind: 'tap' }, test());
+    page = tabPage(700, 'New', 20);
+    await sleep(150);
+    const tappedAt = Date.now();
+    await h.handle.perform!((await observed(h, 'New 0')).ref, { kind: 'tap' }, test());
+    expect(Date.now() - tappedAt).toBeGreaterThanOrEqual(300);
   });
 
   it.each([
@@ -1089,7 +1247,7 @@ describe('deterministic actions', () => {
     h.fake.respond('snapshot', () => before);
     h.fake.respond('settle', async ({ quietMs }) => {
       await sleep(quietMs);
-      return { settled: true, waitedMs: quietMs, frames: 0 };
+      return { settled: true };
     });
     await openHandle(h);
     await sleep(150);
@@ -1126,7 +1284,7 @@ describe('deterministic actions', () => {
     h.fake.respond('snapshot', () => before);
     h.fake.respond('settle', async ({ quietMs }) => {
       await sleep(quietMs);
-      return { settled: true, waitedMs: quietMs, frames: 0 };
+      return { settled: true };
     });
     await openHandle(h);
     await sleep(150);
@@ -1205,6 +1363,99 @@ describe('deterministic actions', () => {
     await h.handle.perform!((await observed(h, 'Back')).ref, { kind: 'tap' }, test());
 
     expect(Date.now() - closedAt).toBe(120);
+  });
+
+  it('waits out the transition before screen.back() on Android unless a post-100 ms read saw no layout change, and skips the wait on iOS', async () => {
+    const h = harness({ platform: 'android', transition: 120 });
+    await openHandle(h);
+    await sleep(150);
+    let sentAt = 0;
+    h.fake.respond('back', () => {
+      sentAt = Date.now();
+    });
+
+    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
+    const blindAt = Date.now();
+    await h.handle.back!(test());
+    expect(sentAt - blindAt).toBe(120);
+
+    await sleep(150);
+    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
+    await observed(h, 'About');
+    const earlyReadAt = Date.now();
+    await h.handle.back!(test());
+    expect(sentAt - earlyReadAt).toBe(120);
+
+    await sleep(150);
+    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
+    await sleep(100);
+    h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: SETTINGS_SNAPSHOT.nodes.slice(0, 2) }));
+    await h.handle.observe!({}, test());
+    const changedAt = Date.now();
+    await h.handle.back!(test());
+    expect(sentAt - changedAt).toBe(20);
+    h.fake.respond('snapshot', () => SETTINGS_SNAPSHOT);
+
+    await sleep(150);
+    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
+    await sleep(100);
+    await observed(h, 'About');
+    const unchangedAt = Date.now();
+    await h.handle.back!(test());
+    expect(sentAt - unchangedAt).toBe(0);
+    expect(h.fake.of('back')).toHaveLength(4);
+
+    const ios = harness({ platform: 'ios', transition: 120 });
+    await openHandle(ios);
+    await sleep(150);
+    let iosSentAt = 0;
+    ios.fake.respond('back', () => {
+      iosSentAt = Date.now();
+    });
+    await ios.handle.perform!((await observed(ios, 'About')).ref, { kind: 'tap' }, test());
+    const iosAt = Date.now();
+    await ios.handle.back!(test());
+    expect(iosSentAt - iosAt).toBe(0);
+  });
+
+  it.each([
+    { osVersion: '16', expectsSettle: true, expectedWaitMs: 400 },
+    { osVersion: '13', expectsSettle: false, expectedWaitMs: 500 },
+  ])('queries settle inside the final 100 ms of a default Android transition only on Android 14+ (osVersion=$osVersion)', async ({ osVersion, expectsSettle, expectedWaitMs }) => {
+    const h = harness({ platform: 'android', transition: 500 });
+    h.fake.list({ id: 'emulator-5554', name: 'Pixel 9', osVersion });
+    await openHandle(h);
+    await sleep(600);
+    let sentAt = 0;
+    h.fake.respond('settle', () => ({ settled: true }));
+    h.fake.respond('back', () => {
+      sentAt = Date.now();
+    });
+
+    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
+    const tappedAt = Date.now();
+    const before = h.fake.calls.length;
+    await h.handle.back!(test());
+
+    expect(sentAt - tappedAt).toBe(expectedWaitMs);
+    expect(h.fake.of('settle', before)).toHaveLength(expectsSettle ? 1 : 0);
+  });
+
+  it('keeps steadied() polling budget intact on Android 14+ when remaining steady window is below quietMs', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    h.fake.list({ id: 'emulator-5554', name: 'Pixel 9', osVersion: '16' });
+    await openHandle(h);
+    h.fake.respond('settle', async ({ timeoutMs }: { timeoutMs: number }) => {
+      await sleep(timeoutMs);
+      return { settled: false };
+    });
+    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'swipe', direction: 'up', distance: 0.4, durationMs: 300 }, test());
+    const target = await observed(h, 'About');
+    await sleep(1_900);
+    const before = h.fake.calls.length;
+    await h.handle.perform!(target.ref, { kind: 'tap' }, { ...test(), timeoutMs: 120 });
+    expect(h.fake.of('settle', before)).toHaveLength(0);
+    expect(h.fake.of('tap', before)).toHaveLength(1);
   });
 
   it('reads the screen again before acting at once when the only read since the last action started right after it, however long it took', async () => {
@@ -2027,6 +2278,66 @@ describe('deterministic actions', () => {
       expect(pans(behindSheet)).toEqual([]);
     });
 
+    it('drags the form around a covered calendar day for scrollIntoView, not the month grid with nothing more to show, and a tap drags neither', async () => {
+      const calendar = (grid: object) => ({
+        ...LIST_SNAPSHOT,
+        nodes: [
+          LIST_SNAPSHOT.nodes[0]!,
+          { depth: 1, role: 'CollectionView', rect: { x: 0, y: 0, width: 390, height: 844 }, hiddenBelow: true },
+          { depth: 2, role: 'CollectionView', rect: { x: 35, y: 660, width: 320, height: 230 }, ...grid },
+          { depth: 3, role: 'Button', label: 'Tuesday, 20 January', rect: { x: 80, y: 790, width: 46, height: 46 }, hittable: false },
+          { depth: 1, role: 'Other', rect: { x: 16, y: 770, width: 272, height: 34 } },
+        ],
+      });
+      const h = await listHarness(calendar({}));
+      await expect(h.handle.perform!((await observed(h, 'Tuesday, 20 January')).ref, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect([...pans(h), ...h.fake.of('tap')]).toEqual([]);
+      await h.handle.perform!((await observed(h, 'Tuesday, 20 January')).ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(h)).toEqual([{ from: { x: 195, y: 633 }, to: { x: 195, y: 242 }, durationMs: 800 }]);
+
+      const scrollable = await listHarness(calendar({ hiddenAbove: true }));
+      await scrollable.handle.perform!((await observed(scrollable, 'Tuesday, 20 January')).ref, { kind: 'scrollIntoView' }, operation());
+      expect(pans(scrollable)).toEqual([{ from: { x: 195, y: 762 }, to: { x: 195, y: 701 }, durationMs: 800 }]);
+    });
+
+    const PINNED_BAR: NodeFixture = { depth: 1, role: 'View', label: 'Bar', rect: { x: 0, y: 560, width: 390, height: 140 } };
+
+    async function underFront(front: readonly NodeFixture[], rowAfter: (drags: number) => Partial<NodeFixture>, phone: boolean): Promise<Harness> {
+      const h = harness({ settle: false, transition: 0 });
+      if (phone) h.fake.list({ id: deviceInfo('ios').id, kind: 'device' });
+      h.fake.respond('snapshot', () => ({
+        ...LIST_SNAPSHOT,
+        nodes: [
+          { depth: 0, role: 'application', label: 'Settings', rect: { x: 0, y: 0, width: 390, height: 844 } },
+          { depth: 1, role: 'ScrollView', rect: { x: 0, y: 100, width: 390, height: 600 } },
+          { depth: 2, role: 'button', label: 'Row', rect: { x: 0, y: 640, width: 390, height: 40 }, ...rowAfter(pans(h).length) },
+          ...front,
+          ...['Toolbar', 'Other'].map((role) => ({ depth: 1, role, rect: { x: 0, y: 0, width: 390, height: 844 } })),
+        ],
+      }));
+      await openHandle(h);
+      await h.handle.perform!((await observed(h, 'Row')).ref, { kind: 'scrollIntoView' }, operation());
+      return h;
+    }
+
+    const placed = (y: number, hittable = true): Partial<NodeFixture> => ({ rect: { x: 0, y, width: 390, height: 40 }, hittable });
+
+    it.each([
+      { device: 'a simulator, which says what covers the row', phone: false },
+      { device: 'an iPhone, which says a tap reaches the row', phone: true },
+    ])('scrolls on while a pinned bar still covers the row after a drag on $device', async ({ phone }) => {
+      const h = await underFront([PINNED_BAR], (drags) => placed([640, 590][drags] ?? 450, phone || drags > 1), phone);
+      expect(pans(h)).toHaveLength(2);
+    });
+
+    it.each<{ readonly what: string; readonly front?: readonly NodeFixture[]; readonly row: Partial<NodeFixture>; readonly drags: number }>([
+      { what: 'a row that the end of the list leaves under the bar', row: placed(640), drags: 1 },
+      { what: 'a disabled row that nothing covers', row: { ...placed(480, false), enabled: false }, drags: 0 },
+      { what: 'a row behind a modal in a window of its own', front: [{ depth: 1, role: 'Window', rect: { x: 0, y: 0, width: 390, height: 844 } }, { ...PINNED_BAR, depth: 2 }], row: placed(640), drags: 0 },
+    ])('stops at $what on an iPhone', async ({ front = [PINNED_BAR], row, drags }) => {
+      expect(pans(await underFront(front, () => row, true))).toHaveLength(drags);
+    });
+
     it("drags a node that reaches past its scroll container's edge to the middle", async () => {
       const h = await listHarness();
       await h.handle.perform!((await observed(h, 'Row 13')).ref, { kind: 'scrollIntoView' }, operation());
@@ -2478,7 +2789,7 @@ describe('deterministic actions', () => {
     const h = harness({ platform, transition: 2_000 });
     h.fake.respond('settle', async ({ quietMs }) => {
       await sleep(quietMs);
-      return { settled: true, waitedMs: quietMs, frames: 0 };
+      return { settled: true };
     });
     await openHandle(h);
     await sleep(2_100);
@@ -2587,7 +2898,7 @@ describe('deterministic actions', () => {
     if (rests) {
       h.fake.respond('settle', async ({ quietMs }) => {
         await sleep(quietMs);
-        return { settled: true, waitedMs: quietMs, frames: 0 };
+        return { settled: true };
       });
     }
     await openHandle(h);
@@ -3126,6 +3437,22 @@ describe('a covered target', () => {
     await expect(h.handle.perform!(orders.ref, { kind: 'tap' }, test())).rejects.toMatchObject(refused);
     await expect(h.handle.perform!((await located(h, ABOUT)).ref, { kind: 'dragTo', target: orders.ref }, test())).rejects.toMatchObject(refused);
     expect(new Set(h.fake.methods(before))).toEqual(new Set(['snapshot']));
+  });
+
+  it('refuses a tap on a row that an Android list hides below itself, though nothing covers the row', async () => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    h.fake.respond('snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [
+        SETTINGS_NODES[0]!,
+        { depth: 1, role: 'android.view.View', scrollable: true, hiddenBelow: true, rect: { x: 0, y: 100, width: 300, height: 200 } },
+        { depth: 2, role: 'android.widget.Button', label: 'About', identifier: 'ABOUT', rect: { x: 0, y: 500, width: 300, height: 44 }, hittable: false },
+      ],
+    }));
+    const about = await located(h, ABOUT);
+    await expect(h.handle.perform!(about.ref, { kind: 'tap' }, test())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/scroll it into view first/) });
+    expect(h.fake.methods()).not.toContain('tap');
   });
 
   it('waits for a target that an animation holds off screen, and refuses at once one that a list scrolled away', async () => {

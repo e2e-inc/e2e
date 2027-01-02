@@ -48,6 +48,15 @@ export default {
 
 `npx e2e doctor` checks the setup before a run.
 
+### Android phones
+
+While a session is open, a plugged-in phone keeps its display on, so a slow step
+does not end at the lock screen. The engine raises Android's
+`stay_on_while_plugged_in` setting for that, and the phone puts your value back
+when the session closes, when the run is killed, or when the cable comes out. If
+the phone restarts first, the next session does. A phone that refuses the
+setting runs as before: its display times out.
+
 ### iPhones and iPads
 
 A physical iPhone or iPad runs signed code only, so the engine signs its runner
@@ -69,7 +78,7 @@ them.
 | `E2E_IOS_ALLOW_PROVISIONING_UPDATES` | `1` or `true` lets Xcode register the phone and create provisioning profiles in the team's account. Off by default |
 
 A recording of a physical device is made from screenshots, so it has fewer
-frames a second than a simulator's: about 7 on an iPhone 16.
+frames a second than a simulator's: about 11 on an iPhone 16.
 
 The taps of `doubleTap()` and `tap({ count })` land about 120 ms apart on a
 physical iPhone or iPad, measured on iOS 27. Where XCTest cannot send
@@ -86,9 +95,13 @@ A physical device takes text in two ways. The engine picks one for each
 
 **The keys on the screen.** The engine taps the keys of the keyboard as a
 finger does, and the keys that switch to capitals, digits, and symbols. The
-keyboard stays up, and the app gets each key as it does from a person. Keys that
-need no other key before them go out together, 80 ms apart and for a second at
-most. A tap on its own takes about 0.28 s:
+keyboard stays up, and the app gets each key as it does from a person. Lowercase
+letters go out together, and so do digits, 80 ms apart and for a second at most.
+Capital letters and spaces go out with the letters around them when the keyboard
+shows that the field does not capitalize by itself, as an email field does not.
+In a field that does, a space ends the group. So does a capital less than 0.4 s
+after the last tap on shift, since iOS ignores a second one that comes too soon.
+A tap on its own takes about 0.28 s:
 
 | Character | Taps |
 | --- | --- |
@@ -105,7 +118,8 @@ The engine taps these one at a time:
 - Text in a row of one-character boxes, and digits from `screen.keyboard.type()`
   while another field is on the screen. The app may move the focus between two
   keys there.
-- Enter, and the keys that switch to capitals, digits, and symbols.
+- Enter, and the keys that switch to digits and symbols.
+- A capital at the start of a field that capitalizes by itself.
 
 Keys that went out together cannot be called back. If the app closes its keyboard
 partway through them, the later taps can land on what was under it. The call
@@ -162,7 +176,10 @@ row.
 When the new text goes on the keys on the screen, `fill()` erases up to four
 characters with the delete key. It selects longer text of one paragraph with
 four taps on the part of the field above the keyboard and erases it with one
-key. The runner's backspaces erase any other old text, with the new text
+key. The taps and the key go out as one event, in some 0.7 s. The text in a
+password field goes the same way, and a recording with `videoTouches` marks no
+finger on those taps. Where text is left after them, the runner's backspaces
+take it. They also erase any other old text, with the new text
 behind them: text of several paragraphs, text in a field that its keyboard
 covers, and text before a new one that the runner types. In a web page four
 taps select a word, and the runner's backspaces take what is left.
@@ -429,14 +446,20 @@ What to expect:
   values, and for classic views no `tab` role and nothing about what is checked
   or selected, so `toBeChecked({ checked: false })` passes there even when the
   box is checked. `fill()` types its text through apksim there, and `sensitive`
-  input and password fields are refused with `UNSUPPORTED_CAPABILITY`.
-  `app.open({ restart: true })` starts it with the helper.
+  input, password fields, and clipboard calls are refused with
+  `UNSUPPORTED_CAPABILITY`. `app.open({ restart: true })` starts it with the
+  helper.
 - An instance directory that other users can write in is refused. Run
   `chmod go-w` on it.
 - The session ends the app it started when it closes.
-- There is no home screen, lock, biometrics, clipboard, Wi-Fi or airplane mode,
-  locale, video, or saved app state, and no other app: a link that leaves the
-  app opens nothing. Every permission is granted, and none can be denied.
+- There is no home screen, lock, biometrics, Wi-Fi or airplane mode, or video,
+  and no other app: a link that leaves the app opens nothing. `setLocale()`
+  takes effect on the next app launch or relaunch. Every permission is granted,
+  and none can be denied.
+- Saved app state (`context.storage.get()`, `set()`, and `session:`
+  persistence) works directly on the instance's app data directory and uses the
+  same format as Android emulators. Device-protected storage is cleared on
+  restore but not saved.
 
 ## Move from `@e2e-dev/mobile`
 
@@ -520,10 +543,11 @@ covers them. These parts differ:
   something the keyboard now covers.
 - **Touches at a point:** `screen.swipe({ from, to })` waits for the screen to
   stop moving, for up to `transition`, also when a step read the screen since the
-  last action. When a step read a sheet that just came in on an iOS simulator, it
-  and `screen.tapAt()` wait until 650 ms after that read, because iOS drops
-  touches on a sheet that is moving in. Without such a read they wait only for
-  `transition`.
+  last action. When a step read a sheet that just came in on iOS, it and
+  `screen.tapAt()` wait until 650 ms after that read, because iOS drops touches
+  on a sheet that is moving in. This needs an iOS that tells the engine which
+  window and view controller are on the screen. Without that, or without such a
+  read, they wait only for `transition`.
 - **Screens that never stop moving:** something that moves in a loop, such as a
   marquee or a pulsing row, doesn't hold up an action on a control that stays in
   place. The first action after the loop starts waits out `transition` once, and
@@ -574,6 +598,12 @@ covers them. These parts differ:
   with a message that has the alert's title and says how to answer it:
   `context.alert('dismiss')` or `context.alert('accept')`. The engine answers
   no alert on its own.
+- **Permissions on a physical iPhone or iPad:** `context.setPermission()` takes
+  `reset` for `camera`, `microphone`, `photos`, `contacts`, `calendar`,
+  `reminders`, `location`, and `media-library`, so the app asks again. iOS ends
+  the app if it runs and had an answer, so reset before `app.open()`. `grant`,
+  `deny`, and every other permission fail with `UNSUPPORTED_CAPABILITY`: answer
+  the prompt with `context.alert()`. `@e2e-dev/mobile` sets no permission there.
 - **Biometrics:** `context.setBiometrics()` and `context.enrollBiometrics()`
   fail with `UNSUPPORTED_CAPABILITY` for a sensor the simulator doesn't have,
   such as `touchid` on a Face ID iPhone. `fingerprint` works on an Android

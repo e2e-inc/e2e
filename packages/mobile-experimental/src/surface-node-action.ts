@@ -225,7 +225,7 @@ export class NodeAction {
     await input.send((call) => this.driver.tap(aim, call));
     if (!this.deterministic) await host.rest.settleScreen(input, operation.signal);
     host.rest.markAction(this.before);
-    await confirmChecked(host.readScreen, found, wanted, pressed, operation, input);
+    await confirmChecked(host.readScreen, found, wanted, pressed, host.rest.pollMs, operation, input);
   }
 
   private async drag(target: NodeBinding, ref: NodeRef): Promise<unknown> {
@@ -328,7 +328,7 @@ export class NodeAction {
 
   private async scrolledOutOfStrip(target: NodeBinding): Promise<NodeBinding> {
     const { filling, host: { rest }, input, operation, scroll } = this;
-    await scroll.centre(target, operation, input);
+    await scroll.centre(target, operation, input, false);
     if (!input.hasSent) return target;
     return rest.relocated(target, operation, input, filling, (index) => scroll.onlyPlaceOf(target, index));
   }

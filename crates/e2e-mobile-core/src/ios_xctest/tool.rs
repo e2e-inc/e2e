@@ -166,13 +166,35 @@ mod tests {
 
     #[test]
     fn a_tool_that_outlives_the_call_is_ended_with_its_children() {
-        let call = Call::new("openApp", Duration::from_millis(200), CancelToken::default());
-        let marker = std::env::temp_dir().join(format!("e2e-tool-{}", std::process::id()));
-        let script = format!("(sleep 1; touch {}) & wait", marker.display());
-        let failure = act(Command::new("/bin/sh").args(["-c", &script]), &call).err().expect("it ran out of time");
-        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::Timeout, true));
-        std::thread::sleep(Duration::from_millis(1200));
-        assert!(!marker.exists());
+        let short = Call::new("openApp", Duration::from_millis(50), CancelToken::default());
+        let failure = run(Command::new("/bin/sleep").arg("30"), &short).err().expect("it ran out of time");
+        assert_eq!(failure.code, DriverErrorCode::Timeout);
+
+        let group = std::env::temp_dir().join(format!("e2e-tool-{}.pid", std::process::id()));
+        std::fs::write(&group, "").unwrap();
+        let script = r#"(kill -0 -- "-$$" && echo $$ > "$1" && exec sleep 30) & wait"#;
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script, "sh"]).arg(&group);
+        let call = Call::new("openApp", Duration::from_secs(10), CancelToken::default());
+        let pid: libc::pid_t = std::thread::scope(|scope| {
+            let tool = scope.spawn(|| act(&mut command, &call));
+            let pid = loop {
+                let leader = std::fs::read_to_string(&group).unwrap();
+                if let Some(pid) = leader.strip_suffix('\n') {
+                    break pid.parse().unwrap();
+                }
+                call.wait(POLL).expect("the child saw the tool's process group");
+            };
+            call.token().cancel();
+            let failure = tool.join().unwrap().err().expect("the tool was cancelled");
+            assert_eq!((failure.code, failure.delivered), (DriverErrorCode::Cancelled, true));
+            pid
+        });
+        std::fs::remove_file(group).unwrap();
+        let cleanup = call.cleanup(Duration::from_secs(2));
+        while unsafe { libc::kill(-pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
+            cleanup.wait(POLL).expect("the tool's process group should be gone");
+        }
     }
 
     #[test]

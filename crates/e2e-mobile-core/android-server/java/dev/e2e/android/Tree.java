@@ -10,7 +10,6 @@ import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import android.view.accessibility.AccessibilityWindowInfo;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.Future;
 
 /** The accessibility tree of every window. `src/android/tree.rs` gives it its meaning. */
 final class Tree {
@@ -26,7 +25,6 @@ final class Tree {
   private static final long ROOT_MS = 500;
   /** Deeper than any layout, and shallow enough for the stack. */
   static final int DEEPEST = 256;
-  private static final long CAPTURE_SECONDS = 10;
   /** No window of Android has an id below zero. */
   private static final int TOAST_WINDOW = -2;
 
@@ -40,15 +38,14 @@ final class Tree {
     this.nodes = nodes;
   }
 
-  /** `forSnapshot` asks as well whether a window forbids captures, which takes a capture to tell. */
-  void write(Writer reply, int maxDepth, int maxChildren, boolean forSnapshot) throws Exception {
+  void write(Writer reply) throws Exception {
     nodes.undisturbed(() -> {
-      read(reply, maxDepth, maxChildren, forSnapshot);
+      read(reply);
       return null;
     });
   }
 
-  private void read(Writer reply, int maxDepth, int maxChildren, boolean forSnapshot) throws Exception {
+  private void read(Writer reply) throws Exception {
     long started = SystemClock.uptimeMillis();
     long deadline = started + ROOT_MS;
     List<AccessibilityWindowInfo> windows;
@@ -61,14 +58,11 @@ final class Tree {
       if (ready || SystemClock.uptimeMillis() >= deadline) break;
       SystemClock.sleep(16);
     }
-    // An app can protect a window that is already up, so this is asked each time. It takes 2 ms next to the tree.
-    Future<Boolean> hidden = forSnapshot ? nodes.aside(screen::hidesContent) : null;
     Rect display = Device.displayBounds();
-    int depth = maxDepth < 0 ? DEEPEST : Math.min(maxDepth, DEEPEST);
-    List<Nodes.Branch> trees = nodes.trees(roots, depth, maxChildren < 0 ? Integer.MAX_VALUE : maxChildren);
+    List<Nodes.Branch> trees = nodes.trees(roots);
     Device.display(reply);
     screen.statusBar(display.width(), display.height(), statusBar(windows, display));
-    reply.number(screen.quietBefore(started)).number(screen.unseenBefore(started)).flag(hidden != null && Nodes.result(hidden, CAPTURE_SECONDS));
+    reply.number(screen.quietBefore(started)).number(screen.unseenBefore(started));
     Toasts.Toast toast = screen.toasts.shown();
     reply.out.writeShort(windows.size() + (toast == null ? 0 : 1));
     int front = 0;

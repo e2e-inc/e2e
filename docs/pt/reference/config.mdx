@@ -521,8 +521,8 @@ telemetry: false, // default: true
   `explore()` de `e2e/runner`.
   Esse comando não envia nada e não imprime aviso de telemetria. `e2e mcp`
   também lê a chave ao sair quando nenhuma sessão carregou a configuração.
-- Comandos que não carregam a configuração, como `upgrade` e `guide`, não
-  leem a chave. Defina `E2E_TELEMETRY_DISABLED=1` para eles.
+- Comandos que não carregam a configuração, como `upgrade`, não leem a chave.
+  Defina `E2E_TELEMETRY_DISABLED=1` para eles.
 - `e2e telemetry` também carrega a configuração e a aponta como o motivo.
 - `true` deixa a escolha para `e2e telemetry` e as variáveis de ambiente.
 - Ela não altera o cache de replay.

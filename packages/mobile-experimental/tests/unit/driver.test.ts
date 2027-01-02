@@ -42,7 +42,7 @@ function addon(platform: MobileOptions['platform'] = 'ios', screen: ScreenFixtur
     openSession: { sessionId: 'native-1', device, unit: platform === 'ios' ? 'pt' : 'dp', scale: 3 },
     openApp: { bundleId: SETTINGS_ID },
     snapshot: screenOf(screen, platform),
-    settle: { settled: true, waitedMs: 0, frames: 2 },
+    settle: { settled: true },
   };
   const native = new Proxy({}, {
     get: (_target, name) => {

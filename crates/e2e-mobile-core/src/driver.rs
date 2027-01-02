@@ -488,7 +488,7 @@ impl SessionManager {
             return Err(call.check().expect_err("a cancelled call fails its check"));
         }
         let session_id = format!("{}-{}", backend_name(backend), self.opened.fetch_add(1, Ordering::Relaxed) + 1);
-        let info = SessionInfo { session_id: session_id.clone(), device: opened.device, backend, unit: opened.unit, scale: opened.scale };
+        let info = SessionInfo { session_id: session_id.clone(), device: opened.device, unit: opened.unit, scale: opened.scale };
         lock(&self.sessions).insert(session_id, Arc::new(Slot::new(opened.session, claim, ticket.owner.clone())));
         // Its owner may have ended while it opened, and looked for its sessions before this one was there.
         if let Some(owner) = ticket.owner.as_ref().filter(|owner| owner.is_gone()) {
@@ -602,6 +602,19 @@ fn adb_server(platform: Platform, device_id: &str) -> Option<android::Server> {
     (backend_of(platform, device_id) == DeviceBackend::Android).then(android::Server::new)
 }
 
+/// Maximum escaped length kept verbatim before capping with a hash suffix so lock filenames stay under filesystem limits.
+const CLAIM_NAME_LIMIT: usize = 120;
+const CLAIM_PREFIX_LIMIT: usize = 80;
+
+fn fnv1a_128(bytes: &[u8]) -> u128 {
+    let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    for &byte in bytes {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+    }
+    hash
+}
+
 /// The one name of a device among the claims, whatever its id is made of, also where file names ignore case.
 fn claim_name(device_id: &str, platform: Platform, adb: Option<&android::Server>) -> String {
     use std::fmt::Write as _;
@@ -619,7 +632,12 @@ fn claim_name(device_id: &str, platform: Platform, adb: Option<&android::Server>
             name
         })
     });
-    escaped.collect::<Vec<_>>().join("+")
+    let joined = escaped.collect::<Vec<_>>().join("+");
+    if joined.len() <= CLAIM_NAME_LIMIT {
+        return joined;
+    }
+    // `=` is escaped above, so a hashed long name can never collide with an unhashed one.
+    format!("{}={:032x}", &joined[..CLAIM_PREFIX_LIMIT], fnv1a_128(joined.as_bytes()))
 }
 
 fn validate(config: &DeviceSessionConfig) -> Outcome<()> {
@@ -656,7 +674,7 @@ fn caller_ended(call: &Call) -> DriverFailure {
 }
 
 fn not_open(session_id: &str) -> DriverFailure {
-    DriverFailure::invalid_argument(format!("no session \"{session_id}\" is open"))
+    DriverFailure::new(DriverErrorCode::SessionNotFound, format!("no session \"{session_id}\" is open"))
 }
 
 /// Runs a backend's code; the outer error is its panic, which may have come after it sent input.

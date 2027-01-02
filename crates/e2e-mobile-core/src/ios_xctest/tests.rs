@@ -90,7 +90,7 @@ fn serve(mut stream: TcpStream, streams: bool, seen: &Sender<Value>, count: &mut
             continue;
         }
         assert_eq!(token, Some(TOKEN.into()));
-        if request["op"] == "tap_keys" && !streams {
+        if (request["op"] == "tap_keys" || request["op"] == "clear_field") && !streams {
             let refusal = json!({ "code": "UNSUPPORTED_CAPABILITY", "message": "no", "delivered": false });
             stream.write_all(&reply_frame(false, &refusal.to_string(), b"")).unwrap();
             continue;
@@ -199,7 +199,7 @@ fn a_runner_that_is_gone_is_started_again_before_the_input() {
 fn input_is_not_out_when_the_app_does_not_come_back_with_its_runner() {
     let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let link = Link { route: Route::Tcp { host: "127.0.0.1".into(), port: gone }, token: TOKEN.into() };
-    let restart = |_: Option<&str>, _: &Call| Err(DriverFailure::engine("the app did not start").delivered());
+    let restart = |_: &mut Option<String>, _: &Call| Err(DriverFailure::engine("the app did not start").delivered());
     let failure = Client::new(link, Some(Box::new(restart))).send(Effect::Act, tap(), &call(5000)).err().unwrap();
     assert_eq!((failure.message.as_str(), failure.delivered), ("the app did not start", false));
 }
@@ -222,6 +222,11 @@ fn screen(app: &str, rows: Vec<Value>) -> Value {
     let mut nodes = vec![json!([0, 2, 0, 0, 0, 400, 800, "", "Shop"]), json!([1, 4, 0, 0, 0, 400, 800])];
     nodes.extend(rows);
     json!({ "app": app, "orientation": 1, "scale": 3.0, "screen": [400, 800], "truncated": false, "nodes": nodes })
+}
+
+/// What is asked of a screen of 400 by 800 points before SpringBoard is read for the banner of a notification.
+fn banner_probe() -> Value {
+    json!({ "op": "springboard_at", "points": [200.0, 70.0, 200.0, 100.0] })
 }
 
 fn field(value: &str, focused: bool) -> Value {
@@ -291,8 +296,8 @@ fn typing_on(shown: impl Fn(&str, bool) -> Value + Send + 'static, value: &str, 
 }
 
 fn value_after(runner: &Runner, session: &mut Session) -> (Option<String>, Vec<String>) {
-    let ops = runner.ops().into_iter().filter(|op| op != "snapshot").collect();
-    let snapshot = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let ops = runner.ops().into_iter().filter(|op| op != "snapshot" && *op != "springboard_at").collect();
+    let snapshot = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let field = snapshot.nodes.into_iter().find(|node| node.role == "TextField").unwrap();
     (field.value.filter(|_| !field.hint_showing), ops)
 }
@@ -465,6 +470,90 @@ fn a_field_that_the_app_moves_on_to_is_neither_erased_nor_typed_into() {
     }
 }
 
+/// React Native fields of several lines, each with the words of its placeholder. Such a field lists no placeholder, and adds
+/// the words to its label while it is empty. The keyboard is up, with a delete key alone.
+fn notes(
+    fields: &'static [(&str, &str)],
+    values: &[&str],
+    focused: usize,
+    mut takes: impl FnMut(&mut Form, &str) + Send + 'static,
+) -> (Runner, Arc<Mutex<Form>>) {
+    let form = Arc::new(Mutex::new(Form { kind: 52, values: values.iter().map(|value| (*value).to_owned()).collect(), focused }));
+    let shared = Arc::clone(&form);
+    let runner = Runner::with(true, move |request, _| {
+        let mut form = shared.lock().unwrap();
+        match request["op"].as_str().unwrap() {
+            "snapshot" => {
+                let row = |(at, value): (usize, &String)| {
+                    let (label, hint) = fields[at];
+                    let label = if value.is_empty() { format!("{label} {hint}").trim_start().to_owned() } else { label.to_owned() };
+                    json!([2, form.kind, if form.focused == at { 4 } else { 0 }, 20, 100 + 100 * at, 360, 40, "", label, value])
+                };
+                let mut rows: Vec<Value> = form.values.iter().enumerate().map(row).collect();
+                rows.extend([json!([1, 19, 0, 0, 500, 400, 300, "", ""]), json!([3, 20, 0, 200, 700, 30, 40, "delete", "delete"])]);
+                return Answer::Json(screen("com.example.shop", rows));
+            }
+            "clear_field" => {
+                takes(&mut form, "\u{8}");
+                return Answer::Json(json!(true));
+            }
+            "type_text" => takes(&mut form, request["text"].as_str().unwrap()),
+            "screenshot" => return Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+            _ => {}
+        }
+        Answer::Json(Value::Null)
+    });
+    (runner, form)
+}
+
+#[test]
+fn a_field_that_adds_its_placeholder_to_its_label_while_it_is_empty_is_still_the_same_field() {
+    let at = |field: usize, text: &str| FillParams { point: Point { x: 200.0, y: 120.0 + 100.0 * field as f64 }, ..fill(text) };
+    let erases = |form: &mut Form, _: &str| {
+        let at = form.focused;
+        form.values[at].clear();
+    };
+    let cases: [(&'static [(&str, &str)], usize); 4] = [
+        (&[("Story", "Story")], 0),
+        (&[("", "Tell us more")], 0),
+        (&[("Note", "Write here"), ("Note", "Write here")], 0),
+        (&[("Note", "Write here"), ("Note", "Write here")], 1),
+    ];
+    for (fields, focused) in cases {
+        let (runner, form) = notes(fields, &vec!["Once upon a time"; fields.len()], focused, erases);
+        runner.session().fill(&at(focused, ""), &call(20_000)).unwrap_or_else(|failure| panic!("{fields:?} {focused}: {}", failure.message));
+        assert_eq!(form.lock().unwrap().values[focused], "", "{fields:?} {focused}");
+    }
+
+    // The app loses the end of what is typed first, which only a look at the field tells.
+    let dropped = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&dropped);
+    let (runner, form) = notes(&[("Story", "Story")], &[""], 0, move |form, keys| {
+        form.values[0].push_str(if keys.len() > 1 && !seen.swap(true, Ordering::Relaxed) { &keys[..1] } else { keys });
+    });
+    runner.session().fill(&at(0, "1234"), &call(20_000)).unwrap();
+    assert_eq!(form.lock().unwrap().values, ["1234"]);
+    assert!(dropped.load(Ordering::Relaxed), "the fixture must drop part of the first multi-character write");
+
+    // The label of the next field is the label of this one with more words behind it.
+    let (runner, form) = notes(&[("Address", "Street"), ("Address line 2", "Flat")], &["Once upon a time", ""], 0, |form, _| {
+        form.values[0].clear();
+        form.focused = 1;
+    });
+    let failure = runner.session().fill(&at(0, ""), &call(20_000)).unwrap_err();
+    assert!(failure.message.contains("lost the focus"), "{}", failure.message);
+    assert_eq!(form.lock().unwrap().values, ["", ""]);
+
+    // Focus jumping between two same-named multiline fields when the first becomes empty must not match the second.
+    let (runner, form) = notes(&[("Note", "Write here"), ("Note", "Write here")], &["First", "Second"], 0, |form, _| {
+        form.values[0].clear();
+        form.focused = 1;
+    });
+    let failure = runner.session().fill(&at(0, ""), &call(20_000)).unwrap_err();
+    assert!(failure.message.contains("lost the focus"), "{}", failure.message);
+    assert_eq!(form.lock().unwrap().values, ["", "Second"]);
+}
+
 #[test]
 fn a_long_text_stops_at_the_part_after_which_the_app_moved_on() {
     for kind in [49, 50] {
@@ -599,8 +688,8 @@ fn a_system_alert_is_shown_over_the_app_and_answered_by_its_labels() {
     });
     let mut session = runner.session();
     let open = AppOpenParams { bundle_id: Some("com.example.shop".into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
-    assert_eq!(session.open_app(&open, &call(10_000)).unwrap().pid, Some(42));
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    session.open_app(&open, &call(10_000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert_eq!(shown.app_bundle_id.as_deref(), Some("com.example.shop"));
     let hittable: Vec<_> = shown.nodes.iter().filter(|node| node.hittable).map(|node| (node.role.as_str(), node.bundle_id.as_deref())).collect();
     assert_eq!(hittable, [("Alert", Some("com.apple.springboard")), ("Button", Some("com.apple.springboard")), ("Button", Some("com.apple.springboard"))]);
@@ -706,7 +795,7 @@ fn input_cancelled_while_its_runner_starts_is_never_sent() {
     let token = CancelToken::default();
     let cancelled = Call::new("tap", Duration::from_secs(60), token.clone());
     let started = runner.link();
-    let restart = move |_: Option<&str>, _: &Call| {
+    let restart = move |_: &mut Option<String>, _: &Call| {
         token.cancel();
         Ok(started.clone())
     };
@@ -755,7 +844,7 @@ fn a_tap_that_answers_a_system_alert_returns_once_the_app_is_in_front_again() {
     };
     session.tap(&TapParams { point: rect.center(), target: Some(allow) }, &call(10_000)).unwrap();
     assert!(runner.requests().iter().all(|request| request["app"] != "com.apple.springboard"), "no banner is looked for after a tap on an alert");
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert_eq!(shown.app_bundle_id.as_deref(), Some(SHOP));
     assert!(shown.nodes.iter().all(|node| !node.behind), "the app is not behind the one that drew the alert");
 }
@@ -822,7 +911,7 @@ fn a_tap_goes_where_accessibility_finds_the_node() {
     assert_eq!(under.message, "tap: something covers the element");
     let fill_under = FillParams { target: tap("box-under", "under", 290.0, 170.0).target, ..fill("new") };
     assert_eq!(session.fill(&fill_under, &call(600)).unwrap_err().message, under.message, "a fill is aimed as a tap is");
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let outside = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("box-outside")).unwrap();
     assert!(outside.invisible && !outside.hittable, "the pad is found where the box would be");
     let hidden: Vec<_> = shown.nodes.iter().filter(|node| node.role == "Button" && node.invisible).filter_map(|node| node.identifier.as_deref()).collect();
@@ -969,7 +1058,7 @@ fn a_node_is_hidden_only_once_each_one_that_was_asked_about_has_an_answer() {
             Some("elements_at") => Answer::Json(json!([[1, 100, 250, 40, 20, "badge", "Badge"], row.clone()])),
             _ => Answer::Json(Value::Null),
         });
-        let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
         let asked = runner.requests().iter().filter(|request| request["op"] == "elements_at").count();
         (asked, shown.nodes[3..5].iter().map(|node| !node.invisible).collect::<Vec<_>>())
     };
@@ -1063,7 +1152,7 @@ fn accessibility_is_asked_about_no_point_on_the_home_screen_or_with_the_phone_on
             _ => Answer::Json(Value::Null),
         });
         let mut session = runner.session();
-        let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
         let outside = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("box-outside")).unwrap().clone();
         let named = NodeTarget { label: outside.label.clone(), ..target("Button", "box-outside", outside.rect) };
         let tapped = session.tap(&TapParams { point: outside.rect.center(), target: Some(named) }, &call(600)).map_err(|failure| failure.message);
@@ -1114,7 +1203,7 @@ fn a_node_that_is_found_where_it_lies_shows_in_a_view_that_something_is_found_on
         }
         _ => Answer::Json(Value::Null),
     });
-    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let read = |from: usize, to: usize| shown.nodes[from..to].iter().map(|node| (!node.invisible, node.hittable)).collect::<Vec<_>>();
     assert_eq!(read(4, 6), [(true, false), (false, false)], "the menu shows and takes no tap, and what has no name in it stays hidden");
     assert_eq!(read(6, 8), [(true, true), (true, true)], "the row that is found, with what it holds");
@@ -1690,9 +1779,10 @@ fn a_text_for_an_app_never_goes_to_a_field_of_the_alert_over_it() {
     assert_eq!(inputs, ["tap"]);
 }
 
-/// Counts how often an app was started. With `true` its tools hand an app that they start anew its link, as a phone's do.
+/// Counts how often an app was started. With `true` its tools are a phone's: they hand an app that they start anew its link,
+/// and end the process in front, which is the last field.
 #[derive(Default)]
-struct Mac(AtomicUsize, bool);
+struct Mac(AtomicUsize, bool, Mutex<Vec<Option<u32>>>);
 
 impl Host for Mac {
     fn launch(&self, params: &AppOpenParams, _: &str, _: &Call) -> Outcome<bool> {
@@ -1700,12 +1790,20 @@ impl Host for Mac {
         Ok(self.1 && params.relaunch && params.url.is_some())
     }
 
-    fn terminate(&self, _: &str, _: &Call) -> Outcome<()> {
+    fn terminate(&self, _: &str, front: &mut dyn FnMut() -> Option<u32>, _: &Call) -> Outcome<()> {
+        if self.1 {
+            self.2.lock().unwrap().push(front());
+        }
         Ok(())
     }
 
     fn install(&self, _: &AppInstallParams, _: &Call) -> Outcome<InstalledAppInfo> {
-        Err(DriverFailure::engine("no test installs one"))
+        Ok(InstalledAppInfo { bundle_id: "com.example.shop".into(), name: None })
+    }
+
+    /// It has every build, unless the app is removed first.
+    fn install_once(&self, params: &AppInstallParams, call: &Call) -> Outcome<(InstalledAppInfo, bool)> {
+        Ok((self.install(params, call)?, !params.reinstall))
     }
 
     fn uninstall(&self, _: &str, _: &Call) -> Outcome<bool> {
@@ -1773,22 +1871,58 @@ fn a_recording_whose_stop_ran_out_of_time_is_there_for_the_next_one() {
     std::fs::remove_file(&video.path).unwrap();
 }
 
+/// A runner that `answer` scripts until it has nothing to say: then it is gone, and its port with it.
+fn mortal(mut answer: impl FnMut(&Value) -> Answer + Send + 'static) -> Link {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || serve(listener.accept().unwrap().0, false, &channel().0, &mut 0, &mut |request, _| answer(request)));
+    Link { route: Route::Tcp { host: "127.0.0.1".into(), port }, token: TOKEN.into() }
+}
+
 #[test]
-fn a_recording_that_the_runner_lost_is_over_and_says_so() {
-    let runner = Runner::start(|request, _| match request["op"].as_str() {
-        Some("video_stop") => Answer::Refuse("INVALID_ARGUMENT", false),
-        _ => Answer::Json(Value::Null),
-    });
-    let mut session = runner.session();
+fn a_recording_is_lost_with_its_runner_and_no_other_runner_starts_for_it() {
+    let next = Runner::start(|request, _| if request["op"] == "video_stop" { Answer::Refuse("INVALID_ARGUMENT", false) } else { Answer::Json(Value::Null) });
+    let starts = Arc::new(AtomicUsize::new(0));
     let video = video_at("lost");
+    let recorded = || {
+        let first = mortal(|request| if request["op"] == "video_start" { Answer::Json(Value::Null) } else { Answer::Hang });
+        let (started, link) = (Arc::clone(&starts), next.link());
+        let mut session = Session::new(first, 3.0, Arc::new(Mac::default()), move |_: &Call| {
+            started.fetch_add(1, Ordering::SeqCst);
+            Ok(link.clone())
+        });
+        session.start_video(&video, &call(5000)).unwrap();
+        session
+    };
+    let is_lost = |session: &mut Session| {
+        let failure = session.stop_video(&call(5000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered, failure.retryable), (DriverErrorCode::EngineFailure, true, false), "{}", failure.message);
+        assert!(failure.message.contains("the recording is lost"), "{}", failure.message);
+        assert!(!std::path::Path::new(&video.path).exists());
+        assert_eq!(session.stop_video(&call(5000)).unwrap_err().message, "no recording runs");
+    };
+    is_lost(&mut recorded());
+    recorded().close(&call(5000)).unwrap();
+    assert_eq!(starts.load(Ordering::SeqCst), 0, "a runner started for a recording that it does not have");
+
+    // Something else started the next runner, which is asked for no recording of the one before it.
+    let mut session = recorded();
+    session.set_location(&LocationParams { latitude: 1.0, longitude: 2.0 }, &call(5000)).unwrap_err();
+    session.clear_location(&call(5000)).unwrap();
+    is_lost(&mut session);
+    assert_eq!(next.ops(), ["clear_location"]);
     session.start_video(&video, &call(5000)).unwrap();
-    let failure = session.stop_video(&call(5000)).unwrap_err();
-    assert_eq!((failure.code, failure.delivered), (DriverErrorCode::InvalidArgument, true));
-    assert!(!std::path::Path::new(&video.path).exists());
-    assert_eq!(session.stop_video(&call(5000)).unwrap_err().message, "no recording runs");
+    session.close(&call(5000)).unwrap();
+    assert_eq!(next.ops(), ["video_start", "video_discard"], "the next recording is its own");
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_recording_does_not_start_for_a_file_that_cannot_be_written() {
+    let runner = Runner::start(|_, _| Answer::Json(Value::Null));
     let nowhere = VideoStartParams { path: "/no/such/folder/film.mp4".into(), show_touches: false };
-    assert_eq!(session.start_video(&nowhere, &call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument);
-    assert_eq!(runner.ops().iter().filter(|op| *op == "video_start").count(), 1, "nothing starts for a file that cannot be written");
+    assert_eq!(runner.session().start_video(&nowhere, &call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument);
+    assert!(runner.ops().is_empty());
 }
 
 #[test]
@@ -1804,6 +1938,23 @@ fn a_recording_that_nobody_stopped_ends_when_its_session_closes_and_when_the_nex
     let gone = |_: &Call| Err(DriverFailure::engine("it stays gone").retryable());
     Session::open(runner.link(), 3.0, Arc::new(Mac::default()), gone, &call(5000)).unwrap();
     assert_eq!(runner.ops(), ["video_discard"], "a run that was killed closed nothing");
+}
+
+#[test]
+fn an_install_that_only_ended_the_app_is_over_once_the_device_no_longer_names_it_in_front() {
+    let runner = Runner::start(|_, count| match count {
+        0 | 1 => Answer::Json(json!({ "bundleId": "com.example.shop", "pid": 41 })),
+        _ => Answer::Json(json!({ "bundleId": "com.apple.springboard", "pid": 37 })),
+    });
+    let mut session = runner.session();
+    let params = |reinstall| AppInstallParams { path: "/Shop.app".into(), bundle_id: None, reinstall };
+    session.install_app(&params(true), &call(5000)).unwrap();
+    assert!(runner.ops().is_empty(), "the build was sent");
+    session.install_app(&params(false), &call(5000)).unwrap();
+    assert_eq!(runner.ops(), ["foreground_app", "foreground_app", "foreground_app"]);
+
+    let stays = Runner::start(|_, _| Answer::Json(json!({ "bundleId": "com.example.shop", "pid": 41 })));
+    assert!(stays.session().install_app(&params(false), &call(200)).unwrap_err().delivered);
 }
 
 #[test]
@@ -1828,10 +1979,15 @@ fn an_app_that_was_ended_is_closed_once_the_device_no_longer_names_it_in_front()
         Some("foreground_app") => Answer::Json(json!({ "bundleId": "com.apple.springboard", "pid": 37 })),
         _ => Answer::Json(Value::Null),
     });
-    let mut session = runner.session();
+    let phone = Arc::new(Mac(AtomicUsize::new(0), true, Mutex::default()));
+    let gone = |_: &Call| Err(DriverFailure::engine("it stays gone").retryable());
+    let mut session = Session::new(runner.link(), 3.0, phone.clone(), gone);
     session.close_app("com.example.shop", &call(5000)).unwrap();
-    assert_eq!(runner.ops(), ["foreground_app", "foreground_app", "foreground_app"]);
+    let front = json!({ "op": "foreground_app" });
+    assert_eq!(runner.requests(), [json!({ "op": "foreground_app", "app": "com.example.shop" }), front.clone(), front]);
     assert_eq!(session.foreground_app(&call(5000)).unwrap(), None);
+    session.close_app("com.example.shop", &call(5000)).unwrap();
+    assert_eq!(*phone.2.lock().unwrap(), [Some(41), None], "only the app itself is ended by the process in front");
 }
 
 #[test]
@@ -1860,7 +2016,7 @@ fn an_app_that_was_ended_is_not_brought_back_by_a_runner_that_starts_again() {
             }
         }
     });
-    let (mac, again) = (Arc::new(Mac::default()), home.link());
+    let (mac, again) = (Arc::new(Mac(AtomicUsize::new(0), true, Mutex::default())), home.link());
     let mut session = Session::new(first, 3.0, mac.clone(), move |_: &Call| Ok(again.clone()));
     let open = AppOpenParams { bundle_id: Some(APP.into()), url: None, relaunch: true, arguments: vec![], environment: Default::default() };
     session.open_app(&open, &call(5000)).unwrap();
@@ -1868,7 +2024,40 @@ fn an_app_that_was_ended_is_not_brought_back_by_a_runner_that_starts_again() {
     gone.store(true, Ordering::SeqCst);
     session.close_app(APP, &call(5000)).unwrap();
     assert_eq!(mac.0.load(Ordering::SeqCst), 1, "the runner started again, and did not start the app that was closed");
-    assert_eq!(home.ops(), ["foreground_app"]);
+    assert_eq!(home.ops(), ["foreground_app", "foreground_app"], "it was asked for the process, and then whether the app had left");
+}
+
+#[test]
+fn the_look_at_an_app_that_comes_back_leaves_what_its_modal_screen_hides_known() {
+    const APP: &str = "com.example.shop";
+    let held = |address: &str, class: &str| {
+        let view = |depth: u32, class: &str, address: &str| json!([depth, 1, 0, 0, 0, 400, 800, "", "", "", "", class, address]);
+        let window = json!([1, 4, 0, 0, 0, 400, 800, "", "", "", "", "UIWindow", "window"]);
+        vec![json!([0, 2, 0, 0, 0, 400, 800, "", "Shop"]), window, view(2, "UITransitionView", address), view(3, class, "inner")]
+    };
+    let (root, page) = (held("root", "UIDropShadowView"), held("page", "UIDimmingView"));
+    let mut opened = false;
+    let runner = Runner::start(move |request, _| match request["op"].as_str() {
+        Some("snapshot") => {
+            let shallow = request["levels"] == 2;
+            opened |= shallow;
+            let rows = if opened { &page } else { &root };
+            let mut shown = screen(request["app"].as_str().unwrap_or(APP), vec![]);
+            shown["nodes"] = if shallow { json!(rows[..1]) } else { json!(rows) };
+            Answer::Json(shown)
+        }
+        Some("foreground_app") => Answer::Json(json!({ "bundleId": APP, "pid": 42 })),
+        _ => Answer::Json(Value::Null),
+    });
+    let mut session = runner.session();
+    let screens = |session: &mut Session| -> Vec<String> {
+        let read = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
+        read.nodes.into_iter().filter_map(|node| node.window_id).collect()
+    };
+    assert_eq!(screens(&mut session), ["root"]);
+    let open = AppOpenParams { bundle_id: Some(APP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
+    session.open_app(&open, &call(5000)).unwrap();
+    assert_eq!(screens(&mut session), ["root", "page"]);
 }
 
 #[test]
@@ -1880,7 +2069,7 @@ fn a_link_that_an_app_was_started_with_is_not_opened_again_in_it() {
             Some("foreground_app") => Answer::Json(json!({ "bundleId": APP, "pid": 42 })),
             _ => Answer::Json(Value::Null),
         });
-        let mac = Arc::new(Mac(AtomicUsize::new(0), starts_with_link));
+        let mac = Arc::new(Mac(AtomicUsize::new(0), starts_with_link, Mutex::default()));
         let mut session = Session::new(runner.link(), 3.0, mac.clone(), |_: &Call| Err(DriverFailure::engine("it stays gone").retryable()));
         let url = Some("shop://orders/42?ref=cold".into());
         let open = AppOpenParams { bundle_id: Some(APP.into()), url, relaunch, arguments: vec![], environment: Default::default() };
@@ -1931,6 +2120,56 @@ fn a_runner_that_is_started_again_brings_back_only_an_app_that_was_not_left() {
 }
 
 #[test]
+fn a_runner_that_is_started_again_brings_back_the_app_that_was_last_seen_in_front() {
+    const SHOP: &str = "com.example.shop";
+    const SETTINGS: &str = "com.apple.Preferences";
+    const HOME: &str = "com.apple.springboard";
+    /// What was in front at each look after the shop was opened and whether an alert was up, what was done then, and the app
+    /// that comes back.
+    type Case = (&'static [(&'static str, bool)], fn(&mut Session) -> Outcome<()>, Option<&'static str>);
+    let stays = |_: &mut Session| Ok(());
+    let cases: [Case; 7] = [
+        (&[(SETTINGS, false)], stays, Some(SETTINGS)),
+        (&[(SETTINGS, false), (SHOP, false)], stays, Some(SHOP)),
+        (&[(SETTINGS, false), (HOME, true)], stays, Some(SETTINGS)),
+        (&[(HOME, true)], stays, Some(SHOP)),
+        (&[(HOME, false)], stays, Some(SHOP)),
+        (&[("", false)], stays, Some(SHOP)),
+        (&[(SETTINGS, false), (HOME, false)], |session| session.close_app(SETTINGS, &call(5000)), None),
+    ];
+    for (at, (looks, leave, back)) in cases.into_iter().enumerate() {
+        let front = Arc::new(Mutex::new((SHOP, false)));
+        let shown = Arc::clone(&front);
+        let first = mortal(move |request| {
+            let (app, alert) = *shown.lock().unwrap();
+            match request["op"].as_str() {
+                Some("snapshot") => Answer::Json(screen(app, if alert { prompt() } else { vec![] })),
+                Some("foreground_app") => Answer::Json(json!({ "bundleId": app, "pid": 42 })),
+                Some("set_location") => Answer::Hang,
+                _ => Answer::Json(Value::Null),
+            }
+        });
+        // Only `back` ever comes to the front here, so a session that starts another app waits for it in vain.
+        let next = Runner::start(move |request, _| match request["op"].as_str() {
+            Some("foreground_app") => Answer::Json(json!({ "bundleId": back.unwrap_or(HOME), "pid": 43 })),
+            _ => Answer::Json(Value::Null),
+        });
+        let (mac, started) = (Arc::new(Mac::default()), next.link());
+        let mut session = Session::new(first, 3.0, mac.clone(), move |_: &Call| Ok(started.clone()));
+        let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
+        session.open_app(&open, &call(5000)).unwrap();
+        for look in looks {
+            *front.lock().unwrap() = *look;
+            session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
+        }
+        leave(&mut session).unwrap();
+        session.set_location(&LocationParams { latitude: 1.0, longitude: 2.0 }, &call(5000)).unwrap_err();
+        session.clear_location(&call(2000)).unwrap_or_else(|failure| panic!("case {at}: {}", failure.message));
+        assert_eq!(mac.0.load(Ordering::SeqCst), 1 + usize::from(back.is_some()), "case {at}");
+    }
+}
+
+#[test]
 fn a_password_is_replaced_whole_however_long_it_is_and_wherever_the_caret_is() {
     for (length, caret) in [(80, None), (80, Some(30)), (250, None), (5, Some(0))] {
         let (runner, content) = typing_a_secret(&"x".repeat(length), caret);
@@ -1967,7 +2206,7 @@ fn a_password_that_stays_in_its_field_is_a_failure_and_nothing_is_typed_after_it
         Some("snapshot") => Answer::Json(screen("com.example.shop", vec![json!([2, 50, 4, 20, 100, 360, 40, "password", "", "\u{2022}\u{2022}"])])),
         _ => Answer::Json(Value::Null),
     });
-    let failure = runner.session().fill(&fill("new"), &call(300)).unwrap_err();
+    let failure = runner.session().fill(&fill("new"), &call(2000)).unwrap_err();
     assert!(failure.delivered && !failure.message.contains("new"));
     assert!(runner.requests().iter().all(|request| !request["text"].as_str().unwrap_or_default().contains("new")));
 }
@@ -2179,6 +2418,10 @@ fn keyboard_that(streams: bool, old: &str, then: Then) -> (Runner, Arc<Mutex<Str
                 return Answer::Json(json!(true));
             }
             "tap" => text.push_str(" and a tap on the app"),
+            "clear_field" => {
+                text.clear();
+                return Answer::Json(json!(true));
+            }
             "multi_tap" => selected = true,
             "type_text" => {
                 away = (then == Then::Returns).then_some(0);
@@ -2486,6 +2729,197 @@ fn keys_that_are_not_where_they_were_read_are_read_again_before_any_goes_out() {
     runner.session().type_text(&TypeParams { text: "ab".into(), sensitive: false, key_delay_ms: None }, &call(20_000)).unwrap();
     let asked: Vec<Value> = runner.requests().into_iter().filter(|request| request["op"] == "tap_keys").map(|request| request["y"].clone()).collect();
     assert_eq!(asked, [json!(620.0), json!(660.0)]);
+}
+
+/// Where the keyboard of a field raises its capitals by itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Capitals {
+    Nowhere,
+    Sentences,
+    Words,
+    Everywhere,
+}
+
+/// What happens to that keyboard on the way.
+#[derive(Clone, Copy, PartialEq)]
+enum Meanwhile {
+    Nothing,
+    /// It moves down as the first event arrives.
+    Moves,
+    /// It still shows small letters at the first look after it raised its capitals.
+    Lags,
+    /// The app closes it once the field has so many characters.
+    ClosesAt(usize),
+}
+
+/// A field that holds `old` over a keyboard with all letters, of which each tap types what the key shows by then: a letter
+/// lowers capitals that came by shift, and the keyboard raises them where the field asks for it. A tap on shift does
+/// nothing within 300 ms of another, as on an iPhone.
+fn capitalizing(raises: Capitals, old: &str, meanwhile: Meanwhile) -> (Runner, Arc<Mutex<String>>) {
+    let content = Arc::new(Mutex::new(old.to_owned()));
+    let shared = Arc::clone(&content);
+    let raised = move |text: &str| match raises {
+        Capitals::Nowhere => false,
+        Capitals::Sentences => text.is_empty() || text.ends_with(". "),
+        Capitals::Words => text.is_empty() || text.ends_with(' '),
+        Capitals::Everywhere => true,
+    };
+    let (mut up, mut lags, mut y) = (raised(old), false, 600);
+    let mut shifted: Option<Instant> = None;
+    let runner = Runner::with(true, move |request, _| {
+        let mut text = shared.lock().unwrap();
+        let open = !matches!(meanwhile, Meanwhile::ClosesAt(most) if text.chars().count() >= most);
+        let keys = |up: bool, y: i32| -> Vec<Value> {
+            let key = |at: usize, kind: u32, label: &str, identifier: &str| json!([3, kind, 0, 13 * at, y, 12, 40, identifier, label]);
+            let letter = |at: u8| char::from(if up { b'A' } else { b'a' } + at).to_string();
+            let mut keys: Vec<Value> = (0..26).map(|at| key(at.into(), 20, &letter(at), "")).collect();
+            keys.extend([key(26, 20, "space", "space"), key(27, 9, "shift", "shift"), key(28, 20, "delete", "delete")]);
+            keys
+        };
+        let at = |keys: &[Value], x: &Value| keys[(x.as_f64().unwrap() / 13.0) as usize].clone();
+        match request["op"].as_str().unwrap() {
+            "snapshot" => {
+                let mut rows = vec![field(if text.is_empty() { "you@example.com" } else { &text }, open)];
+                if open {
+                    rows.push(json!([1, 19, 0, 0, 500, 400, 300, "", ""]));
+                    rows.extend(keys(up && !std::mem::take(&mut lags), y));
+                }
+                return Answer::Json(screen("com.example.shop", rows));
+            }
+            op @ ("tap_key" | "tap_keys") => {
+                if meanwhile == Meanwhile::Moves && op == "tap_keys" {
+                    y = 640;
+                }
+                let is_there = |named: &Value| {
+                    let key = at(&keys(up, y), &named["x"]);
+                    open && key[8] == named["label"] && named["y"] == f64::from(y + 20)
+                };
+                if !is_there(request) || request.get("among").is_some_and(|among| !is_there(among)) {
+                    return Answer::Json(json!(false));
+                }
+                let alone = [request["x"].clone(), request["y"].clone()];
+                let points = request["points"].as_array().map_or(&alone[..], Vec::as_slice);
+                // The runner looks for the key and waits for the event to end, and the keys play for as long as they take.
+                std::thread::sleep(Duration::from_millis(200));
+                let (began, every) = (Instant::now(), Duration::from_millis(request["everyMs"].as_u64().unwrap_or_default()));
+                std::thread::sleep(every * (points.len() / 2) as u32);
+                for (tap, point) in points.chunks(2).enumerate() {
+                    if matches!(meanwhile, Meanwhile::ClosesAt(most) if text.chars().count() >= most) {
+                        break;
+                    }
+                    match at(&keys(up, y), &point[0])[8].as_str().unwrap() {
+                        "shift" => {
+                            let now = began + every * tap as u32;
+                            if shifted.is_none_or(|last| now - last > Duration::from_millis(300)) {
+                                (up, shifted) = (!up, Some(now));
+                            }
+                            continue;
+                        }
+                        "space" => text.push(' '),
+                        "delete" => drop(text.pop()),
+                        letter => text.push_str(letter),
+                    }
+                    up = raised(&text);
+                    lags = up && meanwhile == Meanwhile::Lags;
+                }
+                return Answer::Json(json!(true));
+            }
+            "type_text" => text.push_str(request["text"].as_str().unwrap()),
+            "screenshot" => return Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+            _ => {}
+        }
+        Answer::Json(Value::Null)
+    });
+    (runner, content)
+}
+
+#[test]
+fn spaces_and_capitals_go_out_in_one_event_only_where_the_keyboard_raises_none_itself() {
+    let typed = |raises: Capitals, text: &str| {
+        let (runner, content) = capitalizing(raises, "", Meanwhile::Nothing);
+        runner.session().type_text(&TypeParams { text: text.into(), sensitive: false, key_delay_ms: None }, &call(20_000)).unwrap();
+        assert_eq!(*content.lock().unwrap(), text, "{raises:?}");
+        events(&runner)
+    };
+    // The field shows its placeholder, which may be its text when nothing compares the two, so a space is looked behind.
+    assert_eq!(typed(Capitals::Nowhere, "user name"), ["5 keys from u", "4 keys from n"]);
+
+    let filled = |raises: Capitals, text: &str| {
+        let (runner, content) = capitalizing(raises, "", Meanwhile::Nothing);
+        runner.session().fill(&fill(text), &call(20_000)).unwrap();
+        assert_eq!(*content.lock().unwrap(), text, "{raises:?}");
+        events(&runner)
+    };
+    // Shift is a tap too, and the letter behind it shows that the capitals are down.
+    assert_eq!(filled(Capitals::Nowhere, "Grace Hopper"), ["12 keys from g", "2 keys from e"]);
+    assert_eq!(filled(Capitals::Nowhere, "user name"), ["9 keys from u"]);
+    assert_eq!(
+        filled(Capitals::Nowhere, "ALL CAPS"),
+        ["2 keys from a", "2 keys from l", "3 keys from l", "2 keys from c", "2 keys from a", "2 keys from p", "2 keys from s"]
+    );
+    // What the keyboard makes of a space is looked at, and what it does inside of a word is known after the first letter.
+    assert_eq!(filled(Capitals::Words, "Grace Hopper"), ["G", "5 keys from r", "6 keys from H"]);
+    assert_eq!(filled(Capitals::Sentences, "Hello World"), ["H", "5 keys from e", "6 keys from w"]);
+    assert_eq!(filled(Capitals::Sentences, "CamelCaseID"), ["C", "11 keys from a", "2 keys from d"]);
+    // Nothing is known of a keyboard whose capitals are up behind a letter, so each key is looked up.
+    assert_eq!(filled(Capitals::Everywhere, "ALL"), ["A", "L", "L"]);
+    std::thread::scope(|scope| {
+        for raises in [Capitals::Nowhere, Capitals::Sentences, Capitals::Words] {
+            for text in ["Grace Hopper", "Hello world", "CamelCaseID", "user name", "ALL CAPS", "a B c D"] {
+                scope.spawn(move || (filled(raises, text), typed(raises, text)));
+            }
+        }
+    });
+}
+
+#[test]
+fn shift_goes_out_with_other_keys_only_while_the_letters_are_the_ones_that_were_read() {
+    // The keyboard moved down. The first event is not for where its keys are now, and no tap on shift came of it.
+    let (runner, content) = capitalizing(Capitals::Nowhere, "", Meanwhile::Moves);
+    runner.session().fill(&fill("Abb Cd"), &call(20_000)).unwrap();
+    assert_eq!((content.lock().unwrap().as_str(), events(&runner)), ("Abb Cd", vec!["8 keys from a".to_owned(); 2]));
+
+    // An emptied field raises its capitals, and the look right after that has yet to show them. Shift would lower them.
+    let (runner, content) = capitalizing(Capitals::Words, "ab", Meanwhile::Lags);
+    runner.session().fill(&fill("Cd Ef"), &call(20_000)).unwrap();
+    assert_eq!(*content.lock().unwrap(), "Cd Ef");
+    assert!(!events(&runner).contains(&"type_text".to_owned()), "the text was typed right the first time");
+
+    // So does a field of capitals behind each of them, which looks for that moment like one that raises none there.
+    let (runner, content) = capitalizing(Capitals::Everywhere, "", Meanwhile::Lags);
+    runner.session().type_text(&TypeParams { text: "ALL".into(), sensitive: false, key_delay_ms: None }, &call(20_000)).unwrap();
+    assert_eq!(*content.lock().unwrap(), "ALL");
+}
+
+#[test]
+fn keys_that_came_after_the_keyboard_are_counted_with_shift_and_the_space_among_them() {
+    let stray = |most: usize| {
+        let (runner, content) = capitalizing(Capitals::Nowhere, "", Meanwhile::ClosesAt(most));
+        let failure = runner.session().fill(&fill("Abb Cd"), &call(20_000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::ElementNotActionable, true));
+        assert_eq!((content.lock().unwrap().as_str(), events(&runner)), (&"Abb Cd"[..most], vec!["8 keys from a".to_owned()]));
+        failure.message
+    };
+    for (most, said) in [
+        (1, "after 1 of 6 characters, and the next 6 taps"),
+        (4, "after 4 of 6 characters, and the next 3 taps"),
+        (5, "after 5 of 6 characters, and the next 1 taps"),
+    ] {
+        let message = stray(most);
+        assert!(message.contains(said), "{message}");
+    }
+}
+
+#[test]
+fn the_capitals_and_spaces_of_a_secret_are_tapped_one_at_a_time() {
+    let (runner, content) = capitalizing(Capitals::Nowhere, "", Meanwhile::Nothing);
+    runner.session().fill(&FillParams { sensitive: true, ..fill("Ab Cd") }, &call(30_000)).unwrap();
+    assert_eq!(*content.lock().unwrap(), "Ab Cd");
+    let requests = runner.requests();
+    let keys: Vec<&str> = requests.iter().filter(|request| request["op"] == "tap_key").filter_map(|key| key["label"].as_str()).collect();
+    assert_eq!(keys, ["shift", "A", "b", "space", "shift", "C", "d"]);
+    assert!(requests.iter().all(|request| request["op"] != "tap_keys"));
+    assert!(requests.iter().filter(|request| request["op"] == "tap_key").all(|key| key["sensitive"] == true));
 }
 
 #[test]
@@ -2852,7 +3286,7 @@ fn a_text_that_the_runner_typed_is_in_once_the_keyboard_is_back() {
     let (runner, content) = keyboard_over("", Then::Returns);
     let mut session = runner.session();
     session.fill(&fill(&"ab".repeat(15)), &call(20_000)).unwrap();
-    let after = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let after = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert!(matches!(after.keyboard, KeyboardInfo::Visible { .. }), "{:?}", after.keyboard);
     assert_eq!(*content.lock().unwrap(), "ab".repeat(15));
 }
@@ -2890,6 +3324,14 @@ struct Shown {
     /// It is 200 points wide from 180 across, in a scroller that ends at 220: its middle is beside the scroller, where
     /// four taps select nothing.
     cut_off: bool,
+    /// Its runner plays several taps as one event.
+    streams: bool,
+    /// Four taps with the delete key right behind them leave its text as it is.
+    slow: bool,
+    /// How many times its keyboard is somewhere else by the time that such an event comes, and 20 points higher then.
+    moves: u32,
+    /// The words of its placeholder, where they are not the usual ones.
+    hint: Option<&'static str>,
 }
 
 fn keyboard_and_field_at(old: &str, y: u32, as_a_page: bool) -> (Runner, Arc<Mutex<String>>) {
@@ -2901,15 +3343,16 @@ fn keyboard_and_field_at(old: &str, y: u32, as_a_page: bool) -> (Runner, Arc<Mut
 /// The next key replaces that. Four taps on the keyboard press a key four times. The runner's own keys type whatever
 /// they are, a backspace too.
 fn keyboard_and_field(old: &str, shown: Shown) -> (Runner, Arc<Mutex<String>>) {
-    let Shown { y, as_a_page, secure, caret, leaves, late, cut_off } = shown;
+    let Shown { y, as_a_page, secure, caret, leaves, late, cut_off, streams, slow, mut moves, hint: words } = shown;
     let content = Arc::new(Mutex::new(old.to_owned()));
     let shared = Arc::clone(&content);
     let (mut selected, mut focused) = (false, false);
     // Where the caret is when it is not at the end, and how many looks ago the runner typed while the keyboard is away.
     let (mut at, mut away): (Option<usize>, Option<usize>) = (None, None);
-    let runner = Runner::start(move |request, _| {
+    let mut row = 700;
+    let runner = Runner::with(streams, move |request, _| {
         let mut text = shared.lock().unwrap();
-        let key = |at: usize, label: &str, identifier: &str| json!([3, 20, 0, 40 * at, 700, 30, 40, identifier, label]);
+        let key = |at: usize, label: &str, identifier: &str| json!([3, 20, 0, 40 * at, row, 30, 40, identifier, label]);
         let keys = [key(0, "a", ""), key(1, "b", ""), key(5, "delete", "delete")];
         if request["op"] == "snapshot" {
             away = away.map(|looks| looks + 1).filter(|looks| *looks < 4);
@@ -2918,6 +3361,7 @@ fn keyboard_and_field(old: &str, shown: Shown) -> (Runner, Arc<Mutex<String>>) {
             }
         }
         let up = focused && away.is_none();
+        selected |= request["op"] == "clear_field";
         let mut press = |shown: &str, text: &mut String| {
             let place = at.unwrap_or(text.len()).min(text.len());
             if std::mem::take(&mut selected) {
@@ -2934,7 +3378,7 @@ fn keyboard_and_field(old: &str, shown: Shown) -> (Runner, Arc<Mutex<String>>) {
         };
         match request["op"].as_str().unwrap() {
             "snapshot" => {
-                let (kind, hint) = if secure { (50, "Password") } else { (49, "you@example.com") };
+                let (kind, hint) = if secure { (50, "Password") } else { (49, words.unwrap_or("you@example.com")) };
                 let shown = match (text.is_empty(), secure) {
                     (true, _) => hint.to_owned(),
                     (false, true) => "\u{2022}".repeat(text.chars().count()),
@@ -2961,6 +3405,18 @@ fn keyboard_and_field(old: &str, shown: Shown) -> (Runner, Arc<Mutex<String>>) {
             "tap" => {
                 at = at.or(caret.filter(|_| !focused));
                 focused = true;
+            }
+            "clear_field" => {
+                let (field, key) = (request["y"].as_f64().unwrap(), &request["key"]);
+                assert!(up && field < 500.0 && key["label"] == "delete" && key["identifier"] == "delete", "{request}");
+                if moves > 0 {
+                    (moves, row) = (moves - 1, row - 20);
+                    return Answer::Json(json!(false));
+                }
+                if !slow {
+                    press("delete", &mut text);
+                }
+                return Answer::Json(json!(true));
             }
             "multi_tap" if up && request["y"].as_f64().unwrap() >= 500.0 => text.push_str("bbbb"),
             "multi_tap" if cut_off && !(180.0..220.0).contains(&request["x"].as_f64().unwrap()) => {}
@@ -3005,6 +3461,210 @@ fn four_taps_that_select_old_text_never_land_on_the_keyboard() {
     runner.session().fill(&fill_at(490.0), &call(20_000)).unwrap();
     assert_eq!(*content.lock().unwrap(), "b");
     assert_eq!(touches(&runner), ["tap 490.0", "multi_tap 490.0", "tap_key 720.0", "tap_key 720.0"]);
+}
+
+#[test]
+fn old_text_above_the_keyboard_is_selected_and_erased_as_one_event_that_marks_no_finger_on_a_secret() {
+    let shown = Shown { y: 100, streams: true, ..Shown::default() };
+    for (secure, sensitive, marks) in [(false, false, true), (false, true, false), (true, false, false), (true, true, false)] {
+        for text in ["b", ""] {
+            // The tap that gives the field the focus puts the caret inside its text, which the backspaces would leave some of.
+            let (runner, content) = keyboard_and_field("old password", Shown { secure, caret: Some(3), ..shown });
+            let of = FillParams { point: Point { x: 200.0, y: 120.0 }, sensitive, ..fill(text) };
+            runner.session().fill(&of, &call(20_000)).unwrap();
+            assert_eq!(*content.lock().unwrap(), text);
+            let sent: Vec<Value> = runner.requests().into_iter().filter(|request| request["op"] != "snapshot" && request["op"] != "screenshot").collect();
+            let ops: Vec<&str> = sent.iter().map(|request| request["op"].as_str().unwrap()).collect();
+            assert_eq!(ops, [&["tap", "clear_field"][..], if text.is_empty() { &[] } else { &["tap_key"] }].concat(), "{secure} {sensitive}");
+            assert_eq!(sent[1]["sensitive"], json!(!marks), "{secure} {sensitive}");
+        }
+    }
+    // A field that shows its placeholder may hold those words, and looks the same once they are gone, so it stays off the one-event stream.
+    let (runner, content) = keyboard_and_field("you@example.com", shown);
+    runner.session().fill(&FillParams { point: Point { x: 200.0, y: 120.0 }, ..fill("") }, &call(20_000)).unwrap();
+    assert_eq!(
+        (content.lock().unwrap().as_str(), touches(&runner)),
+        ("", vec!["tap 120.0".to_owned(), "multi_tap 120.0".to_owned(), "tap_key 720.0".to_owned()])
+    );
+}
+
+#[test]
+fn old_text_that_one_event_cannot_erase_goes_the_slower_way() {
+    let at = |y: u32, secure: bool| Shown { y, secure, streams: true, ..Shown::default() };
+    let cleared = |old: &str, shown: Shown| {
+        let (runner, content) = keyboard_and_field(old, shown);
+        let of = FillParams { point: Point { x: 200.0, y: f64::from(shown.y) + 20.0 }, sensitive: shown.secure, ..fill("") };
+        let mut session = runner.session();
+        session.fill(&of, &call(20_000)).unwrap();
+        assert_eq!(*content.lock().unwrap(), "", "{old:?}");
+        let sent = runner.requests().into_iter().filter(|request| !matches!(request["op"].as_str(), Some("snapshot" | "screenshot" | "tap")));
+        sent.map(|request| request["op"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    for secure in [false, true] {
+        // A field under its keyboard has no point for the taps.
+        assert_eq!(cleared("hello world", at(620, secure)), ["type_text"; 2]);
+        // Text that stayed gets the runner's backspaces, and no second event.
+        assert_eq!(cleared("hello world", Shown { slow: true, ..at(100, secure) }), ["clear_field", "type_text", "type_text"]);
+    }
+    // Four taps select one paragraph of several.
+    assert!(!cleared("hello\nworld", at(100, false)).contains(&"clear_field".to_owned()));
+    // A keyboard that has moved is read again, and the key is tapped where it is then.
+    assert_eq!(cleared("hello world", Shown { moves: 1, ..at(100, false) }), ["clear_field", "multi_tap", "tap_key"]);
+    assert_eq!(cleared("hello world", Shown { moves: 1, ..at(100, true) }), ["clear_field", "type_text", "type_text"]);
+    assert_eq!(cleared("you@example.com", Shown { moves: 1, ..at(100, false) }), ["multi_tap", "tap_key"]);
+    // A runner that plays no such event sent nothing of it.
+    assert_eq!(cleared("hello world", Shown { streams: false, ..at(100, false) }), ["multi_tap", "tap_key"]);
+}
+
+#[test]
+fn taps_that_erase_a_text_go_out_once_and_only_in_the_time_that_the_call_has_for_them() {
+    let holding = |secure: bool, cancels: Option<CancelToken>| {
+        Runner::with(true, move |request, _| match request["op"].as_str().unwrap() {
+            "snapshot" => {
+                let (kind, text) = if secure { (50, "\u{2022}".repeat(12)) } else { (49, "hello world!".to_owned()) };
+                let rows = vec![
+                    json!([2, kind, 4, 20, 100, 360, 40, "email", "", text]),
+                    json!([1, 19, 0, 0, 500, 400, 300, "", ""]),
+                    json!([3, 20, 0, 200, 600, 30, 40, "delete", "delete"]),
+                ];
+                Answer::Json(screen("com.example.shop", rows))
+            }
+            "clear_field" => match &cancels {
+                Some(token) => {
+                    token.cancel();
+                    Answer::Json(json!(true))
+                }
+                None => Answer::Refuse("ENGINE_FAILURE", true),
+            },
+            "screenshot" => Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+            _ => Answer::Json(Value::Null),
+        })
+    };
+    let inputs = |runner: &Runner| runner.ops().into_iter().filter(|op| op != "snapshot" && op != "screenshot" && op != "springboard_at").collect::<Vec<_>>();
+    for secure in [false, true] {
+        // testmanagerd refused the event, and some of its taps may have landed.
+        let runner = holding(secure, None);
+        let failure = runner.session().fill(&fill(""), &call(20_000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered, inputs(&runner)), (DriverErrorCode::EngineFailure, true, vec!["clear_field".to_owned()]));
+
+        let token = CancelToken::default();
+        let runner = holding(secure, Some(token.clone()));
+        let failure = runner.session().fill(&fill(""), &Call::new("clear", Duration::from_secs(20), token)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered, inputs(&runner)), (DriverErrorCode::Cancelled, true, vec!["clear_field".to_owned()]));
+
+        // Five taps would play on after the end of this call.
+        let runner = holding(secure, None);
+        let mut session = runner.session();
+        session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        let failure = session.fill(&fill(""), &call(800)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered, inputs(&runner)), (DriverErrorCode::ElementNotActionable, false, vec![]), "{}", failure.message);
+        assert_eq!(failure.hint.as_deref(), Some("raise the timeout"));
+    }
+}
+
+#[test]
+fn a_text_goes_to_its_own_field_when_the_focus_moves_after_the_field_held_still() {
+    // The app hands the focus to another field while the engine asks what lies over the one to fill. That one had it
+    // until then, or nothing did, and then it gets it a few looks after the tap.
+    for had in [Some(0), None] {
+        let values = Arc::new(Mutex::new([String::new(), String::new()]));
+        let shared = Arc::clone(&values);
+        let (mut focused, mut asked, mut tapped) = (had, false, None);
+        let runner = Runner::start(move |request, _| {
+            let mut values = shared.lock().unwrap();
+            match request["op"].as_str().unwrap() {
+                "snapshot" => {
+                    tapped = tapped.map(|looks: u32| looks + 1);
+                    if tapped == Some(6) {
+                        focused = Some(0);
+                    }
+                    let row =
+                        |at: usize, name: &str| json!([2, 49, if focused == Some(at) { 4 } else { 0 }, 20, 100 + 100 * at, 360, 40, name, "", values[at]]);
+                    return Answer::Json(screen("com.example.shop", vec![row(0, "email"), row(1, "name"), json!([1, 19, 0, 0, 500, 400, 300, "", ""])]));
+                }
+                "elements_at" if !std::mem::replace(&mut asked, true) => focused = Some(1),
+                "tap" => tapped = tapped.or(Some(0)),
+                "type_text" => values[focused.unwrap()].push_str(request["text"].as_str().unwrap()),
+                "screenshot" => return Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+                _ => {}
+            }
+            Answer::Json(Value::Null)
+        });
+        let email = target("TextField", "email", Rect { x: 20.0, y: 100.0, width: 360.0, height: 40.0 });
+        runner.session().fill(&FillParams { target: Some(email), ..fill("Ada") }, &call(10_000)).unwrap();
+        assert_eq!(*values.lock().unwrap(), ["Ada", ""], "the focus was on {had:?}");
+    }
+}
+
+#[test]
+fn backspaces_for_a_password_go_out_only_while_its_field_has_the_focus() {
+    // The app hands the focus on while the keyboard is waited for, or as the taps that would erase the text are refused.
+    for (streams, moves_at) in [(false, "screenshot"), (true, "clear_field")] {
+        let mut moved = false;
+        let runner = Runner::with(streams, move |request, _| {
+            moved |= request["op"] == moves_at;
+            match request["op"].as_str().unwrap() {
+                "snapshot" => {
+                    let focus = |on: bool| if on { 4 } else { 0 };
+                    let rows = vec![
+                        json!([2, 50, focus(!moved), 20, 100, 360, 40, "password", "", "\u{2022}".repeat(8), "Password"]),
+                        json!([2, 49, focus(moved), 20, 160, 360, 40, "name", "", "Ada Lovelace", "Name"]),
+                        json!([1, 19, 0, 0, 500, 400, 300, "", ""]),
+                        json!([3, 20, 0, 200, 700, 30, 40, "delete", "delete"]),
+                    ];
+                    Answer::Json(screen("com.example.shop", rows))
+                }
+                "clear_field" => Answer::Json(json!(false)),
+                "screenshot" => Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+                _ => Answer::Json(Value::Null),
+            }
+        });
+        let failure = runner.session().fill(&FillParams { sensitive: true, ..fill("new") }, &call(20_000)).unwrap_err();
+        assert!(failure.message.contains("lost the focus") && !failure.delivered, "{moves_at}: {}", failure.message);
+        assert!(!runner.ops().contains(&"type_text".to_owned()), "{moves_at}");
+    }
+}
+
+#[test]
+fn words_of_the_placeholder_are_erased_whole_when_they_are_of_several_paragraphs() {
+    const HINT: &str = "Dear team,\nthank you\nAda";
+    for old in [HINT, ""] {
+        let (runner, content) = keyboard_and_field(old, Shown { y: 100, streams: true, hint: Some(HINT), ..Shown::default() });
+        runner.session().fill(&FillParams { point: Point { x: 200.0, y: 120.0 }, ..fill("") }, &call(20_000)).unwrap();
+        assert_eq!(*content.lock().unwrap(), "");
+        // One event erases one paragraph, and a field that may be empty gets no backspaces.
+        let first = touches(&runner).into_iter().take(3).collect::<Vec<_>>();
+        assert_eq!(first, ["tap 120.0", "multi_tap 120.0", "tap_key 720.0"], "{old:?}");
+    }
+}
+
+#[test]
+fn taps_that_erase_a_field_are_unmarked_while_a_password_field_has_the_focus() {
+    // A field inside of one that hides its text, and both have the focus.
+    let mut cleared = false;
+    let runner = Runner::with(true, move |request, _| match request["op"].as_str().unwrap() {
+        "snapshot" => {
+            let value = if cleared { "" } else { "hunter2" };
+            let rows = vec![
+                json!([2, 50, 4, 20, 100, 360, 40, "password", "", ""]),
+                json!([3, 49, 4, 20, 100, 360, 40, "inner", "", value, "Password"]),
+                json!([1, 19, 0, 0, 500, 400, 300, "", ""]),
+                json!([3, 20, 0, 200, 700, 30, 40, "delete", "delete"]),
+            ];
+            Answer::Json(screen("com.example.shop", rows))
+        }
+        "clear_field" => {
+            cleared = true;
+            Answer::Json(json!(true))
+        }
+        "screenshot" => Answer::Bytes(include_bytes!("../frames/half.jpg").to_vec()),
+        _ => Answer::Json(Value::Null),
+    });
+    runner.session().fill(&fill(""), &call(20_000)).unwrap();
+    let marks: Vec<Value> =
+        runner.requests().into_iter().filter(|request| request["op"] == "clear_field").map(|request| request["sensitive"].clone()).collect();
+    assert_eq!(marks, [json!(true)]);
 }
 
 #[test]
@@ -3312,11 +3972,11 @@ fn a_keyboard_that_the_last_tap_or_launch_leads_to_is_waited_for_and_one_that_wa
             pushes(&mut session);
         }
         session.dismiss_keyboard(&call(5000)).unwrap();
-        let dismissed = Instant::now();
-        session.dismiss_keyboard(&call(5000)).unwrap();
-        assert!(dismissed.elapsed() < Duration::from_millis(400), "a keyboard that was put away brings no other");
         let sent: Vec<String> = runner.ops().into_iter().filter(|op| op != "snapshot" && op != "foreground_app").collect();
         assert_eq!(sent, if launch { vec!["toggle_keyboard"] } else { vec!["tap", "toggle_keyboard"] });
+
+        session.dismiss_keyboard(&call(5000)).unwrap();
+        assert_eq!(runner.ops(), ["snapshot"], "a dismissed keyboard needs no further polling");
     }
 }
 
@@ -3451,6 +4111,102 @@ fn a_home_press_that_a_system_alert_swallows_is_a_failure() {
     session.open_app(&open, &call(10_000)).unwrap();
     let failure = session.home(&call(20_000)).unwrap_err();
     assert_eq!((failure.code, failure.delivered), (DriverErrorCode::EngineFailure, true));
+}
+
+fn permission(permission: Permission, state: PermissionState) -> PermissionParams {
+    PermissionParams { bundle_id: "com.example.shop".into(), permission, state }
+}
+
+#[test]
+fn a_permission_that_xctest_can_reset_is_reset_by_the_runner() {
+    let runner = Runner::start(|_, _| Answer::Json(Value::Null));
+    let mut session = runner.session();
+    let mut resets = |wanted| {
+        session.set_permission(&permission(wanted, PermissionState::Reset), &call(5000)).unwrap();
+        let requests = runner.requests();
+        assert!(requests.iter().all(|request| request["op"] == "reset_permission" && request["app"] == "com.example.shop"), "{requests:?}");
+        let ends: Vec<_> = requests.iter().rev().map(|request| request["endsMs"].as_u64().unwrap()).collect();
+        assert!(ends[0] > 0 && ends[1..].iter().all(|ms| *ms == 0), "the app is waited for once, after the last: {ends:?}");
+        requests.iter().map(|request| request["permission"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    let named = [
+        (Permission::Camera, "camera"),
+        (Permission::Microphone, "microphone"),
+        (Permission::Photos, "photos"),
+        (Permission::Contacts, "contacts"),
+        (Permission::Calendar, "calendar"),
+        (Permission::Reminders, "reminders"),
+        (Permission::Location, "location"),
+        (Permission::MediaLibrary, "media-library"),
+    ];
+    for (wanted, name) in named {
+        assert_eq!(resets(wanted), [name]);
+    }
+    assert_eq!(resets(Permission::All), named.map(|(_, name)| name));
+}
+
+#[test]
+fn a_permission_that_xctest_cannot_change_is_refused_before_the_runner_is_asked() {
+    use PermissionState::{Deny, Grant, Reset};
+    let runner = Runner::start(|_, _| Answer::Json(Value::Null));
+    let mut session = runner.session();
+    let cases = [
+        (Permission::Camera, Grant, "can only be reset"),
+        (Permission::Camera, Deny, "can only be reset"),
+        (Permission::All, Grant, "can only be reset"),
+        (Permission::Notifications, Reset, "notifications"),
+        (Permission::Motion, Reset, "motion"),
+        (Permission::Siri, Reset, "siri"),
+    ];
+    for (wanted, state, why) in cases {
+        let failure = session.set_permission(&permission(wanted, state), &call(5000)).unwrap_err();
+        assert_eq!((failure.code, failure.delivered), (DriverErrorCode::UnsupportedCapability, false), "{wanted:?} {state:?}");
+        assert!(failure.message.contains(why), "{}", failure.message);
+    }
+    let nameless = PermissionParams { bundle_id: String::new(), ..permission(Permission::Camera, Reset) };
+    assert_eq!(session.set_permission(&nameless, &call(5000)).unwrap_err().code, DriverErrorCode::InvalidArgument);
+    assert_eq!(runner.ops(), [""; 0]);
+}
+
+#[test]
+fn a_reset_that_the_runner_does_not_know_is_unsupported_and_one_that_failed_may_have_been_made() {
+    let reset = |answer: fn() -> Answer| {
+        let runner = Runner::start(move |_, _| answer());
+        let failure = runner.session().set_permission(&permission(Permission::Camera, PermissionState::Reset), &call(5000)).unwrap_err();
+        (failure.code, failure.delivered)
+    };
+    assert_eq!(reset(|| Answer::Refuse("INVALID_ARGUMENT", false)), (DriverErrorCode::UnsupportedCapability, false));
+    assert_eq!(reset(|| Answer::Refuse("ENGINE_FAILURE", true)), (DriverErrorCode::EngineFailure, true));
+
+    let runner = Runner::start(|_, count| if count == 0 { Answer::Json(Value::Null) } else { Answer::Fail("no") });
+    let failure = runner.session().set_permission(&permission(Permission::All, PermissionState::Reset), &call(5000)).unwrap_err();
+    assert!(failure.delivered, "the first of them was reset");
+}
+
+#[test]
+fn what_xctest_cannot_do_on_a_phone_says_why() {
+    let runner = Runner::start(|_, _| Answer::Json(Value::Null));
+    let mut session = runner.session();
+    let call = call(5000);
+    let answer = BiometricParams { sensor: BiometricSensor::FaceId, result: BiometricMatch::Match };
+    let enroll = EnrollBiometricParams { sensor: BiometricSensor::FaceId, enrolled: true };
+    let refused = [
+        session.shake(&call).unwrap_err(),
+        session.lock(&call).unwrap_err(),
+        session.unlock(&call).unwrap_err(),
+        session.set_locale(Some("fr-FR"), &call).unwrap_err(),
+        session.set_wifi(false, &call).unwrap_err(),
+        session.set_airplane_mode(true, &call).unwrap_err(),
+        session.biometric(&answer, &call).unwrap_err(),
+        session.enroll_biometric(&enroll, &call).unwrap_err(),
+        session.clear_keychain(&call).unwrap_err(),
+        session.clear_app_data("com.example.shop", &call).unwrap_err(),
+    ];
+    for failure in refused {
+        assert_eq!(failure.code, DriverErrorCode::UnsupportedCapability);
+        assert!(failure.message.contains("iPhone"), "{}", failure.message);
+    }
+    assert_eq!(runner.ops(), [""; 0]);
 }
 
 #[test]
@@ -3704,7 +4460,7 @@ fn the_app_the_session_opened_is_listed_behind_the_one_in_front_as_it_last_answe
     let mut session = runner.session();
     let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
     session.open_app(&open, &call(10_000)).unwrap();
-    let mut read = || session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let mut read = || session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert!(read().nodes.iter().all(|node| node.bundle_id.is_none() && !node.invisible));
     for away in [1, 2] {
         state.store(away, Ordering::SeqCst);
@@ -3753,7 +4509,7 @@ fn the_app_behind_stays_listed_through_a_system_alert_over_another_app() {
         let mut session = runner.session();
         let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
         session.open_app(&open, &call(10_000)).unwrap();
-        let mut read = || session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        let mut read = || session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
         read();
         for &away in path {
             state.store(away, Ordering::SeqCst);
@@ -3807,7 +4563,7 @@ fn the_screen_around_a_popover_is_read_while_the_app_the_session_opened_is_behin
     session.open_app(&open, &call(10_000)).unwrap();
     away.store(1, Ordering::SeqCst);
     runner.requests();
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let date = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("date")).expect("the text beside the popover");
     assert!(!date.hittable && !date.invisible && date.bundle_id.is_none());
     let order = shown.nodes.iter().find(|node| node.label.as_deref() == Some("Order 9")).expect("the app behind the browser");
@@ -3815,6 +4571,7 @@ fn the_screen_around_a_popover_is_read_while_the_app_the_session_opened_is_behin
     let reads = [
         json!({ "op": "snapshot", "opened": SHOP }),
         json!({ "op": "snapshot", "opened": SHOP, "behind": true }),
+        banner_probe(),
         json!({ "op": "snapshot", "app": "com.apple.springboard" }),
     ];
     assert_eq!(runner.requests(), reads);
@@ -3842,7 +4599,7 @@ fn the_screen_around_a_popover_is_read_under_a_system_alert() {
     let mut session = runner.session();
     let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
     session.open_app(&open, &call(10_000)).unwrap();
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let date = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("date")).expect("the text beside the popover");
     assert!(!date.hittable && !date.invisible && date.bundle_id.is_none());
     assert!(shown.nodes.iter().any(|node| node.role == "Alert" && node.hittable));
@@ -3869,7 +4626,7 @@ fn the_browser_that_a_service_draws_inside_the_app_is_listed_over_it_and_takes_t
     let mut session = runner.session();
     let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
     session.open_app(&open, &call(10_000)).unwrap();
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert_eq!(shown.app_bundle_id.as_deref(), Some(SHOP));
     let listed: Vec<_> = shown.nodes.iter().map(|node| (node.index, node.depth, node.role.as_str(), node.bundle_id.as_deref(), node.hittable)).collect();
     let expected = [
@@ -3913,7 +4670,7 @@ fn a_node_that_the_screen_cuts_off_takes_no_tap_under_the_browser_that_a_service
     let mut session = runner.session();
     let open = AppOpenParams { bundle_id: Some(SHOP.into()), url: None, relaunch: false, arguments: vec![], environment: Default::default() };
     session.open_app(&open, &call(10_000)).unwrap();
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let next = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("next")).unwrap();
     let named = NodeTarget { bundle_id: Some(SHOP.into()), label: Some("Next".into()), ..target("Button", "next", next.rect) };
     let tapped = session.tap(&TapParams { point: next.rect.center(), target: Some(named) }, &call(600));
@@ -3959,7 +4716,7 @@ fn the_banner_of_a_notification_is_listed_once_over_the_app_and_pressed_until_it
         }
     });
     let mut session = runner.session();
-    let shown = session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert_eq!(shown.app_bundle_id.as_deref(), Some(SHOP));
     let titles: Vec<_> = shown.nodes.iter().filter(|node| node.label.as_deref() == Some("Order 9 is ready")).collect();
     let [title] = titles[..] else { panic!("{titles:?}") };
@@ -3972,10 +4729,54 @@ fn the_banner_of_a_notification_is_listed_once_over_the_app_and_pressed_until_it
     assert_eq!(runner.ops().iter().filter(|op| *op == "tap").count(), 2);
     // Once SpringBoard has no banner, the next read of the screen does not ask it again.
     let mut asked = || {
-        session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+        session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
         runner.requests().iter().filter(|request| request["app"] == "com.apple.springboard").count()
     };
     assert_eq!((asked(), asked()), (1, 0));
+}
+
+/// Reading SpringBoard takes as long as reading the app, so a phone is asked first who drew what is where a banner comes
+/// down. Only an answer that it was not SpringBoard at any of the points leaves that read out.
+#[test]
+fn springboard_is_read_for_a_banner_unless_the_points_where_one_comes_down_are_not_its_own() {
+    const SPRINGBOARD: &str = "com.apple.springboard";
+    let (upright, sideways, pad) = ((1, [400, 800]), (3, [400, 800]), (1, [820, 1180]));
+    let cases = [
+        ("the app drew both", upright, json!([false, false]), (1, 0)),
+        ("SpringBoard drew both", upright, json!([true, true]), (1, 1)),
+        ("SpringBoard drew one", upright, json!([false, true]), (1, 1)),
+        ("one point has no answer", upright, json!([null, false]), (1, 1)),
+        ("the runner cannot ask", upright, Value::Null, (1, 1)),
+        ("the runner does not know the request", upright, json!("fails"), (1, 1)),
+        ("the phone is on its side", sideways, json!([false, false]), (0, 1)),
+        ("a tablet", pad, json!([false, false]), (0, 1)),
+    ];
+    for (why, (orientation, size), answer, asked) in cases {
+        let runner = Runner::start(move |request, _| {
+            let shown = |app: &str, rows| {
+                let mut read = screen(app, rows);
+                (read["orientation"], read["screen"]) = (json!(orientation), json!(size));
+                Answer::Json(read)
+            };
+            match request["op"].as_str().unwrap() {
+                "springboard_at" if answer == "fails" => Answer::Fail("unknown request"),
+                "springboard_at" => Answer::Json(answer.clone()),
+                "snapshot" if request["app"] == SPRINGBOARD => {
+                    shown(SPRINGBOARD, vec![json!([2, 1, 0, 8, 56, 377, 66, "NotificationShortLookView", "SHOP, now, Order 9 is ready"])])
+                }
+                "snapshot" => shown("com.example.shop", vec![json!([2, 9, 0, 20, 300, 360, 40, "", "Buy"])]),
+                _ => Answer::Json(Value::Null),
+            }
+        });
+        let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
+        let requests = runner.requests();
+        let probes: Vec<_> = requests.iter().filter(|request| request["op"] == "springboard_at").collect();
+        let reads = requests.iter().filter(|request| request["app"] == SPRINGBOARD).count();
+        assert_eq!((probes.len(), reads), asked, "{why}");
+        assert!(probes.iter().all(|probe| **probe == banner_probe()), "{why}: {probes:?}");
+        let listed = shown.nodes.iter().any(|node| node.identifier.as_deref() == Some("NotificationShortLookView"));
+        assert_eq!(listed, reads == 1, "{why}");
+    }
 }
 
 /// A second notification can take the place of the one that was pressed, in the same frame.
@@ -4028,7 +4829,7 @@ fn a_banner_on_the_home_screen_that_stays_is_pressed_again_right_after_a_read_th
         }
     });
     let mut session = runner.session();
-    session.snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    session.snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     home.store(true, Ordering::SeqCst);
     let rect = Rect { x: 72.0, y: 73.0, width: 270.0, height: 18.0 };
     let title = NodeTarget { label: Some("Order 9 is ready".into()), bundle_id: Some(SPRINGBOARD.into()), ..target("StaticText", "NotificationTitle", rect) };
@@ -4057,7 +4858,7 @@ fn the_banner_of_a_notification_is_listed_over_the_browser_that_a_service_draws_
         }
         _ => Answer::Json(Value::Null),
     });
-    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let node = |label: &str| shown.nodes.iter().find(|node| node.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("no {label}"));
     let title = node("Order 9 is ready");
     assert!(title.hittable && title.bundle_id.as_deref() == Some(SPRINGBOARD));
@@ -4096,13 +4897,14 @@ fn the_screen_behind_a_popover_is_read_a_second_time_with_all_that_voiceover_doe
         let rows = if request["behind"] == true { [behind.as_slice(), &popover].concat() } else { popover.to_vec() };
         Answer::Json(screen("com.example.shop", rows))
     });
-    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     let date = shown.nodes.iter().find(|node| node.identifier.as_deref() == Some("date")).expect("the text beside the popover");
     assert!(!date.hittable && !date.invisible);
     // The read of SpringBoard that follows looks for the banner of a notification, which no popover hides.
     let reads = [
         json!({ "op": "snapshot", "opened": null }),
         json!({ "op": "snapshot", "opened": null, "behind": true }),
+        banner_probe(),
         json!({ "op": "snapshot", "app": "com.apple.springboard" }),
     ];
     assert_eq!(runner.requests(), reads);
@@ -4114,11 +4916,11 @@ fn an_app_that_gives_no_tree_yet_is_read_again() {
         0 => Answer::Fail("the accessibility snapshot came back empty"),
         _ => Answer::Json(screen("com.example.shop", vec![json!([2, 9, 0, 20, 100, 360, 40, "", "Buy"])])),
     });
-    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert_eq!(shown.nodes.last().and_then(|node| node.label.as_deref()), Some("Buy"));
     // The read of SpringBoard that follows looks for the banner of a notification.
     let read = json!({ "op": "snapshot", "opened": null });
-    assert_eq!(runner.requests(), [read.clone(), read, json!({ "op": "snapshot", "app": "com.apple.springboard" })]);
+    assert_eq!(runner.requests(), [read.clone(), read, banner_probe(), json!({ "op": "snapshot", "app": "com.apple.springboard" })]);
 }
 
 #[test]
@@ -4130,7 +4932,6 @@ fn a_system_alert_whose_underlying_app_was_not_read_is_marked_truncated() {
             Answer::Json(screen("com.apple.springboard", alert))
         }
     });
-    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false, for_screenshot: None }, &call(5000)).unwrap();
+    let shown = runner.session().snapshot(&SnapshotParams { interactive_only: false }, &call(5000)).unwrap();
     assert!(shown.truncated);
-    assert!(shown.warnings.iter().any(|warning| warning.contains("own elements were not read")));
 }

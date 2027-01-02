@@ -87,7 +87,7 @@ async function startUnprepared(runtime: MobileRuntime, settings: WorkerSettings,
   const started = await startOnFreeDevice(runtime, { ...own, ...settings, primary: true }, new Set(), signal, notice);
   if (started === undefined) {
     throw new EngineError(
-      'ENGINE_FAILURE',
+      'DEVICE_BUSY',
       `no free ${runtime.options.platform} device for this worker: every device the target may drive is held by another session`,
       { retryable: false },
     );

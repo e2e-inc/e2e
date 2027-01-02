@@ -269,7 +269,7 @@ describe('doctor', () => {
     expect(await checked()).toEqual(refused);
   });
 
-  it('compares dotted app.bundleId against CFBundleIdentifier and non-dotted app.bundleId case-insensitively against CFBundleDisplayName ?? CFBundleName', async () => {
+  it('compares bundle-id app.bundleId against CFBundleIdentifier and display names case-insensitively against CFBundleDisplayName ?? CFBundleName', async () => {
     dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
     const named = { ...infoPlist('dev.e2e.examples.swiftui', ['iPhoneSimulator']), CFBundleName: 'HelloApp' };
     const appDir = writeAppBundle(dir, 'SwiftUI.app', { ...named, CFBundleDisplayName: 'With-SwiftUI' });
@@ -279,6 +279,14 @@ describe('doctor', () => {
       id: 'app-path',
       status: 'pass',
       message: appDir,
+    });
+
+    const dottedAppDir = writeAppBundle(dir, 'Shop.app', { ...named, CFBundleDisplayName: 'Acme Shop 2.0' });
+    const dottedDisplayName = doctorHarness({ appPath: 'Shop.app', bundleId: 'Acme Shop 2.0' });
+    expect((await dottedDisplayName.engine.doctor!(info(dottedDisplayName, dir)))[0]).toEqual({
+      id: 'app-path',
+      status: 'pass',
+      message: dottedAppDir,
     });
 
     const rejectedBundleName = doctorHarness({ appPath: 'SwiftUI.app', bundleId: 'HelloApp' });
@@ -312,6 +320,34 @@ describe('doctor', () => {
       status: 'warn',
       message: `app.appPath ${appDir} was not checked against the target: plutil could not read its Info.plist (timed out)`,
     });
+  });
+
+  it.each([
+    { name: 'folder', file: 'build', bytes: undefined, device: undefined, text: 'not an APK file' },
+    { name: 'App Bundle (.AAB)', file: 'app.AAB', bytes: Buffer.from([0x50, 0x4b, 0x03, 0x04]), device: undefined, text: 'App Bundle' },
+    { name: 'non-.apk on apksim', file: 'app.zip', bytes: Buffer.from([0x50, 0x4b, 0x03, 0x04]), device: 'apksim:demo', text: 'must end with .apk' },
+    { name: 'truncated file', file: 'empty.apk', bytes: Buffer.alloc(0), device: undefined, text: 'missing ZIP header' },
+    { name: 'non-ZIP file', file: 'bad.apk', bytes: Buffer.from('not a zip'), device: undefined, text: 'missing ZIP header' },
+  ] as const)('rejects invalid Android app.appPath for $name', async ({ file, bytes, device, text }) => {
+    dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
+    const appPath = path.join(dir, file);
+    if (bytes === undefined) mkdirSync(appPath);
+    else writeFileSync(appPath, bytes);
+    const h = doctorHarness({ platform: 'android', appPath, bundleId: 'com.example.app', ...(device === undefined ? {} : { device }) });
+    h.fake.list({ id: 'emulator-5554', name: 'Pixel 6' });
+    h.fake.respond('doctor', () => ({ ok: true, checks: [] }));
+    const [check] = await h.engine.doctor!(info(h, dir));
+    expect(check).toEqual({ id: 'app-path', status: 'fail', message: expect.stringContaining(text) });
+  });
+
+  it('accepts an Android APK with a valid ZIP header', async () => {
+    dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
+    const appPath = path.join(dir, 'app.apk');
+    writeFileSync(appPath, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00]));
+    const h = doctorHarness({ platform: 'android', appPath, bundleId: 'com.example.app' });
+    h.fake.list({ id: 'emulator-5554', name: 'Pixel 6' });
+    h.fake.respond('doctor', () => ({ ok: true, checks: [] }));
+    expect((await h.engine.doctor!(info(h, dir)))[0]).toEqual({ id: 'app-path', status: 'pass', message: appPath });
   });
 });
 

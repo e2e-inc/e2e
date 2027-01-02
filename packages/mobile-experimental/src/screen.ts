@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { LocatorExpression, SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
 import { keyboardShownIn, typesIntoNode } from './keyboard.ts';
-import { isScrolledAway, isWithin, keyboardBand, mayTakeText, menuTriggerOf, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
+import { isScrolledAway, isScrolledOut, isWithin, keyboardBand, mayTakeText, menuTriggerOf, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
 import { obj } from './objects.ts';
 import { clipTo } from './scroll-to.ts';
 import { centreOf, contains, sameRect, startsGesture } from './support.ts';
@@ -68,9 +68,12 @@ const CONTROLLER_HOLDER = 'UIViewControllerWrapperView';
 export interface Stage {
   readonly controllers: string;
   readonly windows: string;
+  readonly modals: string;
   readonly presented: boolean;
   readonly changing: boolean;
   readonly views?: ReadonlyMap<number, Rect>;
+  readonly scrollers?: ReadonlyMap<number, Rect>;
+  readonly inScrollers?: ReadonlyMap<number, number>;
 }
 
 export type StageChange = 'nothing' | 'screen' | 'unknown';
@@ -86,33 +89,104 @@ const BOX_MIN = 12;
 const BOX_MAX = 48;
 const PLAIN_VIEW_ROLES: ReadonlySet<string | undefined> = new Set(['other', 'group']);
 
-export function stageChange(before: Stage | undefined, now: Stage | undefined, viewport: ViewportSize): StageChange {
+export function stageChange(before: Stage | undefined, now: Stage | undefined, viewport: ViewportSize, afterGesture = false): StageChange {
   if (before === undefined || now === undefined || before.windows !== now.windows) return 'unknown';
-  if (before.views !== undefined && now.views !== undefined) return keepsViews(before.views, now.views, viewport) ? 'nothing' : 'unknown';
-  return now.presented || now.controllers !== before.controllers ? 'screen' : 'nothing';
+  if (before.views !== undefined && now.views !== undefined) return keepsViews(before, before.views, now, now.views, viewport, afterGesture) ? 'nothing' : 'unknown';
+  const modalChanged = afterGesture ? now.modals !== before.modals : now.presented;
+  return modalChanged || now.controllers !== before.controllers ? 'screen' : 'nothing';
 }
 
-function keepsViews(before: ReadonlyMap<number, Rect>, now: ReadonlyMap<number, Rect>, { width, height }: ViewportSize): boolean {
-  let kept = 0;
-  for (const [view, rect] of now) {
-    const was = before.get(view);
-    if (was !== undefined) kept += 1;
-    const moved = was === undefined || was.x !== rect.x || was.y !== rect.y;
-    if (moved && rect.width >= width * COVERING_WIDTH && rect.height >= height * COVERING_HEIGHT) return false;
+function insideStationary(view: number, inScrollers: ReadonlyMap<number, number> | undefined, stationary: ReadonlySet<number>): boolean {
+  if (inScrollers === undefined) return false;
+  let parent = inScrollers.get(view);
+  let steps = inScrollers.size;
+  while (parent !== undefined && steps > 0) {
+    if (stationary.has(parent)) return true;
+    parent = inScrollers.get(parent);
+    steps -= 1;
   }
-  return kept >= before.size * KEPT_SHARE;
+  return false;
+}
+
+function keepsViews(
+  before: Stage,
+  beforeViews: ReadonlyMap<number, Rect>,
+  now: Stage,
+  nowViews: ReadonlyMap<number, Rect>,
+  { width, height }: ViewportSize,
+  afterGesture: boolean,
+): boolean {
+  let stationary: Set<number> | undefined;
+  if (afterGesture && before.scrollers !== undefined && now.scrollers !== undefined) {
+    for (const [view, rect] of now.scrollers) {
+      const was = before.scrollers.get(view);
+      if (was !== undefined && sameRect(was, rect)) {
+        stationary ??= new Set();
+        stationary.add(view);
+      }
+    }
+  }
+  let beforeOutside = 0;
+  if (stationary !== undefined) {
+    for (const view of beforeViews.keys()) {
+      if (!insideStationary(view, before.inScrollers, stationary)) beforeOutside += 1;
+    }
+  }
+  const coversRect = (r: Rect): boolean => r.width >= width * COVERING_WIDTH && r.height >= height * COVERING_HEIGHT;
+  let allKept = 0;
+  let outsideKept = 0;
+  for (const [view, rect] of nowViews) {
+    const insideNow = stationary !== undefined && insideStationary(view, now.inScrollers, stationary);
+    const was = beforeViews.get(view);
+    if (was !== undefined) {
+      allKept += 1;
+      if (!insideNow && stationary !== undefined && !insideStationary(view, before.inScrollers, stationary)) outsideKept += 1;
+    }
+    const moved = was === undefined || was.x !== rect.x || was.y !== rect.y;
+    if (coversRect(rect) && (insideNow ? was === undefined || !coversRect(was) : moved)) return false;
+  }
+  if (allKept >= beforeViews.size * KEPT_SHARE) return true;
+  return stationary !== undefined && beforeOutside > 0 && outsideKept >= beforeOutside * KEPT_SHARE;
 }
 
 function androidStage({ nodes, keyboard }: RawSnapshot): Stage | undefined {
   const views = new Map<number, Rect>();
+  const scrollers = new Map<number, Rect>();
+  const inScrollers = new Map<number, number>();
+  const openScrollers: { readonly depth: number; readonly viewId: number }[] = [];
+  const openPagers: number[] = [];
   const windows = new Set<string>();
-  for (const { viewId, windowId, onKeyboard, invisible, bundleId, rect } of nodes) {
+  for (const { depth, role, viewId, windowId, onKeyboard, invisible, bundleId, scrollable, rect } of nodes) {
+    while ((openScrollers.at(-1)?.depth ?? -1) >= depth) openScrollers.pop();
+    while ((openPagers.at(-1) ?? -1) >= depth) openPagers.pop();
     if (onKeyboard) continue;
     if (windowId !== undefined) windows.add(windowId);
-    if (viewId !== undefined && !invisible && bundleId !== ANDROID_SYSTEM_UI) views.set(viewId, rect);
+    if (viewId !== undefined && !invisible && bundleId !== ANDROID_SYSTEM_UI) {
+      views.set(viewId, rect);
+      const pagerDepth = openPagers.at(-1);
+      const enclosing = openScrollers.at(-1);
+      const activeScroller = enclosing !== undefined && (pagerDepth === undefined || enclosing.depth > pagerDepth) ? enclosing : undefined;
+      if (activeScroller === undefined) inScrollers.delete(viewId);
+      else if (!openScrollers.some((ancestor) => ancestor.viewId === viewId)) inScrollers.set(viewId, activeScroller.viewId);
+      if (role.includes('ViewPager')) {
+        openPagers.push(depth);
+      } else if (scrollable && !(pagerDepth !== undefined && depth === pagerDepth + 1 && role.includes('RecyclerView'))) {
+        scrollers.set(viewId, rect);
+        openScrollers.push({ depth, viewId });
+      }
+    }
   }
   if (views.size === 0) return undefined;
-  return { controllers: '', windows: [keyboard.state, ...windows].join(' '), presented: false, changing: false, views };
+  return {
+    controllers: '',
+    windows: [keyboard.state, ...windows].join(' '),
+    modals: '',
+    presented: false,
+    changing: false,
+    views,
+    ...(scrollers.size > 0 ? { scrollers } : {}),
+    ...(inScrollers.size > 0 ? { inScrollers } : {}),
+  };
 }
 
 function stageOf(raw: RawSnapshot): Stage | undefined {
@@ -122,33 +196,41 @@ function stageOf(raw: RawSnapshot): Stage | undefined {
 function iosStage({ nodes }: RawSnapshot): Stage | undefined {
   const controllers: string[] = [];
   const windows: string[] = [];
-  const open: { readonly depth: number; readonly holdsControllers: boolean; children: number }[] = [];
+  const open: { readonly depth: number; readonly holdsControllers: boolean; readonly modalAt?: number; children: number }[] = [];
+  const modals: string[] = [];
+  const finishOpen = (minDepth: number): void => {
+    while ((open.at(-1)?.depth ?? -1) >= minDepth) {
+      const closed = open.pop();
+      if (closed?.modalAt !== undefined && closed.children === 0) modals[closed.modalAt] += '\u0000empty';
+    }
+  };
   let identified = false;
-  let presented = false;
   let changing = false;
-  for (const { depth, role, subrole, windowId, behind } of nodes) {
+  for (const { depth, role, subrole, label, identifier, windowId, behind } of nodes) {
     if (behind === true) break;
-    while ((open.at(-1)?.depth ?? -1) >= depth) open.pop();
+    finishOpen(depth);
     const parent = open.at(-1);
     const isFirst = (parent?.children ?? 0) === 0;
     if (parent !== undefined) parent.children += 1;
     identified ||= windowId !== undefined;
-    presented ||= DIALOGS.has(role);
+    let modalAt: number | undefined;
+    if (DIALOGS.has(role)) modals.push([role, identifier ?? '', label ?? ''].join('\u0000'));
     if (windowId !== undefined && parent?.holdsControllers === true) {
       controllers.push(windowId);
       changing ||= !isFirst;
     } else if (role === 'Alert') {
-      presented = true;
+      modals.push([role, identifier ?? '', label ?? ''].join('\u0000'));
     } else if (role === 'Window' && !KEYBOARD_WINDOWS.has(subrole)) {
       windows.push(role);
-      presented ||= windows.length > 1;
+      if (windows.length > 1) modalAt = modals.push(role) - 1;
     } else if (windowId !== undefined) {
       if (isFirst) windows.push(windowId);
-      else presented = true;
+      else modalAt = modals.push(windowId) - 1;
     }
-    open.push({ depth, holdsControllers: subrole === CONTROLLER_HOLDER, children: 0 });
+    open.push({ depth, holdsControllers: subrole === CONTROLLER_HOLDER, ...(modalAt !== undefined ? { modalAt } : {}), children: 0 });
   }
-  return identified ? { controllers: controllers.join(' '), windows: windows.join(' '), presented, changing } : undefined;
+  finishOpen(0);
+  return identified ? { controllers: controllers.join(' '), windows: windows.join(' '), modals: modals.join('\n'), presented: modals.length > 0, changing } : undefined;
 }
 
 const footprints = new WeakMap<readonly ProjectedNode[], ReadonlyMap<string, string>>();
@@ -231,6 +313,7 @@ export interface NodeBinding {
   readonly id: string;
   readonly app: string | undefined;
   readonly behind: boolean;
+  readonly scrolledOut: boolean;
   readonly node: SemanticNode;
   readonly aim: Aim | undefined;
   readonly controlAim: Aim | undefined;
@@ -269,6 +352,7 @@ export function bindNode(entry: ProjectedNode, screen: Screen, locatedBy?: Locat
     id: entry.id,
     app: entry.app,
     behind: entry.raw.behind === true,
+    scrolledOut: isScrolledOut(entry),
     node,
     aim,
     controlAim: control === entry ? aim : aimAt(control, screen, trigger === undefined ? undefined : targetIdentity(entry)),
@@ -323,6 +407,7 @@ function blockedAt(point: Point, entry: ProjectedNode, index: readonly Projected
   if (!contains(screen, point)) return outside(point);
   const { raw } = entry;
   if (raw.hittable || !raw.enabled || raw.invisible) return undefined;
+  if (isScrolledOut(entry)) return 'scrolled away';
   const centre = centreOf(raw.rect);
   if (!contains(screen, centre)) return outside(centre);
   const position = lookalikesIn(index).places.get(entry)?.position ?? index.length;

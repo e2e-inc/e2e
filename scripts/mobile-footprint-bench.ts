@@ -177,7 +177,7 @@ function makeFakeDriver(raw: RawSnapshotFixture): Record<string, unknown> {
     closeApp: () => ok(null),
     foregroundApp: () => ok({ bundleId: 'dev.e2e.benchmark', name: 'Benchmark' }),
     snapshot: () => ok(raw),
-    settle: () => ok({ settled: true, waitedMs: 0, frames: 1 }),
+    settle: () => ok({ settled: true }),
   };
   return {
     listDevices: () => ok({ devices: [device], warnings: [] }),
@@ -407,7 +407,7 @@ async function runLiveIos(root: string, udid: string): Promise<readonly LivePhas
       value?: {
         session: { sessionId: string; device: { name: string } };
         openApp: (params: unknown, call: unknown) => Promise<{ ok: boolean; value?: unknown; error?: unknown }>;
-        settle: (params: unknown, call: unknown) => Promise<{ ok: boolean; value?: { frames: number }; error?: unknown }>;
+        settle: (params: unknown, call: unknown) => Promise<{ ok: boolean; value?: { settled: boolean }; error?: unknown }>;
         snapshot: (params: unknown, call: unknown) => Promise<{ ok: boolean; value?: { nodes: readonly unknown[] }; error?: unknown }>;
         screenshot: (params: unknown, call: unknown) => Promise<{ ok: boolean; value?: { data: Buffer; width: number; height: number }; error?: unknown }>;
         startVideo: (params: unknown, call: unknown) => Promise<{ ok: boolean; value?: unknown; error?: unknown }>;
@@ -463,18 +463,11 @@ async function runLiveIos(root: string, udid: string): Promise<readonly LivePhas
         return { idleMs: 3000 };
       }),
     );
-    for (let i = 0; i < 2; i += 1) unwrap(await session.snapshot({ interactiveOnly: false, forScreenshot: false }, call()), 'warm-snapshot');
+    for (let i = 0; i < 2; i += 1) unwrap(await session.snapshot({ interactiveOnly: false }, call()), 'warm-snapshot');
     phases.push(
       await phase('snapshot-normal-x20', async () => {
         let totalNodes = 0;
-        for (let i = 0; i < 20; i += 1) totalNodes += unwrap(await session.snapshot({ interactiveOnly: false, forScreenshot: false }, call()), 'snapshot').nodes.length;
-        return { totalNodes };
-      }),
-    );
-    phases.push(
-      await phase('snapshot-forScreenshot-x20', async () => {
-        let totalNodes = 0;
-        for (let i = 0; i < 20; i += 1) totalNodes += unwrap(await session.snapshot({ interactiveOnly: false, forScreenshot: true }, call()), 'snapshot-fs').nodes.length;
+        for (let i = 0; i < 20; i += 1) totalNodes += unwrap(await session.snapshot({ interactiveOnly: false }, call()), 'snapshot').nodes.length;
         return { totalNodes };
       }),
     );

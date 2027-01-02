@@ -175,16 +175,14 @@ pub fn wait_until_still(params: &SettleParams, call: &Call, mut capture: impl Fn
     let started = Instant::now();
     let limit = Duration::from_millis(params.timeout_ms.into());
     let mut tracker = FrameTracker::new(Duration::from_millis(params.quiet_ms.into()));
-    let mut frames = 0;
     loop {
         call.check()?;
         let taken = Instant::now();
         let frame = capture()?;
         let settled = tracker.observe(frame, taken, Instant::now());
-        frames += 1;
         let waited = started.elapsed();
         if settled || waited >= limit {
-            return Ok(SettleResult { settled, waited_ms: waited.as_secs_f64() * 1000.0, frames });
+            return Ok(SettleResult { settled });
         }
         call.wait(FRAME.saturating_sub(taken.elapsed()).min(limit - waited))?;
     }

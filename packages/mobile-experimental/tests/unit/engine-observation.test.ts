@@ -51,7 +51,7 @@ describe('observation', () => {
 
   it('locates a screen of the build installed from app.appPath on `app`', async () => {
     const h = harness({ appPath: './build/App.app' }, false);
-    h.fake.respond('installApp', () => ({ bundleId: 'com.example.app', system: false }));
+    h.fake.respond('installApp', () => ({ bundleId: 'com.example.app' }));
     h.fake.respond('openApp', () => ({ name: 'Example', bundleId: 'com.example.app' }));
     h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.app' }));
     await h.start();
@@ -63,7 +63,7 @@ describe('observation', () => {
 
   it('keeps `app` on the build under test when another build takes over its display name', async () => {
     const h = harness({ bundleId: 'Example' });
-    h.fake.respond('listApps', () => [{ bundleId: 'com.example.pr', name: 'Example', system: false }]);
+    h.fake.respond('listApps', () => [{ bundleId: 'com.example.pr', name: 'Example' }]);
     await openHandle(h);
     h.fake.respond('openApp', () => ({ name: 'Example', bundleId: 'com.example.pr' }));
     await h.handle.openApp!(undefined, operation());
@@ -368,6 +368,24 @@ describe('location', () => {
     expect(await measure('Password')).toEqual({ intersects: true });
     expect(await measure('Hidden')).toEqual({ intersects: false });
     await expect(measure('Unplaced')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  });
+
+  it.each([
+    { hiddenBelow: true, intersects: false },
+    { hiddenBelow: false, intersects: true },
+  ])('answers $intersects for a row below an Android list that hides more below: $hiddenBelow', async ({ hiddenBelow, intersects }) => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    h.fake.respond('snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [
+        SETTINGS_NODES[0]!,
+        { depth: 1, role: 'android.view.View', scrollable: true, hiddenBelow, rect: { x: 0, y: 100, width: 300, height: 200 } },
+        { depth: 2, role: 'android.widget.Button', label: 'Row 40', identifier: 'row-40', rect: { x: 0, y: 500, width: 300, height: 44 }, hittable: !hiddenBelow },
+      ],
+    }));
+    const [row] = await h.handle.locate!(testIdQuery('row-40'), operation());
+    expect(await h.handle.measureViewportIntersection!(row!.ref, operation())).toEqual({ intersects });
   });
 
   it('reports a located field empty while its hint shows, and a container by the text below it', async () => {

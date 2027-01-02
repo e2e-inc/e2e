@@ -150,6 +150,8 @@ export class SurfaceActions {
   }
 
   async back(operation: EngineCall, input: InputBudget): Promise<void> {
-    await this.send('back', this.host.rest.latest, operation, input, (driver) => input.send((call) => driver.back(call)));
+    const { options, rest } = this.host;
+    if (options.platform === 'android' && operation.origin === 'test') await rest.waitBeforeBack(operation, input);
+    await this.send('back', rest.latest, operation, input, (driver) => input.send((call) => driver.back(call)));
   }
 }

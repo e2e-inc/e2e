@@ -228,7 +228,7 @@ describe('a device another agent-device session holds', () => {
       });
       const last = after.length === 0 ? 'A' : 'C';
       await expect(taken.prepare()).rejects.toMatchObject({
-        code: 'ENGINE_FAILURE',
+        code: 'DEVICE_BUSY',
         message: expect.stringMatching(new RegExp(`^boot failed: ios device ${last} is owned by session "e2e-other" in workspace "/w"; ${NONE_FREE_ATTACH}$`)),
         cause: expect.objectContaining({ message: expect.stringMatching(new RegExp(`^boot failed: ios device ${last} is owned by`)) }),
       });
@@ -243,7 +243,7 @@ describe('a device another agent-device session holds', () => {
     h.fake.respond('sessions.close', () => { throw new AppError('COMMAND_FAILED', 'close refused'); });
     const session = `e2e-${OWNER}-run_1-${IOS_TARGET}-0`;
     const failure = await h.prepare().catch((cause: unknown) => cause);
-    expect(failure).toMatchObject({ code: 'ENGINE_FAILURE' });
+    expect(failure).toMatchObject({ code: 'DEVICE_BUSY' });
     const text = (failure as Error).message;
     expect(text).toMatch(/^boot failed: ios device A is owned by session/);
     expect(text).toContain(`\nagent-device could not close session "${session}" (close refused). Release each held device with \`npx agent-device close --session <name>\``);

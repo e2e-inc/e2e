@@ -11,10 +11,13 @@ pub const CALLS_KEYBOARD: Duration = Duration::from_millis(1500);
 /// How long an app may take to show what an action leads to.
 pub const REACTS: Duration = Duration::from_millis(300);
 
-/// Whether an app may still call the keyboard this long after the last action. A screen that stopped moving and shows no
-/// field does not.
-pub fn may_call_keyboard(since_action: Duration, quiet: bool, shows_field: bool) -> bool {
-    since_action < CALLS_KEYBOARD && (since_action < REACTS || !quiet || shows_field)
+/// The same for one that already showed something, which may be no more than the button that was let go.
+pub const REACTED: Duration = Duration::from_millis(200);
+
+/// Whether an app may still call the keyboard this long after the last action. A screen that stopped moving does not, unless it
+/// has a field that is `waiting` for one. `reacted` tells that the screen changed since the action.
+pub fn may_call_keyboard(since_action: Duration, reacted: bool, quiet: bool, waiting: bool) -> bool {
+    since_action < CALLS_KEYBOARD && (since_action < if reacted { REACTED } else { REACTS } || !quiet || waiting)
 }
 
 /// What a field shows next to the text it should hold.
@@ -204,11 +207,13 @@ mod tests {
     #[test]
     fn a_keyboard_may_still_come_while_the_last_action_is_new_and_a_field_is_up_or_the_screen_moves() {
         let ms = Duration::from_millis;
-        assert!(may_call_keyboard(ms(120), true, false), "the app had no time to show what the action leads to");
-        assert!(may_call_keyboard(ms(600), true, true), "a field that was pushed takes the focus by itself");
-        assert!(may_call_keyboard(ms(600), false, false), "the screen that comes in may have a field");
-        assert!(!may_call_keyboard(ms(600), true, false), "a still screen with no field calls none");
-        assert!(!may_call_keyboard(ms(1500), false, true), "the action is too long ago to call one");
+        assert!(may_call_keyboard(ms(250), false, true, false), "the app had no time to show what the action leads to");
+        assert!(may_call_keyboard(ms(120), true, true, false), "a button that was let go is not all the action leads to");
+        assert!(!may_call_keyboard(ms(250), true, true, false), "the app showed what the action leads to");
+        assert!(may_call_keyboard(ms(600), true, true, true), "a field that was pushed takes the focus by itself");
+        assert!(may_call_keyboard(ms(600), true, false, false), "the screen that comes in may have a field");
+        assert!(!may_call_keyboard(ms(600), false, true, false), "a still screen with no field calls none");
+        assert!(!may_call_keyboard(ms(1500), false, false, true), "the action is too long ago to call one");
     }
 
     #[test]

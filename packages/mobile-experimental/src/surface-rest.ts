@@ -193,7 +193,7 @@ export class ScreenRest {
 
   private noteStage({ stage, viewport }: Screen): void {
     if (this.replaced === 'unknown') return;
-    const change = stageChange(this.stageBefore, stage, viewport);
+    const change = stageChange(this.stageBefore, stage, viewport, this.continuesSwipe);
     if (change !== 'nothing') this.replaced = change;
   }
 
@@ -291,6 +291,18 @@ export class ScreenRest {
     return { quietMs: screen, notBefore: changedBy + afterChange };
   }
 
+  async waitBeforeBack(operation: EngineCall, budget: InputBudget): Promise<void> {
+    if (this.rest?.action === this.actions) return;
+    const latest = this.latestScreen?.read;
+    if (latest !== undefined && this.readsLastAction(latest) && this.layoutChangedAt === undefined && !this.isPresenting) return;
+    const { still, screen, afterChange } = this.timing;
+    const rest: RestCondition =
+      this.replaced !== 'unknown' && latest !== undefined && !this.isPresenting && this.readsLastAction(latest)
+        ? { quietMs: still, notBefore: 0 }
+        : { quietMs: screen, notBefore: Math.max(this.layoutChangedAt ?? 0, this.lastActionAt + SAME_SCREEN_READ_MS) + afterChange };
+    await this.waitOutTransition(operation, budget, this.settings.transitionMs, rest);
+  }
+
   private lateDialogWait(inDialog: boolean): number {
     const dropsTouches = this.platform === 'ios' && this.link.seesFrames && this.settings.transitionMs > 0;
     if (!dropsTouches || !inDialog || this.layoutChangedAt === undefined) return 0;
@@ -348,7 +360,7 @@ export class ScreenRest {
           if (rest !== undefined && this.link.seesFrames && rest.notBefore < endsAt) {
             const early = rest.notBefore - Date.now();
             if (early > 0) await sleep(early, operation.signal);
-            if (await this.cameToRest(rest.quietMs, endsAt - Date.now(), budget)) return true;
+            if (await this.cameToRest(rest.quietMs, endsAt - Date.now(), budget, this.link.seesPastFrames)) return true;
           }
           const left = endsAt - Date.now();
           if (left > 0) await sleep(left, operation.signal);
@@ -362,8 +374,8 @@ export class ScreenRest {
     }, operation.signal, 'transition wait');
   }
 
-  private async cameToRest(quietMs: number, limitMs: number, budget: InputBudget): Promise<boolean> {
-    if (!this.link.seesFrames || limitMs <= quietMs) return false;
+  private async cameToRest(quietMs: number, limitMs: number, budget: InputBudget, short = false): Promise<boolean> {
+    if (!this.link.seesFrames || limitMs <= (short ? 0 : quietMs)) return false;
     const { actions: action } = this;
     const { settled } = await budget.read((call) => this.link.requireDriver().settle({ quietMs, timeoutMs: Math.floor(limitMs) }, call)).catch(() => ({ settled: false }));
     if (settled) this.rest = { action, quietSince: Date.now() - quietMs };

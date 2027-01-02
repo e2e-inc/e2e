@@ -8,6 +8,7 @@ mod build;
 mod client;
 mod devicectl;
 mod doctor;
+mod installs;
 mod keys;
 mod launch;
 mod protocol;
@@ -41,15 +42,18 @@ impl MobileBackend for IosXctest {
             return Err(obstacle);
         }
         // Its first build takes minutes, and the runner outlives this call for the sessions to come.
-        self.launcher.open(&launch::Place::new(device_id, &signing::ThisMac(call))?, call)?;
+        self.launcher.open(&self.launcher.place(device_id, &signing::ThisMac(call))?, call)?;
         Ok(phone.info())
     }
 
     fn open(&self, config: &DeviceSessionConfig, _claim: &Claim, call: &Call) -> Outcome<OpenedSession> {
-        let place = launch::Place::new(&config.device_id, &signing::ThisMac(call))?;
+        let place = self.launcher.place(&config.device_id, &signing::ThisMac(call))?;
         let launch::Running { link, device, greeting } = self.launcher.open(&place, call)?;
-        let host: Arc<dyn session::Host> =
-            if place.is_phone() { Arc::new(devicectl::Devicectl { udid: place.udid.clone() }) } else { Arc::new(simctl::Simctl { udid: place.udid.clone() }) };
+        let host: Arc<dyn session::Host> = if place.is_phone() {
+            Arc::new(devicectl::Devicectl { udid: place.udid.clone(), installs: self.launcher.installs(&place.udid) })
+        } else {
+            Arc::new(simctl::Simctl { udid: place.udid.clone() })
+        };
         let launcher = self.launcher.clone();
         let start = move |call: &Call| Ok(launcher.open(&place, call)?.link);
         let session = session::Session::open(link, greeting.scale, host, start, call)?;

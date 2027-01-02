@@ -14,12 +14,12 @@ fn window(kind: u8, layer: i32, package: &str, bounds: Bounds, mut nodes: Vec<No
 }
 
 fn tree(windows: Vec<Window>) -> Tree {
-    Tree { display: PHONE, quiet_ms: None, unseen_ms: None, content_hidden: false, windows }
+    Tree { display: PHONE, quiet_ms: None, unseen_ms: None, windows }
 }
 
 fn read(tree: &Tree, interactive_only: bool) -> RawSnapshot {
     let geometry = Geometry::new(tree.display, AndroidCoordinates::Dp);
-    snapshot(tree, &geometry, &SnapshotParams { interactive_only, for_screenshot: None }, &HashMap::new(), 1.0)
+    snapshot(tree, &geometry, &SnapshotParams { interactive_only }, &HashMap::new())
 }
 
 #[test]
@@ -128,6 +128,42 @@ fn a_tap_goes_beside_what_lies_over_the_middle_of_a_view() {
         let listed = if bit == bits::ENABLED { vec![(false, None)] } else { Vec::new() };
         assert_eq!(tapped, listed, "a view that is disabled or hidden takes no tap beside the drawer either");
     }
+}
+
+/// `BottomSheetBehavior` takes the touches of its sheet, which is a plain layout with the custom action "Expand". A wrapper
+/// of the same box that only places a button, as `pointerEvents="box-none"` does in React Native, has no action.
+#[test]
+fn a_resting_material_sheet_takes_the_taps_meant_for_what_is_under_it() {
+    let drawn = |order: u16, bits: u32, bounds: [i32; 4]| Node { drawing_order: order, ..node(1, bits, bounds) };
+    let button = drawn(1, bits::CLICKABLE, [300, 2200, 780, 2300]);
+    let over = |actions: Vec<String>| {
+        let sheet = Node { actions, ..drawn(2, 0, [0, 1900, 1080, 2400]) };
+        let title = Node { text: Some("Now playing".into()), ..node(2, 0, [40, 1940, 1040, 2000]) };
+        tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), button.clone(), sheet, title])])
+    };
+    let collapsed = {
+        let sheet = drawn(2, bits::COLLAPSED, [0, 1900, 1080, 2400]);
+        let title = Node { text: Some("Now playing".into()), ..node(2, 0, [40, 1940, 1040, 2000]) };
+        tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), button.clone(), sheet, title])])
+    };
+    let hittable = |tree: &Tree| read(tree, false).nodes.iter().map(|node| node.hittable).collect::<Vec<_>>();
+    assert_eq!(hittable(&over(vec!["Expand the bottom sheet".into()])), [true, false, true, true]);
+    assert_eq!(hittable(&collapsed), [true, false, true, true]);
+    assert_eq!(hittable(&over(Vec::new())), [true; 4]);
+}
+
+#[test]
+fn clear_part_rejects_undersized_or_empty_initial_bounds() {
+    for bounds in [
+        Bounds { left: 0, top: 0, right: 0, bottom: 100 },
+        Bounds { left: 0, top: 0, right: CLEAR_PART - 1, bottom: 100 },
+        Bounds { left: 0, top: 0, right: 100, bottom: CLEAR_PART - 1 },
+        Bounds { left: 100, top: 0, right: 50, bottom: 100 },
+    ] {
+        assert_eq!(clear_part(bounds, &[]), None, "{bounds:?}");
+    }
+    let exact = Bounds { left: 10, top: 20, right: 10 + CLEAR_PART, bottom: 20 + CLEAR_PART };
+    assert_eq!(clear_part(exact, &[]), Some(exact));
 }
 
 #[test]
@@ -239,6 +275,18 @@ fn a_field_shows_its_value_unless_it_is_a_hint_or_a_secret() {
     let named = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![described])]), false).nodes.remove(0);
     assert_eq!((named.content_description.as_deref(), named.placeholder.as_deref()), (Some("Name field"), Some("Email")));
 
+    // A content-desc that is the node's only text is preserved; one that repeats visible text or an empty field's hint is dropped.
+    let icon = Node { description: Some("Close".into()), ..node(0, bits::CLICKABLE, [0, 0, 100, 100]) };
+    let echoed = Node { text: Some("Save".into()), description: Some("Save".into()), ..node(0, bits::CLICKABLE, [0, 0, 100, 100]) };
+    let empty_described = Node { text: None, description: Some("Email".into()), hint: Some("Email".into()), ..node(0, bits::EDITABLE, [0, 0, 100, 100]) };
+    let empty_distinct = Node { text: None, description: Some("Work email".into()), hint: Some("Email".into()), ..node(0, bits::EDITABLE, [0, 0, 100, 100]) };
+    let descs: Vec<Option<String>> = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![icon, echoed, empty_described, empty_distinct])]), false)
+        .nodes
+        .into_iter()
+        .map(|node| node.content_description)
+        .collect();
+    assert_eq!(descs, [Some("Close".into()), None, None, Some("Work email".into())]);
+
     // Android calls a field that is disabled or read-only not editable.
     let locked = |class: &str| Node { class: Some(class.into()), text: Some("Locked".into()), ..node(0, 0, [0, 0, 100, 100]) };
     let locked = ["android.widget.EditText", "android.widget.AutoCompleteTextView", "android.widget.TextView"].map(locked);
@@ -257,6 +305,8 @@ fn a_control_with_a_range_reads_the_words_of_its_app_or_else_the_number() {
     };
     let cases = [
         ("a SeekBar, whose state is its share of the range", slider([0.0, 100.0, 30.0], Some("30%"), Some("Volume")), Some("Volume"), "30"),
+        ("a SeekBar in Arabic-Indic digits", slider([0.0, 100.0, 30.0], Some("\u{663}\u{660}\u{66a}"), Some("Volume")), Some("Volume"), "30"),
+        ("a SeekBar in Persian digits", slider([0.0, 100.0, 30.0], Some("\u{6f3}\u{6f0}%"), Some("Volume")), Some("Volume"), "30"),
         ("a SeekBar of another range", slider([0.0, 200.0, 60.0], Some("30%"), None), None, "60"),
         ("a Material 3 Slider that snapped to a step", slider([0.0, 100.0, 30.000002], Some("30.0"), None), None, "30"),
         ("a Compose progress bar", slider([0.0, 1.0, 0.3], Some("30 percent."), None), None, "0.3"),
@@ -286,6 +336,16 @@ fn a_control_with_a_range_reads_the_words_of_its_app_or_else_the_number() {
     let state = Node { state: Some("In progress".into()), ..node(0, 0, [0, 0, 100, 100]) };
     let nodes = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, vec![state])]), false).nodes;
     assert_eq!(nodes[0].value.as_deref(), Some("In progress"));
+
+    // A Spinner exposes its visible selected child text as its value in both full and interactive trees.
+    let spinner = vec![
+        Node { class: Some("android.widget.Spinner".into()), description: Some("Country".into()), ..node(0, bits::CLICKABLE, [0, 0, 200, 60]) },
+        Node { class: Some("android.widget.TextView".into()), text: Some("Poland".into()), ..node(1, 0, [0, 0, 200, 60]) },
+        Node { class: Some("android.widget.TextView".into()), text: Some("Hidden".into()), bits: bits::ENABLED, ..node(1, 0, [0, 0, 200, 60]) },
+    ];
+    let interpreted = interpret(tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, spinner)]));
+    assert_eq!(read(&interpreted, false).nodes[0].value.as_deref(), Some("Poland"));
+    assert_eq!(read(&interpreted, true).nodes[0].value.as_deref(), Some("Poland"));
 }
 
 #[test]
@@ -312,12 +372,16 @@ fn what_a_disabled_control_holds_is_disabled_with_it() {
         // A layout that turned off a gesture of its own, as a `SwipeRefreshLayout` does to stop a pull to refresh.
         off(node(1, 0, [0, 200, 500, 600])),
         node(2, 0, [0, 200, 500, 300]),
+        // A disabled React Native touchable (ViewGroup, focusable, non-clickable) and its text label.
+        off(Node { class: Some("android.view.ViewGroup".into()), ..node(1, bits::FOCUSABLE, [0, 300, 500, 400]) }),
+        node(2, 0, [0, 300, 500, 400]),
     ];
     let read = read(&disable_contents(tree(vec![window(APPLICATION, 1, "android", WHOLE, nodes)])), false);
     let enabled: Vec<bool> = read.nodes.iter().map(|node| node.enabled).collect();
     assert_eq!(enabled[..9], [true, false, false, false, true, true, true, true, true], "a button and a checkbox in the row speak for themselves");
-    assert_eq!(enabled[9..], [false, true], "what a disabled layout holds is as live as before");
-    assert!(!read.nodes[3].hittable && read.nodes[5].hittable && read.nodes[10].hittable);
+    assert_eq!(enabled[9..11], [false, true], "what a disabled layout holds is as live as before");
+    assert_eq!(enabled[11..], [false, false], "a disabled focusable ViewGroup hands disabled down to its label");
+    assert!(!read.nodes[3].hittable && read.nodes[5].hittable && read.nodes[10].hittable && !read.nodes[12].hittable);
 }
 
 /// The tabs of react-native-tab-view, which draws each label twice and fades one of them out, and the page beside the open one.
@@ -419,7 +483,7 @@ fn a_tree_with_children_left_out_or_no_answer_is_truncated() {
     let partial = window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, bits::PARTIAL, [0, 0, 1080, 2400])]);
     assert!(read(&tree(vec![partial]), false).truncated);
     let silent = read(&tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, Vec::new())]), false);
-    assert!(silent.truncated && !silent.warnings.is_empty());
+    assert!(silent.truncated);
     let app = window(APPLICATION, 1, "dev.app", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400])]);
     let keyboard = window(INPUT_METHOD, 2, "ime", WHOLE, vec![node(0, bits::PARTIAL, [0, 1600, 1080, 2400])]);
     assert!(!read(&tree(vec![app, keyboard]), false).truncated, "keys that come and go are no part of the app");
@@ -546,4 +610,85 @@ fn a_compose_control_takes_the_class_of_its_role() {
         let classes: Vec<_> = nodes.iter().filter(|node| node.has(bits::VISIBLE)).map(|node| node.class.clone().unwrap()).collect();
         assert_eq!(folded(nodes).iter().map(|node| node.role.clone()).collect::<Vec<_>>(), classes, "{why}");
     }
+}
+
+#[test]
+fn banded_front_matches_linear_scan_with_overlaps_sheets_and_gestures() {
+    let mut nodes = vec![node(0, 0, [0, 0, 1080, 2400])];
+    // Tall view spanning multiple bands whose center is covered by two partial blockers in different bands.
+    let mut tall = node(1, bits::CLICKABLE, [100, 100, 980, 700]);
+    tall.drawing_order = 1;
+    let tall_at = nodes.len();
+    nodes.push(tall);
+    // Blocker A (drawn earlier in DFS than B) covers tall's center (540, 400) and upper-middle bands.
+    let mut cover_a = node(1, bits::CLICKABLE, [300, 200, 800, 500]);
+    cover_a.drawing_order = 50;
+    nodes.push(cover_a);
+    // Blocker B (drawn later in DFS) covers the right side of the remaining bottom sliver so DFS cut order matters.
+    let mut cover_b = node(1, bits::CLICKABLE, [100, 350, 560, 700]);
+    cover_b.drawing_order = 51;
+    nodes.push(cover_b);
+    // Row blocked solely by the bottom gesture strip (top >= 2316).
+    let mut gesture_row = node(1, bits::CLICKABLE, [100, 2320, 980, 2390]);
+    gesture_row.drawing_order = 52;
+    let gesture_at = nodes.len();
+    nodes.push(gesture_row);
+    // Off-screen/empty bounds node.
+    let mut offscreen = node(1, bits::CLICKABLE, [100, -100, 300, -20]);
+    offscreen.drawing_order = 53;
+    nodes.push(offscreen);
+    // Pad past Y_BAND_MIN_TOUCHED so the strip index is active.
+    for row in 0..20i32 {
+        let top = 800 + row * 70;
+        let mut item = node(1, bits::CLICKABLE | bits::FOCUSABLE, [20, top, 1060, top + 60]);
+        item.drawing_order = (row + 2) as u16;
+        nodes.push(item);
+    }
+    let mut sheet = node(1, bits::CLICKABLE, [0, 1600, 1080, 2300]);
+    sheet.drawing_order = 100;
+    nodes.push(sheet);
+    let mut tree = tree(vec![window(APPLICATION, 1, "dev.app", WHOLE, nodes)]);
+    tree.display.gesture_strip = 84;
+    let indexed = Front::of_touches(&tree, &tree.windows[0], true);
+    assert!(indexed.bands.is_some());
+    let linear = Front::of_touches(&tree, &tree.windows[0], false);
+    // Tall view gets a specific clear_part point beside both multi-band blockers (not its covered center).
+    let tall_tap = indexed.tap(tall_at, &WHOLE).expect("tall view has a clear sliver beside both blockers");
+    assert_ne!(tall_tap, center(&tree.windows[0].nodes[tall_at].bounds));
+    assert_eq!(tall_tap, linear.tap(tall_at, &WHOLE).unwrap());
+    // Gesture-strip row is blocked only when gestures are on.
+    assert_eq!(indexed.tap(gesture_at, &WHOLE), None);
+    assert_eq!(indexed.tap_without_gestures(gesture_at, &WHOLE), Some((540, 2355)));
+    for at in 0..tree.windows[0].nodes.len() {
+        assert_eq!(indexed.tap(at, &WHOLE), linear.tap(at, &WHOLE), "tap at {at}");
+        assert_eq!(indexed.tap_without_gestures(at, &WHOLE), linear.tap_without_gestures(at, &WHOLE), "no-gesture tap at {at}");
+    }
+}
+
+#[test]
+fn tap_aim_clips_to_scrollable_ancestors_when_overlapping_and_preserves_fixed_descendants() {
+    let scroller = node(1, bits::SCROLLABLE, [40, 400, 900, 800]);
+    // Child extends 100 px below scroller bottom (800): unclipped center is y=825 (outside scroller), clipped center is y=775.
+    let clipped = node(2, bits::CLICKABLE, [40, 750, 700, 900]);
+    // Fixed-position descendant completely outside scroller keeps its own center.
+    let fixed = node(2, bits::CLICKABLE, [40, 1200, 700, 1300]);
+    let t = tree(vec![window(APPLICATION, 1, "com.android.chrome", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), scroller, clipped, fixed])]);
+    let (nodes, beside) = shown_beside(&t, &Geometry::new(t.display, AndroidCoordinates::Px));
+    assert_eq!(beside[2], Some((370, 775)));
+    assert_eq!(beside[3], None);
+    assert!(nodes[3].hittable);
+}
+
+#[test]
+fn a_row_that_its_list_can_still_scroll_to_is_not_tapped_outside_of_it() {
+    let hittable = |more: u32, row: [i32; 4]| {
+        let scroller = node(1, bits::SCROLLABLE | more, [40, 400, 900, 800]);
+        let t = tree(vec![window(APPLICATION, 1, "com.android.chrome", WHOLE, vec![node(0, 0, [0, 0, 1080, 2400]), scroller, node(2, bits::CLICKABLE, row)])]);
+        shown_beside(&t, &Geometry::new(t.display, AndroidCoordinates::Px)).0[2].hittable
+    };
+    let (below, above) = ([40, 1200, 700, 1300], [40, 100, 700, 200]);
+    assert!(!hittable(bits::MORE_BELOW, below));
+    assert!(!hittable(bits::MORE_ABOVE, above));
+    assert!(hittable(bits::MORE_ABOVE, below), "the list ends above it, so it is placed there on purpose");
+    assert!(hittable(bits::MORE_BELOW, [40, 750, 700, 900]), "a part of it shows");
 }

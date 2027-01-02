@@ -1,10 +1,11 @@
-import { stat } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { EngineDoctorCheck } from '@e2e-dev/core/engine';
 import type { NamedMobileApp } from './app.ts';
 import { isApksimId, readsAsDeviceId } from './bindings.ts';
 import type { MobileDriver } from './driver.ts';
 import { answered, message, runCommand } from './errors.ts';
+import { isBundleId } from './links.ts';
 import type { MobilePlatform } from './options.ts';
 import { chosenDevice, findDevice, listDevices, noSuchDevice } from './pool.ts';
 import { defaultStateCommandRunner, type StateCommandRunner } from './state/runner.ts';
@@ -34,7 +35,7 @@ export async function mobileDoctor({ app, options, pool, stateRunner = defaultSt
       checks.push({ id: 'devices', status: 'fail', message: message(cause) });
     }
   }
-  checks.push(...(await buildCheck(platform, app, info, targetKinds(named, list?.devices), stateRunner)));
+  checks.push(...(await buildCheck(platform, app, info, targetKinds(named, list?.devices), named.some(isApksimId), stateRunner)));
   const targets: DoctorTarget[] = [];
   for (const name of named) {
     const id = findDevice(name, list?.devices ?? [])?.id;
@@ -128,18 +129,21 @@ async function buildCheck(
   app: NamedMobileApp,
   { projectRoot, signal }: DoctorInfo,
   kinds: readonly IosTargetKind[],
+  apksim: boolean,
   runner: StateCommandRunner,
 ): Promise<readonly EngineDoctorCheck[]> {
   if (app.appPath === undefined) return [];
   const build = path.resolve(projectRoot, app.appPath);
   const answer = (problem: string | undefined): readonly EngineDoctorCheck[] =>
     [problem === undefined ? { id: 'app-path', status: 'pass', message: build } : { id: 'app-path', status: 'fail', message: `app.appPath ${build} ${problem}` }];
+  let entry;
   try {
-    await stat(build);
+    entry = await stat(build);
   } catch {
     return answer('does not exist; build the app or fix the path');
   }
-  if (platform !== 'ios' || !build.toLowerCase().endsWith('.app')) return answer(undefined);
+  if (platform === 'android') return answer(await androidBuildProblem(build, entry.isFile(), apksim));
+  if (!build.toLowerCase().endsWith('.app')) return answer(undefined);
   let info: AppInfo;
   try {
     info = await readAppInfo(build, runner, signal);
@@ -148,6 +152,32 @@ async function buildCheck(
     return [{ id: 'app-path', status: 'warn', message: `app.appPath ${build} was not checked against the target: plutil could not read its Info.plist (${message(cause)})` }];
   }
   return answer(sdkProblem(info, kinds) ?? nameProblem(info, app.bundleId?.trim()));
+}
+
+const NON_APK_EXTENSIONS = ['.aab', '.apks', '.xapk'] as const;
+
+async function androidBuildProblem(build: string, isFile: boolean, apksim: boolean): Promise<string | undefined> {
+  if (!isFile) return 'is not an APK file; point app.appPath at a built .apk';
+  const lower = build.toLowerCase();
+  if (NON_APK_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
+    return 'is an Android App Bundle or split archive, not an installable APK; build a universal .apk instead';
+  }
+  if (apksim && !lower.endsWith('.apk')) {
+    return 'must end with .apk for apksim targets; point app.appPath at a built .apk';
+  }
+  const header = Buffer.alloc(4);
+  try {
+    const file = await open(build, 'r');
+    try {
+      const { bytesRead } = await file.read(header, 0, 4, 0);
+      const isZip = bytesRead === 4 && header[0] === 0x50 && header[1] === 0x4b && header[2] === 0x03 && header[3] === 0x04;
+      return isZip ? undefined : 'is not a valid APK file (missing ZIP header); rebuild the .apk and check the path';
+    } finally {
+      await file.close();
+    }
+  } catch (cause) {
+    return `could not be read (${message(cause)})`;
+  }
 }
 
 function sdkProblem({ platforms }: AppInfo, kinds: readonly IosTargetKind[]): string | undefined {
@@ -170,7 +200,7 @@ function sdkProblem({ platforms }: AppInfo, kinds: readonly IosTargetKind[]): st
 
 function nameProblem({ bundleId, displayName, bundleName }: AppInfo, target: string | undefined): string | undefined {
   if (target === undefined || target === '') return undefined;
-  if (target.includes('.')) {
+  if (isBundleId(target)) {
     return bundleId === undefined || bundleId === target ? undefined : `has CFBundleIdentifier ${bundleId}, but app.bundleId is ${target}`;
   }
   const name = displayName ?? bundleName;

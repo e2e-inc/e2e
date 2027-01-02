@@ -59,6 +59,9 @@ export interface MobileContextMembers {
    * Grants, denies, or resets one permission for the pinned app, which need
    * not be running; after a reset the OS asks again. A change terminates a running app on iOS, a revoke one
    * on Android, so it goes before the `app.open()` a test starts with.
+   * A physical iPhone or iPad takes `reset` alone, and not for
+   * `notifications`, `motion`, or `siri`: anything else there is
+   * `UNSUPPORTED_CAPABILITY`.
    */
   setPermission(permission: DevicePermission, state: PermissionState): Promise<void>;
   /**

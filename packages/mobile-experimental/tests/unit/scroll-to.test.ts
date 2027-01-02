@@ -206,6 +206,37 @@ describe('scrollTo on the device surface', () => {
     expect(offset).toBe(END);
   });
 
+  it.each([
+    ['drags on at once after a first drag whose fling looks like a bounce, when a phone\'s list says it has more below', 3, [90, 60, 30], false, ['swipe', 'swipe']],
+    ['waits out the bounce of a first drag at the edge, when a phone\'s list says it has no more below', 0, [90, 30], false, ['swipe', 'settle']],
+    ['still ends at the edge of a phone\'s list that bounces and always says it has more below', 0, [90, 30], true, ['swipe', 'swipe']],
+  ])('%s', async (_name, rowsLeft, motion, alwaysMore, begins) => {
+    const h = await onPhone();
+    h.fake.respond('settle', () => {
+      moving = [];
+      return { settled: true };
+    });
+    let offset = END - rowsLeft * ROW;
+    let moving: number[] = [];
+    h.fake.respond('swipe', () => {
+      const moved = Math.min(END, offset + 2 * ROW) - offset;
+      offset += moved;
+      moving = motion.map((by) => (moved > 0 ? -by : by));
+      return null;
+    });
+    h.fake.respond('snapshot', () => {
+      const at = offset + (moving.shift() ?? 0);
+      const shown = rows(at, (row) => ({ label: `Row ${row}` }));
+      const nodes = shown.nodes.map((node) => (node.role === 'Other' && node.depth === 1 ? { ...node, scrollable: true, hiddenBelow: alwaysMore || at < END } : node));
+      return { ...shown, nodes };
+    });
+    const { root } = await h.handle.observe!({}, operation());
+    const before = h.fake.calls.length;
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+    expect(offset).toBe(END);
+    expect(h.fake.methods(before).filter((method) => method === 'swipe' || method === 'settle').slice(0, 2)).toEqual(begins);
+  });
+
   const CARDS = { x: 0, y: 100, width: PHONE.width, height: 600 };
   const cards = (offset: number, height: number, count: number, more?: boolean): ScreenFixture => ({
     ...SETTINGS_SNAPSHOT,
@@ -273,7 +304,7 @@ describe('scrollTo on the device surface', () => {
     h.fake.respond('settle', () => {
       waitsAfterRead.push(reads);
       atRest = true;
-      return { settled: true, waitedMs: 0, frames: 0 };
+      return { settled: true };
     });
     h.fake.respond('snapshot', () => {
       reads += 1;
@@ -284,6 +315,189 @@ describe('scrollTo on the device surface', () => {
     expect(waitsAfterRead[0]).toBe(4);
     expect(atRest).toBe(true);
     expect(h.fake.of('settle')).toEqual(h.fake.of('settle').map(() => expect.objectContaining({ quietMs: 300 })));
+  });
+
+  it('scopes screen.scrollTo() and screen.swipe() inside an open Android modal dialog over a covered scroller, without trapping toolbars or adjustResize apps', async () => {
+    const dialogRect = { x: 40, y: 260, width: 330, height: 300 };
+    const overBackground = (behindHittable: boolean) => ({
+      ...SETTINGS_SNAPSHOT,
+      unit: 'dp' as const,
+      viewport: { width: 411, height: 914 },
+      nodes: [
+        { depth: 0, role: 'androidx.recyclerview.widget.RecyclerView', windowId: 'main', scrollable: true, hittable: behindHittable, rect: { x: 0, y: 0, width: 411, height: 914 } },
+        { depth: 0, role: 'android.widget.FrameLayout', windowId: 'dialog', hittable: true, rect: dialogRect },
+        { depth: 1, role: 'android.widget.Button', windowId: 'dialog', label: 'Delete', hittable: true, rect: { x: 60, y: 490, width: 290, height: 50 } },
+        { depth: 0, role: 'android.widget.FrameLayout', windowId: 'bar', bundleId: 'com.android.systemui', hittable: true, rect: { x: 0, y: 0, width: 411, height: 48 } },
+      ],
+    });
+    const assertInside = (swipes: readonly { from: { x: number; y: number }; to: { x: number; y: number } }[]) => {
+      expect(swipes.length).toBeGreaterThan(0);
+      for (const { from, to } of swipes) {
+        expect(from.x).toBeGreaterThanOrEqual(dialogRect.x);
+        expect(from.x).toBeLessThanOrEqual(dialogRect.x + dialogRect.width);
+        expect(from.y).toBeGreaterThanOrEqual(dialogRect.y);
+        expect(from.y).toBeLessThanOrEqual(dialogRect.y + dialogRect.height);
+        expect(to.y).toBeGreaterThanOrEqual(dialogRect.y);
+        expect(to.y).toBeLessThanOrEqual(dialogRect.y + dialogRect.height);
+      }
+    };
+
+    const modalScroll = harness({ platform: 'android', transition: 0 });
+    modalScroll.fake.respond('snapshot', () => overBackground(false));
+    modalScroll.fake.respond('settle', () => ({ settled: true }));
+    await openHandle(modalScroll);
+    const { root } = await modalScroll.handle.observe!({}, operation());
+    await modalScroll.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation());
+    assertInside(modalScroll.fake.of('swipe') as { from: { x: number; y: number }; to: { x: number; y: number } }[]);
+
+    const modalSwipe = harness({ platform: 'android', transition: 0 });
+    modalSwipe.fake.respond('snapshot', () => overBackground(false));
+    modalSwipe.fake.respond('settle', () => ({ settled: true }));
+    await openHandle(modalSwipe);
+    const { root: swipeRoot } = await modalSwipe.handle.observe!({}, operation());
+    await modalSwipe.handle.perform!(swipeRoot.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 300 }, operation());
+    assertInside(modalSwipe.fake.of('swipe') as { from: { x: number; y: number }; to: { x: number; y: number } }[]);
+
+    const toolbar = harness({ platform: 'android', transition: 0 });
+    toolbar.fake.respond('snapshot', () => overBackground(true));
+    toolbar.fake.respond('settle', () => ({ settled: true }));
+    await openHandle(toolbar);
+    const { root: toolbarRoot } = await toolbar.handle.observe!({}, operation());
+    await toolbar.handle.perform!(toolbarRoot.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 300 }, operation());
+    const [toolbarSwipe] = toolbar.fake.of('swipe') as { from: { x: number; y: number } }[];
+    expect(toolbarSwipe!.from.y).toBeGreaterThan(dialogRect.y + dialogRect.height);
+
+    const resized = harness({ platform: 'android', transition: 0 });
+    resized.fake.respond('snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      unit: 'dp' as const,
+      viewport: { width: 411, height: 914 },
+      nodes: [
+        { depth: 0, role: 'android.widget.FrameLayout', windowId: 'main', hittable: true, rect: { x: 0, y: 48, width: 411, height: 500 } },
+      ],
+    }));
+    resized.fake.respond('settle', () => ({ settled: true }));
+    await openHandle(resized);
+    const { root: resizedRoot } = await resized.handle.observe!({}, operation());
+    await resized.handle.perform!(resizedRoot.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 300 }, operation());
+    const [resizedSwipe] = resized.fake.of('swipe') as { from: { x: number; y: number } }[];
+    expect(resizedSwipe!.from.y).toBeGreaterThan(548);
+  });
+
+  it('settles and finishes at an Android stretching edge whose scroller still reports more content past it', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    const { root } = await h.handle.observe!({}, operation());
+    let stretch = 0;
+    let swipes = 0;
+    h.fake.respond('swipe', async () => {
+      swipes += 1;
+      await sleep(80);
+      stretch = 40 + (swipes % 4) * 15;
+      return null;
+    });
+    h.fake.respond('settle', async () => {
+      await sleep(50);
+      stretch = 0;
+      return { settled: true };
+    });
+    h.fake.respond('snapshot', () => list(stretch, true));
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(5_000));
+    expect(h.fake.of('settle')).toHaveLength(3);
+    expect(swipes).toBe(16);
+  });
+
+  it('finishes at a stretching edge when consecutive swipes produce the same clamped stretched frame', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    const { root } = await h.handle.observe!({}, operation());
+    let stretch = 0;
+    let swipes = 0;
+    h.fake.respond('swipe', async () => {
+      swipes += 1;
+      await sleep(80);
+      stretch = 60;
+      return null;
+    });
+    h.fake.respond('settle', async () => {
+      await sleep(50);
+      stretch = 0;
+      return { settled: true };
+    });
+    h.fake.respond('snapshot', () => list(stretch, true));
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(5_000));
+    expect(h.fake.of('settle')).toHaveLength(3);
+    expect(swipes).toBe(12);
+  });
+
+  it('keeps scrolling an identical-row list when two spaced probes happen to align on the same row phase', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    let offset = 0;
+    const end = 7_200;
+    const rowH = 360;
+    const makePage = (): ScreenFixture => {
+      const phase = offset % rowH;
+      return {
+        ...SETTINGS_SNAPSHOT,
+        nodes: [
+          { depth: 1, role: 'ScrollView', label: 'Scroller', scrollable: true, hiddenBelow: offset < end, rect: { x: 0, y: 0, width: 390, height: 800 } },
+          ...[0, 1, 2].map((i) => ({
+            depth: 2,
+            role: 'StaticText',
+            label: 'Card',
+            rect: { x: 0, y: i * rowH - phase, width: 390, height: rowH },
+          })),
+        ],
+      };
+    };
+    h.fake.respond('snapshot', makePage);
+    h.fake.respond('swipe', async () => {
+      await sleep(32);
+      offset = Math.min(end, offset + 400);
+      return null;
+    });
+    h.fake.respond('settle', () => ({ settled: true }));
+    const { root } = await h.handle.observe!({}, operation());
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(10_000));
+    expect(offset).toBe(end);
+  });
+
+  it('does not stall or settle mid-scroll on a long Android list with static chrome and shared row identifiers', async () => {
+    const h = harness({ platform: 'android', transition: 0 });
+    await openHandle(h);
+    let rowOffset = 0;
+    const end = 24;
+    const makePage = (): ScreenFixture => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [
+        ...Array.from({ length: 10 }, (_, i) => ({
+          depth: 1,
+          role: 'StaticText',
+          label: `Chrome ${i}`,
+          rect: { x: i * 30, y: 0, width: 30, height: 40 },
+        })),
+        { depth: 1, role: 'ScrollView', label: 'Scroller', scrollable: true, hiddenBelow: rowOffset < end, rect: { x: 0, y: 100, width: 390, height: 700 } },
+        ...Array.from({ length: 4 }, (_, i) => ({
+          depth: 2,
+          role: 'StaticText',
+          identifier: 'app:id/title',
+          label: `Item ${rowOffset + i}`,
+          rect: { x: 0, y: 100 + i * 160, width: 390, height: 140 },
+        })),
+      ],
+    });
+    h.fake.respond('snapshot', makePage);
+    h.fake.respond('swipe', async () => {
+      await sleep(32);
+      rowOffset = Math.min(end, rowOffset + 2);
+      return null;
+    });
+    h.fake.respond('settle', () => ({ settled: true }));
+    const { root } = await h.handle.observe!({}, operation());
+    await h.handle.perform!(root.ref, { kind: 'scrollTo', edge: 'bottom' }, operation(10_000));
+    expect(rowOffset).toBe(end);
+    expect(h.fake.of('settle').length).toBeLessThanOrEqual(2);
   });
 
   it('drags once more when a drag moved nothing while the list still reports rows past the edge', async () => {

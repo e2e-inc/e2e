@@ -45,7 +45,8 @@ final class Fingers: @unchecked Sendable {
 }
 
 /// Records the screen into an MP4 in the runner's own folder, which the client reads piece by piece once it is finished.
-/// A frame is a screenshot, so a second has as many as testmanagerd hands out, and never more than `rate`.
+/// A frame is a screenshot, which testmanagerd hands out in less than the time between two, so a second has close to
+/// `rate` of them.
 final class Recorder: @unchecked Sendable {
   /// The most frames a second.
   private static let rate = 12.0

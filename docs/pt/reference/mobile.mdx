@@ -143,7 +143,7 @@ mobile({ platform: 'ios', app, device: ['iPhone 17', 'iPhone 17 Pro'] });
   [provisionamento](#boot-and-prepare) que nenhuma outra sessão do agent-device
   detém, até o número de slots da execução. Um iPhone ou iPad pareado e
   alcançável (por USB ou pela rede) conta como inicializado. Se outras sessões
-  detêm todos os inicializados, o provisionamento falha.
+  detêm todos os inicializados, o provisionamento falha com `DEVICE_BUSY`.
   O provisionamento registra no log cada dispositivo escolhido com o ID dele,
   quando o ID difere do nome, e lista os outros dispositivos inicializados
   livres quando há mais inicializados do que os slots desta execução. Na CI

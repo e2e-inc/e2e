@@ -10,6 +10,33 @@ import {
 import { commandFailure, type CommandExecOptions, type StateCommandRunner } from './runner.ts';
 
 const EMPTY_PLIST = /<dict\s*\/>\s*<\/plist>/;
+const MAX_PLIST_CONCURRENCY = 4;
+
+async function runBounded<T>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let next = 0;
+  let failed: { readonly cause: unknown } | undefined;
+  const workerCount = Math.min(limit, items.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (failed === undefined) {
+      const index = next;
+      if (index >= items.length) return;
+      next += 1;
+      try {
+        await work(items[index]!);
+      } catch (cause) {
+        failed ??= { cause };
+        return;
+      }
+    }
+  });
+  await Promise.all(workers);
+  if (failed !== undefined) throw failed.cause;
+}
 
 interface SafeIosPrefsDir {
   readonly prefsDir: string;
@@ -56,23 +83,37 @@ function resolveSafeIosPrefsDir(containerDir: string): SafeIosPrefsDir | undefin
   return { prefsDir: current, exists: false };
 }
 
-function isSafeIosPlistFile(plistPath: string): boolean {
+function safeIosPlistIdentity(plistPath: string): { readonly inode?: string } | undefined {
   try {
     const stat = lstatSync(plistPath);
-    return !stat.isSymbolicLink() && stat.isFile();
+    if (stat.isSymbolicLink() || !stat.isFile()) return undefined;
+    return { inode: `${stat.dev}:${stat.ino}` };
   } catch (cause) {
-    return isEnoent(cause);
+    return isEnoent(cause) ? {} : undefined;
   }
+}
+
+function isSafeIosPlistFile(plistPath: string): boolean {
+  return safeIosPlistIdentity(plistPath) !== undefined;
 }
 
 function listContainerPlists(resolved: SafeIosPrefsDir, primaryPlistName: string): Set<string> {
   const names = new Set<string>();
-  const primaryPath = path.join(resolved.prefsDir, primaryPlistName);
-  if (isSafeIosPlistFile(primaryPath)) names.add(primaryPlistName);
+  const seenInodes = new Set<string>();
+  const add = (name: string): void => {
+    const identity = safeIosPlistIdentity(path.join(resolved.prefsDir, name));
+    if (identity === undefined) return;
+    if (identity.inode !== undefined) {
+      if (seenInodes.has(identity.inode)) return;
+      seenInodes.add(identity.inode);
+    }
+    names.add(name);
+  };
+  add(primaryPlistName);
   if (!resolved.exists) return names;
   for (const name of readdirSync(resolved.prefsDir)) {
     if (!isValidPlistName(name)) continue;
-    if (isSafeIosPlistFile(path.join(resolved.prefsDir, name))) names.add(name);
+    add(name);
   }
   return names;
 }
@@ -83,15 +124,18 @@ export async function validatePlistMap(
   runner: StateCommandRunner,
   options: CommandExecOptions,
 ): Promise<void> {
-  for (const [name, plist] of plists) {
+  const entries = [...plists];
+  for (const [name, plist] of entries) {
     if (plist.length === 0) {
       throw invalidState(`${label} (${name}) is empty`);
     }
+  }
+  await runBounded(entries, MAX_PLIST_CONCURRENCY, async ([name, plist]) => {
     const lint = await runner.execWithStdin('plutil', ['-lint', '-s', '-'], plist, options);
     if (lint.exitCode !== 0) {
       throw invalidState(`${label} (${name}) is not a valid plist`);
     }
-  }
+  });
 }
 
 export async function exportIosContainerPreferences(
@@ -209,7 +253,8 @@ export async function clearIosContainerPreferences(
 ): Promise<void> {
   const resolved = resolveSafeIosPrefsDir(containerDir);
   if (resolved === undefined) return;
-  for (const staleName of listContainerPlists(resolved, primaryPlistName)) {
+  const staleNames = [...listContainerPlists(resolved, primaryPlistName)];
+  await runBounded(staleNames, MAX_PLIST_CONCURRENCY, async (staleName) => {
     const plistPath = path.join(resolved.prefsDir, staleName);
     if (!isSafeIosPlistFile(plistPath)) {
       throw invalidState(`iOS preference target "${staleName}" is not a regular file`);
@@ -218,5 +263,5 @@ export async function clearIosContainerPreferences(
     if (deleted.exitCode !== 0 && !/does not exist|not found/i.test(deleted.stderr)) {
       throw commandFailure(`could not clear stale iOS preferences "${staleName}" on simulator ${udid}`, deleted.stderr);
     }
-  }
+  });
 }

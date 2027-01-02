@@ -141,7 +141,8 @@ mobile({ platform: 'ios', app, device: ['iPhone 17', 'iPhone 17 Pro'] });
 - Without `device`, the pool is every booted device of the platform at
   [provisioning](#boot-and-prepare) that no other agent-device session holds, as
   many as the run has slots. A paired iPhone or iPad that is reachable (USB or
-  network) counts as booted. With every booted one held, provisioning fails.
+  network) counts as booted. With every booted one held, provisioning fails
+  with `DEVICE_BUSY`.
   Provisioning logs each selected device with its ID when that differs from its
   name, and lists any other free booted devices when more are booted than this
   run's slots. In CI (`CI=true`), when more free booted devices match than this

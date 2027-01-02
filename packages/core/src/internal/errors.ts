@@ -322,6 +322,8 @@ export function translateEngineError(cause: unknown, suffix = '', waited = false
         return new TestError('APP_NOT_OPEN', engineError.message, { cause });
       case 'APP_UNREACHABLE':
         return new InfrastructureError('APP_UNREACHABLE', engineError.message, { cause });
+      case 'DEVICE_BUSY':
+        return new InfrastructureError('DEVICE_BUSY', engineError.message, { cause });
       case 'ENGINE_FAILURE':
         return new E2EError('infrastructure', 'ENGINE_FAILURE', engineError.message, { cause });
     }
@@ -333,6 +335,7 @@ export function translateProvisioningError(cause: unknown, suffix = ''): E2EErro
   if (isE2EError(cause)) return classifyError(cause);
   const engineError = asEngineError(cause);
   if (engineError?.code === 'CANCELLED') return new InfrastructureError('CANCELLED', engineError.message || 'operation cancelled', { cause });
+  if (engineError?.code === 'DEVICE_BUSY') return new InfrastructureError('DEVICE_BUSY', `${engineError.message}${suffix}`, { cause });
   return new InfrastructureError('ENGINE_FAILURE', `${errorMessage(cause)}${suffix}`, { cause });
 }
 

@@ -469,3 +469,4 @@ translation moves or goes with it in the same change.
 | video assertion, video review (`toPassVideoReview`) | asserção de vídeo, revisão de vídeo |
 | caret (the text insertion point) | cursor de texto |
 | preload script (Electron) | script de preload |
+| baseline (a stored screenshot) | captura de tela armazenada |

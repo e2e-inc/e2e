@@ -257,6 +257,17 @@ export interface SemanticNode {
    */
   readonly origin?: ViewportPoint;
   /**
+   * The node's whole box, in `rect`'s space, when a frame clips `rect` from
+   * it or leaves no `rect` because the box lies outside the frame. Absent
+   * when `rect` is the whole box. `boundingBox()` reports it.
+   */
+  readonly unclippedRect?: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  };
+  /**
    * Platform selector that addresses this node within its own document, when
    * the platform has one. It is structural, not semantic: it survives the
    * content changes that rename a node, and a runner may store it to re-find
@@ -637,6 +648,7 @@ export const ENGINE_ERROR_CODES = [
   'UNSUPPORTED_CAPABILITY',
   'INVALID_STATE',
   'APP_UNREACHABLE',
+  'DEVICE_BUSY',
   'ENGINE_FAILURE',
 ] as const;
 

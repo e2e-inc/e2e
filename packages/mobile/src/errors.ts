@@ -30,6 +30,14 @@ const UNSUPPORTED_CODES = new Set(['UNSUPPORTED_OPERATION', 'NOT_IMPLEMENTED', '
 const UNSUPPORTED_PATTERN = /\b(?:is )?not supported\b|\bunsupported\b/i;
 const NO_TEXT_INPUT_PATTERN = /\bno text input found at the provided coordinates\b/i;
 
+const NON_BUSY_DEVICE_IN_USE_REASONS: ReadonlySet<unknown> = new Set([
+  'apple_simulator_recording_busy',
+  'native_recovery_evidence_open',
+  'native_recording_artifact_claimed',
+  'android_apksim_attachment_stale',
+  'android_apksim_attached_app_stopped',
+]);
+
 const NO_SESSION_REASON = 'session_or_device_selector_required';
 
 const RUNTIME_MISSING_REASON = 'generic-route-runtime-missing';
@@ -191,6 +199,9 @@ export function translateError(cause: unknown, operation: string, where?: string
   }
   if (NO_TEXT_INPUT_PATTERN.test(normalized.message)) {
     return new EngineError('NOT_ACTIONABLE', text, options);
+  }
+  if (normalized.code === 'DEVICE_IN_USE' && !NON_BUSY_DEVICE_IN_USE_REASONS.has(details(cause).reason)) {
+    return new EngineError('DEVICE_BUSY', text, options);
   }
   const state = runnerState(cause);
   if (state !== undefined) return new EngineError('ENGINE_FAILURE', runnerMessage(operation, where, state, cause), options);

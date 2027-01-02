@@ -47,7 +47,7 @@ backend?: DeviceBackend,
  */
 coordinates?: AndroidCoordinates, };
 
-export type SessionInfo = { sessionId: string, device: DeviceInfo, backend: DeviceBackend, unit: CoordinateUnit,
+export type SessionInfo = { sessionId: string, device: DeviceInfo, unit: CoordinateUnit,
 /**
  * Screen pixels per unit when the session opened. A snapshot carries its own, since a density can change.
  */
@@ -186,11 +186,7 @@ behind?: boolean,
  */
 onKeyboard: boolean, };
 
-export type RawSnapshot = { nodes: Array<RawNode>,
-/**
- * Where the secure fields are that `nodes` leaves out as hidden. A screenshot can still show one, so it is masked there.
- */
-hiddenSecure?: Array<Rect>, viewport: ViewportSize,
+export type RawSnapshot = { nodes: Array<RawNode>, viewport: ViewportSize,
 /**
  * Screenshot pixels per unit of `rect`.
  */
@@ -203,7 +199,7 @@ gestureTop?: number,
 /**
  * Nodes were left out, so one that is missing here may still be on screen.
  */
-truncated: boolean, warnings: Array<string>, captureMs: number, };
+truncated: boolean, };
 
 export type AppOpenParams = {
 /**
@@ -242,23 +238,15 @@ bundleId?: string,
  */
 reinstall: boolean, };
 
-export type InstalledAppInfo = { bundleId: string, name?: string, version?: string,
-/**
- * Shipped with the system.
- */
-system: boolean, };
+export type InstalledAppInfo = { bundleId: string, name?: string, };
 
-export type ForegroundAppInfo = { bundleId: string, name?: string, pid?: number, };
+export type ForegroundAppInfo = { bundleId: string, name?: string, };
 
 export type SnapshotParams = {
 /**
  * Leaves out nodes that only hold text or layout.
  */
-interactiveOnly: boolean,
-/**
- * Whether a screenshot goes with it, which needs `hidden_secure`. An iOS simulator is read a second time for that.
- */
-forScreenshot?: boolean, };
+interactiveOnly: boolean, };
 
 export type ScreenshotParams = {
 /**
@@ -365,11 +353,7 @@ timeoutMs: number, };
  * `settled` is false when the screen was still moving at the timeout, which is an answer and not a failure: some screens
  * never stop.
  */
-export type SettleResult = { settled: boolean, waitedMs: number,
-/**
- * The frames compared.
- */
-frames: number, };
+export type SettleResult = { settled: boolean, };
 
 export type Permission = "all" | "camera" | "microphone" | "photos" | "contacts" | "notifications" | "calendar" | "location" | "reminders" | "motion" | "siri" | "media-library";
 
@@ -443,7 +427,7 @@ export type DoctorReport = {
  */
 ok: boolean, checks: Array<DoctorCheck>, };
 
-export type DriverErrorCode = "INVALID_CONFIG" | "INVALID_ARGUMENT" | "APP_NOT_OPEN" | "APP_CRASHED" | "APP_NOT_INSTALLED" | "ELEMENT_NOT_FOUND" | "ELEMENT_NOT_ACTIONABLE" | "UNSUPPORTED_CAPABILITY" | "DEVICE_BUSY" | "ENGINE_FAILURE" | "TIMEOUT" | "CANCELLED";
+export type DriverErrorCode = "INVALID_CONFIG" | "INVALID_ARGUMENT" | "SESSION_NOT_FOUND" | "APP_NOT_OPEN" | "APP_CRASHED" | "APP_NOT_INSTALLED" | "ELEMENT_NOT_FOUND" | "ELEMENT_NOT_ACTIONABLE" | "UNSUPPORTED_CAPABILITY" | "DEVICE_BUSY" | "ENGINE_FAILURE" | "TIMEOUT" | "CANCELLED";
 
 export type DriverFailure = { code: DriverErrorCode, message: string,
 /**

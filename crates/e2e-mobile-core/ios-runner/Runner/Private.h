@@ -69,6 +69,13 @@ typedef struct {
 /// text view.
 + (NSInteger)flagsOf:(id<XCUIElementSnapshot>)node;
 
+/// The UIKit class behind the element, or nil where this iOS does not report it.
++ (nullable NSString *)viewClassOf:(id<XCUIElementSnapshot>)node;
+
+/// What tells the element from all others of its app, and stays the same for as long as it lives. Nil where this Xcode does
+/// not say.
++ (nullable NSString *)addressOf:(id<XCUIElementSnapshot>)node;
+
 /// The point UIKit's hit test finds the element visible at before `deadline`, when accessibility reports one.
 /// Sets `timedOut` if the accessibility server did not reply in time.
 + (nullable NSValue *)visiblePointOf:(id<XCUIElementSnapshot>)node before:(NSDate *)deadline timedOut:(BOOL *)timedOut;
@@ -82,11 +89,20 @@ typedef struct {
 /// element that it found could not be read.
 + (NSArray *)elementsAt:(NSArray<NSValue *> *)points before:(NSDate *)deadline;
 
+/// The process that drew what accessibility finds at each of `points`: `NSNull` where there is nothing, or `@NO` where there
+/// was no answer by `deadline`. What it finds is not read, since such a read takes a tenth of a second now and then.
++ (NSArray *)ownersAt:(NSArray<NSValue *> *)points before:(NSDate *)deadline;
+
 /// The apps in front, the topmost first. A system alert makes SpringBoard the one.
 + (NSArray<XCUIApplication *> *)foreground;
 
 /// The screen as testmanagerd encodes it: `public.png` or `public.jpeg`. Its pixels are always portrait.
 + (nullable NSData *)screenshot:(NSString *)type quality:(double)quality error:(NSError **)error;
+
+/// The screen as a JPEG, as `screenshot:` has it, for a thread that is not the main one. XCTest takes 110 ms there to
+/// notice an answer that comes in 30, so this waits for testmanagerd itself. Nil where it gave none within `seconds`:
+/// `screenshot:`, which is what an Xcode without this call gets, would wait much longer for the same one.
++ (nullable NSData *)frame:(double)quality within:(NSTimeInterval)seconds;
 
 @end
 

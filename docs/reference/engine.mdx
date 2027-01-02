@@ -564,6 +564,7 @@ For scheduled targets, a provisioning failure ends the run before any test.
 | --- | --- |
 | A runner error class, such as a `ConfigurationError` for an option the engine cannot honour | The same code. |
 | An `EngineError` with code `CANCELLED` | A cancellation. |
+| An `EngineError` with code `DEVICE_BUSY` | Infrastructure `DEVICE_BUSY`. |
 | Any other `EngineError`, or a plain `Error` | Infrastructure `ENGINE_FAILURE`. |
 | An invalid result, or no capacity for scheduled work (`limit: 0` or empty `resources`) | Infrastructure `ENGINE_FAILURE`. |
 | An ID already reserved for the same engine, or a dedicated launch with `limit: 0` | Configuration `UNSUPPORTED_CAPABILITY`. |
@@ -1084,8 +1085,8 @@ The runner checks the shape at runtime:
 
 A `SemanticNode` carries `ref`, and when the platform has them, `role`,
 `name`, `text`, `value`, `selection`, `testId`, `inputPurpose`, `states`,
-`level`, `attributes`, `rect`, `origin`, `selector`, `framePath`,
-`childrenOutOfView`, and `children`. `states` holds the flags the platform
+`level`, `attributes`, `rect`, `origin`, `unclippedRect`, `selector`,
+`framePath`, `childrenOutOfView`, and `children`. `states` holds the flags the platform
 reports, out of `checked`, `disabled`, `selected`, `expanded`, `pressed`,
 `focused`, `hidden`, `secure`, `readonly`, and `empty`.
 
@@ -1105,6 +1106,7 @@ reports, out of `checked`, `disabled`, `selected`, `expanded`, `pressed`,
 | `attributes` | Platform attributes: what `getAttribute` reads. Report a name the platform reads in any letter case, such as an HTML attribute's, in lower case: `getAttribute` tries the name as written, then in lower case. |
 | `rect` | The node's box in the top-level viewport's logical unit, the same space as `ViewportPoint`, for every node. An engine that measures a child document against its own viewport shifts the boxes by the boundary element's before reporting them. |
 | `origin` | The point an offset into the node is measured from, in `rect`'s space, when it is not `rect`'s top-left corner: a document element's padding box, inside its border, or the corner of a box a frame clipped `rect` from. `tap({ position })` adds the offset to it. |
+| `unclippedRect` | The node's whole box, in `rect`'s space, when a frame clips `rect` from it or leaves no `rect` because the box lies outside the frame. Absent when `rect` is the whole box. `boundingBox()` reports it. |
 | `selector` | A platform selector that addresses the node within its own document, when the platform has one. It is structural, not semantic: it survives the content changes that rename a node, and a runner may store it to re-find the node on a later run. It is never part of the node's identity, so what it resolves to is still checked before use. Anchor it on an attribute naming the node or one of its ancestors. Leave it out rather than make it positional all the way to the document root, since anything inserted above the node shifts such a path. |
 | `framePath` | The enclosing nested-document chain, as the selector of each boundary node, outermost first. Absent for nodes in the main document. |
 | `childrenOutOfView` | How many children the engine left out of `children` because they lie wholly out of view, such as the rows of a long list scrolled away; a scroll brings them into a later observation. Absent when every child read is listed. The harness shows it on the node's line, `(1125 more out of view)`, so the model does not take the rows listed for the whole list. |
@@ -1657,6 +1659,7 @@ each code to the error a test sees.
 | `UNSUPPORTED_CAPABILITY` | configuration `UNSUPPORTED_CAPABILITY` | no |
 | `INVALID_STATE` | `APP_NOT_OPEN` | no |
 | `APP_UNREACHABLE` | infrastructure `APP_UNREACHABLE` (core attaches a hint naming the app's service, or how to start one) | no |
+| `DEVICE_BUSY` | infrastructure `DEVICE_BUSY` (device is already held by another session or run) | no |
 | `ENGINE_FAILURE`, any non-`EngineError` | infrastructure `ENGINE_FAILURE` | no |
 
 #### `EngineError`
@@ -1683,6 +1686,7 @@ export type EngineErrorCode =
   | 'UNSUPPORTED_CAPABILITY'
   | 'INVALID_STATE'
   | 'APP_UNREACHABLE'
+  | 'DEVICE_BUSY'
   | 'ENGINE_FAILURE';
 ```
 

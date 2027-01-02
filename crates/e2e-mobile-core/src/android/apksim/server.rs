@@ -33,15 +33,23 @@ impl Server {
         self.attempt(operation, arguments, call)?.map_err(|(_, failure)| failure)
     }
 
-    /// Runs one operation, and keeps a refusal of the server apart from a failure to reach it.
-    pub fn attempt(&mut self, operation: Operation, arguments: &Arguments, call: &Call) -> Outcome<Result<Vec<u8>, (Refusal, DriverFailure)>> {
+    /// Waits for an earlier request whose call gave up, so later engine input cannot overlap a gesture still in flight.
+    /// Returns `true` when a pending request was actually drained.
+    pub fn finish_pending(&mut self, call: &Call) -> Outcome<bool> {
         if let Some(id) = self.unanswered {
             self.receive(id, call)?;
             self.unanswered = None;
+            return Ok(true);
         }
+        Ok(false)
+    }
+
+    /// Runs one operation, and keeps a refusal of the server apart from a failure to reach it.
+    pub fn attempt(&mut self, operation: Operation, arguments: &Arguments, call: &Call) -> Outcome<Result<Vec<u8>, (Refusal, DriverFailure)>> {
+        self.finish_pending(call)?;
         self.requests = self.requests.wrapping_add(1);
         let id = self.requests;
-        let reads = matches!(operation, Operation::Hello | Operation::Tree | Operation::Keyboard);
+        let reads = matches!(operation, Operation::Hello | Operation::Tree | Operation::Keyboard | Operation::ReadClipboard);
         let request = protocol::request(id, operation, arguments);
         let mut unsent = request.as_slice();
         if let Err(failure) = write_all(&mut self.stream, &mut unsent, call) {
@@ -60,15 +68,14 @@ impl Server {
             if reads { failure } else { failure.delivered() }
         })?;
         Ok(reply.outcome.map_err(|(refusal, message)| {
-            let failure = DriverFailure::new(refusal.code(), format!("{}: {message}", call.label()));
+            let failure = refusal.failure(format!("{}: {message}", call.label()));
             (refusal, if reply.delivered { failure.delivered() } else { failure })
         }))
     }
 
     fn receive(&mut self, id: u32, call: &Call) -> Outcome<Reply> {
         loop {
-            while let Some((reply, length)) = protocol::reply(&self.inbox)? {
-                self.inbox.drain(..length);
+            while let Some(reply) = protocol::reply(&mut self.inbox)? {
                 if reply.id == id {
                     return Ok(reply);
                 }
@@ -86,9 +93,7 @@ impl Server {
     }
 
     pub fn tree(&mut self, call: &Call) -> Outcome<Tree> {
-        /// The server can stop at a depth, or after some children of a node.
-        const NO_LIMIT: i32 = -1;
-        let answer = self.request(Operation::Tree, &Arguments::default().int(NO_LIMIT).int(NO_LIMIT).flag(false), call)?;
+        let answer = self.request(Operation::Tree, &Arguments::default(), call)?;
         Reader::new(&answer).tree().map(interpret)
     }
 }
