@@ -24,7 +24,7 @@ export function withReadSignal<T>(run: () => T, signal: AbortSignal): T {
 }
 
 export function interruptedDuringSetup(fixture: OperationScope['fixture'], startedWith: AbortSignal | undefined): boolean {
-  return fixture !== undefined && (fixture.wait !== undefined || fixture.signal !== startedWith);
+  return fixture !== undefined && startedWith?.aborted !== true && (fixture.wait !== undefined || fixture.signal !== startedWith);
 }
 
 export function readAfterHandover<T>(read: () => Promise<T>): Promise<T> {

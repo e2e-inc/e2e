@@ -634,23 +634,27 @@ test('interrupted', async ({ row }) => log('body'));
     });
   }, 60_000);
 
-  it('limits interrupted fixture setup to its cleanup budget and still closes the session', async () => {
+  it.each([
+    ['test.step', `test.step('create row', async () => {
+      log('setup.started');
+      await new Promise(() => {});
+    })`],
+    ['screen.navigate', "screen.navigate('app://fake/Rows')"],
+  ])('limits a hung %s in interrupted fixture setup to its cleanup budget, reports it, and still closes the session', async (api, hangs) => {
     const file = `import { appendFileSync } from 'node:fs';
 import { test as base } from 'e2e';
 ${LOG_HELPER}
 const test = base.extend({
-  row: async ({}, use) => {
-    await test.step('create row', async () => {
-      log('setup.started');
-      await new Promise(() => {});
-    });
+  row: async ({ screen }, use) => {
+    await ${hangs};
     await use('row');
   },
 });
+test.afterEach(() => new Promise((resolve) => setTimeout(resolve, 500)));
 test('interrupted', async ({ row }) => log('body'));
 `;
     const files = {
-      'e2e.config.ts': config().replace(`cleanupTimeout: ${CLEANUP_TIMEOUT_MS}`, 'cleanupTimeout: 500'),
+      'e2e.config.ts': config().replace(`cleanupTimeout: ${CLEANUP_TIMEOUT_MS}`, 'cleanupTimeout: 1_500').replace('await cancelled;', 'await new Promise(() => {});'),
       'tests/setup.e2e.ts': file,
     };
     await withRunningCli({ files, until: 'setup.started' }, async (run) => {
@@ -659,8 +663,8 @@ test('interrupted', async ({ row }) => log('body'));
       const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
       expect(report.run.results[0]?.attempts[0]).toMatchObject({
         status: 'interrupted',
-        steps: [{ api: 'test.step', status: 'cancelled', error: { code: 'CANCELLED' } }],
-        secondaryErrors: [{ code: 'CANCELLED', phase: 'afterEach', message: 'test.step cancelled' }],
+        steps: [{ api, status: 'cancelled', error: { code: 'CANCELLED' } }],
+        secondaryErrors: [{ code: 'CANCELLED', phase: 'afterEach', message: `${api} cancelled` }],
       });
       expect(run.events()).toContain('close');
       expect(run.events()).not.toContain('body');
