@@ -370,23 +370,36 @@ impl Device {
             };
             ok_or(done, tool, error)
         })?;
-        // No tool prints more than a pipe holds, so the output can wait for the end.
+        // This process's copies of the write ends would keep EOF from arriving once the child exits.
+        drop((sink, errors));
+        set_nonblocking(output.as_raw_fd()).map_err(failed)?;
+        set_nonblocking(complaint.as_raw_fd()).map_err(failed)?;
+        let (mut out_bytes, mut err_bytes) = (Vec::new(), Vec::new());
         let status = loop {
-            match exit.recv_timeout(TICK) {
+            let read = drain_available(&mut output, &mut out_bytes).map_err(failed)? + drain_available(&mut complaint, &mut err_bytes).map_err(failed)?;
+            let next = if read > 0 {
+                exit.try_recv().map_err(|e| match e {
+                    mpsc::TryRecvError::Empty => mpsc::RecvTimeoutError::Timeout,
+                    mpsc::TryRecvError::Disconnected => mpsc::RecvTimeoutError::Disconnected,
+                })
+            } else {
+                exit.recv_timeout(TICK)
+            };
+            match next {
                 Ok(status) => break status,
                 Err(mpsc::RecvTimeoutError::Timeout) => call.check()?,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err(DriverFailure::engine(format!("{tool} was lost"))),
             }
         };
-        // This process's copies of the write ends would keep the reads below from ending.
-        drop((sink, errors));
-        let mut text = String::new();
+        clear_nonblocking(output.as_raw_fd()).map_err(failed)?;
+        clear_nonblocking(complaint.as_raw_fd()).map_err(failed)?;
         if status != 0 {
-            complaint.read_to_string(&mut text).map_err(failed)?;
+            complaint.read_to_end(&mut err_bytes).map_err(failed)?;
+            let text = String::from_utf8(err_bytes).map_err(|error| DriverFailure::engine(format!("{tool}: {error}")))?;
             return Err(DriverFailure::engine(format!("{tool} failed with status {}: {}", status >> 8, text.trim())));
         }
-        output.read_to_string(&mut text).map_err(failed)?;
-        Ok(text)
+        output.read_to_end(&mut out_bytes).map_err(failed)?;
+        String::from_utf8(out_bytes).map_err(|error| DriverFailure::engine(format!("{tool}: {error}")))
     }
 
     /// The process of one of the simulator's services, by its label.
@@ -543,9 +556,16 @@ impl Device {
         })
     }
 
+    /// The global preferences this driver reads: keyboard modes and locale, in one `defaults export` call.
+    pub fn global_preferences(&self, call: &Call) -> Outcome<GlobalPreferences> {
+        let exported = self.run_tool(DEFAULTS, &["export", GLOBAL_DOMAIN, "-"], call)?;
+        call.check()?;
+        parse_global_preferences(&exported)
+    }
+
     /// The device's language and region as `defaults` writes them, or `None` for one that was never set.
     pub fn locale(&self, call: &Call) -> Outcome<LocaleSetting> {
-        Ok(LocaleSetting { languages: self.shared_setting("AppleLanguages", call)?, region: self.shared_setting("AppleLocale", call)? })
+        Ok(self.global_preferences(call)?.locale)
     }
 
     fn shared_setting(&self, key: &str, call: &Call) -> Outcome<Option<String>> {
@@ -569,35 +589,48 @@ impl Device {
     }
 
     pub fn set_locale(&self, setting: &LocaleSetting, call: &Call) -> Outcome<()> {
-        self.set_shared_setting("AppleLanguages", setting.languages.as_deref(), call)?;
-        self.set_shared_setting("AppleLocale", setting.region.as_deref(), call)
+        self.set_locale_from(None, setting, call)
     }
 
-    pub fn keyboards(&self, call: &Call) -> Outcome<Keyboards> {
-        Ok(Keyboards { list: self.shared_setting(KEYBOARDS, call)?, expanded: self.shared_setting(KEYBOARDS_EXPANDED, call)? })
+    pub fn set_locale_from(&self, current: Option<&LocaleSetting>, setting: &LocaleSetting, call: &Call) -> Outcome<()> {
+        if current.is_none_or(|now| !same_list(now.languages.as_deref(), setting.languages.as_deref())) {
+            self.set_shared_setting("AppleLanguages", setting.languages.as_deref(), call)?;
+        }
+        if current.is_none_or(|now| now.region != setting.region) {
+            self.set_shared_setting("AppleLocale", setting.region.as_deref(), call)?;
+        }
+        Ok(())
     }
 
-    pub fn set_keyboards(&self, keyboards: &Keyboards, call: &Call) -> Outcome<()> {
-        self.set_shared_setting(KEYBOARDS, keyboards.list.as_deref(), call)?;
-        match &keyboards.expanded {
-            Some(number) => self.run_tool(DEFAULTS, &["write", GLOBAL_DOMAIN, KEYBOARDS_EXPANDED, "-int", number], call).map(drop)?,
-            None => self.set_shared_setting(KEYBOARDS_EXPANDED, None, call)?,
+    pub fn set_keyboards_from(&self, current: Option<&Keyboards>, keyboards: &Keyboards, call: &Call) -> Outcome<()> {
+        let write_list = current.is_none_or(|now| !same_list(now.list.as_deref(), keyboards.list.as_deref()));
+        let write_expanded = current.is_none_or(|now| now.expanded != keyboards.expanded);
+        if !write_list && !write_expanded {
+            return Ok(());
+        }
+        if write_list {
+            self.set_shared_setting(KEYBOARDS, keyboards.list.as_deref(), call)?;
+        }
+        if write_expanded {
+            match &keyboards.expanded {
+                Some(number) => self.run_tool(DEFAULTS, &["write", GLOBAL_DOMAIN, KEYBOARDS_EXPANDED, "-int", number], call).map(drop)?,
+                None => self.set_shared_setting(KEYBOARDS_EXPANDED, None, call)?,
+            }
         }
         self.post(KEYBOARDS_CHANGED)
     }
 
-    /// Lets a key type what it does on a US keyboard, whatever the language. The keyboard on the screen stays the one of
-    /// `list`, or of the language where that is `None`.
-    pub fn set_us_keys(&self, list: Option<&str>, call: &Call) -> Outcome<()> {
+    /// Computes the keyboard settings that give each keyboard US hardware keys, using `list` when set or the default
+    /// keyboards of `languages` otherwise.
+    pub fn us_keyboards(&self, list: Option<&str>, languages: Option<&str>) -> Keyboards {
         let modes = match list {
             Some(keyboards) => listed(keyboards),
             None => {
-                let languages = self.shared_setting("AppleLanguages", call)?.unwrap_or_default();
-                let modes = listed(&languages).into_iter().flat_map(|language| self.default_keyboards(&language));
+                let modes = listed(languages.unwrap_or_default()).into_iter().flat_map(|language| self.default_keyboards(&language));
                 modes.chain(["emoji".into()]).collect()
             }
         };
-        self.set_keyboards(&Keyboards { list: Some(with_us_keys(&modes)), expanded: Some("1".into()) }, call)
+        Keyboards { list: Some(with_us_keys(&modes)), expanded: Some("1".into()) }
     }
 
     /// The keyboards iOS has for a language such as `de-DE` before the user picks any.
@@ -793,12 +826,102 @@ impl LocaleSetting {
     }
 }
 
+/// Global preferences read in one `defaults export -g -` call.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GlobalPreferences {
+    pub keyboards: Keyboards,
+    pub locale: LocaleSetting,
+}
+
 /// The keyboards of Settings > General > Keyboard as `defaults` writes them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Keyboards {
     /// `None` when they follow the language.
     pub list: Option<String>,
     pub expanded: Option<String>,
+}
+
+impl Keyboards {
+    pub fn same_as(&self, other: &Self) -> bool {
+        same_list(self.list.as_deref(), other.list.as_deref()) && self.expanded == other.expanded
+    }
+}
+
+fn same_list(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => listed(a) == listed(b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn plist_array(items: &[String]) -> String {
+    let quoted = items.iter().map(|item| format!("\"{}\"", item.replace('\\', "\\\\").replace('"', "\\\"")));
+    format!("({})", quoted.collect::<Vec<_>>().join(","))
+}
+
+fn set_nonblocking(fd: std::os::fd::RawFd) -> std::io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn clear_nonblocking(fd: std::os::fd::RawFd) -> std::io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn drain_available(reader: &mut impl Read, buf: &mut Vec<u8>) -> std::io::Result<usize> {
+    let mut chunk = [0u8; 8192];
+    let mut total = 0;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => return Ok(total),
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                total += n;
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(total),
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn parse_global_preferences(exported: &str) -> Outcome<GlobalPreferences> {
+    let dict: plist::Dictionary =
+        plist::from_bytes(exported.as_bytes()).map_err(|error| DriverFailure::engine(format!("could not read simulator global preferences: {error}")))?;
+    let string_list = |key: &str| match dict.get(key) {
+        Some(plist::Value::Array(items)) => {
+            let strings: Vec<String> = items.iter().filter_map(|value| value.as_string().map(ToOwned::to_owned)).collect();
+            Some(plist_array(&strings))
+        }
+        Some(plist::Value::String(text)) if !text.trim().is_empty() => Some(text.trim().to_owned()),
+        _ => None,
+    };
+    let expanded = match dict.get(KEYBOARDS_EXPANDED) {
+        Some(plist::Value::Integer(number)) => Some(number.to_string()),
+        Some(plist::Value::Real(number)) if number.is_finite() => Some((*number as i64).to_string()),
+        Some(plist::Value::Boolean(flag)) => Some(if *flag { "1" } else { "0" }.into()),
+        Some(plist::Value::String(text)) if !text.trim().is_empty() => Some(text.trim().to_owned()),
+        _ => None,
+    };
+    let region = dict.get("AppleLocale").and_then(plist::Value::as_string).map(str::trim).filter(|text| !text.is_empty()).map(ToOwned::to_owned);
+    Ok(GlobalPreferences {
+        keyboards: Keyboards { list: string_list(KEYBOARDS), expanded },
+        locale: LocaleSetting { languages: string_list("AppleLanguages"), region },
+    })
 }
 
 /// The items of a list of strings as `defaults` writes it.
@@ -1108,6 +1231,68 @@ mod tests {
         for bad in ["", "fr_FR", "fr-", "\"; rm", "a-b-c-d"] {
             assert_eq!(LocaleSetting::from_tag(bad).expect_err(bad).code, DriverErrorCode::InvalidArgument, "{bad}");
         }
+    }
+
+    #[test]
+    fn global_preferences_parse_keyboards_and_locale_from_one_defaults_export() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>AppleKeyboards</key>
+  <array>
+    <string>en_US@sw=QWERTY;hw=US</string>
+    <string>emoji@sw=Emoji</string>
+  </array>
+  <key>AppleKeyboardsExpanded</key>
+  <integer>1</integer>
+  <key>AppleLanguages</key>
+  <array>
+    <string>en</string>
+  </array>
+  <key>AppleLocale</key>
+  <string>en_US</string>
+</dict>
+</plist>"#;
+        let prefs = parse_global_preferences(xml).expect("valid plist");
+        assert_eq!(prefs.keyboards.list.as_deref(), Some("(\"en_US@sw=QWERTY;hw=US\",\"emoji@sw=Emoji\")"));
+        assert_eq!(prefs.keyboards.expanded.as_deref(), Some("1"));
+        assert_eq!(prefs.locale.languages.as_deref(), Some("(\"en\")"));
+        assert_eq!(prefs.locale.region.as_deref(), Some("en_US"));
+        let multiline = Keyboards { list: Some("(\n \"en_US@sw=QWERTY;hw=US\",\n \"emoji@sw=Emoji\"\n)".into()), expanded: Some("1".into()) };
+        assert!(prefs.keyboards.same_as(&multiline));
+        let automatic = Keyboards { list: Some("(\"en_US@sw=QWERTY;hw=Automatic\",\"emoji@sw=Emoji\")".into()), expanded: Some("1".into()) };
+        assert!(!prefs.keyboards.same_as(&automatic));
+
+        let empty_dict = parse_global_preferences("<plist version=\"1.0\"><dict/></plist>").expect("empty dict");
+        assert_eq!(empty_dict, GlobalPreferences::default());
+
+        let empty_arrays =
+            parse_global_preferences("<plist version=\"1.0\"><dict><key>AppleKeyboards</key><array/><key>AppleLanguages</key><array/></dict></plist>")
+                .expect("empty arrays");
+        assert_eq!(empty_arrays.keyboards.list.as_deref(), Some("()"));
+        assert_eq!(empty_arrays.locale.languages.as_deref(), Some("()"));
+    }
+
+    #[test]
+    fn nonblocking_pipe_drain_handles_output_larger_than_pipe_capacity() {
+        let (mut reader, mut writer) = std::io::pipe().expect("pipe");
+        set_nonblocking(reader.as_raw_fd()).expect("nonblocking");
+        let payload = vec![b'x'; 256 * 1024];
+        let expected = payload.clone();
+        let producer = std::thread::spawn(move || {
+            use std::io::Write;
+            writer.write_all(&payload).expect("write_all");
+        });
+        let mut received = Vec::new();
+        while !producer.is_finished() {
+            drain_available(&mut reader, &mut received).expect("drain");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        producer.join().expect("producer");
+        clear_nonblocking(reader.as_raw_fd()).expect("blocking");
+        reader.read_to_end(&mut received).expect("read_to_end");
+        assert_eq!(received.len(), expected.len());
     }
 
     #[test]
