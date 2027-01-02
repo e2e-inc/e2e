@@ -293,6 +293,7 @@ export interface Aim {
   readonly blocked: 'covered' | 'off screen' | 'scrolled away' | 'under the keyboard' | undefined;
   readonly underAlert?: { readonly title: string | undefined };
   readonly inGestureStrip?: true;
+  readonly cutOff?: true;
 }
 
 const IOS_SYSTEM = 'com.apple.springboard';
@@ -397,6 +398,7 @@ function aimAt(entry: ProjectedNode, { index, viewport, keyboard, read: { gestur
     target: obj({ ...targetIdentity(entry), rect: { ...rect }, parent, bundleId: entry.app, content: hasOwnTestId(entry, index) ? undefined : entry.content, byIdentifier: byIdentifier || undefined }),
     blocked,
     ...(under ? { underAlert: { title: alert.title } } : {}),
+    ...(blocked === 'covered' && !under && isScrolledAway(centreOf(rect), entry) ? { cutOff: true } : {}),
     ...(blocked === 'covered' && raw.underGestures === true && startsGesture(point, gestureTop) ? { inGestureStrip: true } : {}),
   };
 }

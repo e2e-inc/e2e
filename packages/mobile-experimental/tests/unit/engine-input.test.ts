@@ -3519,6 +3519,26 @@ describe('a covered target', () => {
     expect(h.fake.of('tap')).toHaveLength(1);
   });
 
+  it('says to scroll a row into view when the edge of its list leaves too little of it to tap', async () => {
+    const h = harness({ transition: 0 });
+    await openHandle(h);
+    h.fake.respond('snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [
+        SETTINGS_NODES[0]!,
+        { depth: 1, role: 'Table', scrollable: true, rect: { x: 0, y: 100, width: PHONE.width, height: 137 } },
+        { depth: 2, role: 'Cell', label: 'About', identifier: 'ABOUT', hittable: false, rect: { x: 0, y: 232, width: PHONE.width, height: 44 } },
+      ],
+    }));
+    const row = await located(h, ABOUT);
+
+    await expect(h.handle.perform!(row.ref, { kind: 'tap' }, test())).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: expect.stringMatching(/is cut off at the edge of the list.*call scrollIntoView\(\) on it first/),
+    });
+    expect(h.fake.of('tap')).toHaveLength(0);
+  });
+
   it('reports the part of a node that is on the screen as its box, and keeps its own corner for a position to count from', async () => {
     const h = harness({ transition: 0 });
     await openHandle(h);
