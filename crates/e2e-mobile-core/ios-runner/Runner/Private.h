@@ -95,6 +95,11 @@ typedef struct {
 /// The screen as testmanagerd encodes it: `public.png` or `public.jpeg`. Its pixels are always portrait.
 + (nullable NSData *)screenshot:(NSString *)type quality:(double)quality error:(NSError **)error;
 
+/// The screen as a JPEG, as `screenshot:` has it, for a thread that is not the main one. XCTest takes 110 ms there to
+/// notice an answer that comes in 30, so this waits for testmanagerd itself. Nil where it gave none within `seconds`:
+/// `screenshot:`, which is what an Xcode without this call gets, would wait much longer for the same one.
++ (nullable NSData *)frame:(double)quality within:(NSTimeInterval)seconds;
+
 @end
 
 NS_ASSUME_NONNULL_END

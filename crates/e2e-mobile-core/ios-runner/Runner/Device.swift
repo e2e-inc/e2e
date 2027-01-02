@@ -445,7 +445,7 @@ final class Device {
 
   /// The screen for a recording, with its pixels as the display is built and a tag that says how the user sees them.
   private static func frame(_ privately: Bool) -> UIImage? {
-    if privately { return (try? E2EPrivate.screenshot("public.jpeg", quality: frameQuality)).flatMap { UIImage(data: $0) } }
+    if privately { return E2EPrivate.frame(frameQuality, within: 2).flatMap { UIImage(data: $0) } }
     return XCUIScreen.main.screenshot().image
   }
 

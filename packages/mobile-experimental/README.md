@@ -78,7 +78,7 @@ them.
 | `E2E_IOS_ALLOW_PROVISIONING_UPDATES` | `1` or `true` lets Xcode register the phone and create provisioning profiles in the team's account. Off by default |
 
 A recording of a physical device is made from screenshots, so it has fewer
-frames a second than a simulator's: about 7 on an iPhone 16.
+frames a second than a simulator's: about 11 on an iPhone 16.
 
 The taps of `doubleTap()` and `tap({ count })` land about 120 ms apart on a
 physical iPhone or iPad, measured on iOS 27. Where XCTest cannot send
