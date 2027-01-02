@@ -350,14 +350,19 @@ pub fn put_behind(nodes: &mut Vec<RawNode>, behind: Vec<RawNode>, bundle_id: &st
 /// place of a button has to tell.
 pub fn alert_button(labels: &[&str], action: AlertAction) -> Option<usize> {
     // What people tap, the likeliest first.
-    const ACCEPTS: [&str; 9] = ["allow while using app", "allow full access", "allow", "ok", "open", "continue", "yes", "install", "allow once"];
+    const ACCEPTS: [&str; 10] = ["allow while using app", "allow full access", "allow", "ok", "open", "continue", "yes", "install", "allow once", "save"];
     const REFUSES: [&str; 11] = ["don't allow", "cancel", "not now", "no", "close", "ask app not to track", "deny", "later", "dismiss", "decline", "skip"];
     let labels: Vec<String> = labels.iter().map(|label| plain(label)).collect();
     let named = |known: &[&str]| known.iter().find_map(|known| labels.iter().position(|label| label == known));
     let refuses = |label: &String| REFUSES.contains(&label.as_str()) || label.starts_with("don't ") || label.starts_with("ask app not to");
+    // Throws away what the alert is about, so it agrees only when no other non-refusing button is left.
+    let discards = |label: &String| label == "discard" || label.starts_with("discard ");
+    let agrees = || {
+        let left = || labels.iter().enumerate().filter(|(_, label)| !refuses(label));
+        left().find(|(_, label)| !discards(label)).or_else(|| left().next()).map(|(at, _)| at)
+    };
     match action {
-        // Beside a button that refuses, any other one agrees.
-        AlertAction::Accept => named(&ACCEPTS).or_else(|| labels.iter().any(refuses).then(|| labels.iter().position(|label| !refuses(label))).flatten()),
+        AlertAction::Accept => named(&ACCEPTS).or_else(|| labels.iter().any(refuses).then(agrees).flatten()),
         AlertAction::Dismiss => named(&REFUSES).or_else(|| labels.iter().position(refuses)),
     }
 }
@@ -621,6 +626,10 @@ mod tests {
             (&["Allow Once", "Allow While Using App", "Don\u{2019}t Allow"], Some(1), Some(2)),
             (&["Ask App Not to Track", "Allow"], Some(1), Some(0)),
             (&["Cancel", "Delete"], Some(1), Some(0)),
+            (&["Cancel", "Discard"], Some(1), Some(0)),
+            (&["Save", "Discard"], Some(0), None),
+            (&["Later", "Discard", "Save"], Some(2), Some(0)),
+            (&["Later", "Discard", "Save Draft"], Some(2), Some(0)),
             (&["No", "Cancel", "Yes"], Some(2), Some(1)),
             (&["OK"], Some(0), None),
             (&["Cancel"], None, Some(0)),
