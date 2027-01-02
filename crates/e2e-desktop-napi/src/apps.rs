@@ -549,22 +549,23 @@ fn running_app_snapshots() -> Vec<RunningAppSnapshot> {
         .collect()
 }
 
-/// Discovers installed apps from `roots` (in folder-priority order) plus live running GUI apps.
-/// When `deduplicate_by_id` is true, keeps the first installed bundle per bundle identifier.
-fn discover_entries_in(roots: &[PathBuf], deduplicate_by_id: bool, include_running: bool) -> Vec<AppEntry> {
-    discover_entries_from_bundles(collect_bundle_paths_in(roots), deduplicate_by_id, include_running)
+/// Discovers installed apps from `roots` (in folder-priority order) plus live running GUI apps,
+/// deduplicating installed bundles by canonical bundle path so sibling builds with the same
+/// bundle identifier are kept while symlinks to the same bundle do not produce duplicate rows.
+fn discover_entries_in(roots: &[PathBuf], include_running: bool) -> Vec<AppEntry> {
+    discover_entries_from_bundles(collect_bundle_paths_in(roots), include_running)
 }
 
 /// Discovers installed apps from an already-collected bundle path list plus live running GUI apps.
-fn discover_entries_from_bundles(collected: CollectedBundles, deduplicate_by_id: bool, include_running: bool) -> Vec<AppEntry> {
+fn discover_entries_from_bundles(collected: CollectedBundles, include_running: bool) -> Vec<AppEntry> {
     let running = if include_running { running_app_snapshots() } else { Vec::new() };
-    discover_entries_with_running(collected, deduplicate_by_id, &running)
+    discover_entries_with_running(collected, &running)
 }
 
-/// Discovers installed apps from `collected` and merges `running_apps` by canonical bundle path,
-/// falling back to bundle ID only when a running app has no bundle URL/path and the ID is unique
-/// across all discovered installed bundles (before deduplication).
-fn discover_entries_with_running(collected: CollectedBundles, deduplicate_by_id: bool, running_apps: &[RunningAppSnapshot]) -> Vec<AppEntry> {
+/// Discovers installed apps from `collected` (deduplicated by canonical bundle path) and merges
+/// `running_apps` by canonical bundle path, falling back to bundle ID only when a running app
+/// has no bundle URL/path and the ID is unique across all distinct installed bundles.
+fn discover_entries_with_running(collected: CollectedBundles, running_apps: &[RunningAppSnapshot]) -> Vec<AppEntry> {
     let file_manager = NSFileManager::defaultManager();
     let preferred_languages = NSLocale::preferredLanguages();
     let mut preferred_locale_keys = Vec::new();
@@ -581,13 +582,13 @@ fn discover_entries_with_running(collected: CollectedBundles, deduplicate_by_id:
     let mut installed_count_by_id: HashMap<String, usize> = HashMap::new();
 
     for bundle_path in collected.top_level.into_iter().chain(collected.nested) {
+        let canonical = canonical_bundle_path(&bundle_path);
+        if index_by_path.contains_key(&canonical) {
+            continue;
+        }
         let Some(entry) = read_bundle_entry(&bundle_path, &file_manager, &preferred_languages, &preferred_locale_keys) else { continue };
         let key = normalize_id_key(&entry.app.bundle_id);
         *installed_count_by_id.entry(key.clone()).or_insert(0) += 1;
-        if deduplicate_by_id && indices_by_id.contains_key(&key) {
-            continue;
-        }
-        let canonical = canonical_bundle_path(&bundle_path);
         let idx = entries.len();
         index_by_path.insert(canonical, idx);
         indices_by_id.entry(key).or_default().push(idx);
@@ -634,7 +635,7 @@ fn discover_entries_with_running(collected: CollectedBundles, deduplicate_by_id:
 
 /// Lists installed and running desktop apps on this Mac, sorted running-first and alphabetically.
 pub fn list_apps() -> Outcome<Vec<DiscoveredApp>> {
-    let mut apps: Vec<DiscoveredApp> = discover_entries_in(&app_folders(), true, true).into_iter().map(|entry| entry.app).collect();
+    let mut apps: Vec<DiscoveredApp> = discover_entries_in(&app_folders(), true).into_iter().map(|entry| entry.app).collect();
     apps.sort_by(|left, right| {
         let left_label = left.localized_name.as_deref().unwrap_or(&left.name).to_lowercase();
         let right_label = right.localized_name.as_deref().unwrap_or(&right.name).to_lowercase();
@@ -643,6 +644,8 @@ pub fn list_apps() -> Outcome<Vec<DiscoveredApp>> {
             .then_with(|| left_label.cmp(&right_label))
             .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
             .then_with(|| left.bundle_id.to_lowercase().cmp(&right.bundle_id.to_lowercase()))
+            .then_with(|| left.app_path.to_lowercase().cmp(&right.app_path.to_lowercase()))
+            .then_with(|| left.app_path.cmp(&right.app_path))
     });
     Ok(apps)
 }
@@ -801,7 +804,7 @@ fn resolve_installed_in(target: &str, roots: &[PathBuf], use_workspace: bool) ->
 
     // 5. Tiered metadata match (bundle ID -> canonical name -> host localized name -> aliases),
     // reusing the bundle paths collected in step 2 instead of walking app folders a second time.
-    let mut entries = discover_entries_from_bundles(collected, false, use_workspace);
+    let mut entries = discover_entries_from_bundles(collected, use_workspace);
     entries.retain(|entry| Path::new(&entry.app.app_path).join("Contents/Info.plist").exists());
     if let Some(entry) = match_entry(trimmed, &entries) {
         return Ok(NSURL::fileURLWithPath(&NSString::from_str(&entry.app.app_path)));
@@ -1250,7 +1253,11 @@ mod tests {
             assert_eq!(resolve_installed_in("AlphaReview 2", &roots, false).unwrap().path().unwrap().to_string(), copy_two.to_string_lossy());
             assert_eq!(resolve_installed_in("AlphaReview 2.app", &roots, false).unwrap().path().unwrap().to_string(), copy_two.to_string_lossy());
 
-            let discovered = discover_entries_in(&roots, true, false);
+            let discovered = discover_entries_in(&roots, false);
+            let alpha_paths: Vec<&str> =
+                discovered.iter().filter(|item| item.app.bundle_id == "org.review.alpha").map(|item| item.app.app_path.as_str()).collect();
+            assert_eq!(alpha_paths, vec![copy_two.to_string_lossy().as_ref(), copy_one.to_string_lossy().as_ref()]);
+
             let renamed_entry = discovered.iter().find(|item| item.app.bundle_id == "org.review.renamed").unwrap();
             assert_eq!(renamed_entry.app.name, "Display Probe");
             assert_eq!(renamed_entry.app.localized_name, None);
@@ -1320,15 +1327,28 @@ mod tests {
             let apps_dir = root.join("Applications");
             std::fs::create_dir_all(&apps_dir).unwrap();
 
-            // Two sibling installs sharing the exact same bundle ID, where only the second is running.
+            // Two sibling installs sharing the exact same bundle ID, plus symlinks to installed bundles.
             let old_build = write_fake_bundle(&apps_dir, "Alpha Old.app", "dev.review.shared", "SharedApp", Some("SharedApp"));
             let running_build = write_fake_bundle(&apps_dir, "Alpha Running.app", "dev.review.shared", "SharedApp", Some("SharedApp"));
             let single_app = write_fake_bundle(&apps_dir, "Solo.app", "dev.review.solo", "Solo", Some("Solo"));
+            std::os::unix::fs::symlink(&old_build, apps_dir.join("Alpha Link.app")).unwrap();
+            std::os::unix::fs::symlink(&single_app, apps_dir.join("Solo Link.app")).unwrap();
 
             // Symlink pointing to `apps_dir` to prove canonical path matching resolves symlinks.
             let symlink_dir = root.join("ApplicationsLink");
             std::os::unix::fs::symlink(&apps_dir, &symlink_dir).unwrap();
             let running_via_symlink = symlink_dir.join("Alpha Running.app");
+
+            // Non-running discovery keeps every distinct sibling build sharing a bundle ID
+            // while deduplicating symlinks to the same canonical bundle path.
+            let stopped_entries = discover_entries_in(std::slice::from_ref(&apps_dir), false);
+            let stopped_shared: Vec<_> = stopped_entries.iter().filter(|item| item.app.bundle_id == "dev.review.shared").collect();
+            assert_eq!(stopped_shared.len(), 2, "both non-running siblings should be listed without duplicating symlinks");
+            assert!(stopped_shared.iter().any(|item| canonical_bundle_path(Path::new(&item.app.app_path)) == canonical_bundle_path(&old_build)));
+            assert!(stopped_shared.iter().any(|item| canonical_bundle_path(Path::new(&item.app.app_path)) == canonical_bundle_path(&running_build)));
+            assert!(stopped_shared.iter().all(|item| !item.app.running));
+            let stopped_solo: Vec<_> = stopped_entries.iter().filter(|item| item.app.bundle_id == "dev.review.solo").collect();
+            assert_eq!(stopped_solo.len(), 1, "symlinked bundle must not produce a second row");
 
             let collected = collect_bundle_paths_in(std::slice::from_ref(&apps_dir));
             let running = vec![
@@ -1346,11 +1366,16 @@ mod tests {
                 },
             ];
 
-            // Without deduplication (resolution mode): only the running sibling receives running status and alias.
-            let entries = discover_entries_with_running(collected, false, &running);
-            let old_entry = entries.iter().find(|item| Path::new(&item.app.app_path) == old_build).unwrap();
-            let running_entry = entries.iter().find(|item| Path::new(&item.app.app_path) == running_build).unwrap();
-            let solo_entry = entries.iter().find(|item| Path::new(&item.app.app_path) == single_app).unwrap();
+            // Only the running sibling receives running status and alias; symlinked Solo stays unique for no-URL fallback.
+            let entries = discover_entries_with_running(collected, &running);
+            let shared_entries: Vec<_> = entries.iter().filter(|item| item.app.bundle_id == "dev.review.shared").collect();
+            assert_eq!(shared_entries.len(), 2);
+            let old_entry = entries.iter().find(|item| canonical_bundle_path(Path::new(&item.app.app_path)) == canonical_bundle_path(&old_build)).unwrap();
+            let running_entry =
+                entries.iter().find(|item| canonical_bundle_path(Path::new(&item.app.app_path)) == canonical_bundle_path(&running_build)).unwrap();
+            let solo_entries: Vec<_> = entries.iter().filter(|item| item.app.bundle_id == "dev.review.solo").collect();
+            assert_eq!(solo_entries.len(), 1);
+            let solo_entry = solo_entries[0];
 
             assert!(!old_entry.app.running, "stopped sibling must not inherit running status");
             assert_eq!(old_entry.app.localized_name, None, "stopped sibling must not inherit running localized name");
@@ -1360,42 +1385,28 @@ mod tests {
             assert_eq!(running_entry.app.localized_name.as_deref(), Some("Running Build Display"));
             assert_eq!(match_entry("Running Build Display", &entries).unwrap().app.app_path, running_build.to_string_lossy());
 
-            // Bundle-ID fallback still works when a running app has no bundle URL and the installed ID is unique.
+            // Bundle-ID fallback still works when a running app has no bundle URL and the installed ID is unique
+            // even when a symlink points to that same bundle.
             assert!(solo_entry.app.running);
             assert_eq!(solo_entry.app.localized_name.as_deref(), Some("Solo Running"));
 
-            // With deduplication (list_apps mode): stopped first sibling stays stopped and running sibling is added separately.
-            let dedup_collected = collect_bundle_paths_in(std::slice::from_ref(&apps_dir));
-            let dedup_entries = discover_entries_with_running(dedup_collected, true, &running);
-            let dedup_old =
-                dedup_entries.iter().find(|item| canonical_bundle_path(Path::new(&item.app.app_path)) == canonical_bundle_path(&old_build)).unwrap();
-            let dedup_running =
-                dedup_entries.iter().find(|item| canonical_bundle_path(Path::new(&item.app.app_path)) == canonical_bundle_path(&running_build)).unwrap();
-            assert!(!dedup_old.app.running);
-            assert_eq!(dedup_old.app.localized_name, None);
-            assert!(dedup_running.app.running);
-            assert_eq!(dedup_running.app.localized_name.as_deref(), Some("Running Build Display"));
-
-            // Ambiguous bundle-ID fallback (no bundle URL with two siblings) must not copy running status onto either sibling,
-            // both with and without deduplication.
-            for deduplicate_by_id in [false, true] {
-                let ambiguous_collected = collect_bundle_paths_in(std::slice::from_ref(&apps_dir));
-                let ambiguous = discover_entries_with_running(
-                    ambiguous_collected,
-                    deduplicate_by_id,
-                    &[RunningAppSnapshot {
-                        bundle_id: "dev.review.shared".to_owned(),
-                        localized_name: Some("Ambiguous Running".to_owned()),
-                        bundle_path: None,
-                        activation_policy: NSApplicationActivationPolicy::Regular,
-                    }],
-                );
-                let siblings: Vec<_> = ambiguous.iter().filter(|item| item.app.bundle_id == "dev.review.shared").collect();
-                assert_eq!(siblings.len(), if deduplicate_by_id { 1 } else { 2 });
-                for sibling in siblings {
-                    assert!(!sibling.app.running);
-                    assert_eq!(sibling.app.localized_name, None);
-                }
+            // Ambiguous bundle-ID fallback (no bundle URL with two distinct siblings) must keep both siblings
+            // and must not copy running status onto either sibling.
+            let ambiguous_collected = collect_bundle_paths_in(std::slice::from_ref(&apps_dir));
+            let ambiguous = discover_entries_with_running(
+                ambiguous_collected,
+                &[RunningAppSnapshot {
+                    bundle_id: "dev.review.shared".to_owned(),
+                    localized_name: Some("Ambiguous Running".to_owned()),
+                    bundle_path: None,
+                    activation_policy: NSApplicationActivationPolicy::Regular,
+                }],
+            );
+            let siblings: Vec<_> = ambiguous.iter().filter(|item| item.app.bundle_id == "dev.review.shared").collect();
+            assert_eq!(siblings.len(), 2);
+            for sibling in siblings {
+                assert!(!sibling.app.running);
+                assert_eq!(sibling.app.localized_name, None);
             }
 
             let _ = std::fs::remove_dir_all(&root);
