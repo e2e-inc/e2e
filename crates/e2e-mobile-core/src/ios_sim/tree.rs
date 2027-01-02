@@ -117,6 +117,11 @@ const FLOATING_TAB_BAR: &str = "_UIFloatingTabBar";
 /// A column of a split view on iOS 26 and later. The last one fills the screen, and the columns before it float over it.
 const SPLIT_COLUMN: &str = "_UISplitViewControllerAdaptiveColumnView";
 
+/// Matched on `Element::identifier`: UIKit mounts this non-accessible selection-handle container inside a `UITextView` over
+/// the field's full frame after editing. CoreSimulator's `HIT_TEST` returns nothing on points inside it even though touches
+/// reach the text view.
+const SELECTION_CONTAINER: &str = "_UITextSelectionRangeAdjustmentContainerView";
+
 /// How the identifier starts of the card that the home screen shows an app in. The app's bundle identifier follows.
 const CARD: &str = "card:";
 /// The app that draws the home screen, and what the system shows over an app.
@@ -1124,7 +1129,8 @@ where
     if element.system || elements[..at].iter().zip(&ends).any(|(holder, end)| *end > at && holder.kind == kind::REMOTE) {
         return Ok(Some(tap));
     }
-    ios_tree::reached(screen.clip(&element.frame), tap, &mut Asking { elements, ends, at: asked, hit })
+    let clear = unclipped_in(elements, &ends, asked, screen);
+    ios_tree::reached(screen.clip(&element.frame), tap, &mut Asking { elements, ends, at: asked, clear, hit })
 }
 
 /// Asks the simulator about the element at `at`.
@@ -1132,17 +1138,63 @@ struct Asking<'a, Hit> {
     elements: &'a [Element],
     ends: Vec<usize>,
     at: usize,
+    clear: Rect,
     hit: Hit,
+}
+
+/// The frame of the scroller at `at`, trimmed above a bar SwiftUI pins over its bottom with `safeAreaInset`.
+/// SwiftUI lists that bar as an unnamed `OTHER` sibling right after the scroller; the vertical scroll indicator ends where the
+/// bar begins.
+fn above_pinned_bar(elements: &[Element], ends: &[usize], at: usize, screen: Rect) -> Rect {
+    let scroller = &elements[at];
+    let frame = scroller.frame;
+    let Some(bar) = elements.get(ends[at]) else { return frame };
+    let is_named = !bar.identifier.is_empty() || !bar.label.is_empty() || !bar.value.is_empty();
+    if bar.depth != scroller.depth || bar.kind != OTHER || is_named || bar.frame.is_empty() || bar.frame.height >= screen.height / 4.0 {
+        return frame;
+    }
+    let is_track = |part: &Element| part.depth == scroller.depth + 1 && part.class == SCROLL_INDICATOR && part.frame.height > part.frame.width;
+    let Some(track) = elements[at + 1..ends[at]].iter().find(|part| is_track(part)) else { return frame };
+    let (top, end) = (track.frame.y + track.frame.height, frame.y + frame.height);
+    let overlaps_x = bar.frame.x < frame.x + frame.width && bar.frame.x + bar.frame.width > frame.x;
+    let is_pinned = overlaps_x && end - top >= 1.0 && (top - 1.0..end).contains(&bar.frame.y);
+    if is_pinned { Rect { height: (top - frame.y).max(0.0), ..frame } } else { frame }
+}
+
+/// The region of `screen` left unclipped by ancestors of `at`, excluding any SwiftUI pinned bar over an enclosing scroller.
+fn unclipped_in(elements: &[Element], ends: &[usize], at: usize, screen: Rect) -> Rect {
+    elements[..at].iter().enumerate().filter(|(holder, element)| ends[*holder] > at && element.clips_children() && !element.frame.is_empty()).fold(
+        screen,
+        |clip, (holder, element)| {
+            let frame = if element.is_scroller() { above_pinned_bar(elements, ends, holder, screen) } else { element.frame };
+            clip.clip(&frame)
+        },
+    )
+}
+
+/// Whether `point` lies inside a non-accessible UIKit text-selection overlay that is a descendant of `at` and not clipped
+/// by an enclosing scroller or SwiftUI pinned bar.
+fn has_selection_overlay(elements: &[Element], ends: &[usize], at: usize, clear: Rect, point: Point) -> bool {
+    clear.contains(point) && elements[at + 1..ends[at]].iter().any(|child| child.identifier == SELECTION_CONTAINER && child.frame.contains(point))
 }
 
 impl<Hit: FnMut(Point) -> Outcome<Option<Element>>> Asked for Asking<'_, Hit> {
     fn find(&mut self, points: &[Point]) -> Outcome<Vec<Found>> {
-        points.iter().map(|point| Ok(found(self.elements, &self.ends, self.at, (self.hit)(*point)?.as_ref()))).collect()
+        points
+            .iter()
+            .map(|point| {
+                let hit = (self.hit)(*point)?;
+                if hit.is_none() && has_selection_overlay(self.elements, &self.ends, self.at, self.clear, *point) {
+                    return Ok(Found::Own);
+                }
+                Ok(found(self.elements, &self.ends, self.at, hit.as_ref()))
+            })
+            .collect()
     }
 
     /// A part of the scroller that accessibility finds where the element is too says that it is the one in front.
     fn scroller_in_front(&mut self, tap: Point) -> Outcome<Option<Rect>> {
-        let Self { elements, ends, at, hit } = self;
+        let Self { elements, ends, at, hit, .. } = self;
         let frame = elements[*at].frame;
         for (place, scroller) in elements.iter().enumerate() {
             let is_apart = !(place..ends[place]).contains(at) && !(*at..ends[*at]).contains(&place);
@@ -1913,6 +1965,37 @@ mod tests {
         ];
         let behind_panel = |point: Point| Ok([&drawer[3], &drawer[1]].into_iter().find(|element| holds(element, point)).cloned());
         assert_eq!(super::reached(&drawer, 1, None, Point { x: 201.0, y: 437.0 }, screen, behind_panel).unwrap(), Some(Point { x: 374.0, y: 437.0 }));
+        // An edited UITextView whose own text-selection overlay absorbs HIT_TEST across its frame.
+        let field_frame = [25.0, 334.0, 352.0, 94.0];
+        let mut notes = vec![
+            named(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]),
+            Element { address: "notes".into(), identifier: "notes-input".into(), ..el(1, TEXT_VIEW, "", field_frame) },
+            Element { address: "sel".into(), identifier: SELECTION_CONTAINER.into(), ..el(2, OTHER, "", field_frame) },
+            named(1, BUTTON, "Cover", field_frame),
+        ];
+        let center = notes[1].frame.center();
+        assert_eq!(super::reached(&notes, 1, None, center, screen, |_| Ok(None)).unwrap(), Some(center), "own selection overlay does not cover the field");
+        assert_eq!(super::reached(&notes, 1, None, center, screen, |_| Ok(Some(notes[3].clone()))).unwrap(), None, "a real covering element still blocks it");
+        notes[2].frame = Rect { x: 25.0, y: 334.0, width: 20.0, height: 20.0 };
+        assert_eq!(
+            super::reached(&notes, 1, None, center, screen, |_| Ok(None)).unwrap(),
+            None,
+            "overlay outside the tested points does not bypass an empty hit"
+        );
+        notes[2].frame = notes[1].frame;
+        notes[2].identifier = "other-child".into();
+        assert_eq!(super::reached(&notes, 1, None, center, screen, |_| Ok(None)).unwrap(), None, "another unnamed child does not bypass an empty hit");
+        // The same field scrolled under a SwiftUI pinned bar still refuses empty hits inside the bar.
+        let under_pinned = vec![
+            named(0, APPLICATION, "App", [0.0, 0.0, 402.0, 874.0]),
+            Element { address: "list".into(), ..el(1, SCROLL_VIEW, "", [0.0, 100.0, 402.0, 774.0]) },
+            Element { class: SCROLL_INDICATOR.into(), ..el(2, OTHER, "", [396.0, 100.0, 3.0, 680.0]) },
+            Element { address: "notes".into(), identifier: "notes-input".into(), ..el(2, TEXT_VIEW, "", [25.0, 785.0, 352.0, 80.0]) },
+            Element { address: "sel".into(), identifier: SELECTION_CONTAINER.into(), ..el(3, OTHER, "", [25.0, 785.0, 352.0, 80.0]) },
+            el(1, OTHER, "", [0.0, 780.0, 402.0, 94.0]),
+        ];
+        let pinned_center = under_pinned[3].frame.center();
+        assert_eq!(super::reached(&under_pinned, 3, None, pinned_center, screen, |_| Ok(None)).unwrap(), None, "a SwiftUI pinned bar still blocks empty hits");
     }
 
     /// A panel that scrolls lies over the left of a button, and another button over a part of the rest. A scroller takes a
