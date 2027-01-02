@@ -587,8 +587,8 @@ describe('scrollTo on the device surface', () => {
   });
 
   it.each([
-    ['says that it loads when it is first read', [', loading']],
-    ['counts up as it loads over the first two reads', [', 10%', ', 90%']],
+    ['says that it loads until it is read at rest', [', loading', ', loading']],
+    ['counts up as it loads over the read at rest and the next one', [', 10%', ', 10%', ', 90%']],
   ] as const)('keeps dragging a pager whose next page %s', async (_says, loading) => {
     const h = await opened();
     const { root } = await h.handle.observe!({}, operation());
