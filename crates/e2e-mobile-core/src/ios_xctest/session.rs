@@ -484,6 +484,7 @@ impl Session {
         };
         let known = self.app.clone();
         let covered: Front = self.read(json!({ "op": "foreground_app", "app": known }), call)?;
+        self.note_front(Some(&covered.bundle_id));
         let under = match (known.filter(|known| *known == covered.bundle_id), behind) {
             // The app under an alert still runs, so it answers the second read that a popover of its own needs.
             (Some(app), Some(behind)) => {

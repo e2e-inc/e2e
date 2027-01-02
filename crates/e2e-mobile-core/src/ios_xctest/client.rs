@@ -154,8 +154,8 @@ impl Client {
         let answer = self.send(Effect::Read, request, call);
         self.restart = restart;
         match answer {
-            // A runner that refuses a request keeps its connection.
-            Err(failure) if failure.code == DriverErrorCode::EngineFailure && self.wire.is_none() => Ok(None),
+            // A runner that refuses a request keeps its connection. A dead runner, or a reused port with another token, drops it.
+            Err(failure) if matches!(failure.code, DriverErrorCode::EngineFailure | DriverErrorCode::InvalidConfig) && self.wire.is_none() => Ok(None),
             answer => answer.map(Some),
         }
     }
