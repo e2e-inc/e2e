@@ -7,6 +7,7 @@ import { BUILTIN_REPORTER_LIST, builtinReporter } from '../report/builtin.ts';
 import { BUILTIN_REPORTERS, builtinMark, isBuiltinReporter } from '../report/builtin-id.ts';
 import { ellipsize } from '../report/format.ts';
 import type { BuiltinReporter, E2EConfig, Reporter, TestFilter } from '../run-types.ts';
+import { bindServerSecrets } from './server.ts';
 import { resolveProjectConfig, type CliOverrides, type ResolvedConfig } from './project.ts';
 import { TARGET_NAME_PATTERN } from '@e2e-dev/core/lib/config/targets';
 
@@ -68,6 +69,7 @@ export function resolveConfig(
   const services = startupOrder(
     configured.map((entry) => ({
       ...entry,
+      service: bindServerSecrets(entry.service, resolved),
       needs: neededNames(`service "${entry.name}"`, entry.service.needs, names, raw.services),
     })),
   );

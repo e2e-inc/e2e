@@ -152,6 +152,9 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
       'overlap.config.ts': "import { targets } from './targets.ts'; export default { targets, output: 'out', tests: '**/*.e2e.ts' };",
       'out/results/source.e2e.ts': "import { test } from 'e2e'; test('source', () => {});",
       'protected.config.ts': PROTECTED_CONFIG,
+      'file.config.ts': `import { web } from '@e2e-dev/web';
+export default { targets: [{ name: 'local', engine: web({ app: { url: new URL('./site/index.html', import.meta.url).href } }) }] };`,
+      'site/index.html': '<button style="position:fixed;inset:0;width:100%;height:100%" onclick="this.textContent=\'Tapped\'">Ready</button>',
       'kiosk.ts': KIOSK,
       'custom.config.ts': CUSTOM_CONFIG,
     });
@@ -480,6 +483,21 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     }
     const closed = await invoke('close_session');
     expect(closed.isError, closed.text).toBe(false);
+  });
+
+  it('uses a requested screenshot for point actions on a file app', async () => {
+    const opened = await invoke('open_session', { config: 'file.config.ts' });
+    expect(opened.isError, opened.text).toBe(false);
+    try {
+      expect(opened.images).toBe(0);
+      const shot = await call('screenshot');
+      expect(shot.images, shot.text).toBe(1);
+      const tapped = await call('tap_at', { x: 20, y: 20 });
+      expect(tapped.isError, tapped.text).toBe(false);
+      expect((await call('observe')).text).toContain('button "Tapped"');
+    } finally {
+      await invoke('close_session');
+    }
   });
 
   it('needs a target name when the config declares several', async () => {

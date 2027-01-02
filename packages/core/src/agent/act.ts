@@ -10,6 +10,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveTools, resolveVision } from '../config/agent.ts';
 import { ConfigurationError, TestError } from '../internal/errors.ts';
+import { isFileBase } from '../internal/urls.ts';
 import { withAbort, withTimeout } from '../internal/time.ts';
 import type { ActionHook, ActOptions, AgentTool, AssertOptions, BeforeActionHook, ActResult, AgentErrorCode, JsonValue, ModelInstance, Secret, VisionMode } from '../types.ts';
 import { AgentError, isAgentErrorCode, toAgentError } from './error.ts';
@@ -188,7 +189,7 @@ class ActDispatch {
         contextBytes: new TextEncoder().encode(agent.agentContext ?? '').byteLength,
       },
       observation: {
-        pixelsAllowed: spec.vision !== false,
+        pixelsAllowed: spec.vision !== false && !isFileBase(runtime.engine.session.baseUrl),
         maxObservationBytes: agent.config.maxObservationBytes,
         maxInputTokens: agent.config.maxInputTokens,
       },
@@ -326,7 +327,7 @@ class ActDispatch {
 
   async captureEvidence(): Promise<string | undefined> {
     const { screenshot } = this.runtime.engine.session.artifacts;
-    if (this.spec.kind !== 'assert' || this.spec.screenshot === false || screenshot === undefined) return undefined;
+    if (this.spec.kind !== 'assert' || this.spec.screenshot === false || isFileBase(this.runtime.engine.session.baseUrl) || screenshot === undefined) return undefined;
     const { signal } = this.accounting;
     if (signal.aborted) return undefined;
     try {

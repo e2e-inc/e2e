@@ -275,6 +275,37 @@ test('fills the active config secret after importing e2e.config.ts', async ({ ap
     }
   }, 60_000);
 
+  it('retries a fill when its secret provider temporarily fails', async () => {
+    let calls = 0;
+    const fake = createFakeEngine({ scene: () => [{ id: 'token', role: 'textbox', name: 'Token', value: '' }] });
+    const { outcome, project } = await runProject(
+      {
+        'tests/retry.e2e.ts': `import { test, secrets } from 'e2e';
+test('fills the token', { retries: 1 }, async ({ app, screen }) => {
+  await app.open();
+  await screen.getByLabel('Token').fill(secrets.get('token'));
+});`,
+      },
+      {
+        appUrl: FAKE_APP_URL,
+        config: {
+          targets: [{ name: 'fake', engine: fake.engine }],
+          secrets: { token: () => {
+            if (++calls === 1) throw new Error('vault unavailable');
+            return 'token-after-retry';
+          } },
+        },
+      },
+    );
+    try {
+      const { attempts } = resultByTitle(outcome, 'fills the token');
+      expect(attempts[0]!.error?.message).toContain('vault unavailable');
+      expect(attempts.map((attempt) => attempt.status)).toEqual(['failed', 'passed']);
+    } finally {
+      project.cleanup();
+    }
+  });
+
   it('reports SECRET_UNAVAILABLE at use time for unconfigured secrets and credential passwords in fill and agent params', async () => {
     const modelCalls: string[] = [];
     const model = installFakeModel((call) => {

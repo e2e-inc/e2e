@@ -1477,7 +1477,14 @@ export function kiosk(options: { host: string; app: { url: string } }): KioskEng
   [`resolveNavigationUrl`](#resolvenavigationurl), which allows any `http:` or
   `https:` URL and `about:blank`.
 - A `file:` `baseUrl` restricts `file:` navigation to files inside that file's
-  directory (never outside it or to a directory).
+  directory. If a page opens a local file outside that directory or a directory
+  listing, agent and session observations fail with `POLICY_DENIED`, and
+  trace and failure evidence omit that screen. Tests can still read the page
+  directly, and HTTP and HTTPS pages remain observable.
+- On [file apps](/reference/config#a-file-as-the-app), the runner skips model
+  screenshots and automatic assertion and failure screenshots. Explicit
+  `screen.screenshot()` calls and session [`screenshot`](/reference/mcp#screenshot)
+  requests inside the app directory still work.
 - `observe` reports the location of the top-level document it read, and
   leaves out a child document unless both the document read and the browser's
   URL for it after the read are the app's. A URL taken before the read decides

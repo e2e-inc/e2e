@@ -188,7 +188,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     });
   });
 
-  it('lets tests and agents read a local page a link opened outside the app directory', async () => {
+  it('lets the test read a linked file outside the app directory but withholds it from the agent', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'e2e-file-site-'));
     try {
       const index = path.join(root, 'site', 'index.html');
@@ -207,8 +207,8 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       expect(context.app.baseUrl).toBe(pathToFileURL(index).href);
       await context.screen.getByRole('link', { name: 'Open file' }).tap();
       await expect.poll(() => context.screen.tree()).toContain('Private file');
-      await context.agent.act('Read this screen');
-      expect(seen).toContain('Private file');
+      await expect(context.agent.act('Read this screen')).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+      expect(seen).toBe('');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

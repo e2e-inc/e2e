@@ -91,7 +91,7 @@ it('enforces tree-only observation requests, projection, and unavailable-tree fa
   const capture = vi.fn(async () => raw);
   const feed = makeFeed(capture, 'agent.assert');
   const view = await feed.observe({ pixels: true });
-  expect(capture).toHaveBeenCalledWith(expect.anything(), { pixels: false, pixelFallback: false });
+  expect(capture).toHaveBeenCalledWith(expect.anything(), { source: 'automatic', pixels: false, pixelFallback: false });
   expect(view.pixels).toBeUndefined();
   raw = observation(node('next'));
   await feed.settleNow('raw');

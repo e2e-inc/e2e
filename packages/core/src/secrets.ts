@@ -72,11 +72,11 @@ export function secretHandle({ name, purpose }: RegisteredSecret): Secret {
   return Object.freeze({ name, purpose, [secretBrand]: true as const });
 }
 
-function secretReference(name: string): Secret {
+function secretReference(name: string): ReturnType<Secrets['get']> {
   const notAValue = (): never => {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      `secrets.get(${JSON.stringify(name)}) is a reference to a secret, not its value: pass it to locator.fill or agent.act params; where a string is needed, such as a command's env or an agent's context, read the value yourself (process.env)`,
+      `secrets.get(${JSON.stringify(name)}) is a reference to a secret, not its value: pass it directly to locator.fill, agent.act params, or server() env`,
     );
   };
   const handle = {
@@ -158,8 +158,4 @@ export const credentials: Credentials = Object.freeze({
   },
 });
 
-export const secrets: Secrets = Object.freeze({
-  get(name: string): Secret {
-    return secretReference(name);
-  },
-});
+export const secrets: Secrets = Object.freeze({ get: secretReference });

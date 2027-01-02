@@ -4,11 +4,12 @@ import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { DEFAULT_SHUTDOWN_TIMEOUT_MS, DEFAULT_STARTUP_TIMEOUT_MS, type SpawnedCommand } from '../config/command.ts';
 import type { NoticeLevel } from './events.ts';
-import { errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { ConfigurationError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { bound } from '@e2e-dev/core/lib/internal/text';
 import { sleep, waitAtMost } from '@e2e-dev/core/lib/internal/time';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import type { Secret } from '@e2e-dev/core/lib/types';
 
 const INHERITED_ENV = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'SystemRoot', 'COMSPEC'] as const;
 
@@ -20,7 +21,7 @@ const OUTPUT_TAIL_LINES = 20;
 const OUTPUT_TAIL_CHARS = 4_096;
 const OUTPUT_READ_BYTES = 65_536;
 
-function childEnv(command: SpawnedCommand, source: NodeJS.ProcessEnv): Record<string, string> {
+async function childEnv(command: SpawnedCommand, { env: source = process.env, resolveSecret }: ManagedProcessHooks) {
   const fold = process.platform === 'win32' ? (name: string) => name.toUpperCase() : (name: string) => name;
   const patterns = (command.inheritEnv ?? []).map(fold);
   const names = new Set(patterns.filter((pattern) => !pattern.endsWith('*')));
@@ -33,9 +34,18 @@ function childEnv(command: SpawnedCommand, source: NodeJS.ProcessEnv): Record<st
     const value = process.env[key];
     return value === undefined ? [] : [[key, value] as const];
   });
-  const byName = new Map<string, readonly [string, string]>();
+  const byName = new Map<string, readonly [string, string | Secret]>();
   for (const entry of [...defaults, ...inherited, ...Object.entries(command.env ?? {})]) byName.set(fold(entry[0]), entry);
-  return Object.fromEntries(byName.values());
+  const resolved: [string, string][] = [];
+  for (const [name, entry] of byName.values()) {
+    if (typeof entry === 'string') {
+      resolved.push([name, entry]);
+      continue;
+    }
+    if (resolveSecret === undefined) throw new ConfigurationError('SECRET_UNAVAILABLE', 'server() needs a secret resolver');
+    resolved.push([name, await resolveSecret(entry)]);
+  }
+  return Object.fromEntries(resolved);
 }
 
 const live = new Set<ChildProcess>();
@@ -132,6 +142,7 @@ function isReady(result: ProbeResult): boolean {
 
 interface ManagedProcessHooks {
   readonly ci?: boolean;
+  readonly resolveSecret?: (secret: Secret) => Promise<string>;
   readonly env?: NodeJS.ProcessEnv;
   readonly notice?: ((message: string, level?: NoticeLevel) => void) | undefined;
   readonly unexpectedExit?: (cause: InfrastructureError) => void;
@@ -156,7 +167,7 @@ export class ManagedProcess {
     const { readyUrl } = this;
     const displayUrl = printableUrl(readyUrl);
     const startupTimeout = this.command.startupTimeout ?? DEFAULT_STARTUP_TIMEOUT_MS;
-    const deadline = Date.now() + startupTimeout;
+    const startedAt = Date.now();
     const reuse = this.command.reuseExisting === true && this.hooks.ci !== true;
     if (this.command.reuseExisting === true && !reuse) {
       this.hooks.notice?.('reuseExisting is ignored in CI, starting the server', 'warning');
@@ -177,7 +188,14 @@ export class ManagedProcess {
       );
     }
     if (aborted()) return;
-    const env = childEnv(this.command, this.hooks.env ?? process.env);
+    const readinessBudget = startupTimeout - (Date.now() - startedAt);
+    const env = await childEnv(this.command, this.hooks);
+    if (aborted()) return;
+    const unusable = Object.entries(env).find(([, value]) => value.includes('\0'));
+    if (unusable !== undefined) {
+      throw new InfrastructureError('APP_UNREACHABLE', `${this.label} failed to start "${this.command.executable}": env.${unusable[0]} contains a null byte`);
+    }
+    const deadline = Date.now() + readinessBudget;
     const logFd = this.openLog();
     const logOffset = logFd === undefined ? undefined : fs.fstatSync(logFd).size;
     let child: ChildProcess;

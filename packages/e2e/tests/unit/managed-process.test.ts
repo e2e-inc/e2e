@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { ManagedProcess, stopsSettled } from '../../src/run/managed-process.ts';
 import { shareLaunchSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { secrets } from '@e2e-dev/core/lib/secrets';
 import type { SpawnedCommand } from '../../src/config/command.ts';
 import { freePort } from '../helpers/free-port.ts';
 
@@ -346,21 +347,60 @@ describe('ManagedProcess stall diagnostics', () => {
     expect((await failureOf(single, 'z'.repeat(5_000))).message.split('\n').slice(2)).toEqual([`  ${'z'.repeat(4_095)}…`]);
   });
 
-  it('redacts a secret the run registered, and leaves other environment values and the raw log as printed', async () => {
+  it('masks registered secrets without treating ordinary env and inheritEnv values as secrets', async () => {
     const key = ['-----BEGIN PRIVATE KEY-----', 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC', '-----END PRIVATE KEY-----'].join('\n');
     const withdraw = shareLaunchSecrets(new Map([
       ['TOKEN', { name: 'TOKEN', purpose: 'generic-secret', value: 'token-value-0001' }],
       ['KEY', { name: 'KEY', purpose: 'generic-secret', value: key }],
     ]));
     try {
-      const lines = [...key.split('\n'), 'token=\u001b[1mtoken-\u001b[0mvalue-0001 region=eu-west-1'];
-      const app = new ManagedProcess('service "compose"', stalled(printThen(lines), { log, env: { REGION: 'eu-west-1' } }), dir, unreachable);
-      const failure = await failureOf(app, 'eu-west-1');
-      expect(failure.message.split('\n').slice(2)).toEqual(['  <secret:KEY>', '  token=<secret:TOKEN> region=eu-west-1']);
+      const lines = [...key.split('\n'), 'token=\u001b[1mtoken-\u001b[0mvalue-0001', 'error: Cannot find module "latest" at /app/tests/latest.js:12'];
+      const command = stalled(printThen(lines), { log, env: { APP_ENV: 'test' }, inheritEnv: ['LOG_*'] });
+      const app = new ManagedProcess('service "compose"', command, dir, unreachable, { env: { LOG_LEVEL: 'error' } });
+      const failure = await failureOf(app, 'latest.js:12');
+      expect(failure.message.split('\n').slice(2)).toEqual([
+        '  <secret:KEY>',
+        '  token=<secret:TOKEN>',
+        '  error: Cannot find module "latest" at /app/tests/latest.js:12',
+      ]);
       expect(fs.readFileSync(path.join(dir, log), 'utf8')).toContain(key);
     } finally {
       withdraw();
     }
+  });
+
+  it('gives readiness its whole budget after a secret provider used up the time to resolve env', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const port = await freePort();
+    const app = new ManagedProcess('the server', {
+      executable: process.execPath,
+      args: ['-e', `require('node:http').createServer((_request, response) => response.end()).listen(${port}, '127.0.0.1');`],
+      env: { API_KEY: secrets.get('apiKey') },
+      startupTimeout: 5_000,
+      shutdownTimeout: 1_000,
+    }, dir, `http://127.0.0.1:${port}/`, {
+      resolveSecret: async () => {
+        vi.setSystemTime(Date.now() + 5_000);
+        return 'provided-value';
+      },
+    });
+    try {
+      await expect(app.start()).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      await app.stop();
+    }
+  });
+
+  it('names the variable, not its value, when a resolved secret cannot be passed to a process', async () => {
+    const app = new ManagedProcess('the server', stalled('', { env: { API_KEY: secrets.get('apiKey') } }), dir, unreachable, {
+      resolveSecret: async () => Buffer.from('sk-live-0001', 'utf16le').toString('utf8'),
+    });
+    const failure = await app.start().catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      code: 'APP_UNREACHABLE',
+      message: `the server failed to start "${process.execPath}": env.API_KEY contains a null byte`,
+    });
   });
 
   it('points at log when the command has none', async () => {
@@ -559,7 +599,7 @@ describe('ManagedProcess reuseExisting', () => {
     try {
       const app = new ManagedProcess(
         'command',
-        { ...serverApp(true), startupTimeout: 300 },
+        { ...serverApp(true), startupTimeout: 1_000 },
         dir,
         `http://127.0.0.1:${address.port}/`,
         { ci: false },
@@ -569,8 +609,8 @@ describe('ManagedProcess reuseExisting', () => {
       const elapsed = Date.now() - startedAt;
       expect(failure).toBeInstanceOf(InfrastructureError);
       expect((failure as InfrastructureError).code).toBe('APP_UNREACHABLE');
-      expect((failure as InfrastructureError).message).toContain('within 300 ms');
-      expect(elapsed).toBeLessThan(1_500);
+      expect((failure as InfrastructureError).message).toContain('within 1000 ms');
+      expect(elapsed).toBeLessThan(1_900);
       await app.stop();
     } finally {
       server.closeAllConnections();

@@ -6,6 +6,7 @@ import { diagnosticCall, type EngineCall, type TargetSession } from '@e2e-dev/co
 import { isE2EError, truncateUtf8, type E2EError } from '@e2e-dev/core/lib/internal/errors';
 import type { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { isTypoOf } from '@e2e-dev/core/lib/internal/suggest';
+import { isFileBase, leftFileApp } from '@e2e-dev/core/lib/internal/urls';
 import { Deadline, withAbort } from '@e2e-dev/core/lib/internal/time';
 import type { ArtifactSink } from '@e2e-dev/core/lib/run/client';
 import type { FailureEvidence } from './records.ts';
@@ -35,7 +36,7 @@ export async function captureFailureEvidence(options: FailureEvidenceOptions): P
   const signal = AbortSignal.any([options.interrupt, timeout]);
   if (signal.aborted) return finish(evidence);
   const { screenshot } = options.session.artifacts;
-  const canCapture = screenshot !== undefined;
+  const canCapture = screenshot !== undefined && !isFileBase(options.session.baseUrl);
   const { redact } = options.ledger;
   const appOrigin = options.session.baseUrl?.origin;
 
@@ -48,6 +49,9 @@ export async function captureFailureEvidence(options: FailureEvidenceOptions): P
       const read = canCapture ? AbortSignal.any([signal, AbortSignal.timeout(budget)]) : signal;
       const operation = diagnosticCall(options.operation(read, budget));
       const raw = await withAbort(() => options.session.observe(operation), read, exhausted);
+      if (raw.location !== undefined && leftFileApp(raw.location, options.session.baseUrl) !== undefined) {
+        return { url: truncateUtf8(redact(raw.location), MAX_URL_BYTES) };
+      }
       observation = prepareObservation(raw, {
         redact,
         maxBytes: options.config.limits.maxObservationBytes,

@@ -31,7 +31,7 @@ describe('handle metadata', () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
-  it('gives an agent the screen and pixels of a file app', async () => {
+  it('gives an agent the tree of a file app without requesting pixels or fallback images', async () => {
     const observe = vi.fn<NonNullable<EngineSessionHandle['observe']>>(async () => ({ ...snapshot, location: fileApp }));
     const handle = { baseUrl: fileApp, observe, dispose };
     let seen: string | undefined;
@@ -43,7 +43,10 @@ describe('handle metadata', () => {
     });
     await context.agent.act('Read this screen');
     expect(seen).toContain('Account');
-    expect(observe.mock.calls.some(([request]) => request.pixels === true)).toBe(true);
+    for (const [request] of observe.mock.calls) {
+      expect(request.pixels).not.toBe(true);
+      expect(request.pixelFallback).not.toBe(true);
+    }
   });
 
   it('redacts engine credentials before a prepared runtime can fail during provisioning', async () => {

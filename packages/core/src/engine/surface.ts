@@ -219,7 +219,7 @@ export interface TargetSession {
   readonly reportsErrors: boolean;
   readonly domClasses: boolean;
   readonly measuresViewport: boolean;
-  observe(operation: SessionCall, options?: EngineObserveOptions): Promise<Observation>;
+  observe(operation: SessionCall, options?: EngineObserveOptions & { readonly source?: 'automatic' | 'session' }): Promise<Observation>;
   locateNodes(expression: LocatorExpression, operation: SessionCall): Promise<readonly SemanticNode[]>;
   viewportIntersection(ref: NodeRef, operation: EngineCall): Promise<ViewportIntersection>;
   perform(ref: NodeRef, action: LocatorAction, operation: EngineCall): Promise<void>;

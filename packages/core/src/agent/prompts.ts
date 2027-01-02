@@ -31,12 +31,7 @@ export function buildSystem(task: string, context: string | undefined): string {
   return sections.join('\n');
 }
 
-export function testTitleLine(titlePath: readonly string[]): string | undefined {
-  return titlePath.length === 0 ? undefined : `Test: ${titlePath.join(' > ')}`;
-}
-
 export interface PromptInput {
-  readonly titlePath?: readonly string[] | undefined;
   readonly request: string;
   readonly instruction: string;
   readonly params?: Readonly<Record<string, JsonValue>> | undefined;
@@ -53,11 +48,9 @@ export interface PromptInput {
 }
 
 export function buildPrompt(input: PromptInput): string {
-  const title = testTitleLine(input.titlePath ?? []);
   const sections: string[] = [
     input.request,
     '',
-    ...(title === undefined ? [] : [title, '']),
     '<instruction>',
     input.instruction,
     ...(input.params === undefined ? [] : [`Parameters: ${JSON.stringify(input.params)}`]),

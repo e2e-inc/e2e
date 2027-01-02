@@ -11,4 +11,3 @@ Fix locators and waits:
 - `getByRole(role, { expanded: false })` no longer matches a control that cannot expand on Electron, desktop, and mobile.
 - `fill()` fails with `INVALID_ARGUMENT` when the value is not a string, such as an unset `process.env.PASSWORD`.
 - `getAttribute()` and `toHaveAttribute()` work on password fields, except for `value`, and ignore the letter case of HTML attribute names.
-- Agent screenshots and `vision` work on apps opened from a `file:` URL.

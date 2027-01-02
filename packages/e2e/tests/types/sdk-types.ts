@@ -2129,6 +2129,12 @@ server(manualServer) satisfies Service<ServerValue, false>;
 server({ executable: 'pnpm', port: 3000 }) satisfies Service<ServerValue>;
 server({ executable: 'pnpm', port: 3000, reuseExisting: true }) satisfies Service<ServerValue>;
 server({ executable: 'pnpm', env: ({ port }) => ({ PORT: String(port) }) }) satisfies Service<ServerValue>;
+server({ executable: 'node', port: 3000, env: { TOKEN: secrets.get('token') } }) satisfies Service<ServerValue>;
+server({ executable: 'node', env: async ({ port }) => ({ PORT: String(port), TOKEN: secrets.get('token') }) }) satisfies Service<ServerValue>;
+// @ts-expect-error a credential password is reserved for password fields
+server({ executable: 'node', port: 3000, env: { TOKEN: credentials.user('admin').password } });
+// @ts-expect-error command arguments cannot carry secret handles
+server({ executable: 'node', port: 3000, args: [secrets.get('token')] });
 server({
   executable: 'pnpm',
   autoStart: false,
@@ -2257,7 +2263,7 @@ defineService({
   },
 });
 
-// @ts-expect-error a server's env returns string values
+// @ts-expect-error a server's env rejects numbers
 server({ executable: 'node', env: () => ({ PORT: 4000 }) });
 
 // @ts-expect-error a target's platform is its engine's; the target declares none

@@ -7,6 +7,7 @@ import type { ResolvedConfig } from '../config/resolve.ts';
 import type { TargetSession } from '../engine/surface.ts';
 import type { DebugTrace } from '../internal/debug.ts';
 import { timestamp } from '../internal/ids.ts';
+import { isFileBase } from '../internal/urls.ts';
 import { Deadline } from '../internal/time.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import type { SecretResolver } from '../locator/screen.ts';
@@ -151,15 +152,23 @@ export class Invocation {
     const observation = await this.instrument(
       { kind: 'observation', phase: 'agent.observe' },
       async () => {
-        const pixelsAllowed = this.options.vision !== false;
+        const fileApp = isFileBase(this.session.baseUrl);
+        if (fileApp && this.treeWithheld) {
+          throw new AgentError(
+            'POLICY_DENIED',
+            `${this.options.api} was called with vision: 'only', but no screenshot of an app opened from a file is sent to a model`,
+          );
+        }
+        const pixelsAllowed = this.options.vision !== false && !fileApp;
+        const pixels = this.pixelTier && pixelsAllowed;
         const raw = await retryingObserve({
-          capture: () => this.session.observe(this.operation(), { pixels: this.pixelTier, pixelFallback: pixelsAllowed }),
+          capture: () => this.session.observe(this.operation(), { source: 'automatic', pixels, pixelFallback: pixelsAllowed }),
           guard: (cause) => this.checkDeadline(cause),
           signal: this.runtime.engine.signal,
         });
         const prepared = prepareObservation(raw, {
           redact: this.runtime.redact,
-          maxBytes: this.observationByteBudget(),
+          maxBytes: this.observationByteBudget(pixels),
           pixelsAllowed,
           appOrigin: this.runtime.engine.session.baseUrl?.origin,
         });
@@ -204,14 +213,14 @@ export class Invocation {
     );
   }
 
-  private observationByteBudget(): number {
+  private observationByteBudget(pixels: boolean): number {
     if (this.treeWithheld) return this.agent.config.maxObservationBytes;
     return observationByteBudget(
       {
         maxObservationBytes: this.agent.config.maxObservationBytes,
         maxInputTokens: this.agent.config.maxInputTokens,
       },
-      { fixedBytes: this.systemBytes, instructionBytes: this.instructionBytes, pixels: this.pixelTier },
+      { fixedBytes: this.systemBytes, instructionBytes: this.instructionBytes, pixels },
     );
   }
 
@@ -231,7 +240,6 @@ export class Invocation {
         buildPrompt({
           ...request.prompt,
           ...(this.options.params === undefined ? {} : { params: this.options.params }),
-          titlePath: this.runtime.attempt.titlePath,
           ...(this.treeWithheld ? { withholdTree: true } : {}),
           ...(repair === undefined
             ? {}

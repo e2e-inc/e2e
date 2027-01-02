@@ -1,14 +1,15 @@
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { installFakeLoopModel, loopCalls } from '../helpers/fake-loop-model.ts';
+import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
+import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { fakeCalls, installFakeModel, judgment } from '../helpers/fake-model.ts';
-import { createProject, resultByTitle, runExisting, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
+import { contentsUnder, createProject, resultByTitle, runExisting, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
 
 const SUITE = `import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('opens the file and a page beside it', async ({ app, context, screen }) => {
+test('opens the file and a page beside it', async ({ app, screen }) => {
   await app.open();
   await expect(screen.getByRole('heading', 'Home')).toBeVisible();
   await screen.navigate('pages/about.html');
@@ -29,6 +30,13 @@ test('screen.navigate refuses a file outside the directory', async ({ app, scree
   await app.open();
   await screen.navigate('../secret.html');
 });
+
+test('a failure after the page left the directory', async ({ app, screen }) => {
+  await app.open();
+  await screen.getByRole('link', 'Notes').tap();
+  await screen.waitForURL(/secret\\.html$/);
+  throw new Error('failed on the page outside');
+});
 `;
 
 const AGENT_SUITE = `import { test } from '@e2e-dev/web';
@@ -46,16 +54,48 @@ test('judges from the tree', async ({ app, agent }) => {
   await agent.assert('the page shows Home');
 });
 
-test('judges with vision on', async ({ app, agent }) => {
+test('judges from the tree with vision on', async ({ app, agent }) => {
   await app.open();
   await agent.assert('the page shows Home', { vision: true });
 });
 
-test('judges from pixels alone', async ({ app, agent }) => {
+test('refuses a judgment from pixels alone', async ({ app, agent }) => {
   await app.open();
   await agent.assert('the page shows Home', { vision: 'only' });
 });
+
+test('refuses an exploring judgment from pixels alone', async ({ app, agent }) => {
+  await app.open();
+  await agent.assert('the page shows Home', { explore: true, vision: 'only' });
+});
 `;
+
+const EXECUTOR_SUITE = `import { test } from '@e2e-dev/web';
+
+test('an executor judgment after the page left the directory', async ({ app, agent, screen }) => {
+  await app.open();
+  await screen.getByRole('link', 'Notes').tap();
+  await screen.waitForURL(/secret\\.html$/);
+  await agent.assert('the notes are shown');
+});
+
+test('an executor judgment on the app file', async ({ app, agent }) => {
+  await app.open();
+  await agent.assert('the page shows Home');
+});
+`;
+
+const observing: StepExecutor = {
+  name: 'observing',
+  async runStep(context) {
+    try {
+      await context.observe();
+      return { status: 'passed', summary: 'observed the screen' };
+    } catch (error) {
+      return { status: 'failed', summary: error instanceof Error ? error.message : String(error) };
+    }
+  },
+};
 
 const SITE = {
   'site/index.html': '<!doctype html><title>Home</title><h1>Home</h1><a href="pages/about.html">About</a><a href="../secret.html">Notes</a>',
@@ -81,9 +121,30 @@ describe('a file app', () => {
     expect(result.status, JSON.stringify(result.attempts.at(-1)?.error)).toBe('passed');
   });
 
-  it('keeps the screen text and a screenshot of a failure', () => {
+  it('keeps the screen text of a failure in the directory, and no screenshot', () => {
     const attempt = resultByTitle(outcome, 'screen.navigate refuses a file outside the directory').attempts[0]!;
-    expect(attempt.failure).toMatchObject({ url: expect.stringMatching(/index\.html$/), screen: expect.anything(), screenshot: expect.anything() });
+    expect(attempt.failure).toMatchObject({ url: expect.stringMatching(/index\.html$/), screen: expect.anything() });
+    expect(attempt.failure).not.toHaveProperty('screenshot');
+    expect(outcome.results.flatMap((result) => result.attempts.flatMap((each) => each.artifacts)).filter((artifact) => artifact.kind === 'screenshot')).toEqual([]);
+  });
+
+  it('keeps an explicit screenshot requested by the test', async () => {
+    const manual = createProject({
+      ...SITE,
+      'tests/manual.e2e.ts': `import { test } from '@e2e-dev/web';
+test('manual capture', async ({ app, screen }) => {
+  await app.open();
+  await screen.screenshot('manual');
+});`,
+    });
+    try {
+      const result = resultByTitle(await runExisting(manual, { appUrl: fileUrl(manual) }), 'manual capture');
+      expect(result.status).toBe('passed');
+      const screenshots = result.attempts[0]!.artifacts.filter((artifact) => artifact.kind === 'screenshot');
+      expect(screenshots).toEqual([expect.objectContaining({ redaction: 'incomplete' })]);
+    } finally {
+      manual.cleanup();
+    }
   });
 
   it('reports the file relative to the project as the app', () => {
@@ -103,20 +164,44 @@ describe('a file app', () => {
   });
 });
 
+describe('a file app whose page left the directory', () => {
+  let project: FixtureProject;
+  let outcome: RunOutcome;
+
+  beforeAll(async () => {
+    project = createProject({ 'tests/file.e2e.ts': SUITE, ...SITE });
+    outcome = await runExisting(project, { appUrl: fileUrl(project), runOptions: { grep: [/a failure after the page left/] } });
+  });
+
+  afterAll(() => project?.cleanup());
+
+  it('keeps where the failure was, and nothing of the screen: no tree, no screenshot, no trace screen', () => {
+    const attempt = resultByTitle(outcome, 'a failure after the page left the directory').attempts[0]!;
+    expect(attempt.error?.message).toContain('failed on the page outside');
+    expect(attempt.failure).toEqual({ url: expect.stringMatching(/secret\.html$/) });
+    expect(attempt.artifacts.filter((artifact) => artifact.kind === 'screenshot')).toEqual([]);
+    const kept = contentsUnder(path.join(project.dir, '.e2e')).filter(([, content]) => content.includes('TOP-SECRET-NOTES'));
+    expect(kept.map(([file]) => file)).toEqual([]);
+  });
+});
+
 describe('the agent on a file app', () => {
-  it('gets the screenshot it asks for, and is refused a file outside the directory by URL', async () => {
+  it('gets no pixels, is refused a file outside the directory by URL, and is shown nothing of one a link leads to', async () => {
     const model = installFakeLoopModel((call) => {
       if (call.turn === 1) return [{ toolName: 'screenshot', input: {} }];
       if (call.turn === 2) return [{ toolName: 'navigate', input: { url: '../secret.html' } }];
+      if (call.turn === 3) return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /link "Notes"/) } }];
       return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'read the notes' } }];
     });
     const project = createProject({ 'tests/agent.e2e.ts': AGENT_SUITE, ...SITE });
     try {
       const outcome = await runExisting(project, { appUrl: fileUrl(project), config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } } });
-      expect(loopCalls).toHaveLength(3);
-      expect(loopCalls[1]!.imageParts).toBe(1);
+      expect(loopCalls).toHaveLength(4);
+      expect(loopCalls.map((call) => call.imageParts)).toEqual([0, 0, 0, 0]);
+      expect(loopCalls[1]!.lastToolResult).toContain('UNSUPPORTED_CAPABILITY');
       expect(loopCalls[2]!.lastToolResult).toContain('POLICY_DENIED');
       expect(loopCalls[2]!.lastToolResult).toContain("stays in the directory of the app's file");
+      expect(loopCalls[3]!.lastToolResult).toContain("stays in the directory of the app's file");
       expect(resultByTitle(outcome, 'the agent cannot be led out of the directory').attempts).toHaveLength(1);
       for (const call of loopCalls) {
         expect([call.prompt, call.lastPrompt, ...call.toolResults].join('\n')).not.toContain('TOP-SECRET-NOTES');
@@ -133,14 +218,77 @@ describe('a judgment on a file app', () => {
 
   beforeAll(async () => {
     const judge = installFakeModel(() => judgment(true, 'the heading reads Home'));
-    project = createProject({ 'tests/judgment.e2e.ts': JUDGMENT_SUITE, ...SITE });
-    outcome = await runExisting(project, { appUrl: fileUrl(project), config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model: judge } } } });
+    const rows = Array.from({ length: 55 }, (_, i) => `<button>Review order ${i}</button>`).join('');
+    project = createProject({ 'tests/judgment.e2e.ts': JUDGMENT_SUITE, 'site/index.html': `${rows}<h1>Home</h1>` });
+    outcome = await runExisting(project, { appUrl: fileUrl(project), config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model: judge, maxInputTokens: 10_000 } } } });
   }, 120_000);
 
   afterAll(() => project?.cleanup());
 
-  it('sends the judge a screenshot when vision asks for one', () => {
-    expect(outcome.results.map((result) => result.status), JSON.stringify([outcome.report.run.errors, outcome.results.map((r) => r.attempts.at(-1)?.error)])).toEqual(['passed', 'passed', 'passed']);
-    expect(fakeCalls.map((call) => call.images.length)).toEqual([0, 1, 1]);
+  it('keeps the full tree budget when vision is on but a file app cannot supply a model image', () => {
+    expect(resultByTitle(outcome, 'judges from the tree').status, JSON.stringify([outcome.report.run.errors, outcome.results.map((r) => r.attempts.at(-1)?.error)])).toBe('passed');
+    expect(resultByTitle(outcome, 'judges from the tree with vision on').status).toBe('passed');
+    expect(fakeCalls.map((call) => call.images.length)).toEqual([0, 0]);
+    for (const call of fakeCalls) expect(call.observation).toContain('heading "Home"');
+  });
+
+  it('gives an exploring judge read-only guidance when a screenshot is unavailable', async () => {
+    const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Home is visible' } }]);
+    const exploring = createProject({
+      ...SITE,
+      'tests/judge.e2e.ts': `import { test } from '@e2e-dev/web';
+test('explores the file', async ({ app, agent }) => {
+  await app.open();
+  await agent.assert('the page shows Home', { explore: true, vision: true });
+});`,
+    });
+    try {
+      const run = await runExisting(exploring, { appUrl: fileUrl(exploring), config: { agents: { default: { model } } } });
+      const result = resultByTitle(run, 'explores the file');
+      expect(result.status, JSON.stringify(result.attempts.at(-1)?.error)).toBe('passed');
+      expect(loopCalls[0]!.imageParts).toBe(0);
+      expect(loopCalls[0]!.prompt).toContain('UNSUPPORTED_CAPABILITY');
+      expect(loopCalls[0]!.prompt).not.toContain('tap listed nodes');
+    } finally {
+      exploring.cleanup();
+    }
+  });
+
+  it("refuses vision: 'only' before any model call", () => {
+    const attempt = resultByTitle(outcome, 'refuses a judgment from pixels alone').attempts[0]!;
+    expect(attempt.error).toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining("vision: 'only', but no screenshot of an app opened from a file is sent to a model") });
+    const exploring = resultByTitle(outcome, 'refuses an exploring judgment from pixels alone').attempts[0]!;
+    expect(exploring.error).toMatchObject({ code: 'POLICY_DENIED' });
+    expect(fakeCalls).toHaveLength(2);
+  });
+
+  it('keeps no screenshot of the judged screen', () => {
+    const kept = outcome.results.flatMap((result) => result.attempts.flatMap((attempt) => attempt.artifacts)).filter((artifact) => artifact.kind === 'screenshot');
+    expect(kept).toEqual([]);
+  });
+});
+
+describe("an executor's judgment on a file app", () => {
+  let project: FixtureProject;
+  let outcome: RunOutcome;
+
+  beforeAll(async () => {
+    project = createProject({ 'tests/executor.e2e.ts': EXECUTOR_SUITE, ...SITE });
+    outcome = await runExisting(project, { appUrl: fileUrl(project), config: { tests: 'tests/**/*.e2e.ts', agents: { default: { executor: observing } } } });
+  }, 120_000);
+
+  afterAll(() => project?.cleanup());
+
+  it('keeps no screenshot of the page outside the directory', () => {
+    const attempt = resultByTitle(outcome, 'an executor judgment after the page left the directory').attempts[0]!;
+    expect(attempt.error?.message).toContain("stays in the directory of the app's file");
+    expect(attempt.failure).toEqual({ url: expect.stringMatching(/secret\.html$/) });
+    expect(attempt.artifacts.filter((artifact) => artifact.kind === 'screenshot')).toEqual([]);
+  });
+
+  it('keeps none of the app file either', () => {
+    const result = resultByTitle(outcome, 'an executor judgment on the app file');
+    expect(result.status, JSON.stringify(result.attempts.at(-1)?.error)).toBe('passed');
+    expect(result.attempts[0]!.artifacts.filter((artifact) => artifact.kind === 'screenshot')).toEqual([]);
   });
 });

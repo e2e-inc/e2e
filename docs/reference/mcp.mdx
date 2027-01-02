@@ -480,6 +480,9 @@ The viewport as an image.
 { "tool": "screenshot", "args": { "path": "screenshots/checkout.png" } }
 ```
 
+- On [file apps](/reference/config#a-file-as-the-app), you can explicitly
+  request `screenshot` and use `tap_at` on the returned image. Automatic model
+  screenshots stay off.
 - From then on every action result carries a fresh screenshot.
 - It isn't masked, after a secret fill too. See
   [screenshots after a secret fill](/reference/security#screenshots-after-a-secret-fill).

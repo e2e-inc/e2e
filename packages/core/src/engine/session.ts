@@ -9,7 +9,7 @@ import {
 } from '../internal/errors.ts';
 import { baseMediaType, writeBlob } from '../internal/blob.ts';
 import { requireKey } from '../internal/keys.ts';
-import { normalizeBaseUrl, type NormalizedBaseUrl } from '../internal/urls.ts';
+import { isFileBase, leftFileApp, normalizeBaseUrl, type NormalizedBaseUrl } from '../internal/urls.ts';
 import { pollDelay, sleep, withAbort } from '../internal/time.ts';
 import { screenPixels } from './screen-pixels.ts';
 import type {
@@ -428,7 +428,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   let screenRevision = 0;
   const traced = options.traced === true;
   const showScreen = (observation: Observation): void => {
-    if (!traced) return;
+    if (!traced || leftFileApp(observation.location, declared.baseUrl) !== undefined) return;
     try {
       screenSink?.(observation);
     } catch {
@@ -605,8 +605,10 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       return handle?.storage === undefined ? undefined : restoreState;
     },
     async observe(operation, observeOptions) {
-      const requested = observeOptions?.pixels === true;
-      const fallback = observeOptions?.pixelFallback === true;
+      const source = observeOptions?.source;
+      const pixelsAllowed = source !== 'automatic' || !isFileBase(declared.baseUrl);
+      const requested = pixelsAllowed && observeOptions?.pixels === true;
+      const fallback = pixelsAllowed && observeOptions?.pixelFallback === true;
       const snapshot = await observeRaw(operation, {
         ...(requested ? { pixels: true } : {}),
         ...(fallback ? { pixelFallback: true } : {}),
@@ -615,6 +617,10 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         ...(observeOptions?.scale === undefined ? {} : { scale: observeOptions.scale }),
       });
       if (operation.signal.aborted) throw callAborted(operation.signal, 'observation');
+      if (source !== undefined) {
+        const problem = leftFileApp(snapshot.location, declared.baseUrl);
+        if (problem !== undefined) throw new ConfigurationError('POLICY_DENIED', problem);
+      }
       const tabs = observedTabs(snapshot.screens);
       const minted = `${OBSERVE_REVISION_PREFIX}${revision + 1}`;
       const metadata = {
@@ -638,7 +644,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         memory(operation).root = metadata.root;
         return { ...metadata, kind: 'pixels', pixels };
       }
-      const pixels = snapshot.pixels !== undefined ? screenPixels(snapshot.pixels, snapshot.viewport) : undefined;
+      const pixels = pixelsAllowed && snapshot.pixels !== undefined ? screenPixels(snapshot.pixels, snapshot.viewport) : undefined;
       revision += 1;
       memory(operation).root = metadata.root;
       const observation: Observation = {

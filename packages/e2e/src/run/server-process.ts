@@ -1,13 +1,16 @@
 import net from 'node:net';
 import { ConfigurationError, errorMessage, InfrastructureError, isE2EError } from '@e2e-dev/core/lib/internal/errors';
 import { cancelledError, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
+import { processSecrets, resolveSecretValue } from '@e2e-dev/core/lib/run/secrecy';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
 import { checkLog, commandArgs, DEFAULT_STARTUP_TIMEOUT_MS, returnedEnv } from '../config/command.ts';
-import { isCiMode } from '../config/project.ts';
+import { isCiMode, type ResolvedConfig } from '../config/project.ts';
 import type { ServerSpec } from '../config/server.ts';
 import type { ServerValue, ServiceNeeds, ServiceStartContext } from '../types/services.ts';
 import type { NoticeLevel } from './events.ts';
 import { ManagedProcess } from './managed-process.ts';
+
+export type ServerSecrets = Pick<ResolvedConfig, 'credentials' | 'secrets' | 'allSecrets'>;
 
 type ServerStartContext = Omit<ServiceStartContext<ServiceNeeds>, 'notice'> & {
   readonly notice: (message: string, level?: NoticeLevel) => void;
@@ -16,6 +19,7 @@ type ServerStartContext = Omit<ServiceStartContext<ServiceNeeds>, 'notice'> & {
 export async function* runServer(
   spec: ServerSpec,
   { signal, services, projectRoot, env, notice, fail }: ServerStartContext,
+  secrets?: ServerSecrets,
 ): AsyncGenerator<ServerValue, void, undefined> {
   checkLog(spec.log, 'server()', projectRoot);
   const port = spec.port ?? (await freePort(spec.host));
@@ -40,6 +44,20 @@ export async function* runServer(
     env,
     notice,
     unexpectedExit: fail,
+    resolveSecret: (secret) => {
+      if (secrets === undefined) throw new ConfigurationError('SECRET_UNAVAILABLE', 'server() env needs the original service start context to resolve secrets.get()');
+      return withTimeout(
+        withAbort(() => resolveSecretValue(secret, secrets, processSecrets, async (provider) => {
+          try {
+            return await provider();
+          } catch {
+            throw new ConfigurationError('SECRET_UNAVAILABLE', `server() env could not resolve secret "${secret.name}" from its provider`);
+          }
+        }), signal, cancelledError),
+        Math.max(deadline - Date.now(), 0),
+        () => new InfrastructureError('APP_UNREACHABLE', `server() env didn't resolve secret "${secret.name}" within ${timeoutMs} ms`),
+      );
+    },
   });
   let ready = false;
   try {

@@ -38,22 +38,21 @@ export interface Secrets {
    * Returns an opaque `Secret` reference by name for an entry declared under
    * `config.secrets`. A credential's password is not one of them: it is
    * `credentials.user(name).password`. Test code cannot read the value;
-   * `locator.fill`, `agent.act` params accept the reference and resolve it
-   * against the active run's `config.secrets`. `agent.assert` and
+   * `locator.fill`, `agent.act` params, and `server()` env resolve the
+   * reference against the active run's `config.secrets`. `agent.assert` and
    * `agent.waitFor` params check that the name is configured; their secrets
    * are never filled. An unconfigured name fails the step with
    * `SECRET_UNAVAILABLE` when used during a run.
    */
-  get(name: string): Secret;
+  get(name: string): Secret & { readonly purpose: 'generic-secret' };
 }
 
 /**
- * Resolves a secret's plaintext at fill time — a vault lookup, a freshly
- * computed TOTP — instead of a value baked at config load. Called on every
- * fill after the full authorization policy passes; the resolved value goes
- * straight to the trusted driver, joins runner-side redaction, and is never
- * logged, cached, or sent to a model. Like executors and stores, a provider
- * never crosses a process boundary: workers re-resolve the config module.
+ * Called for each authorized fill or to supply an explicitly configured
+ * server environment variable. The process that resolves the value registers
+ * it for text redaction before passing it to the driver or child process.
+ * Test workers load the provider separately. They do not automatically know
+ * values resolved only at server startup.
  */
 export type SecretProvider = () => string | Promise<string>;
 
@@ -74,7 +73,7 @@ export interface CredentialConfig {
   password: string | SecretProvider;
 }
 
-/** One `config.secrets` entry: the value itself, or a provider computing it at fill time. */
+/** One `config.secrets` entry: the value itself, or a provider called for a fill or a server environment. */
 export type SecretConfig = string | SecretProvider;
 
 export const MIN_SECRET_LENGTH = 6;

@@ -9,7 +9,7 @@ import { digestTargets } from '../../src/config/targets.ts';
 import { isCiMode, resolveProjectConfig, type CliOverrides } from '../../src/config/project.ts';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { ConfigurationError, defineEngine } from '@e2e-dev/core/lib/engine/index';
-import { secrets } from '@e2e-dev/core/lib/secrets';
+import { secretHandle, secrets } from '@e2e-dev/core/lib/secrets';
 import { server } from '../../src/config/server.ts';
 import type { Target } from '../../src/types/project.ts';
 import type { ServerOptions } from '../../src/types/services.ts';
@@ -437,7 +437,7 @@ describe('resolveConfig', () => {
     );
   });
 
-  it('takes a server executable, and only strings in its args and env, naming secrets.get() for a handle', () => {
+  it('accepts secrets.get() in server env and keeps arguments string-only', () => {
     expect(() => serverOf({ executable: 'node' })).not.toThrow();
     expect(() => server({ executable: '', port: 3000 })).toThrow(/^server\(\)\.executable is required/);
     expect(() => server({ executable: 'node', args: ['server.mjs', 3000] } as never)).toThrow(
@@ -445,15 +445,18 @@ describe('resolveConfig', () => {
     );
     expect(() => serverOf({ executable: 'node', env: { PORT: '3000', UNSET: undefined } } as never)).not.toThrow();
     expect(() => server({ executable: 'node', env: ['PORT=3000'] } as never)).toThrow(
-      'server().env must be an object of variable names to strings, or a function that returns one',
+      'server().env must map variable names to strings or secrets.get(name) references, or be a function that returns that mapping',
     );
     expect(() => server({ executable: 'node', env: { PORT: 3000 } } as never)).toThrow(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'server().env.PORT must be a string, got 3000' }),
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'server().env.PORT must be a string or a secrets.get(name) reference, got 3000' }),
     );
-    expect(() => server({ executable: 'node', env: { API_KEY: secrets.get('API_KEY') } } as never)).toThrow(
+    expect(() => server({ executable: 'node', port: 3000, env: { API_KEY: secrets.get('API_KEY') } })).not.toThrow();
+    const password = secretHandle({ name: 'admin.password', purpose: 'password' });
+    expect(() => server({ executable: 'node', port: 3000, env: { PASSWORD: password } } as never)).toThrow('server().env.PASSWORD');
+    expect(() => server({ executable: 'node', args: [secrets.get('API_KEY')] } as never)).toThrow(
       expect.objectContaining({
         code: 'INVALID_CONFIG',
-        message: expect.stringMatching(/^server\(\)\.env\.API_KEY must be a string, got secrets\.get\("API_KEY"\)/),
+        message: expect.stringMatching(/^server\(\)\.args\[0\] must be a string.*env/u),
       }),
     );
     expect(() => `--token=${String(secrets.get('db'))}`).toThrow(

@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import { insideProjectRoot } from '@e2e-dev/core/lib/internal/paths';
-import { isSecret } from '@e2e-dev/core/lib/secrets';
+import { isSecret, isSecretReference } from '@e2e-dev/core/lib/secrets';
+import type { Secret } from '@e2e-dev/core/lib/types';
 import { describeValue } from '@e2e-dev/core/lib/config/validate';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import type { ServerOptions } from '../types/services.ts';
@@ -9,12 +10,14 @@ import type { ServerOptions } from '../types/services.ts';
 export const DEFAULT_STARTUP_TIMEOUT_MS = 60_000;
 export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
 
+type CommandEnv = Readonly<Record<string, string | Secret>>;
+
 export type SpawnedCommand = Readonly<Pick<ServerOptions, 'executable' | 'cwd' | 'inheritEnv' | 'startupTimeout' | 'shutdownTimeout' | 'log' | 'reuseExisting'>> & {
   readonly args?: readonly string[] | undefined;
-  readonly env?: Readonly<Record<string, string>> | undefined;
+  readonly env?: CommandEnv | undefined;
 };
 
-function commandString(value: unknown, label: string): string {
+function commandString(value: unknown, label: string, expected = 'a string'): string {
   if (typeof value === 'string') {
     if (value.includes('{port}')) {
       throw new ConfigurationError('INVALID_CONFIG', `${label} uses {port}, which is not a placeholder; build it with a function of { port }, like args: ({ port }) => ['dev', '--port', String(port)]`);
@@ -24,10 +27,10 @@ function commandString(value: unknown, label: string): string {
   if (isSecret(value)) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      `${label} must be a string, got secrets.get(${JSON.stringify(value.name)}): a command takes the value itself, read from process.env`,
+      `${label} must be a string. Pass secrets.get(name) directly in server() env and keep secrets out of command arguments`,
     );
   }
-  throw new ConfigurationError('INVALID_CONFIG', `${label} must be a string, got ${describeValue(value)}`);
+  throw new ConfigurationError('INVALID_CONFIG', `${label} must be ${expected}, got ${describeValue(value)}`);
 }
 
 export function commandArgs(value: unknown, label: string): readonly string[] {
@@ -52,12 +55,18 @@ export function inheritPattern(value: unknown, label: string): string {
   return value;
 }
 
-export function envVariables(env: Readonly<Record<string, unknown>>, label: string): Readonly<Record<string, string>> {
+export function envVariables(env: Readonly<Record<string, unknown>>, label: string): CommandEnv {
   return Object.freeze(
     Object.fromEntries(
       Object.entries(env)
         .filter(([, entry]) => entry !== undefined)
-        .map(([key, entry]) => [key, commandString(entry, `${label}.${key}`)]),
+        .map(([key, entry]): [string, string | Secret] => {
+          if (isSecret(entry)) {
+            if (isSecretReference(entry)) return [key, entry];
+            throw new ConfigurationError('INVALID_CONFIG', `${label}.${key} needs a secrets.get(name) reference, not a credential password`);
+          }
+          return [key, commandString(entry, `${label}.${key}`, 'a string or a secrets.get(name) reference')];
+        }),
     ),
   );
 }
@@ -68,9 +77,9 @@ export function checkLog(log: string | undefined, label: string, projectRoot: st
   }
 }
 
-export function returnedEnv(returned: unknown, label: string): Readonly<Record<string, string>> {
+export function returnedEnv(returned: unknown, label: string): CommandEnv {
   if (!isPlainObject(returned)) {
-    throw new ConfigurationError('INVALID_CONFIG', `${label} env must return an object of variable names to strings, like { PORT: '3000' }, got ${typeof returned === 'string' ? 'a string' : describeValue(returned)}`);
+    throw new ConfigurationError('INVALID_CONFIG', `${label} env must return an object of strings or secrets.get(name) references, like { PORT: '3000' }, got ${typeof returned === 'string' ? 'a string' : describeValue(returned)}`);
   }
   return envVariables(returned, `${label} env`);
 }

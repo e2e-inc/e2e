@@ -5,7 +5,6 @@ import { BUILT_IN_AGENT, BUILT_IN_CAPABILITIES } from './agent-brand.ts';
 import { AgentError } from './error.ts';
 import type { ActionContext, ExecutorObservation, ExecutorObserveOptions, ReplayedPrefix, StepExecutor, StepExecutorContext } from './executor.ts';
 import { interactiveNodeCount } from './observation.ts';
-import { testTitleLine } from './prompts.ts';
 import { grammarTools } from './primitives.ts';
 import { ScreenPresenter } from './screen-update.ts';
 import { compactScreenHistory, compactScreenshotHistory } from './transcript-compaction.ts';
@@ -163,9 +162,9 @@ function openingPrompt(
   extra: readonly string[],
   observation: ExecutorObservation,
 ): string | ModelMessage[] {
-  const title = testTitleLine(context.attempt.titlePath);
+  const { titlePath } = context.attempt;
   const parts = [
-    ...(title === undefined ? [] : [title]),
+    ...(context.step.kind === 'act' && titlePath.length > 0 ? [`Test: ${titlePath.join(' > ')}`] : []),
     lead,
     ...(context.step.params === undefined ? [] : [`Step parameters:\n${JSON.stringify(context.step.params)}`]),
     ...extra,

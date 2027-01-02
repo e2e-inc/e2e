@@ -120,10 +120,12 @@ These calls fail with `POLICY_DENIED`.
 
 - The runner doesn't re-check redirects or attach to popup pages. Register
   `context.onDialog` to handle browser dialogs.
-- On a file target, only navigation is limited to the app's directory. A
-  link or a script in the page can still take the browser to any file it can
-  read, and agent steps, screenshots, traces, and
-  [`video`](/reference/config#video) see that page like any other.
+- On a file target, the runner keeps screenshots out of model observations
+  and automatic assertion and failure evidence. A link or script can still
+  open a file outside the app's directory. The runner withholds that page's
+  tree from agent observations, failure evidence, and trace screens.
+  The URL can still appear. Explicit screenshots and
+  [`video`](/reference/config#video) can record what the browser displays.
 - The agent can open every file in the directory of the app's file. In a
   project root that includes `.env` and `.git`.
 
@@ -195,9 +197,10 @@ The model never sees or picks the value.
 
 ### Screenshots after a secret fill
 
-A secret fill doesn't turn screenshots off. The model, the pixel tools, and
-the artifacts the runner keeps get the same screenshots before and after a
-fill.
+A secret fill doesn't turn screenshots off. Where screenshots are enabled,
+the model, pixel tools, and stored artifacts can receive images both before
+and after a fill. [File apps](/reference/config#a-file-as-the-app) disable
+model screenshots and automatic assertion and failure screenshots.
 
 <Warning>
 Nothing masks a screenshot. A password field looks as the app draws it,
@@ -264,13 +267,14 @@ agent's `system`, and an `e2e explore` goal.
 | Rule | Detail |
 | --- | --- |
 | Forms matched | The whole value: as written, JSON-escaped, or URL-encoded. A value with leading or trailing whitespace, such as a file's final newline, also matches without it if at least 6 characters remain. The match is case-sensitive. |
+| Secret providers | If a provider throws while `server()` resolves `env`, the error names the secret and omits the provider exception. A fill can still report the provider error, so keep sensitive data out of exceptions. |
 | When | Text is redacted once, as it's captured, with the values known by then. A value a secret provider returns later isn't masked in text already recorded. |
 | Observed screen | Every string (names, text, values, test ids, attributes, selectors, frame paths) is redacted once, before the model, an executor's tree, a replay cache descriptor, or a replay check reads it. |
 | Titles | Redacted when the runner collects the test file. The test id, `--grep`, reporters, and artifact and failure-page file names see `<secret:name>`. Two titles that differ only in a secret value are a duplicate title path. |
 | Tags | `--tag` and `--exclude-tag` match the original tags. Listings, reports, custom test filters, and tag diagnostics mask registered values. Marker commas appear as `%2C`. If the resulting tag contains a registered secret, the whole tag is replaced with `…`. |
 | Executors | A custom executor's `ctx.step` and the built-in agent's prompt carry the marker, so only a handle can type the real value. |
 | Config output | Output printed while the config loads streams as lines finish (to stderr during `run`, `explore`, and `merge-reports`, and to stdout during commands like `list` and `doctor`), before the config's own secrets are known. Only provider keys already in the environment are masked in it. |
-| Minimum length | A static value shorter than 6 characters is `INVALID_CONFIG`. A provider that returns one fails the fill. |
+| Minimum length | A static value shorter than 6 characters is `INVALID_CONFIG`. A shorter provider value fails the fill or server start. |
 | Assertions | Unaffected. Redaction rewrites only what the runner reports. |
 | Cache entries | e2e redacts secrets known when a step is recorded, so those values aren't written to the cache. If a value becomes a secret later in the run, such as when a secret provider returns it in a later step or later in the same step after a tool call recorded its input or output digest, it can remain in the cache entry. |
 | Network traces | Traced web runs record request URLs (with userinfo, query strings, and fragments stripped), timing, and bounded uncompressed 4xx/5xx response bodies; 2xx/3xx response bodies are never captured. An attempt that keeps no trace, such as a passing one under the default `trace: 'retain-on-failure'`, keeps the request metadata in `report.json` but drops the 4xx/5xx bodies. Redaction matches registered `Secret` values and provider keys only, so register any sensitive value that can appear in a URL path or 4xx/5xx error body as a `Secret`. Setting `trace: 'off'` stops response body capture and 2xx/3xx step network events; failed requests and 4xx/5xx responses still record their stripped URL path in `appLog` (`report.json`). |
@@ -298,7 +302,7 @@ older `e2e` installations in the supported peer range (`>=0.26.0 <1`).
 | Length | A value shorter than 20 characters, such as the placeholder `ollama` for a local model server, is left alone. Name a shorter real key under [`secrets`](/reference/config#secrets). |
 | Output | Output is redacted a line at a time. A prompt printed without a newline shows with the next output, and is lost if the test then blocks the process until it is stopped. |
 | When they're read | Once, at the start of the run and after the config loads, so a config that loads a `.env` file is covered. Pass a key a test loads later to [`registerProviderKey`](/executors#provider-keys). |
-| Downloads | An app can serve a runner key passed through `inheritEnv`. To cover a key supplied only through a `server()`'s `env`, also declare its value under `secrets`. See [Downloads](#downloads) for scan limits. |
+| Downloads | An app can display or serve a value it received through `env` or `inheritEnv`. If a test session needs to mask that value, use a static `secrets` entry. A secret provider value resolved only at server startup is not automatically known to the test session and can still appear in model input or [downloads](#downloads). |
 | Errors | When a step throws `MODEL_PROVIDER_FAILED`, `CONTEXT_OVERFLOW`, or `MODEL_OUTPUT_INVALID`, the caught error has redacted text and omits the provider SDK's raw cause. Match by `error.code`. |
 | Sessions | A provider key is never added to a [session](#sessions)'s saved secrets. What the app keeps in its own state, such as browser storage, is saved as the app wrote it, encrypted. |
 | A key that is also a secret | Shows under your secret's name. |
@@ -374,7 +378,8 @@ Redaction matches strings. These pass through:
 - in an `e2e explore --changed-since` brief and the diff a
   [test filter](/filters) reads, a multi-line value, since git starts each
   line with a `+`, `-`, or space,
-- a `server()` `log`: the runner captures your app's output as written,
+- a [`server()` log](/reference/config#server), which holds the app's output
+  as written, and unregistered `env` or `inheritEnv` values in error excerpts,
 - a [project tool](/tools)'s name and input schema, and the descriptions in an
   [`agent.extract`](/reference/agent#agent-extract) schema. You write them, so e2e doesn't
   redact them.

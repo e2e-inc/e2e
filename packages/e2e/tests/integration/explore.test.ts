@@ -291,7 +291,7 @@ describe('e2e explore', () => {
     expect(result.attempts.at(-1)!.error?.message).toContain('exploration found 1 issue(s)');
     expect(result.attempts[0]!.steps.map((step) => step.api)).toEqual(['app.open', 'agent.extract', 'agent.act', 'agent.extract']);
     expect(loopCalls[0]!.toolNames).toContain(FINDING_TOOL_NAME);
-    expect(fakeCalls[0]!.prompt).toContain('Test: Explore the home page and find bugs');
+    expect(fakeCalls[0]!.prompt).toContain('Goal: Explore the home page and find bugs');
     const written = JSON.parse(readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8')) as typeof outcome.report;
     expect(written.run.explore).toEqual(record);
   }, 120_000);
@@ -501,7 +501,7 @@ describe('e2e explore', () => {
     const result = outcome.report.run.results[0]!;
     expect(result.titlePath).toEqual(['Explore the home page with key <secret:probe>']);
     expect(outcome.report.run.explore!.goal).toBe('Explore the home page with key <secret:probe>');
-    expect(fakeCalls[0]!.prompt).toContain('Test: Explore the home page with key <secret:probe>');
+    expect(fakeCalls[0]!.prompt).toContain('Goal: Explore the home page with key <secret:probe>');
     expect(loopCalls.length).toBeGreaterThan(0);
     expect(loopCalls[0]!.prompt).toContain('Test: Explore the home page with key <secret:probe>');
     const paths = result.attempts[0]!.artifacts.map((artifact) => artifact.path ?? '');

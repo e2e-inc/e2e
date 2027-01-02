@@ -34,6 +34,8 @@ engine: web({ app: { url: process.env.APP_URL ?? 'http://localhost:3000' } }),
 A URL without a scheme uses HTTPS, or HTTP for a loopback host. Plain HTTP
 works only on a loopback host. A `file:` URL opens
 [one file from disk](/reference/config#a-file-as-the-app), with no server.
+On a file app the agent reads the semantic tree only. To use model vision,
+serve the app on a loopback HTTP address.
 
 ### Let the runner start it
 

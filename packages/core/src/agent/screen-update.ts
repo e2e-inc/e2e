@@ -238,7 +238,7 @@ export class ScreenPresenter {
     const { pixels } = observation;
     if (pixels !== undefined) return { text: `${text}\n\n${screenshotNote(pixels)}`, pixels };
     if (observation.pixelsWithheld === undefined) return text;
-    return `${text}\n\nNo screenshot: this engine captures no pixels (UNSUPPORTED_CAPABILITY). Work from the tree and tap listed nodes by id.`;
+    return `${text}\n\nNo screenshot is available for this step (UNSUPPORTED_CAPABILITY). Use the listed nodes instead.`;
   }
 }
 

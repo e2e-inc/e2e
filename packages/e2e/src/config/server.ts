@@ -1,16 +1,29 @@
 import { isIP } from 'node:net';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
+import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
 import { isRecord, obj } from '@e2e-dev/core/lib/internal/objects';
 import { isPlainObject, rejectUnknownKeys } from '@e2e-dev/core/lib/internal/options';
 import { MAX_TIMER_MS } from '@e2e-dev/core/lib/internal/time';
 import { describeValue, optionalBoolean, timerMs } from '@e2e-dev/core/lib/config/validate';
 import type { AutoStartOf, NeedsOf, ServerOptions, ServerValue, Service, ServiceDeclaration, ServiceNeeds } from '../types/services.ts';
-import { runServer } from '../run/server-process.ts';
+import { runServer, type ServerSecrets } from '../run/server-process.ts';
 import { commandArgs, DEFAULT_SHUTDOWN_TIMEOUT_MS, DEFAULT_STARTUP_TIMEOUT_MS, envVariables, inheritPattern } from './command.ts';
 
 const SERVICE_MARGIN_MS = 5_000;
 
 export type ServerSpec = ReturnType<typeof checkServer>;
+
+const startServer = realmSlot<(spec: ServerSpec) => ReturnType<typeof runServer>>('e2e.server.start.v1');
+
+export function bindServerSecrets(service: Service<object, boolean>, secrets: ServerSecrets): Service<object, boolean> {
+  return {
+    ...service,
+    start(context) {
+      startServer.set(context, (spec) => runServer(spec, context, secrets));
+      return service.start(context);
+    },
+  };
+}
 
 const SERVER_KEYS: readonly string[] = Object.keys({
   executable: true,
@@ -51,7 +64,7 @@ export function server(options: ServerOptions<boolean, ServiceNeeds>): Service<S
     ...obj({ autoStart: options.autoStart, needs: options.needs }),
     startupTimeout: Math.min((spec.startupTimeout ?? DEFAULT_STARTUP_TIMEOUT_MS) * 2 + shutdown + SERVICE_MARGIN_MS, MAX_TIMER_MS),
     shutdownTimeout: Math.min(shutdown + SERVICE_MARGIN_MS, MAX_TIMER_MS),
-    start: (context) => runServer(spec, context),
+    start: (context) => startServer.get(context)?.(spec) ?? runServer(spec, context),
   };
 }
 
@@ -68,7 +81,7 @@ function checkServer(options: ServerOptions<boolean, ServiceNeeds>) {
   }
   const fixedArgs = Array.isArray(args) ? commandArgs(args, `${label}.args`) : args;
   if (env !== undefined && typeof env !== 'function' && !isRecord(env)) {
-    throw new ConfigurationError('INVALID_CONFIG', `${label}.env must be an object of variable names to strings, or a function that returns one`);
+    throw new ConfigurationError('INVALID_CONFIG', `${label}.env must map variable names to strings or secrets.get(name) references, or be a function that returns that mapping`);
   }
   const fixedEnv = env === undefined || typeof env === 'function' ? env : envVariables(env, `${label}.env`);
   if (inheritEnv !== undefined && !Array.isArray(inheritEnv)) {
