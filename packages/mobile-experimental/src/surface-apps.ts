@@ -60,6 +60,7 @@ const LAUNCH_READ_RETRY_CAP_MS = 10_000;
 const LAUNCH_FRONT_CAP_MS = 2_000;
 
 interface OpenApps {
+  readonly resolvedIds: Map<string, string>;
   readonly launched: Map<string, string>;
   readonly suspects: Map<string, Suspicion>;
   pinnedId: string | undefined;
@@ -99,7 +100,7 @@ export class SurfaceApps {
   }
 
   openHandle(): void {
-    this.open = { launched: new Map(), suspects: new Map(), pinnedId: undefined, session: undefined };
+    this.open = { resolvedIds: new Map(), launched: new Map(), suspects: new Map(), pinnedId: undefined, session: undefined };
   }
 
   closeHandle(): void {
@@ -167,17 +168,48 @@ export class SurfaceApps {
     return result;
   }
 
-  private async findApp(app: string, operation: Operation): Promise<string | undefined> {
-    if (isBundleId(app)) return app;
-    const known = this.open?.launched.get(app);
-    if (known !== undefined) return known;
-    const apps = await this.link.command('list apps', (driver, call) => driver.listApps(call), operation);
-    const name = app.toLowerCase();
-    return (apps.find((entry) => entry.bundleId === app || entry.name === app) ?? apps.find((entry) => entry.name?.toLowerCase() === name))?.bundleId;
+  private get physicalIos(): boolean {
+    return this.platform === 'ios' && this.link.requireDriver().session.device.kind === 'device';
   }
 
-  private async bundleIdOf(app: string, operation: Operation, action: string): Promise<string> {
-    const bundleId = await this.findApp(app, operation);
+  private async findApp(app: string, operation: Operation, verifyId = false): Promise<string | undefined> {
+    if (!isBundleId(app)) return this.open?.launched.get(app) ?? this.listedApp(app, operation);
+    const known = this.open?.resolvedIds.get(app);
+    if (known !== undefined) return known;
+    if (!verifyId || this.open?.launched.get(app) === app) return app;
+    return (await this.listedApp(app, operation)) ?? app;
+  }
+
+  private async listedApp(app: string, operation: Operation): Promise<string | undefined> {
+    const { open } = this;
+    const apps = await this.link.command('list apps', (driver, call) => driver.listApps(call), operation);
+    const name = app.toLowerCase();
+    const id = (apps.find((entry) => entry.bundleId === app) ?? apps.find((entry) => entry.name === app) ?? apps.find((entry) => entry.name?.toLowerCase() === name))?.bundleId;
+    if (id === undefined) open?.resolvedIds.delete(app);
+    else if (isBundleId(app)) open?.resolvedIds.set(app, id);
+    return id;
+  }
+
+  private async retryByName(error: unknown, app: string | undefined, id: string | undefined, operation: Operation): Promise<string> {
+    const failure = driverFailure(error);
+    if (failure?.code !== 'APP_NOT_INSTALLED' || failure.delivered) throw error;
+    if (app === undefined || app !== id || !isBundleId(app)) throw error;
+    const listed = await this.listedApp(app, operation);
+    if (listed === undefined || listed === id) throw error;
+    return listed;
+  }
+
+  private async withApp<T>(app: string, operation: Operation, action: string, run: (id: string) => Promise<T>, verifyId = false): Promise<T> {
+    const id = await this.bundleIdOf(app, operation, action, verifyId);
+    try {
+      return await run(id).catch(async (cause: unknown) => run(await this.retryByName(cause, app, id, operation)));
+    } catch (cause) {
+      throw appNotInstalled(cause, app, this.link.where, action);
+    }
+  }
+
+  private async bundleIdOf(app: string, operation: Operation, action: string, verifyId = false): Promise<string> {
+    const bundleId = await this.findApp(app, operation, verifyId);
     if (bundleId !== undefined) return bundleId;
     throw appNotInstalled(new DriverCallError({ code: 'APP_NOT_INSTALLED', message: `${app} is not installed`, delivered: false, retryable: false }), app, this.link.where, action);
   }
@@ -225,10 +257,9 @@ export class SurfaceApps {
   }
 
   private async launchApp(app: string, { relaunch, arguments: launchArguments }: AppStart, operation: Operation): Promise<void> {
-    const bundleId = await this.bundleIdOf(app, operation, 'open');
-    const params: AppOpenParams = { bundleId, relaunch, arguments: launchArguments, environment: {} };
-    const opened = await this.appCommand(`open ${app}`, (driver, call) => driver.openApp(params, call), operation).catch((error: unknown) => {
-      throw appNotInstalled(error, app, this.link.where);
+    const opened = await this.withApp(app, operation, 'open', (bundleId) => {
+      const params: AppOpenParams = { bundleId, relaunch, arguments: launchArguments, environment: {} };
+      return this.appCommand(`open ${app}`, (driver, call) => driver.openApp(params, call), operation);
     });
     this.launched(app, opened);
     if (relaunch) this.host.rest.noteRelaunch();
@@ -311,11 +342,10 @@ export class SurfaceApps {
 
   private async permission(permission: Permission, state: PermissionState, app: string, operation: Operation): Promise<void> {
     const label = `permission ${permission} ${state}`;
-    const bundleId = await this.bundleIdOf(app, operation, `${label} for`);
-    if (this.open?.suspects.has(bundleId) === false) this.open.suspects.set(bundleId, 'unknown');
-    await this.link.command(label, (driver, call) => driver.setPermission({ bundleId, permission, state }, call), operation).catch((error: unknown) => {
-      throw appNotInstalled(error, app, this.link.where, `${label} for`);
-    });
+    await this.withApp(app, operation, `${label} for`, (bundleId) => {
+      if (this.open?.suspects.has(bundleId) === false) this.open.suspects.set(bundleId, 'unknown');
+      return this.link.command(label, (driver, call) => driver.setPermission({ bundleId, permission, state }, call), operation);
+    }, state === 'reset' && this.physicalIos);
   }
 
   private launched(target: string | undefined, { bundleId, name }: ForegroundAppInfo): void {
@@ -393,7 +423,7 @@ export class SurfaceApps {
       }
       const running = target !== undefined && target === pinned ? await this.isRunning(target, operation) : 'yes';
       let start = target === undefined || running === 'yes' ? undefined : await this.prepareStart(target, running, {}, operation);
-      const bundleId = target === undefined ? undefined : await this.bundleIdOf(target, operation, 'open');
+      let bundleId = target === undefined ? undefined : await this.bundleIdOf(target, operation, 'open', this.physicalIos && start?.relaunch !== true);
       const driver = this.link.requireDriver();
       let pending: Promise<Envelope<ForegroundAppInfo>> | undefined;
       const openLink = (): Promise<ForegroundAppInfo> => {
@@ -412,8 +442,11 @@ export class SurfaceApps {
       };
       try {
         const opened = await openLink().catch(async (cause: unknown) => {
-          if (target === undefined || start?.relaunch === true || !isAppCrashed(cause)) throw cause;
-          start = await this.prepareStart(target, 'no', {}, operation);
+          if (target !== undefined && start?.relaunch !== true && isAppCrashed(cause)) {
+            start = await this.prepareStart(target, 'no', {}, operation);
+          } else {
+            bundleId = await this.retryByName(cause, target, bundleId, operation);
+          }
           return openLink();
         });
         sameHandle();
@@ -451,9 +484,10 @@ export class SurfaceApps {
     if (reinstall && app === undefined) {
       throw invalidState("reinstall needs an app: pass `app`, or pin one with the engine's app.bundleId or app.appPath");
     }
-    const bundleId = app === undefined || isBundleId(app) || !reinstall ? app : await this.findApp(app, operation);
+    const bundleId = app === undefined || !reinstall ? app : await this.findApp(app, operation, true);
     const named = bundleId !== undefined && isBundleId(bundleId) ? { bundleId } : {};
     const installed = await this.appCommand(`install ${resolved}`, (driver, call) => driver.installApp({ path: resolved, reinstall, ...named }, call), operation);
+    this.open?.resolvedIds.clear();
     if (reinstall) this.forget(app);
     if (reinstall || this.open?.launched.has(installed.bundleId) === true) this.forget(installed.bundleId);
     if (engineBuild) {
@@ -474,14 +508,23 @@ export class SurfaceApps {
     this.identity = undefined;
     this.launching = false;
     this.host.screenReplaced();
+    for (const [alias, known] of open.resolvedIds) if (known === id || alias === app) open.resolvedIds.delete(alias);
     for (const [alias, known] of launched) if (known === id) launched.delete(alias);
   }
 
   uninstallApp(app: string | undefined, operation: Operation): Promise<boolean> {
     return this.lifecycle(operation.signal, async () => {
       const target = this.appArgument('app.uninstall()', app);
-      const bundleId = await this.findApp(target, operation);
-      const removed = bundleId !== undefined && (await this.appCommand(`uninstall ${target}`, (driver, call) => driver.uninstallApp(bundleId, call), operation));
+      const uninstall = (id: string): Promise<boolean> => this.appCommand(`uninstall ${target}`, (driver, call) => driver.uninstallApp(id, call), operation);
+      let bundleId = await this.findApp(target, operation);
+      let removed = bundleId !== undefined && (await uninstall(bundleId));
+      if (!removed && bundleId === target && isBundleId(target)) {
+        const listed = await this.listedApp(target, operation);
+        if (listed !== undefined && listed !== bundleId) {
+          bundleId = listed;
+          removed = await uninstall(bundleId);
+        }
+      }
       this.forget(target);
       if (bundleId !== undefined) this.forget(bundleId);
       if (target === this.installedApp || bundleId === this.installedApp) this.installedApp = undefined;
@@ -491,9 +534,7 @@ export class SurfaceApps {
 
   async isAppInstalled(app: string | undefined, operation: Operation): Promise<boolean> {
     const target = this.appArgument('app.isInstalled()', app);
-    const apps = await this.link.command('list apps', (driver, call) => driver.listApps(call), operation);
-    const lowered = target.toLowerCase();
-    return apps.some(({ bundleId, name }) => bundleId === target || name?.toLowerCase() === lowered);
+    return (await this.listedApp(target, operation)) !== undefined;
   }
 
   private appArgument(method: string, app: string | undefined): string {

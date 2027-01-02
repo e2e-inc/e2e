@@ -349,6 +349,71 @@ describe('context apps and settings', () => {
     expect(h.fake.of('installApp', beforeReinstall)).toEqual([{ path: '/project/b/App.app', reinstall: true, bundleId: 'com.acme.shop' }]);
   });
 
+  it('opens a dotted display name by its installed id and keeps that id for close and navigation', async () => {
+    const h = harness({ bundleId: 'Notes.io' });
+    const notes = { bundleId: 'dev.e2e.notes', name: 'Notes.io' };
+    h.fake.respond('listApps', () => [notes]);
+    h.fake.respond('openApp', ({ bundleId }) => {
+      if (bundleId !== notes.bundleId) throw new Refusal('APP_NOT_INSTALLED', 'unknown bundle id');
+      return notes;
+    });
+    h.fake.respond('snapshot', () => ({ ...SETTINGS_SNAPSHOT, appBundleId: notes.bundleId }));
+    const handle = await openHandle(h);
+    await handle.closeApp!(operation());
+    expect(h.fake.lastArgs('closeApp')).toBe('dev.e2e.notes');
+    await navigatorFor(h)('notes://inbox');
+    expect(h.fake.lastArgs('openApp')).toMatchObject({ bundleId: 'dev.e2e.notes', url: 'notes://inbox' });
+  });
+
+  it('resolves a dotted name before a physical iPhone opens a link into an unpinned app', async () => {
+    const h = harness();
+    h.fake.list({ id: deviceInfo('ios').id, kind: 'device' });
+    h.fake.respond('listApps', () => [{ bundleId: 'dev.e2e.notes', name: 'Notes.io' }]);
+    await openHandle(h);
+    await navigatorFor(h)('notes://inbox', { app: 'Notes.io' });
+    expect(h.fake.lastArgs('openApp')).toMatchObject({ bundleId: 'dev.e2e.notes', url: 'notes://inbox' });
+  });
+
+  it('resolves a dotted name before resetting a permission on a physical iPhone', async () => {
+    const h = harness({ bundleId: 'Notes.io' });
+    h.fake.list({ id: deviceInfo('ios').id, kind: 'device' });
+    h.fake.respond('listApps', () => [{ bundleId: 'dev.e2e.notes', name: 'Notes.io' }]);
+    await h.start();
+    await h.open();
+    await contextFor(h).setPermission('camera', 'reset');
+    expect(h.fake.lastArgs('setPermission')).toEqual({ bundleId: 'dev.e2e.notes', permission: 'camera', state: 'reset' });
+  });
+
+  it('removes the right app on reinstall and uninstall when its name contains a period', async () => {
+    const h = harness();
+    await openHandle(h);
+    h.fake.respond('listApps', () => [{ bundleId: 'dev.e2e.notes', name: 'Notes.io' }]);
+    h.fake.respond('uninstallApp', (id) => id === 'dev.e2e.notes');
+    const app = appFor(h);
+    await app.install('/project/b/App.app', { app: 'Notes.io', reinstall: true });
+    expect(h.fake.lastArgs('installApp')).toMatchObject({ bundleId: 'dev.e2e.notes', reinstall: true });
+    expect(await app.uninstall('Notes.io')).toBe(true);
+    expect(h.fake.lastArgs('uninstallApp')).toBe('dev.e2e.notes');
+  });
+
+  it('prefers the exact bundle id over a matching display name when reinstalling', async () => {
+    const h = harness();
+    await openHandle(h);
+    h.fake.respond('listApps', () => [{ bundleId: 'dev.e2e.notes', name: 'Notes.io' }, { bundleId: 'Notes.io', name: 'Other' }]);
+    await appFor(h).install('/project/b/App.app', { app: 'Notes.io', reinstall: true });
+    expect(h.fake.lastArgs('installApp')).toMatchObject({ bundleId: 'Notes.io' });
+  });
+
+  it('opens and reuses a real iPhone bundle id without listing apps', async () => {
+    const h = harness();
+    h.fake.list({ id: deviceInfo('ios').id, kind: 'device' });
+    await openHandle(h);
+    await navigatorFor(h)('app-settings://');
+    await contextFor(h).setPermission('camera', 'reset');
+    await appFor(h).install('/project/b/App.app', { reinstall: true });
+    expect(h.fake.of('listApps')).toEqual([]);
+  });
+
   it('uninstalls and looks up apps by id or listed name, the pinned app by default', async () => {
     const h = harness();
     await openHandle(h);
