@@ -1,6 +1,7 @@
 import type { EngineCall } from '@e2e-dev/core/engine';
 import { isUnreadableScreen } from './errors.ts';
 import { deletesFromNode, describeField, sendSoftKey, softKey, typesIntoNode } from './keyboard.ts';
+import { mayTakeText } from './nodes.ts';
 import { focusAfterTap, refind, type Aim, type NodeBinding } from './screen.ts';
 import { notActionable, sleep, unsupported, type InputBudget } from './support.ts';
 import type { SurfaceHost } from './surface-rest.ts';
@@ -64,6 +65,7 @@ async function keepsFocus({ scroll, entry, operation, input }: KeyTarget): Promi
 
 async function tookFocus({ host, entry, operation, input }: KeyTarget, requirePositive: boolean, allowReplaced = false): Promise<void> {
   const { pollMs } = host.rest;
+  const shownBefore = new Set(host.rest.latest?.index.map(({ raw }) => raw.viewId));
   const until = Date.now() + Math.min(FOCUS_WAIT_MS, input.remainingMs() / 2);
   for (;;) {
     let unreadable: unknown;
@@ -74,6 +76,7 @@ async function tookFocus({ host, entry, operation, input }: KeyTarget, requirePo
       if (state === 'here') return;
       if (!requirePositive && !allowReplaced && state === 'unreported') return;
       if (allowReplaced && refind(entry, index) === undefined) return;
+      if (allowReplaced && index.some(({ node, raw }) => node.states?.focused === true && mayTakeText(node) && !shownBefore.has(raw.viewId))) return;
     } catch (cause) {
       if (!isUnreadableScreen(cause)) throw cause;
       unreadable = cause;
