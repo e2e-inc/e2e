@@ -6,7 +6,7 @@ import { builtinId } from '../report/builtin-id.ts';
 import picocolors from 'picocolors';
 import { discoverConfig } from '../config/load.ts';
 import { compileGlob, compileGlobList, GLOB_SYNTAX, literalPrefix, matchesGlob, type CompiledGlobList } from '@e2e-dev/core/lib/internal/globs';
-import { targetGlobLists } from '../collect/collect.ts';
+import { selectPositionals, targetGlobLists } from '../collect/collect.ts';
 import type { RunOptions, RunOutcome } from '../run/runner.ts';
 import { Keyboard, type Keypress } from './keyboard.ts';
 import type { SignalLadder } from './signals.ts';
@@ -387,6 +387,16 @@ export async function watchSession(options: WatchSessionOptions): Promise<number
   let closePrompt: (() => void) | undefined;
   let exitCode = 0;
 
+  const filterChangedFiles = (next: WatchTrigger | 'quit'): WatchTrigger | 'quit' | undefined => {
+    if (next === 'quit' || next.kind !== 'files' || filters.file === undefined) return next;
+    try {
+      const { files } = selectPositionals(scope?.projectRoot ?? options.cwd, next.files, [filters.file]);
+      return files.length === 0 ? undefined : { kind: 'files', files };
+    } catch {
+      return { kind: 'key', key: 'r' };
+    }
+  };
+
   const arrive = (next: WatchTrigger): void => {
     if (wake === undefined) pending = pending === undefined ? next : mergeTriggers(pending, next);
     else wake(next);
@@ -505,9 +515,9 @@ export async function watchSession(options: WatchSessionOptions): Promise<number
           break;
         }
         if (pending !== undefined) {
-          woken = pending;
+          woken = filterChangedFiles(pending);
           pending = undefined;
-          break;
+          continue;
         }
         waiting();
         const value = await new Promise<Wake>((resolve) => {
@@ -517,8 +527,8 @@ export async function watchSession(options: WatchSessionOptions): Promise<number
           };
         });
         if (value !== 'p' && value !== 't') {
-          woken = value;
-          break;
+          woken = filterChangedFiles(value);
+          continue;
         }
         if (signals.interruptSignal.aborted) continue;
         keyboard?.pause();

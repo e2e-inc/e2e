@@ -540,6 +540,32 @@ describe('watchSession', () => {
     expect(stdin.setRawMode).toHaveBeenLastCalledWith(false);
   });
 
+  it('keeps the p file filter when test files are saved', async () => {
+    const stdin = fakeStdin();
+    const listeners = new Map<string, (event: string, filename: string | null) => void>();
+    const runs: RunOptions[] = [];
+    const run = async (options: RunOptions): Promise<RunOutcome> => {
+      runs.push(options);
+      return passed();
+    };
+    writeFileSync(path.join(root, 'tests', 'login.e2e.ts'), '');
+    const session = start({ base: { files: [] }, run, stdin, watch: fakeWatch(listeners) });
+    await settle();
+    textMock.mockResolvedValueOnce('login');
+    stdin.write('p');
+    await settle();
+    const emit = listeners.get(path.join(root, 'tests'))!;
+    emit('change', 'a.e2e.ts');
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+    expect(runs).toHaveLength(2);
+    emit('change', 'login.e2e.ts');
+    emit('change', 'a.e2e.ts');
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+    expect(runs[2]!.files).toEqual(['tests/login.e2e.ts']);
+    stdin.write('q');
+    await expect(session).resolves.toBe(0);
+  });
+
   it('t reads a title pattern as --grep does: bare or /pattern/flags, refused when it does not compile', async () => {
     const stdin = fakeStdin();
     const runs: RunOptions[] = [];
