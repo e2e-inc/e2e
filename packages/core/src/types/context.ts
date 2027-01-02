@@ -107,9 +107,9 @@ export interface WindowScreens<S extends WindowScreen> {
    * Runs `trigger` and resolves with the screen it opened: a popup, a new
    * window. The new screen does not become the active one, and `screen`
    * stays the first. Rejects with `ACTION_FAILED` when none opens in time.
-   * `timeout` runs from the call and never cuts `trigger` short, whose
-   * calls keep their own timeouts: once `trigger` resolves, the screen is
-   * looked for at least once, and waited for only for what is left.
+   * `timeout` covers `trigger` and the search for its screen. Calls inside
+   * `trigger` get at most what is left of it, and those still running when
+   * the wait fails are cancelled.
    */
   waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<S>;
   /**

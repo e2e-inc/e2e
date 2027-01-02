@@ -1,6 +1,6 @@
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import type { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
-import { leftRunning } from '@e2e-dev/core/lib/run/operation-scope';
+import { outlivedTest } from '@e2e-dev/core/lib/run/operation-scope';
 import type { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { isRuntimeSkip } from '../internal/skip.ts';
 
@@ -97,7 +97,7 @@ export class AttemptTimeout {
     };
     const timeOutIfDue = (): boolean => {
       if (workSettled) return false;
-      if (leftRunning()) return false;
+      if (outlivedTest()) return false;
       if (this.stoppedMs !== undefined) return false;
       if (this.budget.clock.remaining() > TIMER_EARLY_MS) return false;
       timeOut();
