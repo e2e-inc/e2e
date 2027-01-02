@@ -512,24 +512,17 @@ pub(super) fn took(shown: &str, old: &str, text: &str) -> bool {
     }
 }
 
-/// Whether `shown` is a longer formatted rendering of `expected` (numeric padding like `"5.00"` for `"5"`, or a
-/// leading `+` country code like `"+1 (555) 123-4567"` for `"5551234567"`), rather than unrelated old text that merely
-/// contains `expected` as a substring or subsequence.
+/// Whether `shown` is a longer formatted rendering of `expected` (numeric padding like `"5.00"` or `"5,00 €"` for `"5"`,
+/// or a leading `+` country code like `"+1 (555) 123-4567"` for `"5551234567"`), rather than unrelated old text that
+/// merely contains `expected` as a substring or subsequence.
 fn is_formatted_extension(shown: &str, expected: &str) -> bool {
-    let parse_num = |text: &str| -> Option<f64> {
-        let cleaned: String = text.chars().filter(|ch| ch.is_ascii_digit() || matches!(ch, '.' | '-')).collect();
-        (!cleaned.is_empty()
-            && text.chars().all(|ch| ch.is_ascii_digit() || ch.is_whitespace() || matches!(ch, '.' | ',' | '-' | '+' | '$' | '\u{20ac}' | '\u{a3}' | '\u{a5}')))
-        .then(|| cleaned.parse::<f64>().ok())
-        .flatten()
-    };
-    if let (Some(a), Some(b)) = (parse_num(shown), parse_num(expected))
-        && (a - b).abs() < 1e-9
+    if let (Some(a), Some(b)) = (canonical_decimal(shown), canonical_decimal(expected))
+        && a == b
     {
         return true;
     }
     let digits = |text: &str| -> String { text.chars().filter(char::is_ascii_digit).collect() };
-    if shown.trim_start().starts_with('+') && !shown.chars().any(char::is_alphabetic) {
+    if shown.trim_start().starts_with('+') && !shown.chars().any(char::is_alphabetic) && !expected.chars().any(char::is_alphabetic) {
         let (shown_digits, expected_digits) = (digits(shown), digits(expected));
         if expected_digits.len() >= 4
             && shown_digits.len() > expected_digits.len()
@@ -540,6 +533,41 @@ fn is_formatted_extension(shown: &str, expected: &str) -> bool {
         }
     }
     false
+}
+
+/// Normalizes a formatted decimal (such as `"$5.00"`, `"5,00 €"`, `"-005.0"`, or `"1,000.00"`) into `(negative, int, frac)`
+/// using exact digit comparison so large integers never collide under `f64` rounding.
+fn canonical_decimal(text: &str) -> Option<(bool, String, String)> {
+    let trimmed = text.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ch.is_whitespace() || matches!(ch, '.' | ',' | '-' | '+' | '$' | '\u{20ac}' | '\u{a3}' | '\u{a5}' | '\u{2212}'))
+    {
+        return None;
+    }
+    let negative = trimmed.contains(['-', '\u{2212}']);
+    let body: String = trimmed.chars().filter(|ch| ch.is_ascii_digit() || matches!(ch, '.' | ',')).collect();
+    if body.is_empty() || !body.chars().any(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let sep_pos = body.rfind(['.', ',']).filter(|&pos| {
+        let sep = body.as_bytes()[pos] as char;
+        let count = body.chars().filter(|&ch| ch == sep).count();
+        let tail = body.len() - pos - 1;
+        // A single separator with != 3 trailing digits (or any `.` when `,` is also present) is a decimal point.
+        count == 1 && (tail != 3 || (sep == '.' && body.contains(',')) || (sep == ',' && body.contains('.')))
+    });
+    let (raw_int, raw_frac) = match sep_pos {
+        Some(pos) => (&body[..pos], &body[pos + 1..]),
+        None => (body.as_str(), ""),
+    };
+    let int_digits: String = raw_int.chars().filter(char::is_ascii_digit).collect();
+    let frac_digits: String = raw_frac.chars().filter(char::is_ascii_digit).collect();
+    let int_part = int_digits.trim_start_matches('0');
+    let frac_part = frac_digits.trim_end_matches('0');
+    let is_zero = int_part.is_empty() && frac_part.is_empty();
+    Some((negative && !is_zero, if int_part.is_empty() { "0".into() } else { int_part.into() }, frac_part.into()))
 }
 
 /// Whether a tree from before the tap that gave a field its focus tells enough of what the field held. An app may clear or
@@ -1027,7 +1055,10 @@ mod tests {
         assert!(!took("123", "123", "999"), "reverting a numeric fill to old digits must fail");
         assert!(took("123-456", "123-456", "123456"), "keeping the same formatted value still passes");
         assert!(took("5.00", "5.00", "5"), "refilling a field already showing a longer formatted value passes");
+        assert!(took("5,00 \u{20ac}", "5,00 \u{20ac}", "5"), "refilling a European comma-decimal currency value passes");
         assert!(took("+1 (555) 123-4567", "+1 (555) 123-4567", "5551234567"), "refilling a formatted phone number passes");
+        assert!(!took("+1 (555) 123-4567", "+1 (555) 123-4567", "abc5551234567"), "rejecting letters prefixed to phone digits must fail");
+        assert!(!took("10000000000000000", "10000000000000000", "10000000000000001"), "distinct large integers must not collide under float rounding");
         assert!(!took("12345", "12345", "234"), "reverting to old text that contains the new text as a substring must fail");
         assert!(!took("Annabelle", "Annabelle", "Anna"), "reverting to a longer old word must fail");
         assert!(!took("hello world", "hello world", "world"), "reverting to an old phrase must fail");
