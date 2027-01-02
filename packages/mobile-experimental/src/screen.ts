@@ -4,7 +4,7 @@ import { keyboardShownIn, typesIntoNode } from './keyboard.ts';
 import { isScrolledAway, isScrolledOut, isWithin, keyboardBand, mayTakeText, menuTriggerOf, projectSnapshot, rectOf, type ProjectedNode, type ProjectedSnapshot } from './nodes.ts';
 import { obj } from './objects.ts';
 import { clipTo } from './scroll-to.ts';
-import { centreOf, contains, sameRect, startsGesture } from './support.ts';
+import { centreOf, clearOfBackEdges, contains, sameRect, startsGesture, type HorizontalSpan } from './support.ts';
 import type { NodeTarget, Point, RawSnapshot, Rect } from './wire.ts';
 
 export interface Capture {
@@ -25,6 +25,7 @@ export interface ScreenRead {
   readonly keyboardVisible: boolean;
   readonly keyboardTop: number | undefined;
   readonly gestureTop: number | undefined;
+  readonly backEdgeSpan: HorizontalSpan | undefined;
 }
 
 export interface Screen extends ProjectedSnapshot {
@@ -55,6 +56,7 @@ export function readScreen(capture: Capture, mintId: () => string): Screen {
       keyboardVisible: keyboardShownIn(raw) === true,
       keyboardTop: drawn?.y,
       gestureTop: raw.gestureTop,
+      backEdgeSpan: clearOfBackEdges(projection.viewport, raw.gestureTop),
     },
   };
 }
